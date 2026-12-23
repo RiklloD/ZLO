@@ -1,0 +1,54 @@
+namespace zlo.kit
+
+priv fn letters(s: str) -> Vec<str> { [s[p.from..p.to].clone() for p in reels(s)] }
+
+/// The letters of `new` that stay from `old`, the others as a dot.
+priv fn kept_of(old: str, new: str) -> str {
+    let n = letters(new)
+    let stays = staying(letters(old), n)
+    let out = ""
+    for i in 0..n.len() { out.push(if stays[i] is .Some(_) { n[i] } else { "·" }) }
+    out
+}
+
+test "of a changed name only the letters that changed are new" {
+    assert kept_of("Claude Opus", "Claude Sonnet") == "Claude ······"
+    assert kept_of("Sonnet", "Sonnet 5") == "Sonnet··"
+    // What both end with stays too, and a row of letters in the middle.
+    assert kept_of("High", "Extra High") == "······High"
+    // A lone letter counts where it does not move.
+    assert kept_of("GPT mini fast", "GPT nano mini") == "GPT ··n· ····" && kept_of("abc", "xab") == "·ab" && kept_of("abc", "xay") == "···"
+    assert kept_of("", "Low") == "···" && kept_of("Low", "") == ""
+}
+
+test "a digit is told by its place, a letter by its number" {
+    let one = reels("GPT-5.2 Codex 1,024")
+    let places: Vec<str> = [p.place.clone() for p in one if !p.place.is_empty()]
+    assert std.text.join(places, " ") == "n0d0 n0p n0d-1 n1d3 n1g3 n1d2 n1d1 n1d0"
+    let a = numbered("Opus 4.1", .None)
+    assert a.marks[0] == 8 && a.marks[1] == 8
+    let b = numbered("Opus 4.5", .Some(a.clone()))
+    // The words stay, the digits go by their place, and nothing was given a new number.
+    assert b.marks[0] == 8 && b.marks[2] == a.marks[2] && b.marks[6] == a.marks[6]
+    let c = numbered("Opal 4.5", .Some(b.clone()))
+    assert c.marks[0] == 10 && c.marks[3] == a.marks[3] && c.marks[4] == 8 && c.marks[5] == 9 && c.marks[6] == a.marks[6]
+}
+
+test "a letter takes the place of the one that goes there" {
+    let stays = staying(letters("Low"), letters("Medium"))
+    let over = taking(3, stays)
+    assert over[0] == .Some(0u64) && over[1] == .Some(1u64) && over[2] == .Some(2u64) && over[3] is .None
+}
+
+test "a wheel turns the way its number went" {
+    let on = numbered("Used 9 tools", .None)
+    let grown = numbered("Used 12 tools", .Some(on.clone()))
+    // Nine, ten, eleven, twelve: up over the nought. The tens are new.
+    assert grown.marks[2 + 6] == on.marks[2 + 5] + 3 && grown.marks[2 + 5] == WHEEL + 1
+    let back = numbered("Used 9 tools", .Some(grown.clone()))
+    assert back.marks[2 + 5] == on.marks[2 + 5]
+    // What comes after the point belongs to the number.
+    let a = numbered("4.9", .None)
+    assert numbered("5.1", .Some(a.clone())).marks[4] == a.marks[4] + 2 && numbered("4.1", .Some(a.clone())).marks[4] == a.marks[4] - 8
+    assert turned(WHEEL, 7, -1) == WHEEL - 3 && turned(WHEEL + 4, 4, 0) == WHEEL + 4
+}

@@ -341,13 +341,14 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, m: M
         if shown is .Some(i) {
             let q = m.points[i]
             zlo.brands.logo(s, mut v, "logo", q.ids, 14.0, c.card)
-            zlo.kit.line_fill(mut v, l, "name", zlo.providers.catalog.pretty_model(q.of.model), l.sm().sized(13.0).medium())
+            zlo.kit.rolling(mut v, l, "name", zlo.providers.catalog.pretty_model(q.of.model), l.sm().sized(13.0).medium())
+            v.space()
             // Auto runs at the provider's own level, which the plot can only take to be High.
             let about = if level(p).is_none() { "≈" } else { "" }
-            zlo.kit.line(mut v, l, "stats", "Index $about${score_text(q.score)} · ${r"$"}${price_text(q.price)}/M", l.sm().sized(11.5).tint(c.muted))
+            zlo.kit.rolling(mut v, l, "stats", "Index $about${score_text(q.score)} · ${r"$"}${price_text(q.price)}/M", l.sm().sized(11.5).tint(c.muted))
         } else {
             zlo.brands.logo(s, mut v, "logo", zlo.compose.model_view.current_ids(p), 14.0, c.card)
-            zlo.kit.line_fill(mut v, l, "name", p.label(), l.sm().sized(13.0).medium())
+            zlo.kit.rolling(mut v, l, "name", p.label(), l.sm().sized(13.0).medium())
         }
     }
     v.row("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>

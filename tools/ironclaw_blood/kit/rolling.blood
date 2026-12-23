@@ -1,61 +1,297 @@
-/// A figure whose digits roll to their new value. At rest it is a plain line of text, so it
-/// sits and reads exactly as one; only while a digit moves is it drawn digit by digit.
+/// A name or a figure of which only what changes moves: digits roll to their new value the way the number went, letters
+/// that stay glide to their new place, and new ones come up where others go. `View.kept` says what stood there before.
+/// At rest it looks as a plain line of text does.
 namespace zlo.kit
 
-/// `text` in type `t`. `key` keeps the last digits, so it must stay the same while the value changes.
-pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
-    let n = text.len()
-    // Places are counted from the end, so a longer number keeps its ones where they were.
-    let at: Vec<f32> = []
-    let moving = false
-    for i in 0..n {
-        let b = text.byte(i)
-        if b < '0' || b > '9' { at.push(0.0); continue }
-        let digit = (b - '0').to_f32()
-        let x = if l.reduced { digit } else { v.spring("$key-${n - i}", digit, l.roll()) }
-        if (x - digit).abs() > 0.004 { moving = true }
-        at.push(x)
-    }
-    if !moving { line(mut v, l, key, text, t); return }
-    let h = l.line_h(t)
-    let f = l.font(t)
-    let st = l.type_style(mut v, Type { align: .Center, ..t })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h } }) { mut v =>
-        let i: u64 = 0
-        while i < n {
-            let end = std.text.next_grapheme(text, i)
-            let glyph = text[i..end]
-            let w = v.measure_text(glyph, f)
-            let b = text.byte(i)
-            if b < '0' || b > '9' { v.text_box("c$i", glyph, .Fixed { pt: w }, .Fixed { pt: h }, st) } else {
-                let base = std.f32.floor(at[i])
-                let part = at[i] - base
-                let clip = v.style(ui.Style { clip_children: true })
-                v.stack("c$i", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
-                    face(mut v, "a", base, -part * h, h, st)
-                    if part > 0.0 { face(mut v, "b", base + 1.0, (1.0 - part) * h, h, st) }
-                }
-            }
-            i = end
-        }
-    }
-    v.describe(0, text)
-}
-
 priv fn face<M>(mut v: ui.View<M>, key: str, digit: f32, dy: f32, h: f32, st: ui.StyleId) {
-    let d = std.num.clamp<f32>(digit, 0.0, 9.0).to_u64()
+    let d = std.num.max<f32>(digit, 0.0).to_u64() % 10
     v.text_box(key, "$d", .Fill, .Fill, st)
     let _ = v.slide_text(0.0, dy, h * 0.12)
 }
 
-/// A name that rolls over to the next one where it changes: the new comes up into the line as the old leaves it
-/// over the top. `key` must stay the same while the name changes.
-pub fn rolled<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
+/// One letter of a label that rolls, or one place of a number in it: bytes `from..to`, and what it is told by.
+/// `place` names the place of a number (`n0d1` its tens, `n0d-1` its tenths, `n0p` its point); it is empty
+/// for a letter, which belongs to the stretch `seg` of words between two numbers.
+struct Reel { from: u64, to: u64, place: str = "", seg: u64 = 0, digit: bool = false }
+
+/// `text` in its pieces.
+fn reels(text: str) -> Vec<Reel> {
+    let out: Vec<Reel> = []
+    let number: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_digit(text, i) {
+            let to = std.text.next_grapheme(text, i)
+            out.push(Reel { from: i, to, seg: number })
+            i = to
+            continue
+        }
+        // Digits, in threes with a comma between them, and what comes after a point.
+        let whole = i
+        while is_digit(text, whole) || is_comma(text, whole) { whole += 1 }
+        let places: i32 = 0
+        for k in i..whole { if text.byte(k) != ',' { places += 1 } }
+        for k in i..whole {
+            if text.byte(k) == ',' { out.push(Reel { from: k, to: k + 1, place: "n${number}g$places", seg: number }); continue }
+            places -= 1
+            out.push(Reel { from: k, to: k + 1, place: "n${number}d$places", seg: number, digit: true })
+        }
+        i = whole
+        if i < text.len() && text.byte(i) == '.' && is_digit(text, i + 1) {
+            out.push(Reel { from: i, to: i + 1, place: "n${number}p", seg: number })
+            i += 1
+            while is_digit(text, i) { places -= 1; out.push(Reel { from: i, to: i + 1, place: "n${number}d$places", seg: number, digit: true }); i += 1 }
+        }
+        number += 1
+    }
+    out
+}
+
+priv fn is_digit(s: str, at: u64) -> bool { at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' }
+priv fn is_comma(s: str, at: u64) -> bool { at > 0 && at < s.len() && s.byte(at) == ',' && is_digit(s, at - 1) && is_digit(s, at + 1) && is_digit(s, at + 2) && is_digit(s, at + 3) && !is_digit(s, at + 4) }
+
+/// Which letters of `new` are letters of `old` that stay, as their index there: what both begin and end with, and
+/// between those the longest row of letters in both. There one counts only beside another that stays, or where it does
+/// not move: a lone letter gliding through others that change would be in the way.
+fn staying(old: [str], new: [str]) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = [.None for _ in 0..new.len()]
+    let least = std.num.min<u64>(old.len(), new.len())
+    let pre: u64 = 0
+    while pre < least && old[pre] == new[pre] { out[pre] = .Some(pre); pre += 1 }
+    let suf: u64 = 0
+    while suf < least - pre && old[old.len() - 1 - suf] == new[new.len() - 1 - suf] { out[new.len() - 1 - suf] = .Some(old.len() - 1 - suf); suf += 1 }
+    let (n, m) = (old.len() - suf - pre, new.len() - suf - pre)
+    if n == 0 || m == 0 || n * m > 48 * 48 { return out }
+    // Of rows as long as each other the one that moves least.
+    let w = m + 1
+    let best: Vec<u32> = [0 for _ in 0..(n + 1) * w]
+    for a in 0..n {
+        let i = n - 1 - a
+        for b in 0..m {
+            let j = m - 1 - b
+            let skip = std.num.max<u32>(best[(i + 1) * w + j], best[i * w + j + 1])
+            best[i * w + j] = if old[pre + i] == new[pre + j] { std.num.max<u32>(skip, best[(i + 1) * w + j + 1] + worth(i, j)) } else { skip }
+        }
+    }
+    let pairs: Vec<(u64, u64)> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < n && j < m {
+        if old[pre + i] == new[pre + j] && best[i * w + j] == best[(i + 1) * w + j + 1] + worth(i, j) { pairs.push((i, j)); i += 1; j += 1 }
+        else if best[(i + 1) * w + j] >= best[i * w + j + 1] { i += 1 }
+        else { j += 1 }
+    }
+    for k in 0..pairs.len() {
+        let (i, j) = pairs[k]
+        let beside = (k > 0 && pairs[k - 1].0 + 1 == i && pairs[k - 1].1 + 1 == j) || (k + 1 < pairs.len() && pairs[k + 1].0 == i + 1 && pairs[k + 1].1 == j + 1)
+        if beside || i == j { out[pre + j] = .Some(pre + i) }
+    }
+    out
+}
+
+priv fn worth(i: u64, j: u64) -> u32 { 8 - std.num.min<u64>(if i > j { i - j } else { j - i }, 7).to_u32() }
+
+/// The letters of `new` that stand for one of `old` that goes, in its place, as its index there.
+fn taking(old: u64, stays: [Option<u64>]) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = [.None for _ in 0..stays.len()]
+    let (o, n): (u64, u64) = (0, 0)
+    for j in 0..stays.len() + 1 {
+        let until = if j == stays.len() { old } else if stays[j] is .Some(i) { i } else { continue }
+        for k in 0..std.num.min<u64>(until - o, j - n) { out[n + k] = .Some(o + k) }
+        o = until + 1
+        n = j + 1
+    }
+    out
+}
+
+/// Which way number `n` went from one text to the next: 1 where it grew, -1 where it shrank. Its sign does not count.
+fn trend(old: str, before: [Reel], text: str, now: [Reel], n: u64) -> i32 {
+    let name = "n${n}"
+    let (a, b): (str, str) = ("", "")
+    let (a_part, b_part): (str, str) = ("", "")
+    for p in before { if p.digit && p.place.starts_with("${name}d") { if p.place.contains("-") { a_part.push(old[p.from..p.to]) } else { a.push(old[p.from..p.to]) } } }
+    for p in now { if p.digit && p.place.starts_with("${name}d") { if p.place.contains("-") { b_part.push(text[p.from..p.to]) } else { b.push(text[p.from..p.to]) } } }
+    if a.len() != b.len() { return if b.len() > a.len() { 1 } else { -1 } }
+    while a_part.len() < b_part.len() { a_part.push("0") }
+    while b_part.len() < a_part.len() { b_part.push("0") }
+    match "$b$b_part".cmp("$a$a_part") { .Greater => 1, .Less => -1, .Equal => 0 }
+}
+
+/// Where a wheel that stands at `at` comes to show `digit`, turning the way its number went.
+fn turned(at: u32, digit: u32, way: i32) -> u32 {
+    let to = at / 10 * 10 + digit
+    if way > 0 && to < at { to + 10 } else if way < 0 && to > at { to - 10 } else { to }
+}
+
+/// Where a wheel starts: far enough up to turn back from as well.
+const WHEEL: u32 = 100_000
+
+/// What `rolling` keeps: the text, the number the next letter gets, the first one given to a letter that came in
+/// later than the label, and of each piece the number of its letter or where its wheel stands.
+fn numbered(text: str, was: Option<ui.Note>) -> ui.Note {
+    let now = reels(text)
+    let .Some(old) = was else {
+        let marks: Vec<u32> = [now.len().to_u32(), now.len().to_u32()]
+        for i in 0..now.len() { marks.push(if now[i].digit { WHEEL + digit_of(text, now[i]) } else { i.to_u32() }) }
+        return ui.Note { text: text.clone(), marks: move marks }
+    }
+    if old.text == text { return old.clone() }
+    let before = reels(old.text)
+    let next = old.marks[0]
+    let marks: Vec<u32> = [0 for _ in 0..now.len() + 2]
+    let segs: u64 = 0
+    for p in now { if p.place.is_empty() { segs = std.num.max<u64>(segs, p.seg + 1) } }
+    for seg in 0..segs {
+        let a: Vec<u64> = [i for i in 0..before.len() if before[i].place.is_empty() && before[i].seg == seg]
+        let b: Vec<u64> = [i for i in 0..now.len() if now[i].place.is_empty() && now[i].seg == seg]
+        let went: Vec<str> = [old.text[before[i].from..before[i].to].clone() for i in a]
+        let came: Vec<str> = [text[now[i].from..now[i].to].clone() for i in b]
+        let stays = staying(went, came)
+        for k in 0..b.len() { marks[2 + b[k]] = if stays[k] is .Some(i) { old.marks[2 + a[i]] } else { next += 1; next - 1 } }
+    }
+    for i in 0..now.len() {
+        if !now[i].digit { continue }
+        let digit = digit_of(text, now[i])
+        marks[2 + i] = WHEEL + digit
+        for k in 0..before.len() {
+            if before[k].place == now[i].place { marks[2 + i] = turned(old.marks[2 + k], digit, trend(old.text, before, text, now, now[i].seg)); break }
+        }
+    }
+    marks[0] = next
+    marks[1] = old.marks[1]
+    ui.Note { text: text.clone(), marks: move marks }
+}
+
+priv fn digit_of(text: str, p: Reel) -> u32 { (text.byte(p.from) - '0').to_u32() }
+
+/// The name a piece goes by from one text to the next.
+priv fn called(p: Reel, id: u32) -> str { if p.place.is_empty() { "l$id" } else { p.place.clone() } }
+
+/// Whether the letters of `text` can stand each for itself: not where they join or run from right to left.
+priv fn stands_alone(text: str) -> bool {
+    for c in text.chars() { if c >= 0x590 && c < 0x1e00 || c >= 0xfb1d && c < 0xff00 { return false } }
+    true
+}
+
+/// `text` in type `t`, one letter after the other where it is new. `key` must stay the same while the text changes.
+pub fn rolling<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
+    if !stands_alone(text) { rolling_whole(mut v, l, key, text, t); return }
+    let f = l.font(t)
+    let h = l.line_h(t)
+    let name = "$key-letters"
+    let was = v.kept(name)
+    let note = numbered(text, was)
+    let now = reels(text)
+    let xs: Vec<f32> = [v.measure_text(text[0..p.from], f) for p in now]
+    let total = v.measure_text(text, f)
+    xs.push(total)
+    // Where each new piece comes from and how long it waits.
+    let from: Vec<f32> = [0.0 for _ in now]
+    let wait: Vec<f32> = [0.0 for _ in now]
+    let takes: Vec<bool> = [false for _ in now]
+    let roll = l.roll()
+    // How long all of it takes: the spring is there after ten of its radians.
+    let whole = roll.enter.duration * 10.0 / 6.2832
+    if was is .Some(old) && old.text != text && !l.reduced { arrivals(mut v, f, old, note, now, xs, whole, mut from, mut wait, mut takes) }
+    let quick: ui.Transition = .Curve(ui.motion.Spring { duration: std.num.min<f32>(whole, 0.18) * 0.62832, bounce: 0.0 })
+    let st = l.type_style(mut v, t)
+    let digits = l.type_style(mut v, Type { align: .Center, ..t })
+    let wide = if l.reduced { total } else { v.spring("$key-wide", total, roll) }
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: h } }) { mut v =>
+        for i in 0..now.len() {
+            let p = now[i]
+            let id = note.marks[2 + i]
+            // What the label came with came with the label.
+            let late = !p.place.is_empty() || id >= note.marks[1]
+            let slot = v.style(ui.Style { animate: true, transition: .Curve(roll.enter), enter_dx: from[i], fade_exit: true, exit: quick, clip_children: p.digit })
+            v.row(called(p, id), ui.Box { style: slot, w: .Fixed { pt: xs[i + 1] - xs[i] }, h: .Fixed { pt: h } }) { mut v =>
+                let comes = v.style(ui.Style {
+                    fade_enter: late && was is .Some(_), enter_always: true, enter_delay: wait[i], enter_scale: if takes[i] { 0.96 } else { 1.0 }, enter_dy: if p.digit && !takes[i] { h } else { 0.0 }
+                    fade_exit: true, exit: quick, transition: if p.digit { .Curve(roll.enter) } else { quick }
+                })
+                v.stack("in", ui.Box { style: comes, w: .Fixed { pt: v.measure_text(text[p.from..p.to], f) }, h: .Fixed { pt: h } }) { mut v =>
+                    if p.digit {
+                        let digit = id.to_f32()
+                        let x = if l.reduced { digit } else { v.spring("roll", digit, roll) }
+                        let base = std.f32.floor(x)
+                        face(mut v, "a", base, -(x - base) * h, h, digits)
+                        if x > base { face(mut v, "b", base + 1.0, (1.0 - x + base) * h, h, digits) }
+                    } else {
+                        v.text_box("g", text[p.from..p.to], .Fill, .Fill, st)
+                    }
+                }
+            }
+        }
+    }
+    v.describe(0, text)
+    v.keep(name, move note)
+}
+
+/// Where the pieces that are new in `now` come from, how long each waits, and whether it takes another's place.
+priv fn arrivals<M>(mut v: ui.View<M>, f: ui.Font, old: ui.Note, note: ui.Note, now: [Reel], xs: [f32], whole: f32, mut from: Vec<f32>, mut wait: Vec<f32>, mut takes: Vec<bool>) {
+    let before = reels(old.text)
+    let was_at: Vec<f32> = [v.measure_text(old.text[0..p.from], f) for p in before]
+    was_at.push(v.measure_text(old.text, f))
+    // The piece of before that each is.
+    let same: Vec<Option<u64>> = []
+    for i in 0..now.len() {
+        let name = called(now[i], note.marks[2 + i])
+        let found: Option<u64> = .None
+        for k in 0..before.len() { if called(before[k], old.marks[2 + k]) == name { found = .Some(k); break } }
+        same.push(found)
+    }
+    // Letters in the place of one that goes.
+    let segs = if now.is_empty() { 0u64 } else { now[now.len() - 1].seg + 1 }
+    for p in now { segs = std.num.max<u64>(segs, p.seg + 1) }
+    for seg in 0..segs {
+        let a: Vec<u64> = [i for i in 0..before.len() if before[i].place.is_empty() && before[i].seg == seg]
+        let b: Vec<u64> = [i for i in 0..now.len() if now[i].place.is_empty() && now[i].seg == seg]
+        let stays: Vec<Option<u64>> = []
+        for i in b {
+            let at: Option<u64> = .None
+            for k in 0..a.len() { if same[i] == .Some(a[k]) { at = .Some(k) } }
+            stays.push(at)
+        }
+        let over = taking(a.len(), stays)
+        for k in 0..b.len() { if over[k] is .Some(o) { takes[b[k]] = true; from[b[k]] = was_at[a[o]] - xs[b[k]] } }
+    }
+    // The others slide out from what stands after them, or from the end of the last that stays.
+    let end: f32 = 0.0
+    for i in 0..now.len() {
+        if same[i] is .Some(k) { end = was_at[k + 1]; continue }
+        if takes[i] { continue }
+        let x = end
+        let found = false
+        for j in i + 1..now.len() { if !found && same[j] is .Some(k) { x = was_at[k]; found = true } }
+        from[i] = x - xs[i]
+    }
+    // Outward from the digits that stay, else from the left, all within three tenths of the time.
+    let rank: Vec<u32> = []
+    let kept = false
+    for i in 0..now.len() { if now[i].digit && same[i] is .Some(_) { kept = true } }
+    let most: u32 = 1
+    for i in 0..now.len() {
+        let r = if same[i] is .Some(_) { 0u32 } else if kept {
+            let near: u64 = now.len()
+            for j in 0..now.len() { if now[j].digit && same[j] is .Some(_) { near = std.num.min<u64>(near, if j > i { j - i } else { i - j }) } }
+            near.to_u32()
+        } else { i.to_u32() + 1 }
+        rank.push(r)
+        most = std.num.max<u32>(most, r)
+    }
+    let step = std.num.min<f32>(whole * 0.045, whole * 0.3 / std.num.max<u32>(most - 1, 1).to_f32())
+    // A digit waits till there is room for it.
+    for i in 0..now.len() { if rank[i] > 0 { wait[i] = (rank[i] - 1).to_f32() * step + if now[i].digit && !takes[i] { whole * 0.14 } else { 0.0 } } }
+}
+
+/// The same for a text whose letters join: the new one comes up into the line as the old leaves it over the top.
+priv fn rolling_whole<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
     let h = l.line_h(t)
     let turn = l.roll()
     let line_of = v.style(ui.Style { clip_children: true })
     let one = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: h * 0.8, exit_dy: -h * 0.8, transition: .Curve(turn.enter), exit: .Curve(turn.exit) })
-    v.stack(key, ui.Box { style: line_of, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
-        v.col("is-$text", ui.Box { style: one, w: .Hug, h: .Hug }) { mut v => line(mut v, l, "name", text, t) }
+    let total = v.measure_text(text, l.font(t))
+    let wide = if l.reduced { total } else { v.spring("$key-wide", total, turn) }
+    v.stack(key, ui.Box { style: line_of, w: .Fixed { pt: wide }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("is-$text", ui.Box { style: one, w: .Fixed { pt: total }, h: .Hug }) { mut v => line(mut v, l, "name", text, t) }
     }
 }

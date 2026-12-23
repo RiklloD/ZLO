@@ -1,4 +1,5 @@
-/// `zlo-gallery [--page text|scripts] [--light] [--theme ID] [--snap OUT.png] [--retina] [--assets DIR]`
+/// `zlo-gallery [--page text|scripts|changes] [--light] [--theme ID] [--snap OUT.png] [--film N] [--retina] [--assets DIR]`
+/// `--film N` presses once and saves the N frames after it, five times slower, as OUT.png-0.png and on.
 namespace zlo.gallery
 
 @derive(Show) pub enum Msg { Press, Toggle, Pick { ix: u64 }, Doc(zlo.kit.DocSay), Say(zlo.kit.EditorSay), Name { text: str } }
@@ -144,6 +145,24 @@ fn scripts_page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Each name as it is and as it changes to.
+const NAMES: [(str, str); 7] = [("Opus 4.1", "Opus 4.8"), ("Claude Opus 4.1", "Claude Sonnet 5"), ("GPT-5.2", "GPT-5.2 Codex"), ("Low", "Medium"), ("High", "Extra High"), ("Used 9 tools", "Used 12 tools"), ("مرحبا", "بالعالم")]
+
+/// What changes while a person looks: press once.
+fn changes_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.l
+    let odd = s.n % 2 == 1
+    v.col("names", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..NAMES.len() {
+            v.row("n$i", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.rolling(mut v, l, "name", if odd { NAMES[i].1 } else { NAMES[i].0 }, l.sm().sized(22.0))
+                zlo.kit.icon(mut v, "turn", zlo.kit.glyphs.CHEVRON_DOWN, 14.0, l.p.muted)
+            }
+        }
+    }
+    zlo.kit.button(mut v, l, "press", zlo.kit.Button { label: "Change" }, .Press)
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let l = s.l
     let p = l.p
@@ -152,6 +171,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         zlo.kit.line(mut v, l, "title", "Controls, pressed ${s.n} times", l.sm().semibold().sized(20.0))
         if s.page == "text" { text_page(s, mut v); return }
         if s.page == "scripts" { scripts_page(s, mut v); return }
+        if s.page == "changes" { changes_page(s, mut v); return }
         buttons(s, mut v)
         v.row("mid", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             for i in 0..CHIPS.len() { zlo.kit.chip(mut v, l, CHIPS[i], CHIPS[i], i == s.pick, .Pick { ix: i }) }
@@ -202,12 +222,14 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     let page = ""
     let i: u64 = 0
     let retina = false
+    let film: u64 = 0
     while i < args.len() {
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match args[i] {
             "--theme" => { theme = next; i += 1 }
             "--light" => light = true
             "--retina" => retina = true
+            "--film" => { film = std.num.parse_u64(next) ?? 8; i += 1 }
             "--snap" => { snap = next; i += 1 }
             "--page" => { page = next; i += 1 }
             "--assets" => { assets = next; i += 1 }
@@ -219,6 +241,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, "$assets/$file") }
     let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) }, doc: zlo.kit.Doc.read(if page == "scripts" { SCRIPTS } else { SAMPLE }), page }
+    if film > 0 { s.l.tune.roll *= 5.0; s.l.tune.reveal *= 5.0 }
     let turns: u64 = 0
     while r.next(mut s,
         { _s, mut sh => sh.window(0, "ZLO kit", 1440.0, 900.0) },
@@ -227,6 +250,15 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
         turns += 1
         if !snap.is_empty() {
             r.wake_now()
+            if film > 0 && turns == 20 { let _ = r.send(mut s, 0, .Press, { mut s, move msg, mut _c => on(mut s, move msg) }) }
+            // Without a display nothing asks for the next frame.
+            if film > 0 { let due = ui.WindowHost.now_ns() + 25_000_000; while ui.WindowHost.now_ns() < due {}; r.invalidate(0) }
+            if film > 0 && turns > 20 {
+                let ok = false
+                let _ = r.with_window(0) { mut w => ok = w.screenshot("$snap-${turns - 21}.png") }
+                if !ok || turns > 20 + film { return if ok { 0 } else { 1 } }
+                continue
+            }
             if turns > 20 {
                 let ok = false
                 let _ = r.with_window(0) { mut w => ok = w.screenshot(snap) }
