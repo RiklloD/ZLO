@@ -52,6 +52,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
                 }
             }
         }
+        "update-all-dialog" | "update-all-dialog-skipped" | "update-all-settings" | "update-all-outcome" | "updates-run" | "updates-held" => update_all(mut s, name)
         "tailnet-offer" | "tailnet-offer-connecting" => offer(mut s, name == "tailnet-offer-connecting")
         _ => return false
     }
@@ -198,4 +199,51 @@ fn offer(mut s: zlo.State, connecting: bool) {
         found: [zlo.client.tailnet.Found { peer: machine("studio", true, "macOS"), descriptor: d, origin: "https://studio.tailabc123.ts.net" }]
     })
     if connecting { s.computers.offer.connecting = "env-studio-offer" }
+}
+
+fn name_of(id: str) -> zlo.client.cli_update.CliAgentId { if zlo.client.cli_update.CliAgentId.of(id) is .Some(x) { x } else { name_of("codex") } }
+
+fn agent(id: str, label: str, version: str, latest: str, one_press: bool) -> zlo.client.cli_update.CliAgentStatus {
+    zlo.client.cli_update.CliAgentStatus {
+        agent: name_of(id), label: label.clone(), installed: true
+        version: .Some(version.clone()), latest: .Some(latest.clone()), state: .Known(if version == latest { .Current } else { .Behind }), can_update: one_press
+        manual_reason: if one_press { .None } else { .Some("It came with an app; that app updates it.") }, running_threads: 0
+    }
+}
+
+/// This computer's download, Studio behind, and coding agents behind on both.
+fn update_all(mut s: zlo.State, name: str) {
+    base(mut s)
+    s.page = if name == "update-all-settings" || name.starts_with("updates-") { .Settings } else { .Mission }
+    let pending = zlo.updates.Pending { behind: 7, from: .Some("68d1df2e7c0ffee0000000000000000000000000"), to: "a4f19b3d2e0000000000000000000000000000000" }
+    zlo.updates.set_row(mut s, zlo.peers.THIS, .Downloaded(pending.clone()))
+    zlo.updates.set_row(mut s, STUDIO, .Behind(zlo.updates.Pending { behind: 3, ..pending.clone() }))
+    let mine: Vec<zlo.client.cli_update.CliAgentStatus> = [agent("claude_code", "Claude Code", "2.1.344", "2.1.346", true), agent("codex", "Codex", "0.177.4", "0.177.4", true), agent("antigravity", "Antigravity", "1.5.28", "1.5.30", true)]
+    let there: Vec<zlo.client.cli_update.CliAgentStatus> = [agent("codex", "Codex", "0.176.0", "0.177.4", true)]
+    if name == "update-all-dialog-skipped" || name == "update-all-settings" {
+        zlo.updates.set_row(mut s, MINI, .NotSetUp { can_enable: true })
+        there.push(agent("claude_code", "Claude Code", "2.1.300", "2.1.346", false))
+    }
+    if name == "update-all-settings" {
+        mine[2].update = .Some(zlo.client.cli_update.CliUpdateRun { id: "run-1", phase: .Known(.Queued), started_at: zlo.client.Stamp { ms: NOW }, message: "Waiting for 1 running thread on Antigravity to finish" })
+    }
+    s.computers.all.clis.insert(zlo.peers.THIS.clone(), .Known(zlo.client.cli_update.CliUpdatesView { agents: mine }))
+    s.computers.all.clis.insert(STUDIO.clone(), .Known(zlo.client.cli_update.CliUpdatesView { agents: there }))
+    let busy = std.json.decode<zlo.client.inbox.InboxRow>("{\"thread_id\":\"w\",\"title\":\"Fix the flaky integration test\",\"profile_id\":\"default\",\"state\":\"working\",\"status\":\"working\",\"last_activity_at\":$NOW}") catch { _ => return }
+    s.inbox.rows = [busy]
+    s.computers.all.confirming = name.starts_with("update-all-dialog")
+    s.computers.all.skipped_open = name == "update-all-dialog-skipped"
+    if name == "update-all-outcome" { s.computers.all.outcome = .Some(zlo.computers.everything.Outcome { this_mac: true, computers: 1, clis: 3 }) }
+    if !name.starts_with("updates-") { return }
+    s.now_ns = 600_000_000_000
+    let run = zlo.computers.everything.Run { generation: 1 }
+    for r in zlo.computers.everything.plan_of(s).updating() { run.machines.push(zlo.computers.everything.new_machine(r, s.now_ns - 70_000_000_000)) }
+    run.machines[0].clis_updated = 1
+    if name == "updates-held" {
+        run.machines[0].status = .Failed
+        run.machines[0].failures = ["ZLO: the checkout there has local changes"]
+        run.machines[1].status = .Waiting
+        run.phase = .Held { task: .Install { commit: pending.to.clone() } }
+    } else { run.machines[0].status = .Done; run.machines[0].zlo_updated = true }
+    s.computers.all.run = .Some(run)
 }

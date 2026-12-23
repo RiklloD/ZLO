@@ -5,12 +5,15 @@ namespace zlo.computers.add_view
 
 pub const NOTHING_FOUND: str = "Nothing found yet: on the other computer, install ZLO, sign in to Tailscale with this same account, and turn on Tailscale access (setup offers it, or Settings → Computers)."
 
-pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+priv const WAYS: [str; 2] = ["Link or code", "SSH"]
+
+/// `under`: what the card lies on.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, under: ui.Color) {
     let l = s.l
     let x = s.computers.pair
-    let on = zlo.pages.block_fill(l.p)
+    let on = l.p.wash(under, 0.045, 0.045)
     let ready = zlo.computers.map.next_step(s).usable()
-    zlo.pages.rows(mut v, l, "add-computer") { mut v =>
+    v.col("add-computer", ui.Box { style: v.style(ui.Style { bg: .Some(on), radius: 12.0, corners: .Squircle, clip_children: true }), w: .Fill, h: .Hug }) { mut v =>
         v.col("found", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.row("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 6.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "On your tailnet", l.xs().semibold()) }
             let found = zlo.computers.pairing.found_unsaved(s)
@@ -57,7 +60,7 @@ fn by_hand(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
     let x = s.computers.pair
     let busy = !x.busy.is_empty()
     v.col("by-hand", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0 } }) { mut v =>
-        zlo.pages.segments(mut v, l, "via", ["Link or code", "SSH"], if x.via is .Link { 0 } else { 1 }, false, { ix => .Computers(.Pair(.Tab { via: if ix == 0 { .Link } else { .Ssh } })) }, .Some(on))
+        zlo.kit.plain.segments(mut v, l, "via", WAYS, .Some(if x.via is .Link { 0 } else { 1 }), zlo.kit.plain.tabs_width(l, WAYS), { ix => .Computers(.Pair(.Tab { via: if ix == 0 { .Link } else { .Ssh } })) })
         if x.via is .Link {
             let name = if x.target is .Some(t) { "Pairing code for ${t.1}" } else { "Pairing link or code" }
             v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -92,7 +95,7 @@ pub fn first(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 /// The card and why the last pairing did not work: what the welcome shows too.
 pub fn with_error(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("add", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        card(s, mut v)
+        card(s, mut v, s.l.p.surface)
         if !s.computers.pair.error.is_empty() { zlo.kit.para(mut v, s.l, "why", s.computers.pair.error, s.l.xs().tint(s.l.p.danger)) }
     }
 }

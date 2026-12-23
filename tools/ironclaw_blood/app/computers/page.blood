@@ -34,7 +34,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
             }
         }
         zlo.pages.group(mut v, l, "Add a computer", "Another computer running ZLO. Over Tailscale the connection stays private and encrypted end to end.")
-        zlo.computers.add_view.card(s, mut v)
+        zlo.computers.add_view.card(s, mut v, l.p.bg)
         if connected {
             zlo.pages.group(mut v, l, zlo.computers.links_view.HEADING, "Clouds, and computers linked by code, that agents on ${zlo.computers.focus.label(s)} hand work to.")
             zlo.computers.links_view.draw(s, mut v)

@@ -13,8 +13,9 @@
 /// | `syncing` | settings sync, the main computer |
 /// | `linked` | agent links of the computer in use, clouds, what they run and cost |
 /// | `moving` | a conversation sent to another computer |
+/// | `fleet`, `everything` | every computer's updates: finding it again, "Update all" with the coding agents |
 /// | `roles`, `qr` | words and QR codes |
-/// | `page`, `map`, `cards`, `pair_view`, `add_view`, `links_view`, `notice` | what is drawn |
+/// | `page`, `map`, `cards`, `pair_view`, `add_view`, `links_view`, `all_view`, `notice` | what is drawn |
 ///
 /// Other areas: `peers.lines(s)` for every connected computer with its client and the number of
 /// that connection, `state_of`, `focus.go`, `focus.go_to_thread`, `focus.open_linked`,
@@ -77,6 +78,7 @@ pub struct Part {
     pub sync: zlo.computers.syncing.Part = zlo.computers.syncing.Part {}
     pub linked: zlo.computers.linked.Part = zlo.computers.linked.Part {}
     pub moving: zlo.computers.moving.Part = zlo.computers.moving.Part {}
+    pub all: zlo.computers.everything.Part = zlo.computers.everything.Part {}
     /// What was just copied, whose button says so for a moment.
     pub copied: str = ""
 
@@ -94,6 +96,7 @@ pub enum Msg {
     Sync(zlo.computers.syncing.Msg)
     Linked(zlo.computers.linked.Msg)
     Moving(zlo.computers.moving.Msg)
+    All(zlo.computers.everything.Msg)
     /// The loop looked for this computer's own engine.
     FoundHere { generation: u64, got: Result<zlo.client.Client, zlo.client.Failure> }
     Saved { why: str }
@@ -121,6 +124,7 @@ pub enum Job {
     Sync(zlo.computers.syncing.Job)
     Linked(zlo.computers.linked.Job)
     Moving(zlo.computers.moving.Job)
+    All(zlo.computers.everything.Job)
     /// Writes the list; then the old `gateway.json` goes when its computer is in it.
     Save { path: str, registry: zlo.client.environments.Registry, drop_legacy: str }
     Migrate { legacy: zlo.client.environments.LegacyGateway, tokens: zlo.client.keychain.Keychain }
@@ -497,6 +501,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Sync(m) => zlo.computers.syncing.on(mut s, move m)
         .Linked(m) => zlo.computers.linked.on(mut s, move m)
         .Moving(m) => zlo.computers.moving.on(mut s, move m)
+        .All(m) => zlo.computers.everything.on(mut s, move m)
         .FoundHere { generation, got } => if s.computers.trying is .Some(t) && t.generation == generation { zlo.computers.focus.found_here(mut s, generation, move got) } else { zlo.computers.peers.found_here(mut s, generation, move got) }
         .Saved { why } => {
             s.computers.saving = false
@@ -550,6 +555,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Sync(j) => zlo.computers.syncing.run(move j, msgs, wake, cancel)
         .Linked(j) => zlo.computers.linked.run(move j, msgs, wake)
         .Moving(j) => zlo.computers.moving.run(move j, msgs, wake)
+        .All(j) => zlo.computers.everything.run(move j, msgs, wake, cancel)
         .Save { path, registry, drop_legacy } => {
             let why: str = try { zlo.client.environments.save_registry(path, registry)?; "" } catch { zlo.client.Failure { message, .. } => message }
             if why.is_empty() && !drop_legacy.is_empty() { let _ = try std.sys.Fs.remove(drop_legacy) }

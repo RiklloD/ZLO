@@ -188,5 +188,5 @@ pub fn closed_composer(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, thr
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(f) = s.computers.moving.failed else { return }
     let words = if f.title.is_empty() { f.why.clone() } else { "“${f.title}”: ${f.why}" }
-    zlo.computers.notice.draw(s, mut v, "thread-move-failed", "Not sent to ${f.to_label}", words, .Some(("Try again", .Computers(.Moving(.Retry)), .Computers(.Moving(.Dismiss)))))
+    zlo.computers.notice.draw(s, mut v, "thread-move-failed", "Not sent to ${f.to_label}", words, .Some(("Try again", .Computers(.Moving(.Retry)))), zlo.kit.glyphs.MONITOR, .Some(.Computers(.Moving(.Dismiss))))
 }

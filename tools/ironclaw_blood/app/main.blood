@@ -73,6 +73,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.places = zlo.places.read()
     zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
     zlo.computers.started(mut s)
+    // The run that restarted this app, if one did, says how it ended.
+    s.computers.all.kept = zlo.computers.everything.read_kept(s.computers.config, std.sys.Clock.wall().ns / 1_000_000)
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
