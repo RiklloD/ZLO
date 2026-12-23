@@ -71,6 +71,21 @@ pub(super) async fn briefing(
     }
 }
 
+/// Beside the questions, where the person's message is read against them.
+const ANSWERED: &str = "Before anything else, see if their message settles a question above, even \
+     in passing (\"make it blue\"): that is its answer, for `mission_tell` to the project that \
+     asked.\n";
+
+/// `text` with an end to it.
+fn stop(text: &str) -> String {
+    let dot = if text.ends_with(['.', '!', '?', '…']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{text}{dot}")
+}
+
 /// What one page is made from.
 #[derive(Clone, Copy)]
 pub(super) struct Page<'a> {
@@ -110,6 +125,8 @@ type Row = (Millis, String);
 #[derive(Default)]
 struct Parts {
     waits: Vec<Row>,
+    /// One of them is an agent's question.
+    asks: bool,
     broke: Vec<Row>,
     finished: Vec<Row>,
     working: Vec<Row>,
@@ -164,7 +181,11 @@ impl Page<'_> {
             && parts.broke.is_empty()
             && parts.finished.is_empty()
             && parts.working.is_empty();
+        let asked = parts.asks && !self.unattended;
         section(&mut out, "WAITS FOR THE PERSON, longest first", parts.waits);
+        if asked {
+            out.push_str(ANSWERED);
+        }
         section(&mut out, "BROKE, newest first", parts.broke);
         section(
             &mut out,
@@ -267,6 +288,7 @@ impl Page<'_> {
             let map = &state.map;
             for item in map.attention.iter().filter(|a| self.shows(&a.profile_id)) {
                 let name = name_of(map, &item.profile_id);
+                parts.asks |= item.kind == AttentionKind::Question;
                 if is_gate(item.kind) {
                     parts
                         .waits
@@ -364,7 +386,7 @@ impl Page<'_> {
                     format!("{}{pick}", line(&c.label, 40))
                 })
                 .collect();
-            text.push_str(&format!(" Choices: {}.", choices.join(", ")));
+            text.push_str(&stop(&format!(" Choices: {}", choices.join(", "))));
         }
         text
     }
@@ -478,7 +500,7 @@ impl Page<'_> {
             if let Some(purpose) = &seat.purpose {
                 text.push_str(&format!(": {}", line(purpose, chars.min(120))));
             }
-            text.push('.');
+            text = stop(&text);
             if several {
                 let everywhere = self
                     .computers

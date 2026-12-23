@@ -42,6 +42,7 @@ pub(super) fn line(text: &str, max: usize) -> String {
     let mut count = 0;
     for word in text.split_whitespace() {
         let word: String = word
+            .replace("**", "")
             .chars()
             .filter(|c| !c.is_control())
             .map(|c| match c {
@@ -50,6 +51,9 @@ pub(super) fn line(text: &str, max: usize) -> String {
                 other => other,
             })
             .collect();
+        if word.is_empty() {
+            continue;
+        }
         let long = word.chars().count();
         if count > 0 && count + 1 + long > max {
             out.push('…');

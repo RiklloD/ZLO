@@ -951,10 +951,13 @@ async fn something_new_gets_a_profile_of_its_own() {
         .update_profile(&owner, &default, &usual)
         .await
         .unwrap();
+    // Without one it would get its folder in the home of whoever tests.
+    let folder = here._dir.path().to_str().unwrap();
     let area = |name: &str| {
         json!({
             "new_profile": {
                 "name": name,
+                "folder": folder,
                 "about": "The club's spring party in April:\nhalls, food and guests",
                 "soul": "You plan the club's spring party. About 60 people come."
             },
@@ -988,6 +991,7 @@ async fn something_new_gets_a_profile_of_its_own() {
             display_name: "Spring Fête".into(),
             about: Some("The club's spring party in April: halls, food and guests".into()),
             soul: "You plan the club's spring party. About 60 people come.".into(),
+            working_folder: Some(folder.into()),
             ..usual
         }
     );
@@ -1146,6 +1150,7 @@ async fn the_persons_words_answer_what_a_project_asked() {
     let state = here.briefing(false).await;
     assert!(state.contains("Which photo goes on it?"), "{state}");
     assert!(state.contains("Choices: The market at noon, The seedlings."));
+    assert!(state.contains("settles a question above"), "{state}");
 
     for (words, answer) in [
         ("the seedlings.", "The seedlings"),
