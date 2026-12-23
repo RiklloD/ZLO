@@ -55,7 +55,7 @@ fn holds(outer: str, path: str) -> bool { path == outer || path.starts_with(if o
 pub fn pending(p: Part) -> bool { if p.applied is .Some(n) { n != p.revision } else { false } }
 
 /// The text an engine reads its folders from, one hexadecimal bookmark a line; none without any.
-fn framed(lines: [str]) -> Option<str> {
+priv fn framed(lines: [str]) -> Option<str> {
     if lines.is_empty() { return .None }
     let out = "zlo-folder-grants 1 ${lines.len()}\n"
     for l in lines { out.push("$l\n") }
@@ -153,8 +153,9 @@ fn forget(mut s: zlo.State, path: str) -> Result<bool, str> needs { zlo.host.Mac
 }
 
 /// For whoever starts the engine, on the window's thread: what goes to its standard input, which gives it the
-/// folders. They are capabilities: never write them to a log.
-pub fn handoff(mut s: zlo.State) -> Option<str> needs { zlo.host.Mac, std.sys.Fs } {
+/// folders. They are capabilities: never write them to a log. This app starts no engine yet; `blood/app-welcome`
+/// does, and makes this public there.
+priv fn handoff(mut s: zlo.State) -> Option<str> needs { zlo.host.Mac, std.sys.Fs } {
     open_all(mut s)
     s.mac.folders.applied = .Some(s.mac.folders.revision)
     let lines: Vec<str> = []

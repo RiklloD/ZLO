@@ -71,7 +71,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
         if open.maximized { s.acts.push(.ToggleMaximise) }
     }
     // A window is see-through from its first moment or not at all.
-    if scene.is_empty() && snap.is_empty() { s.mac.glass = .Some(std.os.macos() && s.prefs.translucent); s.l = s.look_now() }
+    if scene.is_empty() && snap.is_empty() { s.mac.glass = .Some(std.os.macos() && s.prefs.translucent); s.mac.page.available = std.os.macos(); s.l = s.look_now() }
     if snap.is_empty() { let _ = s.follow_system(zlo.host.facts(0)) }
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""

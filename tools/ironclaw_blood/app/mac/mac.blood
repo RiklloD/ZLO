@@ -1,5 +1,5 @@
 /// What only macOS has: computer use's two permissions, the window the desktop shows through, folders given one
-/// at a time (`folders`), SnapShots (`snaps`), and the `zlo` command from the app bundle (`command`). The calls themselves are `zlo.host.Mac`, on the window's own thread.
+/// at a time (`folders`), SnapShots (`snaps`), a web page in the window (`page`), and the `zlo` command from the app bundle (`command`). The calls themselves are `zlo.host.Mac`, on the window's own thread.
 namespace zlo.mac
 
 pub struct Part {
@@ -10,6 +10,7 @@ pub struct Part {
     pub lacks: u64 = 0
     pub folders: zlo.mac.folders.Part = zlo.mac.folders.Part {}
     pub snaps: zlo.mac.snaps.Part = zlo.mac.snaps.Part {}
+    pub page: zlo.mac.page.Part = zlo.mac.page.Part {}
 }
 
 pub enum Msg {
@@ -29,6 +30,7 @@ pub enum Act {
     SeeThrough
     Folders(zlo.mac.folders.Act)
     Snaps(zlo.mac.snaps.Act)
+    Page(zlo.mac.page.Act)
 }
 
 pub enum Job {
@@ -70,6 +72,7 @@ pub fn heard(mut s: zlo.State, what: str, rest: str) {
         "snap-now" => zlo.mac.snaps.on(mut s, .Take)
         "snap" => zlo.mac.snaps.on(mut s, .Taken { at: rest.clone() })
         "snap-failed" => zlo.mac.snaps.on(mut s, .Read { got: .Err(rest.clone()) })
+        "page" => s.acts.push(.Mac(.Page(.Read)))
         _ => {}
     }
 }
@@ -91,6 +94,7 @@ pub fn act(mut s: zlo.State, host: u64, move a: Act) -> bool needs { zlo.host.Ma
         .SeeThrough => { let _ = zlo.host.Mac.see_through(host); true }
         .Folders(a) => { zlo.mac.folders.act(mut s, host, move a); true }
         .Snaps(a) => { zlo.mac.snaps.act(mut s, move a); true }
+        .Page(a) => { zlo.mac.page.act(mut s, host, move a); true }
     }
 }
 

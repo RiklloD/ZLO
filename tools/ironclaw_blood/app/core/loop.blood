@@ -96,6 +96,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             rest(mut r, mut s)
             settle(mut r, mut s)
             garden(mut r, mut s)
+            if s.mac.page.available { web(mut r, mut s) }
             place(mut r, mut s)
             // Asked for outside a message (a field that was just laid out): one carries it.
             if s.focus is .Some(_) { let _ = r.send(mut s, 0, .Wake, { mut s, move msg, mut c => step(mut s, move msg, mut c) }) }
@@ -344,6 +345,20 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     // The runner sleeps after it has drawn: what this step asks for is drawn at once, and the step after it.
     if laid_out(mut s, mut lw.session.scene) { lw.session.invalidate(); r.wake_now() }
+}
+
+/// Lays the desk's web page where the picture has room for it.
+fn web(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Mac } {
+    let host = r.window_handle(0)
+    if host == 0 { return }
+    let box: Option<ui.Rect> = .None
+    if s.mission.desk.browser.page is .Some(_) {
+        let .Some(ix) = r.find_slot(0) else { return }
+        let .Some(lw) = r.take_slot(ix) else { return }
+        defer r.restore_slot(ix, move lw)
+        if zlo.kit.find_described(lw.session.scene, zlo.mac.page.NAME) is .Some(id) { box = lw.session.scene.rect_of(id) }
+    }
+    zlo.mac.page.lay(mut s, host, box)
 }
 
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
