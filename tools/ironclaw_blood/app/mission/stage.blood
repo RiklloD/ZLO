@@ -319,8 +319,9 @@ fn frame(mut s: zlo.State) -> bool {
     changed || moving || s.mission.rig.scene.block != s.mission.picture.block
 }
 
-/// The Rune app's title bar stands this much taller than its garden reckons with, so its stage ends sooner.
-const SHORT: f32 = 4.0
+/// On macOS the Rune app's title bar stands this much taller than its garden reckons with, so its stage ends
+/// sooner there. On Linux, where the app draws the bar itself, the two agree.
+const SHORT: f32 = if std.os.macos() { 4.0 } else { 0.0 }
 
 fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let p = s.l.p
