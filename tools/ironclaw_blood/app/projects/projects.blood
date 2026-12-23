@@ -63,7 +63,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             match move got {
                 // Emptied only now that the gateway has it, so a failure keeps the words.
                 .Ok(r) => {
-                    s.projects.items.insert(0, r.project.clone()) catch { std.NotFound { .. } => {} }
+                    let all: Vec<zlo.client.pages.RebornProjectInfo> = [r.project.clone()]
+                    for x in s.projects.items { all.push(x.clone()) }
+                    s.projects.items = all
                     s.projects.error = ""
                     s.projects.name = ""
                     s.projects.about.clear()

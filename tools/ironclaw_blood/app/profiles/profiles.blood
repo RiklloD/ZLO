@@ -4,7 +4,7 @@
 /// a profile only hides or enables some of them. Every field but the id, name and SOUL.md picks
 /// from what the engine has (`menus.blood`); edits are kept from being lost in `unsaved.blood`.
 ///
-/// Other areas open the editor with `edit` and `new_profile`.
+/// Other areas open the editor with `Msg.Edit` and `Msg.New`, and show the page.
 namespace zlo.profiles
 
 /// What the engine offers each picker, read with the page.
@@ -74,6 +74,8 @@ pub enum Msg {
     Skills(Result<Vec<(str, str)>, zlo.client.Failure>)
     Mcp(Result<Vec<(str, str)>, zlo.client.Failure>)
     Open { id: str }
+    /// From elsewhere (a planet's Settings): opens once the list is read.
+    Edit { id: str }
     New
     /// Out of the editor, to the list.
     Back
@@ -210,12 +212,12 @@ fn close_menu(mut s: zlo.State) { if s.over.pop is .Some(p) && p.what is .Profil
 
 /// Opens the editor on `id` (a planet's Settings in Mission Control), as soon as its settings are
 /// known.
-pub fn edit(mut s: zlo.State, id: str) {
+fn edit(mut s: zlo.State, id: str) {
     if s.profiles.has(id) { leave(mut s, .Profile { id: id.clone() }) } else { s.profiles.wanted = .Some(id.clone()) }
 }
 
 /// Opens the editor on a blank profile.
-pub fn new_profile(mut s: zlo.State) { leave(mut s, .New) }
+fn new_profile(mut s: zlo.State) { leave(mut s, .New) }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
@@ -233,6 +235,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Skills(got) => match move got { .Ok(list) => { s.profiles.catalog.skills = list; fit_menu(mut s) }, .Err(f) => s.profiles.error = "Skills: ${f.message}" }
         .Mcp(got) => match move got { .Ok(list) => { s.profiles.catalog.mcp = list; fit_menu(mut s) }, .Err(f) => s.profiles.error = "MCP servers: ${f.message}" }
         .Open { id } => select(mut s, .Some(id))
+        .Edit { id } => edit(mut s, id)
         .New => new_profile(mut s)
         .Back => { save_section(mut s); leave(mut s, .List) }
         .Thread { id } => s.run("", .Profiles(.Thread { id }))
@@ -400,7 +403,11 @@ fn saved(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileInfo, zlo.
     zlo.inbox.profile_saved(mut s, info)
     let known = false
     for i in 0..s.profiles.items.len() { if s.profiles.items[i].profile_id == info.profile_id { s.profiles.items[i] = info.clone(); known = true } }
-    if !known { s.profiles.items.insert(0, info.clone()) catch { std.NotFound { .. } => {} } }
+    if !known {
+        let all: Vec<zlo.client.profile.ProfileInfo> = [info.clone()]
+        for x in s.profiles.items { all.push(x.clone()) }
+        s.profiles.items = all
+    }
     s.profiles.error = ""
     // Written while it was being saved: that stays, unsaved.
     if s.profiles.selected.is_some() && s.profiles.settings(s.profiles.base) != sent.form {

@@ -175,7 +175,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             }
         }
         .ToggleTool { id } => {
-            if s.operator.inspector.tool is .Some(t) && t.id == id { s.operator.inspector.tool = .None; return }
+            let open = if s.operator.inspector.tool is .Some(t) { t.id == id } else { false }
+            if open { s.operator.inspector.tool = .None; return }
             s.operator.inspector.tool = .Some(Tool { id: id.clone(), detail: .Reading })
             let (thread, run) = (s.operator.inspector.thread.clone(), s.operator.inspector.run.clone())
             ask(mut s, "inspector-tool", .Tool { thread, run, id })
