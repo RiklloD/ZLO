@@ -7,7 +7,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, shot: Option<Shot>) -> u8
     needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, std.sys.Process } fails { std.os.Errno } {
-    let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
+    let r = if shot is .Some(k) { ui.app.Runner.open_headless<u8, zlo.Msg>(if k.retina { .Retina2x } else { .Scale1x }) } else { ui.app.Runner.open<u8, zlo.Msg>() }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
     let inbox = std.sync.Channel.new<zlo.Msg>(0)
@@ -120,7 +120,7 @@ fn step(mut s: zlo.State, move msg: zlo.Msg, mut c: ui.Cmds<zlo.Msg>) {
 }
 
 /// A picture to take once the window has settled, or when the steps of a `driven` app are through.
-pub struct Shot { pub path: str, pub turns: u64 = 30, pub driven: bool = false, pub steps: Vec<zlo.drive.Step> = [] }
+pub struct Shot { pub path: str, pub turns: u64 = 30, pub retina: bool = false, pub driven: bool = false, pub steps: Vec<zlo.drive.Step> = [] }
 
 fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {

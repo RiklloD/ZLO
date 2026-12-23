@@ -1,10 +1,14 @@
 #!/bin/bash
 # dev/snap SCENE [WxH] [extra args]: a picture of one scene, made off-screen with made-up data.
 # Writes build/snaps/SCENE.png, and beside the Rune app's picture of the same scene when there is
-# one ($ZLO_REF/rune, by default ~/.cache/zlo-ref/rune): build/snaps/SCENE.both.png, Rune on the left.
+# one ($ZLO_REF/rune, by default ~/.cache/zlo-ref/rune,
+# on macOS ~/.cache/zlo-blood-mac/ref/rune): build/snaps/SCENE.both.png, Rune on the left.
 set -u; cd "$(dirname "$0")/.."
-scene=$1; size=${2:-1440x900}; out=build/snaps/$scene.png; ref=${ZLO_REF:-$HOME/.cache/zlo-ref}/rune/$scene.png
+cache=$HOME/.cache/zlo-ref; [ "$(uname)" = Darwin ] && cache=$HOME/.cache/zlo-blood-mac/ref
+scene=$1; size=${2:-1440x900}; out=build/snaps/$scene.png; ref=${ZLO_REF:-$cache}/rune/$scene.png
 mkdir -p build/snaps
+# The Rune app's pictures have two pixels a point on macOS, as its screens do.
+[ "$(uname)" = Darwin ] && set -- "$scene" "$size" --retina "${@:3}"
 icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json; [ -e "$icd" ] && export VK_ICD_FILENAMES=$icd
 # `timeout` is not part of macOS; perl's alarm outlives the exec on both.
 perl -e 'alarm shift; exec @ARGV' 60 ./build/zlo --scene "$scene" --snap "$out" --size "$size" "${@:3}" || { echo "$scene failed ($?)"; exit 1; }

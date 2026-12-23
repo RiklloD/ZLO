@@ -125,6 +125,19 @@ int main(void) {
                                          timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
       CHECK(up ? "and its release" : "a right press", heard(host, up ? 5 : 4, 1u << 16 | 2, 500 * 16));
     }
+    // AppKit gives a left press to no window that is not shown, so the view gets it from here.
+    NSEvent *(^left)(NSEventType, NSEventModifierFlags) = ^(NSEventType type, NSEventModifierFlags held) {
+      return [NSEvent mouseEventWithType:type location:NSMakePoint(400, 200) modifierFlags:held timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    };
+    NSView *picture = [win.contentView hitTest:NSMakePoint(400, 200)];
+    [picture mouseDown:left(NSEventTypeLeftMouseDown, NSEventModifierFlagControl)];
+    CHECK("Control and a click are a right press", heard(host, 4, 1u << 16, 400 * 16));
+    [NSApp postEvent:left(NSEventTypeLeftMouseUp, 0) atStart:NO];
+    CHECK("and its release", heard(host, 5, 1u << 16, 400 * 16));
+    [picture mouseDown:left(NSEventTypeLeftMouseDown, NSEventModifierFlagShift)];
+    CHECK("a plain press is the left button's", heard(host, 4, 2, 400 * 16));
+    [NSApp postEvent:left(NSEventTypeLeftMouseUp, 0) atStart:NO];
+    CHECK("and so is its release", heard(host, 5, 0, 400 * 16));
     NSView *under = [win.contentView hitTest:NSMakePoint(500, 690)];
     CHECK("the app's title bar is the app's", under && !under.mouseDownCanMoveWindow);
 

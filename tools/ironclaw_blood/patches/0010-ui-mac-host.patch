@@ -1,8 +1,91 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index c369f91..e26dc28 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -2439,7 +2439,7 @@ static bool txb_ensure_raster_scratch(UiMetal *m, uint32_t gw, uint32_t gh) {
+     if (nw == 0 || nh == 0) return false;
+     uint8_t *buf = malloc((size_t)nw * (size_t)nh);
+     if (!buf) return false;
+-    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, m->txb_gray_space, (CGBitmapInfo)kCGImageAlphaNone);
++    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, m->txb_gray_space, (CGBitmapInfo)kCGImageAlphaOnly);
+     if (!ctx) { free(buf); return false; }
+     if (m->txb_raster_ctx) CGContextRelease(m->txb_raster_ctx);
+     free(m->txb_raster_buf);
+@@ -2469,13 +2469,33 @@ static inline uint64_t glyph_raster_budget_ns(const UiMetal *m) {
+     return GLYPH_RASTER_BUDGET_NS;
+ }
+ 
++// macOS's own text is a little stronger than its outlines: CoreGraphics grows them by a radius that
++// depends on the ink's luminance, in quarters, and on the size, up to 0.3 of a pixel. Without that
++// small text looks thin beside every other app's. This is the quarter to draw `col` with; those that
++// reach the cap at this size share one raster. 5 stands for no growth, where the person turned it off.
++static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
++    static int allowed = -1;
++    if (allowed < 0) {
++        Boolean there = false;
++        CFIndex level = CFPreferencesGetAppIntegerValue(CFSTR("AppleFontSmoothing"), kCFPreferencesCurrentApplication, &there);
++        allowed = !there || level != 0;
++    }
++    if (!allowed) return 5u;
++    float alpha = fmaxf((float)col[3], 1e-4f);
++    float y = (0.2126f * (float)col[0] + 0.7152f * (float)col[1] + 0.0722f * (float)col[2]) / alpha;
++    float quarter = roundf(fminf(fmaxf(y, 0.0f), 1.0f) * 4.0f);
++    float ppem = fmaxf((float)CTFontGetSize(font) * scale, 1.0f);
++    float cap = ceilf((0.3f / ppem - 0.0058f) / 0.01f * 4.0f);
++    return (uint8_t)fminf(quarter, fmaxf(cap, 0.0f));
++}
++
+ static const AtlasEntry *atlas_lookup_or_raster(
+-    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin
++    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, uint8_t weight
+ ) {
+     if (!m->atlas_tex) return NULL;
+     if (font_id == 0u) return glyph_fallback(m);
+-    // Exact collision-free 50-bit key: monotonic font_id (32) | CGGlyph (16) | subpixel bin (2).
+-    uint64_t key = ((uint64_t)font_id << 18) | ((uint64_t)glyph << 2) | (uint64_t)(subbin & 3u);
++    // Exact collision-free 53-bit key: monotonic font_id (32) | CGGlyph (16) | ink weight (3) | subpixel bin (2).
++    uint64_t key = ((uint64_t)font_id << 21) | ((uint64_t)glyph << 5) | ((uint64_t)(weight & 7u) << 2) | (uint64_t)(subbin & 3u);
+     uint64_t h = key;
+     h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
+     h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
+@@ -2558,10 +2578,13 @@ static inline uint64_t glyph_raster_budget_ns(const UiMetal *m) {
+     CGContextSaveGState(ctx);
+     CGContextSetAllowsAntialiasing(ctx, true);
+     CGContextSetShouldAntialias(ctx, true);
+-    CGContextSetAllowsFontSmoothing(ctx, false);
++    CGContextSetAllowsFontSmoothing(ctx, weight <= 4u);
++    CGContextSetShouldSmoothFonts(ctx, weight <= 4u);
+     CGContextSetShouldSubpixelPositionFonts(ctx, true);
+     CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+-    CGContextSetGrayFillColor(ctx, 1.0, 1.0);
++    // The bitmap holds coverage alone; the ink's grey only tells CoreGraphics how much to grow.
++    static const CGFloat GREYS[5] = { 0.0, 0.537, 0.735, 0.880, 1.0 }; // luminance 0, 1/4 .. 1, encoded
++    CGContextSetGrayFillColor(ctx, weight <= 4u ? GREYS[weight] : 1.0, 1.0);
+     // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
+     // gh rows so packed rows match the old per-glyph context bit-for-bit.
+     CGContextTranslateCTM(ctx, 0.0, (CGFloat)(m->txb_raster_h - (uint32_t)gh));
+@@ -2696,7 +2719,7 @@ static bool emit_glyph_inst(
+         subbin = 0;
+         floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
+     }
+-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin);
++    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, ink_weight(rf, m->scale, col));
+     if (!e || e->w == 0 || e->h == 0) return true;
+ 
+     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
 diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
-index d01d51e..6ee6777 100644
+index d01d51e..64f6a53 100644
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -1322,6 +1322,7 @@ static void apply_overlay_cursor_rects(NSView *view, uint64_t handle) {
+@@ -101,6 +101,7 @@ static OSType mac_next_hotkey_signature(void) {
+     bool               no_key;
+     bool               ignores_mouse;
+     bool               activating;
++    bool               control_press; // the left press under way was made with Control: it is the right button's
+     bool               tabbed;
+     int32_t            launch_prev_pid;
+     bool               changing_policy;
+@@ -1322,6 +1323,7 @@ static void apply_overlay_cursor_rects(NSView *view, uint64_t handle) {
  
  @implementation UiOverlayMetalView
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
@@ -10,8 +93,23 @@ index d01d51e..6ee6777 100644
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
  - (NSView *)hitTest:(NSPoint)point {
-@@ -1364,6 +1365,9 @@ @interface UiMetalView : NSView <NSTextInputClient> {
+@@ -1362,8 +1364,24 @@ @interface UiMetalView : NSView <NSTextInputClient> {
  
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
++// Control and a click are the right button on a Mac: the press and its release both say so.
++static uint32_t left_press_mods(MacShell *s, NSEventModifierFlags flags) {
++    s->control_press = (flags & NSEventModifierFlagControl) != 0;
++    uint32_t m = translate_mods(flags);
++    return s->control_press ? (m & ~8u) | (1u << 16) : m;
++}
++static uint32_t left_release_mods(MacShell *s, NSEventModifierFlags flags) {
++    uint32_t m = translate_mods(flags);
++    if (s->control_press) m = (m & ~8u) | (1u << 16);
++    s->control_press = false;
++    return m;
++}
++
  @implementation UiMetalView
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 +// Under the transparent title bar lie the app's own controls: only what the app says moves the
@@ -20,7 +118,16 @@ index d01d51e..6ee6777 100644
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
  - (BOOL)acceptsFirstResponder { return YES; }
-@@ -1897,6 +1901,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:
+@@ -1395,7 +1413,7 @@ - (void)mouseDown:(NSEvent *)e {
+             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+             inbox_push(s, (HostEvent){
+                 .kind = 4u,
+-                .mods = translate_mods(e.modifierFlags),
++                .mods = left_press_mods(s, e.modifierFlags),
+                 .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                 .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                 .t_ns = shell_now_ns(s),
+@@ -1897,6 +1915,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:
                  woke = inbox_push(s, ev);
              }
          }
@@ -29,7 +136,7 @@ index d01d51e..6ee6777 100644
          if (woke) post_wakeup_event();
      }
      return YES;
-@@ -2961,7 +2967,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -2961,7 +2981,7 @@ static uint64_t blood_ui_poll_impl(
                              if (dst->metal_view && !sibling_drag) {
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
@@ -38,16 +145,34 @@ index d01d51e..6ee6777 100644
                              }
                              // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
                              // RightMouse*) so native resize-edge tracking, titlebar hover, and cursor
-@@ -3037,7 +3043,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -2985,7 +3005,7 @@ static uint64_t blood_ui_poll_impl(
+                             // forwarding to AppKit so they never leak through to occluded sibling NSViews.
+                             if (dst->metal_view) {
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = left_press_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             NSWindow *win = dst->window;
+                             NSView *mv = dst->metal_view;
+@@ -3012,7 +3032,7 @@ static uint64_t blood_ui_poll_impl(
+                             if (dst->is_panel && !hit_sibling && dst->metal_view) {
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = left_press_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             end_shell_borrow(dst);
+                             dst = NULL;
+@@ -3037,7 +3057,7 @@ static uint64_t blood_ui_poll_impl(
                              // drag that ended somewhere else.
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = left_release_mods(dst, e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
                                      inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
                                  } else {
-@@ -3065,7 +3071,7 @@ static uint64_t blood_ui_poll_impl(
+@@ -3065,7 +3085,7 @@ static uint64_t blood_ui_poll_impl(
                              if (dst->metal_view) {
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
@@ -56,7 +181,7 @@ index d01d51e..6ee6777 100644
                              }
                              bool precise = e.hasPreciseScrollingDeltas;
                              // 640.0 (40 pt * 16) for discrete wheel steps (40 pt per notch at 1/16 pt fixed-point).
-@@ -3078,8 +3084,26 @@ static uint64_t blood_ui_poll_impl(
+@@ -3078,8 +3098,26 @@ static uint64_t blood_ui_poll_impl(
                                  .t_ns = ts,
                              });
                          }

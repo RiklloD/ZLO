@@ -1,5 +1,6 @@
 /// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the app, or with a
 /// scene a picture of one screen made without touching anything outside it.
+/// `--retina` makes the picture at two pixels a point, as the Rune app's are on macOS.
 /// `zlo --drive OUT.png [--size WxH] -- STEP...`: the app off-screen, driven by a script (`zlo.drive`).
 namespace zlo
 
@@ -10,6 +11,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     let (w, h): (f32, f32) = (1280.0, 820.0)
     let turns: u64 = 30
     let drive = false
+    let retina = false
     let steps: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
@@ -17,6 +19,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
         match args[i] {
             "--scene" => { scene = next; i += 1 }
             "--snap" => { snap = next; i += 1 }
+            "--retina" => retina = true
             "--drive" => { snap = next; drive = true; i += 1 }
             "--" => { while i + 1 < args.len() { i += 1; steps.push(args[i].clone()) } }
             "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
@@ -36,10 +39,10 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.window.w = w
     s.window.h = h
-    let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
+    let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns, retina }) }
     if drive && shot is .Some(k) {
         let script = zlo.drive.parse(steps) catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 2 } }
-        shot = .Some(zlo.app.Shot { path: k.path.clone(), driven: true, steps: script })
+        shot = .Some(zlo.app.Shot { path: k.path.clone(), retina, driven: true, steps: script })
     }
     if !scene.is_empty() {
         s.fixture = true
