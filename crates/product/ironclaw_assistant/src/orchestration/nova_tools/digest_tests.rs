@@ -61,6 +61,7 @@ fn computer(profiles: usize, each: usize) -> Computer {
                 map,
                 purposes,
                 load: Some(12),
+                rules: Vec::new(),
             }),
             Sight::Now,
         ),

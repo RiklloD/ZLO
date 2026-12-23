@@ -69,6 +69,7 @@ impl Call<'_> {
         );
         let mut map = map?;
         strip_private(&mut map);
+        let rules = self.engine.store().all_rules(&self.owner()).await?;
         let purposes = profiles?
             .into_iter()
             .filter_map(|p| {
@@ -89,6 +90,7 @@ impl Call<'_> {
                 .ok() // silent-ok: the load is left out when it is slow to read
                 .and_then(|r| r.cpu_usage)
                 .map(|share| (share * 100.0).round().clamp(0.0, 100.0) as u8),
+            rules,
         })
     }
 

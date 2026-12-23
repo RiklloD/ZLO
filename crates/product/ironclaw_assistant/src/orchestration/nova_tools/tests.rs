@@ -1134,11 +1134,7 @@ async fn a_word_that_holds_reaches_every_agent_it_is_meant_for() {
     let told = async |house: &House, id: &str| {
         let thread = house.engine.store().thread(&tid(id)).await.unwrap();
         let thread = thread.unwrap_or_else(|| panic!("no thread {id}"));
-        house
-            .engine
-            .rules_note(&thread)
-            .await
-            .unwrap_or_default()
+        house.engine.rules_note(&thread).await.unwrap_or_default()
     };
     // The thesis runs already, on the other computer.
     let note = told(&there, THESIS).await;
@@ -1169,6 +1165,18 @@ async fn a_word_that_holds_reaches_every_agent_it_is_meant_for() {
         note.contains("French") && !note.contains("German"),
         "{note}"
     );
+
+    // Said on the other one while this one slept: it comes along with the
+    // next look at it.
+    let owner = ProfileOwner::from(&scope());
+    let uni = ProfileId::new("uni").unwrap();
+    let there_store = there.engine.store();
+    let word = "Quote the page numbers.";
+    let kept = there_store.keep_rule(&owner, Some(&uni), word).await;
+    assert!(kept.unwrap());
+    kept::look_around(&here.engine, here.handle.memory()).await;
+    let holds = here.engine.store().rules_in(&owner, &uni).await.unwrap();
+    assert!(holds.iter().any(|r| r.text == word), "{holds:?}");
 
     let refusal = here.run(
         MISSION_KEEP_TOOL,

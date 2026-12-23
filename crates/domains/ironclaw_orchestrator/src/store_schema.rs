@@ -142,7 +142,7 @@ mod tests {
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
         9,
-        "5a2acd21bd2cde5a924425e5b725f9eccd284121fa2627e737a50717a212ac8c",
+        "ffe4dd1cd47eff4d806b5de688f04d2c1a08092bbcb08f2405abcef23cbf14c2",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

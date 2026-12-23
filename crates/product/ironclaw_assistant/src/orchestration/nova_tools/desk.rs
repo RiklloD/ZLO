@@ -20,6 +20,7 @@ use ironclaw_orchestrator::inbox::InboxThread;
 use ironclaw_orchestrator::mission_desk::MissionDesk;
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 use ironclaw_product_contracts::surface::{
@@ -160,6 +161,10 @@ pub(super) struct NovaState {
     /// CPU in use, in percent.
     #[serde(default)]
     pub load: Option<u8>,
+    /// What the person said holds, for the other computer to keep to as
+    /// well ([`super::kept::look_around`]). No page shows it to Nova.
+    #[serde(default)]
+    pub rules: Vec<RuleRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

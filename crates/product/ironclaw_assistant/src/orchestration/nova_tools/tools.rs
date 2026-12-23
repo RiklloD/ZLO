@@ -716,7 +716,10 @@ fn kept<'c>(computers: &'c [Computer], named: &str) -> Result<Kept<'c>, Refusal>
     let mut on: Vec<(&Computer, String)> = Vec::new();
     for (computer, id, _, _) in all.into_iter().filter(|(.., x)| *x == same) {
         // A word for everywhere is listed in every profile.
-        if !on.iter().any(|(_, known)| *known == id) {
+        if !on
+            .iter()
+            .any(|(c, known)| c.at == computer.at && *known == id)
+        {
             on.push((computer, id));
         }
     }

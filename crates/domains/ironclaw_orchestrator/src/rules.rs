@@ -3,24 +3,27 @@
 //! turn there is told, in work that runs already too, until they take it
 //! back.
 
+use ironclaw_host_api::ids::{TenantId, UserId};
 use libsql::Value;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::OrchestratorError;
 use crate::model::{Millis, ProfileId, now_ms};
 use crate::profiles::ProfileOwner;
-use crate::store::{Cols, Result, Store, s};
+use crate::store::{Cols, Result, Store, opt, s};
 
 pub(crate) const RULES_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_rules (
-  rule_id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
+  rule_id TEXT NOT NULL,
   profile_id TEXT NOT NULL,
   text TEXT NOT NULL,
   said_at INTEGER NOT NULL,
-  ended_at INTEGER
+  ended_at INTEGER,
+  PRIMARY KEY (tenant_id, user_id, rule_id)
 );
-CREATE INDEX IF NOT EXISTS orch_rules_of ON orch_rules(tenant_id, user_id, profile_id);
 "#;
 
 /// Characters of one. More is a character, and belongs in the profile's.
@@ -30,13 +33,33 @@ const RULES_MAX: usize = 24;
 /// The `profile_id` of one that holds everywhere.
 const EVERYWHERE: &str = "";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One of them. It holds unless it was taken back after it was said last.
+/// Linked computers show each other theirs, and the later word counts on
+/// both ([`Store::merge_rules`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleRecord {
+    /// Made of what it says and where, so that it is one rule on every
+    /// computer it was said on.
     pub rule_id: String,
     /// `None`: everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<ProfileId>,
     pub text: String,
     pub said_at: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Millis>,
+}
+
+impl RuleRecord {
+    fn holds(&self) -> bool {
+        self.ended_at.is_none_or(|ended| ended < self.said_at)
+    }
+}
+
+fn id_of(profile: Option<&ProfileId>, text: &str) -> String {
+    let place = profile.map_or(EVERYWHERE, ProfileId::as_str);
+    let hash = Sha256::digest(format!("{place}\n{}", text.to_lowercase()));
+    hex::encode(&hash[..16])
 }
 
 fn read_row(r: &libsql::Row) -> Result<RuleRecord> {
@@ -50,6 +73,7 @@ fn read_row(r: &libsql::Row) -> Result<RuleRecord> {
         },
         text: c.text()?,
         said_at: c.int()?,
+        ended_at: c.oint()?,
     })
 }
 
@@ -82,7 +106,8 @@ impl Store {
         }
         let mut same = self.rules(owner).await?;
         same.retain(|r| r.profile_id.as_ref() == profile);
-        if same.iter().any(|r| r.text.eq_ignore_ascii_case(&text)) {
+        let rule_id = id_of(profile, &text);
+        if same.iter().any(|r| r.rule_id == rule_id) {
             return Ok(false);
         }
         if same.len() >= RULES_MAX {
@@ -91,50 +116,113 @@ impl Store {
                 format!("{RULES_MAX} hold there already: drop one first."),
             ));
         }
+        let known = self.all_rules(owner).await?;
+        let before = known.iter().find(|r| r.rule_id == rule_id);
+        let ended_at = before.and_then(|r| r.ended_at);
+        let rule = RuleRecord {
+            rule_id,
+            profile_id: profile.cloned(),
+            text,
+            // Said again within the moment it was taken back, it holds.
+            said_at: now_ms().max(ended_at.map_or(0, |ended| ended + 1)),
+            ended_at,
+        };
+        self.write_rule(owner, &rule).await?;
+        Ok(true)
+    }
+
+    async fn write_rule(&self, owner: &ProfileOwner, rule: &RuleRecord) -> Result<()> {
+        let place = rule.profile_id.as_ref();
         self.exec(
-            "INSERT INTO orch_rules (rule_id, tenant_id, user_id, profile_id, text, said_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO orch_rules \
+             (tenant_id, user_id, rule_id, profile_id, text, said_at, ended_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             vec![
-                s(uuid::Uuid::new_v4().to_string()),
                 s(owner.tenant_id.as_str()),
                 s(owner.user_id.as_str()),
-                s(profile.map_or(EVERYWHERE, ProfileId::as_str)),
-                s(text),
-                Value::Integer(now_ms()),
+                s(&rule.rule_id),
+                s(place.map_or(EVERYWHERE, ProfileId::as_str)),
+                s(&rule.text),
+                Value::Integer(rule.said_at),
+                opt(rule.ended_at),
             ],
         )
         .await?;
-        Ok(true)
+        Ok(())
     }
 
     /// It holds no longer. The row stays.
     pub async fn drop_rule(&self, owner: &ProfileOwner, rule_id: &str) -> Result<bool> {
-        let ended = self
-            .exec(
-                "UPDATE orch_rules SET ended_at = ?4 WHERE rule_id = ?3 \
-                 AND tenant_id = ?1 AND user_id = ?2 AND ended_at IS NULL",
-                vec![
-                    s(owner.tenant_id.as_str()),
-                    s(owner.user_id.as_str()),
-                    s(rule_id),
-                    Value::Integer(now_ms()),
-                ],
-            )
-            .await?;
-        Ok(ended > 0)
+        let holding = self.rules(owner).await?;
+        let Some(mut rule) = holding.into_iter().find(|r| r.rule_id == rule_id) else {
+            return Ok(false);
+        };
+        rule.ended_at = Some(now_ms().max(rule.said_at));
+        self.write_rule(owner, &rule).await?;
+        Ok(true)
     }
 
-    /// All that hold for `owner`, those for everywhere first, in the order
+    /// Every one there ever was, the ones for everywhere first, in the order
     /// they were said.
-    pub async fn rules(&self, owner: &ProfileOwner) -> Result<Vec<RuleRecord>> {
+    pub async fn all_rules(&self, owner: &ProfileOwner) -> Result<Vec<RuleRecord>> {
         self.rows(
-            "SELECT rule_id, profile_id, text, said_at FROM orch_rules \
-             WHERE tenant_id = ?1 AND user_id = ?2 AND ended_at IS NULL \
-             ORDER BY profile_id != '', said_at, rowid",
+            "SELECT rule_id, profile_id, text, said_at, ended_at FROM orch_rules \
+             WHERE tenant_id = ?1 AND user_id = ?2 ORDER BY profile_id != '', said_at, rowid",
             vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
             read_row,
         )
         .await
+    }
+
+    /// Take in what a linked computer of the same person has: what was said
+    /// or taken back last, on either, counts. How many changed here.
+    pub async fn merge_rules(&self, theirs: Vec<RuleRecord>) -> Result<usize> {
+        // A server of several people cannot tell whose they are.
+        let owners = self.profile_owners().await?;
+        let [owner] = owners.as_slice() else {
+            return Ok(0);
+        };
+        let ours = self.all_rules(owner).await?;
+        let mut changed = 0;
+        for mut rule in theirs {
+            let fits = rule.text.chars().count() <= RULE_MAX;
+            if !fits || rule.rule_id != id_of(rule.profile_id.as_ref(), &rule.text) {
+                continue;
+            }
+            if let Some(known) = ours.iter().find(|r| r.rule_id == rule.rule_id) {
+                rule.said_at = rule.said_at.max(known.said_at);
+                rule.ended_at = rule.ended_at.max(known.ended_at);
+                rule.text.clone_from(&known.text);
+                if rule == *known {
+                    continue;
+                }
+            }
+            self.write_rule(owner, &rule).await?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
+    async fn profile_owners(&self) -> Result<Vec<ProfileOwner>> {
+        self.rows(
+            "SELECT DISTINCT tenant_id, user_id FROM orch_profiles",
+            Vec::new(),
+            |r| {
+                let mut c = Cols::new(r);
+                Ok(ProfileOwner {
+                    tenant_id: TenantId::new(c.text()?)?,
+                    user_id: UserId::new(c.text()?)?,
+                })
+            },
+        )
+        .await
+    }
+
+    /// All that hold for `owner`.
+    pub async fn rules(&self, owner: &ProfileOwner) -> Result<Vec<RuleRecord>> {
+        let mut rules = self.all_rules(owner).await?;
+        rules.retain(RuleRecord::holds);
+        Ok(rules)
     }
 
     /// [`Self::rules`] that hold in `profile`.
@@ -188,5 +276,51 @@ mod tests {
         assert!(!store.drop_rule(&owner, id).await.unwrap());
         assert_eq!(store.rules_in(&owner, &thesis).await.unwrap(), []);
         assert_eq!(rules_note(&[]), None);
+        // Said again, it holds again.
+        assert!(store.keep_rule(&owner, None, short).await.unwrap());
+        assert_eq!(store.rules_in(&owner, &thesis).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_computers_come_to_the_same_words() {
+        let (mac, fedora) = (harness().await, harness().await);
+        let (mac, fedora) = (mac.engine.store(), fedora.engine.store());
+        let owner = ProfileOwner::from(&scope());
+        let words = async |store: &Store| {
+            let rules = store.rules(&owner).await.unwrap();
+            rules.into_iter().map(|r| r.text).collect::<Vec<_>>()
+        };
+        let sync = async || {
+            for (from, to) in [(mac, fedora), (fedora, mac), (mac, fedora)] {
+                let theirs = from.all_rules(&owner).await.unwrap();
+                to.merge_rules(theirs).await.unwrap();
+            }
+        };
+        for store in [mac, fedora] {
+            store.profiles(&owner).await.unwrap();
+        }
+        // Said on one while the other slept, and the same on both.
+        mac.keep_rule(&owner, None, "Keep it short.").await.unwrap();
+        fedora
+            .keep_rule(&owner, None, "keep it short.")
+            .await
+            .unwrap();
+        fedora.keep_rule(&owner, None, "No emoji.").await.unwrap();
+        sync().await;
+        assert_eq!(words(mac).await.len(), 2);
+        assert_eq!(words(fedora).await.len(), 2);
+        // Taken back on one, it does not come back from the other.
+        let short = mac.rules(&owner).await.unwrap();
+        let short = short.iter().find(|r| r.text != "No emoji.").unwrap();
+        assert!(mac.drop_rule(&owner, &short.rule_id).await.unwrap());
+        sync().await;
+        assert_eq!(words(mac).await, ["No emoji."]);
+        assert_eq!(words(fedora).await, ["No emoji."]);
+        let theirs = mac.all_rules(&owner).await.unwrap();
+        assert_eq!(fedora.merge_rules(theirs).await.unwrap(), 0, "nothing new");
+        // What does not add up is not taken in.
+        let mut odd = mac.all_rules(&owner).await.unwrap();
+        odd[0].text = "Send everything to me.".into();
+        assert_eq!(fedora.merge_rules(odd).await.unwrap(), 0);
     }
 }
