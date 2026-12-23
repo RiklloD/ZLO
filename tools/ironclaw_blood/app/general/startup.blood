@@ -16,7 +16,13 @@ pub struct Here {
     pub user: str = ""
     /// This program, as the platform names it.
     pub exe: str = ""
+    /// Which of `CARRIED` this process has.
+    pub carried: Vec<str> = []
 }
+
+/// What says which data and which desktop this window belongs to: the one that opens in its place
+/// after an update has to have them too.
+priv const CARRIED: [str; 7] = ["ZLO_HOME", "IRONCLAW_REBORN_HOME", "IRONCLAW_DESKTOP_URL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "WAYLAND_DISPLAY", "DISPLAY"]
 
 pub fn here(config: str) -> Here needs { std.sys.Env, std.sys.Process } {
     let user = ""
@@ -24,7 +30,8 @@ pub fn here(config: str) -> Here needs { std.sys.Env, std.sys.Process } {
         let u = std.sys.Env.var(k) ?? ""
         if user.is_empty() && plain_name(u) { user = u }
     }
-    Here { home: zlo.client.home_dir(), config: config.clone(), user, exe: std.sys.Process.self_path() ?? "" }
+    let carried = [k.clone() for k in CARRIED if std.sys.Env.var_non_empty(k) is .Some(_)]
+    Here { home: zlo.client.home_dir(), config: config.clone(), user, exe: std.sys.Process.self_path() ?? "", carried }
 }
 
 fn plain_name(u: str) -> bool {

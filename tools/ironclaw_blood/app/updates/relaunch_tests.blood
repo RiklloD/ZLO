@@ -20,12 +20,13 @@ test "the reopen notice shows once and later holds it off" {
 }
 
 test "the waiter outlives the window and takes no shell input" {
-    let argv = waiter(42, "/home/me/my apps/zlo", true, "zlo-relaunch-1")
-    assert argv[0..5].to_vec() == ["systemd-run", "--user", "--collect", "--quiet", "--unit=zlo-relaunch-1"]
+    let argv = waiter(42, "/home/me/my apps/zlo", true, "zlo-relaunch-1", ["ZLO_HOME"])
+    // A window on other data opens on that data again, not on the person's.
+    assert argv[0..7].to_vec() == ["systemd-run", "--user", "--collect", "--quiet", "--unit=zlo-relaunch-1", "--setenv=ZLO_HOME", "/bin/sh"]
     // The pid and the path are arguments, never spliced into the script.
     assert argv[argv.len() - 2] == "42" && argv[argv.len() - 1] == "/home/me/my apps/zlo"
-    assert !argv[7].contains("my apps")
-    let plain = waiter(42, "/home/me/zlo", false, "u")
+    assert !argv[8].contains("my apps")
+    let plain = waiter(42, "/home/me/zlo", false, "u", ["ZLO_HOME"])
     assert plain[0] == "setsid" && plain[2] == "/bin/sh"
 }
 

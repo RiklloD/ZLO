@@ -118,10 +118,12 @@ priv fn replacement(here: zlo.startup.Here) -> Option<str> needs { std.sys.Fs, s
 
 /// What waits for process `pid` to end and then opens `exe`: a unit of its own where the
 /// session has systemd (so it is not part of this window's, which ends with it), else a shell
-/// in a session of its own. The path is an argument, never part of the script.
-pub fn waiter(pid: u64, exe: str, systemd: bool, unit: str) -> Vec<str> {
+/// in a session of its own. The path is an argument, never part of the script. A unit starts with
+/// the session's environment, not this window's: `carried` names what it takes from here.
+pub fn waiter(pid: u64, exe: str, systemd: bool, unit: str, carried: [str]) -> Vec<str> {
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#
     let head: Vec<str> = if systemd { ["systemd-run", "--user", "--collect", "--quiet", "--unit=$unit"] } else { ["setsid", "--fork"] }
+    if systemd { for k in carried { head.push("--setenv=$k") } }
     for a in ["/bin/sh", "-c", script, "zlo-relaunch", "$pid", exe.clone()] { head.push(a.clone()) }
     head
 }
@@ -132,7 +134,7 @@ pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Cl
         .Arm { here, own } => {
             let .Some(exe) = replacement(here) else { return .Armed { ok: false, own } }
             let systemd = std.sys.Fs.exists("/run/systemd/system") ?? false
-            let argv = waiter(std.os.current_pid().to_u64(), exe, systemd, "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}")
+            let argv = waiter(std.os.current_pid().to_u64(), exe, systemd, "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}", here.carried)
             let done = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return .Armed { ok: false, own } }
             .Armed { ok: zlo.startup.well(done), own }
         }
