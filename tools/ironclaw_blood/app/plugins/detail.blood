@@ -73,9 +73,9 @@ fn field_text(v: zlo.client.Json) -> str {
 
 /// A typed number as JSON; whole numbers stay whole.
 fn parse_number(typed: str) -> Option<zlo.client.Json> {
-    let whole: Option<i64> = try { .Some(std.num.parse_i64(typed)?) } catch { _ => .None }
+    let whole: Option<i64> = try { .Some(std.num.parse_i64(typed)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
     if whole is .Some(n) { return .Some(zlo.client.Json { text: "$n" }) }
-    let real = std.num.parse_f64(typed) catch { _ => return .None }
+    let real = std.num.parse_f64(typed) catch { std.Malformed { .. } => return .None }
     if !real.is_finite() { return .None }
     .Some(zlo.client.Json { text: std.json.encode(real) })
 }

@@ -225,7 +225,7 @@ pub fn installed(mut s: zlo.State, runtime: str) {
     s.providers.error = ""
     s.providers.notice = if ready { "$name is installed and ready." } else { "$name is installed. Sign in to use it." }
     // Its sessions in a terminal were never read; the engine decides whether to do that now.
-    s.run("session-import-tick", .Link(.Import { launch: true }))
+    s.run("", .Link(.Import { launch: true }))
     zlo.providers.on(mut s, .Refresh)
 }
 
@@ -336,7 +336,7 @@ fn install(command: str, limits: Limits, cancel: std.tasks.CancelToken, show: |V
             if n == 0 { open = false; held.push_str("\n") }
             for line in whole_lines(mut held) {
                 if clean_line(line) is .Some(words) {
-                    if tail.len() == TAIL_LINES { let _ = tail.remove(0) catch { std.NotFound { .. } => "" } }
+                    if tail.len() == TAIL_LINES { tail = [tail[i].clone() for i in 1..tail.len()] }
                     tail.push(words.clone())
                     dirty = true
                 }
