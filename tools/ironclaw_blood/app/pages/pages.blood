@@ -57,10 +57,9 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 /// After every turn, for areas with long lists. True when something must be drawn again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
+    if zlo.chat.settle(mut s, scene) { again = true }
     if zlo.compose.settle(mut s, scene) { again = true }
     if zlo.general.settle(mut s, scene) { again = true }
-    if zlo.usage.settle(mut s, scene) { again = true }
-    if zlo.notices.settle(mut s, scene) { again = true }
     if zlo.providers.settle(mut s, scene) { again = true }
     if zlo.keyring.settle(mut s, scene) { again = true }
     if zlo.hooks.settle(mut s, scene) { again = true }

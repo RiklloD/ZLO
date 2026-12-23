@@ -1,0 +1,140 @@
+/// Mission Control's part of the title bar: where the camera is, and at the right end every key and the
+/// history. It is type on the garden itself: nothing is boxed and nothing is coloured, and the ground deepens
+/// a little behind it so it stays legible when the lantern passes under.
+namespace zlo.mission.titlebar
+
+/// Below this width the sections leave the title bar to the crumbs.
+const SECTIONS_ROOM: f32 = 980.0
+
+/// An alpha chosen for blending in sRGB over something bright, as it must be here, where blending is linear.
+fn dim(light: bool, a: f32) -> f32 { if light { a } else { 1.0 - std.f32.pow(1.0 - a, 2.2) } }
+
+/// Where on the way down the ground lets go, and how much of it is left there.
+const STOPS: [(f32, f32); 6] = [(0.0, 0.86), (0.42, 0.68), (0.56, 0.516), (0.70, 0.352), (0.85, 0.176), (1.0, 0.0)]
+
+/// The deepened ground, under everything that lies over the garden.
+fn ground(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let ink = if p.light { p.bg } else { ui.Color { r: p.bg.r * 0.6, g: p.bg.g * 0.6, b: p.bg.b * 0.6, a: 1.0 } }
+    let tall = zlo.frame.BAND + 34.0
+    v.col("ground", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 1u64..6 {
+            let (from, to) = (STOPS[i - 1], STOPS[i])
+            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink.with_alpha(dim(p.light, from.1)), to: ink.with_alpha(dim(p.light, to.1)), vertical: true }) })
+            v.rect("g$i", ui.Box { style: st, w: .Fill, h: .Fixed { pt: std.f32.round(tall * to.0) - std.f32.round(tall * from.0) } })
+        }
+    }
+    v.decorative()
+}
+
+/// One step of the way back: pressable, but for the last, which is here.
+fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move go: Option<zlo.Msg>) {
+    let p = s.l.p
+    let t = zlo.mission.optics.word(p).tint(if go is .None { p.text } else { p.muted }).lit(p.text)
+    let w = std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0, 260.0) + 8.0
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        if move go is .Some(msg) { press(mut v, "Back to $label", 0.0, ui.Color.clear(), move msg) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, t) }
+        v.decorative()
+    }
+}
+
+/// The press under a word or a sign, with a wash while the pointer is on it.
+fn press(mut v: ui.View<zlo.Msg>, label: str, radius: f32, wash: ui.Color, move msg: zlo.Msg) {
+    v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+    }), move msg)
+}
+
+/// Where the camera is: "Mission control / Field Notes", and the project when one of its tasks is open. What
+/// is open is named on its own sheet.
+fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let at: Option<(str, str)> = .None
+    if s.mission.focus is .Some(id) { if zlo.mission.profile_name(s, id) is .Some(name) { at = .Some((id.clone(), name)) } }
+    let project: Option<(str, str)> = .None
+    if s.mission.selected is .Some(.Task(id)) { if s.mission.store.project_of(id) is .Some(x) { project = .Some((x.project_id.clone(), x.title.clone())) } }
+    v.row("mc-crumbs", ui.Box { w: .Hug, h: .Fill, gap: 3.0, align: .Center }) { mut v =>
+        step(s, mut v, "home", "Mission control", if at is .Some(_) { .Some(.Mission(.Overview)) } else { .None })
+        if at is .Some(x) {
+            let faint = zlo.mission.optics.line(p).tint(p.faint)
+            zlo.kit.line(mut v, s.l, "slash", "/", faint)
+            step(s, mut v, "profile-${x.0}", x.1, if s.mission.selected is .Some(_) { .Some(.Mission(.ClosePanels)) } else { .None })
+            if project is .Some(up) {
+                zlo.kit.line(mut v, s.l, "slash2", "/", faint)
+                step(s, mut v, "project", up.1, .Some(.Mission(.Open { id: .Project(up.0.clone()) })))
+            }
+        }
+    }
+}
+
+/// `All  Dev  Uni`: narrows a crowded garden to one section.
+fn sections(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let profiles = s.mission.store.map.profiles
+    if s.mission.focus is .Some(_) || profiles.len() <= zlo.mission.SECTIONS_FROM || s.mission.size.w < SECTIONS_ROOM { return }
+    let names: Vec<str> = []
+    for f in profiles { if f.section is .Some(x) { if !names.contains(x) { names.push(x.clone()) } } }
+    if names.len() < 2 { return }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let p = s.l.p
+    v.row("mc-sections", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        for i in 0..names.len() + 1 {
+            let name: Option<str> = if i == 0 { .None } else { .Some(names[i - 1].clone()) }
+            let label = name ?? "All"
+            let t = zlo.mission.optics.word(p).tint(if s.mission.section == name { p.text } else { p.faint }).lit(p.text)
+            let w = std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0, 140.0) + 16.0
+            v.stack("s$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+                press(mut v, "Show $label", 0.0, ui.Color.clear(), .Mission(.Section { name: name.clone() }))
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, t) }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// The history's sign: the pane's frame with a column in its middle, wider while it is open.
+fn history_glyph(mut v: ui.View<zlo.Msg>, open: bool, ink: ui.Color, lit: ui.Color) {
+    let u = 17.0 / 24.0
+    let box = v.style(ui.Style { border_w: 1.75 * u, border: .Some(ink), hover_border: .Some(lit), radius: 4.875 * u, inherit_hover: true })
+    v.row("frame", ui.Box { style: box, w: .Fixed { pt: 19.75 * u }, h: .Fixed { pt: 17.75 * u }, align: .Center, justify: .Center }) { mut v =>
+        let column = v.style(ui.Style { bg: .Some(ink), hover_bg: .Some(lit), radius: 0.875 * u, inherit_hover: true })
+        v.rect("column", ui.Box { style: column, w: .Fixed { pt: v.spring("mc-history-sign", if open { 5.5 } else { 2.0 }, ui.motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
+    }
+}
+
+/// Every key, and the history.
+fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let mac = std.os.target() is .MacOs
+    v.row("mc-titlebar", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
+        v.stack("mc-keys-toggle", ui.Box.fixed(28.0, 28.0)) { mut v =>
+            press(mut v, "Keys", 7.0, zlo.mission.optics.wash(p).on(p.bg), .Mission(.Keys))
+            zlo.kit.tip(mut v, "Every key  ?")
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", "?", zlo.mission.optics.word(p).tint(if s.mission.keys { p.text } else { p.muted }).lit(p.text)) }
+            v.decorative()
+        }
+        if !s.mission.store.map.profiles.is_empty() {
+            let open = zlo.mission.pane.history(s)
+            let label = "${if open { "Hide" } else { "Show" }} history  ${if mac { "⌘J" } else { "Ctrl+J" }}"
+            v.stack("mc-work-toggle", ui.Box.fixed(28.0, 28.0)) { mut v =>
+                press(mut v, label, 7.0, p.wash(p.bg, 0.09, 0.07), .Mission(.History))
+                zlo.kit.tip(mut v, label)
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => history_glyph(mut v, open, if open { p.text } else { p.muted }, p.text) }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// The page's own title bar. It lies over the garden, which goes up under it to the window's edge; what is
+/// left bare moves the window.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let left = std.f32.max(12.0, zlo.frame.PAST_CLUSTER - 4.0 - (s.window.w - w))
+    v.row("mc-band", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND }, gap: 16.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
+        crumbs(s, mut v)
+        sections(s, mut v)
+        zlo.kit.push(mut v, "bare")
+        actions(s, mut v)
+    }
+    zlo.frame.grab(s, mut v)
+}

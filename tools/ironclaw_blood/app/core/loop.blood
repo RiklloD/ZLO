@@ -6,7 +6,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process } fails { std.os.Errno } {
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
@@ -83,6 +83,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             if s.window.ask { s.window.ask = false; measure(mut r, mut s) }
             rest(mut r, mut s)
             settle(mut r, mut s)
+            garden(mut r, mut s)
             place(mut r, mut s)
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
@@ -205,7 +206,7 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
     let held = !lw.session.scene.pressed().is_none()
     let id = if held { ui.Id.none() } else { lw.session.scene.hovered() }
     // A drag keeps the pointer it began with.
-    let look = if held { s.window.cursor } else { pointer(lw.session.scene, id) }
+    let look = if held { s.window.cursor } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
     if look != s.window.cursor {
         s.window.cursor = look
         let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
@@ -262,7 +263,16 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     // The bar folded away is drawn only while the pointer holds it out.
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    if again || moved { lw.session.invalidate() }
+}
+
+/// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
+fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Shader, std.sys.Fs } {
+    let host = r.window_handle(0)
+    if host == 0 { return }
+    if s.mission.picture.waits() { zlo.mission.stage.prepare(mut s, host) }
+    if zlo.mission.stage.paint(mut s, host) { r.invalidate(0) }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
@@ -275,6 +285,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)
+        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }

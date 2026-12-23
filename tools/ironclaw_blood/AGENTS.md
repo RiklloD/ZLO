@@ -151,6 +151,7 @@ Fill it; you rarely need to touch a shared file. An area has:
 blood build zlo.main -o build/zlo          # 8 s
 dev/snap memory                            # a picture of scene `memory`, beside the Rune app's
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
+build/zlo --thread ID                      # one conversation fills the window, to work on the chat by itself
 ```
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's

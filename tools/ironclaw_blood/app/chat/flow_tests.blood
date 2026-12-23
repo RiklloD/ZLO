@@ -210,8 +210,6 @@ test "person requests read as what they ask" {
     assert line.verb() == "Asking for a secret"
     let done = zlo.chat.steps.leaf(tool("t", "cli.t3_environment_link")) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }
     assert done.verb() == "Asked to link a computer"
-    assert zlo.chat.steps.tool_words("builtin.shell") == "Shell"
-    assert zlo.chat.steps.tool_words("mcp.yab-browser.open_tab") == "Yab-browser · open tab"
 }
 
 test "the task list's line counts and names the current step" {

@@ -74,6 +74,7 @@ fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
         let n = set.names[ix]
         let tag = r.tag_of(n.whose)
         tag.worn = true
+        tag.words = [n.rect.x0, n.rect.y0, n.rect.x1, n.rect.y1]
         // A name nobody is to read needs no place looked for.
         if n.want <= 0.0 { r.put_tag(n.whose, tag); continue }
         let read = !snap && tag.fade.x >= 0.02
@@ -96,6 +97,7 @@ fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
                 tag.spot = spot
                 tag.fade.to = n.want
                 tag.name = [(rect.x0 + rect.x1 - NAME_W) / 2.0, rect.y0]
+                tag.words = [rect.x0, rect.y0, rect.x1, rect.y1]
             }
         } else if here is .Some(_) { tag.fade.to = n.want }
         if tag.fade.to > 0.05 { set.taken.push(rect) }

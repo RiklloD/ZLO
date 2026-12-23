@@ -21,7 +21,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.stack("window", ui.Box { style: shell, w: .Fill, h: .Fill }) { mut v =>
         zlo.keys.bind(s, mut v)
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
+            if zlo.mission.stage.waking(s) { zlo.mission.stage.first_light(s, mut v, s.window.w, s.window.h - foot, side) }
+            else if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
             else { v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if side > 0.0 {
                     let clip = v.style(ui.Style { clip_children: true })

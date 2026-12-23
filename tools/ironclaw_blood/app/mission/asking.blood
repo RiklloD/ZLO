@@ -94,7 +94,7 @@ struct Up {
 
 /// The question being answered in words. It stays up while that is written, whatever else
 /// comes to wait.
-priv fn up_to_write(s: zlo.State) -> Option<Up> {
+fn up_to_write(s: zlo.State) -> Option<Up> {
     let .Some(source_ref) = zlo.mission.queue.writing(s) else { return .None }
     let all = zlo.mission.queue.stacks(s)
     for i in 0..all.len() {

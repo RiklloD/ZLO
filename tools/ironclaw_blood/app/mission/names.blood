@@ -1,6 +1,177 @@
-/// What a press on a body does, and the menu a right click opens there. The names themselves are drawn by
-/// `stage`, placed by the rig.
+/// The names in the garden and what pressing a body does. The rig says every frame where each body and its
+/// name are; here they are drawn and found under the pointer. The pointer is heard by one rectangle over the
+/// whole garden (`stage`), so a body can be pressed while it moves; the buttons drawn under that rectangle are
+/// for who presses without a pointer.
 namespace zlo.mission.names
+
+/// Less of a name than this takes no press.
+const READ: f32 = 0.3
+
+fn on_disc(t: zlo.mission.orrery.Tag, x: f32, y: f32) -> bool { t.r > 0.0 && std.f32.hypot(x - t.at[0], y - t.at[1]) <= t.r }
+fn on_words(t: zlo.mission.orrery.Tag, x: f32, y: f32, wide: f32) -> bool {
+    if t.ink < READ { return false }
+    let (x0, x1) = if wide <= 0.0 { (t.words[0], t.words[2]) } else if t.left { (t.words[2] - wide, t.words[2]) } else { (t.words[0], t.words[0] + wide) }
+    x >= x0 && x <= x1 && y >= t.words[1] && y <= t.words[3]
+}
+
+/// The body or name at a point of the garden, the topmost one: tasks over projects over planets.
+pub fn at(s: zlo.State, x: f32, y: f32) -> Option<zlo.mission.model.NodeId> {
+    let rig = s.mission.rig
+    // At a planet the others have stepped back, and their moons.
+    let only = s.mission.focus.clone()
+    for named in [false, true] {
+        for m in rig.moons {
+            if only is .Some(id) { if m.home_id != id { continue } }
+            for c in m.pebbles {
+                if named {
+                    if c.tag.ink < READ { continue }
+                    let title: u64 = if s.mission.store.task(c.id) is .Some(t) { zlo.client.words.char_count(t.title) } else { 0 }
+                    if on_words(c.tag, x, y, std.f32.min(std.num.max<u64>(title, 8).to_f32() * 6.6 + 6.0, zlo.mission.orrery.PEBBLE_W)) { return .Some(.Task(c.id.clone())) }
+                } else if on_disc(c.tag, x, y) { return .Some(.Task(c.id.clone())) }
+            }
+        }
+        for m in rig.moons {
+            if only is .Some(id) { if m.home_id != id { continue } }
+            if if named { on_words(m.tag, x, y, 0.0) } else { on_disc(m.tag, x, y) } { return .Some(.Project(m.id.clone())) }
+        }
+        for g in rig.globes { if if named { on_words(g.tag, x, y, 0.0) } else { on_disc(g.tag, x, y) } { return .Some(.Profile(g.id.clone())) } }
+    }
+    .None
+}
+
+/// A name's ink, `much` of it: composed over the floor where it is faint, for alphas are blended in linear
+/// light here and come out too light.
+fn faded(floor: ui.Color, ink: ui.Color, much: f32) -> ui.Color {
+    if much >= 0.995 { return ink }
+    zlo.kit.tint(floor, ink, much).with_alpha(std.f32.min(much * 3.0, 1.0))
+}
+
+/// Sizes go in quarter points: a name that grows as the camera comes near is not set anew at every step.
+fn pt(size: f32) -> f32 { std.f32.round(size * 4.0) / 4.0 }
+
+/// One line of a name, with a little of the plain floor round each letter: raked sand and brass run under it.
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, size: f32, face: u8, ink: ui.Color, much: f32) {
+    let t = zlo.kit.Type { pt: pt(size * s.l.scale), face, ink: faded(s.l.p.bg, ink, much), line: std.f32.floor(size * s.l.scale * zlo.kit.LINE), scales: false }
+    zlo.kit.line(mut v, s.l, key, words, t)
+}
+
+/// Lays `body` in a box `w` wide whose top left corner is at `x`, `y`; none of it left of the page.
+@inline
+fn put(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, w: f32, align: ui.Align, body: |mut ui.View<zlo.Msg>| -> ()) {
+    // Off the left edge a centred box gives way on both sides, so that its middle stays.
+    let over = std.f32.max(-x, 0.0)
+    let wide = w - over * (if align is .Center { 2.0 } else { 1.0 })
+    if wide < 8.0 || y < 0.0 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x + over, top: y } }) { mut v =>
+        v.col("b", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 1.0, align }) { mut v => body(mut v) }
+    }
+}
+
+/// A button for the keyboard and for who is read to, on the body itself.
+fn button(mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, label: str) {
+    if t.r <= 0.0 { return }
+    let (x, y) = (t.at[0] - t.r, t.at[1] - t.r)
+    if x < 0.0 || y < 0.0 { return }
+    let clear = ui.Color.clear()
+    v.row(id.key(), ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.button_box("hit", label, .Fixed { pt: t.r * 2.0 }, .Fixed { pt: t.r * 2.0 }, v.style(ui.Style {
+            bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+        }), .Mission(.Press { id: id.clone() }))
+    }
+}
+
+fn planet(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64) {
+    let x = s.mission.sky.planets[near]
+    let .Some(t) = s.mission.rig.planet_tag(near, x.profile_id) else { return }
+    let f = s.mission.store.map.profiles[x.index]
+    let p = s.l.p
+    let spoken: Vec<str> = [w.words.clone() for w in zlo.mission.words.status(x.tally, f)]
+    button(mut v, .Profile(x.profile_id.clone()), t, "${f.display_name}, ${std.text.join(spoken, ", ")}")
+    if t.ink <= 0.01 { return }
+    let w = zlo.mission.orrery.NAME_W
+    // A quiet planet has nothing to add to its name.
+    let said = zlo.mission.words.under(x.tally, f)
+    put(mut v, "mc-name-${x.profile_id}", t.name[0] + w / 2.0 * (1.0 - t.k), t.name[1], w * t.k, .Center) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: t.room * t.k }, h: .Hug, justify: .Center }) { mut v => line(s, mut v, "t", f.display_name, 14.0 * t.k, zlo.kit.SANS_SEMIBOLD, p.text, t.ink) }
+        if !said.is_empty() {
+            v.row("said", ui.Box { w: .Hug, h: .Hug, gap: 5.0 * t.k }) { mut v =>
+                for i in 0..said.len() {
+                    if i > 0 { line(s, mut v, "dot$i", "·", 11.5 * t.k, zlo.kit.SANS, p.faint, t.ink) }
+                    line(s, mut v, "w$i", said[i].words, 11.5 * t.k, zlo.kit.SANS_MEDIUM, zlo.mission.words.sign_ink(p, said[i].sign), t.ink)
+                }
+            }
+        }
+    }
+}
+
+/// A moon's or a pebble's name and one line, on the side the rig chose.
+fn beside(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, title: str, sub: Option<str>, sign: zlo.mission.sky.Sign, pebble: bool) {
+    if t.ink <= 0.01 { return }
+    let p = s.l.p
+    let w = zlo.mission.orrery.NAME_W
+    let most = if pebble { zlo.mission.orrery.PEBBLE_W } else { t.room }
+    put(mut v, "mc-name-${id.key()}", if t.left { t.name[0] + w - most } else { t.name[0] }, t.name[1], most, if t.left { .End } else { .Start }) { mut v =>
+        line(s, mut v, "title", title, if pebble { 12.5 } else { 13.5 }, zlo.kit.SANS_MEDIUM, if sign is .Still { p.muted } else { p.text }, t.ink)
+        if sub is .Some(x) { line(s, mut v, "sub", x, 11.5, zlo.kit.SANS, if sign is .News { p.muted } else { zlo.mission.words.sign_ink(p, sign) }, t.ink) }
+    }
+}
+
+fn spoken(title: str, sub: Option<str>) -> str { if sub is .Some(x) { "$title, $x" } else { title.clone() } }
+
+/// A moon of the planet the person is at, and the pebbles round it.
+fn moon(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64, x: zlo.mission.sky.Moon, here: bool) {
+    let .Some(j) = s.mission.rig.moon_at_or(near, x.project_id) else { return }
+    let t = s.mission.rig.moons[j].tag
+    // Seen from the whole garden, a moon says what it is while the pointer is on it. Left, its name goes as
+    // it came.
+    if !here && t.ink <= 0.01 { return }
+    let .Some(p) = s.mission.store.project(x.project_id) else { return }
+    let map = s.mission.store.map
+    let sub = zlo.mission.words.project_line(map, p, x.sign, s.wall_ms)
+    if here { button(mut v, .Project(x.project_id.clone()), t, spoken(p.title, sub)) }
+    beside(s, mut v, .Project(x.project_id.clone()), t, p.title, sub, x.sign, false)
+    if !here { return }
+    for c in x.pebbles {
+        let .Some(tag) = s.mission.rig.crumb_tag(j, c.thread_id) else { continue }
+        let .Some(task) = s.mission.store.task(c.thread_id) else { continue }
+        let line = zlo.mission.words.task_line(map, task, s.wall_ms)
+        button(mut v, .Task(c.thread_id.clone()), tag, spoken(task.title, line))
+        beside(s, mut v, .Task(c.thread_id.clone()), tag, task.title, line, c.sign, true)
+    }
+}
+
+/// Everything in the garden that has a name or takes a press.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let p = s.l.p
+    let rig = s.mission.rig
+    if !rig.links.is_empty() {
+        let (plain, much) = if p.light { (zlo.kit.rgb(0x4a4238), 0.42f32) } else { (zlo.kit.rgb(0xe9ddcb), 0.30f32) }
+        let (asks, broken) = (zlo.mission.optics.orange(p), zlo.mission.optics.crimson(p))
+        v.canvas_static("links", ui.Size { w, h }) { mut c =>
+            for k in rig.links {
+                let (ink, a) = match k.sign { .Asks => (asks, 0.7f32), .Broken => (broken, 0.75f32), _ => (plain, much) }
+                c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: faded(p.bg, ink, a * k.ink), caps: ui.CAP_ROUND })
+            }
+        }
+        v.decorative()
+    }
+    for i in 0..s.mission.sky.planets.len() { if zlo.mission.in_section(s, s.mission.sky.planets[i].index) { planet(s, mut v, i) } }
+    let entered = s.mission.focus ?? (rig.at_planet() ?? "")
+    let n: u64 = 0
+    for x in s.mission.sky.planets {
+        let here = x.profile_id == entered
+        let skip = !here && (s.mission.focus is .Some(_) || !zlo.mission.in_section(s, x.index))
+        for m in x.moons { if !skip { moon(s, mut v, n, m, here) }; n += 1 }
+    }
+    if rig.lamp.r > 0.0 {
+        let clear = ui.Color.clear()
+        v.row("mc-nova", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(rig.lamp.at[0] - rig.lamp.r, 0.0), top: std.f32.max(rig.lamp.at[1] - rig.lamp.r, 0.0) } }) { mut v =>
+            v.button_box("hit", "Nova: open the conversation", .Fixed { pt: rig.lamp.r * 2.0 }, .Fixed { pt: rig.lamp.r * 2.0 }, v.style(ui.Style {
+                bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+            }), .Mission(.Lantern))
+        }
+    }
+}
 
 /// A press on a body or its name.
 pub fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {

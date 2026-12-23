@@ -1,0 +1,501 @@
+/// The pictures of what the right pane and Nova show, under the Rune app's scene names and with its
+/// made-up data.
+namespace zlo.scenes.pane
+
+priv const NOVA: str = "nova-thread"
+
+/// What a made-up agent wrote after a walk through the beds.
+priv const NOTES: str = r#"# Field notes, week 51
+
+The frost came on Tuesday night. What was covered held; the open rows did not.
+
+## What to do first
+
+1. **Lift the leeks** in bed 4 before the ground closes again.
+2. Double the fleece over the lamb's lettuce.
+3. Empty the rain barrels: two of them have started to bulge.
+
+## The readings
+
+| Bed | Lowest | Covered |
+|---|---|---|
+| 2 | −1.5 °C | yes |
+| 4 | −4.0 °C | no |
+| 7 | −2.1 °C | yes |
+
+> Bed 4 is the one to plan for next year: it lies lowest, and cold air runs down to it.
+
+The sensor in bed 7 lost six hours on Wednesday. Its battery is at 11 %, so change it with the next visit."#
+
+/// What an agent did to the code, as the engine keeps it.
+priv const CHANGE: str = r#"diff --git a/src/cold/start.rs b/src/cold/start.rs
+index 6b1c2aa..f01d9e3 100644
+--- a/src/cold/start.rs
++++ b/src/cold/start.rs
+@@ -14,15 +14,19 @@ pub struct Start {
+ 
+ impl Start {
+     /// Everything the first frame needs, and nothing else.
+-    pub fn run(self) -> Result<Window, StartError> {
+-        let settings = Settings::read(&self.home)?;
+-        let threads = Threads::open(&self.home)?;
+-        let window = Window::open(&settings)?;
+-        window.show(threads.latest());
+-        Ok(window)
++    pub async fn run(self) -> Result<Window, StartError> {
++        let settings = Settings::read(&self.home).await?;
++        let window = Window::open(&settings)?;
++        window.show_frame();
++        // The threads come in behind the first frame.
++        let home = self.home.clone();
++        window.when_idle(move |window| async move {
++            let threads = Threads::open(&home).await?;
++            window.show(threads.latest())
++        });
++        Ok(window)
+     }
+ }
+ 
+diff --git a/src/cold/threads.rs b/src/cold/threads.rs
+index 0a4f7d1..5c2b9e8 100644
+--- a/src/cold/threads.rs
++++ b/src/cold/threads.rs
+@@ -31,7 +31,7 @@ impl Threads {
+-    pub fn open(home: &Path) -> Result<Self, StartError> {
++    pub async fn open(home: &Path) -> Result<Self, StartError> {
+         let index = home.join("threads.idx");
+         if !index.exists() {
+             return Ok(Self::default());
+         }
+diff --git a/tests/cold_start.rs b/tests/cold_start.rs
+new file mode 100644
+index 0000000..91c02b7
+--- /dev/null
++++ b/tests/cold_start.rs
+@@ -0,0 +1,9 @@
++//! The first frame does not wait for the threads.
++
++#[tokio::test]
++async fn the_first_frame_comes_before_the_threads() {
++    let home = fixture::home_with(10_000);
++    let window = Start::new(&home).run().await.expect("it starts");
++    assert!(window.frames() > 0);
++    assert!(window.threads().is_empty());
++}
+"#
+
+/// A made-up chart: bars that grow over a grid.
+fn chart() -> str {
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 400'><rect width='640' height='400' fill='#faf8f3'/>"
+    for y in [70u64, 140, 210, 280, 350] { out.push("<rect x='51' y='$y' width='559' height='1' fill='#dedad2'/>") }
+    for i in 0u64..12 {
+        let high = std.num.min<u64>(60 + i * 21 + (i * 37) % 40, 290)
+        out.push("<rect x='${60 + i * 46}' y='${350 - high}' width='30' height='$high' fill='${if i == 11 { "#c45c3c" } else { "#7a6caa" }}'/>")
+    }
+    out.push("</svg>")
+    out
+}
+
+/// Words said to and by an agent.
+struct Said { mine: bool, text: str }
+fn asked(text: str) -> Said { Said { mine: true, text: text.clone() } }
+fn told(text: str) -> Said { Said { mine: false, text: text.clone() } }
+
+/// Fills the open conversation of `thread` with `all`, the last of it still at work when `live`.
+fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool) {
+    let .Some(i) = zlo.chat.find(s, thread) else { return }
+    let rows = ""
+    for n in 0..all.len() {
+        if n > 0 { rows.push(",") }
+        let mine = all[n].mine
+        rows.push("{\"message_id\":\"m$n\",\"sequence\":$n,\"kind\":\"${if mine { "user" } else { "assistant" }}\",\"status\":\"${if mine { "accepted" } else { "finalized" }}\",\"turn_run_id\":\"run-${n / 2}\",\"content\":${std.json.encode(all[n].text)}}")
+    }
+    let page = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"$thread\"},\"messages\":[$rows]}") catch { std.json.Bad { .. } => return }
+    s.chat.talks[i].t.set_timeline(move page, s.wall_ms)
+    s.chat.talks[i].loaded = true
+    if live { status(mut s, i, "run-${all.len() / 2}", "running") }
+    zlo.chat.refold(mut s, i)
+}
+
+/// The engine says how run `run` of conversation `i` stands.
+fn status(mut s: zlo.State, i: u64, run: str, how: str, more: str = "") {
+    let id = s.chat.talks[i].thread_id.clone()
+    let ev = zlo.client.wire.read_event("{\"cursor\":\"c\",\"type\":\"projection_update\",\"state\":{\"thread_id\":\"$id\",\"items\":[{\"run_status\":{\"run_id\":\"$run\",\"status\":\"$how\"$more}}]}}") catch { std.json.Bad { .. } => return }
+    let _ = s.chat.talks[i].t.apply(move ev, s.wall_ms)
+}
+
+fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { zlo.scenes.mission.scene(mut s, move map) }
+
+/// Opens `id`'s sheet with `all` as its thread's conversation.
+fn sheet_on(mut s: zlo.State, id: zlo.mission.model.NodeId, all: [Said]) {
+    zlo.mission.open_node(mut s, id)
+    let thread = zlo.mission.sheet.thread(s) ?? ""
+    fill(mut s, thread, all, false)
+    s.mission.rig.still()
+}
+
+/// A task that needs the person, opened. Its question is the first thing in the brief, with its buttons.
+fn decision(mut s: zlo.State) {
+    scene(mut s, zlo.scenes.data.day())
+    sheet_on(mut s, .Task("zlo-build"), [
+        asked("Compare the compact and the wide sidebar builds and tell me which one to ship.")
+        told("Both builds are ready.\n\n- **Compact** passed all 18 checks and starts in 1.4 s.\n- **Wide** clips the thread list under 900 pt.\n\nI would ship compact. Verifying the rollout and the write-up are waiting on your call.")
+    ])
+    s.mission.walked = .Some("ask-build")
+}
+
+/// A finished project, opened: what was asked, the outcome, the answer and its subagents.
+fn result(mut s: zlo.State) {
+    scene(mut s, zlo.scenes.data.day())
+    sheet_on(mut s, .Project("thesis-ch3"), [
+        asked("Draft chapter 3 from the outline: related work first, then the method, with the three figures.")
+        told("Chapter 3 is drafted.\n\n1. **Related work** covers 22 papers; 9 are cited.\n2. **Method** follows the outline, with the sampling step moved before the model.\n3. **Figures** 3.1 to 3.3 are in `figures/` and referenced in the text.\n\nThe draft is 4,100 words. Two citations need page numbers, marked `TODO`.")
+    ])
+    let .Some(i) = zlo.chat.find(s, "thesis-ch3") else { return }
+    let tasks = [zlo.client.transcript.TaskView { task_id: "t$n", title: ["Outline", "Related work", "Figures"][n].clone(), status: .Known(.Completed), child_thread_id: .None, summary: .None, error: .None, parent_run_id: .Some("run-0"), progress: .None } for n in 0..3u64]
+    let _ = s.chat.talks[i].t.set_tasks(move tasks)
+    zlo.chat.refold(mut s, i)
+    // It came in while its sheet was open: nobody has moved since, so it is still new.
+    zlo.mission.set_map(mut s, zlo.scenes.data.day())
+    s.mission.rig.still()
+}
+
+/// Changes the chapter on the map.
+fn chapter(mut s: zlo.State, made: Vec<zlo.client.mission.MadeFile>, changed: Option<zlo.client.mission.CodeChange>) {
+    let map = s.mission.store.map.clone()
+    chapter_of(mut map, made, changed)
+    zlo.mission.set_map(mut s, move map)
+    s.mission.rig.still()
+}
+
+fn chapter_of(mut map: zlo.client.mission.MissionMap, made: Vec<zlo.client.mission.MadeFile>, changed: Option<zlo.client.mission.CodeChange>) {
+    for i in 0..map.profiles.len() { for k in 0..map.profiles[i].projects.len() {
+        if map.profiles[i].projects[k].project_id != "thesis-ch3" { continue }
+        map.profiles[i].projects[k].made = made.clone()
+        map.profiles[i].projects[k].changed = changed
+    } }
+}
+
+fn files_of(map: zlo.client.mission.MissionMap) -> Vec<zlo.client.mission.MadeFile> {
+    for f in map.profiles { for p in f.projects { if p.project_id == "thesis-ch3" { return p.made.clone() } } }
+    []
+}
+
+/// Its sheet, with the chart it made.
+fn picture(mut s: zlo.State) {
+    result(mut s)
+    let made: Vec<zlo.client.mission.MadeFile> = [zlo.scenes.data.file("Readings by month.png")]
+    made.append_move(files_of(s.mission.store.map))
+    chapter(mut s, made, .None)
+    zlo.mission.pictures.put(mut s, "thesis-ch3", zlo.scenes.data.file("Readings by month.png"), chart(), 640, 400)
+}
+
+/// A document of the chapter, being read.
+fn reading(mut s: zlo.State, name: str, words: str) {
+    result(mut s)
+    chapter(mut s, [zlo.scenes.data.file("Field notes.md")], .None)
+    let file = zlo.scenes.data.file(name)
+    zlo.mission.reader.open(mut s, "thesis-ch3", file)
+    zlo.mission.reader.land(mut s, "thesis-ch3", .File(file.clone()), zlo.mission.reader.page_of(name, words, false))
+    s.mission.rig.still()
+}
+
+/// The chapter is a piece of code, and what changed in it is read.
+fn change(mut s: zlo.State) {
+    result(mut s)
+    let c = zlo.client.mission.CodeChange { files: 3, added: 24, removed: 7, mixed: false, undone: false }
+    chapter(mut s, [], .Some(c))
+    zlo.mission.changes.open(mut s, "thesis-ch3", c)
+    zlo.mission.reader.land_change(mut s, "thesis-ch3", zlo.mission.changes.page_of(CHANGE, false), true)
+    s.mission.rig.still()
+}
+
+/// A profile's settled history, and the line about a project that settled a moment ago.
+fn ledger(mut s: zlo.State) {
+    scene(mut s, zlo.scenes.data.day())
+    zlo.mission.focus_profile(mut s, "zlo")
+    zlo.mission.ledger.open(mut s, .Some("zlo"))
+    page(mut s)
+    s.mission.toast = .Some(zlo.mission.Toast { text: "Settled 'Fix the reconnect band flicker'", undo: true })
+    s.mission.rig.still()
+}
+
+/// The open history gets the page it asked for.
+fn page(mut s: zlo.State) {
+    let (asked, whose, query): (u64, Option<str>, str) = if s.mission.ledger.open is .Some(x) { (x.asked, x.profile_id.clone(), x.query.text.clone()) } else { return }
+    zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(zlo.scenes.data.ledger_page(whose, query)))
+}
+
+fn ledger_all(mut s: zlo.State) {
+    scene(mut s, zlo.scenes.data.day())
+    zlo.mission.ledger.open(mut s, .None)
+    page(mut s)
+    s.mission.rig.still()
+}
+
+fn quiet_day() -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.day()
+    map.attention.clear()
+    map
+}
+
+/// A quiet day: work under way, one result, nothing to decide.
+fn calm() -> zlo.client.mission.MissionMap {
+    let map = quiet_day()
+    let told = false
+    for i in 0..map.profiles.len() { for k in 0..map.profiles[i].projects.len() {
+        if zlo.mission.model.project_state(map.profiles[i].projects[k]) is .CompleteUnread {
+            if told { map.profiles[i].projects[k].state = .Known(.CompleteRead) }
+            told = true
+        }
+        for t in 0..map.profiles[i].projects[k].tasks.len() {
+            if zlo.mission.model.task_state(map.profiles[i].projects[k].tasks[t]) is .NewResult | .NeedsYou { map.profiles[i].projects[k].tasks[t].state = .Known(.Done) }
+        }
+    } }
+    map
+}
+
+/// Nothing at work, everything read.
+fn still() -> zlo.client.mission.MissionMap {
+    let map = calm()
+    for i in 0..map.profiles.len() {
+        let done: Vec<zlo.client.mission.MapProject> = []
+        for p in map.profiles[i].projects { if !(zlo.mission.model.project_state(p) is .Open | .Planning) { done.push(p.clone()) } }
+        map.profiles[i].projects = move done
+        for k in 0..map.profiles[i].projects.len() {
+            map.profiles[i].projects[k].state = .Known(.CompleteRead)
+            for t in 0..map.profiles[i].projects[k].tasks.len() { map.profiles[i].projects[k].tasks[t].state = .Known(.Done) }
+        }
+    }
+    map
+}
+
+fn with(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { scene(mut s, move map); s.mission.rig.still() }
+
+/// Ten tasks of the calm day stopped, and there are results as well.
+fn stopped() -> zlo.client.mission.MissionMap {
+    let map = calm()
+    let at = map.profiles[1].profile_id.clone()
+    if map.profiles[1].projects.is_empty() { return map }
+    let (root, title) = (map.profiles[1].projects[0].project_id.clone(), map.profiles[1].projects[0].title.clone())
+    for n in 0i64..10 {
+        let t = zlo.scenes.data.task("stopped-$n", "Check source ${n + 1}", .Broken)
+        t.last_activity_at -= n * 60_000
+        map.attention.push(zlo.scenes.data.stop(at, root, title, t))
+        map.profiles[1].projects[0].tasks.push(t)
+    }
+    map
+}
+
+/// The conversation with Nova open over `map`.
+fn talking(mut s: zlo.State, move map: zlo.client.mission.MissionMap, all: [Said], live: bool) {
+    map.nova_thread_id = .Some(NOVA.clone())
+    scene(mut s, move map)
+    zlo.mission.talk.open(mut s)
+    fill(mut s, NOVA, all, live)
+    s.mission.rig.still()
+}
+
+priv const BRIEFING: str = "Three things since two o'clock.\n\n- **ZLO** found the cold start: 1.1 s of it is the skill index, rebuilt on every launch. It needs your call on which build to ship.\n- **Thesis** finished the chapter 3 draft, 4,100 words. Two citations still need page numbers.\n- **Research** has run the same backtest 31 times, so something is stuck."
+
+fn exchange() -> Vec<Said> {
+    [
+        asked("What happened while I was away?"), told(BRIEFING), asked("Is anything late?")
+        told("One thing. The sponsor emails for Tech Club are due Friday and nobody is on them. Twelve are drafted, so sending them is about an hour of work. I can start that now.")
+    ]
+}
+
+/// Nothing here can answer.
+fn no_account(mut s: zlo.State) {
+    let all = exchange()
+    all.push(asked("What is waiting on me right now?"))
+    talking(mut s, zlo.scenes.data.day(), all, false)
+    if zlo.chat.find(s, NOVA) is .Some(i) {
+        status(mut s, i, "run-2", "failed", ",\"failure\":{\"category\":\"model_not_configured\",\"summary\":\"This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.\"}")
+        zlo.chat.refold(mut s, i)
+    }
+}
+
+/// The line open for ZLO, nothing typed.
+fn listen(mut s: zlo.State) {
+    with(mut s, calm())
+    zlo.mission.bar.pick(mut s, "zlo")
+}
+
+/// The MacBook is linked and asleep; what is written for ZLO starts there.
+fn on_the_macbook(mut s: zlo.State) {
+    zlo.mission.live.stand_in(mut s, "macbook", "MacBook Pro", true, calm())
+    s.mission.bar.place = "macbook"
+}
+
+/// Two projects wait for the MacBook, in Activity.
+fn later(mut s: zlo.State) {
+    with(mut s, calm())
+    on_the_macbook(mut s)
+    for (profile, words) in [("zlo", "Back up the photos folder"), ("thesis", "Render the figures on the big screen")] {
+        zlo.mission.held.keep_start(mut s, "macbook", zlo.client.mission.MissionStartRequest { profile_id: profile.clone(), prompt: words.clone(), origin: .Person, confirmed: true })
+    }
+    s.mission.bar.place = ""
+    zlo.scenes.mission.dock(mut s)
+    zlo.mission.notice(mut s, "Thesis starts on it as soon as MacBook Pro is back.")
+    s.mission.rig.still()
+}
+
+/// A question that can be answered from here, first among several.
+fn asking() -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.day_busy()
+    for i in 0..map.attention.len() { map.attention[i].run_id = .Some("run") }
+    map
+}
+
+/// An edit, with what it would do to the file.
+fn ask_change(mut s: zlo.State) {
+    let map = asking()
+    map.attention.retain { a => !a.source_ref.starts_with("gate-bash") || a.source_ref == "gate-bash-0" }
+    for i in 0..map.attention.len() {
+        if map.attention[i].source_ref != "gate-bash-0" { continue }
+        map.attention[i].tool_name = .Some("Edit")
+        map.attention[i].question = "Change src/water.py"
+        map.attention[i].approval = .Some(zlo.client.mission.ApprovalAsk {
+            question: "Change this file?", exactly: .Some("src/water.py")
+            change: .Some("-     return sum(beds) * rate\n+     litres = sum(beds) * rate\n+     # A wet day needs no water, and never less than none.\n+     return round(max(litres, 0.0), 1)")
+        })
+    }
+    scene(mut s, move map)
+    zlo.mission.queue.spot_on(mut s, "gate-bash-0")
+    s.mission.rig.still()
+}
+
+/// The question answered in the person's own words.
+fn ask_write(mut s: zlo.State) {
+    scene(mut s, asking())
+    let up = zlo.mission.queue.spotlight(s)
+    if !up.is_empty() { zlo.mission.asking.write(mut s, up) }
+    zlo.mission.bar.focus(mut s, "Say it is in May, and that the day follows.")
+    s.mission.rig.still()
+}
+
+/// Nova's thread, and a start it proposed waiting for the person's word.
+fn nova(mut s: zlo.State) {
+    talking(mut s, zlo.scenes.data.day(), [
+        asked("What happened while I was away?")
+        told("Three things since 14:00.\n\n- **ZLO** found the cold start: 1.1 s is the skill index. It needs your call on which build to ship.\n- **Thesis** finished the chapter 3 draft, 4,100 words.\n- **Research** has rerun the same backtest 31 times. You may want to look.\n\nTech Club's sponsor emails are due Friday and nobody is on them. I can start that.")
+    ], false)
+    s.mission.queue.confirm = .Some(zlo.mission.queue.Confirm {
+        start: zlo.client.mission.MissionPendingStart { profile_id: "club", prompt: "Send the 12 sponsor emails that are drafted, one per sponsor, and log the replies." }
+        message: .Some("Nova proposed this in its briefing; it starts only if you say so.")
+    })
+}
+
+/// A passing line over the calm day.
+fn passing(mut s: zlo.State, text: str, move retry: Option<zlo.mission.live.Request>) {
+    scene(mut s, calm())
+    s.mission.toast = .Some(zlo.mission.Toast { text: text.clone(), retry })
+    s.mission.rig.still()
+}
+
+/// Catching up: the first result on the way.
+fn round(mut s: zlo.State) {
+    scene(mut s, quiet_day())
+    let _ = zlo.mission.round.next(mut s)
+    s.mission.rig.still()
+}
+
+fn round_picture(mut s: zlo.State) {
+    let map = quiet_day()
+    let made: Vec<zlo.client.mission.MadeFile> = [zlo.scenes.data.file("Readings by month.png")]
+    made.append_move(files_of(map))
+    chapter_of(mut map, made, .None)
+    scene(mut s, move map)
+    zlo.mission.pictures.put(mut s, "thesis-ch3", zlo.scenes.data.file("Readings by month.png"), chart(), 640, 400)
+    let _ = zlo.mission.round.next(mut s)
+    s.mission.rig.still()
+}
+
+/// All of it seen.
+fn round_end(mut s: zlo.State) {
+    round(mut s)
+    for _ in 0..12 { if s.mission.focus is .None { break }; let _ = zlo.mission.round.next(mut s) }
+    s.mission.rig.still()
+}
+
+/// The conversation of the finished project, over the garden.
+fn full(mut s: zlo.State) { result(mut s); zlo.mission.sheet.widen(mut s, "thesis-ch3") }
+
+/// Fills `s` with scene `name`; false when it is not one of these. `-light` is the same by day.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    let light = name.ends_with("-light") || name.starts_with("mission-light-")
+    if light {
+        let dark = if name.ends_with("-light") { name[0..name.len() - 6].clone() } else { match name {
+            "mission-light-sheet" => "mission-sheet-decision", "mission-light-result" => "mission-sheet-result", _ => "mission-${name[14..]}"
+        } }
+        if !set(mut s, dark) { return false }
+        s.prefs.scheme = "light"
+        s.l = s.prefs.look(false, s.system_reduced)
+        return true
+    }
+    match name {
+        "mission-sheet-decision" => decision(mut s)
+        "mission-sheet-result" => result(mut s)
+        "mission-sheet-picture" => picture(mut s)
+        "mission-work" => { result(mut s); zlo.mission.sheet.on(mut s, .Work) }
+        "mission-full" => full(mut s)
+        "mission-research-sheet" => { zlo.scenes.mission.focused_on(mut s, "research"); sheet_on(mut s, .Task("res-backtest"), [asked("Backtest the forecast over the last 12 months and report the error per month.")]) }
+        "mission-look" => {
+            picture(mut s)
+            chapter(mut s, [zlo.scenes.data.file("Readings by month.png"), zlo.scenes.data.file("Readings by hour.png")], .None)
+            zlo.mission.pictures.look(mut s, "thesis-ch3", zlo.scenes.data.file("Readings by month.png"))
+        }
+        "mission-read" => reading(mut s, "Field notes.md", NOTES)
+        "mission-table" => reading(mut s, "Harvest by bed.csv", zlo.mission.tables.markdown("Bed,Crop,Sown,Harvest (kg),Note\n1,Leek,2025-03-12,18.4,\"Lifted early, frost\"\n2,Winter cabbage,2025-05-02,31.0,\n3,Kale,2025-05-20,12.75,Second cut in January\n4,Beetroot,2025-04-18,\"1,024.5\",\"Weighed with the leaves | see notes\"\n").0)
+        "mission-change" => change(mut s)
+        "mission-changed" => { result(mut s); chapter(mut s, [], .Some(zlo.client.mission.CodeChange { files: 3, added: 24, removed: 7, mixed: false, undone: false })) }
+        "mission-change-undone" => { change(mut s); zlo.mission.changes.undone(mut s, "thesis-ch3", true) }
+        "mission-ledger" => ledger(mut s)
+        "mission-ledger-all" => ledger_all(mut s)
+        "mission-ledger-past" => {
+            ledger_all(mut s)
+            let first: Option<zlo.client.mission.MissionLedgerRow> = if s.mission.ledger.open is .Some(x) { if x.rows.is_empty() { .None } else { .Some(x.rows[0].clone()) } } else { .None }
+            if first is .Some(row) { zlo.mission.sheet.open_past(mut s, row) }
+        }
+        "mission-nova" => nova(mut s)
+        "mission-talk" => talking(mut s, zlo.scenes.data.day(), exchange(), false)
+        "mission-talk-busy" => { let all = exchange(); all.push(asked("Yes, start it, and tell me what Research is stuck on.")); talking(mut s, zlo.scenes.data.day(), all, true) }
+        "mission-talk-first" => { scene(mut s, zlo.scenes.data.day()); zlo.mission.talk.open(mut s); s.mission.rig.still() }
+        "mission-talk-no-account" => no_account(mut s)
+        "mission-talk-fold" => { talking(mut s, zlo.scenes.data.day(), exchange(), false); zlo.mission.talk.go(mut s, .Profile("thesis"), zlo.mission.talk.line_naming(s, BRIEFING, .Profile("thesis"))); s.mission.rig.still() }
+        "mission-error" => {
+            talking(mut s, zlo.scenes.data.day(), exchange(), false)
+            s.mission.talk.waiting = "Yes, start it."
+            s.mission.talk.failed = "ZLO's engine isn't answering."
+        }
+        "mission-listen" => listen(mut s)
+        "mission-listen-long" => { listen(mut s); zlo.mission.bar.focus(mut s, "Measure what the skill index costs on a cold start with a warm disk and with an empty cache, then try the lazy build behind a flag. If it saves more than half a second, ship it to me first and keep the old path for a week. Write down what you measured and how, so that the next person can repeat it without asking.") }
+        "mission-listen-who" => { listen(mut s); s.mission.bar.choosing = true }
+        "mission-listen-on" => { listen(mut s); on_the_macbook(mut s); zlo.mission.bar.focus(mut s, "Back up the photos folder"); s.mission.bar.placing = true; s.mission.rig.still() }
+        "mission-later" => later(mut s)
+        "mission-ask-many" => with(mut s, asking())
+        "mission-ask-approval" => { scene(mut s, asking()); zlo.mission.queue.spot_on(mut s, "gate-bash-0"); s.mission.rig.still() }
+        "mission-ask-change" => ask_change(mut s)
+        "mission-ask-write" => ask_write(mut s)
+        "mission-ask-answered" => { scene(mut s, asking()); let _ = zlo.mission.queue.take_number(mut s, 1); s.mission.rig.still() }
+        "mission-rest" => with(mut s, calm())
+        "mission-rest-broken" => { with(mut s, stopped()); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
+        "mission-rest-point" => { with(mut s, calm()); s.mission.hover = .Some(.Profile("zlo")) }
+        "mission-rest-still" => with(mut s, still())
+        "mission-rest-next" => { with(mut s, still()); zlo.scenes.desk.routines(mut s) }
+        "mission-rest-away" => { with(mut s, calm()); s.mission.rest.back = .Some([]) }
+        "mission-rest-offline" => { with(mut s, calm()); s.mission.live.trouble = .Some("ZLO's engine isn't answering.") }
+        "mission-rest-empty" => with(mut s, zlo.client.mission.MissionMap { revision: 1 })
+        "mission-refused" => passing(mut s, "That didn't start. ZLO's engine ran into a problem.", .Some(.NovaThread))
+        "mission-begun" => passing(mut s, "ZLO is starting on it.", .None)
+        "mission-round" => round(mut s)
+        "mission-round-picture" => round_picture(mut s)
+        "mission-round-ask" => { scene(mut s, zlo.scenes.data.day()); let _ = zlo.mission.round.next(mut s); s.mission.rig.still() }
+        "mission-round-end" => round_end(mut s)
+        "mission-now" => { scene(mut s, zlo.scenes.data.day_busy()); zlo.scenes.mission.dock(mut s); s.mission.rig.still() }
+        "mission-now-quiet" => { scene(mut s, zlo.scenes.data.empty()); zlo.scenes.mission.dock(mut s); s.mission.rig.still() }
+        _ => return false
+    }
+    true
+}

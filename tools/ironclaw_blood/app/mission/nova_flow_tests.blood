@@ -1,0 +1,586 @@
+/// Nova: the conversation in and out, the names in its answers, asking and being answered, the
+/// writing line, the resting sentence, and refusals.
+namespace zlo.mission.nova_flow_tests
+
+fn scene(name: str) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.pane.set(mut s, name)
+    zlo.mission.driving.land(mut s)
+    s.mission.live.sent.clear()
+    s
+}
+
+/// The calm day with only `items` waiting.
+fn only(items: [zlo.client.mission.AttentionItem]) -> zlo.State needs { std.sys.Random } {
+    let map = zlo.scenes.pane.calm()
+    map.attention = [a.clone() for a in items]
+    zlo.mission.driving.garden(move map)
+}
+
+/// A question that is answered from the garden, in words too.
+fn question() -> zlo.client.mission.AttentionItem {
+    let item = zlo.scenes.data.day().attention[0].clone()
+    item.run_id = .Some("run")
+    item
+}
+
+/// What the conversation shows, a line each.
+fn read(s: zlo.State) -> Vec<str> {
+    [match x {
+        .Said { words, .. } => "said: $words"
+        .Told { .. } => "told"
+        .Card { .. } => "card"
+        .Busy(words) => "busy: $words"
+        .Failed { words, .. } => "failed: $words"
+    } for x in zlo.mission.talk.lines(s)]
+}
+
+fn write(mut s: zlo.State, words: str) { s.mission.bar.input.set(words) }
+fn say(mut s: zlo.State, words: str) { zlo.mission.bar.focus(mut s, ""); write(mut s, words); zlo.mission.bar.submit(mut s) }
+/// The words last handed over to Nova.
+fn to_nova(s: zlo.State) -> str { if zlo.mission.driving.last(s) is .NovaMessage(words) { words.clone() } else { "" } }
+fn sent(s: zlo.State) -> u64 { s.mission.live.sent.len() }
+fn answered(s: zlo.State) -> u64 {
+    let n: u64 = 0
+    for r in s.mission.live.sent { if r is .AnswerQuestion { .. } | .ResolveGate { .. } | .DeclineAgentAsk { .. } { n += 1 } }
+    n
+}
+
+test "slash opens the conversation and escape or the sand closes it" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        zlo.mission.driving.typed(mut s, "/")
+        assert zlo.mission.talk.showing(s) && s.mission.bar.input.focused
+        assert sent(s) == 1 && zlo.mission.driving.last(s) is .NovaThread
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.talk.showing(s)
+        let t = scene("mission-talk")
+        assert zlo.mission.talk.showing(t)
+        assert zlo.mission.back(mut t)
+        assert !zlo.mission.talk.showing(t)
+    }
+}
+
+test "words to nova open the conversation and wait there" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        zlo.mission.driving.typed(mut s, "W")
+        // Typing is not yet a conversation.
+        assert !zlo.mission.talk.showing(s)
+        write(mut s, "What happened today?")
+        zlo.mission.bar.submit(mut s)
+        assert sent(s) == 1 && zlo.mission.driving.last(s) is .NovaThread
+        assert zlo.mission.talk.showing(s) && s.mission.bar.input.focused
+        assert read(s) == ["said: What happened today?", "busy: Thinking"]
+    }
+}
+
+test "an answer no account could give leads to the accounts" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk-no-account")
+        let all = zlo.mission.talk.lines(s)
+        let .Failed { words, retry, accounts, .. } = all[all.len() - 1] else { assert false; return }
+        assert words == "I can't answer yet: no AI account that works for me is signed in on this computer."
+        assert accounts
+        let .Some(again) = retry else { assert false; return }
+        zlo.mission.talk.on(mut s, .Again { retry: again.clone() })
+        assert to_nova(s) == "What is waiting on me right now?"
+    }
+}
+
+test "work no account could do leads to the accounts" {
+    provide { std.sys.Random.Fixed } {
+        let with = zlo.scenes.pane.stopped()
+        with.attention.truncate(1)
+        with.attention[0].why = .Some("This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.")
+        let s = zlo.mission.driving.garden(with.clone())
+        let labels = [a.label.clone() for a in zlo.mission.queue.answers(s, s.mission.store.map.attention)]
+        assert labels == ["Retry", "Open Providers", "Inspect"]
+        zlo.mission.queue.answer(mut s, with.attention[0].source_ref, "open_providers")
+        assert s.page is .Providers
+        // It still waits to be tried again.
+        assert sent(s) == 0
+        with.attention[0].why = .Some("The disk is full.")
+        let full = zlo.mission.driving.garden(move with)
+        assert [a.label.clone() for a in zlo.mission.queue.answers(full, full.mission.store.map.attention)] == ["Retry", "Inspect"]
+    }
+}
+
+test "nova out of reach says so in plain words and keeps them" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        say(mut s, "What happened today?")
+        zlo.mission.talk.unreachable(mut s, "ZLO's engine turned it down.")
+        assert read(s) == ["said: What happened today?", "failed: ZLO's engine turned it down."]
+        let before = sent(s)
+        zlo.mission.talk.on(mut s, .Again { retry: .Send })
+        assert sent(s) == before + 1 && zlo.mission.driving.last(s) is .NovaThread
+        zlo.mission.talk.arrived(mut s, "nova")
+        assert to_nova(s) == "What happened today?"
+    }
+}
+
+test "an answer that comes after closing is what the garden says" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk-busy")
+        assert zlo.mission.nova.thinking(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        s.mission.store.map.attention.clear()
+        s.mission.talk.asked_at = .Some(s.wall_ms)
+        assert zlo.mission.rest.words(s) == "Nova is thinking it over."
+        s.mission.talk.asked_at = .Some(s.wall_ms - 3 * 60_000)
+        assert zlo.mission.rest.words(s) == "Nova has been thinking for 3 min."
+    }
+}
+
+test "names in an answer lead into the garden and the talk folds" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        let all = zlo.mission.talk.names(s.mission.store.map)
+        // Whole names, the longest first.
+        let ids = [h.id.clone() for h in zlo.mission.talk.found(all, "ZLO Mobile waits for ZLO, not for ZLOs or Thesisward.")]
+        assert ids == [zlo.mission.model.NodeId.Profile("mobile"), zlo.mission.model.NodeId.Profile("zlo")]
+        // Nova turns to what it named last.
+        assert zlo.mission.talk.reading(s) == .Some("club")
+        let f = scene("mission-talk-fold")
+        assert f.mission.focus == .Some("thesis")
+        assert !zlo.mission.talk.showing(f)
+        let .Some(fold) = zlo.mission.talk.fold(f) else { assert false; return }
+        assert fold.words.starts_with("Thesis finished") && fold.more
+        zlo.mission.talk.unfold(mut f)
+        assert zlo.mission.talk.showing(f) && f.mission.focus is .None
+    }
+}
+
+test "what nova says of a page she opened is read beside it" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
+        assert zlo.mission.ledger.shown(s) && !zlo.mission.talk.showing(s)
+        assert s.mission.focus is .None
+        assert zlo.mission.talk.fold(s) is .Some(_)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert !zlo.mission.ledger.shown(s)
+        assert zlo.mission.talk.fold(s) is .None
+    }
+}
+
+fn message(n: u64, kind: str, said: str, commentary: bool) -> str { "{\"message_id\":\"m$n\",\"sequence\":$n,\"kind\":\"$kind\",\"status\":\"finalized\",\"content\":${std.json.encode(said)},\"commentary\":$commentary}" }
+
+test "an answer is heard apart from what she said on the way to it" {
+    let all: Vec<str> = [message(1, "user", "What did it change?", false), message(2, "assistant", "It changed nothing then.", false), message(3, "user", "And today?", false), message(4, "assistant", "Let me look.", true)]
+    let read = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"nova\"},\"messages\":[${std.text.join(all, ",")}]}")?
+    assert zlo.mission.talk.answer_in(read.messages) == ""
+    all.push(message(5, "assistant", "Two files. The parser reads dates.\n\nMint wants its own bed.", false))
+    let done = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"nova\"},\"messages\":[${std.text.join(all, ",")}]}")?
+    assert zlo.mission.talk.answer_in(done.messages).starts_with("Two files.")
+}
+
+test "the keys are the gardens once nova flies off" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        zlo.mission.bar.focus(mut s, "")
+        zlo.mission.talk.go(mut s, .Profile("thesis"), "Thesis finished.")
+        assert !s.mission.bar.input.focused
+        for _ in 0..2 { zlo.mission.driving.key(mut s, .Escape) }
+        assert s.mission.focus is .None
+    }
+}
+
+// ── asking ──
+
+test "no key answers an approval" {
+    provide { std.sys.Random.Fixed } {
+        for walked in [false, true] {
+            let s = only([zlo.mission.driving.approval("gate-push")])
+            assert zlo.mission.asking.asking(s)
+            if walked { s.mission.walked = .Some("gate-push") }
+            for k in ["1", "2", "3", "9"] { zlo.mission.driving.typed(mut s, k) }
+            zlo.mission.driving.key(mut s, .Enter)
+            assert answered(s) == 0 && s.mission.focus is .None
+            assert zlo.mission.driving.waits(s, "gate-push")
+        }
+    }
+}
+
+test "no kind that lets something through is ever preselected" {
+    provide { std.sys.Random.Fixed } {
+        for kind in [zlo.client.mission.AttentionKind.Approval, .CliApproval, .SignIn, .Secret, .LinkComputer] {
+            // A poisoned payload marks one as recommended and as Nova's advice.
+            let item = zlo.mission.driving.approval("gate-push")
+            item.kind = .Known(kind)
+            item.choices[0].recommended = true
+            item.nova_suggestion = .Some("approve_once")
+            assert zlo.mission.queue.enter_choice(item) is .None
+            let s = only([item.clone()])
+            assert zlo.mission.queue.suggestion(s, item) is .None
+            assert !zlo.mission.queue.answers(s, [item.clone()]).any({ a => a.default })
+            for press in ["1", "2", "3", "e", "r"] {
+                zlo.mission.driving.typed(mut s, press)
+                zlo.mission.driving.key(mut s, .Enter)
+                zlo.mission.driving.key(mut s, .Escape)
+            }
+            assert zlo.mission.driving.waits(s, "gate-push") && answered(s) == 0
+        }
+    }
+}
+
+test "a press on an approvals button answers it through the gate" {
+    provide { std.sys.Random.Fixed } {
+        for (choice, decision) in [("approve_once", zlo.client.threads.GateDecision.Approve { always: false }), ("always_allow", .Approve { always: true }), ("deny", .Decline)] {
+            let s = only([zlo.mission.driving.approval("gate-push")])
+            zlo.mission.queue.answer(mut s, "gate-push", choice)
+            let .ResolveGate { gate, decision: given } = zlo.mission.driving.last(s) else { assert false; return }
+            assert gate.thread_id == "mob-push" && gate.run_id == "run-push" && gate.gate_ref == "gate-push"
+            assert given == decision
+            assert !zlo.mission.driving.waits(s, "gate-push")
+        }
+    }
+}
+
+test "approvals of one tool are answered together or one by one" {
+    provide { std.sys.Random.Fixed } {
+        let all: [zlo.client.mission.AttentionItem; 3] = [zlo.mission.driving.approval("g0"), zlo.mission.driving.approval("g1"), zlo.mission.driving.approval("g2")]
+        let s = only(all)
+        let stacks = zlo.mission.queue.stacks(s)
+        assert stacks.len() == 1
+        assert zlo.mission.queue.headline(s, stacks[0]) == "Run these three commands?"
+        zlo.mission.queue.take(mut s, zlo.mission.queue.answers(s, stacks[0])[0])
+        assert answered(s) == 3
+        let one = only(all)
+        zlo.mission.queue.step_through(mut one, "g0")
+        let up = zlo.mission.queue.stacks(one)
+        zlo.mission.queue.take(mut one, zlo.mission.queue.answers(one, up[0])[0])
+        assert answered(one) == 1
+        assert !zlo.mission.driving.waits(one, "g0") && zlo.mission.driving.waits(one, "g2")
+    }
+}
+
+test "enter takes the agents own recommendation on a question" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.waiting(zlo.mission.driving.questions()))
+        zlo.mission.driving.typed(mut s, " ")
+        assert s.mission.walked == .Some("ask-event")
+        zlo.mission.driving.key(mut s, .Enter)
+        let .AnswerQuestion { call_id, field_id, value, run_id, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert call_id == "ask-event" && field_id == "q1" && run_id == "run-ask-event"
+        assert value == .Choices(["Mark it Planned"])
+        assert !zlo.mission.driving.waits(s, "ask-event")
+
+        // A question whose form the gateway did not name is not answered blind: its sheet opens.
+        let items = zlo.mission.driving.questions()
+        for i in 0..items.len() { items[i].question_field_id = .None }
+        let blind = zlo.mission.driving.garden(zlo.mission.driving.waiting(move items))
+        zlo.mission.driving.typed(mut blind, " ")
+        zlo.mission.driving.key(mut blind, .Enter)
+        assert zlo.mission.driving.waits(blind, "ask-event") && answered(blind) == 0
+        assert zlo.mission.sheet.thread(blind) == .Some("club-event")
+    }
+}
+
+test "novas advice sits beside a question and is never what enter takes" {
+    provide { std.sys.Random.Fixed } {
+        let items = zlo.mission.driving.questions()
+        items.push(zlo.mission.driving.approval("gate-push"))
+        let s = zlo.mission.driving.garden(zlo.mission.driving.waiting(move items))
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.SurfaceDecision), attention_ref: .Some("ask-build"), nova_suggestion: .Some("c1") })
+        let first = zlo.mission.queue.stacks(s)[0][0].clone()
+        assert first.source_ref == "ask-build"
+        let .Some(advice) = zlo.mission.queue.suggestion(s, first) else { assert false; return }
+        assert advice.id == "c1" && zlo.mission.queue.enter_choice(first) == .Some("c0")
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.SurfaceDecision), attention_ref: .Some("gate-push"), nova_suggestion: .Some("approve_once") })
+        assert !s.mission.queue.suggested.contains_str("gate-push")
+        zlo.mission.driving.key(mut s, .Enter)
+        assert zlo.mission.driving.waits(s, "gate-push")
+    }
+}
+
+test "a start nova proposes waits for the persons press" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([])
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.ConfirmStart), pending_start: .Some(zlo.client.mission.MissionPendingStart { profile_id: "club", prompt: "Send the sponsor emails" }) })
+        zlo.mission.driving.land(mut s)
+        for _ in 0..2 { zlo.mission.driving.key(mut s, .Enter) }
+        zlo.mission.driving.typed(mut s, "1")
+        assert sent(s) == 0
+        zlo.mission.queue.confirm_start(mut s)
+        let .Start { start, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert start.origin is .Nova && start.confirmed
+        assert s.mission.queue.confirm is .None
+    }
+}
+
+test "an answer settles before the next question rises" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ask-many")
+        let first = zlo.mission.queue.spotlight(s)
+        zlo.mission.driving.typed(mut s, "1")
+        assert sent(s) == 1 && zlo.mission.driving.last(s) is .AnswerQuestion { .. }
+        // A second tap does not answer the next.
+        zlo.mission.driving.typed(mut s, "1")
+        assert sent(s) == 1
+        zlo.mission.driving.land(mut s)
+        assert zlo.mission.queue.spotlight(s) != first
+    }
+}
+
+test "an agent that waits comes before one that stopped" {
+    provide { std.sys.Random.Fixed } {
+        let stopped = zlo.mission.driving.approval("stopped")
+        stopped.kind = .Known(.Broken)
+        stopped.thread_id = "mob-rel"
+        stopped.task_title = .None
+        stopped.choices[0] = zlo.client.mission.AttentionChoice { id: "continue", label: "Retry" }
+        stopped.nudged_at = .Some(zlo.scenes.data.NOW - 1_000)
+        let s = zlo.mission.driving.garden(zlo.mission.driving.waiting([stopped]))
+        assert zlo.mission.queue.spotlight(s) == "stopped"
+        // A question comes up in its place just as the person presses "1": the key was meant for the
+        // other one, so nothing is answered.
+        let asks = zlo.mission.driving.questions()[0].clone()
+        zlo.mission.driving.remap(mut s, { mut map => map.attention.push(asks.clone()) })
+        assert zlo.mission.queue.spotlight(s) == asks.source_ref
+        zlo.mission.driving.typed(mut s, "1")
+        assert zlo.mission.driving.waits(s, asks.source_ref) && zlo.mission.driving.waits(s, "stopped")
+        // Once it has been there to see, the key answers it.
+        zlo.mission.driving.land(mut s)
+        zlo.mission.driving.typed(mut s, "1")
+        assert !zlo.mission.driving.waits(s, asks.source_ref) && zlo.mission.driving.waits(s, "stopped")
+    }
+}
+
+test "a question takes an answer in the persons own words" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        // A draft for someone else waits meanwhile.
+        write(mut s, "Look at the logs")
+        zlo.mission.bar.dismiss(mut s)
+        zlo.mission.asking.write(mut s, question().source_ref)
+        assert zlo.mission.bar.address(s) is .Answer { .. }
+        assert s.mission.bar.input.text.is_empty()
+        write(mut s, "@home Neither: ask me on Friday")
+        zlo.mission.bar.submit(mut s)
+        let .AnswerQuestion { value, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert value == .Choices(["@home Neither: ask me on Friday"])
+        zlo.mission.driving.land(mut s)
+        assert !zlo.mission.asking.asking(s)
+        assert s.mission.bar.input.text == "Look at the logs" && !s.mission.bar.commanding()
+
+        let open = question()
+        open.choices.clear()
+        let bare = only([open])
+        zlo.mission.asking.write(mut bare, question().source_ref)
+        write(mut bare, "Friday")
+        zlo.mission.bar.submit(mut bare)
+        let .AnswerQuestion { value: words, .. } = zlo.mission.driving.last(bare) else { assert false; return }
+        assert words == .Text("Friday")
+    }
+}
+
+test "escape gives up the answer and the question stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ask-write")
+        zlo.mission.driving.key(mut s, .Escape)
+        assert sent(s) == 0 && zlo.mission.queue.writing(s) is .None
+        assert zlo.mission.asking.asking(s) && s.mission.bar.input.text.is_empty()
+    }
+}
+
+test "up close nova speaks only of the planet it is at" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ask-many")
+        zlo.mission.focus_profile(mut s, "homelab")
+        assert !zlo.mission.asking.asking(s)
+        zlo.mission.focus_profile(mut s, question().profile_id)
+        assert zlo.mission.asking.asking(s)
+    }
+}
+
+test "the sheet never lets a key allow something" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([zlo.mission.driving.approval("gate-push")])
+        zlo.mission.sheet.open(mut s, "mob-push", "Release")
+        for n in ["1", "2", "3"] { zlo.mission.driving.typed(mut s, n) }
+        assert answered(s) == 0 && zlo.mission.sheet.thread(s) == .Some("mob-push")
+    }
+}
+
+// ── what the person sends goes where they meant it, once ──
+
+test "a check nobody allowed yet is not one digit away" {
+    provide { std.sys.Random.Fixed } {
+        for recommended in [true, false] {
+            let item = question()
+            item.kind = .Known(.CheckFailed)
+            item.source_ref = "goal:zlo-build:3"
+            item.choices = [zlo.client.mission.AttentionChoice { id: "retry_check", label: "Retry check", recommended }]
+            let s = only([item])
+            zlo.mission.driving.typed(mut s, "1")
+            assert (sent(s) == 1) == recommended
+            if recommended { assert zlo.mission.driving.last(s) is .RunGoalCheck { .. } }
+        }
+    }
+}
+
+test "novas thread is asked for once and takes each word once" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        zlo.mission.talk.open(mut s)
+        say(mut s, "One")
+        say(mut s, "Two")
+        assert sent(s) == 1 && zlo.mission.driving.last(s) is .NovaThread
+        zlo.mission.talk.arrived(mut s, "nova")
+        assert sent(s) == 2 && to_nova(s) == "One\n\nTwo"
+        assert s.mission.talk.waiting.is_empty()
+    }
+}
+
+test "words for nova go even with a sheet open and wait again when refused" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        say(mut s, "One")
+        zlo.mission.open_project(mut s, "zlo-start")
+        assert zlo.mission.sheet.shown(s)
+        zlo.mission.talk.arrived(mut s, "nova")
+        assert to_nova(s) == "One"
+        zlo.mission.talk.unsaid(mut s, "One", "No.")
+        assert s.mission.talk.waiting == "One"
+    }
+}
+
+test "an answer whose question went away goes nowhere and is kept" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.mission.asking.write(mut s, question().source_ref)
+        write(mut s, "Ship it on Friday")
+        // Answered on another screen, in the middle of a word.
+        zlo.mission.set_map(mut s, zlo.scenes.pane.calm())
+        zlo.mission.driving.key(mut s, .Enter)
+        assert sent(s) == 0
+        assert s.mission.toast is .Some(_)
+        assert s.mission.bar.input.text == "Ship it on Friday" && !s.mission.bar.input.focused
+    }
+}
+
+test "turning to nova puts the answer away" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.mission.asking.write(mut s, question().source_ref)
+        zlo.mission.talk.open(mut s)
+        say(mut s, "What is left?")
+        assert answered(s) == 0
+    }
+}
+
+test "the question being answered stays up when a nearer one comes" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.mission.asking.write(mut s, question().source_ref)
+        let urgent = question()
+        urgent.source_ref = "ask-now"
+        urgent.nudged_at = .Some(1)
+        zlo.mission.driving.remap(mut s, { mut map => map.attention.push(urgent.clone()) })
+        let .Some(up) = zlo.mission.asking.up_to_write(s) else { assert false; return }
+        assert up.signal.id() == question().source_ref
+    }
+}
+
+test "enter answers only a question in view" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        s.mission.walked = .Some(question().source_ref)
+        zlo.mission.focus_profile(mut s, "homelab")
+        assert !zlo.mission.asking.asking(s)
+        zlo.mission.driving.key(mut s, .Enter)
+        assert answered(s) == 0
+        zlo.mission.overview(mut s)
+        s.mission.walked = .Some(question().source_ref)
+        zlo.mission.driving.key(mut s, .Enter)
+        assert answered(s) == 1
+    }
+}
+
+// ── listening ──
+
+test "a goal for a profile flies off and nova says so in one line" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-rest")
+        zlo.mission.driving.typed(mut s, "@")
+        write(mut s, "@thes Outline chapter 4")
+        zlo.mission.bar.submit(mut s)
+        let .Start { start, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert start.profile_id == "thesis" && start.prompt == "Outline chapter 4"
+        assert s.mission.focus is .None
+        let .Some(toast) = s.mission.toast else { assert false; return }
+        assert toast.text == "Thesis is starting on it."
+        assert !s.mission.bar.commanding()
+    }
+}
+
+// ── at rest ──
+
+fn words(name: str) -> str needs { std.sys.Random } { zlo.mission.rest.words(scene(name)) }
+
+test "at rest nova says what is true" {
+    provide { std.sys.Random.Fixed } {
+        assert words("mission-rest-still") == "All quiet. Nothing needs you."
+        assert words("mission-rest-away") == "While you were away, Thesis finished Chapter 3 draft."
+        assert words("mission-rest").ends_with("are working. Thesis finished Chapter 3 draft.")
+        assert words("mission-rest-empty").starts_with("No profiles yet.")
+        assert words("mission-rest-offline").ends_with("ZLO's engine isn't answering.")
+    }
+}
+
+test "a planet pointed at says what it does right now" {
+    provide { std.sys.Random.Fixed } {
+        for (verb, says) in [("Running ls **/*.md", "ZLO is working on Port the ledger. Running ls **/*.md."), ("", "ZLO is working on Port the ledger.")] {
+            let map = zlo.scenes.pane.still()
+            let p = zlo.scenes.data.project("t1", "Port the ledger", .Open, [])
+            p.working_since = .Some(zlo.scenes.data.NOW)
+            p.live_verb = if verb.is_empty() { .None } else { .Some(verb.clone()) }
+            map.profiles[0].projects = [p]
+            let s = zlo.mission.driving.garden(move map)
+            s.mission.hover = .Some(.Profile("zlo"))
+            assert zlo.mission.rest.words(s) == says
+        }
+    }
+}
+
+test "a title too long to say is told by its place" {
+    provide { std.sys.Random.Fixed } {
+        let map = zlo.scenes.pane.still()
+        map.profiles[0].projects.push(zlo.scenes.data.project("new-0", "Outside agent, this machine's operator, on the phone", .CompleteUnread, []))
+        assert zlo.mission.rest.words(zlo.mission.driving.garden(map.clone())) == "ZLO has a new result."
+        map.profiles[1].projects.push(zlo.scenes.data.project("new-1", "Chapter 3", .CompleteUnread, []))
+        assert zlo.mission.rest.words(zlo.mission.driving.garden(move map)) == "ZLO and ZLO Mobile have new results."
+    }
+}
+
+test "what broke comes before what is new" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.pane.stopped())
+        let all = zlo.mission.rest.words(s)
+        assert all.starts_with("10 tasks stopped on an error in ")
+        assert all.contains(". Thesis finished Chapter 3 draft")
+        s.mission.rest.back = .Some([])
+        assert zlo.mission.rest.words(s).starts_with("While you were away, 10 tasks stopped")
+    }
+}
+
+test "a refused answer is forgotten once nothing waits for it" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-ask-approval")
+        let gate = "gate-bash-0"
+        zlo.mission.refused(mut s, "Your answer didn't get through.", .Some(.ResolveGate { gate: zlo.client.threads.GateAt { thread_id: "t", run_id: "run", gate_ref: gate.clone() }, decision: .Decline }))
+        zlo.mission.driving.remap(mut s, { mut map => map.revision += 1 })
+        assert s.mission.toast is .Some(_)
+        let map = s.mission.store.map.clone()
+        map.revision += 1
+        map.attention.retain { a => a.source_ref != gate }
+        zlo.mission.set_map(mut s, move map)
+        assert s.mission.toast is .None
+        // Escape reads one.
+        s.mission.toast = .Some(zlo.mission.Toast { text: "That didn't go through.", retry: .Some(.NovaThread) })
+        zlo.mission.driving.key(mut s, .Escape)
+        assert s.mission.toast is .None
+    }
+}

@@ -196,6 +196,18 @@ pub fn widen(mut s: zlo.State, thread_id: str) {
     zlo.compose.focus(mut s, thread_id)
 }
 
+/// A conversation leads to another (a subagent's, a fork, the one it came from): the sheet that
+/// shows the one goes on to the other, as wide as it is.
+pub fn follow(mut s: zlo.State, thread_id: str) {
+    let was = if s.mission.sheet.open is .Some(x) { (x.work, x.full) } else { (false, false) }
+    let title = if s.mission.store.task(thread_id) is .Some(t) { t.title.clone() } else if s.mission.store.project_of(thread_id) is .Some(p) { p.title.clone() }
+        else if s.inbox.find(thread_id) is .Some(i) { (s.inbox.rows[i].title ?? "").clone() } else { "" }
+    show(mut s, thread_id, title, .None)
+    let taken = std.mem.replace(mut s.mission.sheet.open, .None)
+    if move taken is .Some(x) { x.work = was.0; x.full = was.1; s.mission.sheet.open = .Some(move x) }
+    if was.1 { zlo.compose.focus(mut s, thread_id) }
+}
+
 /// Back to the sheet beside the garden. False when it was not wide.
 pub fn narrow(mut s: zlo.State) -> bool {
     if !full(s) { return false }
@@ -442,7 +454,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let whole = x.full && here
     let work = (x.work || x.full) && here
     // Beside the garden everything hangs from one column; wide, from the conversation's own.
-    let col = if whole { zlo.compose.card.column(s, w) } else { w - 2.0 * g }
+    let col = if whole { zlo.chat.column(s, w) } else { w - 2.0 * g }
     let left = (w - col) * 0.5
     let name = zlo.kit.set(mut v, s.l, [s.l.span(x.title, zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
     let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
@@ -453,14 +465,18 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
         header(s, mut v, x, f, name, w, left, col, on)
         if work {
             zlo.kit.gap_h(mut v, "over", 10.0)
-            v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill }) { mut v => zlo.mission.thread.transcript(s, mut v, x.thread, w) }
+            // The transcript keeps a margin of its own; the pane's is wider.
+            let more = if whole { 0.0 } else { g - 16.0 }
+            v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(more, 0.0) }) { mut v => zlo.chat.transcript(s, mut v, x.thread, w - 2.0 * more, on, if x.full { .Full } else { .Work }) }
         } else {
             let room = tall - head_h - foot_h
             v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
                 brief(s, mut v, x, f, col, on)
             }
         }
-        if whole { zlo.compose.dock(s, mut v, x.thread, w) }
+        if whole {
+            zlo.compose.dock(s, mut v, x.thread, w)
+        }
         v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - zlo.mission.pane.WORD_PAD, top: if whole { 0.0 } else { 4.0 }, right: left - zlo.mission.pane.WORD_PAD, bottom: 12.0 } }) { mut v =>
             if !whole {
                 v.col("says", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(zlo.mission.pane.WORD_PAD, 0.0) }) { mut v =>
@@ -598,9 +614,8 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
         v.col("mc-sheet-story", ui.Box { gap: 14.0, ..hung }) { mut v =>
             if asked is .Some(words) { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-asked", "“${words.trim()}”", zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w, 3) }
             if answer is .Some(key) {
-                let look = zlo.kit.DocLook { on, ..s.l.reading(w) }
-                if here { if zlo.mission.thread.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, look, { move say => msg(.Doc(move say)) }) } }
-                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, look, { move say => msg(.Doc(move say)) }) }
+                if here { v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on) } }
+                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, zlo.kit.DocLook { on, ..s.l.reading(w) }, { move say => msg(.Doc(move say)) }) }
             } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
             if nothing {
                 let line = if !f.computer.is_empty() && zlo.mission.afar.reading(s) { "Reading it on ${f.computer}." }

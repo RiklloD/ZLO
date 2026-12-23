@@ -18,6 +18,7 @@ pub struct Part {
     /// The garden's size, in points, the title bar's band left out.
     pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub hand: zlo.mission.stage.Hand = zlo.mission.stage.Hand {}
+    pub picture: zlo.mission.stage.Picture = zlo.mission.stage.Picture {}
     /// The planet the camera is at.
     pub focus: Option<str> = .None
     /// The open project or task.
@@ -87,6 +88,10 @@ pub enum Msg {
     /// The pointer is over a body, or left it.
     Hover { id: zlo.mission.model.NodeId, inside: bool }
     Open { id: zlo.mission.model.NodeId }
+    /// Nova's lantern was pressed: its conversation comes, or goes.
+    Lantern
+    /// The conversation with Nova opens (`mod+n`).
+    Speak
     Section { name: Option<str> }
     Settle { project_id: str }
     SettleAllRead { profile_id: str }
@@ -96,6 +101,8 @@ pub enum Msg {
     ClosePanels
     History
     Keys
+    /// A key of the garden's while a field has the keyboard: `Escape` puts the field away.
+    Field { key: ui.KeyIn }
     CloseDrawer
 
     Live(zlo.mission.live.Msg)
@@ -135,7 +142,6 @@ pub enum Job {
     Ledger(zlo.mission.ledger.Job)
     Reader(zlo.mission.reader.Job)
     Sheet(zlo.mission.sheet.Job)
-    Herald(zlo.mission.herald.Job)
     Held(zlo.mission.held.Job)
     Listen(zlo.mission.listen.Job)
     Rest(zlo.mission.rest.Job)
@@ -166,6 +172,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .NodeMenu { id, x, y } => zlo.mission.names.menu(mut s, id, x, y)
         .Hover { id, inside } => if inside { s.mission.hover = .Some(id) } else if s.mission.hover == .Some(id.clone()) { s.mission.hover = .None }
         .Open { id } => open_node(mut s, id)
+        .Lantern => zlo.mission.talk.toggle(mut s)
+        .Speak => zlo.mission.talk.open(mut s)
         .Section { name } => show_section(mut s, name)
         .Settle { project_id } => zlo.mission.settling.settle(mut s, project_id)
         .SettleAllRead { profile_id } => { let _ = zlo.mission.settling.settle_these(mut s, s.mission.store.settleable(profile_id)) }
@@ -174,6 +182,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .ClosePanels => close_panels(mut s)
         .History => zlo.mission.pane.toggle_history(mut s)
         .Keys => s.mission.keys = !s.mission.keys
+        .Field { key } => { let _ = zlo.mission.input.field(mut s, key) }
         .CloseDrawer => s.mission.drawer = .None
         .Live(m) => zlo.mission.live.on(mut s, move m)
         .Stage(m) => zlo.mission.stage.on(mut s, move m)
@@ -214,7 +223,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Ledger(j) => zlo.mission.ledger.run(move j, c, msgs, wake, cancel)
         .Reader(j) => zlo.mission.reader.run(move j, c, msgs, wake, cancel)
         .Sheet(j) => zlo.mission.sheet.run(move j, c, msgs, wake, cancel)
-        .Herald(j) => zlo.mission.herald.run(move j, c, msgs, wake, cancel)
         .Held(j) => zlo.mission.held.run(move j, c, msgs, wake, cancel)
         .Listen(j) => zlo.mission.listen.run(move j, c, msgs, wake, cancel)
         .Rest(j) => zlo.mission.rest.run(move j, c, msgs, wake, cancel)
@@ -235,6 +243,7 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     zlo.mission.stage.draw(s, mut v, w, h)
     zlo.mission.desk.keys(s, mut v)
+    zlo.mission.pictures.over(s, mut v)
 }
 
 /// Its left bar, inside the window frame's sidebar.
@@ -290,9 +299,10 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: what is due, and the garden's next step. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = scene.focused()
     let changed = poll(mut s)
+    if zlo.mission.stage.settle(mut s, scene) { changed = true }
     if s.page is .Mission {
+        if zlo.mission.pane.settle(mut s, scene) { changed = true }
         if zlo.mission.asking.poll(mut s) { changed = true }
         if zlo.mission.rest.poll(mut s) { changed = true }
     }

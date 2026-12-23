@@ -66,6 +66,8 @@ pub enum Act {
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
+    /// Brings the window to the front, with the desktop's leave from a notification or none.
+    Raise { token: str }
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }
@@ -79,7 +81,7 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Page, Bar, Sheet, History, Address }
+pub enum PasteTo { Composer, Chat, Page, Bar, Sheet, History, Address }
 
 pub struct State {
     pub prefs: zlo.prefs.Prefs
@@ -116,11 +118,12 @@ pub struct State {
     pub link: zlo.link.Link = zlo.link.Link {}
     pub inbox: zlo.inbox.Inbox = zlo.inbox.Inbox {}
     pub images: zlo.images.Images
-    pub chat: zlo.chat.Chat
+    pub chat: zlo.chat.Chats
     pub compose: zlo.compose.Part = zlo.compose.Part {}
     pub general: zlo.general.Part = zlo.general.Part {}
     pub usage: zlo.usage.Part = zlo.usage.Part {}
     pub notices: zlo.notices.Part = zlo.notices.Part {}
+    pub alerts: zlo.alerts.Part = zlo.alerts.Part {}
     pub providers: zlo.providers.Part = zlo.providers.Part {}
     pub keyring: zlo.keyring.Part = zlo.keyring.Part {}
     pub hooks: zlo.hooks.Part = zlo.hooks.Part {}
@@ -145,10 +148,10 @@ pub struct State {
     pub timers: Vec<Timer> = []
 }
 
-pub fn State.new(move prefs: zlo.prefs.Prefs, move lane: zlo.client.thread_stream.StreamLane) -> State {
+pub fn State.new(move prefs: zlo.prefs.Prefs, move lanes: Vec<zlo.client.thread_stream.StreamLane>) -> State {
     let l = prefs.look(true, false)
     let frame = zlo.frame.Frame.of(prefs)
-    State { prefs: move prefs, l, frame, images: zlo.images.Images.new(), chat: zlo.chat.Chat.new(move lane) }
+    State { prefs: move prefs, l, frame, images: zlo.images.Images.new(), chat: zlo.chat.Chats.new(move lanes) }
 }
 
 /// Gives a job to the crew. `key` names it, so `stop` (or another job of that name) ends it.
@@ -273,7 +276,10 @@ pub fn on(mut s: State, move msg: Msg) {
         .Due { name } => {
             for i in 0..s.timers.len() {
                 if s.timers[i].name == name {
-                    let Timer { msg: then, .. } = s.timers.swap_remove(i) catch { std.NotFound { .. } => return }
+                    let Timer { msg: then, at_ns, .. } = s.timers.swap_remove(i) catch { std.NotFound { .. } => return }
+                    // The clock still stands at the turn before. A timer asked for again from
+                    // there would get the deadline that just passed, which never comes twice.
+                    s.now_ns = std.num.max<u64>(s.now_ns, at_ns)
                     on(mut s, move then)
                     return
                 }
@@ -285,10 +291,12 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
-            if turned && active { zlo.compose.awake(mut s) }
+            if turned && active { zlo.chat.awake(mut s) }
+            if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
         .Pasted { to, text } => match to {
             .Composer => zlo.compose.pasted(mut s, text)
+            .Chat => zlo.chat.pasted(mut s, text)
             .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
             .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
             .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))

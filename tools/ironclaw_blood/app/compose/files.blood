@@ -46,7 +46,7 @@ fn backend(s: zlo.State) -> zlo.client.attachments.Backend { if zlo.compose.scop
 /// The folder `thread` works in on this computer: its own worktree, the one picked for it, its
 /// profile's, else the last one used.
 fn folder(s: zlo.State, thread: str) -> Option<str> {
-    if zlo.compose.at(s, thread) is .Some(i) && s.compose.boxes[i].queue.worktree is .Some(w) && w.bound() && !w.path.is_empty() { return .Some(w.path.clone()) }
+    if zlo.compose.at(s, thread) is .Some(i) && s.compose.boxes[i].access.worktree is .Some(w) && w.bound() && !w.path.is_empty() { return .Some(w.path.clone()) }
     own_folder(s, thread) ?? s.prefs.last_project.clone()
 }
 

@@ -1,0 +1,48 @@
+namespace zlo.chat
+
+priv const T_RUN: str = "6f1c1c0e-0000-4000-8000-000000000001"
+
+priv fn t_frame(mut c: Talk, items: str) -> zlo.client.transcript.Applied fails { std.json.Bad } {
+    c.t.apply(zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':$items}}".replace("'", "\""))?, 1_800_000_000_000)
+}
+
+priv fn at(n: u64) -> Now { Now { ns: n, ms: 1_800_000_000_000, still: false } }
+
+test "the last words of a reply show once its run ends" {
+    let c = Talk.new(1, "t1")
+    let known = zlo.chat.links.Known {}
+    let now: u64 = 1_000_000_000
+    let _ = t_frame(mut c, "[{'run_status':{'run_id':'$T_RUN','status':'running'}},{'text':{'id':'text:$T_RUN:1','run_id':'$T_RUN','body':'It stays under one','narration':false}}]")?
+    c.refold(at(now), .None, false, mut known)
+    let _ = t_frame(mut c, "[{'text':{'id':'text:$T_RUN:1','run_id':'$T_RUN','body':'It stays under one percent.','narration':false}}]")?
+    for k in 1..40 { c.refold(at(now + k * 16_000_000), .None, false, mut known) }
+    let _ = t_frame(mut c, "[{'run_status':{'run_id':'$T_RUN','status':'completed'}}]")?
+    c.refold(at(now + 700_000_000), .None, false, mut known)
+    c.refold(at(now + 750_000_000), .None, false, mut known)
+    let words = ""
+    for i in 0..c.items.len() { for p in passages(c, i) { words.push(p.text) } }
+    assert words == "It stays under one percent."
+}
+
+test "and when the stored reply takes the live one's place at the same moment" {
+    let c = Talk.new(1, "t1")
+    let known = zlo.chat.links.Known {}
+    let now: u64 = 1_000_000_000
+    let _ = t_frame(mut c, "[{'run_status':{'run_id':'$T_RUN','status':'running'}},{'text':{'id':'text:$T_RUN:1','run_id':'$T_RUN','body':'It stays '}}]")?
+    for k in 0..30 { c.refold(at(now + k * 16_000_000), .None, false, mut known) }
+    let _ = t_frame(mut c, "[{'text':{'id':'text:$T_RUN:1','run_id':'$T_RUN','body':'It stays under one percent.'}}]")?
+    now = now + 500_000_000
+    c.refold(at(now), .None, false, mut known)
+    let _ = t_frame(mut c, "[{'run_status':{'run_id':'$T_RUN','status':'completed'}},{'text':{'id':'fbd6','run_id':'$T_RUN','body':'It stays under one percent.','finalized':true}}]")?
+    c.refold(at(now + 3_000_000), .None, false, mut known)
+    let turns: u64 = 0
+    while c.pacing && turns < 100 { turns += 1; c.refold(at(now + 3_000_000 + turns * 16_000_000), .None, false, mut known) }
+    let words = ""
+    for i in 0..c.items.len() { for p in passages(c, i) { words.push(p.text) } }
+    assert words == "It stays under one percent."
+    c.t.set_timeline(std.json.decode<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'submitted','turn_run_id':'$T_RUN','content':'hi'},{'message_id':'fbd6','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$T_RUN','content':'It stays under one percent.'}]}".replace("'", "\""))?, 1_800_000_000_000)
+    c.refold(at(now + 3_000_000_000), .None, false, mut known)
+    words = ""
+    for i in 0..c.items.len() { for p in passages(c, i) { words.push(p.text); words.push("|") } }
+    assert words == "hi|It stays under one percent.|"
+}

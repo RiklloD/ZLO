@@ -47,16 +47,16 @@ pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
-    sheet(mut v, l, key, spot, ui.Style { bg: .Some(list_fill(l.p)), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
+    hugged(mut v, l, key, spot, ui.Style { bg: .Some(list_fill(l.p)), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
 }
 
 /// A sheet at `spot` over a clear layer that closes it. The sheet hugs its content up to the
 /// spot's height, and scrolls past it.
 @inline
-pub fn popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { sheet(mut v, l, key, spot, floating(l.p, 10.0), move close) { mut v => body(mut v) } }
+pub fn popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { hugged(mut v, l, key, spot, floating(l.p, 10.0), move close) { mut v => body(mut v) } }
 
 @inline
-priv fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
+priv fn hugged<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
     let layer = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
@@ -67,6 +67,22 @@ priv fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, pl
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
             let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, clip_children: true, ..plate })
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Hug, max_h: spot.h }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// The same with a plate of its own, and exactly as tall as `spot`.
+@inline
+pub fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_click(move close)
+        v.decorative()
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 6.0 }, clip_children: true, ..plate })
+            v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v => body(mut v) }
         }
     }
 }
@@ -105,6 +121,13 @@ pub fn menu_height(items: [Item]) -> f32 {
     h
 }
 
+/// Where line `ix` lies in a menu whose list has `pad` around it: its top and its bottom.
+pub fn menu_line(items: [Item], ix: u64, pad: f32) -> (f32, f32) {
+    let y = pad
+    for i in 0..std.num.min<u64>(ix, items.len()) { y += items[i].height() }
+    (y, y + if ix < items.len() { items[ix].height() } else { 0.0 })
+}
+
 /// The next line a person can pick from `at`, wrapping round.
 pub fn menu_step(items: [Item], at: Option<u64>, down: bool) -> Option<u64> {
     let n = items.len()
@@ -130,13 +153,14 @@ priv fn item_face<M>(mut v: ui.View<M>, l: Look, i: Item, marks: bool) {
     if i.checked { icon(mut v, "c", glyphs.CHECK, 14.0, p.muted) } else if marks { gap_w(mut v, "c", 14.0) }
 }
 
-/// The lines of a menu, inside a popover. `lit` is the line the keyboard is on.
-pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>, pick: |u64| -> M, under: Option<ui.Color> = .None, pad: f32 = 5.0) {
+/// The lines of a menu, inside a popover. `lit` is the line the keyboard is on; past `room`
+/// points (0 for no bound) they scroll.
+pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>, pick: |u64| -> M, under: Option<ui.Color> = .None, pad: f32 = 5.0, room: f32 = 0.0) {
     let p = l.p
     let on = under ?? p.overlay
     let marks = false
     for i in items { if i.checked { marks = true } }
-    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(pad) }) { mut v =>
+    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, max_h: if room > 0.0 { room } else { 100000.0 }, pad: ui.Insets.all(pad) }) { mut v =>
         for ix in 0..items.len() {
             let i = items[ix]
             match i.kind {
@@ -177,8 +201,9 @@ pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move c
 /// The words for the control under the pointer, once it has rested there. `shown` is the
 /// control and where it lies; the app sets it after a pause and clears it when the pointer leaves.
 pub fn tooltip<M>(mut v: ui.View<M>, l: Look, id: ui.Id, at: ui.Rect) {
-    let words = described(v, id)
-    if words.is_empty() { return }
+    let said = described(v, id)
+    if !said.starts_with(TIP) || said.len() == TIP.len() { return }
+    let words = said[TIP.len()..]
     let t = l.xs().tint(l.p.text)
     let w = std.num.min<f32>(std.f32.ceil(v.measure_text(words, l.font(t))) + 18.0, 320.0)
     let one = w < 320.0
@@ -209,16 +234,29 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
     ""
 }
 
-/// The node that `describe` gave the value `words` to, in the frame on screen. A view cannot
-/// tell the app where it put itself; it can carry a name to be found by after the layout.
+/// The container of the node that `describe` gave the value `words` to, in the frame on screen. A
+/// view cannot tell the app where it put itself; it can carry a name to be found by after the
+/// layout. (`describe` speaks of the node declared last, so a container is named by a plate in it.)
 pub fn find_described<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    let node = marked(scene, words)?
+    let above = d.parent[node].to_u64()
+    if above < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[above]) } else { .None }
+}
+
+/// The node itself that `describe` gave the value `words` to: a list or a field by its holder.
+pub fn find_named<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
+    let node = marked(scene, words)?
+    if node < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[node]) } else { .None }
+}
+
+priv fn marked<M>(scene: ui.Scene<M>, words: str) -> Option<u64> {
     let d = scene.slab.v.decl
     for m in d.marks {
         if m.value_len.to_u64() != words.len() { continue }
         let at = m.value_at.to_u64()
         if std.text.from_utf8_lossy(d.bytes[at..at + words.len()]) != words { continue }
-        let node = m.node.to_u64()
-        return if node < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[node]) } else { .None }
+        return .Some(m.node.to_u64())
     }
     .None
 }
