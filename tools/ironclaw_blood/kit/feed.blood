@@ -188,11 +188,12 @@ pub fn feed<M>(mut v: ui.View<M>, key: str, f: Feed, row: |mut ui.View<M>, u64| 
     }
 }
 
-/// The same, its rows fading over `ends` points where the list goes on.
+/// The same, its rows fading over `ends` points where the list goes on. One that follows its end keeps
+/// its foot whole: a row that just came there is scrolled to a frame later, and must not flicker till then.
 @inline
 pub fn soft_feed<M>(mut v: ui.View<M>, key: str, f: Feed, ends: f32, row: |mut ui.View<M>, u64| -> ()) {
     let at = f.shown()
-    v.list(key, ui.Box { style: soft(mut v, ends), w: .Fill, h: .Fill }, at) { mut v =>
+    v.list(key, ui.Box { style: v.style(ui.Style { scroll_fade: ends, scroll_fade_foot: !f.stick }), w: .Fill, h: .Fill }, at) { mut v =>
         for i in at.first..at.end { v.col_at("r", i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i) } }
     }
 }

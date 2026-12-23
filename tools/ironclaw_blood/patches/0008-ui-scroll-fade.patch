@@ -2,6 +2,7 @@ ui: the ends of a scroll view fade on Linux
 
 Style.scroll_fade on a Scroll or a List lets its content fade out over that many points at the top and the
 foot, as strongly as more is hidden there: fully from 15 points on, not at all at an end that is reached.
+scroll_fade_foot = false keeps the foot whole, for a list that follows its end and is scrolled a frame late.
 Nothing is painted over the ends, so it reads on any ground: a picture, a gradient, frosted glass.
 
 After a row is encoded, motion/ends.blood gives what it drew a clip that carries the fade too. Both share
@@ -21,21 +22,21 @@ slab.blood goes.
 
 diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
 new file mode 100644
-index 0000000..9319160
+index 0000000..d44c253
 --- /dev/null
 +++ b/pkg/ui/ends_tests.blood
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,96 @@
 +/// What the ends of a scroll view that fades there do to what is in it (`Style.scroll_fade`).
 +namespace ui.ends_tests
 +
 +@derive(Copy)
-+struct App { fade: f32 = 20.0 }
++struct App { fade: f32 = 20.0, follows: bool = false }
 +
 +priv const RED: ui.Color = ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
 +
 +/// Ten red rows of 30 in a black view of 100.
 +priv fn draw(s: App, mut v: ui.View<u8>) {
-+    let view = v.style(ui.Style { scroll_fade: s.fade, bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) })
++    let view = v.style(ui.Style { scroll_fade: s.fade, scroll_fade_foot: !s.follows, bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) })
 +    let row = v.style(ui.Style { bg: .Some(RED) })
 +    v.scroll("rows", ui.Box { style: view, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
 +        for i in 0u64..10u64 { v.col_at("row", i, ui.Box { style: row, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v => v.text("t", "HHHH", v.style(ui.Style {})) } }
@@ -80,6 +81,8 @@ index 0000000..9319160
 +        assert ends(encoded(App {}, 197.0), 1u64) == (255u32, 51u32)
 +        assert ends(encoded(App {}, 900.0), 1u64) == (255u32, 0u32)
 +        assert ends(encoded(App { fade: 0.0 }, 100.0), 1u64) == (0u32, 0u32)
++        // One that follows its end fades at the top alone.
++        assert ends(encoded(App { follows: true }, 100.0), 1u64) == (255u32, 0u32)
 +        // Text goes with its row.
 +        let r = encoded(App {}, 100.0).runs[0u64]
 +        assert (r.align & ui.engine.RUN_CLIP_INDEX) != 0u8
@@ -266,10 +269,10 @@ index e30af00..1538120 100644
      let s = sign(x);
 diff --git a/pkg/ui/motion/ends.blood b/pkg/ui/motion/ends.blood
 new file mode 100644
-index 0000000..92238d3
+index 0000000..922c0b8
 --- /dev/null
 +++ b/pkg/ui/motion/ends.blood
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,164 @@
 +/// A scroll view whose content fades out at the ends where more of it is hidden (`Style.scroll_fade`).
 +///
 +/// Nothing is painted over the ends, so it reads on any ground, a frosted one too. The encoder gives
@@ -313,7 +316,8 @@ index 0000000..92238d3
 +            continue(decl.end[c].to_u64())
 +        }
 +        if foot < top { continue }
-+        let row = FadedEnds { id: decl.id[i], first: i.to_u32(), end: decl.end[i], y0: at.y, y1: at.y + at.h, width, top: end_strength(at.y + pad.top - top), foot: end_strength(foot - (at.y + at.h - pad.bottom)) }
++        let below = if decl.styles[st].scroll_fade_foot { end_strength(foot - (at.y + at.h - pad.bottom)) } else { 0.0 }
++        let row = FadedEnds { id: decl.id[i], first: i.to_u32(), end: decl.end[i], y0: at.y, y1: at.y + at.h, width, top: end_strength(at.y + pad.top - top), foot: below }
 +        if row.top > 0.0 || row.foot > 0.0 { shown.ends.push(row) }
 +    }
 +}
@@ -509,20 +513,23 @@ index a606514..6e13ce1 100644
  }
  
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index b32e393..8ce3a94 100644
+index b32e393..c615eac 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -449,6 +449,9 @@ pub struct Style {
+@@ -449,6 +449,12 @@ pub struct Style {
      /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
      /// has an `enter_scale` or `enter_wipe`.
      exit: ui.Transition = ui.Transition.Inherit
 +    /// On a `Kind.Scroll` or `Kind.List`, how many points of it its content fades out over at the top
 +    /// and the foot, as far as more is hidden there. On hosts without it the ends stay hard.
 +    scroll_fade: f32 = 0.0
++    /// Off for a view that follows its own end: rows that just came there are about to be scrolled to,
++    /// and must not thin out for the one frame before that.
++    scroll_fade_foot: bool = true
      /// Draw keyboard focus around this shape instead of the larger action box.
      focus_for: ui.Id = ui.NO_KEY
      enter_dy: f32 = 0.0
-@@ -812,6 +815,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -812,6 +818,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
@@ -530,7 +537,7 @@ index b32e393..8ce3a94 100644
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -949,6 +953,8 @@ pub struct Decl {
+@@ -949,6 +956,8 @@ pub struct Decl {
      has_overlay: bool = false
      /// The same latch for `press_scale` and `enter_scale`.
      has_scale: bool = false
@@ -539,7 +546,7 @@ index b32e393..8ce3a94 100644
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
      sprung: Vec<u32>
      /// Owner generation paired with this declaration; zero for unowned decoration.
-@@ -1123,6 +1129,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+@@ -1123,6 +1132,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
      d.has_routes = false
      d.has_overlay = false
      d.has_scale = false
@@ -547,7 +554,7 @@ index b32e393..8ce3a94 100644
      d.sprung.clear()
      d.owner_gen.clear()
      d.styles.push(ui.Style.plain())
-@@ -1253,6 +1260,8 @@ pub struct Shown {
+@@ -1253,6 +1263,8 @@ pub struct Shown {
      scales: Vec<ui.engine.ScaledRows> = []
      /// What will shrink away when it goes, and what is doing so.
      leaves: Vec<ui.engine.Leaving> = []
@@ -556,7 +563,7 @@ index b32e393..8ce3a94 100644
      /// Deduplicated projection-time window-space active clip rectangles indexed by both
      /// `StrokeInst.meta[0]` and `TriInst.meta[0]`. Post-projection mutations to `shown.presented`
      /// or `shown.clip` do not automatically shift interned `shown.clips` slots, revive primitives
-@@ -1332,6 +1341,7 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
+@@ -1332,6 +1344,7 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
          tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
          scales: Vec.with_capacity<ui.engine.ScaledRows>(sub_cap(cap, 16u64, cap))
          leaves: Vec.with_capacity<ui.engine.Leaving>(sub_cap(cap, 16u64, cap))
@@ -564,7 +571,7 @@ index b32e393..8ce3a94 100644
          clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
          clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
          live: Vec.new<ui.engine.StrokeInst>()
-@@ -1361,6 +1371,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+@@ -1361,6 +1374,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
      s.tags.clear()
      s.scales.clear()
      s.leaves.clear()

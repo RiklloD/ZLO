@@ -42,6 +42,8 @@ pub struct Part {
 
 pub enum Msg {
     Close
+    /// The space bar, which put an album's picture there, leads on from it.
+    Onwards
     /// To the one before or after.
     Turn { forward: bool }
     /// Out to the app the person has for pictures.
@@ -195,6 +197,7 @@ pub fn turn(mut s: zlo.State, forward: bool) -> bool {
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Close => close(mut s)
+        .Onwards => { close(mut s); let _ = zlo.mission.input.key(mut s, .Space, ui.Mods {}) }
         .Turn { forward } => { let _ = turn(mut s, forward) }
         .InApp => if s.mission.pictures.open is .Some(x) {
             let (thread, file) = (x.thread.clone(), x.files[x.at].clone())
@@ -270,6 +273,11 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let clear = zlo.mission.optics.clear(p)
     let shade = v.style(s.l.fade(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(if clear { if p.light { 0.55 } else { 0.72 } } else { if p.light { 0.83 } else { 0.94 } })), frost: if clear { 1.0 } else { 0.0 }, backdrop: ui.Backdrop { blur: 14.0 }, clip_children: true }))
     v.stack("viewer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        // It covers the window, and with it the garden's own keys.
+        v.key(.Escape, ui.Mods {}, .Mission(.Stage(.Key { key: .Escape, mods: ui.Mods {} })))
+        v.key(.Left, ui.Mods {}, msg(.Turn { forward: false }))
+        v.key(.Right, ui.Mods {}, msg(.Turn { forward: true }))
+        if !x.loose { v.key(.Space, ui.Mods {}, msg(.Onwards)) }
         let clear = ui.Color.clear()
         v.button_box("out", "Close", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 0.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Close))
         let k = scale(s)

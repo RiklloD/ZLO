@@ -248,7 +248,7 @@ index 8d504de..8ee030e 100644
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 8ce3a94..05b15b7 100644
+index c615eac..557e513 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
 @@ -387,6 +387,9 @@ pub struct Style {

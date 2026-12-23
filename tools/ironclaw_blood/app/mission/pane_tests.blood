@@ -185,6 +185,19 @@ test "pictures that came together are an arrow apart and closing brings back the
         assert s.mission.pictures.open is .None && zlo.mission.sheet.shown(s)
     }
 }
+
+/// It lies over the whole window, so the garden no longer hears the keys itself.
+test "the arrows and Escape reach a picture, whoever has the keyboard" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-look")
+        s.conn = .Ready
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Key { key: .Right }])
+        assert name_of(s) == "Readings by hour.png"
+        zlo.hand.act(mut s, mut w, [.Key { key: .Escape }])
+        assert s.mission.pictures.open is .None && zlo.mission.sheet.shown(s)
+    }
+}
 fn name_of(s: zlo.State) -> str { if s.mission.pictures.open is .Some(x) { x.files[x.at].name.clone() } else { "" } }
 
 test "nova opens what was made and no other file" {
