@@ -1,0 +1,76 @@
+namespace zlo.mission.desk.words_tests
+
+const HOUR: i64 = 3_600_000
+
+test "whose it is stands beside a title only where both can be read" {
+    assert zlo.mission.desk.activity.fits_beside(82.0, 88.0, 235.0)
+    assert !zlo.mission.desk.activity.fits_beside(190.0, 88.0, 235.0)
+    assert zlo.mission.desk.activity.fits_beside(190.0, 88.0, 420.0)
+}
+
+test "how many are at work, and how many need the person" {
+    let said: Vec<str> = []
+    for (n, waiting) in [(1u64, 0u64), (1, 1), (5, 0), (5, 1), (5, 2), (3, 3)] { said.push(zlo.mission.desk.crew.told(n, waiting) ?? "") }
+    assert said == ["One agent at work", "One agent needs you", "Five agents at work", "Five agents, one needs you", "Five agents, two need you", "Three agents need you"]
+    assert zlo.mission.desk.crew.told(0, 0) is .None
+}
+
+test "helpers stand under the one that sent them, in the order they came" {
+    let all: Vec<zlo.client.inbox.InboxRow> = []
+    for (id, parent) in [("a", ""), ("b", "a"), ("c", ""), ("d", "b"), ("e", "a"), ("f", "gone"), ("g", "g")] {
+        all.push(zlo.client.inbox.InboxRow { thread_id: id.clone(), profile_id: "p", parent_thread_id: if parent.is_empty() { .None } else { .Some(parent.clone()) }, state: .Known(.Working), last_activity_at: 0 })
+    }
+    let at = zlo.mission.desk.crew.nested(all, [0, 1, 2, 3, 4, 5, 6])
+    let said: Vec<str> = [all[i.0].thread_id.clone() for i in at]
+    assert said.len() == 7 && said[0] == "a" && said[1] == "b" && said[2] == "d" && said[3] == "e"
+    for x in at { if all[x.0].thread_id == "d" { assert x.1 == 2 } }
+    // One whose sender is not at work stands on its own, and nobody is under themself.
+    for x in at { if all[x.0].thread_id == "f" || all[x.0].thread_id == "g" { assert x.1 == 0 } }
+}
+
+test "a day ago is a day by the person's own clock" {
+    let z = zlo.local.Zone.fixed(3_600)
+    let now: i64 = 1_797_933_600_000
+    let day = now - 24 * HOUR
+    assert zlo.mission.desk.lately.when(z, now - HOUR, now) == z.say(now - HOUR, "%H:%M")
+    assert zlo.mission.desk.lately.when(z, day, now) == "Yesterday"
+    assert zlo.mission.desk.lately.when(z, now - 3 * 24 * HOUR, now).ends_with("day")
+    assert zlo.mission.desk.lately.when(z, now - 20 * 24 * HOUR, now).contains(" ")
+}
+
+test "a plan's window warns before it is used up" {
+    let now: i64 = 1_000_000_000_000
+    let w = zlo.client.usage.UsageWindow { id: "w", label: "Session", used_percent: 20.0, window_minutes: .Some(300), resets_at: .Some(now + 2 * HOUR + 14 * 60_000) }
+    assert zlo.mission.desk.limits.until(w, now) == .Some("Resets in 2 h 14 min")
+    let gone = zlo.mission.desk.limits.gone(w, now) ?? 0.0
+    assert gone > 0.55 && gone < 0.56
+    w.used_percent = 70.0
+    assert zlo.mission.desk.limits.until(w, now) == .Some("Going fast, resets in 2 h 14 min")
+    w.used_percent = 93.0
+    assert zlo.mission.desk.limits.until(w, now) == .Some("Almost used up, resets in 2 h 14 min")
+    w.used_percent = 100.0
+    assert zlo.mission.desk.limits.until(w, now) == .Some("Used up, resets in 2 h 14 min")
+    w.resets_at = .Some(now - 1)
+    assert zlo.mission.desk.limits.until(w, now) == .Some("Used up, resetting now")
+    w.resets_at = .None
+    assert zlo.mission.desk.limits.until(w, now) is .None
+}
+
+test "what waits for a computer that is away" {
+    assert zlo.mission.desk.computers.held(1, 0) == "Your message goes out"
+    assert zlo.mission.desk.computers.held(3, 0) == "Your three messages go out"
+    assert zlo.mission.desk.computers.held(1, 2) == "Your message goes out and two projects start"
+    assert zlo.mission.desk.computers.held(0, 1) == "One project starts"
+}
+
+test "a notice says what happened, and whether it still waits" {
+    let n = zlo.client.pages.ProductNotification {
+        id: "n", kind: .Known(.ApprovalRequired), severity: .Known(.Warning), action: .Known(.OpenThread { thread_id: "t" }), thread_id: .Some("t")
+        created_at: zlo.client.Stamp { ms: 0 }, updated_at: zlo.client.Stamp { ms: 0 }
+    }
+    assert zlo.mission.desk.bell.words(n) == ("Asks for your approval", zlo.mission.sky.Sign.Asks)
+    n.resolved_at = .Some(zlo.client.Stamp { ms: 1 })
+    assert zlo.mission.desk.bell.words(n) == ("Asked for your approval", zlo.mission.sky.Sign.Still)
+    n.kind = .Known(.RunFailed)
+    assert zlo.mission.desk.bell.words(n).0 == "Stopped on an error"
+}

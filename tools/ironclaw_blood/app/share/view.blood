@@ -12,6 +12,13 @@ const AMBER: u32 = 0xf59e0b
 const RESORT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
 const ZOOM: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
 
+/// What a card lies on where it has no picture.
+const BARE: u32 = 0x0d0d0d
+
+/// Black over a picture, as dark as `a` of it is where colours are mixed as they are written: the
+/// window mixes light.
+fn shade(a: f32) -> ui.Color { zlo.kit.BLACK.with_alpha(1.0 - std.f32.pow(1.0 - a, 2.2)) }
+
 /// How it goes, for the bar: a dot that breathes while something happens, and words.
 pub struct Standing { pub dot: u32, pub breathes: bool, pub words: str }
 
@@ -107,8 +114,9 @@ fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_
         else if a.capture.error is .Some(why) { "No picture: $why" }
         else { "Connecting…" }
     let radius = 10.0 * std.num.max<f32>(scale, 0.7)
-    let edge = if front && inflight { zlo.kit.rgb(INDIGO).with_alpha(0.75) } else { zlo.kit.WHITE.with_alpha(0.14) }
-    let ground = v.style(ui.Style { bg: .Some(zlo.kit.rgb(0x0d0d0d)), radius, clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.35 })
+    let bare = zlo.kit.rgb(BARE)
+    let edge = if front && inflight { zlo.kit.tint(bare, zlo.kit.rgb(INDIGO), 0.75) } else { zlo.kit.tint(bare, zlo.kit.WHITE, 0.14) }
+    let ground = v.style(ui.Style { bg: .Some(bare), radius, clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.35 })
     let send: Msg = if big { .CloseBig { thread: x.thread.clone() } } else { .Card { thread: x.thread.clone(), window: a.window_id, front, from: v.scope_id().child("card") } }
     v.stack("card", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         v.on_click(.Share(send.clone()))
@@ -120,25 +128,25 @@ fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_
             }
             if at is .Some(k) { marks(mut v, x.cards[k], r, w, h, scale, s.now_ns) }
             if !note.is_empty() {
-                v.col("scrim", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.55)), fade_enter: !s.l.reduced }), w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.col("scrim", ui.Box { style: v.style(ui.Style { bg: .Some(shade(0.55)), fade_enter: !s.l.reduced }), w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
                     let _ = zlo.kit.told(mut v, s.l, "t", note, s.l.xs().tint(zlo.kit.rgb(0xaaaaaa)).centered(), w - 24.0)
                 }
             }
             v.row("tag", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0, top: 6.0 } }) { mut v =>
-                plate(s, mut v, "p", if a.app.is_empty() { a.title } else { a.app }, zlo.kit.Type { pt: 10.5, face: zlo.kit.SANS_SEMIBOLD, ink: zlo.kit.WHITE, line: 13.0 }, if front { zlo.kit.rgb(INDIGO).with_alpha(0.92) } else { zlo.kit.rgb(0x3c3c3c).with_alpha(0.9) }, ui.Insets.xy(7.0, 0.0), 6.5, w * 0.7)
+                plate(s, mut v, "p", if a.app.is_empty() { a.title } else { a.app }, zlo.kit.Type { pt: 10.5, face: zlo.kit.SANS_SEMIBOLD, ink: zlo.kit.WHITE, line: 13.0 }, if front { zlo.kit.rgb(INDIGO).with_alpha(0.92) } else { zlo.kit.tint(bare, zlo.kit.rgb(0x3c3c3c), 0.9) }, ui.Insets.xy(7.0, 0.0), 6.5, w * 0.7)
             }
             let old = age(a)
             if front && !old.is_empty() {
                 let late = inflight && a.capture.frame_age is .Some(n) && n > 4.0
                 v.row("age", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { right: 6.0, top: 6.0 } }) { mut v =>
-                    plate(s, mut v, "p", old, zlo.kit.Type { pt: 10.0, ink: zlo.kit.rgb(if late { AMBER } else { 0xcccccc }), line: 12.0 }, zlo.kit.BLACK.with_alpha(0.6), ui.Insets.xy(6.0, 0.0), 6.0, w)
+                    plate(s, mut v, "p", old, zlo.kit.Type { pt: 10.0, ink: zlo.kit.rgb(if late { AMBER } else { 0xcccccc }), line: 12.0 }, shade(0.6), ui.Insets.xy(6.0, 0.0), 6.0, w)
                 }
             }
             if x.session is .Some(v0) && v0.typing is .Some(t) && t.window_id == .Some(a.window_id) && x.now(s.wall_ms) - t.at < TYPING_MS {
                 // Beside the pointer when there is one, else along the foot of the picture.
                 let (left, top): (f32, f32) = if at is .Some(k) && x.cards[k].glide is .Some(g) { let p = g.at(s.now_ns).0; (r.x + p.x * r.w + 14.0, r.y + p.y * r.h + 20.0) } else { (r.x + 8.0, r.y + r.h - 28.0) }
                 v.row("typing", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.min<f32>(left, w - 60.0), top: std.num.min<f32>(top, h - 20.0) } }) { mut v =>
-                    v.row("p", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.8)), radius: 6.0 }), w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 2.0) }) { mut v =>
+                    v.row("p", ui.Box { style: v.style(ui.Style { bg: .Some(shade(0.8)), radius: 6.0 }), w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 2.0) }) { mut v =>
                         let ink = zlo.kit.Type { pt: 10.5, ink: zlo.kit.WHITE, line: 13.0 }
                         zlo.kit.icon(mut v, "i", zlo.kit.glyphs.KEYBOARD, 11.0, zlo.kit.WHITE)
                         v.row("t", ui.Box { w: .Fixed { pt: std.num.min<f32>(std.f32.ceil(v.measure_text(t.text, s.l.font(ink))) + 0.5, 211.0) }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", t.text, ink) }
@@ -238,7 +246,7 @@ pub fn big(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         let (w, h) = (std.num.min<f32>(vw * 0.8, 1_100.0), std.num.min<f32>(vh * 0.75, 760.0))
         let (left, top) = ((vw - w) / 2.0, (vh - h) / 2.0)
         let home = if x.at.w > 0.0 { x.at } else { ui.Rect.new(left, top, w, h) }
-        v.stack("cu-big-veil", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.6 * k)), overlay: true, blocks_input: x.big is .Some(_) }), w: .Fill, h: .Fill }) { mut v =>
+        v.stack("cu-big-veil", ui.Box { style: v.style(ui.Style { bg: .Some(shade(0.6 * k)), overlay: true, blocks_input: x.big is .Some(_) }), w: .Fill, h: .Fill }) { mut v =>
             v.on_click(.Share(.CloseBig { thread: x.thread.clone() }))
             v.key(.Escape, ui.Mods {}, .Share(.CloseBig { thread: x.thread.clone() }))
             v.row("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mix(home.x, left, k), top: mix(home.y, top, k) } }) { mut v => card(s, mut v, x, apps[ix], mix(home.w, w, k), mix(home.h, h, k), true, true) }
