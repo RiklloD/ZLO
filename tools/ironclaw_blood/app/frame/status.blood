@@ -37,22 +37,6 @@ pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake
     let _ = zlo.crew.tell(msgs, wake, .Frame(.Status(.Report { report })))
 }
 
-/// The provider and window nearest its limit.
-fn peak(r: zlo.client.usage.UsageReport) -> Option<(str, zlo.client.usage.UsageWindow)> {
-    let best: Option<(str, zlo.client.usage.UsageWindow)> = .None
-    for p in r.providers { for w in p.windows {
-        let more = if best is .Some(b) { w.used_percent >= b.1.used_percent } else { true }
-        if more { best = .Some((p.label.clone(), w.clone())) }
-    } }
-    best
-}
-
-/// "2d 4h", "2h 14m", "14m"; nothing once it is past.
-pub fn countdown(at_ms: i64, now_ms: i64) -> Option<str> {
-    let s = (at_ms - now_ms) / 1000
-    if s <= 0 { .None } else if s < 3600 { .Some("${(s + 59) / 60}m") } else if s < 86_400 { .Some("${s / 3600}h ${s % 3600 / 60}m") } else { .Some("${s / 86_400}d ${s % 86_400 / 3600}h") }
-}
-
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     // Connected it is one plane with the panel over it; before that there is no panel.
@@ -69,10 +53,10 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.kit.line(mut v, s.l, "words", words, t)
         zlo.kit.tip(mut v, s.link.address)
         zlo.kit.push(mut v, "room")
-        if s.conn is .Ready && s.frame.status.report is .Some(r) && peak(r) is .Some((label, w)) {
-            let ink = if w.used_percent >= 90.0 { p.danger } else if w.used_percent >= 70.0 { p.warning } else { p.faint }
-            let rest = if w.resets_at is .Some(at) && countdown(at, s.wall_ms) is .Some(c) { " · $c" } else { "" }
-            let said = "$label ${std.text.fmt_f64_fixed(w.used_percent, 0)}% ${w.label}$rest"
+        if s.conn is .Ready && s.frame.status.report is .Some(r) && zlo.usage.peak(r) is .Some((who, w)) {
+            let ink = zlo.usage.level_color(p, w.used_percent)
+            let rest = if w.resets_at is .Some(at) && zlo.usage.short_countdown(at, s.wall_ms) is .Some(c) { " · $c" } else { "" }
+            let said = "${who.label} ${std.text.fmt_f64_fixed(w.used_percent, 0)}% ${w.label}$rest"
             v.row("usage", ui.Box { w: .Hug, h: .Fill, gap: 1.0, align: .Center }) { mut v =>
                 zlo.kit.status_dot(mut v, "level", ink, false)
                 zlo.kit.line(mut v, s.l, "said", said, t.lit(p.text))

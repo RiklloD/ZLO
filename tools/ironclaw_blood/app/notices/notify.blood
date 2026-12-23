@@ -52,9 +52,6 @@ pub enum Job {
 
 fn at(p: Part, tag: str) -> Option<u64> { p.kept.find_index({ k => k.tag == tag }) }
 
-/// Whether the desktop was told `tag`, and may still show it.
-pub fn told(s: zlo.State, tag: str) -> bool { at(s.alerts.system, tag) is .Some(_) }
-
 /// Shows `post`. Nothing from a picture of a scene or a test.
 pub fn show(mut s: zlo.State, move post: Post, ask: Option<str>) {
     let Post { tag, title, body, press, buttons } = move post
@@ -123,7 +120,7 @@ fn number(line: str, mark: str) -> Option<u32> {
     let tail = (std.text.split_once(line, mark) catch { std.NotFound { .. } => return .None }).after
     let i: u64 = 0
     while i < tail.len() && tail.byte(i) >= '0' && tail.byte(i) <= '9' { i += 1 }
-    .Some(std.num.parse_u32(tail[0..i]) catch { _ => return .None })
+    .Some(std.num.parse_u32(tail[0..i]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
 }
 
 /// What a line of `gdbus monitor` says.

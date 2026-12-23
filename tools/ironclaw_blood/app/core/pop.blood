@@ -271,7 +271,7 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
         return
     }
     if p.own {
-        let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.card), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
+        let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.sheet(s.l.p.card)), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
         zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
         return
     }

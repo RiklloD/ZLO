@@ -19,6 +19,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | W5 | Opens as it was left; a first launch fills the screen | `window_state.rs` | — | `frame/window_state.blood` (`window-blood.json`) | PARITY_VERIFIED | `frame_tests` | live: reopened at size, reopened filled | Linux | the place on the screen is the window manager's, as in Rust |
 | W6 | Clean end: ⌘Q/Ctrl+Q, close button; what waits to be written is written | `workspace/keys.rs` | — | `frame.leaving`, `loop.run` | PARITY_VERIFIED | `frame_tests` | live: exit 0, no process left, with and without an engine | Linux | — |
 | W7 | Wayland: the same | Rune itself | host patch | `wayland_linux.c` | PARITY_VERIFIED | — | live on a headless mutter, see below | Linux | pictures were not taken there; minimise not checked |
+| W8 | The window sleeps until something happens: a worker's message, a timer, input | Rune's runtime | — | `patches/0001-ui-linux-host.patch` (`watch_fd`), `app/core/loop.blood` | TESTED | — | live, processor time at rest over 4 s: 0.1 of a core on X11, 0.04 on Wayland (software rendering), before 6.5 cores | Linux | macOS has its own in Blood |
 
 ## Frame of the page
 
@@ -46,6 +47,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | C5 | An engine that goes quiet: a doubt, a look, then words in the status bar; caught up once it is back | `remote/silence.rs`, `connection.rs` | — | `link.doubt`, `heard`, `catch_up` | PARITY_VERIFIED | `link_tests` | live: engine stopped and started under the app | Linux | — |
 | C6 | Unread count: by the stream, else polled | `workspace/polling.rs` | notices | `link.poll_unread` | TESTED | `link_tests` | — | Linux | — |
 | C7 | Terminal sessions brought in at launch and every 15 minutes | `workspace/polling.rs` | — | `link` `Import` | IMPLEMENTED | — | — | Linux | — |
+| C9 | A conversation while the engine is away: one line under it in place of what failed because of it; read and followed anew once it answers | `remote/silence.rs`, `chat.rs` `back_in_touch`, `chat/view.rs` `shown_error` | chat | `link.heard`, `chat.back_in_touch`, `compose/card.blood` | TESTED | — | live: engine stopped and started under `--thread` | Linux | — |
 | C8 | "Use this computer", "Run ZLO on this computer", the first computer of a light install | `workspace/shell.rs` `failed` | computers, engine service | — | BLOCKED | — | — | — | waits for the computers area and the engine service |
 
 ## Inbox data

@@ -99,23 +99,8 @@ pub fn autostart(exe: str) -> str {
 /// argument (`"`, `` ` ``, `$` and `\` escaped with `\`, `%` doubled so it is no field code),
 /// then the string value's own escapes (`\` doubled, control characters as `\n`, `\t`, `\r`).
 pub fn exec_value(path: str) -> str {
-    let out = "\""
-    for c in std.bytes.of_str(path) {
-        match c {
-            '"' => out.push("\\\\\"")
-            '`' => out.push("\\\\`")
-            '$' => out.push("\\\\$$")
-            '\\' => out.push("\\\\\\\\")
-            '%' => out.push("%%")
-            '\n' => out.push("\\n")
-            '\t' => out.push("\\t")
-            '\r' => out.push("\\r")
-            _ => {}
-        }
-        if !(c == '"' || c == '`' || c == '$' || c == '\\' || c == '%' || c == '\n' || c == '\t' || c == '\r') { out.push_byte(c) }
-    }
-    out.push("\"")
-    out
+    let safe = path.replace("\\", "\\\\\\\\").replace("\"", "\\\\\"").replace("`", "\\\\`").replace("$$", "\\\\$$").replace("%", "%%")
+    "\"${safe.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")}\""
 }
 
 pub fn plist(bundle: str) -> str {

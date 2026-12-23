@@ -52,6 +52,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                             .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(move c); zlo.on(mut s, .Link(.Found { turn, address, problem: .None })) }
                             .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
                         }
+                        r.invalidate(0)
                     }
                     other => perform(mut r, mut s, move other)
                 }
@@ -74,6 +75,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                     .Err(.Closed { item }) => zlo.crew.Order.drop(move item)
                 }
             }
+            // The window sleeps until something happens; what was asked for just now is something.
+            if !s.acts.is_empty() { r.wake_now() }
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()

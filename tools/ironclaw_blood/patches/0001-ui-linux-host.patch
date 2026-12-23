@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index a5e15a5..fa3e13c 100644
+index a5e15a5..e808288 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -10,6 +10,9 @@
@@ -43,7 +43,102 @@ index a5e15a5..fa3e13c 100644
      if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_PRIMARY;
      if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_SHIFT;
      if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_ALT;
-@@ -1309,11 +1326,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -724,6 +741,78 @@ static uint64_t headless_next_event(LinuxShell *s, HostEvent *ev_buf) {
+     return 1;
+ }
+ 
++// One-shot watches on the app's own descriptors (`Runner` declares them with `Shell.fd`): the
++// window's wait looks at them beside the display's, so a worker's byte in a pipe wakes it. One
++// that fired stays quiet until `blood_ui_rearm_fd`, when the app has read what was there.
++#define FD_WATCH_CAP 8u
++typedef struct {
++    LinuxShell *shell;
++    int         fd;
++    int32_t     orig_fd;
++    uint32_t    event_kind;
++    uint32_t    gen;
++    bool        armed;
++} FdWatch;
++static FdWatch g_fd_watch[FD_WATCH_CAP];
++static pthread_mutex_t g_fd_watch_mu = PTHREAD_MUTEX_INITIALIZER;
++
++static FdWatch *fd_watch_locked(uint64_t watch) {
++    uint32_t slot = (uint32_t)(watch & 0xffffu);
++    if (slot == 0u || slot > FD_WATCH_CAP) return NULL;
++    FdWatch *w = &g_fd_watch[slot - 1u];
++    return w->shell && w->gen == (uint32_t)(watch >> 16u) ? w : NULL;
++}
++
++static void fd_watch_drop_locked(FdWatch *w) {
++    close(w->fd);
++    w->shell = NULL;
++    w->armed = false;
++}
++
++static void fd_watch_drop_all(LinuxShell *s) {
++    pthread_mutex_lock(&g_fd_watch_mu);
++    for (uint32_t i = 0u; i < FD_WATCH_CAP; i++) if (g_fd_watch[i].shell == s) fd_watch_drop_locked(&g_fd_watch[i]);
++    pthread_mutex_unlock(&g_fd_watch_mu);
++}
++
++// Adds the armed watches of `s` to `pfds`, which has room for `cap`; answers how many it holds.
++UI_LINUX_INTERNAL nfds_t fd_watch_polls(LinuxShell *s, struct pollfd *pfds, nfds_t n, nfds_t cap) {
++    pthread_mutex_lock(&g_fd_watch_mu);
++    for (uint32_t i = 0u; i < FD_WATCH_CAP && n < cap; i++) {
++        if (g_fd_watch[i].shell == s && g_fd_watch[i].armed) pfds[n++] = (struct pollfd){ .fd = g_fd_watch[i].fd, .events = POLLIN };
++    }
++    pthread_mutex_unlock(&g_fd_watch_mu);
++    return n;
++}
++
++// After the wait: whatever is readable among `pfds[from..n]` becomes one event of its kind.
++UI_LINUX_INTERNAL void fd_watch_fired(LinuxShell *s, const struct pollfd *pfds, nfds_t from, nfds_t n) {
++    for (nfds_t k = from; k < n; k++) {
++        if (!pfds[k].revents) continue;
++        HostEvent ev = { .t_ns = mono_ns() };
++        pthread_mutex_lock(&g_fd_watch_mu);
++        for (uint32_t i = 0u; i < FD_WATCH_CAP; i++) {
++            FdWatch *w = &g_fd_watch[i];
++            if (w->shell != s || !w->armed || w->fd != pfds[k].fd) continue;
++            ev.kind = w->event_kind;
++            ev.a = w->orig_fd;
++            pthread_mutex_lock(&s->mu);
++            // A full inbox takes it on a later turn: it stays armed.
++            w->armed = !push_locked(s, ev);
++            pthread_mutex_unlock(&s->mu);
++            break;
++        }
++        pthread_mutex_unlock(&g_fd_watch_mu);
++    }
++}
++
++// The same look without a wait, for a turn that has events already.
++static void fd_watch_look(LinuxShell *s) {
++    struct pollfd pfds[FD_WATCH_CAP];
++    nfds_t n = fd_watch_polls(s, pfds, 0u, FD_WATCH_CAP);
++    if (n > 0u && poll(pfds, n, 0) > 0) fd_watch_fired(s, pfds, 0u, n);
++}
++
+ static int ms_until(uint64_t when, uint64_t now) {
+     if (when <= now) return 0;
+     uint64_t ms = (when - now + 999999uLL) / 1000000uLL;
+@@ -865,6 +954,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+         }
+     } else {
+         drain_wake(s);
++        fd_watch_look(s);
+     }
+     if (!s->dead) {
+         if (s->kind == UI_SURFACE_WAYLAND) {
+@@ -1068,6 +1158,7 @@ static int cmp_u64(const void *a, const void *b) {
+ }
+ 
+ static void destroy_shell(LinuxShell *s, bool save_png) {
++    if (s) fd_watch_drop_all(s);
+     if (!s) return;
+     if (save_png && s->kind == UI_SURFACE_HEADLESS && s->gpu && !s->headless_daemon && s->png_path) {
+         bool ok = ui_gpu_save_png(s->gpu, s->png_path);
+@@ -1309,11 +1400,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
      return 1u;
  }
  
@@ -86,7 +181,49 @@ index a5e15a5..fa3e13c 100644
  }
  
  uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
-@@ -1788,6 +1835,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -1612,10 +1733,38 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+ #endif
+ }
+ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+-    (void)host; (void)fd; (void)event_kind; return 0u;
++    BORROW_SHELL(s, host);
++    // Without a window nothing waits: the runner asks on every turn there.
++    if (!s || fd < 0 || s->kind == UI_SURFACE_HEADLESS || ui_shell_core_is_closing(&s->core)) return 0u;
++    int own = fcntl(fd, F_DUPFD_CLOEXEC, 0);
++    if (own < 0) return 0u;
++    uint64_t watch = 0u;
++    pthread_mutex_lock(&g_fd_watch_mu);
++    for (uint32_t i = 0u; i < FD_WATCH_CAP; i++) {
++        FdWatch *w = &g_fd_watch[i];
++        if (w->shell) continue;
++        *w = (FdWatch){ .shell = s, .fd = own, .orig_fd = fd, .event_kind = event_kind, .gen = w->gen + 1u, .armed = true };
++        watch = ((uint64_t)w->gen << 16u) | (uint64_t)(i + 1u);
++        break;
++    }
++    pthread_mutex_unlock(&g_fd_watch_mu);
++    if (watch == 0u) close(own);
++    return watch;
++}
++uint64_t blood_ui_rearm_fd(uint64_t watch) {
++    pthread_mutex_lock(&g_fd_watch_mu);
++    FdWatch *w = fd_watch_locked(watch);
++    if (w) w->armed = true;
++    pthread_mutex_unlock(&g_fd_watch_mu);
++    return w ? 1u : 0u;
++}
++uint64_t blood_ui_unwatch_fd(uint64_t watch) {
++    pthread_mutex_lock(&g_fd_watch_mu);
++    FdWatch *w = fd_watch_locked(watch);
++    if (w) fd_watch_drop_locked(w);
++    pthread_mutex_unlock(&g_fd_watch_mu);
++    return w ? 1u : 0u;
+ }
+-uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
+-uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
+ }
+@@ -1788,6 +1937,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
  uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
      (void)host; (void)kind; errno = ENOSYS; return 0u;
  }
@@ -97,7 +234,7 @@ index a5e15a5..fa3e13c 100644
      (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
  }
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 32490e5..15e91f8 100644
+index 32490e5..a127a70 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
 @@ -31,6 +31,12 @@
@@ -182,7 +319,13 @@ index 32490e5..15e91f8 100644
  UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
  #if UI_LINUX_HAS_TEXT_INPUT
-@@ -292,6 +331,8 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, int timeout);
+@@ -288,10 +327,14 @@ UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
+ UI_LINUX_INTERNAL bool     open_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
++UI_LINUX_INTERNAL nfds_t   fd_watch_polls(LinuxShell *s, struct pollfd *pfds, nfds_t n, nfds_t cap);
++UI_LINUX_INTERNAL void     fd_watch_fired(LinuxShell *s, const struct pollfd *pfds, nfds_t from, nfds_t n);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, int timeout);
  UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
@@ -210,7 +353,7 @@ index ce6091b..e6538d1 100644
              base += pitch;
              start = next;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 13b292b..457f1d2 100644
+index 13b292b..d56f7d6 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
 @@ -348,8 +348,9 @@ UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
@@ -341,7 +484,30 @@ index 13b292b..457f1d2 100644
                  ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                  : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
              zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
-@@ -1009,6 +1036,67 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
+@@ -909,17 +936,19 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
+         }
+         wl_events |= POLLOUT;
+     }
+-    struct pollfd pfds[2] = {
++    struct pollfd pfds[10] = {
+         { .fd = wl_display_get_fd(s->wl_dpy), .events = wl_events },
+         { .fd = s->wake_fds[0], .events = POLLIN },
+     };
+-    nfds_t nfds = s->wake_fds[0] >= 0 ? 2u : 1u;
++    nfds_t own = s->wake_fds[0] >= 0 ? 2u : 1u;
++    nfds_t nfds = fd_watch_polls(s, pfds, own, 10u);
+     int n = poll(pfds, nfds, timeout);
+     if (n < 0) {
+         wl_display_cancel_read(s->wl_dpy);
+         return errno == EINTR;
+     }
+-    if (nfds == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
++    if (own == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
++    if (n > 0) fd_watch_fired(s, pfds, own, nfds);
+     if (n > 0 && (pfds[0].revents & POLLIN)) return wl_display_read_events(s->wl_dpy) >= 0;
+     wl_display_cancel_read(s->wl_dpy);
+     // A hung-up display reports readable forever: the caller quits instead of polling it again.
+@@ -1009,6 +1038,67 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
      return 1;
  }
  
@@ -410,7 +576,7 @@ index 13b292b..457f1d2 100644
      if (s->out_n == 0) return 0u;
      uint32_t idx = (s->has_active_out && s->active_out < s->out_n) ? s->active_out : 0u;
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index f9b36dd..5ee9e4c 100644
+index f9b36dd..7652c7b 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
 @@ -356,6 +356,7 @@ static void x11_set_identity(LinuxShell *s) {
@@ -545,6 +711,26 @@ index f9b36dd..5ee9e4c 100644
                  }
              }
          } else if (type == XCB_SELECTION_CLEAR) {
+@@ -1415,14 +1506,16 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+ }
+ 
+ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {
+-    struct pollfd pfds[2] = {
++    struct pollfd pfds[10] = {
+         { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN },
+         { .fd = s->wake_fds[0], .events = POLLIN },
+     };
+-    nfds_t nfds = s->wake_fds[0] >= 0 ? 2u : 1u;
++    nfds_t own = s->wake_fds[0] >= 0 ? 2u : 1u;
++    nfds_t nfds = fd_watch_polls(s, pfds, own, 10u);
+     // A closed X server hangs its connection up and never sends another event.
+     if (poll(pfds, nfds, timeout) > 0) {
+-        if (nfds == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
++        if (own == 2u && (pfds[1].revents & POLLIN)) drain_wake(s);
++        fd_watch_fired(s, pfds, own, nfds);
+         if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) shell_die(s);
+     }
+ }
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
 index 62e5d24..7a07159 100644
 --- a/pkg/ui/package.blood
