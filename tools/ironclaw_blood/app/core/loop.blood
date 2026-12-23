@@ -30,7 +30,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         // The wait for the engine and the timers count from now. The runner's own clock stands at
         // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
-        if !s.fixture { zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -246,8 +246,9 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .Paste { to } => {
             if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
         }
-        .OpenUrl { url } => open(url)
-        .Reveal { path } => open(path)
+        // Whatever opens it may take its time; the window does not wait.
+        .OpenUrl { url } => s.run("", .Link(.Show { what: [url] }))
+        .Reveal { path } => s.run("", .Link(.Show { what: [path] }))
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
@@ -261,14 +262,6 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
         .Stop { .. } | .Discover { .. } | .Quit => {}
     }
-}
-
-/// Opens an address or a file with whatever the person uses for it.
-fn open(what: str) needs { std.sys.Process } {
-    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
-    let cmd = std.sys.command(opener)
-    std.sys.arg(mut cmd, what)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 
 /// The folder of fonts and pictures: `ZLO_ASSETS`, else beside the program (as installed, or

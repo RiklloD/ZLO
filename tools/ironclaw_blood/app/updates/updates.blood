@@ -467,6 +467,7 @@ priv fn looked_at(mut s: zlo.State, key: str, move got: Result<zlo.client.update
 priv fn settle(mut s: zlo.State, key: str, job: zlo.client.update.UpdateJob, row: Row) {
     unfollow(mut s, key)
     set_row(mut s, key, row.clone())
+    zlo.log.note(mut s, "update on $key: ${row.label()}")
     ended(mut s, key, job, .Some(row.clone()))
 }
 
