@@ -89,7 +89,12 @@ impl Standings {
                 Err(_) => return, // silent-ok: a constant that names a profile
             },
         };
-        let key = (ProfileOwner::from(&thread.scope), profile);
+        self.behind(ProfileOwner::from(&thread.scope), profile);
+    }
+
+    /// The note of `profile` is to be written anew before long.
+    pub(super) fn behind(self: &Arc<Self>, owner: ProfileOwner, profile: ProfileId) {
+        let key = (owner, profile);
         {
             let mut due = self.due();
             if let Some(again) = due.get_mut(&key) {

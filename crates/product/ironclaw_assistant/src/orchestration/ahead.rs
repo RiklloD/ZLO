@@ -205,13 +205,14 @@ pub(super) async fn change(
     let store = engine.store();
     match change {
         MissionDateRequest::Drop { date_id } => {
-            if store.drop_date(owner, date_id).await? {
-                return Ok(true);
-            }
-            Err(OrchestratorError::not_found(
-                "not_found",
-                "That day is not kept any more.",
-            ))
+            let known = store.dates(owner, &kept(today())).await?;
+            let of = known.into_iter().find(|d| d.date_id == *date_id);
+            let of = of.ok_or_else(|| {
+                OrchestratorError::not_found("not_found", "That day is not kept any more.")
+            })?;
+            store.drop_date(owner, date_id).await?;
+            engine.profile_changed(owner, &of.profile_id);
+            Ok(true)
         }
         MissionDateRequest::Keep {
             profile_id,
@@ -243,6 +244,9 @@ pub(super) async fn change(
                 Some(old) => store.drop_date(owner, &old.date_id).await?,
                 None => false,
             };
+            if new || moved {
+                engine.profile_changed(owner, &id);
+            }
             Ok(new || moved)
         }
     }

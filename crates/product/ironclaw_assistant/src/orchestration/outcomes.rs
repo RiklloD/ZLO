@@ -20,10 +20,11 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
-use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
+use ironclaw_orchestrator::model::{ProfileId, ThreadRecord, now_ms};
 use ironclaw_orchestrator::outcomes::{
     EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text, read_result,
 };
+use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::mission::{
     MAX_OUTCOME_CHARS, MadeFile, MissionHintKind, OutcomeSource,
 };
@@ -606,6 +607,10 @@ impl TurnCompletedListener for OutcomeOnCompletion {
     /// Why it stopped is written at once, so "Stopped" says it.
     fn turn_stopped(&self, thread: &ThreadRecord) {
         self.0.schedule(thread.clone());
+    }
+
+    fn profile_changed(&self, owner: &ProfileOwner, profile: &ProfileId) {
+        self.0.standings.behind(owner.clone(), profile.clone());
     }
 
     fn busy(&self, thread: &ThreadId) -> bool {

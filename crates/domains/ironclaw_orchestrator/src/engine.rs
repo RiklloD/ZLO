@@ -24,6 +24,7 @@ pub mod cli_maintenance;
 use crate::error::OrchestratorError;
 use crate::handoff;
 use crate::model::*;
+use crate::profiles::ProfileOwner;
 use crate::restart::{self, SkipReason};
 use crate::runtime::*;
 use crate::store::{Store, TaskPatch};
@@ -195,6 +196,8 @@ pub trait TurnCompletedListener: Send + Sync {
     /// The turn ended any other way: it failed, or somebody stopped it. A
     /// turn a restart cut is not over: it goes on by itself.
     fn turn_stopped(&self, _thread: &ThreadRecord) {}
+    /// What is known of one of `owner`'s profiles changed without a turn.
+    fn profile_changed(&self, _owner: &ProfileOwner, _profile: &ProfileId) {}
     /// Work for `thread` is still running (a client keeps watching it).
     fn busy(&self, thread: &ThreadId) -> bool;
 }
@@ -312,6 +315,13 @@ impl Engine {
     pub fn add_turn_listener(&self, listener: Arc<dyn TurnCompletedListener>) {
         if let Ok(mut listeners) = self.extra_turn_listeners.lock() {
             listeners.push(listener);
+        }
+    }
+
+    /// The person changed what is known of `profile`, in no turn of it.
+    pub fn profile_changed(&self, owner: &ProfileOwner, profile: &ProfileId) {
+        for listener in self.turn_listeners() {
+            listener.profile_changed(owner, profile);
         }
     }
 

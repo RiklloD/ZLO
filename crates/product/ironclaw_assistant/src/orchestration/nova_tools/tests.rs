@@ -1032,11 +1032,29 @@ async fn something_new_gets_a_profile_of_its_own() {
     assert!(map.profiles.iter().all(|p| p.display_name != "Boat"));
 }
 
+/// The profiles whose note is to be written anew.
+#[derive(Default)]
+struct Changed(Mutex<Vec<String>>);
+
+impl ironclaw_orchestrator::engine::TurnCompletedListener for Changed {
+    fn turn_completed(&self, _: &ironclaw_orchestrator::model::ThreadRecord) {}
+
+    fn profile_changed(&self, _: &ProfileOwner, profile: &ProfileId) {
+        self.0.lock().unwrap().push(profile.to_string());
+    }
+
+    fn busy(&self, _: &ThreadId) -> bool {
+        false
+    }
+}
+
 /// "The exam is on the 14th": Nova keeps it where it belongs, sees it from
 /// then on, moves it and drops it, on whichever computer it is.
 #[tokio::test]
 async fn a_day_the_person_names_is_kept_moved_and_dropped() {
     let (here, there, _) = two(PeerLinkAccess::Full, false).await;
+    let changed = Arc::new(Changed::default());
+    here.engine.add_turn_listener(changed.clone());
     let day = |n| ahead::kept(ahead::today() + chrono::Days::new(n));
     let keep = |profile: &str, n, what: &str| json!({"action": "keep", "profile": profile, "day": day(n), "what": what});
     let said = here
@@ -1085,6 +1103,9 @@ async fn a_day_the_person_names_is_kept_moved_and_dropped() {
     }
     assert!(dates(&here).await.is_empty() && dates(&there).await.is_empty());
     assert!(!here.briefing(false).await.contains("COMING UP"));
+
+    // What was written of it before may name the old day.
+    assert_eq!(*changed.0.lock().unwrap(), ["uni", "uni", "uni"]);
 
     let over = json!({"action": "keep", "profile": "uni", "day": "2020-01-14", "what": "Exam"});
     let refusal = here.refused(MISSION_DATE_TOOL, over).await;
