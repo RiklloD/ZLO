@@ -572,6 +572,9 @@ test "words go to the field under the sheet and follow when it is widened" {
         assert s.mission.sheet.reply.focused
         zlo.mission.sheet.escape(mut s)
         assert !s.mission.sheet.reply.focused
+        // Found live: the key gives the field the keyboard too, so Enter sends what was said.
+        m.hold(mut s)
+        assert m.on && s.mission.sheet.reply.focused
     }
 }
 

@@ -35,6 +35,7 @@ repository root, then the Rust file you are porting, whole.
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
 | `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c` or `host_mac.m`. | `ui` |
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
+| `speech/` | `zlo.speech` | Apple's speech engines and the push-to-talk key behind a narrow C interface; elsewhere a stand-in that says there is none. Its words for a person are in `app/voice/machine.blood`. | `std` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
@@ -291,6 +292,13 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Every area's jobs and messages of the computer in use end when another one takes over (`zlo.crew.tied`, `tied` in
   `app/computers/focus.blood`). One that belongs to this machine (a desktop notification, a file of drafts) has to be
   named there, or a switch ends it without a word.
+- What a handler asks with `s.later` counts from the moment it runs: the loop sets `s.now_ns` before each message. The
+  closures given to `r.next` may use services, so a handler's facts can be read there.
+- C sources of a package run in its `blood test` too. `clang -fsyntax-only` against stand-in headers finds slips in
+  Objective-C on Linux, but proves nothing about Apple's.
+- A stray `@derive` over a function is reported as a "derive cycle" somewhere in `std`. A list comprehension over a
+  constant list of tuples can fail with an unrelated type (`expected zlo.State`): write the loop.
+- Voice: `build/zlo --voice` offers its controls on Linux, `dev/live-voice` drives them with a scripted engine.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at

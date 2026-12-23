@@ -15,11 +15,12 @@ merged, tested, looked at), *in work* (a branch is being written), *open*. Featu
 | Mission Control: garden, desk, right pane, Nova, questions, history, rounds | done | merged |
 | A thread's transcript, approvals, questions, sign-in | done | merged |
 | Composer, model picker, queue and steering | done | merged |
-| Settings, all pages but Voice | done | merged |
+| Settings | done | merged |
 | Several computers: pairing, links, sync, moving work | done on Linux | merged |
 | Installer beside the Rune app (Linux) | done, tried in a throwaway home | `blood-desktop` |
 | First day, starting the engine, launch opening, charts, notes, diagrams, picture viewer | in work | `blood/app-welcome` |
-| Voice | in work; the speech engine itself needs the Mac | `blood/app-voice` |
+| Voice: rules, controls, talk mode, the Voice page | done, tried live with a scripted engine | `blood/app-voice` |
+| Voice: the speech engine for macOS | written, never compiled | `blood/app-voice` |
 | Motion, blur, dropping files, input methods | in work | `blood/app-feel` |
 | macOS: window, TLS, keychain, menus, shader, bundle | in work on the user's Mac, waiting for it to be awake | `blood/app-macos` |
 | SnapShots, folders, permissions (macOS only in the Rune app) | open | |

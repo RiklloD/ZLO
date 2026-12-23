@@ -366,8 +366,13 @@ pub fn keys(mut s: zlo.State, down: bool, others: bool, presses: u32) {
     follow_keys(mut s)
     match event {
         .Some(.Start) => {
-            // Aim at whatever is in front now.
-            if s.voice.engine.c.starts_dictation() { s.voice.engine.target = .None; let target = resolve(mut s, true); s.voice.engine.target = target }
+            // Aim at whatever is in front now, and give it the keyboard: Enter sends what was said.
+            if s.voice.engine.c.starts_dictation() {
+                s.voice.engine.target = .None
+                let target = resolve(mut s, true)
+                s.voice.engine.target = target.clone()
+                if target is .Some(t) { zlo.voice.live.keys(mut s, t.composer) }
+            }
             send(mut s, .HotkeyDown)
         }
         .Some(.Stop) => send(mut s, .HotkeyUp)

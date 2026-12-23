@@ -50,6 +50,15 @@ closed while being read (2026-12-22 on Linux, 2026-12-23 on macOS: no error, no 
 An authority to trust besides the system's exists only in the command-line probe, for `dev/tls-check`: on macOS
 `probe/anchor.c` overrides a weak function that answers "none" in the app.
 
+## The microphone
+
+Nothing listens unless the person pressed the mic, holds the push-to-talk key, or turned the wake word on, which is
+off at first. One coordinator owns the microphone (`app/voice/coordinator.blood`), and tests hold that every end of a
+session closes it. Recognition stays on the Mac unless the person allows Apple's servers. No sound is written
+anywhere. What is heard has no `Show`, so it cannot be logged; it goes into the composer and nowhere else. The key
+watch learns only that its one key moved, whether another modifier is down, and how many keys were pressed, never
+which. A run without a window (`--snap`, `--drive`) has no microphone, key watch or speaker.
+
 ## Commands the app starts
 
 Looked through one by one on 2026-12-23. All take their arguments as a list. Two go through a shell: the terminal

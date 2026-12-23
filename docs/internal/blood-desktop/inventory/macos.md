@@ -30,7 +30,7 @@ real window code in a window that is never shown.
 | MAC-25 | Notifications, a press on them, their buttons | `app/src/alerts/macos.rs` | `host/notes_mac.m`, `app/notices/notify.blood` | IMPLEMENTED | `notify_tests.blood`; host check: outside a bundle none, and no harm | | Never shown: the first one asks the person for leave. The Rune app sets no number on the Dock icon, nor does this |
 | MAC-20 | Translucent window | `app/src/backdrop.rs` | | UNEXPLORED | | | The preference is kept, the window stays solid |
 | MAC-21 | Input methods, dictation, VoiceOver | Rune | Blood's own (`shell_mac.m`, `a11y_mac.m`) | UNEXPLORED | | | Not tried: they need the person's keyboard |
-| MAC-22 | Voice, SnapShots, native previews, starting the engine | `voice/`, `snapshot/`, `native_view/`, `service.rs` | | UNEXPLORED | | | Voice and starting the engine are other branches' |
+| MAC-22 | SnapShots, native previews, starting the engine | `snapshot/`, `native_view/`, `service.rs` | | UNEXPLORED | | | Starting the engine is another branch's. Voice: [voice.md](voice.md), whose engine for macOS waits for a compiler and a hand |
 | MAC-26 | Open at login | `app/src/login_item.rs` | `app/general/startup.blood`, a LaunchAgent named `com.numoh.desktop.blood` | IMPLEMENTED | `startup_tests.blood` | | A name of its own, so the installed ZLO's login item is never touched. Not switched on here |
 | MAC-27 | Frosted menus | `prefs.frosted_menus`, Rune's backdrop blur | `Style.frost` of Blood's Mac host | TESTED | | `appearance-select-open`, command menu, live | The Rune app's pictures are drawn without it, so there is nothing to compare with |
 

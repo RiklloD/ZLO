@@ -51,7 +51,7 @@ there, the Platform column says so.
 | COMP-36 | Handing a thread to a linked computer as a task, with the plugins' own buttons | `chat/offload.rs` | `zlo.computers.linked`, plugin slots | `offload.blood` | TESTED | `offload_tests` | pictures chat-offload, chat-plugin-offload | same | No second computer was there to send to |
 | COMP-37 | "Continue on …" another connected computer, why not now, and "Open on …" | `chat/side/details/continue_on.rs` | `zlo.computers.moving` (`menu`) | `offload.blood` (`places`) | TESTED | `offload_tests`, the computers' tests | pictures continue-on-menu, -blocked, -failed, continue-on-moved | same | No second computer was there to send to live. The menu opens with `zlo.compose.runs_on`; the thread's sheet has to call it |
 | COMP-38 | A moved thread's composer closes and leads to the live copy | `chat/moved.rs` | `zlo.computers.moving` | `offload.blood` (`closed`) | PARITY_VERIFIED | none | picture chat-moved | same | |
-| COMP-39 | The microphone | `chat/composer.rs` | `zlo.voice` | none | BLOCKED | none | none | both | Not drawn until the voice area exists, so no button does nothing |
+| COMP-39 | The microphone and voice's pill beside Send | `chat/composer.rs` | `zlo.voice` | `card.blood`, `app/voice/controls.blood` | PARITY_VERIFIED | `flow_tests` of `app/voice` | picture chat; live | shown on macOS | See [voice.md](voice.md) |
 | COMP-40 | A follow-up with a mention names the folder the engine may read | `chat/side.rs` | prefs `project_folders` | `files.blood` (`roots`, `folder`) | TESTED | `files_tests` | live | same | |
 
 ## Left out on purpose
