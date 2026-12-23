@@ -19,8 +19,6 @@ pub struct Chats {
     pub places: Map<u64, ui.Rect> = Map.new()
     /// Which of the chat's own lines asked for the clipboard.
     pub pasting: Option<Line> = .None
-    /// How far this computer's clock is ahead of UTC, in seconds.
-    pub zone_s: i64 = 0
     /// The conversation that fills the window: `zlo --thread ID`, and the pictures.
     pub stage: str = ""
 }
@@ -211,8 +209,27 @@ pub fn awake(mut s: zlo.State) {
     if !s.chat.talks.is_empty() { zlo.chat.asks.refresh(mut s) }
 }
 
+/// The engine answers again, or on a new address: what could not be read is read now, a line that
+/// only said so goes, and the conversations are followed anew.
+pub fn back_in_touch(mut s: zlo.State) {
+    if !s.chat.stage.is_empty() && s.chat.talks.is_empty() {
+        let thread = s.chat.stage.clone()
+        open(mut s, thread)
+        zlo.compose.open(mut s, thread)
+        return
+    }
+    for i in 0..s.chat.talks.len() {
+        let unread = s.chat.talks[i].error_reading
+        s.chat.talks[i].error_reading = false
+        if s.chat.talks[i].error_silence { s.chat.talks[i].error_silence = false; s.chat.talks[i].error = "" }
+        if s.chat.talks[i].lane is .Some(_) { follow(mut s, i) }
+        if unread || !s.chat.talks[i].loaded { load(mut s, i) }
+    }
+}
+
 /// Shows why something did not work, over the composer.
 pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
+    zlo.link.listen(mut s, f)
     let silent = f.kind is .NotThere | .TooLate | .CutOff
     let words = f.message.clone()
     if silent && !words.ends_with(".") { words = "$words." }

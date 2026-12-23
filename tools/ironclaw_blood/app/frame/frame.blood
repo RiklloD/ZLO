@@ -10,6 +10,11 @@ pub const SIDEBAR_MAX: f32 = 520.0
 pub const LIGHTS: f32 = 86.0
 pub const STATUS: f32 = 24.0
 
+/// A setting to bring into view. Its row may wait for the page to be read; after `until_ns` the
+/// person has long begun to look around by themselves.
+pub struct Seek { pub name: str, pub until_ns: u64 }
+pub const SEEK_NS: u64 = 3_000_000_000
+
 pub struct Frame {
     pub sidebar_w: f32
     pub sidebar_open: bool
@@ -20,7 +25,7 @@ pub struct Frame {
     /// What is typed in the settings bar, and the setting a search opened a page for: the loop
     /// scrolls to it once the page is laid out.
     pub search: str = ""
-    pub seek: Option<str> = .None
+    pub seek: Option<Seek> = .None
     pub status: zlo.status.Part = zlo.status.Part {}
 }
 
@@ -126,6 +131,10 @@ pub fn sized(mut s: zlo.State) {
     s.window.saved = now
     s.later("window", zlo.window_state.QUIET_MS, .Frame(.SaveWindow))
 }
+
+/// The window is about to close: what still waits to be written is written now. The workers
+/// finish what they were given before the program ends.
+pub fn leaving(mut s: zlo.State) { if s.waits_for("window") { s.forget("window"); on(mut s, .SaveWindow) } }
 
 pub enum Job { SaveWindow { dir: str, saved: zlo.window_state.Saved }, Status(zlo.status.Job) }
 

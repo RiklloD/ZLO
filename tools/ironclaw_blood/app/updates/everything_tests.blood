@@ -1,0 +1,253 @@
+namespace zlo.everything
+
+fn pending(n: u32) -> zlo.updates.Pending { zlo.updates.Pending { behind: n, from: .Some("aaaaaaaaaa"), to: "bbbbbbbbbb" } }
+
+fn cli(id: str, label: str, behind: bool, can_update: bool) -> zlo.client.cli_update.CliAgentStatus {
+    let agents: Vec<zlo.client.cli_update.CliAgentId> = []
+    if zlo.client.cli_update.CliAgentId.of(id) is .Some(a) { agents.push(a) }
+    zlo.client.cli_update.CliAgentStatus {
+        agent: agents[0].clone(), label: label.clone(), installed: true, version: .Some("1.0.0"), latest: .Some("2.0.0"), state: .Known(if behind { .Behind } else { .Current }), can_update, running_threads: 0
+        manual_reason: if can_update { .None } else { .Some("The copy inside the ChatGPT app; it updates with that app.") }
+    }
+}
+
+fn members() -> Vec<zlo.updates.Member> {
+    [zlo.updates.Member { key: "this-mac", label: "This Mac" }, zlo.updates.Member { key: "box", label: "Linux box" }, zlo.updates.Member { key: "studio", label: "Studio" }]
+}
+
+test "the plan lists each computers zlo and clis and why anything is skipped" {
+    let u = zlo.updates.Part {}
+    u.rows.insert("this-mac", .Downloaded(pending(3)))
+    u.rows.insert("box", .Behind(pending(5)))
+    // Studio never answered.
+    let clis: Map<str, CliRead> = Map.new()
+    clis.insert("this-mac", .Known(zlo.client.cli_update.CliUpdatesView { agents: [cli("claude_code", "Claude Code", true, true), cli("codex", "Codex", true, false), cli("antigravity", "Antigravity", false, true)] }))
+    clis.insert("box", .TooOld)
+    let running: Map<str, u64> = Map.new()
+    running.insert("this-mac", 2)
+    running.insert("box", 1)
+    let p = plan(members(), u, clis, running)
+    assert [r.key.clone() for r in p.rows] == ["box", "studio", "this-mac"]
+    let mac = p.rows[2]
+    assert mac.zlo == .Some(.Install(pending(3)))
+    assert mac.clis.len() == 1 && mac.clis[0].label == "Claude Code" && mac.clis[0].to == .Some("2.0.0")
+    assert mac.running == 2
+    assert mac.skipped == ["Codex: The copy inside the ChatGPT app; it updates with that app."]
+    assert p.rows[0].zlo == .Some(.Download(pending(5)))
+    assert p.rows[0].skipped == ["its ZLO is too old to update CLIs"]
+    assert !p.rows[1].does_anything() && p.rows[1].skipped == ["not reachable"]
+    assert p.has_updates() && p.restarts_here() && p.is_more_than_here()
+    assert p.cli_count() == 1
+    assert p.summary() == .Some("Update this computer, 1 computer and 1 CLI")
+    // Only this computer's own ZLO, nothing skipped: the plain two steps.
+    let alone = zlo.updates.Part {}
+    alone.rows.insert("this-mac", .Behind(pending(1)))
+    let only = plan([zlo.updates.Member { key: "this-mac", label: "This Mac" }], alone, Map.new(), Map.new())
+    assert only.has_updates() && !only.is_more_than_here()
+    // An old engine updates in one go; what says nothing new stays out.
+    let old = zlo.updates.Part { no_download: ["box"] }
+    old.rows.insert("box", .Behind(pending(1)))
+    old.rows.insert("studio", .UpToDate)
+    old.rows.insert("this-mac", .LocalBuild { changes: 4 })
+    let q = plan(members(), old, Map.new(), Map.new())
+    assert q.rows.len() == 2 && q.rows[0].zlo == .Some(.OneGo(pending(1)))
+    assert q.rows[1].skipped == ["ZLO there was built with 4 changes of its own"]
+}
+
+test "sentences name every combination" {
+    assert sentence("Update", true, 0, 0) == .Some("Update this computer")
+    assert sentence("Update", false, 2, 3) == .Some("Update 2 computers and 3 CLIs")
+    assert sentence("Updated", true, 1, 1) == .Some("Updated this computer, 1 computer and 1 CLI")
+    assert sentence("Update", false, 0, 0) is .None
+    assert elapsed(30 * 1_000_000_000) == "<1m"
+    assert elapsed(4 * MINUTE_NS) == "4m"
+    assert elapsed(63 * MINUTE_NS) == "1h 3m"
+}
+
+priv const NOW: u64 = 3_600_000_000_000
+priv const SEC: u64 = 1_000_000_000
+
+fn run_of(statuses: [(str, Status, u64)]) -> Run {
+    let r = Run { phase: .Running }
+    for x in statuses {
+        r.machines.push(Machine { key: x.0.clone(), label: std.text.upper(x.0), plan: PlanRow { key: x.0.clone(), label: std.text.upper(x.0) }, status: x.1, since_ns: NOW - x.2 * SEC })
+    }
+    r
+}
+
+test "the capsule counts flags the slow one and offers retry" {
+    let c = capsule(run_of([("box", .Clis, 10), ("this-mac", .Done, 5)]), NOW)
+    assert c == Capsule { label: "1 of 2 updated" }
+    let slow = capsule(run_of([("box", .Installing, 300)]), NOW)
+    assert slow.tone is .Slow && slow.label == "BOX" && slow.slow == .Some(("restarting", "5m"))
+    let failed = run_of([("box", .Failed, 1), ("this-mac", .Done, 1)])
+    failed.phase = .Finished
+    assert capsule(failed, NOW) == Capsule { tone: .Failed, label: "BOX failed", act: .Some(.Retry) }
+    let counting = run_of([("this-mac", .Waiting, 1)])
+    counting.phase = .Countdown { at_ns: NOW + 4_200_000_000 }
+    assert capsule(counting, NOW) == Capsule { label: "Restart in 5s", act: .Some(.Later) }
+}
+
+test "the outcome counts what went through and lists failures" {
+    let r = run_of([("box", .Done, 1), ("this-mac", .Failed, 1)])
+    r.machines[0].zlo_updated = true
+    r.machines[0].clis_updated = 2
+    r.machines[1].failures.push("Codex: disk full")
+    let o = Outcome.of(r)
+    assert o.title() == "Updated 1 computer and 2 CLIs"
+    assert o.failures == ["THIS-MAC: Codex: disk full"]
+    assert Outcome { failures: ["x"] }.title() == "Update failed"
+}
+
+test "a failed computer holds this macs restart instead of counting down" {
+    let install = zlo.updates.Task { job: .Install, commit: "cccccccccc" }
+    assert next(run_of([("box", .Done, 1), ("this-mac", .Waiting, 1)]), .Some(install.clone())) == .Countdown(install.clone())
+    let failed = run_of([("box", .Failed, 1), ("studio", .Done, 1), ("this-mac", .Waiting, 1)])
+    assert next(failed, .Some(install.clone())) == .Hold(install.clone())
+    // Others still going, or nothing to install here: no countdown either.
+    assert next(run_of([("box", .Installing, 1), ("this-mac", .Waiting, 1)]), .Some(install.clone())) == .Finish
+    assert next(failed, .None) == .Finish
+    failed.phase = .Held { task: install.clone() }
+    assert capsule(failed, NOW) == Capsule { tone: .Failed, label: "BOX failed", act: .Some(.Retry) }
+}
+
+test "retry keeps the zlo step that did not go through" {
+    let m = Machine { key: "box", label: "Box", plan: PlanRow { key: "box", label: "Box", zlo: .Some(.Download(pending(2))) }, status: .Failed }
+    // Nothing in the plan now: the old step again.
+    let .Some(again) = retry_row(m, []) else { assert false; return }
+    assert again.zlo == .Some(.Download(pending(2)))
+    // What it offers now wins.
+    let .Some(now) = retry_row(m, [PlanRow { key: "box", label: "Box", zlo: .Some(.Install(pending(2))) }]) else { assert false; return }
+    assert now.zlo == .Some(.Install(pending(2)))
+    // ZLO went through; only a CLI failed and none is offered any more.
+    m.zlo_updated = true
+    assert retry_row(m, []) is .None
+}
+
+test "retry from a held run reruns the failed ones and this macs install" {
+    let r = run_of([("box", .Failed, 1), ("studio", .Done, 1), ("this-mac", .Waiting, 1)])
+    r.machines[0].plan.zlo = .Some(.Download(pending(2)))
+    r.machines[2].plan.zlo = .Some(.Download(pending(2)))
+    r.phase = .Held { task: zlo.updates.Task { job: .Install, commit: "cccccccccc" } }
+    let rows = retry_rows(r, [])
+    assert [x.key.clone() for x in rows] == ["box", "this-mac"]
+    assert rows[0].zlo == .Some(.Download(pending(2)))
+    assert rows[1].zlo is .Some(.Install(p)) && p.to == "cccccccccc"
+    r.phase = .Finished
+    assert [x.key.clone() for x in retry_rows(r, [])] == ["box"]
+}
+
+test "held run dismiss clears in one click and busy retry preserves held" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        let r = run_of([("box", .Failed, 1), ("this-mac", .Waiting, 1)])
+        r.machines[0].plan.zlo = .Some(.Download(pending(2)))
+        r.machines[1].plan.zlo = .Some(.Download(pending(2)))
+        r.phase = .Held { task: zlo.updates.Task { job: .Install, commit: "cccccccccc" } }
+        s.general.updates.all.run = move r
+        s.general.updates.updating = true
+        retry(mut s)
+        assert s.general.updates.all.run.phase is .Held { .. }
+        s.general.updates.updating = false
+        dismiss(mut s)
+        assert s.general.updates.all.run.phase is .Idle && !s.general.updates.failed_run
+    }
+}
+
+fn begun(s: zlo.State) -> Vec<(str, zlo.client.update.UpdateJob)> {
+    [(key.clone(), task.job) for j in s.jobs if j.job is .General(.Updates(.Begin { key, task, .. }))]
+}
+
+test "a run updates clis and downloads side by side, installs, and restarts this computer last" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = NOW
+        s.general.computer = "fedora"
+        zlo.updates.set_row(mut s, "this-mac", .Behind(pending(3)))
+        let codex = cli("codex", "Codex", true, true)
+        s.general.updates.all.clis.insert("this-mac", .Known(zlo.client.cli_update.CliUpdatesView { agents: [codex.clone()] }))
+        assert offer(s) is .Some(_)
+        on(mut s, .Start)
+        assert running(s) && s.general.updates.fleet
+        assert s.jobs.any({ j => j.job is .General(.Updates(.All(.Begin { .. }))) })
+        assert begun(s) == [("this-mac", .Download)]
+        s.jobs.clear()
+        // Its build is there, but a CLI is still at it.
+        zlo.updates.on(mut s, .Began { key: "this-mac", job: .Download, got: .Is(.Downloaded(pending(3))) })
+        assert s.general.updates.all.run.phase is .Running
+        on(mut s, .Began { key: "this-mac", went: [Followed { cli: plan_of(s).rows[0].clis[0].clone(), id: .Some("r1") }], failed: [] })
+        assert s.waits_for("update-clis-this-mac")
+        codex.update = .Some(zlo.client.cli_update.CliUpdateRun { id: "r1", phase: .Known(.Succeeded), started_at: zlo.client.Stamp { ms: 0 }, message: "Updated" })
+        on(mut s, .Looked { key: "this-mac", got: .Ok(zlo.client.cli_update.CliUpdatesView { agents: [codex] }) })
+        assert s.general.updates.all.run.phase is .Countdown { .. }
+        assert begun(s).is_empty()
+        on(mut s, .RestartDue { turn: s.general.updates.all.run.turn })
+        assert s.general.updates.all.run.phase is .Installing
+        assert begun(s) == [("this-mac", .Install)]
+        // ZLO still runs after it: that is a failure, with a way to try again.
+        zlo.updates.on(mut s, .Began { key: "this-mac", job: .Install, got: .Is(.Failed { why: "dirty" }) })
+        assert s.general.updates.all.run.phase is .Finished
+        assert s.over.toasts.any({ t => t.text == "Update finished with problems" && t.detail == "Updated 1 CLI.\nfedora: ZLO: dirty" })
+        assert !s.general.updates.fleet && s.general.updates.failed_run
+    }
+}
+
+test "later keeps the download, and an older countdown does nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = NOW
+        let r = run_of([("this-mac", .Waiting, 1)])
+        r.machines[0].ready = .Some(zlo.updates.Task { job: .Install, commit: "cccccccccc" })
+        r.phase = .Countdown { at_ns: NOW + 5 * SEC }
+        let turn = r.turn
+        s.general.updates.all.run = move r
+        s.general.updates.fleet = true
+        on(mut s, .Do { act: .Later })
+        assert !s.general.updates.fleet && s.general.updates.all.run.phase is .Idle
+        on(mut s, .RestartDue { turn })
+        assert begun(s).is_empty()
+    }
+}
+
+test "a cli that vanished, was replaced or took too long is a failure of its own" {
+    let codex = cli("codex", "Codex", true, true)
+    let planned = PlannedCli { id: codex.agent.clone(), label: "Codex" }
+    let m = Machine { key: "box", label: "Box", plan: PlanRow { key: "box", label: "Box" }, status: .Clis, follows: [Followed { cli: planned.clone(), id: .Some("r1") }] }
+    look(mut m, .Err(.Unreachable { why: "asleep" }), false)
+    assert m.clis_open && m.failures.is_empty()
+    look(mut m, .Ok(zlo.client.cli_update.CliUpdatesView { agents: [] }), false)
+    assert !m.clis_open && m.failures == ["Codex: no longer installed there"]
+    m.follows = [Followed { cli: planned.clone(), id: .Some("r1") }]
+    codex.update = .Some(zlo.client.cli_update.CliUpdateRun { id: "r2", phase: .Known(.Running), started_at: zlo.client.Stamp { ms: 0 }, message: "Updating" })
+    look(mut m, .Ok(zlo.client.cli_update.CliUpdatesView { agents: [codex.clone()] }), false)
+    assert m.failures[1] == "Codex: another update of it started"
+    m.follows = [Followed { cli: planned, id: .Some("r2") }]
+    look(mut m, .Ok(zlo.client.cli_update.CliUpdatesView { agents: [codex] }), true)
+    assert m.failures[2] == "Codex: no outcome after 60 minutes"
+}
+
+test "the table says what each computer gets" {
+    assert zlo_cell(.None, false) == "—"
+    assert zlo_cell(.Some(.Download(pending(3))), false) == "3 changes"
+    assert zlo_cell(.Some(.Install(pending(1))), false) == "1 change, downloaded"
+    assert zlo_cell(.Some(.OneGo(pending(0))), false) == "bbbbbbb"
+    assert zlo_cell(.None, true) == "Checking…"
+    assert zlo_cell(.Some(.Download(pending(3))), true) == "3 changes · checking…"
+    let id = cli("codex", "Codex", true, true).agent
+    assert cli_cells(PlanRow { key: "studio", label: "Studio", clis: [PlannedCli { id, label: "Codex", from: .Some("0.1.0"), to: .Some("0.2.0") }] }) == ["Codex 0.1.0 → 0.2.0"]
+}
+
+test "the notes name what waits and what restarts" {
+    // Two threads run on Studio, one of them on Codex: the CLI waits for its own one only.
+    let codex = PlannedCli { id: cli("codex", "Codex", true, true).agent, label: "Codex", running: 1 }
+    let said = notes(Plan { rows: [
+        PlanRow { key: "studio", label: "Studio", zlo: .Some(.Download(pending(1))), clis: [codex.clone()], running: 2 }
+        PlanRow { key: "this-mac", label: "fedora", zlo: .Some(.Install(pending(1))), running: 1 }
+    ] })
+    assert said.len() == 3
+    assert said[0].contains("the 1 running thread on it has finished")
+    assert said[1].contains("interrupts 3 running threads")
+    assert said[2].starts_with(zlo.client.os_words.mac_or("This Mac goes last", "This computer goes last"))
+    codex.running = 0
+    assert notes(Plan { rows: [PlanRow { key: "this-mac", label: "fedora", clis: [codex] }] }) == ["A CLI is replaced only once no thread is running on it; new messages wait meanwhile."]
+}

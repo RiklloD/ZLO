@@ -81,6 +81,10 @@ pub enum Job {
     Unread
     Import { launch: bool }
     Triage { command: str, path: str }
+    /// Opens an address or files with whatever the person uses for them; files that are not there
+    /// are left out.
+    Show { what: Vec<str> }
+    Note { path: str, at_ms: i64, line: str }
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
@@ -129,11 +133,14 @@ priv fn connected(mut s: zlo.State, move o: Opened) {
     s.link.session = .Some(move session)
     if !label.is_empty() { s.link.label = label }
     s.conn = .Ready
+    let there = s.link.url.clone()
+    zlo.log.note(mut s, "connected to $there")
     zlo.inbox.start(mut s, move inbox)
     refresh_unread(mut s)
     poll_unread(mut s)
     zlo.status.refresh(mut s)
     zlo.general.connected(mut s)
+    zlo.chat.back_in_touch(mut s)
     if !s.link.imported {
         s.link.imported = true
         s.run("", .Link(.Import { launch: true }))
@@ -158,6 +165,7 @@ priv fn failed(mut s: zlo.State, move p: Problem) {
     }
     let wait: Option<u64> = if p.network { .Some(retry_after(s.link.attempt)) } else { .None }
     s.conn = .Failed { message: if p.network { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }, retry_in: wait }
+    if s.link.attempt == 0 { zlo.log.note(mut s, "cannot connect: ${p.message}") }
     if wait is .Some(_) {
         s.link.attempt += 1
         s.later("connect", 1_000, .Link(.Count))
@@ -198,7 +206,7 @@ pub fn heard(mut s: zlo.State) {
     if s.link.silence.is_none() { return }
     s.link.silence = .None
     s.forget("look")
-    if was { catch_up(mut s) }
+    if was { zlo.log.note(mut s, "the engine answers again"); zlo.chat.back_in_touch(mut s); catch_up(mut s) }
 }
 
 pub fn catch_up(mut s: zlo.State) {
@@ -217,6 +225,7 @@ pub fn look_now(mut s: zlo.State) {
 
 priv fn unanswered(mut s: zlo.State) {
     let .Some(q) = s.link.silence else { return }
+    if !q.sure { zlo.log.note(mut s, "the engine stopped answering") }
     s.link.silence = .Some(Silence { sure: true, looks: q.looks + 1 })
     s.later("look", LOOKS[std.num.min<u64>(q.looks, LOOKS.len() - 1)] * 1_000, .Link(.Look))
 }
@@ -289,7 +298,7 @@ priv fn triage(mut s: zlo.State) {
 priv fn open_logs(mut s: zlo.State) {
     let files: Vec<str> = [s.places.log.clone()]
     if s.link.computer == zlo.peers.THIS { files.push(std.path.join(s.places.home, "logs/serve.stderr.log")) }
-    for f in files { if !f.is_empty() { s.acts.push(.Reveal { path: f.clone() }) } }
+    s.run("", .Link(.Show { what: files }))
 }
 
 // --- on a worker ---
@@ -316,8 +325,11 @@ priv fn open(c: zlo.client.Client) -> Opened needs { zlo.client.Wire } fails { z
 }
 
 pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    // These need no engine.
+    if job is .Show { what } { for w in what { if !w.starts_with("/") || zlo.client.is_there(w) { show(w) } }; return }
+    // A log that cannot be written is nothing to tell the person about.
+    if job is .Note { path, at_ms, line } { zlo.log.write(path, at_ms, line) catch { std.sys.IoError { .. } => return }; return }
     if job is .Triage { command, path } {
-        // The one job that needs no engine.
         if !zlo.terminal.open(command, path) { let _ = zlo.crew.tell(msgs, wake, .Link(.TriageFailed { command: command.clone() })) }
         return
     }
@@ -338,6 +350,13 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         }
         // The threads it brings arrive through the inbox; an engine that cannot is not worth a word.
         .Import { launch } => zlo.client.inbox.session_import_tick(c, if launch { .Launch } else { .Background }) catch { zlo.client.Failure { .. } => return }
-        .Triage { .. } => {}
+        .Triage { .. } | .Show { .. } | .Note { .. } => {}
     }
+}
+
+/// Opens an address or a file with whatever the person uses for it.
+priv fn show(what: str) needs { std.sys.Process } {
+    let cmd = std.sys.command(if std.os.target() is .MacOs { "open" } else { "xdg-open" })
+    std.sys.arg(mut cmd, what)
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }

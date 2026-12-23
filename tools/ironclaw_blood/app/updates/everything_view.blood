@@ -1,0 +1,226 @@
+/// How "update everything" looks (`workspace/shell/update_everything.rs`): the run's capsule on
+/// the button, the card over it with every computer's step, and the dialog that lists what each
+/// computer gets before anything runs.
+namespace zlo.everything
+
+/// The run in the button's place, with what can be done about it at its end.
+pub fn capsule_button(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, room: f32, r: Run) {
+    let l = s.l
+    let p = l.p
+    let c = capsule(r, s.now_ns)
+    let ink = match c.tone { .Failed => p.danger, .Slow => p.warning, .Plain => p.text }
+    let words = if c.slow is .Some(x) { "${c.label} ${x.0} · ${x.1}" } else { c.label.clone() }
+    let acts: Vec<Act> = []
+    if c.act is .Some(a) {
+        acts.push(a)
+        // A run that holds this computer's install can restart it all the same, and a failed
+        // one can be put away.
+        if r.phase is .Held { .. } { acts.push(.Anyway) }
+        if a is .Retry { acts.push(.Dismiss) }
+    }
+    // A size smaller beside what can be done, and without the glyph, so both fit the bar.
+    let pt: f32 = if acts.is_empty() { 15.0 } else { 14.0 }
+    let side: f32 = 0.0
+    for a in acts { side += chip_width(s, mut v, a) }
+    let around: f32 = if acts.is_empty() { 42.0 } else { 9.0 + side }
+    let wide = zlo.updates_foot.fit(s, mut v, words, pt, room - around)
+    let fill = zlo.updates_foot.plate(p, 0.06, c.tone is .Failed)
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: zlo.updates_foot.H * 0.5 }), w: .Fixed { pt: wide + around }, h: .Fixed { pt: zlo.updates_foot.H }, align: .Center }) { mut v =>
+        v.stack("run", ui.Box { w: .Fixed { pt: wide + if acts.is_empty() { 42.0 } else { 7.0 } }, h: .Fill }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("hit", "$words. Press for Settings → General", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: zlo.updates_foot.H * 0.5, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .Frame(.Show { page: .Settings }))
+            zlo.updates_foot.follow(s, mut v, false)
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { left: if acts.is_empty() { 5.0 } else { 7.0 } } }) { mut v =>
+                if acts.is_empty() { zlo.updates_foot.mark(s, mut v, if c.tone is .Failed { .Alert } else if r.phase is .Finished { .Check } else { .Turning }, ink, false, false) }
+                v.col("w", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", words, l.sm().sized(pt).tint(ink.with_alpha(ink.a * 0.9))) }
+            }
+            v.decorative()
+        }
+        for a in acts { chip(s, mut v, a, fill) }
+    }
+}
+
+fn act_word(a: Act) -> str { match a { .Later => "Later", .Retry => "Retry", .Anyway => "Restart", .Dismiss => "" } }
+
+/// What a screen reader and the tooltip say.
+fn act_label(a: Act) -> str {
+    match a { .Dismiss => "Dismiss", .Anyway => zlo.client.os_words.mac_or("Restart this Mac anyway", "Restart this computer anyway"), _ => act_word(a) }
+}
+
+priv const CHIP: f32 = 24.0
+
+priv fn chip_width(s: zlo.State, mut v: ui.View<zlo.Msg>, a: Act) -> f32 {
+    let word = act_word(a)
+    if word.is_empty() { CHIP } else { std.num.max<f32>(zlo.updates_foot.fit(s, mut v, word, 12.0, 200.0) + 11.0, CHIP) }
+}
+
+priv fn chip(s: zlo.State, mut v: ui.View<zlo.Msg>, a: Act, on: ui.Color) {
+    let l = s.l
+    let w = chip_width(s, mut v, a)
+    v.stack("act-${act_label(a)}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: CHIP } }) { mut v =>
+        let wash = l.p.wash(on, 0.10, 0.08)
+        v.button_box("hit", act_label(a), .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: CHIP * 0.5, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .General(.Updates(.All(.Do { act: a }))))
+        zlo.kit.tip(mut v, act_label(a))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if a is .Dismiss { zlo.kit.icon(mut v, "x", zlo.kit.glyphs.CLOSE, 12.0, l.p.muted) } else { zlo.kit.line(mut v, l, "t", act_word(a), l.xs().medium().tint(l.p.text)) }
+        }
+        v.decorative()
+    }
+}
+
+/// The run in a sentence, over its card.
+fn phase_words(r: Run) -> str {
+    match r.phase {
+        .Countdown { .. } => "Every other computer is done. ZLO restarts on its new version next."
+        .Installing => zlo.client.os_words.mac_or("Installing on This Mac. ZLO quits and reopens.", "Installing on this computer. ZLO quits and reopens.")
+        .Held { .. } => zlo.client.os_words.mac_or("Another computer did not update. Retry it, or restart This Mac on its new version anyway.", "Another computer did not update. Retry it, or restart this computer on its new version anyway.")
+        .Finished => if r.failed().is_empty() { "Everything updated." } else { "Some updates did not go through." }
+        .Idle | .Running => "Updating your computers and CLIs."
+    }
+}
+
+/// Every computer's step, in the card over the button.
+pub fn run_card(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Run) {
+    let l = s.l
+    let p = l.p
+    zlo.kit.para(mut v, l, "t", phase_words(r), l.sm().medium())
+    v.col("list", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        for m in r.machines {
+            let ink = match m.status { .Done => p.success, .Failed => p.danger, _ => p.muted }
+            let status = if m.status.active() { "${m.status.label()} · ${elapsed(s.now_ns.saturating_sub(m.since_ns))}" } else { m.status.label() }
+            let what: Vec<str> = []
+            if m.plan.zlo is .Some(_) { what.push(if m.zlo_updated { "ZLO updated" } else { "ZLO" }) }
+            if !m.plan.clis.is_empty() { what.push("${m.clis_updated} of ${count(m.plan.clis.len(), "CLI")} updated") }
+            v.col("m-${m.key}", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.updates_foot.point(mut v, ink, 6.0, 0.0)
+                    zlo.kit.line_fill(mut v, l, "n", m.label, l.sm().medium())
+                    zlo.kit.line(mut v, l, "s", status, l.xs().tint(ink))
+                }
+                v.col("more", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets { left: 14.0 } }) { mut v =>
+                    if !what.is_empty() { zlo.kit.line_fill(mut v, l, "w", std.text.join(what, " · "), l.xs()) }
+                    for i in 0..m.failures.len() { zlo.kit.para(mut v, l, "f$i", m.failures[i], l.xs().tint(p.danger)) }
+                }
+            }
+        }
+    }
+}
+
+// --- the dialog ---
+
+/// What a computer's ZLO gets; `checking` while it is being checked again.
+pub fn zlo_cell(step: Option<ZloStep>, checking: bool) -> str {
+    let .Some(z) = step else { return if checking { "Checking…" } else { "—" } }
+    let p = z.pending()
+    let what = if p.behind > 0 { zlo.updates.changes(p.behind) } else { zlo.updates.short(p.to) }
+    let said = if z is .Install(_) { "$what, downloaded" } else { what }
+    if checking { "$said · checking…" } else { said }
+}
+
+/// A computer's CLIs, a line each.
+pub fn cli_cells(r: PlanRow) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in r.clis {
+        out.push(if c.to is .Some(to) { if c.from is .Some(from) { "${c.label} $from → $to" } else { "${c.label} → $to" } } else { c.label.clone() })
+    }
+    out
+}
+
+/// What the run waits for and what it interrupts.
+pub fn notes(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    let (waiting, interrupted): (u64, u64) = (0, 0)
+    for r in p.rows {
+        // The threads on the CLIs that are replaced, not every thread there.
+        for c in r.clis { waiting += c.running.to_u64() }
+        if r.zlo is .Some(_) { interrupted += r.running }
+    }
+    if p.cli_count() > 0 {
+        out.push(if waiting > 0 { "A CLI is replaced only once the ${count(waiting, "running thread")} on it ${if waiting == 1 { "has" } else { "have" }} finished; new messages wait meanwhile." }
+            else { "A CLI is replaced only once no thread is running on it; new messages wait meanwhile." })
+    }
+    if interrupted > 0 { out.push("Restarting ZLO interrupts ${count(interrupted, "running thread")} still going then.") }
+    if p.restarts_here() {
+        out.push("${zlo.client.os_words.mac_or("This Mac", "This computer")} goes last: after a 5-second countdown (Later keeps the download), ZLO quits and reopens on the new version.")
+    }
+    out
+}
+
+/// Every computer, what it gets, and what is skipped and why. Only "Update" starts it.
+pub fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let plan = plan_of(s)
+    let u = s.general.updates
+    let checking = u.checking || !u.refreshing.is_empty()
+    let has = plan.has_updates()
+    let (title, words): (str, str) = if plan.summary() is .Some(line) { ("$line?", zlo.client.os_words.mac_or("Each computer updates at once; This Mac last.", "Each computer updates at once; this computer last.")) }
+        else if checking { ("Checking for updates…", "") }
+        else { ("Everything is up to date", "Every computer runs the newest ZLO and CLIs it can update.") }
+    // Computers checked again that have nothing to update yet: a row each, so the wait shows.
+    let pending: Vec<zlo.updates.Member> = []
+    for m in zlo.updates.members(s) { if u.refreshing.any({ k => k == m.key }) && !plan.rows.any({ r => r.key == m.key && r.does_anything() }) { pending.push(zlo.updates.Member { key: m.key.clone(), label: m.label.clone() }) } }
+    zlo.pop.dialog(s, mut v, "confirm-update-all", 560.0, title, words, .General(.Updates(.All(.Close)))) { mut v =>
+        if has || !pending.is_empty() {
+            v.col("table", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                line(mut v, "head", { mut v => zlo.kit.line_fill(mut v, l, "c", "Computer", l.xs().tint(p.faint)) }, { mut v => zlo.kit.line_fill(mut v, l, "z", "ZLO", l.xs().tint(p.faint)) }, { mut v => zlo.kit.line_fill(mut v, l, "i", "CLIs", l.xs().tint(p.faint)) })
+                for r in plan.rows {
+                    if !r.does_anything() { continue }
+                    let cells = cli_cells(r)
+                    line(mut v, "r-${r.key}", { mut v =>
+                        zlo.kit.line_fill(mut v, l, "n", r.label, l.sm().medium())
+                        if r.running > 0 { zlo.kit.line_fill(mut v, l, "running", "${r.running} running", l.xs().tint(p.warning)) }
+                    }, { mut v => zlo.kit.para(mut v, l, "z", zlo_cell(r.zlo, u.refreshing.any({ k => k == r.key })), l.xs().tint(p.text)) }, { mut v =>
+                        if cells.is_empty() { zlo.kit.line_fill(mut v, l, "none", "—", l.xs()) }
+                        for i in 0..cells.len() { zlo.kit.para(mut v, l, "c$i", cells[i], l.xs().tint(p.text)) }
+                    })
+                }
+                for m in pending {
+                    line(mut v, "r-${m.key}", { mut v => zlo.kit.line_fill(mut v, l, "n", m.label, l.sm().medium()) }, { mut v => zlo.kit.line_fill(mut v, l, "z", zlo_cell(.None, true), l.xs()) }, { mut v => zlo.kit.line_fill(mut v, l, "none", "—", l.xs()) })
+                }
+            }
+        }
+        let skipped: Vec<str> = []
+        for r in plan.rows { for why in r.skipped { skipped.push("${r.label}: $why") } }
+        if !skipped.is_empty() { not_updated(s, mut v, skipped) }
+        let said = notes(plan)
+        for i in 0..said.len() { zlo.kit.para(mut v, l, "note$i", said[i], l.xs()) }
+        if checking && has { zlo.kit.line_fill(mut v, l, "still", "Still checking for newer versions…", l.xs().tint(p.faint)) }
+        zlo.pop.answers(mut v) { mut v =>
+            zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: if has { "Cancel" } else { "Close" }, on: .Some(zlo.kit.list_fill(p)) }, .General(.Updates(.All(.Close))))
+            if has {
+                let icon = if plan.restarts_here() { zlo.kit.glyphs.REFRESH_CW.clone() } else { zlo.kit.glyphs.DOWNLOAD.clone() }
+                zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: if checking { "Checking…" } else { "Update" }, look: .Primary, icon, disabled: u.busy() || running(s) || checking, on: .Some(zlo.kit.list_fill(p)) }, .General(.Updates(.All(.Start))))
+            }
+        }
+    }
+}
+
+/// A line of the table: the computer, its ZLO, its CLIs.
+@inline
+priv fn line(mut v: ui.View<zlo.Msg>, key: str, name: |mut ui.View<zlo.Msg>| -> (), zlo: |mut ui.View<zlo.Msg>| -> (), clis: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+        v.col("a", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug, gap: 2.0 }) { mut v => name(mut v) }
+        v.col("b", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug }) { mut v => zlo(mut v) }
+        v.col("c", ui.Box { h: .Hug, gap: 2.0 }) { mut v => clis(mut v) }
+    }
+}
+
+/// "3 things not updated", folded.
+priv fn not_updated(s: zlo.State, mut v: ui.View<zlo.Msg>, skipped: [str]) {
+    let l = s.l
+    let open = s.general.updates.all.skipped_open
+    let words = "${count(skipped.len(), "thing")} not updated"
+    v.col("skipped", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        v.stack("toggle", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("hit", words, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 4.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .General(.Updates(.All(.Fold))))
+            v.row("face", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.chevron(mut v, "c", open, 12.0, l.p.muted)
+                zlo.kit.line(mut v, l, "t", words, l.xs().semibold())
+            }
+            v.decorative()
+        }
+        if open { for i in 0..skipped.len() { v.col("s$i", ui.Box { h: .Hug, pad: ui.Insets { left: 18.0 } }) { mut v => zlo.kit.para(mut v, l, "t", skipped[i], l.xs()) } } }
+    }
+}

@@ -1,0 +1,84 @@
+namespace zlo.nav
+
+test "every settings page is listed once" {
+    let seen: Vec<zlo.Page> = []
+    for g in groups() { for e in g.pages {
+        assert !seen.any({ p => p == e.page })
+        seen.push(e.page)
+        assert !e.label.is_empty()
+        assert !zlo.pages.blurb_of(e.label).is_empty()
+    } }
+    assert seen.len() == 20
+}
+
+test "search finds a page by a setting on it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        let hits = search(s, "worktree")
+        assert hits[0].0 == "Agent"
+        assert hits[0].1[0].entry.page == .Threads
+        assert hits[0].1[0].setting == .Some("Worktrees")
+        assert search(s, "open login")[0].1[0].entry.page == .Settings
+        // The page's own name ranks first and carries no setting line.
+        let voice = search(s, "voice")
+        assert voice[0].1[0].entry.page == .Voice
+        assert voice[0].1[0].setting is .None
+        assert search(s, "no such setting zz").is_empty()
+    }
+}
+
+test "appearance rows are searchable" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        for name in ["opacity", "effect", "next picture", "status bar", "accent"] {
+            let found = false
+            for (_, hits) in search(s, name) { for h in hits { if h.entry.page == .Appearance { found = true } } }
+            assert found
+        }
+    }
+}
+
+test "what only a mac can do is not offered elsewhere" {
+    provide { std.sys.Random.Fixed } {
+        if std.os.target() is .MacOs { return }
+        let s = zlo.testing.live()
+        for name in ["wake word", "snapshot", "translucent", "full disk"] { assert search(s, name).is_empty() }
+        assert !search(s, "open at login").is_empty()
+    }
+}
+
+test "settings open without an old search" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.frame.search = "worktree"
+        zlo.frame.show(mut s, .Settings)
+        assert s.frame.search.is_empty()
+        // Moving between settings pages keeps the search.
+        s.frame.search = "worktree"
+        zlo.frame.show(mut s, .Threads)
+        assert s.frame.search == "worktree"
+    }
+}
+
+test "a found setting opens at its row, and leaving forgets it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        open(mut s, .Settings, .Some("Check for updates"))
+        assert s.page == .Settings
+        assert s.frame.seek is .Some(x) && x.name == "Updates"
+        zlo.frame.show(mut s, .Mission)
+        assert s.frame.seek is .None
+    }
+}
+
+test "escape clears the search, then leads back to the garden" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        zlo.frame.show(mut s, .Threads)
+        zlo.on(mut s, .Frame(.Search { text: "font" }))
+        zlo.on(mut s, .Frame(.Escape))
+        assert s.page == .Threads && s.frame.search.is_empty()
+        zlo.on(mut s, .Frame(.Escape))
+        assert s.page == .Mission
+    }
+}
