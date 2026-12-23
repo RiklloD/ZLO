@@ -48,7 +48,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | C6 | Unread count: by the stream, else polled | `workspace/polling.rs` | notices | `link.poll_unread` | TESTED | `link_tests` | — | Linux | — |
 | C7 | Terminal sessions brought in at launch and every 15 minutes | `workspace/polling.rs` | — | `link` `Import` | IMPLEMENTED | — | — | Linux | — |
 | C9 | A conversation while the engine is away: one line under it in place of what failed because of it; read and followed anew once it answers | `remote/silence.rs`, `chat.rs` `back_in_touch`, `chat/view.rs` `shown_error` | chat | `link.heard`, `chat.back_in_touch`, `compose/card.blood` | TESTED | — | live: engine stopped and started under `--thread` | Linux | — |
-| C8 | "Use this computer", "Run ZLO on this computer", the first computer of a light install | `workspace/shell.rs` `failed` | computers, engine service | — | BLOCKED | — | — | — | waits for the computers area and the engine service |
+| C8 | "Use this computer", "Run ZLO on this computer", the first computer of a light install | `workspace/shell.rs` `failed` | computers, engine service | `frame/away.blood`, `computers/focus.blood`, `computers/add_view.blood` | IMPLEMENTED | `computers_tests` | — | — | starting this computer's own engine comes with the first-day area |
 
 ## Inbox data
 
@@ -57,7 +57,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | I1 | The list and its stream, read again after a gap | `workspace/inbox.rs`, `remote/inbox_stream.rs` | client inbox | `inbox/inbox.blood` | TESTED | `inbox_tests` | live | Linux | — |
 | I2 | Titles without the model they ran on; titles of threads in no list | `inbox.rs` | — | `inbox.title_of`, `titles.blood` | TESTED | `inbox_tests` | — | Linux | — |
 | I3 | Profile marks: letters, colour, picture | `inbox/view/mark.rs`, `profile_icons.rs` | images | `mark.blood`, `logos.blood` | TESTED | `inbox_tests` | in the command menu | Linux | names fold only full-width letters, not all of NFKC |
-| I4 | Several computers' threads, as far as the garden shows them | `inbox/merged.rs`, `remote/peers.rs` | computers | `peers.blood` | IN_PROGRESS | `inbox_tests` (counts) | — | — | the computers area fills `inbox.peers` |
+| I4 | Several computers' threads, as far as the garden shows them | `inbox/merged.rs`, `remote/peers.rs` | computers | `inbox/peers.blood`, `computers/peers.blood` `publish` | TESTED | `inbox_tests`, `computers_tests` | live between two isolated engines | — | none |
 
 ## Command menu
 
