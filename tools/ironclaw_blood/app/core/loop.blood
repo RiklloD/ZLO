@@ -6,7 +6,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
@@ -47,7 +47,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         tick(mut s, ui.WindowHost.now_ns())
         // The first turn is due at once, whether or not the system has anything to say yet.
         r.wake_now()
-        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Mac(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake, shown) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -390,7 +390,7 @@ fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.R
     .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, zlo.host.Mac } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
@@ -418,6 +418,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
+        .Mac(a) => if zlo.mac.act(mut s, host, move a) { r.invalidate(0) }
         .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Quit => {}
     }
 }

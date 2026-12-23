@@ -52,6 +52,7 @@ pub enum Pref {
     Interval(u32)
     Paper(str)
     Frosted(bool)
+    Translucent(bool)
     Motion(str)
     Size(u32)
     Width(u32)
@@ -126,6 +127,7 @@ pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
         .Interval(n) => p.wallpaper_interval = n
         .Paper(v) => p.paper = v
         .Frosted(v) => p.frosted_menus = v
+        .Translucent(v) => p.translucent = v
         .Motion(v) => p.reduce_motion = v
         .Size(n) => p.ui_font_size = n.to_f32()
         .Width(n) => p.conversation_width = n.to_f32()

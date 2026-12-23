@@ -1,0 +1,62 @@
+/// What only macOS has: computer use's two permissions, the window the desktop shows through, and the `zlo`
+/// command from the app bundle. The calls themselves are `zlo.host.Mac`, on the window's own thread.
+namespace zlo.mac
+
+pub struct Part {
+    /// Whether the window opened see-through, which holds until the app starts again; none where there is no
+    /// window (pictures, tests).
+    pub glass: Option<bool> = .None
+    /// The permissions computer use needs that ZLO does not have (`zlo.host.LACKS_ACCESS`, `LACKS_SCREEN`).
+    pub lacks: u64 = 0
+}
+
+pub enum Msg {
+    Started
+    Lacks { which: u64 }
+    /// The command could not be linked.
+    Unlinked { why: str }
+}
+
+/// What the loop does (`act`).
+pub enum Act {
+    /// Looks at the permissions; the answer is `Msg.Lacks`.
+    Look
+    Allow { which: u64 }
+    SeeThrough
+}
+
+pub enum Job { Command { exe: str } }
+
+/// Whether the settings only macOS has are shown: there, and in pictures and tests.
+pub fn parts(s: zlo.State) -> bool { s.fixture || std.os.macos() }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Started => {
+            if s.mac.glass == .Some(true) { s.acts.push(.Mac(.SeeThrough)) }
+            if std.os.macos() { s.run("", .Mac(.Command { exe: s.here.exe.clone() })) }
+        }
+        .Lacks { which } => s.mac.lacks = which
+        .Unlinked { why } => zlo.log.note(mut s, "could not refresh the zlo command link: $why")
+    }
+}
+
+/// Does what was asked for. True when there is something new to draw.
+pub fn act(mut s: zlo.State, host: u64, move a: Act) -> bool needs { zlo.host.Mac } {
+    match move a {
+        .Look => {
+            let which = zlo.host.Mac.lacks()
+            if which == s.mac.lacks { return false }
+            on(mut s, .Lacks { which })
+            true
+        }
+        .Allow { which } => { let _ = zlo.host.Mac.allow(which); false }
+        .SeeThrough => { let _ = zlo.host.Mac.see_through(host); true }
+    }
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
+    match move job {
+        .Command { exe } => if zlo.mac.command.refresh(exe) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Mac(.Unlinked { why })) }
+    }
+}

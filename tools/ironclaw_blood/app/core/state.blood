@@ -89,6 +89,8 @@ pub enum Act {
     /// Puts a decoded picture on the graphics card, or takes one off it (`zlo.images`).
     Upload { key: str, picture: zlo.images.Picture }
     DropImage { id: ui.ImageId }
+    /// What only macOS does (`zlo.mac`).
+    Mac(zlo.mac.Act)
     Quit
 }
 
@@ -171,6 +173,7 @@ pub struct State {
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
     pub share: zlo.share.Part = zlo.share.Part {}
+    pub mac: zlo.mac.Part = zlo.mac.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -220,7 +223,7 @@ pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name
 
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
-    let l = s.prefs.look(s.system_dark, s.system_reduced)
+    let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true)
     zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
 }
 
@@ -273,6 +276,7 @@ pub enum Msg {
     Welcome(zlo.welcome.Msg)
     Voice(zlo.voice.Msg)
     Share(zlo.share.Msg)
+    Mac(zlo.mac.Msg)
     Quit
 }
 
@@ -306,6 +310,7 @@ pub enum Job {
     Welcome(zlo.welcome.Job)
     Voice(zlo.voice.Job)
     Share(zlo.share.Job)
+    Mac(zlo.mac.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -372,6 +377,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
         .Share(m) => zlo.share.on(mut s, move m)
+        .Mac(m) => zlo.mac.on(mut s, move m)
         .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

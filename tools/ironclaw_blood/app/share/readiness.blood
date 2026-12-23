@@ -32,6 +32,21 @@ pub fn landed(mut s: zlo.State, turn: u64, move got: Option<zlo.client.computer_
     if s.share.all.find_index({ x => x.turn == turn }) is .Some(i) { s.share.all[i].ready = .Some(Answer { ready, at_ns: s.now_ns }) }
 }
 
+/// The engine in use is this computer's own.
+pub fn here(s: zlo.State) -> bool { s.link.computer == zlo.peers.THIS && !s.places.elsewhere }
+
+/// The permissions ZLO itself lacks for its own engine to use apps, over the conversation of `x`: said before
+/// the agent tries, and not again once put away.
+pub fn wants(s: zlo.State, x: zlo.share.Share) -> Option<u64> { if x.enabled && !x.told && here(s) && s.mac.lacks != 0 { .Some(s.mac.lacks) } else { .None } }
+
+/// "Accessibility", "Screen Recording" or both.
+pub fn names(which: u64) -> str {
+    let out: Vec<str> = []
+    if which & zlo.host.LACKS_ACCESS != 0 { out.push("Accessibility") }
+    if which & zlo.host.LACKS_SCREEN != 0 { out.push("Screen Recording") }
+    std.text.join(out, " and ")
+}
+
 /// What is said over the conversation of `x`, when its computer lacks something.
 pub fn told(s: zlo.State, x: zlo.share.Share) -> Option<str> {
     if !x.enabled || x.told { return .None }

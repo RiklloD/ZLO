@@ -29,6 +29,8 @@ install=
 
 engine=${ZLO_BACKEND:-$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend}
 [ "${1:-}" != --light ] || { engine=; shift; }
+# One of these and nothing after it: an ignored `--to` would install where nobody asked for it.
+[ $# -le 1 ] || [ "$1 $#" = "--to 2" ] || { echo "too many options: $*" >&2; exit 2; }
 case "${1:-}" in
   "") ;;
   --install) install=1 ;;
