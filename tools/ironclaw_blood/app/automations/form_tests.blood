@@ -141,3 +141,27 @@ test "a new form takes the name, Tab leads to the prompt" {
         assert s.automations.form is .Some(f) && f.name.text == "Morning digest" && f.prompt.text == "Say hello."
     }
 }
+
+/// Which model the schedule on its way runs on.
+fn sent_model(mut s: zlo.State) -> Option<(str, str)> {
+    let out: Option<(str, str)> = .Some(("nothing sent", ""))
+    for t in s.jobs { if t.job is .Automations(.Form(.Save { pick, .. })) { out = pick.clone() } }
+    s.jobs.clear()
+    out
+}
+
+test "a new schedule runs on the model that was picked, else on its profile's own" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Open { editing: .None })
+        say(mut s, "Morning", "Read my mail.")
+        on(mut s, .Model(.Pick { provider: .Some("ironclaw"), model: .Some("stand-in-large") }))
+        assert s.over.pop is .None
+        on(mut s, .Save)
+        assert sent_model(mut s) == .Some(("ironclaw", "stand-in-large"))
+        with(mut s, { mut f => f.saving = false })
+        on(mut s, .Model(.Pick { provider: .None, model: .None }))
+        on(mut s, .Save)
+        assert sent_model(mut s) is .None
+    }
+}
