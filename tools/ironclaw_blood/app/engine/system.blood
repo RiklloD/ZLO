@@ -23,8 +23,8 @@ pub fn command(argv: Vec<str>) -> std.sys.Command {
     cmd
 }
 
-/// The system's openers, the usual one first.
-pub fn openers() -> Vec<Vec<str>> { if std.os.target() is .MacOs { [["/usr/bin/open"]] } else { [["xdg-open"], ["gio", "open"]] } }
+/// The system's openers, the usual one first. By name, so that a stand-in can take their place (`dev/apart`).
+pub fn openers() -> Vec<Vec<str>> { if std.os.target() is .MacOs { [["open"]] } else { [["xdg-open"], ["gio", "open"]] } }
 
 /// Runs the first of `openers` this computer has on `args`; why it could not otherwise. The opener
 /// either returns at once or becomes the app, so it gets a moment to say no and is then left alone.

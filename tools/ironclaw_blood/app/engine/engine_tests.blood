@@ -17,6 +17,41 @@ test "an engine whose window is gone goes first" {
     assert zlo.keeper.judge(700, p(1, "/Applications/ZLO.app/Contents/MacOS/zlo-backend"), .None, false, false) == .Leftover { pid: 700 }
 }
 
+test "a program in a folder with an engine's name is no engine" {
+    assert zlo.keeper.judge(700, p(1, "/Users/me/ironclaw/target/debug/notes"), .None, false, true) is .Nothing
+    assert zlo.keeper.judge(700, p(1, "/Users/me/ironclaw/target/debug/ironclaw"), .None, false, true) == .Leftover { pid: 700 }
+}
+
+test "folders are handed over by a flag alone, on the standard input" {
+    let o = zlo.keeper.Order { facts: zlo.finding.Facts {}, engine: zlo.finding.Engine { path: "/a/zlo-backend", ours: true }, bell: zlo.host.Wake.none(), grants: "zlo-folder-grants 1 1\nc0de\nend\n" }
+    let c = zlo.keeper.command(o, "/data", "/usr/bin")
+    assert c.args == ["serve", "--create-token-if-missing", "--folder-grants-stdin"]
+    let said = "${std.text.join(c.args, " ")} ${std.text.join(c.env ?? [], " ")}"
+    assert !said.contains("c0de")
+}
+
+test "jobs of an older ZLO are unloaded and put beside the data, and nothing else is" {
+    if !std.os.macos() { return }
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("zlo-jobs")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let agents = std.path.join(dir.path(), "me/Library/LaunchAgents")
+        std.sys.Fs.make_dir_all(agents)?
+        std.sys.write_text(std.path.join(agents, "com.zlo.serve.plist"), "job")?
+        std.sys.write_text(std.path.join(agents, "com.other.plist"), "theirs")?
+        let (tool, log) = (std.path.join(dir.path(), "launchctl"), std.path.join(dir.path(), "asked"))
+        std.sys.write_text(tool, "#!/bin/sh\necho \"$@\" >> '$log'\n")?
+        let _ = std.sys.Process.run_status(zlo.system.command(["/bin/chmod", "755", tool.clone()]))?
+        zlo.keeper.retire_jobs(std.path.join(dir.path(), "me"), std.path.join(dir.path(), "data"), tool)
+        assert std.sys.Fs.read_text(log)? == "unload -w $agents/com.zlo.serve.plist\n"
+        assert std.sys.Fs.read_text(std.path.join(dir.path(), "data/retired-com.zlo.serve.plist"))? == "job"
+        assert [e.name.clone() for e in std.sys.Fs.list(agents)?] == ["com.other.plist"]
+        // Once they are gone nobody is asked.
+        zlo.keeper.retire_jobs(std.path.join(dir.path(), "me"), std.path.join(dir.path(), "data"), tool)
+        assert std.text.count(std.sys.Fs.read_text(log)?, "unload") == 1
+    }
+}
+
 test "a number another program has now is not signalled" {
     assert zlo.keeper.judge(700, p(1, "firefox"), .None, false, true) is .Nothing
     assert zlo.keeper.judge(700, .None, .None, false, true) is .Nothing

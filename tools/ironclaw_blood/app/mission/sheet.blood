@@ -467,7 +467,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let hears_voice = line > 0.0 && zlo.voice.controls.speaks_up(s, .Chat { thread: x.thread.clone() })
     let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if hears_voice { zlo.voice.controls.PILL_H + 8.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
     let filled = work || zlo.mission.pane.covers(s)
-    v.col("mc-sheet", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
+    v.col("mc-sheet", ui.Box { style: v.style(ui.Style { bg: zlo.mac.hands.ground(s, on) }), w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
         header(s, mut v, x, f, name, w, left, col, on)
         if work {
             zlo.kit.gap_h(mut v, "over", 10.0)

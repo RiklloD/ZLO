@@ -22,7 +22,11 @@ pub extern service Mac {
     /// What the engine needs to have the same leave, in hexadecimal.
     fn folder_pass(handle: u64, mut out: [u8]) -> i64 = "zlo_mac_folder_pass";
 
-    /// Both Command keys take a SnapShot, and `key` with `mods` as well (0 for none). 2: another app has them.
+    /// Hears pinches from here on (`pinch` with how much, or `end`), and dropped files when `files` is not 0:
+    /// `drop-over` with 1 or 0 while they are held over the window, `drop` with their addresses, a line each.
+    fn hands(host: u64, files: u64) -> u64 = "zlo_mac_hands";
+
+    /// Both Shift keys take a SnapShot, and `key` with `mods` as well (0 for none). 2: another app has them.
     fn snap_watch(on: u64, key: u32, mods: u32) -> u64 = "zlo_mac_snap_watch";
     /// Takes one of the window in front into `dir`; `snap` with a file that describes it is the answer.
     fn snap_take(with_text: u64, dir: [u8]) -> u64 = "zlo_mac_snap_take";

@@ -9,5 +9,5 @@ for f in shell_mac metal_mac a11y_mac; do
 done
 wait
 frameworks=$(printf -- '-framework %s ' AppKit UserNotifications Metal QuartzCore CoreText CoreGraphics ImageIO UniformTypeIdentifiers Carbon CoreVideo IOSurface ApplicationServices)
-clang -std=gnu23 -fobjc-arc -g -Wall -Wextra -I"$ui" -I"$ui/mac" -Ihost dev/host_check.m host/host_mac.m host/notes_mac.m host/allow_mac.m host/folders_mac.m host/snap_mac.m host/page_mac.m host/host_common.c "$out"/*.o $frameworks -o "$out/run"
+clang -std=gnu23 -fobjc-arc -g -Wall -Wextra -I"$ui" -I"$ui/mac" -Ihost dev/host_check.m host/host_mac.m host/notes_mac.m host/allow_mac.m host/folders_mac.m host/hands_mac.m host/snap_mac.m host/page_mac.m host/host_common.c "$out"/*.o $frameworks -o "$out/run"
 perl -e 'alarm shift; exec @ARGV' 60 "$out/run"

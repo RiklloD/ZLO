@@ -123,6 +123,71 @@ static void folders(void) {
   [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
 }
 
+// A drag as AppKit hands it on, with a pasteboard of its own: the person's clipboard is not touched.
+@interface Drag : NSObject
+@property(nonatomic, strong) NSPasteboard *draggingPasteboard;
+@property(nonatomic) NSDragOperation draggingSourceOperationMask;
+@end
+@implementation Drag
+@end
+
+static NSString *next(void) {
+  static uint8_t out[16384];
+  return asked(zlo_mac_event(out, sizeof out), out) ?: @"";
+}
+
+static void hands(uint64_t host, NSWindow *win) {
+  while (next().length) {}
+  CHECK("dropped files and pinches are heard", zlo_mac_hands(host, 0) == 1 && zlo_mac_hands(host, 0) == 1);
+  NSView<NSDraggingDestination> *drop = nil;
+  for (NSView *v in win.contentView.subviews) if ([v.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL]) drop = (id)v;
+  NSPoint mid = NSMakePoint(NSMidX(win.contentView.bounds), NSMidY(win.contentView.bounds));
+  CHECK("the pointer goes through what lies there for a drag", drop && NSEqualRects(drop.frame, win.contentView.bounds) && [win.contentView hitTest:mid] != drop);
+  Drag *drag = [Drag new];
+  drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+  drag.draggingSourceOperationMask = NSDragOperationCopy | NSDragOperationGeneric;
+  [drag.draggingPasteboard writeObjects:@[ [NSURL fileURLWithPath:@"/tmp/a plan.txt"], [NSURL fileURLWithPath:@"/tmp/ü.png"] ]];
+  CHECK("without a draft a drag is turned away", [drop draggingEntered:(id)drag] == NSDragOperationNone && !next().length);
+  zlo_mac_hands(host, 1);
+  CHECK("with one it is taken as a copy", [drop draggingEntered:(id)drag] == NSDragOperationCopy && [next() isEqual:@"drop-over\n1"]);
+  [drop draggingExited:(id)drag];
+  CHECK("one that goes away again says so", [next() isEqual:@"drop-over\n0"]);
+  CHECK("the files come by their addresses", [drop performDragOperation:(id)drag] && [next() isEqual:@"drop-over\n0"] && [next() isEqual:@"drop\nfile:///tmp/a%20plan.txt\nfile:///tmp/u%CC%88.png\n"]);
+  [drag.draggingPasteboard clearContents];
+  [drag.draggingPasteboard writeObjects:@[ @"only words" ]];
+  CHECK("words are no files", [drop draggingEntered:(id)drag] == NSDragOperationNone);
+  [drag.draggingPasteboard releaseGlobally];
+  // A trackpad's pinch as the window server writes it: a gesture (29) of the kind zoom (8), and how much.
+  CGEventRef raw = CGEventCreate(NULL);
+  CGEventSetType(raw, 29);
+  CGEventSetIntegerValueField(raw, 110, 8);
+  CGEventSetDoubleValueField(raw, 113, 0.125);
+  CGEventSetIntegerValueField(raw, 132, 2);
+  NSEvent *pinch = [NSEvent eventWithCGEvent:raw];
+  CFRelease(raw);
+  if (pinch.type == NSEventTypeMagnify) {
+    [NSApp postEvent:pinch atStart:YES];
+    settle(host);
+    CHECK("a pinch says how much", [next() isEqual:@"pinch\n0.12500"]);
+  } else printf("       no pinch could be made here (%lu)\n", (unsigned long)pinch.type);
+}
+
+// What a Japanese input method says while a word is typed, chosen and taken.
+static void input_method(uint64_t host, NSWindow *win) {
+  NSView<NSTextInputClient> *field = nil;
+  for (NSView *v in win.contentView.subviews) if ([v conformsToProtocol:@protocol(NSTextInputClient)]) { field = (id)v; break; }
+  settle(host);
+  [field setMarkedText:@"か" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  CHECK("an input method's unfinished word is heard, by its bytes", field && heard(host, UI_EV_PREEDIT, 3, 3) && field.hasMarkedText);
+  [field insertText:@"蚊" replacementRange:NSMakeRange(NSNotFound, 0)];
+  HostEvent ev[64];
+  bool typed = false;
+  for (int i = 0; i < 20 && !typed; i++) for (uint64_t k = 0, n = blood_ui_poll(host, 10, ev, 64); k < n; k++) typed |= ev[k].kind == UI_EV_COMMIT && (ev[k].mods & UI_COMMIT_COMPOSED) && ev[k].b == 0x868A;
+  CHECK("and the chosen one is typed", typed && !field.hasMarkedText);
+  [field setMarkedText:@"" selectedRange:NSMakeRange(0, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  settle(host);
+}
+
 // Answers every request with a page that says which one it is.
 static void *serve(void *arg) {
   int on = (int)(intptr_t)arg;
@@ -197,6 +262,8 @@ static void mac(uint64_t host, NSWindow *win) {
   printf("       permissions missing here: %llu\n", zlo_mac_lacks());
   CHECK("nothing missing, nothing asked", zlo_mac_lacks() <= 3 && zlo_mac_allow(0) == 0);
   folders();
+  hands(host, win);
+  input_method(host, win);
   CHECK("SnapShots are watched for, and no more", zlo_mac_snap_watch(1, 0, 0) == 1 && zlo_mac_snap_watch(0, 0, 0) == 1);
   uint64_t taken = zlo_mac_snap_watch(1, 's', 15);
   CHECK("with a shortcut too", taken == 1 && zlo_mac_snap_watch(1, 'q', 15) == 2);

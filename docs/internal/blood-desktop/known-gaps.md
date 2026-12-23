@@ -5,10 +5,10 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Being built
 
-- Voice's engine for macOS (`speech/speech_mac.m`) is written and has never been compiled. What to try on a Mac is in
-  [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
-  panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
+  panes, more entrances and exits, momentum, and on Linux pinch, dropping files on the window and input methods. macOS has
+  these three (`host/hands_mac.m`); what the app does with them (`zlo.mission.stage.pinch`, `.Files(.Dropped)`,
+  `pictures.Pinch`) is the same everywhere.
 
 ## Blood and its toolkit
 
@@ -21,8 +21,6 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Setup, the engine and what answers hold
 
-- **Folders ZLO may read** (`folder_access.rs`) are macOS's own: `host/folders_mac.m` is there, the app does not use it
-  yet.
 - **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
   place and lets it glide.
 - **Behind an open picture** the window is darkened, not blurred.
@@ -34,8 +32,10 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## macOS
 
-- Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
-  methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
+- Everything that needs a hand, a voice or an unlocked screen is untried. [mac-by-hand.md](mac-by-hand.md) is ten
+  minutes of it for a person, with `dev/by-hand`.
+- **Nobody has spoken to voice on macOS yet**: microphone, recognizer and loudspeaker were left out of every check.
+- **Signing with the hardened runtime** needs `com.apple.security.device.audio-input`, or voice stays deaf.
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
 - **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;

@@ -6,8 +6,8 @@
 | Runs | yes, in Xvfb and off-screen on an Intel chip | yes, on a headless mutter | not tried | yes, off-screen against a real gateway; the window was opened a few times |
 | Window drawn by the app (move, resize, buttons) | yes, with openbox | yes | | native title bar, checked in a hidden window |
 | https | yes, 16 cases and a stress run | same | not tried | yes, 16 cases and a stress run, by Network.framework |
-| Notifications, file dialogs, browser, terminal | yes, over D-Bus and the desktop's own programs | same | not tried | in work |
-| Voice | not offered, as in the Rune app (`--voice` shows the controls for development) | same | same | written; the speech engine was never compiled |
+| Notifications, file dialogs, browser, terminal | yes, over D-Bus and the desktop's own programs | same | not tried | file dialogs, browser and terminal with stand-ins; notifications never shown |
+| Voice | not offered, as in the Rune app (`--voice` shows the controls for development) | same | same | built and checked around the microphone; nobody has spoken to it |
 | Installer | `install-linux.sh` | same | not tried | `bundle-macos.sh` |
 
 Windows: Blood has a Windows host for its `ui`, but ZLO's desktop app has no Windows version, and none is

@@ -12,8 +12,8 @@ test "the hand-over is framed as the engine reads it" {
 }
 
 test "only an engine this app started before the change misses it" {
-    assert !pending(Part { revision: 3 })
-    assert pending(Part { revision: 3, applied: .Some(2) }) && !pending(Part { revision: 3, applied: .Some(3) })
+    assert !misses(Part { revision: 3 })
+    assert misses(Part { revision: 3, applied: .Some(2) }) && !misses(Part { revision: 3, applied: .Some(3) })
 }
 
 test "what macOS answers of a bookmark is read whole" {
@@ -49,10 +49,10 @@ test "a picked folder is kept for the next launch, and a wider one takes its pla
         assert again.mac.folders.all.len() == 2 && again.mac.folders.all.all({ g => g.handle is .None })
         let given = handoff(mut again) ?? ""
         assert given.starts_with("zlo-folder-grants 1 2\n") && given.ends_with("\nend\n")
-        assert again.mac.folders.all.all({ g => g.handle is .Some(_) }) && !pending(again.mac.folders)
+        assert again.mac.folders.all.all({ g => g.handle is .Some(_) }) && !misses(again.mac.folders)
         // Forgotten, it is out of the file, and the engine has to start again to lose it.
         act(mut again, 0, .Forget { path: other.clone() })
-        assert again.general.notice.starts_with("ZLO forgot ") && pending(again.mac.folders) && load(root).len() == 1
+        assert again.general.notice.starts_with("ZLO forgot ") && misses(again.mac.folders) && load(root).len() == 1
         assert forget(mut again, other) == .Ok(false)
     }
 }
@@ -63,5 +63,24 @@ test "without a settings folder nothing is taken" {
         let s = zlo.testing.live()
         act(mut s, 0, .Keep { path: "/private/tmp" })
         assert s.mac.folders.all.is_empty() && s.general.error == "ZLO has no settings folder to save the list in"
+    }
+}
+
+test "a change asks for a restart only while this app runs the engine, and Restart says who can" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.mac.folders = Part { revision: 2, applied: .Some(1) }
+        assert !pending(s)
+        on(mut s, .Restart)
+        assert s.general.error == "This app did not start the backend, so restart it yourself to apply."
+        s.engine.allowed = true
+        s.engine.phase = .Running { pid: 700u32 }
+        assert pending(s)
+        on(mut s, .Restart)
+        assert s.general.error.is_empty() && s.general.notice == "ZLO's backend is restarting with the new folder list."
+        // Pressed again while it comes back, nothing more happens.
+        s.general.notice = ""
+        on(mut s, .Restart)
+        assert s.general.notice.is_empty()
     }
 }

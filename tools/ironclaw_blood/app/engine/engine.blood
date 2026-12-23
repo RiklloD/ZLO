@@ -124,14 +124,27 @@ pub fn restart(mut s: zlo.State) -> bool {
 
 priv fn begin(mut s: zlo.State) {
     let .Some(engine) = s.engine.facts.engine else { return }
-    let .Some(bell) = s.engine.bell else { return }
+    if s.engine.bell is .None { return }
     if s.engine.phase is .Idle { s.engine.failed = "" }
     s.engine.turn += 1
     s.engine.phase = .Starting
     s.engine.stopping = false
     s.engine.restarting = false
-    let order = zlo.keeper.Order { facts: s.engine.facts.clone(), engine: engine.clone(), bell }
-    s.run("engine", .Engine(.Keep { turn: s.engine.turn, order }))
+    // The bundled engine is handed the person's folders, which only the window's thread can make out.
+    if std.os.macos() && bundled(s.engine.facts, engine) { s.acts.push(.Mac(.Folders(.HandOver { turn: s.engine.turn }))); return }
+    keep(mut s, s.engine.turn, "")
+}
+
+/// The engine in this app's own bundle, which knows every flag this app passes.
+fn bundled(facts: zlo.finding.Facts, engine: zlo.finding.Engine) -> bool { engine.path == std.path.join(std.path.parent(facts.exe) ?? "", "zlo-backend") }
+
+/// Starts the worker of engine number `turn`, with `grants` for it to read; nothing once that one is history.
+pub fn keep(mut s: zlo.State, turn: u64, grants: str) {
+    if turn != s.engine.turn || !(s.engine.phase is .Starting) { return }
+    let .Some(engine) = s.engine.facts.engine else { return }
+    let .Some(bell) = s.engine.bell else { return }
+    let order = zlo.keeper.Order { facts: s.engine.facts.clone(), engine: engine.clone(), bell, grants: grants.clone() }
+    s.run("engine", .Engine(.Keep { turn, order }))
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {

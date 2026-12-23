@@ -48,6 +48,7 @@ pub enum Msg {
     InApp
     /// Larger or smaller by a step, or fitted again.
     Zoom { larger: bool }
+    Pinch { by: f32 }
     Fit
     /// A double click: its own size, and back.
     Whole
@@ -202,6 +203,10 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Zoom { larger } => {
             let now = scale(s)
             change(mut s) { mut x => x.zoom = .Some(std.num.clamp<f32>(if larger { now * 1.25 } else { now / 1.25 }, 0.05, 8.0)) }
+        }
+        .Pinch { by } => {
+            let now = scale(s)
+            change(mut s) { mut x => x.zoom = .Some(std.num.clamp<f32>(now * (1.0 + by), 0.05, 8.0)) }
         }
         .Fit => change(mut s) { mut x => { x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0 } }
         .Whole => change(mut s) { mut x => { x.zoom = if x.zoom is .Some(_) { .None } else { .Some(1.0) }; x.moved_x = 0.0; x.moved_y = 0.0 } }

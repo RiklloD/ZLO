@@ -12,6 +12,8 @@ int64_t zlo_mac_folder_open(const uint8_t *mark, size_t mark_len, uint8_t *out, 
 uint64_t zlo_mac_folder_shut(uint64_t handle) { (void)handle; return 0; }
 int64_t zlo_mac_folder_pass(uint64_t handle, uint8_t *out, size_t cap) { (void)handle; (void)out; (void)cap; return 0; }
 
+uint64_t zlo_mac_hands(uint64_t host, uint64_t files) { (void)host; (void)files; return 0; }
+
 uint64_t zlo_mac_snap_watch(uint64_t on, uint32_t key, uint32_t mods) { (void)on; (void)key; (void)mods; return 0; }
 uint64_t zlo_mac_snap_take(uint64_t with_text, const uint8_t *dir, size_t dir_len) { (void)with_text; (void)dir; (void)dir_len; return 0; }
 

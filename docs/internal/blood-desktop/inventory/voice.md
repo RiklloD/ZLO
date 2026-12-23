@@ -10,8 +10,10 @@ the same name; scenes marked * have no Rune picture. "Live" means the running ap
 keyboard against an isolated engine with a scripted model on 2026-12-23, with a scripted speech engine in place of
 Apple's (`dev/live-voice`).
 
-**The engine for macOS (`speech/speech_mac.m`) has never been compiled or run.** It was only parsed by clang
-against stand-in headers. What the macOS worker has to try is listed under the table.
+"Checked" on macOS means `dev/speech-check`: the engine for macOS (`speech/speech_mac.m`) built with every call that
+reaches a person left out of the program (permission questions, the microphone, the recognizer's task, the
+loudspeaker) and stand-ins in their place. So all of it is compiled and linked, and what surrounds those calls has
+run. **Nobody has spoken to it yet**; the list under the table says what is left for a person.
 
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
@@ -26,17 +28,17 @@ against stand-in headers. What the macOS worker has to try is listed under the t
 | VOICE-09 | Talk mode: listen, send after a pause, speak the answer, listen again; speaking interrupts it; it ends after two quiet minutes | `coordinator.rs`, `session.rs` | `zlo.compose.send`, `zlo.mission.talk` | `session.blood`, `voice.blood` (`press`) | TESTED | `coordinator_tests`, `flow_tests` | pictures voice-talk, voice-line-talk*; live with Nova | all | |
 | VOICE-10 | Talk mode speaks only the answer to its own message: a claim on the send, queued or steered or started, refused with its reason | `turn.rs`, `mod.rs`, `chat/steer.rs` | `zlo.compose.send`, `zlo.chat` | `turn.blood`, `voice.blood` (`landed`, `run_ended`), `app/compose/send.blood`, `app/mission/talk.blood` | TESTED | `hearing_tests`, `flow_tests` | live | all | See "Found in the Rune app" |
 | VOICE-11 | Replies read aloud, for every chat or one thread, code and tables as "see the screen" | `speakable.rs`, `mod.rs` | `zlo.chat` | `speakable.blood`, `voice.blood` | TESTED | `hearing_tests`, `flow_tests` | live | all | |
-| VOICE-12 | Push-to-talk: a lone right ⌥, ⌘, ⌃ or fn held for a moment; a tap or a shortcut does nothing; typing during it cancels | `ptt.rs` | `zlo.speech` | `ptt.blood`, `session.blood` (`arm_hotkey`, `keys`) | TESTED | `gate_tests` (17), `flow_tests` | live in a whole thread, with the scripted key | macOS untried | The scripted engine tells of the key; the real one was never pressed |
-| VOICE-13 | The key costs nothing at rest: monitors ring, looks only while it is down; in the background only with Accessibility or the opt-in poll | `ptt.rs` | `zlo.speech` | `ptt.blood` (`Reach`) | TESTED | `gate_tests`, `flow_tests` | none | macOS untried | |
-| VOICE-14 | The wake word: listens for the phrase on this computer, opens the line, sends what follows | `wake.rs`, `coordinator.rs` | | `wake.blood`, `session.blood` | TESTED | `hearing_tests`, `coordinator_tests`, `flow_tests` | none | macOS untried | |
-| VOICE-15 | Permissions: asked at the first use, a press taken back while the prompt is up opens nothing, a no says where to change it, one taken back later is asked for again | `mic.rs`, `session.rs`, `apple.rs` | `zlo.speech` | `mic.blood`, `session.blood` (`allowed`, `unauthorized`) | TESTED | `gate_tests`, `flow_tests` | live | macOS untried | |
+| VOICE-12 | Push-to-talk: a lone right ⌥, ⌘, ⌃ or fn held for a moment; a tap or a shortcut does nothing; typing during it cancels | `ptt.rs` | `zlo.speech` | `ptt.blood`, `session.blood` (`arm_hotkey`, `keys`) | TESTED | `gate_tests` (17), `flow_tests` | live in a whole thread, with the scripted key | macOS: key watch checked | The scripted engine tells of the key; the real one was never pressed |
+| VOICE-13 | The key costs nothing at rest: monitors ring, looks only while it is down; in the background only with Accessibility or the opt-in poll | `ptt.rs` | `zlo.speech` | `ptt.blood` (`Reach`) | TESTED | `gate_tests`, `flow_tests` | none | macOS: key watch checked | The key with the app in the back, with and without Accessibility |
+| VOICE-14 | The wake word: listens for the phrase on this computer, opens the line, sends what follows | `wake.rs`, `coordinator.rs` | | `wake.blood`, `session.blood` | TESTED | `hearing_tests`, `coordinator_tests`, `flow_tests` | none | macOS untried | Never heard a voice |
+| VOICE-15 | Permissions: asked at the first use, a press taken back while the prompt is up opens nothing, a no says where to change it, one taken back later is asked for again | `mic.rs`, `session.rs`, `apple.rs` | `zlo.speech` | `mic.blood`, `session.blood` (`allowed`, `unauthorized`) | TESTED | `gate_tests`, `flow_tests` | live | macOS: all seven answers checked with stand-ins | The real questions were never answered |
 | VOICE-16 | Settings, Voice: every setting, saved to `voice.json` as it is changed, only the keys that changed | `settings.rs`, `mod.rs` | `zlo.pages`, `zlo.prefs` | `settings.blood`, `prefs.blood`, `voice.blood` (`save`) | PARITY_VERIFIED | `hearing_tests`, `flow_tests` | picture voice-settings; live (two settings changed and found in the file) | shown on macOS | Toggles and segments have the kit's sizes, as on every settings page |
 | VOICE-17 | The controls in the whole conversation's composer | `ui.rs`, `chat/composer.rs` | `zlo.compose` | `app/compose/card.blood` | PARITY_VERIFIED | `flow_tests` | pictures chat, voice-composer*; live | shown on macOS | |
 | VOICE-18 | The controls under a sheet, beside its Send | new (Rune's sheet has none) | `zlo.mission.sheet` | `app/mission/sheet.blood` | TESTED | `flow_tests` | picture voice-sheet*; live | shown on macOS | |
 | VOICE-19 | The controls on Mission Control's writing line | `workspace/quick.rs` | `zlo.mission.listen` | `app/mission/listen.blood` (`foot`) | TESTED | `flow_tests` | pictures voice-line*, voice-line-talk*, voice-line-notice*; live | shown on macOS | |
 | VOICE-20 | What voice does while no composer shows it stands over Nova's caption | new (Rune shows it on any chat's composer) | `zlo.mission.nova` | `controls.blood` (`homeless`, `hud`) | TESTED | none | picture voice-aloud*; live | shown on macOS | |
 | VOICE-21 | Escape: first ends dictation, then does what it did before; with nothing to close it hushes a reply | `chat/composer.rs`, `workspace/quick.rs` | | `voice.blood` (`leave`, `hush`) | TESTED | `flow_tests` | live | all | |
-| VOICE-22 | Apple's engines: SFSpeechRecognizer, AVAudioEngine, AVSpeechSynthesizer, permissions, the key monitors | `apple.rs`, `ptt.rs` | Speech, AVFoundation, AppKit | `speech/speech_mac.m` | IMPLEMENTED | `speech` tests cover the queue, the level and the letters it uses | none | macOS untried, **uncompiled** | The list below |
+| VOICE-22 | Apple's engines: SFSpeechRecognizer, AVAudioEngine, AVSpeechSynthesizer, permissions, the key monitors | `apple.rs`, `ptt.rs` | Speech, AVFoundation, AppKit | `speech/speech_mac.m` | TESTED | `speech` tests (queue, level, letters); `dev/speech-check` (permission ways, a session with made-up sound, late words, error numbers, an audio engine that throws, a spoken reply written to a buffer, the key watch) | none | macOS | Real microphone, recognizer and loudspeaker: the list below |
 | VOICE-23 | Where there is no engine every control answers "Voice needs macOS." | `engine.rs` (`Unsupported`) | | `speech/speech_none.c`, `machine.blood` | TESTED | `flow_tests`, `speech` tests | picture voice-line-notice*; live with `--voice` | Linux | Shown only with the development flag `--voice` |
 
 ## Decisions
@@ -60,34 +62,41 @@ against stand-in headers. What the macOS worker has to try is listed under the t
 
 ## For the macOS worker
 
-Nothing of `speech/speech_mac.m` was compiled. In this order:
+Done, without a person:
 
-1. It builds with `-fobjc-arc` and links with AppKit, ApplicationServices and CoreGraphics; Speech and AVFoundation
-   are not in `otool -L`, and not mapped before voice is first used (`vmmap`).
-2. The bundle's Info.plist has both strings, or every press says "Voice works in ZLO.app …":
-   `NSMicrophoneUsageDescription` "ZLO listens while you dictate, talk to it, or (if you turn it on) for its wake
-   word." and `NSSpeechRecognitionUsageDescription` "ZLO turns your speech into text on this Mac so you can dictate
-   messages." A bundle signed with the hardened runtime also needs `com.apple.security.device.audio-input`.
-3. First press of the mic: two prompts, one after the other, then it listens. A no to either gives the notice, and
+- It builds with `-fobjc-arc` and links; neither Speech nor AVFoundation is in `otool -L build/zlo`. AppKit maps
+  AVFoundation itself on macOS 27.
+- The bundle's Info.plist has both strings. `bundle-macos.sh` signs without the hardened runtime, so
+  `com.apple.security.device.audio-input` is not needed. **Whoever signs with the hardened runtime has to add it.**
+- Answers that come on the main dispatch queue arrive while the window idles (`dev/host-check`, `dev/speech-check`).
+- An audio engine that throws (`installTap`, `start`) is a notice and not the end of the app.
+- A spoken reply ends on time, and Slow is slower than Fast (the same text 2.2 s and 1.4 s, into a buffer).
+- ⌥ ⌘ ⌃ are drawn on the Voice page and in the mic's tip.
+
+Left for a person, most important first:
+
+1. First press of the mic: two prompts, one after the other, then it listens. A no to either gives the notice, and
    "Open Settings" opens the right pane. Allow on the Voice page does the same without listening.
-4. Dictate: words appear within a second, the tail underlined; a second press keeps them; the menu bar's orange dot
-   goes out at once. The answers come on the main dispatch queue: they must arrive while the window idles.
-5. "On this Mac only" with a language that has no local model says so; with it off, Apple's servers are used.
-6. macOS Dictation off (System Settings, Keyboard): "Voice needs Dictation: System Settings → Keyboard.", once, with
-   its link.
-7. The waveform follows the voice, rests when it is quiet, and takes no time when the window is hidden.
-8. Talk mode by loudspeaker: the spoken reply does not interrupt itself (echo cancellation), a word of yours does.
+2. Dictate: words appear within a second, the tail underlined; a second press keeps them; the menu bar's orange dot
+   goes out at once.
+3. Talk mode by loudspeaker: the spoken reply does not interrupt itself (echo cancellation), a word of yours does.
    Bluetooth headphones: `setVoiceProcessingEnabled` changes the input's format; the tap is installed after it.
-9. The spoken reply ends on time (`isSpeaking` is asked four times a second) and Slow, Normal and Fast differ.
-10. Hold right ⌥, right ⌘, right ⌃ and fn in ZLO; type with them held; use the left twin. Then from another app,
-    without Accessibility (nothing happens unless `hotkey_poll_in_background` is true in `voice.json`) and with it (ZLO
-    comes forward with the line open). Granting Accessibility while ZLO runs takes effect at the next start or change
-    of the key, as in Rune.
-11. The wake word for ten minutes: it starts again after each of the recognizer's own ends, and its timers still run
-    with the window in the back (App Nap).
-12. ⌥ ⌘ ⌃ on the Voice page and in the mic's tip are drawn: the app's own fonts lack them, and on Linux they come out
-    as boxes.
-13. Unplug the microphone while it listens; put the Mac to sleep and wake it; quit while it speaks.
+4. Hold right ⌥, right ⌘, right ⌃ and fn in ZLO; type with them held; use the left twin. Then from another app,
+   without Accessibility (nothing happens unless `hotkey_poll_in_background` is true in `voice.json`) and with it (ZLO
+   comes forward with the line open). Granting Accessibility while ZLO runs takes effect at the next start or change
+   of the key, as in Rune.
+5. The waveform follows the voice, rests when it is quiet, and takes no time when the window is hidden.
+6. "On this Mac only" with a language that has no local model says so; with it off, Apple's servers are used.
+7. macOS Dictation off (System Settings, Keyboard): "Voice needs Dictation: System Settings → Keyboard.", once, with
+   its link.
+8. The wake word for ten minutes: it starts again after each of the recognizer's own ends, and its timers still run
+   with the window in the back (App Nap).
+9. Unplug the microphone while it listens; put the Mac to sleep and wake it; quit while it speaks.
+
+**Checks must leave the asking out of the program.** The first version of `dev/speech_check.m` replaced the methods of
+`AVCaptureDevice` at run time. AVFoundation went past that, and macOS's real microphone question ran, charged to the
+app the shell was started from. Now those calls are behind `#ifndef ZLO_SPEECH_CHECK`, and `dev/speech-check` looks for
+their names in the built program and does not run it if it finds one.
 
 ## Trying it on Linux
 

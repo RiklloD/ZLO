@@ -36,11 +36,15 @@ tls() {
   blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check || return 1
   [ "$(uname)" != Darwin ] || { dev/keychain-check && dev/host-check | grep -v '^\['; }
 }
+speech() {
+  blood test speech --db "$stores/speech" || return 1
+  [ "$(uname)" != Darwin ] || dev/speech-check
+}
 part lint lint
 part client blood test client --db "$stores/client"
 part app blood test app --db "$stores/app"
 part kit blood test kit --db "$stores/kit"
-part speech blood test speech --db "$stores/speech"
+part speech speech
 part tls tls
 part shim dev/tls-check --stress
 wait

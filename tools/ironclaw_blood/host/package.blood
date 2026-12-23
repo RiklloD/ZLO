@@ -16,7 +16,7 @@ Package {
             ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"]
         }
         macos: Link {
-            c_sources: ["host_common.c", "host_mac.m", "notes_mac.m", "allow_mac.m", "folders_mac.m", "snap_mac.m", "page_mac.m"]
+            c_sources: ["host_common.c", "host_mac.m", "notes_mac.m", "allow_mac.m", "folders_mac.m", "hands_mac.m", "snap_mac.m", "page_mac.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-O2"]
             frameworks: ["AppKit", "UserNotifications", "ApplicationServices", "Carbon", "ImageIO", "UniformTypeIdentifiers"]
         }

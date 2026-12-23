@@ -11,6 +11,8 @@ pub enum Staged { File(zlo.client.attachments.StagedFile), No { why: str } }
 
 pub enum Msg {
     Pick { thread: str }
+    /// Files let go over the window: their addresses, a line each.
+    Dropped { thread: str, list: str }
     Staged { thread: str, all: Vec<Staged> }
     /// Files of a draft that are no longer on the disk.
     Gone { thread: str, keys: Vec<str> }
@@ -23,6 +25,7 @@ pub enum Msg {
 }
 
 pub enum Job {
+    Dropped { thread: str, list: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
     Clipboard { thread: str, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
@@ -184,6 +187,7 @@ priv fn unescaped(text: str) -> str {
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         // One dialog at a time: the button again closes the last one and opens a new one.
+        .Dropped { thread, list } => s.run("", .Compose(.Files(.Dropped { thread, list, limits: limits(s), backend: backend(s) })))
         .Pick { thread } => s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s), backend: backend(s) })))
         .Staged { thread, all } => stage(mut s, thread, move all)
         .Gone { thread, keys } => {
@@ -212,6 +216,9 @@ fn on(mut s: zlo.State, move msg: Msg) {
 
 fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
+        .Dropped { thread, list, limits, backend } => {
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(uri_paths(list), limits, backend) })))
+        }
         .Pick { thread, limits, backend } => {
             let picked = dialog(cancel)
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }

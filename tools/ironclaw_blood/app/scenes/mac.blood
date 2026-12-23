@@ -9,6 +9,8 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             let _ = zlo.scenes.general.set(mut s, "permissions")
             s.here.home = "/Users/me"
             s.general.notice = "Folder added."
+            s.engine.allowed = true
+            s.engine.phase = .Running { pid: 1u32 }
             s.mac.folders = zlo.mac.folders.Part { applied: .Some(0), revision: 1, all: [
                 zlo.mac.folders.Grant { path: "/Users/me/Documents/site", bookmark: "", handle: .Some(1) }
                 zlo.mac.folders.Grant { path: "/Volumes/Archive/2025", bookmark: "" }
