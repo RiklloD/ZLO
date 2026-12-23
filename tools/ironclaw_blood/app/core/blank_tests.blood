@@ -2,7 +2,7 @@
 namespace zlo.testing
 
 pub fn state() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
     s.fixture = true
     s.conn = .Ready
     s

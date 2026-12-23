@@ -32,7 +32,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                 }
                 let panel = v.style(ui.Style { bg: .Some(p.bg) })
                 v.stack("panel", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
-                    zlo.pages.draw(s, mut v, s.window.w - side, s.window.h - foot)
+                    if s.chat.stage.is_empty() { zlo.pages.draw(s, mut v, s.window.w - side, s.window.h - foot) } else { zlo.chat.stage(s, mut v, s.window.w - side) }
                     crumbs(s, mut v, side)
                     zlo.wallpaper.layer(s, mut v, "conversation", s.window.w - side, s.window.h - foot)
                 }

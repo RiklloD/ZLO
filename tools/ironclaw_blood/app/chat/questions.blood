@@ -1,0 +1,72 @@
+/// Question forms: what the person has filled in so far on an agent's structured question, and
+/// the answers that makes. One form shape covers every source. A single question is answered by
+/// the press or the line itself; several are sent together. `zlo.chat.form` draws it.
+namespace zlo.chat.questions
+
+pub struct Draft {
+    /// Picked option labels by field id.
+    pub picks: Map<str, Vec<str>> = Map.new()
+    pub bools: Map<str, bool> = Map.new()
+    /// Text, number and "Other" inputs by field id.
+    pub inputs: Map<str, zlo.kit.Editor> = Map.new()
+    pub error: str = ""
+}
+
+/// Whether `field` takes typed text: a text or number field, or a choice with "Other".
+fn takes_text(field: zlo.client.wire.QuestionField) -> bool {
+    match field.kind { .Text { .. } | .Number { .. } => true, .Choice { allow_other, .. } => allow_other, .Boolean { .. } => false }
+}
+
+pub fn Draft.of(form: zlo.client.wire.QuestionForm) -> Draft {
+    let d = Draft {}
+    for f in form.fields {
+        if !takes_text(f) { continue }
+        let text = if f.kind is .Text { default: .Some(given), .. } { given.clone() } else { "" }
+        d.inputs.insert(f.id.clone(), zlo.kit.Editor.of(text))
+    }
+    d
+}
+
+pub fn Draft.typed(d: Draft, field: str) -> str { if d.inputs.get_view(field) is .Some(e) { e.text.trim() } else { "" } }
+
+pub fn Draft.picked(d: Draft, field: str, label: str) -> bool { if d.picks.get_view(field) is .Some(p) { p.contains(label) } else { false } }
+
+/// Presses `label`: one answer takes the place of another unless several may be picked.
+pub fn Draft.toggle(mut d: Draft, field: zlo.client.wire.QuestionField, label: str) {
+    let multi = field.kind is .Choice { multi: true, .. }
+    let picks: Vec<str> = d.picks.lookup(field.id) ?? []
+    if picks.contains(label) { picks.retain { p => p != label } } else if multi { picks.push(label.clone()) } else { picks = [label.clone()] }
+    d.picks.insert(field.id.clone(), move picks)
+    d.error = ""
+}
+
+/// Whether one press or one line answers the whole form: a single question that takes a single
+/// answer. It needs no picking first and no "Send" after.
+pub fn at_once(form: zlo.client.wire.QuestionForm) -> bool { form.fields.len() == 1 && !(form.fields[0].kind is .Choice { multi: true, .. }) }
+
+/// The answers a draft makes, or why it makes none. Empty fields are left out (the form's own
+/// check decides whether that is allowed).
+pub fn answer_of(form: zlo.client.wire.QuestionForm, d: Draft) -> Result<zlo.client.wire.QuestionAnswer, str> {
+    let answer = zlo.client.wire.QuestionAnswer {}
+    for f in form.fields {
+        let text = d.typed(f.id)
+        let value: Option<zlo.client.wire.QuestionValue> = match f.kind {
+            .Choice { .. } => {
+                let chosen: Vec<str> = d.picks.lookup(f.id) ?? []
+                if !text.is_empty() { chosen.push(text) }
+                if chosen.is_empty() { .None } else { .Some(.Choices(move chosen)) }
+            }
+            .Text { .. } => if text.is_empty() { .None } else { .Some(.Text(text)) }
+            .Number { integer, .. } => if text.is_empty() { .None } else {
+                let n = zlo.client.Json { text: text.clone() }
+                let ok = if integer { n.read<i64>() is .Some(_) } else { n.read<f64>() is .Some(_) }
+                if !ok { return .Err("“${f.label}” needs a number") }
+                .Some(.Number(text))
+            }
+            .Boolean { default } => match d.bools.lookup(f.id) { .Some(b) => .Some(.Bool(b)), .None => match default { .Some(b) => .Some(.Bool(b)), .None => .None } }
+        }
+        if move value is .Some(x) { answer.values.insert(f.id.clone(), move x) }
+    }
+    if form.check_answer(answer) is .Some(why) { return .Err(why) }
+    .Ok(move answer)
+}

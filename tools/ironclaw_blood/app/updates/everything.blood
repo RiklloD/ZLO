@@ -762,8 +762,9 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>) -> Msg needs { zlo.clien
                     .Ok(view) => went.push(Followed { cli: cli.clone(), id: run_id(view, cli.id) })
                     // Someone updates it already: that run is followed.
                     .Err(.Refused { code, message }) => if code == "cli_update_running" {
-                        let id: Option<str> = try { run_id(zlo.client.cli_update.view(m)?, cli.id) } catch { _ => .None }
-                        went.push(Followed { cli: cli.clone(), id })
+                        let seen: Result<zlo.client.cli_update.CliUpdatesView, zlo.client.cli_update.CliCallError> = try { .Ok(zlo.client.cli_update.view(m)?) } catch { e => .Err(e) }
+                        // Without its number the newest run of this tool is followed.
+                        went.push(Followed { cli: cli.clone(), id: if seen is .Ok(view) { run_id(view, cli.id) } else { .None } })
                     } else { failed.push("${cli.label}: $message") }
                     .Err(e) => failed.push("${cli.label}: ${e.words()}")
                 }

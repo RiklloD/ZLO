@@ -1,0 +1,90 @@
+/// Find in the open conversation: a small bar over the transcript's top right corner searches
+/// what the transcript shows, marks every match in place and steps between them (Return and
+/// Shift+Return, or the arrows), with the one it is on drawn stronger and scrolled into view.
+///
+/// It searches the rows on screen as messages (yours, replies and commentary); steps folded away
+/// under a turn's "Worked for…" line are not opened. Replies are searched as they are drawn, so a
+/// match across bold or a link still counts.
+namespace zlo.chat.find
+
+/// The matches of one row.
+pub struct Hits { pub key: str, pub at: Vec<zlo.kit.Found> }
+
+pub struct Find {
+    pub text: str = ""
+    /// The query as last searched, trimmed.
+    pub query: str = ""
+    /// Each row with matches, in the transcript's order.
+    pub hits: Vec<Hits> = []
+    /// The match the bar is on, counted across `hits`.
+    pub current: u64 = 0
+}
+
+pub fn Find.total(f: Find) -> u64 {
+    let n: u64 = 0
+    for h in f.hits { n += h.at.len() }
+    n
+}
+
+/// The row the current match is in, and its place among that row's.
+pub fn Find.place(f: Find) -> Option<(str, u64)> {
+    let left = f.current
+    for h in f.hits {
+        if left < h.at.len() { return .Some((h.key.clone(), left)) }
+        left -= h.at.len()
+    }
+    .None
+}
+
+/// Takes the matches as they are now. The current one keeps its number when the list only grew;
+/// a new query starts at the first.
+pub fn Find.take(mut f: Find, query: str, move hits: Vec<Hits>) {
+    let fresh = query != f.query
+    f.query = query.clone()
+    f.hits = move hits
+    let n = f.total()
+    if fresh { f.current = 0 } else if f.current >= n { f.current = n.saturating_sub(1) }
+}
+
+/// The next match, or the one before, around the ends. False when there is none.
+pub fn Find.step(mut f: Find, forward: bool) -> bool {
+    let n = f.total()
+    if n == 0 { return false }
+    f.current = if forward { (f.current + 1) % n } else { (f.current + n - 1) % n }
+    true
+}
+
+/// What to light in row `key`.
+pub fn Find.lit(f: Find, key: str) -> Vec<zlo.kit.Found> {
+    let base: u64 = 0
+    for h in f.hits {
+        if h.key == key {
+            let out: Vec<zlo.kit.Found> = []
+            for i in 0..h.at.len() { out.push(zlo.kit.Found { current: base + i == f.current, ..h.at[i] }) }
+            return out
+        }
+        base += h.at.len()
+    }
+    []
+}
+
+/// The bar's count.
+pub fn Find.count(f: Find) -> str {
+    if f.query.is_empty() { "" } else if f.total() == 0 { "No matches" } else { "${f.current + 1} of ${f.total()}" }
+}
+
+/// Every match of `query` in the blocks of a row, whatever its case.
+pub fn matches(passages: [zlo.kit.Passage], query: str) -> Vec<zlo.kit.Found> {
+    let out: Vec<zlo.kit.Found> = []
+    if query.is_empty() { return out }
+    for i in 0..passages.len() {
+        let text = passages[i].text
+        let from: u64 = 0
+        while from < text.len() {
+            let at = std.text.find_fold_from(text, query, from) catch { std.NotFound { .. } => break }
+            out.push(zlo.kit.Found { block: i.to_u32(), from: at.to_u32(), to: (at + query.len()).to_u32() })
+            from = at + query.len()
+        }
+    }
+    out
+}

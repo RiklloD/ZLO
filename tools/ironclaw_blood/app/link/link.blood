@@ -140,6 +140,7 @@ priv fn connected(mut s: zlo.State, move o: Opened) {
     poll_unread(mut s)
     zlo.status.refresh(mut s)
     zlo.general.connected(mut s)
+    zlo.chat.back_in_touch(mut s)
     if !s.link.imported {
         s.link.imported = true
         s.run("", .Link(.Import { launch: true }))
@@ -205,7 +206,7 @@ pub fn heard(mut s: zlo.State) {
     if s.link.silence.is_none() { return }
     s.link.silence = .None
     s.forget("look")
-    if was { zlo.log.note(mut s, "the engine answers again"); catch_up(mut s) }
+    if was { zlo.log.note(mut s, "the engine answers again"); zlo.chat.back_in_touch(mut s); catch_up(mut s) }
 }
 
 pub fn catch_up(mut s: zlo.State) {

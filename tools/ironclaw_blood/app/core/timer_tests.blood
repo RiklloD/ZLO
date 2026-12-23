@@ -1,0 +1,12 @@
+namespace zlo
+
+test "a timer asked for again when it goes off gets a later time" {
+    let s = State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.now_ns = 1_000
+    s.later("again", 16, .Wake)
+    let first = s.timers[0].at_ns
+    on(mut s, .Due { name: "again" })
+    assert s.timers.is_empty()
+    s.later("again", 16, .Wake)
+    assert s.timers[0].at_ns > first
+}
