@@ -46,6 +46,8 @@ pub enum Say {
     Queued { queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> }
     /// Shows another conversation: a task's, or the one this was forked from.
     Go { thread_id: str }
+    /// Shows a conversation on another computer.
+    GoThere { key: str, label: str, thread_id: str }
 }
 
 pub enum Job {
@@ -122,6 +124,10 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             ensure_poll(mut s, i)
         }
         .Go { thread_id } => zlo.chat.go_to(mut s, thread_id)
+        .GoThere { key, label, thread_id } => {
+            let hint = zlo.computers.focus.open_linked(mut s, key, label, thread_id)
+            if hint is .Some(why) { zlo.chat.fail_with(mut s, i, why) }
+        }
     }
 }
 
@@ -153,7 +159,12 @@ priv fn read(
         // A native fork already carries its parent's messages in its own timeline.
         let prefix = l.forked_from is .Some(from) && !from.is_native_fork()
         let merged = !l.merges_in.is_empty()
+        // The strip names both by their titles, also those the list does not reach back to.
+        let kin: Vec<str> = []
+        if l.delegated_from is .Some(t) { kin.push(t.parent_thread_id.clone()) }
+        if l.forked_from is .Some(from) { kin.push(from.source_thread.clone()) }
         s.chat.talks[i].work.lineage = move l
+        zlo.titles.ensure(mut s, kin)
         s.chat.talks[i].work.lineage_loaded = true
         if prefix { ask(mut s, i, .Prefix) }
         if merged { ask(mut s, i, .Merges) }

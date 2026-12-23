@@ -111,5 +111,63 @@ fn linked(s: zlo.State) -> bool {
     false
 }
 
+test "a file named before it was written becomes a link once it is there" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.chat.known.forget()
+        s.chat.talks[0].read.clear()
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", false)] }))
+        assert !linked(s)
+        // Not asked for with every change.
+        s.now_ns += 1_000_000_000
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s).is_empty()
+        s.now_ns += 5_000_000_000
+        zlo.chat.refold(mut s, 0)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", true)] }))
+        assert linked(s)
+        // Back in the window after the file went: its words again.
+        s.now_ns += 60_000_000_000
+        zlo.chat.awake(mut s)
+        assert looked(mut s) == ["/tmp/out/report.pdf"]
+        zlo.on(mut s, .Chat(.Found { paths: [("/tmp/out/report.pdf", false)] }))
+        assert !linked(s)
+    }
+}
+
+// --- other threads ---
+
 fn says(s: zlo.State) -> Vec<str> { [match c { .Note { words, .. } | .Link { words, .. } => words.clone(), .Press { push, .. } => push.label.clone() } for c in zlo.chat.delegates.chips(s, 0)] }
 
+test "where a thread came from is named by its title, also when the list does not reach back to it" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let lineage = zlo.computers.tests.read<zlo.client.orchestration.Lineage>("{\"forkedFrom\":{\"id\":\"x\",\"sourceThread\":\"t0\"}}")
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(.Read { tasks: .Ok(zlo.client.orchestration.ThreadTasks {}), queue: .Ok(zlo.client.orchestration.QueueDoc {}), lineage: .Some(.Ok(lineage)) }) }))
+        assert says(s)[0] == "Forked from a conversation"
+        assert s.jobs.any({ t => t.job is .Inbox(.Title(.Get { thread_id })) && thread_id == "t0" })
+        zlo.on(mut s, .Inbox(.Title(.Got { thread_id: "t0", title: .Some("Port the frontend") })))
+        assert says(s)[0] == "Forked from Port the frontend"
+    }
+}
+
+test "a task on a linked computer opens there, or says why it cannot" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        let task = zlo.computers.tests.read<zlo.client.orchestration.TaskView>("{\"taskId\":\"k\",\"title\":\"Build\",\"status\":\"running\",\"parentThreadId\":\"t1\",\"environment\":\"Studio\",\"environmentId\":\"env-studio\",\"remoteThreadId\":\"far\"}")
+        let .Some(go) = zlo.chat.delegates.way(task) else { assert false; return }
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(go.clone()) }))
+        assert s.chat.talks[0].error == "This subagent runs on Studio, which is not added in this app. Add it under Settings → Computers to open its thread."
+        s.chat.talks[0].error = ""
+        s.computers.registry.environments = [zlo.computers.tests.env("env-studio", "Studio")]
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Work(move go) }))
+        assert s.chat.talks[0].error.is_empty() && s.computers.open_there == .Some(("env-studio", "far"))
+        // One that runs here opens here, and one nobody knows the thread of nowhere.
+        assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { child_thread_id: .Some("near"), ..task.clone() }) is .Some(.Go { thread_id }) && thread_id == "near"
+        assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { remote_thread_id: .None, ..task.clone() }) is .None
+    }
+}

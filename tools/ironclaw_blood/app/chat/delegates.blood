@@ -36,12 +36,13 @@ pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, task_id: str
     let status = zlo.chat.work.status(t, s.wall_ms)
     let h = l.rem(18.0) + 12.0 + if preview is .Some(_) { l.rem(16.0) + 1.0 } else { 0.0 }
     let near = c.over == key
-    v.stack("task", ui.Box { style: v.style(ui.Style { press_scale: if t.child_thread_id is .Some(_) { l.press_card() } else { 1.0 } }), w: .Fill, h: .Fixed { pt: std.num.max<f32>(h, 36.0) } }) { mut v =>
-        let open = t.child_thread_id is .Some(_)
+    let to = way(t)
+    let open = to is .Some(_)
+    v.stack("task", ui.Box { style: v.style(ui.Style { press_scale: if open { l.press_card() } else { 1.0 } }), w: .Fill, h: .Fixed { pt: std.num.max<f32>(h, 36.0) } }) { mut v =>
         let clear = ui.Color.clear()
         let st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(if open { p.hover.on(on) } else { clear }), pressed_bg: .Some(if open { p.active.on(on) } else { clear }), radius: zlo.kit.ROW_RADIUS, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
         let name = "Subagent ${t.title}, $status"
-        if t.child_thread_id is .Some(child) { v.button_box("hit", name, .Fill, .Fill, st, .Chat(.At { no, say: .Work(.Go { thread_id: child.clone() }) })) } else { v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill }); v.describe(0, name) }
+        if move to is .Some(go) { v.button_box("hit", name, .Fill, .Fill, st, .Chat(.At { no, say: .Work(move go) })) } else { v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill }); v.describe(0, name) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             avatar(s, mut v, t, on)
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
@@ -95,7 +96,14 @@ pub fn has_strip(p: zlo.chat.work.Part) -> bool {
         || p.tasks.find_index({ t => t.status is .Known(.Waiting) && t.limit_reset_at is .Some(_) }) is .Some(_)
 }
 
-priv fn title_of(s: zlo.State, thread: str) -> str { if s.inbox.find(thread) is .Some(r) { zlo.inbox.title_of(s.inbox.rows[r]) } else { "a conversation" } }
+priv fn title_of(s: zlo.State, thread: str) -> str { if s.inbox.find(thread) is .Some(r) { zlo.inbox.title_of(s.inbox.rows[r]) } else { zlo.titles.get(s, thread) ?? "a conversation" } }
+
+/// Where a press on a task's row leads: its conversation here, or on the computer it runs on.
+fn way(t: zlo.client.orchestration.TaskView) -> Option<zlo.chat.work.Say> {
+    if t.child_thread_id is .Some(child) { return .Some(.Go { thread_id: child.clone() }) }
+    let there = t.remote_thread() ?? return .None
+    .Some(.GoThere { key: there.environment_id.clone(), label: there.environment.clone(), thread_id: there.thread_id.clone() })
+}
 
 /// The computer that sent this task over a link: such a task hangs under the link's hidden
 /// thread, and its title begins with who sent it.
