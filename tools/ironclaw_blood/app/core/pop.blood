@@ -42,6 +42,8 @@ pub struct Pop {
     pub w: f32 = 220.0
     /// For a popover drawn by `body`: how tall it may want to be.
     pub h: f32 = 0.0
+    /// It hangs from a composer: the card's colours, exactly `h` tall.
+    pub own: bool = false
     /// Between the control and the sheet.
     pub gap: f32 = 4.0
     /// The tallest a menu gets before it scrolls; 0 for as tall as the window allows.
@@ -50,8 +52,6 @@ pub struct Pop {
     pub list: bool = false
     /// On the plate the settings pages' own pickers lie on (`zlo.kit.raised`).
     pub raised: bool = false
-    /// It hangs from a composer: the card's colours, exactly `h` tall.
-    pub own: bool = false
 }
 
 /// A question that must be answered before something happens that cannot be undone.

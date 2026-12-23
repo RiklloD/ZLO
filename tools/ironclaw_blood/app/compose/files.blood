@@ -24,7 +24,6 @@ pub enum Msg {
 
 pub enum Job {
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
-    Stage { thread: str, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
     Clipboard { thread: str, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
 }
@@ -84,12 +83,6 @@ fn roots(mut s: zlo.State, thread: str, text: str) -> Vec<str> {
 
 // ── staging ──────────────────────────────────────────────────────────────
 
-/// Attaches files by their paths.
-pub fn attach(mut s: zlo.State, thread: str, paths: Vec<str>) {
-    if paths.is_empty() { return }
-    s.run("", .Compose(.Files(.Stage { thread: thread.clone(), paths: paths.clone(), limits: limits(s), backend: backend(s) })))
-}
-
 /// Files made here (a thread as text) go through the same limits.
 pub fn stage(mut s: zlo.State, thread: str, move all: Vec<Staged>) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
@@ -110,7 +103,6 @@ pub fn stage(mut s: zlo.State, thread: str, move all: Vec<Staged>) {
     s.compose.boxes[i].error = std.text.join(problems, " ")
     if fresh.is_empty() { return }
     zlo.compose.inline.place(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, fresh)
-    thumbs(mut s, thread)
     zlo.compose.changed(mut s, thread)
     zlo.compose.focus(mut s, thread)
 }
@@ -122,7 +114,7 @@ fn check(mut s: zlo.State, thread: str, files: Vec<zlo.client.attachments.Staged
     if !paths.is_empty() { s.run("", .Compose(.Files(.Check { thread: thread.clone(), files: paths }))) }
 }
 
-/// Asks for the small pictures of the staged images.
+/// Asks for the small pictures of the staged images that are not here yet.
 fn thumbs(mut s: zlo.State, thread: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     for f in s.compose.boxes[i].files.clone() {
@@ -137,7 +129,7 @@ fn thumb_key(key: str) -> str { "staged-$key" }
 /// What the clipboard gave as text. Files copied in a file manager and pictures have no text, or
 /// only their paths: then the system's own program is asked what else is there.
 fn pasted(mut s: zlo.State, thread: str, text: str) {
-    if text.is_empty() || only_paths(text) {
+    if text.is_empty() || only_paths(text) || garbled(text) {
         s.run("", .Compose(.Files(.Clipboard { thread: thread.clone(), text: text.clone(), limits: limits(s), backend: backend(s) })))
         return
     }
@@ -149,6 +141,13 @@ priv fn insert(mut s: zlo.State, thread: str, text: str) {
     if text.is_empty() { return }
     let _ = s.compose.boxes[i].edit.apply(.Insert { text: text.clone() })
     zlo.compose.changed(mut s, thread)
+}
+
+/// No words but the bytes of something else, which some programs answer with.
+fn garbled(text: str) -> bool {
+    if text.contains("\u{FFFD}") { return true }
+    for b in std.bytes.of_str(text) { if b < 32u8 && b != '\t' && b != '\n' && b != '\r' { return true } }
+    false
 }
 
 /// Every line is an absolute path or a file address, as a file manager puts them.
@@ -212,16 +211,18 @@ fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, canc
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }
             if !all.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all }))) }
         }
-        .Stage { thread, paths, limits, backend } => { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(paths, limits, backend) }))) }
         .Check { thread, files } => {
             let keys: Vec<str> = []
             for f in files { if !(std.sys.Fs.exists(f.1) ?? true) { keys.push(f.0.clone()) } }
             if !keys.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Gone { thread, keys }))) }
         }
         .Clipboard { thread, text, limits, backend } => {
-            let files = uri_paths(shell(CLIP_FILES))
+            // What is offered decides, not what the text looks like: some programs answer with a
+            // picture's bytes when asked for words.
+            let kinds = shell(CLIP_KINDS)
+            let files = if kinds.contains("text/uri-list") { uri_paths(shell(CLIP_FILES)) } else { [] }
             if !files.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(files, limits, backend) }))); return }
-            if text.is_empty() {
+            if kinds.contains("image/png") && !words(kinds) {
                 let path = shell(CLIP_PICTURE).trim()
                 if !path.is_empty() {
                     let all: Vec<Staged> = []
@@ -239,6 +240,20 @@ priv fn each(paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, b
     let out: Vec<Staged> = []
     for p in paths { out.push(try { .File(zlo.client.attachments.stage(p, limits, backend)?) } catch { zlo.client.attachments.AttachError { message } => .No { why: message } }) }
     out
+}
+
+/// Whether the clipboard offers text.
+fn words(kinds: str) -> bool { kinds.contains("UTF8_STRING") || kinds.contains("text/plain") || kinds.lines().any({ k => k.trim() == "STRING" || k.trim() == "TEXT" }) }
+
+/// The types the clipboard offers, one a line, by the names Linux has for them.
+priv const CLIP_KINDS: str = if std.os.macos() {
+    r#"k="$(osascript -e 'clipboard info' 2>/dev/null)"
+case "$k" in *furl*) echo text/uri-list;; esac
+case "$k" in *PNGf*|*TIFF*) echo image/png;; esac
+case "$k" in *utf8*|*ut16*|*string*|*Unicode*) echo text/plain;; esac"#
+} else {
+    r#"if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then wl-paste --list-types 2>/dev/null
+elif command -v xclip >/dev/null; then xclip -selection clipboard -t TARGETS -o 2>/dev/null; fi"#
 }
 
 /// A picture copied to the clipboard is written beside other temporary files, only for this
@@ -264,9 +279,11 @@ elif command -v xclip >/dev/null; then xclip -selection clipboard -t text/uri-li
 priv const DIALOG: str = if std.os.macos() {
     r#"osascript -e 'set out to ""' -e 'repeat with f in (choose file with prompt "Attach" with multiple selections allowed)' -e 'set out to out & POSIX path of f & linefeed' -e 'end repeat' -e 'out' 2>/dev/null; exit 0"#
 } else {
-    r#"case "$XDG_CURRENT_DESKTOP" in *KDE*) order="kdialog zenity";; *) order="zenity kdialog";; esac
+    r#"line='
+'
+case "$XDG_CURRENT_DESKTOP" in *KDE*) order="kdialog zenity";; *) order="zenity kdialog";; esac
 for t in $order; do command -v $t >/dev/null || continue
-if [ $t = zenity ]; then exec zenity --file-selection --multiple --separator="$(printf '\nx')" --title=Attach 2>/dev/null
+if [ $t = zenity ]; then exec zenity --file-selection --multiple --separator="$line" --title=Attach 2>/dev/null
 else exec kdialog --title Attach --getopenfilename . --multiple --separate-output 2>/dev/null; fi; done; exit 127"#
 }
 

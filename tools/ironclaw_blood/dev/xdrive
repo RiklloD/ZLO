@@ -2,7 +2,7 @@
 """xdrive OUT.png BIN [--size WxH] [--env K=V]... [--args "..."] [--keep] -- STEP...
 Runs BIN in its own off-screen X server (software Vulkan) and performs steps:
   sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:KEYSYM
-  wheel:N (N>0 down)  shot:FILE  sh:COMMAND (in a shell, waited for)
+  wheel:N (N>0 down)  shot:FILE  sh:COMMAND (in a shell on the same screen and bus, waited for)
   quit (asks the window to close, as its frame's button does, and waits for the program to end)
 Prints the program's stderr/stdout tail.
 The program gets a message bus and a runtime folder of its own: through the person's it would open file
@@ -64,7 +64,7 @@ for s in steps:
     elif k=="wheel":
         n=int(v); x("click","--repeat",abs(n),"--delay",20,5 if n>0 else 4)
     elif k=="shot": time.sleep(.35); shot(v)
-    elif k=="sh": subprocess.run(v,shell=True,env={**os.environ,"DISPLAY":env["DISPLAY"]})
+    elif k=="sh": subprocess.run(v,shell=True,env={**os.environ,"DISPLAY":env["DISPLAY"],"DBUS_SESSION_BUS_ADDRESS":env["DBUS_SESSION_BUS_ADDRESS"]})
     elif k=="quit":
         x("search","--onlyvisible","--name",".","windowquit")
         try: p.wait(5)

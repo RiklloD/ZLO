@@ -223,7 +223,7 @@ fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, narrow: bool,
     zlo.compose.card.pill(s, mut v, "access", if still { "$name, computer use read only" } else { name }, tip, open, on, .Compose(.Access(.Toggle { thread: thread.clone() }))) { mut v =>
         // Only full access, the state worth noticing, has a colour.
         zlo.kit.icon(mut v, "i", if full { zlo.kit.glyphs.ZAP } else { zlo.kit.glyphs.SHIELD_CHECK }, 13.0, if full { p.warning } else { p.muted })
-        if !narrow { zlo.kit.line(mut v, s.l, "t", words, s.l.sm().sized(13.0).tint(p.muted)) }
+        if !narrow { zlo.kit.line(mut v, s.l, "t", words, zlo.kit.Type { line: 18.0, ..s.l.sm().sized(13.0).tint(p.muted) }) }
         if a.busy { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) } else if !narrow { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHEVRON_DOWN, 12.0, p.muted) }
     }
 }

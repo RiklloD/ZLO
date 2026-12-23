@@ -21,6 +21,8 @@ pub struct Box {
     pub access: zlo.compose.access.Access = zlo.compose.access.Access {}
     pub goals: zlo.compose.goals.Goals = zlo.compose.goals.Goals {}
     pub context: zlo.compose.context.Context = zlo.compose.context.Context {}
+    /// It is on its way to another computer as a task.
+    pub offloading: bool = false
     /// Where its card is on screen, read back after every frame.
     pub card: ui.Id = ui.Id.none()
     pub spot: ui.Rect = ui.Rect.zero()
@@ -42,8 +44,15 @@ pub struct Part {
     pub count: u64 = 0
     /// The person's home folder, for short paths.
     pub home: str = ""
+    /// The composer with an open menu: it gets the keyboard back once that closes.
+    pub hung: str = ""
+    /// The open model sheet still has to get the keyboard.
+    pub wants_search: bool = false
     /// The thread whose composer asked for the clipboard.
     pub pasting: str = ""
+    /// The buttons plugins have in the composer.
+    pub actions: Vec<zlo.client.plugins.Slot> = []
+    pub actions_read: bool = false
     /// Threads whose line about a full window was closed, and how full it was.
     pub hidden: Vec<(str, zlo.client.usage.ContextLevel)> = []
     /// Set by a picture of the composer by itself.
@@ -56,6 +65,8 @@ pub enum Msg {
     /// The send button; `other` with Ctrl.
     Press { thread: str, resume: bool, other: bool }
     Stop { thread: str }
+    /// A press on the card beside its controls: the keyboard goes to the field.
+    Focus { thread: str }
     Send(zlo.compose.send.Msg)
     Queue(zlo.compose.queue.Msg)
     Menu(zlo.compose.menu.Msg)
@@ -64,6 +75,7 @@ pub enum Msg {
     Access(zlo.compose.access.Msg)
     Goals(zlo.compose.goals.Msg)
     Context(zlo.compose.context.Msg)
+    Offload(zlo.compose.offload.Msg)
     SaveDrafts
     DraftsSaved { failed: Vec<str> }
 }
@@ -77,6 +89,7 @@ pub enum Job {
     Access(zlo.compose.access.Job)
     Goals(zlo.compose.goals.Job)
     Context(zlo.compose.context.Job)
+    Offload(zlo.compose.offload.Job)
     WriteDrafts { changes: Vec<zlo.compose.drafts.Change> }
 }
 
@@ -84,12 +97,19 @@ pub enum Job {
 @derive(Eq, Show)
 pub enum Menu {
     /// The model sheet of a picker.
-    Model { slot: str }
+    Model { thread: str }
     /// What the agent may do without asking.
     Access { thread: str }
     /// What fills the context window.
     Context { thread: str }
+    /// The computers a thread can be handed to as a task.
+    SendTo { thread: str }
+    /// Where a thread runs, and where it can go on instead.
+    RunsOn { thread: str }
 }
+
+/// The thread whose composer `m` hangs from.
+priv fn owner(m: Menu) -> str { match m { .Model { thread } | .Access { thread } | .Context { thread } | .SendTo { thread } | .RunsOn { thread } => thread.clone() } }
 
 /// Which of the boxes is `thread`'s.
 pub fn at(s: zlo.State, thread: str) -> Option<u64> { s.compose.boxes.find_index({ b => b.thread == thread }) }
@@ -101,6 +121,21 @@ fn count(mut s: zlo.State) -> u64 { s.compose.count += 1; s.compose.count }
 
 /// The computer in use, as drafts name it.
 fn scope(s: zlo.State) -> str { s.computers.focus.key.clone() }
+
+/// Another computer comes into use: the composers go, and what was written in them stays as the
+/// drafts of the one they were on. A message still on its way comes back from the outbox when its
+/// thread is opened again.
+pub fn forget_computer(mut s: zlo.State) {
+    for t in [b.thread.clone() for b in s.compose.boxes] { close(mut s, t) }
+    s.compose.flying.clear()
+    s.compose.pickers.clear()
+    s.compose.lists = zlo.compose.menu.Lists {}
+    s.compose.actions.clear()
+    s.compose.actions_read = false
+    s.compose.pasting = ""
+    s.compose.hung = ""
+    s.compose.wants_search = false
+}
 
 /// `thread` is on screen and can be written to (its conversation is opened first, with
 /// `zlo.chat.open`): its composer comes with the draft it had.
@@ -115,8 +150,10 @@ pub fn open(mut s: zlo.State, thread: str) {
         zlo.compose.inline.fill(mut b.edit, mut b.files, move h)
     }
     s.compose.boxes.push(move b)
+    zlo.compose.files.thumbs(mut s, thread)
     zlo.compose.menu.load(mut s)
-    zlo.compose.model.start(mut s, thread, thread)
+    zlo.compose.offload.load(mut s)
+    zlo.compose.model.start(mut s, thread)
     zlo.compose.access.load(mut s, thread)
     zlo.compose.goals.load(mut s, thread)
     zlo.compose.context.start(mut s, thread)
@@ -133,15 +170,8 @@ pub fn close(mut s: zlo.State, thread: str) {
     s.compose.boxes.retain { b => b.thread != thread }
 }
 
-/// Another computer comes into use, called while the old one is still named: what was written
-/// stays as its drafts, and a message not confirmed yet waits in its outbox.
-pub fn forget_computer(mut s: zlo.State) {
-    for t in [b.thread.clone() for b in s.compose.boxes] { close(mut s, t) }
-    let Part { store, home, count: named, .. } = std.mem.replace(mut s.compose, Part {})
-    s.compose.store = move store
-    s.compose.home = move home
-    s.compose.count = named
-}
+/// A run of `thread` ended.
+pub fn run_ended(mut s: zlo.State, thread: str) { zlo.compose.context.refresh(mut s, thread) }
 
 /// The queue of `thread` was read again.
 pub fn queue_read(mut s: zlo.State, thread: str) { zlo.compose.queue.heard(mut s, thread); zlo.compose.goals.load(mut s, thread) }
@@ -183,13 +213,19 @@ pub fn focus(mut s: zlo.State, thread: str) {
     if s.compose.boxes[i].card.is_none() { s.compose.boxes[i].wants_keys = true } else { s.focus = .Some(zlo.compose.card.field_id(s.compose.boxes[i].card)) }
 }
 
-/// Opens `what` over the pills of `thread`'s composer, clear of the whole card and in its colours,
-/// or under the pill that was pressed where there is no card.
+/// Opens `what` over the pills of `thread`'s composer, clear of the whole card.
 fn hang(mut s: zlo.State, thread: str, what: Menu, w: f32, h: f32) {
     let .Some(i) = at(s, thread) else { return }
     let card = s.compose.boxes[i].spot
     let over = ui.Rect.new(card.x + 14.0, card.y - 4.0, 0.0, card.h + 8.0)
-    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(what.clone()), at: over, placed: true, side: .Above, w, h, own: true })
+    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(what.clone()), at: over, placed: true, side: .Above, w, h, own: what is .Model { .. } })
+}
+
+/// Opens the menu of where `thread` runs and where it can go on, from the control `from`.
+pub fn runs_on(mut s: zlo.State, thread: str, from: ui.Id) {
+    // Why a try failed takes a line of its own, and room.
+    let w: f32 = if s.computers.moving.failed is .Some(f) && f.thread == thread { 440.0 } else { 264.0 }
+    zlo.pop.on(mut s, .Toggle { pop: zlo.pop.Pop { what: .Compose(.RunsOn { thread: thread.clone() }), from, w } })
 }
 
 fn set_error(mut s: zlo.State, thread: str, why: str) { if at(s, thread) is .Some(i) { s.compose.boxes[i].error = why.clone() } }
@@ -198,6 +234,7 @@ fn set_error(mut s: zlo.State, thread: str, why: str) { if at(s, thread) is .Som
 /// what was set aside, and the edit has a file of its own.
 fn note(mut s: zlo.State, thread: str) {
     let .Some(i) = at(s, thread) else { return }
+    zlo.compose.files.thumbs(mut s, thread)
     if s.compose.boxes[i].queue.editing is .Some(e) {
         let aside = e.aside.clone()
         let key = zlo.compose.send.edit_key(thread, e.item)
@@ -227,10 +264,13 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Say { thread, say } => said(mut s, thread, move say)
         .Press { thread, resume, other } => {
             let .Some(i) = at(s, thread) else { return }
+            // A press on the button leaves the keyboard where it was.
+            focus(mut s, thread)
             if s.compose.boxes[i].queue.just_stopped(s.now_ns) { return }
             if resume { zlo.compose.queue.act(mut s, thread, .Release) } else { zlo.compose.send.send(mut s, thread, other) }
         }
-        .Stop { thread } => stop(mut s, thread)
+        .Focus { thread } => focus(mut s, thread)
+        .Stop { thread } => { stop(mut s, thread); focus(mut s, thread) }
         .Send(m) => zlo.compose.send.on(mut s, move m)
         .Queue(m) => zlo.compose.queue.on(mut s, move m)
         .Menu(m) => zlo.compose.menu.on(mut s, move m)
@@ -239,6 +279,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Access(m) => zlo.compose.access.on(mut s, move m)
         .Goals(m) => zlo.compose.goals.on(mut s, move m)
         .Context(m) => zlo.compose.context.on(mut s, move m)
+        .Offload(m) => zlo.compose.offload.on(mut s, move m)
         .SaveDrafts => zlo.compose.drafts.save(mut s)
         .DraftsSaved { failed } => {
             s.compose.store.written(failed)
@@ -329,16 +370,17 @@ priv fn recall(mut s: zlo.State, thread: str) -> bool {
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
         .Send(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Send(zlo.compose.send.run(move j, client)))) }
         .Queue(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Queue(zlo.compose.queue.run(move j, client)))) }
         .Menu(j) => zlo.compose.menu.run(move j, c, msgs, wake)
         .Files(j) => zlo.compose.files.run(move j, msgs, wake, cancel)
-        .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client)))) }
+        .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client, pickers)))) }
         .Access(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Access(zlo.compose.access.run(move j, client)))) }
         .Goals(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Goals(zlo.compose.goals.run(move j, client)))) }
         .Context(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Context(zlo.compose.context.run(move j, client)))) }
+        .Offload(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Offload(zlo.compose.offload.run(move j, client)))) }
         .WriteDrafts { changes } => {
             let failed: Vec<str> = []
             for x in changes { zlo.compose.drafts.write(x) catch { std.sys.IoError { .. } => failed.push(x.key.clone()) } }
@@ -357,18 +399,43 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { match m { .Model { .. } | .Context { .. } => [], .Access { thread } => zlo.compose.access.items(s, thread) } }
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
+    match m {
+        .Model { .. } | .Context { .. } => []
+        .Access { thread } => zlo.compose.access.items(s, thread)
+        .SendTo { .. } => zlo.compose.offload.items(s)
+        .RunsOn { thread } => zlo.compose.offload.place_items(s, thread)
+    }
+}
 
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { match m { .Model { .. } | .Context { .. } => {}, .Access { thread } => zlo.compose.access.picked(mut s, thread, ix) } }
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
+    match m {
+        .Model { .. } | .Context { .. } => {}
+        .Access { thread } => zlo.compose.access.picked(mut s, thread, ix)
+        .SendTo { thread } => zlo.compose.offload.picked(mut s, thread, ix)
+        .RunsOn { thread } => zlo.compose.offload.place_picked(mut s, thread, ix)
+    }
+}
 
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    match m { .Model { slot } => zlo.compose.model_view.draw(s, mut v, slot), .Access { .. } => {}, .Context { thread } => zlo.compose.context.draw(s, mut v, thread) }
+    match m { .Model { thread } => zlo.compose.model_view.draw(s, mut v, thread), .Access { .. } | .SendTo { .. } | .RunsOn { .. } => {}, .Context { thread } => zlo.compose.context.draw(s, mut v, thread) }
 }
 
 /// After every turn: finds where each composer's card is, so what hangs from it can be placed.
 /// True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
+    let over = if s.over.pop is .Some(p) && p.what is .Compose(m) { owner(m) } else { "" }
+    if over != s.compose.hung {
+        if over.is_empty() && !s.compose.hung.is_empty() && s.over.pop.is_none() { let back = s.compose.hung.clone(); focus(mut s, back) }
+        s.compose.hung = over
+        s.compose.wants_search = s.over.pop is .Some(p) && p.what is .Compose(.Model { .. })
+    }
+    // The model sheet opens with the keyboard in its search.
+    if s.compose.wants_search {
+        let row = zlo.kit.find_described(scene, zlo.compose.model_view.search_name(s.compose.hung))
+        if row is .Some(id) { s.compose.wants_search = false; s.focus = .Some(zlo.compose.model_view.search_id(id)); again = true }
+    }
     for i in 0..s.compose.boxes.len() {
         let id = s.compose.boxes[i].card
         let spot = scene.rect_of(id)
@@ -380,7 +447,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         let now = spot ?? ui.Rect.zero()
         if now != s.compose.boxes[i].spot { s.compose.boxes[i].spot = now; again = true }
         // A model sheet asked for before its card was drawn.
-        if !id.is_none() && s.compose.pickers.any({ p => p.slot == s.compose.boxes[i].thread && p.wanted }) {
+        if !id.is_none() && s.compose.pickers.any({ p => p.thread == s.compose.boxes[i].thread && p.wanted }) {
             let thread = s.compose.boxes[i].thread.clone()
             zlo.compose.model.ask(mut s, thread)
             again = true

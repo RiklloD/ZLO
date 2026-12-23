@@ -2,7 +2,7 @@
 /// offers. Any provider of the engine's catalog can be picked at any time: the engine switches in
 /// place, moves an unused thread, or goes on in a fork that carries the context.
 ///
-/// A picker belongs to a `slot`: a thread, or a name of its own where a model is chosen for
+/// A picker belongs to a `thread`: a thread, or a name of its own where a model is chosen for
 /// something that has no thread yet (an automation); then the pick stays here and `choice` tells
 /// it. Which models are offered is set in Settings, Providers; the picker reads that again every
 /// time it opens.
@@ -11,17 +11,13 @@ namespace zlo.compose.model
 pub const NATIVE: str = "ironclaw"
 /// Picks shown first under "All".
 priv const RECENTS: u64 = 6
-/// The thinking level something new starts on.
-priv const FIRST_EFFORT: str = "medium"
 
 @derive(Eq, Show) pub enum Rail { Favorites, All, Provider { id: str } }
 
 @derive(Eq, Show) pub struct Choice { pub provider: str, pub model: str }
 
 pub struct Picker {
-    pub slot: str
-    /// Empty where there is no thread yet.
-    pub thread: str = ""
+    pub thread: str
     pub route: Option<zlo.client.orchestration.ThreadRoute> = .None
     pub prefs: zlo.client.orchestration.PickerPrefs = zlo.client.orchestration.PickerPrefs {}
     /// Model "default" (a thread with no pick) reads as the profile's model.
@@ -36,8 +32,6 @@ pub struct Picker {
     pub moving: Option<(str, f32)> = .None
     /// The model the pointer snapped to on the matrix.
     pub aim: Option<Choice> = .None
-    /// Ctrl is held: the first nine rows show their number.
-    pub numbered: bool = false
     pub busy: bool = false
     /// Open as soon as there is something to pick from.
     pub wanted: bool = false
@@ -46,44 +40,37 @@ pub struct Picker {
     /// write them.
     prefs_turn: u64 = 0
     effort_turn: u64 = 0
-    /// What the profile starts on, until the person picks.
-    profile: Option<Choice> = .None
-    picked: bool = false
-    effort_picked: bool = false
 }
 
 pub enum Msg {
-    Read { slot: str, turn: u64, route: Result<zlo.client.orchestration.ThreadRoute, zlo.client.Failure> }
+    Read { thread: str, turn: u64, route: Result<zlo.client.orchestration.ThreadRoute, zlo.client.Failure> }
     /// The catalog as it is now; the pick stays.
-    Again { slot: str, prefs_turn: u64, all: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
-    Profile { slot: str, choice: Option<Choice> }
-    Toggle { slot: str }
-    Search { slot: str, text: str }
-    Tab { slot: str, rail: Rail }
+    Again { thread: str, prefs_turn: u64, all: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
+    Toggle { thread: str }
+    Search { thread: str, text: str }
+    Tab { thread: str, rail: Rail }
     /// The next tab of the rail, or the one before.
-    NextTab { slot: str, back: bool }
-    Pick { slot: str, choice: Choice }
+    NextTab { thread: str, back: bool }
+    Pick { thread: str, choice: Choice }
     /// Row `ix`, as Ctrl+1 to Ctrl+9 count them.
-    PickNth { slot: str, ix: u64 }
-    Picked { slot: str, turn: u64, choice: Choice, answer: Result<zlo.client.orchestration.RouteChange, zlo.client.Failure> }
-    Effort { slot: str, level: Option<str> }
-    StepEffort { slot: str, back: bool }
-    EffortSet { slot: str, effort_turn: u64, was: Option<str>, why: Option<str> }
-    Knob { slot: str, at: f32, done: bool, cancelled: bool }
-    Star { slot: str, choice: Choice, on: bool }
-    Saved { slot: str, prefs_turn: u64, answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> }
-    Move { slot: str, provider: str, dy: f32, done: bool, cancelled: bool }
-    Numbers { slot: str, on: bool }
-    Aim { slot: str, x: f32, y: f32, done: bool, cancelled: bool }
+    PickNth { thread: str, ix: u64 }
+    Picked { thread: str, turn: u64, choice: Choice, answer: Result<zlo.client.orchestration.RouteChange, zlo.client.Failure> }
+    Effort { thread: str, level: Option<str> }
+    StepEffort { thread: str, back: bool }
+    EffortSet { thread: str, effort_turn: u64, was: Option<str>, why: Option<str> }
+    Knob { thread: str, at: f32, done: bool, cancelled: bool }
+    Star { thread: str, choice: Choice, on: bool }
+    Saved { thread: str, prefs_turn: u64, answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> }
+    Move { thread: str, provider: str, dy: f32, done: bool, cancelled: bool }
+    Aim { thread: str, x: f32, y: f32, done: bool, cancelled: bool }
 }
 
 pub enum Job {
-    Read { slot: str, turn: u64, thread: str }
-    Again { slot: str, prefs_turn: u64 }
-    Profile { slot: str, id: str }
-    Pick { slot: str, turn: u64, thread: str, choice: Choice, effort: Option<str> }
-    Effort { slot: str, effort_turn: u64, thread: str, level: Option<str>, was: Option<str> }
-    Star { slot: str, prefs_turn: u64, thread: str, choice: Choice, on: bool }
+    Read { thread: str, turn: u64 }
+    Again { thread: str, prefs_turn: u64 }
+    Pick { thread: str, turn: u64, choice: Choice, effort: Option<str> }
+    Effort { thread: str, effort_turn: u64, level: Option<str>, was: Option<str> }
+    Star { thread: str, prefs_turn: u64, choice: Choice, on: bool }
 }
 
 // ── reading it ───────────────────────────────────────────────────────────
@@ -203,105 +190,64 @@ pub fn Picker.nth(p: Picker, ix: u64, order: Vec<str>, recent: Vec<Vec<str>>) ->
     .None
 }
 
-/// What something new starts on: the profile's own, else the last pick that is still offered, else
-/// the profile's model of ZLO's own loop.
-priv fn Picker.first_pick(p: Picker, recent: Vec<Vec<str>>) -> Option<Choice> {
-    if p.profile is .Some(c) && p.provider(c.provider) is .Some(x) {
-        // An unlisted model runs as the provider's first.
-        let model = if x.models.any({ m => m == c.model }) || x.models.is_empty() { c.model.clone() } else { x.models[0].clone() }
-        return .Some(Choice { provider: c.provider.clone(), model })
-    }
-    for r in recent {
-        if r.len() < 2 || p.prefs.provider_hidden(r[0]) { continue }
-        if p.provider(r[0]) is .Some(x) && x.models.any({ m => m == r[1] }) { return .Some(Choice { provider: r[0].clone(), model: r[1].clone() }) }
-    }
-    .Some(Choice { provider: NATIVE.clone(), model: p.profile_model() ?? return .None })
-}
-
-/// Something new starts on Medium, or on Auto where there is no such level, until a level is
-/// picked by hand. A thread keeps the level it has.
-priv fn Picker.settle_effort(mut p: Picker) {
-    if !p.thread.is_empty() || p.effort_picked { return }
-    p.effort = if p.levels().any({ e => e is .Some(x) && x == FIRST_EFFORT }) { .Some(FIRST_EFFORT.clone()) } else { .None }
-}
-
 // ── the pickers there are ────────────────────────────────────────────────
 
-pub fn at(s: zlo.State, slot: str) -> Option<u64> { s.compose.pickers.find_index({ p => p.slot == slot }) }
+pub fn at(s: zlo.State, thread: str) -> Option<u64> { s.compose.pickers.find_index({ p => p.thread == thread }) }
 
-/// A picker for `slot`, reading the route of `thread` (or the catalog alone).
-pub fn start(mut s: zlo.State, slot: str, thread: str) {
-    stop(mut s, slot)
+/// The picker of `thread`, reading its route.
+pub fn start(mut s: zlo.State, thread: str) {
+    stop(mut s, thread)
     let turn = zlo.compose.count(mut s)
-    s.compose.pickers.push(Picker { slot: slot.clone(), thread: thread.clone(), turn })
+    s.compose.pickers.push(Picker { thread: thread.clone(), turn })
     zlo.brands.ready(mut s)
-    s.run("", .Compose(.Model(.Read { slot: slot.clone(), turn, thread: thread.clone() })))
+    s.run("", .Compose(.Model(.Read { thread: thread.clone(), turn })))
 }
 
-pub fn stop(mut s: zlo.State, slot: str) { s.compose.pickers.retain { p => p.slot != slot } }
+pub fn stop(mut s: zlo.State, thread: str) { s.compose.pickers.retain { p => p.thread != thread } }
 
-/// What is picked where there is no thread yet: nothing while the profile's own stands, for the
-/// engine starts on that by itself.
-pub fn choice(s: zlo.State, slot: str) -> Option<(Choice, Option<str>)> {
-    let .Some(i) = at(s, slot) else { return .None }
-    let p = s.compose.pickers[i]
-    if p.profile.is_some() && !p.picked { return .None }
-    if p.current is .Some(c) { .Some((c.clone(), p.effort.clone())) } else { .None }
-}
-
-/// The profile something new is made on: its model shows until the person picks one.
-pub fn set_profile(mut s: zlo.State, slot: str, id: str) { s.run("picker-profile-$slot", .Compose(.Model(.Profile { slot: slot.clone(), id: id.clone() }))) }
-
-/// Another model is wanted for the thread `slot`: its sheet opens, now or as soon as its composer
+/// Another model is wanted for the thread `thread`: its sheet opens, now or as soon as its composer
 /// is on screen and there is something to pick from.
-pub fn ask(mut s: zlo.State, slot: str) {
-    let .Some(i) = at(s, slot) else { return }
-    let drawn = zlo.compose.at(s, slot) is .Some(n) && s.compose.boxes[n].spot.w > 0.0
-    if s.compose.pickers[i].providers().is_empty() || !drawn { s.compose.pickers[i].wanted = true } else if !is_open(s, slot) { open(mut s, slot) }
+pub fn ask(mut s: zlo.State, thread: str) {
+    let .Some(i) = at(s, thread) else { return }
+    let drawn = zlo.compose.at(s, thread) is .Some(n) && s.compose.boxes[n].spot.w > 0.0
+    if s.compose.pickers[i].providers().is_empty() || !drawn { s.compose.pickers[i].wanted = true } else if !is_open(s, thread) { open(mut s, thread) }
 }
 
-pub fn is_open(s: zlo.State, slot: str) -> bool { s.over.pop is .Some(p) && p.what is .Compose(.Model { slot: of }) && of == slot }
+pub fn is_open(s: zlo.State, thread: str) -> bool { s.over.pop is .Some(p) && p.what is .Compose(.Model { thread: of }) && of == thread }
 
 /// Opens the sheet over the pill, clear of the whole composer.
-fn open(mut s: zlo.State, slot: str) {
-    let .Some(i) = at(s, slot) else { return }
+fn open(mut s: zlo.State, thread: str) {
+    let .Some(i) = at(s, thread) else { return }
     s.compose.pickers[i].search = ""
-    s.compose.pickers[i].numbered = false
     s.compose.pickers[i].aim = .None
     s.compose.pickers[i].wanted = false
     s.compose.pickers[i].prefs_turn += 1
-    s.run("", .Compose(.Model(.Again { slot: slot.clone(), prefs_turn: s.compose.pickers[i].prefs_turn })))
+    s.run("", .Compose(.Model(.Again { thread: thread.clone(), prefs_turn: s.compose.pickers[i].prefs_turn })))
     let (w, h) = zlo.compose.model_view.size(s, s.compose.pickers[i])
-    zlo.compose.hang(mut s, slot, .Model { slot: slot.clone() }, w, h)
+    zlo.compose.hang(mut s, thread, .Model { thread: thread.clone() }, w, h)
 }
 
-/// Says a failure where the slot can show it.
-priv fn failed(mut s: zlo.State, slot: str, why: str) {
-    if zlo.compose.at(s, slot).is_some() { zlo.compose.set_error(mut s, slot, why) } else { zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't switch the model", detail: why.clone(), tone: .Bad }) }
+/// Says a failure where the thread can show it.
+priv fn failed(mut s: zlo.State, thread: str, why: str) {
+    if zlo.compose.at(s, thread).is_some() { zlo.compose.set_error(mut s, thread, why) } else { zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't switch the model", detail: why.clone(), tone: .Bad }) }
 }
 
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
-        .Read { slot, turn, route } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Read { thread, turn, route } => {
+            let .Some(i) = at(s, thread) else { return }
             if s.compose.pickers[i].turn != turn { return }
             // An older engine has no route; the pill stays away.
             let .Ok(r) = move route else { return }
-            let recent = s.prefs.recent_models.clone()
-            let own = !s.compose.pickers[i].thread.is_empty()
-            if own {
-                s.compose.pickers[i].current = .Some(Choice { provider: (r.provider ?? NATIVE).clone(), model: (r.model ?? "default").clone() })
-                s.compose.pickers[i].effort = r.effort.clone()
-            }
+            s.compose.pickers[i].current = .Some(Choice { provider: (r.provider ?? NATIVE).clone(), model: (r.model ?? "default").clone() })
+            s.compose.pickers[i].effort = r.effort.clone()
             s.compose.pickers[i].prefs = r.picker.clone()
             if !r.picker.favorites.is_empty() { s.compose.pickers[i].rail = .Favorites }
             s.compose.pickers[i].route = .Some(move r)
-            if s.compose.pickers[i].current.is_none() || (!own && !s.compose.pickers[i].picked) { s.compose.pickers[i].current = s.compose.pickers[i].first_pick(recent) }
-            s.compose.pickers[i].settle_effort()
-            if s.compose.pickers[i].wanted { ask(mut s, slot) }
+            if s.compose.pickers[i].wanted { ask(mut s, thread) }
         }
-        .Again { slot, prefs_turn, all } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Again { thread, prefs_turn, all } => {
+            let .Some(i) = at(s, thread) else { return }
             if s.compose.pickers[i].prefs_turn != prefs_turn { return }
             // What was read when the thread opened stays.
             let .Ok(got) = move all else { return }
@@ -311,29 +257,23 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let gone = match s.compose.pickers[i].rail { .Provider { id } => got.picker.provider_hidden(id), .Favorites => got.picker.favorites.is_empty(), .All => false }
             if gone { s.compose.pickers[i].rail = .All }
         }
-        .Profile { slot, choice: from } => {
-            let .Some(i) = at(s, slot) else { return }
-            s.compose.pickers[i].profile = from
-            if !s.compose.pickers[i].picked { s.compose.pickers[i].current = s.compose.pickers[i].first_pick(s.prefs.recent_models) }
-            s.compose.pickers[i].settle_effort()
-        }
-        .Toggle { slot } => if is_open(s, slot) { zlo.pop.close(mut s) } else { open(mut s, slot) }
-        .Search { slot, text } => if at(s, slot) is .Some(i) { s.compose.pickers[i].search = move text }
-        .Tab { slot, rail } => if at(s, slot) is .Some(i) { s.compose.pickers[i].rail = move rail }
-        .NextTab { slot, back } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Toggle { thread } => if is_open(s, thread) { zlo.pop.close(mut s) } else { open(mut s, thread) }
+        .Search { thread, text } => if at(s, thread) is .Some(i) { s.compose.pickers[i].search = move text }
+        .Tab { thread, rail } => if at(s, thread) is .Some(i) { s.compose.pickers[i].rail = move rail }
+        .NextTab { thread, back } => {
+            let .Some(i) = at(s, thread) else { return }
             let tabs = s.compose.pickers[i].tabs(s.prefs.provider_order)
             let n = tabs.len()
             let now = tabs.find_index({ t => t == s.compose.pickers[i].rail }) ?? 0
             s.compose.pickers[i].rail = tabs[if back { (now + n - 1) % n } else { (now + 1) % n }].clone()
         }
-        .Pick { slot, choice: c } => pick_shown(mut s, slot, c)
-        .PickNth { slot, ix } => {
-            let .Some(i) = at(s, slot) else { return }
-            if s.compose.pickers[i].nth(ix, s.prefs.provider_order, s.prefs.recent_models) is .Some(c) { pick(mut s, slot, c) }
+        .Pick { thread, choice: c } => pick_shown(mut s, thread, c)
+        .PickNth { thread, ix } => {
+            let .Some(i) = at(s, thread) else { return }
+            if s.compose.pickers[i].nth(ix, s.prefs.provider_order, s.prefs.recent_models) is .Some(c) { pick(mut s, thread, c) }
         }
-        .Picked { slot, turn, choice: c, answer } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Picked { thread, turn, choice: c, answer } => {
+            let .Some(i) = at(s, thread) else { return }
             if s.compose.pickers[i].turn != turn { return }
             s.compose.pickers[i].busy = false
             match move answer {
@@ -341,109 +281,97 @@ fn on(mut s: zlo.State, move msg: Msg) {
                     if change.fork_thread_id is .Some(fork) { zlo.chat.go_to(mut s, fork); return }
                     s.compose.pickers[i].current = .Some(c)
                     s.compose.pickers[i].effort = change.effort.clone()
-                    let thread = s.compose.pickers[i].thread.clone()
                     // It runs on another engine now: its stream is asked for again.
                     if change.moved != "in_place" && zlo.chat.find(s, thread) is .Some(n) { zlo.chat.follow(mut s, n) }
                     zlo.chat.reload(mut s, thread)
                 }
-                .Err(f) => failed(mut s, slot, f.message)
+                .Err(f) => failed(mut s, thread, f.message)
             }
         }
-        .Effort { slot, level } => effort(mut s, slot, level)
-        .StepEffort { slot, back } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Effort { thread, level } => effort(mut s, thread, level)
+        .StepEffort { thread, back } => {
+            let .Some(i) = at(s, thread) else { return }
             let all = s.compose.pickers[i].levels()
             let n = all.len()
             if n < 2 { return }
             let now = all.find_index({ e => e == s.compose.pickers[i].effort }) ?? 0
-            effort(mut s, slot, all[if back { (now + n - 1) % n } else { (now + 1) % n }])
+            effort(mut s, thread, all[if back { (now + n - 1) % n } else { (now + 1) % n }])
         }
-        .EffortSet { slot, effort_turn, was, why } => {
+        .EffortSet { thread, effort_turn, was, why } => {
             let .Some(words) = why else { return }
-            if at(s, slot) is .Some(i) && s.compose.pickers[i].effort_turn == effort_turn { s.compose.pickers[i].effort = was }
-            failed(mut s, slot, words)
+            if at(s, thread) is .Some(i) && s.compose.pickers[i].effort_turn == effort_turn { s.compose.pickers[i].effort = was }
+            failed(mut s, thread, words)
         }
-        .Knob { slot, at: x, done, cancelled } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Knob { thread, at: x, done, cancelled } => {
+            let .Some(i) = at(s, thread) else { return }
             let part = std.num.clamp<f32>(x, 0.0, 1.0)
             if !done { s.compose.pickers[i].drag = .Some(part); return }
             s.compose.pickers[i].drag = .None
             let all = s.compose.pickers[i].levels()
             if cancelled || all.len() < 2 { return }
             let to = all[std.f32.round(part * (all.len() - 1).to_f32()).to_u64()].clone()
-            if to != s.compose.pickers[i].effort { effort(mut s, slot, to) }
+            if to != s.compose.pickers[i].effort { effort(mut s, thread, to) }
         }
-        .Star { slot, choice: c, on: starred } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Star { thread, choice: c, on: starred } => {
+            let .Some(i) = at(s, thread) else { return }
             s.compose.pickers[i].prefs.set_favorite(c.provider, c.model, starred)
             s.compose.pickers[i].prefs_turn += 1
             if s.compose.pickers[i].prefs.favorites.is_empty() && s.compose.pickers[i].rail is .Favorites { s.compose.pickers[i].rail = .All }
-            // Any of the person's threads can carry the preferences.
-            let thread = if !s.compose.pickers[i].thread.is_empty() { s.compose.pickers[i].thread.clone() } else if s.inbox.rows.is_empty() { return } else { s.inbox.rows[0].thread_id.clone() }
-            s.run("", .Compose(.Model(.Star { slot, prefs_turn: s.compose.pickers[i].prefs_turn, thread, choice: c, on: starred })))
+            s.run("", .Compose(.Model(.Star { thread, prefs_turn: s.compose.pickers[i].prefs_turn, choice: c, on: starred })))
         }
-        .Saved { slot, prefs_turn, answer } => match move answer {
-            .Ok(prefs) => if at(s, slot) is .Some(i) && s.compose.pickers[i].prefs_turn == prefs_turn { s.compose.pickers[i].prefs = move prefs }
-            .Err(f) => failed(mut s, slot, f.message)
+        .Saved { thread, prefs_turn, answer } => match move answer {
+            .Ok(prefs) => if at(s, thread) is .Some(i) && s.compose.pickers[i].prefs_turn == prefs_turn { s.compose.pickers[i].prefs = move prefs }
+            .Err(f) => failed(mut s, thread, f.message)
         }
-        .Move { slot, provider, dy, done, cancelled } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Move { thread, provider, dy, done, cancelled } => {
+            let .Some(i) = at(s, thread) else { return }
             if !done { s.compose.pickers[i].moving = .Some((provider, dy)); return }
             s.compose.pickers[i].moving = .None
             if !cancelled { reorder(mut s, i, provider, dy) }
         }
-        .Numbers { slot, on: held } => if at(s, slot) is .Some(i) { s.compose.pickers[i].numbered = held }
-        .Aim { slot, x, y, done, cancelled } => {
-            let .Some(i) = at(s, slot) else { return }
+        .Aim { thread, x, y, done, cancelled } => {
+            let .Some(i) = at(s, thread) else { return }
             let near: Option<Choice> = if cancelled { .None } else { zlo.compose.matrix.nearest(s.compose.pickers[i], x, y) }
             if !done { s.compose.pickers[i].aim = near; return }
             s.compose.pickers[i].aim = .None
-            if near is .Some(c) { pick_shown(mut s, slot, c) }
+            if near is .Some(c) { pick_shown(mut s, thread, c) }
         }
     }
 }
 
-priv fn effort(mut s: zlo.State, slot: str, level: Option<str>) {
-    let .Some(i) = at(s, slot) else { return }
+priv fn effort(mut s: zlo.State, thread: str, level: Option<str>) {
+    let .Some(i) = at(s, thread) else { return }
     let was = std.mem.replace(mut s.compose.pickers[i].effort, level.clone())
     s.compose.pickers[i].effort_turn += 1
-    if s.compose.pickers[i].thread.is_empty() { s.compose.pickers[i].effort_picked = true; return }
-    s.run("", .Compose(.Model(.Effort { slot: slot.clone(), effort_turn: s.compose.pickers[i].effort_turn, thread: s.compose.pickers[i].thread.clone(), level: level.clone(), was })))
+    s.run("", .Compose(.Model(.Effort { thread: thread.clone(), effort_turn: s.compose.pickers[i].effort_turn, level: level.clone(), was })))
 }
 
 /// On the matrix a model is picked with the level it was shown at: the nearest it takes.
-priv fn pick_shown(mut s: zlo.State, slot: str, c: Choice) {
-    if s.prefs.signal_matrix_picker && at(s, slot) is .Some(i) && !s.compose.pickers[i].busy {
+priv fn pick_shown(mut s: zlo.State, thread: str, c: Choice) {
+    if s.prefs.signal_matrix_picker && at(s, thread) is .Some(i) && !s.compose.pickers[i].busy {
         let level = zlo.compose.matrix.level_for(s.compose.pickers[i], c)
         if level.is_some() { s.compose.pickers[i].effort = level }
     }
-    pick(mut s, slot, c)
+    pick(mut s, thread, c)
 }
 
-priv fn pick(mut s: zlo.State, slot: str, c: Choice) {
-    let .Some(i) = at(s, slot) else { return }
+priv fn pick(mut s: zlo.State, thread: str, c: Choice) {
+    let .Some(i) = at(s, thread) else { return }
     let before = s.prefs.keys()
     s.prefs.recent_models.retain { r => !(r.len() == 2 && r[0] == c.provider && r[1] == c.model) }
     let recent: Vec<Vec<str>> = [[c.provider.clone(), c.model.clone()]]
     for r in s.prefs.recent_models { if recent.len() < RECENTS { recent.push(r.clone()) } }
     s.prefs.recent_models = recent
     if !s.fixture { s.save_prefs(before) }
-    if is_open(s, slot) { zlo.pop.close(mut s) }
+    if is_open(s, thread) { zlo.pop.close(mut s) }
     s.compose.pickers[i].aim = .None
     s.compose.pickers[i].effort_turn += 1
     // The level stays when the new model has the same one.
     let takes = s.compose.pickers[i].efforts_of(c.provider, c.model)
     let level: Option<str> = if s.compose.pickers[i].effort is .Some(e) && takes.any({ x => x == e }) { .Some(e.clone()) } else { .None }
-    if s.compose.pickers[i].thread.is_empty() {
-        s.compose.pickers[i].picked = true
-        s.compose.pickers[i].current = .Some(c.clone())
-        s.compose.pickers[i].effort = level
-        s.compose.pickers[i].settle_effort()
-        return
-    }
     if s.compose.pickers[i].busy { return }
     s.compose.pickers[i].busy = true
-    s.run("", .Compose(.Model(.Pick { slot: slot.clone(), turn: s.compose.pickers[i].turn, thread: s.compose.pickers[i].thread.clone(), choice: c.clone(), effort: level })))
+    s.run("", .Compose(.Model(.Pick { thread: thread.clone(), turn: s.compose.pickers[i].turn, choice: c.clone(), effort: level })))
 }
 
 /// Moves a provider `dy` points along the rail and keeps the order.
@@ -468,51 +396,27 @@ priv fn reorder(mut s: zlo.State, i: u64, provider: str, dy: f32) {
     if !s.fixture { s.save_prefs(before) }
 }
 
-fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+fn run(move job: Job, c: zlo.client.Client, pickers: std.sync.Mutex<()>) -> Msg needs { zlo.client.Wire } {
     match move job {
-        .Read { slot, turn, thread } => {
-            let route: Result<zlo.client.orchestration.ThreadRoute, zlo.client.Failure> = try { .Ok(if thread.is_empty() { bare(c)? } else { zlo.client.orchestration.thread_route(c, thread)? }) } catch { f => .Err(f) }
-            .Read { slot, turn, route }
+        .Read { thread, turn } => {
+            let route: Result<zlo.client.orchestration.ThreadRoute, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_route(c, thread)?) } catch { f => .Err(f) }
+            .Read { thread, turn, route }
         }
-        .Again { slot, prefs_turn } => {
+        .Again { thread, prefs_turn } => {
             let all: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.providers(c)?) } catch { f => .Err(f) }
-            .Again { slot, prefs_turn, all }
+            .Again { thread, prefs_turn, all }
         }
-        .Profile { slot, id } => {
-            // A profile that cannot be read leaves the last pick on the pill.
-            let from: Option<Choice> = try { of_profile(zlo.client.profile.get(c, id)?) } catch { zlo.client.Failure { .. } => .None }
-            .Profile { slot, choice: from }
-        }
-        .Pick { slot, turn, thread, choice: to, effort: level } => {
+        .Pick { thread, turn, choice: to, effort: level } => {
             let answer: Result<zlo.client.orchestration.RouteChange, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.set_thread_route(c, thread, to.provider, to.model, level)?) } catch { f => .Err(f) }
-            .Picked { slot, turn, choice: to, answer }
+            .Picked { thread, turn, choice: to, answer }
         }
-        .Effort { slot, effort_turn, thread, level, was } => {
+        .Effort { thread, effort_turn, level, was } => {
             let why: Option<str> = try { let _ = zlo.client.orchestration.set_thread_effort(c, thread, level ?? "default")?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
-            .EffortSet { slot, effort_turn, was, why }
+            .EffortSet { thread, effort_turn, was, why }
         }
-        .Star { slot, prefs_turn, thread, choice: of, on: starred } => {
-            let answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> = try { .Ok(star(c, thread, of, starred)?) } catch { f => .Err(f) }
-            .Saved { slot, prefs_turn, answer }
+        .Star { thread, prefs_turn, choice: of, on: starred } => {
+            let answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.edit_model_picker(c, pickers, thread, { mut prefs => prefs.set_favorite(of.provider, of.model, starred) })?) } catch { f => .Err(f) }
+            .Saved { thread, prefs_turn, answer }
         }
     }
-}
-
-/// The provider and model a profile starts its threads on.
-priv fn of_profile(info: zlo.client.profile.ProfileInfo) -> Option<Choice> {
-    if info.settings.default_provider is .Some(provider) { .Some(Choice { provider: provider.clone(), model: (info.settings.default_model ?? "").clone() }) } else { .None }
-}
-
-/// The catalog alone, for something without a thread.
-priv fn bare(c: zlo.client.Client) -> zlo.client.orchestration.ThreadRoute needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let all = zlo.client.orchestration.providers(c)?
-    zlo.client.orchestration.ThreadRoute { providers: all.providers.clone(), picker: all.picker.clone() }
-}
-
-/// The preferences are read again first, so what Settings changed meanwhile stays.
-priv fn star(c: zlo.client.Client, thread: str, of: Choice, starred: bool) -> zlo.client.orchestration.PickerPrefs needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let prefs = zlo.client.orchestration.providers(c)?.picker
-    prefs.set_favorite(of.provider, of.model, starred)
-    zlo.client.orchestration.set_model_picker(c, thread, prefs)?
-    prefs
 }

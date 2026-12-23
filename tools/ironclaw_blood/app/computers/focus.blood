@@ -398,10 +398,11 @@ fn reset(mut s: zlo.State) {
     zlo.computers.linked.forget_computer(mut s)
 }
 
-/// Whether a message that waits speaks of one computer's data.
+/// Whether a message that waits speaks of one computer's data. Drafts are kept on this one,
+/// whichever is in use.
 fn tied(m: zlo.Msg) -> bool {
     // Drafts and the desktop's notifications are of every computer.
-    if m is .Compose(.SaveDrafts) | .Notices(.Alerts(_)) { return false }
+    if m is .Compose(.SaveDrafts) | .Compose(.DraftsSaved { .. }) | .Notices(.Alerts(_)) { return false }
     m is .Chat(_) | .Compose(_) | .Usage(_) | .Notices(_) | .Providers(_) | .Keyring(_) | .Hooks(_) | .Memory(_) | .Skills(_) | .Plugins(_)
         | .Profiles(_) | .Automations(_) | .Files(_) | .Projects(_) | .Operator(_) | .Mission(_) | .Command(_)
 }

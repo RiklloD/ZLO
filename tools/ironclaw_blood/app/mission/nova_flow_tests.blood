@@ -127,9 +127,22 @@ test "an answer that comes after closing is what the garden says" {
         zlo.mission.driving.key(mut s, .Escape)
         s.mission.store.map.attention.clear()
         s.mission.talk.asked_at = .Some(s.wall_ms)
-        assert zlo.mission.rest.words(s) == "Nova is thinking it over."
+        assert resting(s) == "Nova is thinking it over."
         s.mission.talk.asked_at = .Some(s.wall_ms - 3 * 60_000)
-        assert zlo.mission.rest.words(s) == "Nova has been thinking for 3 min."
+        assert resting(s) == "Nova has been thinking for 3 min."
+    }
+}
+
+test "an answer with a chart or a note is drawn by the conversation" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        for (words, drawn) in [("Two files.", false), ("Done.\n\n```steps\n{built} Schema\n```", true), ("> [!note]\n> Read it first.", true)] {
+            zlo.scenes.pane.fill(mut s, zlo.mission.talk.thread(s), [zlo.scenes.pane.asked("How is it going?"), zlo.scenes.pane.told(words)], false)
+            let _ = zlo.mission.talk.read(mut s)
+            let .Some((key, said)) = zlo.mission.talk.newest(s) else { assert false; return }
+            assert said == words
+            assert (if s.mission.talk.docs.get_view(key) is .Some(d) { d.drawn } else { !drawn }) == drawn
+        }
     }
 }
 
@@ -518,7 +531,10 @@ test "a goal for a profile flies off and nova says so in one line" {
 
 // ── at rest ──
 
-fn words(name: str) -> str needs { std.sys.Random } { zlo.mission.rest.words(scene(name)) }
+/// The resting sentence, or what stands in its place for the planet pointed at.
+fn resting(s: zlo.State) -> str { if zlo.mission.rest.pointed(s) is .Some(x) { x.1.clone() } else { zlo.mission.rest.sentence(s).0.words.clone() } }
+
+fn words(name: str) -> str needs { std.sys.Random } { resting(scene(name)) }
 
 test "at rest nova says what is true" {
     provide { std.sys.Random.Fixed } {
@@ -540,7 +556,7 @@ test "a planet pointed at says what it does right now" {
             map.profiles[0].projects = [p]
             let s = zlo.mission.driving.garden(move map)
             s.mission.hover = .Some(.Profile("zlo"))
-            assert zlo.mission.rest.words(s) == says
+            assert resting(s) == says
         }
     }
 }
@@ -549,20 +565,20 @@ test "a title too long to say is told by its place" {
     provide { std.sys.Random.Fixed } {
         let map = zlo.scenes.pane.still()
         map.profiles[0].projects.push(zlo.scenes.data.project("new-0", "Outside agent, this machine's operator, on the phone", .CompleteUnread, []))
-        assert zlo.mission.rest.words(zlo.mission.driving.garden(map.clone())) == "ZLO has a new result."
+        assert resting(zlo.mission.driving.garden(map.clone())) == "ZLO has a new result."
         map.profiles[1].projects.push(zlo.scenes.data.project("new-1", "Chapter 3", .CompleteUnread, []))
-        assert zlo.mission.rest.words(zlo.mission.driving.garden(move map)) == "ZLO and ZLO Mobile have new results."
+        assert resting(zlo.mission.driving.garden(move map)) == "ZLO and ZLO Mobile have new results."
     }
 }
 
 test "what broke comes before what is new" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.mission.driving.garden(zlo.scenes.pane.stopped())
-        let all = zlo.mission.rest.words(s)
+        let all = resting(s)
         assert all.starts_with("10 tasks stopped on an error in ")
         assert all.contains(". Thesis finished Chapter 3 draft")
         s.mission.rest.back = .Some([])
-        assert zlo.mission.rest.words(s).starts_with("While you were away, 10 tasks stopped")
+        assert resting(s).starts_with("While you were away, 10 tasks stopped")
     }
 }
 

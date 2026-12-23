@@ -614,15 +614,17 @@ pub struct Place {
 /// Where a project of `profile_id` can start: the computers that have that profile, the one in use first.
 /// Empty while there is nothing to choose.
 pub fn places(s: zlo.State, profile_id: str) -> Vec<Place> {
-    let out: Vec<Place> = []
+    let others: Vec<Place> = []
     let here = true
     for x in s.mission.live.sources {
         let has = if x.map is .Some(m) { m.profiles.any({ f => f.profile_id == profile_id }) } else { false }
-        if x.who.is_empty() { here = has } else if has && !x.unsupported && !x.label.is_empty() { out.push(Place { who: x.who.clone(), label: x.label.clone(), away: x.gone }) }
+        if x.who.is_empty() { here = has } else if has && !x.unsupported && !x.label.is_empty() { others.push(Place { who: x.who.clone(), label: x.label.clone(), away: x.gone }) }
     }
-    out.sort_by { a, b => std.text.cmp(a.label, b.label) }
-    if !out.is_empty() && here { out.insert(0, Place { who: "", label: s.mission.peers.here.clone(), away: false }) catch { std.NotFound { .. } => {} } }
-    out
+    others.sort_by { a, b => std.text.cmp(a.label, b.label) }
+    if others.is_empty() || !here { return others }
+    let all = [Place { who: "", label: s.mission.peers.here.clone(), away: false }]
+    all.append_cloned(others)
+    all
 }
 
 /// The computers to ask for something every one of them has a part of.

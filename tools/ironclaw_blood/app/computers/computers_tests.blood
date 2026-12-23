@@ -251,6 +251,8 @@ test "a linked subagent's thread opens only on a computer added here" {
         assert words == "This subagent runs on Office, which is not added in this app. Add it under Settings → Computers to open its thread."
         assert zlo.computers.focus.open_linked(mut s, STUDIO, "Studio", "t") is .None
         assert s.computers.focus.key == STUDIO
+        // The whole conversation shows, over the garden of that computer.
+        assert zlo.mission.sheet.thread(s) == .Some("t") && zlo.mission.sheet.full(s)
     }
 }
 

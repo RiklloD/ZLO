@@ -117,8 +117,6 @@ pub fn Store.fresh(mut s: Store) -> str { s.next += 1; "file-${s.next}" }
 /// An empty store over a folder.
 pub fn Store.at(dir: str) -> Store { Store { dir: dir.clone() } }
 
-pub fn Store.has(s: Store, key: str) -> bool { s.all.contains_str(key) }
-
 /// The keys of drafts that begin with `prefix`, in order.
 pub fn Store.keys(s: Store, prefix: str) -> Vec<str> {
     let out: Vec<str> = []

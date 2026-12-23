@@ -67,7 +67,7 @@ fn saves(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for c in store.due() { zlo.compose.drafts.write(c)? }
     store.written([])
     let back = zlo.compose.drafts.load(dir)
-    assert !back.has("t1") && back.has("t2")
+    assert back.keys("t") == ["t2"]
     // A quit writes what was still waiting, and what was out with the writer.
     assert back.record("t2", text("kept longer"))
     let _ = back.due()
@@ -75,7 +75,7 @@ fn saves(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     assert back.flush() == 0
     let again = zlo.compose.drafts.load(dir)
     assert (again.restore("t2") ?? zlo.compose.inline.Held {}).text == "kept longer"
-    assert again.has("t3")
+    assert again.keys("t").contains("t3")
 }
 
 test "the same draft again saves nothing" {

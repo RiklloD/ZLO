@@ -119,9 +119,13 @@ fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool) {
 
 /// The engine says how run `run` of conversation `i` stands.
 fn status(mut s: zlo.State, i: u64, run: str, how: str, more: str = "") {
-    let id = s.chat.talks[i].thread_id.clone()
-    let ev = zlo.client.wire.read_event("{\"cursor\":\"c\",\"type\":\"projection_update\",\"state\":{\"thread_id\":\"$id\",\"items\":[{\"run_status\":{\"run_id\":\"$run\",\"status\":\"$how\"$more}}]}}") catch { std.json.Bad { .. } => return }
+    let ev = turned(s.chat.talks[i].thread_id, run, how, more) catch { std.json.Bad { .. } => return }
     let _ = s.chat.talks[i].t.apply(move ev, s.wall_ms)
+}
+
+/// The engine's word that `run` of `thread` stands at `how` now.
+pub fn turned(thread: str, run: str, how: str, more: str = "") -> zlo.client.wire.StreamEvent fails { std.json.Bad } {
+    zlo.client.wire.read_event("{\"cursor\":\"c\",\"type\":\"projection_update\",\"state\":{\"thread_id\":\"$thread\",\"items\":[{\"run_status\":{\"run_id\":\"$run\",\"status\":\"$how\"$more}}]}}")?
 }
 
 fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { zlo.scenes.mission.scene(mut s, move map) }

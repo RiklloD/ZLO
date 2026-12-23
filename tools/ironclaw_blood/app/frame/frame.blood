@@ -112,6 +112,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             zlo.link.poll_unread(mut s)
             zlo.status.refresh(mut s)
             zlo.computers.front(mut s)
+            zlo.chat.awake(mut s)
         }
         .Status(m) => zlo.status.on(mut s, move m)
     }

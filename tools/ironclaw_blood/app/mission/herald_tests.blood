@@ -87,7 +87,7 @@ fn raised(s: zlo.State) -> bool { for a in s.acts { if a is .Raise { .. } { retu
 test "a document opens from the notification of its result" {
     provide { std.sys.Random.Fixed } {
         let picture = finished_with("Sponsors.png")
-        assert raised(picture) && picture.page is .Mission && zlo.mission.pictures.looking(picture)
+        assert raised(picture) && picture.page is .Mission && picture.mission.pictures.open is .Some(_)
         let table = finished_with("Sponsors.csv")
         assert raised(table) && zlo.mission.reader.shown(table)
         let code = finished_with("")
@@ -210,5 +210,26 @@ test "nova answers by name and pressing it opens the talk" {
         assert s.mission.herald.told[0].body == "Two profiles are done."
         on(mut s, .Pressed { n: s.mission.herald.told[0].n })
         assert zlo.mission.talk.showing(s)
+    }
+}
+
+test "the end of a run is told, a run the person stopped is not" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new()])
+        s.fixture = true
+        assert zlo.scenes.set(mut s, "mission-talk")
+        s.window.active = false
+        let nova = zlo.mission.talk.thread(s)
+        let .Some(i) = zlo.chat.find(s, nova) else { assert false; return }
+        let no = s.chat.talks[i].no
+        for (run, how, told) in [("r1", "cancelled", 0u64), ("r2", "completed", 1), ("r3", "failed", 2)] {
+            for now in ["running", how.clone()] {
+                let ev = zlo.scenes.pane.turned(nova, run, now) catch { std.json.Bad { .. } => { assert false; return } }
+                zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(move ev) } }))
+            }
+            assert s.mission.herald.told.len() == told
+        }
+        assert s.mission.herald.told[0].title == "Nova answered"
+        assert s.mission.herald.told[1].title == "Nova could not finish the answer"
     }
 }

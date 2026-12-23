@@ -262,7 +262,9 @@ pub fn Store.undo_settle(mut st: Store) -> Vec<zlo.client.mission.MissionSettleR
         back.push(settle_request(last.project, false))
         let Settled { index, project, .. } = move last
         let n = st.map.profiles[ix].projects.len()
-        st.map.profiles[ix].projects.insert(std.num.min<u64>(index, n), move project) catch { std.NotFound { .. } => {} }
+        // To the end, then forward to its place.
+        st.map.profiles[ix].projects.push(move project)
+        for i in 0..n.saturating_sub(index) { st.map.profiles[ix].projects.swap(n - i, n - i - 1) }
     }
     back
 }

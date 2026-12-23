@@ -82,3 +82,17 @@ test "a thread opened by its number alone is called what is known of it by then"
         assert zlo.mission.sheet.title(s) == "Title of arrived"
     }
 }
+
+test "the head of a whole conversation opens the menu of where it can go on" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        let (_id, thread) = first(s)
+        s.inbox.rows = [zlo.computers.tests.row(thread, "done")]
+        zlo.computers.open_thread(mut s, thread)
+        assert zlo.mission.sheet.full(s)
+        zlo.mission.on(mut s, .Sheet(.Runs { from: ui.Id.none() }))
+        assert s.over.pop is .Some(p) && p.what is .Compose(.RunsOn { thread: t }) && t == thread
+        let what: zlo.compose.Menu = .RunsOn { thread: thread.clone() }
+        assert zlo.compose.items(s, what).any({ x => x.label == "Continue on Studio" })
+    }
+}
