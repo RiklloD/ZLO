@@ -31,9 +31,13 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | Live | `dev/live OUT.png N -- STEPS` | The real app against an isolated gateway, driven by mouse and keys in its own X server; on macOS off-screen (`zlo --drive`), with `dev/mac-backend start N` |
 | Live, on Wayland | `dev/waydesk LOG --scale 1.25 -- PROGRAM -- STEPS` | A desktop of its own (headless mutter) at any scale, driven by mouse and keys: tiling, full screen, moving, pointers, corners. `shot:` takes what the desktop shows, `wire:` prints what was said over the wire |
 | Live, two computers | `dev/two OUT.png -- STEPS` | The same beside a second isolated gateway behind https, saved as "Studio": switching, starting work there, both in one garden |
+| Live, on a tailnet that is played | `dev/tailnet OUT.png [--both] [--fresh] -- STEPS` | Tailscale access on and off, computers found nearby, one-click pairing, a computer asleep, setup on a new engine, starting the engine beside the app. A stand-in answers for `tailscale`, and what it serves stands behind https with the login a tailnet names. Pages are written down instead of opened |
+| Services that are played | `dev/alone CMD...`, `dev/plays` | A network of its own (Linux, no root) in which nothing reaches another machine. In it Supermemory, Trace Commons and the engine's plugin route are scripted: keys that work, are refused, a service that is down |
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
-its own port and a scripted model (see `AGENTS.md`).
+its own port and a scripted model (see `AGENTS.md`). `refback` runs the engine named by `ENGINE`, and without it the one that is
+installed: always name one from `~/.cache/zlo-ref`. A page test looks at the window with `zlo.hand`: `tap` presses what says a
+word, `shows` asks whether a line stands there, `look` gives moving things a second.
 
 No CI job builds the Blood app yet. That is a deliberate omission until the app replaces something; the gate
 is `./check.sh`.

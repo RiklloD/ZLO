@@ -43,12 +43,12 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | C1 | Launch: address and key found anew with every try, 25 s of loading while the engine starts | `workspace/connection.rs` | `client/connection` | `link/link.blood`, `Act.Discover` | PARITY_VERIFIED | `link_tests` | `loading`; live with the engine down, then up | Linux | — |
 | C2 | "Can't connect to ZLO": why, the countdown, Try again | `connection.rs`, `workspace/shell.rs` | — | `frame/away.blood` | PARITY_VERIFIED | `link_tests` | `disconnected`; live | Linux | Rune's own picture lets the long line overflow; ours wraps |
 | C3 | Triage in a terminal | `workspace/triage.rs` | a terminal | `link.triage`, `link/terminal.blood` | TESTED | `link_tests`, `terminal_tests` | live with a stand-in for the terminal | Linux | AppleScript not run |
-| C4 | Logs | `logs.rs` | — | `link.open_logs` | IMPLEMENTED | — | live with a stand-in for `xdg-open` | Linux | — |
+| C4 | Logs | `logs.rs` | — | `link.open_logs` | PARITY_VERIFIED | `link_tests` | live with a stand-in for `xdg-open` | Linux | — |
 | C5 | An engine that goes quiet: a doubt, a look, then words in the status bar; caught up once it is back | `remote/silence.rs`, `connection.rs` | — | `link.doubt`, `heard`, `catch_up` | PARITY_VERIFIED | `link_tests` | live: engine stopped and started under the app | Linux | — |
 | C6 | Unread count: by the stream, else polled | `workspace/polling.rs` | notices | `link.poll_unread` | TESTED | `link_tests` | — | Linux | — |
-| C7 | Terminal sessions brought in at launch and every 15 minutes | `workspace/polling.rs` | — | `link` `Import` | IMPLEMENTED | — | — | Linux | — |
+| C7 | Terminal sessions brought in at launch and every 15 minutes | `workspace/polling.rs` | — | `link` `Import` | PARITY_VERIFIED | `link_tests` (when), `client/inbox_tests` (the call) | live: the engine ran its import at the launch | Linux | The quarter of an hour by test only |
 | C9 | A conversation while the engine is away: one line under it in place of what failed because of it; read and followed anew once it answers | `remote/silence.rs`, `chat.rs` `back_in_touch`, `chat/view.rs` `shown_error` | chat | `link.heard`, `chat.back_in_touch`, `compose/card.blood` | TESTED | — | live: engine stopped and started under `--thread` | Linux | — |
-| C8 | "Use this computer", "Run ZLO on this computer", the first computer of a light install | `workspace/shell.rs` `failed` | computers, engine service | `frame/away.blood`, `computers/focus.blood`, `computers/add_view.blood` | IMPLEMENTED | `computers_tests` | — | — | starting this computer's own engine comes with the first-day area |
+| C8 | "Use this computer", "Run ZLO on this computer", the first computer of a light install | `workspace/shell.rs` `failed` | computers, engine service | `frame/away.blood`, `computers/focus.blood`, `computers/add_view.blood` | PARITY_VERIFIED | `computers_tests` | — | — | Live, `dev/tailnet`: Studio away at the launch, then back to this computer |
 
 ## Inbox data
 
@@ -76,7 +76,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | U4 | Download, then restart and install; a build is held to the commit that was confirmed | `remote/updates.rs` | — | `updates.blood` | PARITY_VERIFIED | `updates_tests` | live against a scripted engine: gone while it restarts, back, done | Linux | not run against a real update |
 | U5 | Update everything: plan, dialog, capsule, card, countdown, Later, Retry, Restart, Dismiss | `remote/everything.rs`, `shell/update_everything.rs` | client cli_update | `updates/everything*.blood` | PARITY_VERIFIED | `everything_tests` (13) | `update-all-*`; live: success, failure, retry | Linux | several computers only in tests |
 | U6 | Reopening on the new version, after its own update or someone else's | `relaunch.rs` | systemd or setsid | `updates/relaunch.blood` | PARITY_VERIFIED | `relaunch_tests` | live: file replaced under the app, notice, new program started, old one gone | Linux | macOS leaves this to its installer, as in Rust |
-| U7 | General's card: every computer and CLI, turn on and off, update and cancel one CLI | `pages/computers.rs` `updates_card` | — | `updates/card.blood` | IMPLEMENTED | `updates_tests` | `settings-updates` | Linux | — |
+| U7 | General's card: every computer and CLI, turn on and off, update and cancel one CLI | `pages/computers.rs` `updates_card` | — | `updates/card.blood` | PARITY_VERIFIED | `updates_tests`, `everything_tests` (each press) | `settings-updates` | Linux | No CLI and no engine was really updated |
 
 ## Wayland
 

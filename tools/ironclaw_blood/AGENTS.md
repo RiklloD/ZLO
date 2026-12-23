@@ -164,6 +164,7 @@ Fill it; you rarely need to touch a shared file. An area has:
 blood build zlo.main -o build/zlo          # 8 s
 dev/snap memory                            # a picture of scene `memory`, beside the Rune app's
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
+dev/tailnet /tmp/x.png --both -- STEPS     # two computers on a played tailnet, in a network of its own
 build/zlo --thread ID                      # one conversation fills the window, to work on the chat by itself
 ```
 
@@ -324,6 +325,9 @@ when you have driven it live against an isolated backend. Say what does not matc
   style. Text is clipped to the box it is painted in. A hairline between two whole points is twice as wide and pale.
 - `opacity` is blended in linear light and for every child by itself: half of a pale ink is still a bright one. A
   control that takes no press is mixed with `zlo.kit.pale`.
+- **Never `.Take` a wheel on a pane.** The wheel goes to the topmost `on_input` area under the pointer before any `v.scroll`,
+  also when the list lies inside that area: a pane that takes it holds its own lists still. `.Pass` turns the list, and what
+  is under the pane hears nothing all the same.
 - An `on_input` area swallows the wheel of a list whose scrolling is a message (`zlo.kit.feed`): hand it on, as the
   blocks of an answer do (`zlo.rich.Wheel`).
 - `Net.accept_nonblocking` refuses a Unix socket: poll it first. `s.run` does nothing in a scene (`s.fixture`).
