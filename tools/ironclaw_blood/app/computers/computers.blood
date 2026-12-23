@@ -475,6 +475,12 @@ pub fn tunnels(mut s: zlo.State) {
     for p in s.computers.peers { keep.push(p.tunnel.clone()) }
     for w in s.computers.waiting { keep.push(zlo.computers.tunnel.key(w.target, w.port)) }
     if s.computers.pair_wait is .Some(p) { keep.push(zlo.computers.tunnel.key(p.target, p.port)) }
+    // A computer being reached may be about to ask for its tunnel: one just paired over SSH.
+    let reaching: Vec<str> = [p.key.clone() for p in s.computers.peers if p.conn is .Connecting]
+    if s.computers.trying is .Some(t) { reaching.push(t.key.clone()) }
+    for key in reaching {
+        if s.computers.registry.get(key) is .Some(e) { for r in e.routes { if r.kind is .Ssh { keep.push(zlo.computers.tunnel.key(zlo.client.ssh.SshTarget.from_url(r.url) ?? continue, r.remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT)) } } }
+    }
     for key in zlo.computers.tunnel.unneeded(s.computers.tunnels, keep) { s.stop("tunnel-$key"); s.computers.tunnels.retain { t => t.key != key } }
 }
 

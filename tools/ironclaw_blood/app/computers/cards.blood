@@ -313,13 +313,14 @@ fn direction(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, d: 
     if !why.is_empty() { zlo.kit.para(mut v, l, "$key-why", why, l.xs().tint(l.p.danger)) }
 }
 
-/// A direction's tag; the check before a live link is drawn, as the text font has none.
+/// A direction's tag; its check or cross is drawn, as the text font has neither.
 fn linked_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, tone: zlo.pages.Tone) {
-    if !words.starts_with("✓ ") { zlo.pages.tag(mut v, l, "pill", words, tone, .Some(on(l))); return }
+    let mark = if words.starts_with("✓ ") { zlo.kit.glyphs.CHECK } else if words.starts_with("✗ ") { zlo.kit.glyphs.CLOSE } else { "" }
+    if mark.is_empty() { zlo.pages.tag(mut v, l, "pill", words, tone, .Some(on(l))); return }
     let ink = tone.ink(l.p)
     let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on(l), ink, if tone is .Quiet { 0.12 } else { 0.15 })), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
     v.row("pill", ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs()) + 4.0) }, gap: 3.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHECK, 11.0, ink)
+        zlo.kit.icon(mut v, "g", mark, 11.0, ink)
         zlo.kit.line(mut v, l, "t", words["✓ ".len()..], l.xs().medium().tint(ink))
     }
 }

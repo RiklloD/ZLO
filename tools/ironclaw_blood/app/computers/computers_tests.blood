@@ -1,0 +1,467 @@
+/// The computers area as a machine: messages in, the state and the jobs it asks for out. What
+/// the Rune app's `remote/tests.rs`, `peers_tests.rs`, `peers_review*_tests.rs` and
+/// `silence_tests.rs` pin.
+namespace zlo.computers.tests
+
+const STUDIO: str = "env-studio"
+const MINI: str = "env-mini"
+const START: i64 = 1_797_940_800_000
+
+/// What must be there in a test.
+pub fn need<T>(move o: Option<T>) -> T { if move o is .Some(x) { return x }; assert false; need(Option<T>.None) }
+
+fn read<T: std.Json>(text: str) -> T { need(try { Option.Some(std.json.decode<T>(text)?) } catch { _ => Option<T>.None }) }
+
+fn over_ssh(raw: str) -> zlo.client.ssh.SshTarget { need(try { Option.Some(zlo.client.ssh.parse_target(raw)?) } catch { _ => Option<zlo.client.ssh.SshTarget>.None }) }
+
+fn token() -> zlo.client.Token { need(try { Option.Some(zlo.client.Token.new("0123456789abcdef0123456789abcdef")?) } catch { _ => Option<zlo.client.Token>.None }) }
+
+/// Two saved computers beside this one, the window in front, nothing connected yet.
+pub fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    s.wall_ms = START
+    s.now_ns = 1_000_000_000
+    s.window.active = true
+    s.computers.config = "/nowhere"
+    s.computers.registry.environments = [env(STUDIO, "Studio"), env(MINI, "Mac mini")]
+    s
+}
+
+pub fn env(id: str, label: str) -> zlo.client.environments.SavedEnvironment {
+    zlo.client.environments.SavedEnvironment {
+        environment_id: id.clone(), label: label.clone(), legacy_token: false
+        routes: [zlo.client.environments.Route { kind: .Tailnet, url: "https://${std.text.ascii_lower_str(label).replace(" ", "")}.tail1.ts.net" }]
+    }
+}
+
+pub fn client(url: str) -> zlo.client.Client { zlo.computers.connect.client_at(url, token()) }
+
+pub fn descriptor(id: str, label: str) -> zlo.client.environment_access.EnvironmentDescriptor {
+    zlo.client.environment_access.EnvironmentDescriptor {
+        environment_id: id.clone(), label: label.clone(), server_version: "1", protocol_version: 1, pairing: zlo.client.Items { list: [.OneTimeCode, .TailnetIdentity] }
+        tailnet_url: .None, build_commit: .None, device: zlo.client.peer.DeviceFacts {}
+    }
+}
+
+pub fn row(id: str, status: str, moved: str = "") -> zlo.client.inbox.InboxRow {
+    let extra = if moved.is_empty() { "" } else { ",\"moved_to\":$moved" }
+    read<zlo.client.inbox.InboxRow>("{\"thread_id\":\"$id\",\"title\":\"Title of $id\",\"profile_id\":\"default\",\"state\":\"active\",\"last_activity_at\":$START,\"status\":\"$status\"$extra}")
+}
+
+fn session() -> zlo.client.wire.SessionInfo { read<zlo.client.wire.SessionInfo>("{\"tenant_id\":\"t\",\"user_id\":\"u\",\"session_channel_extension_id\":null,\"capabilities\":{}}") }
+
+/// What reaching a computer brings.
+pub fn reached(id: str, label: str, rows: Vec<zlo.client.inbox.InboxRow>, rank: u64 = 0) -> zlo.computers.connect.Reached {
+    zlo.computers.connect.Reached {
+        client: client("https://$id.tail1.ts.net"), descriptor: .Some(descriptor(id, label)), rank, tunnel: "", session: session()
+        inbox: zlo.client.inbox.InboxListResponse { rows: rows.clone(), profiles: [], last_used_profile_id: .None }, notices: [], unread: 2
+    }
+}
+
+/// This computer's engine answered at the launch.
+pub fn here_up(mut s: zlo.State) {
+    let r = reached("env-here", "Fedora", [row("mine", "done")])
+    s.link.here = .Some(r.client.clone())
+    s.link.turn += 1
+    zlo.link.on(mut s, .Answered { turn: s.link.turn, got: .Ok(zlo.link.Opened { session: r.session.clone(), inbox: r.inbox.clone(), label: "Fedora" }) })
+    zlo.computers.on(mut s, .Focus(.Described { generation: s.computers.focus.generation, descriptor: descriptor("env-here", "Fedora") }))
+}
+
+/// The peer `key` answers its connect.
+pub fn peer_up(mut s: zlo.State, key: str, label: str, rows: Vec<zlo.client.inbox.InboxRow>) {
+    let i = need(zlo.computers.peers.at(s, key))
+    zlo.computers.on(mut s, .Peer(.Landed { key: key.clone(), generation: s.computers.peers[i].generation, outcome: .Reached(reached(key, label, rows)) }))
+}
+
+/// Both up: this computer in use, Studio beside it. The jobs so far are forgotten.
+pub fn two() -> zlo.State needs { std.sys.Random } {
+    let s = state()
+    here_up(mut s)
+    peer_up(mut s, STUDIO, "Studio", [row("there", "done")])
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+fn conn(s: zlo.State, key: str) -> str { if zlo.computers.peers.at(s, key) is .Some(i) { std.text.show(s.computers.peers[i].conn) } else { "absent" } }
+
+/// How many jobs of a kind wait, by the key they were given.
+fn asked(s: zlo.State, key: str) -> u64 { let n: u64 = 0; for t in s.jobs { if t.key == key { n += 1 } }; n }
+
+fn answer(mut s: zlo.State, move outcome: zlo.computers.connect.Outcome) {
+    let t = need(s.computers.trying.clone())
+    zlo.computers.on(mut s, .Focus(.Landed { generation: t.generation, outcome }))
+}
+
+const GONE: str = "Could not reach it"
+
+fn away() -> zlo.computers.connect.Outcome { .Failed { problem: .Unreachable(GONE.clone()), repaired: false } }
+
+/// Studio does not answer its connect.
+fn miss(mut s: zlo.State) {
+    let i = need(zlo.computers.peers.at(s, STUDIO))
+    zlo.computers.on(mut s, .Peer(.Landed { key: STUDIO.clone(), generation: s.computers.peers[i].generation, outcome: away() }))
+}
+
+/// Seconds until the timer `name`; 0 when there is none.
+fn due(s: zlo.State, name: str) -> u64 {
+    for t in s.timers { if t.name == name { return (t.at_ns - s.now_ns) / 1_000_000_000 } }
+    0
+}
+
+test "every saved computer beside the one in use gets a connection of its own" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        here_up(mut s)
+        assert [p.key.clone() for p in s.computers.peers] == [STUDIO.clone(), MINI.clone()]
+        assert asked(s, "peer-$STUDIO") == 1 && asked(s, "peer-$MINI") == 1
+        peer_up(mut s, STUDIO, "Studio", [row("there", "done")])
+        assert s.computers.peers[0].conn == .Ready && s.computers.peers[1].conn == .Connecting
+        // The rest of the app sees it, with its unread notices.
+        assert s.inbox.peers[0].conn is .Ready && s.inbox.peers[0].unread == 2
+        assert asked(s, "peer-stream-$STUDIO") == 1
+        // Settings sync and agent links look at the new pair.
+        assert asked(s, "sync-$STUDIO") == 1 && asked(s, "agents-$STUDIO") == 1
+    }
+}
+
+test "a ready computer takes over in one turn and the old one keeps its connection" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.computers.focus.key == STUDIO && s.conn is .Ready
+        assert asked(s, "computers-focus") == 0
+        assert s.inbox.rows[0].thread_id == "there"
+        assert s.computers.registry.active == .Environment(STUDIO.clone())
+        // This computer is a peer now, still connected, with what it last listed.
+        let i = need(zlo.computers.peers.at(s, zlo.peers.THIS))
+        assert s.computers.peers[i].conn == .Ready
+        assert (need(s.computers.peers[i].inbox.clone())).rows[0].thread_id == "mine"
+        // The jobs of the old computer end, then the app talks to the new one.
+        let order: Vec<str> = []
+        for a in s.acts { if a is .Leave { order.push("leave") } else if a is .Use { .. } { order.push("use") } }
+        assert order == ["leave", "use"]
+        assert s.link.label == "Studio" && s.link.computer == STUDIO
+    }
+}
+
+test "what the old computer still says is not shown on the new one" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.usage = zlo.usage.Part {}
+        s.link.silence = .Some(zlo.link.Silence { sure: true })
+        s.later("inbox-poll", 10, .Inbox(.PollDue))
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.link.silence is .None
+        assert s.chat.thread_id.is_empty()
+        for t in s.jobs { if zlo.crew.tied(t.job) { assert !(t.job is .Chat(_)) } }
+    }
+}
+
+test "a computer that is not connected is reached first, and what is on screen stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        assert s.computers.focus.key == zlo.peers.THIS && s.conn is .Ready
+        assert zlo.computers.focus.switching_to(s) == MINI
+        assert zlo.computers.state_of(s, MINI) == .Connecting
+        assert s.computers.registry.active == .ThisMac
+        answer(mut s, .Reached(reached(MINI, "Mac mini", [])))
+        assert s.computers.focus.key == MINI && s.computers.registry.active == .Environment(MINI.clone())
+    }
+}
+
+test "a failed switch keeps the old computer and says why" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        answer(mut s, away())
+        assert s.computers.focus.key == zlo.peers.THIS && s.conn is .Ready && s.computers.trying is .None
+        assert zlo.computers.state_of(s, MINI) is .Blocked(why) && why == GONE || conn(s, MINI) != "absent"
+        assert s.over.toasts.len() == 1 && s.over.toasts[0].text == "Couldn't switch to Mac mini"
+        // On its own page the card says it.
+        s.over.toasts.clear()
+        s.page = .Computers
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        answer(mut s, away())
+        assert s.over.toasts.is_empty()
+    }
+}
+
+test "only the newest attempt counts" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        let old = (need(s.computers.trying.clone())).generation
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        zlo.computers.on(mut s, .Focus(.Landed { generation: old, outcome: .Reached(reached(MINI, "Mac mini", [])) }))
+        assert s.computers.focus.key == STUDIO
+    }
+}
+
+test "pressing the computer in use again ends the switch under way" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
+        assert s.computers.trying is .None && s.computers.focus.key == zlo.peers.THIS
+    }
+}
+
+test "a thread opens once its computer is in use, and any newer move drops the wish" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.focus.go_to_thread(mut s, STUDIO, "there")
+        assert s.computers.focus.key == STUDIO && s.chat.thread_id == "there" && s.computers.open_there is .None
+        // One that has to be reached first.
+        zlo.computers.focus.go_to_thread(mut s, MINI, "later")
+        assert s.computers.open_there is .Some(_) && s.chat.thread_id == "there"
+        zlo.computers.on(mut s, .Focus(.To { key: zlo.peers.THIS.clone() }))
+        assert s.computers.open_there is .None
+        // One whose computer does not answer.
+        zlo.computers.focus.go_to_thread(mut s, MINI, "later")
+        answer(mut s, away())
+        assert s.computers.open_there is .None
+    }
+}
+
+test "a linked subagent's thread opens only on a computer added here" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        let words = zlo.computers.focus.open_linked(mut s, "env-elsewhere", "Office", "t") ?? ""
+        assert words == "This subagent runs on Office, which is not added in this app. Add it under Settings → Computers to open its thread."
+        assert zlo.computers.focus.open_linked(mut s, STUDIO, "Studio", "t") is .None
+        assert s.computers.focus.key == STUDIO
+    }
+}
+
+test "a peer that does not answer is tried again, later each time, and only while someone is here" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        here_up(mut s)
+        let waits: Vec<u64> = []
+        for _ in 0..7 {
+            miss(mut s)
+            for t in s.timers { if t.name == "peer-$STUDIO" { waits.push((t.at_ns - s.now_ns) / 1_000_000_000) } }
+            zlo.computers.on(mut s, .Peer(.Retry { key: STUDIO.clone() }))
+        }
+        assert waits == [1, 2, 5, 10, 20, 30, 30]
+        // In the back nothing is tried; coming to the front starts over at once.
+        miss(mut s)
+        s.jobs.clear()
+        s.window.active = false
+        zlo.computers.on(mut s, .Peer(.Retry { key: STUDIO.clone() }))
+        assert asked(s, "peer-$STUDIO") == 0
+        s.window.active = true
+        zlo.computers.peers.front(mut s)
+        assert asked(s, "peer-$STUDIO") == 1 && s.computers.peers[0].attempts == 0
+    }
+}
+
+test "a peer's trouble never touches the computer in use, and an old answer is dropped" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        let old = s.computers.peers[0].generation
+        zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: old, got: .Err(zlo.client.Failure { kind: .NotThere, ..zlo.client.Failure.config("gone") }) }))
+        assert s.computers.peers[0].conn == .Connecting && s.conn is .Ready && s.link.silence is .None
+        zlo.computers.on(mut s, .Peer(.Landed { key: STUDIO.clone(), generation: old, outcome: .Reached(reached(STUDIO, "Studio", [])) }))
+        assert s.computers.peers[0].conn == .Connecting
+    }
+}
+
+test "a computer that turns this app away waits for the person" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        let f = zlo.client.Failure { status: 401u16, ..zlo.client.Failure.config("no") }
+        zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: s.computers.peers[0].generation, got: .Err(f) }))
+        assert zlo.computers.state_of(s, STUDIO) is .Blocked(why) && why.starts_with("Studio turned this ") && why.ends_with("Pair it again in Settings → Computers.")
+        assert !s.waits_for("peer-$STUDIO")
+    }
+}
+
+test "a peer that works is polled while the window is in front, more rarely with its stream open" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        here_up(mut s)
+        peer_up(mut s, STUDIO, "Studio", [row("t", "working")])
+        assert due(s, "peer-poll-$STUDIO") == 5
+        zlo.computers.on(mut s, .Peer(.Stream { key: STUDIO.clone(), generation: s.computers.peers[0].generation, live: true }))
+        assert due(s, "peer-poll-$STUDIO") == 60
+        s.window.active = false
+        zlo.computers.on(mut s, .Peer(.Poll { key: STUDIO.clone() }))
+        assert due(s, "peer-poll-$STUDIO") == 0
+    }
+}
+
+test "an offline machine of the tailnet shows its computer asleep, without a try" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery { peers: [zlo.client.tailnet.Peer { dns_name: "studio.tail1.ts.net", host_name: "studio", online: false, addresses: [], os: "macOS", is_self_owner: true }] })
+        here_up(mut s)
+        assert s.computers.peers[0].conn == .Asleep && asked(s, "peer-$STUDIO") == 0 && asked(s, "peer-$MINI") == 1
+        assert zlo.computers.state_of(s, STUDIO) == .Asleep
+    }
+}
+
+test "removing a computer drops its token and moves on to one that is connected" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.prefs.default_computer = .Some(STUDIO.clone())
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        s.jobs.clear()
+        zlo.computers.on(mut s, .Pair(.Remove { id: STUDIO.clone() }))
+        assert s.computers.focus.key == zlo.peers.THIS && s.conn is .Ready
+        assert s.computers.registry.active == .ThisMac && s.computers.registry.get(STUDIO) is .None
+        assert zlo.computers.peers.at(s, STUDIO) is .None
+        let dropped = false
+        for t in s.jobs { if t.job is .Computers(.DropToken { key, .. }) && key == STUDIO { dropped = true } }
+        assert dropped
+        assert s.prefs.default_computer is .None
+        // On purpose: not offered, not paired back, no agent link made with it on its own.
+        assert s.prefs.tailnet_offer_dismissed == [STUDIO.clone()] && s.prefs.agent_links_declined == [STUDIO.clone()]
+        assert s.computers.registry.environments.len() == 1
+    }
+}
+
+test "removing the destination of a switch ends the switch" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: MINI.clone() }))
+        zlo.computers.on(mut s, .Pair(.Remove { id: MINI.clone() }))
+        assert s.computers.trying is .None && s.computers.focus.key == zlo.peers.THIS
+    }
+}
+
+test "a list that cannot be read never means this computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry_error = "ZLO could not read its list"
+        zlo.link.on(mut s, .Try)
+        assert s.conn is .Failed { message, retry_in: .None } && message.starts_with("ZLO could not read its list")
+        for a in s.acts { assert !(a is .Discover { .. }) }
+        assert !zlo.computers.runs_here(s)
+    }
+}
+
+test "an app without an engine of its own asks for a computer and never runs one" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.app_only = true
+        s.computers.registry.environments = []
+        zlo.link.on(mut s, .Try)
+        assert zlo.computers.needs_computer(s) && !zlo.computers.runs_here(s)
+        assert s.conn is .Failed { .. }
+    }
+}
+
+test "a saved computer is reached at launch, and tried again while it is away" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry.active = .Environment(STUDIO.clone())
+        zlo.link.on(mut s, .Try)
+        assert s.computers.focus.key == STUDIO && asked(s, "computers-focus") == 1
+        answer(mut s, away())
+        assert s.conn is .Failed { message, retry_in: .Some(1) } && message == GONE
+        // The others connect all the same, so one press moves there.
+        assert asked(s, "peer-$MINI") == 1
+        // One that refuses waits for the person.
+        zlo.link.on(mut s, .Again)
+        answer(mut s, .Failed { problem: .Blocked("Pair it again"), repaired: false })
+        assert s.conn is .Failed { retry_in: .None, .. }
+    }
+}
+
+test "a computer in use that drops out is looked for over its other routes" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        zlo.link.doubt(mut s)
+        assert zlo.link.silent_words(s) is .None
+        s.jobs.clear()
+        s.acts.clear()
+        zlo.link.on(mut s, .Looked { heard: false })
+        assert zlo.link.silent_words(s) == .Some("Studio isn't answering, trying again")
+        assert zlo.computers.state_of(s, STUDIO) == .Silent
+        assert asked(s, "computers-focus") == 1
+        // Another route answers: nothing on screen changes, and the streams open there.
+        let rows = s.inbox.rows.len()
+        answer(mut s, .Reached(reached(STUDIO, "Studio", [], 1)))
+        assert zlo.link.silent_words(s) is .None && s.computers.focus.rank == 1 && s.inbox.rows.len() == rows
+        assert asked(s, "inbox-stream") == 1
+        // And the better route is asked for now and then.
+        assert s.waits_for("computers-check")
+        for a in s.acts { if a is .Leave { assert false } }
+    }
+}
+
+test "a computer that turns this app away while silent says why" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        zlo.link.doubt(mut s)
+        zlo.link.on(mut s, .Looked { heard: false })
+        answer(mut s, .Failed { problem: .Blocked("Studio turned this token down.\nMore"), repaired: false })
+        assert zlo.link.silent_words(s) == .Some("Studio is not connected")
+        assert zlo.link.silent_sentence(s) == .Some("Studio turned this token down.")
+    }
+}
+
+test "here it is the engine that does not answer, and no route is looked for" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.link.doubt(mut s)
+        zlo.link.on(mut s, .Looked { heard: false })
+        assert zlo.link.silent_words(s) == .Some("ZLO's engine isn't answering, trying again")
+        assert s.computers.trying is .None && s.waits_for("look")
+    }
+}
+
+test "a new name on a computer is its name here too" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        here_up(mut s)
+        peer_up(mut s, STUDIO, "Atelier", [])
+        assert (need(s.computers.registry.get(STUDIO))).label == "Atelier"
+        assert zlo.computers.here_label(s) == "Fedora"
+    }
+}
+
+test "new threads start on the named computer while it is saved" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        assert zlo.computers.default_computer(s) is .None
+        zlo.computers.on(mut s, .PickDefault { key: MINI.clone() })
+        assert zlo.computers.default_computer(s) == .Some((MINI.clone(), "Mac mini"))
+        assert [o.1.clone() for o in zlo.computers.default_options(s)] == ["Computer last used", "This computer", "Studio", "Mac mini"]
+        zlo.computers.on(mut s, .Pair(.Remove { id: MINI.clone() }))
+        assert zlo.computers.default_computer(s) is .None
+    }
+}
+
+test "tunnels stay while something goes through them or is about to" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        let target = over_ssh("me@studio.example")
+        let key = zlo.computers.tunnel.key(target, 3000)
+        zlo.computers.want_pair_tunnel(mut s, target, 3000, "AAAA-BBBB-CCCC")
+        zlo.computers.tunnels(mut s)
+        assert s.computers.tunnels.len() == 1 && s.computers.tunnels[0].key == key
+        // Paired: the switch that follows goes through the same one.
+        let saved = env("env-ssh", "Office")
+        saved.routes = [zlo.client.environments.Route.ssh(target, 3000)]
+        zlo.computers.pairing.paired(mut s, .Ok(saved), .Switch)
+        assert s.computers.tunnels.len() == 1 && s.computers.trying is .Some(_)
+        zlo.computers.focus.cancel(mut s)
+        s.computers.peers.retain { p => p.key != "env-ssh" }
+        zlo.computers.tunnels(mut s)
+        assert s.computers.tunnels.is_empty()
+    }
+}
+
+test "a pairing code never shows where state is printed" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.computers.want_pair_tunnel(mut s, over_ssh("me@studio.example"), 3000, "SECR-ETCO-DE00")
+        for t in s.jobs { if t.job is .Computers(.Tunnel(.Hold { key, .. })) { assert !key.contains("SECR") } }
+    }
+}
