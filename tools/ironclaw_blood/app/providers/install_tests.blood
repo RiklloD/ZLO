@@ -193,9 +193,16 @@ test "the installer runs in the first terminal there is, once Enter is pressed" 
         // An installer only this PATH leads to, and a terminal that types Enter by itself after a while.
         stand_in(dir, "get-codex", "echo ran > $dir/ran")?
         stand_in(dir, "konsole", "echo wrong > $dir/wrong")?
-        stand_in(dir, "x-terminal-emulator", "shift; (sleep 0.2; ls $dir > $dir/before; echo) | \"$$@\" > $dir/shown")?
+        stand_in(dir, "x-terminal-emulator", "shift; (sleep 0.2; ls $dir > $dir/before; echo) | \"$$@\" > $dir/shown; echo over > $dir/over")?
+        let pipe = std.sys.command("mkfifo")
+        pipe.args = ["$dir/over"]
+        let _ = std.sys.Process.run_status(pipe)?
         assert zlo.providers.shell.on_linux("get-codex", "$dir:/usr/bin:/bin").is_empty()
-        for _ in 0..300 { if zlo.client.is_there("$dir/ran") { break }; std.time.sleep(std.time.millis(10)) }
+        // The terminal runs by itself; it says into the pipe when it is through.
+        let wait = std.sys.command("cat")
+        wait.args = ["$dir/over"]
+        std.sys.timeout(mut wait, 20_000_000_000)
+        assert std.sys.Process.run_status(wait)?.stdout == "over\n"
         assert std.sys.Fs.read_text("$dir/ran")? == "ran\n"
         // The first of the order took it, and it waited to be told.
         assert !zlo.client.is_there("$dir/wrong") && !std.sys.Fs.read_text("$dir/before")?.contains("ran")
