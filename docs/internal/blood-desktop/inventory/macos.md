@@ -1,0 +1,51 @@
+# macOS
+
+What the app does differently on macOS (Apple silicon), checked on macOS 27.2 on 2026-12-23. Rust paths are
+below `tools/ironclaw_rune/`, Blood paths below `tools/ironclaw_blood/`. "Host check" is `dev/host-check`: the
+real window code in a window that is never shown.
+
+| ID | Feature | Rune source | Blood implementation | Status | Tests | Visual verification | Remaining gaps |
+|---|---|---|---|---|---|---|---|
+| MAC-01 | Toolchain, build, scripts | `bundle.sh` | `bootstrap.sh`, `check.sh`, `dev/snap`, `dev/live` | TESTED | `./check.sh` | | 16 kB in `~/.cache/blood` whatever the cache settings |
+| MAC-02 | Transparent title bar, real traffic lights at 16, 17 | `app/src/main.rs` (`Chrome`), Rune's `traffic_lights.rs` | `host/host_mac.m` | TESTED | Host check: after opening, a resize, a new title, light, a zoom | not in a shown window | Full screen not tried |
+| MAC-03 | The app draws no buttons and no resize edges | `app/src/window_frame.rs` | `WindowFacts.framed`, `app/frame/view.blood` | TESTED | Host check | pictures | |
+| MAC-04 | Dragging the title bar moves the window | `.window_drag()` | `Act.MoveWindow`, `performWindowDragWithEvent:` | IMPLEMENTED | Host check: only the app's title bar moves it, and only during a press | | The drag itself needs a hand on the mouse; not tried |
+| MAC-05 | Double click on the title bar follows the system's setting | Rune's `double_click_action` | `Act.TitleTwice` | TESTED | Host check: "None" and "Maximize" | | "Fill" zooms, as in Rune |
+| MAC-06 | The window opens where it was left; a first launch fills the free screen | `app/src/window_state.rs` | `app/frame/stand.blood`, `zlo.host.opening` | TESTED | `stand_tests.blood`, host check | | Shares the Rune app's `window.json` |
+| MAC-07 | The red button puts the window away, the Dock brings it back, Quit quits | `App::keep_running`, `on_reopen` | `closeWindow:`, `patches/0010-ui-mac-host.patch` | IMPLEMENTED | Host check: the button does not quit | | The click in the Dock not tried |
+| MAC-08 | Menu bar: app, Edit, View, Window | `app/src/workspace/keys.rs`, Rune's `default_macos.rs` | `host_mac.m`, `app/frame/menubar.blood` | IN_PROGRESS | Host check: lines, order, keys, picking | | View has the three lines whose shortcuts the app answers today; the others come with their areas, one line each in `menubar.blood` |
+| MAC-09 | Command shortcuts | `workspace/keys.rs` | `ui.Mods.cmd` is Command here and Ctrl on Linux | TESTED | `menubar_tests.blood`, `dev/live` | | |
+| MAC-10 | Right and middle button, Control-click, keys held while the pointer moves | Rune's `host_events/pointer.rs` | patch 0010 | TESTED | Host check | | The middle button and the keys held on a move are not covered by it |
+| MAC-11 | Dark and light, reduced motion from the system, changing while it runs | `app/src/design/look.rs` | `zlo.host.facts`, `State.follow_system` | TESTED | `stand_tests.blood` | pictures of both | The switch while a window is open not seen |
+| MAC-12 | Text weight | Rune's `raster/macos/smoothing.rs` | patch 0010, `ink_weight` | PARITY_VERIFIED | | Ink of the same words against the Rune app's picture: within 0.3 % dark on light, 1.4 to 4 % light on dark; widths within a pixel | Curves are not compared pixel by pixel |
+| MAC-13 | https | `reqwest` with rustls | `tls/tls_shim.c`, Network.framework | TESTED | `dev/tls-check` (16 cases), `--stress` under the address and thread checkers | | See below |
+| MAC-14 | Computers' tokens in the login Keychain | `client/src/keychain.rs` | `client/keychain.blood`, `keychain_mac.c`, service "ZLO Blood" | TESTED | `dev/keychain-check` with a throwaway item | | An ad-hoc signed build is a stranger to the items of the build before it: macOS asks once per item |
+| MAC-15 | Settings folder, words, `open`, Finder | `client/src/os_words.rs`, `app/src/system.rs` | `prefs.blood`, `os_words.blood`, `zlo.app.open` | IMPLEMENTED | `client` tests, `dev/live` writes to the right folder | | Opening and revealing not run: they would come up on the person's screen |
+| MAC-16 | The @ menu's file listing cannot be led out of its folder | `client/src/file_index.rs` | `/.vol/<device>/<inode>` in `file_index.blood` | TESTED | `file_index_tests.blood` | | Volumes without it fall back to comparing paths |
+| MAC-17 | App bundle | `bundle.sh` | `bundle-macos.sh`: "ZLO Blood.app", `com.numoh.desktop.blood`, icon, fonts, ad hoc | TESTED | Built, sealed, run headless from another folder | | Not notarised; `--install` not run |
+| MAC-18 | Dock icon | `bundle.sh` | the bundle's; outside one `assets/icon.png` | IMPLEMENTED | | | Not seen in the Dock |
+| MAC-19 | The garden's shader in Metal | `app/src/mission/orrery/orrery.wgsl` | | BLOCKED | | | Waits for `patches/0003-ui-shader-element.patch` |
+| MAC-20 | Translucent window | `app/src/backdrop.rs` | | UNEXPLORED | | | The preference is kept, the window stays solid |
+| MAC-21 | Input methods, dictation, VoiceOver | Rune | Blood's own (`shell_mac.m`, `a11y_mac.m`) | UNEXPLORED | | | Not tried: they need the person's keyboard |
+| MAC-22 | Voice, SnapShots, native previews, starting the engine | `voice/`, `snapshot/`, `native_view/`, `service.rs` | | UNEXPLORED | | | Not part of this area |
+
+## https
+
+Secure Transport was written first and never compiled. It cannot stay: it ends at TLS 1.2 (asking for 1.3 answers
+-9830, a server that speaks only 1.3 refuses it with -9836) and is deprecated. CFStream uses it underneath.
+Network.framework speaks 1.3 but takes over no open socket. So the socket Blood opened only says where to
+connect; it is hung up and the system connects once more. A connection costs one extra round trip.
+
+Network.framework reads a connection that was cut off as ended. An answer that names its length or comes in
+chunks, as all of the gateway's do, is still seen to be cut short; one that ends with the connection is not.
+`dev/tls-check` has the case and says so.
+
+Certificates are always checked: chain, dates, name, and that the check ran at all; nothing is remembered from
+one connection to the next. The one way to add an authority is a weak function the command-line probe
+overrides (`probe/anchor.c`); the app contains its empty form.
+
+## Not tried in a shown window
+
+The person was at the Mac for most of this work, so nothing was opened on their screen without cause.
+`dev/window-check` opens the bundled app for a few seconds with a home and an engine of its own, and only when
+nobody has touched the Mac for ten minutes.

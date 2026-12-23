@@ -15,6 +15,14 @@ gathers what concerns the whole app.
 - **Spell checking:** none.
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 
+## macOS
+
+- Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
+  methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
+- **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
+- **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
+- The window is never translucent.
+
 ## Deliberate differences from the Rune app
 
 - Only the new interface (see [README.md](README.md)); "Open full thread" widens the right pane.

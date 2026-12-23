@@ -33,7 +33,7 @@ repository root, then the Rust file you are porting, whole.
 |---|---|---|---|
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
-| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
+| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c` or `host_mac.m`. | `ui` |
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
@@ -145,6 +145,12 @@ Fill it; you rarely need to touch a shared file. An area has:
 - Nothing wakes the app on a standing timer. Ask for one wake at the next deadline.
 - Nothing decorative may move a layout: loops are strokes with a `Drift` (`kit/loops.blood`).
 
+- **Systems.** What differs between Linux and macOS goes behind `zlo.host` or an `if std.os.macos()` in one place,
+  never into an area. `s.window.framed` says whether the app draws the window's frame. A new shortcut that the
+  Rune app lists in its View menu gets a line in `app/frame/menubar.blood`: that is both its key and its menu line.
+- **Tokens.** `zlo.client.keychain` needs `zlo.client.keychain.Login`; jobs have it through `zlo.crew.Hands`, a test
+  gives it with `provide { .., zlo.client.keychain.Login }` and uses `Keychain.file(dir)`, never `Keychain.at`.
+
 ### Looking at your work
 
 ```sh
@@ -152,6 +158,11 @@ blood build zlo.main -o build/zlo          # 8 s
 dev/snap memory                            # a picture of scene `memory`, beside the Rune app's
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
 ```
+
+On macOS both work without a window: `dev/snap` compares at two pixels a point with pictures in
+`~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
+`dev/mac-backend start N`. `dev/host-check` proves the window code, `dev/window-check` opens the real window, and only
+when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
 scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pictures can be laid side by
@@ -200,6 +211,14 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
 - `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
   refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
+- A C function with a variable list of arguments (`fcntl`, `open`, `ioctl`, `printf`) must not be declared as an
+  `extern service`: Apple silicon passes those arguments elsewhere, and the call reads rubbish without failing.
+  Wrap it in C (`host/host_common.c`).
+- An `extern service`'s symbols must link on every system: give each system a C file that answers them.
+- A service cannot be provided inside an ordinary function, only at a root (`main`, a test) or carried in `needs`.
+- `if x is .Some(mut y)` does not exist; a field's default must be a constant (`const A: bool = if std.os.macos() ..` is).
+- Blood keeps packages under `XDG_CACHE_HOME` and objects under `BLOOD_CACHE_DIR`; set both to move its cache.
+- Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
