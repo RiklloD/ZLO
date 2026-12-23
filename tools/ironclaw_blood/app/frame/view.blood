@@ -137,7 +137,8 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
 
 priv fn window_buttons(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     if !s.window.framed { return }
-    v.row("buttons", ui.Box { w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
+    // They stay over a picture that fills the window.
+    v.row("buttons", ui.Box { style: v.style(ui.Style { overlay: s.mission.pictures.open is .Some(_) }), w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
         light(s, mut v, "close", "Close", zlo.kit.glyphs.CLOSE, .Close)
         light(s, mut v, "minimise", "Minimise", zlo.kit.glyphs.MINUS, .Minimise)
         light(s, mut v, "maximise", "Maximise", zlo.kit.glyphs.MAXIMIZE, .ToggleMaximise)

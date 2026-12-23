@@ -230,6 +230,8 @@ pub fn draw(mut f: zlo.rich.figure.Figure, shape: Shape, c: zlo.rich.figure.Pt, 
     let (fill, edge, wide) = (look.fill, look.edge, look.width)
     let th = words.len().to_f32() * 18.0
     let (ax, ay) = (c.x, c.y)
+    // The open end of a cylinder: a shade off its side.
+    let lid_ink: zlo.rich.figure.Ink = if fill is .Own { ink: c } { .Own { ink: zlo.kit.tint(c, zlo.kit.WHITE, 0.08) } } else { .Lid }
     let radius: Option<f32> = match shape { .Rect | .Subroutine | .DividedRect | .LinedRect | .WindowPane | .TaggedRect => .Some(3.0), .Round => .Some(10.0), .Stadium => .Some(h * 0.5), .StackedRect => .Some(0.0), .Circle | .DoubleCircle | .CrossedCircle | .SmallCircle => .Some(s.x * 0.5), _ => .None }
     match shape {
         .Text => {}
@@ -282,11 +284,11 @@ pub fn draw(mut f: zlo.rich.figure.Figure, shape: Shape, c: zlo.rich.figure.Pt, 
                     let ry = rim(s.x)
                     let lid: Vec<zlo.rich.figure.Pt> = []
                     arc(mut lid, P(c.x, y0 + ry), s.x * 0.5, ry, 0.0, 360.0 * 39.0 / 40.0, 39)
-                    star(mut f, P(c.x, y0 + ry), lid, .Lid, edge, wide)
+                    star(mut f, P(c.x, y0 + ry), lid, lid_ink, edge, wide)
                     ay += ry * 0.5
                     if shape is .LinedCylinder { let q: Vec<zlo.rich.figure.Pt> = []; arc(mut q, P(c.x, y0 + ry + LINED), s.x * 0.5, ry, 0.0, 180.0, 24); drawn(mut f, q, edge, wide); ay += LINED * 0.5 }
                 }
-                .HCylinder => { let lid: Vec<zlo.rich.figure.Pt> = []; arc(mut lid, P(x1 - 8.0, c.y), 8.0, h * 0.5, 0.0, 360.0 * 39.0 / 40.0, 39); star(mut f, P(x1 - 8.0, c.y), lid, .Lid, edge, wide); ax -= 4.0 }
+                .HCylinder => { let lid: Vec<zlo.rich.figure.Pt> = []; arc(mut lid, P(x1 - 8.0, c.y), 8.0, h * 0.5, 0.0, 360.0 * 39.0 / 40.0, 39); star(mut f, P(x1 - 8.0, c.y), lid, lid_ink, edge, wide); ax -= 4.0 }
                 .DoubleCircle => f.disc(c, s.x * 0.5 - 5.0, fill, edge, wide)
                 .CrossedCircle => { let r = s.x * 0.5 * 0.70710677; f.line(P(c.x - r, c.y - r), P(c.x + r, c.y + r), edge, wide); f.line(P(c.x - r, c.y + r), P(c.x + r, c.y - r), edge, wide) }
                 .DividedRect => { f.rule(P(x0 + 1.0, y0 + 10.0), P(x1 - 1.0, y0 + 10.0), edge); ay += 5.0 }

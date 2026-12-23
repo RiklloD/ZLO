@@ -44,7 +44,7 @@ pub struct Laid {
 pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
 
 /// Room either side of inline code.
-priv const CODE_PAD: f32 = 4.0
+priv const CODE_PAD: f32 = 3.5
 
 /// A chip: the space around its plate, inside it, and its icon.
 priv const CHIP_GAP: f32 = 2.5
@@ -315,15 +315,15 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
         if sp.deco is .Code && f.w > 0.0 {
-            let h = std.f32.ceil(sp.pt * 1.45)
+            let h = std.f32.round(sp.pt * 1.35)
             let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(dx + f.x - CODE_PAD, top + (o.line_h - h) * 0.5, f.w + 2.0 * CODE_PAD, h), fill: code_fill, radius: 5.0
+                at: ui.Rect.new(dx + f.x - CODE_PAD, top + (o.line_h - h) * 0.5, f.w + 2.0 * CODE_PAD, h), fill: code_fill, radius: 4.0
             })
         }
         if sp.deco is .Chip {
             let h = std.f32.round(sp.pt * CHIP_LINE)
             let left = dx + f.x - chip_lead(sp) + CHIP_GAP
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail(sp) - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 5.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail(sp) - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 4.0 })
             if !sp.icon.is_empty() {
                 let d = chip_icon(sp)
                 let _ = v.paint_text(sp.icon, ui.PaintText { at: ui.Rect.new(left + CHIP_PAD, top + (o.line_h - d) * 0.5, d, d), color: sp.ink, font: ui.Font.sized(d, ICONS) })

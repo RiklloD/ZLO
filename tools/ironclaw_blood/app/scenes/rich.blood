@@ -21,7 +21,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "rich-math" | "rich-math-light" => zlo.scenes.chat.answered(mut s, "The formulas.", MATH)
         "chat-viewer" => {
             let _ = zlo.scenes.chat.set(mut s, "chat")
+            // A made-up scene has no crew at work; the picture is the scene's own.
+            s.fixture = false
             zlo.mission.pictures.show(mut s, "screenshot.png", .Svg { text: SHOT, w: 640, h: 400 })
+            s.fixture = true
         }
         "rich-broken" => zlo.scenes.chat.answered(mut s, "What cannot be drawn.", BROKEN)
         _ => return false
