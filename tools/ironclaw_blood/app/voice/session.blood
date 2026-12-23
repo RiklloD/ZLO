@@ -36,6 +36,8 @@ priv struct Spoken { started: u64, seen: bool }
 pub struct Engine {
     /// Voice runs: false until `zlo.voice.start`, and where there is none.
     pub on: bool = false
+    /// The machine has said once what it is allowed to do.
+    begun: bool = false
     pub c: zlo.voice.coordinator.Coordinator = zlo.voice.coordinator.Coordinator.new(zlo.voice.coordinator.Timing {}, 0)
     mic: zlo.voice.mic.Mic = zlo.voice.mic.Mic.new()
     /// The talk-mode message waiting for its reply.

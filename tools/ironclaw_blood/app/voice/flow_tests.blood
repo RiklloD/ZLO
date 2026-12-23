@@ -1,0 +1,695 @@
+/// Voice from the press to the words in the composer, the message sent and the reply spoken, with a scripted
+/// machine where Apple's is on a Mac: it does what is asked of it, and hears and says only what a test tells it to.
+namespace zlo.voice.flow_tests
+
+const ID: str = "t1"
+
+/// The scripted machine, and what was asked of it.
+struct Mac {
+    /// Both permissions are granted already.
+    granted: bool = true
+    /// What the person answers when asked for them.
+    refusal: Option<zlo.voice.engine.Refusal> = .None
+    /// The prompt stays up until `answer`.
+    holds: bool = false
+    session: u64 = 0
+    on: bool = false
+    log: Vec<str> = []
+    spoken: Vec<str> = []
+    speaking: bool = false
+    watched: str = ""
+    looks: u64 = 0
+    down: bool = false
+    presses: u32 = 0
+    raised: u64 = 0
+    urls: Vec<str> = []
+}
+
+/// Does everything asked for since the last time, as the loop does.
+fn Mac.turn(mut m: Mac, mut s: zlo.State) {
+    while !s.acts.is_empty() {
+        for act in move std.mem.take(mut s.acts) {
+            match move act {
+                .Voice(ask) => m.do(move ask, mut s)
+                .Raise { .. } => m.raised += 1
+                .OpenUrl { url } => m.urls.push(url)
+                _ => {}
+            }
+        }
+    }
+    let _ = zlo.voice.session.follow_wave(mut s)
+}
+
+fn Mac.do(mut m: Mac, move ask: zlo.voice.engine.Ask, mut s: zlo.State) {
+    match move ask {
+        .Access => tell(mut s, .Access { granted: m.granted })
+        .Allow => { m.log.push("allow"); if !m.holds { m.answer(mut s) } }
+        .Start { session, config } => {
+            if !m.granted { tell(mut s, .Unauthorized { session }); return }
+            m.session = session
+            m.on = true
+            m.log.push(match config.purpose { .Dictation => "dictate", .Talk => "talk", .BargeIn => "barge in", .Wake => "wake" })
+        }
+        .EndAudio => { m.on = false; m.log.push("end audio") }
+        .Stop => { m.on = false; m.log.push("stop") }
+        .Speak { text, .. } => { m.speaking = true; m.spoken.push(text) }
+        .Hush => m.speaking = false
+        .Speaking => tell(mut s, .Speaks { on: m.speaking })
+        .Watch { key } => { m.watched = key.clone(); tell(mut s, .Watching { local: !key.is_empty(), global: false, looks: !key.is_empty() }) }
+        .Look { .. } => { m.looks += 1; tell(mut s, .Keys { down: m.down, others: false, presses: m.presses }) }
+    }
+}
+
+/// The person answers the permission prompt.
+fn Mac.answer(mut m: Mac, mut s: zlo.State) { m.granted = m.refusal is .None; tell(mut s, .Allowed { refusal: m.refusal.clone() }) }
+
+fn tell(mut s: zlo.State, move msg: zlo.voice.Msg) { zlo.on(mut s, .Voice(move msg)) }
+
+fn Mac.hears(mut m: Mac, mut s: zlo.State, text: str) { tell(mut s, .Said { session: m.session, event: .Partial { text: text.clone() } }); m.turn(mut s) }
+
+/// The recognizer's last word on the utterance.
+fn Mac.ends(mut m: Mac, mut s: zlo.State, text: str) {
+    let session = m.session
+    tell(mut s, .Said { session, event: .Final { text: text.clone() } })
+    tell(mut s, .Said { session, event: .Ended { error: .None, fatal: false } })
+    m.turn(mut s)
+}
+
+/// `ms` pass in steps of a tenth of a second, its timers with them.
+fn Mac.pass(mut m: Mac, mut s: zlo.State, ms: u64) {
+    let left = ms
+    while left > 0 {
+        let step = std.num.min<u64>(left, 100)
+        left -= step
+        zlo.mission.driving.pass(mut s, step)
+        m.turn(mut s)
+    }
+}
+
+fn Mac.press(mut m: Mac, mut s: zlo.State, what: zlo.voice.Press, c: zlo.voice.live.Composer) { tell(mut s, .Press { press: what, composer: c.clone() }); m.turn(mut s) }
+
+/// The push-to-talk key goes down and stays there long enough, or comes up.
+fn Mac.hold(mut m: Mac, mut s: zlo.State) { m.down = true; tell(mut s, .KeyMoved); m.turn(mut s); m.pass(mut s, 300) }
+fn Mac.release(mut m: Mac, mut s: zlo.State) { m.down = false; tell(mut s, .KeyMoved); m.turn(mut s) }
+
+/// The garden with nothing open, on a computer that has a voice.
+fn garden(mut m: Mac, prefs: zlo.voice.prefs.Prefs) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.fixture = false
+    s.mac_parts = true
+    s.prefs.reduce_motion = "off"
+    s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+    zlo.voice.start(mut s, "/c", prefs.clone())
+    m.turn(mut s)
+    s
+}
+
+/// A thread's conversation fills the window, its composer empty.
+fn chat(mut m: Mac, prefs: zlo.voice.prefs.Prefs) -> zlo.State needs { std.sys.Random } {
+    let s = garden(mut m, prefs)
+    zlo.chat.open(mut s, ID)
+    zlo.compose.open(mut s, ID)
+    s.chat.stage = ID.clone()
+    s.chat.talks[0].stage([], false, s.wall_ms)
+    s
+}
+
+fn quiet() -> zlo.voice.prefs.Prefs { zlo.voice.prefs.Prefs {} }
+fn here() -> zlo.voice.live.Composer { .Chat { thread: ID } }
+fn edit(s: zlo.State) -> zlo.kit.Editor { s.compose.boxes[0].edit.clone() }
+/// The composer as it reads, what is still being heard in brackets.
+fn reads(s: zlo.State) -> str { let e = edit(s); if e.composing.is_empty() { e.text } else { "${e.text}[${e.composing}]" } }
+fn mode(s: zlo.State) -> zlo.voice.coordinator.Mode { s.voice.engine.c.mode }
+fn notice(s: zlo.State) -> str { if s.voice.notice is .Some(n) { n.text.clone() } else { "" } }
+fn said(text: str) -> zlo.client.transcript.Row { .Assistant { key: "a-$text", text: text.clone(), streaming: false } }
+fn asked(text: str) -> zlo.client.transcript.Row { .User { key: "u-$text", text: text.clone(), pending: false, attachments: [], steer: .None, scheduled: .None } }
+
+/// The gateway's answer to the only message on its way.
+fn land(mut s: zlo.State, json: str) {
+    let sub = s.compose.flying[0].sub.clone()
+    let failed = zlo.client.Failure { kind: .Api, message: json.clone(), status: 500u16 }
+    let got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = if json.starts_with("{") { try { .Ok(std.json.decode<zlo.client.wire.SubmitAck>(json)?) } catch { std.json.Bad { .. } => .Err(failed) } } else { .Err(failed) }
+    zlo.compose.send.on(mut s, .Landed { sub, answer: got })
+}
+
+// ── dictation ────────────────────────────────────────────────────────────
+
+test "the mic types what it hears and a second press keeps it" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        m.press(mut s, .Mic, here())
+        assert m.log == ["dictate"] && zlo.voice.status(s) is .Dictating
+        m.hears(mut s, "use")
+        assert reads(s) == "[use]"
+        m.hears(mut s, "use the smaller")
+        m.hears(mut s, "use the smaller picture")
+        assert reads(s) == "use the smaller[ picture]"
+        m.press(mut s, .Mic, here())
+        assert m.log == ["dictate", "end audio"]
+        m.ends(mut s, "use the smaller picture please")
+        assert reads(s) == "use the smaller picture please"
+        assert mode(s) is .Idle && !m.on && s.compose.flying.is_empty()
+    }
+}
+
+test "utterances space off what is there once" {
+    provide { std.sys.Random.Fixed } {
+        for (before, after) in [("Hello", "Hello there you go"), ("Hello ", "Hello there you go"), ("", "there you go")] {
+            let m = Mac {}
+            let s = chat(mut m, quiet())
+            zlo.compose.set_draft(mut s, ID, before)
+            m.press(mut s, .Mic, here())
+            for heard in ["there", "there you", "there you go"] { m.hears(mut s, heard) }
+            m.press(mut s, .Mic, here())
+            m.ends(mut s, "there you go")
+            assert reads(s) == after
+        }
+    }
+}
+
+test "a tail the field dropped with the keyboard is typed once" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        zlo.compose.set_draft(mut s, ID, "Hi")
+        m.press(mut s, .Mic, here())
+        m.hears(mut s, "hello")
+        assert reads(s) == "Hi[ hello]"
+        // The window goes to the back: the field lets go of what is being composed.
+        s.compose.boxes[0].edit.composing = ""
+        m.press(mut s, .Mic, here())
+        m.ends(mut s, "hello")
+        assert reads(s) == "Hi hello"
+    }
+}
+
+test "escape ends dictation first and keeps the words" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        m.press(mut s, .Mic, here())
+        m.hears(mut s, "never mind")
+        assert zlo.voice.leave(mut s, here())
+        m.turn(mut s)
+        assert !m.on && mode(s) is .Idle && reads(s) == "never mind"
+        assert !zlo.voice.leave(mut s, here())
+    }
+}
+
+/// The Rust test of the same name: a mic that is on already for the wake word belongs to no composer.
+test "a click from wake listening aims at the clicked composer" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, zlo.voice.prefs.Prefs { wake_enabled: true })
+        assert m.log == ["wake"] && zlo.voice.status(s) is .Waiting
+        m.press(mut s, .Mic, here())
+        assert zlo.voice.targets(s, here()) && mode(s) is .Dictating(_)
+        m.hears(mut s, "hello there")
+        m.hears(mut s, "hello there you")
+        assert reads(s).starts_with("hello")
+    }
+}
+
+// ── the push-to-talk key ─────────────────────────────────────────────────
+
+test "holding the key dictates into the thread in front and typing cancels" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        assert m.watched == "right_alt" && m.looks == 0
+        m.hold(mut s)
+        assert m.log == ["dictate"] && zlo.voice.targets(s, here())
+        m.hears(mut s, "one")
+        m.release(mut s)
+        m.ends(mut s, "one")
+        assert reads(s) == "one"
+        // Released, nobody looks at the keyboard any more.
+        let looks = m.looks
+        m.pass(mut s, 2_000)
+        assert m.looks == looks
+        // Alt and a letter: a shortcut, not a take.
+        m.hold(mut s)
+        m.hears(mut s, "two")
+        m.presses += 1
+        m.pass(mut s, 100)
+        assert !m.on && reads(s) == "one"
+    }
+}
+
+test "releasing sends when the person wants that" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, zlo.voice.prefs.Prefs { auto_send: true })
+        m.hold(mut s)
+        m.hears(mut s, "ship it")
+        m.release(mut s)
+        m.ends(mut s, "ship it")
+        assert reads(s) == "" && s.compose.flying.len() == 1 && s.compose.flying[0].text == "ship it"
+        // Not talk mode: nobody waits for the answer.
+        assert s.compose.flying[0].claim is .None
+    }
+}
+
+test "from another app the key brings up the writing line" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, quiet())
+        s.page = .Usage
+        s.window.active = false
+        zlo.voice.window_turned(mut s)
+        m.hold(mut s)
+        assert m.raised == 1 && s.page is .Mission && s.mission.bar.input.focused
+        assert zlo.voice.busy_in(s, .Line) && zlo.mission.nova.now(s) is .Listening
+        m.hears(mut s, "how is the garden")
+        m.release(mut s)
+        m.ends(mut s, "how is the garden")
+        assert s.mission.bar.input.text == "how is the garden"
+        // The line goes, and voice with it.
+        m.hold(mut s)
+        zlo.mission.bar.dismiss(mut s)
+        m.turn(mut s)
+        assert !m.on && !s.mission.bar.input.focused
+    }
+}
+
+test "which composer the words go to" {
+    let chat = zlo.voice.live.Composer.Chat { thread: "t" }
+    let front: Option<zlo.voice.live.Composer> = .Some(chat.clone())
+    // The open line has the keys, whatever is behind it.
+    assert zlo.voice.session.pick(true, true, front, true) == .Composer(.Line)
+    assert zlo.voice.session.pick(true, false, .None, false) == .Composer(.Line)
+    // Then the thread in front, while the window is.
+    assert zlo.voice.session.pick(false, true, front, true) == .Composer(chat)
+    assert zlo.voice.session.pick(false, false, front, true) == .OpenLine
+    // A press of the key opens the line; a mic that starts by itself does not.
+    assert zlo.voice.session.pick(false, true, .None, true) == .OpenLine
+    assert zlo.voice.session.pick(false, false, front, false) == .Nothing
+}
+
+test "a key changed in settings is watched and off is not" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        m.hold(mut s)
+        assert m.on
+        // The old key is let go of, and the take on it with it.
+        tell(mut s, .Set(.Key(1)))
+        m.turn(mut s)
+        assert !m.on && m.watched == zlo.voice.ptt.KEYS[1].0
+        tell(mut s, .Set(.Hotkey(false)))
+        m.down = false
+        m.turn(mut s)
+        assert m.watched == ""
+        let looks = m.looks
+        tell(mut s, .KeyMoved)
+        m.pass(mut s, 1_000)
+        assert m.looks == looks
+    }
+}
+
+// ── permissions ──────────────────────────────────────────────────────────
+
+test "the first press asks and opens the mic on a yes" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac { granted: false, holds: true }
+        let s = chat(mut m, quiet())
+        assert !s.voice.authorized
+        m.press(mut s, .Mic, here())
+        assert m.log == ["allow"] && !m.on
+        m.answer(mut s)
+        m.turn(mut s)
+        assert m.on && m.log == ["allow", "dictate"] && s.voice.authorized
+    }
+}
+
+test "a press taken back while the prompt is up opens nothing" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac { granted: false, holds: true }
+        let s = chat(mut m, quiet())
+        m.press(mut s, .Mic, here())
+        zlo.voice.exit(mut s)
+        m.turn(mut s)
+        m.answer(mut s)
+        m.turn(mut s)
+        assert !m.on && !m.log.contains("dictate") && s.voice.authorized
+    }
+}
+
+test "a no says why and where to change it" {
+    provide { std.sys.Random.Fixed } {
+        let no = zlo.voice.engine.Refusal { message: "ZLO has no Microphone access.", pane: .Some(.Microphone) }
+        let m = Mac { granted: false, refusal: .Some(no) }
+        let s = chat(mut m, quiet())
+        m.press(mut s, .Mic, here())
+        assert mode(s) is .Idle && !m.on && notice(s) == "ZLO has no Microphone access."
+        // From the Voice page the pane opens at once.
+        tell(mut s, .AskAccess)
+        m.turn(mut s)
+        assert m.urls == [zlo.voice.engine.Pane.Microphone.url()]
+        m.press(mut s, .DismissNotice, here())
+        assert s.voice.notice is .None
+    }
+}
+
+test "access taken back since is asked for again" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        assert s.voice.authorized
+        m.granted = false
+        m.press(mut s, .Mic, here())
+        assert m.log == ["stop", "allow", "dictate"] && m.on
+    }
+}
+
+test "without an engine every control answers and nothing stays on" {
+    provide { std.sys.Random.Fixed } {
+        let none = zlo.voice.engine.Refusal { message: zlo.voice.engine.NO_ENGINE.clone() }
+        for what in [zlo.voice.Press.Mic, zlo.voice.Press.Talk] {
+            let m = Mac { granted: false, refusal: .Some(none.clone()) }
+            let s = chat(mut m, quiet())
+            m.press(mut s, what, here())
+            assert mode(s) is .Idle && notice(s) == "Voice needs macOS."
+            assert !s.waits_for(zlo.voice.session.TICK)
+        }
+    }
+}
+
+test "a computer without a voice offers none" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        s.fixture = false
+        zlo.voice.start(mut s, "/c", quiet())
+        assert !zlo.voice.offered(s) && !s.voice.engine.on && s.acts.is_empty()
+        // Nothing reaches it by another way.
+        zlo.voice.press(mut s, .Mic, .Line)
+        zlo.voice.window_turned(mut s)
+        zlo.voice.run_ended(mut s, ID, .Some("r"), true)
+        assert s.acts.is_empty() && zlo.voice.status(s) is .Off
+    }
+}
+
+// ── talk mode ────────────────────────────────────────────────────────────
+
+const STARTED: str = "{\"outcome\":\"submitted\",\"thread_id\":\"t1\",\"run_id\":\"r1\"}"
+
+/// Talk mode up to "ship it" sent.
+fn talked(mut m: Mac, mut s: zlo.State) {
+    m.press(mut s, .Talk, here())
+    m.hears(mut s, "ship it")
+    m.pass(mut s, 2_500)
+}
+
+test "talk mode sends after the pause speaks the answer and listens again" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        talked(mut m, mut s)
+        assert zlo.voice.status(s) is .Thinking && zlo.voice.talk_mode(s)
+        assert s.compose.flying.len() == 1 && s.compose.flying[0].text == "ship it" && s.compose.flying[0].claim is .Some(_)
+        land(mut s, STARTED)
+        // Somebody else's run in the same thread is not the answer.
+        zlo.voice.run_ended(mut s, ID, .Some("r0"), true)
+        assert zlo.voice.status(s) is .Thinking && m.spoken.is_empty()
+        s.chat.talks[0].stage([asked("ship it"), said("It is **out**.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, ID, .Some("r1"), true)
+        m.turn(mut s)
+        assert m.spoken == ["It is out."]
+        assert zlo.voice.status(s) is .Speaking
+        m.pass(mut s, 1_000)
+        m.speaking = false
+        m.pass(mut s, 1_000)
+        assert zlo.voice.status(s) is .Listening && m.on
+        m.press(mut s, .Exit { speaking: false }, here())
+        assert mode(s) is .Idle && !m.on
+    }
+}
+
+test "a send that fails ends talk mode and says so" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        talked(mut m, mut s)
+        land(mut s, "The engine is busy.")
+        m.turn(mut s)
+        assert mode(s) is .Idle && notice(s).contains("The engine is busy.")
+        // The words are back.
+        assert reads(s) == "ship it"
+    }
+}
+
+test "a slash command said in talk mode is no message" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        m.press(mut s, .Talk, here())
+        s.compose.boxes[0].edit.set("/goal clear")
+        m.hears(mut s, " ")
+        m.hears(mut s, "now")
+        m.pass(mut s, 2_500)
+        assert notice(s).contains("That ran as a command, not a message.")
+        assert mode(s) is .Idle && s.compose.flying.is_empty()
+    }
+}
+
+test "a claim is taken once and by its own composer" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        let sub = s.voice.engine.turn.submit()
+        s.voice.engine.submitting = .Some((here(), sub))
+        assert zlo.voice.take_submission(mut s, .Line) is .None
+        assert zlo.voice.take_submission(mut s, .Chat { thread: "t2" }) is .None
+        assert zlo.voice.take_submission(mut s, here()) is .Some(_)
+        assert zlo.voice.take_submission(mut s, here()) is .None
+        // An Enter of the person's own claims nothing.
+        zlo.compose.set_draft(mut s, ID, "by hand")
+        zlo.compose.send.send(mut s, ID, false)
+        assert s.compose.flying[0].claim is .None
+    }
+}
+
+test "a message queued behind a run is answered by the run after it" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        s.chat.talks[0].staged_run = true
+        s.prefs.follow_ups = .Known(.Queue)
+        talked(mut m, mut s)
+        assert s.compose.flying.len() == 1 && s.compose.flying[0].busy == .Some("run-2")
+        zlo.compose.send.on(mut s, .Queued { sub: s.compose.flying[0].sub.clone(), answer: .Ok(zlo.client.orchestration.QueueDoc {}) })
+        assert zlo.voice.status(s) is .Thinking
+        s.chat.talks[0].stage([asked("before"), said("Old news.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, ID, .Some("run-2"), true)
+        m.turn(mut s)
+        assert m.spoken.is_empty()
+        s.chat.talks[0].stage([asked("ship it"), said("Done.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, ID, .Some("run-3"), true)
+        m.turn(mut s)
+        assert m.spoken == ["Done."]
+    }
+}
+
+test "in the garden talk mode is the conversation with Nova" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, quiet())
+        s.mission.store.map.nova_thread_id = .Some("nova")
+        m.press(mut s, .Talk, .Line)
+        assert zlo.mission.talk.showing(s) && zlo.voice.busy_in(s, .Line)
+        m.hears(mut s, "how is the garden")
+        m.pass(mut s, 2_500)
+        assert zlo.voice.status(s) is .Thinking
+        assert s.compose.flying.len() == 1 && s.compose.flying[0].thread == "nova" && s.compose.flying[0].claim is .Some(_)
+        land(mut s, "{\"outcome\":\"submitted\",\"thread_id\":\"nova\",\"run_id\":\"n1\"}")
+        let i = zlo.chat.find(s, "nova") ?? 0
+        s.chat.talks[i].stage([asked("how is the garden"), said("It rests.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, "nova", .Some("n1"), true)
+        m.turn(mut s)
+        assert m.spoken == ["It rests."]
+        m.pass(mut s, 600)
+        m.speaking = false
+        m.pass(mut s, 1_000)
+        // It listens on the same line.
+        assert zlo.voice.status(s) is .Listening && zlo.voice.targets(s, .Line)
+        m.hears(mut s, "and the desk")
+        assert s.mission.bar.input.composing.contains("and the desk")
+    }
+}
+
+test "Nova out of reach ends talk mode" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, quiet())
+        s.mission.store.map.nova_thread_id = .None
+        m.press(mut s, .Talk, .Line)
+        m.hears(mut s, "hello")
+        m.pass(mut s, 2_500)
+        assert zlo.voice.status(s) is .Thinking
+        zlo.mission.talk.unreachable(mut s, "ZLO's engine is not answering.")
+        m.turn(mut s)
+        assert mode(s) is .Idle && notice(s).contains("ZLO's engine is not answering.")
+    }
+}
+
+// ── the sheet's own field ────────────────────────────────────────────────
+
+test "words go to the field under the sheet and follow when it is widened" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = zlo.mission.driving.garden(zlo.scenes.pane.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-sheet-result")
+        let .Some(id) = zlo.mission.sheet.thread(s) else { assert false; return }
+        s.fixture = false
+        s.mac_parts = true
+        zlo.voice.start(mut s, "/c", quiet())
+        m.turn(mut s)
+        if !zlo.mission.sheet.hears(s) { assert false; return }
+        s.mission.sheet.reply.set("")
+        m.press(mut s, .Mic, .Chat { thread: id.clone() })
+        m.hears(mut s, "use the")
+        m.hears(mut s, "use the smaller")
+        assert s.mission.sheet.reply.text.starts_with("use") && !s.mission.sheet.reply.composing.is_empty()
+        zlo.mission.sheet.escape(mut s)
+        m.turn(mut s)
+        assert !m.on && s.mission.sheet.reply.text == "use the smaller"
+        assert s.mission.sheet.reply.focused
+        zlo.mission.sheet.escape(mut s)
+        assert !s.mission.sheet.reply.focused
+    }
+}
+
+// ── replies read aloud ───────────────────────────────────────────────────
+
+test "replies are read where the person chose it" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        s.chat.talks[0].stage([asked("so?"), said("First."), said("Yes.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, ID, .Some("r"), true)
+        m.turn(mut s)
+        assert m.spoken.is_empty()
+        // The menu of the mic: this thread only.
+        let menu = zlo.voice.Menu.Mic { composer: here() }
+        assert zlo.voice.items(s, menu)[1].label == "Read replies aloud in this thread"
+        zlo.voice.picked(mut s, menu, 1)
+        m.turn(mut s)
+        assert zlo.voice.items(s, menu)[1].label == "Stop reading replies in this thread"
+        zlo.voice.run_ended(mut s, ID, .Some("r"), true)
+        m.turn(mut s)
+        assert m.spoken == ["Yes."] && zlo.voice.status(s) is .Speaking
+        // Escape hushes it; a run that failed is not read.
+        assert zlo.voice.hush(mut s)
+        m.turn(mut s)
+        assert !m.speaking && !zlo.voice.hush(mut s)
+        zlo.voice.run_ended(mut s, ID, .Some("r"), false)
+        m.turn(mut s)
+        assert m.spoken.len() == 1
+        // Chosen for every chat, the thread's own no stays a no.
+        zlo.voice.picked(mut s, menu, 1)
+        assert s.voice.prefs.read_aloud_threads.is_empty()
+        tell(mut s, .Set(.ReadAloud(true)))
+        zlo.voice.picked(mut s, menu, 1)
+        assert s.voice.prefs.read_aloud_threads.lookup(ID) == .Some(false)
+    }
+}
+
+test "a voice that never starts is over after a moment" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, zlo.voice.prefs.Prefs { read_aloud: true })
+        s.chat.talks[0].stage([asked("so?"), said("Yes.")], false, s.wall_ms)
+        zlo.voice.run_ended(mut s, ID, .Some("r"), true)
+        m.turn(mut s)
+        m.speaking = false
+        m.pass(mut s, 1_500)
+        assert zlo.voice.status(s) is .Speaking
+        m.pass(mut s, 1_500)
+        assert zlo.voice.status(s) is .Off
+        // One that could not be spoken says why.
+        zlo.voice.run_ended(mut s, ID, .Some("r"), true)
+        m.turn(mut s)
+        tell(mut s, .Mute { why: "The speech synthesizer did not start." })
+        assert notice(s) == "Could not speak the reply: The speech synthesizer did not start." && zlo.voice.status(s) is .Off
+    }
+}
+
+test "the last reply is the last words after the question" {
+    let rows: Vec<zlo.client.transcript.Row> = [asked("a"), said("old"), asked("b"), said("first"), said("last")]
+    assert zlo.voice.last_reply(rows) == "last"
+    assert zlo.voice.last_reply([asked("a"), said("old"), asked("b")]) == ""
+    assert zlo.voice.last_reply([asked("a"), said("kept"), said("  ")]) == "kept"
+}
+
+// ── the wake word ────────────────────────────────────────────────────────
+
+test "the wake phrase opens the line and sends what follows" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, zlo.voice.prefs.Prefs { wake_enabled: true })
+        s.mission.store.map.nova_thread_id = .Some("nova")
+        assert m.log == ["wake"]
+        m.hears(mut s, "it rained all night")
+        assert mode(s) is .WakeListening && !s.mission.bar.input.focused
+        m.hears(mut s, "hey zlo")
+        assert mode(s) is .WakeArmed && s.mission.bar.input.focused
+        m.hears(mut s, "hey zlo how is the garden")
+        assert mode(s) is .WakeCapture
+        m.hears(mut s, "hey zlo how is the garden today")
+        m.pass(mut s, 2_500)
+        assert s.compose.flying.len() == 1 && s.compose.flying[0].text == "how is the garden today"
+        // Not talk mode: it goes back to listening for the phrase.
+        assert s.compose.flying[0].claim is .None
+        m.pass(mut s, 500)
+        assert mode(s) is .WakeListening
+        tell(mut s, .Set(.Wake(false)))
+        m.turn(mut s)
+        assert !m.on && mode(s) is .Idle
+    }
+}
+
+test "a phrase too short to tell is not listened for" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, zlo.voice.prefs.Prefs { wake_enabled: true, wake_phrase: "a" })
+        assert m.log.is_empty() && mode(s) is .Idle
+        tell(mut s, .Phrase { text: "  Computer please " })
+        tell(mut s, .SavePhrase)
+        m.turn(mut s)
+        assert s.voice.prefs.wake_phrase == "Computer please" && m.log == ["wake"]
+    }
+}
+
+// ── the preferences' file ────────────────────────────────────────────────
+
+/// The save that waits for a worker.
+fn waiting(s: zlo.State) -> Option<Map<str, zlo.client.Json>> {
+    for t in s.jobs { if t.job is .Voice(.Save { path, changes, .. }) && path == "/c/voice.json" { return .Some(changes.clone()) } }
+    .None
+}
+
+test "one save at a time and only what changed" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, quiet())
+        assert waiting(s) is .None
+        tell(mut s, .Set(.AutoSend(true)))
+        let .Some(first) = waiting(s) else { assert false; return }
+        assert first.len() == 1 && first.contains("auto_send")
+        s.jobs.clear()
+        // While it is written another change waits.
+        tell(mut s, .Set(.Pause(2)))
+        assert waiting(s) is .None && s.voice.prefs.silence_ms == 3_000
+        let full = zlo.voice.prefs.Prefs { auto_send: true }.keys()
+        tell(mut s, .Saved { ok: true, full })
+        let .Some(second) = waiting(s) else { assert false; return }
+        assert second.len() == 1 && second.contains("silence_ms")
+        s.jobs.clear()
+        // One that failed is tried again.
+        tell(mut s, .Saved { ok: false, full: Map.new() })
+        assert waiting(s) is .None
+        m.pass(mut s, 2_100)
+        assert waiting(s) is .Some(_)
+    }
+}

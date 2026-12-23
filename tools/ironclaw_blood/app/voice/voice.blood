@@ -104,10 +104,10 @@ pub fn start(mut s: zlo.State, dir: str, move prefs: zlo.voice.prefs.Prefs) {
     if s.fixture || !s.has_mac_parts() || s.voice.engine.on { return }
     s.voice.engine.on = true
     s.voice.engine.c = zlo.voice.coordinator.Coordinator.new(s.voice.prefs.timing(), zlo.voice.session.now(s))
+    // The wake word waits for the answer: listening before it is known would ask for what is granted already.
     s.acts.push(.Voice(.Access))
     zlo.voice.session.arm_hotkey(mut s)
     zlo.voice.session.send(mut s, .SetAutoSend(s.voice.prefs.auto_send))
-    if s.voice.prefs.wake_on() { zlo.voice.session.send(mut s, .SetWake(true)) }
 }
 
 /// The preferences changed from `old`: they are saved, and what changed is armed again.
@@ -348,7 +348,13 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Tick => zlo.voice.session.send(mut s, .Tick)
         .SpeechDue => zlo.voice.session.speech_due(mut s)
         .WaveDue => zlo.voice.session.sample(mut s)
-        .Access { granted } => s.voice.authorized = granted
+        .Access { granted } => {
+            s.voice.authorized = granted
+            if !s.voice.engine.begun {
+                s.voice.engine.begun = true
+                if s.voice.prefs.wake_on() { zlo.voice.session.send(mut s, .SetWake(true)) }
+            }
+        }
         .Allowed { refusal } => zlo.voice.session.allowed(mut s, refusal)
         .Unauthorized { session } => zlo.voice.session.unauthorized(mut s, session)
         .Unopened { session, refusal } => zlo.voice.session.unopened(mut s, session, refusal)

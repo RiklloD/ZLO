@@ -8,6 +8,8 @@ namespace zlo.voice.controls
 pub const PILL_H: f32 = 26.0
 /// The waveform's bars: 1.5 points wide, 1 apart, 2 to 12 tall.
 priv const BAR_W: f32 = 1.5
+/// A stroke's soft edge adds to it.
+priv const BAR_INK: f32 = 1.2
 priv const BAR_GAP: f32 = 1.0
 priv const BAR_MIN: f32 = 2.0
 const BAR_MAX: f32 = 12.0
@@ -105,7 +107,7 @@ priv fn words(l: zlo.kit.Look) -> zlo.kit.Type { zlo.kit.Type { scales: false, .
 
 fn label_of(now: zlo.voice.Status) -> str { match now { .Dictating | .Listening => "Listening", .Thinking => "Thinking…", .Speaking => "Speaking", .Waiting | .Off => "" } }
 
-priv fn label_width(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status) -> f32 { std.f32.ceil(v.measure_text(label_of(now), s.l.font(words(s.l)))) + 1.0 }
+priv fn label_width(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status) -> f32 { std.f32.ceil(v.measure_text(label_of(now), s.l.font(words(s.l)))) }
 priv fn wave_width() -> f32 { zlo.voice.level.BARS.to_f32() * (BAR_W + BAR_GAP) - BAR_GAP }
 
 /// The room around the pill's words: its ends, the bars, the cross and what is between them.
@@ -123,16 +125,18 @@ priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, c: zl
     // The words change in place, and the pill's width follows them on a spring.
     let want = label_width(s, mut v, now)
     let w = if s.l.reduced { want } else { v.spring("voice-pill-words", want, s.l.roll()) }
-    v.row("voice-pill", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 5.0 } }) { mut v =>
+    v.row("voice-pill", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, pad: ui.Insets { left: 10.0, right: 7.5 } }) { mut v =>
         wave(s, mut v, now, ink)
+        zlo.kit.gap_w(mut v, "g1", 6.0)
         v.row("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fixed { pt: w }, h: .Hug }) { mut v =>
             v.row("w-${label_of(now)}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", label_of(now), words(s.l)) }
         }
+        zlo.kit.gap_w(mut v, "g2", 3.5)
         cross(s, mut v, "voice-exit", if speaking { "Stop speaking" } else { "Stop voice" }, if speaking { zlo.kit.glyphs.SQUARE } else { zlo.kit.glyphs.CLOSE }, msg(.Exit { speaking }, c), on)
     }
 }
 
-/// A glyph of 11 points in a pill, with the pill's whole end to press.
+/// A glyph of 11 points in a pill, in the middle of 20 to press: that is 4.5 on either side of it.
 priv fn cross(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str, move send: zlo.Msg, on: ui.Color) {
     let p = s.l.p
     let under = p.hover.on(on)
@@ -166,7 +170,7 @@ priv fn wave(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, ink: 
                 .Speaking => if still { .Still } else { .Breathe { period_ns: 1_000_000_000, low: 0.35, phase_ns: i * 120_000_000 } }
                 _ => .Still
             }
-            c.line(ui.canvas.Pt { x, y: BAR_MAX * 0.5 - half }, ui.canvas.Pt { x, y: BAR_MAX * 0.5 + half }, ui.canvas.StrokeStyle { width: BAR_W, ink, caps: ui.CAP_ROUND, drift })
+            c.line(ui.canvas.Pt { x, y: BAR_MAX * 0.5 - half }, ui.canvas.Pt { x, y: BAR_MAX * 0.5 + half }, ui.canvas.StrokeStyle { width: BAR_INK, ink, caps: ui.CAP_ROUND, drift })
         }
     }
     v.decorative()
@@ -177,18 +181,20 @@ priv fn notice(s: zlo.State, mut v: ui.View<zlo.Msg>, n: zlo.voice.Notice, c: zl
     let p = s.l.p
     let t = words(s.l)
     let open = if n.pane is .Some(_) { std.f32.ceil(v.measure_text("Open Settings", s.l.font(t))) + 1.0 } else { 0.0 }
-    let rest = 10.0 + 5.0 + 6.0 + 20.0 + if open > 0.0 { open + 6.0 } else { 0.0 }
+    let rest = 10.0 + 1.5 + 20.0 + 5.5 + if open > 0.0 { open + 6.0 } else { 0.0 }
     let want = std.f32.ceil(v.measure_text(n.text, s.l.font(t))) + 1.0
     let w = std.num.max<f32>(std.num.min<f32>(want, std.num.min<f32>(room, 280.0) - rest), 24.0)
-    v.row("voice-notice", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 5.0 } }) { mut v =>
+    v.row("voice-notice", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, pad: ui.Insets { left: 10.0, right: 5.5 } }) { mut v =>
         v.row("words", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
             zlo.kit.line_fill(mut v, s.l, "t", n.text, t.tint(p.warning))
             zlo.kit.tip(mut v, n.text)
         }
         if n.pane is .Some(pane) {
             let clear = ui.Color.clear()
+            zlo.kit.gap_w(mut v, "g1", 6.0)
             v.button_box("voice-notice-open", "Open Settings", .Fixed { pt: open }, .Fixed { pt: s.l.line_h(t) }, v.style(ui.Style { font: s.l.font(t), color: .Some(p.accent), hover_color: .Some(p.text), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero() }), .Voice(.OpenPane { pane }))
         }
+        zlo.kit.gap_w(mut v, "g2", 1.5)
         cross(s, mut v, "voice-notice-close", "Dismiss", zlo.kit.glyphs.CLOSE, msg(.DismissNotice, c), on)
     }
 }
