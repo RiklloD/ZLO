@@ -35,6 +35,21 @@ cd tools/ironclaw_blood
 
 With data of its own, away from the real profile: `ZLO_HOME=/some/empty/folder build/zlo`.
 
+On a Mac `bundle-macos.sh` puts an engine into the app: the one of the ZLO that is installed there, or `ZLO_BACKEND=/path/to/zlo`.
+The bundle made on 2026-12-23 therefore holds the engine of 2026-12-22, older than the reference. The app works with it, but
+what the engine learned since is not in it: the days ahead, words that hold for an area, questions that outlive the
+engine. Bring the engine up to `7c5f9287b` first, then build the bundle again. On Linux the app brings no engine and
+uses the installed one; the same holds there.
+
+## Last checks, 2026-12-23
+
+| | Linux | macOS |
+|---|---|---|
+| `./check.sh`, whole | exit 0: client 430, app 962, kit 35, speech 6, TLS cases, TLS stress, lint | exit 0, the same numbers, with the keychain and window code |
+| Pictures against the Rune app | 284 of 284, mean 0.047 | 284 of 285, mean 0.048 |
+| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings | engine 15 of 15, first day 10 of 10, on the engine of 2026-12-22 |
+| Installing | installed, started and removed in a throwaway home | bundle built and its signature (ad hoc) verified; in neither Applications folder |
+
 ## What a person has to look at
 
 1. On a Mac: [mac-by-hand.md](mac-by-hand.md), ten minutes. Microphone, folder panel, notifications, a SnapShot, the

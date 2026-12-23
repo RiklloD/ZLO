@@ -176,7 +176,7 @@ def stress():
         for kind in ("address,undefined", "thread"):
             out = d / kind.split(",")[0]
             mac = [ROOT / "probe/anchor.c", "-framework", "Network", "-framework", "Security", "-framework", "CoreFoundation"]
-            builds[out] = subprocess.Popen(["clang", "-g", "-O1", f"-fsanitize={kind}", ROOT / "tls/tls_shim.c", ROOT / "dev/tls_stress.c",
+            builds[out] = subprocess.Popen(["clang", "-g", "-O1", f"-fsanitize={kind}", "-fno-sanitize-recover=undefined", ROOT / "tls/tls_shim.c", ROOT / "dev/tls_stress.c",
                                             "-o", out, *(mac if MAC else ["-lpthread"])])
         if any(b.wait() for b in builds.values()):
             sys.exit("the shim does not compile")
