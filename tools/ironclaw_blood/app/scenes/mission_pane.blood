@@ -311,7 +311,7 @@ fn no_account(mut s: zlo.State) {
     all.push(asked("What is waiting on me right now?"))
     talking(mut s, zlo.scenes.data.day(), all, false)
     if zlo.chat.find(s, NOVA) is .Some(i) {
-        status(mut s, i, "run-2", "failed", ",\"failure\":{\"category\":\"model_not_configured\",\"summary\":\"This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.\"}")
+        status(mut s, i, "run-2", "failed", ",\"failure_category\":\"model_not_configured\",\"failure_summary\":\"This thread has no model yet. Pick one, or set one for the profile, and try again. If there is none to pick, add a provider in Settings.\"")
         zlo.chat.refold(mut s, i)
     }
 }

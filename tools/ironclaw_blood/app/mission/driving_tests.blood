@@ -34,13 +34,17 @@ pub fn pass(mut s: zlo.State, ms: u64) {
     for m in move due { zlo.on(mut s, move m) }
     let _ = zlo.mission.poll(mut s)
     // A made-up garden has no clock of its own.
-    let _ = zlo.mission.asking.poll(mut s)
     let _ = zlo.mission.rest.poll(mut s)
     let _ = zlo.mission.talk.read(mut s)
 }
 
 /// Everything that moves arrives.
-pub fn land(mut s: zlo.State) { s.mission.rig.still(); pass(mut s, 3_000) }
+pub fn land(mut s: zlo.State) {
+    s.mission.rig.still()
+    // The answered question has stood its moment.
+    if s.mission.asking.held is .Some(_) { zlo.mission.on(mut s, .Asking(.Settle)) }
+    pass(mut s, 3_000)
+}
 
 pub fn key(mut s: zlo.State, k: ui.KeyIn) {
     if !zlo.mission.input.field(mut s, k) { let _ = zlo.mission.input.key(mut s, k, ui.Mods {}) }

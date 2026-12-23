@@ -44,9 +44,6 @@ pub enum Msg {
     Doc(zlo.kit.DocSay)
 }
 
-/// The menus it opens: none.
-@derive(Eq, Show) pub enum Menu { None }
-
 pub enum Job { Read { thread: str, file: zlo.client.mission.MadeFile, path: str } }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
@@ -65,23 +62,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Err(why) => .Failed(why.clone())
     }
     let _ = zlo.crew.tell(msgs, wake, .Mission(.Reader(.Read { thread, file, page })))
-}
-
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
-}
-
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
 }
 
 /// Something is being read.

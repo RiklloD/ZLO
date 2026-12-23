@@ -14,41 +14,6 @@ priv const TO_H: f32 = 22.0
 /// The key that sends, as it is written on the keyboard.
 fn enter() -> str { if std.os.target() is .MacOs { "return" } else { "enter" } }
 
-pub struct Part {}
-pub enum Msg { None }
-pub enum Job { None }
-
-/// The menus it opens: none.
-@derive(Eq, Show) pub enum Menu { None }
-
-pub fn on(mut s: zlo.State, move m: Msg) {
-    let _ = s.page
-    match move m { .None => {} }
-}
-
-/// On a worker; this part has nothing that takes time.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
-}
-
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
-}
 
 priv fn msg(move m: zlo.mission.bar.Msg) -> zlo.Msg { .Mission(.Bar(move m)) }
 

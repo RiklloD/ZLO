@@ -46,11 +46,6 @@ pub enum Msg {
     Doc(zlo.kit.DocSay)
 }
 
-pub enum Job { None }
-
-/// The menus it opens: none.
-@derive(Eq, Show) pub enum Menu { None }
-
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Sheet(move m)) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
@@ -83,30 +78,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Over { .. } => {}
         }
     }
-}
-
-/// On a worker; the sheet itself asks for nothing.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
-}
-
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
-}
-
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
 }
 
 // ── opening and closing ──────────────────────────────────────────────────

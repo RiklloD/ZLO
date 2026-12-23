@@ -63,8 +63,6 @@ pub enum Msg {
     Reopen { thread: str }
 }
 
-pub enum Job { None }
-
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Ledger(move m)) }
 
 /// Changes the open history, if there is one.
@@ -109,13 +107,6 @@ priv fn said(mut s: zlo.State, move say: zlo.kit.EditorSay) {
         .Escape => rest(mut s)
         .Enter { .. } | .Tab { .. } | .Leave { .. } => {}
     }
-}
-
-/// On a worker; what this part asks for goes through `live`.
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
 }
 
 // ── the list ─────────────────────────────────────────────────────────────
