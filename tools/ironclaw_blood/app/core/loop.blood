@@ -444,6 +444,7 @@ pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
     }
     if zlo.pages.fit.all(mut scene) { again = true }
     if zlo.pop.follow(mut s, mut scene) { again = true }
+    if zlo.compose.menu.follow(mut s, mut scene) { again = true }
     again
 }
 

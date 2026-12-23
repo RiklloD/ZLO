@@ -8,6 +8,8 @@ namespace zlo.compose.menu
 
 pub struct Menu {
     pub ix: u64 = 0
+    /// The highlight moved: its line is brought into view after the next layout.
+    pub brings: bool = false
     /// The draft the menu was closed for with Esc; typing opens it again.
     pub dismissed: Option<str> = .None
     /// Whose files `@` shows: a listing of another folder that lands later is not taken.
@@ -49,6 +51,8 @@ pub enum Msg {
     Listing { source: Source, paths: Option<zlo.client.file_index.FileIndex> }
     Ranked { source: Source, paths: zlo.client.file_index.FileIndex, ranked: zlo.client.mentions.RankedPaths }
     Pick { thread: str, ix: u64 }
+    /// The pointer moved over entry `ix`: it is the one Enter picks.
+    Over { thread: str, ix: u64 }
 }
 
 pub enum Job {
@@ -101,6 +105,7 @@ fn key(mut s: zlo.State, thread: str, k: Key) -> bool {
     let n = all.len()
     if n == 0 { return false }
     let at = std.num.min<u64>(s.compose.boxes[i].menu.ix, n - 1)
+    if k is .Up | .Down { s.compose.boxes[i].menu.brings = true }
     match k {
         .Up => s.compose.boxes[i].menu.ix = (at + n - 1) % n
         .Down => s.compose.boxes[i].menu.ix = (at + 1) % n
@@ -153,6 +158,7 @@ fn pick(mut s: zlo.State, thread: str, ix: u64) {
 fn typed(mut s: zlo.State, thread: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     s.compose.boxes[i].menu.ix = 0
+    s.compose.boxes[i].menu.brings = true
     let query = at_query(s.compose.boxes[i].edit.text)
     s.compose.boxes[i].menu.want = query.clone()
     if query.is_none() { return }
@@ -223,6 +229,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             rank(mut s, source)
         }
         .Pick { thread, ix } => pick(mut s, thread, ix)
+        .Over { thread, ix } => if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].menu.ix = ix }
     }
 }
 
@@ -272,11 +279,41 @@ priv const MOST_H: f32 = 280.0
 priv const ROW: f32 = 28.0
 
 /// What the menu wants to be tall.
-fn height(all: Vec<zlo.client.commands.MenuItem>) -> f32 {
-    let h = 8.0 + all.len().to_f32() * ROW
-    if mixed(all) { for i in 0..all.len() { if i == 0 || all[i - 1].section() != all[i].section() { h += ROW } } }
-    std.num.min<f32>(h, MOST_H)
+fn height(all: Vec<zlo.client.commands.MenuItem>) -> f32 { std.num.min<f32>(line_top(all, all.len()) + PAD, MOST_H) }
+
+/// The room above the first line and under the last.
+priv const PAD: f32 = 4.0
+
+/// Where entry `ix` starts, under the headings before it.
+fn line_top(all: Vec<zlo.client.commands.MenuItem>, ix: u64) -> f32 {
+    let h = PAD + ix.to_f32() * ROW
+    if mixed(all) { for i in 0..all.len() { if i <= ix && (i == 0 || all[i - 1].section() != all[i].section()) { h += ROW } } }
+    h
 }
+
+/// After a layout: brings the highlighted line into the menu's window, for the arrows walk past its
+/// end. True when it moved.
+pub fn follow(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let moved = false
+    for i in 0..s.compose.boxes.len() {
+        if !s.compose.boxes[i].menu.brings || !s.compose.boxes[i].edit.focused || scene.slab.v.decl.id.is_empty() { continue }
+        let all = entries(s, s.compose.boxes[i])
+        if all.is_empty() { s.compose.boxes[i].menu.brings = false; continue }
+        // The window's own box is the first node; the menu hangs in it.
+        let id = scene.slab.v.decl.id[0].child(LAYER).child("sheet").child("lines")
+        let .Some(view) = scene.rect_of(id) else { continue }
+        s.compose.boxes[i].menu.brings = false
+        let lit = std.num.min<u64>(s.compose.boxes[i].menu.ix, all.len() - 1)
+        // The heading over the first line comes with it.
+        let top = if lit == 0 { PAD } else { line_top(all, lit) }
+        let bottom = line_top(all, lit) + ROW
+        let off = scene.scroll_of(id)
+        let dy = if top - PAD < off { top - PAD - off } else if bottom + PAD > off + view.h { bottom + PAD - view.h - off } else { 0.0 }
+        if dy != 0.0 && scene.eph.scroll_by(id, dy, std.num.max<f32>(line_top(all, all.len()) + PAD - view.h, 0.0), scene.now_ns) { moved = true }
+    }
+    moved
+}
+priv const LAYER: str = "suggest"
 
 /// Sections get headings once there is more than one.
 priv fn mixed(all: Vec<zlo.client.commands.MenuItem>) -> bool {
@@ -294,17 +331,18 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, all: Vec<zlo.
     let lit = std.num.min<u64>(b.menu.ix, all.len() - 1)
     let heads = mixed(all)
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("suggest", ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+    v.col(LAYER, ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
         let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(p.card)), radius: zlo.kit.CONTROL_RADIUS, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.light { 0.08 } else { 0.3 } })
         v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v =>
-            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(PAD) }) { mut v =>
                 for ix in 0..all.len() {
                     let i = all[ix]
                     if heads && (ix == 0 || all[ix - 1].section() != i.section()) {
                         v.row("h$ix", ui.Box { h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, l, "t", i.section(), l.sm().sized(13.0).tint(zlo.kit.tint(p.card, p.text, 0.4))) }
                     }
                     let r = zlo.kit.Row { label: "${i.label()} ${i.description()}", active: ix == lit, h: ROW, radius: zlo.kit.CONTROL_RADIUS, on: .Some(p.card) }
-                    zlo.kit.row(mut v, l, "i$ix", r, .Compose(.Menu(.Pick { thread: b.thread.clone(), ix }))) { mut v =>
+                    // Only a pointer that moves picks: the menu may open under one that rests.
+                    zlo.kit.row_over(mut v, l, "i$ix", r, .Compose(.Menu(.Pick { thread: b.thread.clone(), ix })), .Compose(.Menu(.Over { thread: b.thread.clone(), ix }))) { mut v =>
                         if i is .Mention { row } { zlo.kit.icon(mut v, "g", zlo.compose.inline.kind_icon(kind_named(row.section)), 12.0, p.muted) }
                         zlo.kit.line(mut v, l, "t", i.label(), zlo.kit.Type { line: 18.0, ..l.sm().sized(13.0) })
                         zlo.kit.line_fill(mut v, l, "d", i.description(), zlo.kit.Type { line: 18.0, ..l.sm().sized(13.0) }.tint(zlo.kit.tint(p.card, p.text, 0.67)))

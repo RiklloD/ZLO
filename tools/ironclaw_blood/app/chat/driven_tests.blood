@@ -101,6 +101,41 @@ test "closing the search gives the keys back to the message" {
 
 priv fn commands(n: u64) -> Vec<zlo.client.commands.RebornProductCommandInfo> { [zlo.client.commands.RebornProductCommandInfo { name: "do$i", title: "Do $i", description: "", usage: "/do$i" } for i in 0..n] }
 
+test "the arrows never leave the picked line of the menu out of sight, and the pointer picks one" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "Done.")])
+        s.compose.lists.sources = zlo.client.commands.MenuSources { commands: commands(30) }
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        zlo.compose.focus(mut s, "t1")
+        rest(mut s, mut w)
+        types(mut s, mut w, "/do")
+        let lines = node(["suggest", "sheet", "lines"])
+        let .Some(view) = w.rect_of(lines) else { assert false; return }
+        for k in 0..20 {
+            give(mut s, mut w, .Key { key: .Down })
+            rest(mut s, mut w)
+            let .Some(at) = w.rect_of(lines.child("i${k + 1}")) else { assert false; return }
+            assert at.y >= view.y - 0.5 && at.bottom() <= view.bottom() + 0.5
+        }
+        assert w.scroll_of(lines) > 200.0
+        // Round to the last one, and back to the first.
+        for _ in 0..22 { give(mut s, mut w, .Key { key: .Up }) }
+        rest(mut s, mut w)
+        assert s.compose.boxes[0].menu.ix == 28
+        give(mut s, mut w, .Move { x: view.x + 40.0, y: view.y + 6.0 })
+        rest(mut s, mut w)
+        let was = s.compose.boxes[0].menu.ix
+        assert was < 28
+        give(mut s, mut w, .Move { x: view.x + 40.0, y: view.y + 6.0 + 56.0 })
+        assert s.compose.boxes[0].menu.ix == was + 2
+        // Typing starts over at the top.
+        types(mut s, mut w, "1")
+        assert s.compose.boxes[0].menu.ix == 0 && w.scroll_of(lines) < 1.0
+    }
+}
+
 /// Where the text that begins farthest to the left does.
 priv fn leftmost(s: zlo.State) -> f32 {
     let least: f32 = 10_000.0

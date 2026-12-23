@@ -94,3 +94,27 @@ test "how long ago reads short" {
     assert span(0, 26 * 3_600_000) == "a day"
     assert span(0, 72 * 3_600_000) == "3 days"
 }
+
+priv fn drawn(s: zlo.State, mut v: ui.View<zlo.Msg>) { v.stack("window", ui.Box.fixed(800.0, 700.0)) { mut v => layer(s, mut v) } }
+
+test "the row the pointer moves over is the one Enter runs" {
+    provide { std.sys.Random.Fixed } {
+        let s = menu_with("")
+        s.l.reduced = true
+        assert s.command.entries.len() > 2 && s.command.selected == 0
+        let w = ui.Scene.open<zlo.Msg>(4096, 800.0, 700.0)
+        defer w.close()
+        let shell = ui.FakeShell {}
+        for _ in 0..3 {
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => drawn(s, mut v) }
+            w.invalidate()
+        }
+        let .Some(at) = w.rect_of(list_id()) else { assert false; return }
+        let over: ui.Input = .Move { x: at.x + 60.0, y: at.y + INSET + ROW_H * 1.5 }
+        w.input_with(mut s, over, { s, mut v => drawn(s, mut v) }, { mut s, move m, move c =>
+            zlo.on(mut s, move m)
+            c
+        })
+        assert s.command.selected == 1
+    }
+}
