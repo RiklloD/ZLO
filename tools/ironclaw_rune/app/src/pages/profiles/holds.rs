@@ -88,7 +88,11 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<El> {
         .build(k)
         .key("holds-new");
     let input = el().w_full().px(12.0).py(10.0).child(input);
-    let rows = all.into_iter().map(|of| line(s, k, of)).chain([input]);
+    // A new one stands with the words before it, over what was answered.
+    let (words, answers): (Vec<_>, Vec<_>) = all.into_iter().partition(|of| of.question.is_none());
+    let row = |of| line(s, k, of);
+    let words = words.into_iter().map(row).chain([input]);
+    let rows: Vec<El> = words.chain(answers.into_iter().map(row)).collect();
     let note = "What you said or decided once. Every agent here keeps to it.";
     Some(
         col()
