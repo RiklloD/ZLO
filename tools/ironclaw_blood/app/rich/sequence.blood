@@ -74,10 +74,12 @@ pub fn colour(text: str) -> Option<ui.Color> {
 fn script(lines: [str]) -> (Script, Option<str>) {
     let d = Script {}
     let title: Option<str> = .None
-    for s in lines {
+    for l in lines {
+        let s = l.clone()
+        while s.ends_with(";") { s = s[..s.len() - 1].trim() }
         if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
         if s.starts_with("title:") { title = .Some(zlo.rich.mermaid.clean(s[6..])); continue }
-        if s.starts_with("acc") || s.starts_with("link ") || s.starts_with("links ") || s.starts_with("properties ") { continue }
+        if zlo.rich.mermaid.told_aloud(s) || s.starts_with("link ") || s.starts_with("links ") || s.starts_with("properties ") || s.starts_with("details ") { continue }
         let made = s.starts_with("create ")
         let line = if made { s[7..].trim().clone() } else { s.clone() }
         let actor = line.starts_with("actor ")
@@ -124,6 +126,10 @@ fn script(lines: [str]) -> (Script, Option<str>) {
         if std.text.lower(s).starts_with("note ") { note(mut d, s[5..]); continue }
         message(mut d, s)
     }
+    // Frames that are open at the end close there: the rest of them may still be on its way.
+    let open: u64 = 0
+    for e in d.events { if e is .Open { .. } { open += 1 } else if e is .End { open = open.saturating_sub(1) } }
+    for _ in 0..open { d.events.push(.End) }
     (move d, title)
 }
 

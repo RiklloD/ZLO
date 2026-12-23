@@ -1,0 +1,436 @@
+/// Reads `graph` and `flowchart` sources (rune-mermaid's `graph/flowchart.rs` and its lexer). A statement
+/// that does not read is left out and the rest still draws; an opener without its closer is a plain
+/// rectangle with its text as written. (Blood's own `mermaid` package gives the whole chart up instead.)
+namespace zlo.rich.flowchart
+
+pub enum Line { Solid, Dotted, Thick, Hidden }
+
+pub struct Node {
+    pub id: str
+    pub label: str
+    pub shape: zlo.rich.shapes.Shape = .Rect
+    pub group: Option<u64> = .None
+    /// Its shape was written, so it is not the name of a subgraph.
+    shaped: bool = false
+}
+
+pub struct Edge {
+    pub from: u64
+    pub to: u64
+    pub label: str = ""
+    pub line: Line = .Solid
+    pub start: zlo.rich.graph.End = .None
+    pub end: zlo.rich.graph.End = .None
+    pub minlen: u64 = 1
+    /// The subgraphs its ends stop at, when it was drawn to one.
+    pub stop_a: Option<u64> = .None
+    pub stop_b: Option<u64> = .None
+    pub ink: Option<ui.Color> = .None
+    pub width: Option<f32> = .None
+}
+
+pub struct Group { pub id: str, pub title: str, pub parent: Option<u64> = .None }
+
+pub struct Chart {
+    pub title: Option<str> = .None
+    pub dir: mermaid.Dir = .Down
+    pub nodes: Vec<Node> = []
+    pub edges: Vec<Edge> = []
+    pub groups: Vec<Group> = []
+    pub sheet: zlo.rich.sheet.Sheet = zlo.rich.sheet.Sheet {}
+    names: Map<str, u64> = Map.new()
+    stack: Vec<u64> = []
+    /// What `linkStyle` asks for: of every line, or of one by its number.
+    lines: Vec<(Option<u64>, Option<ui.Color>, Option<f32>)> = []
+    /// The lines that were given a name.
+    named: Vec<str> = []
+    /// Past the bounds: the whole chart stays source.
+    over: bool = false
+}
+
+/// How deep subgraphs nest.
+const DEEPEST: u64 = 8
+const LONGEST: u64 = 8
+
+/// The chart `rest` (what stands behind the header's first word) and `lines` say, or nothing when no
+/// node is read or there are too many things in it.
+pub fn read(rest: str, lines: [str]) -> Option<Chart> {
+    let head = rest.trim()
+    let cut = head.len()
+    for i in 0..head.len() { let b = head.byte(i); if b == ' ' || b == '\t' || b == ';' { cut = i; break } }
+    let c = Chart { dir: way(head[..cut]) ?? .Down }
+    if cut < head.len() { for t in zlo.rich.mermaid.pieces(head[cut + 1..]) { let _ = c.statement(t) } }
+    for t in lines { if !c.over { let _ = c.statement(t) } }
+    if c.over { return .None }
+    for i in 0..c.edges.len() {
+        for (k, ink, wide) in c.lines { if k is .None || k == .Some(i) { if ink is .Some(_) { c.edges[i].ink = ink }; if wide is .Some(_) { c.edges[i].width = wide } } }
+    }
+    c.to_groups()
+    if c.nodes.is_empty() { .None } else { .Some(move c) }
+}
+
+fn way(word: str) -> Option<mermaid.Dir> { match word.trim() { "LR" => .Some(.Right), "RL" => .Some(.Left), "BT" => .Some(.Up), "TB" | "TD" => .Some(.Down), _ => .None } }
+
+/// Room for one thing more.
+fn Chart.room(mut c: Chart) -> bool {
+    if c.nodes.len() + c.edges.len() + c.groups.len() >= zlo.rich.mermaid.MOST { c.over = true }
+    !c.over
+}
+
+/// Reads one statement. False when it does not read; then nothing of it is kept.
+fn Chart.statement(mut c: Chart, s: str) -> bool {
+    let word = zlo.rich.mermaid.keyword(s)
+    let rest = s[word.len()..].trim()
+    match word {
+        "subgraph" => {
+            let at = rest.find("[") ?? rest.len()
+            let (id, title) = if at < rest.len() && rest.ends_with("]") { (rest[..at].trim(), zlo.rich.mermaid.clean(rest[at + 1..rest.len() - 1])) }
+                else { (if rest.starts_with("\"") || rest.contains(" ") { "" } else { rest.clone() }, zlo.rich.mermaid.clean(rest)) }
+            if !c.room() { return false }
+            if c.stack.len() >= DEEPEST { c.over = true; return false }
+            c.groups.push(Group { id, title, parent: c.here() })
+            c.stack.push(c.groups.len() - 1)
+        }
+        "title" => { let t = zlo.rich.mermaid.clean(rest); if !t.is_empty() { c.title = .Some(t) } }
+        "direction" => if c.stack.is_empty() && c.edges.is_empty() && way(rest) is .Some(d) { c.dir = d }
+        "classDef" | "class" | "style" => { let _ = c.sheet.read(s, true) }
+        "linkStyle" => c.line_style(rest)
+        "click" | "accTitle" | "accDescr" => {}
+        _ => {
+            if s == "end" { if c.stack.is_empty() { return false }; zlo.rich.drop_last(mut c.stack); return true }
+            return c.chain(s)
+        }
+    }
+    true
+}
+
+fn Chart.here(c: Chart) -> Option<u64> { if c.stack.is_empty() { .None } else { .Some(c.stack[c.stack.len() - 1]) } }
+
+fn Chart.line_style(mut c: Chart, rest: str) {
+    let at = rest.find(" ") ?? return
+    let (ink, width): (Option<ui.Color>, Option<f32>) = (.None, .None)
+    let written = rest[at..].clone()
+    let styles = written.replace(";", ",")
+    for part in styles.split(",") {
+        let k = part.find(":") ?? continue
+        let said = part[k + 1..].clone()
+        let v = said.replace("!important", "").trim().clone()
+        match part[..k].trim() { "stroke" => ink = zlo.rich.charts.colour(v), "stroke-width" => width = zlo.rich.charts.px(v), _ => {} }
+    }
+    let which = rest[..at].clone()
+    for n in which.split(",") {
+        if n.trim() == "default" { c.lines.push((.None, ink, width)); continue }
+        c.lines.push((.Some(std.num.parse_u64(n.trim()) ?? continue), ink, width))
+    }
+}
+
+/// `A --> B & C -.-> D`, read whole before anything is kept, so that one that does not read leaves no
+/// stray nodes behind.
+fn Chart.chain(mut c: Chart, s: str) -> bool {
+    // `e1@{ animate: true }` says how a named line moves, which a drawing at rest leaves out.
+    let at = s.find("@{") ?? 0
+    if at > 0 && c.named.contains(s[..at].trim()) { return true }
+    let r = Reader { s: s.clone() }
+    let sets: Vec<Vec<Named>> = []
+    let links: Vec<Link> = []
+    let first = r.group() ?? return false
+    sets.push(move first)
+    while true {
+        r.skip()
+        if r.i >= r.s.len() { break }
+        let l = r.link() ?? return false
+        links.push(move l)
+        r.skip()
+        let more = r.group() ?? return false
+        sets.push(move more)
+    }
+    let ids: Vec<Vec<u64>> = []
+    for set in sets {
+        let row: Vec<u64> = []
+        for n in set { row.push(c.node(n) ?? return false) }
+        ids.push(move row)
+    }
+    for i in 0..links.len() {
+        let l = links[i].clone()
+        if !l.id.is_empty() { c.named.push(l.id.clone()) }
+        for a in ids[i] { for b in ids[i + 1] {
+            if !c.room() { return false }
+            c.edges.push(Edge { from: a, to: b, label: l.label.clone(), line: l.line.clone(), start: l.start, end: l.end, minlen: l.minlen })
+        } }
+    }
+    true
+}
+
+fn Chart.node(mut c: Chart, n: Named) -> Option<u64> {
+    if !n.class.is_empty() { c.sheet.give(n.id, n.class) }
+    let here = c.here()
+    let i = c.names.lookup(n.id) ?? {
+        if !c.room() { return .None }
+        c.nodes.push(Node { id: n.id.clone(), label: n.id.clone(), group: here })
+        c.names.insert(n.id.clone(), c.nodes.len() - 1)
+        c.nodes.len() - 1
+    }
+    if c.nodes[i].group is .None { c.nodes[i].group = here }
+    if n.shape is .Some(shape) {
+        if n.label is .Some(l) { c.nodes[i].label = l.clone() }
+        c.nodes[i].shape = shape
+        c.nodes[i].shaped = true
+    }
+    .Some(i)
+}
+
+/// Whether group `at`, or one it stands in, is `g`.
+fn Chart.within(c: Chart, at: Option<u64>, g: u64) -> bool {
+    let now = at
+    for _ in 0..c.groups.len() + 1 {
+        let .Some(k) = now else { return false }
+        if k == g { return true }
+        now = c.groups[k].parent
+    }
+    false
+}
+
+/// A line drawn to the name of a subgraph goes to its first node, or leaves its last one, and stops on
+/// its border, unless it comes from inside it.
+fn Chart.to_groups(mut c: Chart) {
+    let named: Map<u64, (u64, u64, u64)> = Map.new()
+    for g in 0..c.groups.len() {
+        let id = c.groups[g].id.clone()
+        if id.is_empty() { continue }
+        let at = c.nodes.find_index({ n => n.id == id && !n.shaped }) ?? continue
+        let (first, last): (Option<u64>, u64) = (.None, 0)
+        for i in 0..c.nodes.len() { if i != at && c.within(c.nodes[i].group, g) { if first is .None { first = .Some(i) }; last = i } }
+        if first is .Some(a) { named.insert(at, (a, last, g)) }
+    }
+    if named.is_empty() { return }
+    for k in 0..c.edges.len() {
+        let (from, to) = (c.edges[k].from, c.edges[k].to)
+        if named.lookup(from) is .Some((_, last, g)) {
+            let inside = c.within(if named.lookup(to) is .Some((_, _, other)) { .Some(other) } else { c.nodes[to].group }, g)
+            c.edges[k].from = last
+            c.edges[k].stop_a = if inside { .None } else { .Some(g) }
+        }
+        if named.lookup(to) is .Some((first, _, g)) {
+            let inside = c.within(if named.lookup(from) is .Some((_, _, other)) { .Some(other) } else { c.nodes[from].group }, g)
+            c.edges[k].to = first
+            c.edges[k].stop_b = if inside { .None } else { .Some(g) }
+        }
+    }
+    let place: Vec<u64> = []
+    let kept: Vec<Node> = []
+    for i in 0..c.nodes.len() { place.push(kept.len()); if !named.contains(i) { kept.push(c.nodes[i].clone()) } }
+    c.nodes = move kept
+    for k in 0..c.edges.len() { c.edges[k].from = place[c.edges[k].from]; c.edges[k].to = place[c.edges[k].to] }
+}
+
+// --- the words of a chain ---
+
+/// A node as it is written in a chain.
+struct Named { id: str, shape: Option<zlo.rich.shapes.Shape> = .None, label: Option<str> = .None, class: str = "" }
+struct Link { id: str, line: Line, start: zlo.rich.graph.End, end: zlo.rich.graph.End, minlen: u64, label: str }
+struct Reader { s: str, i: u64 = 0 }
+
+fn Reader.at(r: Reader, by: u64 = 0) -> u8 { if r.i + by < r.s.len() { r.s.byte(r.i + by) } else { 0 } }
+fn Reader.on(r: Reader, what: str) -> bool { std.text.matches_at(r.s, r.i, what) }
+fn Reader.eat(mut r: Reader, what: str) -> bool { if r.on(what) { r.i += what.len(); true } else { false } }
+fn Reader.skip(mut r: Reader) { while r.at() == ' ' || r.at() == '\t' { r.i += 1 } }
+fn Reader.rest(r: Reader) -> str { r.s[r.i..].clone() }
+
+fn Reader.group(mut r: Reader) -> Option<Vec<Named>> {
+    let first = r.node() ?? return .None
+    let out: Vec<Named> = [move first]
+    while true {
+        r.skip()
+        if !r.eat("&") { return .Some(move out) }
+        r.skip()
+        let next = r.node() ?? return .None
+        out.push(move next)
+    }
+    .None
+}
+
+fn Reader.node(mut r: Reader) -> Option<Named> {
+    let id = r.name() ?? return .None
+    let n = Named { id }
+    if r.on("@{") || r.at() == '[' || r.at() == '(' || r.at() == '{' || r.at() == '>' {
+        let (label, shape) = r.shape()
+        n.label = label
+        n.shape = .Some(shape)
+    }
+    if r.eat(":::") { n.class = r.name() ?? return .None }
+    .Some(move n)
+}
+
+fn letter(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b >= 128 }
+
+pub fn Reader.name(mut r: Reader) -> Option<str> {
+    let from = r.i
+    while letter(r.at()) || r.at() == '-' && r.i > from && letter(r.at(1)) { r.i += 1 }
+    if r.i > from { .Some(r.s[from..r.i].clone()) } else { .None }
+}
+
+const SHAPES: [(str, str, zlo.rich.shapes.Shape); 10] = [
+    ("(((", ")))", .DoubleCircle), ("([", "])", .Stadium), ("[[", "]]", .Subroutine), ("[(", ")]", .Cylinder), ("((", "))", .Circle)
+    ("{{", "}}", .Hexagon), (">", "]", .Asymmetric), ("[", "]", .Rect), ("(", ")", .Round), ("{", "}", .Diamond)
+]
+
+/// Where `shut` closes what `open` opened before the start of `s`, past quotes and, for a single
+/// bracket, past the same one inside.
+fn closing(s: str, open: str, shut: str) -> Option<u64> {
+    let nests = open.len() == 1 && open != ">"
+    let depth: u64 = 1
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if quoted { if b == '\\' { i += 2; continue }; if b == QUOTE { quoted = false }; i += 1; continue }
+        if b == QUOTE { quoted = true; i += 1; continue }
+        if std.text.matches_at(s, i, shut) { depth -= 1; if depth == 0 { return .Some(i) }; i += shut.len(); continue }
+        if nests && std.text.matches_at(s, i, open) { depth += 1 }
+        i += 1
+    }
+    .None
+}
+const QUOTE: u8 = 34
+
+/// Where `what` stands in `s` outside quotes.
+fn bare(s: str, what: str) -> Option<u64> {
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if quoted { if b == '\\' { i += 2; continue }; if b == QUOTE { quoted = false }; i += 1; continue }
+        if b == QUOTE { quoted = true } else if std.text.matches_at(s, i, what) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// A node's label and shape. An opener without its closer is a plain rectangle with the text as it is
+/// written, so `[/route]` is the label `/route`.
+fn Reader.shape(mut r: Reader) -> (Option<str>, zlo.rich.shapes.Shape) {
+    let from = r.i
+    if r.exact() is .Some(got) { return got }
+    r.i = from
+    let told = r.on("@{")
+    let open = if told { "{" } else { r.s[r.i..r.i + 1].clone() }
+    let shut = match open { "(" => ")", "{" => "}", _ => "]" }
+    let skip: u64 = if told { 2 } else { 1 }
+    let body = r.s[r.i + skip..].clone()
+    let end = closing(body, open, shut)
+    let text = zlo.rich.mermaid.clean(if end is .Some(e) { body[..e].clone() } else { body })
+    r.i = if end is .Some(e) { r.i + skip + e + 1 } else { r.s.len() }
+    (if told || text.is_empty() { .None } else { .Some(text) }, .Rect)
+}
+
+fn Reader.exact(mut r: Reader) -> Option<(Option<str>, zlo.rich.shapes.Shape)> {
+    if r.on("@{") { return r.told() }
+    if r.on("[/") || r.on("[\\") {
+        let ahead = r.at(1) == '/'
+        r.i += 2
+        let body = r.rest()
+        let end = closing(body, "[", "]") ?? return .None
+        if end == 0 { return .None }
+        let last = body.byte(end - 1)
+        if last != '/' && last != '\\' { return .None }
+        r.i += end + 1
+        let kind: zlo.rich.shapes.Shape = if ahead { if last == '/' { .LeanRight } else { .TrapBottom } } else if last == '/' { .TrapTop } else { .LeanLeft }
+        return .Some((.Some(zlo.rich.mermaid.clean(body[..end - 1])), kind))
+    }
+    for (open, shut, kind) in SHAPES {
+        if !r.on(open) { continue }
+        r.i += open.len()
+        r.skip()
+        if r.at() == QUOTE {
+            // Quoted: up to the quote that closes it, and then the closer at once.
+            let body = r.s[r.i + 1..].clone()
+            let end: u64 = 0
+            while end < body.len() && body.byte(end) != QUOTE { end += if body.byte(end) == '\\' { 2 } else { 1 } }
+            if end >= body.len() { return .None }
+            r.i += end + 2
+            r.skip()
+            if !r.eat(shut) { return .None }
+            let words = body[..end].clone()
+            return .Some((.Some(zlo.rich.mermaid.unmarked(words.replace("\\\"", "\""))), kind))
+        }
+        let body = r.rest()
+        let end = closing(body, open, shut) ?? return .None
+        r.i += end + shut.len()
+        return .Some((.Some(zlo.rich.mermaid.unmarked(body[..end])), kind))
+    }
+    .None
+}
+
+/// `@{ shape: cyl, label: "Postgres" }`. A shape nobody knows is a plain rectangle.
+fn Reader.told(mut r: Reader) -> Option<(Option<str>, zlo.rich.shapes.Shape)> {
+    r.i += 2
+    let body = r.rest()
+    let end = closing(body, "{", "}") ?? return .None
+    r.i += end + 1
+    let kind: zlo.rich.shapes.Shape = .Rect
+    let label: Option<str> = .None
+    let left = body[..end].clone()
+    while !left.trim().is_empty() {
+        let cut = bare(left, ",") ?? left.len()
+        let part = left[..cut].clone()
+        left = if cut < left.len() { left[cut + 1..].clone() } else { "" }
+        let at = part.find(":") ?? continue
+        let v = part[at + 1..].trim()
+        match part[..at].trim() {
+            "shape" => kind = zlo.rich.shapes.called(std.text.ascii_lower_str(v.replace("\"", ""))) ?? .Rect
+            "label" => label = .Some(zlo.rich.mermaid.clean(v))
+            // An icon or a picture is drawn as its frame.
+            "form" => if kind is .Rect { kind = match v.replace("\"", "") { "circle" => .Circle, "rounded" => .Round, _ => .Rect } }
+            _ => {}
+        }
+    }
+    .Some((label, kind))
+}
+
+fn stroke(b: u8) -> bool { b == '-' || b == '=' || b == '.' || b == '~' }
+fn Reader.run(mut r: Reader) -> str { let from = r.i; while stroke(r.at()) { r.i += 1 }; r.s[from..r.i].clone() }
+
+fn Reader.head(mut r: Reader) -> zlo.rich.graph.End {
+    if r.eat(">") { return .Arrow }
+    let (b, next) = (r.at(), r.at(1))
+    if (b == 'o' || b == 'x') && (next == 0 || next == ' ' || next == '\t' || next == '|') { r.i += 1; return if b == 'o' { .Ring } else { .Cross } }
+    .None
+}
+
+fn count(s: str, of: str) -> u64 { let n: u64 = 0; for b in std.bytes.of_str(s) { for c in std.bytes.of_str(of) { if b == c { n += 1 } } }; n }
+
+fn Reader.link(mut r: Reader) -> Option<Link> {
+    // `A e1@--> B` names the line for a later `e1@{ … }`.
+    let from = r.i
+    let id = r.name() ?? ""
+    if id.is_empty() || !r.eat("@") || !(stroke(r.at()) || r.at() == '<' || r.at() == 'o' || r.at() == 'x') { r.i = from; id = "" }
+    let start: zlo.rich.graph.End = .None
+    if r.eat("<") { start = .Arrow } else if (r.at() == 'o' || r.at() == 'x') && (r.at(1) == '-' || r.at(1) == '=') { start = if r.at() == 'o' { .Ring } else { .Cross }; r.i += 1 }
+    let first = r.run()
+    if first.len() < 2 { return .None }
+    let end = r.head()
+    let body = first.clone()
+    let label = ""
+    if end is .None && (first == "--" || first == "==" || first == "-.") {
+        // `-- words -->`
+        let rest = r.rest()
+        let at = bare(rest, if first == "-." { ".-" } else { first }) ?? return .None
+        label = zlo.rich.mermaid.clean(rest[..at])
+        if label.is_empty() { return .None }
+        r.i += at
+        body = r.run()
+        end = r.head()
+    }
+    let line: Line = if body.contains("~") { .Hidden } else if body.contains("=") { .Thick } else if body.contains(".") { .Dotted } else { .Solid }
+    let steps = if line is .Dotted { count(body, ".") } else { count(body, "-=~").saturating_sub(if end is .None { 2 } else { 1 }) }
+    let here = r.i
+    r.skip()
+    if r.eat("|") {
+        let rest = r.rest()
+        let at = bare(rest, "|") ?? return .None
+        let text = zlo.rich.mermaid.clean(rest[..at])
+        r.i += at + 1
+        if !text.is_empty() { label = text }
+    } else { r.i = here }
+    .Some(Link { id, line, start, end, minlen: std.num.clamp<u64>(steps, 1, LONGEST), label })
+}

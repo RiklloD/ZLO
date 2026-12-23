@@ -61,9 +61,9 @@ fn plan(lines: [str]) -> Option<Plan> {
         if zlo.rich.mermaid.after(l, "section") is .Some(t) { p.sections.push(zlo.rich.mermaid.clean(t)); continue }
         let other = false
         for w in ["dateFormat", "includes", "todayMarker", "topAxis", "weekday", "displayMode", "click"] { if zlo.rich.mermaid.after(l, w) is .Some(_) { other = true } }
-        if other || l.starts_with("acc") { continue }
+        if other || zlo.rich.mermaid.told_aloud(l) { continue }
         let at = l.find(":") ?? continue
-        if task(l[..at], if p.sections.is_empty() { .None } else { .Some(p.sections.len() - 1) }, l[at + 1..]) is .Some(r) { raws.push(r.clone()) }
+        if task(l[..at], if p.sections.is_empty() { .None } else { .Some(p.sections.len() - 1) }, l[at + 1..]) is .Some(r) && readable(r, pattern) { raws.push(r.clone()) }
     }
     let _ = offs
     if weekends { p.week[if friday { 5u64 } else { 6u64 }] = true; p.week[if friday { 6u64 } else { 0u64 }] = true }
@@ -87,6 +87,13 @@ fn plan(lines: [str]) -> Option<Plan> {
     }
     for i in 0..raws.len() { if times[i] is .Some((start, end)) { p.tasks.push(Task { raw: raws[i].clone(), start, end }) } }
     if p.tasks.is_empty() || p.tasks.len() > zlo.rich.mermaid.MOST { .None } else { .Some(move p) }
+}
+
+/// Whether what a task says of its start and its end can be read. One that cannot is no task at all: the
+/// one after it begins where the one before it ends.
+fn readable(r: Raw, pattern: str) -> bool {
+    let from = r.from.is_empty() || r.from.starts_with("after ") || zlo.rich.days.read(r.from, pattern) is .Some(_)
+    from && (r.to.starts_with("until ") || zlo.rich.days.later(0.0, r.to) is .Some(_) || zlo.rich.days.read(r.to, pattern) is .Some(_))
 }
 
 /// The last end of the named tasks, or their first start.
