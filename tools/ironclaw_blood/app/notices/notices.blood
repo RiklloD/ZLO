@@ -112,7 +112,7 @@ pub fn entries(s: zlo.State) -> Vec<Entry> {
 /// The title a notice's thread has in the list of its own computer.
 fn title_on(peer: zlo.peers.Peer, n: zlo.client.pages.ProductNotification) -> Option<str> {
     let id = thread_of(n)?
-    if peer.list is .Some(list) { for r in list.rows { if r.thread_id == id { return r.title.clone() } } }
+    if peer.list is .Some(list) { for r in list.rows { if r.thread_id == id { return if (r.title ?? "").trim().is_empty() { .None } else { r.title.clone() } } } }
     .None
 }
 
@@ -131,6 +131,7 @@ pub fn refresh(mut s: zlo.State) {
     s.notices.turn += 1
     s.notices.reading = !s.fixture
     s.run("", .Notices(.Channels))
+    zlo.computers.peers.refresh(mut s)
     s.run("notices", .Notices(.List { turn: s.notices.turn }))
 }
 
@@ -154,6 +155,8 @@ fn begin(mut s: zlo.State, change: Change) -> u64 {
 fn mutate(mut s: zlo.State, change: Change) {
     let on: Option<zlo.client.Client> = if change.computer.is_empty() { .None } else { zlo.peers.client(s, change.computer) }
     let asked = begin(mut s, change)
+    // One that went away meanwhile: nothing is sent, least of all to the computer in use.
+    if on is .None && !change.computer.is_empty() { return }
     s.run("", .Notices(.Change { change: change.clone(), asked, on }))
 }
 
@@ -246,15 +249,17 @@ fn landed(mut s: zlo.State, change: Change, asked: u64, why: Option<str>) {
         s.notices.error = words.clone()
         return
     }
-    if change.computer.is_empty() { refresh(mut s); zlo.link.refresh_unread(mut s) }
+    if change.computer.is_empty() { refresh(mut s); zlo.link.refresh_unread(mut s) } else { zlo.computers.peers.read(mut s, change.computer) }
 }
 
 fn open(mut s: zlo.State, computer: str, id: str) {
     for e in entries(s) {
         if e.computer != computer || e.item.id != id { continue }
-        // Read on the click, so its dot fades with it.
-        if e.unread { mutate(mut s, Change { computer: computer.clone(), kind: .Read, id: id.clone() }) }
         if thread_of(e.item) is .Some(thread) { zlo.peers.open(mut s, computer, thread) }
+        else if !computer.is_empty() { zlo.computers.focus.go(mut s, computer) }
+        // Read on the click, so its dot fades with it: on its own computer, which may be the one in use by
+        // now. What was asked before a move ends with it.
+        if e.unread { mutate(mut s, Change { computer: if computer == s.link.computer { "" } else { computer.clone() }, kind: .Read, id: id.clone() }) }
         return
     }
 }
@@ -355,7 +360,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
                 }
                 if !thread.is_empty() { zlo.kit.line_fill(mut v, l, "d", thread, small) }
             }
-            zlo.kit.line(mut v, l, "when", zlo.words.ago(e.item.created_at.ms, s.wall_ms, s.zone_ms), small)
+            zlo.kit.line(mut v, l, "when", zlo.words.ago(e.item.created_at.ms, s.wall_ms, s.zone.at(e.item.created_at.ms)), small)
             if e.unread { v.rect("unread", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle, fade_exit: !l.reduced }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } }) }
             // Shown while the pointer is on the row; its place is always kept.
             if over { zlo.pages.icon_button(mut v, l, "archive", zlo.kit.glyphs.INBOX, "Archive", .Notices(.Archive { computer: e.computer.clone(), id: e.item.id.clone() }), false, false, .Some(p.hovered(p.bg))) }

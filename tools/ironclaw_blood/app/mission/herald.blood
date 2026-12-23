@@ -442,7 +442,7 @@ fn watch_days(mut s: zlo.State) {
         if s.prefs.mission_reminded.contains(reminder(x)) { continue }
         // The morning of the day before, else this one's.
         let eve = std.num.max<i64>(x.day - 1, s.zone.day(s.wall_ms))
-        let at = eve * zlo.local.DAY + MORNING - s.zone_ms
+        let at = eve * zlo.local.DAY + MORNING - s.zone.at(eve * zlo.local.DAY + MORNING - s.zone_ms)
         if at > s.wall_ms { next = .Some(std.num.min<i64>(next ?? at, at)) }
     }
     if next is .Some(at) { s.later("mission-days", (at - s.wall_ms + 20).to_u64(), .Wake) } else { s.forget("mission-days") }
@@ -472,8 +472,8 @@ fn pressed(mut s: zlo.State, target: Target) {
         .Walk => zlo.mission.round.set_out(mut s)
         .Nova => zlo.mission.talk.open(mut s)
         .Calendar => zlo.mission.desk.show(mut s, .Routines)
-        // Settled, or on no map any more: its thread has it.
-        .One(news) => if !go(mut s, news.item, news.thread) { zlo.mission.open_thread(mut s, news.thread, .None) }
+        // Settled, or on no map any more: its thread has it, on the computer it is on.
+        .One(news) => if !go(mut s, news.item, news.thread) { zlo.peers.open(mut s, news.who, news.thread) }
     }
 }
 
