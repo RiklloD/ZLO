@@ -1,0 +1,286 @@
+/// The map at the top of the page (`pages/computers/mesh.rs`): this computer, Tailscale, and on
+/// the right every other computer, cloud and phone, with one strip under it for the next step
+/// Tailscale needs.
+namespace zlo.computers.map
+
+priv const DOWNLOAD: str = "https://tailscale.com/download"
+priv const ADMIN: str = "https://login.tailscale.com/admin/dns"
+
+/// The one thing to do next before Tailscale carries phones and other computers.
+@derive(Eq, Show)
+pub enum Step {
+    Install, TurnOn, SignIn, Starting, MagicDns, Https, Access
+    /// `login` and `version` may be empty; `url` is where the computer in use is reached.
+    Ready { tailnet: str, login: str, version: str, url: str }
+}
+
+/// The step the state asks for now.
+pub fn next_step(s: zlo.State) -> Step {
+    let on = zlo.computers.pairing.access_on(s)
+    let url = zlo.computers.pairing.tailnet_origin(s)
+    let .Some(state) = s.computers.pair.tailscale else {
+        return if on || !url.is_empty() { .Ready { tailnet: "tailnet", login: "", version: "", url } } else { .Starting }
+    }
+    match state {
+        .NotInstalled => .Install
+        .Stopped { .. } => .TurnOn
+        .NeedsLogin => .SignIn
+        .Starting => .Starting
+        .Running(i) => {
+            if i.dns_name.is_empty() || i.tailnet_name.is_empty() { .MagicDns }
+            else if !i.https_ready { .Https }
+            else if !s.computers.app_only && !zlo.computers.focus.remote(s) && s.computers.registry.run_local_backend && !on { .Access }
+            else { .Ready { tailnet: i.tailnet_name.clone(), login: (i.login_name ?? "").clone(), version: i.version.clone(), url } }
+        }
+    }
+}
+
+/// Tailscale is up and has its certificates: other computers can be found and reached.
+pub fn Step.usable(x: Step) -> bool { x is .Access | .Ready { .. } }
+
+/// The button that does the step; nothing where there is only waiting.
+pub fn step_button(s: zlo.State, mut v: ui.View<zlo.Msg>, step: Step, look: zlo.pages.Btn, on: ui.Color) {
+    let l = s.l
+    let busy = s.computers.pair.access.busy
+    let link = zlo.kit.glyphs.EXTERNAL_LINK.clone()
+    match step {
+        .Install => zlo.pages.button(mut v, l, "step", zlo.pages.Press { label: "Install Tailscale", look, icon: link, on: .Some(on) }, .Computers(.OpenLink { url: DOWNLOAD.clone() }))
+        .TurnOn => zlo.pages.button(mut v, l, "step", zlo.pages.Press { label: if busy { "Starting…" } else { "Turn on Tailscale" }, look, loading: busy, on: .Some(on) }, .Computers(.Pair(.StartTailscale)))
+        .SignIn => zlo.pages.button(mut v, l, "step", zlo.pages.Press { label: "Sign in", look, icon: link, on: .Some(on) }, .Computers(.SignIn { url: ADMIN.clone() }))
+        .MagicDns | .Https => zlo.pages.button(mut v, l, "step", zlo.pages.Press { label: "Open Tailscale admin", look, icon: link, on: .Some(on) }, .Computers(.OpenLink { url: ADMIN.clone() }))
+        .Access => zlo.pages.button(mut v, l, "step", zlo.pages.Press { label: if busy { "Enabling…" } else { "Turn on access" }, look, loading: busy, on: .Some(on) }, .Computers(.Pair(.SetAccess { on: true })))
+        .Starting | .Ready { .. } => {}
+    }
+}
+
+/// The system of a saved computer, as the tailnet reports it; empty when it is not known.
+pub fn os_of(s: zlo.State, env: zlo.client.environments.SavedEnvironment) -> str {
+    if env.routes.is_empty() { return "" }
+    let host = std.text.ascii_lower_str(zlo.client.environments.host_of(env.routes[0].url))
+    if s.computers.pair.discovery is .Some(d) { for p in d.peers { if std.text.eq_fold(p.dns_name, host) { return p.os.clone() } } }
+    ""
+}
+
+/// Reached only over SSH.
+pub fn ssh_only(env: zlo.client.environments.SavedEnvironment) -> bool { !env.routes.is_empty() && env.routes.all({ r => r.kind is .Ssh }) }
+
+/// Agent links that reach no saved computer and are not revoked: a name, and whether it is a cloud.
+pub fn link_chips(s: zlo.State) -> Vec<(str, bool)> { [(l.label.clone(), zlo.computers.roles.is_cloud_link(l.urls)) for l in zlo.computers.linked.listed(s) if !l.revoked] }
+
+/// "1 phone", "3 phones": phones only, never an app on a computer or an agent link.
+pub fn phones(s: zlo.State) -> str { if s.computers.pair.devices is .Some(.Ok(list)) { zlo.computers.roles.phones_label(list) } else { "" } }
+
+/// "https://studio.tail1.ts.net:8443" as "studio": the tailnet's name is said once, under Tailscale.
+pub fn short_host(url: str) -> str {
+    let host = zlo.client.environments.host_of(url)
+    if host.ends_with(".ts.net") { host.split(".")[0].clone() } else { host.clone() }
+}
+
+@derive(Copy, Eq, Show) enum Wire { Live, Degraded, Down }
+
+fn ink(p: zlo.kit.Palette, t: zlo.pages.Tone) -> ui.Color { t.ink(p) }
+
+/// A state's colour, and whether its dot breathes.
+fn tone_of(st: zlo.computers.roles.EnvState) -> (zlo.pages.Tone, bool) {
+    match st { .Connected => (.Success, false), .Connecting => (.Quiet, true), .Blocked(_) => (.Danger, false), _ => (.Quiet, false) }
+}
+
+/// A status dot, six points across.
+pub fn dot(mut v: ui.View<zlo.Msg>, key: str, color: ui.Color, breathes: bool) {
+    v.canvas_static(key, ui.Size { w: 6.0, h: 6.0 }) { mut c =>
+        let drift: ui.canvas.Drift = if breathes { .Breathe { period_ns: 1_200_000_000, low: 0.55, phase_ns: 0 } } else { .Still }
+        c.line(ui.canvas.Pt { x: 2.99, y: 3.0 }, ui.canvas.Pt { x: 3.01, y: 3.0 }, ui.canvas.StrokeStyle { width: 6.0, ink: color, caps: ui.CAP_ROUND, drift })
+    }
+    v.decorative()
+}
+
+fn wire(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, state: Wire, on: ui.Color) {
+    let p = l.p
+    let full = match state { .Live => p.success, .Degraded => p.warning, .Down => p.faint }
+    let line = zlo.kit.tint(on, full, if state is .Down { 0.35 } else { 0.55 })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(line) })
+        v.rect("a", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+        if !(state is .Down) {
+            let knot = v.style(ui.Style { bg: .Some(full), radius: 2.0 })
+            v.rect("m", ui.Box { style: knot, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 } })
+            v.rect("b", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+        }
+    }
+    v.decorative()
+}
+
+fn node(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, title: str, caption: str, tone: (zlo.pages.Tone, bool), ringed: bool, on: ui.Color) {
+    let p = l.p
+    v.col(key, ui.Box { w: .Fixed { pt: 148.0 }, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(chip_fill(p, on)), radius: 12.0, corners: .Squircle, border_w: 1.0, border: .Some(if ringed { p.border_strong.on(on) } else { ui.Color.clear() }) })
+        v.row("icon", ui.Box { style: st, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", glyph, 20.0, p.text) }
+        v.row("name", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            dot(mut v, "d", ink(p, tone.0), tone.1)
+            zlo.kit.line(mut v, l, "t", title, l.xs().medium().tint(p.text))
+        }
+        zlo.kit.line(mut v, l, "c", caption, mono(l).tint(p.muted))
+    }
+}
+
+/// Twelve point code text: addresses.
+pub fn mono(l: zlo.kit.Look) -> zlo.kit.Type { zlo.kit.Type { pt: 12.0, ..l.mono() } }
+
+/// What a chip or an icon's plate lies in on a card.
+pub fn chip_fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { p.wash(on, 0.045, 0.045) }
+
+/// A chip of the right column: a status dot, an icon, a name with a quiet second word, and the
+/// link mark at the far edge. `to` works on that computer.
+fn chip(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, on: ui.Color, lead: Option<(ui.Color, bool)>, glyph: str, name: str, kind: str, mark: Option<zlo.computers.roles.LinkMark>, ringed: bool, to: str) {
+    let p = l.p
+    let fill = chip_fill(p, on)
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let rim = if ringed { p.border_strong.on(on) } else { ui.Color.clear() }
+        let base = ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, border_w: 1.0, border: .Some(rim) }
+        if to.is_empty() { v.rect("hit", ui.Box { style: v.style(base), w: .Fill, h: .Fill }) }
+        else {
+            let st = v.style(ui.Style { hover_bg: .Some(p.hover.on(fill)), pressed_bg: .Some(p.active.on(fill)), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id, ..base })
+            v.button_box("hit", name, .Fill, .Fill, st, .Computers(.Focus(.To { key: to.clone() })))
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            if lead is .Some(d) { dot(mut v, "d", d.0, d.1) }
+            zlo.kit.icon(mut v, "g", glyph, 14.0, p.muted)
+            zlo.kit.line(mut v, l, "n", name, l.xs().medium().tint(p.text))
+            if !kind.is_empty() { zlo.kit.line(mut v, l, "k", "· $kind", l.xs().tint(p.faint)) }
+            zlo.kit.push(mut v, "p")
+            if mark is .Some(m) {
+                v.row("mark", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                    match m {
+                        .TwoWay => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_LEFT_RIGHT, 13.0, p.success)
+                        .Outbound => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_RIGHT, 13.0, p.muted)
+                        .Inbound => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_LEFT, 13.0, p.muted)
+                        .Blocked => dot(mut v, "i", p.warning, false)
+                        .Revoked => dot(mut v, "i", p.danger, false)
+                    }
+                }
+                v.describe(0, m.words())
+            }
+        }
+        v.decorative()
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let c = s.computers
+    let step = next_step(s)
+    let on = zlo.pages.card_fill(p, p.bg)
+    let hub = zlo.computers.state_of(s, if c.app_only { c.focus.key } else { zlo.peers.THIS })
+    let hub_caption = if c.app_only { "App only" } else if !c.registry.run_local_backend { "Local off" }
+        else if c.focus.descriptor is .Some(d) && d.tailnet_url is .Some(url) { short_host(url) }
+        else if step is .Access { "Local only" } else { "127.0.0.1" }
+    let access = zlo.computers.pairing.access_on(s)
+    let (caption, tone, left, right): (str, (zlo.pages.Tone, bool), Wire, Wire) = match step {
+        .Ready { tailnet, .. } => (tailnet.clone(), (.Success, false), if c.app_only || access { .Live } else { .Down }, .Live)
+        .Access => (if c.pair.tailscale is .Some(.Running(i)) { i.tailnet_name.clone() } else { "Ready" }, (.Success, false), .Down, .Live)
+        .Https => ("HTTPS off", (.Warning, false), .Degraded, .Down)
+        .MagicDns => ("MagicDNS off", (.Warning, false), .Degraded, .Down)
+        .Starting => ("Starting…", (.Warning, true), .Down, .Down)
+        .SignIn => ("Signed out", (.Warning, false), .Down, .Down)
+        .TurnOn => ("Stopped", (.Warning, false), .Down, .Down)
+        .Install => ("Not installed", (.Quiet, false), .Down, .Down)
+    }
+    zlo.computers.cards.plate(mut v, l, "map", false, 16.0, 0.0) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            node(mut v, l, "hub", zlo.computers.roles.os_icon(zlo.computers.roles.own_os(), false), zlo.computers.here_label(s), hub_caption, tone_of(hub), !c.app_only && !zlo.computers.focus.remote(s), on)
+            wire(mut v, l, "left", left, on)
+            node(mut v, l, "tailscale", zlo.kit.glyphs.NETWORK, "Tailscale", caption, tone, false, on)
+            wire(mut v, l, "right", right, on)
+            far(s, mut v, step, on)
+        }
+        zlo.kit.gap_h(mut v, "g", 12.0)
+        zlo.kit.hairline(mut v, "rule", zlo.kit.tint(on, p.line_ink(), p.border.alpha * 0.6))
+        strip(s, mut v, step, on)
+    }
+}
+
+/// Computers, then clouds and links by code, then phones: each thing once.
+fn far(s: zlo.State, mut v: ui.View<zlo.Msg>, step: Step, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    v.col("far", ui.Box { w: .Fixed { pt: 216.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+        // Without Tailscale only SSH leads anywhere.
+        let shown = [e.clone() for e in s.computers.registry.environments if !(step is .Install) || e.routes.any({ r => r.kind is .Ssh })]
+        for i in 0..std.num.min<u64>(shown.len(), 3) {
+            let e = shown[i]
+            let os = os_of(s, e)
+            let (tone, breathes) = tone_of(zlo.computers.state_of(s, e.environment_id))
+            let mark: Option<zlo.computers.roles.LinkMark> = if zlo.computers.agents.directions(s, e.environment_id, e.label) is .Some(d) { zlo.computers.roles.link_mark(d.0, d.1) } else { .None }
+            chip(mut v, l, "peer-${e.environment_id}", on, .Some((ink(p, tone), breathes)), zlo.computers.roles.os_icon(os, ssh_only(e)), e.label, zlo.computers.roles.os_badge(os), mark, s.computers.focus.key == e.environment_id, e.environment_id)
+        }
+        if shown.len() > 3 {
+            v.row("more", ui.Box { style: v.style(ui.Style { bg: .Some(chip_fill(p, on)), radius: zlo.kit.CONTROL_RADIUS }), w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "+${shown.len() - 3} more", l.xs())
+            }
+        }
+        let links = link_chips(s)
+        for i in 0..std.num.min<u64>(links.len(), 2) {
+            chip(mut v, l, "link-$i", on, .None, if links[i].1 { zlo.kit.glyphs.CLOUD } else { zlo.kit.glyphs.BOT }, links[i].0, if links[i].1 { "" } else { "Agents only" }, .Some(.Outbound), false, "")
+        }
+        let phones = phones(s)
+        if !phones.is_empty() { chip(mut v, l, "phones", on, .None, zlo.kit.glyphs.SMARTPHONE, phones, "", .None, false, "") }
+        if shown.is_empty() && links.is_empty() && phones.is_empty() {
+            v.row("none", ui.Box { style: v.style(ui.Style { bg: .Some(chip_fill(p, on)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }), w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                zlo.kit.icon(mut v, "g", zlo.kit.glyphs.PLUS, 13.0, p.faint)
+                zlo.kit.line(mut v, l, "t", "No other devices yet", l.xs())
+            }
+        }
+    }
+}
+
+/// "1.104.7-tfb3b9b296-g0651cc45e" as "1.104.7".
+pub fn short_version(version: str) -> str { version.split("-")[0].clone() }
+
+/// The strip's title and what it says under it.
+pub fn strip_words(s: zlo.State, step: Step) -> (str, str) {
+    let here = zlo.client.os_words.THIS_COMPUTER
+    match step {
+        .Install => ("Tailscale isn't installed", "It connects your computers and phone privately, from anywhere.")
+        .TurnOn => ("Tailscale is off on $here", "Your other computers and phone can't reach it until it's on.")
+        .SignIn => ("Sign in to Tailscale", "Use the account your other computers use.")
+        .Starting => ("Starting Tailscale…", "Checking your tailnet status.")
+        .MagicDns => ("Turn on MagicDNS", "So your devices find $here by name.")
+        .Https => ("Turn on HTTPS certificates", "One switch in the Tailscale admin, under DNS → HTTPS.")
+        .Access => ("Tailscale is ready", "Turn on Tailscale access so your phone and other computers can use $here.")
+        .Ready { tailnet, login, version, .. } => {
+            let n = s.computers.registry.environments.len() + if s.computers.app_only { 0 } else { 1 }
+            let parts: Vec<str> = []
+            if !login.is_empty() { parts.push(login.clone()) }
+            parts.push("$n ${if n == 1 { "computer" } else { "computers" }}")
+            if !version.is_empty() { parts.push("Tailscale ${short_version(version)}") }
+            ("Connected on $tailnet", std.text.join(parts, " · "))
+        }
+    }
+}
+
+fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, step: Step, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let (glyph, color): (str, ui.Color) = match step {
+        .Install => (zlo.kit.glyphs.CIRCLE_ALERT.clone(), p.muted)
+        .Starting => (zlo.kit.glyphs.LOADER_CIRCLE.clone(), p.muted)
+        .Access => (zlo.kit.glyphs.NETWORK.clone(), p.muted)
+        .Ready { .. } => (zlo.kit.glyphs.SHIELD_CHECK.clone(), p.success)
+        _ => (zlo.kit.glyphs.TRIANGLE_ALERT.clone(), p.warning)
+    }
+    let (title, detail) = strip_words(s, step)
+    v.row("strip", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0 } }) { mut v =>
+        if step is .Starting { zlo.kit.spinner(mut v, "icon", 16.0, color) } else { zlo.kit.icon(mut v, "icon", glyph, 16.0, color) }
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", title, l.sm().medium())
+            zlo.kit.para(mut v, l, "d", detail, l.xs())
+            if !s.computers.pair.access.error.is_empty() { zlo.kit.para(mut v, l, "e", s.computers.pair.access.error, l.xs().tint(p.danger)) }
+        }
+        if step is .Ready { url, .. } && !url.is_empty() {
+            let copied = s.computers.copied == "address"
+            zlo.pages.button(mut v, l, "copy-address", zlo.pages.Press { label: if copied { "Copied" } else { "Copy address" }, look: .Quiet, icon: if copied { zlo.kit.glyphs.CHECK.clone() } else { zlo.kit.glyphs.COPY.clone() }, on: .Some(on) }, .Computers(.CopyText { what: "address", text: url.clone() }))
+        } else { step_button(s, mut v, step, .Primary, on) }
+    }
+}

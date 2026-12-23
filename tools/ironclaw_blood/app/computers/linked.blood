@@ -76,6 +76,9 @@ pub enum Job {
 
 pub fn preference_label(p: zlo.client.peer.BalancePreference) -> str { match p { .Prefer => "Prefer", .Normal => "Normal", .LessOften => "Less often", .ManualOnly => "Manual only" } }
 
+/// How often work goes there; what this app does not know reads as Normal.
+pub fn preference_of(l: zlo.client.peer.PeerLinkSummary) -> zlo.client.peer.BalancePreference { l.preference.known() ?? .Normal }
+
 fn next_access(a: zlo.client.environment_access.PeerLinkAccess) -> zlo.client.environment_access.PeerLinkAccess { match a { .ReadOnly => .Operate, .Operate => .Full, .Full => .ReadOnly } }
 
 fn next_preference(p: zlo.client.peer.BalancePreference) -> zlo.client.peer.BalancePreference { match p { .Prefer => .Normal, .Normal => .LessOften, .LessOften => .ManualOnly, .ManualOnly => .Prefer } }

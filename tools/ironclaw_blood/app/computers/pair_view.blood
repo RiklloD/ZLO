@@ -1,0 +1,204 @@
+/// "Phones & devices" (`pages/computers/qr.rs`): the pairing code as a QR picture, folded until
+/// asked for, and the devices paired with the computer in use.
+namespace zlo.computers.pair_view
+
+/// The side of the QR picture's plate.
+priv const PLATE: f32 = 156.0
+
+/// A pairing code's type.
+pub fn code_type(l: zlo.kit.Look, pt: f32) -> zlo.kit.Type { zlo.kit.Type { pt, scales: true, ..l.mono().semibold() } }
+
+pub fn toggle_label(open: bool) -> str { if open { "Hide" } else { "Show QR / code" } }
+
+pub fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let on = zlo.pages.block_fill(l.p)
+    let open = zlo.computers.pairing.panel_open(s)
+    zlo.pages.rows(mut v, l, "pair-card") { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            zlo.computers.cards.badge(mut v, l, zlo.kit.glyphs.QR_CODE, 28.0, 14.0, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "Pair a phone or computer", l.sm().medium())
+                zlo.kit.para(mut v, l, "d", "Scan with the ZLO phone app, or open the link on the other device. Each code works once.", l.xs())
+            }
+            zlo.pages.button(mut v, l, "toggle", zlo.pages.Press { label: toggle_label(open), icon: if open { zlo.kit.glyphs.CHEVRON_UP.clone() } else { zlo.kit.glyphs.QR_CODE.clone() }, on: .Some(on) }, .Computers(.Pair(.TogglePanel)))
+        }
+        if open {
+            zlo.pages.rule(mut v, l, "r")
+            v.col("panel", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                if !zlo.computers.pairing.tailnet_origin(s).is_empty() { scan(s, mut v, on) } else {
+                    without(s, mut v, on)
+                    if s.computers.pair.issued is .Some(i) { code_only(s, mut v, i, on) }
+                }
+                if !s.computers.pair.issue_error.is_empty() { zlo.kit.para(mut v, l, "why", s.computers.pair.issue_error, l.xs().tint(l.p.danger)) }
+            }
+        }
+    }
+}
+
+/// When a code ends, in words.
+fn ends(s: zlo.State, at: i64) -> str { if at <= s.wall_ms { "Expired" } else { "Expires ${zlo.words.when(at, s.zone_ms)}" } }
+
+fn copy(s: zlo.State, words: str, text: str, on: ui.Color) -> (zlo.pages.Press, zlo.Msg) {
+    let copied = s.computers.copied == "pair-link"
+    (zlo.pages.Press { label: if copied { "Copied" } else { words.clone() }, icon: if copied { zlo.kit.glyphs.CHECK.clone() } else { zlo.kit.glyphs.COPY.clone() }, on: .Some(on) }, .Computers(.CopyText { what: "pair-link", text: text.clone() }))
+}
+
+fn scan(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let x = s.computers.pair
+    v.row("scan", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
+        if x.issued is .Some(i) { plate(s, mut v, i) } else { blank(mut v, l, on) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", if zlo.computers.focus.remote(s) { "Scan to pair with ${zlo.computers.focus.label(s)}" } else { "Scan to pair" }, l.sm().medium())
+            zlo.pages.segments(mut v, l, "scope", ["Full control", "Read-only"], if x.scope is .Full { 0 } else { 1 }, x.issuing, { ix => .Computers(.Pair(.PickScope { scope: if ix == 1 { .ReadOnly } else { .Full } })) }, .Some(on))
+            if x.issued is .Some(i) {
+                v.row("code", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    zlo.kit.line(mut v, l, "c", i.code, code_type(l, 20.0).tint(if i.expires_ms <= s.wall_ms { p.faint } else { p.text }))
+                    zlo.kit.line(mut v, l, "e", ends(s, i.expires_ms), l.xs())
+                }
+                if !i.link.is_empty() { zlo.kit.line_fill(mut v, l, "l", i.link, zlo.computers.map.mono(l).tint(p.faint)) }
+                v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let (face, msg) = copy(s, "Copy link", if i.link.is_empty() { i.code } else { i.link }, on)
+                    zlo.pages.button(mut v, l, "copy", face, move msg)
+                    zlo.pages.button(mut v, l, "new", zlo.pages.Press { label: "New code", look: .Ghost, icon: zlo.kit.glyphs.REFRESH_CW.clone(), loading: x.issuing, on: .Some(on) }, .Computers(.Pair(.MakeCode)))
+                }
+            } else {
+                zlo.pages.muted(mut v, l, "m", if x.issuing { "Generating pairing QR code…" } else { "Generate a one-time QR code and link for your phone or another computer." })
+                zlo.pages.button(mut v, l, "make", zlo.pages.Press { label: "Generate QR code", icon: zlo.kit.glyphs.REFRESH_CW.clone(), loading: x.issuing, on: .Some(on) }, .Computers(.Pair(.MakeCode)))
+            }
+        }
+    }
+}
+
+/// The QR picture on white, dimmed once its code is over.
+fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, i: zlo.computers.pairing.Issued) {
+    let l = s.l
+    let over = i.expires_ms <= s.wall_ms
+    let ink = zlo.kit.BLACK
+    let st = v.style(ui.Style { bg: .Some(zlo.kit.WHITE), radius: 12.0, corners: .Squircle, clip_children: true, border_w: 1.0, border: .Some(if l.p.light { zlo.kit.tint(l.p.bg, ink, 0.07) } else { zlo.kit.WHITE }) })
+    v.stack("plate", ui.Box { style: st, w: .Fixed { pt: PLATE }, h: .Fixed { pt: PLATE } }) { mut v =>
+        if zlo.images.get(s, i.qr) is .Some((id, _, _)) {
+            let shade = v.style(ui.Style { opacity: if over { 0.14 } else if s.computers.pair.issuing { 0.35 } else { 1.0 } })
+            v.image_styled("qr", ui.Size { w: PLATE, h: PLATE }, id, shade)
+            v.describe(0, "Pairing QR code")
+        } else {
+            v.row("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.QR_CODE, 40.0, zlo.kit.tint(zlo.kit.WHITE, ink, 0.35)) }
+        }
+        if over { v.row("over", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, l, "t", "Expired", l.xs().semibold().tint(zlo.kit.tint(zlo.kit.WHITE, ink, 0.65))) } }
+    }
+}
+
+fn blank(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, on: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(zlo.computers.map.chip_fill(l.p, on)), radius: 12.0, corners: .Squircle })
+    v.row("blank", ui.Box { style: st, w: .Fixed { pt: PLATE }, h: .Fixed { pt: PLATE }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.QR_CODE, 40.0, l.p.faint) }
+}
+
+/// No https address yet: the step to it, and a bare code for SSH.
+fn without(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    v.row("without", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
+        blank(mut v, l, on)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", "Turn on Tailscale access to pair your phone", l.sm().medium())
+            zlo.kit.para(mut v, l, "d", "Your phone reaches ${zlo.computers.focus.label(s)} over Tailscale. Nothing is exposed to the internet.", l.xs())
+            let step = zlo.computers.map.next_step(s)
+            if !(step is .Starting | .Ready { .. }) { v.row("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.computers.map.step_button(s, mut v, step, .Secondary, on) } }
+            v.row("ssh", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                zlo.kit.para(mut v, l, "t", "No Tailscale? Make a code for a computer over SSH.", l.xs().tint(l.p.faint))
+                zlo.pages.button(mut v, l, "make", zlo.pages.Press { label: "Make a code", look: .Quiet, loading: s.computers.pair.issuing, on: .Some(on) }, .Computers(.Pair(.MakeCode)))
+            }
+        }
+    }
+}
+
+fn code_only(s: zlo.State, mut v: ui.View<zlo.Msg>, i: zlo.computers.pairing.Issued, on: ui.Color) {
+    let l = s.l
+    v.row("code-only", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        zlo.kit.line(mut v, l, "c", i.code, code_type(l, 18.0).tint(if i.expires_ms <= s.wall_ms { l.p.faint } else { l.p.text }))
+        zlo.kit.line_fill(mut v, l, "e", ends(s, i.expires_ms), l.xs())
+        let (face, msg) = copy(s, "Copy code", i.code, on)
+        zlo.pages.button(mut v, l, "copy", face, move msg)
+    }
+}
+
+// --- paired devices ---
+
+/// The computer whose devices the list shows, in the middle of a sentence.
+fn target(s: zlo.State) -> str { if zlo.computers.focus.remote(s) { zlo.computers.focus.label(s) } else { zlo.client.os_words.THIS_COMPUTER.clone() } }
+
+pub fn devices(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let x = s.computers.pair
+    let on = zlo.pages.block_fill(p)
+    zlo.pages.rows(mut v, l, "paired-devices") { mut v =>
+        let list = match x.devices {
+            .None => { v.row("none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0) }) { mut v => zlo.pages.muted(mut v, l, "t", if x.devices_loading { "Loading paired devices…" } else { "Not loaded." }) }; return }
+            .Some(.Err(why)) => { v.row("why", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0) }) { mut v => zlo.kit.para(mut v, l, "t", why, l.xs().tint(p.danger)) }; return }
+            .Some(.Ok(all)) => all
+        }
+        let who = target(s)
+        let live = [d.clone() for d in list if d.revoked_at is .None]
+        let gone = [d.clone() for d in list if d.revoked_at is .Some(_)]
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0 } }) { mut v =>
+            zlo.kit.line(mut v, l, "t", zlo.computers.roles.devices_heading(who), l.xs().semibold())
+            zlo.kit.line(mut v, l, "n", "${live.len()}", l.xs().medium().tint(p.faint))
+            zlo.kit.push(mut v, "p")
+            if !gone.is_empty() { zlo.pages.button(mut v, l, "revoked", zlo.pages.Press { label: "${if x.show_revoked { "Hide" } else { "Show" }} revoked (${gone.len()})", look: .Quiet, on: .Some(on) }, .Computers(.Pair(.ToggleRevoked))) }
+        }
+        v.row("what", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 2.0 } }) { mut v => zlo.kit.para(mut v, l, "t", zlo.computers.roles.devices_explainer(who), l.xs().tint(p.faint)) }
+        if live.is_empty() && !(x.show_revoked && !gone.is_empty()) {
+            v.row("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 14.0 } }) { mut v => zlo.pages.muted(mut v, l, "t", "No devices paired yet. Scan the QR code above to pair your phone.") }
+        } else {
+            for d in live { device(s, mut v, d, who, on) }
+            zlo.kit.gap_h(mut v, "g", 4.0)
+            if x.show_revoked && !gone.is_empty() {
+                v.row("gone", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 10.0, bottom: 2.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "Revoked — no longer allowed in", l.xs().medium().tint(p.faint)) }
+                for d in gone { device(s, mut v, d, who, on) }
+            }
+        }
+    }
+}
+
+/// How it got in, and when it was last here.
+fn seen(s: zlo.State, d: zlo.client.environment_access.DeviceSummary) -> str {
+    let how = if d.paired_by.known() is .Some(.TailnetIdentity) { "Tailnet login" } else { "Code" }
+    if d.last_seen_at is .Some(at) { "$how · seen ${zlo.words.ago(at.ms, s.wall_ms, s.zone_ms)}" } else { how }
+}
+
+fn device(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.client.environment_access.DeviceSummary, who: str, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let x = s.computers.pair
+    let id = d.device_id
+    let role = zlo.computers.roles.role_of(d)
+    let gone = d.revoked_at is .Some(_)
+    let sure = !gone && x.confirm_revoke == id
+    let busy = x.revoking == id
+    v.col("device-$id", ui.Box { style: v.style(ui.Style { opacity: if gone { 0.55 } else { 1.0 } }), w: .Fill, h: .Hug }) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Hug, min_h: 44.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
+            zlo.computers.cards.badge(mut v, l, zlo.computers.roles.os_icon(d.os, false), 28.0, 14.0, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    zlo.kit.line(mut v, l, "t", d.label, l.sm().medium().tint(if gone { p.muted } else { p.text }))
+                    if d.current { zlo.pages.tag(mut v, l, "this", "This device", .Success, .Some(on)) }
+                    zlo.pages.tag(mut v, l, "role", role.badge(), role.tone(), .Some(on))
+                }
+                zlo.kit.line_fill(mut v, l, "d", role.subtitle(d.label, who), l.xs())
+            }
+            zlo.kit.line(mut v, l, "seen", seen(s, d), l.xs().tint(p.faint))
+            // Armed, "Cancel" takes the first button's place: a double press never revokes.
+            if gone { zlo.pages.tag(mut v, l, "gone", "Revoked", .Quiet, .Some(on)) }
+            else if sure { zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Computers(.Pair(.CancelRevoke))) }
+            else { zlo.pages.button(mut v, l, "revoke", zlo.pages.Press { label: role.revoke_label(), look: .Ghost, loading: busy, on: .Some(on) }, .Computers(.Pair(.ArmRevoke { id: id.clone() }))) }
+        }
+        if sure {
+            v.row("sure", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 10.0 } }) { mut v =>
+                zlo.kit.para(mut v, l, "t", role.revoke_warning(d.label, who), l.xs().tint(p.danger))
+                zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: "Confirm revoke", look: .Danger, loading: busy, on: .Some(on) }, .Computers(.Pair(.Revoke { id: id.clone() })))
+            }
+        }
+    }
+}

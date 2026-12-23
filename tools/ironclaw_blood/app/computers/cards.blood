@@ -1,0 +1,412 @@
+/// One card per computer (`pages/computers.rs`, `pages/computers/sync.rs`): how it is reached,
+/// then threads, agents each way, sync and updates, each on its own labelled row. Under the
+/// cards, the computer new threads start on and the main one.
+namespace zlo.computers.cards
+
+/// The label column of a card's rows, so they line up.
+priv const LABEL_W: f32 = 136.0
+
+/// The raised card with `pad_y` above and below; its rows bring their own sides, so a line goes
+/// from edge to edge. `strong`: the computer in use.
+@inline
+pub fn plate(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, strong: bool, pad_y: f32, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = l.p
+    let rim = if strong { p.border_strong.on(p.bg) } else { p.wash(p.bg, 0.151, 0.07) }
+    let st = v.style(ui.Style { bg: .Some(zlo.pages.card_fill(p, p.bg)), border_w: 1.0, border: .Some(rim), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap, pad: ui.Insets.xy(1.0, pad_y) }) { mut v => body(mut v) }
+}
+
+@inline
+fn inset(mut v: ui.View<zlo.Msg>, key: str, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap, pad: ui.Insets.xy(11.0, 0.0) }) { mut v => body(mut v) }
+}
+
+fn on(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
+
+fn rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) { zlo.kit.hairline(mut v, key, zlo.kit.tint(on(l), l.p.line_ink(), l.p.border.alpha * 0.6)) }
+
+fn press(label: str, look: zlo.pages.Btn, l: zlo.kit.Look) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look, on: .Some(on(l)) } }
+
+/// The square icon before a name.
+pub fn badge(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, glyph: str, side: f32, size: f32, under: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(zlo.computers.map.chip_fill(l.p, under)), radius: 8.0, corners: .Squircle })
+    v.row("badge", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", glyph, size, l.p.muted) }
+}
+
+/// How a computer is reached: an icon, what kind, the address, and how many other ways there are.
+struct Way { glyph: str, kind: str, address: str, more: u64 }
+
+fn way_of(env: zlo.client.environments.SavedEnvironment) -> Way {
+    if env.routes.is_empty() { return Way { glyph: zlo.kit.glyphs.GLOBE.clone(), kind: "Address", address: "No address", more: 0 } }
+    let r = env.routes[0]
+    let more = env.routes.len() - 1
+    let host = zlo.client.environments.host_of(r.url).clone()
+    match r.kind {
+        .Tailnet => Way { glyph: zlo.kit.glyphs.SHIELD_CHECK.clone(), kind: "Tailscale HTTPS", address: host, more }
+        .Ssh => Way { glyph: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), kind: "SSH tunnel", address: r.caption(), more }
+        .Direct => if host.starts_with("100.") || host.ends_with(".ts.net") { Way { glyph: zlo.kit.glyphs.NETWORK.clone(), kind: "Tailnet direct", address: host, more } }
+            else { Way { glyph: zlo.kit.glyphs.GLOBE.clone(), kind: "Direct", address: host, more } }
+    }
+}
+
+fn way_here(s: zlo.State) -> Way {
+    if s.places.elsewhere { return Way { glyph: zlo.kit.glyphs.GLOBE.clone(), kind: "Override", address: "IRONCLAW_DESKTOP_URL", more: 0 } }
+    let f = s.computers.focus
+    if !zlo.computers.focus.remote(s) {
+        if f.descriptor is .Some(d) { if d.tailnet_url is .Some(url) { return Way { glyph: zlo.kit.glyphs.SHIELD_CHECK.clone(), kind: "Tailscale HTTPS", address: bare(url), more: 1 } } }
+        if f.client is .Some(c) { return Way { glyph: zlo.kit.glyphs.MONITOR.clone(), kind: "Local", address: bare(c.base_url().to_owned()), more: 0 } }
+    }
+    Way { glyph: zlo.kit.glyphs.MONITOR.clone(), kind: "Local", address: "127.0.0.1", more: 0 }
+}
+
+/// An address without its scheme.
+pub fn bare(url: str) -> str {
+    for scheme in ["https://", "http://"] { if url.starts_with(scheme) { return url[scheme.len()..].clone() } }
+    url.clone()
+}
+
+fn way(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, w: Way) {
+    let p = l.p
+    v.row("way", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        zlo.kit.icon(mut v, "g", w.glyph, 12.0, p.faint)
+        zlo.kit.line(mut v, l, "k", w.kind, l.xs().medium())
+        zlo.kit.line(mut v, l, "d", "·", l.xs().tint(p.faint))
+        zlo.kit.line(mut v, l, "a", w.address, zlo.computers.map.mono(l).tint(p.muted))
+        if w.more > 0 {
+            zlo.kit.line(mut v, l, "e", "·", l.xs().tint(p.faint))
+            zlo.kit.line(mut v, l, "m", "+${w.more} fallback", l.xs().tint(p.faint))
+        }
+    }
+}
+
+/// What nothing else on the card says.
+fn pills(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str) {
+    let l = s.l
+    let starts = zlo.computers.default_computer(s) is .Some(d) && d.0 == key
+    let f = s.computers.focus
+    let uses = if f.key == key { f.readiness is .Some(r) && r.ready() } else if zlo.computers.peers.at(s, key) is .Some(i) { s.computers.peers[i].readiness is .Some(r) && r.ready() } else { false }
+    if !starts && !uses { return }
+    inset(mut v, "pills", 0.0) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            if starts { pill(mut v, l, "starts", zlo.kit.glyphs.STAR, "New threads") }
+            if uses { pill(mut v, l, "uses", zlo.kit.glyphs.TARGET, "Computer use") }
+        }
+    }
+}
+
+fn pill(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, words: str) {
+    let st = v.style(ui.Style { bg: .Some(zlo.computers.map.chip_fill(l.p, on(l))), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 22.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        zlo.kit.icon(mut v, "g", glyph, 12.0, l.p.muted)
+        zlo.kit.line(mut v, l, "t", words, l.xs().medium().tint(l.p.text))
+    }
+}
+
+/// A row of a card with a switch at its end.
+fn switch_row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, words: str, is_on: bool, off: bool, move msg: zlo.Msg) {
+    inset(mut v, key, 0.0) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
+                zlo.kit.para(mut v, l, "d", words, l.xs())
+            }
+            zlo.pages.toggle(mut v, l, "on", title, is_on, move msg, off, .Some(on(l)))
+        }
+    }
+}
+
+// --- this computer ---
+
+/// The words under "Tailscale access".
+pub fn access_words(s: zlo.State, ready: bool) -> str {
+    let here = zlo.client.os_words.THIS_COMPUTER
+    if s.computers.pair.access.busy { return "Working…" }
+    if !ready && !zlo.computers.pairing.access_on(s) { return "Needs Tailscale running with HTTPS. Fix it above ↑" }
+    if s.computers.focus.descriptor is .Some(d) { if d.tailnet_url is .Some(url) { return "Reachable at $url on your tailnet." } }
+    "Let your phone and other computers reach $here over Tailscale HTTPS."
+}
+
+pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let c = s.computers
+    let st = zlo.computers.state_of(s, zlo.peers.THIS)
+    let in_use = !zlo.computers.focus.remote(s) && zlo.computers.focus.switching_to(s).is_empty()
+    let runs = c.registry.run_local_backend
+    let name = zlo.client.os_words.THIS_COMPUTER
+    let access_on = zlo.computers.pairing.access_on(s)
+    plate(mut v, l, "computer-this-mac", in_use, 12.0, 8.0) { mut v =>
+        inset(mut v, "head", 0.0) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                badge(mut v, l, zlo.computers.roles.os_icon(zlo.computers.roles.own_os(), false), 32.0, 16.0, on(l))
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        zlo.kit.line(mut v, l, "t", zlo.computers.here_label(s), l.sm().medium())
+                        let failed = s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && u is .Failed { .. }
+                        state_tag(mut v, l, st, in_use, failed)
+                    }
+                    way(mut v, l, way_here(s))
+                }
+                if !in_use && !(st is .Connecting) { zlo.pages.button(mut v, l, "use", press("Use", .Secondary, l), .Computers(.Focus(.To { key: zlo.peers.THIS.clone() }))) }
+            }
+        }
+        pills(s, mut v, zlo.peers.THIS)
+        if st is .Blocked(why) { inset(mut v, "why", 0.0) { mut v => zlo.kit.para(mut v, l, "t", why, l.xs().tint(p.danger)) } }
+        rule(mut v, l, "r1")
+        switch_row(mut v, l, "run", "Run ZLO on $name", "Starts here, stops when you quit. Off: $name only connects to others.", runs, false, .Computers(.RunHere { on: !runs }))
+        if in_use && runs && (c.focus.client is .Some(_) || s.fixture) {
+            let ready = zlo.computers.map.next_step(s).usable()
+            rule(mut v, l, "r2")
+            switch_row(mut v, l, "access", "Tailscale access", access_words(s, ready), access_on, c.pair.access.busy || !ready && !access_on, .Computers(.Pair(.SetAccess { on: !access_on })))
+            if !c.pair.access.note.is_empty() { inset(mut v, "note", 0.0) { mut v => zlo.kit.para(mut v, l, "t", c.pair.access.note, l.xs()) } }
+        }
+        if s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && u.news() {
+            rule(mut v, l, "r3")
+            inset(mut v, "updates", 0.0) { mut v => zlo.updates.line_in_card(s, mut v, zlo.peers.THIS, u, on(l)) }
+        }
+    }
+}
+
+/// The word beside this computer's name; nothing for one that is only saved.
+fn state_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, st: zlo.computers.roles.EnvState, in_use: bool, attention: bool) {
+    let (words, tone): (str, zlo.pages.Tone) = if attention && !(st is .Blocked(_)) { ("Needs attention", .Warning) } else {
+        match st {
+            .Connected => if in_use { ("In use", .Success) } else { ("Connected", .Quiet) }
+            .Connecting => ("Connecting…", .Quiet)
+            .Silent => ("Not answering", .Quiet)
+            .Asleep => ("Asleep", .Quiet)
+            .Blocked(_) => ("Not connected", .Danger)
+            .Saved => return
+        }
+    }
+    zlo.pages.tag(mut v, l, "state", words, tone, .Some(on(l)))
+}
+
+// --- another computer ---
+
+/// A labelled row: `title` and what it is about at the left, the rest beside it.
+@inline
+fn section(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, to: str, both: bool, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = l.p
+    inset(mut v, key, 0.0) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            v.col("label", ui.Box { w: .Fixed { pt: LABEL_W }, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", title, l.xs().medium())
+                if !to.is_empty() {
+                    let from = zlo.client.os_words.THIS_COMPUTER_UPPER
+                    v.row("way", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        zlo.kit.line(mut v, l, "a", from, l.xs().tint(p.faint))
+                        zlo.kit.icon(mut v, "g", if both { zlo.kit.glyphs.ARROW_LEFT_RIGHT } else { zlo.kit.glyphs.ARROW_RIGHT }, 11.0, p.faint)
+                        zlo.kit.line_fill(mut v, l, "b", to, l.xs().tint(p.faint))
+                    }
+                    v.describe(0, if both { "$from and $to, both ways" } else { "$from to $to" })
+                }
+            }
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// `legend`: this card is the one that explains the access levels.
+pub fn saved(s: zlo.State, mut v: ui.View<zlo.Msg>, env: zlo.client.environments.SavedEnvironment, legend: bool) {
+    let l = s.l
+    let id = env.environment_id
+    let st = zlo.computers.state_of(s, id)
+    let in_use = s.computers.focus.key == id
+    let removing = s.computers.pair.confirm_remove == id
+    let os = zlo.computers.map.os_of(s, env)
+    plate(mut v, l, "computer-$id", in_use, 12.0, 8.0) { mut v =>
+        inset(mut v, "head", 0.0) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                badge(mut v, l, zlo.computers.roles.os_icon(os, zlo.computers.map.ssh_only(env)), 32.0, 16.0, on(l))
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        zlo.kit.line(mut v, l, "t", env.label, l.sm().medium())
+                        let kind = zlo.computers.roles.os_badge(os)
+                        if !kind.is_empty() { zlo.pages.tag(mut v, l, "os", kind, .Quiet, .Some(on(l))) }
+                    }
+                    way(mut v, l, way_of(env))
+                }
+                v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    if removing {
+                        zlo.pages.button(mut v, l, "remove-yes", press("Remove", .Danger, l), .Computers(.Pair(.Remove { id: id.clone() })))
+                        zlo.pages.button(mut v, l, "remove-no", press("Keep", .Ghost, l), .Computers(.Pair(.KeepIt)))
+                    } else {
+                        if !(in_use && st is .Connected) && !(st is .Connecting) {
+                            zlo.pages.button(mut v, l, "connect", press(if st is .Connected { "Switch to" } else { "Connect" }, .Secondary, l), .Computers(.Focus(.To { key: id.clone() })))
+                        }
+                        zlo.pages.button(mut v, l, "remove", press("Remove", .Ghost, l), .Computers(.Pair(.AskRemove { id: id.clone() })))
+                    }
+                }
+            }
+        }
+        pills(s, mut v, id)
+        rule(mut v, l, "r1")
+        section(mut v, l, "threads", "Threads", env.label, false) { mut v => threads(mut v, l, zlo.computers.roles.threads_row(st, env.legacy_token)) }
+        agents(s, mut v, id, env.label, legend)
+        let sync = zlo.computers.syncing.line(s, id, env.label)
+        let news = s.general.updates.rows.get_view_str(id) is .Some(u) && u.news()
+        if sync is .Some(_) || news {
+            rule(mut v, l, "r3")
+            section(mut v, l, "sync", "Sync & updates", "", false) { mut v =>
+                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    if sync is .Some(line) { synced(s, mut v, id, env.label, line) }
+                    if s.general.updates.rows.get_view_str(id) is .Some(u) && u.news() { zlo.updates.line_in_card(s, mut v, id, u, on(l)) }
+                }
+            }
+        }
+        if removing { inset(mut v, "sure", 0.0) { mut v => zlo.pages.muted(mut v, l, "t", "Removes it and its token from ${zlo.client.os_words.THIS_COMPUTER} only. Its conversations stay on that computer.") } }
+    }
+}
+
+fn threads(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, t: zlo.computers.roles.ThreadsRow) {
+    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.pages.tag(mut v, l, "pill", t.pill, t.tone, .Some(on(l)))
+            if !t.caption.is_empty() { zlo.kit.line(mut v, l, "c", t.caption, l.xs()) }
+        }
+        if !t.note.is_empty() { zlo.kit.para(mut v, l, "n", t.note, l.xs().tint(t.tone.ink(l.p))) }
+    }
+}
+
+fn agents(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, legend: bool) {
+    let l = s.l
+    let p = l.p
+    let both = zlo.computers.agents.directions(s, id, label)
+    let summary = zlo.computers.agents.summary(s, id, label)
+    if both is .None && summary is .None { return }
+    let fix: Option<zlo.computers.roles.AgentFix> = if both is .Some(d) { zlo.computers.roles.agent_fix(d.0, d.1) } else if summary is .Some(x) && x.can_link { .Some(.LinkBoth) } else { .None }
+    let opens = zlo.computers.agents.access_here(s, id)
+    rule(mut v, l, "r2")
+    section(mut v, l, "agents", "Agents", label, true) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                if both is .Some(d) {
+                    let here = zlo.client.os_words.THIS_COMPUTER_UPPER
+                    direction(mut v, l, "out", zlo.computers.roles.direction_title(here, label), d.0)
+                    direction(mut v, l, "back", zlo.computers.roles.direction_title(label, here), d.1)
+                    let hints = zlo.computers.agents.hints(s, id, label)
+                    for i in 0..hints.len() { zlo.kit.para(mut v, l, "hint-$i", hints[i], l.xs().tint(p.faint)) }
+                } else if summary is .Some(x) { zlo.kit.para(mut v, l, "t", x.text, l.xs().tint(if x.warn { p.warning } else { p.muted })) }
+            }
+            if fix is .Some(_) || opens {
+                v.col("do", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .End }) { mut v =>
+                    if fix is .Some(f) { zlo.pages.button(mut v, l, "link", press(f.label(), if f is .Relink { .Secondary } else { .Ghost }, l), .Computers(.Agents(.Link { key: id.clone() }))) }
+                    if opens { zlo.pages.button(mut v, l, "access", zlo.pages.Press { loading: s.computers.pair.access.busy, ..press("Turn on Tailscale access", .Ghost, l) }, .Computers(.Pair(.SetAccess { on: true }))) }
+                }
+            }
+        }
+        if zlo.computers.linked.outbound(s, id) is .Some(link) {
+            handing(s, mut v, link, label)
+            zlo.computers.links_view.tasks(s, mut v, id, on(l))
+        }
+        if legend && both is .Some(_) { levels(mut v, l) }
+    }
+}
+
+fn direction(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, d: zlo.computers.roles.DirStatus) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", title, l.xs().tint(l.p.text))
+        zlo.pages.tag(mut v, l, "pill", d.pill(), d.tone(), .Some(on(l)))
+    }
+    let why = d.reason()
+    if !why.is_empty() { zlo.kit.para(mut v, l, "$key-why", why, l.xs().tint(l.p.danger)) }
+}
+
+/// How often agents here hand work to it, and forgetting the link.
+fn handing(s: zlo.State, mut v: ui.View<zlo.Msg>, link: zlo.client.peer.PeerLinkSummary, label: str) {
+    let l = s.l
+    let id = link.environment_id
+    let sure = s.computers.linked.confirm_forget == id
+    v.row("handing", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", if sure { "Agents here stop handing work to $label." } else { "How often agents here hand work to $label" }, l.xs().tint(if sure { l.p.danger } else { l.p.faint }))
+        if !link.revoked && !sure { zlo.pages.button(mut v, l, "pref", press("Balance: ${zlo.computers.linked.preference_label(zlo.computers.linked.preference_of(link))}", .Secondary, l), .Computers(.Linked(.NextPreference { id: id.clone(), now: zlo.computers.linked.preference_of(link) }))) }
+        if sure { zlo.pages.button(mut v, l, "forget-yes", press("Forget here", .Danger, l), .Computers(.Linked(.Forget { id: id.clone() }))) }
+        else { zlo.pages.button(mut v, l, "forget", press("Forget link", .Quiet, l), .Computers(.Linked(.AskForget { id: id.clone() }))) }
+    }
+}
+
+/// What each access level allows.
+fn levels(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look) {
+    let p = l.p
+    let st = v.style(ui.Style { bg: .Some(zlo.computers.map.chip_fill(p, on(l))), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
+    v.col("levels", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        for (access, allows) in zlo.computers.roles.access_levels() {
+            let name = zlo.computers.roles.access_label(access)
+            v.row(name, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.row("n", ui.Box { w: .Fixed { pt: 84.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", name, l.xs().medium()) }
+                zlo.kit.line_fill(mut v, l, "a", allows, l.xs().tint(p.faint))
+            }
+        }
+    }
+}
+
+fn synced(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, line: zlo.computers.syncing.Line) {
+    let l = s.l
+    let p = l.p
+    let ink = match line.tone { .Quiet => p.muted, .Good => p.success, .Warn => p.warning, .Bad => p.danger }
+    let open = s.computers.pair.notes_open == id && !line.notes.is_empty()
+    v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        if line.notes.is_empty() { zlo.kit.para(mut v, l, "t", line.text, l.xs().tint(ink)) } else {
+            let n = line.notes.len()
+            v.stack("notes", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+                v.button_box("hit", "Settings synced with $label, $n notes", .Fill, .Fill, v.style(zlo.computers.cards.bare_hit()), .Computers(.Pair(.ToggleNotes { key: id.clone() })))
+                v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    zlo.kit.line(mut v, l, "t", "Settings synced, with $n notes", l.xs().tint(ink))
+                    zlo.kit.icon(mut v, "g", if open { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 12.0, ink)
+                }
+                v.decorative()
+            }
+        }
+        if line.can_sync { zlo.pages.button(mut v, l, "now", press("Sync now", .Ghost, l), .Computers(.Sync(.Now { key: id.clone() }))) }
+        zlo.pages.toggle(mut v, l, "on", "Sync settings with $label", line.on, .Computers(.Sync(.Switch { key: id.clone(), on: !line.on })), false, .Some(on(l)))
+    }
+    if open {
+        v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+            for i in 0..line.notes.len() {
+                v.row("$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    zlo.kit.line(mut v, l, "d", "·", l.xs().tint(p.faint))
+                    zlo.kit.para(mut v, l, "t", line.notes[i], l.xs())
+                }
+            }
+        }
+    }
+}
+
+/// A press without a face of its own, under what is drawn over it.
+pub fn bare_hit() -> ui.Style { ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 6.0 } }
+
+// --- the rows under the cards ---
+
+/// "New threads start on", once there is a choice.
+pub fn default_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let all = zlo.computers.default_options(s)
+    if all.len() <= 2 { return }
+    let now = if zlo.computers.default_computer(s) is .Some(d) { d.1.clone() } else { all[0].1.clone() }
+    zlo.kit.gap_h(mut v, "default-gap", 8.0)
+    zlo.pages.rows(mut v, s.l, "default-computer") { mut v =>
+        zlo.pages.setting(mut v, s.l, "New threads start on", "Opens new drafts on that computer when it is connected. Otherwise the draft stays where it is.") { mut v =>
+            zlo.pages.select(mut v, s, "select-default-computer", "New threads start on", now, .Computers(.DefaultComputer), 200.0)
+        }
+    }
+}
+
+/// What the "Main computer" row says.
+pub fn main_words(s: zlo.State) -> str {
+    let c = s.computers.sync
+    if !c.error.is_empty() { return c.error.clone() }
+    if zlo.computers.syncing.main_id(s) is .None { "Every computer syncs with every other, and the latest change wins. Choose one to make it the source of truth." }
+    else { "The others mirror it: they sync only with it, and where it and another computer both changed the same thing, its version wins (the other's is kept as a copy). Changes made elsewhere still reach it." }
+}
+
+pub fn main_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let c = s.computers
+    if c.app_only || c.registry.environments.is_empty() || c.sync.primary is .None { return }
+    let now = if zlo.computers.syncing.main_id(s) is .Some(id) { zlo.computers.syncing.computer_label(s, id) } else { "None: the latest change wins" }
+    zlo.kit.gap_h(mut v, "main-gap", 8.0)
+    zlo.pages.rows(mut v, s.l, "main-computer") { mut v =>
+        zlo.pages.setting(mut v, s.l, "Main computer", main_words(s)) { mut v =>
+            zlo.pages.select(mut v, s, "select-main-computer", "Main computer", now, .Computers(.MainComputer), 200.0)
+        }
+    }
+}

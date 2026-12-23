@@ -104,6 +104,9 @@ pub enum Msg {
     UseThis
     /// "New threads start on"; empty for the computer last used.
     PickDefault { key: str }
+    OpenLink { url: str }
+    /// Starts Tailscale's sign-in and opens its page.
+    SignIn { url: str }
     CopyText { what: str, text: str }
     CopiedOver { what: str }
 }
@@ -486,6 +489,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .RunHere { on: want } => run_here(mut s, want)
         .UseThis => use_this(mut s)
         .PickDefault { key } => { let before = s.prefs.keys(); s.prefs.default_computer = if key.is_empty() { .None } else { .Some(key) }; s.save_prefs(before) }
+        .OpenLink { url } => s.acts.push(.OpenUrl { url })
+        .SignIn { url } => { zlo.computers.pairing.on(mut s, .StartTailscale); s.acts.push(.OpenUrl { url }) }
         .CopyText { what, text } => { s.acts.push(.Copy { text }); s.computers.copied = what.clone(); s.later("computers-copied", 1_600, .Computers(.CopiedOver { what })) }
         .CopiedOver { what } => if s.computers.copied == what { s.computers.copied = "" }
     }
@@ -550,7 +555,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 
 pub fn opened(mut s: zlo.State, page: zlo.Page) { if page is .Computers { zlo.computers.pairing.opened(mut s) } }
 
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = (w, h, s.page, v.vp()) }
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = h; zlo.computers.page.draw(s, mut v, w) }
 
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     match m {

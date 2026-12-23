@@ -304,21 +304,38 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
 }
 
+/// Whether a computer's card has something to say about it: not one that is simply up to date.
+pub fn Row.news(r: Row) -> bool { r is .Behind(_) | .Downloaded(_) | .Downloading { .. } | .Updating { .. } | .Failed { .. } | .NotSetUp { can_enable: true } }
+
+/// The same state on that computer's own card (Settings → Computers).
+pub fn line_in_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row, on: ui.Color) {
+    v.row("updates", ui.Box { h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", "Updates", s.l.xs().tint(s.l.p.faint))
+        state(s, mut v, key, row, on)
+    }
+}
+
 priv fn machine(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, row: Row) {
+    let l = s.l
+    v.row("machine-$key", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "n", name, l.sm().medium()) }
+        state(s, mut v, key, row, zlo.pages.block_fill(l.p))
+    }
+}
+
+/// What a computer's update is at, with the switch for it.
+priv fn state(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row, on: ui.Color) {
     let l = s.l
     let p = l.p
     let ink = match row { .UpToDate | .Updated { .. } => p.success, .Behind(_) | .Downloaded(_) => p.warning, .Failed { .. } => p.danger, _ => p.muted }
-    v.row("machine-$key", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
-        v.col("name", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "n", name, l.sm().medium()) }
-        v.row("line", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            v.col("says", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
-                zlo.kit.para(mut v, l, "w", row.label(), l.xs().tint(ink))
-                if row is .NotSetUp { can_enable: false } { zlo.kit.para(mut v, l, "c", ENABLE_COMMAND, zlo.kit.Type { pt: 12.0, ..l.mono() }) }
-            }
-            if key == HERE {
-                if row is .NotSetUp { can_enable: true } { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on" }, .General(.Updates(.Enable))) }
-                else if can_turn_off(row) { zlo.pages.button(mut v, l, "off", zlo.pages.Press { label: "Turn off", look: .Ghost }, .General(.Updates(.Disable))) }
-            }
+    v.row("line", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.col("says", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "w", row.label(), l.xs().tint(ink))
+            if row is .NotSetUp { can_enable: false } { zlo.kit.para(mut v, l, "c", ENABLE_COMMAND, zlo.kit.Type { pt: 12.0, ..l.mono() }) }
+        }
+        if key == HERE {
+            if row is .NotSetUp { can_enable: true } { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on", on: .Some(on) }, .General(.Updates(.Enable))) }
+            else if can_turn_off(row) { zlo.pages.button(mut v, l, "off", zlo.pages.Press { label: "Turn off", look: .Ghost, on: .Some(on) }, .General(.Updates(.Disable))) }
         }
     }
 }

@@ -324,7 +324,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     s.link.turn += 1
     s.forget("connect")
     name_link(mut s)
-    s.link.address = zlo.client.environments.host_of(client.base_url())
+    s.link.address = zlo.client.environments.host_of(client.base_url().to_owned()).clone()
     s.acts.push(.Use { client: move client })
     if mode is .Refresh { zlo.link.heard(mut s); zlo.inbox.follow(mut s); zlo.computers.route_changed(mut s) }
     else {
