@@ -7,11 +7,11 @@ real window code in a window that is never shown.
 | ID | Feature | Rune source | Blood implementation | Status | Tests | Visual verification | Remaining gaps |
 |---|---|---|---|---|---|---|---|
 | MAC-01 | Toolchain, build, scripts | `bundle.sh` | `bootstrap.sh`, `check.sh`, `dev/snap`, `dev/live` | TESTED | `./check.sh` | | 16 kB in `~/.cache/blood` whatever the cache settings |
-| MAC-02 | Transparent title bar, real traffic lights at 16, 17 | `app/src/main.rs` (`Chrome`), Rune's `traffic_lights.rs` | `host/host_mac.m` | TESTED | Host check: after opening, a resize, a new title, light, a zoom | not in a shown window | Full screen not tried |
+| MAC-02 | Transparent title bar, real traffic lights at 16, 17 | `app/src/main.rs` (`Chrome`), Rune's `traffic_lights.rs` | `host/host_mac.m` | TESTED | Host check: after opening, a resize, a new title, light, a zoom | the real window, 2026-12-23: lights, sidebar button and corners in place | Full screen not tried |
 | MAC-03 | The app draws no buttons and no resize edges | `app/src/window_frame.rs` | `WindowFacts.framed`, `app/frame/view.blood` | TESTED | Host check | pictures | |
 | MAC-04 | Dragging the title bar moves the window | `.window_drag()` | `Act.MoveWindow`, `performWindowDragWithEvent:` | IMPLEMENTED | Host check: only the app's title bar moves it, and only during a press | | The drag itself needs a hand on the mouse; not tried |
 | MAC-05 | Double click on the title bar follows the system's setting | Rune's `double_click_action` | `Act.TitleTwice` | TESTED | Host check: "None" and "Maximize" | | "Fill" zooms, as in Rune |
-| MAC-06 | The window opens where it was left; a first launch fills the free screen | `app/src/window_state.rs` | `app/frame/stand.blood`, `zlo.host.opening` | TESTED | `stand_tests.blood`, host check | | Shares the Rune app's `window.json` |
+| MAC-06 | The window opens where it was left; a first launch fills the free screen | `app/src/window_state.rs` | `app/frame/stand.blood`, `zlo.host.opening` | TESTED | `stand_tests.blood`, host check, `dev/window-check` | the real window, at its saved frame | Shares the Rune app's `window.json` |
 | MAC-07 | The red button puts the window away, the Dock brings it back, Quit quits | `App::keep_running`, `on_reopen` | `closeWindow:`, `patches/0010-ui-mac-host.patch` | IMPLEMENTED | Host check: the button does not quit | | The click in the Dock not tried |
 | MAC-08 | Menu bar: app, Edit, View, Window | `app/src/workspace/keys.rs`, Rune's `default_macos.rs` | `host_mac.m`, `app/frame/menubar.blood` | IN_PROGRESS | Host check: lines, order, keys, picking | | View has the three lines whose shortcuts the app answers today; the others come with their areas, one line each in `menubar.blood` |
 | MAC-09 | Command shortcuts | `workspace/keys.rs` | `ui.Mods.cmd` is Command here and Ctrl on Linux | TESTED | `menubar_tests.blood`, `dev/live` | | |
@@ -44,8 +44,9 @@ Certificates are always checked: chain, dates, name, and that the check ran at a
 one connection to the next. The one way to add an authority is a weak function the command-line probe
 overrides (`probe/anchor.c`); the app contains its empty form.
 
-## Not tried in a shown window
+## In the real window
 
-The person was at the Mac for most of this work, so nothing was opened on their screen without cause.
 `dev/window-check` opens the bundled app for a few seconds with a home and an engine of its own, and only when
-nobody has touched the Mac for ten minutes.
+nobody has touched the Mac for ten minutes. On 2026-12-23 it stood at its saved frame, with the lights where the
+Rune app has them, and used 20 ms of processor time in 4 s at rest. What needs a hand on the mouse or the
+keyboard (MAC-04, MAC-07, MAC-21, full screen) is still to be tried by a person.
