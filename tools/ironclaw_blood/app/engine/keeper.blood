@@ -24,7 +24,7 @@ const SIGKILL: i32 = 9
 pub struct Proc { pub parent: u64, pub name: str }
 
 pub fn proc(pid: u64) -> Option<Proc> needs { std.sys.Process } {
-    let out = std.sys.Process.run_status(std.sys.argv_command(["/bin/ps", "-o", "ppid=,comm=", "-p", "$pid"])) catch { std.sys.IoError { .. } => return .None }
+    let out = std.sys.Process.run_status(zlo.system.command(["/bin/ps", "-o", "ppid=,comm=", "-p", "$pid"])) catch { std.sys.IoError { .. } => return .None }
     parse_proc(out.stdout)
 }
 
@@ -201,7 +201,7 @@ pub enum Ended {
 fn settled_home(o: Order) -> Result<str, str> needs { std.sys.Process } {
     if !o.facts.home_problem.is_empty() { return .Err(o.facts.home_problem.clone()) }
     if !o.facts.unmoved { return .Ok(o.facts.home.clone()) }
-    let out = std.sys.Process.run_status(std.sys.argv_command([o.engine.path.clone(), "config", "path", "--home"])) catch { std.sys.IoError { kind, .. } => return .Err(kind.message()) }
+    let out = std.sys.Process.run_status(zlo.system.command([o.engine.path.clone(), "config", "path", "--home"])) catch { std.sys.IoError { kind, .. } => return .Err(kind.message()) }
     let line = out.stdout.trim_end()
     if out.status is .Code { code: 0 } && line.starts_with("/") && !line.contains("\n") { .Ok(line.clone()) } else { .Ok(o.facts.home.clone()) }
 }

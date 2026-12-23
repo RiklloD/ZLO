@@ -39,8 +39,9 @@ pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, 
 
 fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs } {
     match move job {
-        .Link(j) => if client is .Some(c) { let _ = tell(msgs, wake, zlo.link.run(j, c)) }
-        .Inbox(j) => if client is .Some(c) { zlo.inbox.run(j, c, msgs, wake, cancel) }
+        .Link(j) => zlo.link.run(move j, client, msgs, wake)
+        .Frame(j) => zlo.frame.run(move j, client, msgs, wake)
+        .Inbox(j) => if client is .Some(c) { zlo.inbox.run(move j, c, msgs, wake, cancel) }
         .Images(j) => zlo.images.run(move j, client, msgs, wake)
         .Chat(j) => if client is .Some(c) { zlo.chat.run(move j, c, msgs, wake, cancel) }
         .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel)

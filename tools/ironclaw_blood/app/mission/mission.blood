@@ -42,6 +42,32 @@ pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let _ = v.vp()
 }
 
+/// Opens a conversation in the right pane, at one of its messages when a search found that.
+pub fn open_thread(mut s: zlo.State, thread_id: str, at: Option<str>) {
+    let _ = at
+    zlo.frame.show(mut s, .Mission)
+    zlo.chat.on(mut s, .Open { thread_id: thread_id.clone() })
+}
+
+/// What the command menu lists from the map (`mission/command.rs`): projects, settled work,
+/// documents, glazes.
+pub fn command_entries(s: zlo.State) -> Vec<zlo.command.Mapped> {
+    let _ = s.page
+    []
+}
+
+/// The words typed in the command menu, to look up in the ledger of settled work.
+pub fn command_search(mut s: zlo.State, query: str) {
+    let _ = s.page
+    let _ = query
+}
+
+/// One of `command_entries` was picked.
+pub fn open_from_command(mut s: zlo.State, id: str) { open_thread(mut s, id, .None) }
+
+/// The sheet of every key, over the garden.
+pub fn show_keys(mut s: zlo.State) { zlo.frame.show(mut s, .Mission) }
+
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page

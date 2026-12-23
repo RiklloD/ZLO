@@ -28,6 +28,12 @@ pub struct WindowFacts {
     pub maximised: bool = false
     /// The app draws the title bar and edges itself.
     pub framed: bool = true
+    /// Whether it fills the screen is to be asked again.
+    pub ask: bool = false
+    /// What the pointer looks like now (`zlo.app`).
+    pub cursor: u64 = 0
+    /// What the next launch opens with.
+    pub saved: zlo.window_state.Saved = zlo.window_state.FIRST
 }
 
 /// The control the pointer rests on, for its tooltip.
@@ -44,6 +50,8 @@ pub enum Act {
     /// Shows a file or folder in the system's file manager.
     Reveal { path: str }
     Copy { text: str }
+    /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
+    Discover { turn: u64 }
     /// Reads the clipboard; the answer is `Msg.Pasted` for the same place.
     Paste { to: PasteTo }
     Minimise
@@ -81,6 +89,7 @@ pub struct State {
     pub conn: Conn = .Connecting
     pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}
+    pub places: zlo.places.Places = zlo.places.Places {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
     pub wall_ms: i64 = 0
@@ -149,6 +158,9 @@ pub fn State.forget(mut s: State, name: str) {
     }
 }
 
+/// Whether the timer called `name` is running.
+pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name == name }) }
+
 /// Changes preferences: the look follows at once and the changed keys are saved.
 pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {
     s.l = s.prefs.look(s.system_dark, s.system_reduced)
@@ -164,6 +176,8 @@ pub enum Msg {
     /// The timer called `name` is due.
     Due { name: str }
     Window { w: f32, h: f32, active: bool }
+    /// The loop asked the system whether the window fills the screen.
+    Filled { full: bool }
     Pasted { to: PasteTo, text: str }
     /// The pointer has rested on a control long enough for its tooltip.
     ShowTip
@@ -204,6 +218,7 @@ pub struct Task { pub key: str, pub job: Job }
 
 pub enum Job {
     Link(zlo.link.Job)
+    Frame(zlo.frame.Job)
     Inbox(zlo.inbox.Job)
     Images(zlo.images.Job)
     Chat(zlo.chat.Job)
@@ -244,7 +259,12 @@ pub fn on(mut s: State, move msg: Msg) {
                 }
             }
         }
-        .Window { w, h, active } => { s.window.w = w; s.window.h = h; s.window.active = active }
+        .Filled { full } => { s.window.maximised = full; zlo.frame.sized(mut s) }
+        .Window { w, h, active } => {
+            let turned = active != s.window.active
+            s.window.w = w; s.window.h = h; s.window.active = active; s.window.ask = true
+            if turned { zlo.frame.on(mut s, .Front { on: active }) }
+        }
         .Pasted { to, text } => match to {
             .Composer => zlo.chat.on(mut s, .Compose(.Edit(.Insert { text })))
             .Page => zlo.pages.pasted(mut s, text)

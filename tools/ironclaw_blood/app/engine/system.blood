@@ -16,6 +16,13 @@ pub fn script_shell() -> Shell needs { std.sys.Fs } {
 /// The person's login shell (`given` is `$SHELL`), else the system's usual one.
 pub fn login_shell(given: str) -> str needs { std.sys.Fs } { if given.starts_with("/") { given.clone() } else { script_shell().program } }
 
+/// A program and its arguments, its output kept. (`std.sys.argv_command` throws stdout away.)
+pub fn command(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd
+}
+
 /// The system's openers, the usual one first.
 pub fn openers() -> Vec<Vec<str>> { if std.os.target() is .MacOs { [["/usr/bin/open"]] } else { [["xdg-open"], ["gio", "open"]] } }
 
@@ -68,7 +75,7 @@ pub fn reveal(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
 /// This computer's name as people know it: the Sharing name on macOS, the host name elsewhere.
 pub fn computer_name(host_env: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        let out = std.sys.Process.run_status(std.sys.argv_command(["/usr/sbin/scutil", "--get", "ComputerName"])) catch { std.sys.IoError { .. } => return "" }
+        let out = std.sys.Process.run_status(command(["/usr/sbin/scutil", "--get", "ComputerName"])) catch { std.sys.IoError { .. } => return "" }
         return if out.status is .Code { code: 0 } { out.stdout.trim().clone() } else { "" }
     }
     let name = (std.sys.Fs.read_text("/etc/hostname") catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }).trim().clone()

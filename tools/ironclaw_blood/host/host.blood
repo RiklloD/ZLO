@@ -40,6 +40,9 @@ pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
     Wake { rx: p.rx, tx: p.tx }
 }
 
+/// One that wakes nobody, for tests.
+pub fn Wake.none() -> Wake { Wake { rx: -1, tx: -1 } }
+
 /// A full pipe already has a wake waiting, so nothing is lost.
 pub fn Wake.ring(w: Wake) needs { Pipe } { let _ = Pipe.write(w.tx, OneByte { b: 1 }, 1) ?? 0 }
 
@@ -57,4 +60,6 @@ pub extern service LinuxWindow {
     fn window_op(host: u64, op: u64) -> u64 = "blood_linux_window_op";
     fn client_frame(on: u64) -> u64 = "blood_linux_client_frame";
     fn app_id(id: [u8]) -> u64 = "blood_linux_app_id";
+    /// Brings the window to the front with the token another launch was started with.
+    fn raise(host: u64, token: [u8]) -> u64 = "blood_linux_raise";
 }

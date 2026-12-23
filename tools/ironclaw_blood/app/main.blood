@@ -2,11 +2,11 @@
 /// scene a picture of one screen made without touching anything outside it.
 namespace zlo
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
-    let (w, h): (f32, f32) = (1280.0, 820.0)
+    let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
     let i: u64 = 0
     while i < args.len() {
@@ -24,26 +24,49 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         }
         i += 1
     }
+    let facts = if scene.is_empty() { zlo.finding.read() } else { zlo.finding.Facts {} }
+    // One window for each data folder: a later launch hands over to it, before it starts anything.
+    let door: Option<std.os.Fd> = if scene.is_empty() {
+        let runtime = zlo.single.runtime_dir(std.sys.Env.var("USER") ?? "")
+        let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? (std.sys.Env.var("DESKTOP_STARTUP_ID") ?? "")
+        match zlo.single.claim(if runtime.is_empty() { "" } else { zlo.single.socket_path(runtime, facts.home, facts.config, facts.user_home) }, token) {
+            .HandedOver => return 0
+            .First { listener } => .Some(listener)
+            .Alone => .None
+        }
+    } else { .None }
     let assets = zlo.app.assets()
     // A name of its own, so the desktop never mistakes it for the Rune app beside it.
     let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
+    // The app draws its own title bar and edges.
+    let _ = zlo.host.LinuxWindow.client_frame(1)
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.assets = assets.clone()
-    s.window.w = w
-    s.window.h = h
+    // As it was left, or as asked for.
+    let open = if w >= 100.0 && h >= 100.0 { zlo.window_state.Saved { w, h } } else if scene.is_empty() { zlo.window_state.opening(zlo.window_state.read(dir)) } else { zlo.window_state.FIRST }
+    s.window.w = open.w
+    s.window.h = open.h
+    s.window.saved = open
+    if open.maximized { s.acts.push(.ToggleMaximise) }
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
     if !scene.is_empty() {
         s.fixture = true
-        if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
-        return zlo.app.run(mut s, .None, assets, shot)?
+        if zlo.scenes.set(mut s, scene) { return zlo.app.run(mut s, assets, shot, move door)? }
+        std.sys.Stdio.eprintln("no scene called $scene")
+        zlo.app.shut(move door)
+        return 2
     }
-    let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
-        zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
-    }
-    zlo.app.run(mut s, client, assets, shot)?
+    s.places = zlo.places.read()
+    s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
+    s.engine.allowed = zlo.finding.may_run_at_launch(facts)
+    s.engine.pid = std.sys.Process.pid()
+    s.places.engine = if facts.engine is .Some(e) { e.path.clone() } else { "" }
+    s.link.runs_engine = s.engine.allowed
+    s.engine.facts = move facts
+    zlo.app.run(mut s, assets, shot, move door)?
 }
 
 pub fn main() -> u8 {

@@ -72,6 +72,24 @@ fn claimed(path: str, token: str) -> Claim needs { std.sys.Fs, std.sys.Unix, std
     .First { listener }
 }
 
+/// What a socket that never waits has for us: some bytes, nothing yet, or the end.
+@derive(Eq) enum Heard { Some, NotYet, End }
+
+fn hear(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64) -> Heard needs { std.sys.Net } {
+    let n: u64 = std.sys.Net.recv_upto(fd, mut into, most) catch { std.sys.IoError { kind, .. } => return if kind is .WouldBlock { .NotYet } else { .End } }
+    if n > 0 { .Some } else { .End }
+}
+
+/// Listens to `fd` until it says something or `ns` have passed.
+fn hear_within(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64, ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    loop {
+        match hear(fd, mut into, most) { .Some => return true, .End => return false, .NotYet => {} }
+        if timer.elapsed_ns() >= ns { return false }
+        std.time.sleep(std.time.millis(2))
+    }
+}
+
 /// Says this launch to the window that is already open; true once it took it.
 fn hand_over(path: str, token: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return false }
@@ -79,30 +97,22 @@ fn hand_over(path: str, token: str) -> bool needs { std.sys.Unix, std.sys.Net, s
         std.sys.Net.send(fd, std.bytes.of_str("$token\n"))?
         std.sys.Net.set_nonblocking(fd, true)?
         let into = std.bytes.Bytes.new()
-        let timer = std.time.Timer.start()
-        let answered = false
-        while !answered && timer.elapsed_ns() < ANSWER_NS {
-            let n: u64 = std.sys.Net.recv_upto(fd, mut into, 1) catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { 0 } else { break } }
-            if n > 0 { answered = into.byte(0) == TAKEN; break }
-            std.time.sleep(std.time.millis(5))
-        }
-        answered
+        hear_within(fd, mut into, 1, ANSWER_NS) && into.byte(0) == TAKEN
     } catch { std.sys.IoError { .. } => false }
     std.sys.Net.close_quiet(move fd)
     taken
 }
 
 /// Takes the launches that wait on `listener`: whether there was one, and its activation token.
-/// Called when the window's loop finds it readable, so it never waits.
-pub fn knocked(listener: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+/// Called when the window's loop finds it readable.
+pub fn knocked(listener: std.os.Fd) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let got: Option<str> = .None
     loop {
-        let peer = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return got }
+        let peer = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return got }
         let into = std.bytes.Bytes.new()
-        try {
-            let _ = std.sys.Net.recv_upto(peer, mut into, MAX_WORDS)?
-            std.sys.Net.send(peer, [TAKEN])?
-        } catch { std.sys.IoError { .. } => {} }
+        // It speaks right after it connects.
+        let _ = hear_within(peer, mut into, MAX_WORDS, 50_000_000)
+        std.sys.Net.send(peer, [TAKEN]) catch { std.sys.IoError { .. } => {} }
         std.sys.Net.close_quiet(move peer)
         got = .Some(std.text.from_utf8_lossy(into.view_of()).trim().clone())
     }
