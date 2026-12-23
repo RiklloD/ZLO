@@ -83,6 +83,8 @@ pub struct Tag {
     pub k: f32 = 1.0
     /// How much of the name is seen.
     pub ink: f32 = 0.0
+    /// What the words take of the page: left, top, right, bottom.
+    pub words: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     /// The disc's middle and radius; no radius where nothing takes a press.
     pub at: [f32; 2] = [0.0, 0.0]
     pub r: f32 = 0.0
@@ -150,7 +152,7 @@ pub struct Satellite {
     pub id: str
     pub tag: Tag = Tag {}
     /// Its planet, and that one's place among the globes (`NOWHERE` while there is none).
-    home_id: str
+    pub home_id: str
     home: u64
     angle: Glide
     ring: Glide
@@ -384,3 +386,10 @@ pub fn Rig.report(mut r: Rig, profile_id: str) {
 
 /// Something landed on a planet: it swells for a moment.
 pub fn Rig.hit(mut r: Rig, profile_id: str) { if r.globe_ix(profile_id) is .Some(i) { r.globes[i].hit.v = 9.0 } }
+
+/// What the flat garden asks of a body: a planet's hue and how much of it, how large a moon is on the page,
+/// and what a small one says.
+pub fn Globe.wears(g: Globe) -> (f32, f32) { (g.hue, g.much) }
+pub fn Satellite.dot(m: Satellite) -> f32 { std.f32.min(m.tag.r * 0.5, 9.0) }
+pub fn Satellite.says(m: Satellite) -> zlo.mission.sky.Sign { if m.away { .Still } else { m.sign } }
+pub fn Crumb.says(c: Crumb) -> zlo.mission.sky.Sign { c.sign }

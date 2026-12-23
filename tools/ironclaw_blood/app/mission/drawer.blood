@@ -1,0 +1,5 @@
+/// The projects past what a planet carries, on a small pane at the foot of the garden: each with its way in,
+/// and its way out when it is read.
+namespace zlo.mission.drawer
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = s.page; let _ = v.vp(); let _ = w + h }
