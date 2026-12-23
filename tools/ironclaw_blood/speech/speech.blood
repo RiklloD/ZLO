@@ -1,0 +1,107 @@
+/// The shim's calls and the news it brings (`queue.h`). See `package.blood`.
+namespace zlo.speech
+
+pub extern service Native {
+    /// Rings the pipe end `fd` whenever something waits to be read with `next`.
+    fn ring(fd: i32) = "zlo_speech_ring";
+    /// 1 when the microphone and speech recognition are allowed already. Asks nobody.
+    fn access() -> u64 = "zlo_speech_access";
+    /// Has the system ask the person for both; the news is `Allowed`.
+    fn allow() = "zlo_speech_allow";
+    /// Opens the microphone for `session`, in place of a running one. `purpose`: `Purpose`'s number; `hints`: words
+    /// to lead recognition towards, a line each.
+    fn start(session: u64, purpose: u64, on_device_only: u64, hints: [u8]) = "zlo_speech_start";
+    fn end_audio() = "zlo_speech_end_audio";
+    fn stop() = "zlo_speech_stop";
+    /// How loud the microphone is, 0 to 1.
+    fn level() -> f32 = "zlo_speech_level";
+    fn speak(text: [u8], rate: f32) = "zlo_speech_speak";
+    fn hush() = "zlo_speech_hush";
+    fn speaking() -> u64 = "zlo_speech_speaking";
+    /// Watches a key: 1 right Option, 2 right Command, 3 right Control, 4 fn, 0 none. Answers 1 when it is heard in
+    /// front, plus 2 when it is heard in every app.
+    fn watch(key: u64) -> u64 = "zlo_speech_watch";
+    /// Bit 0: that key is down. Bit 1: another modifier is. From bit 32: the count of key presses.
+    fn look(key: u64) -> u64 = "zlo_speech_look";
+    fn waiting() -> u64 = "zlo_speech_waiting";
+    fn take(mut into: [u8]) -> u64 = "zlo_speech_next";
+}
+
+/// The sound's level, worked out in C on the audio thread: here for its tests.
+pub extern service Loudness {
+    fn of(samples: [f32]) -> f32 = "zlo_speech_loudness";
+    fn step(prev: f32, samples: [f32]) -> f32 = "zlo_speech_step";
+}
+
+/// Why something could not be done: `queue.h`'s numbers.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    NoSystem, NoStrings, NoFrameworks, NoClass, MicDenied, SpeechDenied, NoLanguage, NotAvailable, NotOnDevice
+    NoRequest, NoEngine, NoMicrophone, NoInput, NotStarted, NoSynthesizer, Unreadable, NoUtterance
+}
+
+fn why_of(code: i64) -> Why {
+    match code {
+        2 => .NoStrings, 3 => .NoFrameworks, 4 => .NoClass, 5 => .MicDenied, 6 => .SpeechDenied, 7 => .NoLanguage
+        8 => .NotAvailable, 9 => .NotOnDevice, 10 => .NoRequest, 11 => .NoEngine, 12 => .NoMicrophone, 13 => .NoInput
+        14 => .NotStarted, 15 => .NoSynthesizer, 16 => .Unreadable, 17 => .NoUtterance, _ => .NoSystem
+    }
+}
+
+/// What the machine has to tell. It has no `Show`: what is heard is never logged.
+@derive(Eq)
+pub enum News {
+    /// The permissions were asked for: `why` not, if not.
+    Allowed { why: Option<Why>, text: str }
+    /// The whole utterance so far.
+    Partial { session: u64, text: str }
+    Final { session: u64, text: str }
+    Ended { session: u64 }
+    /// It ended with an error of the system's.
+    Broke { session: u64, code: i64, domain: str, text: str }
+    /// It could not start.
+    Unopened { session: u64, why: Why, text: str }
+    /// A reply could not be spoken.
+    Mute { why: Why, text: str }
+    /// The watched key went down or up.
+    Key
+}
+
+const HEAD: u64 = 17
+
+/// Takes the next piece of news, if there is one.
+pub fn next() -> Option<News> needs { Native } {
+    let n = Native.waiting()
+    if n < HEAD { return .None }
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _ in 0..n { buf.push(0u8) }
+    if Native.take(mut buf) < HEAD { return .None }
+    read(buf)
+}
+
+/// One piece of news as `queue.c` lays it out: its kind, a code, the session, then words.
+fn read(b: [u8]) -> Option<News> {
+    if b.len() < HEAD { return .None }
+    let code: u64 = 0
+    let session: u64 = 0
+    for i in 0..8u64 { code = code | (b[1 + i].to_u64() << (8 * i)); session = session | (b[9 + i].to_u64() << (8 * i)) }
+    // Two's complement.
+    let signed: i64 = if code < 0x8000_0000_0000_0000u64 { code.to_i64() } else { -((0xFFFF_FFFF_FFFF_FFFFu64 - code).to_i64()) - 1 }
+    let text = std.text.from_utf8_lossy(b[HEAD..])
+    match b[0] {
+        'A' => .Some(.Allowed { why: if code == 0 { .None } else { .Some(why_of(signed)) }, text })
+        'P' => .Some(.Partial { session, text })
+        'F' => .Some(.Final { session, text })
+        'E' => .Some(.Ended { session })
+        'B' => {
+            let cut = text.find("\n") catch { std.NotFound => text.len() }
+            let domain = text[0..cut].clone()
+            let said = if cut < text.len() { text[cut + 1..].clone() } else { "" }
+            .Some(.Broke { session, code: signed, domain, text: said })
+        }
+        'X' => .Some(.Unopened { session, why: why_of(signed), text })
+        'S' => .Some(.Mute { why: why_of(signed), text })
+        'K' => .Some(.Key)
+        _ => .None
+    }
+}
