@@ -30,7 +30,12 @@ What is missing or different and known to be, for the whole app. A feature's own
   methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
-- The window is never translucent.
+- **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
+  smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.
+- **Never pressed:** Allow, "Add folder…" and "Allow all my files…" (they open a panel or System Settings on the
+  person's screen), and both Shift keys for a SnapShot. What lies behind them is tested, up to macOS's own part.
+- A SnapShot taken with no thread open waits for the next one that opens.
+- "Restart to apply" after a change to the folders shows only for an engine this app started.
 
 ## Deliberate differences from the Rune app
 

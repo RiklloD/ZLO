@@ -131,7 +131,8 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
     let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
     let w = each * n.to_f32() + 2.0
-    let at = v.spring(key, each * picked.to_f32(), l.tab_slide())
+    // Counted in segments: when their width changes, the frame stays on the one that is picked.
+    let at = each * v.spring(key, picked.to_f32(), l.tab_slide())
     let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
     let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>

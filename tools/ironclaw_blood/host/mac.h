@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { LACKS_ACCESS = 1, LACKS_SCREEN = 2 };
+enum { LACKS_ACCESS = 1, LACKS_SCREEN = 2, ALL_FILES = 4 }; // the last only for zlo_mac_allow
 enum { PAGE_BACK = 1, PAGE_FORWARD = 2, PAGE_RELOAD = 3, PAGE_STOP = 4, PAGE_CLOSE = 5 };
 enum { PAGE_CAN_BACK = 1, PAGE_CAN_FORWARD = 2, PAGE_LOADING = 4 };
 

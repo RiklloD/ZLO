@@ -91,6 +91,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     s.places = zlo.places.read()
     zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
     zlo.computers.started(mut s)
+    if std.os.macos() { zlo.mac.load(mut s, dir) }
     zlo.mission.start(mut s)
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()

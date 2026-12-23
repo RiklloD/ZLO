@@ -235,6 +235,12 @@ when you have driven it live against an isolated backend. Say what does not matc
   its first turn itself (`r.wake_now()`), or it waits two seconds.
 - `dev/parity` works on macOS too (Pillow instead of ImageMagick; the Rune pictures at 2x in
   `~/.cache/zlo-blood-mac/ref/rune`). Run it after a change to the Mac host: it found lines of text that no test missed.
+- What only macOS has goes through `zlo.host.Mac` (`host/mac.h`, one `.m` a subject, `mac_none.c` elsewhere) and the
+  area `app/mac`. Its calls run on the window's thread, as an `Act.Mac`; what takes time comes back as an event
+  (`zlo.mac.heard`). `dev/host-check` runs all of them without showing a window.
+- CoreText adds a font's leading to a line height that already has it. A wrapped text that is a little too tall is
+  not to be given room; its paragraph style is to be told so (patch 0012).
+- A spring over a width that was just measured starts from the wrong one: spring the index and multiply.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with

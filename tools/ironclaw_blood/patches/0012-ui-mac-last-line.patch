@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index bf84958..7ec95cf 100644
+index bf84958..4e6dc98 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -3656,6 +3656,14 @@ static bool shape_runs_to_glyphs(
@@ -17,7 +17,7 @@ index bf84958..7ec95cf 100644
              CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, tr->face, width_milli, height_milli);
              if (!frame) {
                  // The caller lends its text only until present returns. A cached CTFrame
-@@ -3663,11 +3671,6 @@ static bool shape_runs_to_glyphs(
+@@ -3663,20 +3671,19 @@ static bool shape_runs_to_glyphs(
                  CFStringRef str = CFStringCreateWithBytes(NULL, run_text, run_len,
                                                            kCFStringEncodingUTF8, false);
                  if (!str) continue;
@@ -28,8 +28,23 @@ index bf84958..7ec95cf 100644
 -                if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 16.0;
                  CGFloat line_mult = 1.0;
                  CGFloat para_space = 0.0;
-                 CTParagraphStyleSetting psettings[4] = {
-@@ -3690,7 +3693,7 @@ static bool shape_runs_to_glyphs(
+-                CTParagraphStyleSetting psettings[4] = {
++                // line_h has the font's leading in it, which CoreText adds between the lines once more
++                // unless it may add nothing.
++                CGFloat between = 0.0;
++                CTParagraphStyleSetting psettings[5] = {
+                     { kCTParagraphStyleSpecifierLineHeightMultiple, sizeof(CGFloat), &line_mult },
+                     { kCTParagraphStyleSpecifierParagraphSpacing, sizeof(CGFloat), &para_space },
+                     { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &line_h },
+                     { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
++                    { kCTParagraphStyleSpecifierMaximumLineSpacing, sizeof(CGFloat), &between },
+                 };
+-                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
++                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 5);
+                 const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
+                 const void *mvals[2] = { font, pstyle };
+                 CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+@@ -3690,7 +3697,7 @@ static bool shape_runs_to_glyphs(
                  if (fs) m->txb_frame_builds++;
  #endif
                  CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
@@ -38,7 +53,7 @@ index bf84958..7ec95cf 100644
                  frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
                  if (frame && __builtin_expect(m->trace.enabled, 0)) {
                      m->trace.cur.line_builds++;
-@@ -3717,7 +3720,7 @@ static bool shape_runs_to_glyphs(
+@@ -3717,7 +3724,7 @@ static bool shape_runs_to_glyphs(
                          if (al == 1u || al == 2u) {
                              bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
                          }

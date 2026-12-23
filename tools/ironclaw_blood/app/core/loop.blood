@@ -233,7 +233,7 @@ fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sy
 
 /// Hears what the system says of the window and of its own look, on a system that says it (one that
 /// has something to dress). It rings the pipe when that changes.
-fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
+fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window, zlo.host.Mac } {
     let host = r.window_handle(0)
     if host == 0 || zlo.host.Window.dress(host) == 0 { return }
     let f = zlo.host.facts(host)
@@ -243,6 +243,10 @@ fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.
     if s.follow_system(f) || was_full != f.full_screen { r.invalidate(0) }
     while zlo.host.pressed() is .Some(p) {
         zlo.on(mut s, .Notices(.Alerts(.System(.Pressed { tag: p.0, action: p.1 }))))
+        r.invalidate(0)
+    }
+    while zlo.host.mac_event() is .Some(e) {
+        zlo.mac.heard(mut s, e.0, e.1)
         r.invalidate(0)
     }
 }
@@ -390,7 +394,7 @@ fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.R
     .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, zlo.host.Mac } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, zlo.host.Mac, std.sys.Fs } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }

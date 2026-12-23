@@ -182,7 +182,7 @@ priv fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let each = (zlo.pages.column(w) - 2.0 * CARD_GAP) / 3.0
     let at: f32 = match s.prefs.scheme { "system" => 0.0, "light" => 1.0, _ => 2.0 }
     // One edge that glides between the cards.
-    let ring = v.spring("scheme-ring", at * (each + CARD_GAP), l.slide())
+    let ring = (each + CARD_GAP) * v.spring("scheme-ring", at, l.slide())
     v.stack("schemes", ui.Box { h: .Hug }) { mut v =>
         v.row("cards", ui.Box { h: .Hug, gap: CARD_GAP }) { mut v =>
             for (value, caption, sign) in SCHEMES {

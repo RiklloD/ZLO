@@ -261,13 +261,14 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         match s.page {
             .Threads => zlo.running.draw(s, mut v, w)
             .Appearance => zlo.appearance.draw(s, mut v, w)
-            .Permissions => { zlo.tools.approvals(s, mut v); zlo.tools.per_tool(s, mut v, w) }
+            .Permissions => { zlo.tools.approvals(s, mut v); if zlo.mac.parts(s) { zlo.mac.folders.draw(s, mut v) }; zlo.tools.per_tool(s, mut v, w) }
             .Traces => zlo.traces.draw(s, mut v)
             _ => {
                 zlo.pages.group(mut v, l, "Startup")
                 startup(s, mut v)
                 zlo.pages.group(mut v, l, "Updates", "Updates download in the background and install when you restart.")
                 zlo.updates.draw(s, mut v)
+                if zlo.mac.parts(s) { zlo.mac.snaps.draw(s, mut v) }
             }
         }
     }
