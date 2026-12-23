@@ -182,6 +182,9 @@ pub struct Prefs {
     /// Mission control: what could come next and was turned down
     /// ("profile id: step"), the last ones.
     pub mission_declined: Vec<String>,
+    /// Mission control: the days ahead ("date id: day") the person was
+    /// reminded of, the last ones.
+    pub mission_reminded: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -243,6 +246,7 @@ impl Default for Prefs {
             mission_presence: Default::default(),
             mission_place: String::new(),
             mission_declined: Vec::new(),
+            mission_reminded: Vec::new(),
         }
     }
 }
