@@ -276,6 +276,8 @@ fn keeps_keys(scene: ui.Scene<zlo.Msg>) -> bool {
     let id = scene.focused()
     if id.is_none() { return false }
     if id == viewport() { return true }
+    // The bare ground of what stands over the garden takes a press and hears no keys.
+    if id == page().child("mc-pane-at").child("mc-pane") || id == page().child("mc-drawer").child("pane") { return false }
     if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return true } }
     let .Some(node) = scene.slab.v.decl.find(id) else { return false }
     for m in scene.slab.v.decl.marks { if m.node == node && (m.multiline_field || m.input_handler) { return true } }

@@ -57,12 +57,15 @@ pub enum Msg {
     Status(zlo.status.Msg)
 }
 
+/// The title bar never keeps the keyboard a press on it gave it: over the garden the garden has it.
+fn let_go(mut s: zlo.State) { if s.page is .Mission && s.focus is .None { s.focus = .Some(zlo.mission.stage.viewport()) } }
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Close => zlo.on(mut s, .Quit)
         .Minimise => s.acts.push(.Minimise)
-        .ToggleMaximise => s.acts.push(.ToggleMaximise)
-        .Grab { at } => s.frame.grabbed = at
+        .ToggleMaximise => { s.acts.push(.ToggleMaximise); let_go(mut s) }
+        .Grab { at } => { s.frame.grabbed = at; let_go(mut s) }
         .Drag => { s.frame.grabbed = .None; s.acts.push(.MoveWindow) }
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
