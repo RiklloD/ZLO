@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Draws every scene and measures it against the Rune app's picture of the same name.
+
+    blood build zlo.main -o build/zlo
+    dev/parity                 all scenes of the new interface, eight at a time
+    dev/parity mission- chat   those whose names begin so
+    dev/parity --write         also puts the table into docs/internal/blood-desktop/visual-parity.md
+
+The number is the root mean square difference of the two pictures, 0 (same) to 1. It finds what moved or is
+missing; it does not judge: text drawn by another engine alone gives about 0.01 to 0.03. The contact sheets in
+build/parity (Rune left, Blood right, worst first) are for the eye, which decides.
+"""
+import concurrent.futures, os, pathlib, re, shutil, subprocess, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REF = pathlib.Path(os.environ.get("ZLO_REF", pathlib.Path.home() / ".cache/zlo-ref")) / "rune"
+OUT = ROOT / "build" / "parity"
+DOC = ROOT.parent.parent / "docs/internal/blood-desktop/visual-parity.md"
+MARKS = ("<!-- parity: dev/parity --write -->", "<!-- end of parity -->")
+
+# Pictures of the Rune app that show nothing but its older view, Classic, or its own tools.
+CLASSIC = re.compile(r"^(inbox|draft|side-|thread-drag|quick-composer|shell$|status-bar|bench-|kit-gallery"
+                     r"|chat-(place-local|moved|offload|plugin-offload|wallpaper-))")
+# Rune has these on macOS only.
+MAC_ONLY = re.compile(r"^(voice-|snapshot-)")
+
+
+def draw(scene):
+    out = OUT / f"{scene}.png"
+    env = dict(os.environ)
+    soft = pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    if soft.exists():
+        env["VK_ICD_FILENAMES"] = str(soft)
+    try:
+        p = subprocess.run([ROOT / "build/zlo", "--scene", scene, "--snap", out, "--size", "1440x900"], env=env,
+                           capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return scene, None, "took longer than a minute"
+    if p.returncode or not out.exists():
+        why = (p.stderr + p.stdout).strip().split("\n")[-1]
+        return scene, None, "no such scene yet" if why.startswith("no scene called") else why[:120] or f"ended with {p.returncode}"
+    said = subprocess.run(["magick", "compare", "-metric", "RMSE", REF / f"{scene}.png", out, "null:"], capture_output=True, text=True).stderr
+    m = re.search(r"\(([\d.e-]+)\)", said)
+    return (scene, float(m[1]), "") if m else (scene, None, "the pictures differ in size")
+
+
+def sheets(done):
+    """Pages of eight pairs, the worst first."""
+    for n in range(0, len(done), 8):
+        pairs = []
+        for scene, value, _ in done[n:n + 8]:
+            pair = OUT / f"{scene}.both.png"
+            subprocess.run(["magick", REF / f"{scene}.png", OUT / f"{scene}.png", "+append", "-resize", "1100x", "-background", "#444",
+                            "-gravity", "north", "-splice", "0x22", "-fill", "white", "-pointsize", "15", "-annotate", "+0+3",
+                            f"{scene}  {value:.3f}", pair], check=False)
+            pairs.append(pair)
+        subprocess.run(["magick", "montage", *pairs, "-tile", "2x", "-geometry", "+6+6", "-background", "#222", OUT / f"sheet-{n // 8 + 1:02}.png"], check=False)
+        for pair in pairs:
+            pair.unlink(missing_ok=True)
+
+
+def main():
+    wanted = [a for a in sys.argv[1:] if not a.startswith("--")]
+    names = sorted(p.stem for p in REF.glob("*.png"))
+    scope = [n for n in names if not CLASSIC.match(n) and not MAC_ONLY.match(n)]
+    if wanted:
+        scope = [n for n in scope if any(n.startswith(w) for w in wanted)]
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir(parents=True)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(draw, scope))
+    done = sorted((g for g in got if g[1] is not None), key=lambda g: -g[1])
+    missing = [g for g in got if g[1] is None]
+    if "--no-sheets" not in sys.argv:
+        sheets(done)
+    mean = sum(v for _, v, _ in done) / len(done) if done else 0
+    head = f"{len(done)} of {len(scope)} pictures drawn, mean difference {mean:.3f}; {len(missing)} missing."
+    table = [head, "", "| Scene | Difference |", "|---|---|"] + [f"| `{s}` | {v:.3f} |" for s, v, _ in done] + [f"| `{s}` | {why} |" for s, _, why in missing]
+    print(head)
+    for s, v, _ in done[:15]:
+        print(f"  {v:.3f} {s}")
+    for s, _, why in missing:
+        print(f"  ----- {s}: {why}")
+    if "--write" in sys.argv:
+        text = DOC.read_text()
+        DOC.write_text(text.split(MARKS[0])[0] + MARKS[0] + "\n" + "\n".join(table) + "\n" + MARKS[1] + text.split(MARKS[1])[1])
+
+
+main()
