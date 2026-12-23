@@ -1,0 +1,157 @@
+/// The cards a run waits on: a question, an approval, a sign-in. They share one look, Mission
+/// Control's: what is asked is set to be read first, and the answers are plates to press. The
+/// theme's warning is on the rim while the card waits on the person, and nowhere else.
+namespace zlo.chat.cards
+
+/// How high a plate of one line is, and its corner.
+priv const PLATE: f32 = 34.0
+pub const RADIUS: f32 = 10.0
+priv const PAD: f32 = 18.0
+
+/// Inside a card `w` wide.
+pub fn inside(w: f32) -> f32 { w - 2.0 * PAD }
+
+/// The card's own fill, for what is drawn on it.
+pub fn fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text, 0.03) }
+
+/// The card itself. `open`: it waits on the person.
+@inline
+pub fn frame(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, open: bool, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    let rim = if open { zlo.kit.tint(on, p.warning, 0.4) } else { zlo.kit.tint(on, p.text, 0.08) }
+    let st = v.style(ui.Style { bg: .Some(fill(p, on)), border_w: 1.0, border: .Some(rim), radius: 16.0, corners: .Squircle })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap, pad: ui.Insets.xy(PAD, 16.0) }) { mut v => body(mut v) }
+}
+
+/// What is asked, and what there is to know about it.
+pub fn asked(p: zlo.kit.Palette) -> zlo.kit.Type { zlo.kit.Type { pt: 15.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 22.0 } }
+pub fn about(p: zlo.kit.Palette) -> zlo.kit.Type { zlo.kit.Type { pt: 13.0, ink: p.muted, line: 20.0 } }
+
+/// How much a plate asks to be pressed.
+@derive(Copy, Eq, Show) pub enum Weight {
+    /// The one that is picked, or that is taken most.
+    Lit
+    Plain
+    /// Out of the way: words alone until the pointer is over them.
+    Quiet
+}
+
+/// An answer to press.
+pub struct Plate {
+    pub label: str
+    pub weight: Weight = .Plain
+    /// What it means, under it: the plate then takes the card's width.
+    pub about: str = ""
+    /// Its keys, beside it.
+    pub keys: str = ""
+    /// Another one was taken: it steps back and takes no press.
+    pub dim: bool = false
+    pub tip: str = ""
+    pub key: str = ""
+    pub msg: zlo.Msg
+}
+
+fn label_type(ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink, line: 19.0 } }
+fn small_type(ink: ui.Color, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt: 12.5, ink, line } }
+
+fn Plate.width(b: Plate, mut v: ui.View<zlo.Msg>, l: zlo.kit.Look) -> f32 {
+    let w = v.measure_text(b.label, l.font(label_type(l.p.text)))
+    if !b.keys.is_empty() { w += 8.0 + v.measure_text(b.keys, l.font(small_type(l.p.text, 19.0))) }
+    std.f32.ceil(w) + 27.0
+}
+
+/// The plates in rows of at most `w`, 8 apart. One with a meaning under it has a row of its own.
+pub fn plates(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, w: f32, all: [Plate]) {
+    let tall = false
+    for b in all { if !b.about.is_empty() { tall = true } }
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: if tall { 6.0 } else { 8.0 } }) { mut v =>
+        let i: u64 = 0
+        while i < all.len() {
+            if tall { plate(s, mut v, "p$i", on, all[i], w, true); i += 1; continue }
+            let (end, x): (u64, f32) = (i, 0.0)
+            let widths: Vec<f32> = []
+            while end < all.len() {
+                let pw = std.num.min<f32>(all[end].width(mut v, s.l), w)
+                if end > i && x + pw > w { break }
+                widths.push(pw)
+                x += pw + 8.0
+                end += 1
+            }
+            v.row("r$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => for k in i..end { plate(s, mut v, "p$k", on, all[k], widths[k - i], false) } }
+            i = end
+        }
+    }
+}
+
+priv fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, b: Plate, w: f32, tall: bool) {
+    let l = s.l
+    let p = l.p
+    let (rest, over, ink, quiet) = match b.weight {
+        .Lit => (p.text, zlo.kit.tint(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
+        .Plain => (zlo.kit.tint(on, p.text, 0.08), zlo.kit.tint(on, p.text, 0.13), p.text, p.muted)
+        .Quiet => (ui.Color.clear(), zlo.kit.tint(on, p.text, 0.08), p.muted, p.faint)
+    }
+    let meaning: Option<zlo.kit.Laid> = if b.about.is_empty() { .None } else { .Some(zlo.kit.lay(mut v, l, [zlo.kit.Span { text: b.about.clone(), pt: l.rem(12.5), ink: quiet }], w - 26.0, l.rem(18.0))) }
+    let h = if tall { l.rem(19.0) + 16.0 + if meaning is .Some(m) { m.height() } else { 0.0 } } else { std.num.max<f32>(PLATE, l.rem(19.0) + 12.0) }
+    let id = v.scope_id().child(key).child("hit")
+    let dim = v.style(ui.Style { opacity: if b.dim { 0.4 } else { 1.0 } })
+    v.stack(key, ui.Box { style: dim, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(rest), hover_bg: .Some(if b.dim { rest } else { over }), pressed_bg: .Some(over), radius: RADIUS, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        if b.dim {
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, b.label)
+        } else {
+            v.button_box("hit", b.label, .Fill, .Fill, st, b.msg.clone())
+            zlo.kit.tip(mut v, b.tip)
+        }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "label", b.label, label_type(ink))
+                if !b.keys.is_empty() { zlo.kit.line(mut v, l, "keys", b.keys, small_type(quiet, 19.0)) }
+            }
+            if meaning is .Some(m) {
+                v.col("about", ui.Box { w: .Fill, h: .Fixed { pt: m.height() } }) { mut v => m.paint(mut v, [zlo.kit.Span { text: b.about.clone(), pt: l.rem(12.5), ink: quiet }], on, []) }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// The line in the plates' place once one was pressed.
+pub fn taken(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str) {
+    v.row("taken", ui.Box { w: .Fill, h: .Fixed { pt: PLATE }, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.spinner(mut v, "busy", 12.0, s.l.p.muted)
+        zlo.kit.line_fill(mut v, s.l, "t", words, zlo.kit.Type { pt: 13.0, ink: s.l.p.muted, line: 19.0 })
+    }
+}
+
+priv const SEND: f32 = 26.0
+
+/// The key path of the editor inside `line`, from the scope that draws it: where the keyboard goes.
+pub fn line_id(scope: ui.Id, key: str) -> ui.Id { scope.child(key).child("in").child("text") }
+
+/// A line to write in, `w` wide, that grows with its words to six lines. `send`: what its round
+/// button does, which is there once there is something to send.
+pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, e: zlo.kit.Editor, hint: str, w: f32, off: bool, move send: Option<zlo.Msg>, say: |move zlo.kit.EditorSay| -> zlo.Msg) {
+    let l = s.l
+    let p = l.p
+    let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on, p.text, 0.05)), radius: RADIUS + 2.0, corners: .Squircle })
+    let ready = send is .Some(_)
+    let row_h = l.rem(18.0)
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 8.0, align: .End, pad: ui.Insets { left: 13.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, std.num.max<f32>((SEND - row_h) * 0.5, 0.0)) }) { mut v =>
+            zlo.kit.editor(mut v, l, "text", e, zlo.kit.EditorLook { label: hint.clone(), placeholder: hint.clone(), width: w - 19.0 - 8.0 - SEND, max_lines: 6, pt: 13.5, line_h: 18.0, disabled: off }, false, say)
+        }
+        if move send is .Some(m) {
+            v.stack("send", ui.Box.fixed(SEND, SEND)) { mut v =>
+                let plate = v.style(ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.18)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+                v.button_box("hit", "Send", .Fill, .Fill, plate, move m)
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 15.0, p.bg) }
+                v.decorative()
+            }
+        } else if !ready { zlo.kit.gap_w(mut v, "room", SEND) }
+    }
+}
