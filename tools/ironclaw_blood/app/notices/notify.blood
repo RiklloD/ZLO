@@ -114,7 +114,7 @@ pub fn actions(labels: [str]) -> str {
 fn call(method: str, args: [str]) -> str needs { std.sys.Process } {
     let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "5", "--dest", NAME.clone(), "--object-path", PATH.clone(), "--method", "$NAME.$method"]
     for a in args { argv.push(a.clone()) }
-    let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return "" }
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
     if zlo.startup.well(out) { out.stdout.clone() } else { "" }
 }
 
@@ -154,7 +154,7 @@ pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Ms
             if ask is .Some(thread) && c is .Some(on_it) { words = zlo.client.threads.thread_label(on_it, thread) catch { zlo.client.Failure { .. } => body.clone() } }
             if std.os.target() is .MacOs {
                 let argv: Vec<str> = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), words]
-                let _ = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return }
+                let _ = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return }
                 return
             }
             let marked = call("GetCapabilities", []).contains("'body-markup'")

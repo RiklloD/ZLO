@@ -230,6 +230,13 @@ pub fn set_auto_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, std.
     .None
 }
 
+/// `argv` as a command whose output can be read. (`std.sys.argv_command` throws stdout away.)
+pub fn asking(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    cmd
+}
+
 /// The program ended by itself and says all went well.
 pub fn well(out: std.sys.Output) -> bool { out.status is .Code { code: 0 } }
 
