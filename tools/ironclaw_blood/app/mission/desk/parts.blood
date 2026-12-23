@@ -70,8 +70,10 @@ pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: 
     let p = s.l.p
     let wash = zlo.mission.optics.wash(p).on(ground(s))
     v.stack(key, ui.Box { h: .Hug, style: v.style(ui.Style { fade_enter: !s.l.reduced, animate: !s.l.reduced }) }) { mut v =>
+        // The row owns the hover of all it holds (`on_hover`); the button in it is the one Tab stops at.
+        v.on_click(x.send.clone())
         v.button_box("hit", x.spoken, .Fill, .Fill, v.style(ui.Style {
-            bg: .Some(if x.lit { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 1.0, corners: .Squircle
+            bg: .Some(if x.lit { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 1.0, corners: .Squircle, inherit_hover: true
             font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
         }), x.send.clone())
         zlo.kit.tip(mut v, x.tip)
@@ -158,6 +160,15 @@ pub fn on_hover(s: zlo.State, shows: bool) -> ui.Style {
     if shows { ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true } } else { ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), pressed_opacity: .Some(0.0), inherit_hover: true } }
 }
 
+/// Something to press inside a row that is pressed: it lights under the pointer on its own, not with the row.
+@inline
+pub fn deed(mut v: ui.View<zlo.Msg>, key: str, move send: zlo.Msg, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(move send)
+        body(mut v)
+    }
+}
+
 /// How wide a time at a row's end is, with room for the button that takes its place.
 pub fn time_width(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str) -> f32 { std.num.max<f32>(std.f32.ceil(v.measure_text(text, s.l.font(zlo.mission.optics.small(s.l.p)))) + 0.5, 18.0) }
 
@@ -168,6 +179,7 @@ pub fn act(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move sen
     let word = zlo.mission.optics.word(p)
     let lit = zlo.mission.optics.wash(p).on(on)
     v.stack(key, ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(label, s.l.font(word))) + 1.0 + 2.0 * HANG }, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.on_click(send.clone())
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", label, word.tint(p.muted).lit(p.text)) }
         v.decorative()

@@ -106,7 +106,7 @@ fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.d
     let send = msg(.Stop { computer: computer.clone(), agent: a.clone() })
     if s.mission.desk.stops.armed == .Some(a.id.clone()) {
         v.row("armed", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: .End, pad: ui.Insets { right: -zlo.mission.desk.parts.HANG } }) { mut v =>
-            zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send }, zlo.mission.optics.wash_hover(s.l.p).on(on))
+            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send: send.clone() }, zlo.mission.optics.wash_hover(s.l.p).on(on)) }
         }
         return
     }
@@ -114,7 +114,7 @@ fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.d
     v.stack("end", ui.Box { w: .Fixed { pt: zlo.mission.desk.parts.time_width(s, mut v, since(s, a)) }, h: .Fixed { pt: 19.0 } }) { mut v =>
         v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Fill, h: .Fill, justify: .End }) { mut v => zlo.mission.desk.parts.time(s, mut v, since(s, a)) }
         v.row("stop", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: -6.0 } }) { mut v =>
-            zlo.mission.pane.sign_button(s, mut v, "stop", zlo.kit.glyphs.CIRCLE_STOP, "Stop it", on, send)
+            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.sign_button(s, mut v, "stop", zlo.kit.glyphs.CIRCLE_STOP, "Stop it", on, send.clone()) }
         }
     }
 }
