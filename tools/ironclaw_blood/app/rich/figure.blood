@@ -284,6 +284,9 @@ pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32,
             for i in 0..f.plates.len() {
                 let b = f.plates[i]
                 let r = ui.Rect.new(b.x * k, b.y * k, b.w * k, b.h * k)
+                // A rule lies on whole points: between two it would be twice as wide and half as clear.
+                if b.edge is .Clear && b.w <= 1.5 && b.h > 1.5 { r = ui.Rect.new(std.f32.round(r.x), r.y, 1.0, r.h) }
+                if b.edge is .Clear && b.h <= 1.5 && b.w > 1.5 { r = ui.Rect.new(r.x, std.f32.round(r.y), r.w, 1.0) }
                 // An edge is the plate under a slightly smaller one.
                 if !(b.edge is .Clear) {
                     let _ = v.paint_rect(ui.PaintRect { at: r, fill: inked(p, b.edge, on), radius: b.radius * k })

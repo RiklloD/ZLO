@@ -193,6 +193,23 @@ fn tone(p: zlo.kit.Palette, status: str) -> ui.Color {
 }
 
 fn caps(s: zlo.State, ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 11.0, face: zlo.kit.SANS_SEMIBOLD, ink, line: 18.0 } }
+/// Capitals, half a point further apart than the face sets them.
+fn spaced(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, ink: ui.Color) {
+    let t = caps(s, ink)
+    let font = s.l.font(t)
+    let gap = s.l.rem(0.5)
+    let at: Vec<f32> = []
+    let x: f32 = 0.0
+    let i: u64 = 0
+    let cuts: Vec<u64> = [0]
+    while i < words.len() { let next = std.text.next_grapheme(words, i); at.push(x); x += v.measure_text(words[i..next], font) + gap; cuts.push(next); i = next }
+    let h = s.l.rem(t.line)
+    v.col(key, ui.Box { w: .Fixed { pt: std.f32.ceil(x - gap) + 1.0 }, h: .Fixed { pt: h } }) { mut v =>
+        for k in 0..at.len() { let _ = v.paint_text(words[cuts[k]..cuts[k + 1]], ui.PaintText { at: ui.Rect.new(at[k], 0.0, 24.0, h), color: ink, font }) }
+    }
+    v.describe(0, words)
+}
+
 fn cell(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 13.5, face: zlo.kit.SANS_MEDIUM, ink: s.l.p.text, line: 20.0 } }
 
 fn dot(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: f32, ink: ui.Color, filled: bool = true) {
@@ -217,7 +234,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Note, w: f32, on
             v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, gap: 10.0, pad: ui.Insets.all(10.0) }) { mut v =>
                 v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: 1.5 }), w: .Fixed { pt: 3.0 }, h: .Fill })
                 v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    if label is .Some(t) { zlo.kit.line(mut v, s.l, "label", std.text.upper(t), caps(s, ink)) }
+                    if label is .Some(t) { spaced(s, mut v, "label", std.text.upper(t), ink) }
                     zlo.kit.document_in(mut v, s.l, "text", body, zlo.kit.DocLook { width: w - 33.0, ink: p.text, on: fill, pt: 14.0, line_h: 22.0, after: 12.0 }, mut r, say)
                 }
             }
@@ -233,7 +250,7 @@ fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Pair], w: f32, 
             if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.border.on(p.layer(2))) }
             let (status, rest) = status_of(rows[i].value)
             v.row("fact$i", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
-                zlo.kit.line(mut v, s.l, "label", std.text.upper(rows[i].label), caps(s, p.muted))
+                spaced(s, mut v, "label", std.text.upper(rows[i].label), p.muted)
                 zlo.kit.push(mut v, "room")
                 // A value too long for its line wraps beside its label.
                 if status is .Some(st) {
@@ -263,7 +280,7 @@ fn compare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sides: [Pair], w: f3
             v.col("side$i", ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: each }, h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
                 v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-                    zlo.kit.line(mut v, s.l, "label", std.text.upper(sides[i].label), caps(s, ink))
+                    spaced(s, mut v, "label", std.text.upper(sides[i].label), ink)
                 }
                 zlo.kit.para(mut v, s.l, "text", sides[i].value, cell(s))
             }
@@ -278,7 +295,7 @@ fn steps_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Step], w: 
     for x in rows { if done(x.status) { built += 1 } }
     let words = "$built of ${rows.len()} built"
     v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
-        zlo.kit.line(mut v, s.l, "summary", words, caps(s, p.muted))
+        spaced(s, mut v, "summary", words, p.muted)
         for i in 0..rows.len() {
             let x = rows[i]
             v.row("step$i", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
@@ -330,7 +347,7 @@ fn size_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, z: Size, w: f32, o
                     zlo.kit.line(mut v, s.l, "t", "${x.name} +${x.adds} −${x.dels}", zlo.kit.Type { pt: 12.0, ink: p.text })
                 }
             }
-            if z.files is .Some(f) { zlo.kit.push(mut v, "room"); zlo.kit.line(mut v, s.l, "files", f, caps(s, p.muted)) }
+            if z.files is .Some(f) { zlo.kit.push(mut v, "room"); spaced(s, mut v, "files", f, p.muted) }
         }
     }
     v.describe(0, "Change size")

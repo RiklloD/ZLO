@@ -48,6 +48,8 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
 fn garden(mut s: zlo.State) {
     zlo.scenes.providers.fill(mut s)
     s.link.label = "fedora"
+    s.computers.here_name = "fedora"
+    zlo.brands.ready(mut s)
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.map([zlo.scenes.data.profile("default", "Default", 0, [])], []))
     s.mission.loaded = true
     s.mission.rig.still()
@@ -61,7 +63,7 @@ fn at(mut s: zlo.State, step: zlo.welcome.Step) {
 
 fn connect(mut s: zlo.State) {
     at(mut s, .Connect)
-    s.inbox.peers = [zlo.peers.Peer { key: "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10", label: "Studio", conn: .Connecting }]
+    s.computers.registry.environments = [zlo.client.environments.SavedEnvironment { environment_id: zlo.scenes.computers.STUDIO.clone(), label: "Studio", legacy_token: false, routes: [zlo.client.environments.Route { kind: .Tailnet, url: "https://studio.tailabc123.ts.net", remote_port: .None, learned: false }] }]
 }
 
 fn route(provider: str, name: str, signed_in: bool) -> zlo.client.orchestration.RouteProvider {

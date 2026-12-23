@@ -29,7 +29,8 @@ const CAPITAL: f32 = 0.683
 
 /// Paints `f` at size `pt`, its left end at `x` and its baseline at `y` in the open container.
 pub fn Formula.paint<M>(f: Formula, mut v: ui.View<M>, x: f32, y: f32, pt: f32, ink: ui.Color) {
-    for b in f.bars { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + b.x * pt, y - (b.y + b.h) * pt, b.w * pt, std.num.max<f32>(b.h * pt, 0.75)), fill: ink }) }
+    // Whole points: a line thinner than one, or between two, is hardly there.
+    for b in f.bars { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + b.x * pt, std.f32.round(y - (b.y + b.h * 0.5) * pt - 0.5), b.w * pt, std.num.max<f32>(std.f32.round(b.h * pt), 1.0)), fill: ink }) }
     for g in f.signs {
         let d = g.pt * pt
         // A sign is cut to the box it is painted in, and stands with half a capital's height over the

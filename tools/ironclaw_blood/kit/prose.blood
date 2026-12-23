@@ -160,7 +160,7 @@ fn fit<M>(mut v: ui.View<M>, s: str, from: u64, to: u64, font: ui.Font, room: f3
 pub fn longest<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> f32 {
     let out: f32 = 0.0
     for t in tokens(mut v, l, spans) { if t.piece is .Word { out = std.num.max<f32>(out, t.w + t.lead + t.trail) } }
-    out + 0.5
+    out + 0.1
 }
 
 /// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps.

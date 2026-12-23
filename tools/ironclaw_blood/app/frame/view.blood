@@ -44,6 +44,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             if side > 0.0 { sidebar_edge(s, mut v, side) } else { peek(s, mut v, foot) }
             sidebar_toggle(s, mut v)
         }
+        // A picture that is looked at has the whole window, under its buttons.
+        zlo.mission.pictures.over(s, mut v)
         window_buttons(s, mut v)
         zlo.wallpaper.layer(s, mut v, "window", s.window.w, s.window.h)
         zlo.paper.layer(s, mut v, s.window.w, s.window.h)

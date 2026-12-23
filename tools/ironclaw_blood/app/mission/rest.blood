@@ -530,8 +530,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         else { set(s, mut v, said, width) }
     } else { introduce(s, mut v, width) }
     let all = offers(s, remedy)
-    if all.is_empty() { return }
+    // The room over them is there without them too: the sentence keeps its place.
     zlo.kit.gap_h(mut v, "over-offers", 8.0)
+    if all.is_empty() { return }
     v.row("mc-rest-offers", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
         for x in all { zlo.mission.nova.action(s, mut v, x.key, x.label, x.hint, x.send.clone()) }
     }

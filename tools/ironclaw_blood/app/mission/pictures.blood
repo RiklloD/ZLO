@@ -286,13 +286,13 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.col("foot", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
             v.row("bar", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
                 let t = zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 18.0 }
-                piece(s, mut v, "name") { mut v =>
+                if !x.loose { piece(s, mut v, "name") { mut v =>
                     let w = std.num.min<f32>(std.f32.ceil(v.measure_text(file.name, s.l.font(t))) + 1.0, NAME_W)
                     zlo.kit.gap_w(mut v, "in", 8.0)
                     v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", file.name, t) }
                     if x.files.len() > 1 { zlo.kit.gap_w(mut v, "mid", 4.0); zlo.kit.line(mut v, s.l, "of", "${x.at + 1} of ${x.files.len()}", t.tint(p.muted)) }
                     zlo.kit.gap_w(mut v, "out", 8.0)
-                }
+                } }
                 piece(s, mut v, "zoom") { mut v =>
                     press(s, mut v, "smaller", "Zoom out", zlo.kit.glyphs.MINUS, "", true, .Zoom { larger: false })
                     v.stack("now", ui.Box.fixed(64.0, 26.0)) { mut v =>

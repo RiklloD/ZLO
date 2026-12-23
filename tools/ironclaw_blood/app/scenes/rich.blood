@@ -13,6 +13,11 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "rich-flow" => zlo.scenes.chat.answered(mut s, "A larger flowchart.", FLOW)
         "rich-sequence" | "rich-sequence-light" => zlo.scenes.chat.answered(mut s, "Who talks to whom?", SEQUENCE)
         "rich-plans" | "rich-plans-light" => zlo.scenes.chat.answered(mut s, "The plan, the shares and the history.", PLANS)
+        "rich-axes" | "rich-axes-light" => zlo.scenes.chat.answered(mut s, "The numbers.", AXES)
+        "rich-git" | "rich-git-light" => zlo.scenes.chat.answered(mut s, "The branches, and where it goes.", GIT)
+        "rich-blocks" | "rich-blocks-light" => zlo.scenes.chat.answered(mut s, "The parts, and what they must do.", BLOCKS)
+        "rich-c4" | "rich-c4-light" => zlo.scenes.chat.answered(mut s, "The system.", SYSTEM)
+        "rich-shapes" | "rich-shapes-light" => zlo.scenes.chat.answered(mut s, "Every shape.", SHAPES)
         "rich-math" | "rich-math-light" => zlo.scenes.chat.answered(mut s, "The formulas.", MATH)
         "chat-viewer" => {
             let _ = zlo.scenes.chat.set(mut s, "chat")
@@ -300,4 +305,131 @@ kanban
 /// Bands and a block, so a zoom or a pan shows.
 const SHOT: str = """
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#1f1f1f"/><path fill="#2b2b2b" d="M80 0h80v80H80zM240 0h80v80h-80zM400 0h80v80h-80zM560 0h80v80h-80zM0 80h80v80H0zM160 80h80v80h-80zM320 80h80v80h-80zM480 80h80v80h-80zM80 160h80v80H80zM240 160h80v80h-80zM400 160h80v80h-80zM560 160h80v80h-80zM0 240h80v80H0zM160 240h80v80h-80zM320 240h80v80h-80zM480 240h80v80h-80zM80 320h80v80H80zM240 320h80v80h-80zM400 320h80v80h-80zM560 320h80v80h-80z"/><rect x="200" y="120" width="240" height="160" fill="#3b82f6"/></svg>
+"""
+
+const AXES: str = """
+```mermaid
+xychart-beta
+  title "Turns and errors"
+  x-axis [Mon, Tue, Wed, Thu, Fri]
+  y-axis "Turns" 0 --> 60
+  bar "Turns" [12, 30, 22, 41, 35]
+  line "Errors" [2, 4, 1, 9, 3]
+```
+
+```mermaid
+quadrantChart
+  title Reach and effort
+  x-axis Low effort --> High effort
+  y-axis Low reach --> High reach
+  quadrant-1 Plan
+  quadrant-2 Do now
+  quadrant-3 Leave
+  quadrant-4 Rethink
+  Back-off: [0.25, 0.8]
+  Rewrite: [0.85, 0.7] radius: 9
+  Colours: [0.3, 0.2] color: #c2410c
+```
+"""
+
+const GIT: str = """
+```mermaid
+gitGraph
+  commit id: "init"
+  branch feature
+  commit id: "one"
+  commit id: "two" type: HIGHLIGHT
+  checkout main
+  commit id: "fix" type: REVERSE
+  merge feature tag: "v1.0"
+  branch hotfix
+  commit
+  checkout main
+  commit id: "docs"
+```
+
+```mermaid
+sankey-beta
+Prompts,Agents,60
+Routines,Agents,25
+Agents,Tools,50
+Agents,Answers,35
+Tools,Answers,40
+Tools,Errors,10
+```
+
+```mermaid
+journey
+  title A first evening
+  section Setup
+    Connect: 5: You
+    Sign in: 3: You, Claude
+  section Work
+    Ask Nova: 5: You, Nova
+    Wait: 2: You
+```
+"""
+
+const BLOCKS: str = """
+```mermaid
+requirementDiagram
+  requirement wake {
+    id: 1
+    text: A dead parent is not retried forever
+    risk: high
+    verifymethod: test
+  }
+  element ledger {
+    type: crate
+    docref: turns/wake.rs
+  }
+  ledger - satisfies -> wake
+```
+
+```mermaid
+block-beta
+  columns 3
+  app["Desktop app"] arrow<["asks"]>(right) gateway["Gateway"]
+  space:2 down<["runs"]>(down)
+  block:lanes:3
+    columns 3
+    wasm("WASM") sandbox("Sandbox") mcp("MCP")
+  end
+  style gateway fill:#dcf5dc,stroke:#22c55e
+```
+"""
+
+const SYSTEM: str = """
+```mermaid
+C4Context
+  title ZLO at home
+  Person(you, "You", "Asks and approves")
+  System_Boundary(home, "This computer") {
+    System(zlo, "ZLO", "Runs agents")
+    SystemDb(ledger, "Ledger", "What was said")
+  }
+  System_Ext(model, "Model provider", "Thinks")
+  Rel(you, zlo, "Asks", "Desktop app")
+  Rel(zlo, ledger, "Writes")
+  Rel(zlo, model, "Calls", "HTTPS")
+```
+"""
+
+const SHAPES: str = """
+```mermaid
+flowchart TD
+  a@{ shape: doc, label: "Document" } --> b@{ shape: docs, label: "Documents" }
+  a --> c@{ shape: cloud, label: "Cloud" }
+  a --> d@{ shape: bolt, label: "Bolt" }
+  b --> e@{ shape: delay, label: "Delay" }
+  b --> f@{ shape: h-cyl, label: "Queue" }
+  c --> g@{ shape: lin-cyl, label: "Disk" }
+  c --> h@{ shape: tri, label: "Go" }
+  d --> i@{ shape: braces, label: "Comment" }
+  d --> j@{ shape: st-rect, label: "Stack" }
+  g --> k@{ shape: win-pane, label: "Pane" }
+  h --> l@{ shape: flag, label: "Tape" }
+  j --> m@{ shape: hourglass, label: "Wait" }
+  m --> m
+```
 """
