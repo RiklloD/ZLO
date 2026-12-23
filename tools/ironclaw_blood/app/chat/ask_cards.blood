@@ -117,7 +117,8 @@ priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequ
         }
         zlo.kit.para(mut v, l, "how", "Pick a linked computer, or enter the other computer's address and a link code made there (Settings → Computers → Make a link code, or `zlo pair --link operate`). Only paste a code for an address you trust: it is sent there.", l.xs())
         v.row("picks", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            for k in s.chat.asks.links {
+            let known: Vec<zlo.client.peer.PeerLinkSummary> = if s.computers.linked.links is .Some(.Ok(all)) { all.clone() } else { [] }
+            for k in known {
                 if k.revoked { continue }
                 let near = if hint is .Some(h) { std.text.ascii_lower_str(k.label).contains(std.text.ascii_lower_str(h)) } else { false }
                 let lit = environment_id == .Some(k.environment_id.clone()) || near
