@@ -71,6 +71,8 @@ pub struct Part {
 }
 
 pub enum Msg {
+    /// What a linked computer last showed, from the cache.
+    Recalled { who: str, map: zlo.client.mission.MissionMap }
     /// Something timed is due; `poll` finds what.
     Due
     ToastGone
@@ -125,6 +127,9 @@ pub enum Msg {
 pub enum Job {
     /// Puts a linked computer's map down in the cache.
     Keep { who: str, dir: str, map: zlo.client.mission.MissionMap }
+    /// Reads what a linked computer last showed; forgets it.
+    Recall { who: str, dir: str }
+    Drop { who: str, dir: str }
     Live(zlo.mission.live.Job)
     Desk(zlo.mission.desk.Job)
     Talk(zlo.mission.talk.Job)
@@ -145,6 +150,7 @@ pub enum Menu {
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Due => s.mission.wake_at = .None
+        .Recalled { who, map } => zlo.mission.peers.recalled(mut s, who, move map)
         .ToastGone => s.mission.toast = .None
         .Settled => { let _ = zlo.mission.settling.finish_settle(mut s) }
         .Undo => { let _ = zlo.mission.settling.undo_settle(mut s) }
@@ -187,9 +193,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     match move job {
         .Keep { who, dir, map } => zlo.mission.kept.keep(dir, who, map)
+        .Recall { who, dir } => if zlo.mission.kept.last(dir, who, zlo.mission.kept.TOO_OLD_S) is .Some(map) { let _ = zlo.crew.tell(msgs, wake, .Mission(.Recalled { who, map })) }
+        .Drop { who, dir } => zlo.mission.kept.forget(dir, who)
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)

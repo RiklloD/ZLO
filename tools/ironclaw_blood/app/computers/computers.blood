@@ -314,6 +314,7 @@ pub fn remove(mut s: zlo.State, key: str) {
     // An attempt at it ends: its late answer must not bring back what is no longer saved.
     if s.computers.trying is .Some(t) && (in_use || t.key == key) { zlo.computers.focus.cancel(mut s); s.computers.open_there = .None }
     s.computers.registry.remove(key)
+    zlo.mission.peers.dropped(mut s, key)
     zlo.updates.forget(mut s, key)
     let _ = s.computers.problems.shift_remove(key)
     if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }

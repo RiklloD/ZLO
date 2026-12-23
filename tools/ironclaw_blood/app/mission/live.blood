@@ -212,7 +212,7 @@ fn gap(s: zlo.State) -> u64 { if s.window.active { FETCH_GAP } else { FETCH_GAP_
 fn fingerprint(s: zlo.State, on: bool) -> str {
     if !on { return "off" }
     let out = "on ${s.link.turn}"
-    for p in s.mission.peers.list { out.push(" ${p.key}:${p.generation}:${p.ready}") }
+    for p in s.mission.peers.list { out.push(" ${p.key}:${p.generation}:${p.ready}:${p.kept is .Some(_)}") }
     out
 }
 
@@ -220,6 +220,7 @@ fn fingerprint(s: zlo.State, on: bool) -> str {
 /// after every turn; with nothing moved it is one comparison. True when the garden changed.
 pub fn sync(mut s: zlo.State) -> bool {
     if s.fixture { return false }
+    zlo.mission.peers.follow(mut s)
     let on = listening(s)
     let seen = fingerprint(s, on)
     if s.mission.live.synced == seen { run_due(mut s); return false }
