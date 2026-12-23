@@ -347,6 +347,8 @@ pub fn presence(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { s.pref
 pub fn start(mut s: zlo.State) {
     relayout(mut s)
     s.mission.rig.first_light()
+    // Its late word asks for no other frame.
+    s.later("mission-waking", zlo.mission.stage.LATE_MS + 60, .Mission(.Stage(.Look)))
 }
 
 /// Back from a settings page: the garden is as it was left.
