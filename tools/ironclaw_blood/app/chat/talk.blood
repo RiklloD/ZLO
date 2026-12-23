@@ -85,8 +85,9 @@ pub struct Talk {
     /// What the person has filled in on open question forms, by gate.
     pub drafts: Map<str, zlo.chat.questions.Draft> = Map.new()
     pub work: zlo.chat.work.Part = zlo.chat.work.Part {}
-    /// A scene's running turn; none in the app.
-    pub fixture_run: Option<str> = .None
+    /// The rows are a scene's, not read from the transcript.
+    pub staged: bool = false
+    pub staged_run: bool = false
 }
 
 pub fn Talk.new(no: u64, thread_id: str) -> Talk {
@@ -100,7 +101,7 @@ pub fn Talk.new(no: u64, thread_id: str) -> Talk {
 pub fn Talk.running(c: Talk) -> Option<str> {
     if c.t.active_run() is .Some(run) { return .Some(run) }
     if c.work.queue.external_run() is .Some(run) { return .Some(run) }
-    c.fixture_run.clone()
+    if c.staged_run { .Some("run-2") } else { .None }
 }
 
 /// Whether the transcript ends with something the agent waits for from the person.
@@ -141,9 +142,9 @@ pub fn Talk.reserve_h(c: Talk) -> f32 {
 /// fold, and the matches of an open search.
 pub fn Talk.refold(mut c: Talk, now: Now, since: Option<i64>, tail: bool, mut known: zlo.chat.links.Known) {
     c.stale = false
-    let done = c.list.refresh(c.t)
-    if done.changed || c.items.is_empty() {
-        c.spans = c.t.turn_spans()
+    let changed = !c.staged && c.list.refresh(c.t).changed
+    if changed || c.items.is_empty() {
+        if !c.staged { c.spans = c.t.turn_spans() }
         c.gates.sync(c.t)
         sync_drafts(mut c.drafts, c.list.rows)
     }
@@ -254,4 +255,18 @@ pub fn Talk.find_message(c: Talk, message_id: str) -> Option<(str, Option<str>)>
         }
     }
     .None
+}
+
+/// Shows a scene's rows in place of the transcript's: every settled turn worked 2m 14s, and a
+/// `live` one has run for 14 seconds.
+pub fn Talk.stage(mut c: Talk, move rows: Vec<zlo.client.transcript.Row>, live: bool, now_ms: i64) {
+    c.staged = true
+    c.loaded = true
+    c.staged_run = live
+    c.run_at = if live { .Some(now_ms - 14_000) } else { .None }
+    c.spans = Map.new()
+    for r in rows { if r is .User { key, steer: .None, .. } { c.spans.insert(key.clone(), 134_000) } }
+    c.list.revs = [i for i in 0..rows.len()]
+    c.list.rows = move rows
+    c.read.clear()
 }

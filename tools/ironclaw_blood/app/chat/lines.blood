@@ -22,7 +22,7 @@ fn press(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, h: f32, ove
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
         let clear = ui.Color.clear()
         let st = v.style(ui.Style {
-            bg: .Some(clear), hover_bg: .Some(over ?? clear), pressed_bg: .Some(over ?? clear), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle
+            bg: .Some(clear), hover_bg: .Some(over ?? clear), pressed_bg: .Some(over ?? clear), radius: zlo.kit.CONTROL_RADIUS
             font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
         })
         v.button_box("hit", name, .Fill, .Fill, st, move msg)
@@ -200,7 +200,7 @@ priv fn well(s: zlo.State, mut v: ui.View<zlo.Msg>, st: Step, w: f32, on: ui.Col
     let p = l.p
     let fill = zlo.kit.tint(on, p.text, 0.04)
     let t = zlo.kit.Type { pt: 11.0, face: zlo.kit.MONO, ink: p.muted, line: 15.0 }
-    v.col("well", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, corners: .Squircle, clip_children: true }), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+    v.col("well", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, clip_children: true }), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         if st.cut { zlo.kit.line_fill(mut v, l, "more", "…", t.tint(p.faint)) }
         // Never wrapped: a long line runs out of the well, as in a terminal.
         let spans = [zlo.kit.Span { text: std.text.join(st.output, "\n"), face: zlo.kit.MONO, pt: l.rem(11.0), ink: p.muted }]
@@ -250,7 +250,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, k: u64, e: zlo.client.wire.
     }
     let now = e.status is .InProgress
     let t = zlo.kit.Type { pt: 12.0, face: if now { zlo.kit.SANS_MEDIUM } else { zlo.kit.SANS }, ink, line: 18.0 }
-    let st = v.style(ui.Style { bg: if now { .Some(p.accent_wash.on(on)) } else { .None }, radius: 6.0, corners: .Squircle })
+    let st = v.style(ui.Style { bg: if now { .Some(p.accent_wash.on(on)) } else { .None }, radius: 6.0 })
     v.row_at("e", k, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: l.rem(18.0) }, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         zlo.kit.icon(mut v, "g", sign, 12.0, tint)
         let spans = [zlo.kit.Span { text: zlo.kit.cut_lines(mut v, l, zlo.client.words.one_line(e.content), t, w - 28.0, 1), face: t.face, pt: l.rem(12.0), ink, deco: if e.status is .Completed { .Strike } else { .None } }]

@@ -21,8 +21,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
 
 priv fn fill(mut s: zlo.State, name: str) -> bool {
     match name {
-        "chat-steering" => steering(mut s)
-        "chat-steering-queue-default" => { steering(mut s); s.prefs.follow_ups = .Known(.Queue) }
+        "chat-steering-queue-default" => { open(mut s); write(mut s, "then commit"); queued(mut s); s.prefs.follow_ups = .Known(.Queue) }
         "chat-long-draft" => {
             open(mut s)
             write(mut s, "Before we merge, walk the whole sidebar animation again at the narrow window widths: open and close it with an empty composer and with this long message in it, and check that the transcript, the composer and the sidebar all move on the same curve, with nothing drifting up or down after the slide has ended.")
@@ -116,9 +115,8 @@ priv fn command(n: str, about: str) -> zlo.client.commands.RebornProductCommandI
 
 priv fn item(id: str, text: str, kind: zlo.client.orchestration.QueueItemKind) -> zlo.client.orchestration.QueueItem { zlo.client.orchestration.QueueItem { id: id.clone(), text: text.clone(), kind: .Known(kind) } }
 
-priv fn steering(mut s: zlo.State) {
-    open(mut s)
-    write(mut s, "then commit")
+/// Four messages wait behind a running turn.
+fn queued(mut s: zlo.State) {
     s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc {
         runtime: .Some("codex"), running: true
         items: [item("q1", "Then run the headless scenes.", .RecoveredSteer), item("q2", "Compare the PNGs with main.", .Message), item("q3", "Commit on the branch.", .Message), item("q4", "Write the report.", .Message)]

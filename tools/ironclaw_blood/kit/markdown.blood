@@ -61,11 +61,12 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
 pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, mut r: Reader, say: |move DocSay| -> M) -> f32 {
     let laid = lay(mut v, l, spans, width, line_h)
     let h = laid.height()
-    let tints = r.take(mut v, v.scope_id().child(key), spans, laid)
+    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid)
     let linked = false
     for s in spans { if s.link > 0 { linked = true } }
     v.stack(key, ui.Box.fixed(width, h)) { mut v =>
         v.col("ink", ui.Box.fill()) { mut v => laid.paint(mut v, spans, tint(on, l.p.text, 0.08), tints) }
+        read_as(mut v, spans)
         if linked {
             for i in 0..laid.frags.len() {
                 let f = laid.frags[i]
@@ -83,7 +84,6 @@ pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str]
             }
         }
     }
-    read_as(mut v, spans)
     h
 }
 
@@ -136,10 +136,11 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
     let fill = p.layer(1)
     let spans = l.code_spans(code, lang, 13.0)
     let laid = lay(mut v, l, spans, width - 26.0, 20.0)
-    let tints = r.take(mut v, v.scope_id().child(key), spans, laid, 13.0, 13.0)
+    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid, 13.0, 13.0)
     let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(tint(p.bg, p.text, 0.08)), radius: 6.0, corners: .Squircle })
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: laid.height() + 26.0 } }) { mut v =>
         v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints, 13.0, 13.0) }
+        read_as(mut v, spans)
         v.row("tools", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
             let quiet = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
             v.col("quiet", ui.Box { style: quiet, w: .Hug }) { mut v =>
@@ -147,7 +148,6 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
             }
         }
     }
-    read_as(mut v, spans)
 }
 
 /// Column widths for a table in `width`: what each needs, shrunk in proportion when they do not fit.
@@ -240,8 +240,8 @@ priv fn marker<M>(mut v: ui.View<M>, l: Look, key: str, m: Marker, w: f32, line_
             .None => {}
             .Bullet => {
                 let st = v.style(ui.Style { bg: .Some(p.muted), corners: .Circle })
-                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 } })
-                gap_w(mut v, "in", 4.0)
+                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 3.6 }, h: .Fixed { pt: 3.6 } })
+                gap_w(mut v, "in", 6.2)
             }
             .Number { n } => line(mut v, l, "n", "$n.", Type { pt: k.pt, ink: p.muted })
             .Task { done } => {

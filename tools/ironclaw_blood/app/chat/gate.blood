@@ -44,7 +44,7 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
         let (what, change) = parts_of(headline, body)
         if !what.is_empty() {
             let fill = zlo.kit.tint(under, p.text, 0.05)
-            v.col("body", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: zlo.chat.cards.RADIUS, corners: .Squircle }), w: .Fill, h: .Hug, pad: ui.Insets.xy(13.0, 9.0) }) { mut v =>
+            v.col("body", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: zlo.chat.cards.RADIUS }), w: .Fill, h: .Hug, pad: ui.Insets.xy(13.0, 9.0) }) { mut v =>
                 let _ = zlo.kit.words(mut v, l, "t", what, zlo.kit.Type { pt: 12.5, face: zlo.kit.MONO, ink: p.text, line: 19.0 }, room - 26.0, mut r, 12)
             }
         }
@@ -129,11 +129,13 @@ priv fn sign_in(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, run: str, gate_re
                 provider: if auth is .Some(card) { (card.provider ?? "").clone() } else { "" }
             }
             v.row("token", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                let input = zlo.kit.plain.Input { hint, on: .Some(on) }
+                let input = zlo.kit.plain.Input { hint, on: .Some(on), h: 34.0 }
+                let go = zlo.chat.cards.Plate { label: send, weight: .Lit, msg: gate(no, .PasteSend { gate: to.clone() }) }
                 if c.gates.token is .Some(e) && e.run == run && e.gate_ref == gate_ref {
                     zlo.kit.secret.field(mut v, l, "in", input, e.input, .Some(gate(no, .PasteSend { gate: to.clone() })), { move ch => gate(no, .Paste { run: run.clone(), gate_ref: gate_ref.clone(), change: ch }) })
                 } else { zlo.kit.secret.field(mut v, l, "in", input, zlo.kit.secret.Secret.new(), .None, { move ch => gate(no, .Paste { run: run.clone(), gate_ref: gate_ref.clone(), change: ch }) }) }
-                v.col("go", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.chat.cards.plates(s, mut v, "p", on, 140.0, [zlo.chat.cards.Plate { label: send, weight: .Lit, msg: gate(no, .PasteSend { gate: to }) }]) }
+                let go_w = go.width(mut v, l)
+                zlo.chat.cards.plates(s, mut v, "go", on, go_w, [go])
             }
         }
         zlo.chat.cards.plates(s, mut v, "answers", on, w, buttons)

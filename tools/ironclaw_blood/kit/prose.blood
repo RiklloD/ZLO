@@ -8,8 +8,9 @@
 namespace zlo.kit
 
 /// `Chip` is one unbroken piece on a plate with `Span.icon` before it: a file or a mention
-/// placed in the text.
-@derive(Copy, Eq, Show) pub enum Deco { None, Code, Strike, Underline, Chip }
+/// placed in the text. `Card` is one too, whose plate the view draws itself: only its room is
+/// kept (`CARD_LEAD` before the words, `CARD_TRAIL` after them).
+@derive(Copy, Eq, Show) pub enum Deco { None, Code, Strike, Underline, Chip, Card }
 
 /// A stretch of text in one style.
 pub struct Span {
@@ -48,8 +49,13 @@ priv const CHIP_ICON_GAP: f32 = 3.0
 priv const CHIP_LINE: f32 = 1.42
 
 fn chip_icon(sp: Span) -> f32 { if sp.icon.is_empty() { 0.0 } else { sp.pt } }
-fn chip_lead(sp: Span) -> f32 { CHIP_GAP + CHIP_PAD + chip_icon(sp) + if sp.icon.is_empty() { 0.0 } else { CHIP_ICON_GAP } }
-fn chip_trail() -> f32 { CHIP_GAP + CHIP_PAD }
+/// A card's tile and what stands around it, and the room after its words.
+pub const CARD_LEAD: f32 = 23.0
+pub const CARD_TRAIL: f32 = 7.0
+
+fn is_chip(sp: Span) -> bool { sp.deco is .Chip | .Card }
+fn chip_lead(sp: Span) -> f32 { if sp.deco is .Card { return CARD_LEAD }; CHIP_GAP + CHIP_PAD + chip_icon(sp) + if sp.icon.is_empty() { 0.0 } else { CHIP_ICON_GAP } }
+fn chip_trail(sp: Span) -> f32 { if sp.deco is .Card { CARD_TRAIL } else { CHIP_GAP + CHIP_PAD } }
 
 /// The smallest piece that cannot be broken: a word, a run of spaces, a line end.
 @derive(Copy, Eq) priv enum Piece { Word, Space, Break }
@@ -87,9 +93,9 @@ priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
         let sp = spans[si]
         let s = sp.text
         let font = ui.Font.sized(sp.pt, sp.face)
-        if sp.deco is .Chip {
+        if is_chip(sp) {
             if !s.is_empty() {
-                out.push(Token { span: si.to_u32(), from: 0, to: s.len().to_u32(), at: base.to_u32(), piece: .Word, w: v.measure_text(s, font), lead: chip_lead(sp), trail: chip_trail() })
+                out.push(Token { span: si.to_u32(), from: 0, to: s.len().to_u32(), at: base.to_u32(), piece: .Word, w: v.measure_text(s, font), lead: chip_lead(sp), trail: chip_trail(sp) })
             }
             base += s.len()
             continue
@@ -231,8 +237,8 @@ pub fn Laid.place<M>(o: Laid, mut v: ui.View<M>, spans: [Span], at: u32) -> (u32
         let sp = spans[f.span.to_u64()]
         if sp.text.byte(f.from.to_u64()) == '\n' {
             best = if at >= end { (f.line + 1, 0.0) } else { (f.line, f.x) }
-        } else if sp.deco is .Chip {
-            best = (f.line, if at <= f.at { f.x - chip_lead(sp) } else { f.x + f.w + chip_trail() })
+        } else if is_chip(sp) {
+            best = (f.line, if at <= f.at { f.x - chip_lead(sp) } else { f.x + f.w + chip_trail(sp) })
         } else if at <= end {
             best = (f.line, f.x + advance(mut v, sp, f, f.from + (at - f.at)))
         } else {
@@ -253,9 +259,9 @@ pub fn Laid.hit<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) ->
         let brk = sp.text.byte(f.from.to_u64()) == '\n'
         if f.line < want { last = f.at + (f.to - f.from); continue }
         if brk { return f.at }
-        if sp.deco is .Chip {
+        if is_chip(sp) {
             if x < f.x + f.w * 0.5 { return f.at }
-            if x < f.x + f.w + chip_trail() { return f.at + (f.to - f.from) }
+            if x < f.x + f.w + chip_trail(sp) { return f.at + (f.to - f.from) }
             last = f.at + (f.to - f.from)
             continue
         }
@@ -301,7 +307,7 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         if sp.deco is .Chip {
             let h = std.f32.round(sp.pt * CHIP_LINE)
             let left = dx + f.x - chip_lead(sp) + CHIP_GAP
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail() - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 5.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail(sp) - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 5.0 })
             if !sp.icon.is_empty() {
                 let d = chip_icon(sp)
                 let _ = v.paint_text(sp.icon, ui.PaintText { at: ui.Rect.new(left + CHIP_PAD, top + (o.line_h - d) * 0.5, d, d), color: sp.ink, font: ui.Font.sized(d, ICONS) })

@@ -68,7 +68,8 @@ pub fn user(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.trans
         if scheduled is .Some(name) { marker(s, mut v, "auto", zlo.kit.glyphs.CALENDAR_CLOCK, name, "Sent by this automation") }
         if !text.is_empty() { bubble(s, mut v, no, parts, attachments, w, on, mut r) }
         let loose: Vec<u64> = [k for k in 0..attachments.len() if parts.find_index({ b => b is .File { ix, .. } && ix == k }) is .None]
-        if !loose.is_empty() { files(s, mut v, no, c.fetching, attachments, loose, w, on) }
+        // The row of loose files takes its gap also when there are none.
+        if loose.is_empty() { zlo.kit.gap_h(mut v, "files", 0.0) } else { files(s, mut v, no, c.fetching, attachments, loose, w, on) }
         if !pending && !text.is_empty() { actions(s, mut v, i, key, true, .None, on) }
     }
 }
@@ -83,17 +84,16 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
     for k in 0..parts.len() {
         spans.push(match parts[k] {
             .Words(t) => zlo.kit.Span { text: t.clone(), pt, ink: p.text }
-            .File { name, .. } => zlo.kit.Span { text: name.clone(), pt, ink: p.text, face: zlo.kit.SANS_MEDIUM, deco: .Chip, icon: zlo.kit.glyphs.FILE, link: k.to_u32() + 1 }
-            .Mention { label, icon, .. } => zlo.kit.Span { text: label.clone(), pt, ink: p.text, face: zlo.kit.SANS_MEDIUM, deco: .Chip, icon: icon.clone(), link: k.to_u32() + 1 }
+            .File { name, .. } => zlo.kit.Span { text: name.clone(), pt: l.rem(13.0), ink: p.text, face: zlo.kit.SANS_MEDIUM, deco: .Card, icon: zlo.kit.glyphs.FILE, link: k.to_u32() + 1 }
+            .Mention { label, icon, .. } => zlo.kit.Span { text: label.clone(), pt: l.rem(13.0), ink: p.text, face: zlo.kit.SANS_MEDIUM, deco: .Card, icon: icon.clone(), link: k.to_u32() + 1 }
         })
     }
     let line_h = l.rem(22.0)
-    let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(w * 0.8) - 34.0, line_h)
+    let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(w * 0.8) - 32.0, line_h)
     let fill = if p.light && zlo.kit.to_oklab(p.card).l >= zlo.kit.to_oklab(p.bg).l - 0.005 { zlo.kit.tint(p.bg, p.text, 0.05) } else { p.card }
-    let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(p.wash(on, 0.19, 0.14)), radius: 12.0, corners: .Squircle })
-    let tints = r.take(mut v, v.scope_id().child("bubble"), spans, laid, 17.0, 11.0)
-    v.stack("bubble", ui.Box { style: st, w: .Fixed { pt: std.f32.ceil(laid.w) + 34.0 }, h: .Fixed { pt: laid.height() + 22.0 } }) { mut v =>
-        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, p.hover.on(fill), tints, 17.0, 11.0) }
+    let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(p.border.on(fill)), radius: 12.0 })
+    let tints = r.take(mut v, v.scope_id().child("bubble").child("ink"), spans, laid, 16.0, 10.0)
+    v.stack("bubble", ui.Box { style: st, w: .Fixed { pt: std.f32.ceil(laid.w) + 32.0 }, h: .Fixed { pt: laid.height() + 20.0 } }) { mut v =>
         for f in laid.frags {
             let link = spans[f.span.to_u64()].link
             if link == 0 { continue }
@@ -102,15 +102,30 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
                 .Mention { path: .Some(path), .. } => .Some(.Chat(.At { no, say: .Doc(.Link { href: path.clone() }) }))
                 _ => .None
             }
-            if msg is .Some(m) {
-                v.col("chip$link", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 17.0 + f.x - 20.0, top: 11.0 + f.line.to_f32() * line_h } }) { mut v =>
-                    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.text.with_alpha(0.08)), pressed_bg: .Some(p.text.with_alpha(0.12)), radius: 5.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
-                    v.button_box("hit", spans[f.span.to_u64()].text, .Fixed { pt: f.w + 26.0 }, .Fixed { pt: line_h }, clear, m.clone())
-                }
-            }
+            let card = ui.Rect.new(16.0 + f.x - zlo.kit.CARD_LEAD, 10.0 + f.line.to_f32() * line_h + 1.0, f.w + zlo.kit.CARD_LEAD + zlo.kit.CARD_TRAIL, line_h - 2.0)
+            v.col("chip$link", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: card.x, top: card.y } }) { mut v => placed_card(s, mut v, spans[f.span.to_u64()], card, fill, msg) }
         }
+        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, p.hover.on(fill), tints, 16.0, 10.0) }
     }
     zlo.kit.read_as(mut v, spans)
+}
+
+/// The plate of a file or a mention under its words, in the room `Deco.Card` keeps for it.
+priv fn placed_card(s: zlo.State, mut v: ui.View<zlo.Msg>, sp: zlo.kit.Span, at: ui.Rect, on: ui.Color, msg: Option<zlo.Msg>) {
+    let p = s.l.p
+    let rim = p.border_strong.on(on)
+    let tile = std.num.max<f32>(at.h - 4.0, 12.0)
+    v.stack("card", ui.Box.fixed(at.w, at.h)) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(p.hover.on(on)), hover_bg: .Some(p.active.on(on)), pressed_bg: .Some(p.active.on(on))
+            border_w: 1.0, border: .Some(rim), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        })
+        if msg is .Some(m) { v.button_box("hit", "Open ${sp.text}", .Fill, .Fill, st, m.clone()) } else { v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill }) }
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 2.0, top: 2.0 } }) { mut v =>
+            v.row("tile", ui.Box { style: v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 4.0 }), w: .Fixed { pt: tile }, h: .Fixed { pt: tile }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", sp.icon, 10.0, p.muted) }
+        }
+        v.decorative()
+    }
 }
 
 priv fn is_in(all: [str], id: str) -> bool {
@@ -145,7 +160,7 @@ fn file_detail(chip: zlo.client.transcript.AttachmentChip) -> str {
 priv fn file_width(s: zlo.State, mut v: ui.View<zlo.Msg>, chip: zlo.client.transcript.AttachmentChip, w: f32) -> f32 {
     let l = s.l
     let words = std.num.max<f32>(v.measure_text(chip.filename, l.font(set(13.0, 18.0, l.p.text, zlo.kit.SANS_MEDIUM))), v.measure_text(file_detail(chip), l.font(set(11.0, 15.0, l.p.muted))))
-    std.num.min<f32>(std.num.min<f32>(std.f32.ceil(words) + 6.0 + 32.0 + 8.0 + 8.0 + 3.0, 300.0), w)
+    std.num.min<f32>(std.num.min<f32>(std.f32.ceil(words) + 6.0 + 32.0 + 8.0 + 8.0, 300.0), w)
 }
 
 priv fn file(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, key: str, chip: zlo.client.transcript.AttachmentChip, busy: bool, w: f32, on: ui.Color) {
@@ -154,14 +169,14 @@ priv fn file(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, key: str, chip: zlo
     let fill = p.hover.on(on)
     let rim = p.border_strong.on(on)
     let detail = file_detail(chip)
-    v.stack(key, ui.Box { w: .Fixed { pt: file_width(s, mut v, chip, w) }, h: .Fixed { pt: 46.0 } }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed { pt: file_width(s, mut v, chip, w) }, h: .Fixed { pt: std.f32.round(l.rem(33.0)) + 12.0 } }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(fill), hover_bg: .Some(if opens(chip) { p.active.on(on) } else { fill }), pressed_bg: .Some(p.active.on(on)), border_w: 1.0, border: .Some(rim)
-            radius: 8.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+            radius: 8.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
         })
         if opens(chip) { v.button_box("hit", "Open ${chip.filename}", .Fill, .Fill, st, .Chat(.At { no, say: .File { chip: chip.clone() } })) } else { v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill }); v.describe(0, chip.filename) }
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 7.0, right: 9.0 } }) { mut v =>
-            let tile = v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 6.0, corners: .Squircle })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 6.0, right: 7.0 } }) { mut v =>
+            let tile = v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 6.0 })
             v.stack("tile", ui.Box { style: tile, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
                 v.row("i", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.FILE, 14.0, p.muted) }
                 if busy && !l.reduced { zlo.chat.lines.breathe(mut v, "b", 30.0, 30.0, fill, 0.35, 1_200) }
@@ -191,7 +206,7 @@ pub fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, mine: bo
 priv fn glyph(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, tip: str, sign: str, on: ui.Color, move msg: zlo.Msg) {
     let p = s.l.p
     v.stack(key, ui.Box.fixed(24.0, 22.0)) { mut v =>
-        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: 6.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
         v.button_box("hit", name, .Fill, .Fill, clear, move msg)
         zlo.kit.tip(mut v, tip)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", sign, 14.0, p.muted, .Some(p.text)) }
@@ -225,11 +240,17 @@ priv fn switched(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str, on: ui.Color
     let rest = words["Switched to ".len()..].clone()
     let halves = rest.split(" · ")
     let label = if halves.len() < 2 { words.clone() } else { "Switched to ${pretty_model(halves[0])} · ${std.text.join([h.clone() for h in halves[1..]], " · ")}" }
-    v.row("switch", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        zlo.kit.hairline(mut v, "a", p.border.on(on))
+    let h = s.l.rem(16.0)
+    v.row("switch", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: 8.0 }) { mut v =>
+        rule(mut v, "a", h, p.border.on(on))
         zlo.kit.line(mut v, s.l, "t", label, set(12.0, 16.0, p.muted))
-        zlo.kit.hairline(mut v, "b", p.border.on(on))
+        rule(mut v, "b", h, p.border.on(on))
     }
+}
+
+/// A hairline halfway down a line `h` high, on a whole point so that it stays one thin.
+priv fn rule(mut v: ui.View<zlo.Msg>, key: str, h: f32, ink: ui.Color) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: std.f32.floor(h * 0.5) } }) { mut v => zlo.kit.hairline(mut v, "l", ink) }
 }
 
 /// "claude-opus-5-5" -> "Claude Opus 5.5", "gpt-6.1-sol" -> "GPT 6.1 Sol".
@@ -256,11 +277,11 @@ pub fn system(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str, w: f32, on: ui.C
 @inline
 priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
-    let st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(on)), radius: 12.0, corners: .Squircle })
-    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(13.0) }) { mut v => body(mut v) }
+    let st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(on)), radius: 12.0 })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
 }
 
-priv const CARD_PAD: f32 = 26.0
+priv const CARD_PAD: f32 = 24.0
 
 /// How a run ended when that is worth a notice, with what can be done about it.
 pub fn run_notice(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, row: zlo.client.transcript.Row, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
