@@ -147,7 +147,7 @@ test "names in an answer lead into the garden and the talk folds" {
         assert !zlo.mission.talk.showing(f)
         let .Some(fold) = zlo.mission.talk.fold(f) else { assert false; return }
         assert fold.words.starts_with("Thesis finished") && zlo.mission.talk.says_more(f, fold.words)
-        zlo.mission.talk.unfold(mut f)
+        zlo.mission.talk.on(mut f, .Open)
         assert zlo.mission.talk.showing(f) && f.mission.focus is .None
     }
 }

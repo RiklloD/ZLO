@@ -17,7 +17,7 @@ pub fn lead(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 18.0, zlo.kit.SANS
 /// What is read at length.
 pub fn reading(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 15.0, zlo.kit.SANS, 23.0) }
 /// A name in a list.
-pub fn name(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 14.0, zlo.kit.SANS_MEDIUM, 19.0) }
+pub fn name(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 14.0, zlo.kit.SANS_NAME, 19.0) }
 /// What a name is, does or found: the line under it, a word to press.
 pub fn line(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 13.0, zlo.kit.SANS, 18.0) }
 /// `line` for a word that is pressed.

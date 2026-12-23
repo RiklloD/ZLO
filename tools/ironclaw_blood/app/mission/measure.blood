@@ -15,8 +15,8 @@ priv const ADVANCE: [u8; 95] = [
 /// nothing can be measured: a message handler, or a height worked out before the drawing.
 pub fn width(words: str, pt: f32) -> f32 {
     let sum: f32 = 0.0
-    // The two large sizes are set closer (`optics`).
-    let close: f32 = if pt == 25.0 { 0.55 } else if pt == 18.0 { 0.25 } else { 0.0 }
+    // Some sizes are set closer (`optics`).
+    let close: f32 = if pt == 25.0 { 0.55 } else if pt == 18.0 { 0.25 } else if pt == 14.0 { 0.08 } else { 0.0 }
     for c in words.chars() {
         // Accents are as wide as their letter, near enough; what is not Latin is about square.
         let em: f32 = if c >= 32 && c < 127 { ADVANCE[(c - 32).to_u64()].to_f32() } else if c < 0x2000 { 58.0 } else { 100.0 }

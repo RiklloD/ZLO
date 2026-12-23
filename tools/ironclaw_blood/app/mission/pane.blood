@@ -160,16 +160,19 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
         // One lit edge along the top, where the lamp catches it.
         let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.30), zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.05)) }
         let rim = v.style(ui.Style {
-            bg: .Some(ink), gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true }), radius: round, corners: .Squircle
-            shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
+            gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true }), radius: round, corners: .Squircle
         })
+        // A gradient casts no shadow of its own.
+        let cast = v.style(ui.Style { bg: .Some(ink), radius: round, corners: .Squircle, shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 } })
         let high = there && stands_tall(s)
         v.stack("mc-pane", ui.Box { w: .Fixed { pt: wide }, h: if high { .Fixed { pt: tall } } else { .Hug }, max_h: tall }) { mut v =>
+            v.rect("cast", ui.Box { style: cast, w: .Fill, h: .Fill })
             v.rect("rim", ui.Box { style: rim, w: .Fill, h: .Fill })
-            v.col("edge", ui.Box { w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall, pad: ui.Insets.all(1.0) }) { mut v =>
-                v.col("glass", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: std.f32.max(round - 1.0, 0.0), corners: .Squircle, clip_children: true }), w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall - 2.0 }) { mut v =>
-                    if there { face(s, mut v, w - 2.0, tall - 2.0) } else { zlo.kit.gap_h(mut v, "gone", tall) }
-                }
+            v.col("edge", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
+                v.rect("glass", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: std.f32.max(round - 1.0, 0.0), corners: .Squircle }), w: .Fill, h: .Fill })
+            }
+            v.col("on", ui.Box { style: v.style(ui.Style { radius: round, corners: .Squircle, clip_children: true }), w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall }) { mut v =>
+                if there { face(s, mut v, w, tall) } else { zlo.kit.gap_h(mut v, "gone", tall) }
             }
         }
         // The garden under it hears nothing that happens on the pane; lists on it scroll first.

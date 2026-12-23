@@ -62,7 +62,8 @@ fn elsewhere(s: zlo.State) -> bool { zlo.mission.setup.in_front(s) && !s.mission
 /// Whether a named key is the garden's; what it is not goes on to the window's own.
 pub fn hears(s: zlo.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd || mods.ctrl || mods.opt || elsewhere(s) { return false }
-    key is .Escape | .Enter | .Tab | .Down | .Up | .Left | .Right
+    // The space bar comes as a key of its own, never as what was typed.
+    key is .Escape | .Enter | .Tab | .Down | .Up | .Left | .Right | .Space
 }
 
 /// What only puts the sheet of keys down: its own two keys, and those that answer or put away, for what they
@@ -75,6 +76,7 @@ fn only_closes(typed: str) -> bool {
 
 /// A named key, while the garden has the keyboard. False when there was nothing for it to do.
 pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
+    if k is .Space { return typed(mut s, " ") }
     zlo.mission.sheet.beheld(mut s)
     // Over the garden lies the sheet of keys: whatever is pressed puts it down, and does what it says there.
     if s.mission.keys {

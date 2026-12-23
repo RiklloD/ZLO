@@ -9,7 +9,7 @@ reserves its name).
   Rune puts it: Blood takes a paragraph's leading from its font, which says 1.33.
 - `HostGrotesk-Loose.ttf`: the regular cut with lines 1.5 times the size apart, for the
   small wrapped descriptions of settings. Blood takes a paragraph's leading from its font.
-- `HostGrotesk-Title.ttf`, `HostGrotesk-Lead.ttf`: the semibold cut with its letters closer, for
+- `HostGrotesk-Title.ttf`, `HostGrotesk-Lead.ttf`, `HostGrotesk-Name.ttf`: the semibold and medium cuts with its letters closer, for
   large type; the renderer has no letter spacing of its own.
 - `JetBrainsMono-*.ttf` lose their ligatures, so `->` stays two characters wide and
   reads as typed, as in the Rune app."""
@@ -79,16 +79,16 @@ def loose():
     save(font, HERE / "HostGrotesk-Loose.ttf")
 
 
-def closer(name, by):
-    """The semibold cut with every letter `by` thousandths of the size nearer the next."""
-    font = TTFont(HERE / "HostGrotesk-SemiBold.ttf")
+def closer(name, by, cut="SemiBold"):
+    """A cut with every letter `by` thousandths of the size nearer the next."""
+    font = TTFont(HERE / f"HostGrotesk-{cut}.ttf")
     advances = font["hmtx"].metrics
     for glyph, (advance, bearing) in advances.items():
         if advance:
             advances[glyph] = (advance - by, bearing)
     for rec in font["name"].names:
         if rec.nameID in (1, 4, 6, 16):
-            rec.string = str(rec).replace("SemiBold", name)
+            rec.string = str(rec).replace(cut, name)
     save(font, HERE / f"HostGrotesk-{name}.ttf")
 
 
@@ -116,6 +116,7 @@ oblique()
 loose()
 closer("Title", 22)
 closer("Lead", 14)
+closer("Name", 6, "Medium")
 for mono in sorted(HERE.glob("JetBrainsMono-*.ttf")):
     plain_mono(mono)
 print("faces ready")
