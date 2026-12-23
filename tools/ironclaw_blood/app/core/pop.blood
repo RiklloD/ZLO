@@ -232,7 +232,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.compose.over(s, mut v)
     if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
     if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
-    if !s.over.toasts.is_empty() { toasts(s, mut v) }
+    if !s.over.toasts.is_empty() || zlo.computers.notice.any(s) { toasts(s, mut v) }
 }
 
 priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
@@ -246,7 +246,7 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
         return
     }
     if p.own {
-        let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.card), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
+        let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.sheet(s.l.p.card)), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
         zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
         return
     }
@@ -290,8 +290,8 @@ priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
         zlo.kit.para(mut v, s.l, "title", q.title, s.l.sm().semibold())
         if !q.words.is_empty() { zlo.kit.para(mut v, s.l, "words", q.words, s.l.sm().sized(13.0).tint(s.l.p.muted)) }
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(s.l.p.overlay) }, .Pop(.Refused))
-            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(s.l.p.overlay) }, .Pop(.Confirmed))
+            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Refused))
+            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Confirmed))
         }
     }
 }
@@ -299,7 +299,8 @@ priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
 priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let l = s.l
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 40.0 } }) { mut v =>
+    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
+        zlo.computers.notice.cards(s, mut v)
         for t in s.over.toasts {
             let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(l.p, 12.0) })
             v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>

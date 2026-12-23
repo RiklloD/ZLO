@@ -1,0 +1,203 @@
+/// Draws the Plugins page: the installed plugins with their setup and pairing, and the catalog.
+namespace zlo.plugins.list
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let k = s.plugins
+    let actions = [
+        zlo.pages.Press { label: "MCP server", look: .Outline, icon: zlo.kit.glyphs.PLUS.clone(), on: .Some(l.p.bg) }
+        zlo.pages.Press { label: "Import bundle", look: .Outline, loading: k.importing, tip: "Upload a tool bundle .zip (operator only)", on: .Some(l.p.bg) }
+    ]
+    let need = zlo.pages.press.width(mut v, l, actions[0]) + zlo.pages.press.width(mut v, l, actions[1]) + 24.0 + 16.0
+    zlo.pages.page(mut v, "plugins", w) { mut v =>
+        zlo.pages.header_in(mut v, l, zlo.pages.header_stacks(w, need), "Plugins", "", { mut v =>
+            zlo.pages.button(mut v, l, "mcp", actions[0], .Plugins(.ToggleMcp))
+            zlo.pages.button(mut v, l, "import", actions[1], .Plugins(.ChooseBundle))
+            zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Plugins(.Refresh))
+        })
+        zlo.pages.error(mut v, l, k.error)
+        zlo.pages.notice(mut v, l, k.notice, l.p.muted)
+        if k.mcp is .Some(f) { v.col("mcp", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => mcp(s, mut v, f, zlo.pages.column(w)) } }
+        zlo.kit.plain.section(mut v, l, "Installed", 0.0)
+        let computer = k.computer.installed()
+        if k.loaded && k.installed.is_empty() && !computer { zlo.pages.empty(mut v, l, "No plugins installed yet.") }
+        v.col("installed", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            if computer { zlo.plugins.computer.draw(s, mut v) }
+            for e in k.installed { installed(s, mut v, e, zlo.pages.column(w)) }
+        }
+        zlo.kit.plain.section(mut v, l, "Available", 24.0)
+        v.col("catalog", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            if !computer { zlo.plugins.computer.draw(s, mut v) }
+            for e in k.catalog { if !e.installed { available(s, mut v, e) } }
+        }
+    }
+}
+
+/// "1 tool", "3 tools".
+fn count(n: u64, word: str) -> str { if n == 1 { "1 $word" } else { "$n ${word}s" } }
+
+priv fn mcp(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.plugins.McpForm, w: f32) {
+    let l = s.l
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    zlo.pages.card(mut v, l, "form", l.p.bg) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Custom MCP server", l.sm().semibold())
+        zlo.kit.plain.input(mut v, l, "name", zlo.kit.plain.Input { hint: "Name, e.g. Linear", on: .Some(on) }, f.name, .None, { move text => .Plugins(.McpName { text }) })
+        zlo.kit.plain.input(mut v, l, "endpoint", zlo.kit.plain.Input { hint: "https://example.com/mcp", on: .Some(on) }, f.endpoint, .Some(.Plugins(.AddMcp)), { move text => .Plugins(.McpEndpoint { text }) })
+        let ways: Vec<zlo.pages.Press> = [zlo.pages.press.choice(zlo.plugins.MCP_AUTH[i], i == f.auth, on) for i in 0..zlo.plugins.MCP_AUTH.len()]
+        v.row("auth", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", "Sign-in", l.xs().medium().tint(l.p.text))
+            v.col("ways", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.pages.press.line(mut v, l, "line", ways, w - 90.0, 8.0, { i => .Plugins(.McpAuth { ix: i }) }) }
+        }
+        v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.pages.button(mut v, l, "add", zlo.pages.Press { label: "Add server", look: .Primary, loading: f.submitting, on: .Some(on) }, .Plugins(.AddMcp))
+            zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Plugins(.ToggleMcp))
+        }
+    }
+}
+
+priv fn installed(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.InstalledExtension, w: f32) {
+    let l = s.l
+    let k = s.plugins
+    let id = e.package_ref.id.clone()
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    let busy = k.busy == id
+    let setting_up = if k.setup is .Some(x) { x.id == id } else { false }
+    let pairing = if k.pairing is .Some(x) { x.id == id } else { false }
+    let state = e.installation_state.known()
+    // Consent comes before setup: nothing of it runs until it is allowed.
+    let held = state is .Some(.ConsentRequired) | .Some(.Tampered)
+    zlo.pages.card(mut v, l, "plugin-$id", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", e.display_name, l.sm().semibold())
+                zlo.kit.line_fill(mut v, l, "d", e.description, l.xs())
+            }
+            zlo.plugins.page.state_tag(mut v, l, e, on)
+            if e.is_channel() && state is .Some(.Active) {
+                zlo.pages.button(mut v, l, "pair", zlo.pages.Press { label: if pairing { "Close" } else { "Connect" }, look: .Outline, disabled: busy, on: .Some(on) }, .Plugins(.TogglePairing { id: id.clone() }))
+            }
+            if !held { zlo.pages.button(mut v, l, "setup", zlo.pages.Press { label: if setting_up { "Close" } else { "Set up" }, look: .Outline, disabled: busy, on: .Some(on) }, .Plugins(.ToggleSetup { id: id.clone() })) }
+            zlo.kit.plain.glyph(mut v, l, "open", zlo.kit.glyphs.CHEVRON_RIGHT, "Plugin settings", .Plugins(.Detail(.Open { id: id.clone() })), 24.0, busy, .Some(on))
+            if k.confirm_remove == id { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Remove?", look: .Danger, disabled: busy, on: .Some(on) }, .Plugins(.Remove { id: id.clone() })) }
+            else { zlo.kit.plain.glyph(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove", .Plugins(.AskRemove { id: id.clone() }), 24.0, busy, .Some(on)) }
+        }
+        let version = if e.version is .Some(n) { " · v$n" } else { "" }
+        zlo.kit.line_fill(mut v, l, "facts", "${if e.runtime == "mcp" { "MCP server · " } else { "" }}${count(e.tools.len(), "tool")}$version", l.xs())
+        zlo.plugins.page.held_note(mut v, l, e, on)
+        if e.activation_error is .Some(why) { zlo.pages.error(mut v, l, why) }
+        if setting_up { if k.setup is .Some(x) { setup(s, mut v, e, x, on, w - 26.0) } }
+        if pairing { if k.pairing is .Some(x) { pair(s, mut v, x, on) } }
+    }
+}
+
+/// What a secret or a field asks for.
+priv struct Prompt { words: str, optional: bool, provided: bool, hint: str }
+
+/// "github credential" is an id's word for a token.
+fn prompt_words(prompt: str, plugin: str) -> str {
+    if !prompt.ends_with(" credential") { return prompt.clone() }
+    let vendor = prompt[0..prompt.len() - 11].clone()
+    if std.text.ascii_lower_str(vendor) == std.text.ascii_lower_str(plugin) { "$plugin token" } else { "$vendor token" }
+}
+
+fn prompts_of(view: zlo.client.extension.RebornSetupExtensionResponse, plugin: str) -> Vec<Prompt> {
+    let out: Vec<Prompt> = []
+    for x in view.secrets {
+        if x.setup is .Known(.ManualToken) { out.push(Prompt { words: prompt_words(x.prompt, plugin), optional: x.optional, provided: x.provided, hint: if x.provided { "Saved. Paste a new value to replace it." } else { "Paste it here" } }) }
+    }
+    for x in view.fields { out.push(Prompt { words: x.prompt.clone(), optional: x.optional, provided: false, hint: (x.placeholder ?? "").clone() }) }
+    out
+}
+
+priv fn setup(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.InstalledExtension, x: zlo.plugins.Setup, on: ui.Color, room: f32) {
+    let l = s.l
+    let .Some(view) = x.view else { zlo.pages.spinner_line(mut v, l, "setup-loading", "Loading setup"); return }
+    let needs_browser = false
+    for one in view.secrets { if !one.provided && !(one.setup is .Known(.ManualToken)) { needs_browser = true } }
+    // What to get and where: the setup's own words, else the plugin's.
+    let told = if view.onboarding is .Some(_) { view.onboarding.clone() } else { e.onboarding.clone() }
+    let words = (view.message ?? "").clone()
+    let url = ""
+    if told is .Some(o) {
+        if o.credential_instructions is .Some(t) { words = t.clone() } else if o.credential_next_step is .Some(t) { words = t.clone() }
+        url = (o.setup_url ?? "").clone()
+    }
+    let prompts = prompts_of(view, e.display_name)
+    v.col("setup", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        if !words.is_empty() { zlo.kit.para(mut v, l, "words", words, l.sm()) }
+        for i in 0..std.num.min<u64>(x.entries.len(), prompts.len()) {
+            let q = prompts[i]
+            v.col("entry-$i", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.row("label", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.kit.line(mut v, l, "t", q.words, l.xs().medium().tint(l.p.text))
+                    if q.optional { zlo.kit.line(mut v, l, "o", "optional", l.xs()) }
+                    if q.provided { zlo.pages.tag(mut v, l, "saved", "Saved", .Success, .Some(on)) }
+                }
+                let f = zlo.kit.plain.Input { hint: q.hint.clone(), name: q.words.clone(), on: .Some(on) }
+                if x.entries[i].secret { zlo.kit.secret.field(mut v, l, "field", f, x.entries[i].hidden, .Some(.Plugins(.SubmitSetup)), { move change => .Plugins(.SetupHidden { at: i, change }) }) }
+                else { zlo.kit.plain.input(mut v, l, "field", f, x.entries[i].text, .Some(.Plugins(.SubmitSetup)), { move text => .Plugins(.SetupText { at: i, text }) }) }
+            }
+        }
+        let does: Vec<zlo.pages.Press> = []
+        let msgs: Vec<zlo.plugins.Msg> = []
+        if !x.entries.is_empty() { does.push(zlo.pages.Press { label: "Save", look: .Primary, loading: x.submitting, on: .Some(on) }); msgs.push(.SubmitSetup) }
+        if needs_browser { does.push(zlo.pages.Press { label: "Sign in via browser", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }); msgs.push(.InBrowser) }
+        if !url.is_empty() { does.push(zlo.pages.Press { label: "Where to get it", look: .Ghost, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }); msgs.push(.OpenUrl { url }) }
+        zlo.pages.press.line(mut v, l, "does", does, room, 8.0, { i => .Plugins(msgs[i].clone()) })
+    }
+}
+
+priv fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.plugins.Pairing, on: ui.Color) {
+    let l = s.l
+    v.col("pairing", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        let .Some(st) = x.status else { zlo.pages.spinner_line(mut v, l, "checking", "Checking connection"); return }
+        if st.connected {
+            v.row("connected", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.pages.tag(mut v, l, "state", "Connected", .Success, .Some(on))
+                zlo.kit.push(mut v, "gap")
+                zlo.pages.button(mut v, l, "unpair", zlo.pages.Press { label: "Disconnect", look: .Outline, loading: x.busy, on: .Some(on) }, .Plugins(.Unpair))
+            }
+        } else if st.pending is .Some(code) {
+            zlo.kit.para(mut v, l, "words", "Send this code to the bot from your chat app:", l.sm())
+            v.row("code", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                // Text cannot be marked with the pointer here, so a press copies the code.
+                let t = zlo.kit.Type { pt: 20.0, face: zlo.kit.MONO_SEMIBOLD, ink: l.p.text }
+                v.stack("c", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    let clear = ui.Color.clear()
+                    v.button_box("hit", code.code, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .Plugins(.Copy { text: code.code.clone() }))
+                    zlo.kit.tip(mut v, "Copy")
+                    v.row("face", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, l, "t", code.code, t) }
+                    v.decorative()
+                }
+                zlo.kit.line(mut v, l, "until", "expires ${zlo.words.when(code.expires_at.ms, s.zone_ms)}", l.xs())
+            }
+            v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if code.deep_link is .Some(url) { zlo.pages.button(mut v, l, "link", zlo.pages.Press { label: "Open in chat app", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }, .Plugins(.OpenUrl { url: url.clone() })) }
+                zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "New code", look: .Ghost, loading: x.busy, on: .Some(on) }, .Plugins(.Mint))
+                zlo.kit.line(mut v, l, "waiting", "Waiting for the bot", l.xs())
+            }
+        } else {
+            v.row("idle", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Not connected.", l.sm())
+                zlo.pages.button(mut v, l, "mint", zlo.pages.Press { label: "Get a pairing code", look: .Primary, loading: x.busy, on: .Some(on) }, .Plugins(.Mint))
+            }
+        }
+    }
+}
+
+priv fn available(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.RebornExtensionRegistryEntry) {
+    let l = s.l
+    let id = e.package_ref.id.clone()
+    v.row("entry-$id", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", e.display_name, l.sm().medium())
+            zlo.pages.muted(mut v, l, "d", e.description)
+        }
+        // How the others run is ZLO's business, not the person's.
+        if e.runtime == "mcp" { zlo.pages.tag(mut v, l, "kind", "MCP server", .Quiet) }
+        zlo.pages.button(mut v, l, "install", zlo.pages.Press { label: "Install", look: .Outline, loading: s.plugins.busy == id, on: .Some(l.p.bg) }, .Plugins(.Install { id: id.clone() }))
+    }
+    zlo.kit.hairline(mut v, "rule-$id", l.p.rule(l.p.bg))
+}

@@ -22,7 +22,7 @@ pub enum Msg {
     /// The person went to one: it is seen.
     Go { key: str, id: str, unread: bool, thread: Option<str>, title: str }
     AllRead
-    Marked
+    Marked { ok: bool }
 }
 
 pub enum Job {
@@ -53,7 +53,8 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             if thread is .Some(t) { zlo.mission.desk.on(mut s, .Visit { computer: key, thread: t, title }) }
         }
         .AllRead => for x in [t.key.clone() for t in s.mission.desk.bell.told] { mark(mut s, x, "") }
-        .Marked => zlo.link.refresh_unread(mut s)
+        // One that did not arrive is unread again.
+        .Marked { ok } => { zlo.link.refresh_unread(mut s); if !ok { load(mut s) } }
     }
 }
 
@@ -64,7 +65,7 @@ fn mark(mut s: zlo.State, key: str, id: str) {
         if x.key != key { continue }
         for n in mut x.items { if n.read_at is .None && (id.is_empty() || n.id == id) { n.read_at = .Some(now) } }
     }
-    s.run("", .Mission(.Desk(.Bell(.Mark { on: zlo.peers.client(s, key), id: id.clone() }))))
+    s.run("", .Mission(.Desk(.Bell(.Mark { on: zlo.computers.peers.client(s, key), id: id.clone() }))))
 }
 
 /// Reads every connected computer's.
@@ -72,7 +73,7 @@ pub fn load(mut s: zlo.State) {
     s.mission.desk.bell.unread = s.link.unread
     let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
     s.mission.desk.bell.told.retain { x => keys.contains(x.key) }
-    for key in keys { s.run("desk-bell-$key", .Mission(.Desk(.Bell(.Read { on: zlo.peers.client(s, key), key: key.clone() })))) }
+    for key in keys { s.run("desk-bell-$key", .Mission(.Desk(.Bell(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() })))) }
 }
 
 /// Reads again when the unread count moved while it is open.
@@ -89,9 +90,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         }
         .Mark { on, id } => {
             let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            // One that did not arrive is unread again when the list is read next.
-            try { if id.is_empty() { let _ = zlo.client.pages.mark_all_notifications_read(to)? } else { let _ = zlo.client.pages.mark_notification_read(to, id)? } } catch { zlo.client.Failure { .. } => {} }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Marked))
+            let ok = try { if id.is_empty() { let _ = zlo.client.pages.mark_all_notifications_read(to)? } else { let _ = zlo.client.pages.mark_notification_read(to, id)? }; true } catch { zlo.client.Failure { .. } => false }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Marked { ok }))
         }
     }
 }
@@ -177,7 +177,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     head(s, mut v, "Notifications") { mut v =>
         if s.link.unread > 0 { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-bell-all", label: "Mark all read", send: msg(.AllRead) }, zlo.mission.desk.parts.ground(s)) }
     }
-    zlo.mission.desk.parts.scroll(mut v, "mc-bell-scroll", 3.0) { mut v =>
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-bell-scroll", 3.0) { mut v =>
         if !b.error.is_empty() { zlo.mission.desk.parts.note(s, mut v, "why", zlo.mission.phrase.plain(b.error)) }
         else if all.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", if b.loaded { "Nothing has happened yet that you should know of." } else { "Reading what happened" }) }
         zlo.mission.desk.parts.rows(mut v) { mut v => for e in all { line(s, mut v, e) } }

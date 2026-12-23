@@ -1,0 +1,274 @@
+/// A plugin's own page, and the sheet that asks before it may run.
+///
+/// Consent: a plugin that waits for it runs nothing; one that changed after it was allowed is
+/// stopped. The sheet grants at the digest it showed, so a package that changes again meanwhile is
+/// refused by the gateway rather than silently allowed.
+/// Settings: drawn from the plugin's own list and saved one at a time. A switch or a choice flips at
+/// once and flips back when it is refused; the reason stands under its row.
+namespace zlo.plugins.detail
+
+/// The open sheet. It keeps what it showed, whatever the list says meanwhile.
+pub struct Sheet {
+    pub id: str
+    pub name: str
+    pub tampered: bool
+    pub shown: Option<zlo.client.plugins.Consent>
+    pub granting: bool = false
+    pub error: str = ""
+}
+
+pub enum Load {
+    Loading
+    /// This plugin has none, or the gateway keeps none.
+    None
+    Failed(str)
+    Ready(Vec<zlo.client.plugins.PluginSetting>)
+}
+
+/// What is typed for a text or number setting.
+@derive(std.Eq)
+pub struct Typed { pub id: str, pub text: str }
+
+/// The plugin page that is open.
+pub struct Detail {
+    pub id: str
+    pub settings: Load = .Loading
+    pub typed: Vec<Typed> = []
+    /// The setting being saved.
+    pub saving: str = ""
+    /// Why a save was refused, by setting.
+    pub errors: Map<str, str> = Map.new()
+    /// Tells this opening from others of the same page.
+    pub asked: u64
+}
+
+pub enum Msg {
+    AskConsent { id: str }
+    CloseConsent
+    Grant
+    Granted { id: str, got: Result<zlo.client.plugins.LifecycleReply, zlo.client.Failure> }
+    Open { id: str }
+    Close
+    Read { asked: u64, got: Result<zlo.client.plugins.PluginSettings, zlo.client.Failure> }
+    Type { id: str, text: str }
+    /// A switch or a choice.
+    Set { id: str, value: zlo.client.Json }
+    /// What is typed for `id`.
+    Save { id: str }
+    /// `before` goes back in place when it was refused; `typed` is what a field held as it was sent.
+    Stored { asked: u64, id: str, before: Option<zlo.client.Json>, typed: Option<str>, got: Result<zlo.client.plugins.PluginSetting, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Grant { id: str, digest: str }
+    Read { asked: u64, id: str }
+    Put { asked: u64, plugin: str, id: str, value: zlo.client.Json, before: Option<zlo.client.Json>, typed: Option<str> }
+}
+
+/// A text or number setting's value as its field shows it.
+fn field_text(v: zlo.client.Json) -> str {
+    if v.read<str>() is .Some(s) { return s.clone() }
+    if v.read<f64>() is .Some(_) { v.text.clone() } else { "" }
+}
+
+/// A typed number as JSON; whole numbers stay whole.
+fn parse_number(typed: str) -> Option<zlo.client.Json> {
+    let whole: Option<i64> = try { .Some(std.num.parse_i64(typed)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    if whole is .Some(n) { return .Some(zlo.client.Json { text: "$n" }) }
+    let real = std.num.parse_f64(typed) catch { std.Malformed { .. } => return .None }
+    if !real.is_finite() { return .None }
+    .Some(zlo.client.Json { text: std.json.encode(real) })
+}
+
+fn Detail.typed_at(d: Detail, id: str) -> Option<u64> {
+    for i in 0..d.typed.len() { if d.typed[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn setting_at(list: [zlo.client.plugins.PluginSetting], id: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn is_field(x: zlo.client.plugins.PluginSetting) -> bool { x.kind is .Known(.Text) || x.kind is .Known(.Number) }
+
+/// Opens the sheet with what the list says now.
+pub fn ask(mut s: zlo.State, id: str) {
+    let .Some(i) = s.plugins.find(id) else { return }
+    let e = s.plugins.installed[i]
+    s.plugins.consent = .Some(Sheet { id: id.clone(), name: e.display_name.clone(), tampered: e.installation_state is .Known(.Tampered), shown: e.consent.clone() })
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .AskConsent { id } => ask(mut s, id)
+        .CloseConsent => s.plugins.consent = .None
+        .Grant => grant(mut s)
+        .Granted { id, got } => {
+            let .Some(sheet) = s.plugins.consent else { return }
+            if sheet.id != id { return }
+            let name = sheet.name.clone()
+            match move got {
+                .Ok(reply) => {
+                    s.plugins.consent = .None
+                    s.plugins.notice = reply.message ?? "$name is allowed."
+                    zlo.plugins.changed(mut s)
+                }
+                .Err(f) => {
+                    let taken = std.mem.replace(mut s.plugins.consent, .None)
+                    if move taken is .Some(x) { s.plugins.consent = .Some(Sheet { granting: false, error: zlo.client.plugins.plain_reason(f), ..move x }) }
+                }
+            }
+        }
+        .Open { id } => {
+            s.plugins.turn += 1
+            s.plugins.setup = .None
+            s.plugins.pairing = .None
+            s.plugins.detail = .Some(Detail { id: id.clone(), asked: s.plugins.turn })
+            s.run("plugin-settings", .Plugins(.Detail(.Read { asked: s.plugins.turn, id: id.clone() })))
+            zlo.plugins.slots.show(mut s, id)
+        }
+        .Close => s.plugins.detail = .None
+        .Read { asked, got } => {
+            let taken = std.mem.replace(mut s.plugins.detail, .None)
+            if move taken is .Some(d) {
+                let next = move d
+                if next.asked == asked {
+                    match move got {
+                        .Ok(list) => if list.settings.is_empty() { next.settings = .None } else {
+                            next.typed = [Typed { id: x.id.clone(), text: field_text(x.effective()) } for x in list.settings if is_field(x)]
+                            next.settings = .Ready(list.settings.clone())
+                        }
+                        .Err(f) => next.settings = if f.is_not_found() { .None } else { .Failed(zlo.client.plugins.plain_reason(f)) }
+                    }
+                }
+                s.plugins.detail = .Some(move next)
+            }
+        }
+        .Type { id, text } => {
+            let taken = std.mem.replace(mut s.plugins.detail, .None)
+            if move taken is .Some(d) {
+                let next = move d
+                if next.typed_at(id) is .Some(i) { next.typed[i] = Typed { id, text } }
+                s.plugins.detail = .Some(move next)
+            }
+        }
+        .Set { id, value } => set(mut s, id, value)
+        .Save { id } => save(mut s, id)
+        .Stored { asked, id, before, typed, got } => stored(mut s, asked, id, before, typed, move got)
+    }
+}
+
+fn grant(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.plugins.consent, .None)
+    if move taken is .Some(x) {
+        let sheet = move x
+        if !sheet.granting {
+            // The digest the sheet showed, never the list's current one.
+            if sheet.shown is .Some(c) {
+                let digest = c.digest.clone()
+                sheet.granting = true
+                sheet.error = ""
+                s.run("", .Plugins(.Detail(.Grant { id: sheet.id.clone(), digest })))
+            } else { sheet.error = "This plugin sent nothing to allow. Refresh and try again." }
+        }
+        s.plugins.consent = .Some(move sheet)
+    }
+}
+
+/// Sends setting `id` of the open page `d`.
+fn put(mut s: zlo.State, move d: Detail, id: str, value: zlo.client.Json, before: Option<zlo.client.Json>, typed: Option<str>) {
+    let next = move d
+    next.saving = id.clone()
+    let _ = next.errors.remove(id)
+    s.run("", .Plugins(.Detail(.Put { asked: next.asked, plugin: next.id.clone(), id: id.clone(), value: value.clone(), before: before.clone(), typed: typed.clone() })))
+    s.plugins.detail = .Some(move next)
+}
+
+/// A switch or a choice: it shows the new value at once.
+fn set(mut s: zlo.State, id: str, value: zlo.client.Json) {
+    let taken = std.mem.replace(mut s.plugins.detail, .None)
+    if move taken is .Some(d) {
+        let next = move d
+        if !next.saving.is_empty() { s.plugins.detail = .Some(move next); return }
+        let load = std.mem.replace(mut next.settings, .Loading)
+        match move load {
+            .Ready(list) => {
+                let list = move list
+                let .Some(i) = setting_at(list, id) else { next.settings = .Ready(move list); s.plugins.detail = .Some(move next); return }
+                let before = list[i].value.clone()
+                list[i].value = value.clone()
+                next.settings = .Ready(move list)
+                put(mut s, move next, id, value, .Some(before), .None)
+            }
+            other => { next.settings = move other; s.plugins.detail = .Some(move next) }
+        }
+    }
+}
+
+fn save(mut s: zlo.State, id: str) {
+    let taken = std.mem.replace(mut s.plugins.detail, .None)
+    if move taken is .Some(d) {
+        let next = move d
+        let sent: Option<(zlo.client.Json, str)> = .None
+        if next.settings is .Ready(list) {
+            if setting_at(list, id) is .Some(i) && next.typed_at(id) is .Some(t) {
+                let typed = next.typed[t].text.trim()
+                if typed != field_text(list[i].effective()) {
+                    if list[i].kind is .Known(.Number) {
+                        if parse_number(typed) is .Some(n) { sent = .Some((n, typed)) } else { next.errors.insert(id.clone(), "Enter a number.") }
+                    } else { sent = .Some((zlo.client.Json { text: std.json.encode(typed) }, typed)) }
+                }
+            }
+        }
+        if sent is .Some((value, typed)) && next.saving.is_empty() { put(mut s, move next, id, value, .None, .Some(typed)) } else { s.plugins.detail = .Some(move next) }
+    }
+}
+
+fn stored(mut s: zlo.State, asked: u64, id: str, before: Option<zlo.client.Json>, typed: Option<str>, move got: Result<zlo.client.plugins.PluginSetting, zlo.client.Failure>) {
+    let taken = std.mem.replace(mut s.plugins.detail, .None)
+    if move taken is .Some(d) {
+        let next = move d
+        if next.asked != asked { s.plugins.detail = .Some(move next); return }
+        next.saving = ""
+        let load = std.mem.replace(mut next.settings, .Loading)
+        match move load {
+            .Ready(list) => {
+                let list = move list
+                if setting_at(list, id) is .Some(i) {
+                    match move got {
+                        // An answer about another setting: what was sent stays.
+                        .Ok(x) => if x.id == id {
+                            let shown = field_text(x.effective())
+                            // The field follows unless the person typed on since.
+                            if next.typed_at(id) is .Some(t) { if typed is .None || next.typed[t].text.trim() == (typed ?? "") { next.typed[t].text = shown } }
+                            list[i] = move x
+                        }
+                        .Err(f) => {
+                            if before is .Some(b) { list[i].value = b.clone() }
+                            next.errors.insert(id.clone(), zlo.client.plugins.plain_reason(f))
+                        }
+                    }
+                }
+                next.settings = .Ready(move list)
+            }
+            other => next.settings = move other
+        }
+        s.plugins.detail = .Some(move next)
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let told: Msg = match move job {
+        .Grant { id, digest } => {
+            let got: Result<zlo.client.plugins.LifecycleReply, zlo.client.Failure> = try { .Ok(zlo.client.plugins.grant_consent(c, id, digest)?) } catch { f => .Err(f) }
+            .Granted { id, got: move got }
+        }
+        .Read { asked, id } => .Read { asked, got: try { .Ok(zlo.client.plugins.settings(c, id)?) } catch { f => .Err(f) } }
+        .Put { asked, plugin, id, value, before, typed } => {
+            let got: Result<zlo.client.plugins.PluginSetting, zlo.client.Failure> = try { .Ok(zlo.client.plugins.put_setting(c, plugin, id, value)?) } catch { f => .Err(f) }
+            .Stored { asked, id, before, typed, got: move got }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Plugins(.Detail(move told)))
+}

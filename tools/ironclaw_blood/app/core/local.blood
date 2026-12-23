@@ -16,9 +16,6 @@ pub struct Zone {
     pub name: str = ""
 }
 
-pub fn Zone.fixed(offset_s: i64, name: str = "") -> Zone { Zone { shifts: [Shift { from_ms: 0, offset_s }], name: name.clone() } }
-pub fn Zone.of(move shifts: Vec<Shift>, name: str = "") -> Zone { Zone { shifts, name: name.clone() } }
-
 /// The clock from a year before `now_ms` to two years after it.
 pub fn Zone.read(now_ms: i64) -> Zone needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let first = now_ms - 366 * DAY

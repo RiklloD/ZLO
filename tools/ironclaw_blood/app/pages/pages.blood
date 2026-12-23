@@ -54,6 +54,23 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
     }
 }
 
+/// What the page that is open lays over the whole window: its own dialogs.
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    match s.page {
+        .Extensions => zlo.plugins.over(s, mut v)
+        _ => {}
+    }
+}
+
+/// The clipboard's text, for the longer editor of the page that is open.
+pub fn pasted(mut s: zlo.State, text: str) {
+    match s.page {
+        .Memory => zlo.memory.on(mut s, .Paste { text: text.clone() })
+        .Skills => zlo.skills.on(mut s, .Paste { text: text.clone() })
+        _ => {}
+    }
+}
+
 /// After every turn, for areas with long lists. True when something must be drawn again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
@@ -76,5 +93,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.command.settle(mut s, scene) { again = true }
     if zlo.welcome.settle(mut s, scene) { again = true }
     if zlo.voice.settle(mut s, scene) { again = true }
+    if zlo.share.settle(mut s, scene) { again = true }
     again
 }

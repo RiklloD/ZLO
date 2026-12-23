@@ -4,7 +4,7 @@ namespace zlo.mission.desk.timetable_tests
 const NOW: i64 = 1_797_926_400_000
 const HOUR: i64 = 3_600_000
 
-fn zurich() -> zlo.local.Zone { zlo.local.Zone.fixed(3_600, "Europe/Zurich") }
+fn zurich() -> zlo.local.Zone { zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 3_600 }], name: "Europe/Zurich" } }
 
 test "what is next is said by how far off it is" {
     let z = zurich()
@@ -20,7 +20,7 @@ test "what is next is said by how far off it is" {
 }
 
 test "a clock that changes in spring is ahead from that hour on" {
-    let z = zlo.local.Zone.of([zlo.local.Shift { from_ms: 0, offset_s: 3_600 }, zlo.local.Shift { from_ms: 1_806_195_600_000, offset_s: 7_200 }])
+    let z = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 3_600 }, zlo.local.Shift { from_ms: 1_806_195_600_000, offset_s: 7_200 }] }
     assert z.say(1_806_195_599_000, "%H:%M") == "01:59"
     assert z.say(1_806_195_600_000, "%H:%M") == "03:00"
 }

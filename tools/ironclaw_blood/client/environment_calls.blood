@@ -56,6 +56,14 @@ pub fn probe_descriptor(url: str, cancel: std.tasks.CancelToken) -> zlo.client.e
     descriptor_at(origin_of(url)?, PROBE_MS, .Some(cancel))?
 }
 
+/// The descriptor at an origin that already passed `check_transport`, or
+/// `check_learned_transport` for a confirmed tailnet peer; given up when `cancel` fires.
+/// Checking again here would turn every learned address away.
+pub fn descriptor_of(origin: str, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>) -> zlo.client.environment_access.EnvironmentDescriptor
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    descriptor_at(origin, timeout_ms, cancel)?
+}
+
 priv fn descriptor_at(origin: str, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>)
     -> zlo.client.environment_access.EnvironmentDescriptor needs { zlo.client.Wire } fails { zlo.client.Failure } {
     public_call("$origin${zlo.client.environment_access.ENVIRONMENT_DESCRIPTOR_PATH}", "", timeout_ms, cancel)?

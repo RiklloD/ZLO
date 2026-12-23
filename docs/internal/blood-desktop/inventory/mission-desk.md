@@ -1,0 +1,70 @@
+# Inventory: the desk, and computer use
+
+Mission Control's left bar ("the desk") and the screen share, feature by feature.
+
+Paths: Rune under `tools/ironclaw_rune/app/src/`, Blood under `tools/ironclaw_blood/app/`. "Live" means
+driven with the pointer and the keyboard against an isolated gateway (backend 7) with a scripted model on
+2026-12-23. "Stand-in" means the same app against a small local server in front of that gateway which
+answered the computer-use routes itself, with real JPEG frames: no engine for computer use was driven.
+"Picture" means the scene was drawn and compared by eye with the Rune app's picture of the same name.
+Platform is Linux throughout; macOS was not tried anywhere.
+
+PARITY_VERIFIED: tested, and seen both live and beside Rune's picture. TESTED: tests, and one of the two.
+IMPLEMENTED: written and compiled, with less than that; the Gaps column says what was not seen.
+
+## The desk
+
+| ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
+|---|---|---|---|---|---|---|---|---|---|
+| DESK-01 | Five places in tabs, the picked one named, the wash glides, room for the longest name | `mission/desk/tabs.rs` | prefs `mission_place` | `mission/desk/tabs.blood` | PARITY_VERIFIED | `tabs_tests` | pictures, all places, dark and light; live | Linux | |
+| DESK-02 | The place is kept, and comes back | `mission/desk/mod.rs` | prefs | `desk.blood` (`place`, `pick`) | PARITY_VERIFIED | `desk_tests` | live (kept between two starts) | Linux | |
+| DESK-03 | Ctrl+1 to 5 go to a place and bring a folded bar back; Escape puts away what the foot opened | `mission/input.rs` | the garden's page | `desk.blood` (`keys`, `show`, `back`) | PARITY_VERIFIED | `desk_tests` | live | Linux | |
+| DESK-04 | The bar peeks over the garden as glass while the pointer is at the window's edge | `mission/desk/mod.rs`, `workspace/shell` | the frame's sidebar | `desk.blood` (`peek`), `frame/view.blood` | PARITY_VERIFIED | | pictures mission-sidebar-peek, mission-light-sidebar-peek; live | Linux | |
+| DESK-05 | Lists scroll and leave softly at the foot | `mission/pane.rs` (`scroll`) | | `parts.blood` (`scroll`) | TESTED | | picture mission-desk-activity | Linux | No fade at the top edge while scrolled |
+| DESK-06 | Activity: what waits, stopped, new, working, strongest first, as its question, finding or doing | `mission/desk/activity.rs`, `going.rs` | the map, attention | `activity.blood`, `going.blood` | PARITY_VERIFIED | `words_tests` | pictures mission-desk-activity, -light, -bare; live | Linux | Long words are cut at a word, in Rune at a letter |
+| DESK-07 | The leading sentence, and a bare day; the account hint | `activity.rs` | `zlo.mission.setup.mute` | `activity.blood` | IMPLEMENTED | | picture mission-desk-activity-bare | Linux | "Your agents need an AI account first." shows once setup's `mute` answers; today it always says no |
+| DESK-08 | A press goes to the planet and opens the sheet; the row of the open sheet stays lit | `activity.rs`, `mod.rs` (`visit`) | sheet, garden | `desk.blood` (`visit`) | TESTED | | live | Linux | |
+| DESK-09 | Mark read without opening, under the pointer | `activity.rs` | `mission.mark_read` | `activity.blood` | IMPLEMENTED | | hover seen live | Linux | The press itself was not driven |
+| DESK-10 | Files a result made, and its change, as slips | `activity.rs`, `mission/made.rs` | `zlo.mission.made` | `activity.blood` | IMPLEMENTED | | picture mission-desk-activity | Linux | Not pressed live |
+| DESK-11 | Projects that start later | `activity.rs`, `mission/held.rs` | `zlo.mission.held` | `activity.blood` (`starts_later`) | IMPLEMENTED | | none | Linux | No scene has one |
+| DESK-12 | Settled lately: what was put away, when, on every computer | `mission/desk/lately.rs` | ledger route | `lately.blood` | TESTED | `desk_tests`, `words_tests` | picture mission-desk-activity (scrolled out of view) | Linux | |
+| DESK-13 | How to be told: here, my phone, stay quiet | `activity.rs` (`presence`) | prefs | `activity.blood` | TESTED | | picture; live | Linux | |
+| DESK-14 | Agents: who works, computer by computer, helpers under who sent them, finished lately | `mission/desk/agents.rs`, `crew.rs` | inbox, peers, map | `agents.blood`, `crew.blood` | PARITY_VERIFIED | `words_tests` (`nested`, `told`) | pictures mission-desk-agents, -light, -wide, -alone, -bare; live (one computer) | Linux | |
+| DESK-15 | Stop, in two presses: by the running turn, as a helper's task, or those it waits for; a refusal is said | `agents.rs` | threads, tasks routes | `agents.blood` (`stop`, `end`) | PARITY_VERIFIED | `stop_tests`, `desk_tests` | live | Linux | |
+| DESK-16 | Browser: an address or a search, opened outside | `mission/desk/browser.rs` | the kit's editor | `browser.blood` | TESTED | `links_tests`, `desk_tests` | pictures mission-desk-browser, -light, -bare; live (typing) | Linux | Enter was tested, not pressed live: it would open the person's own browser |
+| DESK-17 | Pages being served on this computer | `browser.rs`, `chat/side/details` | `ss`, `/proc` | `servers.blood` | PARITY_VERIFIED | `servers_tests` | picture; live | Linux | macOS reads them another way: not written |
+| DESK-18 | Links of recent work, and of the open sheet's thread; pages opened before | `browser.rs` | the map, the open conversation | `browser.blood`, `links.blood` | TESTED | `links_tests` | picture; live (recent work) | Linux | |
+| DESK-19 | A page inside the window, with back, on and reload | `browser.rs`, native view | WebKit | none | BLOCKED | | | macOS only | Rune has it on macOS alone, and so there is no scene mission-desk-browser-page |
+| DESK-20 | Routines of every computer as a timetable: today, tomorrow, weekdays, by a sign, paused | `mission/desk/routines.rs`, `timetable.rs` | schedules, automations routes; `zlo.local` | `routines.blood`, `timetable.blood` | PARITY_VERIFIED | `timetable_tests`, `desk_tests` | pictures mission-desk-routines, -light, -slim, -alone, -bare; live | Linux | |
+| DESK-21 | Run now, Pause, Resume under the pointer; a refusal is said | `routines.rs` (`act`) | schedules, automations routes | `routines.blood` | TESTED | | live (pause, resume, run now) | Linux | Automations' own three were not driven |
+| DESK-22 | A press opens its last run, else the Automations page | `routines.rs` (`open`) | | `routines.blood` | TESTED | | live (the page) | Linux | |
+| DESK-23 | Computers: how each does, its last two minutes, four figures, who works there | `mission/desk/computers.rs`, `chat/side/computer.rs` | resources route | `computers.blood`, `load.blood` | PARITY_VERIFIED | `load_tests` | pictures mission-desk-computers, -light, -wide, -slim, -alone, -bare; live | Linux | |
+| DESK-24 | Address, version and sync under its name; the address copies | `computers.rs` (`facts`) | `zlo.computers` | `computers.blood` (`facts`) | TESTED | | live (version) | Linux | Address and sync were not seen: no second computer |
+| DESK-25 | Switch, Connect, Look again, Fix | `chat/side/machines.rs` (`take`) | `zlo.computers.focus`, `.peers` | `computers.blood` (`take`) | IMPLEMENTED | | picture | Linux | Not driven: needs a second computer |
+| DESK-26 | Computers found nearby that run ZLO too | `computers.rs` (`more`) | `zlo.computers.pairing` | `computers.blood` (`nearby`) | IMPLEMENTED | | none | Linux | Not seen: needs a tailnet |
+| DESK-27 | What waits for a computer that is away | `computers.rs` (`held`) | `zlo.mission.held` | `computers.blood` | TESTED | `words_tests` | none | Linux | |
+| DESK-28 | The foot: bell with its mark, usage, settings | `mission/desk/foot.rs` | | `foot.blood` | PARITY_VERIFIED | | pictures; live | Linux | |
+| DESK-29 | The bell: notices of every computer, read as they are opened, mark all read | `mission/desk/bell.rs` | notifications routes | `bell.blood` | TESTED | `words_tests` | picture mission-desk-bell; live (empty) | Linux | |
+| DESK-30 | Usage: each plan's windows, how fast they go, who is silent | `mission/desk/limits.rs` | usage route | `limits.blood` | TESTED | `words_tests` | pictures mission-desk-usage, -light; live (nothing said) | Linux | The desk reads for itself; in Rune it shares the page's reading |
+| DESK-31 | ZLO's own update: next step in the foot, and a card with what changed | `workspace/shell/update_button.rs` | `zlo.updates` | `update.blood` | TESTED | `update_tests` | pictures update-available, -downloaded, -downloading, -failed, -running, -preview | Linux | The whole-fleet plan (`update_everything.rs`: its capsule, dialog and countdown) is not here. The card's hover was not driven live |
+
+## Computer use
+
+The live picture of what an agent does, over every open conversation (`share/`).
+
+| ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
+|---|---|---|---|---|---|---|---|---|---|
+| SHARE-01 | A share for each conversation that is followed; it goes with it | `chat/computer.rs` | `zlo.chat` | `share/share.blood` | TESTED | `share_tests` | stand-in | Linux | |
+| SHARE-02 | The state read every 0.7 s while an agent drives, 4 s else, 60 s when off; not while nobody looks | `computer.rs` | computer-use route | `share.blood` (`read`) | TESTED | `share_tests` | stand-in | Linux | |
+| SHARE-03 | A fanned stack of up to four windows, newest in front | `computer/view.rs`, `cards.rs` | | `share/view.blood`, `cards.blood` | PARITY_VERIFIED | `share_tests` | picture computer; stand-in | Linux | |
+| SHARE-04 | The front picture live, the others every 3 s; refusals asked for less and less often, and said | `cards.rs` | frame route, `zlo.images` | `cards.blood` | PARITY_VERIFIED | `share_tests` | stand-in | Linux | |
+| SHARE-05 | A card behind comes forward on a press, with motion | `cards.rs` | | `cards.blood` (`click`) | PARITY_VERIFIED | `share_tests` | stand-in | Linux | In Rune a third card pressed while a second is forward brings the first: here the pressed one comes. No press scale |
+| SHARE-06 | The front card enlarged out of its place and back; Escape or a press closes it | `view.rs` | | `view.blood` (`big`) | PARITY_VERIFIED | `share_tests` | picture computer-big; stand-in | Linux | |
+| SHARE-07 | The agent's pointer: glide, ripples of clicks, the trail of a drag, what it types | `computer/pointer.rs` | | `share/pointer.blood` | PARITY_VERIFIED | `pointer_tests` | pictures; stand-in (glide, typing) | Linux | A ripple and a trail were tested, not caught in a picture |
+| SHARE-08 | How it goes, in words, and the picture's age | `view.rs` | | `view.blood` (`standing`, `age`) | PARITY_VERIFIED | `share_tests` | pictures; stand-in | Linux | |
+| SHARE-09 | Stop: the agent and the whole turn | `computer/control.rs` | `zlo.compose.stop` | `share/control.blood` | PARITY_VERIFIED | | stand-in | Linux | |
+| SHARE-10 | Take over and Hand back; one that lands after its conversation closed is handed back | `control.rs` | control route | `control.blood` | PARITY_VERIFIED | `share_tests` | stand-in | Linux | |
+| SHARE-11 | Read only for the thread, by the gateway's answer | `control.rs` | control route | `control.blood` | PARITY_VERIFIED | `share_tests` | stand-in | Linux | The composer's access menu (`compose/access.blood`) reads the setting for itself |
+| SHARE-12 | Hide the share, which stops the pictures; a new session brings it back | `computer.rs` | | `share.blood` | TESTED | `share_tests` | none | Linux | Rune's button that shows it again is Classic's; here only a new session does |
+| SHARE-13 | One line on what the computer lacks, naming another that can | `computer/remote.rs` | readiness route | `share/readiness.blood` | TESTED | `readiness_tests` | scene computer-lacks | Linux | |
+| SHARE-14 | macOS: ZLO's own two permissions, and Allow | `permissions.rs`, `view.rs` | macOS frameworks | none | BLOCKED | | | macOS only | The engine's own answer names what is missing (SHARE-13), without the Allow button |

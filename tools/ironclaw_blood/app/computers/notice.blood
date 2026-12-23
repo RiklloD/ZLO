@@ -1,0 +1,28 @@
+/// The quiet cards in the corner that belong to several computers: one found on the tailnet, a
+/// thread that was not sent. They stay until answered or closed, over any page.
+namespace zlo.computers.notice
+
+pub fn any(s: zlo.State) -> bool { zlo.computers.offer.current(s) is .Some(_) || s.computers.moving.failed is .Some(_) }
+
+/// In the stack of toasts (`zlo.pop`), above them.
+pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.computers.offer.draw(s, mut v)
+    zlo.computers.moving.draw(s, mut v)
+}
+
+fn plate_fill(p: zlo.kit.Palette) -> ui.Color { if p.light { p.overlay } else { zlo.kit.tint(p.bg, zlo.kit.WHITE, 0.038) } }
+
+/// One card. `act`: the button's words, what it does and what closing does.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, move act: Option<(str, zlo.Msg, zlo.Msg)>) {
+    let l = s.l
+    let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(plate_fill(l.p)), border: .Some(zlo.kit.tint(plate_fill(l.p), l.p.text, 0.04)), ..zlo.kit.floating(l.p, 10.0) })
+    v.row(key, ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets { left: 13.0, right: 10.0, top: 13.0, bottom: 11.0 } }) { mut v =>
+        v.col("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 16.0, l.p.text) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "t", title, l.sm().medium())
+            zlo.kit.para(mut v, l, "d", words, zlo.kit.Type { line: 20.0, ..l.sm().tint(l.p.muted) })
+            if act is .Some(a) { v.row("do", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v => zlo.pages.button(mut v, l, "act", zlo.pages.Press { label: a.0.clone(), look: .Outline, on: .Some(plate_fill(l.p)) }, a.1.clone()) } }
+        }
+        if act is .Some(a) { zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .XSmall) }, a.2.clone()) }
+    }
+}

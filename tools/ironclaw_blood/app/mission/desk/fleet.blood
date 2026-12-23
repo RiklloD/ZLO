@@ -1,55 +1,46 @@
-/// Every computer ZLO is connected to or knows of, as the desk reads them: how each stands and the
-/// conversations it lists. It only reads; the connections are `zlo.link`'s and `zlo.peers`'.
+/// Every computer ZLO is connected to or knows of, as the desk reads them: how each stands, where it is
+/// and the conversations it lists. It only reads; the connections are
+/// `zlo.computers`'.
 namespace zlo.mission.desk.fleet
-
-@derive(std.Eq, std.Show)
-pub enum Conn {
-    Connected
-    Connecting
-    /// It gave no answer lately; ZLO keeps looking for it.
-    Silent
-    Asleep
-    /// Never tried yet.
-    Saved
-    /// Not usable until someone acts, or not reachable on the last try.
-    Blocked { why: str }
-}
 
 pub struct Machine {
     /// `zlo.peers.THIS`, or an environment id.
     pub key: str
     pub label: str
     pub in_use: bool = false
-    pub conn: Conn = .Saved
+    pub conn: zlo.computers.roles.EnvState = .Saved
     /// A list of its conversations is in hand.
     pub known: bool = false
+    /// Where ZLO reaches it; empty when only this app does.
+    pub address: str = ""
+    /// "0.41.0 · a1b2c3d"; empty until it said so.
+    pub version: str = ""
 }
 
 pub fn Machine.answers(m: Machine) -> bool { m.conn is .Connected }
 
-/// Every computer: this one first, then the others in the order they were added.
+/// Every computer: this one first, then the saved ones in their order.
 pub fn all(s: zlo.State) -> Vec<Machine> {
-    let out: Vec<Machine> = [Machine { key: s.link.computer.clone(), label: s.link.label.clone(), in_use: true, conn: here(s), known: s.inbox.loaded && s.conn is .Ready }]
-    for p in s.inbox.peers {
-        if p.key == s.link.computer { continue }
-        let conn: Conn = match p.conn { .Ready => .Connected, .Connecting => .Connecting, .Asleep => .Asleep, .Failed => .Blocked { why: "${p.label} isn't answering." } }
-        let m = Machine { key: p.key.clone(), label: p.label.clone(), conn, known: p.conn is .Ready && p.list is .Some(_) }
-        if p.key == zlo.peers.THIS { out.insert(0, move m) catch { std.NotFound { .. } => {} } } else { out.push(move m) }
+    let out: Vec<Machine> = []
+    let own = s.computers.focus.descriptor.clone()
+    for (key, label) in zlo.computers.fleet.members(s) {
+        let in_use = key == s.computers.focus.key
+        let i = zlo.computers.peers.at(s, key) ?? std.u64.MAX
+        let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = if in_use { own } else if i < s.computers.peers.len() { s.computers.peers[i].descriptor.clone() } else { .None }
+        let address = if s.computers.registry.get(key) is .Some(e) { if e.routes.is_empty() { "" } else { e.routes[0].caption() } }
+            else if d is .Some(x) && x.tailnet_url is .Some(url) { zlo.client.environments.host_of(url).clone() } else { "" }
+        let version = if d is .Some(x) { if x.build_commit is .Some(c) && c.len() >= 7 { "${x.server_version} · ${c[0..7]}" } else { x.server_version.clone() } } else { "" }
+        out.push(Machine {
+            key: key.clone(), label: label.clone(), in_use, conn: zlo.computers.state_of(s, key), address, version
+            known: if in_use { s.inbox.loaded && s.conn is .Ready } else { s.inbox.peers.any({ p => p.key == key && p.conn is .Ready && p.list is .Some(_) }) }
+        })
     }
     out
 }
 
-fn here(s: zlo.State) -> Conn {
-    match s.conn {
-        .Ready => if s.link.silence is .Some(q) && q.sure { .Silent } else { .Connected }
-        .Connecting => .Connecting
-        .Failed { message, .. } => .Blocked { why: message.split("\n")[0].clone() }
-    }
-}
-
 /// The conversations on `key`; none while it does not answer.
 pub fn rows(s: zlo.State, key: str) -> view Vec<zlo.client.inbox.InboxRow> from { s } {
-    if key == s.link.computer { return s.inbox.rows }
+    if key == s.computers.focus.key { return s.inbox.rows }
     for i in 0..s.inbox.peers.len() { if s.inbox.peers[i].key == key && s.inbox.peers[i].conn is .Ready { if s.inbox.peers[i].list is .Some(l) { return l.rows } } }
     s.mission.desk.nobody
 }
@@ -81,7 +72,7 @@ pub fn step(m: Machine) -> Option<Step> {
         .Connecting => .None
         .Connected => if m.in_use { .None } else { .Some(.Switch) }
         .Asleep | .Silent => .Some(.Wake)
-        .Blocked { .. } => .Some(.Fix)
+        .Blocked(_) => .Some(.Fix)
         .Saved => .Some(.Connect)
     }
 }

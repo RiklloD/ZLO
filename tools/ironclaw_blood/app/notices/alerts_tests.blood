@@ -57,7 +57,7 @@ test "a new notice is told once, a click opens its thread and reads it" {
         let shown: u64 = 0
         for t in s.jobs { if t.job is .Notices(.Alerts(.System(.Show { tag, title: head, .. }))) { assert tag == "$here:n1" && head == "Approval needed"; shown += 1 } }
         assert shown == 1
-        assert zlo.notify.told(s, "$here:n1")
+        assert s.alerts.system.kept.any({ k => k.tag == "$here:n1" })
         zlo.notify.on(mut s, .Shown { tag: "$here:n1", id: 7 })
         zlo.notify.on(mut s, .Heard(.Token { id: 7, token: "leave" }))
         zlo.notify.on(mut s, .Heard(.Pressed { id: 7, action: "default" }))
@@ -68,6 +68,6 @@ test "a new notice is told once, a click opens its thread and reads it" {
         let read = false
         for t in s.jobs { if t.job is .Notices(.Change { change, .. }) { read = change.kind is .Read && change.id == "n1" } }
         assert read
-        assert !zlo.notify.told(s, "$here:n1")
+        assert !s.alerts.system.kept.any({ k => k.tag == "$here:n1" })
     }
 }

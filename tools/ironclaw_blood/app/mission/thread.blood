@@ -29,6 +29,9 @@ pub fn trouble(s: zlo.State, thread: str) -> str {
     if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
 }
 
+/// The conversations followed live here, on the computer in use.
+pub fn open_here(s: zlo.State) -> Vec<str> { [c.thread_id.clone() for c in s.chat.talks if c.lane is .Some(_)] }
+
 /// Where files another computer made are put on this one.
 pub fn downloads(s: zlo.State) -> str { s.chat.downloads.clone() }
 

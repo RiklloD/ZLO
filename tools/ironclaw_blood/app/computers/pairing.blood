@@ -1,0 +1,610 @@
+/// What the Computers page (and the welcome's Connect step) does (`remote/pairing.rs`): finds
+/// ZLO on the tailnet, pairs a computer (one click, a code, a link, or over SSH), and for the
+/// computer in use its pairing codes, paired devices and Tailscale access.
+///
+/// A token goes from the pairing straight to the token store, on the worker; the state never
+/// holds one. Codes are shown to be typed elsewhere and are never logged.
+namespace zlo.computers.pairing
+
+/// Which way the "Other ways" part shows.
+@derive(Copy, Eq, Show) pub enum Via { Link, Ssh }
+
+/// What a newly paired device may do.
+@derive(Copy, Eq, Show) pub enum Scope { Full, ReadOnly }
+
+/// A pairing code on screen, with the link it is shared as. No `Show`: whoever has it gets in.
+pub struct Issued {
+    pub code: str
+    pub expires_ms: i64
+    pub link: str
+    pub scope: Scope
+    /// The picture of its QR code (`zlo.images`); named by number, never by the code.
+    pub qr: str = ""
+}
+
+/// Whether it is still worth showing for `origin` and `scope`.
+pub fn Issued.fresh_for(i: Issued, origin: str, scope: Scope, now_ms: i64) -> bool { i.scope == scope && i.expires_ms > now_ms + 30_000 && i.link.starts_with(origin) }
+
+/// What a finished pairing does with its computer.
+@derive(Copy, Eq, Show)
+pub enum After {
+    /// Save it and work there.
+    Switch
+    /// Save it and stay (the offer in the corner).
+    Stay
+    /// Save it quietly, failures to nobody (pairing back).
+    Back
+}
+
+pub struct Access { pub busy: bool = false, pub error: str = "", pub note: str = "" }
+
+pub struct Part {
+    pub input: str = ""
+    pub ssh_input: str = ""
+    /// Pairing under way: the computer's name or address. Empty for none.
+    pub busy: str = ""
+    pub after: After = .Switch
+    pub error: str = ""
+    pub notice: str = ""
+    /// Where a bare code goes: address and name.
+    pub target: Option<(str, str)> = .None
+    pub discovery: Option<zlo.client.tailnet.Discovery> = .None
+    pub discovering: bool = false
+    pub tailscale: Option<zlo.client.tailnet.TailscaleState> = .None
+    pub devices: Option<Result<Vec<zlo.client.environment_access.DeviceSummary>, str>> = .None
+    pub devices_loading: bool = false
+    pub issued: Option<Issued> = .None
+    pub scope: Scope = .Full
+    pub issuing: bool = false
+    pub issue_error: str = ""
+    pub revoking: str = ""
+    pub access: Access = Access {}
+    pub manual_open: bool = false
+    /// The computer whose sync notes are listed in full.
+    pub notes_open: str = ""
+    pub via: Via = .Link
+    /// The person's own choice for the QR panel; none follows `panel_open`'s default.
+    pub panel: Option<bool> = .None
+    pub show_revoked: bool = false
+    /// The device or computer whose removal waits for a second press.
+    pub confirm_revoke: str = ""
+    pub confirm_remove: str = ""
+    pub form_open: bool = false
+    codes: u64 = 0
+    scan: u64 = 0
+}
+
+pub enum Msg {
+    Input { text: str }
+    SshInput { text: str }
+    Tab { via: Via }
+    Submit
+    SubmitSsh
+    OneClick { origin: str, label: str }
+    UseCode { origin: str, label: str }
+    ToggleManual
+    ToggleNotes { key: str }
+    Paired { got: Result<zlo.client.environments.SavedEnvironment, Refused>, after: After }
+    /// Over SSH the computer made a code; a tunnel leads to it.
+    SshCode { target: zlo.client.ssh.SshTarget, port: u16, code: str }
+    Refresh
+    Scanned { scan: u64, state: zlo.client.tailnet.TailscaleState, discovery: Option<zlo.client.tailnet.Discovery> }
+    TogglePanel
+    PickScope { scope: Scope }
+    MakeCode
+    Coded { generation: u64, scope: Scope, got: Result<zlo.client.environment_access.PairingCodeIssued, zlo.client.Failure> }
+    Devices { generation: u64, got: Result<zlo.client.environment_access.DeviceList, zlo.client.Failure> }
+    ToggleRevoked
+    ArmRevoke { id: str }
+    CancelRevoke
+    Revoke { id: str }
+    Revoked { generation: u64, why: Option<zlo.client.Failure> }
+    AskRemove { id: str }
+    KeepIt
+    Remove { id: str }
+    SetAccess { on: bool }
+    AccessDone { on: bool, got: Result<Option<Enabled>, str> }
+    Look { on: bool, left: u64 }
+    Looked { on: bool, left: u64, descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> }
+    StartTailscale
+    Started { why: str }
+}
+
+/// Why a pairing did not work, and whether a code is the way on.
+pub struct Refused { pub words: str, pub needs_code: bool = false }
+
+/// `zlo remote enable --json`.
+@derive(std.Json)
+pub struct Enabled { pub tailnet_url: Option<str> = .None, pub one_click: bool = false, pub restart_required: bool = false }
+
+pub enum Job {
+    /// `path` finds Tailscale.
+    Scan { scan: u64, path: str }
+    Pair { how: How, me: zlo.client.environment_access.PairClient, own: Option<zlo.client.Client>, tokens: zlo.client.keychain.Keychain, after: After }
+    SshCode { target: zlo.client.ssh.SshTarget }
+    Code { generation: u64, scope: Scope, client: zlo.client.Client }
+    Devices { generation: u64, client: zlo.client.Client }
+    Revoke { generation: u64, id: str, client: zlo.client.Client }
+    /// Turns Tailscale access on or off with the engine's own command.
+    Access { on: bool, engine: str, home: str }
+    Look { on: bool, left: u64, client: zlo.client.Client }
+    StartTailscale { path: str }
+}
+
+/// The ways to pair. No `Show`: it holds codes.
+pub enum How {
+    Code { origin: str, code: str }
+    Token { origin: str, token: str }
+    Tailnet { origin: str }
+    Ssh { local_port: u16, code: str, target: zlo.client.ssh.SshTarget, port: u16 }
+}
+
+priv const NO_BACKEND_ROUTE: str = "This computer's ZLO is too old for pairing. Update it."
+
+/// What this computer tells another about itself when pairing.
+pub fn me(s: zlo.State) -> zlo.client.environment_access.PairClient {
+    let mac = std.os.target() is .MacOs
+    let host = if !s.computers.here_name.is_empty() { s.computers.here_name.clone() } else if !s.places.host.is_empty() { s.places.host.clone() } else if mac { "Mac" } else { "Linux" }
+    zlo.client.environment_access.PairClient { label: host, os: if mac { "macOS" } else { "Linux" }, app_version: "0.1.0", environment_id: zlo.computers.here_id(s) }
+}
+
+/// The page opened.
+pub fn opened(mut s: zlo.State) {
+    // Never come back to a revoke still armed from the last visit.
+    s.computers.pair.confirm_revoke = ""
+    s.computers.pair.confirm_remove = ""
+    refresh(mut s)
+}
+
+pub fn refresh(mut s: zlo.State) {
+    discover(mut s)
+    load_devices(mut s)
+    zlo.computers.linked.load(mut s)
+    ensure_code(mut s)
+}
+
+/// A computer answered, or said more about itself: its parts of the page reload.
+pub fn connected(mut s: zlo.State) { if s.page is .Computers { load_devices(mut s); zlo.computers.linked.load(mut s); ensure_code(mut s) } }
+
+/// Another computer comes into use: its devices and codes are its own.
+pub fn forget_computer(mut s: zlo.State) {
+    s.computers.pair.devices = .None
+    s.computers.pair.devices_loading = false
+    drop_code(mut s)
+    s.computers.pair.issuing = false
+    s.computers.pair.revoking = ""
+    s.computers.pair.confirm_revoke = ""
+}
+
+fn drop_code(mut s: zlo.State) {
+    if s.computers.pair.issued is .Some(i) { let key = i.qr.clone(); if !key.is_empty() { zlo.images.forget(mut s, key) } }
+    s.computers.pair.issued = .None
+}
+
+// --- the tailnet ---
+
+pub fn discover(mut s: zlo.State) {
+    if s.computers.pair.discovering || s.fixture { return }
+    s.computers.pair.discovering = true
+    s.computers.pair.scan += 1
+    s.run("computers-scan", .Computers(.Pair(.Scan { scan: s.computers.pair.scan, path: s.places.path.clone() })))
+}
+
+/// Computers found that are not saved yet.
+pub fn found_unsaved(s: zlo.State) -> Vec<zlo.client.tailnet.Found> {
+    let .Some(d) = s.computers.pair.discovery else { return [] }
+    [f.clone() for f in d.found if s.computers.registry.get(f.descriptor.environment_id) is .None]
+}
+
+// --- pairing ---
+
+fn busy(s: zlo.State) -> bool { !s.computers.pair.busy.is_empty() }
+
+/// "Pair": a pasted link or code.
+fn submit(mut s: zlo.State) {
+    if busy(s) { return }
+    let input = zlo.client.environments.parse_pairing_input(s.computers.pair.input) catch { e => { s.computers.pair.error = e.message(); return } }
+    match input {
+        .Code { origin: .Some(origin), code } => pair(mut s, origin, .Switch, .Code { origin: origin.clone(), code })
+        .Code { origin: .None, code } => {
+            let to = s.computers.pair.target.clone()
+            if to is .None {
+                // One computer found on the tailnet: the code is for it.
+                let found = found_unsaved(s)
+                if found.len() == 1 { to = .Some((found[0].origin.clone(), found[0].descriptor.label.clone())) }
+            }
+            let .Some(t) = to else {
+                s.computers.pair.error = "Pick the computer the code is for (Use a code, next to it above), or paste the whole link."
+                return
+            }
+            pair(mut s, t.1, .Switch, .Code { origin: t.0.clone(), code })
+        }
+        .LegacyToken { origin, token } => pair(mut s, origin, .Switch, .Token { origin: origin.clone(), token })
+    }
+}
+
+/// One click on a computer of the tailnet.
+pub fn one_click(mut s: zlo.State, origin: str, label: str, after: After) {
+    if busy(s) { return }
+    if after is .Switch { s.computers.pair.target = .Some((origin.clone(), label.clone())) }
+    pair(mut s, label, after, .Tailnet { origin: origin.clone() })
+}
+
+fn pair(mut s: zlo.State, what: str, after: After, move how: How) {
+    s.computers.pair.busy = what.clone()
+    s.computers.pair.after = after
+    s.computers.pair.error = ""
+    s.computers.pair.notice = ""
+    let who = me(s)
+    // The other computer's app pairs back by this id. Not read yet: asked of this computer's
+    // engine on the way, so pairing back never depends on timing.
+    let own: Option<zlo.client.Client> = if who.environment_id is .None { zlo.computers.peers.client(s, zlo.peers.THIS) } else { .None }
+    s.run("", .Computers(.Pair(.Pair { how, me: who, own, tokens: zlo.computers.tokens(s), after })))
+}
+
+/// A pairing ended. Its tunnel goes last: the connection that follows takes it over.
+pub fn paired(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvironment, Refused>, after: After) {
+    settled(mut s, move got, after)
+    zlo.computers.pair_tunnel_done(mut s)
+}
+
+/// Saves the computer, then what `after` says.
+fn settled(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvironment, Refused>, after: After) {
+    s.computers.pair.busy = ""
+    let env: zlo.client.environments.SavedEnvironment = match move got {
+        .Ok(e) => e
+        .Err(why) => {
+            if !(after is .Switch) { zlo.computers.offer.failed(mut s, why.words, after); return }
+            if why.needs_code { s.computers.pair.manual_open = true; s.computers.pair.via = .Link }
+            s.computers.pair.error = why.words.clone()
+            return
+        }
+    }
+    let id = env.environment_id.clone()
+    let label = env.label.clone()
+    // The same machine under a new id (ZLO reinstalled there) takes the old entry's place instead
+    // of sitting beside a dead twin.
+    let twin = s.computers.registry.same_host(env)
+    let was_in_use = twin is .Some(t) && zlo.computers.focus.key_of(s.computers.registry.active) == t.environment_id
+    let replaced = s.computers.registry.upsert_replacing(env)
+    if replaced is .Some(old) { zlo.computers.forget(mut s, old) }
+    zlo.computers.save(mut s)
+    if !(after is .Back) { zlo.computers.offer.undismiss(mut s, id) }
+    let _ = s.computers.problems.shift_remove(id)
+    // Paired anew: a refused token may be replaced quietly once more.
+    s.computers.repaired.retain { k => k != id }
+    if !(after is .Switch) && !was_in_use {
+        // The focus stays; the computer joins with a connection of its own.
+        zlo.computers.offer.succeeded(mut s, id)
+        zlo.computers.peers.sync(mut s)
+        return
+    }
+    // A link or code works once: it goes from the field.
+    s.computers.pair.input = ""
+    s.computers.pair.ssh_input = ""
+    s.computers.pair.target = .None
+    s.computers.pair.notice = "Paired with $label."
+    // Paired again under the same id: the old connection's token is no good.
+    if zlo.computers.peers.at(s, id) is .Some(i) { s.computers.peers[i].conn = .Connecting; s.computers.peers[i].client = .None }
+    // One in use already is reached again with its new token.
+    if s.conn is .Ready && s.computers.focus.key == id { zlo.computers.focus.cancel(mut s); zlo.computers.focus.refresh(mut s) } else { zlo.computers.focus.go(mut s, id) }
+}
+
+// --- codes and devices of the computer in use ---
+
+/// Where a pairing link points: the tailnet address, else the one ZLO reaches the computer at.
+pub fn link_origin(s: zlo.State) -> str {
+    let f = s.computers.focus
+    if f.descriptor is .Some(d) { if d.tailnet_url is .Some(u) { return u.clone() } }
+    if f.client is .Some(c) { c.base_url().to_owned() } else { "" }
+}
+
+/// The https address a phone can reach the computer in use at (it cannot reach `127.0.0.1`);
+/// empty when there is none.
+pub fn tailnet_origin(s: zlo.State) -> str {
+    let f = s.computers.focus
+    if f.descriptor is .Some(d) { if d.tailnet_url is .Some(u) { if u.starts_with("https://") { return u.clone() } } }
+    if zlo.computers.focus.remote(s) && f.client is .Some(c) { let base = c.base_url().to_owned(); if base.starts_with("https://") { return base } }
+    ""
+}
+
+/// Whether the QR panel is unfolded: the person's choice, else only while nothing is paired
+/// yet, and never while the devices still load, so the code does not flash by.
+pub fn panel_open(s: zlo.State) -> bool {
+    if s.computers.pair.panel is .Some(open) { return open }
+    if !s.computers.registry.environments.is_empty() { return false }
+    if s.computers.pair.devices is .Some(.Ok(list)) { return !list.any({ d => d.revoked_at is .None }) }
+    false
+}
+
+/// Makes a code for an open panel that shows none that still works.
+pub fn ensure_code(mut s: zlo.State) {
+    if s.fixture || s.computers.focus.client is .None || s.computers.pair.issuing || !panel_open(s) { return }
+    let origin = tailnet_origin(s)
+    if origin.is_empty() { return }
+    if s.computers.pair.issued is .Some(i) { if i.fresh_for(origin, s.computers.pair.scope, s.wall_ms) { return } }
+    make_code(mut s)
+}
+
+fn make_code(mut s: zlo.State) {
+    if s.computers.pair.issuing { return }
+    let .Some(client) = s.computers.focus.client.clone() else { return }
+    s.computers.pair.issuing = true
+    s.computers.pair.issue_error = ""
+    s.run("", .Computers(.Pair(.Code { generation: s.computers.focus.generation, scope: s.computers.pair.scope, client })))
+}
+
+/// Puts a code on screen, with its QR code.
+pub fn show_code(mut s: zlo.State, code: str, expires_ms: i64, link: str, scope: Scope) {
+    drop_code(mut s)
+    s.computers.pair.codes += 1
+    let qr = ""
+    if !link.is_empty() && zlo.computers.qr.picture(link) is .Some(p) {
+        qr = "pairing-qr-${s.computers.pair.codes}"
+        zlo.images.keep(mut s, qr, zlo.images.Picture { w: p.w, h: p.h, rgba: p.rgba.clone() })
+    }
+    s.computers.pair.issued = .Some(Issued { code: code.clone(), expires_ms, link: link.clone(), scope, qr })
+}
+
+fn route_error(f: zlo.client.Failure) -> str { if f.is_not_found() { NO_BACKEND_ROUTE.clone() } else { f.message.clone() } }
+
+pub fn load_devices(mut s: zlo.State) {
+    if s.computers.pair.devices_loading || s.fixture { return }
+    let .Some(client) = s.computers.focus.client.clone() else { return }
+    s.computers.pair.devices_loading = true
+    s.run("", .Computers(.Pair(.Devices { generation: s.computers.focus.generation, client })))
+}
+
+/// This computer lets others of the tailnet in: its engine names a tailnet address.
+pub fn access_on(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) && s.computers.focus.descriptor is .Some(d) && d.tailnet_url is .Some(_) }
+
+/// "Tailscale access".
+pub fn set_access(mut s: zlo.State, on: bool) {
+    if s.computers.pair.access.busy { return }
+    s.computers.pair.access = Access { busy: true }
+    s.run("", .Computers(.Pair(.Access { on, engine: s.places.engine.clone(), home: s.places.home.clone() })))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Input { text } => s.computers.pair.input = move text
+        .SshInput { text } => s.computers.pair.ssh_input = move text
+        .Tab { via } => s.computers.pair.via = via
+        .Submit => submit(mut s)
+        .SubmitSsh => {
+            if busy(s) { return }
+            let target = zlo.client.ssh.parse_target(s.computers.pair.ssh_input) catch { e => { s.computers.pair.error = e.message(); return } }
+            s.computers.pair.busy = target.destination()
+            s.computers.pair.after = .Switch
+            s.computers.pair.error = ""
+            s.computers.pair.notice = ""
+            s.run("", .Computers(.Pair(.SshCode { target })))
+        }
+        .SshCode { target, port, code } => zlo.computers.want_pair_tunnel(mut s, target, port, code)
+        .OneClick { origin, label } => one_click(mut s, origin, label, .Switch)
+        .UseCode { origin, label } => {
+            s.computers.pair.target = .Some((origin, label))
+            s.computers.pair.manual_open = true
+            s.computers.pair.via = .Link
+            s.computers.pair.error = ""
+        }
+        .ToggleManual => s.computers.pair.manual_open = !s.computers.pair.manual_open
+        .ToggleNotes { key } => s.computers.pair.notes_open = if s.computers.pair.notes_open == key { "" } else { key }
+        .Paired { got, after } => paired(mut s, move got, after)
+        .Refresh => { refresh(mut s); zlo.computers.peers.front(mut s); zlo.link.look_now(mut s) }
+        .Scanned { scan, state, discovery } => {
+            if scan != s.computers.pair.scan { return }
+            s.computers.pair.discovering = false
+            s.computers.pair.tailscale = .Some(state)
+            s.computers.pair.discovery = discovery
+            zlo.computers.peers.sync(mut s)
+            zlo.computers.offer.discovered(mut s)
+        }
+        .TogglePanel => { let open = !panel_open(s); s.computers.pair.panel = .Some(open); if open { ensure_code(mut s) } }
+        .PickScope { scope } => if s.computers.pair.scope != scope { s.computers.pair.scope = scope; make_code(mut s) }
+        .MakeCode => make_code(mut s)
+        .Coded { generation, scope, got } => {
+            if generation != s.computers.focus.generation { return }
+            s.computers.pair.issuing = false
+            match got {
+                .Ok(i) => { let origin = link_origin(s); show_code(mut s, i.code, i.expires_at.ms, if origin.is_empty() { "" } else { zlo.client.environments.pairing_link(origin, i.code) }, scope) }
+                .Err(f) => s.computers.pair.issue_error = route_error(f)
+            }
+        }
+        .Devices { generation, got } => {
+            if generation != s.computers.focus.generation { return }
+            s.computers.pair.devices_loading = false
+            s.computers.pair.devices = .Some(match got { .Ok(l) => .Ok(l.devices.clone()), .Err(f) => .Err(route_error(f)) })
+            // Nothing paired: the panel opens by itself and needs its code.
+            if s.page is .Computers { ensure_code(mut s) }
+        }
+        .ToggleRevoked => s.computers.pair.show_revoked = !s.computers.pair.show_revoked
+        .ArmRevoke { id } => s.computers.pair.confirm_revoke = move id
+        .CancelRevoke => s.computers.pair.confirm_revoke = ""
+        // Only the device that was armed.
+        .Revoke { id } => {
+            if s.computers.pair.confirm_revoke != id || !s.computers.pair.revoking.is_empty() { return }
+            s.computers.pair.confirm_revoke = ""
+            s.computers.pair.revoking = id.clone()
+            if s.computers.focus.client.clone() is .Some(client) { s.run("", .Computers(.Pair(.Revoke { generation: s.computers.focus.generation, id, client }))) }
+        }
+        .Revoked { generation, why } => {
+            if generation != s.computers.focus.generation { return }
+            s.computers.pair.revoking = ""
+            if why is .Some(f) { s.computers.pair.devices = .Some(.Err(route_error(f))) } else { load_devices(mut s) }
+        }
+        .AskRemove { id } => s.computers.pair.confirm_remove = move id
+        .KeepIt => s.computers.pair.confirm_remove = ""
+        .Remove { id } => zlo.computers.remove(mut s, id)
+        .SetAccess { on } => set_access(mut s, on)
+        .AccessDone { on, got } => access_done(mut s, on, got)
+        .Look { on, left } => if s.computers.focus.client.clone() is .Some(client) { s.run("", .Computers(.Pair(.Look { on, left, client }))) }
+        .Looked { on, left, descriptor } => {
+            let there = false
+            if descriptor is .Some(d) {
+                there = (d.tailnet_url is .Some(_)) == on
+                if !zlo.computers.focus.remote(s) { s.computers.focus.descriptor = .Some(d.clone()) }
+            }
+            if there { discover(mut s); if on { ensure_code(mut s) } else { drop_code(mut s) } }
+            else if left > 0 { s.later("computers-look", 2_000, .Computers(.Pair(.Look { on, left: left - 1 }))) }
+        }
+        .StartTailscale => {
+            if s.computers.pair.access.busy { return }
+            s.computers.pair.access = Access { busy: true, note: s.computers.pair.access.note.clone() }
+            s.run("", .Computers(.Pair(.StartTailscale { path: s.places.path.clone() })))
+        }
+        .Started { why } => { s.computers.pair.access.busy = false; s.computers.pair.access.error = move why; discover(mut s) }
+    }
+}
+
+fn access_done(mut s: zlo.State, on: bool, got: Result<Option<Enabled>, str>) {
+    s.computers.pair.access.busy = false
+    match got {
+        .Err(why) => s.computers.pair.access.error = why.clone()
+        .Ok(report) => {
+            let restart = report is .Some(r) && r.restart_required
+            s.computers.pair.access.note = match report {
+                .None => "Remote access is off."
+                .Some(r) => match r.tailnet_url {
+                    .Some(url) => if r.one_click { "On at $url. Your other devices on this tailnet can connect in one click." } else { "On at $url. Other devices pair with a code (Pair a device)." }
+                    .None => "Remote access is on."
+                }
+            }
+            if restart && !zlo.computers.engine_restart(mut s) {
+                s.computers.pair.access.note = zlo.client.os_words.mac_or("Restart ZLO's backend on this Mac to finish (it was not started by ZLO).", "Restart ZLO's backend on this computer to finish (it was not started by ZLO).")
+            }
+            s.later("computers-look", if restart { 1_000 } else { 0 }, .Computers(.Pair(.Look { on, left: 3 })))
+        }
+    }
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Scan { scan, path } => {
+            let snap = zlo.client.tailnet.status_snapshot(path)
+            let discovery: Option<zlo.client.tailnet.Discovery> = if snap.state.is_running() { .Some(zlo.client.tailnet.probe(snap.peers)) } else { .None }
+            let _ = tell(msgs, wake, .Scanned { scan, state: snap.state.clone(), discovery })
+        }
+        .Pair { how, me: who, own, tokens, after } => {
+            if own is .Some(c) {
+                if (try zlo.client.environment_calls.descriptor(c)) is .Ok(d) { who.environment_id = .Some(d.environment_id.clone()) }
+            }
+            let _ = tell(msgs, wake, .Paired { got: carry_out(how, who, tokens), after })
+        }
+        .SshCode { target } => {
+            match (try ssh_code(target)) {
+                .Ok(c) => { let _ = tell(msgs, wake, .SshCode { target, port: c.backend_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT, code: c.code.clone() }) }
+                .Err(e) => { let _ = tell(msgs, wake, .Paired { got: .Err(Refused { words: e.message() }), after: .Switch }) }
+            }
+        }
+        .Code { generation, scope, client } => {
+            let ask = zlo.client.environment_access.PairingCodeRequest { scopes: if scope is .ReadOnly { .Some([.OrchestrationRead]) } else { .None } }
+            let got: Result<zlo.client.environment_access.PairingCodeIssued, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.issue_scoped_code(client, ask)?) } catch { f => .Err(f) }
+            let _ = tell(msgs, wake, .Coded { generation, scope, got })
+        }
+        .Devices { generation, client } => {
+            let got: Result<zlo.client.environment_access.DeviceList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.devices(client)?) } catch { f => .Err(f) }
+            let _ = tell(msgs, wake, .Devices { generation, got })
+        }
+        .Revoke { generation, id, client } => {
+            let why: Option<zlo.client.Failure> = try { zlo.client.environment_calls.revoke_device(client, id)?; .None } catch { f => .Some(f) }
+            let _ = tell(msgs, wake, .Revoked { generation, why })
+        }
+        .Access { on, engine, home } => { let _ = tell(msgs, wake, .AccessDone { on, got: access(on, engine, home) }) }
+        .Look { on, left, client } => {
+            let descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> = try { .Some(zlo.client.environment_calls.descriptor(client)?) } catch { zlo.client.Failure { .. } => .None }
+            let _ = tell(msgs, wake, .Looked { on, left, descriptor })
+        }
+        .StartTailscale { path } => { let _ = tell(msgs, wake, .Started { why: start_tailscale(path) }) }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move m: Msg) -> bool needs { zlo.host.Pipe } { zlo.crew.tell(msgs, wake, .Computers(.Pair(move m))) }
+
+/// Pairs, and puts the token away before anything is saved. Answers the computer to save.
+fn carry_out(how: How, who: zlo.client.environment_access.PairClient, tokens: zlo.client.keychain.Keychain) -> Result<zlo.client.environments.SavedEnvironment, Refused> needs { zlo.crew.Hands, std.sys.Fs } {
+    let paired: zlo.client.pairing.Paired = try {
+        match how {
+            .Code { origin, code } => zlo.client.pairing.with_code(origin, code, who)?
+            .Token { origin, token } => zlo.client.pairing.with_legacy_token(origin, token)?
+            .Tailnet { origin } => zlo.client.pairing.by_tailnet(origin, who)?
+            .Ssh { local_port, code, target, port } => zlo.client.pairing.over_ssh(zlo.client.ssh.tunnel_origin(local_port), code, zlo.client.environments.Route.ssh(target, port), who)?
+        }
+    } catch { e => {
+        // The tunnel's own address means nothing to the person.
+        if how is .Ssh { target, .. } && e is .Unreachable(_) | .NotIronClaw(_) {
+            return .Err(Refused { words: "The SSH tunnel to ${target.host} is open, but ZLO isn't answering there. Check that `zlo serve` runs on ${target.host}." })
+        }
+        return .Err(Refused { words: e.message(), needs_code: e is .NotOwner(_) | .TailnetDisabled(_) })
+    } }
+    tokens.set(paired.environment.environment_id, paired.token) catch { zlo.client.Failure { message, .. } => return .Err(Refused { words: message }) }
+    .Ok(paired.environment.clone())
+}
+
+/// A code made by `zlo pair` on `t`, with the person's own SSH key. Nothing runs there yet:
+/// starts it (ZLO then owns it, and removing the computer stops it). Not installed: starts
+/// building it there.
+fn ssh_code(t: zlo.client.ssh.SshTarget) -> zlo.client.ssh.RemoteCode needs { zlo.crew.Hands } fails { zlo.client.ssh.SshError } {
+    let first = try zlo.client.ssh.remote_pair_code(t)
+    let last = match first { .Ok(c) => return c.clone(), .Err(e) => e.clone() }
+    if last is .NotInstalled(host) {
+        let line = if zlo.client.ssh.install_backend(t)? {
+            "ZLO isn't installed on $host yet, so ZLO started building it there (10 to 20 minutes; log in ~/.zlo/run/install.log). Pair again when it is done."
+        } else { "ZLO isn't installed on $host, and it has no Rust to build it. Install Rust there (rustup.rs) and pair again, or install ZLO there yourself." }
+        fail .PairFailed { host: host.clone(), line }
+    }
+    if !zlo.client.ssh.backend_not_running(last) { fail last }
+    let _ = zlo.client.ssh.start_backend(t)?
+    for _ in 0..10 {
+        std.time.sleep(std.time.millis(2_000))
+        match (try zlo.client.ssh.remote_pair_code(t)) {
+            .Ok(c) => return c.clone()
+            .Err(e) => if zlo.client.ssh.backend_not_running(e) { last = e.clone() } else { fail e.clone() }
+        }
+    }
+    fail last
+}
+
+/// `zlo remote enable --json` or `zlo remote disable`, with the engine ZLO runs.
+fn access(on: bool, engine: str, home: str) -> Result<Option<Enabled>, str> needs { zlo.crew.Hands } {
+    if engine.is_empty() { return .Err(zlo.client.os_words.mac_or("ZLO cannot find its backend program on this Mac.", "ZLO cannot find its backend program on this computer.")) }
+    let args: Vec<str> = if on { ["remote", "enable", "--json"] } else { ["remote", "disable"] }
+    // `env` adds the data folder, so this needs no copy of the environment.
+    let cmd = std.sys.command("/usr/bin/env")
+    if !home.is_empty() { cmd.args.push("ZLO_HOME=$home") }
+    cmd.args.push(engine.clone())
+    for a in args { cmd.args.push(a.clone()) }
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return .Err("Could not run ZLO's backend ($engine): ${kind.message()}") }
+    if !(out.status is .Code { code: 0 }) {
+        let line = last_line(out.stderr)
+        if line.contains("unrecognized subcommand") || line.contains("unexpected argument") {
+            return .Err(zlo.client.os_words.mac_or("This ZLO has no `remote` command yet. Update ZLO on this Mac.", "This ZLO has no `remote` command yet. Update ZLO on this computer."))
+        }
+        return .Err(if line.is_empty() { "`ironclaw ${std.text.join(args, " ")}` failed." } else { line })
+    }
+    if !on { return .Ok(.None) }
+    let report = std.json.decode<Enabled>(out.stdout) catch { std.json.Bad { .. } => return .Err("ZLO's backend answered `remote enable` in an unexpected way.") }
+    .Ok(.Some(report))
+}
+
+fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.split("\n") { if !line.trim().is_empty() { last = line.trim().clone() } }
+    last
+}
+
+/// `tailscale up`, or on macOS its app. Answers why it did not start.
+fn start_tailscale(path: str) -> str needs { zlo.crew.Hands, std.sys.Fs } {
+    if std.os.target() is .MacOs && zlo.client.is_there("/Applications/Tailscale.app") {
+        let open = std.sys.command("open")
+        open.args = ["-a", "Tailscale"]
+        let _ = try std.sys.Process.run_status(open)
+    }
+    let .Some(cli) = zlo.client.tailnet.find_cli(path) else { return "" }
+    let cmd = zlo.client.tailnet.command(cli, ["up"])
+    cmd.stderr = .Capture
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return "Could not start Tailscale: ${kind.message()}" }
+    if out.status is .Code { code: 0 } { "" } else { last_line(out.stderr) }
+}

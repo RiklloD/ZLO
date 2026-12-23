@@ -1,0 +1,100 @@
+/// Where plugins put views of their own. A plugin declares slots; this app has one place for them,
+/// the plugin's page under Plugins (`settings.page`): Mission Control mounts none, and the tab and
+/// badge slots belong to the Rune app's older view. Nothing polls: a tree is rendered when its page
+/// opens, and replaced by the answer to a press in it.
+namespace zlo.plugins.slots
+
+/// A mounted slot, and the last tree it answered or the plugin's reason it has none.
+pub struct Mount {
+    pub extension_id: str
+    pub slot_id: str
+    pub view: Option<zlo.client.plugins.UiReply> = .None
+    pub busy: bool = false
+    /// The latest request; an older one's answer is dropped.
+    pub asked: u64 = 0
+}
+
+pub struct Slots {
+    pub all: Vec<zlo.client.plugins.Slot> = []
+    pub mounts: Vec<Mount> = []
+    /// Counts the requests, across every list: an answer from before a new list matches nothing.
+    pub asked: u64 = 0
+}
+
+/// Something pressed in a tree.
+@derive(std.Eq)
+pub struct Press { pub action: str, pub payload: zlo.client.Json }
+
+pub enum Msg {
+    Listed { slots: Vec<zlo.client.plugins.Slot> }
+    Press { extension_id: str, slot_id: str, press: Press }
+    Drawn { extension_id: str, slot_id: str, asked: u64, reply: zlo.client.plugins.UiReply }
+}
+
+pub enum Job {
+    List
+    Draw { extension_id: str, slot_id: str, asked: u64, press: Option<Press> }
+}
+
+/// Puts a new list in place; the trees of the old one go. Places this app does not have are left out.
+pub fn Slots.set(mut x: Slots, slots: [zlo.client.plugins.Slot]) {
+    x.all = [one.clone() for one in slots if one.slot is .Known(.SettingsPage)]
+    x.mounts.clear()
+}
+
+pub fn Slots.find(x: Slots, extension_id: str, slot_id: str) -> Option<u64> {
+    for i in 0..x.mounts.len() { if x.mounts[i].extension_id == extension_id && x.mounts[i].slot_id == slot_id { return .Some(i) } }
+    .None
+}
+
+/// Reads the list: when the page opens and after a plugin's state changed.
+pub fn refresh(mut s: zlo.State) { s.run("plugin-slots", .Plugins(.Slots(.List))) }
+
+/// Asks for every page of plugin `id`; what was shown stays until the answer is there.
+pub fn show(mut s: zlo.State, id: str) {
+    let wanted: Vec<str> = [x.slot_id.clone() for x in s.plugins.slots.all if x.extension_id == id]
+    for slot in wanted { ask(mut s, id, slot, .None) }
+}
+
+fn ask(mut s: zlo.State, extension_id: str, slot_id: str, press: Option<Press>) {
+    s.plugins.slots.asked += 1
+    let asked = s.plugins.slots.asked
+    if s.plugins.slots.find(extension_id, slot_id) is .Some(i) {
+        s.plugins.slots.mounts[i].asked = asked
+        s.plugins.slots.mounts[i].busy = true
+    } else { s.plugins.slots.mounts.push(Mount { extension_id: extension_id.clone(), slot_id: slot_id.clone(), busy: true, asked }) }
+    s.run("", .Plugins(.Slots(.Draw { extension_id: extension_id.clone(), slot_id: slot_id.clone(), asked, press: press.clone() })))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Listed { slots } => {
+            s.plugins.slots.set(slots)
+            // The page that is open wants its trees again.
+            let open = if s.plugins.detail is .Some(d) { d.id.clone() } else { "" }
+            if !open.is_empty() { show(mut s, open) }
+        }
+        .Press { extension_id, slot_id, press } => ask(mut s, extension_id, slot_id, .Some(press))
+        .Drawn { extension_id, slot_id, asked, reply } => {
+            let .Some(i) = s.plugins.slots.find(extension_id, slot_id) else { return }
+            if s.plugins.slots.mounts[i].asked != asked { return }
+            s.plugins.slots.mounts[i].busy = false
+            s.plugins.slots.mounts[i].view = .Some(move reply)
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let told: Msg = match move job {
+        // An older gateway has no plugin views: no slots, and nothing is said.
+        .List => .Listed { slots: try { zlo.client.plugins.ui_slots(c)?.slots } catch { zlo.client.Failure { .. } => [] } }
+        .Draw { extension_id, slot_id, asked, press } => {
+            let ctx = zlo.client.plugins.SlotContext {}
+            let reply: zlo.client.plugins.UiReply = try {
+                if press is .Some(p) { zlo.client.plugins.ui_event(c, extension_id, slot_id, ctx, p.action, p.payload)? } else { zlo.client.plugins.ui_render(c, extension_id, slot_id, ctx)? }
+            } catch { f => .Error(zlo.client.plugins.plain_reason(f)) }
+            .Drawn { extension_id, slot_id, asked, reply: move reply }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Plugins(.Slots(move told)))
+}

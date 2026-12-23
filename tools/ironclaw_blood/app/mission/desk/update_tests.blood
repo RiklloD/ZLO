@@ -1,0 +1,37 @@
+namespace zlo.mission.desk.update_tests
+
+fn part(rows: [(str, zlo.updates.Row)]) -> zlo.updates.Part {
+    let u = zlo.updates.Part {}
+    for r in rows { u.names.push((r.0.clone(), r.0.clone())); u.rows.insert(r.0.clone(), r.1.clone()) }
+    u
+}
+
+fn pending(behind: u32, subjects: Vec<str>) -> zlo.updates.Pending { zlo.updates.Pending { behind, from: .Some("68d1df2aaaa"), to: "a4f19b3bbbb", subjects: subjects.clone() } }
+
+test "the button says the next step, and what is ready goes first" {
+    assert zlo.mission.desk.update.showing(part([]), 1) == .Idle { known: false }
+    assert zlo.mission.desk.update.showing(part([("this-mac", zlo.updates.Row.UpToDate)]), 1).tip() == "Up to date. Check for updates"
+    let both = part([("this-mac", zlo.updates.Row.Behind(pending(7, []))), ("studio", zlo.updates.Row.Downloaded(pending(2, [])))])
+    assert zlo.mission.desk.update.showing(both, 2) == .Ready { on: 1 }
+    both.downloading = true
+    assert zlo.mission.desk.update.showing(both, 2) == .Downloading
+    both.failed_run = true
+    assert zlo.mission.desk.update.showing(both, 2) == .Failed
+    let runs = part([("studio", zlo.updates.Row.Updating { step: "Installing" })])
+    runs.updating = true
+    assert zlo.mission.desk.update.showing(runs, 1).tip() == "Updating studio… Installing. Press to see every computer"
+}
+
+test "updates are off only when they are off everywhere" {
+    let off = zlo.updates.Row.NotSetUp { can_enable: true }
+    assert zlo.mission.desk.update.showing(part([("this-mac", off.clone())]), 1) == .Off
+    assert zlo.mission.desk.update.showing(part([("this-mac", off.clone())]), 2) == .Idle { known: false }
+    assert zlo.mission.desk.update.showing(part([("this-mac", off), ("studio", zlo.updates.Row.UpToDate)]), 2) == .Idle { known: true }
+}
+
+test "the card lists what changed on the computer furthest behind" {
+    let u = part([("this-mac", zlo.updates.Row.Behind(pending(1, ["one"]))), ("studio", zlo.updates.Row.Behind(pending(7, ["a", "b"])))])
+    assert zlo.mission.desk.update.preview(u, .Available) is .Some(x) && x.detail == "68d1df2 → a4f19b3 · 7 changes" && x.more == 5 && x.subjects == ["a", "b"]
+    assert zlo.mission.desk.update.preview(part([("this-mac", zlo.updates.Row.Behind(pending(3, [])))]), .Available) is .None
+    assert zlo.mission.desk.update.preview(u, .Checking) is .None
+}

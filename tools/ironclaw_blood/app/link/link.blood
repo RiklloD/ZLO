@@ -22,7 +22,12 @@ const IMPORT_MS: u64 = 900_000
 const ALERT_PAGE: u32 = 20
 
 /// The engine stopped answering. `sure` once it was asked who it is and said nothing.
-pub struct Silence { pub sure: bool = false, pub looks: u64 = 0 }
+pub struct Silence {
+    pub sure: bool = false
+    pub looks: u64 = 0
+    /// It answers and turns this app away: why, in one line.
+    pub refused: str = ""
+}
 
 pub struct Link {
     pub session: Option<zlo.client.wire.SessionInfo> = .None
@@ -41,6 +46,8 @@ pub struct Link {
     pub address: str = ""
     /// The same with it, for the browser.
     pub url: str = ""
+    /// The way to this computer's engine, as the loop found it.
+    pub here: Option<zlo.client.Client> = .None
     pub silence: Option<Silence> = .None
     /// The inbox's event stream is open: the unread count needs no poll.
     pub streaming: bool = false
@@ -61,7 +68,7 @@ pub enum Msg {
     Try
     Again
     /// The loop looked for the gateway's address and key.
-    Found { turn: u64, address: str, problem: Option<Problem> }
+    Found { turn: u64, address: str, client: Option<zlo.client.Client>, problem: Option<Problem> }
     /// A second of the wait before the next try has passed.
     Count
     Answered { turn: u64, got: Result<Opened, Problem> }
@@ -87,8 +94,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Try => begin(mut s)
         .Again => { s.link.attempt = 0; begin(mut s) }
-        .Found { turn, address, problem } => {
+        .Found { turn, address, client, problem } => {
             if turn != s.link.turn { return }
+            s.link.here = client
             s.link.address = zlo.client.environments.host_of(address)
             s.link.url = address
             match move problem { .Some(p) => failed(mut s, move p), .None => s.run("connect", .Link(.Open { turn })) }
@@ -101,9 +109,15 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Answered { turn, got } => {
             if turn != s.link.turn { return }
-            match move got { .Ok(o) => connected(mut s, move o), .Err(p) => failed(mut s, move p) }
+            match move got {
+                .Ok(o) => { connected(mut s, move o); if s.link.here.clone() is .Some(c) { zlo.computers.focus.here_connected(mut s, c) } }
+                .Err(p) => failed(mut s, move p)
+            }
         }
-        .Look => if s.link.silence.is_some() { s.run("look", .Link(.Look)) }
+        .Look => if s.link.silence.is_some() {
+            // On the way to another computer: if that fails, this goes on.
+            if s.computers.trying is .Some(_) { look_later(mut s) } else { s.run("look", .Link(.Look)) }
+        }
         .Looked { heard: back } => if back { heard(mut s) } else { unanswered(mut s) }
         .UnreadDue => { refresh_unread(mut s); poll_unread(mut s) }
         .Unread { got } => unread_landed(mut s, move got)
@@ -120,10 +134,13 @@ priv fn begin(mut s: zlo.State) {
     s.conn = .Connecting
     s.link.silence = .None
     s.forget("connect")
-    if !s.fixture { s.acts.push(.Discover { turn: s.link.turn }) }
+    if s.fixture { return }
+    // A saved computer is reached over its routes; only this one's engine is looked for here.
+    if !zlo.computers.focus.takes_try(mut s) { s.acts.push(.Discover { turn: s.link.turn }) }
 }
 
-priv fn connected(mut s: zlo.State, move o: Opened) {
+/// The computer in use answered: its conversations show and everything about it starts.
+pub fn connected(mut s: zlo.State, move o: Opened) {
     let Opened { session, inbox, label } = move o
     s.link.attempt = 0
     s.link.session = .Some(move session)
@@ -152,13 +169,14 @@ fn knock_after(elapsed_ms: u64) -> Option<u64> {
 /// Seconds before try number `attempt` (0 is the first after a failure).
 fn retry_after(attempt: u64) -> u64 { RETRY[std.num.min<u64>(attempt, RETRY.len() - 1)] }
 
-priv fn failed(mut s: zlo.State, move p: Problem) {
+pub fn failed(mut s: zlo.State, move p: Problem) {
     if p.network && s.link.runs_engine {
         let waited = s.now_ns.saturating_sub(s.link.since_ns) / 1_000_000
         if knock_after(waited) is .Some(ms) { s.conn = .Connecting; s.later("connect", ms, .Link(.Try)); return }
     }
     let wait: Option<u64> = if p.network { .Some(retry_after(s.link.attempt)) } else { .None }
-    s.conn = .Failed { message: if p.network { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }, retry_in: wait }
+    let here = !zlo.computers.focus.remote(s)
+    s.conn = .Failed { message: if p.network && here { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }, retry_in: wait }
     if wait is .Some(_) {
         s.link.attempt += 1
         s.later("connect", 1_000, .Link(.Count))
@@ -211,26 +229,49 @@ pub fn catch_up(mut s: zlo.State) {
 /// Someone is here to use it (the window came to the front): look now.
 pub fn look_now(mut s: zlo.State) {
     if s.link.silence is .Some(q) {
-        s.link.silence = .Some(Silence { looks: 0, ..q })
+        s.link.silence = .Some(Silence { looks: 0, ..q.clone() })
         on(mut s, .Look)
     }
 }
 
 priv fn unanswered(mut s: zlo.State) {
     let .Some(q) = s.link.silence else { return }
-    s.link.silence = .Some(Silence { sure: true, looks: q.looks + 1 })
-    s.later("look", LOOKS[std.num.min<u64>(q.looks, LOOKS.len() - 1)] * 1_000, .Link(.Look))
+    s.link.silence = .Some(Silence { sure: true, ..q.clone() })
+    // It may answer over another of its routes, or need its tunnel opened again: `no_route` or a
+    // new connection follows.
+    if zlo.computers.focus.remote(s) && s.computers.trying is .None { zlo.computers.focus.refresh(mut s) } else { look_later(mut s) }
+}
+
+/// The next look, a little later each time.
+fn look_later(mut s: zlo.State) {
+    let .Some(q) = s.link.silence else { return }
+    let wait = LOOKS[std.num.min<u64>(q.looks, LOOKS.len() - 1)]
+    s.link.silence = .Some(Silence { looks: q.looks + 1, ..q.clone() })
+    s.later("look", wait * 1_000, .Link(.Look))
+}
+
+/// No route to the computer in use got through; `refused` says why it turned this app away.
+pub fn no_route(mut s: zlo.State, refused: str) {
+    let .Some(q) = s.link.silence else { return }
+    s.link.silence = .Some(Silence { refused: refused.clone(), ..q.clone() })
+    look_later(mut s)
 }
 
 /// One line for the status bar while the engine is silent.
 pub fn silent_words(s: zlo.State) -> Option<str> {
-    if s.link.silence is .Some(q) && q.sure { .Some("${who(s)} isn't answering, trying again") } else { .None }
+    let .Some(q) = s.link.silence else { return .None }
+    if !q.sure { return .None }
+    .Some(if !q.refused.is_empty() { "${who(s)} is not connected" } else if asleep(s) { "${who(s)} is asleep" } else { "${who(s)} isn't answering, trying again" })
 }
 
 /// What to know about it under an open conversation.
 pub fn silent_sentence(s: zlo.State) -> Option<str> {
-    if s.link.silence is .Some(q) && q.sure { .Some("${who(s)} isn't answering. This goes on as soon as it is back.") } else { .None }
+    let .Some(q) = s.link.silence else { return .None }
+    if !q.sure { return .None }
+    .Some(if !q.refused.is_empty() { q.refused.clone() } else if asleep(s) { "${who(s)} is asleep. This goes on as soon as it wakes." } else { "${who(s)} isn't answering. This goes on as soon as it is back." })
 }
+
+priv fn asleep(s: zlo.State) -> bool { zlo.computers.asleep(s, s.link.computer) }
 
 priv fn who(s: zlo.State) -> str { if s.link.computer == zlo.peers.THIS { "ZLO's engine" } else { s.link.label.clone() } }
 
@@ -330,7 +371,8 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         }
         .Look => {
             // Any answer is one: an older engine has no such route.
-            let heard: bool = try { let _ = zlo.client.environment_calls.fetch_descriptor(c.base_url(), DESCRIPTOR_MS)?; true } catch { f => !(f.kind is .NotThere | .TooLate | .CutOff) }
+            // The address is the one in use, so it passed its check when it was connected.
+            let heard: bool = try { let _ = zlo.client.environment_calls.descriptor_of(c.base_url(), DESCRIPTOR_MS, .None)?; true } catch { f => !(f.kind is .NotThere | .TooLate | .CutOff) }
             let _ = zlo.crew.tell(msgs, wake, .Link(.Looked { heard }))
         }
         .Unread => {

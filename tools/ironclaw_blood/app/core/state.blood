@@ -54,6 +54,14 @@ pub enum Act {
     Copy { text: str }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }
+    /// The same for the computers area, which has a use for it beside the one in use; the answer
+    /// is `zlo.computers.Msg.FoundHere`.
+    FindHere { generation: u64 }
+    /// The computer in use is left: its jobs end, and what they still answer is dropped
+    /// (`zlo.crew.tied`).
+    Leave
+    /// Talks to another engine from here on, or to the same one over another route.
+    Use { client: zlo.client.Client }
     /// Reads the clipboard; the answer is `Msg.Pasted` for the same place, empty when it holds no text.
     Paste { to: PasteTo }
     Minimise
@@ -73,7 +81,20 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Chat, Page, Bar, Sheet, History }
+pub enum PasteTo { Composer, Chat, Page, Bar, Sheet, History, Address }
+
+/// A control to bring into sight in the scroller `within`.
+@derive(Copy)
+pub struct Reveal {
+    pub id: ui.Id
+    pub within: ui.Id
+    /// When the page set off, and between which offsets; zero until the control was found.
+    pub since_ns: u64 = 0
+    pub from: f32 = 0.0
+    pub to: f32 = 0.0
+    /// Turns without it in the picture: it is new, or it will never be there.
+    pub missed: u32 = 0
+}
 
 pub struct State {
     pub prefs: zlo.prefs.Prefs
@@ -104,6 +125,8 @@ pub struct State {
     pub resting: Resting = Resting {}
     /// The control to give the keyboard to once this message is handled.
     pub focus: Option<ui.Id> = .None
+    /// The control its scrolling page is on the way to (`zlo.pages.place.show`).
+    pub reveal: Option<Reveal> = .None
 
     pub over: zlo.pop.Over = zlo.pop.Over {}
     pub frame: zlo.frame.Frame
@@ -132,6 +155,7 @@ pub struct State {
     pub command: zlo.command.Part = zlo.command.Part {}
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
+    pub share: zlo.share.Part = zlo.share.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -223,6 +247,7 @@ pub enum Msg {
     Command(zlo.command.Msg)
     Welcome(zlo.welcome.Msg)
     Voice(zlo.voice.Msg)
+    Share(zlo.share.Msg)
     Quit
 }
 
@@ -255,6 +280,7 @@ pub enum Job {
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
     Voice(zlo.voice.Job)
+    Share(zlo.share.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -289,7 +315,8 @@ pub fn on(mut s: State, move msg: Msg) {
             .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
             .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
             .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))
-            .Page => {}
+            .Address => zlo.mission.on(mut s, .Desk(.Browser(.Pasted { text })))
+            .Page => zlo.pages.pasted(mut s, text)
         }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
@@ -319,6 +346,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
+        .Share(m) => zlo.share.on(mut s, move m)
         .Quit => s.acts.push(.Quit)
     }
 }

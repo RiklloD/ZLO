@@ -1,0 +1,183 @@
+/// A model server of the person's own (Ollama, LM Studio, anything that speaks OpenAI's protocol):
+/// its address, then the models it says it has. Pressing one saves the address and runs new threads
+/// on it.
+namespace zlo.providers.server
+
+/// What came of asking the address.
+pub enum Asked {
+    /// Nothing asked yet.
+    Not
+    Asking
+    Models { all: Vec<str> }
+    /// It gave no list: why, in words. The person may know a name.
+    Failed { why: str }
+    /// There was no address to ask.
+    Nowhere
+}
+
+/// The open address field.
+pub struct Editor {
+    pub provider: zlo.client.operator_llm.LlmProviderView
+    pub address: str
+    /// A model's name, for a server that does not list its own.
+    pub model: str = ""
+    pub asked: Asked = .Not
+    /// Numbers the questions: an answer to an older one is dropped.
+    pub turn: u64 = 0
+    pub saving: bool = false
+}
+
+pub enum Msg {
+    Open { provider: str }
+    Address { text: str }
+    Name { text: str }
+    Ask
+    Close
+    Choose { model: str }
+    /// Uses the typed name.
+    UseTyped
+    Answered { turn: u64, address: str, got: Result<zlo.client.operator_llm.LlmModelsResult, zlo.client.Failure> }
+    Saved { provider: str, got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Ask { turn: u64, provider: zlo.client.operator_llm.LlmProviderView, address: str }
+    Save { provider: zlo.client.operator_llm.LlmProviderView, address: str, model: str }
+}
+
+/// Where the server usually listens.
+fn usual(id: str) -> str {
+    match id {
+        "ollama" => "http://localhost:11434"
+        "lmstudio" => "http://localhost:1234/v1"
+        _ => ""
+    }
+}
+
+/// The address as it is sent: with a scheme, and no slash at its end. Nothing for no address.
+fn tidy(typed: str) -> str {
+    let address = typed.trim()
+    while address.ends_with("/") { address = address[0..address.len() - 1].clone() }
+    if address.is_empty() || address.contains("://") { address } else { "http://$address" }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Open { provider } => {
+            let .Some(pv) = zlo.providers.provider(s, provider) else { return }
+            open(mut s, pv)
+        }
+        .Address { text } => if s.providers.server is .Some(e) { s.providers.server = .Some(Editor { address: text, ..e.clone() }) }
+        .Name { text } => if s.providers.server is .Some(e) { s.providers.server = .Some(Editor { model: text, ..e.clone() }) }
+        .Ask => ask(mut s)
+        .Close => s.providers.server = .None
+        .Choose { model } => choose(mut s, model)
+        .UseTyped => if s.providers.server is .Some(e) { let typed = e.model.clone(); choose(mut s, typed) }
+        .Answered { turn, address, got } => {
+            let .Some(e) = s.providers.server else { return }
+            if e.turn != turn { return }
+            let asked: Asked = match move got {
+                .Ok(r) => if !r.ok { .Failed { why: "No list of models came from $address. Is the server running?" } }
+                    else if r.models.is_empty() { .Failed { why: "It answers, and lists no models." } }
+                    else { .Models { all: r.models.clone() } }
+                .Err(f) => .Failed { why: f.message.clone() }
+            }
+            s.providers.server = .Some(Editor { asked, ..e.clone() })
+        }
+        .Saved { provider, got } => match move got {
+            .Ok(llm) => {
+                let using = if llm.active is .Some(a) { (a.model ?? "").clone() } else { "" }
+                s.providers.llm = .Some(move llm)
+                s.providers.server = .None
+                s.providers.adding = ""
+                s.providers.error = ""
+                s.providers.notice = if using.is_empty() { "" } else { "New threads run on $using." }
+                zlo.providers.on(mut s, .Refresh)
+                // Its card moved up to the connected ones: go with it.
+                zlo.pages.place.show(mut s, .Providers, "providers", zlo.providers.card_path(s, provider))
+            }
+            .Err(f) => {
+                if s.providers.server is .Some(e) { s.providers.server = .Some(Editor { saving: false, ..e.clone() }) }
+                s.providers.error = f.message.clone()
+            }
+        }
+    }
+}
+
+/// Opens the address field of `pv`, on the address it has.
+pub fn open(mut s: zlo.State, pv: zlo.client.operator_llm.LlmProviderView) {
+    let known = (pv.base_url ?? "").clone()
+    s.providers.key_editor = ""
+    s.providers.key_input.clear()
+    s.providers.server = .Some(Editor { provider: pv.clone(), address: if known.is_empty() { usual(pv.id) } else { known } })
+    let path = zlo.providers.card_path(s, pv.id)
+    for step in ["server", "ask", "address", "in"] { path.push(step.clone()) }
+    s.focus = .Some(zlo.pages.place.of(.Providers, "providers", path))
+}
+
+/// Asks the server at the typed address which models it has.
+fn ask(mut s: zlo.State) {
+    let .Some(e) = s.providers.server else { return }
+    let address = tidy(e.address)
+    if address.is_empty() { s.providers.server = .Some(Editor { asked: .Nowhere, ..e.clone() }); return }
+    let turn = e.turn + 1
+    let provider = e.provider.clone()
+    s.providers.server = .Some(Editor { address: address.clone(), asked: .Asking, turn, ..e.clone() })
+    s.run("model-server", .Providers(.Server(.Ask { turn, provider, address })))
+}
+
+/// Saves the address and runs new threads on `picked` there.
+fn choose(mut s: zlo.State, picked: str) {
+    let model = picked.trim()
+    let .Some(e) = s.providers.server else { return }
+    let address = tidy(e.address)
+    if address.is_empty() || e.saving || model.is_empty() { return }
+    let provider = e.provider.clone()
+    s.providers.server = .Some(Editor { saving: true, ..e.clone() })
+    s.run("", .Providers(.Server(.Save { provider, address, model })))
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Ask { turn, provider, address } => {
+            let asked = zlo.client.operator_llm.LlmProviderView { base_url: .Some(address.clone()), ..provider }
+            let got: Result<zlo.client.operator_llm.LlmModelsResult, zlo.client.Failure> = try { .Ok(zlo.client.settings.list_models(c, asked)?) } catch { f => .Err(f) }
+            .Answered { turn, address, got: move got }
+        }
+        .Save { provider, address, model } => {
+            let got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> = try { .Ok(zlo.client.settings.use_model_server(c, provider, address, model)?) } catch { f => .Err(f) }
+            .Saved { provider: provider.id.clone(), got: move got }
+        }
+    }
+}
+
+/// The address field of provider `id` while it is open, and under it what the server answered; `w` wide, on `on`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32, on: ui.Color) {
+    let l = s.l
+    let .Some(e) = s.providers.server else { return }
+    if e.provider.id != id { return }
+    v.col("server", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        v.row("ask", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.plain.input(mut v, l, "address", zlo.kit.plain.Input { hint: "http://localhost:1234/v1", name: "The server's address", on: .Some(on) }, e.address, .Some(.Providers(.Server(.Ask))), { move text => .Providers(.Server(.Address { text })) })
+            zlo.pages.button(mut v, l, "find", zlo.pages.Press { label: "Find models", look: .Primary, disabled: e.asked is .Asking, on: .Some(on) }, .Providers(.Server(.Ask)))
+            zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Providers(.Server(.Close)))
+        }
+        match e.asked {
+            .Not => {}
+            .Asking => zlo.pages.spinner_line(mut v, l, "asking", "Asking the server")
+            .Models { all } => {
+                zlo.pages.muted(mut v, l, "pick", "Press the one new threads should run on.")
+                let presses: Vec<zlo.pages.Press> = [zlo.pages.Press { label: m.clone(), look: .Outline, disabled: e.saving, on: .Some(on) } for m in all]
+                zlo.pages.press.line(mut v, l, "models", presses, w, 4.0, { i => .Providers(.Server(.Choose { model: all[i].clone() })) })
+            }
+            .Nowhere => zlo.pages.error(mut v, l, "Type the server's address first.")
+            .Failed { why } => {
+                zlo.pages.error(mut v, l, why)
+                v.row("typed", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.kit.plain.input(mut v, l, "name", zlo.kit.plain.Input { hint: "Or type the name of a model it has", name: "A model's name", on: .Some(on) }, e.model, .Some(.Providers(.Server(.UseTyped))), { move text => .Providers(.Server(.Name { text })) })
+                    zlo.pages.button(mut v, l, "use", zlo.pages.Press { label: "Use it", look: .Outline, disabled: e.saving || e.model.trim().is_empty(), on: .Some(on) }, .Providers(.Server(.UseTyped)))
+                }
+            }
+        }
+    }
+}

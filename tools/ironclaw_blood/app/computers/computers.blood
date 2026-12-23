@@ -1,60 +1,604 @@
-/// The Computers page, pairing, and every other computer the app is connected to.
+/// The computers ZLO works on: which there are, the one in use, a connection kept to every
+/// other, and what they share. The Rune app's `remote.rs` and `remote/`, and its Computers page.
+///
+/// | File | Holds |
+/// |---|---|
+/// | `connect` | reaching a computer over its routes, on a worker |
+/// | `tunnel` | SSH tunnels |
+/// | `peers` | the other computers' connections |
+/// | `focus` | the computer in use, switching, and moving back to a better route |
+/// | `pairing` | adding a computer, codes, devices, Tailscale access |
+/// | `offer` | the person's own computers found on the tailnet, pairing back |
+/// | `agents` | agent links both ways |
+/// | `syncing` | settings sync, the main computer |
+/// | `linked` | agent links of the computer in use, clouds, what they run and cost |
+/// | `moving` | a conversation sent to another computer |
+/// | `roles`, `qr` | words and QR codes |
+/// | `page`, `map`, `cards`, `pair_view`, `add_view`, `links_view`, `notice` | what is drawn |
+///
+/// Other areas: `peers.lines(s)` for every connected computer with its client and the number of
+/// that connection, `state_of`, `focus.go`, `focus.go_to_thread`, `focus.open_linked`,
+/// `moving.targets` / `moving.send`, `syncing.removed_there_too`.
+///
+/// The list is `<config>/ZLO/environments.json`, the Rune app's file; tokens are in the token
+/// store (`zlo.client.keychain`), read by workers, never in the state.
 namespace zlo.computers
 
-/// What this area remembers. Lives in `State.computers`.
-pub struct Part {
-    pub opened: bool = false
+/// An attempt that waits for a tunnel, or goes through one now.
+pub struct Waiting {
+    pub key: str
+    pub generation: u64
+    pub rank: u64
+    pub target: zlo.client.ssh.SshTarget
+    pub port: u16
+    /// It is for the computer in use, not for a peer.
+    pub focus: bool
 }
 
-pub enum Msg { Opened }
+/// A pairing over SSH whose code waits for its tunnel. No `Show`: it holds the code.
+pub struct PairWait { pub target: zlo.client.ssh.SshTarget, pub port: u16, pub code: str }
 
-pub enum Job { None }
+pub struct Part {
+    /// The person's configuration folder; empty in pictures and tests.
+    pub config: str = ""
+    /// An app without an engine of its own: this computer is not offered.
+    pub app_only: bool = false
+    pub registry: zlo.client.environments.Registry = zlo.client.environments.Registry {}
+    /// The list could not be read: the connecting screen says so and nothing starts here.
+    pub registry_error: str = ""
+    /// The computer of the old `gateway.json`, not moved into the list yet, and whether it is the
+    /// one in use (there was no list).
+    pub legacy: Option<zlo.client.environments.LegacyGateway> = .None
+    pub legacy_active: bool = false
+    /// This computer's name, as its engine reports it.
+    pub here_name: str = ""
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+    pub focus: zlo.computers.focus.Focus = zlo.computers.focus.Focus {}
+    pub trying: Option<zlo.computers.focus.Trying> = .None
+    /// Goes up with every move the person makes.
+    pub navigation: u64 = 0
+    /// A thread to open once its computer is in use: the computer, the thread.
+    pub open_there: Option<(str, str)> = .None
+    /// The last problem of each computer.
+    pub problems: Map<str, str> = Map.new()
+    /// Computers whose refused token was quietly replaced once in this launch.
+    pub repaired: Vec<str> = []
+    pub peers: Vec<zlo.computers.peers.Peer> = []
+    /// Numbers connections.
+    pub generations: u64 = 0
+
+    pub tunnels: Vec<zlo.computers.tunnel.Tunnel> = []
+    pub waiting: Vec<Waiting> = []
+    pub pair_wait: Option<PairWait> = .None
+
+    pub pair: zlo.computers.pairing.Part = zlo.computers.pairing.Part {}
+    pub offer: zlo.computers.offer.Part = zlo.computers.offer.Part {}
+    pub agents: zlo.computers.agents.Part = zlo.computers.agents.Part {}
+    pub sync: zlo.computers.syncing.Part = zlo.computers.syncing.Part {}
+    pub linked: zlo.computers.linked.Part = zlo.computers.linked.Part {}
+    pub moving: zlo.computers.moving.Part = zlo.computers.moving.Part {}
+    /// What was just copied, whose button says so for a moment.
+    pub copied: str = ""
+
+    saving: bool = false
+    save_again: bool = false
+}
+
+pub enum Msg {
+    Focus(zlo.computers.focus.Msg)
+    Peer(zlo.computers.peers.Msg)
+    Tunnel(zlo.computers.tunnel.Msg)
+    Pair(zlo.computers.pairing.Msg)
+    Offer(zlo.computers.offer.Msg)
+    Agents(zlo.computers.agents.Msg)
+    Sync(zlo.computers.syncing.Msg)
+    Linked(zlo.computers.linked.Msg)
+    Moving(zlo.computers.moving.Msg)
+    /// The loop looked for this computer's own engine.
+    FoundHere { generation: u64, got: Result<zlo.client.Client, zlo.client.Failure> }
+    Saved { why: str }
+    Migrated { got: Result<zlo.client.environments.SavedEnvironment, zlo.computers.connect.Problem> }
+    TokenGone { why: str }
+    RunHere { on: bool }
+    /// "Use this computer" on the screen of one that does not answer.
+    UseThis
+    /// "New threads start on"; empty for the computer last used.
+    PickDefault { key: str }
+    OpenLink { url: str }
+    /// Starts Tailscale's sign-in and opens its page.
+    SignIn { url: str }
+    CopyText { what: str, text: str }
+    CopiedOver { what: str }
+}
+
+pub enum Job {
+    Focus(zlo.computers.focus.Job)
+    Peer(zlo.computers.peers.Job)
+    Tunnel(zlo.computers.tunnel.Job)
+    Pair(zlo.computers.pairing.Job)
+    Offer(zlo.computers.offer.Job)
+    Agents(zlo.computers.agents.Job)
+    Sync(zlo.computers.syncing.Job)
+    Linked(zlo.computers.linked.Job)
+    Moving(zlo.computers.moving.Job)
+    /// Writes the list; then the old `gateway.json` goes when its computer is in it.
+    Save { path: str, registry: zlo.client.environments.Registry, drop_legacy: str }
+    Migrate { legacy: zlo.client.environments.LegacyGateway, tokens: zlo.client.keychain.Keychain }
+    DropToken { key: str, tokens: zlo.client.keychain.Keychain, quiet: bool }
+    /// Stops a server ZLO started over SSH; one it found running is left alone.
+    StopThere { targets: Vec<zlo.client.ssh.SshTarget> }
+    /// Sets an unreadable list aside.
+    SetAside { path: str }
+}
+
+/// The two connections a pass between this computer and another ran on.
+@derive(Copy, Eq, Show) pub struct Ends { pub here: u64 = 0, pub there: u64 = 0 }
+
+/// The menus this area opens.
+@derive(Copy, Eq, Show) pub enum Menu { DefaultComputer, MainComputer }
+
+// --- at startup ---
+
+/// Reads the list before the window exists. `config`: the person's configuration folder.
+pub fn read(mut p: Part, config: str, light: bool) needs { std.sys.Fs } {
+    p.config = config.clone()
+    p.app_only = light
+    if config.is_empty() { return }
+    let listed = false
+    match (try zlo.client.environments.load_registry(zlo.client.environments.registry_file(config))) {
+        .Ok(found) => if found is .Some(r) { p.registry = r.clone(); listed = true }
+        .Err(f) => { p.registry_error = f.message.clone(); listed = true }
+    }
+    match (try zlo.client.environments.load_legacy(zlo.client.environments.legacy_file(config))) {
+        .Ok(found) => p.legacy = found.clone()
+        // Not moved and not deleted. With no list yet that file decides which computer is in use, so
+        // unreadable it is a problem to show, never a silent "this computer".
+        .Err(f) => if !listed { p.registry_error = "ZLO could not read the computer it was paired with (gateway.json): ${f.message}" }
+    }
+    p.legacy_active = p.legacy is .Some(_) && !listed
+    // A light app starts on the first saved computer.
+    if light && p.registry.active is .ThisMac && !p.registry.environments.is_empty() { p.registry.active = .Environment(p.registry.environments[0].environment_id.clone()) }
+}
+
+/// Before the first try to connect: which computer that is, and what the engine may do here.
+pub fn started(mut s: zlo.State) {
+    zlo.computers.focus.name_link(mut s)
+    engine_allowed(mut s)
+    // An old computer that is not the one in use moves into the list on the side.
+    if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry_error.is_empty() { migrate(mut s) }
+}
+
+// --- what others ask ---
+
+/// The token store.
+pub fn tokens(s: zlo.State) -> zlo.client.keychain.Keychain { zlo.client.keychain.Keychain.at(s.computers.config) }
+
+/// This computer's name.
+pub fn here_label(s: zlo.State) -> str {
+    if !s.computers.here_name.is_empty() { s.computers.here_name.clone() } else if !s.places.host.is_empty() { s.places.host.clone() } else { "This computer" }
+}
+
+/// This computer's own environment id, once its engine said it.
+pub fn here_id(s: zlo.State) -> Option<str> {
+    let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = if !zlo.computers.focus.remote(s) { s.computers.focus.descriptor.clone() }
+        else if zlo.computers.peers.at(s, zlo.peers.THIS) is .Some(i) { s.computers.peers[i].descriptor.clone() } else { .None }
+    if d is .Some(x) { .Some(x.environment_id.clone()) } else { .None }
+}
+
+/// Whether ZLO may run an engine on this computer: never with `IRONCLAW_DESKTOP_URL`, an
+/// unreadable list, a computer not moved yet, or the switch off. It stays on while another is in
+/// use, so this one runs as a peer.
+pub fn runs_here(s: zlo.State) -> bool {
+    let c = s.computers
+    !c.app_only && !s.places.elsewhere && !c.legacy_active && c.registry_error.is_empty() && c.registry.run_local_backend
+}
+
+/// A light app with no computer to work on: the window asks for one.
+pub fn needs_computer(s: zlo.State) -> bool {
+    let c = s.computers
+    c.app_only && c.registry.active is .ThisMac && !c.legacy_active && c.registry_error.is_empty() && !s.places.elsewhere
+}
+
+/// A saved computer whose tailnet machine is offline.
+pub fn asleep(s: zlo.State, key: str) -> bool {
+    let (.Some(d), .Some(e)) = (s.computers.pair.discovery.clone(), s.computers.registry.get(key)) else { return false }
+    for r in e.routes {
+        let host = std.text.ascii_lower_str(zlo.client.environments.host_of(r.url))
+        for p in d.peers { if p.dns_name == host && !p.online { return true } }
+    }
+    false
+}
+
+/// How one computer is, for its card, its chip and the garden.
+pub fn state_of(s: zlo.State, key: str) -> zlo.computers.roles.EnvState {
+    if zlo.computers.focus.switching_to(s) == key { return .Connecting }
+    let c = s.computers
+    let in_use = c.focus.key == key
+    if in_use && s.conn is .Ready {
+        if s.link.silence is .Some(q) && q.sure { return if !q.refused.is_empty() { .Blocked(q.refused.clone()) } else if asleep(s, key) { .Asleep } else { .Silent } }
+        return .Connected
+    }
+    if in_use && s.conn is .Connecting { return .Connecting }
+    if zlo.computers.peers.at(s, key) is .Some(i) {
+        let p = c.peers[i]
+        return match p.conn { .Ready => .Connected, .Connecting => if p.silent() { .Silent } else { .Connecting }, .Asleep => .Asleep, .Failed(why) => .Blocked(why.clone()) }
+    }
+    if asleep(s, key) { return .Asleep }
+    if c.problems.lookup(key) is .Some(why) { return .Blocked(why) }
+    if in_use && s.conn is .Failed { message, .. } { return .Blocked(zlo.computers.roles.first_line(message)) }
+    .Saved
+}
+
+/// The computer new threads start on when the person named one that is still there: key, name.
+pub fn default_computer(s: zlo.State) -> Option<(str, str)> {
+    let key = (s.prefs.default_computer ?? "").clone()
+    if key.is_empty() { return .None }
+    if key == zlo.peers.THIS { return if offers_here(s) { .Some((key, here_label(s))) } else { .None } }
+    let e = s.computers.registry.get(key)?
+    .Some((key, e.label.clone()))
+}
+
+fn offers_here(s: zlo.State) -> bool { !s.computers.app_only && (s.computers.registry.run_local_backend || !zlo.computers.focus.remote(s)) }
+
+/// What "New threads start on" offers: key and name; an empty key is the computer last used.
+pub fn default_options(s: zlo.State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("", "Computer last used")]
+    if offers_here(s) { out.push((zlo.peers.THIS.clone(), here_label(s))) }
+    for e in s.computers.registry.environments { out.push((e.environment_id.clone(), e.label.clone())) }
+    out
+}
+
+/// What "Main computer" offers: its id and name; none is no main computer.
+pub fn main_options(s: zlo.State) -> Vec<(Option<str>, str)> {
+    let out: Vec<(Option<str>, str)> = [(.None, "None: the latest change wins")]
+    let here = s.computers.sync.here
+    if !here.is_empty() { out.push((.Some(here.clone()), here_label(s))) }
+    for e in s.computers.registry.environments { if e.environment_id != here { out.push((.Some(e.environment_id.clone()), e.label.clone())) } }
+    out
+}
+
+/// Shows `thread` of the computer in use in the garden.
+pub fn open_thread(mut s: zlo.State, thread: str) {
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
+    zlo.chat.open(mut s, thread)
+}
+
+// --- changes ---
+
+/// The routes a computer reports now replace the ones learned before (the person's stay), and
+/// its name follows.
+pub fn learn(mut s: zlo.State, key: str, d: Option<zlo.client.environment_access.EnvironmentDescriptor>) {
+    let .Some(x) = d else { return }
+    if key == zlo.peers.THIS { return }
+    let changed = s.computers.registry.learn_routes(key, x.addresses)
+    // One renamed over there goes by its new name here too.
+    for i in 0..s.computers.registry.environments.len() {
+        if s.computers.registry.environments[i].environment_id == key && s.computers.registry.environments[i].label != x.label && !x.label.is_empty() { s.computers.registry.environments[i].label = x.label.clone(); changed = true }
+    }
+    if changed { save(mut s) }
+}
+
+/// Writes the list, one write at a time so an older one never lands last.
+pub fn save(mut s: zlo.State) {
+    if s.fixture || s.computers.config.is_empty() { return }
+    if s.computers.saving { s.computers.save_again = true; return }
+    s.computers.saving = true
+    s.computers.registry_error = ""
+    // The old file goes only once its computer is in the list.
+    let drop_legacy = if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry.environments.any({ e => e.legacy_token }) { zlo.client.environments.legacy_file(s.computers.config) } else { "" }
+    s.run("", .Computers(.Save { path: zlo.client.environments.registry_file(s.computers.config), registry: s.computers.registry.clone(), drop_legacy }))
+}
+
+/// Moves the `gateway.json` computer into the list; its token goes to the store.
+pub fn migrate(mut s: zlo.State) { if s.computers.legacy is .Some(l) { s.run("computers-migrate", .Computers(.Migrate { legacy: l.clone(), tokens: tokens(s) })) } }
+
+/// What an entry leaves behind goes: its token, its problem, its rows.
+pub fn forget(mut s: zlo.State, key: str) {
+    let _ = s.computers.problems.shift_remove(key)
+    s.computers.repaired.retain { k => k != key }
+    zlo.computers.peers.hang_up(mut s, key)
+    s.computers.peers.retain { p => p.key != key }
+    zlo.updates.forget(mut s, key)
+    s.run("", .Computers(.DropToken { key: key.clone(), tokens: tokens(s), quiet: true }))
+}
+
+/// Removes a saved computer from this one: its entry and its token. Nothing there is touched.
+pub fn remove(mut s: zlo.State, key: str) {
+    s.computers.pair.confirm_remove = ""
+    // On purpose: no offer for it, no pairing back, no agent link made with it on its own.
+    zlo.computers.offer.dismiss(mut s, key)
+    zlo.computers.agents.unlinked(mut s, key)
+    let targets: Vec<zlo.client.ssh.SshTarget> = []
+    if s.computers.registry.get(key) is .Some(e) { for r in e.routes { if r.kind is .Ssh { targets.push(zlo.client.ssh.SshTarget.from_url(r.url) ?? continue) } } }
+    let in_use = s.computers.focus.key == key
+    // An attempt at it ends: its late answer must not bring back what is no longer saved.
+    if s.computers.trying is .Some(t) && (in_use || t.key == key) { zlo.computers.focus.cancel(mut s); s.computers.open_there = .None }
+    s.computers.registry.remove(key)
+    zlo.updates.forget(mut s, key)
+    let _ = s.computers.problems.shift_remove(key)
+    if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }
+    if !targets.is_empty() { s.run("", .Computers(.StopThere { targets })) }
+    s.run("", .Computers(.DropToken { key: key.clone(), tokens: tokens(s), quiet: false }))
+    if !in_use { save(mut s); zlo.computers.peers.sync(mut s); return }
+    // On to a computer that is connected (this one first), else this one when it may run an engine,
+    // else the first still saved.
+    let ready = [p.key.clone() for p in s.computers.peers if p.conn is .Ready]
+    let next = if ready.contains(zlo.peers.THIS) { zlo.peers.THIS.clone() }
+        else if !ready.is_empty() { ready[0].clone() }
+        else if !s.computers.app_only && s.computers.registry.run_local_backend || s.computers.registry.environments.is_empty() { zlo.peers.THIS.clone() }
+        else { s.computers.registry.environments[0].environment_id.clone() }
+    s.computers.registry.active = zlo.computers.focus.active_of(next)
+    save(mut s)
+    zlo.computers.focus.leave_for(mut s, next)
+}
+
+/// "Run ZLO on this computer".
+fn run_here(mut s: zlo.State, on: bool) {
+    s.computers.registry.run_local_backend = on
+    save(mut s)
+    let stopped = engine_allowed(mut s)
+    let here = !zlo.computers.focus.remote(s) && !s.places.elsewhere
+    if !on && stopped && here && s.conn is .Ready {
+        // Its engine is gone. Work goes on at another connected computer, never on a dead line.
+        let ready: Option<str> = .None
+        for p in s.computers.peers { if p.conn is .Ready && ready is .None { ready = .Some(p.key.clone()) } }
+        if ready is .Some(key) { zlo.computers.focus.leave_for(mut s, key); return }
+        s.computers.focus.client = .None
+        zlo.link.failed(mut s, zlo.link.Problem { network: false, message: zlo.client.os_words.mac_or(
+            "\"Run ZLO on this Mac\" is off. Turn it back on here, or start `zlo serve` yourself and try again."
+            "\"Run ZLO on this computer\" is off. Turn it back on here, or start `zlo serve` yourself and try again.") })
+    }
+    zlo.computers.focus.name_link(mut s)
+    zlo.computers.peers.sync(mut s)
+    if on && here && !(s.conn is .Ready) { zlo.link.on(mut s, .Again) }
+}
+
+/// Tells the engine's keeper what it may do; true when ours was stopped by it.
+fn engine_allowed(mut s: zlo.State) -> bool {
+    let _ = runs_here(s)
+    let _ = s.page
+    false
+}
+
+/// An update replaced this app's own program: on Linux nothing else opens it again.
+pub fn reopen(mut s: zlo.State) { zlo.pop.tell(mut s, zlo.pop.Toast { text: "ZLO was updated", detail: "Quit and open ZLO again to use the new version.", stays: true }) }
+
+/// Restarts the engine this app runs; false when it runs none.
+pub fn engine_restart(mut s: zlo.State) -> bool {
+    let _ = s.page
+    false
+}
+
+fn use_this(mut s: zlo.State) {
+    s.computers.navigation += 1
+    s.computers.open_there = .None
+    zlo.computers.focus.cancel(mut s)
+    if !s.computers.registry_error.is_empty() {
+        s.computers.registry_error = ""
+        s.run("", .Computers(.SetAside { path: zlo.client.environments.registry_file(s.computers.config) }))
+        s.computers.registry = zlo.client.environments.Registry {}
+    }
+    s.computers.legacy_active = false
+    if zlo.computers.focus.remote(s) { zlo.computers.focus.go(mut s, zlo.peers.THIS) }
+    else { save(mut s); engine_allowed(mut s); zlo.link.on(mut s, .Again) }
+}
+
+/// Connections came or went: what works over pairs of them looks again.
+pub fn connections_changed(mut s: zlo.State) {
+    zlo.computers.syncing.sync(mut s)
+    zlo.computers.agents.sync(mut s)
+}
+
+/// The window came to the front.
+pub fn front(mut s: zlo.State) {
+    zlo.computers.peers.front(mut s)
+    zlo.computers.offer.front(mut s)
+    zlo.computers.syncing.front(mut s)
+    zlo.computers.agents.front(mut s)
+}
+
+/// The same computer answers over another route: what holds a stream opens it there.
+pub fn route_changed(mut s: zlo.State) { zlo.chat.rejoin(mut s) }
+
+// --- tunnels ---
+
+/// Asks for a tunnel for an attempt, which goes on once it is open.
+pub fn want_tunnel(mut s: zlo.State, move w: Waiting) {
+    let key = zlo.computers.tunnel.key(w.target, w.port)
+    s.computers.waiting.retain { x => !(x.key == w.key && x.focus == w.focus) }
+    let (target, port) = (w.target.clone(), w.port)
+    s.computers.waiting.push(w)
+    open_tunnel(mut s, key, target, port)
+}
+
+pub fn want_pair_tunnel(mut s: zlo.State, target: zlo.client.ssh.SshTarget, port: u16, code: str) {
+    s.computers.pair_wait = .Some(PairWait { target: target.clone(), port, code: code.clone() })
+    open_tunnel(mut s, zlo.computers.tunnel.key(target, port), target, port)
+}
+
+pub fn pair_tunnel_done(mut s: zlo.State) { if s.computers.pair_wait is .Some(_) { s.computers.pair_wait = .None; tunnels(mut s) } }
+
+fn open_tunnel(mut s: zlo.State, key: str, target: zlo.client.ssh.SshTarget, port: u16) {
+    for t in s.computers.tunnels { if t.key == key { if t.local_port is .Some(local) { tunnel_ready(mut s, key, local) }; return } }
+    s.computers.tunnels.push(zlo.computers.tunnel.Tunnel { key: key.clone(), target: target.clone(), remote_port: port })
+    s.run("tunnel-$key", .Computers(.Tunnel(.Hold { key: key.clone(), target: target.clone(), port })))
+}
+
+fn tunnel_ready(mut s: zlo.State, key: str, local: u16) {
+    for w in s.computers.waiting.clone() {
+        if zlo.computers.tunnel.key(w.target, w.port) != key { continue }
+        let .Some(ask) = zlo.computers.focus.ask_for(s, w.key, .Some(zlo.computers.connect.Via { rank: w.rank, local_port: local })) else { continue }
+        if w.focus { s.run("computers-focus", .Computers(.Focus(.Connect { generation: w.generation, ask }))) }
+        else { s.run("peer-${w.key}", .Computers(.Peer(.Connect { key: w.key.clone(), generation: w.generation, ask }))) }
+    }
+    if s.computers.pair_wait is .Some(p) {
+        if zlo.computers.tunnel.key(p.target, p.port) == key {
+            let how: zlo.computers.pairing.How = .Ssh { local_port: local, code: p.code.clone(), target: p.target.clone(), port: p.port }
+            s.run("", .Computers(.Pair(.Pair { how, me: zlo.computers.pairing.me(s), own: zlo.computers.peers.client(s, zlo.peers.THIS), tokens: tokens(s), after: .Switch })))
+        }
+    }
+}
+
+fn tunnel_opened(mut s: zlo.State, key: str, got: Result<u16, zlo.client.ssh.SshError>) {
+    match got {
+        .Ok(local) => {
+            for i in 0..s.computers.tunnels.len() { if s.computers.tunnels[i].key == key { s.computers.tunnels[i].local_port = .Some(local) } }
+            tunnel_ready(mut s, key, local)
+        }
+        .Err(e) => {
+            s.computers.tunnels.retain { t => t.key != key }
+            let problem = zlo.computers.connect.ssh_problem(e)
+            for w in s.computers.waiting.clone() {
+                if zlo.computers.tunnel.key(w.target, w.port) != key { continue }
+                let outcome: zlo.computers.connect.Outcome = .Failed { problem: problem.clone(), repaired: false }
+                if w.focus { zlo.computers.focus.on(mut s, .Landed { generation: w.generation, outcome }) } else { zlo.computers.peers.on(mut s, .Landed { key: w.key.clone(), generation: w.generation, outcome }) }
+            }
+            if s.computers.pair_wait is .Some(p) && zlo.computers.tunnel.key(p.target, p.port) == key {
+                zlo.computers.pairing.paired(mut s, .Err(zlo.computers.pairing.Refused { words: e.message() }), .Switch)
+            }
+        }
+    }
+}
+
+/// Closes the tunnels nothing goes through and no attempt waits for.
+pub fn tunnels(mut s: zlo.State) {
+    // An attempt that is over holds nothing.
+    let live: Vec<Waiting> = []
+    for w in s.computers.waiting {
+        let on = if w.focus { s.computers.trying is .Some(t) && t.generation == w.generation }
+            else { zlo.computers.peers.at(s, w.key) is .Some(i) && s.computers.peers[i].generation == w.generation && s.computers.peers[i].conn is .Connecting }
+        if on { live.push(w.clone()) }
+    }
+    s.computers.waiting = live
+    if s.computers.tunnels.is_empty() { return }
+    let keep: Vec<str> = [s.computers.focus.tunnel.clone()]
+    for p in s.computers.peers { keep.push(p.tunnel.clone()) }
+    for w in s.computers.waiting { keep.push(zlo.computers.tunnel.key(w.target, w.port)) }
+    if s.computers.pair_wait is .Some(p) { keep.push(zlo.computers.tunnel.key(p.target, p.port)) }
+    // A computer being reached may be about to ask for its tunnel: one just paired over SSH.
+    let reaching: Vec<str> = [p.key.clone() for p in s.computers.peers if p.conn is .Connecting]
+    if s.computers.trying is .Some(t) { reaching.push(t.key.clone()) }
+    for key in reaching {
+        if s.computers.registry.get(key) is .Some(e) { for r in e.routes { if r.kind is .Ssh { keep.push(zlo.computers.tunnel.key(zlo.client.ssh.SshTarget.from_url(r.url) ?? continue, r.remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT)) } } }
+    }
+    for key in zlo.computers.tunnel.unneeded(s.computers.tunnels, keep) { s.stop("tunnel-$key"); s.computers.tunnels.retain { t => t.key != key } }
+}
+
+// --- messages ---
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.computers.opened = true }
+    match move msg {
+        .Focus(m) => zlo.computers.focus.on(mut s, move m)
+        .Peer(m) => zlo.computers.peers.on(mut s, move m)
+        .Tunnel(m) => { let .Opened { key, got } = move m; tunnel_opened(mut s, key, got); tunnels(mut s) }
+        .Pair(m) => zlo.computers.pairing.on(mut s, move m)
+        .Offer(m) => zlo.computers.offer.on(mut s, move m)
+        .Agents(m) => zlo.computers.agents.on(mut s, move m)
+        .Sync(m) => zlo.computers.syncing.on(mut s, move m)
+        .Linked(m) => zlo.computers.linked.on(mut s, move m)
+        .Moving(m) => zlo.computers.moving.on(mut s, move m)
+        .FoundHere { generation, got } => if s.computers.trying is .Some(t) && t.generation == generation { zlo.computers.focus.found_here(mut s, generation, move got) } else { zlo.computers.peers.found_here(mut s, generation, move got) }
+        .Saved { why } => {
+            s.computers.saving = false
+            if !why.is_empty() { s.computers.pair.error = "ZLO could not save its list of computers: $why" }
+            else if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry.environments.any({ e => e.legacy_token }) { s.computers.legacy = .None }
+            if s.computers.save_again { s.computers.save_again = false; save(mut s) }
+        }
+        .Migrated { got } => migrated(mut s, got)
+        .TokenGone { why } => if !why.is_empty() { s.computers.pair.error = "$why. Its token may still be in ${zlo.client.os_words.mac_or("the Keychain", "the token file")}." }
+        .RunHere { on: want } => run_here(mut s, want)
+        .UseThis => use_this(mut s)
+        .PickDefault { key } => { let before = s.prefs.keys(); s.prefs.default_computer = if key.is_empty() { .None } else { .Some(key) }; s.save_prefs(before) }
+        .OpenLink { url } => s.acts.push(.OpenUrl { url })
+        .SignIn { url } => { zlo.computers.pairing.on(mut s, .StartTailscale); s.acts.push(.OpenUrl { url }) }
+        .CopyText { what, text } => { s.acts.push(.Copy { text }); s.computers.copied = what.clone(); s.later("computers-copied", 1_600, .Computers(.CopiedOver { what })) }
+        .CopiedOver { what } => if s.computers.copied == what { s.computers.copied = "" }
+    }
 }
 
-/// Runs on a worker; answers with messages (`zlo.crew.tell`).
+fn migrated(mut s: zlo.State, got: Result<zlo.client.environments.SavedEnvironment, zlo.computers.connect.Problem>) {
+    match got {
+        .Ok(env) => {
+            s.computers.registry.upsert(env)
+            let was = s.computers.legacy_active
+            if was { s.computers.registry.active = .Environment(env.environment_id.clone()); s.computers.legacy_active = false }
+            save(mut s)
+            if was { zlo.link.on(mut s, .Try) } else { zlo.computers.peers.sync(mut s) }
+        }
+        // One not in use waits for the next launch, in silence.
+        .Err(p) => if s.computers.legacy_active {
+            let host = if s.computers.legacy is .Some(l) { zlo.client.environments.host_of(l.url) } else { "" }
+            let line = "ZLO is moving the paired computer $host to its new list. ${p.words()}"
+            let network = p is .Unreachable(_)
+            zlo.link.failed(mut s, zlo.link.Problem { network, message: if network { line } else { "$line\n\nPick ${zlo.client.os_words.THIS_COMPUTER}, or pair it again in Settings → Computers." } })
+        }
+    }
+}
+
+// --- on a worker ---
+
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    // Every job here names its computer itself: the one in use may change while it waits.
     let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job {
+        .Focus(j) => zlo.computers.focus.run(move j, msgs, wake)
+        .Peer(j) => zlo.computers.peers.run(move j, msgs, wake, cancel)
+        .Tunnel(j) => zlo.computers.tunnel.run(j, msgs, wake, cancel)
+        .Pair(j) => zlo.computers.pairing.run(move j, msgs, wake)
+        .Offer(j) => zlo.computers.offer.run(move j, msgs, wake)
+        .Agents(j) => zlo.computers.agents.run(move j, msgs, wake)
+        .Sync(j) => zlo.computers.syncing.run(move j, msgs, wake, cancel)
+        .Linked(j) => zlo.computers.linked.run(move j, msgs, wake)
+        .Moving(j) => zlo.computers.moving.run(move j, msgs, wake)
+        .Save { path, registry, drop_legacy } => {
+            let why: str = try { zlo.client.environments.save_registry(path, registry)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            if why.is_empty() && !drop_legacy.is_empty() { let _ = try std.sys.Fs.remove(drop_legacy) }
+            let _ = zlo.crew.tell(msgs, wake, .Computers(.Saved { why }))
+        }
+        .Migrate { legacy, tokens: store } => {
+            let got: Result<zlo.client.environments.SavedEnvironment, zlo.computers.connect.Problem> = match (try zlo.client.pairing.migrate(legacy)) {
+                .Err(e) => .Err(if e.is_transient() { .Unreachable(e.message()) } else { .Blocked(e.message()) })
+                .Ok(p) => match (try store.set(p.environment.environment_id, p.token)) { .Ok(_) => .Ok(p.environment.clone()), .Err(f) => .Err(.Blocked(f.message.clone())) }
+            }
+            let _ = zlo.crew.tell(msgs, wake, .Computers(.Migrated { got }))
+        }
+        .DropToken { key, tokens: store, quiet } => {
+            let why: str = try { store.delete(key)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            if !quiet { let _ = zlo.crew.tell(msgs, wake, .Computers(.TokenGone { why })) }
+        }
+        .StopThere { targets } => for t in targets { let _ = try zlo.client.ssh.stop_launched_backend(t) }
+        .SetAside { path } => { let _ = try std.sys.Fs.rename(path, "${path}.unreadable") }
+    }
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
-}
+// --- the page ---
 
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "computers", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
-}
+pub fn opened(mut s: zlo.State, page: zlo.Page) { if page is .Computers { zlo.computers.pairing.opened(mut s) } }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = h; zlo.computers.page.draw(s, mut v, w) }
+
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+    match m {
+        .DefaultComputer => {
+            let now = if default_computer(s) is .Some(d) { d.0.clone() } else { "" }
+            [zlo.kit.Item { checked: o.0 == now, ..zlo.kit.Item.new(o.1) } for o in default_options(s)]
+        }
+        .MainComputer => {
+            let now = zlo.computers.syncing.main_id(s)
+            [zlo.kit.Item { checked: o.0 == now, ..zlo.kit.Item.new(o.1) } for o in main_options(s)]
+        }
+    }
 }
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+    match m {
+        .DefaultComputer => { let all = default_options(s); if ix < all.len() { on(mut s, .PickDefault { key: all[ix].0.clone() }) } }
+        .MainComputer => { let all = main_options(s); if ix < all.len() { on(mut s, .Sync(.Choose { id: all[ix].0.clone() })) } }
+    }
 }
 
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
-}
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { let _ = (s.page, v.vp(), m) }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let _ = s.page
     let _ = scene.focused()

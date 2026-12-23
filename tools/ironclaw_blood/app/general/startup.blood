@@ -99,23 +99,8 @@ pub fn autostart(exe: str) -> str {
 /// argument (`"`, `` ` ``, `$` and `\` escaped with `\`, `%` doubled so it is no field code),
 /// then the string value's own escapes (`\` doubled, control characters as `\n`, `\t`, `\r`).
 pub fn exec_value(path: str) -> str {
-    let out = "\""
-    for c in std.bytes.of_str(path) {
-        match c {
-            '"' => out.push("\\\\\"")
-            '`' => out.push("\\\\`")
-            '$' => out.push("\\\\$$")
-            '\\' => out.push("\\\\\\\\")
-            '%' => out.push("%%")
-            '\n' => out.push("\\n")
-            '\t' => out.push("\\t")
-            '\r' => out.push("\\r")
-            _ => {}
-        }
-        if !(c == '"' || c == '`' || c == '$' || c == '\\' || c == '%' || c == '\n' || c == '\t' || c == '\r') { out.push_byte(c) }
-    }
-    out.push("\"")
-    out
+    let safe = path.replace("\\", "\\\\\\\\").replace("\"", "\\\\\"").replace("`", "\\\\`").replace("$$", "\\\\$$").replace("%", "%%")
+    "\"${safe.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")}\""
 }
 
 pub fn plist(bundle: str) -> str {
@@ -228,6 +213,13 @@ pub fn set_auto_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs, std.
     // So a reboot brings ZLO back by itself.
     if on && bundle(h) is .Some(_) && !login_enabled(h) { return set_login(h, true) }
     .None
+}
+
+/// `argv` as a command whose output can be read. (`std.sys.argv_command` throws stdout away.)
+pub fn asking(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    cmd
 }
 
 /// The program ended by itself and says all went well.

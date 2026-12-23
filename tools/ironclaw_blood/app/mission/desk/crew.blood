@@ -32,7 +32,7 @@ pub struct Agent {
 pub struct Crew {
     pub key: str
     pub label: str
-    pub conn: zlo.mission.desk.fleet.Conn
+    pub conn: zlo.computers.roles.EnvState
     /// Its threads are known: with none at work, it is calm.
     pub known: bool
     pub at_work: Vec<Agent> = []
@@ -192,7 +192,7 @@ pub fn all(s: zlo.State) -> Vec<Crew> {
         }
         place(mut out[at].at_work, move agent)
     }
-    if here > 0 { if out.try_remove(here) is .Some(c) { out.insert(0, move c) catch { std.NotFound { .. } => {} } } }
+    if here > 0 { out.swap(0, here); let i = here; while i > 1 { out.swap(i, i - 1); i -= 1 } }
     out
 }
 
@@ -204,7 +204,9 @@ fn place(mut list: Vec<Agent>, move a: Agent) {
     let at = i + 1
     while at < list.len() && list[at].depth >= depth { at += 1 }
     a.depth = std.num.min<u64>(depth, 2)
-    list.insert(at, move a) catch { std.NotFound { .. } => {} }
+    list.push(move a)
+    let last = list.len() - 1
+    while last > at { list.swap(last, last - 1); last -= 1 }
 }
 
 /// How many are at it, and how many of them only the person can help on: "Five agents at work",

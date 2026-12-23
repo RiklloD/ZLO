@@ -1,0 +1,65 @@
+namespace zlo.updates
+
+priv const TO: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+/// An engine's answer: what its last run came to, and what else it says.
+fn status(run: str, more: str) -> zlo.client.update.UpdateStatus fails { std.json.Bad } {
+    std.json.decode<zlo.client.update.UpdateStatus>("{\"method\":\"source\",\"current\":{\"version\":\"1.2.0\"},\"last_run\":$run$more}")?
+}
+
+fn behind(run: str, n: u32) -> zlo.client.update.UpdateStatus fails { std.json.Bad } {
+    status(run, ",\"available\":{\"commit\":\"$TO\",\"behind\":$n,\"subjects\":[],\"checked_at\":\"2026-11-08T21:00:00Z\"}")?
+}
+
+fn waits(n: u32) -> Row { .Behind(Pending { behind: n, to: TO.clone() }) }
+
+test "what an engine answers reads as one row" {
+    let idle = "{\"state\":\"idle\"}"
+    assert from_status(behind(idle, 3)?) == waits(3)
+    assert from_status(status("{\"state\":\"succeeded\",\"message\":\"x\"}", "")?) == .UpToDate
+    assert waits(1).label() == "Update available · 1 change" && waits(4).label() == "Update available · 4 changes"
+    let off = std.json.decode<zlo.client.update.UpdateStatus>("{\"method\":\"none\",\"current\":{\"version\":\"1.2.0\"},\"last_run\":$idle,\"can_enable\":true}")?
+    assert from_status(off) == .NotSetUp { can_enable: true } && from_status(off).label() == "Updates are off"
+    assert from_error(.NotSetUp { message: "add [update]" }) == .NotSetUp { can_enable: false }
+    assert from_error(.Refused { message: "The checkout has local changes" }).label() == "Update failed: The checkout has local changes"
+    // Built from work the update source lacks: nothing to download or install.
+    let local = from_status(status(idle, ",\"local_changes\":9")?)
+    assert local.label().starts_with("Built here with 9 changes of its own")
+    let u = Part {}
+    u.rows.insert(HERE.clone(), local)
+    assert next_step(u) is .None
+    // A run somebody else started shows as what it does.
+    assert from_status(status("{\"state\":\"running\",\"job\":\"download\",\"message\":\"Building\"}", "")?) == .Downloading { step: "Building" }
+    assert from_status(status(idle, ",\"staged\":{\"commit\":\"$TO\",\"staged_at\":\"2026-11-08T21:00:00Z\"}")?).label() == "Update downloaded · restart to install"
+}
+
+test "the background read changes a row only for something new" {
+    let idle = "{\"state\":\"idle\"}"
+    assert from_look(.None, behind(idle, 2)?) == .Some(waits(2))
+    assert from_look(.Some(waits(2)), behind(idle, 2)?) is .None
+    assert from_look(.Some(waits(2)), behind(idle, 3)?) == .Some(waits(3))
+    // Why the last update failed stays until something else happens there.
+    let failed: Row = .Failed { why: "dirty" }
+    assert from_look(.Some(failed.clone()), behind("{\"state\":\"failed\"}", 2)?) is .None
+    assert from_look(.Some(failed), behind(idle, 2)?) == .Some(waits(2))
+    // "Updated" stays until there is a newer one.
+    let done: Row = .Updated { line: "Updated to b" }
+    assert from_look(.Some(done.clone()), status("{\"state\":\"succeeded\"}", "")?) is .None
+    assert from_look(.Some(done), behind("{\"state\":\"succeeded\"}", 1)?) == .Some(waits(1))
+}
+
+test "one press downloads, the next installs, and nothing is offered while either runs" {
+    let u = Part {}
+    u.rows.insert(HERE.clone(), waits(2))
+    assert next_step(u) == .Some(.Download)
+    u.downloading = true
+    assert next_step(u) == .Some(.Downloading)
+    u.downloading = false
+    u.rows.insert(HERE.clone(), .Downloaded(Pending { behind: 2, from: .Some("aaaaaaa1111"), to: TO.clone() }))
+    assert next_step(u) == .Some(.Install)
+    u.updating = true
+    assert next_step(u) is .None
+    assert range(Pending { behind: 2, from: .Some("aaaaaaa1111"), to: TO.clone() }) == "aaaaaaa → bbbbbbb · 2 commits"
+    assert range(Pending { behind: 0, to: TO.clone() }) == "to bbbbbbb"
+    assert can_turn_off(.UpToDate) && !can_turn_off(.Checking) && !can_turn_off(.NotSetUp { can_enable: true })
+}
