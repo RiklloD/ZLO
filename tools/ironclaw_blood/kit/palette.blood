@@ -27,6 +27,8 @@ pub struct Palette {
     /// How much of a floating surface's fill lies over a blur of what is under it (Appearance,
     /// Frosted menus); 0 for a solid one. Only macOS blurs.
     pub frost: f32 = 0.0
+    /// The desktop shows through the window (Appearance, Translucent window). Only macOS does that.
+    pub glass: bool = false
     pub hover: Wash
     pub active: Wash
     pub border: Wash
@@ -274,3 +276,35 @@ pub fn Palette.code(p: Palette, tone: CodeTone) -> ui.Color {
 
 /// `fill` as a floating surface wears it: see-through where what is under it is blurred.
 pub fn Palette.sheet(p: Palette, fill: ui.Color) -> ui.Color { if p.frost > 0.0 { fill.with_alpha(p.frost) } else { fill } }
+
+/// How solid the window's own fill is where the desktop shows through it, and the panel's and the docked
+/// sidebar's over it.
+pub const SHELL: f32 = 0.55
+pub const PANEL: f32 = 0.78
+
+/// The window's own fill.
+pub fn Palette.shell(p: Palette) -> ui.Color { if p.glass { seen(BLACK, p.surface, SHELL) } else { p.surface } }
+/// What lies on it: the panel, the status bar (`p.bg`) and the docked sidebar (`p.surface`).
+pub fn Palette.over_shell(p: Palette, fill: ui.Color) -> ui.Color { if p.glass { seen(tint(BLACK, p.surface, SHELL), fill, PANEL) } else { fill } }
+
+/// `fill` at `alpha`, as the design's numbers were chosen, over what makes `under` of a black desktop. The
+/// window blends in linear light, and the desktop is added to what comes of it: the colour makes up for both.
+priv fn seen(under: ui.Color, fill: ui.Color, alpha: f32) -> ui.Color {
+    let there = tint(under, fill, alpha)
+    ui.Color { r: needed(there.r, under.r, alpha), g: needed(there.g, under.g, alpha), b: needed(there.b, under.b, alpha), a: alpha }
+}
+
+/// A plate `fill` lying on `on`, for a window the desktop shows through: as little ink as makes it there, so
+/// what shines through the ground shines through the plate too, and it stays the lighter (or darker) of the two.
+pub fn Palette.veil(p: Palette, fill: ui.Color, on: ui.Color) -> ui.Color {
+    if !p.glass { return fill }
+    let alpha = std.num.max<f32>(std.num.max<f32>(share(fill.r, on.r), share(fill.g, on.g)), share(fill.b, on.b))
+    if alpha <= 0.0 { return ui.Color.clear() }
+    ui.Color { r: needed(fill.r, on.r, alpha), g: needed(fill.g, on.g, alpha), b: needed(fill.b, on.b, alpha), a: alpha }
+}
+
+/// The least of an ink between black and white that turns `on` into `fill`.
+priv fn share(fill: f32, on: f32) -> f32 { if fill > on { (fill - on) / (1.0 - on) } else if on > 0.0 { (on - fill) / on } else { 0.0 } }
+
+/// What makes `want` over `had` when light is mixed.
+priv fn needed(want: f32, had: f32, alpha: f32) -> f32 { std.num.max<f32>((want - (1.0 - alpha) * had) / alpha, 0.0) }

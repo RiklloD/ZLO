@@ -15,7 +15,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let side = std.f32.round(s.frame.sidebar_w * open)
     let status = zlo.status.shown(s)
     let foot: f32 = if status { STATUS } else { 0.0 }
-    let shell = v.style(ui.Style { bg: .Some(p.surface), radius, clip_children: true })
+    let shell = v.style(ui.Style { bg: .Some(p.shell()), radius, clip_children: true })
     // Without an engine there is nothing to lay a frame around: the whole window says so.
     let ready = s.conn is .Ready
     v.stack("window", ui.Box { style: shell, w: .Fill, h: .Fill }) { mut v =>
@@ -25,13 +25,13 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             else if !ready { v.stack("away", ui.Box { w: .Fill, h: .Fill }) { mut v => away(s, mut v, s.window.w, s.window.h - foot) } }
             else { v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if side > 0.0 {
-                    let clip = v.style(ui.Style { clip_children: true })
+                    let clip = v.style(ui.Style { bg: if p.glass { .Some(p.over_shell(p.surface)) } else { .None }, clip_children: true })
                     v.stack("side", ui.Box { style: clip, w: .Fixed { pt: side }, h: .Fill }) { mut v =>
                         v.col("in", ui.Box { w: .Fixed { pt: s.frame.sidebar_w }, h: .Fill }) { mut v => sidebar(s, mut v) }
                         zlo.wallpaper.layer(s, mut v, "sidebar", s.frame.sidebar_w, s.window.h - foot)
                     }
                 }
-                let panel = v.style(ui.Style { bg: .Some(p.bg) })
+                let panel = v.style(ui.Style { bg: .Some(p.over_shell(p.bg)) })
                 v.stack("panel", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
                     if s.chat.stage.is_empty() { zlo.pages.draw(s, mut v, s.window.w - side, s.window.h - foot) } else { zlo.chat.stage(s, mut v, s.window.w - side) }
                     crumbs(s, mut v, side)

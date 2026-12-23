@@ -21,7 +21,7 @@ pub const LANES: u64 = 9
 /// Whether a job speaks of the computer in use, so ends when another one takes over.
 pub fn tied(job: zlo.Job) -> bool {
     match job {
-        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) => false
+        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) | .Mac(_) => false
         .Link(j) => !(j is .Triage { .. })
         .Frame(j) => j is .Status(_)
         .General(j) => j is .Tools(_) | .Traces(_)
@@ -89,6 +89,7 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Engine(j) => zlo.engine.run(move j, client, msgs, wake, cancel)
         .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
         .Share(j) => zlo.share.run(move j, client, msgs, wake)
+        .Mac(j) => zlo.mac.run(move j, msgs, wake)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {
                 std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }

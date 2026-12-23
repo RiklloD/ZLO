@@ -1,0 +1,256 @@
+/// SnapShots: both Shift keys, or the person's own shortcut, take the front window of another app. Its picture
+/// and a text (the app, the window's title, and what its buttons, fields and texts say) go into the open
+/// thread's draft as one chip, so the agent can read the screen and not only look at it. Off until switched on.
+/// The keys, the picture and the words are `host/snap_mac.m`'s; for the engine both files are attachments.
+///
+/// The settings are a file of this app's own: with the Rune app's, both apps would answer the same two keys.
+namespace zlo.mac.snaps
+
+const FILE: str = "snapshots-blood.json"
+const IMAGE: str = ".snapshot.jpg"
+const TEXT: str = ".snapshot.txt"
+
+/// The shortcuts offered: the name kept, what a person reads, and the key with its `ui.Mods`.
+const SHORTCUTS: [(str, str, u32, u32); 4] = [("none", "Off", 0u32, 0u32), ("ctrl-alt-s", "⌃⌥S", 115u32, 12u32), ("cmd-shift-2", "⇧⌘2", 50u32, 3u32), ("ctrl-alt-cmd-s", "⌃⌥⌘S", 115u32, 13u32)]
+
+@derive(std.Json)
+pub struct Prefs {
+    pub enabled: bool = false
+    /// The window's words come along.
+    pub include_text: bool = true
+    /// A name of `SHORTCUTS`.
+    pub fallback: str = "ctrl-alt-s"
+}
+
+/// One as it was found, ready to go into a draft.
+pub struct Snap {
+    pub app: str
+    pub title: str
+    /// Left, top, width and height on the screen, in points.
+    pub at: (f64, f64, f64, f64)
+    pub px: (u32, u32)
+    pub jpeg: Vec<u8>
+    pub tree: str = ""
+    /// Why the words are missing, when they were asked for.
+    pub without: str = ""
+}
+
+pub struct Part {
+    pub prefs: Prefs = Prefs {}
+    /// Why the shortcut does not work.
+    pub warning: str = ""
+    busy: bool = false
+    taken: u64 = 0
+    /// Taken while no thread was open: it goes into the next one.
+    pub waits: Option<Snap> = .None
+}
+
+pub enum Msg {
+    Enable
+    IncludeText
+    Shortcut { ix: u64 }
+    /// Whether another app has the shortcut.
+    Watched { taken: bool }
+    /// The keys were pressed.
+    Take
+    Taken { at: str }
+    Read { got: Result<Snap, str> }
+    /// A thread opened: what waits goes there.
+    Place
+}
+
+pub enum Act {
+    /// Watches the keys as the settings say.
+    Watch
+    Take { dir: str }
+    /// Asks for those of `which` that ZLO lacks.
+    Ask { which: u64 }
+}
+
+pub enum Job { Read { at: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mac(.Snaps(move m)) }
+
+fn at_shortcut(p: Prefs) -> u64 {
+    for i in 0..SHORTCUTS.len() { if SHORTCUTS[i].0 == p.fallback { return i } }
+    0
+}
+
+// ── the settings ─────────────────────────────────────────────────────────
+
+pub fn load(dir: str) -> Prefs needs { std.sys.Fs } { std.json.decode<Prefs>(std.sys.Fs.read_text(std.path.join(dir, FILE)) ?? "{}") ?? Prefs {} }
+
+/// Watches anew, and saves when a setting changed.
+fn arm(mut s: zlo.State, save: bool) {
+    s.mac.snaps.warning = ""
+    s.acts.push(.Mac(.Snaps(.Watch)))
+    if save && !s.prefs_path.is_empty() { s.run("", .Mac(.SaveSnaps { path: std.path.join(std.path.parent(s.prefs_path) ?? "", FILE), text: std.json.encode_pretty(s.mac.snaps.prefs) })) }
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Enable => {
+            s.mac.snaps.prefs.enabled = !s.mac.snaps.prefs.enabled
+            if s.mac.snaps.prefs.enabled { s.acts.push(.Mac(.Snaps(.Ask { which: zlo.host.LACKS_SCREEN | (if s.mac.snaps.prefs.include_text { zlo.host.LACKS_ACCESS } else { 0 }) }))) }
+            arm(mut s, true)
+        }
+        .IncludeText => {
+            s.mac.snaps.prefs.include_text = !s.mac.snaps.prefs.include_text
+            if s.mac.snaps.prefs.include_text { s.acts.push(.Mac(.Snaps(.Ask { which: zlo.host.LACKS_ACCESS }))) }
+            arm(mut s, true)
+        }
+        .Shortcut { ix } => if ix < SHORTCUTS.len() { s.mac.snaps.prefs.fallback = SHORTCUTS[ix].0.clone(); arm(mut s, true) }
+        .Watched { taken } => s.mac.snaps.warning = if taken { "${SHORTCUTS[at_shortcut(s.mac.snaps.prefs)].1} is taken by another app." } else { "" }
+        // A press that was on its way when the switch went off is dropped.
+        .Take => if s.mac.snaps.prefs.enabled && !s.mac.snaps.busy {
+            s.mac.snaps.busy = true
+            s.acts.push(.Mac(.Snaps(.Take { dir: std.path.join(s.chat.downloads, "snapshots") })))
+        }
+        .Taken { at } => s.run("", .Mac(.ReadSnap { at }))
+        .Read { got } => {
+            s.mac.snaps.busy = false
+            s.acts.push(.Raise { token: "" })
+            zlo.frame.show(mut s, .Mission)
+            match move got {
+                .Ok(snap) => { s.mac.snaps.waits = .Some(move snap); place(mut s, true) }
+                .Err(why) => failed(mut s, why)
+            }
+        }
+        .Place => place(mut s, false)
+    }
+}
+
+fn failed(mut s: zlo.State, why: str) {
+    if landing(s) is .Some(t) { zlo.mission.sheet.widen(mut s, t); zlo.compose.set_error(mut s, t, why) }
+    else { zlo.pop.tell(mut s, zlo.pop.Toast { text: "No SnapShot", detail: why.clone(), tone: .Bad }) }
+}
+
+/// The thread whose draft it goes into: the one of the open sheet, or the conversation that fills the window.
+fn landing(s: zlo.State) -> Option<str> {
+    let t = if s.chat.stage.is_empty() { zlo.mission.sheet.thread(s) ?? return .None } else { s.chat.stage.clone() }
+    if zlo.compose.at(s, t) is .Some(_) { .Some(t) } else { .None }
+}
+
+/// A thread opened and has a composer: called while it opens, so what waits follows a moment later.
+pub fn opened(mut s: zlo.State) { if s.mac.snaps.waits is .Some(_) { s.later("snap-place", 1, msg(.Place)) } }
+
+/// Puts what waits into the draft of the open thread. `fresh`: it was just taken, and says so where it has to wait.
+fn place(mut s: zlo.State, fresh: bool) {
+    let .Some(thread) = landing(s) else {
+        if fresh && s.mac.snaps.waits is .Some(snap) { zlo.pop.tell(mut s, zlo.pop.Toast { text: "SnapShot of ${snap.app} taken", detail: "Open a thread, and it goes into its draft.", tone: .Good }) }
+        return
+    }
+    let taken = std.mem.replace(mut s.mac.snaps.waits, .None)
+    let .Some(snap) = move taken else { return }
+    // Only the full composer shows what is attached.
+    if s.chat.stage.is_empty() { zlo.mission.sheet.widen(mut s, thread) }
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    s.mac.snaps.taken += 1
+    let name = stem(snap.app, s.zone.say(s.wall_ms, "%Y%m%d-%H%M%S"), s.mac.snaps.taken - 1)
+    if s.link.session is .None { s.compose.boxes[i].error = "ZLO is not connected to its backend yet."; return }
+    let files = files_of(snap, "snap-${s.mission.seed}-${s.mac.snaps.taken}", name, s.zone.say(s.wall_ms, "%d.%m.%Y %H:%M"), zlo.compose.files.limits(s), s.compose.boxes[i].files)
+    match move files {
+        .Ok(both) => {
+            s.compose.boxes[i].error = ""
+            zlo.compose.inline.place(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, both, snap.app)
+            zlo.compose.changed(mut s, thread)
+            zlo.compose.focus(mut s, thread)
+        }
+        .Err(why) => s.compose.boxes[i].error = why
+    }
+}
+
+// ── the two files ────────────────────────────────────────────────────────
+
+/// `Safari-20261223-091500-0`: the app's letters and digits, when, and a number that keeps two of one second apart.
+fn stem(app: str, when: str, n: u64) -> str {
+    let slug = ""
+    let long: u64 = 0
+    for c in std.text.chars(app) { if long < 32 { if std.text.is_alphanumeric(c) { std.text.push_scalar(mut slug, c) } else { slug.push("-") }; long += 1 } }
+    let word = slug
+    while word.starts_with("-") { word = word[1..].clone() }
+    while word.ends_with("-") { word = word[..word.len() - 1].clone() }
+    "${if word.is_empty() { "window" } else { word }}-$when-$n"
+}
+
+/// What the text half says.
+fn words(snap: Snap, image: str, when: str) -> str {
+    let out = "SnapShot of a macOS window, taken $when.\nApp: ${snap.app}\nWindow title: ${if snap.title.is_empty() { "(none)" } else { snap.title }}\n"
+    out.push("Window frame: ${std.text.fmt_f64_fixed(snap.at.0, 0)},${std.text.fmt_f64_fixed(snap.at.1, 0)} ${std.text.fmt_f64_fixed(snap.at.2, 0)}x${std.text.fmt_f64_fixed(snap.at.3, 0)} (screen points, origin top-left)\n")
+    out.push("Picture: $image (${snap.px.0}x${snap.px.1} px)\n")
+    if !snap.tree.is_empty() {
+        out.push("\nAccessibility tree of the window, one element per line: Role \"label\" = \"value\" @x,y widthxheight (screen points), indented under its parent.\n\n")
+        out.push(snap.tree)
+    } else if !snap.without.is_empty() { out.push("\nApp text left out: ${snap.without}\n") }
+    out
+}
+
+/// The picture and its text, both or neither: a picture without its text would pass for any other. `key` is
+/// theirs alone among all staged files.
+fn files_of(snap: Snap, key: str, stem: str, when: str, most: zlo.client.attachments.AttachmentLimits, staged: Vec<zlo.client.attachments.StagedFile>) -> Result<Vec<zlo.client.attachments.StagedFile>, str> {
+    let image = "$stem$IMAGE"
+    let picture = zlo.client.attachments.mime_for(image, most) ?? zlo.client.attachments.mime_for("a.jpeg", most) ?? return .Err("ZLO's engine takes no JPEG pictures here.")
+    let text = zlo.client.attachments.mime_for("$stem$TEXT", most) ?? zlo.client.attachments.mime_for("a.md", most) ?? return .Err("ZLO's engine takes no text files here.")
+    let says = std.bytes.of_str(words(snap, image, when))
+    let both: Vec<zlo.client.attachments.StagedFile> = [
+        zlo.client.attachments.StagedFile { key: key.clone(), filename: image.clone(), mime_type: picture, size: snap.jpeg.len(), body: .Bytes { data: snap.jpeg.clone() } }
+        zlo.client.attachments.StagedFile { key: "$key-text", filename: "$stem$TEXT", mime_type: text, size: says.len(), body: .Bytes { data: says } }
+    ]
+    let beside = staged.clone()
+    for f in both {
+        let ok = try zlo.client.attachments.check(f, beside, most)
+        if ok is .Err(e) { return .Err(e.message.clone()) }
+        beside.push(f.clone())
+    }
+    .Ok(both)
+}
+
+// ── on the window's thread, and on a worker ──────────────────────────────
+
+pub fn act(mut s: zlo.State, move a: Act) needs { zlo.host.Mac } {
+    match move a {
+        .Watch => {
+            let p = s.mac.snaps.prefs
+            let k = SHORTCUTS[at_shortcut(p)]
+            let got = zlo.host.Mac.snap_watch(if p.enabled { 1 } else { 0 }, k.2, k.3)
+            on(mut s, .Watched { taken: p.enabled && got == 2 })
+        }
+        .Take { dir } => if zlo.host.Mac.snap_take(if s.mac.snaps.prefs.include_text { 1 } else { 0 }, std.bytes.of_str(dir)) == 0 { on(mut s, .Read { got: .Err("SnapShots need macOS.") }) }
+        .Ask { which } => { let missing = zlo.host.Mac.lacks() & which; if missing != 0 { let _ = zlo.host.Mac.allow(missing) } }
+    }
+}
+
+/// What `snap_mac.m` wrote down of one.
+@derive(std.Json)
+struct Found { app: str, title: str, picture: str, icon: str, x: f64, y: f64, w: f64, h: f64, px_w: u32, px_h: u32, tree: str, without: str }
+
+/// Reads one from the files it was left in, and takes them away.
+pub fn read(at: str) -> Result<Snap, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(at) ?? return .Err("Could not read the capture.")
+    std.sys.Fs.remove(at) ?? ()
+    let f = std.json.decode<Found>(text) ?? return .Err("Could not read the capture.")
+    let jpeg: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(f.picture)?) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.remove(f.picture) ?? ()
+    if !f.icon.is_empty() { std.sys.Fs.remove(f.icon) ?? () }
+    .Ok(Snap { app: f.app.clone(), title: f.title.clone(), at: (f.x, f.y, f.w, f.h), px: (f.px_w, f.px_h), jpeg: jpeg ?? return .Err("Could not read the capture."), tree: f.tree.clone(), without: f.without.clone() })
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = s.mac.snaps.prefs
+    zlo.pages.group(mut v, l, "SnapShots", "Press both Shift keys in any app to drop its front window into the chat draft.")
+    zlo.pages.rows(mut v, l, "snapshots") { mut v =>
+        zlo.pages.setting(mut v, l, "SnapShots", "Captures the frontmost window of another app with its name and title. Needs Screen Recording.") { mut v => zlo.pages.toggle(mut v, l, "sw", "SnapShots", p.enabled, msg(.Enable)) }
+        zlo.pages.rule(mut v, l, "r1")
+        zlo.pages.setting(mut v, l, "Include app text", "Adds the window's buttons, fields and text from its accessibility tree, so the agent can read the screen. Needs Accessibility.") { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "Include app text", p.include_text, msg(.IncludeText), !p.enabled)
+        }
+        zlo.pages.rule(mut v, l, "r2")
+        zlo.pages.setting(mut v, l, "Shortcut", if s.mac.snaps.warning.is_empty() { "Also takes a SnapShot, for keyboards where both Shift keys are awkward." } else { s.mac.snaps.warning }) { mut v =>
+            let names: Vec<str> = [k.1.clone() for k in SHORTCUTS]
+            zlo.pages.segments(mut v, l, "shortcut", names, at_shortcut(p), !p.enabled, { ix => msg(.Shortcut { ix }) })
+        }
+    }
+}

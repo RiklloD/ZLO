@@ -52,7 +52,7 @@ uint64_t zlo_mac_allow(uint64_t which) {
     if (which & LACKS_ACCESS) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES });
     if (which & LACKS_SCREEN) CGRequestScreenCaptureAccess();
     if (!which) return 0;
-    NSString *list = which & LACKS_ACCESS ? @"Privacy_Accessibility" : @"Privacy_ScreenCapture";
+    NSString *list = which & LACKS_ACCESS ? @"Privacy_Accessibility" : which & LACKS_SCREEN ? @"Privacy_ScreenCapture" : @"Privacy_AllFiles";
     return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:list]]];
   }
 }

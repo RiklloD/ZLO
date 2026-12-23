@@ -40,7 +40,7 @@ pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     // Connected it is one plane with the panel over it; before that there is no panel.
-    let under = if s.conn is .Ready { p.bg } else { p.surface }
+    let under: Option<ui.Color> = if s.conn is .Ready { .Some(p.over_shell(p.bg)) } else { .None }
     let silent = zlo.link.silent_words(s)
     let (dot, words) = match s.conn {
         .Connecting => (p.warning, "Connecting")
@@ -48,7 +48,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         .Ready => if silent is .Some(w) { (p.muted, w.clone()) } else { (p.faint, "Connected · ${s.link.label}") }
     }
     let t = s.l.xs().tint(p.faint)
-    v.row("status", ui.Box { style: v.style(ui.Style { bg: .Some(under) }), w: .Fill, h: .Fixed { pt: zlo.frame.STATUS }, gap: 5.0, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
+    v.row("status", ui.Box { style: v.style(ui.Style { bg: under }), w: .Fill, h: .Fixed { pt: zlo.frame.STATUS }, gap: 5.0, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
         zlo.kit.status_dot(mut v, "dot", dot, s.conn is .Connecting || silent is .Some(_))
         zlo.kit.line(mut v, s.l, "words", words, t)
         zlo.kit.tip(mut v, s.link.address)

@@ -1,0 +1,117 @@
+namespace zlo.mac.command
+
+/// A bundle that calls itself `id`, and its engine.
+fn app_in(root: str, app: str, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let inside = std.path.join(root, "$app/Contents")
+    std.sys.Fs.make_dir_all(std.path.join(inside, "MacOS"))?
+    std.sys.write_text(std.path.join(inside, "Info.plist"), "<dict>\n    <key>CFBundleIdentifier</key>\n    <string>$id</string>\n</dict>")?
+    let engine = std.path.join(inside, "MacOS/zlo-backend")
+    std.sys.write_text(engine, "")?
+    engine
+}
+
+fn names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [e.name.clone() for e in std.sys.Fs.list(dir)?] }
+
+test "the link is made and mended only where it is ZLO's" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("zlo-link")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        let at = std.path.join(root, "home/.zlo/bin/zlo")
+        let bin = std.path.join(root, "home/.zlo/bin")
+        let old = app_in(root, "Old/ZLO Blood.app", BUNDLE)?
+        let new = app_in(root, "Applications/ZLO Blood.app", BUNDLE)?
+        assert bundled(std.path.join(root, "Old/ZLO Blood.app/Contents/MacOS/zlo-blood")) == .Some(old.clone())
+        let other = app_in(root, "Other.app", "com.numoh.desktop")?
+        assert !in_bundle(other) && bundled(std.path.join(root, "build/zlo")) is .None
+
+        // Missing: made, folder and all, and written down.
+        assert link(at, old, 200)? == .Linked && std.sys.Fs.read_link(at)? == old
+        assert std.sys.Fs.read_text(std.path.join(bin, MARKER))? == "$old\n"
+        assert link(at, old, 200)? == .Unchanged
+        // Another app that lives has it: no tug of war.
+        assert link(at, new, 200)? == .LeftAlone && std.sys.Fs.read_link(at)? == old
+        // That app is gone, and the marker says the link was ZLO's.
+        std.sys.Fs.remove_tree(std.path.join(root, "Old"))?
+        assert link(at, new, 200)? == .Linked && std.sys.Fs.read_link(at)? == new
+        assert std.sys.Fs.read_text(std.path.join(bin, MARKER))? == "$new\n"
+        // A dead link the marker does not name stays.
+        std.sys.Fs.remove(at)?
+        let theirs = std.path.join(root, "gone/zlo")
+        std.sys.Fs.symlink(theirs, at)?
+        assert link(at, new, 200)? == .LeftAlone && std.sys.Fs.read_link(at)? == theirs
+        // So does a link to something else that lives, and a file.
+        std.sys.Fs.remove(at)?
+        std.sys.Fs.symlink(other, at)?
+        assert link(at, new, 200)? == .LeftAlone && std.sys.Fs.read_link(at)? == other
+        std.sys.Fs.remove(at)?
+        std.sys.write_text(at, "mine")?
+        assert link(at, new, 200)? == .LeftAlone && std.sys.Fs.read_text(at)? == "mine"
+        assert names(bin)?.len() == 3
+    }
+}
+
+test "a link that changed after the look is not replaced" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("zlo-link")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let at = std.path.join(dir.path(), "zlo")
+        std.sys.Fs.symlink("/elsewhere/zlo", at)?
+        assert swap(at, "/gone/zlo-backend", "/new/zlo-backend")? == .LeftAlone
+        assert std.sys.Fs.read_link(at)? == "/elsewhere/zlo" && names(dir.path())?.len() == 1
+    }
+}
+
+test "the marker is replaced, never written through" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("zlo-link")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let bin = std.path.join(dir.path(), "bin")
+        std.sys.Fs.make_dir_all(bin)?
+        let marker = std.path.join(bin, MARKER)
+        let victim = std.path.join(dir.path(), "victim")
+        std.sys.write_text(victim, "precious")?
+        std.sys.Fs.symlink(victim, marker)?
+        let tried = try mark(bin, "/new/zlo-backend")
+        assert tried is .Err(_) && std.sys.Fs.read_text(victim)? == "precious"
+        // Nor is it believed.
+        std.sys.Fs.remove(victim)?
+        assert !dead_and_ours(bin, victim)
+        std.sys.Fs.remove(marker)?
+        std.sys.write_text(marker, "/old\n")?
+        mark(bin, "/new/zlo-backend")?
+        assert std.sys.Fs.read_text(marker)? == "/new/zlo-backend\n" && names(bin)?.len() == 1
+    }
+}
+
+/// Whether another writer's lock ends the try.
+fn kept_out(bin: str, at: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let held = hold(bin, 0)?
+    defer std.sys.Fs.close_quiet(move held)
+    let tried = try link(at, "/new/zlo-backend", 100)
+    tried is .Err(e) && e.kind is .WouldBlock
+}
+
+test "who holds the lock keeps the app out" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("zlo-link")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let bin = std.path.join(dir.path(), "bin")
+        std.sys.Fs.make_dir_all(bin)?
+        let at = std.path.join(bin, "zlo")
+        assert kept_out(bin, at)? && names(bin)? == [LOCK.clone()]
+        assert link(at, "/new/zlo-backend", 100)? == .Linked
+        // A lock that is a link is not opened.
+        std.sys.Fs.remove(std.path.join(bin, LOCK))?
+        std.sys.Fs.symlink(std.path.join(dir.path(), "victim"), std.path.join(bin, LOCK))?
+        let through = try hold(bin, 0)
+        let refused = match move through { .Ok(fd) => { std.sys.Fs.close_quiet(move fd); false }, .Err(_) => true }
+        assert refused
+    }
+}
+
+test "only the one line the engine prints for programs is a home" {
+    assert home_of("/Users/me/My [ZLO] home\n") == .Some("/Users/me/My [ZLO] home")
+    assert home_of("relative\n") is .None && home_of("") is .None
+    assert home_of("IronClaw Reborn config path\nreborn_home: /x\n") is .None
+}

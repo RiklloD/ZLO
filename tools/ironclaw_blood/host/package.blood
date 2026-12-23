@@ -2,23 +2,23 @@
 /// descriptor that tells when a program has ended (`exit_watch`), and the window as the system has
 /// it (`Window`): the title bar the app draws on Linux
 /// (`patches/0001-ui-linux-host.patch`), the traffic lights, menus and look of macOS
-/// (`host_mac.m`). Everything else goes through `std` and `ui`.
+/// (`host_mac.m`); and what only macOS has (`Mac`). Everything else goes through `std` and `ui`.
 Package {
     name: "zlo.host"
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["read", "write", "close", "syscall", "kqueue", "kevent", "zlo_wake_pipe", "zlo_window_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
+        symbols: ["read", "write", "close", "syscall", "kqueue", "kevent", "zlo_wake_pipe", "zlo_window_*", "zlo_mac_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
         linux: Link {
-            c_sources: ["host_common.c", "host_linux.c"]
+            c_sources: ["host_common.c", "host_linux.c", "mac_none.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
             // An installed copy brings its wgpu-native along in `lib/` beside the program.
             ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"]
         }
         macos: Link {
-            c_sources: ["host_common.c", "host_mac.m", "notes_mac.m"]
+            c_sources: ["host_common.c", "host_mac.m", "notes_mac.m", "allow_mac.m", "folders_mac.m", "snap_mac.m", "page_mac.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-O2"]
-            frameworks: ["AppKit", "UserNotifications"]
+            frameworks: ["AppKit", "UserNotifications", "ApplicationServices", "Carbon", "ImageIO", "UniformTypeIdentifiers"]
         }
     }
 }

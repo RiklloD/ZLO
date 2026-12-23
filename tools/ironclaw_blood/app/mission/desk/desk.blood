@@ -67,6 +67,8 @@ pub struct Part {
     /// What a computer that does not answer lists.
     pub nobody: Vec<zlo.client.inbox.InboxRow> = []
     seen: Option<Seen> = .None
+    /// When the column came to what it has in view; 0 while it is out of sight.
+    since_ns: u64 = 0
     known: Option<Known> = .None
 }
 
@@ -219,7 +221,9 @@ pub fn poll(mut s: zlo.State) -> bool {
     }
     let seen: Option<Seen> = if ready && appears(s) { .Some(Seen { place: place(s), over: s.mission.desk.over, computer: s.link.computer.clone() }) } else { .None }
     if seen != s.mission.desk.seen {
+        s.mission.desk.since_ns = if seen is .Some(_) { s.now_ns } else { 0 }
         s.mission.desk.seen = seen
+        if s.mission.desk.browser.page is .Some(_) { s.later("page-settles", zlo.mac.page.SETTLE_MS + 20, .Wake) }
         load(mut s)
     } else { zlo.mission.desk.bell.follow(mut s) }
     zlo.mission.desk.computers.ensure_poll(mut s)

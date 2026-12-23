@@ -403,11 +403,11 @@ pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: 
     let p = s.l.p
     v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if side > 0.0 {
-            v.row("side", ui.Box { style: v.style(ui.Style { bg: .Some(p.surface) }), w: .Fixed { pt: side }, h: .Fill, justify: .End }) { mut v =>
+            v.row("side", ui.Box { style: v.style(ui.Style { bg: .Some(p.over_shell(p.surface)) }), w: .Fixed { pt: side }, h: .Fill, justify: .End }) { mut v =>
                 v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.surface)) }), w: .Fixed { pt: 1.0 }, h: .Fill })
             }
         }
-        v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.bg) }), w: .Fill, h: .Fill }) { mut v =>
+        v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.over_shell(p.bg)) }), w: .Fill, h: .Fill }) { mut v =>
             v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 sand(s, mut v, w - side, h)
                 let late = s.now_ns.saturating_sub(s.link.since_ns) >= LATE_MS * 1_000_000

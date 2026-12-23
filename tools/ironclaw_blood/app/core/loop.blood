@@ -11,7 +11,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code. `door` is where later
 /// launches of the app knock.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
     defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
@@ -62,7 +62,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
         tick(mut s, ui.WindowHost.now_ns())
         // The first turn is due at once, whether or not the system has anything to say yet.
         r.wake_now()
-        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Mac(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake, doors, shown) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -120,6 +120,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
             rest(mut r, mut s)
             settle(mut r, mut s)
             garden(mut r, mut s)
+            if s.mac.page.available { web(mut r, mut s) }
             place(mut r, mut s)
             // Asked for outside a message (a field that was just laid out): one carries it.
             if s.focus is .Some(_) { let _ = r.send(mut s, 0, .Wake, { mut s, move msg, mut c => step(mut s, move msg, mut c) }) }
@@ -264,7 +265,7 @@ fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sy
 
 /// Hears what the system says of the window and of its own look, on a system that says it (one that
 /// has something to dress). It rings the pipe when that changes.
-fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
+fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window, zlo.host.Mac } {
     let host = r.window_handle(0)
     if host == 0 || zlo.host.Window.dress(host) == 0 { return }
     let f = zlo.host.facts(host)
@@ -274,6 +275,10 @@ fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.
     if s.follow_system(f) || was_full != f.full_screen { r.invalidate(0) }
     while zlo.host.pressed() is .Some(p) {
         zlo.on(mut s, .Notices(.Alerts(.System(.Pressed { tag: p.0, action: p.1 }))))
+        r.invalidate(0)
+    }
+    while zlo.host.mac_event() is .Some(e) {
+        zlo.mac.heard(mut s, e.0, e.1)
         r.invalidate(0)
     }
 }
@@ -373,6 +378,20 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     if laid_out(mut s, mut lw.session.scene) { lw.session.invalidate(); r.wake_now() }
 }
 
+/// Lays the desk's web page where the picture has room for it.
+fn web(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Mac } {
+    let host = r.window_handle(0)
+    if host == 0 { return }
+    let box: Option<ui.Rect> = .None
+    if s.mission.desk.browser.page is .Some(_) {
+        let .Some(ix) = r.find_slot(0) else { return }
+        let .Some(lw) = r.take_slot(ix) else { return }
+        defer r.restore_slot(ix, move lw)
+        if zlo.kit.find_described(lw.session.scene, zlo.mac.page.NAME) is .Some(id) { box = lw.session.scene.rect_of(id) }
+    }
+    zlo.mac.page.lay(mut s, host, box)
+}
+
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
 fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Shader, std.sys.Fs } {
     let host = r.window_handle(0)
@@ -421,7 +440,7 @@ fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.R
     .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, zlo.speech.Native } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, zlo.host.Mac, zlo.speech.Native, std.sys.Fs } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
@@ -450,6 +469,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .Voice(ask) => if zlo.voice.machine.do(ask) is .Some(m) { zlo.on(mut s, .Voice(move m)); r.invalidate(0) }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
+        .Mac(a) => if zlo.mac.act(mut s, host, move a) { r.invalidate(0) }
         .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Answer | .Quit | .Terminate => {}
     }
 }

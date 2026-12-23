@@ -124,6 +124,13 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         }
         choice(s, mut v, w, "Paper texture", "A matte grain over the window, like paper. Auto shows it with Lamplight.", .Paper)
         zlo.pages.rule(mut v, l, "r7")
+        // Only macOS blurs what is behind the window.
+        if zlo.mac.parts(s) {
+            zlo.pages.setting(mut v, l, "Translucent window", translucent_words(s)) { mut v =>
+                zlo.pages.toggle(mut v, l, "sw", "Translucent window", p.translucent, .General(.Set(.Translucent(!p.translucent))))
+            }
+            zlo.pages.rule(mut v, l, "r8")
+        }
         zlo.pages.setting(mut v, l, "Frosted menus", "Menus and popovers show a blur of what is under them.") { mut v =>
             zlo.pages.toggle(mut v, l, "sw", "Frosted menus", p.frosted_menus, .General(.Set(.Frosted(!p.frosted_menus))))
         }
@@ -144,6 +151,12 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
             zlo.pages.toggle(mut v, l, "status-bar", "Show the status bar", !p.status_bar_hidden, .General(.Set(.StatusBar(p.status_bar_hidden))))
         }
     }
+}
+
+/// On, a window that opened solid stays so; off, the fills are solid at once.
+fn translucent_words(s: zlo.State) -> str {
+    let says = "The desktop shows through the sidebar, blurred by macOS."
+    if s.prefs.translucent && s.mac.glass == .Some(false) { "$says Takes effect when ZLO next opens." } else { says }
 }
 
 fn wallpaper_words(p: zlo.prefs.Prefs) -> str {
@@ -169,7 +182,7 @@ priv fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let each = (zlo.pages.column(w) - 2.0 * CARD_GAP) / 3.0
     let at: f32 = match s.prefs.scheme { "system" => 0.0, "light" => 1.0, _ => 2.0 }
     // One edge that glides between the cards.
-    let ring = v.spring("scheme-ring", at * (each + CARD_GAP), l.slide())
+    let ring = (each + CARD_GAP) * v.spring("scheme-ring", at, l.slide())
     v.stack("schemes", ui.Box { h: .Hug }) { mut v =>
         v.row("cards", ui.Box { h: .Hug, gap: CARD_GAP }) { mut v =>
             for (value, caption, sign) in SCHEMES {

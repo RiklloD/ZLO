@@ -1,6 +1,7 @@
-/// Browser: an address, and what is likely wanted: what is being served on this computer, the links
-/// of recent work, and what was opened before. The window cannot hold a page itself, so pages open in
-/// the person's own browser.
+/// Browser: an address, and the page itself where the window can hold one (macOS, `zlo.mac.page`); elsewhere
+/// pages open in the person's own browser. With no page open it offers what is likely wanted: what is being
+/// served on this computer, the links of recent work, and what was opened before. The page belongs to Mission
+/// Control: it stays while sheets come and go.
 namespace zlo.mission.desk.browser
 
 /// The links listed, and the pages remembered.
@@ -9,6 +10,11 @@ const RECENT: u64 = 5
 
 pub struct Part {
     pub address: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// The page that is open, as it was asked for, and how it stood last.
+    pub page: Option<str> = .None
+    shown: Option<zlo.mac.page.Web> = .None
+    /// Its address is being changed.
+    editing: bool = false
     /// What was opened, newest first.
     pub recent: Vec<str> = []
     /// What is served here; none until it was looked for.
@@ -19,6 +25,13 @@ pub enum Msg {
     Say(zlo.kit.EditorSay)
     Pasted { text: str }
     Open { url: str }
+    /// The address of the page that is open was pressed: its field has the keyboard from here on.
+    Change { field: ui.Id }
+    /// The page itself: `zlo.mac.page.BACK` and the like.
+    Do { what: u64 }
+    /// The page as it stands, in the person's own browser.
+    Out
+    Close
     Served { servers: Vec<zlo.mission.desk.servers.Server> }
 }
 
@@ -32,7 +45,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Edit(edit) => match s.mission.desk.browser.address.apply(move edit) {
                 .Copy { text } => s.acts.push(.Copy { text })
                 .Paste => s.acts.push(.Paste { to: .Address })
-                .Changed | .Nothing => {}
+                .Changed | .Nothing => if s.mission.desk.browser.editing && !s.mission.desk.browser.address.focused { leave(mut s) }
             }
             .Enter { .. } => go(mut s)
             .Escape => { let _ = zlo.mission.desk.rest(mut s) }
@@ -40,7 +53,21 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         }
         // An address is one line, whatever was copied with it.
         .Pasted { text } => { let _ = s.mission.desk.browser.address.apply(.Insert { text: text.replace("\n", " ").trim() }) }
-        .Open { url } => open_page(mut s, url)
+        .Open { url } => visit(mut s, url)
+        .Change { field } => if s.mission.desk.browser.editing { s.focus = .Some(field) } else {
+            // The field is there from the next picture on.
+            s.mission.desk.browser.editing = true
+            s.later("page-address", 1, msg(.Change { field }))
+        }
+        .Do { what } => s.acts.push(.Mac(.Page(.Do { what })))
+        .Out => if stands_at(s) is .Some(url) { s.acts.push(.OpenUrl { url }) }
+        .Close => {
+            s.acts.push(.Mac(.Page(.Close)))
+            s.mission.desk.browser.page = .None
+            s.mission.desk.browser.shown = .None
+            s.mission.desk.browser.editing = false
+            s.mission.desk.browser.address.clear()
+        }
         .Served { servers } => s.mission.desk.browser.servers = .Some(servers)
     }
 }
@@ -48,16 +75,61 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 /// Enter in the address line: what is there, when it leads anywhere.
 fn go(mut s: zlo.State) {
     let .Some(url) = zlo.mission.desk.links.address(s.mission.desk.browser.address.text.trim()) else { return }
-    open_page(mut s, url)
-    s.mission.desk.browser.address.clear()
-    let _ = zlo.mission.desk.rest(mut s)
+    visit(mut s, url)
+}
+
+/// Opens a page here where the window can hold one, else outside.
+fn visit(mut s: zlo.State, url: str) {
+    if s.mission.desk.browser.address.focused { let _ = zlo.mission.desk.rest(mut s) }
+    s.mission.desk.browser.editing = false
+    if !s.mac.page.available || !(url.starts_with("http://") || url.starts_with("https://")) {
+        s.mission.desk.browser.address.clear()
+        open_page(mut s, url)
+        return
+    }
+    keep(mut s, url)
+    s.mission.desk.browser.address.set(url)
+    s.mission.desk.browser.page = .Some(url.clone())
+    s.acts.push(.Mac(.Page(.Load { url: url.clone() })))
+}
+
+/// The address is left as it was: it says where the page is again.
+fn leave(mut s: zlo.State) {
+    s.mission.desk.browser.editing = false
+    let at = stands_at(s) ?? ""
+    s.mission.desk.browser.address.set(at)
+}
+
+/// Where the open page is, which goes on from where it was asked for.
+fn stands_at(s: zlo.State) -> Option<str> {
+    let b = s.mission.desk.browser
+    if b.page is .None { return .None }
+    if b.shown is .Some(w) && !w.url.is_empty() { .Some(w.url.clone()) } else { b.page.clone() }
+}
+
+/// The page the window should hold now: once the column has stood still, and where it went by itself.
+pub fn wanted(s: zlo.State) -> Option<str> {
+    let since = s.mission.desk.since_ns
+    if since == 0 || s.now_ns < since + zlo.mac.page.SETTLE_MS * 1_000_000 || !zlo.mission.desk.is_on(s, .Browser) { return .None }
+    stands_at(s)
+}
+
+/// The page says how it stands; the address follows it wherever it goes.
+pub fn stands(mut s: zlo.State, web: zlo.mac.page.Web) {
+    if s.mission.desk.browser.page is .None { return }
+    if !web.url.is_empty() && !s.mission.desk.browser.editing && s.mission.desk.browser.address.text != web.url { s.mission.desk.browser.address.set(web.url) }
+    s.mission.desk.browser.shown = .Some(web.clone())
+}
+
+fn keep(mut s: zlo.State, url: str) {
+    let recent: Vec<str> = [url.clone()]
+    for u in s.mission.desk.browser.recent { if u != url && recent.len() < RECENT { recent.push(u.clone()) } }
+    s.mission.desk.browser.recent = move recent
 }
 
 /// Opens a page in the person's own browser, and keeps it among the ones opened before.
 pub fn open_page(mut s: zlo.State, url: str) {
-    let recent: Vec<str> = [url.clone()]
-    for u in s.mission.desk.browser.recent { if u != url && recent.len() < RECENT { recent.push(u.clone()) } }
-    s.mission.desk.browser.recent = move recent
+    keep(mut s, url)
     s.acts.push(.OpenUrl { url: url.clone() })
 }
 
@@ -127,17 +199,62 @@ fn group(s: zlo.State, mut v: ui.View<zlo.Msg>, title: str, body: |mut ui.View<z
     }
 }
 
-/// The address line.
+/// The address line; with a page open, its way to load it again.
 fn field(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let fill = zlo.mission.optics.wash(p).on(zlo.mission.desk.parts.ground(s))
     v.row("mc-web-at", ui.Box { h: .Hug, pad: ui.Insets { left: zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG + 1.0, right: zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG + 1.0, top: 14.0 } }) { mut v =>
         v.row("mc-web-field", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle }), h: .Fixed { pt: 38.0 }, gap: 9.0, align: .Center, pad: ui.Insets { left: 12.0, right: 5.0 } }) { mut v =>
             zlo.kit.icon(mut v, "globe", zlo.kit.glyphs.GLOBE, 15.0, p.faint)
-            let w = zlo.mission.desk.width(s) - 2.0 * (zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG + 1.0) - 12.0 - 15.0 - 9.0 - 5.0
-            zlo.kit.editor(mut v, s.l, "mc-web-address", s.mission.desk.browser.address, zlo.kit.EditorLook { label: "Address", placeholder: "Search or type a page", width: w, max_lines: 1, single: true, line_h: 22.0, on: .Some(fill), ghost: .Some(p.faint) }, false, { move say => msg(.Say(move say)) })
+            let b = s.mission.desk.browser
+            let w = zlo.mission.desk.width(s) - 2.0 * (zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG + 1.0) - 12.0 - 15.0 - 9.0 - 5.0 - if b.page is .Some(_) { 28.0 + 9.0 } else { 0.0 }
+            if b.page is .Some(_) && !b.editing { rests(s, mut v, b.address.text, w, fill, msg(.Change { field: v.scope_id().child("mc-web-address") })) }
+            else { zlo.kit.editor(mut v, s.l, "mc-web-address", s.mission.desk.browser.address, zlo.kit.EditorLook { label: "Address", placeholder: "Search or type a page", width: w, max_lines: 1, single: true, line_h: 22.0, on: .Some(fill), ghost: .Some(p.faint) }, false, { move say => msg(.Say(move say)) }) }
+            if b.page is .Some(_) {
+                let loading = b.shown is .Some(web) && web.loading
+                if loading { zlo.mission.pane.sign_button(s, mut v, "mc-web-stop", zlo.kit.glyphs.CLOSE, "Stop", fill, msg(.Do { what: zlo.mac.page.STOP })) }
+                else { zlo.mission.pane.sign_button(s, mut v, "mc-web-reload", zlo.kit.glyphs.REFRESH_CW, "Load it again", fill, msg(.Do { what: zlo.mac.page.RELOAD })) }
+            }
         }
     }
+}
+
+/// At rest the address reads as where the page is, not as text to edit.
+fn rests(s: zlo.State, mut v: ui.View<zlo.Msg>, url: str, w: f32, on: ui.Color, move press: zlo.Msg) {
+    let p = s.l.p
+    let (host, path) = zlo.mission.desk.links.parts(url)
+    let name = zlo.mission.optics.name(p)
+    v.stack("mc-web-rest", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("hit", "Address", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move press)
+        v.row("words", ui.Box { style: v.style(ui.Style { bg: .Some(on) }), w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            let wide = std.num.min<f32>(std.f32.ceil(v.measure_text(host, s.l.font(name))) + 0.5, w)
+            v.row("host", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", host, name) }
+            zlo.kit.line_fill(mut v, s.l, "path", path, zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.faint))
+        }
+        v.decorative()
+    }
+}
+
+/// Under the address, with a page open: back, on, its title, out of here, and gone.
+fn bar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let web = s.mission.desk.browser.shown ?? zlo.mac.page.Web {}
+    let on = zlo.mission.desk.parts.ground(s)
+    v.row("mc-web-bar", ui.Box { h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, 6.0) }) { mut v =>
+        way_on(s, mut v, "mc-web-back", zlo.kit.glyphs.ARROW_LEFT, "Back", web.back, zlo.mac.page.BACK)
+        way_on(s, mut v, "mc-web-on", zlo.kit.glyphs.ARROW_RIGHT, "Forward", web.forward, zlo.mac.page.FORWARD)
+        v.row("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(zlo.mission.desk.parts.GAP - 5.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", web.title, zlo.mission.optics.line(p).tint(p.muted)) }
+        zlo.mission.pane.sign_button(s, mut v, "mc-web-out", zlo.kit.glyphs.ARROW_UP_RIGHT, "Open in your own browser", on, msg(.Out))
+        zlo.mission.pane.sign_button(s, mut v, "mc-web-close", zlo.kit.glyphs.CLOSE, "Close the page", on, msg(.Close))
+    }
+}
+
+/// Back or on, faint and no button while there is nowhere to go.
+fn way_on(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, label: str, there: bool, what: u64) {
+    if there { zlo.mission.pane.sign_button(s, mut v, key, sign, label, zlo.mission.desk.parts.ground(s), msg(.Do { what })); return }
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", sign, 16.0, zlo.kit.tint(zlo.mission.desk.parts.ground(s), s.l.p.muted, 0.35)) }
+    v.describe(ui.DISABLED, label)
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
@@ -145,6 +262,15 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let links = links(s)
     let servers: Vec<zlo.mission.desk.servers.Server> = b.servers.clone() ?? []
     field(s, mut v)
+    if b.page is .Some(_) {
+        bar(s, mut v)
+        // macOS draws the page over this.
+        v.col("mc-web-page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("room", ui.Box { w: .Fill, h: .Fill })
+            v.describe(0, zlo.mac.page.NAME)
+        }
+        return
+    }
     zlo.mission.desk.parts.scroll(s, mut v, "mc-browser-scroll", zlo.mission.desk.parts.APART) { mut v =>
         if links.is_empty() && servers.is_empty() && b.recent.is_empty() {
             zlo.mission.desk.parts.note(s, mut v, "none", "Type an address above. Links your agents find, and what they serve on this computer, show up here.")

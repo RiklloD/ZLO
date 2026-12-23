@@ -1,0 +1,48 @@
+namespace zlo.host
+
+/// What only macOS has, answered by the `*_mac.m` files of this folder and with 0 by `mac_none.c` elsewhere.
+/// Main thread only. What takes time, or what the person decides, comes back as an event (`mac_event`).
+pub extern service Mac {
+    /// Which of the two permissions computer use needs are missing: `LACKS_ACCESS`, `LACKS_SCREEN`.
+    fn lacks() -> u64 = "zlo_mac_lacks";
+    /// Puts ZLO into the lists of those `which`, and opens System Settings at the first; `ALL_FILES` is the list
+    /// of apps with full disk access. 0 when it did not open.
+    fn allow(which: u64) -> u64 = "zlo_mac_allow";
+    /// The desktop shows through the window from here on, blurred.
+    fn see_through(host: u64) -> u64 = "zlo_mac_see_through";
+    fn event(mut out: [u8]) -> i64 = "zlo_mac_event";
+
+    /// Asks for a folder; `folder` with its path is the answer, and none when the person closes the panel.
+    fn folder_ask(host: u64, title: [u8]) -> u64 = "zlo_mac_folder_ask";
+    /// The bookmark that brings the leave for `path` back on the next launch, in base64.
+    fn folder_keep(path: [u8], mut out: [u8]) -> i64 = "zlo_mac_folder_keep";
+    /// Takes the leave of a bookmark up again: a handle, the path as it is now, and a fresh bookmark or nothing.
+    fn folder_open(mark: [u8], mut out: [u8]) -> i64 = "zlo_mac_folder_open";
+    fn folder_shut(handle: u64) -> u64 = "zlo_mac_folder_shut";
+    /// What the engine needs to have the same leave, in hexadecimal.
+    fn folder_pass(handle: u64, mut out: [u8]) -> i64 = "zlo_mac_folder_pass";
+
+    /// Both Command keys take a SnapShot, and `key` with `mods` as well (0 for none). 2: another app has them.
+    fn snap_watch(on: u64, key: u32, mods: u32) -> u64 = "zlo_mac_snap_watch";
+    /// Takes one of the window in front into `dir`; `snap` with a file that describes it is the answer.
+    fn snap_take(with_text: u64, dir: [u8]) -> u64 = "zlo_mac_snap_take";
+
+    fn page_open(host: u64, url: [u8]) -> u64 = "zlo_mac_page_open";
+    fn page_place(host: u64, x: f32, y: f32, w: f32, h: f32, shown: u64) -> u64 = "zlo_mac_page_place";
+    fn page_do(what: u64) -> u64 = "zlo_mac_page_do";
+    /// Its flags, address and title, a line each.
+    fn page_state(mut out: [u8]) -> i64 = "zlo_mac_page_state";
+}
+
+pub const LACKS_ACCESS: u64 = 1
+pub const LACKS_SCREEN: u64 = 2
+pub const ALL_FILES: u64 = 4
+
+/// Something macOS had to say: what happened, and what belongs to it.
+pub fn mac_event() -> Option<(str, str)> needs { Mac } {
+    let out: Vec<u8> = Vec.from_fn(16_384, { _ => 0u8 })
+    let n = Mac.event(mut out)
+    if n <= 0 { return .None }
+    let halves = std.text.split_once(std.text.from_utf8_lossy(out[0..n.to_u64()]), "\n") catch { std.NotFound { .. } => return .None }
+    .Some((halves.before.clone(), halves.after.clone()))
+}

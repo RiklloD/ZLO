@@ -27,6 +27,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "settings-updates" => updates(mut s)
         "appearance-select-open" => s.over.pop = .Some(zlo.pop.Pop { what: .General(.DarkTheme), at: ui.Rect { x: 1052.0, y: 476.0, w: 180.0, h: 28.0 }, placed: true, gap: 2.0, max_h: 208.0, list: true, w: 180.0 })
+        "appearance-translucent" => { s.prefs.translucent = true; s.l = s.look_now() }
         "appearance-large-type" => { s.prefs.ui_font_size = 20.0; s.l = s.look_now() }
         _ => {}
     }

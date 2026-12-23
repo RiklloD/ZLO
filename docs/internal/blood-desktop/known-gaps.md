@@ -9,8 +9,6 @@ What is missing or different and known to be, for the whole app. A feature's own
   [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
   panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
-- macOS (`blood/app-macos`): the whole app builds and paints the garden there; the full menu bar, the bundle and what
-  only macOS has are being built.
 
 ## Blood and its toolkit
 
@@ -40,7 +38,14 @@ What is missing or different and known to be, for the whole app. A feature's own
   methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
-- The window is never translucent.
+- **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
+  smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.
+- **Never pressed:** Allow, "Add folder…" and "Allow all my files…" (they open a panel or System Settings on the
+  person's screen), and both Shift keys for a SnapShot. What lies behind them is tested, up to macOS's own part.
+- A SnapShot taken with no thread open waits for the next one that opens.
+- **A page in the desk's Browser** was opened in a window nobody saw (`dev/host-check`), not yet in the running app:
+  `dev/window-page` does that once the screen is unlocked. It appears at once where the Rune app's fades in.
+- "Restart to apply" after a change to the folders shows only for an engine this app started.
 
 ## Deliberate differences from the Rune app
 

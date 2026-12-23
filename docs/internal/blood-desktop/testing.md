@@ -23,3 +23,8 @@ its own port and a scripted model (see `AGENTS.md`).
 
 No CI job builds the Blood app yet. That is a deliberate omission until the app replaces something; the gate
 is `./check.sh`.
+
+`dev/window-page` drives the bundled app through the accessibility interface: the desk's Browser opens a page, goes on
+and back, hides it under the command menu, closes it. `dev/garden-cost` measures the garden on the screen. Both wait
+for the same ten minutes, and neither sees a window while the screen is locked: on 2026-12-23 it was at every try, so what they
+show is still open.

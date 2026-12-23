@@ -93,6 +93,8 @@ pub enum Act {
     DropImage { id: ui.ImageId }
     /// Another launch of the app handed over to this one: answer it, and come to the front.
     Answer
+    /// What only macOS does (`zlo.mac`).
+    Mac(zlo.mac.Act)
     Quit
     /// The system asked the app to end: quit, and wait for the engine this app ran.
     Terminate
@@ -181,6 +183,7 @@ pub struct State {
     pub voice: zlo.voice.Part = zlo.voice.Part {}
     pub rich: zlo.rich.Part = zlo.rich.Part {}
     pub share: zlo.share.Part = zlo.share.Part {}
+    pub mac: zlo.mac.Part = zlo.mac.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -234,7 +237,7 @@ pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name
 
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
-    let l = s.prefs.look(s.system_dark, s.system_reduced)
+    let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true)
     zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
 }
 
@@ -289,6 +292,7 @@ pub enum Msg {
     Voice(zlo.voice.Msg)
     Rich(zlo.rich.Msg)
     Share(zlo.share.Msg)
+    Mac(zlo.mac.Msg)
     Quit
 }
 
@@ -323,6 +327,7 @@ pub enum Job {
     Engine(zlo.engine.Job)
     Voice(zlo.voice.Job)
     Share(zlo.share.Job)
+    Mac(zlo.mac.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -392,6 +397,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Voice(m) => zlo.voice.on(mut s, move m)
         .Rich(m) => zlo.rich.on(mut s, move m)
         .Share(m) => zlo.share.on(mut s, move m)
+        .Mac(m) => zlo.mac.on(mut s, move m)
         .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

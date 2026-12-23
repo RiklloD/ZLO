@@ -12,7 +12,7 @@ priv const ALL: [Page; 20] = [
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
 ]
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -85,6 +85,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
         s.window.saved = open
         if open.maximized { s.acts.push(.ToggleMaximise) }
     }
+    // A window is see-through from its first moment or not at all.
+    if scene.is_empty() && snap.is_empty() { s.mac.glass = .Some(std.os.macos() && s.prefs.translucent); s.mac.page.available = std.os.macos(); s.l = s.look_now() }
     if snap.is_empty() { let _ = s.follow_system(zlo.host.facts(0)) }
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
@@ -113,6 +115,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     s.places.engine = if facts.engine is .Some(e) { e.path.clone() } else { "" }
     s.engine.facts = move facts
     zlo.computers.started(mut s)
+    if std.os.macos() { zlo.mac.load(mut s, dir) }
     zlo.mission.start(mut s)
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
@@ -143,7 +146,7 @@ fn from_file(mut s: zlo.State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

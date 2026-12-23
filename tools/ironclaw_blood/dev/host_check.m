@@ -6,6 +6,10 @@
 #import <objc/runtime.h>
 #include "ui_abi.h"
 #include "window.h"
+#include "mac.h"
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <sys/socket.h>
 int32_t zlo_wake_pipe(int32_t ends[2]);
 void *blood_mac_nswindow(uint64_t host);
 
@@ -79,6 +83,129 @@ static void pick(NSString *title) {
 
 static void setting(NSString *does) {
   [NSUserDefaults.standardUserDefaults setVolatileDomain:@{ @"AppleActionOnDoubleClick" : does } forName:NSArgumentDomain];
+}
+
+// ---- what only macOS has ----
+
+static NSString *asked(int64_t n, const uint8_t *out) { return n > 0 ? [[NSString alloc] initWithBytes:out length:(NSUInteger)n encoding:NSUTF8StringEncoding] : @""; }
+
+// The next event called `name` within a few seconds; the others are dropped.
+static NSString *told(uint64_t host, NSString *name) {
+  uint8_t out[16384];
+  HostEvent ev[64];
+  for (int i = 0; i < 400; i++) {
+    blood_ui_poll(host, 10, ev, 64);
+    for (int64_t n; (n = zlo_mac_event(out, sizeof out)) > 0;) {
+      NSString *said = asked(n, out);
+      if ([said hasPrefix:[name stringByAppendingString:@"\n"]]) return [said substringFromIndex:name.length + 1];
+    }
+  }
+  return nil;
+}
+
+static void folders(void) {
+  uint8_t out[16384];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"zlo-host-check-%d", getpid()]];
+  [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  int64_t n = zlo_mac_folder_keep((const uint8_t *)dir.UTF8String, strlen(dir.UTF8String), out, sizeof out);
+  NSData *mark = [NSData dataWithBytes:out length:n > 0 ? (NSUInteger)n : 0];
+  CHECK("a folder leaves a bookmark", n > 0);
+  NSArray *got = [asked(zlo_mac_folder_open(mark.bytes, mark.length, out, sizeof out), out) componentsSeparatedByString:@"\n"];
+  CHECK("the bookmark opens the same folder, and is not stale", got.count == 3 && [[got[1] stringByResolvingSymlinksInPath] isEqual:dir.stringByResolvingSymlinksInPath] && ![got[2] length]);
+  uint64_t handle = got.count ? strtoull([got[0] UTF8String], NULL, 10) : 0;
+  NSString *hex = asked(zlo_mac_folder_pass(handle, out, sizeof out), out);
+  NSMutableData *raw = [NSMutableData new];
+  for (NSUInteger i = 0; i + 1 < hex.length; i += 2) { uint8_t b = (uint8_t)strtoul([hex substringWithRange:NSMakeRange(i, 2)].UTF8String, NULL, 16); [raw appendBytes:&b length:1]; }
+  NSURL *there = raw.length ? [NSURL URLByResolvingBookmarkData:raw options:0 relativeToURL:nil bookmarkDataIsStale:NULL error:nil] : nil;
+  CHECK("what the engine gets names it too", [there.path.stringByResolvingSymlinksInPath isEqual:dir.stringByResolvingSymlinksInPath]);
+  CHECK("it is shut once", zlo_mac_folder_shut(handle) == 1 && zlo_mac_folder_shut(handle) == 0 && zlo_mac_folder_pass(handle, out, sizeof out) == 0);
+  CHECK("rubbish opens nothing", zlo_mac_folder_open((const uint8_t *)"AAAA", 4, out, sizeof out) == 0);
+  [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+}
+
+// Answers every request with a page that says which one it is.
+static void *serve(void *arg) {
+  int on = (int)(intptr_t)arg;
+  for (;;) {
+    int to = accept(on, NULL, NULL);
+    if (to < 0) return NULL;
+    char ask[2048] = {0}, path[64] = {0}, body[256], out[512];
+    if (read(to, ask, sizeof ask - 1) > 0) sscanf(ask, "GET %63s", path);
+    snprintf(body, sizeof body, "<title>Page %s</title><a href='/two'>two</a>", path);
+    int n = snprintf(out, sizeof out, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(body), body);
+    write(to, out, (size_t)n);
+    close(to);
+  }
+}
+
+static NSArray<NSString *> *page_says(uint64_t host, NSString *title) {
+  uint8_t out[16384];
+  NSArray *now = @[];
+  for (int i = 0; i < 40; i++) {
+    if (!told(host, @"page")) break;
+    now = [asked(zlo_mac_page_state(out, sizeof out), out) componentsSeparatedByString:@"\n"];
+    if (now.count == 3 && [now[2] isEqual:title] && !([now[0] intValue] & PAGE_LOADING)) return now;
+  }
+  return now;
+}
+
+static void pages(uint64_t host, NSWindow *win) {
+  struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+  socklen_t len = sizeof at;
+  int on = socket(AF_INET, SOCK_STREAM, 0);
+  bind(on, (struct sockaddr *)&at, sizeof at);
+  listen(on, 8);
+  getsockname(on, (struct sockaddr *)&at, &len);
+  pthread_t t;
+  pthread_create(&t, NULL, serve, (void *)(intptr_t)on);
+  uint8_t out[1024];
+  NSString *root = [NSString stringWithFormat:@"http://127.0.0.1:%d", ntohs(at.sin_port)];
+  const char *file = "file:///etc/hosts";
+  CHECK("no page, no words", zlo_mac_page_state(out, sizeof out) == 0 && zlo_mac_page_do(PAGE_RELOAD) == 0);
+  CHECK("a file is no page", zlo_mac_page_open(host, (const uint8_t *)file, strlen(file)) == 0);
+  NSString *one = [root stringByAppendingString:@"/one"], *two = [root stringByAppendingString:@"/two"];
+  NSUInteger had = win.contentView.subviews.count;
+  CHECK("a page opens", zlo_mac_page_open(host, (const uint8_t *)one.UTF8String, strlen(one.UTF8String)) == 1 && win.contentView.subviews.count == had + 1);
+  NSArray *now = page_says(host, @"Page /one");
+  CHECK("and says its address and title", now.count == 3 && [now[1] isEqual:one] && [now[2] isEqual:@"Page /one"] && !([now[0] intValue] & PAGE_CAN_BACK));
+  zlo_mac_page_open(host, (const uint8_t *)two.UTF8String, strlen(two.UTF8String));
+  now = page_says(host, @"Page /two");
+  CHECK("the next one can go back", now.count == 3 && [now[2] isEqual:@"Page /two"] && ([now[0] intValue] & PAGE_CAN_BACK));
+  zlo_mac_page_do(PAGE_BACK);
+  now = page_says(host, @"Page /one");
+  CHECK("and does", now.count == 3 && [now[2] isEqual:@"Page /one"] && ([now[0] intValue] & PAGE_CAN_FORWARD));
+  NSView *view = win.contentView.subviews.lastObject;
+  CHECK("it is hidden until it has a place", view.hidden);
+  zlo_mac_page_place(host, 20, 100, 300, 400, 1);
+  NSRect r = [win.contentView convertRect:view.frame toView:nil];
+  CHECK("its place is counted from the top left", !view.hidden && r.origin.x == 20 && win.contentView.bounds.size.height - NSMaxY(r) == 100 && r.size.width == 300 && r.size.height == 400);
+  zlo_mac_page_place(host, 20, 100, 300, 400, 0);
+  CHECK("and goes out of sight", view.hidden);
+  CHECK("closed, it is gone", zlo_mac_page_do(PAGE_CLOSE) == 1 && zlo_mac_page_state(out, sizeof out) == 0 && win.contentView.subviews.count == had);
+  shutdown(on, SHUT_RDWR);
+  close(on);
+}
+
+static void mac(uint64_t host, NSWindow *win) {
+  uint8_t out[64];
+  while (zlo_mac_event(out, sizeof out) > 0) {}
+  zlo_mac_tell(@"first", @"a\nb");
+  zlo_mac_tell(@"long", [@"" stringByPaddingToLength:100 withString:@"x" startingAtIndex:0]);
+  zlo_mac_tell(@"last", nil);
+  CHECK("events come in order, whole", [asked(zlo_mac_event(out, sizeof out), out) isEqual:@"first\na\nb"]);
+  CHECK("one that does not fit is said to be lost, and the next is heard", [asked(zlo_mac_event(out, sizeof out), out) isEqual:@"lost\n"] && [asked(zlo_mac_event(out, sizeof out), out) isEqual:@"last\n"] && zlo_mac_event(out, sizeof out) == 0);
+  printf("       permissions missing here: %llu\n", zlo_mac_lacks());
+  CHECK("nothing missing, nothing asked", zlo_mac_lacks() <= 3 && zlo_mac_allow(0) == 0);
+  folders();
+  CHECK("SnapShots are watched for, and no more", zlo_mac_snap_watch(1, 0, 0) == 1 && zlo_mac_snap_watch(0, 0, 0) == 1);
+  uint64_t taken = zlo_mac_snap_watch(1, 's', 15);
+  CHECK("with a shortcut too", taken == 1 && zlo_mac_snap_watch(1, 'q', 15) == 2);
+  zlo_mac_snap_watch(0, 0, 0);
+  pages(host, win);
+  CHECK("the desktop shows through", zlo_mac_see_through(host) > 0 && !win.opaque);
+  bool solid = false;
+  for (NSView *v in win.contentView.subviews) if (!v.hidden && v.layer.opaque && v.layer.backgroundColor) solid = true;
+  CHECK("and nothing solid lies under the picture", !solid);
 }
 
 int main(void) {
@@ -166,6 +293,7 @@ int main(void) {
     uint64_t facts = zlo_window_facts(host);
     CHECK("the system tells its look and draws the frame", (facts & FACT_LOOK) && !(facts & FACT_FRAMED));
     CHECK("the red button closes and does not quit", [[win standardWindowButton:NSWindowCloseButton].target respondsToSelector:NSSelectorFromString(@"closeWindow:")] && !heard(host, 10, 0, -1));
+    mac(host, win);
     printf(bad ? "%d wrong\n" : "all as it should be\n", bad);
   }
   return bad != 0;

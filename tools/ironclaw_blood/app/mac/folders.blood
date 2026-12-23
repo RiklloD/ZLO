@@ -1,0 +1,231 @@
+/// Settings, Permissions, Folders on this Mac: folders ZLO may use, given one at a time in place of macOS's
+/// switches for a whole Desktop, Documents or Downloads.
+///
+/// The first time the engine (ZLO's child, so macOS charges it to ZLO) touches one of those, macOS asks once for
+/// all of it. A folder picked in macOS's own panel is free without that switch. ZLO keeps each pick as a
+/// security-scoped bookmark and opens it again at launch; macOS ties the leave to the process that holds it, so
+/// an engine this app starts is handed the folders on its standard input (`handoff`; `folder_grants.rs` in
+/// `ironclaw_cli` reads it).
+///
+/// macOS also ties a bookmark to the app that made it, so this app's list is a file of its own beside the Rune
+/// app's. A folder that does not open now (a drive not plugged in) stays in it and is tried at the next launch.
+/// Forgetting one drops the bookmark only: macOS may still let ZLO in, so the page never says "revoked".
+namespace zlo.mac.folders
+
+const FILE: str = "folder-access-blood.json"
+
+/// One folder as the file has it.
+@derive(std.Json, Eq)
+struct Saved { path: str, bookmark: str }
+
+pub struct Grant {
+    pub path: str
+    pub bookmark: str
+    /// The leave ZLO holds on it now; none while the folder does not open.
+    pub handle: Option<u64> = .None
+}
+
+pub struct Part {
+    pub all: Vec<Grant> = []
+    /// Counts the changes; `applied` is the count an engine started by this app got (`handoff`).
+    pub revision: u64 = 0
+    pub applied: Option<u64> = .None
+}
+
+pub enum Msg {
+    Add
+    Forget { path: str }
+    AllowAll
+    Restart
+    /// macOS would not open System Settings.
+    NoSettings
+}
+
+pub enum Act { Open, Ask, Keep { path: str }, Forget { path: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mac(.Folders(move m)) }
+
+// ── what covers what ─────────────────────────────────────────────────────
+
+/// Whether `outer` is `path` or holds it.
+fn holds(outer: str, path: str) -> bool { path == outer || path.starts_with(if outer.ends_with("/") { outer.clone() } else { "$outer/" }) }
+
+/// The engine started before the last change, so only a new start gives it the change. Nothing to restart when
+/// this app started none.
+pub fn pending(p: Part) -> bool { if p.applied is .Some(n) { n != p.revision } else { false } }
+
+/// The text an engine reads its folders from, one hexadecimal bookmark a line; none without any.
+priv fn framed(lines: [str]) -> Option<str> {
+    if lines.is_empty() { return .None }
+    let out = "zlo-folder-grants 1 ${lines.len()}\n"
+    for l in lines { out.push("$l\n") }
+    out.push("end\n")
+    .Some(out)
+}
+
+/// `~/Documents/site`, not the whole path.
+fn shown(path: str, home: str) -> str { if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() } }
+
+// ── the list ─────────────────────────────────────────────────────────────
+
+pub fn load(dir: str) -> Vec<Grant> needs { std.sys.Fs } {
+    let all = std.json.decode<Vec<Saved>>(std.sys.Fs.read_text(std.path.join(dir, FILE)) ?? "[]") ?? []
+    [Grant { path: g.path.clone(), bookmark: g.bookmark.clone() } for g in all]
+}
+
+/// Writes the list at once: a change is a press of a button, and what cannot be kept is not taken.
+fn save(s: zlo.State, all: Vec<Grant>) -> Option<str> needs { std.sys.Fs } {
+    if s.prefs_path.is_empty() { return .Some("ZLO has no settings folder to save the list in") }
+    let list = [Saved { path: g.path.clone(), bookmark: g.bookmark.clone() } for g in all]
+    let done = try std.sys.Fs.write_atomic(std.path.join(std.path.parent(s.prefs_path) ?? "", FILE), std.bytes.of_str(std.json.encode_pretty(list)))
+    if done is .Err(e) { .Some("The folder list could not be saved: ${e.kind.message()}") } else { .None }
+}
+
+/// One spelling for a folder, links resolved.
+fn normal(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+struct Opened { handle: u64, path: str, fresh: str }
+
+fn open(bookmark: str) -> Option<Opened> needs { zlo.host.Mac } {
+    let out: Vec<u8> = Vec.from_fn(16_384, { _ => 0u8 })
+    let n = zlo.host.Mac.folder_open(std.bytes.of_str(bookmark), mut out)
+    if n <= 0 { return .None }
+    read_opened(std.text.from_utf8_lossy(out[0..n.to_u64()]))
+}
+
+/// The handle, the path and a fresh bookmark (or nothing), a line each.
+fn read_opened(said: str) -> Option<Opened> {
+    let first = std.text.find(said, "\n") ?? return .None
+    let last = std.text.rfind(said, "\n") ?? return .None
+    if last <= first { return .None }
+    let handle = std.num.parse_u64(said[..first]) ?? return .None
+    .Some(Opened { handle, path: said[first + 1..last].clone(), fresh: said[last + 1..].clone() })
+}
+
+fn shut(g: Grant) needs { zlo.host.Mac } { if g.handle is .Some(h) { let _ = zlo.host.Mac.folder_shut(h) } }
+
+/// Opens every folder of the list that is not open yet.
+fn open_all(mut s: zlo.State) needs { zlo.host.Mac, std.sys.Fs } {
+    let renewed = false
+    for g in mut s.mac.folders.all {
+        if g.handle is .Some(_) { continue }
+        if open(g.bookmark) is .Some(o) {
+            g.path = normal(o.path)
+            g.handle = .Some(o.handle)
+            if !o.fresh.is_empty() { g.bookmark = o.fresh.clone(); renewed = true }
+        }
+    }
+    // The old bookmarks still work: nobody needs to hear when this fails.
+    if renewed { let _ = save(s, s.mac.folders.all) }
+}
+
+/// Takes in a folder the person just picked. True when it is new, false when one of the list holds it already.
+fn add(mut s: zlo.State, picked: str) -> Result<bool, str> needs { zlo.host.Mac, std.sys.Fs } {
+    let path = normal(picked)
+    // One that did not open is picked again here: it covers nothing, and is replaced below.
+    if s.mac.folders.all.any({ g => g.handle is .Some(_) && holds(g.path, path) }) { return .Ok(false) }
+    // macOS gave the leave just now; a bookmark made while it lasts carries it to later launches.
+    let out: Vec<u8> = Vec.from_fn(16_384, { _ => 0u8 })
+    let n = zlo.host.Mac.folder_keep(std.bytes.of_str(path), mut out)
+    if n <= 0 { return .Err("macOS would not remember this folder") }
+    let bookmark = std.text.from_utf8_lossy(out[0..n.to_u64()])
+    let .Some(o) = open(bookmark) else { return .Err("macOS would not open this folder") }
+    let at = normal(o.path)
+    let new = Grant { path: at.clone(), bookmark, handle: .Some(o.handle) }
+    // A folder that holds older ones takes their place.
+    let kept = [g.clone() for g in s.mac.folders.all if !holds(at, g.path)]
+    kept.push(new.clone())
+    if save(s, kept) is .Some(why) { shut(new); return .Err(why) }
+    for g in s.mac.folders.all { if holds(at, g.path) { shut(g) } }
+    s.mac.folders.all = move kept
+    s.mac.folders.revision += 1
+    .Ok(true)
+}
+
+fn forget(mut s: zlo.State, path: str) -> Result<bool, str> needs { zlo.host.Mac, std.sys.Fs } {
+    let .Some(i) = s.mac.folders.all.find_index({ g => g.path == path }) else { return .Ok(false) }
+    let rest = [g.clone() for g in s.mac.folders.all if g.path != path]
+    if save(s, rest) is .Some(why) { return .Err(why) }
+    shut(s.mac.folders.all[i])
+    s.mac.folders.all = move rest
+    s.mac.folders.revision += 1
+    .Ok(true)
+}
+
+/// For whoever starts the engine, on the window's thread: what goes to its standard input, which gives it the
+/// folders. They are capabilities: never write them to a log. This app starts no engine yet; `blood/app-welcome`
+/// does, and makes this public there.
+priv fn handoff(mut s: zlo.State) -> Option<str> needs { zlo.host.Mac, std.sys.Fs } {
+    open_all(mut s)
+    s.mac.folders.applied = .Some(s.mac.folders.revision)
+    let lines: Vec<str> = []
+    let out: Vec<u8> = Vec.from_fn(16_384, { _ => 0u8 })
+    for g in s.mac.folders.all {
+        let .Some(h) = g.handle else { continue }
+        let n = zlo.host.Mac.folder_pass(h, mut out)
+        if n > 0 { lines.push(std.text.from_utf8_lossy(out[0..n.to_u64()])) }
+    }
+    framed(lines)
+}
+
+// ── what happens ─────────────────────────────────────────────────────────
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Add => s.acts.push(.Mac(.Folders(.Ask)))
+        .Forget { path } => s.acts.push(.Mac(.Folders(.Forget { path })))
+        .AllowAll => s.acts.push(.Mac(.Allow { which: zlo.host.ALL_FILES }))
+        // Whoever starts the engine restarts it (`handoff`); this app has not started the one in use.
+        .Restart => s.general.error = "This app did not start the backend, so restart it yourself to apply."
+        .NoSettings => s.general.error = "Could not open System Settings."
+    }
+}
+
+pub fn act(mut s: zlo.State, host: u64, move a: Act) needs { zlo.host.Mac, std.sys.Fs } {
+    match move a {
+        .Open => open_all(mut s)
+        .Ask => { let _ = zlo.host.Mac.folder_ask(host, std.bytes.of_str("Give ZLO this folder")) }
+        .Keep { path } => match add(mut s, path) {
+            .Ok(new) => { s.general.error = ""; s.general.notice = if new { "Folder added." } else { "A folder you added already holds that one." } }
+            .Err(why) => s.general.error = why.clone()
+        }
+        .Forget { path } => match forget(mut s, path) {
+            .Ok(true) => { s.general.error = ""; s.general.notice = "ZLO forgot ${shown(path, s.here.home)}. To block it entirely, check Files and Folders in System Settings." }
+            .Ok(false) => {}
+            .Err(why) => s.general.error = why.clone()
+        }
+    }
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+fn press(label: str, look: zlo.pages.Btn, disabled: bool = false) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look, small: true, disabled } }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    zlo.pages.group(mut v, l, zlo.client.os_words.mac_or("Folders on this Mac", "Folders on this computer"), "What ZLO may read and change in folders macOS protects.")
+    zlo.pages.rows(mut v, l, "folders") { mut v =>
+        for i in 0..s.mac.folders.all.len() {
+            let g = s.mac.folders.all[i]
+            let note = if g.handle is .Some(_) { "" } else { "Not available now (a drive not plugged in?). Tried again next start." }
+            zlo.pages.setting(mut v, l, shown(g.path, s.here.home), note) { mut v => zlo.pages.button(mut v, l, "folder-forget-$i", press("Forget", .Outline), msg(.Forget { path: g.path.clone() })) }
+            zlo.pages.rule(mut v, l, "rf$i")
+        }
+        if pending(s.mac.folders) {
+            zlo.pages.setting(mut v, l, "Restart to apply", "ZLO's backend started before this change, so its agents do not have it yet. Restart it now (threads running now stop), or it applies the next time ZLO starts.") { mut v =>
+                zlo.pages.button(mut v, l, "folder-restart", press("Restart ZLO's backend", .Outline, !zlo.share.readiness.here(s)), msg(.Restart))
+            }
+            zlo.pages.rule(mut v, l, "r1")
+        }
+        zlo.pages.setting(mut v, l, "Add a folder", "Pick one folder in Desktop, Documents, Downloads, iCloud Drive or a drive. ZLO and its agents can use only that folder, so you can turn down macOS's whole-folder prompt.") { mut v =>
+            zlo.pages.button(mut v, l, "folder-add", press("Add folder…", .Primary), msg(.Add))
+        }
+        // The other way: everything. Only macOS can switch that on, where ZLO is one switch.
+        if std.os.macos() {
+            zlo.pages.rule(mut v, l, "r2")
+            zlo.pages.setting(mut v, l, "Or allow everything", "Opens System Settings → Full Disk Access: turn on ZLO there and it and its agents can use all your files, no folder by folder.") { mut v =>
+                zlo.pages.button(mut v, l, "folder-allow-all", press("Allow all my files…", .Outline), msg(.AllowAll))
+            }
+        }
+    }
+}

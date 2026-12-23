@@ -70,10 +70,11 @@ pub fn kind_icon(kind: zlo.client.mentions.MentionKind) -> str {
 
 // ── in and out of the composer ───────────────────────────────────────────
 
-/// Stages `fresh` and puts a chip for each at the caret, each followed by a space.
-pub fn place(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, fresh: Vec<zlo.client.attachments.StagedFile>) {
+/// Stages `fresh` and puts a chip for each at the caret, each followed by a space. `named` is what the chip says
+/// in place of the file's name.
+pub fn place(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, fresh: Vec<zlo.client.attachments.StagedFile>, named: str = "") {
     for f in fresh { files.push(f.clone()) }
-    for f in fresh { if !is_companion(f, files) { edit.insert_pill(f.filename, f.key, icon_of(f.key, files)) } }
+    for f in fresh { if !is_companion(f, files) { edit.insert_pill(if named.is_empty() { f.filename } else { named }, f.key, icon_of(f.key, files)) } }
 }
 
 /// Drops the staged files whose chip is gone (a picture's text half goes with it).
