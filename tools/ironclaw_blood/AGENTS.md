@@ -170,7 +170,8 @@ On macOS both work without a window: `dev/snap` compares at two pixels a point w
 `~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
 `dev/mac-backend start N`, inside `dev/apart`: a macOS sandbox in which no wrong click opens an app, asks a question,
 hears the microphone, reaches Tailscale or touches the person's own ZLO. Try new things in it. `dev/engine-check` proves
-the engine's keeper with the bundle, `dev/host-check` the window code, `dev/window-check` opens the real window, and only
+the engine's keeper with the bundle, `dev/host-check` the window code, `dev/bundle-check` the
+finished bundle and its installer, `dev/takeover-check` that tokens and folders outlive an update, `dev/window-check` opens the real window, and only
 when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's

@@ -11,7 +11,7 @@
 | Frosted panes, soft ends of lists, words on a soft ground | yes | yes | not tried | yes |
 | Notifications, file dialogs, browser, terminal | yes, over D-Bus and the desktop's own programs | same | not tried | file dialogs, browser and terminal with stand-ins; notifications never shown |
 | Voice | not offered, as in the Rune app (`--voice` shows the controls for development) | same | same | built and checked around the microphone; nobody has spoken to it |
-| Installer | `install-linux.sh` | same | not tried | `bundle-macos.sh` |
+| Installer | `install-linux.sh` | same | not tried | `bundle.sh`, `install_app.sh` |
 
 Windows: Blood has a Windows host for its `ui`, but ZLO's desktop app has no Windows version, and none is
 planned here.

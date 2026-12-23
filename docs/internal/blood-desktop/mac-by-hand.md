@@ -8,8 +8,9 @@ cd ~/.cache/zlo-blood-mac/repo/tools/ironclaw_blood
 dev/by-hand
 ```
 
-This opens "ZLO Blood" with data and an engine of its own. Your ZLO may stay open: nothing of it is read or changed, and
-macOS keeps its answers for the two apps apart. Your agents are not signed in there, so Nova cannot answer. In setup, press
+This opens a second ZLO with data and an engine of its own. Your ZLO may stay open: nothing of its data is read or changed. To
+macOS the two are one app, so what you allowed ZLO holds here as well, and what you answer here holds for your ZLO. A question
+you were asked before does not come again. Your agents are not signed in there, so Nova cannot answer. In setup, press
 the ✕: "Turn on" and "Connect" there would be real, for your own Tailscale and your other computers.
 
 | | Do | Should happen |
@@ -17,7 +18,7 @@ the ✕: "Turn on" and "Connect" there would be real, for your own Tailscale and
 | 1 | Look, then move the pointer, scroll and pinch over the garden | The window fills the screen without the Dock and the menu bar. The garden moves without a hitch; wider goes to the planet, narrower comes back. Names are easy to read wherever they stand, on a soft dark ground without an edge |
 | 2 | Drag the window by its title bar; double-click the bar; the green button, and again | It follows, grows, goes to full screen and back. The three lights stay in line with the sidebar button |
 | 3 | The red button; then its icon in the Dock; then ⌘Q | The window goes and comes back as it was. ⌘Q ends it within a second. Open it again with `dev/by-hand`: it stands where it was |
-| 4 | Settings, Voice, **Allow** | Two questions, one after the other, in the name of ZLO Blood. The microphone's dot in the menu bar does not come on |
+| 4 | Settings, Voice, **Allow** | Two questions, one after the other, in the name of ZLO, or none if ZLO may already. The microphone's dot in the menu bar does not come on |
 | 5 | Back in the garden press `/`, then the mic, and speak; press it again | Words within a second, the newest underlined. The second press keeps them and the orange dot goes out at once. Then hold the **right ⌥** and speak: the same, until you let go |
 | 6 | Press `L`, open "Look at site" | The garden shines through the pane, blurred and dark, and goes on moving behind it |
 | 7 | **Open full thread**, scroll it; drag a file from Finder over it and let go; then the paper clip | The words thin out at the ends, without a hard edge. The conversation takes a tint while the file is over it, and the file is in the draft. The clip opens macOS's file dialog **in front of** the window, ready for the keyboard |
@@ -37,7 +38,7 @@ It opens three windows one after the other and writes `build/by-hand.txt`: wheth
 rests, what the garden costs (expected: 60 paintings a second, about 4 ms of the graphics chip each, next to nothing at rest), and
 the page in the window.
 
-When you are done, ⌘Q and `dev/by-hand --remove`: the data goes, and so do the answers you gave macOS for ZLO Blood.
+When you are done, ⌘Q and `dev/by-hand --remove`: the data goes. The answers you gave macOS stay: they are ZLO's.
 
 Only with an agent signed in, so later and in the real app: talk mode by loudspeaker (the reply must not interrupt itself, a
 word of yours must) and with Bluetooth headphones; the wake word for ten minutes; a notification, a press on it and its
