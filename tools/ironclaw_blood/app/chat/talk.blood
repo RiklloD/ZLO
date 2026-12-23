@@ -191,6 +191,7 @@ priv fn reread(mut read: Map<str, zlo.chat.reply.Parsed>, key: str, text: str, s
     // Half a reply is no place to look for files.
     let live = streaming || upto < text.len()
     let parts = zlo.chat.reply.read(text[..upto].clone(), live, mut known)
+    if read.get_view(key) is .Some(p) { zlo.chat.reply.hold(mut parts, p.parts, live) }
     read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, live, parts })
 }
 

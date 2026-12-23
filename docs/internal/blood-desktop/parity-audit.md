@@ -89,7 +89,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] C1 Markup flashes while a reply streams (half-written bold, code, links, tables). R chat/visual.rs:258, rune-kit markdown/stream.rs. B chat/reply.blood:49, kit/document.blood:205.
 - [x] C2 Letters typed with no field focused in the whole conversation go to the composer, never to the garden ("e" settles the project!). R workspace/keys.rs:245. B mission/input.blood:121-170, mission/sheet.blood:273-278, chat/transcript.blood:75.
 - [x] C3 One unreadable statement turns a whole flowchart into source; nested brackets. R rune-mermaid flowchart.rs:66-73, lex.rs:64,276. B rich/graph.blood:324, pkg/mermaid.
-- [ ] C4 A flowchart with a `subgraph` disappears while it streams. R rune-mermaid lib.rs:92-94, fence.rs:2-8. B rich/rich.blood:96,127.
+- [x] C4 A flowchart with a `subgraph` disappears while it streams. R rune-mermaid lib.rs:92-94, fence.rs:2-8. B rich/rich.blood:96,127.
 - [x] C5 State diagrams draw a composite twice. R rune-mermaid state/composite.rs:25. B rich/graph.blood:404,536.
 - [x] C6 The `/` and `@` menu: the picked row scrolls into view, hovering picks. R chat/menu.rs:210,519. B compose/menu.blood:103-106,300.
 - [x] C7 A send that gets no answer: one line, the right computer's name, cleared when it is back. R chat.rs:1162,1187. B compose/send.blood:194,261, compose/card.blood:41, chat/chat.blood:226.
@@ -117,7 +117,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C29 Number answers: `+3`, `007`, `.5`, `5.`. R chat/question_form.rs:81. B chat/questions.blood:61-63.
 - [x] C30 "Jump to latest" is hidden while room is kept under the prompt. R chat/view.rs:180. B chat/pins.blood:35.
 - [x] C31 Mind map nodes with `:::class`. R rune-mermaid mindmap.rs:82. B rich/plots.blood:79.
-- [ ] C32 A chart or diagram inside a block quote stays code; a diagram still arriving is laid out anew with every line (known-gaps).
+- [x] C32 A chart or diagram inside a block quote stays code; a diagram still arriving is laid out anew with every line (known-gaps). (What is left of the second half is in known-gaps.)
 
 ## K: from known-gaps.md, to be closed as far as the toolkit lets us
 

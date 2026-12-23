@@ -73,6 +73,8 @@ pub struct Figure {
     /// Where its things stand, and its lines between two of them: what the pointer lights.
     pub nodes: Vec<ui.Rect> = []
     pub traces: Vec<Trace> = []
+    /// Its text is still arriving, or was when it was first drawn: what it holds moves from place to place.
+    pub grows: bool = false
 }
 
 /// The line from thing `from` to thing `to`: which strokes and triangles it is made of, and the chip
@@ -225,6 +227,112 @@ pub fn Figure.shift(mut f: Figure, dx: f32, dy: f32) {
 
 fn moved(p: Pt, dx: f32, dy: f32) -> Pt { Pt { x: p.x + dx, y: p.y + dy } }
 
+// --- growing ---
+
+/// Past this many things a diagram that grows stands in its new place at once.
+const GLIDES: u64 = 80
+
+/// `f` as it stands right now, while anything of it is on its way: each thing glides from where it was
+/// to its new place, with the lines that hang on it, and new ones fade in one after the other.
+fn gliding(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Figure, on: ui.Color) -> Option<Figure> {
+    let n = f.nodes.len()
+    if s.l.reduced || n == 0 || n > GLIDES { return .None }
+    let token = s.l.slide()
+    let come = v.spring("come", n.to_f32(), token)
+    let there = come >= n.to_f32()
+    let late: Vec<Pt> = []
+    for i in 0..n {
+        let r = f.nodes[i]
+        let at = Pt { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }
+        let d = Pt { x: v.spring("x$i", at.x, token) - at.x, y: v.spring("y$i", at.y, token) - at.y }
+        if d.x.abs() > 0.05 || d.y.abs() > 0.05 { there = false }
+        late.push(d)
+    }
+    if there { .None } else { .Some(f.under_way(late, come, s.l.p, on)) }
+}
+
+/// `f` with thing `i` still `late[i]` from its place, and the first `come` things there: the one after
+/// them shows by the part that is left.
+fn Figure.under_way(f: Figure, late: [Pt], come: f32, p: zlo.kit.Palette, on: ui.Color) -> Figure {
+    let out = f.clone()
+    // What stands in a thing shows with it, and a line with the later of its two ends.
+    let plates: Vec<f32> = [f.shown(come, Pt { x: b.x, y: b.y }, Pt { x: b.x + b.w, y: b.y + b.h }) for b in f.plates]
+    let tris: Vec<f32> = [f.shown(come, t.a, t.b) for t in f.tris]
+    let strokes: Vec<f32> = [f.shown(come, first(l.shape), first(l.shape)) for l in f.strokes]
+    for t in f.traces {
+        let part = std.num.min<f32>(f.part(come, t.from), f.part(come, t.to))
+        for i in t.strokes.0..t.strokes.1 { strokes[i] = part }
+        for i in t.tris.0..t.tris.1 { tris[i] = part }
+        if t.chip is .Some(c) { plates[c] = part }
+    }
+    for i in 0..f.plates.len() {
+        let b = f.plates[i]
+        let (a, z) = (f.drift(late, Pt { x: b.x, y: b.y }), f.drift(late, Pt { x: b.x + b.w, y: b.y + b.h }))
+        out.plates[i] = Plate { x: b.x + a.x, y: b.y + a.y, w: std.num.max<f32>(b.w + z.x - a.x, 0.0), h: std.num.max<f32>(b.h + z.y - a.y, 0.0), fill: veiled(b.fill, plates[i], p, on), edge: veiled(b.edge, plates[i], p, on), ..b }
+    }
+    for i in 0..f.tris.len() {
+        let t = f.tris[i]
+        out.tris[i] = Tri { a: f.now(late, t.a), b: f.now(late, t.b), c: f.now(late, t.c), ink: veiled(t.ink, tris[i], p, on), ..t }
+    }
+    for i in 0..f.strokes.len() {
+        let l = f.strokes[i]
+        let shape: Shape = match l.shape {
+            .Line { a, b } => .Line { a: f.now(late, a), b: f.now(late, b) }
+            .Bend { a, c, b } => .Bend { a: f.now(late, a), c: f.now(late, c), b: f.now(late, b) }
+            .Arc { mid, r, from, to } => .Arc { mid: f.now(late, mid), r, from, to }
+        }
+        out.strokes[i] = Stroke { shape, ink: veiled(l.ink, strokes[i], p, on), ..l }
+    }
+    for i in 0..f.words.len() {
+        let mid = Pt { x: f.words[i].x + f.words[i].w * 0.5, y: f.words[i].y + f.words[i].h * 0.5 }
+        let d = f.drift(late, mid)
+        let part = f.shown(come, mid, mid)
+        for t in f.traces { if t.chip is .Some(c) { let b = f.plates[c]; if holds(ui.Rect.new(b.x, b.y, b.w, b.h), mid) { part = plates[c] } } }
+        out.words[i].x += d.x
+        out.words[i].y += d.y
+        out.words[i].ink = veiled(f.words[i].ink, part, p, on)
+    }
+    out
+}
+
+fn first(l: Shape) -> Pt { match l { .Line { a, .. } | .Bend { a, .. } => a, .Arc { mid, .. } => mid } }
+
+/// How much of thing `i` shows.
+fn Figure.part(f: Figure, come: f32, i: u64) -> f32 { if i < f.nodes.len() { std.num.clamp<f32>(come - i.to_f32(), 0.0, 1.0) } else { 1.0 } }
+
+/// How much shows of what reaches from `a` to `b`: as much as of the thing it stands in.
+fn Figure.shown(f: Figure, come: f32, a: Pt, b: Pt) -> f32 {
+    for i in 0..f.nodes.len() {
+        let r = f.nodes[i]
+        let wide = ui.Rect.new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
+        if holds(wide, a) && holds(wide, b) { return f.part(come, i) }
+    }
+    1.0
+}
+
+/// Where the point that ends up at `q` is now.
+fn Figure.now(f: Figure, late: [Pt], q: Pt) -> Pt { let d = f.drift(late, q); Pt { x: q.x + d.x, y: q.y + d.y } }
+
+/// How far `q` still is from its place: as far as the thing it stands in, and between things mostly as
+/// far as the nearest, so a line stays on both its ends.
+fn Figure.drift(f: Figure, late: [Pt], q: Pt) -> Pt {
+    let (x, y, all): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..f.nodes.len() {
+        let r = f.nodes[i]
+        let dx = std.num.max<f32>(std.num.max<f32>(r.x - q.x, q.x - r.right()), 0.0)
+        let dy = std.num.max<f32>(std.num.max<f32>(r.y - q.y, q.y - r.bottom()), 0.0)
+        let far = dx * dx + dy * dy
+        if far <= 1.0 { return late[i] }
+        let pull = 1.0 / (far * far)
+        x += late[i].x * pull
+        y += late[i].y * pull
+        all += pull
+    }
+    if all > 0.0 { Pt { x: x / all, y: y / all } } else { Pt { x: 0.0, y: 0.0 } }
+}
+
+fn veiled(ink: Ink, part: f32, p: zlo.kit.Palette, on: ui.Color) -> Ink { if part >= 1.0 || ink is .Clear { ink } else { .Own { ink: zlo.kit.tint(on, inked(p, ink, on), part) } } }
+
 // --- under the pointer ---
 
 /// How far beside a line the pointer still lights it.
@@ -335,84 +443,89 @@ fn drawn(mut c: ui.canvas.Ctx, l: Stroke, k: f32, left: f32, ink: ui.Color, more
 /// Paints `f` at `k` of its size, in a box of its own: at most `room` wide, with the middle shown of one
 /// that is wider.
 pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32, on: ui.Color, room: f32 = 100000.0, to: zlo.rich.Wheel = .Box) {
-    let p = s.l.p
     let (w, h) = (std.num.min<f32>(f.w * k, room), f.h * k)
     let left = std.f32.round((f.w * k - w) * 0.5)
     let id = v.scope_id().child(key)
     let here: Option<u64> = if s.rich.over is .Some(o) && o.id == id { .Some(o.ix) } else { .None }
-    let light = zlo.kit.tint(on, p.text, 0.9)
     v.stack(key, ui.Box { style: v.style(ui.Style { clip_children: left > 0.0 }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
-        v.col("plates", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            let chips: Vec<u64> = []
-            for i in 0..f.traces.len() { if f.lit(i, here) { if f.traces[i].chip is .Some(c) { chips.push(c) } } }
-            for i in 0..f.plates.len() {
-                let b = f.plates[i]
-                let r = ui.Rect.new(b.x * k - left, b.y * k, b.w * k, b.h * k)
-                // The label of a lit line: its chip outlined and a shade brighter.
-                if !chips.is_empty() && chips.contains(i) {
-                    let _ = v.paint_rect(ui.PaintRect { at: r, fill: light, radius: b.radius * k })
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + 1.0, r.y + 1.0, std.num.max<f32>(r.w - 2.0, 0.0), std.num.max<f32>(r.h - 2.0, 0.0)), fill: zlo.kit.tint(inked(p, b.fill, on), light, 0.14), radius: std.num.max<f32>(b.radius * k - 1.0, 0.0) })
-                    continue
-                }
-                // A rule lies on whole points: between two it would be twice as wide and half as clear.
-                if b.edge is .Clear && b.w <= 1.5 && b.h > 1.5 { r = ui.Rect.new(std.f32.round(r.x), r.y, 1.0, r.h) }
-                if b.edge is .Clear && b.h <= 1.5 && b.w > 1.5 { r = ui.Rect.new(r.x, std.f32.round(r.y), r.w, 1.0) }
-                // An edge is the plate under a slightly smaller one.
-                if !(b.edge is .Clear) {
-                    let _ = v.paint_rect(ui.PaintRect { at: r, fill: inked(p, b.edge, on), radius: b.radius * k })
-                    let e = b.edge_w
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + e, r.y + e, std.num.max<f32>(r.w - 2.0 * e, 0.0), std.num.max<f32>(r.h - 2.0 * e, 0.0)), fill: if b.fill is .Clear { on } else { inked(p, b.fill, on) }, radius: std.num.max<f32>(b.radius * k - e, 0.0) })
-                } else { let _ = v.paint_rect(ui.PaintRect { at: r, fill: inked(p, b.fill, on), radius: b.radius * k }) }
+        let way: Option<Figure> = if f.grows { gliding(s, mut v, f, on) } else { .None }
+        if way is .Some(g) { layers(s, mut v, id, g, k, on, w, h, left, here, to) } else { layers(s, mut v, id, f, k, on, w, h, left, here, to) }
+    }
+}
+
+priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, f: Figure, k: f32, on: ui.Color, w: f32, h: f32, left: f32, here: Option<u64>, to: zlo.rich.Wheel) {
+    let p = s.l.p
+    let light = zlo.kit.tint(on, p.text, 0.9)
+    v.col("plates", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let chips: Vec<u64> = []
+        for i in 0..f.traces.len() { if f.lit(i, here) { if f.traces[i].chip is .Some(c) { chips.push(c) } } }
+        for i in 0..f.plates.len() {
+            let b = f.plates[i]
+            let r = ui.Rect.new(b.x * k - left, b.y * k, b.w * k, b.h * k)
+            // The label of a lit line: its chip outlined and a shade brighter.
+            if !chips.is_empty() && chips.contains(i) {
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: light, radius: b.radius * k })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + 1.0, r.y + 1.0, std.num.max<f32>(r.w - 2.0, 0.0), std.num.max<f32>(r.h - 2.0, 0.0)), fill: zlo.kit.tint(inked(p, b.fill, on), light, 0.14), radius: std.num.max<f32>(b.radius * k - 1.0, 0.0) })
+                continue
             }
+            // A rule lies on whole points: between two it would be twice as wide and half as clear.
+            if b.edge is .Clear && b.w <= 1.5 && b.h > 1.5 { r = ui.Rect.new(std.f32.round(r.x), r.y, 1.0, r.h) }
+            if b.edge is .Clear && b.h <= 1.5 && b.w > 1.5 { r = ui.Rect.new(r.x, std.f32.round(r.y), r.w, 1.0) }
+            // An edge is the plate under a slightly smaller one.
+            if !(b.edge is .Clear) {
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: inked(p, b.edge, on), radius: b.radius * k })
+                let e = b.edge_w
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + e, r.y + e, std.num.max<f32>(r.w - 2.0 * e, 0.0), std.num.max<f32>(r.h - 2.0 * e, 0.0)), fill: if b.fill is .Clear { on } else { inked(p, b.fill, on) }, radius: std.num.max<f32>(b.radius * k - e, 0.0) })
+            } else { let _ = v.paint_rect(ui.PaintRect { at: r, fill: inked(p, b.fill, on), radius: b.radius * k }) }
+        }
+    }
+    v.decorative()
+    let from: u64 = 0
+    while from < f.tris.len() {
+        let to = std.num.min<u64>(from + TRIS, f.tris.len())
+        v.canvas_static("t$from", ui.Size { w, h }) { mut c => for i in from..to { let t = f.tris[i]; c.tri_solid(sized(t.a, k, left), sized(t.b, k, left), sized(t.c, k, left), inked(p, t.ink, on), t.inner) } }
+        v.decorative()
+        from = to
+    }
+    from = 0
+    while from < f.strokes.len() {
+        let to = std.num.min<u64>(from + LINES, f.strokes.len())
+        v.canvas_static("l$from", ui.Size { w, h }) { mut c => for i in from..to { drawn(mut c, f.strokes[i], k, left, inked(p, f.strokes[i].ink, on), 0.0) } }
+        v.decorative()
+        from = to
+    }
+    for i in 0..f.traces.len() {
+        if !f.lit(i, here) { continue }
+        let t = f.traces[i]
+        v.canvas_static("lit$i", ui.Size { w, h }) { mut c =>
+            for j in t.tris.0..t.tris.1 { let x = f.tris[j]; if x.ink is .Line || x.ink is .Drawn { .. } { c.tri_solid(sized(x.a, k, left), sized(x.b, k, left), sized(x.c, k, left), light, x.inner) } }
+            for j in t.strokes.0..t.strokes.1 { drawn(mut c, f.strokes[j], k, left, light, 0.5) }
         }
         v.decorative()
-        let from: u64 = 0
-        while from < f.tris.len() {
-            let to = std.num.min<u64>(from + TRIS, f.tris.len())
-            v.canvas_static("t$from", ui.Size { w, h }) { mut c => for i in from..to { let t = f.tris[i]; c.tri_solid(sized(t.a, k, left), sized(t.b, k, left), sized(t.c, k, left), inked(p, t.ink, on), t.inner) } }
-            v.decorative()
-            from = to
+    }
+    v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..f.words.len() {
+            let t = f.words[i]
+            let face = if t.mono { zlo.kit.MONO } else if t.bold { zlo.kit.SANS_SEMIBOLD } else { zlo.kit.SANS }
+            // A little room on both sides: the layout knows widths to about a point.
+            let spare: f32 = 6.0
+            let x = match t.side { .Left => t.x * k, .Center => t.x * k - spare, .Right => t.x * k - 2.0 * spare }
+            let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect.new(x - left, t.y * k, t.w * k + 2.0 * spare, t.h * k), color: inked(p, t.ink, on), font: ui.Font.aligned(t.pt * k, face, t.side) })
         }
-        from = 0
-        while from < f.strokes.len() {
-            let to = std.num.min<u64>(from + LINES, f.strokes.len())
-            v.canvas_static("l$from", ui.Size { w, h }) { mut c => for i in from..to { drawn(mut c, f.strokes[i], k, left, inked(p, f.strokes[i].ink, on), 0.0) } }
-            v.decorative()
-            from = to
-        }
-        for i in 0..f.traces.len() {
-            if !f.lit(i, here) { continue }
-            let t = f.traces[i]
-            v.canvas_static("lit$i", ui.Size { w, h }) { mut c =>
-                for j in t.tris.0..t.tris.1 { let x = f.tris[j]; if x.ink is .Line || x.ink is .Drawn { .. } { c.tri_solid(sized(x.a, k, left), sized(x.b, k, left), sized(x.c, k, left), light, x.inner) } }
-                for j in t.strokes.0..t.strokes.1 { drawn(mut c, f.strokes[j], k, left, light, 0.5) }
+    }
+    v.decorative()
+    if !f.traces.is_empty() {
+        v.rect("feel", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move e => match e.kind {
+            .Move => {
+                let at = f.under(Pt { x: (e.x + left) / k, y: e.y / k })
+                if at == here { .Pass } else if at is .Some(ix) { .Send(.Rich(.Over { id, ix })) } else { .Send(.Rich(.Left { id })) }
             }
-            v.decorative()
-        }
-        v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            for i in 0..f.words.len() {
-                let t = f.words[i]
-                let face = if t.mono { zlo.kit.MONO } else if t.bold { zlo.kit.SANS_SEMIBOLD } else { zlo.kit.SANS }
-                // A little room on both sides: the layout knows widths to about a point.
-                let spare: f32 = 6.0
-                let x = match t.side { .Left => t.x * k, .Center => t.x * k - spare, .Right => t.x * k - 2.0 * spare }
-                let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect.new(x - left, t.y * k, t.w * k + 2.0 * spare, t.h * k), color: inked(p, t.ink, on), font: ui.Font.aligned(t.pt * k, face, t.side) })
-            }
-        }
+            .Leave => .Send(.Rich(.Left { id }))
+            .Wheel { dy, .. } => to.turned(dy)
+            _ => .Pass
+        } }
         v.decorative()
-        if !f.traces.is_empty() {
-            v.rect("feel", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
-            v.on_input { move e => match e.kind {
-                .Move => {
-                    let at = f.under(Pt { x: (e.x + left) / k, y: e.y / k })
-                    if at == here { .Pass } else if at is .Some(ix) { .Send(.Rich(.Over { id, ix })) } else { .Send(.Rich(.Left { id })) }
-                }
-                .Leave => .Send(.Rich(.Left { id }))
-                .Wheel { dy, .. } => to.turned(dy)
-                _ => .Pass
-            } }
-            v.decorative()
-        }
     }
 }
 
@@ -429,6 +542,8 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, w: f32, 
     let room = w - 2.0 * PAD
     let k = std.num.min<f32>(s.l.rem(100.0) / 100.0, std.num.max<f32>(room / std.num.max<f32>(f.w, 1.0), LEAST))
     let cut = f.w * k > room + 0.5
+    // One that grows out of its room shrinks to it rather than jumping.
+    if f.grows && !s.l.reduced { k = v.spring("scale", k, s.l.slide()) }
     v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(zlo.kit.tint(p.bg, if p.light { zlo.kit.BLACK } else { zlo.kit.WHITE }, if p.light { 0.13 } else { 0.07 })), radius: 6.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, justify: .Center, pad: ui.Insets.xy(if cut { 1.0 } else { PAD }, PAD) }) { mut v =>
         if cut { v.stack("cut", ui.Box { w: .Hug, h: .Hug }) { mut v => paint(s, mut v, "figure", f, k, p.bg, w - 2.0, to); sides(mut v, p.bg) } } else { paint(s, mut v, "figure", f, k, p.bg, room + 1.0, to) }
     }

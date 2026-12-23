@@ -16,6 +16,21 @@ pub struct Parsed {
 /// Whether a reply holds blocks only the chat can draw, for a surface that sets plain prose itself.
 pub fn holds_blocks(text: str) -> bool { zlo.rich.holds(text) || zlo.rich.holds_fence(text) }
 
+/// What the reading before leaves to this one: a diagram that is still arriving keeps its last drawing
+/// over a line that draws nothing, and one that grew glides to its last place too.
+pub fn hold(mut parts: Vec<Part>, before: Vec<Part>, live: bool) {
+    for k in 0..std.num.min<u64>(parts.len(), before.len()) {
+        let .Rich(.Diagram { figure: old, inset, quotes }) = before[k] else { continue }
+        if live && k + 1 == parts.len() && parts[k] is .Rich(.Coming) { parts[k] = .Rich(.Diagram { figure: old.clone(), inset, quotes }); continue }
+        if !old.grows { continue }
+        let taken = std.mem.replace(mut parts[k], .Rich(.Coming))
+        parts[k] = match move taken {
+            .Rich(.Diagram { figure, inset: to, quotes: q }) => .Rich(.Diagram { figure: zlo.rich.figure.Figure { grows: true, ..move figure }, inset: to, quotes: q })
+            other => move other
+        }
+    }
+}
+
 /// Reads `text`; `known` turns the paths of a finished reply into links.
 pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> { cut(text, streaming, !streaming, mut known) }
 
@@ -49,16 +64,18 @@ priv fn prose(mut out: Vec<Part>, text: str, linked: bool, open: bool, mut known
     let d = if open { zlo.kit.Doc.read_open(lifted) } else { zlo.kit.Doc.read(if linked { zlo.chat.links.link_paths(lifted, mut known) } else { lifted }) }
     zlo.rich.math.place(mut d, formulas)
     let any = false
-    for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) && b.quotes == 0 { any = true } }
+    for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) { any = true } }
     if !any { out.push(.Prose(move d)); return }
     let unfinished = open && zlo.rich.fence_open(text)
+    // The Markdown leaves out the end of a fence's last line, which says that the line is whole.
+    let whole = if text.ends_with("\n") { "\n" } else { "" }
     let zlo.kit.Doc { blocks, links } = move d
     let count = blocks.len()
     let n: u64 = 0
     let kept: Vec<zlo.kit.DocBlock> = []
     for b in move blocks {
         n += 1
-        let drawn: Option<zlo.rich.Block> = if b.kind is .Code { lang, text: source } && zlo.rich.is_fence(lang) && b.quotes == 0 { zlo.rich.fence(lang, source, b.depth, unfinished && n == count) } else { .None }
+        let drawn: Option<zlo.rich.Block> = if b.kind is .Code { lang, text: source } && zlo.rich.is_fence(lang) { if unfinished && n == count { zlo.rich.fence(lang, "$source$whole", b.depth, true, b.quotes) } else { zlo.rich.fence(lang, source, b.depth, false, b.quotes) } } else { .None }
         if drawn is .Some(_) {
             if !kept.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: std.mem.take(mut kept), links: links.clone() })) }
             if move drawn is .Some(x) { out.push(.Rich(move x)) }

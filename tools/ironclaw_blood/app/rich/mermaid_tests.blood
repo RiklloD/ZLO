@@ -71,6 +71,25 @@ test "subgraphs nest, claim their things and take lines" {
     assert c.edges[c.edges.len() - 1].stop_b is .None
 }
 
+test "a flowchart with a subgraph is there while it arrives" {
+    let whole = "flowchart LR\n  A[One] --> B[Two]\n  subgraph S[Store]\n    B --> C[Three]\n    C --> D[Four]\n  end\n  D --> E[Five]\n"
+    let seen = false
+    for i in 1..whole.len() + 1 {
+        if whole.byte(i - 1) != '\n' { continue }
+        let drawn = fence("mermaid", whole[..i].clone(), 0, true) is .Some(.Diagram { .. })
+        assert drawn || !seen
+        if drawn { seen = true }
+    }
+    assert seen
+    // A line that draws nothing leaves the last drawing where it was.
+    let all = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n"
+    let known = zlo.chat.links.Known {}
+    let before = zlo.chat.reply.read(all, true, mut known)
+    let after: Vec<zlo.chat.reply.Part> = [.Rich(.Coming)]
+    zlo.chat.reply.hold(mut after, before, true)
+    assert after[0] is .Rich(.Diagram { figure, .. }) && says(.Some(figure.clone()), "One")
+}
+
 test "a state named before its group is the group" {
     let f = figure("stateDiagram-v2\n  [*] --> Active\n  state Active {\n    [*] --> NumOff\n    NumOff --> NumOn\n    --\n    [*] --> CapsOff\n    CapsOff --> CapsOn\n  }\n  Active --> Done") ?? zlo.rich.figure.Figure {}
     let times: u64 = 0
@@ -121,6 +140,14 @@ test "a class on a branch of a mind map is not part of its name" {
     assert missing(f, ["Plan", "Ship"]) == "" && !says(f, "Ship:::urgent")
 }
 
+test "a diagram and a formula in a quote are drawn behind its bar" {
+    let known = zlo.chat.links.Known {}
+    let parts = zlo.chat.reply.read("> Like this:\n>\n> ```mermaid\n> flowchart LR\n>   A[One] --> B[Two]\n> ```\n>\n> ```math\n> x^2\n> ```\n\nDone.", false, mut known)
+    assert parts.len() == 4
+    assert parts[1] is .Rich(.Diagram { figure, quotes, .. }) && quotes == 1u32 && says(.Some(figure.clone()), "Two")
+    assert parts[2] is .Rich(.Formula { quotes, .. }) && quotes == 1u32
+}
+
 /// A diagram as its lines arrive, kept by the reading before as the chat does.
 fn grown(lines: [str]) -> Vec<zlo.rich.figure.Figure> {
     let known = zlo.chat.links.Known {}
@@ -138,3 +165,25 @@ fn grown(lines: [str]) -> Vec<zlo.rich.figure.Figure> {
     out
 }
 
+test "what a growing diagram holds glides to its new place with its lines, and new things fade in" {
+    let all = grown(["flowchart TD", "A[One] --> B[Two]", "A --> C[Three]", "```"])
+    assert all.len() == 3 && !all.any({ f => !f.grows })
+    let (was, now) = (all[0].clone(), all[1].clone())
+    // One stands over the middle of both now.
+    assert (now.nodes[0].x - was.nodes[0].x).abs() > 1.0
+    let late: Vec<zlo.rich.figure.Pt> = [if i < was.nodes.len() { zlo.rich.figure.Pt { x: was.nodes[i].x - now.nodes[i].x, y: was.nodes[i].y - now.nodes[i].y } } else { zlo.rich.figure.Pt { x: 0.0, y: 0.0 } } for i in 0..now.nodes.len()]
+    let look = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.THEMES[0]) }
+    let start = now.under_way(late, 2.0, look.p, look.p.bg)
+    // Each word starts where it was, the new one unseen.
+    for w in was.words { assert start.words.any({ x => x.text == w.text && (x.x - w.x).abs() < 0.5 && (x.y - w.y).abs() < 0.5 }) }
+    for i in 0..start.words.len() { assert (start.words[i].ink is .Own { .. }) == (start.words[i].text == "Three") }
+    // The line from One to Two still ends on both.
+    let t = now.traces[0]
+    let (a, b) = (start.strokes[t.strokes.0], start.strokes[t.strokes.1 - 1])
+    assert a.shape is .Line { a: from, .. } && (from.y - (was.nodes[0].y + was.nodes[0].h)).abs() < 8.0
+    assert b.shape is .Line { b: to, .. } && to.x > was.nodes[1].x && to.x < was.nodes[1].x + was.nodes[1].w
+    // At rest it is the drawing itself.
+    let there: Vec<zlo.rich.figure.Pt> = [zlo.rich.figure.Pt { x: 0.0, y: 0.0 } for _ in now.nodes]
+    let rest = now.under_way(there, now.nodes.len().to_f32(), look.p, look.p.bg)
+    for i in 0..rest.words.len() { assert rest.words[i].x == now.words[i].x && rest.words[i].ink is .Text }
+}
