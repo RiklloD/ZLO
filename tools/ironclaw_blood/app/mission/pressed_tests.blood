@@ -1,0 +1,110 @@
+/// A press on a question that only the whole conversation can take: a page to sign in on, another model.
+namespace zlo.mission.pressed_tests
+
+/// The day with one thing of `kind` waiting in the Tech Club's own thread, whose first choice is `choice`.
+fn waits(kind: zlo.client.mission.AttentionKind, source: str, choice: str) -> zlo.State needs { std.sys.Random } {
+    let item = zlo.scenes.data.day().attention[0].clone()
+    item.kind = .Known(kind)
+    item.source_ref = source.clone()
+    item.run_id = .Some("run-1")
+    item.choices = [zlo.client.mission.AttentionChoice { id: choice.clone(), label: "Go on" }]
+    let s = zlo.mission.driving.garden(zlo.mission.driving.waiting([item]))
+    // What is asked of a worker is noted.
+    s.fixture = false
+    s
+}
+
+/// The answer that stands under it, pressed; its thread.
+fn press(mut s: zlo.State) -> str {
+    let item = s.mission.store.map.attention[0].clone()
+    let all = zlo.mission.queue.answers(s, [item.clone()])
+    zlo.on(mut s, .Mission(.Ask(.Take { answer: all[0].clone() })))
+    item.thread_id
+}
+
+/// The engine shows a card to sign in on, whose link ends at `ends`.
+fn card(mut s: zlo.State, thread: str, gate: str, ends: str) {
+    let .Some(i) = zlo.chat.find(s, thread) else { assert false; return }
+    let no = s.chat.talks[i].no
+    let ev = zlo.client.wire.read_event("{\"cursor\":\"c\",\"type\":\"projection_update\",\"state\":{\"thread_id\":\"$thread\",\"items\":[{\"run_status\":{\"run_id\":\"run-1\",\"status\":\"blocked_auth\"}},{\"gate\":{\"run_id\":\"run-1\",\"gate_ref\":\"$gate\",\"gate_kind\":\"auth\",\"headline\":\"Sign in to Notion\",\"body\":\"Authenticate to continue.\",\"allow_always\":false,\"auth_context\":{\"challenge_kind\":\"oauth_url\",\"provider\":\"notion\",\"authorization_url\":\"https://accounts.example/authorize\",\"expires_at\":\"$ends\"}}}]}}") catch { std.json.Bad { .. } => { assert false; return } }
+    zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(move ev) } }))
+    zlo.on(mut s, .Chat(.At { no, say: .Fold }))
+}
+
+fn opened(s: zlo.State) -> u64 { let n: u64 = 0; for a in s.acts { if a is .OpenUrl { url } && url == "https://accounts.example/authorize" { n += 1 } }; n }
+
+test "sign in goes straight on to its page once the thread has the link" {
+    provide { std.sys.Random.Fixed } {
+        let s = waits(.SignIn, "gate:auth-1", "open_sign_in")
+        let thread = press(mut s)
+        assert zlo.mission.sheet.full(s) && zlo.mission.sheet.thread(s) == .Some(thread.clone())
+        assert opened(s) == 0
+        // A link that ran out while the card stood there is not followed.
+        card(mut s, thread, "gate:auth-1", "2020-01-01T00:00:00Z")
+        assert opened(s) == 0
+        card(mut s, thread, "gate:auth-1", "2099-01-01T00:00:00Z")
+        assert opened(s) == 1
+        // Once: the card that is still there is for the next press.
+        card(mut s, thread, "gate:auth-1", "2099-01-01T00:00:01Z")
+        assert opened(s) == 1
+    }
+}
+
+test "a sign in from a thread that is read already goes on at once, a late link does not" {
+    provide { std.sys.Random.Fixed } {
+        let s = waits(.SignIn, "gate:auth-1", "open_sign_in")
+        let thread = s.mission.store.map.attention[0].thread_id.clone()
+        zlo.mission.thread.open(mut s, thread)
+        card(mut s, thread, "gate:auth-1", "2099-01-01T00:00:00Z")
+        let _ = press(mut s)
+        assert opened(s) == 1
+
+        let late = waits(.SignIn, "gate:auth-1", "open_sign_in")
+        let _ = press(mut late)
+        late.now_ns += 21_000_000_000
+        card(mut late, thread, "gate:auth-1", "2099-01-01T00:00:00Z")
+        assert opened(late) == 0
+    }
+}
+
+test "another model opens the thread with the choice of one" {
+    provide { std.sys.Random.Fixed } {
+        let s = waits(.Broken, "stopped", "another_model")
+        let thread = press(mut s)
+        assert zlo.mission.sheet.full(s)
+        let w = zlo.hand.window(mut s)
+        // Nothing to pick from yet.
+        assert !zlo.compose.model.is_open(s, thread)
+        let .Some(i) = zlo.compose.model.at(s, thread) else { assert false; return }
+        let turn: u64 = 0
+        for t in s.jobs { if t.job is .Compose(.Model(.Read { thread: of, turn: n })) && of == thread { turn = n } }
+        let .Some(route) = zlo.scenes.compose.small().route else { assert false; return }
+        assert s.compose.pickers[i].wanted
+        zlo.on(mut s, .Compose(.Model(.Read { thread: thread.clone(), turn, route: .Ok(route.clone()) })))
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 16_000_000 }])
+        assert zlo.compose.model.is_open(s, thread)
+    }
+}
+
+/// The Tech Club's question, but its work runs on Studio: the app goes there first.
+test "a press on work of another computer goes on once the app is there" {
+    provide { std.sys.Random.Fixed } {
+        let s = waits(.SignIn, "gate:auth-1", "open_sign_in")
+        let t = zlo.computers.tests.two()
+        s.computers = std.mem.replace(mut t.computers, zlo.computers.Part {})
+        let studio = zlo.computers.tests.STUDIO.clone()
+        zlo.mission.driving.remap(mut s, { mut map =>
+            for f in 0..map.profiles.len() { for p in 0..map.profiles[f].projects.len() {
+                let runs: Option<zlo.client.mission.MapEnvironment> = .Some(zlo.client.mission.MapEnvironment { environment_id: studio.clone(), label: "Studio", reachable: true })
+                map.profiles[f].projects[p].runs_on = runs.clone()
+                for k in 0..map.profiles[f].projects[p].tasks.len() { map.profiles[f].projects[p].tasks[k].runs_on = runs.clone() }
+            } }
+        })
+        let thread = press(mut s)
+        assert s.computers.focus.key == studio && zlo.mission.sheet.thread(s) == .Some(thread.clone())
+        // After the next turn it is asked of the conversation there.
+        let _ = zlo.hand.window(mut s)
+        card(mut s, thread, "gate:auth-1", "2099-01-01T00:00:00Z")
+        assert opened(s) == 1
+    }
+}

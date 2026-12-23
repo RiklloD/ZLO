@@ -76,6 +76,9 @@ priv fn is_plain(name: str) -> bool { zlo.mission.made.kind_of(name) == "txt" }
 /// Whether it is set as a page here.
 pub fn takes(file: zlo.client.mission.MadeFile) -> bool { is_table(file.name) || zlo.mission.made.kind_of(file.name) is "md" | "markdown" | "txt" }
 
+/// The blocks of the page being read.
+pub fn passages(s: zlo.State) -> Vec<zlo.kit.Passage> { if s.mission.reader.open is .Some(r) && (r.page is .Read { parts, .. }) { zlo.chat.reply.passages(parts) } else { [] } }
+
 pub fn Reading.name(r: Reading) -> str { match r.subject { .File(f) => f.name.clone(), .Change(c) => zlo.mission.changes.title(c) } }
 
 /// Words as a page: Markdown, or as they are.
@@ -212,8 +215,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Reading, w: f32, tall: f32
                 v.scroll("mc-read-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
                     if parts.is_empty() { note(s, mut v, "empty", "Nothing is written in it.", room) }
                     else {
-                        let none = zlo.kit.Reader.off()
-                        zlo.chat.rows.parts(s, mut v, parts, setting(s, room, on), mut none, { move say => .Mission(.Reader(.Doc(move say))) })
+                        zlo.mission.picking.area(s, mut v, "page", .Page, .Box) { mut v, mut r => zlo.chat.rows.parts(s, mut v, parts, setting(s, room, on), mut r, { move say => .Mission(.Reader(.Doc(move say))) }) }
                     }
                     if more { note(s, mut v, "more", "It goes on. Open it in its app to read the rest.", room) }
                 }

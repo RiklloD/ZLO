@@ -350,6 +350,7 @@ fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
     let .Some(node) = scene.slab.v.decl.find(id) else { return 0 }
     // What only listens for the pointer is no button, unless it is one as well.
     let button = scene.slab.v.decl.kind[node.to_u64()] is .Button
+    if zlo.mission.picking.under(scene, id) { return 2 }
     for m in scene.slab.v.decl.marks {
         if m.node == node && (m.decorative || (m.input_handler && !button) || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
     }

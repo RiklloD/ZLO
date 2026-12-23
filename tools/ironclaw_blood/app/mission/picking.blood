@@ -1,0 +1,134 @@
+/// Text on the pane and in Nova's conversation that is selected with the pointer and copied: an
+/// answer, a card, what the person said, a document being read. Each of them is a text of its own:
+/// a drag goes from one paragraph of it into another, and a press anywhere else lets go.
+///
+/// The garden keeps the keyboard meanwhile, so what is typed goes where it always goes; copying is a
+/// shortcut of the page for as long as something is selected.
+namespace zlo.mission.picking
+
+/// Whose text it is.
+@derive(Eq, Show)
+pub enum What {
+    /// A line of Nova's conversation.
+    Line { key: str }
+    /// A row of the conversation `thread`, which this computer holds.
+    Row { thread: str, key: str }
+    /// An answer read from a linked computer.
+    Far { key: str }
+    /// The document being read.
+    Page
+}
+
+pub struct Part {
+    what: Option<What> = .None
+    held: zlo.pages.passage.Held = zlo.pages.passage.Held {}
+}
+
+/// The node that holds a text's words, under the name its caller gave it.
+priv const WORDS: str = "words-to-pick"
+
+pub fn on(mut s: zlo.State, what: What, move say: zlo.pages.passage.Say) {
+    if say is .Copy {
+        let text = text(s)
+        if !text.is_empty() { s.acts.push(.Copy { text }) }
+        return
+    }
+    if say is .Press { .. } {
+        if s.mission.pane.picks.what != .Some(what.clone()) { s.mission.pane.picks.held.picked = .None }
+        s.mission.pane.picks.what = .Some(what.clone())
+        // As with any press beside them, the lines a person writes in give the keys back.
+        s.mission.bar.input.focused = false
+        zlo.mission.sheet.rest(mut s)
+        zlo.mission.ledger.rest(mut s)
+        s.focus = .Some(zlo.mission.stage.viewport())
+    }
+    if s.mission.pane.picks.what != .Some(what.clone()) { return }
+    zlo.pages.passage.apply(mut s.mission.pane.picks.held, zlo.kit.Doc { blocks: [] }, mut s.acts, move say)
+}
+
+/// Lets go of what is selected.
+pub fn clear(mut s: zlo.State) {
+    s.mission.pane.picks.what = .None
+    s.mission.pane.picks.held.picked = .None
+}
+
+/// The blocks of `what`, in the order they are drawn; none once it is gone.
+fn passages(s: zlo.State, what: What) -> Vec<zlo.kit.Passage> {
+    match what {
+        .Line { key } => zlo.mission.talk.passages(s, key)
+        .Row { thread, key } => zlo.chat.passages_of(s, thread, key)
+        .Far { key } => if zlo.mission.afar.doc(s, key) is .Some(d) { d.pieces() } else { [] }
+        .Page => zlo.mission.reader.passages(s)
+    }
+}
+
+/// What is selected, as copied.
+pub fn text(s: zlo.State) -> str {
+    let .Some(what) = s.mission.pane.picks.what else { return "" }
+    if s.mission.pane.picks.held.span() is .Some((a, b)) { zlo.kit.copied(passages(s, what), .Some(a), .Some(b)) } else { "" }
+}
+
+/// Draws `body`, the text `what`, with a reader its blocks are handed to. `to`: what scrolls it.
+@inline
+pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo.rich.Wheel, body: |mut ui.View<zlo.Msg>, mut zlo.kit.Reader| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let part = s.mission.pane.picks
+        let mine = part.what == .Some(what.clone())
+        let r = zlo.kit.Reader.new(s.l.p)
+        if mine && (part.held.span() is .Some((a, b))) {
+            r.from = a
+            r.to = b
+            let cmd = ui.Mods { cmd: true }
+            v.key(.Char { ch: 'c' }, cmd, says(what, .Copy))
+            v.key(.Char { ch: 'a' }, cmd, says(what, .All))
+        }
+        // While a pointer event is being answered, the text says which byte lies under it.
+        let id = v.scope_id().child(WORDS)
+        if v.input_request is .Some(q) {
+            if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
+                r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
+                r.places = part.held.places.clone()
+            }
+        }
+        r.start(0)
+        v.col(WORDS, ui.Box { w: .Fill, h: .Hug }) { mut v => body(mut v, mut r) }
+        let dragging = mine && part.held.picked is .Some(p) && p.dragging
+        let whose = what.clone()
+        v.on_input { move e => match e.kind {
+            .Down { button: .Left, clicks } => .Send(says(whose, .Press { at: r.touch, clicks, extend: e.mods.shift }))
+            // The pane under it counts a move of the person's as reading.
+            .Move => if dragging { .Send(says(whose, .Drag { at: r.touch })) } else if to is .Talk { .Pass } else { .Send(.Mission(.Pane(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))) }
+            .Up { .. } | .Cancel => if dragging { .Send(says(whose, .Release)) } else { .Pass }
+            .Wheel { dy, .. } => to.turned(dy)
+            _ => .Pass
+        } }
+    }
+}
+
+fn says(what: What, move say: zlo.pages.passage.Say) -> zlo.Msg { .Mission(.Pane(.Pick { what: what.clone(), say })) }
+
+/// Whether the control `id` is such a text: the pointer over it is a bar.
+pub fn under(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> bool {
+    let d = scene.slab.v.decl
+    let .Some(n) = d.find(id) else { return false }
+    let at = d.parent[n.to_u64()].to_u64()
+    at < d.id.len() && id == d.id[at].child(WORDS)
+}
+
+/// After a layout: keeps where the text on screen lies, for the pointer. A press on something else, or
+/// on a line to write in, lets go of what was selected. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !zlo.mission.pane.open(s) && !zlo.mission.talk.showing(s) {
+        let had = s.mission.pane.picks.what is .Some(_)
+        clear(mut s)
+        return had
+    }
+    zlo.pages.passage.laid(mut s.mission.pane.picks.held, scene)
+    let .Some(p) = s.mission.pane.picks.held.picked else { return false }
+    if p.dragging { return false }
+    let has = scene.focused()
+    let writes = s.mission.bar.input.focused || zlo.mission.sheet.writing(s) || zlo.mission.ledger.typing(s)
+    if !writes && (has.is_none() || has == zlo.mission.stage.viewport() || under(scene, has)) { return false }
+    clear(mut s)
+    true
+}

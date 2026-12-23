@@ -213,6 +213,19 @@ test "nova answers by name and pressing it opens the talk" {
     }
 }
 
+/// The engine's word that `run` of `thread`, which is open here, ended `how`, as its stream brings it.
+fn ended(mut s: zlo.State, thread: str, run: str, how: str) {
+    let .Some(i) = zlo.chat.find(s, thread) else { assert false; return }
+    let no = s.chat.talks[i].no
+    // A made-up garden asks for nothing; what is asked for here goes nowhere either.
+    s.fixture = false
+    for now in ["running", how.clone()] {
+        let ev = zlo.scenes.pane.turned(thread, run, now) catch { std.json.Bad { .. } => { assert false; return } }
+        zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(move ev) } }))
+    }
+    s.fixture = true
+}
+
 test "the end of a run is told, a run the person stopped is not" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new()])
@@ -220,17 +233,64 @@ test "the end of a run is told, a run the person stopped is not" {
         assert zlo.scenes.set(mut s, "mission-talk")
         s.window.active = false
         let nova = zlo.mission.talk.thread(s)
-        let .Some(i) = zlo.chat.find(s, nova) else { assert false; return }
-        let no = s.chat.talks[i].no
         for (run, how, told) in [("r1", "cancelled", 0u64), ("r2", "completed", 1), ("r3", "failed", 2)] {
-            for now in ["running", how.clone()] {
-                let ev = zlo.scenes.pane.turned(nova, run, now) catch { std.json.Bad { .. } => { assert false; return } }
-                zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(move ev) } }))
-            }
+            ended(mut s, nova, run, how)
             assert s.mission.herald.told.len() == told
         }
         assert s.mission.herald.told[0].title == "Nova answered"
+        // Her answer, cut to what a notification holds; not what she was asked.
+        assert s.mission.herald.told[0].body.starts_with("One thing. The sponsor emails for Tech Club are due Friday")
+        assert zlo.client.words.char_count(s.mission.herald.told[0].body) <= zlo.mission.words.GIST_MAX
         assert s.mission.herald.told[1].title == "Nova could not finish the answer"
+    }
+}
+
+/// What the desktop was asked to show last: its title and its words.
+fn shown_last(s: zlo.State) -> (str, str) {
+    let out: (str, str) = ("", "")
+    for t in s.jobs { if t.job is .Notices(.Alerts(.System(.Show { title, body, .. }))) { out = (title.clone(), body.clone()) } }
+    out
+}
+
+test "a run on no map is told by its answer in one line" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let answer = "All **twelve** emails are drafted.\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails."), zlo.scenes.pane.told(answer)])
+        s.window.active = false
+        ended(mut s, "loose", "r1", "completed")
+        assert shown_last(s) == ("Conversation", "All twelve emails are drafted.")
+        ended(mut s, "loose", "r2", "failed")
+        assert shown_last(s).1 == "It stopped on an error."
+        // The person's own words, still unanswered, are no news to them.
+        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails.")])
+        ended(mut s, "loose", "r3", "completed")
+        assert shown_last(s).1 == "It is done."
+    }
+}
+
+/// Whether the engine was asked to count `thread` as seen.
+fn counted_seen(s: zlo.State, thread: str) -> bool { s.jobs.any({ t => t.job is .Inbox(.Mark { thread_id, action: .Visit, .. }) && thread_id == thread }) }
+
+test "a result that lands in an open sheet stays new until the person moves" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-sheet-result")
+        let .Some(thread) = zlo.mission.sheet.thread(s) else { assert false; return }
+        s.jobs.clear()
+        ended(mut s, thread, "r1", "completed")
+        assert s.window.active && !counted_seen(s, thread)
+        // The whole conversation over the garden is watched to its end.
+        zlo.mission.on(mut s, .Sheet(.Full))
+        assert zlo.mission.sheet.full(s)
+        ended(mut s, thread, "r2", "completed")
+        assert counted_seen(s, thread)
+        // Nova's answer beside the garden is no more seen than a sheet's.
+        assert zlo.scenes.pane.set(mut s, "mission-talk")
+        let nova = zlo.mission.talk.thread(s)
+        s.jobs.clear()
+        ended(mut s, nova, "r3", "completed")
+        assert !counted_seen(s, nova)
     }
 }
 

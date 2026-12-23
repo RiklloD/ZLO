@@ -628,6 +628,35 @@ test "what broke comes before what is new" {
     }
 }
 
+/// The person goes elsewhere for `minutes`, and comes back to `map`.
+fn away(mut s: zlo.State, minutes: i64, move map: zlo.client.mission.MissionMap) {
+    // A picture has no comings and goings.
+    s.fixture = false
+    zlo.on(mut s, .Window { w: 1280.0, h: 820.0, scale: 1.0, active: false })
+    let _ = zlo.mission.rest.poll(mut s)
+    s.wall_ms += minutes * 60_000
+    zlo.mission.driving.remap(mut s, { mut m => m.profiles = map.profiles.clone() })
+    zlo.on(mut s, .Window { w: 1280.0, h: 820.0, scale: 1.0, active: true })
+    let _ = zlo.mission.rest.poll(mut s)
+}
+
+test "an absence is reported once and only when it was one" {
+    provide { std.sys.Random.Fixed } {
+        let glance = zlo.mission.driving.garden(zlo.scenes.pane.still())
+        away(mut glance, 2, zlo.scenes.pane.calm())
+        assert !resting(glance).starts_with("While")
+        let s = zlo.mission.driving.garden(zlo.scenes.pane.still())
+        away(mut s, 45, zlo.scenes.pane.calm())
+        assert resting(s).starts_with("While you were away, Thesis")
+        // It is still there on the way to a planet, and put away on coming back from it.
+        zlo.mission.focus_profile(mut s, "thesis")
+        assert s.mission.focus is .Some(_) && s.mission.rest.back is .Some(_)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert s.mission.focus is .None
+        assert !resting(s).starts_with("While")
+    }
+}
+
 test "a refused answer is forgotten once nothing waits for it" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-ask-approval")

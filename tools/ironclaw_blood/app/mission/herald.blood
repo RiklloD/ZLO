@@ -410,11 +410,13 @@ fn post(mut s: zlo.State, title: str, body: str, move target: Target) {
 /// by the garden's map when it lists the thread, else by its last words.
 pub fn run_ended(mut s: zlo.State, thread: str, failed: bool) {
     zlo.status.refresh(mut s)
-    let watched = s.page is .Mission && (zlo.mission.sheet.thread(s) == .Some(thread.clone()) || zlo.mission.talk.showing(s) && s.mission.store.map.nova_thread_id == .Some(thread.clone()))
+    // Only the whole conversation is watched to its end. A result beside the garden stays new until the
+    // person moves (`sheet.beheld`): one that comes in at an empty desk was seen by nobody.
+    let watched = s.page is .Mission && zlo.mission.sheet.full(s) && zlo.mission.sheet.thread(s) == .Some(thread.clone())
     zlo.inbox.run_ended(mut s, thread, failed, watched)
     if s.window.active || tells_of(s, thread) { return }
-    let said = zlo.chat.last_words(s, thread)
-    if nova_answered(mut s, thread, failed, said ?? "") { return }
+    let said = if zlo.chat.find(s, thread) is .Some(i) { zlo.voice.last_reply(s.chat.talks[i].list.rows) } else { "" }
+    if nova_answered(mut s, thread, failed, said) { return }
     let (computer, title) = (s.link.computer.clone(), zlo.titles.get(s, thread))
     zlo.alerts.post_run(mut s, computer, thread, failed, title, said)
 }

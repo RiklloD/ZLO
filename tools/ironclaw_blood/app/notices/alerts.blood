@@ -100,10 +100,10 @@ pub fn post(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotifica
 }
 
 /// Tells of a run that was seen to end: the conversation, and what was `said` last in it.
-pub fn post_run(mut s: zlo.State, computer: str, thread_id: str, failed: bool, thread: Option<str>, said: Option<str>) {
+pub fn post_run(mut s: zlo.State, computer: str, thread_id: str, failed: bool, thread: Option<str>, said: str) {
     if zlo.mission.quiet.is_on(s) { return }
     let tag = "run:$computer:$thread_id"
-    let words = std.text.trim(said ?? "")
+    let words = zlo.mission.words.gist(said)
     let body = if failed { "It stopped on an error." } else if words.is_empty() { "It is done." } else { words }
     let head = title(label_for(s, computer), thread ?? "Conversation")
     let press: zlo.Msg = .Notices(.Alerts(.Clicked { computer: computer.clone(), thread_id: .Some(thread_id.clone()), notice: .None }))
