@@ -74,9 +74,20 @@ fn only_closes(typed: str) -> bool {
     !typed.is_empty()
 }
 
+/// A field gets the keyboard a moment after the letter that opened it. What is pressed in between is that
+/// field's: fast typing must not settle a project with its second letter. False when no field waits for it.
+fn on_its_way(mut s: zlo.State, move say: zlo.kit.EditorSay) -> bool {
+    if s.mission.bar.input.focused { zlo.mission.bar.on(mut s, .Say(move say)) }
+    else if zlo.mission.sheet.writing(s) { zlo.mission.sheet.on(mut s, .Say(move say)) }
+    else if zlo.mission.ledger.typing(s) { zlo.mission.ledger.on(mut s, .Say(move say)) }
+    else { return false }
+    true
+}
+
 /// A named key, while the garden has the keyboard. False when there was nothing for it to do.
 pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
     if k is .Space { return typed(mut s, " ") }
+    if k is .Enter && on_its_way(mut s, .Enter { shift: mods.shift, cmd: false }) { return true }
     zlo.mission.sheet.beheld(mut s)
     // Over the garden lies the sheet of keys: whatever is pressed puts it down, and does what it says there.
     if s.mission.keys {
@@ -109,6 +120,7 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
 pub fn typed(mut s: zlo.State, t: str) -> bool {
     if t.is_empty() || elsewhere(s) { return false }
     for c in t.chars() { if c < 32 || c == 127 { return false } }
+    if on_its_way(mut s, .Edit(.Insert { text: t.clone() })) { return true }
     zlo.mission.sheet.beheld(mut s)
     if s.mission.keys {
         s.mission.keys = false
