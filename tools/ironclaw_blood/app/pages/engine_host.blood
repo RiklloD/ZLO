@@ -1,0 +1,18 @@
+/// The computer the engine in use runs on: pages name it, and offer only there what has to happen
+/// on it.
+namespace zlo.pages.engine_host
+
+@derive(std.Eq)
+pub struct EngineHost {
+    /// The engine's address, as a worker saw it.
+    pub base: str = ""
+}
+
+/// The engine runs on the computer this window is on.
+pub fn EngineHost.is_here(e: EngineHost) -> bool { zlo.client.environments.is_loopback(e.host()) }
+
+/// The host of its address.
+pub fn EngineHost.host(e: EngineHost) -> str { zlo.client.environments.host_of(e.base).clone() }
+
+/// The computer's name, for a sentence.
+pub fn label(s: zlo.State) -> str { if s.general.computer.is_empty() { "This computer" } else { s.general.computer.clone() } }

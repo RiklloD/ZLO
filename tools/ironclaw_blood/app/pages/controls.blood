@@ -52,7 +52,7 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     }
     let t = l.xs().sized(if b.small { 11.0 } else { 13.0 }).tint(ink)
     let words = if b.look is .Quiet { t } else { t.medium() }
-    let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words) + 4.0)
+    let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
     let id = v.scope_id().child(key).child("hit")
     let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 } })
     v.stack(key, ui.Box { style: faded, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
@@ -123,15 +123,15 @@ priv fn segment_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -
 }
 
 /// Equal segments as wide as the widest label, one picked: its raised frame glides between them.
-/// `room` caps the whole bar (0 for as wide as it wants).
-pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> zlo.Msg, under: Option<ui.Color> = .None, room: f32 = 0.0) {
+/// `room` caps the whole bar (0 for as wide as it wants), `least` is how wide each segment is at least.
+pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> zlo.Msg, under: Option<ui.Color> = .None, room: f32 = 0.0, least: f32 = 0.0) {
     let p = l.p
     let on = under ?? block_fill(p)
     let n = labels.len()
-    let want = segment_width(mut v, l, labels)
+    let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
     let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
     let w = each * n.to_f32() + 2.0
-    let at = v.spring(key, each * picked.to_f32(), ui.motion.SNAP)
+    let at = v.spring(key, each * picked.to_f32(), l.tab_slide())
     let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
     let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
@@ -161,9 +161,12 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     }
 }
 
-/// A page's tab bar: `segments` on the panel, never wider than the page's column in a main area `w` wide.
+/// A page's tab bar: roomy `segments` on the panel, never wider than the page's column in a main area
+/// `w` wide.
 pub fn tabs(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, w: f32, labels: [str], picked: u64, pick: |u64| -> zlo.Msg) {
-    segments(mut v, l, key, labels, picked, false, pick, .Some(l.p.bg), column(w))
+    let longest: u64 = 0
+    for s in labels { longest = std.num.max<u64>(longest, std.text.char_count(s)) }
+    segments(mut v, l, key, labels, picked, false, pick, .Some(l.p.bg), column(w), (longest.to_f32() * 7.4 + 28.0) * l.scale)
 }
 
 @derive(Copy, Eq, Show) pub enum Tone { Success, Warning, Danger, Quiet }
@@ -175,7 +178,7 @@ pub fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, tone:
     let ink = tone.ink(l.p)
     let fill = zlo.kit.tint(under ?? l.p.bg, ink, if tone is .Quiet { 0.12 } else { 0.15 })
     let st = v.style(ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs()) + 4.0) }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs())) }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         zlo.kit.line(mut v, l, "t", words, l.xs().medium().tint(ink))
     }
 }
