@@ -136,6 +136,8 @@ priv fn page_keys(mut v: ui.View<zlo.Msg>, c: Talk, field: ui.Id) {
     v.key(.PageUp, ui.Mods {}, .Chat(.At { no, say: .Read(.Page { down: false }) }))
     v.key(.End, cmd, .Chat(.At { no, say: .Read(.ToEnd) }))
     v.key(.Home, cmd, .Chat(.At { no, say: .Read(.Home) }))
+    v.key(.Enter, ui.Mods { cmd: true, opt: true }, .Chat(.At { no, say: .Approve { always: false } }))
+    v.key(.Enter, ui.Mods { cmd: true, opt: true, shift: true }, .Chat(.At { no, say: .Approve { always: true } }))
     if picked_marks(c) is .Some(_) { v.key(.Char { ch: 'c' }, cmd, .Chat(.At { no, say: .Read(.CopyPicked) })) }
 }
 

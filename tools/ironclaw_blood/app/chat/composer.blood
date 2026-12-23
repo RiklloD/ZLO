@@ -11,6 +11,7 @@ pub enum Say {
 
 pub fn on(mut s: zlo.State, i: u64, move say: Say) {
     match move say {
+        .Edit(.Enter { shift, cmd: true, alt: true, .. }) => zlo.chat.approve(mut s, s.chat.talks[i].thread_id.clone(), shift)
         .Edit(e) => {
             let taken = std.mem.replace(mut s.chat.talks[i].composer, zlo.kit.Editor.of(""))
             let ed = move taken
