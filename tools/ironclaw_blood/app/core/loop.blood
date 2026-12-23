@@ -209,7 +209,8 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    if again || moved { lw.session.invalidate() }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
