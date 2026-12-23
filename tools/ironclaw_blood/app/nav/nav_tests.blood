@@ -140,3 +140,18 @@ test "a page opens at its top" {
         assert w.scroll_of(id) == 0.0
     }
 }
+
+test "a found setting stands under its page's name, and the icon beside the name" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.frame.show(mut s, .Settings)
+        s.frame.search = "working folder"
+        let w = zlo.hand.window(mut s)
+        let words = list(s).child("p-Profiles").child("row").child("body").child("words")
+        let icon = w.rect_of(words.child("name").child("i")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let name = w.rect_of(words.child("name").child("t")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let found = w.rect_of(words.child("under").child("found")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert icon.w == 16.0 && std.f32.abs(icon.y + icon.h * 0.5 - name.y - name.h * 0.5) <= 1.0
+        assert found.x == name.x && found.x == icon.x + 22.0 && found.y >= name.y + name.h && found.h == 16.0
+    }
+}
