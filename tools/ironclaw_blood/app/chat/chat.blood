@@ -171,7 +171,7 @@ pub fn act(mut s: zlo.State, i: u64, move what: Act) { s.run("", .Chat(.Do { no:
 /// while words are still being let out or a run's seconds pass.
 pub fn refold(mut s: zlo.State, i: u64) {
     let now = Now { ns: s.now_ns, ms: s.wall_ms, still: s.l.reduced || !s.window.active || s.fixture }
-    let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id)
+    let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id) || zlo.compose.goals.shown(s, s.chat.talks[i].thread_id)
     let since: Option<i64> = if s.inbox.find(s.chat.talks[i].thread_id) is .Some(r) { s.inbox.rows[r].working_since } else { .None }
     s.chat.talks[i].refold(now, since, tail, mut s.chat.known)
     let no = s.chat.talks[i].no

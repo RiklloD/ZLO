@@ -178,6 +178,7 @@ fn needs_poll(s: zlo.State, i: u64) -> bool {
     let c = s.chat.talks[i]
     if c.running() is .Some(_) { return true }
     for t in c.work.tasks { if t.is_live() { return true } }
+    if zlo.compose.goals.in_flight(s, c.thread_id) { return true }
     // The inbox knows of a parent that is idle while its subagents run.
     if s.inbox.find(c.thread_id) is .Some(r) { s.inbox.rows[r].status is .Some(.Known(.Working | .Background | .NeedsInput)) } else { false }
 }

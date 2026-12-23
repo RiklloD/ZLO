@@ -107,6 +107,7 @@ fn send(mut s: zlo.State, thread: str, other: bool) {
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.is_empty() && out.files.is_empty() { return }
     if moved_away(s, thread) is .Some(why) { zlo.compose.set_error(mut s, thread, why); return }
+    if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.compose.goals.obey(mut s, thread, what); return }
     if out.files.is_empty() && zlo.client.commands.match_command(out.text, s.compose.lists.sources.commands).is_some() { run_command(mut s, thread, out.text); return }
     let running = zlo.compose.running(s, thread).is_some()
     let mode = zlo.compose.dispatch.resolve(running, other, s.prefs.follow(), !zlo.compose.queue.doc(s, thread).compacting)

@@ -1,0 +1,53 @@
+namespace zlo.compose.goals_tests
+
+fn checked(objective: Option<str>, command: str) -> Option<zlo.compose.goals.Command> { .Some(.SetChecked { objective: objective.clone(), check: zlo.client.inbox.GoalCheckSpec { command: command.clone() } }) }
+
+test "goal commands are read" {
+    assert zlo.compose.goals.command("/goal") == .Some(.Edit)
+    assert zlo.compose.goals.command(" /goal clear ") == .Some(.Clear)
+    assert zlo.compose.goals.command("/goal set ship the inbox") == .Some(.Set { objective: "ship the inbox" })
+    assert zlo.compose.goals.command("/goal ship it") == .Some(.Set { objective: "ship it" })
+    assert zlo.compose.goals.command("/goals") == .None
+    assert zlo.compose.goals.command("set a /goal") == .None
+}
+
+test "a check is read quoted, bare and with its options" {
+    assert zlo.compose.goals.command("/goal tests pass --check \"cargo test -p foo\"") == checked(.Some("tests pass"), "cargo test -p foo")
+    assert zlo.compose.goals.command("/goal lint clean --check 'npm run lint'") == checked(.Some("lint clean"), "npm run lint")
+    assert zlo.compose.goals.command("/goal green --check make check") == checked(.Some("green"), "make check")
+    assert zlo.compose.goals.command("/goal --check \"cargo test\"") == checked(.None, "cargo test")
+    assert zlo.compose.goals.command("/goal --check off") == .Some(.ClearCheck)
+    assert zlo.compose.goals.command("/goal ok --check \"cargo test\" --attempts 3 --timeout 300s") == .Some(.SetChecked {
+        objective: .Some("ok"), check: zlo.client.inbox.GoalCheckSpec { command: "cargo test", max_attempts: .Some(3u32), timeout_secs: .Some(300) }
+    })
+    assert zlo.compose.goals.command("/goal x --check cargo test --attempts 2") == .Some(.SetChecked {
+        objective: .Some("x"), check: zlo.client.inbox.GoalCheckSpec { command: "cargo test", max_attempts: .Some(2u32) }
+    })
+    // `--checks` inside the objective is not the flag.
+    assert zlo.compose.goals.command("/goal add --checks to CI") == .Some(.Set { objective: "add --checks to CI" })
+    for bad in ["/goal x --check \"cargo test", "/goal x --check", "/goal x --check \"a\" --attempts many", "/goal x --check \"a\" --verbose 1"] {
+        assert zlo.compose.goals.command(bad) is .Some(.Invalid { .. })
+    }
+}
+
+fn record(status: zlo.client.inbox.GoalCheckStatus, attempts: u32) -> zlo.client.inbox.GoalCheckRecord { zlo.client.inbox.GoalCheckRecord { revision: 1, command: "cargo test", max_attempts: 5u32, timeout_secs: 120, status: .Known(status), attempts } }
+
+test "the chip says where the check stands" {
+    assert zlo.compose.goals.chip(record(.Failed, 2u32)).0 == "Check failed 2/5"
+    assert zlo.compose.goals.chip(record(.NeedsYou, 5u32)).0 == "Needs you · failed 5/5"
+    assert zlo.compose.goals.chip(record(.NeedsYou, 1u32)).0 == "Needs you"
+    assert zlo.compose.goals.chip(record(.Passed, 5u32)).2 == .Good
+}
+
+test "a goal is pursued only while something runs" {
+    let goal = zlo.client.inbox.GoalRecord { objective: "Port it", status: .Known(.Active), updated_at: 0, check: .Some(record(.Failed, 2u32)) }
+    // Its check decides.
+    assert zlo.compose.goals.title(goal, false) == "Pursuing goal"
+    goal.check = .None
+    assert zlo.compose.goals.title(goal, true) == "Pursuing goal"
+    assert zlo.compose.goals.title(goal, false) == "Goal"
+    goal.status = .Known(.Done)
+    assert zlo.compose.goals.title(goal, false) == "Goal complete"
+    goal.check = .Some(record(.Passed, 0u32))
+    assert zlo.compose.goals.title(goal, false) == "Goal met"
+}

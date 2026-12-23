@@ -19,11 +19,14 @@ pub struct Box {
     pub menu: zlo.compose.menu.Menu = zlo.compose.menu.Menu {}
     pub queue: zlo.compose.queue.Panel = zlo.compose.queue.Panel {}
     pub access: zlo.compose.access.Access = zlo.compose.access.Access {}
+    pub goals: zlo.compose.goals.Goals = zlo.compose.goals.Goals {}
     /// Where its card is on screen, read back after every frame.
     pub card: ui.Id = ui.Id.none()
     pub spot: ui.Rect = ui.Rect.zero()
     /// The keyboard goes to it once it is drawn.
     pub wants_keys: bool = false
+    /// It goes to the goal's editor.
+    pub goal_keys: bool = false
 }
 
 /// What this area remembers. Lives in `State.compose`.
@@ -56,6 +59,7 @@ pub enum Msg {
     Files(zlo.compose.files.Msg)
     Model(zlo.compose.model.Msg)
     Access(zlo.compose.access.Msg)
+    Goals(zlo.compose.goals.Msg)
     SaveDrafts
     DraftsSaved { failed: Vec<str> }
 }
@@ -67,6 +71,7 @@ pub enum Job {
     Files(zlo.compose.files.Job)
     Model(zlo.compose.model.Job)
     Access(zlo.compose.access.Job)
+    Goals(zlo.compose.goals.Job)
     WriteDrafts { changes: Vec<zlo.compose.drafts.Change> }
 }
 
@@ -106,6 +111,7 @@ pub fn open(mut s: zlo.State, thread: str) {
     zlo.compose.menu.load(mut s)
     zlo.compose.model.start(mut s, thread, thread)
     zlo.compose.access.load(mut s, thread)
+    zlo.compose.goals.load(mut s, thread)
     zlo.compose.send.recover(mut s, thread)
     zlo.compose.queue.heard(mut s, thread)
 }
@@ -119,7 +125,7 @@ pub fn close(mut s: zlo.State, thread: str) {
 }
 
 /// The queue of `thread` was read again.
-pub fn queue_read(mut s: zlo.State, thread: str) { zlo.compose.queue.heard(mut s, thread) }
+pub fn queue_read(mut s: zlo.State, thread: str) { zlo.compose.queue.heard(mut s, thread); zlo.compose.goals.load(mut s, thread) }
 
 /// Whether the running turn of `thread` is known, streamed or polled.
 pub fn running(s: zlo.State, thread: str) -> Option<str> { zlo.chat.active_run(s, thread) }
@@ -212,6 +218,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Files(m) => zlo.compose.files.on(mut s, move m)
         .Model(m) => zlo.compose.model.on(mut s, move m)
         .Access(m) => zlo.compose.access.on(mut s, move m)
+        .Goals(m) => zlo.compose.goals.on(mut s, move m)
         .SaveDrafts => zlo.compose.drafts.save(mut s)
         .DraftsSaved { failed } => {
             s.compose.store.written(failed)
@@ -310,6 +317,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Files(j) => zlo.compose.files.run(move j, msgs, wake, cancel)
         .Model(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Model(zlo.compose.model.run(move j, client)))) }
         .Access(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Access(zlo.compose.access.run(move j, client)))) }
+        .Goals(j) => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Compose(.Goals(zlo.compose.goals.run(move j, client)))) }
         .WriteDrafts { changes } => {
             let failed: Vec<str> = []
             for x in changes { zlo.compose.drafts.write(x) catch { std.sys.IoError { .. } => failed.push(x.key.clone()) } }
@@ -359,6 +367,11 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         if s.compose.boxes[i].wants_keys && !id.is_none() {
             s.compose.boxes[i].wants_keys = false
             s.focus = .Some(zlo.compose.card.field_id(id))
+            again = true
+        }
+        if s.compose.boxes[i].goal_keys && zlo.kit.find_described(scene, zlo.compose.goals.name_of(s.compose.boxes[i].thread)) is .Some(row) {
+            s.compose.boxes[i].goal_keys = false
+            s.focus = .Some(zlo.compose.goals.field_id(row))
             again = true
         }
     }

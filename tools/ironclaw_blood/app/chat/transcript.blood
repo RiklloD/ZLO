@@ -37,7 +37,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
                     let top = zlo.chat.flow.top_gap(c.list.rows, c.items, k)
                     v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
                         r.start(k, if c.find is .Some(f) { f.lit(c.items[k].key()) } else { [] })
-                        item(s, mut v, i, k, read, on, mut r)
+                        item(s, mut v, i, k, read, on, look, mut r)
                     }
                 }
             }
@@ -140,7 +140,7 @@ priv fn page_keys(mut v: ui.View<zlo.Msg>, c: Talk, field: ui.Id) {
 }
 
 /// Item `k` of the list, `w` wide.
-priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, look: Look, mut r: zlo.kit.Reader) {
     let c = s.chat.talks[i]
     match c.items[k] {
         .Row { ix, .. } => row(s, mut v, i, ix, if k < c.answers.len() { c.answers[k] } else { .None }, w, on, mut r)
@@ -148,7 +148,11 @@ priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: 
         .Working { waits } => zlo.chat.lines.working(s, mut v, i, waits, on)
         .TurnFold { key, label, open, .. } => zlo.chat.lines.turn_fold(s, mut v, i, key, label, open, on)
         .Pending { stopping, writing } => zlo.chat.lines.pending(s, mut v, stopping, writing, on)
-        .Tail => zlo.chat.ask_cards.cards(s, mut v, c.thread_id, w, on)
+        .Tail => v.col("tail", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if zlo.chat.asks.waiting(s.chat.asks, c.thread_id) { zlo.chat.ask_cards.cards(s, mut v, c.thread_id, w, on) }
+            // Under a pane's own heading the goal already is that heading.
+            if look is .Full { zlo.compose.goals.strip(s, mut v, c.thread_id, w, on) }
+        }
         .Reserve => zlo.kit.gap_h(mut v, "room", c.reserve_h())
     }
 }
