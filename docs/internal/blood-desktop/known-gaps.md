@@ -18,6 +18,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 - **Of the motion:** a change of theme is there at once where the Rune app's colours cross over; a list pulled past its
   end stops where the Rune app's gives like rubber; a changed model name appears instead of rolling over.
+- **A desktop scaled by a fraction** (125 %) gets the window drawn at 200 % and makes it smaller itself on Wayland, a little
+  soft; on X11 the window stays at 100 %. The Rune app draws at the fraction. Whole steps (200 %) are right on Wayland.
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **Two of the toolkit's own tests fail** on Linux with our patches and without them.
@@ -81,6 +83,6 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 - Pinch on a real touchpad, and typing with Fcitx, or Chinese and Japanese (Korean with IBus was tried). A graphics card other than
   this computer's Intel one and the software renderer.
-- An open X11 window manager beside openbox, scaled displays, two monitors.
+- An X11 window manager other than openbox, two monitors, a Wayland screen at 200 %.
 - arm64 Linux. A machine other than the one it was built on.
 - A long day of real use: memory growth, thousands of messages in one thread.

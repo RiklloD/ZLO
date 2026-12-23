@@ -1,0 +1,43 @@
+namespace zlo.mission.pictures
+
+priv fn opened() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.pane.set(mut s, "mission-sheet-picture")
+    s.l.reduced = false
+    let made = zlo.scenes.data.file("Readings by month.png")
+    on(mut s, .Small { thread: "thesis-ch3", file: made, at: ui.key("small") })
+    s
+}
+
+test "a picture grows out of its place and goes back there" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened()
+        // Drawn only once the window has said where the small one stands.
+        assert s.mission.pictures.open is .Some(x) && !x.stands.is_none()
+        placed(mut s, .Some(ui.Rect.new(900.0, 480.0, 300.0, 190.0)))
+        let .Some(x) = s.mission.pictures.open else { assert false; return }
+        let (whole, half) = (stage_of(s, x, 640.0, 400.0, 1.0), stage_of(s, x, 640.0, 400.0, 0.5))
+        assert stage_of(s, x, 640.0, 400.0, 0.0) == ui.Rect.new(900.0, 480.0, 300.0, 190.0)
+        assert half.x == (900.0 + whole.x) * 0.5 && half.w == (300.0 + whole.w) * 0.5
+        // Closed: what is under it can be used at once, while it is still on its way.
+        close(mut s)
+        assert s.mission.pictures.open is .None && s.mission.pictures.leaving is .Some(_)
+        on(mut s, .Landed)
+        assert s.mission.pictures.leaving is .None
+    }
+}
+
+test "a picture whose place is gone, or another one, just fades" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened()
+        placed(mut s, .None)
+        close(mut s)
+        assert s.mission.pictures.leaving is .None
+        let s = opened()
+        placed(mut s, .Some(ui.Rect.new(900.0, 480.0, 300.0, 190.0)))
+        // The window was made larger meanwhile, so the small one is somewhere else.
+        s.window.w += 100.0
+        close(mut s)
+        assert s.mission.pictures.leaving is .None
+    }
+}
