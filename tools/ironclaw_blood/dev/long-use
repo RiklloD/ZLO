@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""dev/long-use N [--minutes 45] [--out build/long] [--soft]: the app in daily use for a long time, off-screen
+(`dev/waydesk`), against isolated engine N, by a scripted person who turns the garden, opens conversations, sheets, the
+history, settings pages and the command menu, sends prompts and goes back. Every 30 s it writes a line to OUT/use.csv:
+
+  at_s, rounds, resident_mb, anon_mb, gpu_mb, files, threads, cpu_percent, longest_turn_ms, longest_work_ms
+
+`gpu_mb` is what the graphics driver holds for the process (DRM fdinfo); `longest_turn_ms` the longest time the window's
+thread did not come back to its wait, which is what a stall is, and `longest_work_ms` the processor time it had for that
+between two waits: where the first is much longer than the second, the computer was busy with other things. Every five minutes a picture is taken, and one more
+before and after a page is opened: when the two are the same the app no longer answers, and the run ends with 1. The run
+also ends when the app does. --soft draws with the software Vulkan instead of the graphics chip.
+
+The engine needs conversations called "Write the yearly report" and "Count the stations", and a scripted model that
+answers `quick NUMBER` at once and `long ...` with a long answer.
+
+  dev/long-use 6 --minutes 45 && python3 dev/long-use --plot build/long/use.csv"""
+import os, sys
+if "hand" not in globals():
+    a=sys.argv[1:]; here=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if a and a[0]=="--plot":
+        rows=[l.strip().split(",") for l in open(a[1])][1:]
+        for k,name in((2,"resident MB"),(3,"anonymous MB"),(4,"graphics MB"),(5,"files"),(6,"threads"),(7,"processor %"),(8,"longest turn ms"),(9,"longest work ms")):
+            v=[float(r[k]) for r in rows if len(r)>k]
+            if not v: continue
+            n=max(1,len(v)//6)
+            print(f"{name:16}", "  ".join(f"{sum(v[i:i+n])/len(v[i:i+n]):8.1f}" for i in range(0,len(v),n)), f"   least {min(v):g}, most {max(v):g}")
+        sys.exit(0)
+    if not a: sys.exit(__doc__)
+    n=a.pop(0); minutes="45"; out=here+"/build/long"; soft=False
+    while a:
+        x=a.pop(0)
+        if x=="--minutes": minutes=a.pop(0)
+        elif x=="--out": out=os.path.abspath(a.pop(0))
+        elif x=="--soft": soft=True
+    os.makedirs(out,exist_ok=True); ref=os.environ.get("ZLO_REF",os.path.expanduser("~/.cache/zlo-ref"))
+    if not os.path.isdir(f"{ref}/home{n}"): sys.exit(f"no engine {n}")
+    os.environ.update(LONG_MINUTES=minutes,LONG_OUT=out)
+    icd=[] if soft else ["--env","VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json"]
+    os.execv(here+"/dev/waydesk",["waydesk",out+"/app.log","--size","1440x900","--env","WAYLAND_DEBUG=",*icd,"--env",f"ZLO_HOME={ref}/home{n}","--",
+        os.environ.get("ZLO_BIN",here+"/build/zlo"),"--size","1440x900","--","play:"+os.path.abspath(__file__)])
+
+# From here on inside dev/waydesk, with its hands.
+import random, threading, time
+out=os.environ["LONG_OUT"]; until=time.time()+60*float(os.environ["LONG_MINUTES"]); began=time.time()
+dice=random.Random(7); pid=p.pid; rounds=0; longest=worked=0.0; over=False
+def proc(name):
+    with open(f"/proc/{pid}/{name}") as f: return f.read()
+def graphics():
+    seen={}
+    for fd in os.listdir(f"/proc/{pid}/fdinfo"):
+        try: t=proc("fdinfo/"+fd)
+        except OSError: continue
+        if "drm-client-id" not in t: continue
+        d=dict(l.split(":",1) for l in t.splitlines() if ":" in l)
+        kb=sum(int(v.split()[0])/(1 if "KiB" in v else 1024 if v.split()[1:]==[] else 1/1024) for k,v in d.items() if k.startswith("drm-resident-") or k.startswith("drm-memory-"))
+        seen[d["drm-client-id"].strip()]=kb
+    return sum(seen.values())/1024
+def watch():
+    """Fifty looks a second at what the window's thread waits in: poll, ppoll, select or epoll is its rest."""
+    global longest
+    since=time.time(); told=False; seen=set()
+    while not over:
+        try: call=proc(f"task/{pid}/syscall").split()[0]
+        except (OSError,IndexError): return
+        now=time.time()
+        if call in("7","271","23","270","232","281"):
+            if told: print(f"a turn of {round((now-since)*1000)} ms at {round(since-began)} s, during {step}, in calls {sorted(seen)}",flush=True)
+            since,told=now,False; seen.clear()
+        else:
+            seen.add(call); told=told or now-since>.25
+        longest=max(longest,(now-since)*1000); time.sleep(.02)
+def work():
+    """The processor time of the window's thread between two waits of its own accord."""
+    global worked
+    at=lambda: (proc(f"task/{pid}/status").split("voluntary_ctxt_switches:")[1].split()[0],int(proc(f"task/{pid}/schedstat").split()[0]))
+    try:
+        waits,ran=at(); last=ran
+        while not over:
+            w,r=at()
+            if w!=waits: worked=max(worked,(last-ran)/1e6); waits,ran=w,r
+            last=r; time.sleep(.004)
+    except (OSError,IndexError): return
+def ticks(): f=proc("stat").rsplit(")",1)[1].split(); return int(f[11])+int(f[12])
+def note(f):
+    global longest,worked,was,then
+    s={l.split(":")[0]:l.split()[1] for l in proc("status").splitlines() if l.startswith(("VmRSS","RssAnon","Threads"))}
+    now,t=time.time(),ticks()
+    f.write(",".join(map(str,(round(now-began),rounds,round(int(s["VmRSS"])/1024,1),round(int(s["RssAnon"])/1024,1),round(graphics(),1),len(os.listdir(f"/proc/{pid}/fd")),s["Threads"],round((t-was)/os.sysconf("SC_CLK_TCK")/(now-then)*100,1),round(longest),round(worked))))+"\n"); f.flush()
+    was,then,longest,worked=t,now,0.0,0.0
+def sample():
+    with open(out+"/use.csv","w") as f:
+        f.write("at_s,rounds,resident_mb,anon_mb,gpu_mb,files,threads,cpu_percent,longest_turn_ms,longest_work_ms\n")
+        while not over:
+            for _ in range(300):
+                if over: break
+                time.sleep(.1)
+            try: note(f)
+            except (OSError,KeyError,ValueError) as e: print("no more to measure:",e); return
+step=""
+def do(*steps):
+    global step
+    for s in steps:
+        step=s
+        if p.poll() is not None: raise SystemExit(f"the app ended with {p.returncode} after {round(time.time()-began)} s, at {s}")
+        do_step(s)
+def rest(a=.4,b=1.2): time.sleep(dice.uniform(a,b))
+PAGES=[174,210,274,310,347,382,447,482,518,582,618,683,718,783,818,138]
+def garden():
+    for _ in range(dice.randint(2,4)): do("key:"+dice.choice(["Right","Left","Tab"])); rest()
+    do("down:700,560"); [do(f"move:{700+22*i},{560+4*i}") for i in range(1,12)]; do("up:964,608"); rest()
+    do("move:860,420"); do(f"wheel:{dice.choice([-4,4])}"); rest(); do("click:868,660"); rest(.8,1.5); do("key:Escape"); rest(); do("key:0"); rest()
+def named(words): do("key:ctrl+k"); rest(.3,.6); do("type:"+words); rest(.5,.9); do("key:Return"); rest(1,1.6)
+def sheet():
+    named(dice.choice(["yearly","Count the st","spring readings","sails"])); do("move:1260,500"); do("wheel:6"); rest(); do("wheel:-6"); rest(); do("key:Escape"); rest(); do("key:Escape"); rest()
+def whole():
+    named("yearly"); do("click:1046,863"); rest(1.2,1.8)
+    do("move:860,500"); [do(f"wheel:{dice.choice([-12,-6,6,12])}") or rest(.2,.5) for _ in range(5)]
+    if dice.random()<.6: do("click:760,755"); rest(.2,.4); do(f"type:quick {dice.randint(1,9999)}"); do("key:Return"); rest(2,3)
+    do("key:Escape"); rest(); do("key:Escape"); rest(); do("key:Escape"); rest()
+def history(): do("key:ctrl+j"); rest(.8,1.4); do("click:1260,176"); do("type:"+dice.choice(["report","boat","sails"])); rest(.8,1.4); do("key:Escape"); rest(); do("key:Escape"); rest()
+def settings():
+    do("click:271,876"); rest(.8,1.3)
+    for y in dice.sample(PAGES,4): do(f"click:100,{y}"); rest(.6,1.2); do("move:860,600"); do("wheel:8"); rest(.2,.5)
+    do("click:55,857"); rest(.6,1)
+def desk():
+    for x in dice.sample([67,105,143,181],3): do(f"click:{x},69"); rest(.6,1.1)
+    do("click:29,69"); rest(); do("click:199,876"); rest(.6,1); do("key:Escape"); rest(); do("key:Escape"); rest()
+def ask():
+    # A question to Nova or to a planet; now and then new work, which is then put away.
+    do("key:slash"); rest(.6,1); do("type:"+dice.choice(["quick 5","long please","what is new"])); do("key:Return"); rest(2,4); do("key:Escape"); rest(); do("key:Escape"); rest()
+def look(): do("key:ctrl+shift+y"); rest(.8,1.2); do("key:ctrl+shift+y"); rest(); do("key:question"); rest(); do("key:Escape"); rest()
+def answers(k):
+    """Whether opening the settings still changes the picture."""
+    from hashlib import md5
+    a,b=f"{out}/at-{k}.png",f"{out}/at-{k}-settings.png"
+    do("shot:"+a,"click:271,876"); time.sleep(1.2); do("shot:"+b,"click:55,857"); rest(.8,1.2)
+    if md5(open(a,"rb").read()).digest()==md5(open(b,"rb").read()).digest(): raise SystemExit("the picture no longer changes: the app hangs")
+was,then=ticks(),time.time(); bad=0
+for f in(watch,work,sample): threading.Thread(target=f,daemon=True).start()
+try:
+    do("move:700,500","move:710,510"); time.sleep(2); k=0
+    while time.time()<until:
+        if (time.time()-began)//300>=k: answers(k); k+=1
+        for act in dice.sample([garden,sheet,whole,history,settings,desk,ask,look],8):
+            if time.time()<until: act()
+        rounds+=1; print("round",rounds,round(time.time()-began),"s",flush=True)
+    # At rest at the end: what is held without a hand on it.
+    time.sleep(35); answers("end")
+except SystemExit as e: print("STOPPED:",e); bad=1
+finally: over=True
+if bad: time.sleep(.5); clean(); os._exit(1)

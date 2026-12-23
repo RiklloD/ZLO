@@ -5,9 +5,12 @@ dev/xdrive does on X11. Nothing of it reaches the person's screen, bus or settin
 written to LOG (WAYLAND_DEBUG), what the program says to LOG.out.
   sleep:S  move:X,Y  click:X,Y  dbl:X,Y  down:X,Y  up:X,Y  wheel:N (N>0 down)  key:NAME[+NAME...]  type:text
   scale:S (the desktop's scale changes)  shot:FILE.png  wire:TEXT (prints the lines of LOG with TEXT since the last wire)
+  play:FILE.py (a Python file that has these hands: do_step("click:4,5"), and `p`, the program)
+--env WAYLAND_DEBUG= writes no wire down, for a long run; --env VK_ICD_FILENAMES=... picks another Vulkan than
+the software one.
 Coordinates are points of the desktop.
   dev/waydesk build/way.log --scale 1.25 -- build/zlo --scene mission-overview -- shot:build/way.png wire:create_buffer"""
-import atexit, os, re, shutil, subprocess, sys, tempfile, time
+import atexit, os, re, shutil, signal, subprocess, sys, tempfile, time
 import gi
 from gi.repository import Gio, GLib
 a=sys.argv[1:]; log=os.path.abspath(a.pop(0)); scale=1.0; size="1600x1000"; more={}
@@ -24,6 +27,12 @@ for d in("config/glib-2.0/settings","home","data","state","cache"): os.makedirs(
 open(run+"/config/glib-2.0/settings/keyfile","w").write("[org/gnome/mutter]\nexperimental-features=['scale-monitor-framebuffer']\nedge-tiling=true\n")
 env.update(XDG_RUNTIME_DIR=run,XDG_CONFIG_HOME=run+"/config",XDG_DATA_HOME=run+"/data",XDG_STATE_HOME=run+"/state",XDG_CACHE_HOME=run+"/cache",HOME=run+"/home",
     GSETTINGS_BACKEND="keyfile",XDG_SESSION_TYPE="wayland",GTK_USE_PORTAL="0",DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus",PIPEWIRE_RUNTIME_DIR=run)
+# The person's tailnet is not this program's to look at, and one wrong click there would ask another of their computers
+# to pair: a `tailscale` that is stopped stands before theirs on the PATH.
+os.makedirs(run+"/bin")
+with open(run+"/bin/tailscale","w") as f: f.write("""#!/bin/sh\n[ "$1" = status ] && echo '{"BackendState":"Stopped"}' && exit 0\nexit 1\n""")
+os.chmod(run+"/bin/tailscale",0o755)
+env["PATH"]=run+"/bin:"+env.get("PATH","/usr/bin:/bin")
 # No service folders: nothing is started through this bus.
 open(run+"/bus.conf","w").write(f"""<busconfig><type>session</type><listen>unix:path={run}/bus</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
@@ -37,7 +46,7 @@ def clean():
     for p in ps:
         if p.poll() is None: p.kill()
     shutil.rmtree(run,ignore_errors=True)
-atexit.register(clean)
+atexit.register(clean); signal.signal(signal.SIGTERM,lambda *_: sys.exit("cut short"))
 def there(path):
     for _ in range(100):
         if os.path.exists(path): return
@@ -89,10 +98,11 @@ def shot(path):
     if os.path.exists(path) and os.path.getsize(path): print("shot",path); return
     print("shot FAILED\n"+"\n".join(l for l in (g.stderr.read() or "").splitlines() if not l.startswith("["))[-600:])
     for n in("pipewire","wireplumber"): print(n,open(f"{run}/{n}.txt").read()[-500:])
-env.update(WAYLAND_DISPLAY="zlo-way",WAYLAND_DEBUG="client",VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",**more)
+env.update(WAYLAND_DISPLAY="zlo-way",WAYLAND_DEBUG="client",VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"); env.update(more)
 p=start("program",[os.path.abspath(prog[0])]+prog[1:],env,log); time.sleep(float(os.environ.get("WAY_BOOT","2.5")))
 read=0
-for s in steps:
+def do_step(s):
+    global read
     k,_,v=s.partition(":")
     if k=="sleep": time.sleep(float(v))
     elif k=="move": move(v)
@@ -115,5 +125,8 @@ for s in steps:
         with open(log,errors="replace") as f: f.seek(read); new=f.read(); read=f.tell()
         for line in new.splitlines():
             if re.search(v,line): print("  ",re.sub(r"^\[[^]]*\] *(\{[^}]*\} *)?","",line)[:200])
+    elif k=="play": exec(compile(open(v).read(),v,"exec"),dict(globals()))
     time.sleep(.05)
+for s in steps:
+    do_step(s)
     if p.poll() is not None: print(f"ended with {p.returncode} at {s}"); break

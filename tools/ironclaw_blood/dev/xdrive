@@ -6,7 +6,7 @@ Runs BIN in its own off-screen X server (software Vulkan) and performs steps:
   quit (asks the window to close, as its frame's button does, and waits for the program to end)
 Prints the program's stderr/stdout tail.
 The program gets a message bus and a runtime folder of its own: through the person's it would open file
-dialogs, notices and windows on their desktop."""
+dialogs, notices and windows on their desktop. It finds no Tailscale running, for the same reason."""
 import atexit, os, shutil, signal, subprocess, sys, tempfile, time, random
 a=sys.argv[1:]; out=a.pop(0); binp=os.path.abspath(a.pop(0))
 size="1440x900"; env=dict(os.environ); args=[]; steps=[]; keep=False
@@ -27,6 +27,12 @@ for _ in range(50):
 run=tempfile.mkdtemp(prefix="zlo-xdrive-"); os.chmod(run,0o700)
 for k in ("DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","XDG_SESSION_ID","DESKTOP_STARTUP_ID","XDG_ACTIVATION_TOKEN"): env.pop(k,None)
 env.update(XDG_RUNTIME_DIR=run,DBUS_SESSION_BUS_ADDRESS="disabled:",GTK_USE_PORTAL="0",XDG_SESSION_TYPE="x11")
+# The person's tailnet is not this program's to look at, and one wrong click there would ask another of their computers
+# to pair: a `tailscale` that is stopped stands before theirs on the PATH.
+os.makedirs(run+"/bin")
+with open(run+"/bin/tailscale","w") as f: f.write("""#!/bin/sh\n[ "$1" = status ] && echo '{"BackendState":"Stopped"}' && exit 0\nexit 1\n""")
+os.chmod(run+"/bin/tailscale",0o755)
+env["PATH"]=run+"/bin:"+env.get("PATH","/usr/bin:/bin")
 bus=None
 if shutil.which("dbus-daemon"):
     # No service folders: nothing is started through this bus.
