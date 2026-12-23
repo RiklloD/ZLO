@@ -6,7 +6,12 @@ namespace zlo.logos
 /// A request whose answer never came is made again after this.
 priv const RETRY_MS: i64 = 60_000
 
-pub struct Logo { pub revision: str, pub asked_at: Option<i64> = .None }
+pub struct Logo {
+    pub revision: str
+    pub asked_at: Option<i64> = .None
+    /// Its file came and went to the picture store.
+    pub pictured: bool = false
+}
 
 /// Which logos are there or on their way, by "computer/profile".
 pub struct Part { pub seen: Map<str, Logo> = Map.new() }
@@ -44,7 +49,8 @@ pub fn sync(mut s: zlo.State) {
         let key = slot(computer, profile_id)
         let due = match s.inbox.logos.seen.get_view(key) {
             .None => true
-            .Some(l) => l.revision != revision || l.asked_at is .Some(at) && s.wall_ms - at > RETRY_MS
+            // The picture store forgets what was asked for longest ago; a logo is asked for once and stays in use.
+            .Some(l) => l.revision != revision || l.asked_at is .Some(at) && s.wall_ms - at > RETRY_MS || l.pictured && !zlo.images.kept(s, picture(computer, profile_id, revision))
         }
         if !due { continue }
         s.inbox.logos.seen.insert(key, Logo { revision: revision.clone(), asked_at: .Some(s.wall_ms) })
@@ -58,7 +64,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     let key = slot(computer, profile_id)
     // A newer one was asked for since: this is the old file.
     if !(s.inbox.logos.seen.get_view(key) is .Some(l) && l.revision == revision) { return }
-    s.inbox.logos.seen.insert(key, Logo { revision: revision.clone() })
+    s.inbox.logos.seen.insert(key, Logo { revision: revision.clone(), pictured: source is .Some(_) })
     if move source is .Some(from) { zlo.images.want(mut s, picture(computer, profile_id, revision), move from, 64) }
 }
 

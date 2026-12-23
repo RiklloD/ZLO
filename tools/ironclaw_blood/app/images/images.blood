@@ -65,6 +65,9 @@ pub fn get(s: zlo.State, key: str) -> Option<(ui.ImageId, u64, u64)> {
     if s.images.slots.lookup_str(key) is .Some(.Ready { id, w, h }) { .Some((id, w, h)) } else { .None }
 }
 
+/// Whether it was asked for and has not made room for others since.
+pub fn kept(s: zlo.State, key: str) -> bool { s.images.slots.contains_str(key) }
+
 /// Whether it could not be loaded, so something else is shown.
 pub fn failed(s: zlo.State, key: str) -> bool { s.images.slots.lookup_str(key) is .Some(.Failed) }
 
