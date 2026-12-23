@@ -10,7 +10,7 @@ const START: i64 = 1_797_940_800_000
 /// What must be there in a test.
 pub fn need<T>(move o: Option<T>) -> T { if move o is .Some(x) { return x }; assert false; need(Option<T>.None) }
 
-fn read<T: std.Json>(text: str) -> T { need(try { Option.Some(std.json.decode<T>(text)?) } catch { _ => Option<T>.None }) }
+pub fn read<T: std.Json>(text: str) -> T { need(try { Option.Some(std.json.decode<T>(text)?) } catch { _ => Option<T>.None }) }
 
 fn over_ssh(raw: str) -> zlo.client.ssh.SshTarget { need(try { Option.Some(zlo.client.ssh.parse_target(raw)?) } catch { _ => Option<zlo.client.ssh.SshTarget>.None }) }
 

@@ -1,0 +1,90 @@
+/// Linked computers' rows and limits, the next step Tailscale needs, and what a failed try says
+/// (`remote/linked.rs`, `link_tasks.rs`, `pages/computers/mesh.rs`, `connect.rs`).
+namespace zlo.computers.linked_tests
+
+const NOW: i64 = 1_797_940_800_000
+const HOUR: i64 = 3_600_000
+
+fn link(id: str, label: str, url: str, expires_in: i64 = 2_592_000_000) -> zlo.client.peer.PeerLinkSummary {
+    let l = zlo.computers.tests.read<zlo.client.peer.PeerLinkSummary>("{\"environment_id\":\"$id\",\"label\":\"$label\",\"urls\":[\"$url\"],\"access\":\"operate\",\"preference\":\"normal\",\"device_id\":\"d\",\"linked_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2026-12-01T00:00:00Z\",\"revoked\":false}")
+    zlo.client.peer.PeerLinkSummary { expires_at: zlo.client.Stamp { ms: NOW + expires_in }, ..l }
+}
+
+fn note(in_ms: i64) -> str { zlo.computers.linked.expiry_note(link("env-b", "Fedora", "https://b.tail1.ts.net", in_ms), NOW) }
+
+test "a link about to lapse says so, one renewed in time says nothing" {
+    assert note(8 * 24 * HOUR) == ""
+    assert note(5 * 24 * HOUR + HOUR) == "Expires in 5 days: renews once Fedora answers (keep it online and up to date)."
+    assert note(25 * HOUR) == "Expires in 1 day: renews once Fedora answers (keep it online and up to date)."
+    assert note(HOUR) == "Expires today: renews once Fedora answers (keep it online and up to date)."
+    assert note(0 - HOUR) == "Expired: link Fedora again."
+    assert zlo.computers.linked.expiry_note(zlo.client.peer.PeerLinkSummary { revoked: true, ..link("env-b", "Fedora", "https://b.tail1.ts.net", 0) }, NOW) == ""
+}
+
+test "links to saved computers are on their cards, the rest are listed" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.computers.linked.links = .Some(.Ok([link("env-studio", "Studio", "https://studio.tail1.ts.net"), link("env-cloud", "Verpin", "https://verpin.example")]))
+        assert [l.environment_id.clone() for l in zlo.computers.linked.listed(s)] == ["env-cloud"]
+        // A live link hides a revoked one beside it.
+        let old = zlo.client.peer.PeerLinkSummary { revoked: true, ..link("env-studio", "Studio", "https://studio.tail1.ts.net") }
+        s.computers.linked.links = .Some(.Ok([old, link("env-studio", "Studio", "https://studio.tail1.ts.net")]))
+        assert zlo.computers.linked.outbound(s, "env-studio") is .Some(l) && !l.revoked
+        assert zlo.computers.linked.outbound(s, "env-mini") is .None
+    }
+}
+
+test "costs, caps and machines read the way they are typed" {
+    assert zlo.computers.linked.dollars(0.0) == "0.00" && zlo.computers.linked.dollars(1.005) == "1.00" && zlo.computers.linked.dollars(12.5) == "12.50"
+    assert zlo.computers.linked.cost_line(.Some(0.42), .Some(0.05)) == "$$0.42 so far · $$3.00/h now"
+    assert zlo.computers.linked.cost_line(.Some(0.42), .Some(0.0)) == "$$0.42 so far"
+    assert zlo.computers.linked.cost_line(.None, .None) == ""
+    assert zlo.computers.linked.cap_of(" $$25 ") == .Some(25.0) && zlo.computers.linked.cap_of("12.5") == .Some(12.5)
+    assert zlo.computers.linked.cap_of("") == .Some(0.0) && zlo.computers.linked.cap_of("None") == .Some(0.0)
+    assert zlo.computers.linked.cap_of("ten") is .None && zlo.computers.linked.cap_of("-3") is .None
+    let all = ["small", "large"]
+    assert zlo.computers.linked.next_machine(.None, all) == "small" && zlo.computers.linked.next_machine(.Some("small"), all) == "large"
+    assert zlo.computers.linked.next_machine(.Some("large"), all) == "any" && zlo.computers.linked.next_machine(.Some("gone"), all) == "small"
+    assert zlo.computers.linked.end_label("session", false) == "End" && zlo.computers.linked.end_label("task", true) == "Stop" && zlo.computers.linked.end_label("task", false) == ""
+}
+
+test "an answer from the computer used before is not shown for this one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.computers.linked.loading = true
+        zlo.computers.on(mut s, .Linked(.Listed { generation: s.computers.focus.generation + 7, got: .Ok(zlo.client.peer.PeerLinkList { links: [link("env-cloud", "Verpin", "https://verpin.example")] }) }))
+        assert s.computers.linked.links is .None
+        // Forgetting a link of this computer's: it is never linked again on its own.
+        zlo.computers.on(mut s, .Linked(.Forget { id: "env-studio" }))
+        assert s.prefs.agent_links_declined == ["env-studio"]
+    }
+}
+
+test "the strip names the one next step" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        let info = zlo.client.tailnet.TailnetSelfInfo { dns_name: "me.tail1.ts.net", host_name: "me", tailnet_name: "tail1.ts.net", login_name: .Some("you@example.com"), ips: [], https_ready: true, version: "1.90.0" }
+        assert zlo.computers.map.next_step(s) == .Starting
+        s.computers.pair.tailscale = .Some(.NotInstalled)
+        assert zlo.computers.map.next_step(s) == .Install
+        s.computers.pair.tailscale = .Some(.NeedsLogin)
+        assert zlo.computers.map.next_step(s) == .SignIn && !zlo.computers.map.next_step(s).usable()
+        s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo { dns_name: "", ..info.clone() }))
+        assert zlo.computers.map.next_step(s) == .MagicDns
+        s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo { https_ready: false, ..info.clone() }))
+        assert zlo.computers.map.next_step(s) == .Https
+        s.computers.pair.tailscale = .Some(.Running(info.clone()))
+        assert zlo.computers.map.next_step(s) == .Access && zlo.computers.map.next_step(s).usable()
+        // Another computer's access is its own to turn on.
+        zlo.computers.on(mut s, .Focus(.To { key: "env-studio" }))
+        assert zlo.computers.map.next_step(s) is .Ready { login, .. } && login == "you@example.com"
+        assert zlo.computers.map.short_host("https://studio.tail1.ts.net:8443") == "studio" && zlo.computers.map.short_host("http://10.0.0.4:3000") == "10.0.0.4"
+    }
+}
+
+test "a computer that turned this app away is told from one that is away" {
+    let turned = zlo.computers.connect.problem_of("Studio", zlo.client.Failure { status: 401u16, ..zlo.client.Failure.config("no") })
+    assert turned is .Blocked(_)
+    let silent = zlo.computers.connect.problem_of("Studio", zlo.client.Failure { kind: .NotThere, ..zlo.client.Failure.config("refused") })
+    assert silent is .Unreachable(_)
+}
