@@ -12,7 +12,9 @@
 
 use rune::{Cursor, El, Span, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
+use zlo_client::mission::{
+    CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow, SettledQuestion,
+};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
