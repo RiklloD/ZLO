@@ -142,7 +142,16 @@ pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Cl
     }
 }
 
+/// The new window inherits what the waiter writes to: a pipe of ours would end with this window, and
+/// the first warning of a graphics driver into it would end the new one.
+pub fn quiet(argv: Vec<str>) -> std.sys.Command {
+    let cmd = zlo.startup.asking(argv)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd
+}
+
 fn armed(argv: Vec<str>) -> bool needs { std.sys.Process } {
-    let done = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return false }
+    let done = std.sys.Process.run_status(quiet(argv)) catch { std.sys.IoError { .. } => return false }
     zlo.startup.well(done)
 }
