@@ -40,8 +40,8 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] P4 "Sign in" opens the thread and the sign-in page at once (waits up to 20 s, asks for a fresh link). R mission/queue.rs:211-215, chat/auth_gate.rs:50-105. B mission/sheet.blood:227-230.
 - [x] P5 "Another model" opens the thread with the picker open. R mission/queue.rs:206-210, chat/model_picker.rs:430-446. B mission/sheet.blood:226.
 - [x] P6 A file link inside an answer opens the file in the pane or viewer. R chat/side.rs:909-930, mission/sheet.rs:197, mission/talk.rs:867-870. B chat/chat.blood:414-464, mission/talk.blood:93-96, mission/sheet.blood:82.
-- [ ] P7 The picture viewer: Cmd/Ctrl + - 0 and plain 0, the wheel pans, zoom about the pointer, never below fit, clamped, gliding. R chat/viewer.rs, rune-kit image_zoom/mod.rs:243-380. B mission/pictures.blood:253-272,366-387.
-- [ ] P8 An SVG an agent made opens; AVIF too if the toolkit can. R chat/viewer.rs:32,104. B mission/pictures.blood:89,391, images/images.blood:89-100. SVG opens. AVIF stays open: Blood's packages have no AV1 decoder, so such a file opens in its own app (known-gaps.md).
+- [x] P7 The picture viewer: Cmd/Ctrl + - 0 and plain 0, the wheel pans, zoom about the pointer, never below fit, clamped, gliding. R chat/viewer.rs, rune-kit image_zoom/mod.rs:243-380. B mission/pictures.blood:253-272,366-387.
+- [x] P8 An SVG an agent made opens; AVIF too if the toolkit can. R chat/viewer.rs:32,104. B mission/pictures.blood:89,391, images/images.blood:89-100. SVG opens. AVIF stays open: Blood's packages have no AV1 decoder, so such a file opens in its own app (known-gaps.md).
 - [x] P9 "While you were away, …" is put away on coming back to the whole garden (it is inverted). R mission/mod.rs:657-669, nova_flow_tests.rs:832. B mission/rest.blood:130-133.
 - [x] P10 Nova's waiting line stays "Looking into it" between two tools. R mission/talk.rs:681,725-731. B mission/talk.blood:499,517.
 - [x] P11 The history across a clock change: the offset of that day, not of today. R mission/ledger.rs:111-125,360-367. B mission/ledger.blood:157-168,262,290,313,490, mission/words.blood:36-39,407-421, core/words.blood:32 and its other callers (use `s.zone`).
@@ -49,7 +49,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] P13 A press on a garden notification whose thread has left the map goes to that computer. R mission/herald.rs:605-611. B mission/herald.blood:474.
 - [x] P14 A notice of another computer without a thread: a press switches there, from the page and from the desktop. R pages/notifications.rs:441-446, workspace/polling.rs:341. B notices/notices.blood:252-260, notices/alerts.blood:113-119.
 - [x] P15 Opening or refreshing Notifications, and reading or archiving one, reads the other computers again too. R pages/notifications.rs:165-167,503-520. B notices/notices.blood:130-137,239-249, computers/peers.blood:333.
-- [ ] P16 Pictures over 12 MB are not read for the small preview. R mission/pictures.rs:22,89-93. B mission/pictures.blood:109, images/images.blood:89.
+- [x] P16 Pictures over 12 MB are not read for the small preview. R mission/pictures.rs:22,89-93. B mission/pictures.blood:109, images/images.blood:89.
 - [x] P17 A clipped line's earliest sentence end. R mission/words.rs:427. B mission/words.blood:356.
 - [=] P18 A document also draws charts; the sheet has the thread's error and a voice pill: more than Rune, wanted. It is under the deliberate differences in known-gaps.md.
 - [ ] P19 To settle: subagents on the sheet (R mission/sheet.rs:575, B mission/sheet.blood:592), "Undo this change" silent when the computer is away (B mission/changes.blood:166), Nova's "Try again" (R mission/talk.rs:314, B mission/talk.blood:250), Ctrl+Z on the page against the field's own (B mission/input.blood:186).

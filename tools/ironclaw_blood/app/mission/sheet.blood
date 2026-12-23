@@ -307,7 +307,7 @@ priv fn away(s: zlo.State) -> str {
 pub fn write(mut s: zlo.State, typed: str) -> bool {
     if !hears(s) { return false }
     if full(s) {
-        if thread(s) is .Some(id) { zlo.compose.focus(mut s, id) }
+        if thread(s) is .Some(id) { zlo.compose.focus(mut s, id); zlo.compose.files.insert(mut s, id, typed) }
         return true
     }
     s.mission.sheet.reply.focused = true

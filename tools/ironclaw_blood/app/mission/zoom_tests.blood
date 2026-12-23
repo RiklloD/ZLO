@@ -1,0 +1,66 @@
+/// The picture viewer's zoom: what the Rune kit's own tests pin of it (`engine_tests.rs`), and the hands on
+/// it in a drawn window.
+namespace zlo.mission.zoom
+
+/// A picture four times as large as it fits, in a room of 1000 by 600.
+fn b() -> Bounds { Bounds { w: 800.0, h: 400.0, room_w: 1000.0, room_h: 600.0, most: most(0.25) } }
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
+
+test "it is never smaller than it fits, nor larger than eight times itself" {
+    assert (View {}).about(0.2, 0.0, 0.0, b()) == View {}
+    assert (View {}).about(1000.0, 0.0, 0.0, b()).scale == 32.0
+    assert most(1.0) == 8.0
+}
+
+test "what lies under the pointer stays there" {
+    let v = (View {}).about(3.0, 200.0, 100.0, b())
+    // The point that was 200, 100 from the middle still is.
+    assert near((200.0 - v.x) / v.scale, 200.0) && near((100.0 - v.y) / v.scale, 100.0)
+}
+
+test "a side it is larger than stays covered, one it fits stays in the middle" {
+    let v = (View { scale: 1.4 }).moved(5000.0, 5000.0, b())
+    // 1120 in a room of 1000 leaves 60 each way; 560 in one of 600 leaves none.
+    assert near(v.x, 60.0) && v.y == 0.0
+    assert (View {}).moved(300.0, 300.0, b()) == View {}
+}
+
+test "a double click goes to its own size, or twice the fit when that is hardly larger" {
+    assert detail(0.25) == 4.0 && detail(0.8) == 2.0 && detail(1.0) == 2.0
+}
+
+test "a notch of the wheel is a step, not a jump" {
+    assert near(wheel(-400.0), 1.3498588) && near(wheel(400.0), 0.7408182) && wheel(0.0) == 1.0
+}
+
+test "a glide builds on where it goes, and the hand takes over" {
+    let z = Zoom {}
+    z.ease(z.goal().about(STEP, 0.0, 0.0, b()), 0, false)
+    let _ = z.step(16_000_000)
+    let on_its_way = z.shown().scale
+    assert on_its_way > 1.0 && on_its_way < STEP
+    // A second step starts from the first one's goal.
+    z.ease(z.goal().about(z.goal().scale * STEP, 0.0, 0.0, b()), 16_000_000, false)
+    assert near(z.goal().scale, 2.0)
+    let now: u64 = 16_000_000
+    let frames: u64 = 0
+    while z.step(now) && frames < 200 { now += 16_000_000; frames += 1 }
+    assert near(z.shown().scale, 2.0) && frames > 5 && frames < 60
+    // At once with reduced motion, and under the hand.
+    z.ease(View {}, now, true)
+    assert z.shown() == View {} && !z.step(now)
+}
+
+test "a press beside it closes it, one that dragged it does not" {
+    let z = Zoom {}
+    z.down(490.0, 0.0, false, false)
+    assert z.up(false) is .Closes
+    z.down(0.0, 0.0, true, false)
+    assert z.up(true) is .Nothing
+    z.follow(View { scale: 3.0 })
+    z.down(0.0, 0.0, true, false)
+    z.drag(40.0, 0.0, b())
+    assert near(z.shown().x, 40.0) && z.held()
+    assert z.up(false) is .Nothing
+}

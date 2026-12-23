@@ -25,7 +25,7 @@ pub fn dropped(mut s: zlo.State, list: str) {
 /// How much wider the fingers went since the last word, or `end`.
 pub fn pinched(mut s: zlo.State, said: str) {
     let by = std.num.parse_f32(said) ?? 0.0
-    if s.mission.pictures.open is .Some(_) { if by != 0.0 { zlo.mission.pictures.on(mut s, .Pinch { by }) } }
+    if s.mission.pictures.open is .Some(_) { if by != 0.0 { zlo.mission.pictures.pinched(mut s, by) } }
     else if s.page is .Mission && s.chat.stage.is_empty() && (said == "end" || s.mission.hand.at is .Some(_)) { zlo.mission.stage.pinch(mut s, by, said == "end") }
 }
 

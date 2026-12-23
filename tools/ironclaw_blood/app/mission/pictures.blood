@@ -8,6 +8,8 @@ namespace zlo.mission.pictures
 priv const READ_AT: u64 = 960
 /// The same for the one that is looked at.
 priv const WHOLE: u64 = 4096
+/// One of more bytes than this is not read for the small one.
+const MOST: u64 = 12_582_912
 /// How many are kept.
 priv const KEPT: u64 = 16
 /// What is too narrow or too long to be taken in small stays a name.
@@ -26,15 +28,13 @@ pub struct Look {
     loose: bool = false
     /// Why there is nothing to show.
     failed: str = ""
-    /// How large it is drawn, 1 for its own size; none to fit the window.
-    zoom: Option<f32> = .None
-    /// How far it was dragged from the middle, and where a drag began.
-    moved_x: f32 = 0.0
-    moved_y: f32 = 0.0
-    from: Option<(f32, f32)> = .None
+    /// How large it is seen and where, over how it fits the window.
+    zoom: zlo.mission.zoom.Zoom = zlo.mission.zoom.Zoom {}
     /// The control the small one stands in, where a press on it opened this, until the window has said
     /// where that is.
     pub stands: ui.Id = ui.Id.none()
+    /// Where the pointer is, in the window; none until it moved.
+    pointer: Option<(f32, f32)> = .None
     /// The small one: this one grows out of there, and goes back to it.
     small: Option<Small> = .None
 }
@@ -48,6 +48,8 @@ pub struct Part {
     pub open: Option<Look> = .None
     /// One that was closed and is on its way back to where it came from.
     leaving: Option<Look> = .None
+    /// The thread whose composer had the keyboard when one was opened: it gets it back.
+    held: str = ""
 }
 
 pub enum Msg {
@@ -60,12 +62,18 @@ pub enum Msg {
     InApp
     /// Larger or smaller by a step, or fitted again.
     Zoom { larger: bool }
-    /// Two fingers went this much further apart, as a part of how far they were; below zero closer.
-    Pinch { by: f32 }
     Fit
-    /// A double click: its own size, and back.
-    Whole
+    /// `times` as large, with what is under the pointer staying there. Points here are the window's.
+    About { times: f32, x: f32, y: f32 }
+    /// The pointer went here.
+    At { x: f32, y: f32 }
+    /// The wheel moves an opened one.
+    Pan { dx: f32, dy: f32 }
+    /// A press on it or beside it: an opened one is dragged, a double click goes to its own size and back,
+    /// and one beside it closes it.
+    Down { x: f32, y: f32, twice: bool }
     Drag { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
     Drop
     /// A press on the small one, which stands in the control `at`.
     Small { thread: str, file: zlo.client.mission.MadeFile, at: ui.Id }
@@ -106,7 +114,7 @@ pub fn fetch(mut s: zlo.State) {
             let old = s.mission.pictures.kept.remove(0) catch { std.NotFound { .. } => return }
             zlo.images.forget(mut s, old)
         }
-        if zlo.mission.made.at(s, by.thread, by.files[i]) is .Some(path) { zlo.images.want(mut s, key, .File { path }, READ_AT) }
+        if zlo.mission.made.at(s, by.thread, by.files[i]) is .Some(path) { zlo.images.want(mut s, key, .File { path, up_to: MOST }, READ_AT) }
         else { zlo.mission.made.fetch(mut s, by.thread, by.files[i], .Picture) }
     }
 }
@@ -167,8 +175,12 @@ priv fn change(mut s: zlo.State, f: |mut Look| -> ()) {
     if move taken is .Some(x) { f(mut x); s.mission.pictures.open = .Some(move x) }
 }
 
+/// One opens, and the keyboard goes to it: whose composer had it is kept.
+priv fn hold(mut s: zlo.State) { if s.compose.boxes.find({ b => b.edit.focused }) is .Some(b) { s.mission.pictures.held = b.thread.clone() } }
+
 /// Looks at `file`, a picture `thread` made; the others that came with it are an arrow away.
 pub fn look(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
+    hold(mut s)
     zlo.mission.bar.rest(mut s)
     s.mission.toast = .None
     let files: Vec<zlo.client.mission.MadeFile> = if s.mission.store.task(thread) is .Some(t) { t.made.clone() } else if s.mission.store.project_of(thread) is .Some(p) { p.made.clone() } else { [] }
@@ -184,6 +196,7 @@ pub fn look(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
 /// Looks at one picture from anywhere: staged in a draft, or sent with a message.
 pub fn show(mut s: zlo.State, name: str, move source: zlo.images.Source) {
     let file = zlo.client.mission.MadeFile { name: name.clone(), path: name.clone() }
+    hold(mut s)
     land(mut s)
     s.mission.pictures.open = .Some(Look { thread: LOOSE.clone(), files: [file.clone()], at: 0, loose: true })
     zlo.images.want(mut s, whole_key(LOOSE, file), move source, WHOLE)
@@ -200,7 +213,7 @@ priv fn read(mut s: zlo.State) {
 /// Escape: a zoomed one fits again, then it goes. False when there was none.
 pub fn back(mut s: zlo.State) -> bool {
     let .Some(x) = s.mission.pictures.open else { return false }
-    if x.zoom is .Some(_) { change(mut s) { mut x => { x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0 } } } else { close(mut s) }
+    if x.zoom.opened() { on(mut s, .Fit) } else { close(mut s) }
     true
 }
 
@@ -234,7 +247,7 @@ pub fn placed(mut s: zlo.State, at: Option<ui.Rect>) {
 pub fn turn(mut s: zlo.State, forward: bool) -> bool {
     let .Some(x) = s.mission.pictures.open else { return false }
     if if forward { x.at + 1 >= x.files.len() } else { x.at == 0 } { return false }
-    change(mut s) { mut x => { x.at = if forward { x.at + 1 } else { x.at - 1 }; x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0; x.failed = "" } }
+    change(mut s) { mut x => { x.at = if forward { x.at + 1 } else { x.at - 1 }; x.zoom = zlo.mission.zoom.Zoom {}; x.failed = "" } }
     read(mut s)
     true
 }
@@ -251,32 +264,42 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             zlo.mission.made.open_in_app(mut s, thread, file)
         }
         .Zoom { larger } => {
-            let now = scale(s)
-            change(mut s) { mut x => x.zoom = .Some(std.num.clamp<f32>(if larger { now * 1.25 } else { now / 1.25 }, 0.05, 8.0)) }
+            let (b, now, still) = (bounds(s), s.now_ns, s.l.reduced)
+            change(mut s) { mut x => { let to = x.zoom.goal(); x.zoom.ease(to.about(if larger { to.scale * zlo.mission.zoom.STEP } else { to.scale / zlo.mission.zoom.STEP }, 0.0, 0.0, b), now, still) } }
         }
-        .Pinch { by } => {
-            let now = scale(s)
+        .Fit => { let (now, still) = (s.now_ns, s.l.reduced); change(mut s) { mut x => x.zoom.ease(zlo.mission.zoom.View {}, now, still) } }
+        .About { times, x: px, y: py } => {
+            let (b, at) = (bounds(s), middle(s, px, py))
+            change(mut s) { mut x => { let v = x.zoom.shown().kept(b); x.zoom.follow(v.about(v.scale * times, at.0, at.1, b)) } }
+        }
+        .At { x: px, y: py } => change(mut s) { mut x => x.pointer = .Some((px, py)) }
+        .Pan { dx, dy } => { let b = bounds(s); change(mut s) { mut x => x.zoom.follow(x.zoom.shown().kept(b).moved(dx, dy, b)) } }
+        .Down { x: px, y: py, twice } => { let (at, here) = (middle(s, px, py), hits(s, px, py)); change(mut s) { mut x => x.zoom.down(at.0, at.1, here, twice) } }
+        .Drag { x: px, y: py } => { let (b, at) = (bounds(s), middle(s, px, py)); change(mut s) { mut x => x.zoom.drag(at.0, at.1, b) } }
+        .Up { x: px, y: py } => {
+            let (b, at, here, now, still) = (bounds(s), middle(s, px, py), hits(s, px, py), s.now_ns, s.l.reduced)
+            let ends: zlo.mission.zoom.Ends = .Nothing
+            let own = zlo.mission.zoom.detail(fitted(s))
             change(mut s) { mut x => {
-                let next = std.num.clamp<f32>(now * (1.0 + by), 0.05, 8.0)
-                // About the middle of the window: what was moved aside moves with the size.
-                x.moved_x *= next / now
-                x.moved_y *= next / now
-                x.zoom = .Some(next)
+                ends = x.zoom.up(here)
+                if ends is .Doubles { x.zoom.ease(if x.zoom.opened() { zlo.mission.zoom.View {} } else { x.zoom.goal().about(own, at.0, at.1, b) }, now, still) }
             } }
+            if ends is .Closes { close(mut s) }
         }
-        .Fit => change(mut s) { mut x => { x.zoom = .None; x.moved_x = 0.0; x.moved_y = 0.0 } }
-        .Whole => change(mut s) { mut x => { x.zoom = if x.zoom is .Some(_) { .None } else { .Some(1.0) }; x.moved_x = 0.0; x.moved_y = 0.0 } }
-        .Drag { x: px, y: py } => change(mut s) { mut x =>
-            if x.from is .Some(at) && x.zoom is .Some(_) { x.moved_x += px - at.0; x.moved_y += py - at.1 }
-            x.from = .Some((px, py))
-        }
-        .Drop => change(mut s) { mut x => x.from = .None }
+        .Drop => change(mut s) { mut x => x.zoom.drop() }
         .Small { thread, file, at } => {
             zlo.mission.made.open(mut s, thread, file)
             if !s.l.reduced { change(mut s) { mut x => x.stands = at } }
         }
         .Landed => land(mut s)
     }
+}
+
+/// Two fingers on macOS, whose word of it is of the window: `by` is how much further they went apart.
+pub fn pinched(mut s: zlo.State, by: f32) {
+    let .Some(x) = s.mission.pictures.open else { return }
+    let at = x.pointer ?? (s.window.w * 0.5, s.window.h * 0.5)
+    on(mut s, .About { times: zlo.mission.zoom.fingers(1.0 + by), x: at.0, y: at.1 })
 }
 
 /// What is drawn of the open one, and how large it is in truth.
@@ -289,15 +312,63 @@ priv fn drawn(s: zlo.State, x: Look) -> Option<(ui.ImageId, f32, f32)> {
     .Some((got.0, got.1.to_f32() * k, got.2.to_f32() * k))
 }
 
-/// How large it is drawn now: as asked for, or fitted into the window.
-priv fn scale(s: zlo.State) -> f32 {
-    if s.mission.pictures.open is .Some(x) { scale_of(s, x) } else { 1.0 }
+/// Over and under the room a picture is seen in: the bar stands there.
+priv fn band(s: zlo.State) -> f32 { 44.0 + s.l.rem(24.0) - 24.0 }
+/// What a fitted one keeps clear of that room's edges.
+priv const CLEAR: f32 = 12.0
+
+/// The room it is seen in, in the window.
+priv fn room(s: zlo.State) -> ui.Rect {
+    let side = std.num.clamp<f32>(s.window.w * 0.03, 8.0, 36.0)
+    ui.Rect.new(side, band(s), std.num.max<f32>(s.window.w - 2.0 * side, 1.0), std.num.max<f32>(s.window.h - 2.0 * band(s), 1.0))
 }
 
-priv fn scale_of(s: zlo.State, x: Look) -> f32 {
-    if x.zoom is .Some(k) { return k }
-    let .Some((_, w, h)) = drawn(s, x) else { return 1.0 }
-    std.num.min<f32>(std.num.min<f32>((s.window.w - 96.0) / std.num.max<f32>(w, 1.0), (s.window.h - 160.0) / std.num.max<f32>(h, 1.0)), 1.0)
+/// How much smaller than it is a picture of `w` by `h` is drawn to fit there; none is made larger.
+priv fn fit_of(s: zlo.State, w: f32, h: f32) -> f32 {
+    let r = room(s)
+    std.num.min<f32>(std.num.min<f32>(std.num.max<f32>(r.w - 2.0 * CLEAR, 1.0) / std.num.max<f32>(w, 1.0), std.num.max<f32>(r.h - 2.0 * CLEAR, 1.0) / std.num.max<f32>(h, 1.0)), 1.0)
+}
+
+priv fn bounds_of(s: zlo.State, w: f32, h: f32) -> zlo.mission.zoom.Bounds {
+    let (r, k) = (room(s), fit_of(s, w, h))
+    zlo.mission.zoom.Bounds { w: std.num.max<f32>(w, 1.0) * k, h: std.num.max<f32>(h, 1.0) * k, room_w: r.w, room_h: r.h, most: zlo.mission.zoom.most(k) }
+}
+
+/// The same of the open one.
+priv fn fitted(s: zlo.State) -> f32 { if s.mission.pictures.open is .Some(x) && (drawn(s, x) is .Some((_, w, h))) { fit_of(s, w, h) } else { 1.0 } }
+priv fn bounds(s: zlo.State) -> zlo.mission.zoom.Bounds { if s.mission.pictures.open is .Some(x) && (drawn(s, x) is .Some((_, w, h))) { bounds_of(s, w, h) } else { bounds_of(s, 1.0, 1.0) } }
+
+/// A point of the window, from the middle of the room.
+priv fn middle(s: zlo.State, x: f32, y: f32) -> (f32, f32) { (x - s.window.w * 0.5, y - s.window.h * 0.5) }
+
+/// Whether a point of the window is on the open picture.
+priv fn hits(s: zlo.State, x: f32, y: f32) -> bool {
+    let .Some(open) = s.mission.pictures.open else { return false }
+    let .Some((_, w, h)) = drawn(s, open) else { return false }
+    let at = stage_of(s, open, w, h, 1.0)
+    x >= at.x && x <= at.right() && y >= at.y && y <= at.bottom()
+}
+
+/// How it is found, to give it the keys: what is typed over it is its own.
+const BODY: str = "mission:viewer"
+
+/// After every turn: a glide takes its next step, and the open one has the keyboard. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.mission.pictures.open is .None {
+        if s.mission.pictures.held.is_empty() { return false }
+        let held = std.mem.replace(mut s.mission.pictures.held, "")
+        zlo.compose.focus(mut s, held)
+        s.later("mission-hands", 0, .Wake)
+        return true
+    }
+    let now = s.now_ns
+    let moves = false
+    change(mut s) { mut x => moves = x.zoom.step(now) }
+    if zlo.kit.find_described(scene, BODY) is .Some(id) && scene.focused() != id && !(s.focus == .Some(id)) {
+        s.focus = .Some(id)
+        s.later("mission-hands", 0, .Wake)
+    }
+    moves
 }
 
 @inline
@@ -329,17 +400,18 @@ priv fn shade(s: zlo.State, much: f32, open: bool) -> ui.Style {
 
 /// Where it is drawn: in the middle, or `fly` of the way there from the small one.
 priv fn stage_of(s: zlo.State, x: Look, w: f32, h: f32, fly: f32) -> ui.Rect {
-    let k = scale_of(s, x)
-    let (iw, ih) = (std.f32.round(w * k), std.f32.round(h * k))
-    let to = ui.Rect.new((s.window.w - iw) * 0.5 + x.moved_x, (s.window.h - ih) * 0.5 + x.moved_y, iw, ih)
+    let b = bounds_of(s, w, h)
+    let v = x.zoom.shown().kept(b)
+    let (iw, ih) = (b.w * v.scale, b.h * v.scale)
+    let to = ui.Rect.new((s.window.w - iw) * 0.5 + v.x, (s.window.h - ih) * 0.5 + v.y, iw, ih)
     let .Some(small) = x.small else { return to }
     if fly >= 1.0 { return to }
     let from = small.at
     ui.Rect.new(from.x + (to.x - from.x) * fly, from.y + (to.y - from.y) * fly, from.w + (to.w - from.w) * fly, from.h + (to.h - from.h) * fly)
 }
 
-priv fn picture(mut v: ui.View<zlo.Msg>, id: ui.ImageId, at: ui.Rect) {
-    v.col("viewer-image", ui.Box { style: v.style(ui.Style { radius: 6.0, clip_children: true }), w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v => v.image("whole", ui.Size { w: at.w, h: at.h }, id) }
+priv fn picture(mut v: ui.View<zlo.Msg>, id: ui.ImageId, at: ui.Rect, scale: f32 = 1.0) {
+    v.col("viewer-image", ui.Box { style: v.style(ui.Style { radius: 6.0 * scale, clip_children: true }), w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v => v.image("whole", ui.Size { w: at.w, h: at.h }, id) }
 }
 
 /// Draws the one that is looked at over the window, or the one that goes back to its place.
@@ -370,21 +442,39 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.key(.Left, ui.Mods {}, msg(.Turn { forward: false }))
         v.key(.Right, ui.Mods {}, msg(.Turn { forward: true }))
         if !x.loose { v.key(.Space, ui.Mods {}, msg(.Onwards)) }
+        // A plus is Shift and the key of the equals sign on many keyboards.
+        let (zoom_in, zoom_out): ([u32; 2], [u32; 2]) = (['=', '+'], ['-', '_'])
+        for shift in [false, true] {
+            let cmd = ui.Mods { cmd: true, shift }
+            for ch in zoom_in { v.key(.Char { ch }, cmd, msg(.Zoom { larger: true })) }
+            for ch in zoom_out { v.key(.Char { ch }, cmd, msg(.Zoom { larger: false })) }
+        }
+        v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, msg(.Fit))
         let clear = ui.Color.clear()
         v.button_box("out", "Close", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 0.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Close))
-        let k = scale(s)
+        let k = fitted(s) * x.zoom.shown().scale
         if waits { v.spacer("waits", .Fill, .Fixed { pt: 0.0 }) } else if drawn(s, x) is .Some((id, w, h)) && x.failed.is_empty() {
             let at = stage_of(s, x, w, h, fly)
-            v.col("mid", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
-                picture(mut v, id, at)
-                v.on_input { move e => match e.kind {
-                    .Down { button: .Left, clicks } => .Send(msg(if clicks == 2 { .Whole } else { .Drag { x: e.rect.x + e.x, y: e.rect.y + e.y } }))
-                    .Move => if x.from is .Some(_) { .Send(msg(.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass }
-                    .Up { .. } | .Cancel => .Send(msg(.Drop))
-                    .Pinch { by } => .Send(msg(.Pinch { by: by - 1.0 }))
-                    .Wheel { dy, gliding, .. } => if gliding { .Take } else if e.mods.cmd || e.mods.ctrl { .Send(msg(.Zoom { larger: dy < 0.0 })) } else { .Pass }
-                    _ => .Pass
-                } }
+            // One on its way comes over everything; one that was opened ends where its room does.
+            let r = if fly < 1.0 { ui.Rect.new(0.0, 0.0, s.window.w, s.window.h) } else { room(s) }
+            let held = x.zoom.held()
+            let opened = x.zoom.shown().scale > 1.0
+            v.col("around", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
+                v.stack("viewer-body", ui.Box { style: v.style(ui.Style { bg: .Some(clear), clip_children: true }), ..ui.Box.fixed(r.w, r.h) }) { mut v =>
+                    v.col("mid", ui.Box { pad: ui.Insets { left: at.x - r.x, top: at.y - r.y }, ..ui.Box.fixed(r.w, r.h) }) { mut v => picture(mut v, id, at, x.zoom.shown().scale) }
+                    v.stack("hands", ui.Box.fixed(r.w, r.h)) { mut v => zlo.kit.named(mut v, BODY) }
+                    v.on_input { move e => match e.kind {
+                        .Down { button: .Left, clicks } => .Send(msg(.Down { x: e.rect.x + e.x, y: e.rect.y + e.y, twice: clicks == 2 }))
+                        .Move => .Send(msg(if held { .Drag { x: e.rect.x + e.x, y: e.rect.y + e.y } } else { .At { x: e.rect.x + e.x, y: e.rect.y + e.y } }))
+                        .Up { button: .Left } => .Send(msg(.Up { x: e.rect.x + e.x, y: e.rect.y + e.y }))
+                        .Cancel => .Send(msg(.Drop))
+                        .Pinch { by } => .Send(msg(.About { times: zlo.mission.zoom.fingers(by), x: e.rect.x + e.x, y: e.rect.y + e.y }))
+                        .Wheel { dx, dy, gliding, .. } => if (e.mods.cmd || e.mods.ctrl) && !e.mods.opt { if gliding { .Take } else { .Send(msg(.About { times: zlo.mission.zoom.wheel(dy), x: e.rect.x + e.x, y: e.rect.y + e.y })) } }
+                            else if opened { .Send(msg(.Pan { dx: 0.0 - dx, dy: 0.0 - dy })) } else { .Take }
+                        .Text { text } => if text == "0" { .Send(msg(.Fit)) } else { .Take }
+                        _ => .Pass
+                    } }
+                }
             }
         } else {
             v.col("viewer-note", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
