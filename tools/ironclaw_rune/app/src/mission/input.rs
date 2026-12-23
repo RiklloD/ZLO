@@ -314,7 +314,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "r" => rest::read_next(s, tx),
             digit if digit.parse::<usize>().is_ok_and(|n| (1..=9).contains(&n)) => {
                 let n = digit.parse::<usize>().unwrap_or(1);
-                if ask::take_number(s, n, tx)
+                if round::take_number(s, n, tx)
+                    || ask::take_number(s, n, tx)
                     || queue::take_number(s, n, tx)
                     || moves::take_number(s, n, tx)
                 {

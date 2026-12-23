@@ -6,7 +6,8 @@
 //! the round goes on by itself; a result is read as the person moves on. Any
 //! of them opens whole, and closing it comes back here. At the end the
 //! person is out in the garden again, and everything read on the way can be
-//! put away in one press.
+//! put away in one press. Many results of one profile are one stop
+//! (`together.rs`): after a week away the way is as short as after a day.
 //!
 //! What asks is drawn by `asking.rs` as always (only its place in line is
 //! the round's); what came in, and the end, are drawn here.
@@ -20,13 +21,16 @@ use zlo_client::mission::{
 use super::asking::{self, PLATE_H, Weight};
 use super::model::NodeId;
 use super::{
-    bar, changes, made, moves, nova, optics, phrase, pictures, queue, sheet, stage, talk, words,
+    bar, changes, made, moves, nova, optics, phrase, pictures, queue, sheet, stage, talk, together,
+    words,
 };
 use crate::chat::side::browser;
 use crate::state::State;
 
 /// New tasks of one project past this many are told as one.
 const APART: usize = 3;
+/// This many new results of one profile are one stop.
+const MANY: usize = 5;
 const FROM_H: f32 = 26.;
 const OVER_PLATES: f32 = 16.;
 const OVER_MORE: f32 = 5.;
@@ -39,6 +43,19 @@ enum Stop {
     Ask(String),
     /// A result nobody has read.
     News(NodeId),
+    /// Many of one profile, told as one, the latest first.
+    Many(String, Vec<NodeId>),
+}
+
+impl Stop {
+    /// Whether this one tells the result of `id`.
+    fn tells(&self, id: &NodeId) -> bool {
+        match self {
+            Stop::Ask(_) => false,
+            Stop::News(at) => at == id,
+            Stop::Many(_, ids) => ids.contains(id),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -102,18 +119,55 @@ fn stops(s: &State) -> Vec<Stop> {
         .flat_map(|profile| {
             let mut projects: Vec<&MapProject> = profile.projects.iter().collect();
             projects.sort_by_key(|p| std::cmp::Reverse(p.last_activity_at));
-            projects.into_iter().flat_map(news_of)
-        })
-        .map(Stop::News);
+            let ids: Vec<NodeId> = projects.into_iter().flat_map(news_of).collect();
+            if ids.len() >= MANY {
+                vec![Stop::Many(profile.profile_id.clone(), ids)]
+            } else {
+                ids.into_iter().map(Stop::News).collect()
+            }
+        });
     asks.into_iter()
         .map(|a| Stop::Ask(a.source_ref))
         .chain(news)
         .collect()
 }
 
-/// How many things a round would stop at.
+/// How many things a round would tell of.
 pub(super) fn waiting(s: &State) -> usize {
-    stops(s).len()
+    let each = |stop: &Stop| match stop {
+        Stop::Many(_, ids) => ids.len(),
+        _ => 1,
+    };
+    stops(s).iter().map(each).sum()
+}
+
+/// The round's line with what came in since: at its end, or with the many of
+/// its profile while those are still ahead.
+fn joined(s: &State, round: &Round) -> Vec<Stop> {
+    let mut line = round.stops.clone();
+    for stop in stops(s) {
+        let (profile, ids) = match stop {
+            Stop::Ask(_) if line.contains(&stop) => continue,
+            Stop::News(id) if line.iter().any(|x| x.tells(&id)) => continue,
+            Stop::Ask(_) | Stop::News(_) => {
+                line.push(stop);
+                continue;
+            }
+            Stop::Many(profile, ids) => (profile, ids),
+        };
+        let told = |id: &NodeId| line.iter().any(|x| x.tells(id));
+        let new: Vec<NodeId> = ids.into_iter().filter(|id| !told(id)).collect();
+        let ahead = line.iter_mut().skip(round.at + 1).find_map(|x| match x {
+            Stop::Many(of, ids) if *of == profile => Some(ids),
+            _ => None,
+        });
+        match ahead {
+            Some(ids) => drop(ids.splice(0..0, new)),
+            None if new.len() >= MANY => line.push(Stop::Many(profile, new)),
+            None => line.extend(new.into_iter().map(Stop::News)),
+        }
+    }
+    line
 }
 
 /// Whether a stop is still there to go to.
@@ -127,6 +181,7 @@ fn stands(s: &State, stop: &Stop) -> bool {
         Stop::News(NodeId::Project(id)) => store.project(id).is_some(),
         Stop::News(NodeId::Task(id)) => store.task(id).is_some(),
         Stop::News(_) => false,
+        Stop::Many(_, ids) => ids.iter().any(|id| project_of(s, id).is_some()),
     }
 }
 
@@ -139,8 +194,18 @@ fn here(s: &State) -> Option<&Stop> {
 fn telling(s: &State) -> Option<&NodeId> {
     match here(s)? {
         Stop::News(id) => Some(id),
-        Stop::Ask(_) => None,
+        Stop::Ask(_) | Stop::Many(..) => None,
     }
+}
+
+/// The many the round is telling as one: whose they are, and those still on
+/// the map.
+pub(super) fn gathered(s: &State) -> Option<(&str, Vec<&NodeId>)> {
+    let Stop::Many(profile, ids) = here(s)? else {
+        return None;
+    };
+    let there = ids.iter().filter(|id| project_of(s, id).is_some());
+    Some((profile, there.collect()))
 }
 
 /// The same, for who asks what the person is looking at.
@@ -150,7 +215,9 @@ pub(super) fn told_of(s: &State) -> Option<NodeId> {
 
 /// Whether the foot of the garden is the round's own: a result, or its end.
 pub(super) fn speaks(s: &State) -> bool {
-    telling(s).is_some() || s.mission.round.as_ref().is_some_and(|r| r.over)
+    telling(s).is_some()
+        || matches!(here(s), Some(Stop::Many(..)))
+        || s.mission.round.as_ref().is_some_and(|r| r.over)
 }
 
 pub(super) fn going(s: &State) -> bool {
@@ -162,8 +229,7 @@ pub(super) fn place(s: &State) -> Option<(usize, usize)> {
     let round = s.mission.round.as_ref().filter(|r| !r.over)?;
     let there = |x: &&Stop| stands(s, x);
     // What came in meanwhile stands at the end of the line already.
-    let come = stops(s).iter().filter(|x| !round.stops.contains(x)).count();
-    let n = round.stops.iter().filter(there).count() + come;
+    let n = joined(s, round).iter().filter(there).count();
     let before = round.stops.iter().take(round.at).filter(there).count();
     Some((before, n.max(before + 1)))
 }
@@ -183,7 +249,12 @@ pub fn next(s: &mut State, tx: &mut Tx) -> bool {
     }
     if going(s) {
         // Reading one of them whole: that one is done with.
-        sheet::close(s);
+        let whole = sheet::close(s);
+        if whole && gathered(s).is_some() {
+            // The others are still to be looked at.
+            stand(s, tx);
+            return true;
+        }
         return step(s, true, tx);
     }
     let stops = stops(s);
@@ -211,8 +282,10 @@ pub(super) fn step(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
     tx.animated();
     let (at, over, len) = (round.at, round.over, round.stops.len());
     if forward {
-        if let Some(id) = telling(s).cloned() {
-            read(s, &id);
+        match here(s).cloned() {
+            Some(Stop::News(id)) => read(s, &id),
+            Some(Stop::Many(_, ids)) => ids.iter().for_each(|id| read(s, id)),
+            Some(Stop::Ask(_)) | None => {}
         }
         // What came in meanwhile goes to the end of the line.
         gather(s);
@@ -245,13 +318,9 @@ pub(super) fn step(s: &mut State, forward: bool, tx: &mut Tx) -> bool {
 
 /// Add what is new since the round set out.
 fn gather(s: &mut State) {
-    let now = stops(s);
-    if let Some(round) = s.mission.round.as_mut() {
-        for stop in now {
-            if !round.stops.contains(&stop) {
-                round.stops.push(stop);
-            }
-        }
+    let line = s.mission.round.as_ref().map(|round| joined(s, round));
+    if let (Some(round), Some(line)) = (s.mission.round.as_mut(), line) {
+        round.stops = line;
     }
 }
 
@@ -265,8 +334,10 @@ fn read(s: &mut State, id: &NodeId) {
     let Some(round) = s.mission.round.as_ref() else {
         return;
     };
+    let its = |id: &NodeId| project_of(s, id).is_some_and(|(_, p)| p.project_id == project);
     let more = round.stops.iter().skip(round.at + 1).any(|x| match x {
-        Stop::News(other) => project_of(s, other).is_some_and(|(_, p)| p.project_id == project),
+        Stop::News(other) => its(other),
+        Stop::Many(_, others) => others.iter().any(its),
         Stop::Ask(_) => false,
     });
     if more {
@@ -316,6 +387,12 @@ fn stand(s: &mut State, tx: &mut Tx) {
                 None => NodeId::Project(item.root_thread_id),
             }
         }
+        Some(Stop::Many(profile_id, _)) => {
+            go_to(s, profile_id);
+            s.mission.cursor = None;
+            s.mission.selected = None;
+            return;
+        }
         None => {
             let round = s.mission.round.take();
             super::overview(s);
@@ -326,14 +403,19 @@ fn stand(s: &mut State, tx: &mut Tx) {
     let Some(profile_id) = project_of(s, &id).map(|(x, _)| x.profile_id.clone()) else {
         return;
     };
+    go_to(s, &profile_id);
+    s.mission.cursor = Some(id.clone());
+    s.mission.selected = Some(id);
+}
+
+/// Stand before a profile with nothing over it.
+fn go_to(s: &mut State, profile_id: &str) {
     super::reader::close(s);
     sheet::close(s);
     s.mission.ledger = None;
     s.mission.drawer = None;
-    super::stand_at(s, &profile_id);
+    super::stand_at(s, profile_id);
     s.mission.hover = None;
-    s.mission.cursor = Some(id.clone());
-    s.mission.selected = Some(id);
 }
 
 /// A sheet opened from the round was closed: be where the round is.
@@ -370,10 +452,43 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) -> bool {
     if s.mission.round.as_ref().is_some_and(|r| r.over) {
         return finish(s, tx);
     }
+    if gathered(s).is_some() {
+        return one_by_one(s, tx);
+    }
     let Some(id) = telling(s).cloned() else {
         return false;
     };
     super::open_node(s, &id, tx);
+    true
+}
+
+/// Stop at each of the many after all.
+pub(super) fn one_by_one(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(round) = s.mission.round.as_mut().filter(|r| !r.over) else {
+        return false;
+    };
+    let Some(Stop::Many(_, ids)) = round.stops.get(round.at) else {
+        return false;
+    };
+    let each: Vec<Stop> = ids.iter().cloned().map(Stop::News).collect();
+    round.stops.splice(round.at..=round.at, each);
+    stand(s, tx);
+    // The first of them may be gone from the map by now.
+    tidy(s, tx);
+    true
+}
+
+/// A number key while many are told as one: that one, whole.
+pub(super) fn take_number(s: &mut State, n: usize, tx: &mut Tx) -> bool {
+    let Some((_, ids)) = gathered(s).filter(|_| s.mission.sheet.is_none()) else {
+        return false;
+    };
+    let id = ids
+        .get(n.wrapping_sub(1))
+        .filter(|_| n <= together::rows(s, ids.len()));
+    if let Some(id) = id.map(|id| (*id).clone()) {
+        super::open_node(s, &id, tx);
+    }
     true
 }
 
@@ -386,6 +501,17 @@ pub(super) fn reply(s: &mut State, tx: &mut Tx) -> bool {
 pub(super) fn put_away(s: &mut State, tx: &mut Tx) -> bool {
     if s.mission.round.as_ref().is_some_and(|r| r.over) {
         return finish(s, tx);
+    }
+    if let Some((_, ids)) = gathered(s) {
+        let of = |id: &&NodeId| Some(project_of(s, id)?.1.project_id.clone());
+        let mut projects: Vec<String> = ids.iter().filter_map(of).collect();
+        projects.dedup();
+        step(s, true, tx);
+        projects.retain(|id| may_go(s, id));
+        if !projects.is_empty() {
+            super::settling::settle_these(s, &projects, tx);
+        }
+        return true;
     }
     let Some(id) = telling(s).cloned() else {
         return false;
@@ -403,9 +529,14 @@ fn done_with(s: &State) -> Vec<String> {
     let Some(round) = s.mission.round.as_ref() else {
         return Vec::new();
     };
+    let free = round.read.iter().filter(|id| may_go(s, id));
+    free.cloned().collect()
+}
+
+/// Whether nothing holds a project on the map.
+fn may_go(s: &State, project_id: &str) -> bool {
     let store = &s.mission.store;
-    let free = |id: &&String| store.can_settle(id) && store.project(id).is_some_and(|p| !p.keep);
-    round.read.iter().filter(free).cloned().collect()
+    store.can_settle(project_id) && store.project(project_id).is_some_and(|p| !p.keep)
 }
 
 /// Put everything read away, and be done.
@@ -598,10 +729,44 @@ fn closing(s: &State) -> Told {
 }
 
 fn say(s: &State) -> Option<Told> {
+    if let Some((profile_id, ids)) = gathered(s) {
+        return all_told(s, profile_id, &ids);
+    }
     match telling(s) {
         Some(id) => told(s, id),
         None => Some(closing(s)),
     }
+}
+
+/// Many of one profile: where it stands now, if that was written knowing of
+/// them, else how many they are.
+fn all_told(s: &State, profile_id: &str, ids: &[&NodeId]) -> Option<Told> {
+    let mut profiles = s.mission.store.map.profiles.iter();
+    let profile = profiles.find(|p| p.profile_id == profile_id)?;
+    let last = ids.iter().filter_map(|id| Some(together::one(s, id)?.at));
+    let last = last.max()?;
+    let n = phrase::count(ids.len());
+    let standing = profile.standing.as_ref().filter(|x| x.written_at >= last);
+    let (about, lead) = match standing {
+        Some(standing) => (format!("{n} results"), standing.text.clone()),
+        None => (
+            String::new(),
+            format!("{} things are done.", phrase::capital(&n)),
+        ),
+    };
+    Some(Told {
+        who: profile.display_name.clone(),
+        about,
+        lead,
+        silent: false,
+        more: None,
+    })
+}
+
+/// The line in large, for tests.
+#[cfg(test)]
+pub(super) fn lead(s: &State) -> Option<String> {
+    say(s).map(|told| told.lead)
 }
 
 /// The lead's face: large, and smaller when it is long or the window low.
@@ -632,7 +797,7 @@ pub(super) fn ahead(s: &State) -> Vec<NodeId> {
     let stops = round.stops.iter().skip(round.at);
     let news = stops.filter_map(|stop| match stop {
         Stop::News(id) => Some(id.clone()),
-        Stop::Ask(_) => None,
+        Stop::Ask(_) | Stop::Many(..) => None,
     });
     news.take(2).collect()
 }
@@ -665,7 +830,8 @@ pub(super) fn height(s: &State, width: f32) -> f32 {
     let foot = asking::foot_height(s, place(s));
     let moves = telling(s).map_or(0., |id| moves::height(s, id));
     let moves = if moves > 0. { moves + OVER_MOVES } else { 0. };
-    picture + from + lead + more + moves + OVER_PLATES + PLATE_H + foot
+    let each = gathered(s).map_or(0., |(_, ids)| OVER_MOVES + together::height(s, ids.len()));
+    picture + from + lead + more + moves + each + OVER_PLATES + PLATE_H + foot
 }
 
 /// One thing to do about it: a plate, and the key that does the same.
@@ -696,7 +862,12 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
     let Some(told) = say(s) else {
         return Vec::new();
     };
-    let at = telling(s).map_or_else(|| "end".to_string(), NodeId::key);
+    let many = gathered(s);
+    let at = match (&many, telling(s)) {
+        (Some((profile_id, _)), _) => format!("many-{profile_id}"),
+        (None, Some(id)) => id.key(),
+        (None, None) => "end".to_string(),
+    };
     let mut out = Vec::new();
     if let Some((by, made)) = pictured(s) {
         let key = format!("mc-round-picture-{at}");
@@ -739,6 +910,10 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
     if let Some(moves) = telling(s).and_then(|id| moves::view(s, id)) {
         out.push(nova::settling(moves.mt(OVER_MOVES).max_w(width), 2));
     }
+    if let Some((_, ids)) = &many {
+        let each = together::view(s, ids, width);
+        out.push(nova::settling(each.mt(OVER_MOVES), 2));
+    }
     let mut plates = row()
         .key(if at == "end" {
             "mc-round-end"
@@ -748,15 +923,31 @@ pub(super) fn view(s: &State, width: f32) -> Vec<El> {
         .mt(OVER_PLATES)
         .gap(8.)
         .center();
-    if let Some(id) = telling(s) {
-        plates = plates.child(act(
-            s,
-            "mc-round-next",
-            "Next".into(),
-            "Space",
-            Weight::Primary,
-            next,
-        ));
+    let on = || {
+        let label = "Next".into();
+        act(s, "mc-round-next", label, "Space", Weight::Primary, next)
+    };
+    if many.is_some() {
+        plates = plates
+            .child(on())
+            .child(act(
+                s,
+                "mc-round-open",
+                "One by one".into(),
+                "Enter",
+                Weight::Plain,
+                open,
+            ))
+            .child(act(
+                s,
+                "mc-round-away",
+                "Put them away".into(),
+                "E",
+                Weight::Quiet,
+                put_away,
+            ));
+    } else if let Some(id) = telling(s) {
+        plates = plates.child(on());
         if let Some(label) = shown(s, id) {
             plates = plates.child(act(s, "mc-round-look", label, "O", Weight::Plain, look));
         }

@@ -296,6 +296,62 @@ pub fn round_ask(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// `mission-round-many`: catching up after a week away: what one profile did
+/// meanwhile is one stop.
+pub fn round_many(s: &mut State) {
+    let mut map = super::nova_fixtures::standing();
+    map.attention.clear();
+    let done = [
+        (
+            "Interview guide",
+            "Twelve questions in four parts, tried out on two friends.",
+        ),
+        (
+            "Related work",
+            "22 papers are summarised, 9 of them worth citing.",
+        ),
+        (
+            "Mail to the supervisor",
+            "She can meet on 14 or 15 January, both in the morning.",
+        ),
+        (
+            "Clean the survey data",
+            "412 of 430 answers can be used. The rest are listed with why.",
+        ),
+        (
+            "Figures of chapter 2",
+            "All four are redrawn in one style and readable in print.",
+        ),
+        (
+            "Check the citations",
+            "Three page numbers were wrong. They are corrected.",
+        ),
+        (
+            "Title and abstract",
+            "Three titles to choose from, with an abstract of 180 words.",
+        ),
+        ("Print shop", "Two offers, the cheaper one takes four days."),
+    ];
+    for profile in &mut map.profiles {
+        if profile.profile_id != "thesis" {
+            profile.projects.clear();
+            continue;
+        }
+        for (i, (title, said)) in done.iter().enumerate() {
+            let mut p = project(&format!("week-{i}"), title, P::CompleteUnread, vec![]);
+            p.outcome = Some((*said).to_string());
+            p.last_activity_at = NOW - (i as i64 * 19 + 40) * 15 * MINUTE;
+            profile.projects.push(p);
+        }
+        if let Some(standing) = &mut profile.standing {
+            standing.written_at = NOW - 5 * MINUTE;
+        }
+    }
+    scene(s, map);
+    super::round::next(s, &mut rune::Tx::default());
+    s.mission.rig.still();
+}
+
 /// `mission-round-end`: all of it seen.
 pub fn round_end(s: &mut State) {
     round(s);
