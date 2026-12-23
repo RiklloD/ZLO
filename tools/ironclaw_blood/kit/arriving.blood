@@ -1,0 +1,302 @@
+/// Markdown that is still being written: its end is read as what it is about to become, so that no
+/// markup flashes as text and no block changes its kind under the reader (rune-kit's
+/// `markdown/stream.rs`).
+///
+/// - Emphasis, a strike or a code span opened in the last paragraph and not yet closed is drawn as
+///   already styled: what closes it is added for the reading. Only an opener at a word's start
+///   counts (`2 * 3` and `snake_case` stay text), and `~` only as `~~`.
+/// - A link still arriving is drawn as a link; its brackets never show.
+/// - Markers at the very end, which may yet open or close something, wait for the next character.
+/// - A last `|` line that is no table yet waits until it is one, or until it is known not to be.
+namespace zlo.kit.arriving
+
+/// How far a stretch of inline text can reach.
+@derive(Copy, Eq, Show)
+pub enum Reach {
+    /// Across lines, until a blank one.
+    Para
+    /// To the end of its line: a heading.
+    Line
+    /// To the next `|` or the end of its line.
+    Cell
+}
+
+/// What a text ends in.
+@derive(Copy, Eq, Show)
+pub enum Tail {
+    None
+    /// A block whose text is literal.
+    Code
+    /// Inline text from byte `from` of the source on.
+    Words { from: u64, reach: Reach }
+}
+
+/// How to end a text for its reading.
+@derive(Eq, Show)
+pub struct Patch {
+    /// The bytes of the source that are kept.
+    pub cut: u64
+    /// What closes the spans that are open at `cut`.
+    pub closers: str = ""
+    /// The text ends in the address of a link or a picture.
+    pub address: bool = false
+}
+
+/// Something open: where it starts in its run, its character and its length. A link's text is `[`
+/// (with the `!` of an image); once in its address, what that still needs: `(`, or the quote of a title.
+@derive(Copy)
+struct Open { at: u64, ch: u8, n: u64 }
+
+/// Stands between a text and what closes it while it is read: whether anything after it shows says
+/// whether the closers closed. A mark that hardly anybody writes, and punctuation, for a letter
+/// would keep a `_` before it from closing.
+pub const END: str = "\u{2e4f}"
+
+const QUOTE: u8 = 34
+const TICK: u8 = 39
+
+/// Whether `text` holds anything that can be half written.
+pub fn may_be_open(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b == '`' || b == '!' || b == '[' || b == '*' || b == '_' || b == '~' { return true } }
+    piped(body(text), line_start(body(text), body(text).len()))
+}
+
+fn body(text: str) -> view str { if text.ends_with("\n") { text[..text.len() - 1] } else { text } }
+
+/// Where the line that ends at `end` starts.
+fn line_start(s: str, end: u64) -> u64 {
+    let i = end
+    while i > 0 && s.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+fn piped(s: str, from: u64) -> bool { s[from..].trim_start_view().starts_with("|") }
+
+/// Whether a line is made of what the line under a table's head is made of.
+pub fn is_delimiter(line: str) -> bool {
+    for b in std.bytes.of_str(line.trim_view()) { if !(b == '|' || b == ':' || b == '-' || b == ' ') { return false } }
+    true
+}
+
+/// Where the last `|` lines start, when they may still become the head or a row of a table and are not
+/// one yet. `in_table`: the text's last block is a table already.
+pub fn held(text: str, tail: Tail, in_table: bool) -> Option<u64> {
+    if tail is .Code || in_table { return .None }
+    let s = body(text)
+    let line = line_start(s, s.len())
+    if !piped(s, line) { return .None }
+    if s.len() == text.len() {
+        // The head above a line that is still arriving, when that one may be the delimiter.
+        if is_delimiter(s[line..]) && line > 0 {
+            let head = line_start(s, line - 1)
+            let above = head > 0 && piped(s, line_start(s, head - 1)) && !s[line_start(s, head - 1)..head - 1].trim_view().is_empty()
+            if piped(s, head) && !is_delimiter(s[head..line - 1]) && !above { return .Some(head) }
+        }
+        return .Some(line)
+    }
+    // A finished line under another is no head, unless that one is, and it is not.
+    if line == 0 || !piped(s, line_start(s, line - 1)) { .Some(line) } else { .None }
+}
+
+// --- the characters around a marker ---
+
+fn before(s: str, i: u64) -> Option<u32> { if i == 0 { .None } else { .Some(std.text.scalar_at(s, std.text.char_start_before(s, i))) } }
+fn at(s: str, i: u64) -> Option<u32> { if i >= s.len() { .None } else { .Some(std.text.scalar_at(s, i)) } }
+fn space(c: Option<u32>) -> bool { if c is .Some(x) { std.text.Char.check(x) is .Some(k) && std.text.is_whitespace(k) } else { true } }
+fn punct(c: Option<u32>) -> bool { if c is .Some(x) { !space(c) && !letter(x) } else { false } }
+fn letter(x: u32) -> bool { if x < 128 { std.text.is_ascii_alnum(x.to_u8()) } else { wide(x) } }
+fn word_start(c: Option<u32>) -> bool { space(c) || punct(c) }
+
+/// A run of `ch` between `was` and `next` opens, and closes, a span: CommonMark's rule, with openers
+/// held to a word's start.
+fn flanks(ch: u8, was: Option<u32>, next: Option<u32>) -> (bool, bool) {
+    let left = !space(next) && (!punct(next) || word_start(was))
+    let right = !space(was) && (!punct(was) || word_start(next))
+    if ch == '_' { (left && (!right || punct(was)), right && (!left || punct(next))) } else { (left && word_start(was), right) }
+}
+
+fn run_len(s: str, i: u64) -> u64 {
+    let n = i
+    while n < s.len() && s.byte(n) == s.byte(i) { n += 1 }
+    n - i
+}
+
+/// The start of the first run of exactly `n` backticks from `from`.
+fn closing_ticks(s: str, from: u64, n: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) != '`' { i += 1; continue }
+        let len = run_len(s, i)
+        if len == n { return .Some(i) }
+        i += len
+    }
+    .None
+}
+
+/// A bare address starts at `i`: its `_` and `*` are part of it.
+fn address_at(s: str, i: u64) -> bool {
+    if !(std.text.matches_at(s, i, "https://") || std.text.matches_at(s, i, "http://") || std.text.matches_at(s, i, "www.")) { return false }
+    let was = before(s, i)
+    space(was) || (if was is .Some(c) { c == '(' || c == '<' || c == '[' } else { false })
+}
+
+fn space_from(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() { if space(at(s, i)) { return i }; i = std.text.next_grapheme(s, i) }
+    s.len()
+}
+
+/// The last of `open` that is `ch`.
+fn last_of(open: [Open], ch: u8) -> Option<u64> {
+    let i = open.len()
+    while i > 0 { i -= 1; if open[i].ch == ch { return .Some(i) } }
+    .None
+}
+
+/// What the address of a link that starts at `from` still needs.
+fn needed(s: str, from: u64) -> u8 {
+    let gap = space_from(s, from)
+    if gap >= s.len() { return '(' }
+    let title = s[gap..].trim_start()
+    if title.is_empty() { return '(' }
+    let q = title.byte(0)
+    if q != QUOTE && q != TICK || title.len() > 1 && title.byte(title.len() - 1) == q { '(' } else { q }
+}
+
+/// What ends `run`, the source from byte `base` of the inline text it ends in on: nothing when it ends
+/// on nothing open.
+pub fn close(run: str, base: u64, reach: Reach) -> Option<Patch> {
+    // A blank line ended the paragraph: what is open in it stays as written.
+    if reach is .Para {
+        let lines = run.split("\n")
+        for i in 0..lines.len() { if i + 1 < lines.len() && lines[i].trim_view().is_empty() { return .None } }
+    }
+    let open: Vec<Open> = []
+    let code: Option<(u64, u64)> = .None
+    let cut = run.len()
+    let i: u64 = 0
+    while i < run.len() {
+        let b = run.byte(i)
+        if b == '\\' { i += 2 }
+        else if b == '\n' && !(reach is .Para) || b == '|' && reach is .Cell { open.clear(); i += 1 }
+        else if b == '`' {
+            let n = run_len(run, i)
+            if closing_ticks(run, i + n, n) is .Some(j) { i = j + n } else { code = .Some((i, n)); break }
+        }
+        // At the very end: it waits while it may still open a picture.
+        else if b == '!' && i + 1 == run.len() && word_start(before(run, i)) { cut = i; break }
+        else if b == '[' && word_start(before(run, i)) {
+            let from = if i > 0 && run.byte(i - 1) == '!' { i - 1 } else { i }
+            open.push(Open { at: from, ch: '[', n: i + 1 - from })
+            i += 1
+        }
+        else if b == ']' {
+            let .Some(p) = last_of(open, '[') else { i += 1; continue }
+            // At the very end: it waits while it may still go on to an address.
+            if i + 1 == run.len() { cut = i; break }
+            if run.byte(i + 1) != '(' { let _ = open.try_remove(p); i += 1; continue }
+            if find(run, ")", i + 2) is .Some(j) { open.truncate(p); i = j + 1 }
+            else {
+                open.truncate(p + 1)
+                // With nothing in its address yet it is still a link's text.
+                if run[i + 2..].trim_view().is_empty() { cut = i } else { open[p].ch = needed(run, i + 2) }
+                break
+            }
+        }
+        else if (b == 'h' || b == 'w') && address_at(run, i) { i = space_from(run, i) }
+        else if b == '*' || b == '_' || b == '~' {
+            let n = run_len(run, i)
+            let was = before(run, i)
+            let next = at(run, i + n)
+            if next is .None {
+                // At the very end: it waits while it may still open or close a span.
+                if word_start(was) || !space(was) && last_of(open, b) is .Some(_) { cut = i }
+                break
+            }
+            if b == '~' && n != 2 { i += n; continue }
+            let (opens, closes) = flanks(b, was, next)
+            let left = n
+            while closes && left > 0 {
+                let .Some(p) = last_of(open, b) else { break }
+                let used = std.num.min<u64>(open[p].n, left)
+                open[p].n -= used
+                left -= used
+                open.truncate(if open[p].n == 0 { p } else { p + 1 })
+            }
+            if left > 0 && opens { open.push(Open { at: i + n - left, ch: b, n: left }) }
+            i += n
+        }
+        else { i += 1 }
+    }
+    if code is .Some((from, n)) {
+        let end = cut
+        while end > 0 && run.byte(end - 1) == '`' { end -= 1 }
+        end = run[..end].trim_end_view().len()
+        if end <= from + n { cut = from; code = .None } else { cut = end }
+    }
+    // An opener with nothing after it yet is left out with what follows, and so is a `[x` that may be the
+    // box of a task.
+    while code is .None && !open.is_empty() {
+        let o = open[open.len() - 1]
+        let rest = if o.at + o.n <= cut { run[o.at + o.n..cut].trim() } else { "" }
+        if !(rest.is_empty() || o.ch == '[' && o.n == 1 && (rest == "x" || rest == "X")) { break }
+        cut = o.at
+        open.truncate(open.len() - 1)
+    }
+    let closers = ""
+    let address = false
+    if code is .Some((from, n)) {
+        // A span's text loses a space at each end only when it has both.
+        if run.byte(from + n) == ' ' { closers.push(" ") }
+        closers.push(std.text.repeat("`", n))
+    }
+    let k = open.len()
+    while k > 0 {
+        k -= 1
+        let o = open[k]
+        if o.ch == '(' || o.ch == QUOTE || o.ch == TICK { address = true }
+        closers.push(if o.ch == '[' { "]()" } else if o.ch == '(' { ")" } else if o.ch == QUOTE { "\")" } else if o.ch == TICK { "')" } else { std.text.repeat(if o.ch == '*' { "*" } else if o.ch == '_' { "_" } else { "~" }, o.n) })
+    }
+    if cut < run.len() || !closers.is_empty() { .Some(Patch { cut: base + cut, closers, address }) } else { .None }
+}
+
+fn find(s: str, what: str, from: u64) -> Option<u64> { .Some(s.find_from(what, from) catch { std.NotFound { .. } => return .None }) }
+fn wide(x: u32) -> bool { if std.text.Char.check(x) is .Some(c) { std.text.is_alphanumeric(c) } else { false } }
+
+// --- a table whose head is all there is of it ---
+
+/// The cells of a `| a | b |` line, trimmed; the last pipe may be missing, and `\|` parts nothing.
+pub fn cells(line: str) -> Vec<str> {
+    let inner = if line.starts_with("|") { line[1..].clone() } else { line.clone() }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < inner.len() {
+        if inner.byte(i) == '\\' { i += 2; continue }
+        if inner.byte(i) == '|' { out.push(inner[from..i].trim()); from = i + 1 }
+        i += 1
+    }
+    let rest = inner[std.num.min<u64>(from, inner.len())..].trim()
+    if !(rest.is_empty() && inner.trim_end_view().ends_with("|")) { out.push(rest) }
+    out
+}
+
+/// The head of a table that has no rows yet, and how its columns lean, when the paragraph `text` is
+/// one: `| a | b |` alone, or with a part of the line under it.
+pub fn head_of(text: str) -> Option<(Vec<str>, Vec<zlo.kit.Side>)> {
+    let lines = text.trim().split("\n")
+    if lines.is_empty() || lines.len() > 2 || !lines[0].trim_view().starts_with("|") { return .None }
+    let names = cells(lines[0].trim())
+    if names.len() < 2 { return .None }
+    let sides: Vec<zlo.kit.Side> = [.Left for _ in names]
+    if lines.len() == 2 {
+        if !lines[1].trim_view().starts_with("|") || !is_delimiter(lines[1]) { return .None }
+        let marks = cells(lines[1].trim())
+        for i in 0..marks.len() {
+            if i >= sides.len() { break }
+            let m = marks[i]
+            if m.len() > 1 && m.ends_with(":") { sides[i] = if m.starts_with(":") { .Center } else { .Right } }
+        }
+    }
+    .Some((names, sides))
+}

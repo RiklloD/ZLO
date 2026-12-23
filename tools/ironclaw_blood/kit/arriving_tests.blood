@@ -1,0 +1,146 @@
+/// Text still being written, with the cases of rune-kit's `markdown/stream_tests.rs`.
+namespace zlo.kit.arriving_tests
+
+fn words(runs: [zlo.kit.Inline]) -> str {
+    let out = ""
+    for r in runs { out.push(r.text) }
+    out
+}
+
+/// Every block's text in order, a line end between them; a row still arriving ends at its last word.
+fn shown(d: zlo.kit.Doc) -> str {
+    let out: Vec<str> = []
+    for b in d.blocks {
+        match b.kind {
+            .Text { runs } | .Heading { runs, .. } => if !runs.is_empty() { out.push(words(runs)) }
+            .Code { text, .. } => out.push(text.clone())
+            .Image { alt, .. } => out.push(alt.clone())
+            .Table { columns, rows } => {
+                for c in columns { out.push(words(c.head)) }
+                for r in rows {
+                    let n = r.len()
+                    while n > 0 && r[n - 1].is_empty() { n -= 1 }
+                    for i in 0..n { out.push(words(r[i])) }
+                }
+            }
+            .Rule => {}
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+fn stream(text: str) -> str { shown(zlo.kit.Doc.read_open(text)) }
+
+/// The first block's words that `is` holds for.
+fn styled(text: str, is: |zlo.kit.Inline| -> bool) -> Vec<str> {
+    let d = zlo.kit.Doc.read_open(text)
+    if d.blocks.is_empty() { return [] }
+    match d.blocks[0].kind { .Text { runs } | .Heading { runs, .. } => [r.text.clone() for r in runs if is(r)], _ => [] }
+}
+
+fn squeezed(text: str) -> str { std.text.join(text.split_whitespace(), "") }
+
+/// Streamed a character at a time, each text is the start of the whole: no marker shows and then
+/// goes, and no word changes.
+test "an open span never shows its markers" {
+    let docs: [str] = [
+        "…and **Settings › Appearance**…"
+        "Open **Settings › Appearance** to change it."
+        "**Note:** run `cargo test` and *then* ~~not~~ this."
+        "Mix **bold _and em_** end, an __under__ and `` a`b `` here."
+        "# Heading with **bold**\n\nSee https://example.com/a_b_c and 2 * 3 = 6, snake_case_name."
+        "- item **one**\n- item `two`\n\n> quoted *em*"
+        "| a | **b** |\n|---|---|\n| `c` | *d* |"
+        "See [the **docs**](https://example.com/a_b \"t\") and ![a chart](x.png), then *[more](y)*."
+        "- [ ] todo\n- [x] done"
+    ]
+    let wrong = ""
+    for doc in docs {
+        let whole = squeezed(shown(zlo.kit.Doc.read(doc)))
+        let i: u64 = 0
+        while i < doc.len() {
+            i = std.text.next_grapheme(doc, i)
+            let now = squeezed(stream(doc[..i]))
+            if !whole.starts_with(now) && wrong.is_empty() { wrong = "${doc[..i]} shows $now" }
+        }
+    }
+    assert wrong == ""
+}
+
+test "an open span is drawn as it will end" {
+    assert styled("…and **Settings ›", { r => r.strong }) == ["Settings ›"]
+    assert styled("…and **Settings › Appearance*", { r => r.strong }) == ["Settings › Appearance"]
+    assert styled("an _important", { r => r.em }) == ["important"]
+    assert styled("was ~~old", { r => r.strike }) == ["old"]
+    assert styled("**bold _and em", { r => r.em }) == ["and em"]
+    assert styled("**bold _and em", { r => r.strong }) == ["bold ", "and em"]
+    assert styled("Run `cargo te", { r => r.code }) == ["cargo te"]
+    let d = zlo.kit.Doc.read_open("| a | b |\n|---|---|\n| c | **d")
+    let .Table { rows, .. } = d.blocks[0].kind else { assert false; return }
+    assert rows[0][1].len() == 1 && rows[0][1][0].strong && rows[0][1][0].text == "d"
+}
+
+test "a link still arriving is drawn as a link" {
+    for text in ["see [the do", "see [the docs]", "see [the docs](", "see [the docs](https://ex", "see [the docs](https://example.com \"Ti"] {
+        let want = if text.ends_with("do") { "the do" } else { "the docs" }
+        assert stream(text) == "see $want"
+        assert styled(text, { r => r.link > 0 }) == [want]
+    }
+    assert styled("[**bold", { r => r.strong }) == ["bold"]
+    assert stream("see ![a ch") == "see a ch"
+    assert zlo.kit.Doc.read_open("see [the docs](https://ex").links == ["https://ex"]
+    // One that is no link's shows as it is written once that is known, and a word's own never hides.
+    assert stream("cite [1] here") == "cite [1] here"
+    assert stream("xs[0") == "xs[0"
+}
+
+test "markers at the very end wait for the next character" {
+    assert stream("…and **").trim() == "…and"
+    assert stream("…and *").trim() == "…and"
+    assert stream("use `").trim() == "use"
+    assert stream("**`") == ""
+    assert stream("a **b** _").trim() == "a b"
+    // Those that cannot open stay: a word's own `_` or `*`, and `*` between spaces.
+    assert stream("snake_") == "snake_"
+    assert stream("2*") == "2*"
+    assert stream("2 * ").trim() == "2 *"
+    assert stream("2 * 3") == "2 * 3"
+    assert stream("takes ~5 min") == "takes ~5 min"
+}
+
+test "a lone star becomes a bullet without showing" {
+    assert stream("Steps:\n\n*") == "Steps:"
+    let d = zlo.kit.Doc.read_open("Steps:\n\n* one")
+    assert d.blocks.len() == 2 && d.blocks[1].marker == .Bullet
+    assert styled("* one", { r => r.em }).is_empty()
+}
+
+test "a finished paragraph keeps its markers" {
+    for text in ["a **b\n\nc", "a **b\n\n", "| x | **y |\n|---|---|\n| z |", "```\na **b\n", "# a **b\n"] { assert stream(text) == shown(zlo.kit.Doc.read(text)) }
+}
+
+fn is_table(text: str) -> bool { let d = zlo.kit.Doc.read_open(text); !d.blocks.is_empty() && d.blocks[0].kind is .Table { .. } }
+fn heads(text: str) -> u64 { let d = zlo.kit.Doc.read_open(text); if !d.blocks.is_empty() && d.blocks[0].kind is .Table { columns, .. } { columns.len() } else { 0 } }
+
+test "a head line waits until it is a table" {
+    for text in ["| File", "| File |", "| File |\n", "| File |\n|", "Intro\n\n| File", "Intro\n| File | Change |"] { assert !stream(text).contains("File") }
+    assert heads("| File | Change") == 2
+    assert is_table("| File |\n|---|\n")
+    assert heads("| a | *") == 2
+    assert stream("| a | *") == "a\n"
+    // As a paragraph, once it is known to be no table.
+    for text in ["| File\nis a word", "| File\n| Change", "| File\n\n", "| File |\n| Change |\n"] { assert !is_table(text) && stream(text).contains("File") }
+    // A row of a table, or a line of code, does not wait.
+    let d = zlo.kit.Doc.read_open("| a | b |\n|---|---|\n| c")
+    assert d.blocks[0].kind is .Table { rows, .. } && rows.len() == 1
+    let c = zlo.kit.Doc.read_open("```\n| File")
+    assert c.blocks[0].kind is .Code { text, .. } && text == "| File"
+}
+
+test "a streamed table comes in as a table" {
+    let doc = "| File | Change |\n|---|---|\n| a.rs | x |"
+    for i in 1..doc.len() + 1 {
+        let d = zlo.kit.Doc.read_open(doc[..i])
+        for b in d.blocks { assert b.kind is .Table { .. } }
+    }
+}

@@ -46,7 +46,7 @@ priv fn cut(text: str, streaming: bool, linked: bool, mut known: zlo.chat.links.
 priv fn prose(mut out: Vec<Part>, text: str, linked: bool, open: bool, mut known: zlo.chat.links.Known) {
     let formulas: Vec<zlo.rich.math.Lifted> = []
     let lifted = zlo.rich.math.lift(text, mut formulas)
-    let d = zlo.kit.Doc.read(if linked { zlo.chat.links.link_paths(lifted, mut known) } else { lifted })
+    let d = if open { zlo.kit.Doc.read_open(lifted) } else { zlo.kit.Doc.read(if linked { zlo.chat.links.link_paths(lifted, mut known) } else { lifted }) }
     zlo.rich.math.place(mut d, formulas)
     let any = false
     for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) && b.quotes == 0 { any = true } }

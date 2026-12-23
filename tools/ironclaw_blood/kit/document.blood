@@ -62,6 +62,10 @@ priv struct Reading {
     quotes: u32 = 0
     marker: Marker = .None
     leaves: bool = false
+    /// What the text ends in, as far as it was read.
+    tail: arriving.Tail = .None
+    /// The words of the paragraph outside any list or quote that was read last, when it is one block.
+    bare: Option<str> = .None
 }
 
 priv fn Reading.say(mut r: Reading, text: str, code: bool) {
@@ -110,6 +114,8 @@ priv fn Reading.inline(mut r: Reading, ev: md.Inline) {
         .EndImage => {
             let src = std.mem.replace(mut r.image, .None) ?? ""
             let alt = std.mem.take(mut r.alt)
+            // One without an address, as the end of a text still arriving has it, is its description.
+            if src.trim_view().is_empty() || src == arriving.END { r.say(alt, false); return }
             r.flush()
             r.put(.Image { src, alt })
         }
@@ -131,7 +137,18 @@ priv fn Reading.cell(mut r: Reading, mut inl: md.Inlines, cell: [u8]) -> Vec<Inl
 }
 
 priv fn Reading.batch(mut r: Reading, b: md.Batch, mut inl: md.Inlines) {
-    for ev in b.events {
+    for n in 0..b.events.len() {
+        let ev = b.events[n]
+        let from = b.sources[n].start
+        r.tail = match ev {
+            .Item { .. } | .Para { .. } => .Words { from, reach: .Para }
+            .Heading { .. } => .Words { from, reach: .Line }
+            .Table { .. } => .Words { from, reach: .Cell }
+            .Code { .. } | .Raw { .. } => .Code
+            .Rule => .None
+            _ => r.tail
+        }
+        r.bare = .None
         match ev {
             .Quote { count } => { r.quotes += count.to_u32(); r.leaves = true }
             .EndQuote { count } => { r.quotes = r.quotes.saturating_sub(count.to_u32()); r.leaves = true }
@@ -158,8 +175,13 @@ priv fn Reading.batch(mut r: Reading, b: md.Batch, mut inl: md.Inlines) {
                 r.put(.Heading { level: level.to_u32(), runs })
             }
             .Para { text, .. } => {
+                let was = r.doc.blocks.len()
+                // The box of a task whose words are not there yet.
+                let box = if r.marker is .None { "" } else { std.text.from_utf8_lossy(text.slice(b.text)).trim() }
+                if box == "[ ]" || box == "[x]" || box == "[X]" { r.marker = .Task { done: box != "[ ]" }; r.put(.Text { runs: [] }); continue }
                 inl.parse(text.slice(b.text)) { ev => r.inline(ev) }
                 r.flush()
+                if r.depth == 0 && r.quotes == 0 && r.doc.blocks.len() == was + 1 && r.doc.blocks[was].kind is .Text { .. } { r.bare = .Some(std.text.from_utf8_lossy(text.slice(b.text))) }
             }
             .Rule => r.put(.Rule)
             .Code { info, text } => {
@@ -205,8 +227,127 @@ priv fn Reading.batch(mut r: Reading, b: md.Batch, mut inl: md.Inlines) {
 /// Reads Markdown. Text still being written reads the same as finished text, so an
 /// open code fence is already a code block.
 pub fn Doc.read(text: str) -> Doc {
+    let (d, _) = gather(text)
+    d
+}
+
+priv fn gather(text: str) -> (Doc, arriving.Tail) {
     let r = Reading { doc: Doc {} }
     md.parse_events(text, .Gfm) { b, mut inl => r.batch(b, mut inl) }
-    let Reading { doc, .. } = move r
-    doc
+    let Reading { doc, tail, bare, .. } = move r
+    // A table of which there is only the head.
+    if bare is .Some(words) && arriving.head_of(words) is .Some((names, sides)) {
+        let columns: Vec<Column> = []
+        for i in 0..names.len() { columns.push(Column { side: sides[i], head: doc.take_words(names[i]) }) }
+        let n = doc.blocks.len()
+        doc.blocks[n - 1].kind = .Table { columns, rows: [] }
+    }
+    // The last cell of a table that says something: what stands after it on its line.
+    if tail is .Words { from, reach: .Cell } {
+        let at = text.len()
+        while at > from && text.byte(at - 1) != '\n' && !(text.byte(at - 1) == '|' && (at < 2 || text.byte(at - 2) != '\\')) { at -= 1 }
+        tail = if at < text.len() { .Words { from: at, reach: .Cell } } else { .None }
+    }
+    (doc, tail)
+}
+
+/// The words of `text` by themselves, its links added to the document's own.
+priv fn Doc.take_words(mut d: Doc, text: str) -> Vec<Inline> {
+    let Doc { blocks, links } = Doc.read(text)
+    if blocks.len() != 1 { return if text.is_empty() { [] } else { [Inline { text: text.clone() }] } }
+    let had = d.links.len().to_u32()
+    for b in move blocks {
+        match move b.kind {
+            .Text { runs } => {
+                let out = move runs
+                for i in 0..out.len() { if out[i].link > 0 { out[i].link += had } }
+                d.links.append_move(move links)
+                return out
+            }
+            _ => {}
+        }
+    }
+    [Inline { text: text.clone() }]
+}
+
+/// How many columns the last block has, when it is a table.
+priv fn Doc.columns(d: Doc) -> u64 { if d.blocks.is_empty() { 0 } else if d.blocks[d.blocks.len() - 1].kind is .Table { columns, .. } { columns.len() } else { 0 } }
+
+/// Reads Markdown that is still being written, its end as what it is about to become
+/// (`zlo.kit.arriving`).
+pub fn Doc.read_open(text: str) -> Doc {
+    if !arriving.may_be_open(text) { return Doc.read(text) }
+    let (raw, tail) = gather(text)
+    let had = raw.columns()
+    let end = arriving.held(text, tail, had > 0) ?? text.len()
+    let patch: Option<arriving.Patch> = if tail is .Words { from, reach } && from < end { arriving.close(text[from..end], from, reach) } else { .None }
+    let .Some(arriving.Patch { cut, closers, address }) = patch else { return if end == text.len() { raw } else { Doc.read(text[..end]) } }
+    if !closers.is_empty() {
+        let d = Doc.read("${text[..cut].trim_end_view()}${if address { "" } else { arriving.END }}$closers")
+        if if address { d.ends_in_link() } else { d.unmark() } { return d }
+    }
+    let d = Doc.read(text[..cut])
+    if d.columns() >= had { return d }
+    // Leaving a marker out of a head's last cell (`| a | *`) left that cell out too: it stays, empty.
+    let piped = Doc.read("${text[..cut]}|")
+    if piped.columns() >= had { piped } else { raw }
+}
+
+priv fn ends_linked(runs: [Inline]) -> bool { !runs.is_empty() && runs[runs.len() - 1].link > 0 }
+
+/// Whether the last thing in it is a link or a picture.
+priv fn Doc.ends_in_link(d: Doc) -> bool {
+    if d.blocks.is_empty() { return false }
+    match d.blocks[d.blocks.len() - 1].kind {
+        .Text { runs } | .Heading { runs, .. } => ends_linked(runs)
+        .Table { columns, rows } => {
+            let cells = if rows.is_empty() { [c.head.clone() for c in columns] } else { rows[rows.len() - 1].clone() }
+            let i = cells.len()
+            while i > 0 { i -= 1; if !cells[i].is_empty() { return ends_linked(cells[i]) } }
+            false
+        }
+        .Image { .. } => true
+        _ => false
+    }
+}
+
+/// Takes `arriving.END` out again. False when something after it shows: then what was to close a span
+/// closed none.
+priv fn Doc.unmark(mut d: Doc) -> bool {
+    for i in 0..d.links.len() { if d.links[i].contains(arriving.END) { d.links[i] = d.links[i].replace(arriving.END, "") } }
+    let n = d.blocks.len()
+    if n == 0 { return true }
+    let ok = true
+    let k = std.mem.replace(mut d.blocks[n - 1].kind, .Rule)
+    d.blocks[n - 1].kind = match move k {
+        .Text { runs } => { let own = move runs; ok = unmark(mut own); .Text { runs: own } }
+        .Heading { level, runs } => { let own = move runs; ok = unmark(mut own); .Heading { level, runs: own } }
+        .Table { columns, rows } => {
+            let (heads, all) = (move columns, move rows)
+            for i in 0..heads.len() { if !unmark(mut heads[i].head) { ok = false } }
+            for i in 0..all.len() { for j in 0..all[i].len() { if !unmark(mut all[i][j]) { ok = false } } }
+            .Table { columns: heads, rows: all }
+        }
+        .Image { src, alt } => .Image { src, alt }
+        .Code { lang, text } => .Code { lang, text }
+        .Rule => .Rule
+    }
+    ok
+}
+
+priv fn unmark(mut runs: Vec<Inline>) -> bool {
+    let i: u64 = 0
+    let seen = false
+    while i < runs.len() {
+        if seen { return false }
+        if runs[i].text.contains(arriving.END) {
+            if !runs[i].text.ends_with(arriving.END) { return false }
+            seen = true
+            let own = runs[i].text.replace(arriving.END, "")
+            if own.is_empty() { let _ = runs.try_remove(i); continue }
+            runs[i].text = own
+        }
+        i += 1
+    }
+    true
 }

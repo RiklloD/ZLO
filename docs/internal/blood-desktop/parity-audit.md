@@ -86,7 +86,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 ## C: the conversation, the composer, diagrams
 
-- [ ] C1 Markup flashes while a reply streams (half-written bold, code, links, tables). R chat/visual.rs:258, rune-kit markdown/stream.rs. B chat/reply.blood:49, kit/document.blood:205.
+- [x] C1 Markup flashes while a reply streams (half-written bold, code, links, tables). R chat/visual.rs:258, rune-kit markdown/stream.rs. B chat/reply.blood:49, kit/document.blood:205.
 - [ ] C2 Letters typed with no field focused in the whole conversation go to the composer, never to the garden ("e" settles the project!). R workspace/keys.rs:245. B mission/input.blood:121-170, mission/sheet.blood:273-278, chat/transcript.blood:75.
 - [ ] C3 One unreadable statement turns a whole flowchart into source; nested brackets. R rune-mermaid flowchart.rs:66-73, lex.rs:64,276. B rich/graph.blood:324, pkg/mermaid.
 - [ ] C4 A flowchart with a `subgraph` disappears while it streams. R rune-mermaid lib.rs:92-94, fence.rs:2-8. B rich/rich.blood:96,127.
