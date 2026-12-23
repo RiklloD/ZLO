@@ -22,6 +22,8 @@ pub enum Say {
     Links { links: Vec<zlo.client.peer.PeerLinkSummary> }
     Poll
     Secret { key: str, change: ui.FieldChange }
+    /// Shows what was typed in a masked input, or hides it.
+    Eye { key: str }
     Plain { key: str, text: str }
     Save { id: str }
     LinkTo { id: str, environment_id: str, access: zlo.client.environment_access.PeerLinkAccess }
@@ -60,6 +62,10 @@ pub fn on(mut s: zlo.State, move say: Say) {
         .Secret { key, change } => {
             let at = s.chat.asks.secrets.index_of_str_opt(key) ?? s.chat.asks.secrets.put(key.clone(), zlo.kit.secret.Secret.new())
             s.chat.asks.secrets.with_value_mut(at) { mut f => f.apply(change) }
+        }
+        .Eye { key } => {
+            let at = s.chat.asks.secrets.index_of_str_opt(key) ?? s.chat.asks.secrets.put(key.clone(), zlo.kit.secret.Secret.new())
+            s.chat.asks.secrets.with_value_mut(at) { mut f => f.reveal(!f.open) }
         }
         .Plain { key, text } => s.chat.asks.plain.insert(key, text)
         .Save { id } => save(mut s, id)

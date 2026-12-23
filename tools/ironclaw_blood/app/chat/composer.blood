@@ -71,8 +71,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, w: f32) {
     let no = c.no
     let running = c.running() is .Some(_)
     let empty = c.composer.text.trim().is_empty()
-    let rim = p.wash(p.bg, if c.composer.focused { 0.24 } else { 0.19 }, if c.composer.focused { 0.2 } else { 0.14 })
-    let plate = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(rim), radius: 12.0, corners: .Squircle })
+    let rim = if c.composer.focused { p.border_strong.on(p.card) } else { p.border.on(p.card) }
+    let plate = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(rim), radius: 12.0 })
     v.col(KEY, ui.Box { style: plate, w: .Fixed { pt: w }, h: .Hug, gap: 10.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 13.0, bottom: 9.0 } }) { mut v =>
         zlo.kit.editor(mut v, l, "text", c.composer, zlo.kit.EditorLook { label: "Message", placeholder: "Ask anything…", width: w - 29.0, max_lines: 12 }, false, { move say => .Chat(.At { no, say: .Compose(.Edit(move say)) }) })
         v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { mut v =>

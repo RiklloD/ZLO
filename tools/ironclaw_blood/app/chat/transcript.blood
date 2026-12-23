@@ -212,7 +212,7 @@ pub fn rich_block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, lang: str, so
 
 /// What stands between the transcript and the composer: where the conversation came from and
 /// what holds it up, and what went wrong last. `w` is the pane's width.
-pub fn notices(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color) {
+pub fn notices(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let .Some(i) = find(s, thread) else { return }
     let c = s.chat.talks[i]
     let strip = zlo.chat.delegates.has_strip(c.work)
@@ -220,7 +220,7 @@ pub fn notices(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: u
     let read = column(s, w)
     v.row("notices", ui.Box { w: .Fixed { pt: w }, h: .Hug, justify: .Center }) { mut v =>
         v.col("in", ui.Box { w: .Fixed { pt: read }, h: .Hug, gap: 4.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
-            if strip { zlo.chat.delegates.strip(s, mut v, i, on) }
+            if strip { zlo.chat.delegates.strip(s, mut v, i, read) }
             if !c.error.is_empty() {
                 let off = zlo.kit.Reader.off()
                 let _ = zlo.kit.words(mut v, s.l, "error", c.error, zlo.kit.Type { pt: 13.0, ink: s.l.p.danger, line: 19.0 }, read, mut off)
@@ -301,7 +301,7 @@ pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let .Some(i) = find(s, s.chat.stage) else { return }
     v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => transcript(s, mut v, s.chat.stage, w, on, .Full) }
-        notices(s, mut v, s.chat.stage, w, on)
+        notices(s, mut v, s.chat.stage, w)
         v.row("write", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: GUTTER, top: 8.0, right: GUTTER, bottom: GUTTER } }) { mut v => zlo.chat.composer.draw(s, mut v, i, column(s, w)) }
     }
 }
