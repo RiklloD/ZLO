@@ -208,6 +208,8 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
+    // The bar folded away is drawn only while the pointer holds it out.
+    if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     let again = zlo.pages.settle(mut s, lw.session.scene)
     if again { lw.session.invalidate() }
 }

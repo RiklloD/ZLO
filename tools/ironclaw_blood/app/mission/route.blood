@@ -295,7 +295,8 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         if zlo.mission.pane.settle(mut s, scene) { changed = true }
         if zlo.mission.asking.poll(mut s) { changed = true }
         if zlo.mission.rest.poll(mut s) { changed = true }
-        if zlo.mission.desk.poll(mut s) { changed = true }
     }
+    // Also away from the garden: what the desk had in view is read anew when it is back.
+    if zlo.mission.desk.poll(mut s) { changed = true }
     changed
 }

@@ -1,0 +1,72 @@
+/// The person's own clock: how far it is ahead of the world's, through the year. Read once at the
+/// start, so drawing and messages can say a time without asking the system.
+namespace zlo.local
+
+pub const MINUTE: i64 = 60_000
+pub const HOUR: i64 = 3_600_000
+pub const DAY: i64 = 86_400_000
+
+/// From `from_ms` on, the clock is `offset_s` seconds ahead of UTC.
+@derive(Copy, Eq, Show)
+pub struct Shift { pub from_ms: i64, pub offset_s: i64 }
+
+pub struct Zone {
+    pub shifts: Vec<Shift> = []
+    /// Its name in the time zone database ("Europe/Zurich"); empty when the system does not say.
+    pub name: str = ""
+}
+
+pub fn Zone.fixed(offset_s: i64, name: str = "") -> Zone { Zone { shifts: [Shift { from_ms: 0, offset_s }], name: name.clone() } }
+pub fn Zone.of(move shifts: Vec<Shift>, name: str = "") -> Zone { Zone { shifts, name: name.clone() } }
+
+/// The clock from a year before `now_ms` to two years after it.
+pub fn Zone.read(now_ms: i64) -> Zone needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let first = now_ms - 366 * DAY
+    let shifts: Vec<Shift> = [Shift { from_ms: first, offset_s: offset_at(first) }]
+    for d in 1i64..1100 {
+        let to = first + d * DAY
+        let had = shifts[shifts.len() - 1].offset_s
+        let has = offset_at(to)
+        if has == had { continue }
+        // The clock changed within this day: find the second.
+        let (lo, hi) = (to - DAY, to)
+        while hi - lo > 1_000 {
+            let mid = lo + (hi - lo) / 2
+            if offset_at(mid) == had { lo = mid } else { hi = mid }
+        }
+        shifts.push(Shift { from_ms: hi / 1_000 * 1_000, offset_s: has })
+    }
+    Zone { shifts, name: named() }
+}
+
+priv fn offset_at(ms: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.local(std.time.Timestamp { ns: ms * 1_000_000 }) catch { std.sys.IoError { .. } => return 0 }
+    let wall = std.time.days_from_civil(t.date) * 86_400 + t.time.hour.to_i64() * 3_600 + t.time.minute.to_i64() * 60 + t.time.second.to_i64()
+    wall - std.i64.div_floor(ms, 1_000)
+}
+
+/// What `/etc/localtime` points at, past `zoneinfo/`, unless `TZ` says otherwise.
+priv fn named() -> str needs { std.sys.Fs, std.sys.Env } {
+    let own = std.sys.Env.var("TZ") ?? ""
+    if own.contains("/") && !own.starts_with("/") { return own.trim_matches(":") }
+    let at = std.sys.Fs.resolve("/etc/localtime") ?? ""
+    let from = at.find("zoneinfo/") catch { std.NotFound { .. } => return "" }
+    at[from + 9..].clone()
+}
+
+pub fn Zone.offset(z: Zone, ms: i64) -> i64 {
+    if z.shifts.is_empty() { return 0 }
+    let out = z.shifts[0].offset_s
+    for s in z.shifts { if s.from_ms <= ms { out = s.offset_s } }
+    out
+}
+
+/// The day `ms` falls on here, counted from 1970.
+pub fn Zone.day(z: Zone, ms: i64) -> i64 { std.i64.div_floor(ms + z.offset(ms) * 1_000, DAY) }
+
+/// `ms` in the letters of `std.time.push_civil` ("%H:%M").
+pub fn Zone.say(z: Zone, ms: i64, fmt: str) -> str {
+    std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, z.offset(ms)), fmt)
+}
+
+pub fn Zone.date(z: Zone, ms: i64) -> std.time.Date { std.time.civil_from_days(std.num.clamp<i64>(z.day(ms), std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }

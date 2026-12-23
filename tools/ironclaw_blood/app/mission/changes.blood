@@ -54,7 +54,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .ToFile { ix } => zlo.mission.reader.with_diff(mut s) { mut d => d.show(ix) }
         .Diff { say } => match say {
             .Comment { row, side } => point(mut s, row, side)
-            .Open { .. } => {}
             _ => zlo.mission.reader.with_diff(mut s) { mut d => d.on(say) }
         }
     }
@@ -186,9 +185,7 @@ pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
 
 /// A patch as it is read.
 pub fn page_of(patch: str, cut: bool) -> zlo.mission.reader.Page {
-    let d = zlo.kit.diff.Viewer.new(zlo.kit.diff.parse(patch))
-    d.set_wrap(true)
-    .Change { diff: move d, cut }
+    .Change { diff: zlo.kit.diff.Viewer.new(zlo.kit.diff.parse(patch)), cut }
 }
 
 /// Where `range` is, as the words about it begin. Its own words are among them: the next
@@ -199,15 +196,9 @@ fn place(d: zlo.kit.diff.Viewer, range: zlo.kit.diff.Range) -> Option<str> {
     let (first, last) = if range.start.line <= range.end.line { (range.start, range.end) } else { (range.end, range.start) }
     let which = if first.line == last.line { "line ${first.line}" } else { "lines ${first.line} to ${last.line}" }
     let gone = if last.side is .Old { ", which you took out" } else { "" }
-    let code = line_text(d.files[range.file], first).trim()
+    let code = d.text_at(range.file, first).trim()
     let quoted = if code.is_empty() || code.contains("`") || zlo.client.words.char_count(code) > QUOTED { "" } else { " (`$code`)" }
     .Some("In `$path`, $which$gone$quoted: ")
-}
-
-/// The text of one line of a file, by its number on that side.
-priv fn line_text(f: zlo.kit.diff.FileDiff, at: zlo.kit.diff.Place) -> str {
-    for h in f.hunks { for l in h.lines { if (if at.side is .Old { l.old } else { l.new }) == at.line { return l.text.clone() } } }
-    ""
 }
 
 /// The person points at a line, or the picked ones: their words about it go on from where it is.
@@ -250,7 +241,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.mission.CodeCha
         // What is no more is read as such.
         v.col("body", ui.Box { style: v.style(ui.Style { opacity: if c.undone { 0.5 } else { 1.0 } }), w: .Fill, h: .Fill }) { mut v =>
             let look = zlo.kit.Look { p: zlo.kit.Palette { bg: on, ..p }, ..s.l }
-            zlo.kit.diff.sheet(mut v, look, "mc-change-diff", d, w, { say => msg(.Diff { say }) })
+            // Ink, not the kit's blue: a colour in the garden means something.
+            let pick = zlo.kit.diff.Pick { line: zlo.kit.tint(on, p.text, 0.09), gutter: zlo.kit.tint(on, p.text, 0.14), ink: p.text, paper: p.bg }
+            zlo.kit.diff.view(mut v, look, "mc-change-diff", d, w, pick, { say => msg(.Diff { say }) })
         }
         v.describe(0, DIFF)
     }

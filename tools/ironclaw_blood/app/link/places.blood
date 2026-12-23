@@ -7,6 +7,8 @@ pub struct Places {
     pub engine: str = ""
     /// Its data folder.
     pub home: str = ""
+    /// The person's own folder.
+    pub user: str = ""
     /// This app's own log.
     pub log: str = ""
     /// What this computer is called when the engine does not say.
@@ -26,7 +28,7 @@ pub fn read() -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
     let url = std.sys.Env.var("IRONCLAW_DESKTOP_URL") ?? ""
     Places {
-        engine, home: zlo.client.zlo_home() ?? "", log: std.path.join(user, "Library/Logs/ZLO/blood.log")
+        engine, user, home: zlo.client.zlo_home() ?? "", log: std.path.join(user, "Library/Logs/ZLO/blood.log")
         host: (std.sys.Fs.read_text("/etc/hostname") ?? "").trim().clone(), elsewhere: !url.trim().is_empty(), path: std.sys.Env.var("PATH") ?? ""
     }
 }

@@ -4,7 +4,8 @@ priv const PATCH: str = "diff --git a/src/main.rs b/src/main.rs\nindex 3b18e51..
 
 test "a patch is read as files, hunks and numbered lines" {
     let files = zlo.kit.diff.parse(PATCH)
-    assert zlo.kit.diff.stats(files) == (2, 3, 1)
+    assert files.len() == 2
+    assert (files[0].count(.Added), files[0].count(.Removed)) == (2, 1)
     assert files[0].path() == "src/main.rs"
     assert files[0].status == .Modified
     assert files[1].status == .Added
@@ -51,4 +52,16 @@ test "a file without a last line break says so" {
     let lines = files[0].hunks[0].lines
     assert lines[0].no_newline
     assert !lines[1].no_newline
+}
+
+test "a picked line says where it is and what it says" {
+    let d = zlo.kit.diff.Viewer.new(zlo.kit.diff.parse(PATCH))
+    // The file's header, then its lines.
+    d.on(.Pick { row: 2, side: .New, by: 2 })
+    let .Some(r) = d.picked else { assert false; return }
+    assert (r.file, r.start.line, r.end.line) == (0, 2, 3)
+    assert d.text_at(0, r.end).trim() == "println!(\"hello, {sum}\");"
+    // A comment on another row is about that row alone.
+    let .Some(one) = d.lines_at(1, .New) else { assert false; return }
+    assert one.start.line == 1 && one.end.line == 1
 }

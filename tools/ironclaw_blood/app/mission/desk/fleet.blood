@@ -1,0 +1,96 @@
+/// Every computer ZLO is connected to or knows of, as the desk reads them: how each stands and the
+/// conversations it lists. It only reads; the connections are `zlo.link`'s and `zlo.peers`'.
+namespace zlo.mission.desk.fleet
+
+@derive(std.Eq, std.Show)
+pub enum Conn {
+    Connected
+    Connecting
+    /// It gave no answer lately; ZLO keeps looking for it.
+    Silent
+    Asleep
+    /// Never tried yet.
+    Saved
+    /// Not usable until someone acts, or not reachable on the last try.
+    Blocked { why: str }
+}
+
+pub struct Machine {
+    /// `zlo.peers.THIS`, or an environment id.
+    pub key: str
+    pub label: str
+    pub in_use: bool = false
+    pub conn: Conn = .Saved
+    /// A list of its conversations is in hand.
+    pub known: bool = false
+}
+
+pub fn Machine.answers(m: Machine) -> bool { m.conn is .Connected }
+
+/// Every computer: this one first, then the others in the order they were added.
+pub fn all(s: zlo.State) -> Vec<Machine> {
+    let out: Vec<Machine> = [Machine { key: s.link.computer.clone(), label: s.link.label.clone(), in_use: true, conn: here(s), known: s.inbox.loaded && s.conn is .Ready }]
+    for p in s.inbox.peers {
+        if p.key == s.link.computer { continue }
+        let conn: Conn = match p.conn { .Ready => .Connected, .Connecting => .Connecting, .Asleep => .Asleep, .Failed => .Blocked { why: "${p.label} isn't answering." } }
+        let m = Machine { key: p.key.clone(), label: p.label.clone(), conn, known: p.conn is .Ready && p.list is .Some(_) }
+        if p.key == zlo.peers.THIS { out.insert(0, move m) catch { std.NotFound { .. } => {} } } else { out.push(move m) }
+    }
+    out
+}
+
+fn here(s: zlo.State) -> Conn {
+    match s.conn {
+        .Ready => if s.link.silence is .Some(q) && q.sure { .Silent } else { .Connected }
+        .Connecting => .Connecting
+        .Failed { message, .. } => .Blocked { why: message.split("\n")[0].clone() }
+    }
+}
+
+/// The conversations on `key`; none while it does not answer.
+pub fn rows(s: zlo.State, key: str) -> view Vec<zlo.client.inbox.InboxRow> from { s } {
+    if key == s.link.computer { return s.inbox.rows }
+    for i in 0..s.inbox.peers.len() { if s.inbox.peers[i].key == key && s.inbox.peers[i].conn is .Ready { if s.inbox.peers[i].list is .Some(l) { return l.rows } } }
+    s.mission.desk.nobody
+}
+
+/// The connection a job goes over: another computer's, or that of the one in use.
+pub fn via(on: Option<zlo.client.Client>, c: Option<zlo.client.Client>) -> Option<zlo.client.Client> { if on is .Some(_) { on.clone() } else { c.clone() } }
+
+/// What a thread of `key` is doing now.
+pub fn status(s: zlo.State, key: str, thread_id: str) -> Option<zlo.client.inbox.InboxStatus> {
+    let all = rows(s, key)
+    for i in 0..all.len() { if all[i].thread_id == thread_id { return zlo.inbox.status_of(all[i]) } }
+    .None
+}
+
+/// What can be done about a computer from where it stands.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// Connected and not in use: work on it.
+    Switch
+    /// It does not answer: look for it again.
+    Wake
+    Connect
+    /// Needs the person: the Computers page.
+    Fix
+}
+
+pub fn step(m: Machine) -> Option<Step> {
+    match m.conn {
+        .Connecting => .None
+        .Connected => if m.in_use { .None } else { .Some(.Switch) }
+        .Asleep | .Silent => .Some(.Wake)
+        .Blocked { .. } => .Some(.Fix)
+        .Saved => .Some(.Connect)
+    }
+}
+
+/// The picture a computer goes by, from what it is called.
+pub fn glyph(label: str) -> str {
+    let name = std.text.ascii_lower_str(label)
+    if name.contains("cloud") { return zlo.kit.glyphs.CLOUD }
+    for w in ["server", "vps", "box", "node", "linux", "rack"] { if name.contains(w) { return zlo.kit.glyphs.SERVER } }
+    for w in ["book", "laptop", "air"] { if name.contains(w) { return zlo.kit.glyphs.LAPTOP } }
+    zlo.kit.glyphs.MONITOR
+}

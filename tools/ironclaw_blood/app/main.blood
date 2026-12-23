@@ -52,6 +52,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.window.h = open.h
     s.window.saved = open
     if open.maximized { s.acts.push(.ToggleMaximise) }
+    s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
     s.chat.known.home = zlo.client.home_dir()
@@ -63,11 +64,11 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
         return zlo.app.run(mut s, assets, shot)?
     }
-    zlo.mission.start(mut s)
-    s.compose.home = zlo.client.home_dir()
-    if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
     s.places = zlo.places.read()
     s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
+    zlo.mission.start(mut s)
+    s.compose.home = s.places.user.clone()
+    if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
     if !thread.is_empty() { zlo.chat.open(mut s, thread) }
     let code = zlo.app.run(mut s, assets, shot)?
     // The crew is gone: whatever was typed last is written here.
