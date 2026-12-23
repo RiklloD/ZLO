@@ -107,6 +107,17 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
     sed -i -e 's#, "-I/usr/local/include"\]#]#' -e 's#\(include_dirs: \["linux", \)#\1"linux/wgpu/include", #' \
       -e 's#ld_flags: \["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"\]#lib_dirs: ["linux/wgpu/lib"]#' vendor/blood/pkg/ui/package.blood
     grep -q 'lib_dirs: \["linux/wgpu/lib"\]' vendor/blood/pkg/ui/package.blood || die "Blood's ui package names wgpu-native in another way than before"
+    # `#embed` needs clang 19; Ubuntu 24.04 has 18. Its bytes are written out instead.
+    python3 -I - vendor/blood/pkg/ui/linux/shaders_wgsl.h <<'EMBED'
+import pathlib, re, sys
+at = pathlib.Path(sys.argv[1])
+def bytes_of(m):
+    data = (at.parent / m[1]).read_bytes()
+    return "".join(f"{b - 256 if b > 127 else b}," + "\n" * (i % 32 == 31) for i, b in enumerate(data))
+text, n = re.subn(r'^#embed "([^"]+)" suffix\(,\)$', bytes_of, at.read_text(), flags=re.M)
+if n != 1: sys.exit(f"{at} embeds its shaders in another way than before")
+at.write_text(text)
+EMBED
   fi
   find vendor/blood/pkg -name package.blood.was -delete
   echo "$stamp" > vendor/.stamp
