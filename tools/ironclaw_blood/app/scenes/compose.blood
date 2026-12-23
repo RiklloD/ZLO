@@ -77,7 +77,8 @@ priv fn access(mut s: zlo.State) {
     })
     s.compose.boxes[0].access.hands = .Some(zlo.compose.access.Hands { read_only: true, locked: false })
     s.compose.boxes[0].edit.focused = false
-    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.Access { thread: THREAD }), at: ui.Rect.new(482.0, 798.0, 0.0, 90.0), placed: true, side: .Above, w: 270.0 })
+    s.compose.boxes[0].spot = ui.Rect.new(468.0, 802.0, 800.0, 82.0)
+    zlo.compose.access.on(mut s, .Toggle { thread: THREAD })
 }
 
 priv fn part(c: zlo.client.usage.ContextCategory, tokens: u64) -> zlo.client.usage.ContextCategoryUsage { zlo.client.usage.ContextCategoryUsage { category: .Known(c), tokens } }
@@ -106,7 +107,7 @@ priv fn moved(mut s: zlo.State) {
 /// whose last try failed, one that went already.
 priv fn runs_on(mut s: zlo.State, how: str) {
     open(mut s)
-    let token = zlo.client.Token.new("scene") catch { _ => return }
+    let token = zlo.client.Token.new("scene") catch { zlo.client.Failure { .. } => return }
     let there = zlo.client.Client.new(zlo.client.Connection { base_url: "http://studio.example:3000", token: move token, token_source: "scene" })
     s.computers.peers.push(zlo.computers.peers.Peer { key: "studio", label: "Studio", conn: .Ready, client: .Some(there) })
     match how {

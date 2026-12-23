@@ -330,6 +330,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                         s.later("chat-fold-$no", 0, .Chat(.At { no, say: .Fold }))
                     }
                 }
+                if done.run_ended is .Some(_) { zlo.compose.run_ended(mut s, s.chat.talks[i].thread_id.clone()) }
                 if done.reload_timeline { load(mut s, i) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }

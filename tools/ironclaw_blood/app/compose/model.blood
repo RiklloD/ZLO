@@ -36,8 +36,6 @@ pub struct Picker {
     pub moving: Option<(str, f32)> = .None
     /// The model the pointer snapped to on the matrix.
     pub aim: Option<Choice> = .None
-    /// Ctrl is held: the first nine rows show their number.
-    pub numbered: bool = false
     pub busy: bool = false
     /// Open as soon as there is something to pick from.
     pub wanted: bool = false
@@ -73,7 +71,6 @@ pub enum Msg {
     Star { slot: str, choice: Choice, on: bool }
     Saved { slot: str, prefs_turn: u64, answer: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> }
     Move { slot: str, provider: str, dy: f32, done: bool, cancelled: bool }
-    Numbers { slot: str, on: bool }
     Aim { slot: str, x: f32, y: f32, done: bool, cancelled: bool }
 }
 
@@ -266,7 +263,6 @@ pub fn is_open(s: zlo.State, slot: str) -> bool { s.over.pop is .Some(p) && p.wh
 fn open(mut s: zlo.State, slot: str) {
     let .Some(i) = at(s, slot) else { return }
     s.compose.pickers[i].search = ""
-    s.compose.pickers[i].numbered = false
     s.compose.pickers[i].aim = .None
     s.compose.pickers[i].wanted = false
     s.compose.pickers[i].prefs_turn += 1
@@ -392,7 +388,6 @@ fn on(mut s: zlo.State, move msg: Msg) {
             s.compose.pickers[i].moving = .None
             if !cancelled { reorder(mut s, i, provider, dy) }
         }
-        .Numbers { slot, on: held } => if at(s, slot) is .Some(i) { s.compose.pickers[i].numbered = held }
         .Aim { slot, x, y, done, cancelled } => {
             let .Some(i) = at(s, slot) else { return }
             let near: Option<Choice> = if cancelled { .None } else { zlo.compose.matrix.nearest(s.compose.pickers[i], x, y) }

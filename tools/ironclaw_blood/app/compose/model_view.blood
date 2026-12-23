@@ -46,6 +46,10 @@ pub fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, slot: str, narrow: bool, on: 
     }
 }
 
+/// How the open sheet's search is found again on screen, and its field in it.
+fn search_name(slot: str) -> str { "models:$slot" }
+fn search_id(row: ui.Id) -> ui.Id { row.child("search").child("in") }
+
 /// The sheet of `slot`, as large as `size` says.
 fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, slot: str) {
     let .Some(i) = zlo.compose.model.at(s, slot) else { return }
@@ -65,6 +69,7 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, slot: str) {
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("find", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
                 zlo.kit.gap_w(mut v, "lead", 8.0)
+                v.describe(0, search_name(slot))
                 zlo.kit.icon(mut v, "glass", zlo.kit.glyphs.SEARCH, 14.0, c.muted)
                 zlo.kit.field(mut v, s.l, "search", zlo.kit.Field { label: "Search models", bare: true, h: 28.0, pt: 13.0, pad: 6.0 }, p.search, { move text => .Compose(.Model(.Search { slot: slot.clone(), text })) })
             }
@@ -132,7 +137,7 @@ priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker)
             if g.rows.is_empty() { continue }
             v.row("g-${g.key}", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", g.title, l.xs().medium().tint(c.faint)) }
             for o in g.rows {
-                row(s, mut v, p, "m-${g.key}-${o.provider.provider}-${o.model}", o, if p.numbered && n < 9 { .Some(n) } else { .None })
+                row(s, mut v, p, "m-${g.key}-${o.provider.provider}-${o.model}", o)
                 n += 1
             }
         }
@@ -144,7 +149,7 @@ priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker)
 }
 
 /// A model, its provider under it, and a star that shows under the pointer.
-priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, key: str, o: zlo.compose.model.Offer, number: Option<u64>) {
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, key: str, o: zlo.compose.model.Offer) {
     let l = s.l
     let c = l.p
     let of = zlo.compose.model.Choice { provider: o.provider.provider.clone(), model: o.model.clone() }
@@ -165,7 +170,6 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, 
                 zlo.kit.line_fill(mut v, l, "name", name, l.sm())
                 if !under.is_empty() { zlo.kit.line_fill(mut v, l, "under", under, l.xs().tint(c.faint)) }
             }
-            if number is .Some(n) { zlo.kit.keycap(mut v, l, "n", if std.os.macos() { "⌘${n + 1}" } else { "Ctrl+${n + 1}" }, c.card) }
             if starred || lit {
                 zlo.kit.plain.button(mut v, l, "star", zlo.kit.plain.Push { on: .Some(c.card), ..zlo.kit.plain.Push.glyph(if starred { "Unstar" } else { "Star" }, if starred { zlo.kit.glyphs.STAR_FILL } else { zlo.kit.glyphs.STAR }, true) }, .Compose(.Model(.Star { slot: p.slot.clone(), choice: of.clone(), on: !starred })))
             } else { zlo.kit.gap_w(mut v, "star", 20.0) }
@@ -206,8 +210,8 @@ priv fn thinking(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pic
     zlo.kit.hairline(mut v, "over-thinking", c.border.on(c.card))
     v.col("thinking", ui.Box { w: .Fill, h: .Fixed { pt: THINKING }, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 10.0 } }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 15.0 }, align: .Center }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "t", "Thinking", l.xs().medium().tint(c.faint))
-            zlo.kit.line(mut v, l, "level", zlo.compose.model.level_name(all[shown]), l.xs().medium().tint(c.text))
+            zlo.kit.line_fill(mut v, l, "t", "Thinking", zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.faint) })
+            zlo.kit.line(mut v, l, "level", zlo.compose.model.level_name(all[shown]), zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.text) })
         }
         let wide = w - 24.0
         let st = v.style(ui.Style { bg: .Some(c.bg), border_w: 1.0, border: .Some(c.border.on(c.bg)), radius: 8.0, corners: .Squircle })

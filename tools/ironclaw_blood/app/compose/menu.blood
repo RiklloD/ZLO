@@ -317,8 +317,8 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, all: Vec<zlo.
                     let r = zlo.kit.Row { label: "${i.label()} ${i.description()}", active: ix == lit, h: ROW, radius: zlo.kit.CONTROL_RADIUS, on: .Some(p.card) }
                     zlo.kit.row(mut v, l, "i$ix", r, .Compose(.Menu(.Pick { thread: b.thread.clone(), ix }))) { mut v =>
                         if i is .Mention { row } { zlo.kit.icon(mut v, "g", zlo.compose.inline.kind_icon(kind_named(row.section)), 12.0, p.muted) }
-                        zlo.kit.line(mut v, l, "t", i.label(), l.sm().sized(13.0))
-                        zlo.kit.line_fill(mut v, l, "d", i.description(), l.sm().sized(13.0).tint(zlo.kit.tint(p.card, p.text, 0.67)))
+                        zlo.kit.line(mut v, l, "t", i.label(), zlo.kit.Type { line: 18.0, ..l.sm().sized(13.0) })
+                        zlo.kit.line_fill(mut v, l, "d", i.description(), zlo.kit.Type { line: 18.0, ..l.sm().sized(13.0) }.tint(zlo.kit.tint(p.card, p.text, 0.67)))
                     }
                 }
             }

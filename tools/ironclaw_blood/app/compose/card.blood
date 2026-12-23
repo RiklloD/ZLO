@@ -26,7 +26,8 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let b = s.compose.boxes[i]
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
-    v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: if b.context.telemetry.is_some() { EDGE - 6.0 } else { EDGE } } }) { mut v =>
+    v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: if b.context.stands() { EDGE - 6.0 } else { EDGE } } }) { mut v =>
+        if b.edit.focused || s.compose.boxes.len() == 1 { v.key(.Char { ch: 'm' }, ui.Mods { cmd: true, shift: true }, .Compose(.Model(.Toggle { slot: thread.clone() }))) }
         let talk = zlo.chat.find(s, thread)
         let wrong = if b.error.is_empty() && talk is .Some(n) { s.chat.talks[n].error.clone() } else { b.error.clone() }
         if !wrong.is_empty() { zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
@@ -54,6 +55,10 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) 
     v.stack("card", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
         v.rect("plate", ui.Box { style: st, w: .Fill, h: .Fill })
         v.describe(0, name(thread))
+        // Its own layer: what is described shows its name under the pointer.
+        v.rect("ground", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_click(.Compose(.Focus { thread: thread.clone() }))
+        v.decorative()
         v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: PAD, right: PAD, top: 12.0, bottom: 8.0 } }) { mut v => inside(s, mut v, b, w, look, menu) }
     }
 }

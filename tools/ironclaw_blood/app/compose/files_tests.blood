@@ -45,3 +45,12 @@ test "mentions name the folder the engine may read, and the thread keeps it" {
     s.computers.focus.key = "studio"
     assert zlo.compose.files.roots(mut s, ID, words).is_empty()
 }
+
+test "what the clipboard offers decides" {
+    // A picture alone, however its owner answers for text.
+    assert !zlo.compose.files.words("TARGETS\nimage/png\n")
+    assert zlo.compose.files.words("TARGETS\nUTF8_STRING\nimage/png\n")
+    assert zlo.compose.files.words("text/plain;charset=utf-8\ntext/html\n")
+    assert zlo.compose.files.garbled("\u{FFFD}PNG")
+    assert !zlo.compose.files.garbled("two\n\twords, größer")
+}
