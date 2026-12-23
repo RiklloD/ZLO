@@ -235,6 +235,12 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Tests with a `TempDir` need a named helper inside `provide { std.sys.Host }`. `std.path.parent` fails instead of
   answering an `Option`. `--dev` builds are good enough for looking at screens. `dev/live` needs `XD_WM=1` for a
   clean quit.
+- `inherit_hover` follows the nearest container that takes input: a row without its own lights up the whole list. A
+  nested `on_input` that answers `.Pass` does not hand the event to the outer one: forward the wheel, and never
+  wrap selectable text this way. `describe` marks the innermost node: name a container from inside.
+- Space arrives as `KeyIn.Space`, never as text. Keyboard focus moves one turn late: fast typing can reach the old
+  control.
+- The engine records what a result changed only if the profile's folder is a git repository with an identity.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
