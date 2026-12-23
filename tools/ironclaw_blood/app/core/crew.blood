@@ -10,15 +10,32 @@ pub const WORKERS: u64 = 24
 pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process }
 
 /// One job on its way to a worker. `cancel` ends it early, from the loop.
-pub linear struct Order { pub task: zlo.Task, pub client: Option<zlo.client.Client>, pub cancel: std.tasks.CancelSource }
+/// `lane` is where its messages go: 0 for work that belongs to no computer in particular.
+pub linear struct Order { pub task: zlo.Task, pub client: Option<zlo.client.Client>, pub cancel: std.tasks.CancelSource, pub lane: u64 }
+
+/// Message lanes. A tied job answers on the lane of its time, so once another computer is in use
+/// the late answers of the old one are never read.
+pub const LANES: u64 = 9
+
+/// Whether a job speaks of the computer in use, so ends when another one takes over.
+pub fn tied(job: zlo.Job) -> bool {
+    match job {
+        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) => false
+        .Link(j) => !(j is .Triage { .. })
+        .Frame(j) => j is .Status(_)
+        .General(j) => j is .Tools(_) | .Traces(_)
+        .Compose(j) => !(j is .WriteDrafts { .. })
+        _ => true
+    }
+}
 
 pub fn Order.drop(move o: Order) {
     let Order { cancel, .. } = move o
     std.tasks.CancelSource.close(move cancel)
 }
 
-pub fn Order.new(move task: zlo.Task, move client: Option<zlo.client.Client>, move cancel: std.tasks.CancelSource) -> Order {
-    Order { task, client, cancel }
+pub fn Order.new(move task: zlo.Task, move client: Option<zlo.client.Client>, move cancel: std.tasks.CancelSource, lane: u64) -> Order {
+    Order { task, client, cancel, lane }
 }
 
 /// Hands `msg` to the window. False once the window is gone.
@@ -28,19 +45,22 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
     sent
 }
 
-pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs } {
+/// `done` hears the lane of every job that ended.
+pub fn worker(orders: std.sync.Channel<Order>, lanes: Vec<std.sync.Channel<zlo.Msg>>, done: std.sync.Channel<u64>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     loop {
         let order = orders.recv() catch { _ => return }
-        let Order { task, client, cancel } = move order
+        let Order { task, client, cancel, lane } = move order
         defer std.tasks.CancelSource.close(move cancel)
-        run(move task.job, client, msgs, wake, cancel.token())
+        run(move task.job, client, lanes[lane], wake, cancel.token())
+        let _ = done.try_send(lane)
     }
 }
 
-fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs } {
+fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     match move job {
-        .Link(j) => if client is .Some(c) { let _ = tell(msgs, wake, zlo.link.run(j, c)) }
-        .Inbox(j) => if client is .Some(c) { zlo.inbox.run(j, c, msgs, wake, cancel) }
+        .Link(j) => zlo.link.run(move j, client, msgs, wake)
+        .Frame(j) => zlo.frame.run(move j, client, msgs, wake)
+        .Inbox(j) => if client is .Some(c) { zlo.inbox.run(move j, c, msgs, wake, cancel) }
         .Images(j) => zlo.images.run(move j, client, msgs, wake)
         .Chat(j) => if client is .Some(c) { zlo.chat.run(move j, c, msgs, wake, cancel) }
         .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel)

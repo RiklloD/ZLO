@@ -1,0 +1,538 @@
+/// General, Updates: the new versions of every computer. An update downloads (the computer's own
+/// engine builds it) while everything keeps running, and installs only when the person restarts:
+/// the other computers side by side, this one last, as its install reopens the app
+/// (`remote/updates.rs`, `workspace/shell/update_button.rs`, `pages/computers.rs` `updates_card`).
+/// Each run is one job per computer, on a connection of its own (`zlo.computers.fleet`).
+namespace zlo.updates
+
+/// This computer's key among the rows.
+pub const HERE: str = "this-mac"
+priv const POLL_MS: u64 = 3_000
+/// This long without an answer or a sign of the run going on, it counts as failed. A run that
+/// says it goes on starts the wait again, six times at most.
+priv const GIVE_UP_MS: u64 = 2_700_000
+/// Soon after connecting, then once a minute, what is waiting is read (nobody is asked).
+priv const FIRST_MS: u64 = 5_000
+priv const EVERY_MS: u64 = 60_000
+pub const ENABLE_COMMAND: str = "zlo update enable --repo ~/ZLO"
+
+/// An update that waits: how many commits, to which one, and what they say.
+@derive(std.Eq, std.Show)
+pub struct Pending { pub behind: u32, pub from: Option<str> = .None, pub to: str, pub subjects: Vec<str> = [] }
+
+@derive(std.Eq, std.Show)
+pub enum Row {
+    Checking
+    UpToDate
+    Behind(Pending)
+    NotSetUp { can_enable: bool }
+    Downloading { step: str }
+    Downloaded(Pending)
+    /// Built from local work with this many commits of its own.
+    LocalBuild { changes: u32 }
+    Updating { step: str }
+    Updated { line: str }
+    Failed { why: str }
+}
+
+pub struct Part {
+    pub rows: Map<str, Row> = Map.new()
+    /// The name of each computer in `rows`, in the order they are listed.
+    pub names: Vec<(str, str)> = []
+    pub checking: bool = false
+    pub downloading: bool = false
+    pub updating: bool = false
+    pub failed_run: bool = false
+    /// Computers whose engine cannot download first: they update in one go at the install.
+    pub no_download: Vec<str> = []
+    /// The computers of the run under way, those not through yet, and what follows on this one.
+    run: Vec<str> = []
+    left: Vec<str> = []
+    last: Option<Task> = .None
+}
+
+/// What to run on one computer; an install names the commit the person saw.
+@derive(Eq, Show) pub enum Task { Download, Update, Install { commit: str } }
+
+pub fn Part.busy(u: Part) -> bool { u.checking || u.downloading || u.updating }
+
+@derive(Copy, Eq, Show) pub enum Step { Download, Downloading, Install }
+
+pub enum Msg {
+    /// The person asked to check, to download, and (after the question) to install.
+    Check
+    Download
+    AskInstall
+    Install { keys: Vec<str> }
+    Enable { key: str }
+    Disable { key: str }
+    Look
+    Shows { key: str, row: Row }
+    /// A run of ours ended; `too_old`: that engine cannot download first, and nothing ran.
+    Ended { key: str, row: Row, too_old: bool }
+    Read { key: str, got: Option<Row> }
+}
+
+pub enum Job {
+    Check { on: zlo.computers.fleet.Machine }
+    Look { on: zlo.computers.fleet.Machine, shown: Option<Row> }
+    Enable { on: zlo.computers.fleet.Machine }
+    Disable { on: zlo.computers.fleet.Machine }
+    Run { on: zlo.computers.fleet.Machine, task: Task }
+}
+
+// --- decisions ---
+
+/// The first seven characters of a commit.
+pub fn short(commit: str) -> str { commit[0..std.num.min<u64>(commit.len(), 7)].clone() }
+
+pub fn changes(n: u32) -> str { if n == 1 { "1 change" } else { "$n changes" } }
+
+/// From which commit to which, and how many there are.
+pub fn range(p: Pending) -> str {
+    let span = if p.from is .Some(from) { "${short(from)} → ${short(p.to)}" } else { "to ${short(p.to)}" }
+    if p.behind == 0 { span } else { "$span · ${p.behind} ${if p.behind == 1 { "commit" } else { "commits" }}" }
+}
+
+pub fn Row.label(r: Row) -> str {
+    match r {
+        .Checking => "Checking…"
+        .UpToDate => "Up to date"
+        .Behind(p) => "Update available · ${changes(p.behind)}"
+        .LocalBuild { changes: n } => "Built here with ${changes(n)} of its own. Updates resume once they are published."
+        .NotSetUp { can_enable } => if can_enable { "Updates are off" } else { "Updates are off. To turn them on, run this on it, with the folder its code is in." }
+        .Downloading { step } => "Downloading… $step"
+        .Downloaded(_) => "Update downloaded · restart to install"
+        .Updating { step } => "Updating… $step"
+        .Updated { line } => "Updated — $line"
+        .Failed { why } => "Update failed: $why"
+    }
+}
+
+fn pending(st: zlo.client.update.UpdateStatus, a: zlo.client.update.AvailableUpdate) -> Pending {
+    Pending { behind: a.behind, from: st.current.commit.clone(), to: a.commit.clone(), subjects: a.subjects.clone() }
+}
+
+/// What a computer's own answer comes to.
+pub fn from_status(st: zlo.client.update.UpdateStatus) -> Row {
+    if st.method is .Known(.None) { return .NotSetUp { can_enable: st.can_enable } }
+    if st.last_run.state is .Known(.Running) {
+        let step = (st.last_run.message ?? "").clone()
+        return if st.last_run.job is .Known(.Download) { .Downloading { step } } else { .Updating { step } }
+    }
+    if st.staged is .Some(g) {
+        if st.available is .Some(a) && a.commit == g.commit { return .Downloaded(pending(st, a)) }
+        return .Downloaded(Pending { behind: 0, from: st.current.commit.clone(), to: g.commit.clone() })
+    }
+    if st.available is .Some(a) && a.behind > 0 { return .Behind(pending(st, a)) }
+    if st.local_changes > 0 { .LocalBuild { changes: st.local_changes } } else { .UpToDate }
+}
+
+pub fn from_error(e: zlo.client.update.UpdateCallError) -> Row {
+    match e {
+        .NotSetUp { .. } => .NotSetUp { can_enable: false }
+        .Running => .Updating { step: "" }
+        _ => .Failed { why: e.words() }
+    }
+}
+
+/// The background read's row, or nothing when what is shown says more: a failure stays until
+/// its run is replaced, and "Updated" until something newer waits.
+pub fn from_look(shown: Option<Row>, st: zlo.client.update.UpdateStatus) -> Option<Row> {
+    let failed = shown is .Some(a) && a is .Failed { .. } && st.last_run.state is .Known(.Failed)
+    let fresh = shown is .Some(b) && b is .Updated { .. } && st.last_run.state is .Known(.Succeeded) && st.available is .None
+    if failed || fresh { return .None }
+    let now = from_status(st)
+    if shown is .Some(was) && was == now { .None } else { .Some(now) }
+}
+
+/// What a restart installs on `key` now: its download, or everything in one go where the engine
+/// cannot download first.
+pub fn install_task(u: Part, key: str) -> Option<Task> {
+    match u.rows.lookup(key) {
+        .Some(.Downloaded(p)) => .Some(.Install { commit: p.to.clone() })
+        .Some(.Behind(_)) => if u.no_download.contains(key) { .Some(.Update) } else { .None }
+        _ => .None
+    }
+}
+
+/// The computers that can download, and those a restart installs on: this one last.
+pub fn waiting(u: Part) -> Vec<str> {
+    let keys = [k.clone() for k in u.rows.keys() if u.rows.lookup(k) is .Some(.Behind(_)) && !u.no_download.contains(k)]
+    here_last(keys)
+}
+
+pub fn installable(u: Part) -> Vec<str> {
+    let keys = [k.clone() for k in u.rows.keys() if install_task(u, k) is .Some(_)]
+    here_last(keys)
+}
+
+fn here_last(keys: [str]) -> Vec<str> {
+    let out = [k.clone() for k in keys if k != HERE]
+    if out.len() < keys.len() { out.push(HERE.clone()) }
+    out
+}
+
+/// What the next press does, or what goes on.
+pub fn next_step(u: Part) -> Option<Step> {
+    if u.updating || u.failed_run || u.checking { return .None }
+    if u.downloading { return .Some(.Downloading) }
+    // Everything is downloaded before anything restarts.
+    if !waiting(u).is_empty() { .Some(.Download) } else if !installable(u).is_empty() { .Some(.Install) } else { .None }
+}
+
+/// The question before an install: its title, and what it does to whom. `running`: conversations
+/// at work on the computer in use, when it is one of them.
+pub fn question(all: [(str, str, Pending)], running: u64) -> (str, str) {
+    let here = all.any({ x => x.0 == HERE })
+    let threads = match running { 0 => "Any running tasks will be interrupted.", 1 => "1 running thread here will be interrupted.", n => "$n running threads here will be interrupted." }
+    let then = "$threads ${if here { "ZLO quits and reopens on the new version." } else { "Each computer restarts its backend on the new version." }}"
+    if all.len() == 1 {
+        let (_, name, p) = all[0]
+        return ("Install update and restart ${if here { "ZLO" } else { name }}?", "${range(p)}. $then")
+    }
+    let most: u32 = 0
+    let lines: Vec<str> = []
+    for (_, name, p) in all {
+        if p.behind > most { most = p.behind }
+        lines.push("$name: ${if p.behind > 0 { changes(p.behind) } else { short(p.to) }}")
+    }
+    ("Install updates on ${all.len()} computers?", "${if most > 0 { "Up to ${changes(most)}" } else { "Each restarts on its new build" }}\n\n${std.text.join(lines, "\n")}\n\n$then")
+}
+
+pub fn can_turn_off(r: Row) -> bool { r is .UpToDate | .Behind(_) | .Downloaded(_) | .Updated { .. } | .LocalBuild { .. } }
+
+// --- what happens ---
+
+/// The row of a computer; one that was removed meanwhile gets none.
+pub fn set_row(mut s: zlo.State, key: str, move row: Row) {
+    let all = zlo.computers.fleet.members(s)
+    if !all.any({ m => m.0 == key }) { return }
+    s.general.updates.rows.insert(key.clone(), move row)
+    s.general.updates.names = [m.clone() for m in all if s.general.updates.rows.contains(m.0)]
+}
+
+/// A computer was removed.
+pub fn forget(mut s: zlo.State, key: str) {
+    let _ = s.general.updates.rows.shift_remove(key)
+    s.general.updates.names.retain { n => n.0 != key }
+    s.general.updates.left.retain { k => k != key }
+}
+
+pub fn start(mut s: zlo.State) { s.later("updates", FIRST_MS, .General(.Updates(.Look))) }
+
+fn run_on(mut s: zlo.State, key: str, task: Task) {
+    set_row(mut s, key, if task is .Download { .Downloading { step: "Starting" } } else if task is .Install { .. } { .Updating { step: "Installing" } } else { .Updating { step: "Starting" } })
+    s.run("updates-$key", .General(.Updates(.Run { on: zlo.computers.fleet.machine(s, key), task: task.clone() })))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Check => {
+            if s.fixture || s.general.updates.busy() { return }
+            let keys = [m.0.clone() for m in zlo.computers.fleet.members(s)]
+            if keys.is_empty() { return }
+            s.general.updates.checking = true
+            s.general.updates.failed_run = false
+            // An engine may have been updated since it could not download.
+            s.general.updates.no_download = []
+            s.general.updates.run = keys.clone()
+            s.general.updates.left = keys.clone()
+            for key in keys { set_row(mut s, key, .Checking); s.run("updates-$key", .General(.Updates(.Check { on: zlo.computers.fleet.machine(s, key) }))) }
+        }
+        .Download => {
+            if s.fixture || s.general.updates.busy() { return }
+            let keys = waiting(s.general.updates)
+            if keys.is_empty() { return }
+            s.general.updates.downloading = true
+            s.general.updates.failed_run = false
+            s.general.updates.run = keys.clone()
+            s.general.updates.left = keys.clone()
+            for key in keys { run_on(mut s, key, .Download) }
+        }
+        .AskInstall => {
+            let all: Vec<(str, str, Pending)> = []
+            for key in installable(s.general.updates) {
+                if s.general.updates.rows.lookup(key) is .Some(row) {
+                    let p = match row { .Downloaded(p) | .Behind(p) => p.clone(), _ => continue }
+                    all.push((key.clone(), zlo.computers.peers.label_of(s, key), p))
+                }
+            }
+            if all.is_empty() { return }
+            let running = if all.any({ x => x.0 == s.computers.focus.key }) { s.inbox.running() } else { 0 }
+            let (title, words) = question(all, running)
+            zlo.pop.ask(mut s, zlo.pop.Confirm { title, words, yes: "Restart and install", danger: false, then: .General(.Updates(.Install { keys: [x.0.clone() for x in all] })) })
+        }
+        .Install { keys } => {
+            if s.fixture || s.general.updates.busy() { return }
+            let go = [k.clone() for k in keys if install_task(s.general.updates, k) is .Some(_)]
+            if go.is_empty() { return }
+            s.general.updates.updating = true
+            s.general.updates.failed_run = false
+            s.general.updates.run = go.clone()
+            s.general.updates.left = go.clone()
+            // This computer waits for the others: its install reopens the app that watches them.
+            s.general.updates.last = if go.len() > 1 && go.contains(HERE) { install_task(s.general.updates, HERE) } else { .None }
+            for key in go {
+                if key == HERE && go.len() > 1 { continue }
+                if install_task(s.general.updates, key) is .Some(task) { run_on(mut s, key, task) }
+            }
+        }
+        .Enable { key } => { if s.fixture || s.general.updates.busy() { return }; set_row(mut s, key, .Checking); s.run("updates-$key", .General(.Updates(.Enable { on: zlo.computers.fleet.machine(s, key) }))) }
+        .Disable { key } => { if s.fixture || s.general.updates.busy() { return }; set_row(mut s, key, .Checking); s.run("updates-$key", .General(.Updates(.Disable { on: zlo.computers.fleet.machine(s, key) }))) }
+        .Look => {
+            s.later("updates", EVERY_MS, .General(.Updates(.Look)))
+            if s.fixture || s.general.updates.busy() { return }
+            // Only computers that are connected: a badge is no reason to look for one.
+            for (key, _) in zlo.computers.fleet.members(s) {
+                let on_it = zlo.computers.fleet.machine(s, key)
+                if on_it.client is .Some(_) { s.run("updates-$key", .General(.Updates(.Look { on: on_it, shown: s.general.updates.rows.lookup(key) }))) }
+            }
+        }
+        .Shows { key, row } => set_row(mut s, key, move row)
+        .Read { key, got } => if move got is .Some(row) { if !s.general.updates.busy() { set_row(mut s, key, move row) } }
+        .Ended { key, row, too_old } => ended(mut s, key, move row, too_old)
+    }
+}
+
+fn ended(mut s: zlo.State, key: str, move row: Row, too_old: bool) {
+    let was = s.general.updates.left.contains(key)
+    // Downloaded and still behind: that engine does not offer what was built, so it updates in
+    // one go like one that cannot download at all.
+    if s.general.updates.downloading && (too_old || row is .Behind(_)) && !s.general.updates.no_download.contains(key) { s.general.updates.no_download.push(key.clone()) }
+    set_row(mut s, key, move row)
+    s.general.updates.left.retain { k => k != key }
+    if !was { return }
+    if s.general.updates.left.len() == 1 && s.general.updates.left[0] == HERE {
+        let taken = std.mem.replace(mut s.general.updates.last, .None)
+        if move taken is .Some(task) { run_on(mut s, HERE, task); return }
+    }
+    if !s.general.updates.left.is_empty() { return }
+    let installed = s.general.updates.updating && s.general.updates.run.contains(HERE) && s.general.updates.rows.lookup(HERE) is .Some(.Updated { .. })
+    if !s.general.updates.checking {
+        let failed = false
+        for k in s.general.updates.run { if s.general.updates.rows.lookup(k) is .Some(.Failed { .. }) { failed = true } }
+        s.general.updates.failed_run = failed
+        if s.general.updates.downloading {
+            let got = false
+            for k in s.general.updates.run { if s.general.updates.rows.lookup(k) is .Some(.Downloaded(_)) { got = true } }
+            if got { zlo.pop.tell(mut s, zlo.pop.Toast { text: "Update downloaded", detail: "Restart ZLO to install it." }) }
+        }
+    }
+    s.general.updates.checking = false
+    s.general.updates.downloading = false
+    s.general.updates.updating = false
+    s.general.updates.run = []
+    // The install replaced this window's program too.
+    if installed { zlo.computers.reopen(mut s) }
+}
+
+// --- on a worker ---
+
+/// What is asked of an engine.
+enum Ask { Status, Check, Enable, Disable, Download, Start, Install(str) }
+
+fn once(c: zlo.client.Client, a: Ask) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> needs { zlo.client.Wire } {
+    match a {
+        .Status => try zlo.client.update.status(c)
+        .Check => try zlo.client.update.check(c)
+        .Enable => try zlo.client.update.enable(c)
+        .Disable => try zlo.client.update.disable(c)
+        .Download => try zlo.client.update.download(c)
+        .Start => try zlo.client.update.start(c)
+        .Install(commit) => try zlo.client.update.install(c, zlo.client.update.UpdateCommit.of(commit))
+    }
+}
+
+/// Where nobody answers, the computer is looked for again and asked once more.
+fn call(m: zlo.computers.fleet.Machine, a: Ask) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> needs { zlo.crew.Hands, std.sys.Fs } {
+    if m.client is .Some(c) {
+        let got = once(c, a)
+        if !(got is .Err(.Unreachable { .. })) { return got }
+    }
+    match zlo.computers.fleet.find(m) { .Ok(c) => once(c, a), .Err(why) => .Err(.Unreachable { why: why.clone() }) }
+}
+
+fn status_of(m: zlo.computers.fleet.Machine) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> needs { zlo.crew.Hands, std.sys.Fs } { call(m, .Status) }
+
+fn checked(m: zlo.computers.fleet.Machine) -> Row needs { zlo.crew.Hands, std.sys.Fs } { match call(m, .Check) { .Ok(st) => from_status(st), .Err(e) => from_error(e) } }
+
+pub fn run(job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    match job {
+        .Look { on: m, shown } => {
+            let .Some(c) = m.client else { return }
+            // The badge is a hint; a check the person asked for shows real errors.
+            let got: Option<Row> = match (try zlo.client.update.status(c)) { .Ok(st) => from_look(shown, st), .Err(.NotSetUp { .. }) => .Some(.NotSetUp { can_enable: false }), .Err(_) => .None }
+            if got is .Some(_) { let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Read { key: m.key.clone(), got }))) }
+        }
+        .Check { on: m } => tell(msgs, wake, m.key, checked(m))
+        // On now: see whether anything is waiting.
+        .Enable { on: m } => tell(msgs, wake, m.key, match call(m, .Enable) {
+            .Ok(_) => checked(m)
+            .Err(.TooOld) => .NotSetUp { can_enable: false }
+            .Err(e) => .Failed { why: e.words() }
+        })
+        .Disable { on: m } => {
+            let before = status_of(m)
+            tell(msgs, wake, m.key, match call(m, .Disable) {
+                .Ok(st) => from_status(st)
+                // An engine without the route: nothing changed there.
+                .Err(.TooOld) => match before { .Ok(st) => from_status(st), .Err(e) => .Failed { why: e.words() } }
+                .Err(e) => .Failed { why: e.words() }
+            })
+        }
+        .Run { on: m, task } => watch(m, task, msgs, wake, cancel)
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, key: str, move row: Row) needs { zlo.host.Pipe } { let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Ended { key: key.clone(), row, too_old: false }))) }
+
+/// The job this app started: by its number, else by when it began (older engines).
+@derive(Eq, Show) pub struct Mine { pub id: str = "", pub at: Option<i64> = .None }
+
+pub fn Mine.of(st: zlo.client.update.UpdateStatus) -> Mine { Mine { id: (st.last_run.id ?? "").clone(), at: if st.last_run.started_at is .Some(t) { .Some(t.ms) } else { .None } } }
+
+fn ours(mine: Mine, run: zlo.client.update.UpdateRun) -> bool {
+    if !mine.id.is_empty() && run.id is .Some(id) && id != mine.id { return false }
+    if mine.at is .Some(since) { return run.started_at is .Some(t) && t.ms >= since }
+    true
+}
+
+fn kind_of(t: Task) -> zlo.client.update.UpdateJob { match t { .Download => .Download, .Update => .Update, .Install { .. } => .Install } }
+
+fn busy(t: Task, step: str) -> Row { if t is .Download { .Downloading { step: step.clone() } } else { .Updating { step: step.clone() } } }
+
+/// One read while a run goes on: its row, and whether it is over.
+pub fn after_poll(task: Task, mine: Mine, st: zlo.client.update.UpdateStatus) -> (Row, bool) {
+    let run = st.last_run
+    let other: (Row, bool) = (.Failed { why: "another update job started there; check for updates again" }, true)
+    if !mine.id.is_empty() && run.id is .Some(id) && id != mine.id { return other }
+    let words = (run.message ?? "").clone()
+    if !ours(mine, run) { return (busy(task, "Starting"), false) }
+    // A run of another kind began after ours: its end says nothing about ours.
+    if run.job.known() is .Some(j) && j != kind_of(task) { return other }
+    match run.state {
+        .Known(.Succeeded) => (if task is .Download { from_status(st) } else { .Updated { line: words } }, true)
+        .Known(.Failed) => (.Failed { why: words }, true)
+        .Known(.Running) => (busy(task, words), false)
+        _ => (busy(task, "Starting"), false)
+    }
+}
+
+/// Starts `task` and reads how it goes until it ends. An engine restarts itself while it
+/// installs, so one that does not answer is looked for again and asked again.
+fn watch(m: zlo.computers.fleet.Machine, task: Task, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let begun = match task {
+        .Download => call(m, .Download)
+        .Update => call(m, .Start)
+        .Install { commit } => call(m, .Install(commit.clone()))
+    }
+    let mine: Mine = match begun {
+        .Ok(st) => Mine.of(st)
+        .Err(.TooOld) => {
+            if !(task is .Download) { tell(msgs, wake, m.key, .Failed { why: zlo.client.update.UpdateCallError.TooOld.words() }); return }
+            let row: Row = match status_of(m) { .Ok(st) => from_status(st), .Err(e) => from_error(e) }
+            let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Ended { key: m.key.clone(), row, too_old: true })))
+            return
+        }
+        // Somebody started a whole update: it does what was asked, so it is watched.
+        .Err(.Running) => if task is .Update { match status_of(m) { .Ok(st) => Mine.of(st), .Err(_) => Mine {} } } else {
+            tell(msgs, wake, m.key, match status_of(m) { .Ok(st) => from_status(st), .Err(_) => .Updating { step: "" } })
+            return
+        }
+        .Err(e) => { tell(msgs, wake, m.key, if e is .NotSetUp { .. } { .NotSetUp { can_enable: false } } else { .Failed { why: e.words() } }); return }
+    }
+    let quiet: u64 = 0
+    let whole: u64 = 0
+    loop {
+        std.time.sleep(std.time.millis(POLL_MS.to_i64()))
+        if cancel.is_cancelled() { return }
+        quiet += POLL_MS
+        whole += POLL_MS
+        match status_of(m) {
+            .Ok(st) => {
+                let (row, over) = after_poll(task, mine, st)
+                if over { tell(msgs, wake, m.key, row); return }
+                if st.last_run.state is .Known(.Running) && ours(mine, st.last_run) { quiet = 0 }
+                if !zlo.crew.tell(msgs, wake, .General(.Updates(.Shows { key: m.key.clone(), row }))) { return }
+            }
+            .Err(.Unauthorized) => { tell(msgs, wake, m.key, .Failed { why: zlo.client.update.UpdateCallError.Unauthorized.words() }); return }
+            // A download restarts nothing: a miss is a blip. An install does.
+            .Err(_) => if !(task is .Download) { let _ = zlo.crew.tell(msgs, wake, .General(.Updates(.Shows { key: m.key.clone(), row: .Updating { step: "Restarting; waiting for it to answer" } }))) }
+        }
+        if whole >= 6 * GIVE_UP_MS { tell(msgs, wake, m.key, .Failed { why: "update did not finish after ${6 * GIVE_UP_MS / 60_000} minutes" }); return }
+        if quiet >= GIVE_UP_MS { tell(msgs, wake, m.key, .Failed { why: "no answer or progress for ${GIVE_UP_MS / 60_000} minutes" }); return }
+    }
+}
+
+// --- the card ---
+
+fn note(u: Part) -> str {
+    if u.updating { return zlo.client.os_words.mac_or("Installing… This Mac goes last; ZLO reopens when it is done.", "Installing… This computer goes last; ZLO reopens when it is done.") }
+    match next_step(u) {
+        .Some(.Download) => "An update is available. It downloads in the background while you keep working; nothing restarts until you say so."
+        .Some(.Downloading) => "Downloading the update. Keep working; this takes a few minutes."
+        .Some(.Install) => "The update is downloaded. Restart when it suits you to install it."
+        .None => "ZLO checks for updates by itself. An update downloads in the background and is installed only when you restart."
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let u = s.general.updates
+    let step = next_step(u)
+    zlo.pages.rows(mut v, l, "updates") { mut v =>
+        v.row("head", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            zlo.pages.muted(mut v, l, "note", note(u))
+            v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.pages.button(mut v, l, "check", zlo.pages.Press { label: "Check for updates", loading: u.checking, disabled: u.downloading || u.updating }, .General(.Updates(.Check)))
+                match step {
+                    .Some(.Download) => zlo.pages.button(mut v, l, "get", zlo.pages.Press { label: "Download update", look: .Primary, icon: zlo.kit.glyphs.DOWNLOAD.clone() }, .General(.Updates(.Download)))
+                    .Some(.Downloading) => zlo.pages.button(mut v, l, "get", zlo.pages.Press { label: "Downloading…", loading: true }, .Wake)
+                    .Some(.Install) => zlo.pages.button(mut v, l, "put", zlo.pages.Press { label: "Restart to install", look: .Primary, icon: zlo.kit.glyphs.REFRESH_CW.clone() }, .General(.Updates(.AskInstall)))
+                    .None => {}
+                }
+            }
+        }
+        for (key, name) in u.names {
+            if u.rows.lookup(key) is .Some(row) {
+                zlo.pages.rule(mut v, l, "r-$key")
+                machine(s, mut v, key, name, row)
+            }
+        }
+    }
+}
+
+/// Whether a computer's card has something to say about it: not one that is simply up to date.
+pub fn Row.news(r: Row) -> bool { r is .Behind(_) | .Downloaded(_) | .Downloading { .. } | .Updating { .. } | .Failed { .. } | .NotSetUp { can_enable: true } }
+
+/// The same state on that computer's own card (Settings → Computers).
+pub fn line_in_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row, on: ui.Color) {
+    v.row("updates", ui.Box { h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", "Updates", s.l.xs().tint(s.l.p.faint))
+        state(s, mut v, key, row, on)
+    }
+}
+
+priv fn machine(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, row: Row) {
+    let l = s.l
+    v.row("machine-$key", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "n", name, l.sm().medium()) }
+        state(s, mut v, key, row, zlo.pages.block_fill(l.p))
+    }
+}
+
+/// What a computer's update is at, with the switch for it.
+priv fn state(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let ink = match row { .UpToDate | .Updated { .. } => p.success, .Behind(_) | .Downloaded(_) => p.warning, .Failed { .. } => p.danger, _ => p.muted }
+    v.row("line", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.col("says", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            zlo.kit.para(mut v, l, "w", row.label(), l.xs().tint(ink))
+            if row is .NotSetUp { can_enable: false } { zlo.kit.para(mut v, l, "c", ENABLE_COMMAND, zlo.kit.Type { pt: 12.0, ..l.mono() }) }
+        }
+        if row is .NotSetUp { can_enable: true } { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on", on: .Some(on) }, .General(.Updates(.Enable { key: key.clone() }))) }
+        else if can_turn_off(row) { zlo.pages.button(mut v, l, "off", zlo.pages.Press { label: "Turn off", look: .Ghost, on: .Some(on) }, .General(.Updates(.Disable { key: key.clone() }))) }
+    }
+}

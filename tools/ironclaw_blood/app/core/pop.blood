@@ -46,6 +46,12 @@ pub struct Pop {
     pub h: f32 = 0.0
     /// It hangs from a composer: the card's colours, exactly `h` tall.
     pub own: bool = false
+    /// Between the control and the sheet.
+    pub gap: f32 = 4.0
+    /// The tallest a menu gets before it scrolls; 0 for as tall as the window allows.
+    pub max_h: f32 = 0.0
+    /// The list of a select: flat, right under its field.
+    pub list: bool = false
 }
 
 /// A question that must be answered before something happens that cannot be undone.
@@ -224,27 +230,35 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.compose.over(s, mut v)
     if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
     if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
-    if !s.over.toasts.is_empty() { toasts(s, mut v) }
+    if !s.over.toasts.is_empty() || zlo.computers.notice.any(s) { toasts(s, mut v) }
 }
 
 priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let lines = items(s, p.what)
     let menu = !lines.is_empty()
-    let want = if menu { zlo.kit.menu_height(lines) } else { p.h }
-    let spot = zlo.kit.beside(p.at, p.side, p.at_end, 4.0, p.w, want, v.vp())
+    let full = if menu { zlo.kit.menu_height(lines) } else { p.h }
+    let want = if p.max_h > 0.0 { std.num.min<f32>(full, p.max_h) } else { full }
+    let spot = zlo.kit.beside(p.at, p.side, p.at_end, p.gap, p.w, want, v.vp())
     if p.own {
         let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.card), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
-        zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
+        zlo.kit.sheet(mut v, s.l, "pop", spot, plate, true, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
+        return
+    }
+    if p.list {
+        zlo.kit.listbox(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0) }
         return
     }
     zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
-        if menu {
-            v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))
-            v.key(.Up, ui.Mods {}, .Pop(.Step { down: false }))
-            v.key(.Enter, ui.Mods {}, .Pop(.Enter))
-            zlo.kit.menu_items(mut v, s.l, lines, p.lit, { ix => .Pop(.Pick { ix }) })
-        } else { body(s, mut v, p.what) }
+        if menu { chosen(s, mut v, lines, p.lit, .None, 5.0) } else { body(s, mut v, p.what) }
     }
+}
+
+/// The lines of an open menu, and the keys that walk them.
+priv fn chosen(s: zlo.State, mut v: ui.View<zlo.Msg>, lines: [zlo.kit.Item], lit: Option<u64>, under: Option<ui.Color>, pad: f32) {
+    v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))
+    v.key(.Up, ui.Mods {}, .Pop(.Step { down: false }))
+    v.key(.Enter, ui.Mods {}, .Pop(.Enter))
+    zlo.kit.menu_items(mut v, s.l, lines, lit, { ix => .Pop(.Pick { ix }) }, under, pad)
 }
 
 priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
@@ -262,7 +276,8 @@ priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
 priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let l = s.l
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 40.0 } }) { mut v =>
+    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
+        zlo.computers.notice.cards(s, mut v)
         for t in s.over.toasts {
             let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(l.p, 12.0) })
             v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>

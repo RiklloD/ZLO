@@ -1,7 +1,12 @@
-/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
+/// `zlo [--page NAME] [--thread ID] [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the
 /// app, or with a scene a picture of one screen made without touching anything outside it.
 /// `--thread` fills the window with one conversation, to work on the chat by itself.
 namespace zlo
+
+priv const ALL: [Page; 20] = [
+    .Notifications, .Automations, .Files, .Projects, .Profiles, .Extensions, .Skills, .Settings, .Threads, .Appearance
+    .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
+]
 
 /// How far the clock on the wall is ahead of the world's, in seconds.
 fn zone() -> i64 needs { std.sys.Clock } {
@@ -16,7 +21,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let scene = ""
     let snap = ""
     let thread = ""
-    let (w, h): (f32, f32) = (1280.0, 820.0)
+    let page = ""
+    let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
     let i: u64 = 0
     while i < args.len() {
@@ -24,6 +30,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         match args[i] {
             "--scene" => { scene = next; i += 1 }
             "--snap" => { snap = next; i += 1 }
+            // The settings page to open on, by its name in `zlo.Page`.
+            "--page" => { page = next; i += 1 }
             "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
             "--size" => {
                 let parts = next.split("x")
@@ -38,30 +46,37 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let assets = zlo.app.assets()
     // A name of its own, so the desktop never mistakes it for the Rune app beside it.
     let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
+    // The app draws its own title bar and edges.
+    let _ = zlo.host.LinuxWindow.client_frame(1)
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
+    s.here = zlo.startup.here(std.path.parent(dir) ?? "")
     s.assets = assets.clone()
     s.chat.known.home = zlo.client.home_dir()
     if std.sys.Env.var("TMPDIR") is .Some(t) { if t.starts_with("/") { s.chat.downloads = std.path.join(t, "zlo") } }
     s.chat.zone_s = zone()
     s.chat.stage = thread.clone()
-    s.window.w = w
-    s.window.h = h
+    // As it was left, or as asked for.
+    let open = if w >= 100.0 && h >= 100.0 { zlo.window_state.Saved { w, h } } else if scene.is_empty() { zlo.window_state.opening(zlo.window_state.read(dir)) } else { zlo.window_state.FIRST }
+    s.window.w = open.w
+    s.window.h = open.h
+    s.window.saved = open
+    if open.maximized { s.acts.push(.ToggleMaximise) }
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
     if !scene.is_empty() {
         s.fixture = true
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
-        return zlo.app.run(mut s, .None, assets, shot)?
+        return zlo.app.run(mut s, assets, shot)?
     }
-    let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
-        zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
-    }
+    s.places = zlo.places.read()
+    zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
+    zlo.computers.started(mut s)
+    for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
-    if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
-    let code = zlo.app.run(mut s, client, assets, shot)?
+    let code = zlo.app.run(mut s, assets, shot)?
     // The crew is gone: whatever was typed last is written here.
     let lost = s.compose.store.flush()
     if lost > 0 { std.sys.Stdio.eprintln("$lost unsent drafts could not be saved") }

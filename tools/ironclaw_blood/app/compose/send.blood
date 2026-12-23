@@ -80,12 +80,9 @@ fn recover(mut s: zlo.State, thread: str) {
 
 // ── sending ──────────────────────────────────────────────────────────────
 
-/// Where a thread went when it was sent to another computer.
-fn continues_on(label: str) -> str { "This thread continues on $label. Open it there, or start a new thread here." }
-
 fn moved_away(s: zlo.State, thread: str) -> Option<str> {
     let .Some(i) = s.inbox.find(thread) else { return .None }
-    if s.inbox.rows[i].moved_to is .Some(to) { .Some(continues_on(to.label)) } else { .None }
+    if s.inbox.rows[i].moved_to is .Some(to) { .Some(zlo.computers.moving.continues_on(to.label)) } else { .None }
 }
 
 /// The channel this app's messages go through.
@@ -190,8 +187,8 @@ fn on(mut s: zlo.State, move msg: Msg) {
 /// where it continues.
 priv fn failure(mut s: zlo.State, thread: str, f: zlo.client.Failure) -> str {
     if f.status == 409u16 && f.message.contains("(thread_moved)") {
-        s.run("", .Inbox(.List))
-        return moved_away(s, thread) ?? continues_on("another computer")
+        zlo.inbox.on(mut s, .Refresh)
+        return moved_away(s, thread) ?? zlo.computers.moving.continues_on("another computer")
     }
     if f.never_arrived() { return "${f.message}. Your message was not sent." }
     if f.kind is .TooLate | .CutOff { return "${f.message}. It may still have got your message: look here before you send it again." }

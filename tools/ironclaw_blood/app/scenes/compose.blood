@@ -33,6 +33,13 @@ priv fn fill(mut s: zlo.State, name: str) -> bool {
         }
         "chat-context-banner" => { full(mut s); s.compose.boxes[0].context.report = .None }
         "context-meter" => { full(mut s); s.compose.boxes[0].edit.focused = false; zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.Context { thread: THREAD }), at: ui.Rect.new(941.0, 879.0, 312.0, 16.0), placed: true, side: .Above, w: 312.0, h: 270.0 }) }
+        "chat-offload" => { open(mut s); cloud(mut s) }
+        "chat-plugin-offload" => { open(mut s); cloud(mut s); plugin(mut s) }
+        "chat-moved" => { open(mut s); moved(mut s) }
+        "continue-on-menu" => runs_on(mut s, "")
+        "continue-on-menu-blocked" => runs_on(mut s, "working")
+        "continue-on-menu-failed" => runs_on(mut s, "failed")
+        "continue-on-moved" => runs_on(mut s, "moved")
         "goals" => goal(mut s, .None)
         "goals-editor" => goal(mut s, .Some(false))
         "composer-access" => access(mut s)
@@ -74,6 +81,42 @@ priv fn access(mut s: zlo.State) {
 }
 
 priv fn part(c: zlo.client.usage.ContextCategory, tokens: u64) -> zlo.client.usage.ContextCategoryUsage { zlo.client.usage.ContextCategoryUsage { category: .Known(c), tokens } }
+
+/// One linked computer that takes work: a cloud.
+fn cloud(mut s: zlo.State) {
+    let link = std.json.decode<zlo.client.peer.PeerLinkSummary>(r#"{"environment_id":"9b7c1f6e-1a2b-4c3d-8e9f-001122334455","label":"Verpin cloud","urls":["https://cloud.example"],"access":"operate","linked_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"}"#) catch { std.json.Bad { .. } => return }
+    s.computers.linked.links = .Some(.Ok([link]))
+}
+
+/// The plugin of that cloud, with a button of its own.
+fn plugin(mut s: zlo.State) {
+    let slot = std.json.decode<zlo.client.plugins.Slot>(r#"{"extension_id":"verpin","slot_id":"cloud","slot":"composer.action","title":"Send to Verpin cloud","environment":{"label":"Verpin cloud","url":"https://cloud.example","access":"operate","sign_in_url":"https://verpin.example/connect#zlo"}}"#) catch { std.json.Bad { .. } => return }
+    s.compose.actions = [slot]
+}
+
+/// The thread went on to another computer, Studio.
+priv fn moved(mut s: zlo.State) {
+    s.inbox.rows = [zlo.client.inbox.InboxRow {
+        thread_id: THREAD, title: .Some("Port the frontend to Rune"), profile_id: "default", state: .Known(.Inbox), last_activity_at: 0
+        moved_to: .Some(zlo.client.inbox.InboxMovedTo { environment_id: "studio", label: "Studio", thread_id: "t9", moved_at: 0 })
+    }]
+}
+
+/// The "Run on" menu beside another connected computer: a thread that can go, one that works, one
+/// whose last try failed, one that went already.
+priv fn runs_on(mut s: zlo.State, how: str) {
+    open(mut s)
+    let token = zlo.client.Token.new("scene") catch { _ => return }
+    let there = zlo.client.Client.new(zlo.client.Connection { base_url: "http://studio.example:3000", token: move token, token_source: "scene" })
+    s.computers.peers.push(zlo.computers.peers.Peer { key: "studio", label: "Studio", conn: .Ready, client: .Some(there) })
+    match how {
+        "moved" => moved(mut s)
+        "working" => s.inbox.rows = [zlo.client.inbox.InboxRow { thread_id: THREAD, profile_id: "default", state: .Known(.Inbox), status: .Some(.Known(.Working)), last_activity_at: 0 }]
+        "failed" => zlo.computers.moving.fail_with(mut s, zlo.peers.THIS, THREAD, "studio", "Studio stopped answering half way. Nothing was lost: send it again.")
+        _ => {}
+    }
+    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.RunsOn { thread: THREAD }), at: ui.Rect.new(1095.0, 52.0, 0.0, 0.0), placed: true, w: if how == "failed" { 440.0 } else { 264.0 } })
+}
 
 /// A window that is nearly full, with what fills it.
 priv fn full(mut s: zlo.State) {

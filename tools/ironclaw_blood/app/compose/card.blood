@@ -34,8 +34,10 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
         zlo.compose.panel.queued(s, mut v, b, read)
         if talk is .Some(n) && zlo.chat.delegates.has_strip(s.chat.talks[n].work) { zlo.kit.gap_h(mut v, "strip-gap", 8.0); zlo.chat.delegates.strip(s, mut v, n, read) }
         zlo.kit.gap_h(mut v, "over", 8.0)
-        card(s, mut v, b, read)
-        zlo.compose.context.meter(s, mut v, b)
+        if !zlo.compose.offload.closed(s, mut v, thread, read) {
+            card(s, mut v, b, read)
+            zlo.compose.context.meter(s, mut v, b)
+        }
     }
 }
 
@@ -71,6 +73,7 @@ priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
             zlo.compose.access.pill(s, mut v, b, w < 420.0, p.card)
         }
         v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            zlo.compose.offload.buttons(s, mut v, b)
             bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
             sends(s, mut v, b)
         }

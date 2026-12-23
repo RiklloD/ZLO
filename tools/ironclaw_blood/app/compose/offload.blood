@@ -1,0 +1,248 @@
+/// A thread and the other computers. The composer's cloud button hands the thread to a linked
+/// computer as one task: the conversation, the folder as it stands and what is typed as the
+/// instruction (nothing typed continues the work); the task then shows in the thread and its
+/// result comes back as a turn. "Continue on …" is the other way: the thread itself moves to
+/// another connected computer (`zlo.computers.moving`), and here its composer closes.
+namespace zlo.compose.offload
+
+/// A computer the thread can go to.
+@derive(Eq, Show) pub struct Target { pub environment: str, pub label: str }
+
+pub enum Msg {
+    Slots { slots: Vec<zlo.client.plugins.Slot> }
+    /// The button: the only computer at once, or a menu of them hung from `from`.
+    Press { thread: str, from: ui.Id }
+    /// A plugin's button.
+    Plugin { thread: str, extension_id: str, slot_id: str }
+    Sent { thread: str, turn: u64, label: str, got: Result<zlo.client.orchestration.Offloaded, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Slots
+    Send { thread: str, turn: u64, environment: str, label: str, text: str, files: Vec<zlo.client.attachments.StagedFile> }
+}
+
+// ── where it can go ──────────────────────────────────────────────────────
+
+/// The links that take work now: not revoked, not expired, more than read-only.
+fn usable(links: [zlo.client.peer.PeerLinkSummary], now_ms: i64) -> Vec<Target> {
+    [Target { environment: l.environment_id.clone(), label: l.label.clone() } for l in links if !l.revoked && l.expires_at.ms > now_ms && !(l.access is .Known(.ReadOnly) | .Unknown { .. })]
+}
+
+/// Two addresses name the same computer, a `/` at the end aside.
+fn same_url(a: str, b: str) -> bool { std.text.eq_fold(bare(a), bare(b)) }
+
+priv fn bare(url: str) -> str {
+    let out = url.clone()
+    while out.ends_with("/") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+/// The usable link to a plugin's computer, when it is linked.
+fn linked_to(links: [zlo.client.peer.PeerLinkSummary], url: str, now_ms: i64) -> Option<Target> {
+    let all = usable(links, now_ms)
+    for l in links {
+        if !l.urls.any({ u => same_url(u, url) }) { continue }
+        for t in all { if t.environment == l.environment_id { return .Some(t.clone()) } }
+    }
+    .None
+}
+
+priv fn links(s: zlo.State) -> Vec<zlo.client.peer.PeerLinkSummary> { if s.computers.linked.links is .Some(.Ok(all)) { all.clone() } else { [] } }
+
+/// The computers of the button that is no plugin's: those no plugin offers already.
+fn targets(s: zlo.State) -> Vec<Target> {
+    let all = links(s)
+    let out: Vec<Target> = []
+    for t in usable(all, s.wall_ms) {
+        let claimed = false
+        for l in all { if l.environment_id == t.environment { for x in s.compose.actions { if x.environment is .Some(e) && l.urls.any({ u => same_url(u, e.url) }) { claimed = true } } } }
+        if !claimed { out.push(t.clone()) }
+    }
+    out
+}
+
+/// What the button says.
+fn label(all: [Target]) -> str { if all.len() == 1 { "Send to ${all[0].label}" } else { "Send to another computer" } }
+
+// ── sending it ───────────────────────────────────────────────────────────
+
+/// Reads which plugins have a button here, once for each computer.
+fn load(mut s: zlo.State) {
+    if s.compose.actions_read { return }
+    s.compose.actions_read = true
+    s.run("compose-actions", .Compose(.Offload(.Slots)))
+}
+
+/// The lines of the menu of computers.
+fn items(s: zlo.State) -> Vec<zlo.kit.Item> {
+    let out = [zlo.kit.Item.header("Send this thread to")]
+    for t in targets(s) { out.push(zlo.kit.Item.new(t.label)) }
+    out
+}
+
+fn picked(mut s: zlo.State, thread: str, ix: u64) {
+    let all = targets(s)
+    if ix > 0 && ix <= all.len() { send(mut s, thread, all[ix - 1]) }
+}
+
+priv fn send(mut s: zlo.State, thread: str, to: Target) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].offloading { return }
+    let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
+    s.compose.boxes[i].offloading = true
+    s.compose.boxes[i].error = ""
+    // Attached files go along: the other computer saves them next to the folder for its agent.
+    s.run("", .Compose(.Offload(.Send { thread: thread.clone(), turn: s.compose.boxes[i].turn, environment: to.environment.clone(), label: to.label.clone(), text: out.text.clone(), files: out.files.clone() })))
+}
+
+/// Why it did not go, in the other computer's own words when it gave any.
+fn refusal(label: str, f: zlo.client.Failure) -> str {
+    if zlo.client.orchestration.is_refusal(f) { return f.message.clone() }
+    if f.is_not_found() { return "This computer's ZLO is too old to send threads to another computer. Update it." }
+    "Could not send this thread to $label: ${f.message}"
+}
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Slots { slots } => s.compose.actions = [x.clone() for x in slots if x.slot is .Known(.ComposerAction) && x.environment is .Some(_)]
+        .Press { thread, from } => {
+            let all = targets(s)
+            if all.len() == 1 { send(mut s, thread, all[0]) }
+            else if !all.is_empty() { zlo.pop.on(mut s, .Toggle { pop: zlo.pop.Pop { what: .Compose(.SendTo { thread }), from, side: .Above, at_end: true, w: 240.0 } }) }
+        }
+        .Plugin { thread, extension_id, slot_id } => {
+            let .Some(n) = s.compose.actions.find_index({ x => x.extension_id == extension_id && x.slot_id == slot_id }) else { return }
+            let .Some(e) = s.compose.actions[n].environment.clone() else { return }
+            if linked_to(links(s), e.url, s.wall_ms) is .Some(to) { send(mut s, thread, to) } else { sign_in(mut s, e) }
+        }
+        .Sent { thread, turn, label: name, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].offloading = false
+            match move got {
+                .Ok(_) => {
+                    // What was typed went along: as the instruction, or to the thread's task that
+                    // still runs there.
+                    s.compose.boxes[i].edit.clear()
+                    s.compose.boxes[i].files.clear()
+                    zlo.compose.changed(mut s, thread)
+                    zlo.compose.queue.refresh(mut s, thread)
+                }
+                .Err(f) => zlo.compose.set_error(mut s, thread, refusal(name, f))
+            }
+        }
+    }
+}
+
+/// Links a plugin's computer: its sign-in page opens in the browser and shows a code, and the
+/// Computers page opens with the form filled in to paste it.
+priv fn sign_in(mut s: zlo.State, e: zlo.client.plugins.SlotEnvironment) {
+    if e.sign_in_url is .Some(url) { s.acts.push(.OpenUrl { url: url.clone() }) }
+    s.computers.linked.url = e.url.clone()
+    s.computers.linked.code = ""
+    s.computers.linked.access = match e.access { .Known(.ReadOnly) => .ReadOnly, .Known(.Full) => .Full, _ => .Operate }
+    s.computers.linked.error = ""
+    s.computers.linked.notice = "Sign in to ${e.label} in the browser, then paste the code it shows below and press Link."
+    s.computers.pair.form_open = true
+    zlo.frame.show(mut s, .Computers)
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire, std.sys.Fs } {
+    match move job {
+        // An engine without plugins has no buttons of theirs.
+        .Slots => .Slots { slots: try { zlo.client.plugins.ui_slots(c)?.slots } catch { zlo.client.Failure { .. } => [] } }
+        .Send { thread, turn, environment, label: name, text, files } => {
+            let got: Result<zlo.client.orchestration.Offloaded, zlo.client.Failure> = try {
+                let along: Vec<zlo.client.orchestration.OffloadFile> = []
+                for f in files {
+                    along.push(match f.body {
+                        .Bytes { data } => zlo.client.orchestration.OffloadFile.from_bytes(f.filename, data[..])
+                        .Path { path } => zlo.client.orchestration.OffloadFile.from_path(f.filename, path)?
+                    })
+                }
+                .Ok(zlo.client.orchestration.offload_thread(c, thread, environment, .Some(text), along)?)
+            } catch { f => .Err(f) }
+            .Sent { thread, turn, label: name, got }
+        }
+    }
+}
+
+/// The buttons beside the paper clip: the plugins' first, then this app's own while a computer
+/// that takes work is linked.
+fn buttons(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    let all = links(s)
+    for x in s.compose.actions {
+        let .Some(e) = x.environment else { continue }
+        let help = if linked_to(all, e.url, s.wall_ms).is_none() { "${x.title}: sign in to ${e.label} first. This opens its sign-in page and the link form." }
+            else if b.offloading { "Sending…" }
+            else { "${x.title}: the conversation, this folder and attached files go along, and what you typed is the instruction. The result comes back here." }
+        cloud(s, mut v, "plugin-${x.extension_id}-${x.slot_id}", x.title, help, b.offloading, .Compose(.Offload(.Plugin { thread: b.thread.clone(), extension_id: x.extension_id.clone(), slot_id: x.slot_id.clone() })))
+    }
+    let to = targets(s)
+    if to.is_empty() { return }
+    let name = label(to)
+    let help = if b.offloading { "Sending…" } else { "$name: the conversation, this folder and attached files go along, and what you typed is the instruction. The result comes back here. While a task for this thread still runs there, what you type goes to it instead." }
+    cloud(s, mut v, "offload", name, help, b.offloading, .Compose(.Offload(.Press { thread: b.thread.clone(), from: v.scope_id().child("offload") })))
+}
+
+priv fn cloud(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, help: str, busy: bool, move msg: zlo.Msg) {
+    if busy { v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v => zlo.kit.spinner(mut v, "busy", 14.0, s.l.p.muted) }; return }
+    zlo.compose.card.bare(s, mut v, key, name, zlo.kit.glyphs.CLOUD, move msg, help)
+}
+
+// ── the thread moves ─────────────────────────────────────────────────────
+
+/// What a line of the "Run on" menu does.
+enum Go { Nothing, To { key: str }, Open, Manage }
+
+/// The computer the thread is on, the others it can go on with, and the page that manages them;
+/// for one that moved already, the way to its live copy.
+priv fn places(s: zlo.State, thread: str) -> Vec<(zlo.kit.Item, Go)> {
+    let from = s.computers.focus.key
+    let out: Vec<(zlo.kit.Item, Go)> = [
+        (zlo.kit.Item.header("Run on"), .Nothing)
+        (zlo.kit.Item { checked: true, ..zlo.kit.Item.new(zlo.computers.focus.label(s), zlo.kit.glyphs.MONITOR) }, .Nothing)
+    ]
+    if zlo.computers.moving.live_copy(s, from, thread) is .Some(live) { out.push((zlo.kit.Item.new("Open on ${live.label}", zlo.kit.glyphs.MONITOR), .Open)) }
+    else {
+        let why = zlo.computers.moving.blocker(zlo.computers.moving.row_of(s, from, thread))
+        if why.is_empty() && zlo.computers.moving.sending(s, from, thread) { why = "Sending…" }
+        // The last try failed: each choice says why.
+        let failed = if s.computers.moving.failed is .Some(f) && f.from == from && f.thread == thread { f.why.clone() } else { "" }
+        for (key, name) in zlo.computers.moving.targets(s, from) {
+            out.push((zlo.kit.Item { disabled: !why.is_empty(), detail: if why.is_empty() { failed.clone() } else { why.clone() }, ..zlo.kit.Item.new("Continue on $name", zlo.kit.glyphs.MONITOR) }, .To { key: key.clone() }))
+        }
+    }
+    out.push((zlo.kit.Item.new("Manage computers…"), .Manage))
+    out
+}
+
+fn place_items(s: zlo.State, thread: str) -> Vec<zlo.kit.Item> { [x.0.clone() for x in places(s, thread)] }
+
+fn place_picked(mut s: zlo.State, thread: str, ix: u64) {
+    let all = places(s, thread)
+    if ix >= all.len() { return }
+    let from = s.computers.focus.key.clone()
+    match all[ix].1 {
+        .Nothing => {}
+        .To { key } => zlo.computers.moving.send(mut s, from, thread, key)
+        .Open => zlo.computers.moving.on(mut s, .Open { computer: from, thread: thread.clone() })
+        .Manage => zlo.frame.show(mut s, .Computers)
+    }
+}
+
+/// In place of the composer of a thread that moved: where it goes on, and the way there. False
+/// when it is still here.
+fn closed(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) -> bool {
+    let from = s.computers.focus.key
+    let .Some(live) = zlo.computers.moving.live_copy(s, from, thread) else { return false }
+    let l = s.l
+    let p = l.p
+    let open = zlo.kit.plain.Push { small: true, on: .Some(p.card), ..zlo.kit.plain.Push.new("Open on ${live.label}", .Outline) }
+    v.row("moved", ui.Box { style: v.style(zlo.compose.card.plate(p, false)), w: .Fixed { pt: w }, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        zlo.kit.icon(mut v, "i", zlo.kit.glyphs.MONITOR, 14.0, p.faint)
+        zlo.kit.para(mut v, l, "why", zlo.computers.moving.continues_on(live.label), l.sm().tint(p.muted))
+        zlo.kit.plain.button(mut v, l, "open", open, .Computers(.Moving(.Open { computer: from.clone(), thread: thread.clone() })))
+    }
+    true
+}

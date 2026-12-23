@@ -5,6 +5,10 @@ reserves its name).
 
 - `HostGrotesk-Oblique.ttf`: the regular cut slanted by 12 degrees, for emphasis in
   replies. The family ships no italic; Rune slants it while drawing.
+- Every face gets lines 1.25 times its size apart, Rune's default, with the baseline where
+  Rune puts it: Blood takes a paragraph's leading from its font, which says 1.33.
+- `HostGrotesk-Loose.ttf`: the regular cut with lines 1.5 times the size apart, for the
+  small wrapped descriptions of settings. Blood takes a paragraph's leading from its font.
 - `JetBrainsMono-*.ttf` lose their ligatures, so `->` stays two characters wide and
   reads as typed, as in the Rune app."""
 import math
@@ -22,6 +26,22 @@ def save(font, path):
     font["head"].modified = font["head"].created  # the same bytes on every run
     font.recalcTimestamp = False
     font.save(path)
+
+
+# The middle of a line above its baseline, in ems: half of ascent less descent as each family
+# came. Kept here because `lines` writes over both.
+MIDDLE = {"HostGrotesk": 0.35, "JetBrainsMono": 0.36}
+
+
+def lines(font, family, ratio):
+    """Lines `ratio` ems apart, their baseline where the face's own ascent and descent centre
+    it. FreeType rounds ascent and descent up, so both leave room for that."""
+    em, hhea, os2 = font["head"].unitsPerEm, font["hhea"], font["OS/2"]
+    base = MIDDLE[family] * em
+    body = 1.15 * em
+    hhea.ascent = os2.sTypoAscender = round(base + body / 2)
+    hhea.descent = os2.sTypoDescender = round(base - body / 2)
+    hhea.lineGap = os2.sTypoLineGap = round(ratio * em) - (hhea.ascent - hhea.descent)
 
 
 def oblique():
@@ -47,6 +67,16 @@ def oblique():
     save(font, HERE / "HostGrotesk-Oblique.ttf")
 
 
+def loose():
+    font = TTFont(HERE / "HostGrotesk-Regular.ttf")
+    lines(font, "HostGrotesk", 1.5)
+    for rec in font["name"].names:
+        if rec.nameID in (1, 4, 6, 16):
+            rec.string = str(rec).replace("Regular", "Loose") if "Regular" in str(rec) else str(rec) + (
+                "Loose" if rec.nameID == 6 else " Loose")
+    save(font, HERE / "HostGrotesk-Loose.ttf")
+
+
 def plain_mono(path):
     font = TTFont(path)
     gsub = font["GSUB"].table
@@ -63,7 +93,12 @@ def plain_mono(path):
     save(font, path)
 
 
+for face in sorted(HERE.glob("*Mono-*.ttf")) + sorted(HERE.glob("HostGrotesk-*.ttf")):
+    cut = TTFont(face)
+    lines(cut, face.name.split("-")[0], 1.25)
+    save(cut, face)
 oblique()
+loose()
 for mono in sorted(HERE.glob("JetBrainsMono-*.ttf")):
     plain_mono(mono)
 print("faces ready")

@@ -1,9 +1,201 @@
-/// Made-up data for the pictures of `computers`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of `computers`, the same as the Rune app's fixtures
+/// (`pages/computers/fixtures.rs`).
 namespace zlo.scenes.computers
+
+/// 22 December 2026, 12:00 UTC.
+priv const NOW: i64 = 1_797_940_800_000
+priv const DAY: i64 = 86_400_000
+pub const STUDIO: str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10"
+priv const MINI: str = "6a1d3c4b-0000-4a51-9b7e-6b1c8f1f2a11"
+priv const OLD: str = "7b2e4d5c-0000-4a51-9b7e-6b1c8f1f2a12"
+priv const FEDORA: str = "5d0c2b3a-0000-4a51-9b7e-6b1c8f1f2a14"
+priv const CLOUD: str = "9b7c1f6e-1a2b-4c3d-8e9f-001122334455"
+priv const CODE: str = "7KQ2-M9XD-4TRA"
+priv const TURNED_DOWN: str = "Old laptop turned this Mac's token down (it may have been revoked). Pair it again in Settings → Computers."
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "computers" => shared(mut s)
+        "computers-remote" => elsewhere(mut s)
+        "computers-pairing" => {
+            shared(mut s)
+            s.computers.pair.target = .Some(("https://office.tailabc123.ts.net", "Office"))
+            s.computers.pair.input = "7KQ2-M9XD"
+            s.computers.pair.error = "Office belongs to someone else on your tailnet. Ask its owner for a pairing code."
+        }
+        "computers-agent-links" => { shared(mut s); cloud(mut s) }
+        "computers-linked" => linked(mut s)
+        "computers-linked-pairing" => { linked(mut s); s.computers.pair.panel = .Some(true); code(mut s, "loriks-macbook-pro") }
+        "computers-both-connected" => both(mut s)
+        "computers-default-pref" => { shared(mut s); s.prefs.default_computer = .Some(STUDIO.clone()) }
+        "computers-sync" => synced(mut s, [])
+        "computers-sync-restart" => synced(mut s, ["budget", "llm"])
+        "computers-sync-notes" => {
+            both(mut s)
+            let row = zlo.computers.syncing.Row.new()
+            row.phase = .Synced(zlo.client.config_sync_engine.SyncReport { warnings: [
+                "GitHub is not on Studio yet: install it there, in Settings → Plugins, to use it on both"
+                "provider local-llm points at the computer it runs on (localhost): set it up on Studio too to use it there"
+                "routine “Morning digest” arrived paused on Studio: resume it there only if Studio should run it"
+            ] })
+            s.computers.sync.rows.insert(STUDIO.clone(), row)
+            s.computers.pair.notes_open = STUDIO.clone()
+        }
+        "computers-light" => light(mut s)
+        "computers-light-paired" => {
+            elsewhere(mut s)
+            s.computers.app_only = true
+            for i in 0..s.computers.registry.environments.len() {
+                if s.computers.registry.environments[i].environment_id == STUDIO {
+                    s.computers.registry.environments[i].routes = [zlo.client.environments.Route { kind: .Ssh, url: "ssh://lorik@studio.local", remote_port: .Some(3000u16), learned: false }]
+                }
+            }
+        }
+        "tailnet-offer" | "tailnet-offer-connecting" => offer(mut s, name == "tailnet-offer-connecting")
+        _ => return false
+    }
+    true
+}
+
+fn page(mut s: zlo.State) {
+    s.page = .Computers
+    s.wall_ms = NOW
+    s.computers.here_name = "fedora"
+    zlo.computers.focus.name_link(mut s)
+}
+
+fn env(id: str, label: str, dns: str, legacy: bool) -> zlo.client.environments.SavedEnvironment {
+    zlo.client.environments.SavedEnvironment {
+        environment_id: id.clone(), label: label.clone(), legacy_token: legacy
+        routes: [zlo.client.environments.Route { kind: .Tailnet, url: "https://$dns.tailabc123.ts.net", remote_port: .None, learned: false }]
+    }
+}
+
+fn descriptor(id: str, label: str, dns: str) -> zlo.client.environment_access.EnvironmentDescriptor {
+    zlo.client.environment_access.EnvironmentDescriptor {
+        environment_id: id.clone(), label: label.clone(), server_version: "0.41.0", protocol_version: 1
+        pairing: zlo.client.Items { list: [.OneTimeCode, .TailnetIdentity] }, tailnet_url: .Some("https://$dns.tailabc123.ts.net"), build_commit: .None, device: zlo.client.peer.DeviceFacts {}
+    }
+}
+
+fn machine(dns: str, online: bool, os: str) -> zlo.client.tailnet.Peer { zlo.client.tailnet.Peer { dns_name: "$dns.tailabc123.ts.net", host_name: dns.clone(), online, addresses: [], os: os.clone(), is_self_owner: true } }
+
+fn device(id: str, label: str, os: str, by_tailnet: bool, revoked: bool) -> zlo.client.environment_access.DeviceSummary {
+    zlo.client.environment_access.DeviceSummary {
+        device_id: id.clone(), label: label.clone(), os: os.clone(), app_version: "0.1.0", paired_by: .Known(if by_tailnet { .TailnetIdentity } else { .OneTimeCode })
+        created_at: zlo.client.Stamp { ms: NOW - 3 * DAY }, last_seen_at: .Some(zlo.client.Stamp { ms: NOW - 300_000 })
+        revoked_at: if revoked { .Some(zlo.client.Stamp { ms: NOW - DAY }) } else { .None }, peer_link: .None, expires_at: .None, environment_id: .None
+    }
+}
+
+/// Three computers, a tailnet with a fourth on it, and two devices.
+fn base(mut s: zlo.State) {
+    page(mut s)
+    s.computers.registry.environments = [env(STUDIO, "Studio", "studio", false), env(MINI, "Mac mini", "mini", false), env(OLD, "Old laptop", "old", true)]
+    s.computers.problems.insert(OLD.clone(), TURNED_DOWN.clone())
+    s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo {
+        dns_name: "loriks-macbook-pro.tailabc123.ts.net", host_name: "Loriks-MacBook-Pro", tailnet_name: "tailabc123.ts.net", login_name: .Some("lorik@example.com"), ips: [], https_ready: true, version: "1.104.1"
+    }))
+    s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery {
+        peers: [machine("studio", true, "macOS"), machine("mini", false, "macOS"), machine("office", true, "macOS")]
+        found: [zlo.client.tailnet.Found { peer: machine("office", true, "macOS"), descriptor: descriptor("9c3f5e6d-0000-4a51-9b7e-6b1c8f1f2a13", "Office", "office"), origin: "https://office.tailabc123.ts.net" }]
+    })
+    s.computers.pair.devices = .Some(.Ok([device("0123456789abcdef0123456789abcdef", "Lorik's MacBook Air", "macOS", true, false), device("fedcba9876543210fedcba9876543210", "Old laptop", "macOS", false, true)]))
+}
+
+fn code(mut s: zlo.State, dns: str) { zlo.computers.pairing.show_code(mut s, CODE, NOW + 300_000, "https://$dns.tailabc123.ts.net/pair#code=$CODE", .Full) }
+
+/// This computer in use, its engine shared on the tailnet.
+fn shared(mut s: zlo.State) {
+    base(mut s)
+    s.computers.focus.descriptor = .Some(descriptor("11111111-2222-4333-8444-555555555555", "Lorik's MacBook Pro", "loriks-macbook-pro"))
+    code(mut s, "loriks-macbook-pro")
+}
+
+/// Working on Studio from a computer that runs no engine of its own.
+fn elsewhere(mut s: zlo.State) {
+    base(mut s)
+    s.computers.registry.run_local_backend = false
+    s.computers.registry.active = .Environment(STUDIO.clone())
+    s.computers.focus.key = STUDIO.clone()
+    s.computers.focus.label = "Studio"
+    s.computers.focus.descriptor = .Some(descriptor(STUDIO, "Studio", "studio"))
+    if s.computers.pair.devices is .Some(.Ok(list)) { let mine = list.clone(); mine[0].current = true; s.computers.pair.devices = .Some(.Ok(mine)) }
+    zlo.computers.focus.name_link(mut s)
+    code(mut s, "studio")
+}
+
+fn link(id: str, label: str, url: str) -> zlo.client.peer.PeerLinkSummary {
+    zlo.client.peer.PeerLinkSummary {
+        environment_id: id.clone(), label: label.clone(), urls: [url.clone()], access: .Known(.Operate), linked_at: zlo.client.Stamp { ms: NOW - 21 * DAY }, expires_at: zlo.client.Stamp { ms: 4_070_908_800_000 }, device: zlo.client.peer.DeviceFacts {}
+    }
+}
+
+/// A cloud with a task under way and a machine kept between sends.
+fn cloud(mut s: zlo.State) {
+    s.computers.linked.links = .Some(.Ok([link(CLOUD, "Verpin cloud", "https://cloud.example")]))
+    let list = std.json.decode<zlo.client.peer.PeerLinkTaskList>(r#"{"items":[
+{"taskId":"k17a","kind":"task","title":"Port the lexer to nom","label":"Working (12 min)","state":"running","live":true,"repo":"lorik/zlo","branch":"verpin/port-lexer",
+"machineLabel":"8 vCPU / 16 GB","machineWhy":"asked for max, capped at xlarge (this link's largest size)","costUSD":0.14,"usdPerMinute":0.0059},
+{"taskId":"k09c","kind":"session","title":"Fix the flaky sync test","label":"Idle, sleeps in 6 min","state":"idle","live":false,"repo":"lorik/zlo",
+"machineLabel":"4 vCPU / 8 GB","machineWhy":"Rust folder","costUSD":0.41,"usdPerMinute":0.0039}],"spentUSD":1.92}"#) catch { _ => return }
+    s.computers.linked.tasks.insert(CLOUD.clone(), .Ok(list))
+    let limits = std.json.decode<zlo.client.peer.PeerLinkLimits>(r#"{"maxMachine":"xlarge","maxMachineLabel":"8 vCPU / 16 GB","capUSD":10.0,"spentUSD":1.92,"machines":["standard","large","xlarge","max"]}"#) catch { _ => return }
+    zlo.computers.linked.set_limits(mut s, CLOUD, limits)
+}
+
+fn ready(key: str, label: str, conn: zlo.computers.peers.Conn) -> zlo.computers.peers.Peer { zlo.computers.peers.Peer { key: key.clone(), label: label.clone(), conn: conn.clone() } }
+
+/// One Linux computer linked both ways, a phone and a cloud: everything the page draws, once.
+fn linked(mut s: zlo.State) {
+    shared(mut s)
+    cloud(mut s)
+    s.computers.registry.environments = [env(FEDORA, "fedora", "fedora", false)]
+    s.computers.problems.clear()
+    s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery { peers: [machine("fedora", true, "linux")], found: [] })
+    let app = device("00000000000000000000000000000002", "fedora", "linux", false, false)
+    let agent = zlo.client.environment_access.DeviceSummary { device_id: "00000000000000000000000000000003", peer_link: .Some(.Known(.Operate)), ..app.clone() }
+    s.computers.pair.devices = .Some(.Ok([device("00000000000000000000000000000001", "Xiaomi 2602EPTC0G", "Android", false, false), app, agent]))
+    s.computers.pair.issued = .None
+    s.computers.linked.links = .Some(.Ok([link(CLOUD, "Verpin cloud", "https://cloud.example"), link(FEDORA, "fedora", "https://fedora.tailabc123.ts.net")]))
+    s.computers.peers = [ready(FEDORA, "fedora", .Ready)]
+    s.computers.agents.rows.insert(FEDORA.clone(), zlo.computers.agents.Row { phase: .Done(zlo.client.peer_link_pair.BothWays { here_to_there: .Kept, there_to_here: .Kept }) })
+}
+
+/// Studio connected beside this computer, Mac mini asleep, Old laptop refusing.
+fn both(mut s: zlo.State) {
+    shared(mut s)
+    s.computers.peers = [ready(STUDIO, "Studio", .Ready), ready(MINI, "Mac mini", .Asleep), ready(OLD, "Old laptop", .Failed(TURNED_DOWN.clone()))]
+}
+
+/// Studio has this computer's settings; `restart` names those that wait for its engine.
+fn synced(mut s: zlo.State, restart: [str]) {
+    both(mut s)
+    let row = zlo.computers.syncing.Row.new()
+    row.phase = .Matches
+    row.restart = [r.clone() for r in restart]
+    s.computers.sync.rows.insert(STUDIO.clone(), row)
+    s.prefs.config_sync_off = [MINI.clone()]
+}
+
+/// An app without an engine of its own, launched for the first time.
+fn light(mut s: zlo.State) {
+    page(mut s)
+    s.page = .Mission
+    s.computers.app_only = true
+    s.computers.pair.tailscale = .Some(.NotInstalled)
+    s.computers.pair.ssh_input = "lorik@studio.local"
+    s.conn = .Failed { message: "Add a computer to work on.", retry_in: .None }
+}
+
+/// Studio, found on the tailnet and never paired.
+fn offer(mut s: zlo.State, connecting: bool) {
+    s.wall_ms = NOW
+    let d = descriptor("env-studio-offer", "Studio", "studio")
+    s.computers.pair.discovery = .Some(zlo.client.tailnet.Discovery {
+        peers: [machine("studio", true, "macOS")]
+        found: [zlo.client.tailnet.Found { peer: machine("studio", true, "macOS"), descriptor: d, origin: "https://studio.tailabc123.ts.net" }]
+    })
+    if connecting { s.computers.offer.connecting = "env-studio-offer" }
 }

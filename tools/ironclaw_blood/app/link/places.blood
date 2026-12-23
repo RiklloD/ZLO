@@ -1,0 +1,46 @@
+/// Where the engine and the logs are on this computer. Read once at startup: only the main
+/// thread may read the environment.
+namespace zlo.places
+
+pub struct Places {
+    /// The engine's program: beside this one, else as installed. Empty when there is none.
+    pub engine: str = ""
+    /// Its data folder.
+    pub home: str = ""
+    /// This app's own log.
+    pub log: str = ""
+    /// What this computer is called when the engine does not say.
+    pub host: str = ""
+    /// `IRONCLAW_DESKTOP_URL` points the app at an engine it has no say over.
+    pub elsewhere: bool = false
+    /// The programs of this session, for finding a terminal.
+    pub path: str = ""
+    /// A ZLO without an engine of its own: an app bundle with none in it, or a Linux install
+    /// marked by a `zlo-light` file.
+    pub light: bool = false
+}
+
+/// The host name, where a file says it; empty on macOS until the engine does.
+fn host_name() -> str needs { std.sys.Fs } {
+    for at in ["/etc/hostname", "/proc/sys/kernel/hostname"] {
+        let name = (std.sys.Fs.read_text(at) ?? "").trim().clone()
+        if !name.is_empty() { return name }
+    }
+    ""
+}
+
+pub fn read() -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let user = zlo.client.home_dir()
+    let dir = (std.path.parent(std.sys.Process.self_path() ?? "") ?? "").clone()
+    let beside = std.path.join(dir, "zlo-backend")
+    let engine = ""
+    for at in [beside.clone(), std.path.join(user, ".zlo/bin/zlo"), std.path.join(user, ".ironclaw/bin/ironclaw")] {
+        if engine.is_empty() && zlo.client.is_there(at) { engine = at.clone() }
+    }
+    let url = std.sys.Env.var("IRONCLAW_DESKTOP_URL") ?? ""
+    Places {
+        engine, home: zlo.client.zlo_home() ?? "", log: std.path.join(user, "Library/Logs/ZLO/blood.log")
+        host: host_name(), elsewhere: !url.trim().is_empty(), path: std.sys.Env.var("PATH") ?? ""
+        light: (zlo.client.is_there(std.path.join(dir, "zlo-light")) || dir.ends_with(".app/Contents/MacOS")) && !zlo.client.is_there(beside)
+    }
+}

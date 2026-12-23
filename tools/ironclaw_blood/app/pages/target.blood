@@ -1,0 +1,30 @@
+/// Which computer a settings page is about. Plugins, providers, keys, automations, skills, hooks,
+/// permissions and the operator's page belong to one computer's engine; a line above each says
+/// which, with its operating system.
+namespace zlo.target
+
+/// How much of the page's top the line takes.
+pub const H: f32 = 32.0
+
+/// Pages whose settings live on the engine this app is connected to.
+pub fn machine_scoped(page: zlo.Page) -> bool {
+    page is .Extensions | .Providers | .Keys | .Automations | .Skills | .Hooks | .Permissions | .Operator
+}
+
+/// This computer's own operating system, for the badge.
+pub fn os_name(os: std.os.Os) -> str { match os { .MacOs => "macOS", .Linux => "Linux", _ => "" } }
+
+/// "Settings for Fedora".
+pub fn heading(s: zlo.State) -> str { "Settings for ${if s.general.computer.is_empty() { "this computer" } else { s.general.computer }}" }
+
+/// The line, over the page's column.
+pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let os = os_name(std.os.target())
+    v.row("target", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + 12.0 } }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", heading(s), l.xs().semibold().tint(l.p.text))
+            if !os.is_empty() { zlo.pages.tag(mut v, l, "os", os, .Quiet) }
+        }
+    }
+}
