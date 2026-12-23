@@ -101,3 +101,34 @@ test "a table wider than Nova's column goes to the side there too" {
         assert std.f32.abs(cell.x - 60.0 - block(w, "Containerization").x) < 1.0
     }
 }
+
+/// The scene `name` in a window that is too low for it.
+fn low(name: str, tall: f32) -> (zlo.State, ui.Scene<zlo.Msg>) needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.window.h = tall
+    assert zlo.scenes.set(mut s, name)
+    let w = ui.Scene.new<zlo.Msg>(1440.0, tall)
+    zlo.hand.act(mut s, mut w, [.Tick { now_ns: 0 }])
+    zlo.hand.look(mut s, mut w)
+    (s, w)
+}
+
+test "a wheel turns the list that stands over the garden, wherever the pointer is on it, and a press on it is no press on what is under it" {
+    provide { std.sys.Random.Fixed } {
+        for (name, tall, list) in [("mission-sheet-decision", 480.0f32, "mc-sheet-scroll"), ("mission-drawer", 480.0f32, "mc-drawer-scroll"), ("mission-keys", 300.0f32, "mc-keys-scroll"), ("onboarding-agents-long", 560.0f32, "scroll-0")] {
+            let (s, w) = low(name, tall)
+            let id = zlo.hand.find(w, [list.clone()])
+            let r = w.rect_of(id) ?? ui.Rect.zero()
+            let turned = s.mission.hand.notched
+            assert w.scroll_of(id) == 0.0 && r.h > 40.0
+            // Close to its left edge, where no words are.
+            zlo.hand.act(mut s, mut w, [.Wheel { x: r.x + 6.0, y: r.y + r.h * 0.5, dy: 30.0 }])
+            zlo.hand.look(mut s, mut w)
+            assert w.scroll_of(id) >= 10.0
+            assert s.mission.hand.notched == turned
+            zlo.hand.act(mut s, mut w, [.Move { x: r.x + 6.0, y: r.y + 4.0 }, .Down { x: r.x + 6.0, y: r.y + 4.0 }, .Up { x: r.x + 6.0, y: r.y + 4.0 }])
+            zlo.hand.look(mut s, mut w)
+            assert w.rect_of(id) is .Some(_)
+        }
+    }
+}

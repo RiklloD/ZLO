@@ -183,9 +183,10 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, page_w: f32, page_h: f32) {
             v.rect("edge", ui.Box { style: v.style(zlo.mission.optics.edge(p, round)), w: .Fill, h: deep })
             v.col("on", ui.Box { style: v.style(ui.Style { radius: round, corners: .Squircle, clip_children: true }), w: .Fill, h: if high { .Fill } else { .Hug }, max_h: tall }) { mut v => face(s, mut v, w, tall) }
         }
-        // The garden under it hears nothing that happens on the pane; lists on it scroll first.
+        // The garden under it hears nothing that happens on the pane. A wheel is passed on to the list under
+        // the pointer: taken here, that list would never have it.
         v.on_input { move e => match e.kind {
-            .Down { .. } | .Wheel { .. } => .Take
+            .Down { .. } => .Take
             .Move => .Send(msg(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))
             _ => .Pass
         } }
