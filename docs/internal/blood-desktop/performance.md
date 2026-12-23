@@ -18,3 +18,10 @@ many times slower than any real chip.
 Not measured: a long day of use, threads with thousands of messages, the time from start to first picture on a
 real desktop, macOS, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
 bench window and are not directly comparable.
+
+## Under use (2026-12-23)
+
+The whole app against an isolated engine, driven without a pause for 80 s: eight rounds of four settings pages, a
+planet, Nova's line with something typed and taken back, and the history opened and closed. Resident memory went
+from 201 MB to 209 MB in the first two rounds and stayed there to the end; threads (74) and open files (38) stayed
+the same. So nothing grows with use over that time. A whole day has not been measured.
