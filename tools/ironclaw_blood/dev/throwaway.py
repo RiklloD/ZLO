@@ -78,8 +78,8 @@ def serving():
     return pid if pid and f":{PORT}" in out("/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN") else None
 
 
-def launch(*steps, page=None, apart=True):
-    args = ([str(HERE / "dev/apart")] if apart else []) + [str(EXE), "--drive", str(ROOT / "end.png"), "--size", "1440x900"] + (["--page", page] if page else [])
+def launch(*steps, page=None, thread=None, apart=True):
+    args = ([str(HERE / "dev/apart")] if apart else []) + [str(EXE), "--drive", str(ROOT / "end.png"), "--size", "1440x900"] + (["--page", page] if page else []) + (["--thread", thread] if thread else [])
     with open(ROOT / "app.log", "a") as log: p = subprocess.Popen(args + ["--", *steps], env=ENV, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
     started.append(p.pid)
     return p

@@ -6,8 +6,8 @@ drawn instead of written, feature by feature.
 Paths: Rune under `tools/ironclaw_rune/app/src/`, Blood under `tools/ironclaw_blood/app/`. "Picture"
 means the scene was drawn at 1440x900 and compared by eye with the Rune app's picture of the same name.
 "Live" means driven against an isolated data folder and gateway (backend 13, port 33113) with stand-in
-command-line agents on 2026-12-23. Everything runs on Linux; macOS was not tried anywhere, and what is
-only for it is marked.
+command-line agents on 2026-12-23. Everything runs on Linux. On macOS the engine was driven with `dev/engine-check` and
+setup from the first launch to the garden with `dev/first-day`, both with stand-ins, the same day.
 
 PARITY_VERIFIED: tests, seen live, and beside Rune's picture where Rune has one. TESTED: tests, and seen in a
 picture or live, or a part of it not seen (the Gaps column says which). IMPLEMENTED: written, compiled and
@@ -37,7 +37,7 @@ seen, but without a test of its own.
 
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
-| CLI-01 | Installs in the row, its last line shown, cancelled with everything it started | `cli_install.rs` | - | `providers/install.blood` (settings worker) | PARITY_VERIFIED | `install_tests` | live, with a stand-in installer | all |  |
+| CLI-01 | Installs in the row, its last line shown, cancelled with everything it started | `cli_install.rs` | - | `providers/install.blood` (settings worker) | PARITY_VERIFIED | `install_tests` | live, with a stand-in installer; macOS: `dev/first-day` | all |  |
 | CLI-02 | Looks for the agent after an install, says when a restart of the engine is needed, restarts it and looks again | `cli_install.rs` (`find`, `needs_restart`, `poll_restarted`) | ENG-06 | `providers/install.blood` | PARITY_VERIFIED | `install_tests` | live: "Restart ZLO's backend", then "Not signed in" | all |  |
 | CLI-03 | An install made in a terminal is noticed | `cli_install.rs` (`after_terminal_install`) | - | `providers/install.blood` (`after_terminal`) | TESTED | `install_tests` | none | all | Not seen live |
 | CLI-04 | An agent that arrives runs in every install at once: its sessions come in, setup lists it | `cli_install.rs` (`installed`, `landed`) | link, welcome | `providers/install.blood` (`installed`) | TESTED | `welcome_tests`, `install_tests` | live: the list of agents | all |  |
@@ -46,19 +46,19 @@ seen, but without a test of its own.
 
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
-| DAY-01 | Shows once, on an engine with no conversations where setup was never done; the record is shared with the Rune app | `onboarding/mod.rs` (`resolve`, `decide`) | link | `welcome/welcome.blood` | PARITY_VERIFIED | `welcome_tests` | live | all |  |
-| DAY-02 | Stands beside the garden, covers it in a small window; "Not now" puts it off; Nova says what each step is | `mission/first_day.rs`, `onboarding/view.rs` | pane | `mission/setup.blood`, `welcome/welcome.blood` (`word`) | TESTED | `welcome_tests` | pictures mission-first-day*, live, also in a small window | all | In a small window Rune lets the buttons of a long step lie on Nova's sentence; here they end above it |
-| DAY-03 | The four steps on top, the one that is on highlighted, any earlier one a press away | `onboarding/stepper.rs` | - | `welcome/stepper.blood` | TESTED | `welcome_tests` | pictures, live | all | The highlight fades where Rune's glides from step to step |
+| DAY-01 | Shows once, on an engine with no conversations where setup was never done; the record is shared with the Rune app | `onboarding/mod.rs` (`resolve`, `decide`) | link | `welcome/welcome.blood` | PARITY_VERIFIED | `welcome_tests` | live; macOS: `dev/first-day` | all |  |
+| DAY-02 | Stands beside the garden, covers it in a small window; "Not now" puts it off; Nova says what each step is | `mission/first_day.rs`, `onboarding/view.rs` | pane | `mission/setup.blood`, `welcome/welcome.blood` (`word`) | TESTED | `welcome_tests` | pictures mission-first-day*, live, also in a small window; macOS: `dev/first-day` | all | In a small window Rune lets the buttons of a long step lie on Nova's sentence; here they end above it |
+| DAY-03 | The four steps on top, the one that is on highlighted, any earlier one a press away | `onboarding/stepper.rs` | - | `welcome/stepper.blood` | TESTED | `welcome_tests` | pictures, live; macOS: `dev/first-day` | all | The highlight fades where Rune's glides from step to step |
 | DAY-04 | Computers: this one and every saved one, how each is, picking one moves there | `onboarding/gateway.rs` | computers | `welcome/connect.blood`, `welcome/far.blood` | IMPLEMENTED | none | pictures, live with this computer alone | all |  |
-| DAY-05 | This computer's name | `onboarding/gateway.rs` | - | `welcome/connect.blood` | IMPLEMENTED | none | pictures, live | all |  |
+| DAY-05 | This computer's name | `onboarding/gateway.rs` | - | `welcome/connect.blood` | IMPLEMENTED | none | pictures, live; macOS: `dev/first-day` | all |  |
 | DAY-06 | "Let your other computers use this one" over Tailscale | `onboarding/tailnet_access.rs` | computers | `welcome/connect.blood`, `welcome/far.blood` | IMPLEMENTED | none | picture | all | Not switched on for real |
 | DAY-07 | Add a computer, in place | `onboarding/gateway.rs` | computers | `computers/add_view.blood` | IMPLEMENTED | see computers | picture onboarding-pairing | all |  |
-| DAY-08 | Agents: Codex, Claude Code, Antigravity, Muse once found; each Ready, Checking, Removed, Install or Sign in | `onboarding/agents.rs`, `onboarding/agents/*` | orchestration catalog | `welcome/agents.blood` | PARITY_VERIFIED | `welcome_tests` | pictures, live | all |  |
-| DAY-09 | A sign-in opens a terminal with the command shown, which runs on Enter; Antigravity signs in here; the ones waited for are looked at every two seconds | `onboarding/agents.rs` | CLI-01, `providers/agy.blood` | `welcome/agents.blood`, `engine/system.blood` | TESTED | `install_tests` ("a terminal shows the command and waits for Enter") | picture, live with a stand-in terminal and agent | all | No real sign-in was made; Antigravity's was not tried |
+| DAY-08 | Agents: Codex, Claude Code, Antigravity, Muse once found; each Ready, Checking, Removed, Install or Sign in | `onboarding/agents.rs`, `onboarding/agents/*` | orchestration catalog | `welcome/agents.blood` | PARITY_VERIFIED | `welcome_tests` | pictures, live; macOS: `dev/first-day` | all |  |
+| DAY-09 | A sign-in opens a terminal with the command shown, which runs on Enter; Antigravity signs in here; the ones waited for are looked at every two seconds | `onboarding/agents.rs` | CLI-01, `providers/agy.blood` | `welcome/agents.blood`, `engine/system.blood` | TESTED | `install_tests` ("a terminal shows the command and waits for Enter") | picture, live with a stand-in terminal and agent; macOS: `dev/first-day`, the line of the Terminal window run by zsh | all | No real sign-in was made; Antigravity's was not tried. On macOS Terminal itself never came up |
 | DAY-10 | A provider instead: the key, or ChatGPT's sign-in | `onboarding/agents/providers.rs` | providers | `welcome/offers.blood` | IMPLEMENTED | none | picture mission-first-day-providers | all | No key was saved live |
-| DAY-11 | Memory: a Supermemory key (pasted, or the one Hermes holds), or a local wiki | `onboarding/memory.rs` | - | `welcome/memory.blood` | PARITY_VERIFIED | `welcome_tests` | picture, live: the wiki is built | all | No Supermemory key was saved live |
-| DAY-12 | Projects: folders by repository, all picked, some or none; the import's progress and what did not come in | `onboarding/projects.rs`, `onboarding/projects/*` | inbox | `welcome/projects.blood`, `welcome/folders.blood` | PARITY_VERIFIED | `welcome_tests` | pictures, live: two folders brought in, and none | all |  |
-| DAY-13 | Sessions are not imported while setup is open | `onboarding/mod.rs` (`holds_launch_import`) | link | `welcome/welcome.blood` (`holds_import`) | TESTED | `welcome_tests` | live: nothing came in before the last step | all |  |
+| DAY-11 | Memory: a Supermemory key (pasted, or the one Hermes holds), or a local wiki | `onboarding/memory.rs` | - | `welcome/memory.blood` | PARITY_VERIFIED | `welcome_tests` | picture, live: the wiki is built; macOS: `dev/first-day` | all | No Supermemory key was saved live |
+| DAY-12 | Projects: folders by repository, all picked, some or none; the import's progress and what did not come in | `onboarding/projects.rs`, `onboarding/projects/*` | inbox | `welcome/projects.blood`, `welcome/folders.blood` | PARITY_VERIFIED | `welcome_tests` | pictures, live: two folders brought in, and none; macOS: `dev/first-day` | all |  |
+| DAY-13 | Sessions are not imported while setup is open | `onboarding/mod.rs` (`holds_launch_import`) | link | `welcome/welcome.blood` (`holds_import`) | TESTED | `welcome_tests` | live: nothing came in before the last step; macOS: `dev/first-day` | all |  |
 | DAY-14 | "Nothing here can answer yet" on a garden where no agent is signed in and no provider set | `mission/first_day.rs` | DAY-08 | `welcome/agents.blood` (`mute`) | TESTED | `welcome_tests` | picture mission-mute | all |  |
 | DAY-15 | The step's body scrolls under a fixed head and foot, and fades where it goes on | `onboarding/view.rs` | - | `welcome/welcome.blood` (`step`, `settle`) | IMPLEMENTED | none | pictures | all |  |
 

@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+"""dev/first-day [APP]: setup on macOS from the first launch to the garden, driven off-screen (`dev/throwaway.py`).
+
+Nothing real is installed or signed in to: `curl` hands out an installer of ours, the `claude` it installs only
+writes the file a sign-in leaves, and `osascript` plays the Terminal window and the person's Enter, and answers
+for macOS's file dialogs. The pictures of each step stay in build/first-day. About a minute.
+"""
+import json, re, signal, sys, urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from throwaway import *
+
+SHOTS = HERE / "build/first-day"
+CLAUDE = """#!/bin/sh
+echo "claude $*" >> "@ROOT@/asked"
+case "$*" in
+  --version) echo "2.1.70 (Claude Code)" ;;
+  "auth login") echo '{"oauthAccount":{"accountUuid":"made-up"}}' > "$HOME/.claude.json" ;;
+esac
+"""
+INSTALLER = """set -e
+echo "Downloading Claude Code"
+mkdir -p "$HOME/.local/bin"
+cp "@ROOT@/claude" "$HOME/.local/bin/claude"
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.zshrc"
+sleep 1
+echo "Claude Code is installed"
+"""
+# The words of `do script "..."`, run as Terminal would, with an Enter waiting.
+TERMINAL = """#!/usr/bin/python3 -I
+import re, subprocess, sys
+said = " ".join(sys.argv[1:])
+line = re.search(r'do script "((?:[^"\\\\\\\\]|\\\\\\\\.)*)"', said, re.S)
+with open("@ROOT@/asked", "a") as f: f.write("osascript " + said.replace("\\n", " ") + "\\n")
+if "choose file" in said: print("@ROOT@/given/plan.txt"); sys.exit()
+if "choose folder" in said: print("@ROOT@/given/"); sys.exit()
+if not line: sys.exit(1)
+line = re.sub(r"\\\\\\\\(.)", r"\\\\1", line[1])
+sys.exit(subprocess.run(["/bin/zsh", "-ilc", line], input="\\n", text=True, stdout=subprocess.DEVNULL).returncode)
+""".replace("\\\\\\\\", "\\\\")
+
+
+def put(path, text, mode=0o755):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.replace("@ROOT@", str(ROOT)))
+    path.chmod(mode)
+
+
+def session(project, n):
+    """A conversation Claude Code left in `project`."""
+    ident = f"00000000-0000-4000-8000-{n:012d}"
+    row = lambda kind, at, text: json.dumps({"type": kind, "uuid": f"{kind}-{n}-{at}", "sessionId": ident, "cwd": str(project), "timestamp": f"2026-12-20T09:0{at}:00.000Z", "entrypoint": "cli",
+                                             "message": {"role": kind, "content": [{"type": "text", "text": text}]}})
+    put(PERSON / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(project)) / f"{ident}.jsonl", row("user", 0, f"Look at {project.name}") + "\n" + row("assistant", 1, "It is a small site.") + "\n", 0o600)
+
+
+def ask(path):
+    q = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", headers={"Authorization": "Bearer " + (DATA / "webui-token").read_text().strip()})
+    with urllib.request.urlopen(q, timeout=5) as a: return a.read().decode()
+
+
+def check():
+    shutil.rmtree(SHOTS, ignore_errors=True); SHOTS.mkdir(parents=True)
+    # Only the stand-ins and the system are on the path of this person's shell, not what is installed on this Mac.
+    put(PERSON / ".zprofile", f'export PATH="{ROOT}/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n', 0o644)
+    put(ROOT / "claude", CLAUDE)
+    put(ROOT / "installer", INSTALLER)
+    put(ROOT / "bin/curl", '#!/bin/sh\necho "curl $*" >> "@ROOT@/asked"\ncat "@ROOT@/installer"\n')
+    put(ROOT / "bin/osascript", TERMINAL)
+    for n, name in enumerate(("site", "notes"), 1):
+        project = PERSON / "work" / name
+        (project / ".git").mkdir(parents=True)
+        session(project, n)
+
+    shot = lambda name: f"shot:{SHOTS}/{name}.png"
+    app = launch("sleep:4", shot("1-connect"), "click:1354,517", "sleep:4", shot("2-agents"),
+                 "click:1348,364", "sleep:.4", shot("2-installing"), "sleep:5", shot("2-installed"),
+                 "click:1345,364", "sleep:1.5", shot("2-terminal"), "click:1364,484", "sleep:4", shot("2-ready"),
+                 "click:1354,588", "sleep:2", shot("3-memory"),
+                 "click:1346,358", "sleep:.5", "click:1336,420", "sleep:3", shot("3-wiki"),
+                 "click:1354,512", "sleep:3", shot("4-projects"),
+                 "click:1340,407", "sleep:.3", shot("4-importing"), "sleep:7", shot("5-garden"), "sleep:200")
+    if not say(bool(until(serving, 25)), "the first launch starts the engine"): return
+    if not say(bool(until(lambda: (SHOTS / "5-garden.png").exists(), 70)), "it was driven to the garden"): return
+    said = asked().splitlines()
+    say("curl -fsSL https://claude.ai/install.sh" in said and not any("curl" in x and "claude.ai" not in x for x in said), "Claude Code is installed with its maker's installer, in the row")
+    say(sum(x.startswith("osascript") for x in said) == 1 and "claude auth login" in said, "its sign-in is one line in a Terminal window, and runs after Enter")
+    say("open https://console.supermemory.ai" in said, "Supermemory's key is a page in the browser")
+    rows = json.loads(ask("/api/webchat/v2/inbox"))["rows"]
+    say(sorted(x["title"] for x in rows) == ["Look at notes", "Look at site"] and all(x["state"] == "settled" for x in rows), "both projects' conversations wait in Settled")
+    say(json.loads(ask("/api/webchat/v2/memory/wiki"))["initialized"], "the wiki is there")
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+
+    # Again: no setup, and the dialogs up to where macOS would show them. That setup stays away, the file is staged
+    # and the folder is in its field is to be seen in the pictures.
+    (GIVEN / "plan.txt").write_text("Paint the fence")
+    app = launch("sleep:4", shot("6-again"), "sleep:200")
+    until(lambda: (SHOTS / "6-again.png").exists(), 25)
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+    app = launch("sleep:3", "click:1171,843", "sleep:2", shot("7-thread"), "sleep:200", thread=rows[0]["thread_id"])
+    until(lambda: (SHOTS / "7-thread.png").exists(), 25)
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+    app = launch("sleep:3", "click:1190,98", "sleep:1.5", "click:1183,769", "sleep:1.5", shot("8-folder"), "sleep:200", page="profiles")
+    until(lambda: (SHOTS / "8-folder.png").exists(), 25)
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+    say((SETTINGS / "onboarding.json").is_file(), "setup is written down as done")
+    after = "\n".join(asked().splitlines()[len(said):])
+    say(after.count("choose file") == 1 and after.count("choose folder") == 1, "Attach asks macOS for files, and a profile for its folder")
+    say("open " not in after and "do script" not in after, "nothing else came up")
+
+
+run(check)
