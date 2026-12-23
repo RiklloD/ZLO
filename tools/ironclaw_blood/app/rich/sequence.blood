@@ -3,7 +3,18 @@ namespace zlo.rich.sequence
 
 @derive(Copy, Eq) enum Tip { None, Filled, Open, Cross }
 
-struct Person { id: str, label: str, actor: bool = false, group: Option<u64> = .None }
+/// What stands at the head of somebody's line.
+@derive(Copy, Eq) enum Head { Plain, Actor, Boundary, Control, Entity, Database, Collections, Queue }
+
+/// The head `@{ "type": "database" }` names; anything else is a plain box.
+fn head_of(meta: str) -> Head {
+    let at = zlo.rich.at(meta, "type") ?? return .Plain
+    let name = ""
+    for c in meta[at + 4..].chars() { if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' { name.push_char(c) } else if !name.is_empty() { break } }
+    match name { "actor" => .Actor, "boundary" => .Boundary, "control" => .Control, "entity" => .Entity, "database" => .Database, "collections" => .Collections, "queue" => .Queue, _ => .Plain }
+}
+
+struct Person { id: str, label: str, head: Head = .Plain, group: Option<u64> = .None }
 struct Column { title: str, ink: Option<ui.Color> = .None }
 
 enum Event {
@@ -72,11 +83,17 @@ fn script(lines: [str]) -> (Script, Option<str>) {
         let actor = line.starts_with("actor ")
         if actor || line.starts_with("participant ") {
             let rest = line[if actor { 6 } else { 12 }..].trim().clone()
-            if zlo.rich.at(rest, "@{") is .Some(at) { actor = actor || rest[at..].contains("\"actor\""); rest = rest[..at].trim().clone() }
+            let kind: Head = if actor { .Actor } else { .Plain }
+            if zlo.rich.at(rest, "@{") is .Some(at) {
+                // What follows the braces (`as …`) belongs to the name.
+                let shut = zlo.rich.at(rest, "}", at) ?? rest.len() - 1
+                kind = head_of(rest[at..shut])
+                rest = "${rest[..at].trim()} ${rest[shut + 1..].trim()}".trim().clone()
+            }
             let (id, label) = if zlo.rich.at(rest, " as ") is .Some(at) { (rest[..at].trim().clone(), zlo.rich.mermaid.clean(rest[at + 4..])) } else { (rest.clone(), zlo.rich.mermaid.clean(rest)) }
             let k = d.who(id)
             d.people[k].label = label
-            d.people[k].actor = actor
+            d.people[k].head = kind
             if made { d.events.push(.Join { who: k }) }
             continue
         }
@@ -161,23 +178,56 @@ fn touch(mut open: Vec<Frame>, x0: f32, x1: f32) { for i in 0..open.len() { open
 fn head_size(p: Person) -> (f32, f32) {
     let (lines, w) = zlo.rich.mermaid.wrapped(p.label, 13.0, 160.0)
     let h = lines.len().to_f32() * 18.0
-    if p.actor { (std.num.max<f32>(w, 40.0), 40.0 + h) } else { (std.num.max<f32>(w + 24.0, 72.0), h + 16.0) }
+    match p.head {
+        .Plain => (std.num.max<f32>(w + 24.0, 72.0), h + 16.0)
+        .Actor => (std.num.max<f32>(w, 40.0), 40.0 + h)
+        .Boundary | .Control | .Entity => (std.num.max<f32>(w, 44.0), 36.0 + h)
+        .Database | .Collections | .Queue => { let s = zlo.rich.shapes.size(shape_of_head(p.head), w, h); (s.x, s.y) }
+    }
+}
+
+fn shape_of_head(h: Head) -> zlo.rich.shapes.Shape { match h { .Database => .Cylinder, .Queue => .HCylinder, _ => .StackedRect } }
+
+/// A ring in the node's own fill.
+fn ring(mut f: zlo.rich.figure.Figure, mid: zlo.rich.figure.Pt, r: f32) {
+    f.disc(mid, r, .Node)
+    f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid, r, from: 0.0, to: 6.2831855 }, width: 1.25 })
 }
 
 fn head(mut f: zlo.rich.figure.Figure, p: Person, x: f32, y: f32) {
     let (w, h) = head_size(p)
-    let (lines, _) = zlo.rich.mermaid.wrapped(p.label, 13.0, 160.0)
-    if !p.actor {
-        f.plates.push(zlo.rich.figure.Plate { x: x - w * 0.5, y, w, h, radius: 4.0, fill: .Node, edge: .NodeEdge })
-        zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + 8.0, w)
-        return
+    let (lines, tw) = zlo.rich.mermaid.wrapped(p.label, 13.0, 160.0)
+    let under: f32 = if p.head is .Actor { 40.0 } else { 36.0 }
+    match p.head {
+        .Plain => {
+            f.plates.push(zlo.rich.figure.Plate { x: x - w * 0.5, y, w, h, radius: 4.0, fill: .Node, edge: .NodeEdge })
+            zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + 8.0, w)
+            return
+        }
+        .Database | .Collections | .Queue => { zlo.rich.shapes.draw(mut f, shape_of_head(p.head), P(x, y + h * 0.5), P(w, h), lines, tw, zlo.rich.shapes.Paint {}); return }
+        .Actor => {
+            ring(mut f, P(x, y + 7.0), 7.0)
+            f.line(P(x, y + 14.0), P(x, y + 26.0), .Line, 1.25)
+            f.line(P(x - 10.0, y + 18.0), P(x + 10.0, y + 18.0), .Line, 1.25)
+            f.line(P(x - 8.0, y + 36.0), P(x, y + 26.0), .Line, 1.25)
+            f.line(P(x, y + 26.0), P(x + 8.0, y + 36.0), .Line, 1.25)
+        }
+        .Boundary => {
+            ring(mut f, P(x + 5.0, y + 15.0), 11.0)
+            f.line(P(x - 14.0, y + 4.0), P(x - 14.0, y + 26.0), .Line, 1.25)
+            f.line(P(x - 14.0, y + 15.0), P(x - 6.0, y + 15.0), .Line, 1.25)
+        }
+        .Control => {
+            ring(mut f, P(x, y + 17.0), 12.0)
+            f.line(P(x + 4.0, y + 1.0), P(x - 1.0, y + 5.0), .Line, 1.25)
+            f.line(P(x - 1.0, y + 5.0), P(x + 4.0, y + 9.0), .Line, 1.25)
+        }
+        .Entity => {
+            ring(mut f, P(x, y + 14.0), 12.0)
+            f.line(P(x - 12.0, y + 29.0), P(x + 12.0, y + 29.0), .Line, 1.25)
+        }
     }
-    f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid: P(x, y + 7.0), r: 6.5, from: 0.0, to: 6.2831855 }, width: 1.25 })
-    f.line(P(x, y + 14.0), P(x, y + 26.0), .Line, 1.25)
-    f.line(P(x - 10.0, y + 18.0), P(x + 10.0, y + 18.0), .Line, 1.25)
-    f.line(P(x - 8.0, y + 36.0), P(x, y + 26.0), .Line, 1.25)
-    f.line(P(x, y + 26.0), P(x + 8.0, y + 36.0), .Line, 1.25)
-    zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + 40.0, w)
+    zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + under, w)
 }
 
 fn tip(mut f: zlo.rich.figure.Figure, t: Tip, x: f32, y: f32, d: f32) {

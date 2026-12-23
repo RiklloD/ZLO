@@ -191,11 +191,11 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, ix: u64, answer: Opti
 
 /// The reply or comment `key` of `thread` alone, `w` wide, for a pane that sets the rest itself.
 /// False when it is not there (yet).
-pub fn answer(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32, on: ui.Color) -> bool {
+pub fn answer(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32, on: ui.Color, to: zlo.rich.Wheel = .Box) -> bool {
     let .Some(i) = find(s, thread) else { return false }
     if s.chat.talks[i].read.get_view(key) is .None { return false }
     let off = zlo.kit.Reader.off()
-    zlo.chat.rows.reply(s, mut v, i, key, w, on, mut off)
+    zlo.chat.rows.reply(s, mut v, i, key, w, on, mut off, false, .Some(to))
     true
 }
 

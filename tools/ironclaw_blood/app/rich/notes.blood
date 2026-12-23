@@ -218,7 +218,7 @@ fn dot(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: f32, ink: ui.Color, f
 }
 
 fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(s.l.p.layer(2)), border_w: 1.0, border: .Some(s.l.p.border.on(on)), radius: 8.0, corners: .Squircle })
+    v.style(ui.Style { bg: .Some(s.l.p.layer(2)), border_w: 1.0, border: .Some(s.l.p.edge()), radius: 8.0, corners: .Squircle })
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Note, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
@@ -247,7 +247,7 @@ fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Pair], w: f32, 
     let p = s.l.p
     v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
         for i in 0..rows.len() {
-            if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.border.on(p.layer(2))) }
+            if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.edge()) }
             let (status, rest) = status_of(rows[i].value)
             v.row("fact$i", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
                 spaced(s, mut v, "label", std.text.upper(rows[i].label), p.muted)

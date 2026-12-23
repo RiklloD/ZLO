@@ -40,15 +40,15 @@ pub fn pending(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: f32, on: ui.C
 }
 
 /// A chart, a table or tiles in its card.
-pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: zlo.client.visual.Visual, w: f32, on: ui.Color) {
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: zlo.client.visual.Visual, w: f32, on: ui.Color, to: zlo.rich.Wheel = .Box) {
     let id = v.scope_id().child(key)
     frame(s, mut v, key, w, on) { mut v =>
         if x.title is .Some(t) { zlo.kit.para(mut v, s.l, "title", t, zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_SEMIBOLD, ink: s.l.p.text, line: 18.0 }) }
         if x.subtitle is .Some(t) { zlo.kit.para(mut v, s.l, "subtitle", t, small(s)) }
         let room = w - 2.0 * PAD
         match x.body {
-            .Bar { x: names, series } => bars(s, mut v, id, names, series, x.unit, room)
-            .Line { x: names, series } => lines(s, mut v, id, names, series, x.unit, room)
+            .Bar { x: names, series } => bars(s, mut v, id, names, series, x.unit, room, to)
+            .Line { x: names, series } => lines(s, mut v, id, names, series, x.unit, room, to)
             .Area { x: names, series } => area(s, mut v, names, series, x.unit, room)
             .Pie { x: names, series } => pie(s, mut v, names, series, x.unit, room)
             .Table { columns, rows } => table(s, mut v, columns, rows, room)
@@ -68,7 +68,7 @@ fn over(s: zlo.State, id: ui.Id) -> Option<u64> { if s.rich.over is .Some(o) && 
 /// The value axis with its lines, the names under the bands, and `marks` in the plot, whose size it is
 /// given. The band under the pointer is told to `s.rich`.
 @inline
-fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, scale: zlo.rich.scale.Scale, says: Vec<str>, names: [str], fit: bool, room: f32, marks: |mut ui.View<zlo.Msg>, f32, f32| -> ()) {
+fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, scale: zlo.rich.scale.Scale, says: Vec<str>, names: [str], fit: bool, room: f32, to: zlo.rich.Wheel, marks: |mut ui.View<zlo.Msg>, f32, f32| -> ()) {
     let p = s.l.p
     let t = tick(s)
     let lh = s.l.line_h(t)
@@ -87,7 +87,7 @@ fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, scale: zlo.rich.scale.
         v.col("figures", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for i in 0..scale.ticks.len() {
                 let y = (1.0 - scale.at(scale.ticks[i])) * CHART_H
-                let ink = if scale.ticks[i] == 0.0 && scale.lo < 0.0 { p.border_strong.on(p.card) } else { p.border.on(p.card) }
+                let ink = if scale.ticks[i] == 0.0 && scale.lo < 0.0 { p.border_strong.on(p.card) } else { p.edge() }
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, std.f32.round(y - 0.5), w, 1.0), fill: ink })
                 let _ = v.paint_text(says[i], ui.PaintText { at: ui.Rect.new(axis - wide(s, mut v, says[i]), y - lh * 0.5, axis + 4.0, lh), color: t.ink, font: s.l.font(t) })
             }
@@ -104,6 +104,7 @@ fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, scale: zlo.rich.scale.
                 v.on_input { move e => match e.kind {
                     .Move => .Send(.Rich(.Over { id, ix: std.num.min<u64>((std.num.max<f32>(e.x, 0.0) / w * n.to_f32()).to_u64(), n.saturating_sub(1)) }))
                     .Leave => .Send(.Rich(.Left { id }))
+                    .Wheel { dy, .. } => to.turned(dy)
                     _ => .Pass
                 } }
             }
@@ -116,7 +117,7 @@ fn said(names: [str], says: [str]) -> str { "Chart of ${std.text.join([n.clone()
 
 fn spelled(scale: zlo.rich.scale.Scale, unit: Option<str>, exactly: bool) -> Vec<str> { [if exactly { zlo.client.visual.exact(t, unit) } else { zlo.client.visual.compact(t, unit) } for t in scale.ticks] }
 
-fn bars(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: zlo.client.visual.Series, unit: Option<str>, room: f32) {
+fn bars(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: zlo.client.visual.Series, unit: Option<str>, room: f32, to: zlo.rich.Wheel) {
     let p = s.l.p
     let scale = zlo.rich.scale.Scale.of(series.values)
     let n = names.len()
@@ -129,7 +130,7 @@ fn bars(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: 
                 zlo.kit.line(mut v, s.l, "value", zlo.client.visual.exact(series.values[i], unit), tick(s).tint(p.text))
             }
         }
-        plot(s, mut v, id, scale, spelled(scale, unit, true), names, false, room) { mut v, w, h =>
+        plot(s, mut v, id, scale, spelled(scale, unit, true), names, false, room, to) { mut v, w, h =>
             v.col("marks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let zero = (1.0 - scale.at(0.0)) * h
                 let band = w / n.to_f32()
@@ -152,7 +153,7 @@ fn legend(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ink: ui.Color, words:
     }
 }
 
-fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: [zlo.client.visual.Series], unit: Option<str>, room: f32) {
+fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: [zlo.client.visual.Series], unit: Option<str>, room: f32, to: zlo.rich.Wheel) {
     let p = s.l.p
     let all: Vec<f64> = []
     for x in series { for y in x.values { all.push(y) } }
@@ -168,7 +169,7 @@ fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series:
                 else if series.len() > 1 { legend(s, mut v, "s$k", colour(p, k), series[k].name) }
             }
         }
-        plot(s, mut v, id, scale, spelled(scale, unit, false), names, true, room) { mut v, w, h =>
+        plot(s, mut v, id, scale, spelled(scale, unit, false), names, true, room, to) { mut v, w, h =>
             let out: Vec<zlo.rich.strokes.Line> = []
             let band = w / n.to_f32()
             if here is .Some(i) { let x = (i.to_f32() + 0.5) * band; out.push(zlo.rich.strokes.Line { a: zlo.rich.strokes.Pt { x, y: 0.0 }, b: zlo.rich.strokes.Pt { x, y: h }, ink: p.border_strong.on(p.card) }) }

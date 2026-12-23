@@ -52,6 +52,14 @@ pub fn Wash.on(w: Wash, surface: ui.Color) -> ui.Color { ui.Color.over_srgb(surf
 /// `ink` at `alpha` over `surface`, blended as the design's numbers were chosen.
 pub fn tint(surface: ui.Color, ink: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(surface, ink, alpha) }
 
+/// A control on `on` that takes no press: its plate and its ink with `by` of their strength. Mixed here,
+/// as a style's opacity is blended in linear light, where half of a pale ink is still a bright one.
+pub fn pale(st: ui.Style, on: ui.Color, ink: ui.Color, by: f32) -> (ui.Style, ui.Color) {
+    let bg: Option<ui.Color> = if st.bg is .Some(c) { .Some(if c.a > 0.0 { tint(on, c, by) } else { c }) } else { .None }
+    let border: Option<ui.Color> = if st.border is .Some(c) { .Some(tint(on, c, by)) } else { .None }
+    (ui.Style { bg, border, shadow_alpha: st.shadow_alpha * by, ..st }, tint(on, ink, by))
+}
+
 @derive(Copy) pub struct Oklab { pub l: f32, pub a: f32, pub b: f32 }
 
 pub fn to_oklab(c: ui.Color) -> Oklab {

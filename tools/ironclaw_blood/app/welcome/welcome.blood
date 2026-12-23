@@ -286,15 +286,15 @@ const WORDS: str = "setup:words"
 
 /// The step the person is at, in a room `w` wide of which `pad` is left free at each side, and at most
 /// `most` high; `fill` takes all of the room.
-pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32, fill: bool) {
+pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) {
     let x = s.welcome
     let on = zlo.welcome.parts.ground(s)
     let room = w - 2.0 * pad
     // A change of step arrives from where the person is going.
     let go = if s.l.reduced { 0.0 } else { x.entry.to_f32() - v.spring("step-in", x.entry.to_f32(), ui.motion.Token { enter: STEP_IN, exit: STEP_IN }) }
     let come = std.num.clamp<f32>(go, 0.0, 1.0)
-    v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: if fill { .Fill } else { .Hug }, max_h: if fill { 0.0 } else { most } }) { mut v =>
-        v.scroll("scroll-${x.entry}", ui.Box { w: .Fill, h: if fill { .Fill } else { .Hug }, max_h: if fill { 0.0 } else { most } }) { mut v =>
+    v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, max_h: most }) { mut v =>
+        v.scroll("scroll-${x.entry}", ui.Box { w: .Fill, h: .Hug, max_h: most }) { mut v =>
             zlo.kit.named(mut v, VIEW)
             v.col("words", ui.Box { style: v.style(ui.Style { opacity: 1.0 - come }), w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.max<f32>(pad + come * x.way * NUDGE, 0.0), top: 20.0, bottom: 24.0 } }) { mut v =>
                 zlo.kit.named(mut v, WORDS)

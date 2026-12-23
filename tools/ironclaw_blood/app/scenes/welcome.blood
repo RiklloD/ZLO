@@ -9,7 +9,13 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-first-day" | "onboarding-connect" => connect(mut s)
         "mission-first-day-light" => { s.system_dark = false; s.l = s.prefs.look(false, s.system_reduced); connect(mut s) }
         "onboarding-connect-access" => { at(mut s, .Connect) }
-        "onboarding-pairing" => { at(mut s, .Connect); s.welcome.connect.adding = true }
+        "onboarding-pairing" => {
+            at(mut s, .Connect)
+            s.welcome.connect.adding = true
+            s.computers.pair.tailscale = .Some(.NotInstalled)
+            s.computers.pair.input = "https://studio.tailabc123.ts.net/pair"
+            s.computers.pair.error = "The link has no code. It ends in #code=…"
+        }
         "mission-first-day-agents" | "onboarding-agents" => agents(mut s)
         "onboarding-agents-long" => agents_long(mut s)
         "mission-first-day-providers" | "onboarding-providers" => {

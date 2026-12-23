@@ -85,6 +85,17 @@ test "a sequence has its people, numbers, notes and frames" {
     assert missing(f, ["Desktop app", "You", "Send", "Thinks", "alt", "covered", "not", "Answer", "Parked", "1", "3"]) == ""
 }
 
+/// Seven heads beside the plain box, each with its name; a name after the braces counts.
+test "people in a sequence stand under the head their kind has" {
+    let plain = figure("sequenceDiagram\n  participant A as Store\n  A->>A: hi") ?? zlo.rich.figure.Figure {}
+    for kind in ["boundary", "control", "entity", "database", "collections", "queue", "actor"] {
+        let f = figure("sequenceDiagram\n  participant A@{ \"type\": \"$kind\" } as Store\n  A->>A: hi")
+        assert missing(f, ["Store", "hi"]) == ""
+        let .Some(x) = f else { assert false; return }
+        assert x.strokes.len() + x.tris.len() + x.plates.len() > plain.strokes.len() + plain.tris.len() + plain.plates.len()
+    }
+}
+
 test "states hold their groups and what is said about them" {
     let f = figure("stateDiagram-v2\n  Idle : Waits\n  Idle --> Work : go\n  state Work {\n    Think --> Call\n  }\n  note right of Idle : Keeps its place")
     assert missing(f, ["Idle", "Waits", "go", "Work", "Think", "Call"]) == ""
@@ -157,3 +168,23 @@ test "a formula keeps its place and its source in the text" {
     assert runs.len() == 3 && runs[1].formula is .Some(_) && runs[1].text == "$$\\bar{x}$$" && runs[2].text == " here."
     assert zlo.chat.reply.passages(parts)[0].text == "The mean is $$\\bar{x}$$ here."
 }
+
+/// A thing lights every line it is joined by, a line only itself, and what nothing is joined to
+/// lights nothing. A thing wins over the line that ends at it.
+test "the pointer lights a things lines, or one line" {
+    let .Some(f) = figure("flowchart TD\n  A[One] -->|first| B[Two]\n  A --> C[Three]\n  D[Alone]") else { assert false; return }
+    assert f.nodes.len() == 4 && f.traces.len() == 2
+    let mid = middle(f.nodes[0])
+    assert f.under(mid) == .Some(0) && f.lit(0, .Some(0)) && f.lit(1, .Some(0))
+    assert f.under(middle(f.nodes[1])) == .Some(1) && f.lit(0, .Some(1)) && !f.lit(1, .Some(1))
+    assert f.under(middle(f.nodes[3])) is .None
+    let .Some(chip) = f.traces[0].chip else { assert false; return }
+    let b = f.plates[chip]
+    assert f.under(zlo.rich.figure.Pt { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }) == .Some(4)
+    assert f.lit(0, .Some(4)) && !f.lit(1, .Some(4)) && !f.lit(0, .None)
+    let .Line { a, .. } = f.strokes[f.traces[1].strokes.0].shape else { return }
+    assert f.under(zlo.rich.figure.Pt { x: a.x + 3.0, y: a.y + 3.0 }) is .Some(_)
+    assert f.under(zlo.rich.figure.Pt { x: -50.0, y: -50.0 }) is .None
+}
+
+fn middle(r: ui.Rect) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }

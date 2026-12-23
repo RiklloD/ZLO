@@ -10,6 +10,8 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "chat-diagram" | "chat-diagram-light" => zlo.scenes.chat.answered(mut s, "How does a turn flow, and what is the back-off?", DIAGRAM)
         "rich-charts" | "rich-charts-light" => zlo.scenes.chat.answered(mut s, "Every kind of chart.", MORE_CHARTS)
         "rich-graphs" | "rich-graphs-light" => zlo.scenes.chat.answered(mut s, "States, classes and entities.", GRAPHS)
+        "rich-wide" | "rich-wide-light" => zlo.scenes.chat.answered(mut s, "A wide one.", WIDE)
+        "rich-people" | "rich-people-light" => zlo.scenes.chat.answered(mut s, "Who is who?", PEOPLE)
         "rich-flow" => zlo.scenes.chat.answered(mut s, "A larger flowchart.", FLOW)
         "rich-sequence" | "rich-sequence-light" => zlo.scenes.chat.answered(mut s, "Who talks to whom?", SEQUENCE)
         "rich-plans" | "rich-plans-light" => zlo.scenes.chat.answered(mut s, "The plan, the shares and the history.", PLANS)
@@ -436,3 +438,9 @@ flowchart TD
   m --> m
 ```
 """
+
+/// Too wide for the column even at three quarters.
+priv const WIDE: str = "One for every surface:\n\n```mermaid\nflowchart TD\n  R[Release] --> A[Desktop on macOS]\n  R --> B[Desktop on Linux]\n  R --> C[Web interface]\n  R --> D[Command line]\n  R -->|signed| E[Phone companion]\n  R --> F[Plugin gallery]\n  R --> G[Documentation]\n  R --> H[Status page]\n```\n\nAll from one tag."
+
+/// Every head a line of a sequence can have.
+priv const PEOPLE: str = "From the press to the store:\n\n```mermaid\nsequenceDiagram\n  actor You\n  participant W@{ \"type\": \"boundary\" } as Window\n  participant C@{ \"type\": \"control\" } as Scheduler\n  participant E@{ \"type\": \"entity\" } as Thread\n  participant D@{ \"type\": \"database\" } as Ledger\n  participant S@{ \"type\": \"collections\" } as Skills\n  participant Q@{ \"type\": \"queue\" } as Wakes\n  You->>W: Press\n  W->>C: Start\n  C->>E: Open\n  E->>D: Write\n  C->>S: Read\n  D-->>Q: Later\n```\n\nThat is all."

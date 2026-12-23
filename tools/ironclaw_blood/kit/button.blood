@@ -51,14 +51,13 @@ pub fn button<M>(mut v: ui.View<M>, l: Look, key: str, b: Button, move msg: M) {
     let on = b.on ?? p.bg
     let h = b.size.height()
     let inert = b.disabled || b.loading
-    let (ink, lit) = match b.variant {
-        // Fading its plate and its words each on their own would leave words nobody reads.
-        .Primary => if b.disabled { (tint(on, p.bg, 0.45), p.bg) } else { (p.bg, p.bg) }
+    let (full, bright) = match b.variant {
+        .Primary => (p.bg, p.bg)
         .Danger => (p.danger, p.danger)
         _ => (if b.selected { p.text } else { p.muted }, p.text)
     }
-    let plate = match b.variant {
-        .Primary => if b.disabled { ui.Style { bg: .Some(tint(on, p.text, 0.45)), ..primary(p, CONTROL_RADIUS) } } else { primary(p, CONTROL_RADIUS) }
+    let whole = match b.variant {
+        .Primary => primary(p, CONTROL_RADIUS)
         .Secondary => {
             let s = neutral(p, on, 0.6, CONTROL_RADIUS)
             if b.selected { ui.Style { border: .Some(tint(on, p.accent, 0.6)), ..s } } else { s }
@@ -81,8 +80,9 @@ pub fn button<M>(mut v: ui.View<M>, l: Look, key: str, b: Button, move msg: M) {
     let id = v.scope_id().child(key).child("hit")
     let hint = if b.tip.is_empty() && b.icon_only { b.label } else { b.tip }
     let width: ui.Sizing = if b.wide { .Fill } else if b.icon_only { .Fixed { pt: h } } else { .Hug }
-    let faded = v.style(ui.Style { opacity: if b.disabled && !(b.variant is .Primary) { 0.45 } else { 1.0 } })
-    v.stack(key, ui.Box { style: faded, w: width, h: .Fixed { pt: h } }) { mut v =>
+    let (plate, ink) = if b.disabled { pale(whole, on, full, 0.45) } else { (whole, full) }
+    let lit = if b.disabled { ink } else { bright }
+    v.stack(key, ui.Box { w: width, h: .Fixed { pt: h } }) { mut v =>
         if inert {
             let _ = move msg
             let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })

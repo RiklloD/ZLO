@@ -37,6 +37,24 @@ test "settings rows are unique and rank under actions" {
     }
 }
 
+test "triage is offered for this computer's own engine, and opens in a terminal" {
+    provide { std.sys.Random.Fixed } {
+        let s = menu_with("triage")
+        assert s.command.entries.any({ e => e.cmd is .Triage })
+        s.places.engine = "/opt/zlo"
+        s.fixture = false
+        s.jobs.clear()
+        let ix = s.command.entries.find_index({ e => e.cmd is .Triage }) ?? 99
+        zlo.on(mut s, .Command(.Pick { ix }))
+        assert s.jobs.any({ t => t.job is .Link(.Triage { .. }) })
+        // An engine at an address of its own is not this computer's to look into.
+        let far = zlo.testing.state()
+        far.places.elsewhere = true
+        zlo.on(mut far, .Command(.Toggle))
+        assert !far.command.entries.any({ e => e.cmd is .Triage })
+    }
+}
+
 test "enter runs the row shown highlighted" {
     provide { std.sys.Random.Fixed } {
         let s = menu_with("appearance")

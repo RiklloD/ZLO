@@ -17,10 +17,10 @@ pub fn holds_blocks(text: str) -> bool { zlo.rich.holds(text) || zlo.rich.holds_
 /// Reads `text`; `known` turns the paths of a finished reply into links.
 pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> { cut(text, streaming, !streaming, mut known) }
 
-/// Reads a page that is whole and was not written in a conversation: its paths stay words.
-pub fn page(text: str) -> Vec<Part> {
+/// Reads a page that was not written in a conversation, or not for reading there: its paths stay words.
+pub fn page(text: str, streaming: bool = false) -> Vec<Part> {
     let none = zlo.chat.links.Known {}
-    cut(text, false, false, mut none)
+    cut(text, streaming, false, mut none)
 }
 
 priv fn cut(text: str, streaming: bool, linked: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {

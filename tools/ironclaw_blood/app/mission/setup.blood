@@ -38,8 +38,10 @@ priv const FOOT: f32 = 54.0
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, tall: f32) {
     let g = zlo.mission.pane.GUTTER
     let on = zlo.mission.pane.paper(s)
-    // Over a small window's whole garden, its foot is the window's.
+    // Over a small window's whole garden, what Nova says about the step keeps its place at the foot, and the
+    // buttons end above it.
     let fill = zlo.mission.pane.covers(s)
+    let under = if fill { zlo.mission.nova.room(s) } else { 0.0 }
     v.col("mc-setup", ui.Box { w: .Fill, h: if fill { .Fill } else { .Hug } }) { mut v =>
         v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: g, top: 18.0, right: g } }) { mut v =>
             v.row("mc-setup-head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center }) { mut v =>
@@ -48,7 +50,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, tall: f32) {
             }
             zlo.welcome.stepper.draw(s, mut v, w - 2.0 * g)
         }
-        zlo.welcome.step(s, mut v, w, g, std.num.max<f32>(tall - HEAD - FOOT, 80.0), fill)
+        zlo.welcome.step(s, mut v, w, g, std.num.max<f32>(tall - HEAD - FOOT - under, 80.0))
         v.row("mc-setup-foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 20.0 } }) { mut v => zlo.welcome.foot(s, mut v) }
     }
     v.describe(0, "Set up ZLO")

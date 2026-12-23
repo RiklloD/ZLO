@@ -70,7 +70,14 @@ pub struct Figure {
     pub tris: Vec<Tri> = []
     pub strokes: Vec<Stroke> = []
     pub words: Vec<Word> = []
+    /// Where its things stand, and its lines between two of them: what the pointer lights.
+    pub nodes: Vec<ui.Rect> = []
+    pub traces: Vec<Trace> = []
 }
+
+/// The line from thing `from` to thing `to`: which strokes and triangles it is made of, and the chip
+/// its label stands on.
+@derive(Copy) pub struct Trace { pub from: u64, pub to: u64, pub strokes: (u64, u64), pub tris: (u64, u64), pub chip: Option<u64> = .None }
 
 pub fn Pt.of(x: f32, y: f32) -> Pt { Pt { x, y } }
 
@@ -205,6 +212,7 @@ pub fn Figure.fit(mut f: Figure) {
 pub fn Figure.shift(mut f: Figure, dx: f32, dy: f32) {
     for i in 0..f.plates.len() { f.plates[i].x += dx; f.plates[i].y += dy }
     for i in 0..f.words.len() { f.words[i].x += dx; f.words[i].y += dy }
+    for i in 0..f.nodes.len() { let r = f.nodes[i]; f.nodes[i] = ui.Rect.new(r.x + dx, r.y + dy, r.w, r.h) }
     for i in 0..f.tris.len() { let t = f.tris[i]; f.tris[i] = Tri { a: moved(t.a, dx, dy), b: moved(t.b, dx, dy), c: moved(t.c, dx, dy), ..t } }
     for i in 0..f.strokes.len() {
         f.strokes[i].shape = match f.strokes[i].shape {
@@ -216,6 +224,43 @@ pub fn Figure.shift(mut f: Figure, dx: f32, dy: f32) {
 }
 
 fn moved(p: Pt, dx: f32, dy: f32) -> Pt { Pt { x: p.x + dx, y: p.y + dy } }
+
+// --- under the pointer ---
+
+/// How far beside a line the pointer still lights it.
+const SLOP: f32 = 8.0
+
+/// What stands at `q`: a thing by its number, or a line by its number past the things'. A thing wins
+/// over a line, and one nothing is joined to lights nothing.
+pub fn Figure.under(f: Figure, q: Pt) -> Option<u64> {
+    for i in 0..f.nodes.len() { if holds(f.nodes[i], q) { return if f.traces.any({ t => t.from == i || t.to == i }) { .Some(i) } else { .None } } }
+    for i in 0..f.traces.len() { if f.traces[i].chip is .Some(c) { let b = f.plates[c]; if holds(ui.Rect.new(b.x, b.y, b.w, b.h), q) { return .Some(f.nodes.len() + i) } } }
+    let (best, near): (Option<u64>, f32) = (.None, SLOP)
+    for i in 0..f.traces.len() {
+        for k in f.traces[i].strokes.0..f.traces[i].strokes.1 {
+            let far = match f.strokes[k].shape { .Line { a, b } => apart(q, a, b), .Bend { a, c, b } => std.num.min<f32>(apart(q, a, c), apart(q, c, b)), .Arc { mid, r, .. } => std.num.max<f32>(apart(q, mid, mid) - r, 0.0) }
+            if far <= near { near = far; best = .Some(f.nodes.len() + i) }
+        }
+    }
+    best
+}
+
+/// Whether line `i` is lit while the pointer is on `at`.
+pub fn Figure.lit(f: Figure, i: u64, at: Option<u64>) -> bool {
+    let a = at ?? return false
+    if a >= f.nodes.len() { a - f.nodes.len() == i } else { f.traces[i].from == a || f.traces[i].to == a }
+}
+
+fn holds(r: ui.Rect, q: Pt) -> bool { q.x >= r.x && q.x <= r.right() && q.y >= r.y && q.y <= r.bottom() }
+
+/// How far `q` is from the line between `a` and `b`.
+fn apart(q: Pt, a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = dx * dx + dy * dy
+    let t = if long < 0.0001 { 0.0 } else { std.num.clamp<f32>(((q.x - a.x) * dx + (q.y - a.y) * dy) / long, 0.0, 1.0) }
+    let (x, y) = (a.x + dx * t - q.x, a.y + dy * t - q.y)
+    std.f32.sqrt(x * x + y * y)
+}
 
 // --- painted ---
 
@@ -275,15 +320,40 @@ pub fn inked(p: zlo.kit.Palette, ink: Ink, on: ui.Color) -> ui.Color {
 const LINES: u64 = 240
 const TRIS: u64 = 120
 
-/// Paints `f` at `k` of its size, in a box of its own.
-pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32, on: ui.Color) {
+fn sized(q: Pt, k: f32, left: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: q.x * k - left, y: q.y * k } }
+
+/// Draws `l` in `ink`, `more` heavier.
+fn drawn(mut c: ui.canvas.Ctx, l: Stroke, k: f32, left: f32, ink: ui.Color, more: f32) {
+    let st = ui.canvas.StrokeStyle { width: (l.width + more) * k, ink, caps: (if l.round { ui.CAP_ROUND } else { 0u32 }) | (if l.dash > 0.0 { ui.CAP_DASH } else { 0u32 }), dash_period: l.dash * k, dash_duty: if l.dash > 0.0 { 0.5 } else { 1.0 } }
+    match l.shape {
+        .Line { a, b } => c.line(sized(a, k, left), sized(b, k, left), st)
+        .Bend { a, c: mid, b } => c.quad_bezier(sized(a, k, left), sized(mid, k, left), sized(b, k, left), st)
+        .Arc { mid, r, from: a0, to: a1 } => c.arc(sized(mid, k, left), r * k, a0, a1, st)
+    }
+}
+
+/// Paints `f` at `k` of its size, in a box of its own: at most `room` wide, with the middle shown of one
+/// that is wider.
+pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32, on: ui.Color, room: f32 = 100000.0, to: zlo.rich.Wheel = .Box) {
     let p = s.l.p
-    let (w, h) = (f.w * k, f.h * k)
-    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+    let (w, h) = (std.num.min<f32>(f.w * k, room), f.h * k)
+    let left = std.f32.round((f.w * k - w) * 0.5)
+    let id = v.scope_id().child(key)
+    let here: Option<u64> = if s.rich.over is .Some(o) && o.id == id { .Some(o.ix) } else { .None }
+    let light = zlo.kit.tint(on, p.text, 0.9)
+    v.stack(key, ui.Box { style: v.style(ui.Style { clip_children: left > 0.0 }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         v.col("plates", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let chips: Vec<u64> = []
+            for i in 0..f.traces.len() { if f.lit(i, here) { if f.traces[i].chip is .Some(c) { chips.push(c) } } }
             for i in 0..f.plates.len() {
                 let b = f.plates[i]
-                let r = ui.Rect.new(b.x * k, b.y * k, b.w * k, b.h * k)
+                let r = ui.Rect.new(b.x * k - left, b.y * k, b.w * k, b.h * k)
+                // The label of a lit line: its chip outlined and a shade brighter.
+                if !chips.is_empty() && chips.contains(i) {
+                    let _ = v.paint_rect(ui.PaintRect { at: r, fill: light, radius: b.radius * k })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + 1.0, r.y + 1.0, std.num.max<f32>(r.w - 2.0, 0.0), std.num.max<f32>(r.h - 2.0, 0.0)), fill: zlo.kit.tint(inked(p, b.fill, on), light, 0.14), radius: std.num.max<f32>(b.radius * k - 1.0, 0.0) })
+                    continue
+                }
                 // A rule lies on whole points: between two it would be twice as wide and half as clear.
                 if b.edge is .Clear && b.w <= 1.5 && b.h > 1.5 { r = ui.Rect.new(std.f32.round(r.x), r.y, 1.0, r.h) }
                 if b.edge is .Clear && b.h <= 1.5 && b.w > 1.5 { r = ui.Rect.new(r.x, std.f32.round(r.y), r.w, 1.0) }
@@ -299,26 +369,25 @@ pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32,
         let from: u64 = 0
         while from < f.tris.len() {
             let to = std.num.min<u64>(from + TRIS, f.tris.len())
-            v.canvas_static("t$from", ui.Size { w, h }) { mut c => for i in from..to { let t = f.tris[i]; c.tri_solid(sized(t.a, k), sized(t.b, k), sized(t.c, k), inked(p, t.ink, on), t.inner) } }
+            v.canvas_static("t$from", ui.Size { w, h }) { mut c => for i in from..to { let t = f.tris[i]; c.tri_solid(sized(t.a, k, left), sized(t.b, k, left), sized(t.c, k, left), inked(p, t.ink, on), t.inner) } }
             v.decorative()
             from = to
         }
         from = 0
         while from < f.strokes.len() {
             let to = std.num.min<u64>(from + LINES, f.strokes.len())
-            v.canvas_static("l$from", ui.Size { w, h }) { mut c =>
-                for i in from..to {
-                    let l = f.strokes[i]
-                    let st = ui.canvas.StrokeStyle { width: l.width * k, ink: inked(p, l.ink, on), caps: (if l.round { ui.CAP_ROUND } else { 0u32 }) | (if l.dash > 0.0 { ui.CAP_DASH } else { 0u32 }), dash_period: l.dash * k, dash_duty: if l.dash > 0.0 { 0.5 } else { 1.0 } }
-                    match l.shape {
-                        .Line { a, b } => c.line(sized(a, k), sized(b, k), st)
-                        .Bend { a, c: mid, b } => c.quad_bezier(sized(a, k), sized(mid, k), sized(b, k), st)
-                        .Arc { mid, r, from: a0, to: a1 } => c.arc(sized(mid, k), r * k, a0, a1, st)
-                    }
-                }
-            }
+            v.canvas_static("l$from", ui.Size { w, h }) { mut c => for i in from..to { drawn(mut c, f.strokes[i], k, left, inked(p, f.strokes[i].ink, on), 0.0) } }
             v.decorative()
             from = to
+        }
+        for i in 0..f.traces.len() {
+            if !f.lit(i, here) { continue }
+            let t = f.traces[i]
+            v.canvas_static("lit$i", ui.Size { w, h }) { mut c =>
+                for j in t.tris.0..t.tris.1 { let x = f.tris[j]; if x.ink is .Line || x.ink is .Drawn { .. } { c.tri_solid(sized(x.a, k, left), sized(x.b, k, left), sized(x.c, k, left), light, x.inner) } }
+                for j in t.strokes.0..t.strokes.1 { drawn(mut c, f.strokes[j], k, left, light, 0.5) }
+            }
+            v.decorative()
         }
         v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for i in 0..f.words.len() {
@@ -327,23 +396,52 @@ pub fn paint(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, k: f32,
                 // A little room on both sides: the layout knows widths to about a point.
                 let spare: f32 = 6.0
                 let x = match t.side { .Left => t.x * k, .Center => t.x * k - spare, .Right => t.x * k - 2.0 * spare }
-                let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect.new(x, t.y * k, t.w * k + 2.0 * spare, t.h * k), color: inked(p, t.ink, on), font: ui.Font.aligned(t.pt * k, face, t.side) })
+                let _ = v.paint_text(t.text, ui.PaintText { at: ui.Rect.new(x - left, t.y * k, t.w * k + 2.0 * spare, t.h * k), color: inked(p, t.ink, on), font: ui.Font.aligned(t.pt * k, face, t.side) })
             }
         }
         v.decorative()
+        if !f.traces.is_empty() {
+            v.rect("feel", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.on_input { move e => match e.kind {
+                .Move => {
+                    let at = f.under(Pt { x: (e.x + left) / k, y: e.y / k })
+                    if at == here { .Pass } else if at is .Some(ix) { .Send(.Rich(.Over { id, ix })) } else { .Send(.Rich(.Left { id })) }
+                }
+                .Leave => .Send(.Rich(.Left { id }))
+                .Wheel { dy, .. } => to.turned(dy)
+                _ => .Pass
+            } }
+            v.decorative()
+        }
     }
 }
-
-fn sized(q: Pt, k: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: q.x * k, y: q.y * k } }
 
 /// Around a figure in its card.
 const PAD: f32 = 20.0
 
-/// `f` in a card `w` wide, in the middle, at the text's own scale or as much smaller as it takes.
-pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, w: f32) {
+/// The least a diagram shrinks to, so its words stay readable.
+const LEAST: f32 = 0.75
+
+/// `f` in a card `w` wide, in the middle, at the text's own scale or as much smaller as it takes. One
+/// still too wide at three quarters shows its middle and fades out at the card's sides.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: Figure, w: f32, to: zlo.rich.Wheel = .Box) {
     let p = s.l.p
     let room = w - 2.0 * PAD
-    let k = std.num.min<f32>(s.l.rem(100.0) / 100.0, room / std.num.max<f32>(f.w, 1.0))
-    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(p.border.on(p.bg)), radius: 8.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, justify: .Center, pad: ui.Insets.all(PAD) }) { mut v => paint(s, mut v, "figure", f, k, p.bg) }
+    let k = std.num.min<f32>(s.l.rem(100.0) / 100.0, std.num.max<f32>(room / std.num.max<f32>(f.w, 1.0), LEAST))
+    let cut = f.w * k > room + 0.5
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(zlo.kit.tint(p.bg, if p.light { zlo.kit.BLACK } else { zlo.kit.WHITE }, if p.light { 0.13 } else { 0.07 })), radius: 6.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, justify: .Center, pad: ui.Insets.xy(if cut { 1.0 } else { PAD }, PAD) }) { mut v =>
+        if cut { v.stack("cut", ui.Box { w: .Hug, h: .Hug }) { mut v => paint(s, mut v, "figure", f, k, p.bg, w - 2.0, to); sides(mut v, p.bg) } } else { paint(s, mut v, "figure", f, k, p.bg, room + 1.0, to) }
+    }
     v.describe(0, "${f.kind}: ${f.source.trim()}")
+}
+
+/// The card's own colour over a drawing's sides.
+fn sides(mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let none = on.with_alpha(0.0)
+    v.row("sides", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("from", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: none, vertical: false }), overlay: true }), w: .Fixed { pt: PAD }, h: .Fill })
+        v.space()
+        v.rect("to", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: on, vertical: false }), overlay: true }), w: .Fixed { pt: PAD }, h: .Fill })
+    }
+    v.decorative()
 }

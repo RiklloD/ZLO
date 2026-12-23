@@ -128,6 +128,7 @@ fn set(nodes: [Node], wires: [Wire], groups: [Group], dir: mermaid.Dir, sp: zlo.
         let w = wires[i]
         let width = w.width ?? if w.thick { 2.75 } else { 1.5 }
         let ink: zlo.rich.figure.Ink = if w.ink is .Some(c) { .Drawn { ink: c } } else { .Line }
+        let (first, corner) = (f.strokes.len(), f.tris.len())
         if routes[i] is .Some(r) {
             if !w.hidden {
                 let holes = gaps.clone()
@@ -136,17 +137,20 @@ fn set(nodes: [Node], wires: [Wire], groups: [Group], dir: mermaid.Dir, sp: zlo.
                 head(mut f, w.end, r.tip_b, r.dir_b, width, ink)
                 head(mut f, w.start, r.tip_a, r.dir_a, width, ink)
             }
-            if r.label is .Some(p) && boxed[i] is .Some(b) { tag(mut f, words[i], p, b) }
+            let chip: Option<u64> = .None
+            if r.label is .Some(p) && boxed[i] is .Some(b) { chip = .Some(f.plates.len()); tag(mut f, words[i], p, b) }
+            if !w.hidden { f.traces.push(zlo.rich.figure.Trace { from: w.from, to: w.to, strokes: (first, f.strokes.len()), tris: (corner, f.tris.len()), chip }) }
             continue
         }
         // A thing joined to itself has a loop on its right side.
         let (c, s) = (at[w.from], sizes[w.from])
         let x = c.x + s.x * 0.5
         let (a, b) = (P(ways.right(w.from, c.y - s.y * 0.25), c.y - s.y * 0.25), P(ways.right(w.from, c.y + s.y * 0.25), c.y + s.y * 0.25))
-        if !w.hidden { loop_of(mut f, a, b, x, c.y, w, width, ink) }
+        if !w.hidden { loop_of(mut f, a, b, x, c.y, w, width, ink); f.traces.push(zlo.rich.figure.Trace { from: w.from, to: w.to, strokes: (first, f.strokes.len()), tris: (corner, f.tris.len()) }) }
         right = most(right, x + 26.0)
         if boxed[i] is .Some(z) { zlo.rich.mermaid.set(mut f, words[i], x + 30.0, c.y - words[i].len().to_f32() * 8.0, z.x - 12.0, 12.0, 16.0); right = most(right, x + 18.0 + z.x) }
     }
+    f.nodes = [ui.Rect.new(at[v].x - sizes[v].x * 0.5, at[v].y - sizes[v].y * 0.5, sizes[v].x, sizes[v].y) for v in 0..nodes.len()]
     .Some(Board { f: move f, at, wide: right - left })
 }
 
