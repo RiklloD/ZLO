@@ -1,0 +1,85 @@
+/// What is going on everywhere, on every computer: what waits on the person, what broke, what has
+/// something new to read, what is running.
+namespace zlo.mission.desk.going
+
+/// One thing going on.
+pub struct Thing {
+    pub profile_id: str
+    pub profile: str
+    /// The project it is in, which is what a reading marks.
+    pub project_id: str
+    pub id: zlo.mission.model.NodeId
+    pub title: str
+    pub said: Option<str> = .None
+    pub since: Option<i64> = .None
+    /// The documents it hands over, and what it changed in the code.
+    pub made: Option<zlo.mission.made.By> = .None
+    pub changed: Option<zlo.mission.changes.By> = .None
+    /// The question it stands for: a press goes to that one.
+    pub ask: Option<str> = .None
+}
+
+pub struct Group { pub sign: zlo.mission.sky.Sign, pub things: Vec<Thing> }
+
+fn has(list: [Thing], id: zlo.mission.model.NodeId) -> bool { list.any({ x => x.id == id }) }
+
+/// Everything going on, strongest first; a group with nothing in it is not there.
+pub fn groups(s: zlo.State) -> Vec<Group> {
+    let map = s.mission.store.map
+    let now = s.wall_ms
+    let asks: Vec<Thing> = []
+    let broken: Vec<Thing> = []
+    for stack in zlo.mission.queue.stacks(s) {
+        if stack.is_empty() { continue }
+        let first = stack[0]
+        let stopped = zlo.mission.model.is_broken(first)
+        let since = first.raised_at
+        for a in stack { since = std.num.min<i64>(since, a.raised_at) }
+        // Why it stopped is what tells one from the next. What to do about it is said with the
+        // button that does it.
+        let why = first.why ?? ""
+        let said = if stopped && !why.trim().is_empty() { zlo.mission.words.brief(zlo.mission.words.told(why).0) } else { zlo.mission.queue.headline(s, stack) }
+        let thing = Thing {
+            profile_id: first.profile_id.clone(), profile: zlo.mission.profile_name(s, first.profile_id) ?? "", project_id: first.root_thread_id.clone()
+            id: if s.mission.store.task(first.thread_id) is .Some(_) { .Task(first.thread_id.clone()) } else { .Project(first.root_thread_id.clone()) }
+            title: (first.task_title ?? first.project_title).clone(), said: .Some(said), since: .Some(since), ask: .Some(first.source_ref.clone())
+        }
+        if stopped { broken.push(move thing) } else { asks.push(move thing) }
+    }
+    let news: Vec<Thing> = []
+    let busy: Vec<Thing> = []
+    for f in map.profiles {
+        for p in f.projects {
+            // A finished project speaks for its tasks.
+            let finished = p.state is .Known(.CompleteUnread)
+            let itself: zlo.mission.model.NodeId = .Project(p.project_id.clone())
+            if finished {
+                let said: Option<str> = if p.outcome is .Some(x) { .Some(zlo.mission.words.brief(x)) } else { .None }
+                news.push(Thing { profile_id: f.profile_id.clone(), profile: f.display_name.clone(), project_id: p.project_id.clone(), id: itself.clone(), title: p.title.clone(), said, since: .Some(p.last_activity_at), made: zlo.mission.made.of(s, itself), changed: zlo.mission.changes.by_node(s, itself) })
+            }
+            let working = p.tasks.any({ t => t.state is .Known(.Working) })
+            // One that waits on the person is said there, not here too.
+            if !working && !has(asks, itself) && !has(broken, itself) && (p.working_since is .Some(_) || p.state is .Known(.Planning)) {
+                busy.push(Thing { profile_id: f.profile_id.clone(), profile: f.display_name.clone(), project_id: p.project_id.clone(), id: itself.clone(), title: p.title.clone(), said: zlo.mission.words.project_line(map, p, .Working, now), since: p.working_since })
+            }
+            for t in p.tasks {
+                let id: zlo.mission.model.NodeId = .Task(t.thread_id.clone())
+                let one = Thing { profile_id: f.profile_id.clone(), profile: f.display_name.clone(), project_id: p.project_id.clone(), id: id.clone(), title: t.title.clone(), since: if t.state is .Known(.Working) { t.working_since } else { .Some(t.last_activity_at) } }
+                match t.state.known() {
+                    .Some(.NeedsYou) => if !has(asks, id) { asks.push(move one) }
+                    .Some(.NewResult) => if !finished { one.said = zlo.mission.words.task_line(map, t, now); one.made = zlo.mission.made.of(s, id); one.changed = zlo.mission.changes.by_node(s, id); news.push(move one) }
+                    .Some(.Working) => if !has(asks, id) && !has(broken, id) { one.said = zlo.mission.words.task_line(map, t, now); busy.push(move one) }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // What has waited longest, what is freshest to read, what has run longest.
+    asks.sort_by { a, b => (a.since ?? 0).cmp(b.since ?? 0) }
+    broken.sort_by { a, b => (b.since ?? 0).cmp(a.since ?? 0) }
+    news.sort_by { a, b => (b.since ?? 0).cmp(a.since ?? 0) }
+    busy.sort_by { a, b => (a.since ?? std.i64.MAX).cmp(b.since ?? std.i64.MAX) }
+    let out: Vec<Group> = [Group { sign: .Asks, things: move asks }, Group { sign: .Broken, things: move broken }, Group { sign: .News, things: move news }, Group { sign: .Working, things: move busy }]
+    out.retain { g => !g.things.is_empty() }
+    out
+}

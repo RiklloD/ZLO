@@ -1,0 +1,302 @@
+/// What an agent changed in the code: how many files and lines, under what is said of its
+/// result, and the change itself on the pane, one press away. The engine keeps it with the
+/// result (`GitDiffScope.Result`), so it is the same tomorrow, on whichever computer the work
+/// was done.
+namespace zlo.mission.changes
+
+/// Files named over the change; the others are met on the way down.
+priv const NAMED: u64 = 7
+/// A line longer than this is not quoted, only numbered.
+priv const QUOTED: u64 = 90
+
+/// A change, and the thread that made it.
+pub struct By { pub thread: str, pub change: zlo.client.mission.CodeChange }
+
+
+pub enum Msg {
+    Open { by: By }
+    Landed { thread: str, got: Result<Got, zlo.client.Failure> }
+    Undo { by: By }
+    Undone { thread: str, undone: bool, got: Result<str, zlo.client.Failure> }
+    Commit
+    /// The way down to a file.
+    ToFile { ix: u64 }
+    Diff { say: zlo.kit.diff.Say }
+}
+
+/// A change as it was read: its patch, and whether files of it are in no commit yet.
+pub struct Got { pub patch: str, pub cut: bool, pub loose: bool }
+
+pub enum Job {
+    Read { on: Option<zlo.client.Client>, thread: str }
+    Undo { on: Option<zlo.client.Client>, thread: str, again: bool }
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Changes(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Open { by } => open(mut s, by.thread, by.change)
+        .Landed { thread, got } => {
+            let (page, loose): (zlo.mission.reader.Page, bool) = match move got {
+                .Ok(x) => (if x.patch.trim().is_empty() { .Failed("It was not kept. The work itself has it.") } else { page_of(x.patch, x.cut) }, x.loose)
+                .Err(f) => (.Failed(f.message.clone()), false)
+            }
+            zlo.mission.reader.land_change(mut s, thread, move page, loose)
+        }
+        .Undo { by } => undo(mut s, by)
+        .Undone { thread, undone: now, got } => match move got {
+            .Ok(note) => { undone(mut s, thread, now); zlo.mission.notice(mut s, note) }
+            .Err(f) => zlo.mission.notice(mut s, zlo.mission.phrase.refusal(f))
+        }
+        .Commit => zlo.mission.sheet.tell(mut s, COMMIT)
+        .ToFile { ix } => zlo.mission.reader.with_diff(mut s) { mut d => d.show(ix) }
+        .Diff { say } => match say {
+            .Comment { row, side } => point(mut s, row, side)
+            _ => zlo.mission.reader.with_diff(mut s) { mut d => d.on(say) }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    let _ = cancel
+    match move job {
+        .Read { on: whose, thread } => {
+            // The one in use is the crew's own.
+            let .Some(on) = if whose is .Some(_) { whose } else { c } else { return }
+            let got: Result<Got, zlo.client.Failure> = try {
+                let view = zlo.client.repo_calls.thread_git_diff(on, thread, .Result, .None)?
+                // Not knowing how it is now offers nothing.
+                let now: Vec<str> = try { [x.path.clone() for x in zlo.client.repo_calls.thread_git_status(on, thread)?.changes] } catch { zlo.client.Failure { .. } => [] }
+                .Ok(Got { loose: is_loose(view.patch, now), patch: view.patch.clone(), cut: view.truncated })
+            } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Landed { thread, got }))
+        }
+        .Undo { on: whose, thread, again } => {
+            let .Some(on) = if whose is .Some(_) { whose } else { c } else { return }
+            let got: Result<str, zlo.client.Failure> = try { .Ok(zlo.client.repo_calls.thread_git_change(on, thread, .UndoResult { again })?.note ?? "") } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Undone { thread, undone: !again, got }))
+        }
+    }
+}
+
+/// What `thread`'s last result changed, or a project's newest.
+pub fn of(s: zlo.State, thread: str) -> Option<zlo.client.mission.CodeChange> {
+    let id: zlo.mission.model.NodeId = if s.mission.store.task(thread) is .Some(_) { .Task(thread.clone()) } else if s.mission.store.project_of(thread) is .Some(p) { .Project(p.project_id.clone()) } else { return .None }
+    if by_node(s, id) is .Some(by) { .Some(by.change) } else { .None }
+}
+
+/// What `id`'s result changed, and the thread that did it.
+pub fn by_node(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<By> {
+    match id {
+        .Task(t) => {
+            let .Some(task) = s.mission.store.task(t) else { return .None }
+            if task.changed is .Some(change) { .Some(By { thread: task.thread_id.clone(), change }) } else { .None }
+        }
+        .Project(p) => { let .Some(project) = s.mission.store.project(p) else { return .None }; in_project(project) }
+        _ => .None
+    }
+}
+
+/// A project's own, else that of the newest of its tasks that has any.
+priv fn in_project(p: zlo.client.mission.MapProject) -> Option<By> {
+    if p.changed is .Some(change) { return .Some(By { thread: p.lead_thread_id.clone(), change }) }
+    let best: Option<By> = .None
+    let at: i64 = std.i64.MIN
+    for t in p.tasks { if t.changed is .Some(change) { if t.last_activity_at >= at { at = t.last_activity_at; best = .Some(By { thread: t.thread_id.clone(), change }) } } }
+    best
+}
+
+/// 1204 as "1,204".
+fn thousands(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// "+120 −40"; nothing for files that hold no lines, such as pictures.
+fn lines(added: u64, removed: u64) -> str {
+    if added == 0 && removed == 0 { "" } else if removed == 0 { "+${thousands(added)}" } else if added == 0 { "\u{2212}${thousands(removed)}" }
+    else { "+${thousands(added)} \u{2212}${thousands(removed)}" }
+}
+
+/// "6 files changed", and "+120 −40", or that it was undone since.
+fn said(c: zlo.client.mission.CodeChange) -> (str, str) {
+    let files = if c.files == 1 { "1 file changed" } else { "${thousands(c.files.to_u64())} files changed" }
+    (files, if c.undone { "undone" } else { lines(c.added.to_u64(), c.removed.to_u64()) })
+}
+
+pub fn words(by: Option<By>) -> (str, str) { if by is .Some(b) { said(b.change) } else { ("", "") } }
+
+/// The change among what a result hands over: a press reads it.
+pub fn slip(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, by: By, on: ui.Color, most: f32) {
+    let (files, since) = said(by.change)
+    zlo.mission.made.slip(s, mut v, "$key-changed", zlo.kit.glyphs.FILE_DIFF, "See the change: $files, $since", files, since, on, most, msg(.Open { by: by.clone() }))
+}
+
+/// Read what a thread changed. Who reads it has taken the result in, as who opens a document
+/// of it has.
+pub fn open(mut s: zlo.State, thread: str, change: zlo.client.mission.CodeChange) {
+    zlo.mission.made.taken_in(mut s, thread)
+    let who = zlo.mission.live.runs_on(s, thread)
+    if zlo.mission.made.away(s, thread) is .Some(there) { zlo.mission.notice(mut s, "The change is on $there, which is away."); return }
+    zlo.mission.reader.show(mut s, thread, .Change(change))
+    let .Some(at) = zlo.mission.peers.at(s, who) else { return }
+    s.run("mission-read", .Mission(.Changes(.Read { on: at.client, thread: thread.clone() })))
+}
+
+/// Whether a file `patch` touched is not committed as it is now.
+fn is_loose(patch: str, now: [str]) -> bool {
+    for f in zlo.kit.diff.parse(patch) { for path in now { if f.path() == path { return true } } }
+    false
+}
+
+/// What the agent is told when the person likes what they read.
+priv const COMMIT: str = "Commit what you just changed, and only that, with a message that says what it does and why."
+
+/// Take back what a thread changed, or put it back: where the work is, all of it or nothing.
+/// The page says how it is now.
+priv fn undo(mut s: zlo.State, by: By) {
+    let again = by.change.undone
+    if s.fixture { undone(mut s, by.thread, !again); return }
+    let .Some(at) = zlo.mission.peers.at(s, zlo.mission.live.runs_on(s, by.thread)) else { return }
+    s.run("", .Mission(.Changes(.Undo { on: at.client, thread: by.thread.clone(), again })))
+}
+
+priv fn say(mut c: Option<zlo.client.mission.CodeChange>, undone: bool) { if c is .Some(x) { c = .Some(zlo.client.mission.CodeChange { undone, ..x }) } }
+
+/// Every place that tells of `thread`'s change says whether it was undone.
+pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
+    for f in mut s.mission.store.map.profiles {
+        for p in mut f.projects {
+            if p.lead_thread_id == thread { say(mut p.changed, undone) }
+            for t in mut p.tasks { if t.thread_id == thread { say(mut t.changed, undone) } }
+        }
+        for p in mut f.parked_projects { if p.lead_thread_id == thread { say(mut p.changed, undone) } }
+    }
+    zlo.mission.ledger.undone(mut s, thread, undone)
+    zlo.mission.reader.undone(mut s, thread, undone)
+}
+
+/// A patch as it is read.
+pub fn page_of(patch: str, cut: bool) -> zlo.mission.reader.Page {
+    .Change { diff: zlo.kit.diff.Viewer.new(zlo.kit.diff.parse(patch)), cut }
+}
+
+/// Where `range` is, as the words about it begin. Its own words are among them: the next
+/// change moves the numbers.
+fn place(d: zlo.kit.diff.Viewer, range: zlo.kit.diff.Range) -> Option<str> {
+    if range.file >= d.files.len() { return .None }
+    let path = d.files[range.file].path()
+    let (first, last) = if range.start.line <= range.end.line { (range.start, range.end) } else { (range.end, range.start) }
+    let which = if first.line == last.line { "line ${first.line}" } else { "lines ${first.line} to ${last.line}" }
+    let gone = if last.side is .Old { ", which you took out" } else { "" }
+    let code = d.text_at(range.file, first).trim()
+    let quoted = if code.is_empty() || code.contains("`") || zlo.client.words.char_count(code) > QUOTED { "" } else { " (`$code`)" }
+    .Some("In `$path`, $which$gone$quoted: ")
+}
+
+/// The person points at a line, or the picked ones: their words about it go on from where it is.
+priv fn point(mut s: zlo.State, row: u64, side: zlo.kit.diff.Side) {
+    let words = ""
+    if s.mission.reader.open is .Some(r) && r.page is .Change { diff, .. } && diff.lines_at(row, side) is .Some(range) { words = place(diff, range) ?? "" }
+    if words.is_empty() { return }
+    let written = !s.mission.sheet.reply.text.trim().is_empty()
+    zlo.mission.sheet.caret_to_end(mut s)
+    let _ = zlo.mission.sheet.write(mut s, if written { "\n$words" } else { words })
+}
+
+/// What stands where a document has its name.
+pub fn title(c: zlo.client.mission.CodeChange) -> str {
+    let (files, since) = said(c)
+    "$files${if c.undone { ", " } else { "  " }}$since".trim_end()
+}
+
+/// What to know before reading it.
+priv fn notes(c: zlo.client.mission.CodeChange, cut: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.undone { out.push("You took this back. The files are as they were before it.") }
+    if c.mixed { out.push("Another agent worked in this folder at the same time. Some of this may be its work.") }
+    if cut { out.push("It is long: only the start of it is shown.") }
+    out
+}
+
+/// The change, from what it touched to every line of it, `w` wide on `on`.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.mission.CodeChange, d: zlo.kit.diff.Viewer, cut: bool, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let inset = zlo.mission.pane.GUTTER
+    let told = notes(c, cut)
+    v.col("mc-change", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !told.is_empty() || d.files.len() > 1 {
+            v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: inset, top: 4.0, right: inset, bottom: 10.0 } }) { mut v =>
+                for i in 0..told.len() { v.col_at("n", i, ui.Box { h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", told[i], zlo.mission.optics.line(p).tint(p.muted), w - 2.0 * inset) } }
+                if d.files.len() > 1 { files(s, mut v, d, w, on) }
+            }
+        }
+        // What is no more is read as such.
+        v.col("body", ui.Box { style: v.style(ui.Style { opacity: if c.undone { 0.5 } else { 1.0 } }), w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.named(mut v, DIFF)
+            let look = zlo.kit.Look { p: zlo.kit.Palette { bg: on, ..p }, ..s.l }
+            // Ink, not the kit's blue: a colour in the garden means something.
+            let pick = zlo.kit.diff.Pick { line: zlo.kit.tint(on, p.text, 0.09), gutter: zlo.kit.tint(on, p.text, 0.14), ink: p.text, paper: p.bg }
+            zlo.kit.diff.view(mut v, look, "mc-change-diff", d, w, pick, { say => msg(.Diff { say }) })
+        }
+    }
+}
+
+/// The files it touched, each a way down to it.
+priv fn files(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.kit.diff.Viewer, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let t = zlo.mission.optics.line(p)
+    let n = d.files.len()
+    let shown = if n > NAMED + 1 { NAMED } else { n }
+    let pad = zlo.mission.pane.WORD_PAD
+    let room = w - 2.0 * zlo.mission.pane.GUTTER
+    v.col("mc-change-files", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+        for i in 0..shown {
+            let path = d.files[i].path()
+            let at = path.rfind("/") ?? std.u64.MAX
+            let (folder, name) = if at == std.u64.MAX { ("", path.clone()) } else { (path[0..at + 1].clone(), path[at + 1..].clone()) }
+            let count = lines(d.files[i].count(.Added), d.files[i].count(.Removed))
+            zlo.kit.row(mut v, s.l, "mc-change-file-$i", zlo.kit.Row { label: "Go to $path", h: 26.0, pad: 0.0, gap: 12.0, on: .Some(on) }, msg(.ToFile { ix: i })) { mut v =>
+                let nw = std.f32.ceil(v.measure_text(name, s.l.font(t))) + 1.0
+                let cw = std.f32.ceil(v.measure_text(count, s.l.font(t))) + 1.0
+                let fw = std.num.min<f32>(std.f32.ceil(v.measure_text(folder, s.l.font(t))) + 1.0, std.num.max<f32>(room - nw - cw - 24.0, 0.0))
+                v.row("path", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    if fw > 1.0 { v.row("f", ui.Box { w: .Fixed { pt: fw }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", folder, t.tint(p.muted)) } }
+                    zlo.kit.line(mut v, s.l, "n", name, t)
+                }
+                zlo.kit.line(mut v, s.l, "c", count, t.tint(p.muted))
+            }
+        }
+        if n > shown { v.row("more", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", "and ${n - shown} more below", t.tint(p.faint)) } }
+    }
+    let _ = pad
+}
+
+/// What can be done about the change that is read: have the agent commit it where it did not,
+/// and take it back. Of a long one only the start was kept: nothing to take back.
+pub fn acts(s: zlo.State, r: zlo.mission.reader.Reading, c: zlo.client.mission.CodeChange) -> Vec<zlo.mission.pane.Word> {
+    let .Change { cut, .. } = r.page else { return [] }
+    let out: Vec<zlo.mission.pane.Word> = []
+    if r.loose && !c.undone && zlo.mission.sheet.hears(s) { out.push(zlo.mission.pane.Word { key: "mc-change-commit", label: "Commit it", send: msg(.Commit) }) }
+    if !cut { out.push(zlo.mission.pane.Word { key: "mc-change-undo", label: if c.undone { "Put it back" } else { "Undo this change" }, send: msg(.Undo { by: By { thread: r.thread.clone(), change: c } }) }) }
+    out
+}
+
+/// After a turn: the diff that is read learns its rows' heights. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let open = if s.mission.reader.open is .Some(r) { r.page is .Change { .. } } else { false }
+    if !open { return false }
+    let .Some(at) = zlo.kit.find_described(scene, DIFF) else { return false }
+    let changed = false
+    zlo.mission.reader.with_diff(mut s) { mut d => changed = d.feed.measure(scene, at.child("mc-change-diff").child("body").child("rows")) }
+    changed
+}
+
+/// How the diff is found on screen.
+priv const DIFF: str = "mission:change"

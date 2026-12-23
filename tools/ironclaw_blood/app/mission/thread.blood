@@ -1,0 +1,39 @@
+/// Everything Mission Control reads from a conversation this computer holds, and tells it: the
+/// transcript is `zlo.chat`'s and the composer `zlo.compose`'s, and only this file knows how to
+/// reach them.
+namespace zlo.mission.thread
+
+/// Whether the conversation of `thread` is open here.
+pub fn held(s: zlo.State, thread: str) -> bool { zlo.chat.find(s, thread) is .Some(_) }
+
+/// Opens it and follows it, with a composer of its own.
+pub fn open(mut s: zlo.State, thread: str) {
+    zlo.chat.open(mut s, thread)
+    // The oldest conversations make room; what was being written in them stays as their drafts.
+    for b in [x.thread.clone() for x in s.compose.boxes] { if !held(s, b) { zlo.compose.close(mut s, b) } }
+    zlo.compose.open(mut s, thread)
+}
+
+/// What it says, as far as it is here.
+pub fn rows(s: zlo.State, thread: str) -> Option<view Vec<zlo.client.transcript.Row>> from { s } {
+    if zlo.chat.find(s, thread) is .Some(i) { .Some(s.chat.talks[i].list.rows) } else { .None }
+}
+
+/// The run at work in it.
+pub fn running(s: zlo.State, thread: str) -> Option<str> { zlo.compose.running(s, thread) }
+
+/// What went wrong in it last, in plain words; empty when nothing did.
+pub fn trouble(s: zlo.State, thread: str) -> str {
+    let said = if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].error.clone() } else { "" }
+    if said.is_empty() { if zlo.chat.find(s, thread) is .Some(i) { said = s.chat.talks[i].error.clone() } }
+    if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
+}
+
+/// The conversations followed live here, on the computer in use.
+pub fn open_here(s: zlo.State) -> Vec<str> { [c.thread_id.clone() for c in s.chat.talks if c.lane is .Some(_)] }
+
+/// Where files another computer made are put on this one.
+pub fn downloads(s: zlo.State) -> str { s.chat.downloads.clone() }
+
+/// Whether the engine in use runs on this computer: what it wrote lies on this disk.
+pub fn engine_is_here(s: zlo.State) -> bool { s.link.computer == zlo.client.environments.THIS_MAC }

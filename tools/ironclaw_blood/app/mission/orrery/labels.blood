@@ -1,0 +1,113 @@
+/// Which names are read: the ones that matter most first, each where there is room for it.
+namespace zlo.mission.orrery
+
+/// From this place on a planet's name is the shorter one, in the same places.
+pub const SHORTER: u64 = 9
+/// What it costs to write on the edge of a planet that stands farther off.
+const EDGE: f32 = 3.0
+/// What it costs to cut a name shorter: more than most of what it could lie on.
+const CUT: f32 = 24.0
+/// What each place costs by itself, in the order they are given.
+const HABIT: [f32; 9] = [0.0, 0.4, 0.8, 0.6, 1.2, 1.0, 1.0, 1.4, 1.4]
+/// How much better another place has to be before a name that is read moves.
+const WORTH_MOVING: f32 = 2.5
+/// How much of a planet is its face, as a share of its radius: of one the person stands in front of, all but
+/// its very edge.
+const FACE: f32 = 0.6
+const FACE_UP_CLOSE: f32 = 0.95
+const UP_CLOSE: f32 = 80.0
+
+fn overlaps(a: Place, b: Place) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
+
+/// What a place costs if that is less than `most`, or none, as where there is no room at all.
+fn Set.cost(set: Set, n: Named, spot: u64, rect: Place, most: f32, left: f32, top: f32, right: f32) -> Option<f32> {
+    if rect.x1 > right + 30.0 || rect.x0 < left - 30.0 || rect.y0 < top { return .None }
+    for t in set.taken { if overlaps(t, rect) { return .None } }
+    let sum = HABIT[spot % SHORTER] + (if spot < SHORTER { 0.0 } else { CUT })
+    for s in set.shades {
+        if sum >= most { return .None }
+        let off = rect.off(s.at)
+        if off >= s.r { continue }
+        if s.cost is .Some(c) { sum += c; continue }
+        // The edge of what stands farther off may be written on, its face not: that would hide a planet
+        // behind a word.
+        let nearer = s.depth < n.depth - 4.0
+        let face = s.r * (if s.r > UP_CLOSE { FACE_UP_CLOSE } else { FACE })
+        // One that is pointed at is read all the same.
+        if !n.pointed && (nearer || off < face) { return .None }
+        sum += EDGE
+    }
+    if sum < most { .Some(sum) } else { .None }
+}
+
+fn Rig.tag_of(r: Rig, w: Whose) -> Tag {
+    match w { .Globe(i) => r.globes[i].tag, .Moon(j) => r.moons[j].tag, .Crumb { moon, at } => r.moons[moon].pebbles[at].tag }
+}
+fn Rig.put_tag(mut r: Rig, w: Whose, t: Tag) {
+    match w { .Globe(i) => r.globes[i].tag = t, .Moon(j) => r.moons[j].tag = t, .Crumb { moon, at } => r.moons[moon].pebbles[at].tag = t }
+}
+
+/// Steps one name's fading and leaves what nothing wore. True while it moves.
+fn Tag.finish(mut t: Tag, dt: f32, snap: bool) -> bool {
+    if snap { t.fade.snap() }
+    let moving = t.fade.step(dt, 0.22, 0.01)
+    t.ink = t.fade.x
+    if !t.worn { t.no_disc() }
+    t.met = true
+    moving
+}
+
+/// Gives the names their room, the ones that matter most first: one that would lie on another, on something
+/// nearer, across a planet's face or off the stage waits unseen. True while one fades.
+fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
+    set.names.sort_by { a, b => a.rank.cmp(b.rank) }
+    set.taken.clear()
+    for i in 0..r.globes.len() { r.globes[i].tag.fade.to = 0.0; r.globes[i].tag.worn = false }
+    for j in 0..r.moons.len() {
+        r.moons[j].tag.fade.to = 0.0
+        r.moons[j].tag.worn = false
+        for i in 0..r.moons[j].pebbles.len() { r.moons[j].pebbles[i].tag.fade.to = 0.0; r.moons[j].pebbles[i].tag.worn = false }
+    }
+    let (left, top, right) = (r.stage[0].to, r.stage[1].to - 8.0, look.w - r.stage[2].to)
+    let resting = r.yaw.x == r.yaw.to && r.depth.x == r.depth.to
+    for ix in 0..set.names.len() {
+        let n = set.names[ix]
+        let tag = r.tag_of(n.whose)
+        tag.worn = true
+        tag.words = [n.rect.x0, n.rect.y0, n.rect.x1, n.rect.y1]
+        // A name nobody is to read needs no place looked for.
+        if n.want <= 0.0 { r.put_tag(n.whose, tag); continue }
+        let read = !snap && tag.fade.x >= 0.02
+        let here = set.cost(n, tag.spot, n.rect, std.f32.INFINITY, left, top, right)
+        // The cheapest place there is, an earlier one over a later.
+        let most = if here is .Some(c) { c - (if read { WORTH_MOVING } else { 0.0 }) } else { std.f32.INFINITY }
+        let best: Option<u64> = .None
+        if n.moves {
+            for spot in 0..2 * SHORTER {
+                let rect = if spot < SHORTER { n.whole[spot] } else { n.short[spot - SHORTER] }
+                if set.cost(n, spot, rect, most, left, top, right) is .Some(less) { most = less; best = .Some(spot) }
+            }
+        }
+        let rect = n.rect
+        // It moves unseen, and for a merely better place only once the garden rests.
+        let moves = snap || here is .None || resting
+        if best is .Some(spot) && moves {
+            if snap || tag.fade.x < 0.02 {
+                rect = if spot < SHORTER { n.whole[spot] } else { n.short[spot - SHORTER] }
+                tag.spot = spot
+                tag.fade.to = n.want
+                tag.name = [(rect.x0 + rect.x1 - NAME_W) / 2.0, rect.y0]
+                tag.words = [rect.x0, rect.y0, rect.x1, rect.y1]
+            }
+        } else if here is .Some(_) { tag.fade.to = n.want }
+        if tag.fade.to > 0.05 { set.taken.push(rect) }
+        r.put_tag(n.whose, tag)
+    }
+    let moving = false
+    for i in 0..r.globes.len() { if r.globes[i].tag.finish(dt, snap) { moving = true } }
+    for j in 0..r.moons.len() {
+        if r.moons[j].tag.finish(dt, snap) { moving = true }
+        for i in 0..r.moons[j].pebbles.len() { if r.moons[j].pebbles[i].tag.finish(dt, snap) { moving = true } }
+    }
+    moving
+}

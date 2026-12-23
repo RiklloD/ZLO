@@ -1,0 +1,139 @@
+/// The writing line: the person's own words, as large as Nova's, always in the same place at the
+/// foot of the page. It is the same field whether the garden is behind it or the conversation is
+/// above it. Alone it is centred under the garden; under a conversation it keeps the column's
+/// left edge. What it holds and where it goes is `bar`'s.
+namespace zlo.mission.listen
+
+/// Past this many lines the field scrolls inside itself, and the same in a window too low to
+/// give it that much.
+priv const LINES: u64 = 5
+priv const LINES_LOW: u64 = 3
+priv const KEYS_H: f32 = 28.0
+priv const TO_H: f32 = 22.0
+
+/// The key that sends, as it is written on the keyboard.
+fn enter() -> str { if std.os.target() is .MacOs { "return" } else { "enter" } }
+
+
+priv fn msg(move m: zlo.mission.bar.Msg) -> zlo.Msg { .Mission(.Bar(move m)) }
+
+/// How the words are set: their size, how many lines the field stands tall, and at most how many.
+struct Setting { pt: f32, lines: u64, most: u64 }
+
+/// The type steps down as the words grow: each size holds so many lines before the next one
+/// takes over. Measured, for the garden makes room by it.
+fn setting(s: zlo.State, width: f32) -> Setting {
+    let p = s.l.p
+    let words = s.mission.bar.input.text
+    let most = if s.mission.size.h < zlo.mission.nova.LOW { LINES_LOW } else { LINES }
+    let steps: [(f32, u64); 2] = [(zlo.mission.optics.title(p).pt, 2), (zlo.mission.optics.lead(p).pt, 4)]
+    for x in steps {
+        let n = zlo.mission.measure.lines(words, s.l.rem(x.0), width)
+        if n <= x.1 { return Setting { pt: x.0, lines: std.num.clamp<u64>(n, 1, most), most } }
+    }
+    let pt = zlo.mission.optics.reading(p).pt
+    Setting { pt, lines: std.num.clamp<u64>(zlo.mission.measure.lines(words, s.l.rem(pt), width), 1, most), most }
+}
+
+priv fn line_h(pt: f32) -> f32 { std.f32.round(pt * 1.45) }
+
+/// Whether the line says who it is for: always, except where it goes without saying (in the
+/// conversation, and under a question).
+priv fn says_to(s: zlo.State, to: zlo.mission.bar.Address) -> bool { match to { .Nova => !zlo.mission.talk.showing(s), .Answer { .. } => false, _ => true } }
+
+/// How tall the writing line and what belongs to it stand.
+pub fn height(s: zlo.State, width: f32) -> f32 {
+    let set = setting(s, width)
+    set.lines.to_f32() * s.l.rem(line_h(set.pt)) + KEYS_H + if says_to(s, zlo.mission.bar.address(s)) { TO_H } else { 0.0 }
+}
+
+fn hint(to: zlo.mission.bar.Address) -> str {
+    match to { .Nova => "Ask for anything", .Profile { .. } => "What should it get done?", .Task { .. } => "Say what to change", .Answer { .. } => "Your answer" }
+}
+
+/// What the field is found by on screen, to give it the keys.
+pub const FIELD: str = "mission:line"
+
+/// One part of who and where the words are for: "To ZLO", "on fedora". Pressed, it offers the
+/// others.
+priv fn part(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, before: str, name: str, spoken: str, help: str, move send: zlo.Msg) {
+    let p = s.l.p
+    let quiet = zlo.mission.optics.line(p).tint(p.faint)
+    let t = zlo.mission.optics.word(p).tint(p.muted).lit(p.text)
+    let bw = std.f32.ceil(v.measure_text(before, s.l.font(quiet))) + 1.0
+    let nw = std.num.min<f32>(std.f32.ceil(v.measure_text(name, s.l.font(t))) + 1.0, 320.0)
+    v.stack(key, ui.Box.fixed(bw + 4.0 + nw, TO_H)) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("hit", spoken, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
+        zlo.kit.tip(mut v, help)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, s.l, "b", before, quiet)
+            zlo.kit.line_fill(mut v, s.l, "n", name, t)
+        }
+        v.decorative()
+    }
+}
+
+priv fn to_line(s: zlo.State, mut v: ui.View<zlo.Msg>, to: zlo.mission.bar.Address) {
+    let name = to.label()
+    if name.starts_with("@") { name = name[1..].clone() }
+    v.row("mc-bar-for", ui.Box { w: .Hug, h: .Fixed { pt: TO_H }, gap: 5.0, align: .Center }) { mut v =>
+        part(s, mut v, "mc-bar-to", "To", name, "To $name. Choose who this is for", "Choose who this is for  @", msg(.Choose))
+        if zlo.mission.bar.place(s) is .Some(place) {
+            let help = if place.away { "${place.label} is away: it starts as soon as it is back" } else { "Choose the computer it runs on" }
+            part(s, mut v, "mc-bar-on", "on", place.label, "On ${place.label}. Choose another computer", help, msg(.ChoosePlace))
+        }
+    }
+}
+
+/// The few keys that matter now, or who the words could go to.
+priv fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let fade = v.style(ui.Style { fade_enter: !s.l.reduced })
+    let line = ui.Box { style: fade, w: .Hug, h: .Fixed { pt: KEYS_H }, align: .Center }
+    let places = zlo.mission.bar.places(s)
+    if !places.is_empty() {
+        v.row("mc-bar-places", line) { mut v =>
+            for i in 0..places.len() { zlo.mission.nova.action(s, mut v, "mc-place-$i", places[i].label, if places[i].away { "away" } else { "" }, msg(.PickPlace { who: places[i].who.clone() })) }
+        }
+        return
+    }
+    let hits = zlo.mission.bar.matches(s)
+    if !hits.is_empty() {
+        // One row of them; typing "@na" reaches the rest.
+        let room = width + 24.0 - 60.0
+        let typing = !s.mission.bar.choosing
+        v.row("mc-bar-pick", line) { mut v =>
+            for i in 0..hits.len() {
+                room -= zlo.mission.measure.width(hits[i].name, zlo.mission.optics.word(s.l.p).pt) + 24.0
+                if room > 0.0 { zlo.mission.nova.action(s, mut v, "mc-pick-${hits[i].id}", hits[i].name, if i == 0 && typing { enter() } else { "" }, msg(.Pick { profile_id: hits[i].id.clone() })) }
+            }
+        }
+        return
+    }
+    v.row("mc-bar-keys", line) { mut v =>
+        let talks = zlo.mission.talk.showing(s)
+        if !s.mission.bar.input.text.trim().is_empty() { zlo.mission.nova.action(s, mut v, "mc-bar-submit", "Send", enter(), msg(.Submit)) }
+        else if talks && zlo.mission.nova.thinking(s) { zlo.mission.nova.action(s, mut v, "mc-talk-stop", "Stop", "", .Mission(.Talk(.Stop))) }
+        zlo.mission.nova.action(s, mut v, "mc-nova-dismiss", if talks { "Close" } else { "Back" }, "esc", msg(.Dismiss))
+    }
+}
+
+/// The line, who it is for above it and its keys under it.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let p = s.l.p
+    let to = zlo.mission.bar.address(s)
+    let set = setting(s, width)
+    let column = zlo.mission.talk.showing(s) && zlo.mission.talk.has_words(s)
+    // The keys' words, not their edges, stand on the column's edge.
+    let hang = if column { zlo.mission.nova.ACTION_PAD } else { 0.0 }
+    v.col("mc-listening", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width + 2.0 * hang }, h: .Hug, align: if column { .Start } else { .Center } }) { mut v =>
+        if says_to(s, to) { to_line(s, mut v, to) }
+        v.col("mc-bar-input", ui.Box { w: .Fixed { pt: width + hang }, h: .Hug, pad: ui.Insets { left: hang } }) { mut v =>
+            zlo.kit.named(mut v, FIELD)
+            zlo.kit.editor(mut v, s.l, "field", s.mission.bar.input, zlo.kit.EditorLook {
+                label: "Message ${to.label()}", placeholder: hint(to), width, max_lines: set.most.to_u32(), pt: set.pt, line_h: line_h(set.pt), on: .Some(p.bg), ghost: .Some(p.faint), centered: !column
+            }, false, { move say => msg(.Say(move say)) })
+        }
+        keys(s, mut v, width)
+    }
+}

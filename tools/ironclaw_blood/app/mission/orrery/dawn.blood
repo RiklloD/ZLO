@@ -1,0 +1,79 @@
+/// The opening, once at launch: Nova's lantern is lit in the dark, and when there is a garden its light goes
+/// out over the sand. Each planet is there as the light gets to it. Everything is worked out from two clocks,
+/// so a slow start only leaves the lantern burning alone a little longer.
+namespace zlo.mission.orrery
+
+/// The lantern has caught before its light goes anywhere.
+pub const CAUGHT: f32 = 0.6
+/// It burns steadily, and with no garden yet nothing moves.
+const STEADY: f32 = 1.0
+/// From under the lantern to past the last planet.
+const TRAVEL: f32 = 1.6
+/// A planet the light has reached takes this long to stand there.
+const COMES: f32 = 0.6
+/// The planets of one orbit come round, not all at once.
+const ROUND: f32 = 0.3
+/// The pool under a lantern that burns alone.
+const POOL: f32 = 170.0
+/// The light starts slowly and goes faster the farther it gets.
+const EASE_OUT: f32 = 1.3
+/// A flame catching: it flares, all but goes out, and holds. When, and how strongly.
+const FLAME_AT: [f32; 7] = [0.0, 0.06, 0.13, 0.21, 0.29, 0.5, 1.0]
+const FLAME: [f32; 7] = [0.0, 0.5, 0.16, 0.66, 0.44, 0.92, 1.0]
+
+@derive(Copy)
+pub struct Dawn {
+    /// Seconds since the lantern was lit, and since its light set out.
+    lit: f32 = 0.0
+    out: Option<f32> = .None
+}
+
+/// Steps it by `dt`. Answers whether it still moves.
+pub fn Dawn.step(mut d: Dawn, dt: f32, garden: bool) -> bool {
+    d.lit += dt
+    d.out = match d.out {
+        .Some(out) => .Some(out + dt)
+        .None => if garden && d.lit >= CAUGHT { .Some(0.0) } else { .None }
+    }
+    d.out is .Some(_) || garden || d.lit < STEADY
+}
+
+/// Without the way there: the lantern burns, and a garden stands.
+pub fn Dawn.hurry(mut d: Dawn) {
+    d.lit = std.f32.max(d.lit, STEADY)
+    if d.out is .Some(_) { d.out = .Some(1_000_000.0) }
+}
+
+pub fn Dawn.over(d: Dawn) -> bool { if d.out is .Some(t) { t > TRAVEL + ROUND + COMES + 0.2 } else { false } }
+
+/// Nova has nothing to say before most of it stands.
+pub fn Dawn.hushed(d: Dawn) -> bool { if d.out is .Some(t) { t < TRAVEL * 0.8 } else { true } }
+
+/// How strongly the lantern burns.
+pub fn Dawn.power(d: Dawn) -> f32 {
+    for i in 1u64..7 { if d.lit < FLAME_AT[i] { return mix(FLAME[i - 1], FLAME[i], ease(FLAME_AT[i - 1], FLAME_AT[i], d.lit)) } }
+    1.0
+}
+
+/// How far the camera still has to come, 1 to 0.
+pub fn Dawn.off(d: Dawn) -> f32 { 1.0 - ease(0.0, TRAVEL + COMES, d.out ?? 0.0) }
+
+/// How far from under the lantern its light has got, in a garden that goes out to `garden`.
+pub fn Dawn.front(d: Dawn, garden: f32) -> f32 {
+    let pool = POOL * ease(0.0, CAUGHT, d.lit)
+    let share = std.f32.max((d.out ?? 0.0) / TRAVEL, 0.0)
+    if share <= 0.0 { return pool }
+    mix(pool, garden * 2.2, std.f32.pow(share, EASE_OUT))
+}
+
+/// How much of a planet `orbit` out is there, and its size against its own: it swells a little past it and
+/// settles.
+pub fn Dawn.came(d: Dawn, orbit: f32, bearing: f32, garden: f32) -> (f32, f32) {
+    let .Some(out) = d.out else { return (0.0, 0.0) }
+    let share = clamp((orbit - POOL) / (garden * 2.2 - POOL), 0.0, 1.0)
+    let met = (if share <= 0.0 { 0.0 } else { TRAVEL * std.f32.pow(share, 1.0 / EASE_OUT) }) + ROUND * std.f32.rem_euclid(bearing / std.f32.TAU, 1.0)
+    let t = out - met
+    if t <= 0.0 { return (0.0, 0.0) }
+    let swell = 1.0 - std.f32.exp(-7.5 * t) * (std.f32.cos(7.0 * t) + 0.7 * std.f32.sin(7.0 * t))
+    (ease(0.0, COMES * 0.6, t), swell)
+}

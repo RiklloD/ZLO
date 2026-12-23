@@ -1,0 +1,9 @@
+namespace zlo.mission.desk.tabs_tests
+
+test "a glyph is where the hand last found it, and named where there is room" {
+    // The room for a name is the longest one's: every place gets the same slots.
+    assert zlo.mission.desk.tabs.slots(276.0, 69.0) == (38.0, true)
+    assert zlo.mission.desk.tabs.slots(400.0, 69.0) == (40.0, true)
+    let (w, named) = zlo.mission.desk.tabs.slots(200.0, 69.0)
+    assert w == 40.0 && !named
+}

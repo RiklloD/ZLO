@@ -1,0 +1,14 @@
+/// The ten glazes a planet can wear (`orrery.wgsl` paints them). A profile keeps its own: the
+/// first comes from its id and is stored when it is first seen, so two profiles rarely share
+/// one, and the person changes it from the command menu.
+namespace zlo.mission.glaze
+
+/// In the order they are stored by: only ever add at the end.
+pub const NAMES: [str; 10] = ["Plain", "Banded", "Dipped", "Marble", "Strata", "Ringed", "Pocked", "Speckled", "Swirl", "Fluted"]
+
+/// The glaze `profile_id` leans to.
+pub fn preferred(profile_id: str) -> u64 {
+    let h: u32 = 0x811c9dc5
+    for i in 0..profile_id.len() { h = (h ^ profile_id.byte(i).to_u32()).wrapping_mul(0x01000193) }
+    (h % 10).to_u64()
+}

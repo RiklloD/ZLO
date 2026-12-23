@@ -85,6 +85,7 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Command(j) => zlo.command.run(move j, client, msgs, wake, cancel)
         .Welcome(j) => zlo.welcome.run(move j, client, msgs, wake, cancel)
         .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
+        .Share(j) => zlo.share.run(move j, client, msgs, wake)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {
                 std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }

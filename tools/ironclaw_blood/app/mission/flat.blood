@@ -1,0 +1,32 @@
+/// The garden where the window's host cannot run its shader (macOS and Windows for now, or a graphics driver
+/// that refuses it): the same places, flat. The rig, the names and every hand work as over the lit one.
+namespace zlo.mission.flat
+
+fn disc(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt { x: x - 0.01, y }, ui.canvas.Pt { x: x + 0.01, y }, ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND })
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let p = s.l.p
+    let rig = s.mission.rig
+    let orange = zlo.mission.optics.orange(p)
+    let crimson = zlo.mission.optics.crimson(p)
+    v.canvas_static("flat", ui.Size { w, h }) { mut c =>
+        let lamp = rig.lamp
+        if lamp.r > 0.0 {
+            // A pool of light in a few steps, and the lantern in it.
+            for i in 0u64..6 { disc(mut c, lamp.at[0], lamp.at[1] + lamp.r, lamp.r * (8.0 - i.to_f32() * 1.2), zlo.kit.rgb(0xffd9a0).with_alpha(if p.light { 0.05 } else { 0.016 })) }
+            disc(mut c, lamp.at[0], lamp.at[1], lamp.r, zlo.kit.rgb(0xffdcae))
+        }
+        for g in rig.globes { if g.tag.r > 0.0 { let (hue, much) = g.wears(); disc(mut c, g.tag.at[0], g.tag.at[1], g.tag.r / 1.08, zlo.mission.optics.tint(hue, much)) } }
+        for m in rig.moons {
+            if m.tag.r > 0.0 { disc(mut c, m.tag.at[0], m.tag.at[1], m.dot(), said(p, m.says(), orange, crimson)) }
+            for x in m.pebbles { if x.tag.r > 0.0 { disc(mut c, x.tag.at[0], x.tag.at[1], 5.0, said(p, x.says(), orange, crimson)) } }
+        }
+    }
+    v.decorative()
+}
+
+fn said(p: zlo.kit.Palette, sign: zlo.mission.sky.Sign, orange: ui.Color, crimson: ui.Color) -> ui.Color {
+    match sign { .Asks => orange, .Broken => crimson, .News => p.text, .Working => p.muted, .Still => p.faint }
+}

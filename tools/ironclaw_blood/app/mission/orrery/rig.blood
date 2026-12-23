@@ -1,0 +1,397 @@
+/// What moves the garden: one camera on one continuous flight, and every body on its own spring. `Rig.frame`
+/// steps it all, writes the scene and the places of the names and the pressable discs.
+///
+/// **Depth** is the one axis of travel. 0 is the whole garden, 1 a planet with its moons, 2 one moon with its
+/// pebbles. A scroll pulls on it directly, a press sends it, and in between it rests on whole numbers.
+///
+/// | File | Job |
+/// |---|---|
+/// | `lens` | the camera's maths, shared by the shader and the names |
+/// | `glide` | one number on a spring |
+/// | `rig` | what moves: the camera, the bodies, the places of the names; the hand's pulls and turns |
+/// | `dawn` | the opening at launch |
+/// | `flight` | one frame of it: the springs and the camera |
+/// | `cast` | what stands in the garden that frame |
+/// | `labels` | which names have room to be read |
+/// | `pack` | the bodies as numbers in a small picture, and the screen tiles |
+/// | `scene` | the shader's inputs |
+/// | `assets/shaders/orrery.wgsl` | the scene, per pixel |
+namespace zlo.mission.orrery
+
+/// The lens: long enough that a planet at the edge stays round, short enough that the far side of the garden
+/// reads as far.
+const FOCAL: f32 = 1600.0
+/// Seconds a flight takes to all but arrive.
+const FLIGHT: f32 = 0.62
+const TURN: f32 = 0.7
+const SETTLE: f32 = 0.5
+/// How far behind an opened moon its planet stands, in radians: at the least, and where the stage is too
+/// narrow for it beside the moon.
+const BEHIND: f32 = 0.8
+const BEHIND_MOST: f32 = 1.2
+/// And a thing to rise under the pointer.
+const HOLD: f32 = 0.34
+/// A pull that has rested this long lets go.
+const LET_GO: f64 = 0.12
+/// Where Nova's lantern stands, and its radius.
+pub const LAMP_Y: f32 = 118.0
+pub const LAMP_R: f32 = 43.0
+/// The ring in the floor under her that every inlay starts from, as the shader draws it.
+const START_RING: f32 = 58.0
+/// The most the camera tips over the garden, and the least.
+const TILT_LEAST: f32 = 0.34
+const TILT_MOST: f32 = 1.05
+/// How a planet stands against the line to Nova once entered: the lantern hangs behind it, over its shoulder.
+const SHOULDER: f32 = -0.5
+/// The box a name is written in.
+pub const NAME_W: f32 = 230.0
+/// What a planet's name is cut to where there is no room for more.
+const SHORT_W: f32 = 96.0
+/// The most a pebble's name takes: more would run off a narrow stage.
+pub const PEBBLE_W: f32 = 176.0
+
+/// What the frame is told about the page.
+pub struct Look {
+    pub w: f32
+    pub h: f32
+    /// What the panels and Nova's words leave: left, top, right, bottom.
+    pub stage: [f32; 4]
+    pub focus: Option<str> = .None
+    pub selected: Option<zlo.mission.model.NodeId> = .None
+    pub hover: Option<zlo.mission.model.NodeId> = .None
+    /// By a planet's place in the sky: the section the garden is narrowed to hides it. Shorter: hides none.
+    pub hidden: Vec<bool> = []
+    /// A project being settled: it is drawn into its planet.
+    pub leaving: Option<str> = .None
+    /// Whom Nova attends to, and whether it is thinking.
+    pub attends: Option<str> = .None
+    pub thinking: bool = false
+    /// What is at work may move by itself.
+    pub ambient: bool = false
+    pub light: bool = false
+    /// The room's floor, in linear light.
+    pub ground: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+fn Look.hides(k: Look, planet: u64) -> bool { planet < k.hidden.len() && k.hidden[planet] }
+
+/// Where a name and a disc that takes a press are this frame.
+@derive(Copy)
+pub struct Tag {
+    /// The top left corner of the name's box, `NAME_W` wide at its own size, and how much larger it is.
+    pub name: [f32; 2] = [0.0, 0.0]
+    pub k: f32 = 1.0
+    /// How much of the name is seen.
+    pub ink: f32 = 0.0
+    /// What the words take of the page: left, top, right, bottom.
+    pub words: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// The disc's middle and radius; no radius where nothing takes a press.
+    pub at: [f32; 2] = [0.0, 0.0]
+    pub r: f32 = 0.0
+    /// Whether a moon's name is on its left.
+    pub left: bool = false
+    /// How wide the name may be before it leaves the stage.
+    pub room: f32 = 230.0
+    /// Where a planet's name is: 0 under it, 1 over it, 3 under the moons that go close round it, the others
+    /// beside it; from `SHORTER` on the same, cut shorter.
+    pub spot: u64 = 0
+    fade: Glide = Glide {}
+    met: bool = false
+    /// How wide a planet's name may be where it is whole.
+    wide: f32 = 230.0
+    /// Something wore it this frame.
+    worn: bool = false
+}
+
+fn Tag.place(mut t: Tag, at: [f32; 2], r: f32) { t.at = at; t.r = std.f32.max(r, 1.2) }
+/// What is not to be seen takes no press either.
+fn Tag.no_disc(mut t: Tag) { t.r = 0.0 }
+
+/// What a planet wears: its hue, how much of it, and how many letters wide the words under it are.
+@derive(Copy)
+pub struct Worn { pub hue: f32, pub much: f32, pub said: u64 }
+
+/// All of it, by the planet it belongs to.
+struct Dress { id: str, hue: f32 = 0.0, much: f32 = 0.0, dial: u64 = 0, letters: u64 = 8, said: u64 = 0, sign: zlo.mission.sky.Sign = .Still, crowd: u64 = 0 }
+
+pub struct Globe {
+    pub id: str
+    pub tag: Tag = Tag {}
+    /// It is on the map; what is not leaves.
+    here: bool = true
+    hue: f32 = 0.0
+    much: f32 = 0.0
+    dial: u64 = 0
+    letters: u64 = 8
+    said: u64 = 0
+    sign: zlo.mission.sky.Sign = .Still
+    /// How many moons it has.
+    crowd: u64 = 0
+    seed: u8 = 0
+    /// Its two colours, and for which scheme they were worked out.
+    dyed: Option<bool> = .None
+    tint: [f32; 3] = [0.0, 0.0, 0.0]
+    second: [f32; 3] = [0.0, 0.0, 0.0]
+    angle: Glide
+    orbit: Glide
+    r: Glide
+    show: Glide = Glide {}
+    /// How far it keeps its place: 0 once it has made way for the entered planet.
+    stays: Glide = Glide { x: 1.0, v: 0.0, to: 1.0 }
+    /// How much of it this frame draws.
+    seen: f32 = 0.0
+    /// How far its moons have come out: 1 once it is entered.
+    open: Glide = Glide {}
+    /// The swell of something landing on it.
+    hit: Glide = Glide {}
+    /// The pointer is on it: it rises off the sand.
+    held: Glide = Glide {}
+}
+
+pub struct Satellite {
+    pub id: str
+    pub tag: Tag = Tag {}
+    /// Its planet, and that one's place among the globes (`NOWHERE` while there is none).
+    pub home_id: str
+    home: u64
+    angle: Glide
+    ring: Glide
+    show: Glide = Glide {}
+    lit: Glide = Glide {}
+    chosen: Glide = Glide {}
+    held: Glide = Glide {}
+    sign: zlo.mission.sky.Sign
+    parked: bool
+    /// On a computer that is away: a pale one, that says nothing new.
+    away: bool
+    letters: u64
+    pub pebbles: Vec<Crumb> = []
+}
+
+/// A task beside its moon.
+pub struct Crumb { pub id: str, pub tag: Tag = Tag {}, sign: zlo.mission.sky.Sign, angle: f32 }
+
+const NOWHERE: u64 = 18446744073709551615
+
+/// A light between Nova and a planet: the words just sent on their way there, or a report on its way back.
+struct Spark { planet: str, back: bool, t: f32 }
+
+/// A line between two bodies, limb to limb.
+@derive(Copy)
+pub struct Link { pub a: [f32; 2], pub b: [f32; 2], pub ink: f32, pub sign: zlo.mission.sky.Sign }
+
+pub struct Rig {
+    pub scene: Scene = Scene {}
+    clock: Option<f64> = .None
+    /// The last frame left something in motion.
+    moves: bool = false
+    /// The next frame lands everything: the first one, a resize, a still.
+    snap: bool = true
+    /// The opening, while it plays.
+    dawn: Option<Dawn> = .None
+    yaw: Glide = Glide {}
+    /// The hand has just left it: seconds since, until it has settled.
+    loose: Option<f32> = .None
+    tilt: Glide = Glide {}
+    sway: [Glide; 2] = [Glide {}, Glide {}]
+    depth: Glide = Glide {}
+    pulled: Option<f64> = .None
+    /// The level the pull began at.
+    pulled_from: f32 = 0.0
+    stage: [Glide; 4] = [Glide {}, Glide {}, Glide {}, Glide {}]
+    /// The planet depth 1 stands at, and where the camera has it.
+    entered: Option<str> = .None
+    /// The next frame takes that planet's place as it is, with no flight.
+    meet_anchor: bool = true
+    anchor: [Glide; 4] = [Glide {}, Glide {}, Glide {}, Glide {}]
+    heading: Glide = Glide {}
+    /// The entered planet's ring, turned by hand.
+    ring: Glide = Glide {}
+    chosen: Option<str> = .None
+    /// How near the camera stands to a planet, and how far it tips over it.
+    close: [Glide; 2] = [Glide { x: 2.0, v: 0.0, to: 2.0 }, Glide { x: 0.47, v: 0.0, to: 0.47 }]
+    aim: [Glide; 3] = [Glide {}, Glide {}, Glide {}]
+    /// How far the camera circles an opened moon, so its planet stands aside.
+    swing: Glide = Glide {}
+    meet_aim: bool = true
+    dresses: Vec<Dress> = []
+    pub globes: Vec<Globe> = []
+    pub moons: Vec<Satellite> = []
+    /// Where each planet of the sky, and each of its moons in turn, stands in the two above.
+    globe_of: Vec<u64> = []
+    moon_of: Vec<u64> = []
+    pub lamp: Tag = Tag {}
+    pub links: Vec<Link> = []
+    flare: Glide = Glide {}
+    sparks: Vec<Spark> = []
+    drift: f32 = 0.0
+    ripple: Glide = Glide {}
+    phase: f32 = 0.0
+    /// How far the light on the inlays has run.
+    flow: f32 = 0.35
+    /// How far the planets have turned about themselves.
+    spin: f32 = 0.0
+    beam: Glide = Glide {}
+    beam_at: Glide = Glide {}
+    /// The planet nearest the person: what a scroll goes into.
+    front: Option<str> = .None
+    set: Set = Set {}
+}
+
+/// Whether `a` is `b`.
+fn same(a: Option<str>, b: str) -> bool { if a is .Some(x) { x == b } else { false } }
+
+/// Lands everything on the next frame.
+pub fn Rig.still(mut r: Rig) { r.snap = true }
+
+/// The app opens: from the dark, the lantern first (`dawn`).
+pub fn Rig.first_light(mut r: Rig) {
+    r.snap = true
+    r.dawn = .Some(Dawn {})
+}
+
+/// Nobody wants to see it move: the opening is where it goes to.
+pub fn Rig.hurry_dawn(mut r: Rig) { if r.dawn is .Some(d) { let e = d; e.hurry(); r.dawn = .Some(e) } }
+
+/// The opening plays.
+pub fn Rig.opening(r: Rig) -> bool { r.dawn is .Some(_) }
+
+/// The opening plays, and it is too early for words.
+pub fn Rig.hushed(r: Rig) -> bool { if r.dawn is .Some(d) { d.hushed() } else { false } }
+
+/// A new sky: remembers what each planet wears.
+pub fn Rig.wear(mut r: Rig, planets: Vec<zlo.mission.sky.Planet>, worn: Vec<Worn>) {
+    r.dresses.clear()
+    for i in 0..planets.len() {
+        let w = if i < worn.len() { worn[i] } else { Worn { hue: 0.0, much: 0.0, said: 0 } }
+        r.dresses.push(Dress {
+            id: planets[i].profile_id.clone(), hue: w.hue, much: w.much, dial: planets[i].dial, letters: planets[i].letters
+            said: w.said, sign: planets[i].tally.sign(), crowd: planets[i].moons.len()
+        })
+    }
+}
+
+/// The place of a planet among the globes.
+fn Rig.globe_ix(r: Rig, id: str) -> Option<u64> {
+    for i in 0..r.globes.len() { if r.globes[i].id == id { return .Some(i) } }
+    .None
+}
+fn Rig.moon_ix(r: Rig, id: str) -> Option<u64> {
+    for i in 0..r.moons.len() { if r.moons[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Where the name of a body is, and what takes its press. `near` is where to look first.
+pub fn Rig.planet_tag(r: Rig, near: u64, id: str) -> Option<Tag> {
+    if near < r.globe_of.len() { let i = r.globe_of[near]; if i < r.globes.len() && r.globes[i].id == id { return .Some(r.globes[i].tag) } }
+    if r.globe_ix(id) is .Some(i) { .Some(r.globes[i].tag) } else { .None }
+}
+/// The satellite of the `near`th moon of the sky, counted through its planets.
+pub fn Rig.moon_at_or(r: Rig, near: u64, id: str) -> Option<u64> {
+    if near < r.moon_of.len() { let i = r.moon_of[near]; if i < r.moons.len() && r.moons[i].id == id { return .Some(i) } }
+    r.moon_ix(id)
+}
+pub fn Rig.crumb_tag(r: Rig, moon: u64, id: str) -> Option<Tag> {
+    for c in r.moons[moon].pebbles { if c.id == id { return .Some(c.tag) } }
+    .None
+}
+
+/// The planet a scroll in would enter now.
+pub fn Rig.nearest(r: Rig) -> Option<str> { r.front.clone() }
+
+/// The planet whose moons are out (or were last).
+pub fn Rig.at_planet(r: Rig) -> Option<str> { r.entered.clone() }
+
+/// Pulls the camera in (or out) by hand. `towards` is the planet it goes to when it leaves the overview.
+pub fn Rig.pull(mut r: Rig, by: f32, towards: Option<str>, clock: f64) {
+    if r.pulled is .None { r.pulled_from = std.f32.round(r.depth.to) }
+    if r.pulled_from < 0.5 && r.depth.x < 0.04 && towards is .Some(id) {
+        if !same(r.entered, id) {
+            r.entered = .Some(id.clone())
+            r.meet_anchor = true
+            r.ring = Glide {}
+        }
+    }
+    // An empty garden has nowhere to go in to.
+    if r.entered is .None && by > 0.0 { return }
+    // One level a pull, and a moon is only entered by opening it. Past either end the pull gives less and
+    // less.
+    let lo = std.f32.max(r.pulled_from - 1.0, 0.0)
+    let hi = std.f32.max(r.pulled_from, 1.0)
+    let past = std.f32.max(std.f32.max(r.depth.x - hi, lo - r.depth.x), 0.0)
+    r.depth.x += by * std.f32.max(1.0 - past * 5.0, 0.04)
+    r.depth.v = 0.0
+    r.depth.to = r.depth.x
+    r.pulled = .Some(clock)
+}
+
+/// The hand let go (`now`), or its pull has rested: the level the camera goes on to.
+pub fn Rig.released(mut r: Rig, clock: f64, now: bool) -> Option<u64> {
+    let .Some(at) = r.pulled else { return .None }
+    if !now && clock - at <= LET_GO { return .None }
+    r.pulled = .None
+    let moved = r.depth.x - r.pulled_from
+    let level = if std.f32.abs(moved) > 0.12 { r.pulled_from + std.f32.signum(moved) } else { r.pulled_from }
+    r.depth.to = level
+    .Some(std.f32.round(clamp(level, 0.0, std.f32.max(r.pulled_from, 1.0))).to_u64())
+}
+
+/// Something else decided where the camera goes: forgets the pull. True when there was one.
+pub fn Rig.drop_pull(mut r: Rig) -> bool {
+    let had = r.pulled is .Some(_)
+    r.pulled = .None
+    had
+}
+
+/// Circles the garden (or turns the entered planet's ring).
+pub fn Rig.circle(mut r: Rig, by: f32, eased: bool) {
+    let g = if r.depth.to > 0.5 { r.ring } else { r.yaw }
+    g.to += by
+    if !eased { g.x += by; g.v = 0.0 }
+    if r.depth.to > 0.5 { r.ring = g } else { r.yaw = g }
+    r.tilt.to = clamp(r.tilt.to, -0.22, 0.5)
+    if !eased { r.tilt.x = r.tilt.to }
+}
+
+/// Tips the camera while a drag lasts, from where the drag found it.
+pub fn Rig.tip(mut r: Rig, by: f32) { r.tilt.to = clamp(by, -0.3, 0.34) }
+
+/// A drag let go while moving: it coasts, and stands up straight again.
+pub fn Rig.coast(mut r: Rig, speed: f32) {
+    if r.depth.to > 0.5 { r.ring.to += speed * 0.22 } else { r.yaw.to += speed * 0.22 }
+    r.tilt.to = 0.0
+    r.let_go()
+}
+
+/// Nobody turns the garden any more: it comes to rest where the lantern hides no planet.
+pub fn Rig.let_go(mut r: Rig) { r.loose = .Some(0.0) }
+
+/// Brings the planet at `angle` to the front.
+pub fn Rig.face(mut r: Rig, angle: f32) {
+    r.yaw.turn_to(std.f32.HALF_PI - angle)
+    r.let_go()
+}
+
+/// The pointer leans the camera a hair, so depth is felt at rest.
+pub fn Rig.lean(mut r: Rig, x: f32, y: f32) {
+    r.sway[0].to = -x * 0.035
+    r.sway[1].to = y * 0.02
+}
+
+/// Words fly from Nova to a planet.
+pub fn Rig.spark(mut r: Rig, profile_id: str) { r.sparks.push(Spark { planet: profile_id.clone(), back: false, t: 0.0 }) }
+
+/// A planet reports: a light goes back to Nova. One at a time from each.
+pub fn Rig.report(mut r: Rig, profile_id: str) {
+    if r.sparks.len() < 6 && !r.sparks.any({ s => s.planet == profile_id }) { r.sparks.push(Spark { planet: profile_id.clone(), back: true, t: 0.0 }) }
+}
+
+/// Something landed on a planet: it swells for a moment.
+pub fn Rig.hit(mut r: Rig, profile_id: str) { if r.globe_ix(profile_id) is .Some(i) { r.globes[i].hit.v = 9.0 } }
+
+/// What the flat garden asks of a body: a planet's hue and how much of it, how large a moon is on the page,
+/// and what a small one says.
+pub fn Globe.wears(g: Globe) -> (f32, f32) { (g.hue, g.much) }
+pub fn Satellite.dot(m: Satellite) -> f32 { std.f32.min(m.tag.r * 0.5, 9.0) }
+pub fn Satellite.says(m: Satellite) -> zlo.mission.sky.Sign { if m.away { .Still } else { m.sign } }
+pub fn Crumb.says(c: Crumb) -> zlo.mission.sky.Sign { c.sign }

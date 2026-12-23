@@ -1,0 +1,145 @@
+/// Where everything stands: `mission/sky_tests.rs` of the Rune app.
+namespace zlo.mission.sky
+
+fn placed(map: zlo.client.mission.MissionMap) -> Sky { place(map, Kept {}) }
+fn of(move profiles: Vec<zlo.client.mission.MapProfile>) -> zlo.client.mission.MissionMap { zlo.scenes.data.map(move profiles, []) }
+fn one(id: str, state: zlo.client.mission.MapTaskState) -> Vec<zlo.client.mission.MapTask> { [zlo.scenes.data.task(id, "T", state)] }
+fn ring(k: Sky, id: str) -> u64 { if k.moon(id) is .Some(at) { k.planets[at.planet].moons[at.moon].ring } else { 9 } }
+fn shown(k: Sky, id: str) -> bool { k.moon(id) is .Some(_) }
+
+test "no two planets touch however many there are" {
+    for map in [zlo.scenes.data.day(), zlo.scenes.data.crowd(), zlo.scenes.data.many(20), zlo.scenes.data.day_busy()] {
+        let sky = placed(map)
+        assert sky.planets.len() == map.profiles.len()
+        for i in 0..sky.planets.len() {
+            for j in i + 1..sky.planets.len() {
+                let (a, b) = ((sky.planets[i].orbit, sky.planets[i].angle, sky.planets[i].r), (sky.planets[j].orbit, sky.planets[j].angle, sky.planets[j].r))
+                let d = std.f32.hypot(a.0 * std.f32.cos(a.1) - b.0 * std.f32.cos(b.1), a.0 * std.f32.sin(a.1) - b.0 * std.f32.sin(b.1))
+                assert d > a.2 + b.2 + 12.0
+            }
+        }
+    }
+}
+
+test "what wants the person is nearest nova" {
+    let sky = placed(of([
+        zlo.scenes.data.profile("quiet", "Quiet", 3, [])
+        zlo.scenes.data.profile("asks", "Asks", 0, [zlo.scenes.data.project("a", "A", .Open, one("t", .NeedsYou))])
+        zlo.scenes.data.profile("runs", "Runs", 0, [zlo.scenes.data.project("b", "B", .Open, one("u", .Working))])
+    ]))
+    // As the map lists them.
+    assert sky.planets[1].orbit < sky.planets[2].orbit
+    assert sky.planets[2].orbit < sky.planets[0].orbit
+}
+
+fn five(busy: bool) -> zlo.client.mission.MissionMap {
+    let profiles: Vec<zlo.client.mission.MapProfile> = []
+    for i in 0u64..5 {
+        let work: Vec<zlo.client.mission.MapProject> = if busy && i == 2 { [zlo.scenes.data.project("p", "P", .Open, one("t", .Working))] } else { [] }
+        profiles.push(zlo.scenes.data.profile("p$i", "P", 1, move work))
+    }
+    of(move profiles)
+}
+
+/// A person learns where a profile is: work starting or ending there moves it nearer or farther, never round
+/// to somebody else's bearing.
+test "a profile keeps its bearing when its work changes" {
+    let before = placed(five(false))
+    let after = place(five(true), Kept { seats: before.seats.clone(), slots: before.slots.clone(), dials: before.dials.clone() })
+    for i in 0..before.planets.len() {
+        let (a, b, x, y) = (before.planets[i].angle, after.planets[i].angle, before.planets[i].dial, after.planets[i].dial)
+        assert (a - b).abs() < 0.2
+        assert x == y
+    }
+}
+
+/// Idle work stays in sight until the person settles it.
+test "idle projects stay as moons on the outer ring" {
+    let p = zlo.scenes.data.profile("p", "P", 0, [zlo.scenes.data.project("live", "Live", .Open, one("t", .Working)), zlo.scenes.data.project("idle", "Idle", .Parked, [])])
+    p.parked_projects = [zlo.scenes.data.project("old", "Old", .Parked, [])]
+    let sky = placed(of([p]))
+    assert ring(sky, "live") == 0 && ring(sky, "idle") == 1 && ring(sky, "old") == 1
+}
+
+test "a crowded planet folds its quietest and never what asks" {
+    let projects: Vec<zlo.client.mission.MapProject> = []
+    for i in 0u64..20 { projects.push(zlo.scenes.data.project("p$i", "P", .CompleteRead, [])) }
+    projects.push(zlo.scenes.data.project("asks", "Asks", .Open, one("t", .NeedsYou)))
+    let sky = placed(of([zlo.scenes.data.profile("p", "P", 0, move projects)]))
+    let (moons, more) = (sky.planets[0].moons.len(), sky.planets[0].more.len())
+    assert moons == MAX_MOONS && more == 21 - MAX_MOONS
+    let .Some(at) = sky.moon("asks") else { assert false; return }
+    let sign = sky.planets[at.planet].moons[at.moon].sign
+    assert sign is .Asks
+}
+
+/// Fourteen unread results stood round a planet, and the one thing its agent was at that moment working on was
+/// folded away behind them.
+test "what is worked on now stands before old results" {
+    let projects: Vec<zlo.client.mission.MapProject> = []
+    for i in 0u64..20 { projects.push(zlo.scenes.data.project("p$i", "P", .CompleteUnread, [])) }
+    let now = zlo.scenes.data.project("now", "Now", .Open, [])
+    now.working_since = .Some(1)
+    now.last_activity_at -= 3_600_000
+    projects.push(now)
+    let sky = placed(of([zlo.scenes.data.profile("p", "P", 0, move projects)]))
+    let .Some(at) = sky.moon("now") else { assert false; return }
+    let sign = sky.planets[at.planet].moons[at.moon].sign
+    assert sign is .Working
+    // In front, where its name has clear room: on the inner ring an old result stood where it would be written.
+    assert ring(sky, "now") == 1
+    let inner: u64 = 0
+    for m in sky.planets[0].moons { if m.ring == 0 { inner += 1 } }
+    assert inner == 7
+}
+
+/// Reopened from the history of a crowded planet, it went straight into the fold: the person had brought it
+/// back and could not see it.
+test "what the person brings back or keeps is never folded" {
+    let projects: Vec<zlo.client.mission.MapProject> = []
+    for i in 0u64..20 {
+        let p = zlo.scenes.data.project("p$i", "P", .CompleteRead, [])
+        p.last_activity_at -= i.to_i64() * 60_000
+        p.keep = i == 18
+        projects.push(p)
+    }
+    let map = of([zlo.scenes.data.profile("p", "P", 0, move projects)])
+    let sky = placed(map)
+    assert shown(sky, "p18") && !shown(sky, "p19")
+    let back: Set<str> = Set.new()
+    back.insert("p19")
+    let again = place(map, Kept { back: move back })
+    assert shown(again, "p19") && shown(again, "p18") && !shown(again, "p17")
+    let moons = again.planets[0].moons.len()
+    assert moons == MAX_MOONS
+}
+
+/// "1 waits on you · 1 working" for one letter that waits to be saved.
+test "what waits for a word is not working too" {
+    let letter = zlo.scenes.data.project("letter", "The letter", .Planning, [])
+    letter.working_since = .Some(1)
+    let map = of([zlo.scenes.data.profile("ops", "Ops", 0, [letter])])
+    let t = placed(map).planets[0].tally
+    assert t.asks == 0 && t.working == 1
+    let wait = zlo.scenes.data.stop("ops", "letter", "The letter", zlo.scenes.data.task("letter", "The letter", .Working))
+    wait.kind = .Known(.Approval)
+    map.attention.push(wait)
+    let after = placed(map).planets[0].tally
+    assert after.asks == 1 && after.working == 0
+}
+
+test "only a stop the gateway lists is red" {
+    let failed = zlo.scenes.data.task("helper", "Reply with the hostname", .Broken)
+    let map = of([zlo.scenes.data.profile("ops", "Ops", 0, [zlo.scenes.data.project("ping", "Ping the server", .CompleteUnread, [failed.clone()])])])
+    // The agent that sent the helper has answered since: there is a result to read, and nothing is wrong.
+    let sky = placed(map)
+    let (t, moon, pebble) = (sky.planets[0].tally, sky.planets[0].moons[0].sign, sky.planets[0].moons[0].pebbles[0].sign)
+    assert t.broken == 0 && t.news == 1
+    assert moon is .News
+    assert pebble is .Still
+    map.attention.push(zlo.scenes.data.stop("ops", "ping", "Ping the server", failed))
+    let again = placed(map)
+    let (u, stopped) = (again.planets[0].tally, again.planets[0].moons[0].pebbles[0].sign)
+    assert u.broken == 1 && u.sign() is .Broken
+    assert stopped is .Broken
+}

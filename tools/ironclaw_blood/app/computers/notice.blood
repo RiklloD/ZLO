@@ -1,14 +1,13 @@
 /// The quiet cards in the corner that belong to several computers: one found on the tailnet, a
-/// thread that was not sent, how "Update all" ended. They stay until answered or closed, over any page.
+/// thread that was not sent. They stay until answered or closed, over any page.
 namespace zlo.computers.notice
 
-pub fn any(s: zlo.State) -> bool { zlo.computers.offer.current(s) is .Some(_) || s.computers.moving.failed is .Some(_) || s.computers.all.outcome is .Some(_) }
+pub fn any(s: zlo.State) -> bool { zlo.computers.offer.current(s) is .Some(_) || s.computers.moving.failed is .Some(_) }
 
 /// In the stack of toasts (`zlo.pop`), above them.
 pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.computers.offer.draw(s, mut v)
     zlo.computers.moving.draw(s, mut v)
-    zlo.computers.all_view.outcome(s, mut v)
 }
 
 /// The room for words: the card less its icon, the cross and what is around them.

@@ -18,6 +18,7 @@ pub fn members(s: zlo.State) -> Vec<(str, str)> {
     out
 }
 
+/// How `key` is asked now.
 pub fn machine(s: zlo.State, key: str) -> Machine { Machine { key: key.clone(), client: zlo.computers.peers.client(s, key), ask: if key == zlo.peers.THIS { .None } else { zlo.computers.focus.ask_for(s, key, .None) } } }
 
 /// Finds a saved computer over its addresses. One that speaks another protocol is still found:

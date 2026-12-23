@@ -50,7 +50,7 @@ pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, task_id: str
             }
             v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 zlo.kit.line(mut v, l, "status", status, quiet)
-                let time = when(t, s.wall_ms, s.chat.zone_s)
+                let time = when(t, s.wall_ms, s.zone_ms / 1_000)
                 if !time.is_empty() { zlo.kit.line(mut v, l, "time", time, quiet.tint(p.faint)) }
                 if live {
                     if t.cancel_requested { v.col("cancelling", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.kit.spinner(mut v, "s", 12.0, p.muted) }; zlo.kit.tip(mut v, "Cancelling") }

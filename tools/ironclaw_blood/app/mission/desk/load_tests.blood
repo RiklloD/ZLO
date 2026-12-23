@@ -1,0 +1,79 @@
+namespace zlo.mission.desk.load_tests
+
+fn reading() -> zlo.client.peer.EnvironmentResources {
+    zlo.client.peer.EnvironmentResources {
+        cpu_count: 8, load_1m: 2.0, memory_total_bytes: 17179869184, memory_available_bytes: 4294967296, cpu_usage: .Some(0.5)
+        disk_total_bytes: 500_000_000_000, disk_available_bytes: 200_000_000_000
+    }
+}
+
+test "an older backend without a cpu share falls back to its load" {
+    let old = zlo.client.peer.EnvironmentResources { cpu_usage: .None, disk_total_bytes: 0, disk_available_bytes: 0, ..reading() }
+    assert zlo.mission.desk.load.cpu_share(old) == 0.25
+    assert zlo.mission.desk.load.disk_share(old) is .None
+    assert zlo.mission.desk.load.disk_pressure(old) == .Calm
+    assert zlo.mission.desk.load.cpu_share(reading()) == 0.5
+}
+
+test "each resource is pressed on its own terms" {
+    assert zlo.mission.desk.load.cpu_pressure(0.5) == .Calm
+    assert zlo.mission.desk.load.cpu_pressure(0.85) == .High
+    assert zlo.mission.desk.load.cpu_pressure(0.97) == .Critical
+    assert zlo.mission.desk.load.memory_share(reading()) == .Some(0.75)
+    assert zlo.mission.desk.load.memory_pressure(0.9) == .High
+    // 96% of a 4 TB disk still leaves 160 GB: not an alarm.
+    let roomy = zlo.client.peer.EnvironmentResources { disk_total_bytes: 4_000_000_000_000, disk_available_bytes: 160_000_000_000, ..reading() }
+    assert zlo.mission.desk.load.disk_pressure(roomy) == .Calm
+    // 4 GB left is, whatever the disk's size.
+    let full = zlo.client.peer.EnvironmentResources { disk_available_bytes: 4_000_000_000, ..roomy }
+    assert zlo.mission.desk.load.disk_pressure(full) == .Critical
+    assert zlo.mission.desk.load.heat_pressure(70.0) == .Calm
+    assert zlo.mission.desk.load.heat_pressure(88.0) == .High
+    assert zlo.mission.desk.load.heat_pressure(97.0) == .Critical
+}
+
+test "a small disk is not called full at half used" {
+    let vps = zlo.client.peer.EnvironmentResources { disk_total_bytes: 20_000_000_000, disk_available_bytes: 14_000_000_000, ..reading() }
+    assert zlo.mission.desk.load.disk_pressure(vps) == .Calm
+}
+
+test "amounts read as macOS counts them" {
+    assert zlo.mission.desk.load.amount(17179869184, zlo.mission.desk.load.GIB) == "16.0 GB"
+    assert zlo.mission.desk.load.amount(1084479242240, zlo.mission.desk.load.GIB) == "1010 GB"
+    assert zlo.mission.desk.load.amount(929_000_000_000, zlo.mission.desk.load.GB) == "929 GB"
+    assert zlo.mission.desk.load.amount(2_000_000_000_000, zlo.mission.desk.load.GB) == "2.00 TB"
+    assert zlo.mission.desk.load.amount(512_000_000, zlo.mission.desk.load.GB) == "512 MB"
+}
+
+test "a gap between readings starts the line over, and it never outgrows its span" {
+    let l = zlo.mission.desk.load.Load { key: "x" }
+    let now: u64 = 1_000_000_000
+    for _ in 0..70 { l.land(reading(), now); now += 2_000_000_000 }
+    assert l.cpu.len() == zlo.mission.desk.load.STRIP
+    l.land(reading(), now + 30_000_000_000)
+    assert l.cpu.len() == 1
+}
+
+test "a failed read keeps the last reading and frees the next read" {
+    let a = zlo.mission.desk.load.Loads {}
+    let l = zlo.mission.desk.load.Load { key: "x" }
+    l.land(reading(), 5_000_000_000)
+    l.asked_ns = 6_000_000_000
+    assert !l.due(7_000_000_000)
+    assert l.due(12_000_000_000)
+    l.refused(zlo.client.Failure.config("unreachable"))
+    assert l.failed && l.asked_ns == 0
+    a.all.push(move l)
+    assert a.reading("x", 7_000_000_000) is .Some(_)
+    assert !a.unread("x")
+    // Ten seconds on it is no longer how the computer is now.
+    assert a.reading("x", 15_000_000_001) is .None
+    assert a.age(15_000_000_001)
+    assert !a.age(15_000_000_001)
+    assert a.unread("x")
+}
+
+test "what presses a computer is said worst first" {
+    let r = zlo.mission.desk.load.Reading { cpu: 0.86, busy: .High, now: zlo.client.peer.EnvironmentResources { cpu_temperature_c: .Some(97.0), ..reading() } }
+    assert r.pressed() == ["running hot at 97 °C", "busy: CPU 86%"]
+}

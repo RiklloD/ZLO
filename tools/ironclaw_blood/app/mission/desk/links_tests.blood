@@ -1,0 +1,24 @@
+namespace zlo.mission.desk.links_tests
+
+test "addresses resolve like a browser bar" {
+    assert zlo.mission.desk.links.address("localhost:3000") == .Some("http://localhost:3000")
+    assert zlo.mission.desk.links.address("127.0.0.1:8080/x") == .Some("http://127.0.0.1:8080/x")
+    assert zlo.mission.desk.links.address("docs.rs/rune") == .Some("https://docs.rs/rune")
+    assert zlo.mission.desk.links.address("file:///tmp/a.html") == .Some("file:///tmp/a.html")
+    assert zlo.mission.desk.links.address("rust lifetimes") == .Some("https://duckduckgo.com/?q=rust+lifetimes")
+    assert zlo.mission.desk.links.address("wie geht's für 5 €?") == .Some("https://duckduckgo.com/?q=wie+geht%27s+f%C3%BCr+5+%E2%82%AC%3F")
+    assert zlo.mission.desk.links.address("") is .None
+}
+
+test "links are found without the punctuation round them" {
+    let urls = zlo.mission.desk.links.found("Check https://app.notion.com/p/abc123, or preview (http://localhost:3000/home).")
+    assert urls == ["https://app.notion.com/p/abc123", "http://localhost:3000/home"]
+    assert zlo.mission.desk.links.found("https:// and http://é«x» nothing else") == ["http://é«x»"]
+    assert zlo.mission.desk.links.found("no link here").is_empty()
+}
+
+test "a link is a site and where on it" {
+    assert zlo.mission.desk.links.parts("https://www.x.dev/a/b") == ("x.dev", "/a/b")
+    assert zlo.mission.desk.links.parts("https://x.dev/") == ("x.dev", "")
+    assert zlo.mission.desk.links.parts("http://localhost:5173") == ("localhost:5173", "")
+}

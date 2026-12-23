@@ -81,7 +81,7 @@ pub enum Act {
 
 /// Where a paste goes.
 @derive(Copy, Eq, Show)
-pub enum PasteTo { Composer, Chat, Page }
+pub enum PasteTo { Composer, Chat, Page, Bar, Sheet, History, Address }
 
 /// A control to bring into sight in the scroller `within`.
 @derive(Copy)
@@ -113,8 +113,12 @@ pub struct State {
     pub page: Page = .Mission
     pub window: WindowFacts = WindowFacts {}
     pub places: zlo.places.Places = zlo.places.Places {}
+    /// The person's own clock, for saying times.
+    pub zone: zlo.local.Zone = zlo.local.Zone {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
+    /// Where the window's clock stands in a made-up scene that shows how long something took.
+    pub clock_at: u64 = 0
     pub wall_ms: i64 = 0
     /// How far local time is ahead of UTC (`zlo.words.when`).
     pub zone_ms: i64 = 0
@@ -153,6 +157,7 @@ pub struct State {
     pub command: zlo.command.Part = zlo.command.Part {}
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
+    pub share: zlo.share.Part = zlo.share.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -244,6 +249,7 @@ pub enum Msg {
     Command(zlo.command.Msg)
     Welcome(zlo.welcome.Msg)
     Voice(zlo.voice.Msg)
+    Share(zlo.share.Msg)
     Quit
 }
 
@@ -276,6 +282,7 @@ pub enum Job {
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
     Voice(zlo.voice.Job)
+    Share(zlo.share.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -302,10 +309,15 @@ pub fn on(mut s: State, move msg: Msg) {
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
             if turned && active { zlo.chat.awake(mut s) }
+            if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
         .Pasted { to, text } => match to {
-            .Chat => zlo.chat.pasted(mut s, text)
             .Composer => zlo.compose.pasted(mut s, text)
+            .Chat => zlo.chat.pasted(mut s, text)
+            .Bar => zlo.mission.on(mut s, .Bar(.Say(.Edit(.Insert { text }))))
+            .Sheet => zlo.mission.on(mut s, .Sheet(.Pasted { text }))
+            .History => zlo.mission.on(mut s, .Ledger(.Pasted { text }))
+            .Address => zlo.mission.on(mut s, .Desk(.Browser(.Pasted { text })))
             .Page => zlo.pages.pasted(mut s, text)
         }
         .ShowTip => s.resting.shown = true
@@ -336,6 +348,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
-        .Quit => s.acts.push(.Quit)
+        .Share(m) => zlo.share.on(mut s, move m)
+        .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

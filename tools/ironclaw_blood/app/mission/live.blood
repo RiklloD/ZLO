@@ -1,0 +1,884 @@
+/// The map's line to the engines: the first read, the hint stream, every change the person makes
+/// here, and the merge of linked computers.
+///
+/// - **Read.** The map is fetched when the garden is there on a ready connection, and again whenever a
+///   hint says structure, attention or an outcome changed, or a revision was skipped. Fetches are
+///   coalesced: at most one per computer per `gap`.
+/// - **Stream.** One held subscription per connected computer. An activity hint lands in place (the
+///   verb, the pulse) with no read at all. A dropped stream retries by itself and says nothing: the
+///   map keeps what it last knew.
+/// - **Write.** Every change goes through `send` as a `Request`; a thread that runs on a linked
+///   computer is asked there. The store has already changed here, so a reply only triggers the read
+///   that confirms it.
+/// - **Peers.** Each linked computer's map is merged into this one (`model.merge`): the same profile is
+///   one seat, remote work carries its `runs_on`, and a computer that went away keeps its last nodes,
+///   dimmed.
+///
+/// A computer is named by its key; the empty text is the one in use.
+namespace zlo.mission.live
+
+priv const MS: u64 = 1_000_000
+/// The least time between two reads of one map, with a hand on the window and without.
+priv const FETCH_GAP: u64 = 250 * MS
+priv const FETCH_GAP_RESTING: u64 = 2_000 * MS
+/// How long a failed read waits for its next try, the first time and after.
+priv const READ_AGAIN: u64 = 2_000 * MS
+priv const READ_AGAIN_LATER: u64 = 20_000 * MS
+/// What a thread cut by a restart is told.
+priv const CONTINUE: str = "Continue from where you stopped."
+/// How many messages of a linked computer's thread its sheet reads.
+priv const LAST_TURNS: u64 = 200
+
+/// One thing asked of an engine. Everything the map changes is one of these.
+pub enum Request {
+    MarkAttention(zlo.client.mission.MissionAttentionMarkRequest)
+    MarkRead(zlo.client.mission.MissionMarkReadRequest)
+    Settle(zlo.client.mission.MissionSettleRequest)
+    /// A new project, on the computer `on`.
+    Start { on: str, start: zlo.client.mission.MissionStartRequest }
+    /// Make sure Nova's thread exists, and show it.
+    NovaThread
+    /// A message to Nova (its thread is made first if need be).
+    NovaMessage(str)
+    /// A page of the settled work one computer holds; `asked` numbers the query.
+    Ledger { on: str, request: zlo.client.mission.MissionLedgerRequest, asked: u64 }
+    /// An approval (native or CLI) or a sign-in, through the gate's command.
+    ResolveGate { gate: zlo.client.threads.GateAt, decision: zlo.client.threads.GateDecision }
+    /// A question, answered with one of its options (by its label) or in the person's own words; the
+    /// form's field id is the attention item's.
+    AnswerQuestion { thread_id: str, run_id: str, call_id: str, field_id: str, value: zlo.client.wire.QuestionValue }
+    /// "Keep": pin a project to the map, or let it go.
+    Keep { thread_id: str, keep: bool }
+    /// A secret or link request, declined (its value is typed in the sheet).
+    DeclineAgentAsk { request_id: str }
+    /// "Retry check" on a failed goal check.
+    RunGoalCheck { thread_id: str, revision: u64 }
+    /// Continue or retry a broken turn.
+    Continue { thread_id: str, run_id: Option<str> }
+    /// A message into a thread. The engine takes one id once, however often it is sent.
+    Message { id: str, thread_id: str, text: str }
+}
+
+/// The thread the request is about, which decides the computer asked.
+pub fn Request.thread(r: Request) -> Option<str> {
+    match r {
+        .MarkRead(x) => .Some(x.thread_id.clone())
+        .Settle(x) => if x.thread_ids.is_empty() { .None } else { .Some(x.thread_ids[0].clone()) }
+        .ResolveGate { gate, .. } => .Some(gate.thread_id.clone())
+        .AnswerQuestion { thread_id, .. } => .Some(thread_id.clone())
+        .Keep { thread_id, .. } => .Some(thread_id.clone())
+        .RunGoalCheck { thread_id, .. } => .Some(thread_id.clone())
+        .Continue { thread_id, .. } => .Some(thread_id.clone())
+        .Message { thread_id, .. } => .Some(thread_id.clone())
+        _ => .None
+    }
+}
+
+/// The thing that waits on the person (its source ref) this answers.
+pub fn Request.answers(r: Request) -> Option<str> {
+    match r {
+        .MarkAttention(m) => .Some(m.source_ref.clone())
+        .ResolveGate { gate, .. } => .Some(gate.gate_ref.clone())
+        .AnswerQuestion { call_id, .. } => .Some(call_id.clone())
+        .DeclineAgentAsk { request_id } => .Some(request_id.clone())
+        _ => .None
+    }
+}
+
+/// What an engine answered a `Request` with.
+pub enum Reply {
+    Done
+    Started(zlo.client.mission.MissionStartResponse)
+    Nova { thread_id: str }
+    Page(zlo.client.mission.MissionLedgerPage)
+    Sent(zlo.client.wire.SubmitAck)
+}
+
+/// One computer's stream and reads.
+pub struct Source {
+    pub who: str
+    pub label: str = ""
+    /// Its hint stream is open (or trying to be).
+    pub stream: bool = false
+    /// The connection the stream was opened on.
+    pub generation: u64 = 0
+    /// The engine has no mission routes: not asked again on this connection.
+    pub unsupported: bool = false
+    pub fetching: bool = false
+    /// A hint arrived while a read was out: read once more when it lands.
+    pub stale: bool = false
+    /// When it was last read, and when a read that waits is due, on the window's clock.
+    pub fetched: Option<u64> = .None
+    pub due: Option<u64> = .None
+    /// Reads, numbered as asked, and the newest one taken.
+    pub asked: u64 = 0
+    pub taken: u64 = 0
+    pub map: Option<zlo.client.mission.MissionMap> = .None
+    /// The last hint's revision, to notice a skipped one.
+    pub revision: u64 = 0
+    /// A linked computer that is not connected now: its nodes draw dimmed.
+    pub gone: bool = false
+    /// When its map was last put down (`kept`).
+    pub kept: Option<u64> = .None
+    /// Reads that failed in a row.
+    pub failed: u64 = 0
+}
+
+/// A new connection starts over: a read still out on the old one never lands. What a linked computer
+/// last showed stays; the one in use may be another one now, and says so itself.
+pub fn Source.renew(mut x: Source, generation: u64) {
+    let map = std.mem.replace(mut x.map, .None)
+    x = Source { who: x.who.clone(), label: x.label.clone(), generation, map: if x.who.is_empty() { .None } else { map } }
+}
+
+/// A mark for a computer that was away.
+pub struct Owed { pub who: str, pub mark: zlo.client.mission.MissionMarkReadRequest }
+
+pub struct Live {
+    pub sources: Vec<Source> = []
+    /// Why this computer's map cannot be read, in plain words, once a second try has failed too.
+    pub trouble: Option<str> = .None
+    /// Threads seen on a linked computer that the map does not list (settled ones), and which computer
+    /// that is.
+    pub elsewhere: Map<str, str> = Map.new()
+    /// Read marks for a computer that was away, sent once its map is read again.
+    pub owed: Vec<Owed> = []
+    /// What the sources were last reconciled against.
+    pub synced: str = ""
+    /// In pictures and tests, where nothing leaves: every request, in order.
+    pub sent: Vec<Request> = []
+}
+
+pub enum Msg {
+    /// A read of `who`'s map came back.
+    Read { who: str, generation: u64, asked: u64, got: Result<zlo.client.mission.MissionMap, zlo.client.Failure> }
+    Hint { who: str, generation: u64, hint: zlo.client.mission.MissionHintEvent }
+    Stream { who: str, generation: u64, status: zlo.client.StreamStatus }
+    /// The stream ended for good: an older engine, or one that refused it.
+    Ended { who: str, generation: u64 }
+    Answered { who: str, request: Request, got: Result<Reply, zlo.client.Failure> }
+    /// The last turns of a thread on a linked computer.
+    Told { thread_id: str, asked: u64, got: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> }
+    /// Settled work found for the command menu's search number `asked`.
+    Found { who: str, asked: u64, rows: Vec<zlo.client.mission.MissionLedgerRow> }
+    /// "Try again" on what was refused.
+    Again { request: Request }
+    /// A read that waited is due.
+    Due
+}
+
+pub enum Job {
+    Read { at: zlo.mission.peers.At, asked: u64 }
+    Follow { at: zlo.mission.peers.At }
+    Send { at: zlo.mission.peers.At, request: Request }
+    Told { at: zlo.mission.peers.At, thread_id: str, asked: u64 }
+    Search { at: zlo.mission.peers.At, query: str, asked: u64 }
+}
+
+pub fn Live.at(v: Live, who: str) -> Option<u64> { v.sources.find_index({ x => x.who == who }) }
+
+/// The place of `who`'s source, made when there is none.
+fn source(mut s: zlo.State, who: str) -> u64 {
+    if s.mission.live.at(who) is .Some(ix) { return ix }
+    s.mission.live.sources.push(Source { who: who.clone() })
+    s.mission.live.sources.len() - 1
+}
+
+/// Whether the streams should be open. Beside another window, or watched with the hands off, the garden is
+/// as live as under them: that is what it is for, and Nova may be about to show a place. From a settings
+/// page it listens too, to tell of what happens (`herald`) and to hear a computer come back that words wait
+/// for.
+fn listening(s: zlo.State) -> bool { !s.fixture && s.conn is .Ready }
+
+/// What `who`'s own map last said.
+pub fn map_of(s: zlo.State, who: str) -> Option<view zlo.client.mission.MissionMap> from { s } {
+    let .Some(ix) = s.mission.live.at(who) else { return .None }
+    map_at(s.mission.live.sources[ix])
+}
+
+fn map_at(x: Source) -> Option<view zlo.client.mission.MissionMap> from { x } { if x.map is .Some(m) { .Some(m) } else { .None } }
+
+/// Whether `who`'s map is read as it changes.
+pub fn hears(s: zlo.State, who: str) -> bool {
+    let .Some(ix) = s.mission.live.at(who) else { return false }
+    let x = s.mission.live.sources[ix]
+    x.stream && x.map is .Some(_) && !x.gone
+}
+
+/// The least time between two reads of one map, longer while nobody has a hand on it.
+fn gap(s: zlo.State) -> u64 { if s.window.active { FETCH_GAP } else { FETCH_GAP_RESTING } }
+
+/// What the streams depend on, as text to compare.
+fn fingerprint(s: zlo.State, on: bool) -> str {
+    if !on { return "off" }
+    let out = "on ${s.link.turn}"
+    for p in s.mission.peers.list { out.push(" ${p.key}:${p.generation}:${p.ready}:${p.kept is .Some(_)}") }
+    out
+}
+
+/// Opens the streams that should be open and closes the rest, and runs the reads whose wait is over. Called
+/// after every turn; with nothing moved it is one comparison. True when the garden changed.
+pub fn sync(mut s: zlo.State) -> bool {
+    if s.fixture { return false }
+    zlo.mission.peers.follow(mut s)
+    let on = listening(s)
+    let seen = fingerprint(s, on)
+    if s.mission.live.synced == seen { run_due(mut s); return false }
+    s.mission.live.synced = move seen
+    if !on {
+        // No connection: nothing is held. What was read stays.
+        for i in 0..s.mission.live.sources.len() { hang_up(mut s, i); s.mission.live.sources[i].due = .None }
+        zlo.mission.herald.rested(mut s)
+        return false
+    }
+    let wanted = zlo.mission.peers.reachable(s)
+    // One that is linked no more is no source of its own.
+    let changed = false
+    let i: u64 = 0
+    while i < s.mission.live.sources.len() {
+        let who = s.mission.live.sources[i].who.clone()
+        if !who.is_empty() && !s.mission.peers.knows(who) {
+            hang_up(mut s, i)
+            let _ = s.mission.live.sources.try_remove(i)
+            changed = true
+        } else { i += 1 }
+    }
+    // One that is away as ZLO starts shows what it last did.
+    for p in s.mission.peers.list.clone() {
+        if s.mission.live.at(p.key) is .Some(_) { continue }
+        if p.kept is .Some(map) {
+            let ix = source(mut s, p.key)
+            s.mission.live.sources[ix].label = p.label.clone()
+            s.mission.live.sources[ix].map = .Some(map.clone())
+            s.mission.live.sources[ix].gone = true
+            changed = true
+        }
+    }
+    // A linked computer that went away keeps its map (drawn dimmed) and loses its stream.
+    for ix in 0..s.mission.live.sources.len() {
+        let who = s.mission.live.sources[ix].who.clone()
+        let gone = !wanted.any({ w => w.key == who })
+        if gone {
+            hang_up(mut s, ix)
+            if !s.mission.live.sources[ix].gone && !who.is_empty() { keep(mut s, ix) }
+        }
+        if s.mission.live.sources[ix].gone != gone { s.mission.live.sources[ix].gone = gone; changed = true }
+    }
+    for w in wanted {
+        let ix = source(mut s, w.key)
+        s.mission.live.sources[ix].label = w.label.clone()
+        if s.mission.live.sources[ix].generation != w.generation { s.mission.live.sources[ix].renew(w.generation) }
+        if !s.mission.live.sources[ix].stream && !s.mission.live.sources[ix].unsupported {
+            s.mission.live.sources[ix].stream = true
+            s.run(stream_key(w.key), .Mission(.Live(.Follow { at: w.clone() })))
+            fetch(mut s, w.key)
+        }
+    }
+    if changed { remerge(mut s) }
+    changed
+}
+
+fn stream_key(who: str) -> str { "mission-stream-$who" }
+
+fn hang_up(mut s: zlo.State, ix: u64) {
+    if !s.mission.live.sources[ix].stream { return }
+    s.mission.live.sources[ix].stream = false
+    s.stop(stream_key(s.mission.live.sources[ix].who))
+}
+
+/// Puts the map of a linked computer down as its last (`kept`).
+fn keep(mut s: zlo.State, ix: u64) {
+    s.mission.live.sources[ix].kept = .Some(s.now_ns)
+    if s.mission.live.sources[ix].map is .Some(map) { s.run("", .Mission(.Keep { who: s.mission.live.sources[ix].who.clone(), dir: s.mission.cache_dir.clone(), map: map.clone() })) }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read { who, generation, asked, got } => landed(mut s, who, generation, asked, move got)
+        .Hint { who, generation, hint } => if current(s, who, generation) { on_hint(mut s, who, hint) }
+        .Stream { who, generation, status } => if status is .Live && current(s, who, generation) {
+            // Open (again): whatever changed while it was down is read now. A drop in between shows nothing. An
+            // engine that was restarted counts from the start again.
+            let ix = source(mut s, who)
+            s.mission.live.sources[ix].revision = 0
+            schedule(mut s, who)
+        }
+        .Ended { who, generation } => if current(s, who, generation) {
+            let ix = source(mut s, who)
+            s.mission.live.sources[ix].stream = false
+            s.mission.live.sources[ix].unsupported = true
+        }
+        .Answered { who, request, got } => answered(mut s, who, move request, move got)
+        .Told { thread_id, asked, got } => zlo.mission.afar.landed(mut s, thread_id, asked, move got)
+        .Found { who, asked, rows } => {
+            remember(mut s, who, [r.thread_id.clone() for r in rows])
+            zlo.mission.command.found_there(mut s, asked, move rows)
+        }
+        .Again { request } => { s.mission.toast = .None; send(mut s, move request) }
+        .Due => run_due(mut s)
+    }
+}
+
+/// Whether word from `who` is of the connection that counts, not a replaced one's last.
+fn current(s: zlo.State, who: str, generation: u64) -> bool {
+    let .Some(ix) = s.mission.live.at(who) else { return false }
+    s.mission.live.sources[ix].generation == generation && s.mission.live.sources[ix].stream
+}
+
+/// Takes a hint from `who`. Activity lands in place; a presentation is carried out; anything else, or a
+/// skipped revision, asks for a read.
+pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintEvent) {
+    let ix = source(mut s, who)
+    let was = s.mission.live.sources[ix].revision
+    let again = was != 0 && hint.revision > was.saturating_add(1)
+    s.mission.live.sources[ix].revision = std.num.max<u64>(was, hint.revision)
+    let kind = hint.kind.known()
+    if who.is_empty() {
+        zlo.mission.talk.overhear(mut s, hint)
+        if zlo.mission.apply_hint(mut s, hint) { again = true }
+    } else {
+        // A linked computer's revisions are its own: only its verbs land.
+        match kind {
+            .Some(.Activity) => if hint.live_verb is .Some(verb) {
+                let _ = s.mission.store.set_live_verb(verb)
+                zlo.mission.pulse_for(mut s, verb.thread_id)
+            }
+            .Some(.Present) => {}
+            _ => again = true
+        }
+    }
+    if kind is .Some(.Present) && hint.present is .Some(d) {
+        // Nova of the computer in use, not of every linked one: each keeps what she was asked to leave herself.
+        if who.is_empty() && d.action is .Known(.HoldWords) { zlo.mission.held.leave(mut s, hint.revision, d) }
+        else if who.is_empty() && d.action is .Known(.HoldStart) { zlo.mission.held.leave_start(mut s, hint.revision, d) }
+        else {
+            let there = d.clone()
+            // What another computer's Nova proposes is to start there.
+            if !who.is_empty() && there.pending_start is .Some(p) {
+                if p.computer is .None { there.pending_start = .Some(zlo.client.mission.MissionPendingStart { computer: .Some(who.clone()), ..p.clone() }) }
+            }
+            present(mut s, there)
+        }
+    }
+    if again { schedule(mut s, who) }
+}
+
+/// The node a thread stands for: a task, or the project it belongs to.
+pub fn node_for(s: zlo.State, thread_id: str) -> Option<zlo.mission.model.NodeId> {
+    if s.mission.store.task(thread_id) is .Some(_) { return .Some(.Task(thread_id.clone())) }
+    let .Some(p) = s.mission.store.project_of(thread_id) else { return .None }
+    .Some(.Project(p.project_id.clone()))
+}
+
+/// Carries out what Nova asked the screen to show. Navigation only: nothing here answers anything, and a
+/// suggestion is kept for questions alone.
+pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+    let answers = zlo.mission.talk.answers(s)
+    let .Some(action) = d.action.known() else { return }
+    match action {
+        .FlyToProfile => if d.profile_id is .Some(id) {
+            if answers { zlo.mission.talk.led(mut s, .Some(id.clone())) }
+            zlo.mission.close_panels(mut s)
+            zlo.mission.focus_profile(mut s, id)
+        }
+        .FlyToProject => if d.thread_id is .Some(thread) {
+            let .Some(at) = s.mission.store.locate(thread) else { return }
+            let profile = s.mission.store.map.profiles[at.profile].profile_id.clone()
+            let project = s.mission.store.map.profiles[at.profile].projects[at.project].project_id.clone()
+            if answers { zlo.mission.talk.led(mut s, .Some(profile.clone())) }
+            zlo.mission.close_panels(mut s)
+            zlo.mission.focus_profile(mut s, profile)
+            s.mission.cursor = .Some(.Project(project))
+        }
+        .OpenSheet => if d.thread_id is .Some(thread) { if node_for(s, thread) is .Some(id) { zlo.mission.open_node(mut s, id) } }
+        .SurfaceDecision => if d.attention_ref is .Some(source_ref) { surface(mut s, source_ref, d.nova_suggestion) }
+        .OpenHistory => if d.thread_id is .Some(thread) { zlo.mission.ledger.open_on(mut s, d.profile_id, thread) } else { zlo.mission.ledger.open(mut s, d.profile_id) }
+        .CatchUp => zlo.mission.round.set_out(mut s)
+        .OpenPlace => if d.place is .Some(.Known(place)) { zlo.mission.desk.show(mut s, zlo.mission.desk.Place.named(place)) }
+        .OpenFile => {
+            let .Some(thread) = d.thread_id else { return }
+            let .Some(path) = d.file else { return }
+            // Only what the garden itself says was made there; of work put away, the history shows it.
+            if zlo.mission.made.named(s, thread, path) is .Some(file) { zlo.mission.made.open(mut s, thread, file) } else { zlo.mission.ledger.open_on(mut s, d.profile_id, thread) }
+        }
+        .OpenChange => if d.thread_id is .Some(thread) {
+            if zlo.mission.changes.of(s, thread) is .Some(change) { zlo.mission.changes.open(mut s, thread, change) } else { zlo.mission.ledger.open_on(mut s, d.profile_id, thread) }
+        }
+        .ConfirmStart => if d.pending_start is .Some(start) { zlo.mission.queue.propose(mut s, start, d.message) }
+        // `on_hint` keeps these; what another surface asks for changes nothing here.
+        .HoldWords | .HoldStart => {}
+    }
+    // A page Nova opened takes the talk's place: what it goes on to say about it is read under the garden.
+    if action is .OpenSheet | .OpenFile | .OpenChange | .OpenHistory && answers && zlo.mission.queue.folded(s) { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
+}
+
+/// Brings a decision forward. Nova's word on a question sits beside the agent's own; on an approval, sign-in,
+/// secret or link it is dropped here.
+fn surface(mut s: zlo.State, source_ref: str, suggestion: Option<str>) {
+    let .Some(a) = s.mission.store.attention(source_ref) else { return }
+    let gated = a.forbids_preselect()
+    let word: Option<str> = if gated { .None } else { suggestion.clone() }
+    zlo.mission.queue.surface(mut s, source_ref, word)
+    s.mission.walked = .Some(source_ref.clone())
+}
+
+// --- reading ---
+
+/// Asks for a read of `who`'s map, at most one per `gap`.
+pub fn schedule(mut s: zlo.State, who: str) {
+    let ix = source(mut s, who)
+    if s.mission.live.sources[ix].fetching { s.mission.live.sources[ix].stale = true; return }
+    if s.mission.live.sources[ix].fetched is .Some(at) {
+        let due = at + gap(s)
+        if due > s.now_ns {
+            if s.mission.live.sources[ix].due is .None { s.mission.live.sources[ix].due = .Some(due); wake_for_due(mut s) }
+            return
+        }
+    }
+    fetch(mut s, who)
+}
+
+/// One wake at the next read that is due.
+fn wake_for_due(mut s: zlo.State) {
+    let next: Option<u64> = .None
+    for x in s.mission.live.sources { if x.due is .Some(at) { next = .Some(std.num.min<u64>(next ?? at, at)) } }
+    if next is .Some(at) { s.later("mission-read", at.saturating_sub(s.now_ns) / MS + 1, .Mission(.Live(.Due))) }
+}
+
+/// Runs the reads whose wait is over.
+fn run_due(mut s: zlo.State) {
+    let due: Vec<str> = []
+    for x in s.mission.live.sources { if x.due is .Some(at) { if at <= s.now_ns { due.push(x.who.clone()) } } }
+    for who in due {
+        let ix = source(mut s, who)
+        s.mission.live.sources[ix].due = .None
+        fetch(mut s, who)
+    }
+    if !due.is_empty() { wake_for_due(mut s) }
+}
+
+/// Reads the whole map again (a change was sent).
+pub fn refetch(mut s: zlo.State) {
+    if s.fixture { return }
+    let whos: Vec<str> = [""]
+    for x in s.mission.live.sources { if x.stream && !x.who.is_empty() { whos.push(x.who.clone()) } }
+    for who in whos { schedule(mut s, who) }
+}
+
+fn fetch(mut s: zlo.State, who: str) {
+    if s.fixture { return }
+    let ix = source(mut s, who)
+    if s.mission.live.sources[ix].fetching { s.mission.live.sources[ix].stale = true; return }
+    let .Some(at) = zlo.mission.peers.at(s, who) else { return }
+    s.mission.live.sources[ix].fetching = true
+    s.mission.live.sources[ix].stale = false
+    s.mission.live.sources[ix].fetched = .Some(s.now_ns)
+    s.mission.live.sources[ix].asked += 1
+    s.run("", .Mission(.Live(.Read { at, asked: s.mission.live.sources[ix].asked })))
+}
+
+fn landed(mut s: zlo.State, who: str, generation: u64, asked: u64, move got: Result<zlo.client.mission.MissionMap, zlo.client.Failure>) {
+    let .Some(ix) = s.mission.live.at(who) else { return }
+    if s.mission.live.sources[ix].generation != generation { return }
+    s.mission.live.sources[ix].fetching = false
+    let again = s.mission.live.sources[ix].stale
+    s.mission.live.sources[ix].stale = false
+    match move got {
+        .Ok(map) => {
+            s.mission.live.sources[ix].failed = 0
+            if who.is_empty() { s.mission.live.trouble = .None }
+            // An older read overtaken by a newer one changes nothing.
+            if asked > s.mission.live.sources[ix].taken {
+                s.mission.live.sources[ix].taken = asked
+                take(mut s, ix, move map)
+            }
+        }
+        // The map keeps what it last knew and tries again by itself. Nova says so only once that has failed too.
+        .Err(f) => {
+            s.mission.live.sources[ix].failed += 1
+            let twice = s.mission.live.sources[ix].failed > 1
+            s.mission.live.sources[ix].due = .Some(s.now_ns + if twice { READ_AGAIN_LATER } else { READ_AGAIN })
+            wake_for_due(mut s)
+            if twice && who.is_empty() { s.mission.live.trouble = .Some(zlo.mission.phrase.unreadable(f)) }
+        }
+    }
+    if again { schedule(mut s, who) }
+}
+
+/// A read of a computer's map is in.
+fn take(mut s: zlo.State, ix: u64, move map: zlo.client.mission.MissionMap) {
+    let who = s.mission.live.sources[ix].who.clone()
+    s.mission.live.sources[ix].revision = std.num.max<u64>(s.mission.live.sources[ix].revision, map.revision)
+    s.mission.live.sources[ix].map = .Some(move map)
+    if !who.is_empty() {
+        let old = if s.mission.live.sources[ix].kept is .Some(at) { s.now_ns - at > zlo.mission.kept.EVERY } else { true }
+        if old { keep(mut s, ix) }
+    }
+    read_owed(mut s, who)
+    zlo.mission.herald.heard(mut s, who)
+    remerge(mut s)
+    pay(mut s, who)
+    zlo.mission.held.go_out(mut s, who)
+    if !who.is_empty() { zlo.mission.afar.read(mut s) }
+}
+
+/// Keeps a read mark for `who`, which is away: the garden shows it read, and its engine hears of it later.
+fn owe(mut s: zlo.State, who: str, mark: zlo.client.mission.MissionMarkReadRequest) {
+    s.mission.live.owed.push(Owed { who: who.clone(), mark: mark.clone() })
+    read_owed(mut s, who)
+}
+
+/// `who`'s map with what was read since it was last told.
+fn read_owed(mut s: zlo.State, who: str) {
+    let now = s.wall_ms
+    let .Some(ix) = s.mission.live.at(who) else { return }
+    let marks: Vec<str> = []
+    for o in s.mission.live.owed { if o.who == who { marks.push(o.mark.thread_id.clone()) } }
+    if marks.is_empty() { return }
+    let taken = std.mem.replace(mut s.mission.live.sources[ix].map, .None)
+    if move taken is .Some(map) {
+        for m in marks { zlo.mission.model.read_there(mut map, m, now) }
+        s.mission.live.sources[ix].map = .Some(move map)
+    }
+}
+
+/// `who` answers again: the read marks made while it was away go out.
+fn pay(mut s: zlo.State, who: str) {
+    let all = std.mem.take(mut s.mission.live.owed)
+    for o in move all {
+        if o.who == who { send(mut s, .MarkRead(o.mark.clone())) } else { s.mission.live.owed.push(move o) }
+    }
+}
+
+/// Puts every computer's map together and hands it to the garden.
+pub fn remerge(mut s: zlo.State) {
+    let .Some(ix) = s.mission.live.at("") else { return }
+    let .Some(local) = s.mission.live.sources[ix].map else { return }
+    let peers: Vec<zlo.mission.model.Peer> = []
+    for x in s.mission.live.sources {
+        if x.who.is_empty() { continue }
+        if x.map is .Some(m) { peers.push(zlo.mission.model.Peer { on: zlo.client.mission.MapEnvironment { environment_id: x.who.clone(), label: x.label.clone(), reachable: !x.gone }, map: m.clone() }) }
+    }
+    let merged = zlo.mission.model.merge(local, peers)
+    // The hints taken since it was read are in the count.
+    merged.revision = std.num.max<u64>(merged.revision, s.mission.live.sources[ix].revision)
+    zlo.mission.set_map(mut s, move merged)
+}
+
+// --- which computer ---
+
+/// The linked computer a thread runs on; empty when it is this one.
+pub fn runs_on(s: zlo.State, thread_id: str) -> str {
+    if s.mission.store.task(thread_id) is .Some(t) { return known(s, t.runs_on) }
+    if s.mission.store.project_of(thread_id) is .Some(p) { return known(s, p.runs_on) }
+    let key = s.mission.live.elsewhere.lookup(thread_id) ?? ""
+    if s.mission.live.at(key) is .Some(_) { key } else { "" }
+}
+
+fn known(s: zlo.State, on: Option<zlo.client.mission.MapEnvironment>) -> str {
+    let .Some(e) = on else { return "" }
+    if s.mission.live.at(e.environment_id) is .Some(_) { e.environment_id.clone() } else { "" }
+}
+
+/// The computer a thread is on, by key and name, also one this app does not have: the one in use
+/// has its own key here.
+pub fn place(s: zlo.State, thread_id: str) -> (str, str) {
+    let on: Option<zlo.client.mission.MapEnvironment> = if s.mission.store.task(thread_id) is .Some(t) { t.runs_on.clone() }
+        else if s.mission.store.project_of(thread_id) is .Some(p) { p.runs_on.clone() } else { .None }
+    if on is .Some(e) { return (e.environment_id.clone(), e.label.clone()) }
+    let key = s.mission.live.elsewhere.lookup(thread_id) ?? ""
+    if s.mission.live.at(key) is .Some(_) { (key.clone(), label(s, key)) } else { (s.computers.focus.key.clone(), zlo.computers.focus.label(s)) }
+}
+
+/// Threads read from `who`'s history: what is asked of them goes there.
+pub fn remember(mut s: zlo.State, who: str, threads: Vec<str>) {
+    for t in threads { if who.is_empty() { let _ = s.mission.live.elsewhere.remove(t) } else { s.mission.live.elsewhere.insert(t.clone(), who.clone()) } }
+}
+
+/// What the linked computer `key` is called.
+pub fn label(s: zlo.State, key: str) -> str {
+    let .Some(ix) = s.mission.live.at(key) else { return "" }
+    s.mission.live.sources[ix].label.clone()
+}
+
+/// A computer a new project can go to.
+@derive(std.Eq, std.Show)
+pub struct Place {
+    pub who: str
+    pub label: str
+    /// It does not answer now: the start waits for it.
+    pub away: bool
+}
+
+/// Where a project of `profile_id` can start: the computers that have that profile, the one in use first.
+/// Empty while there is nothing to choose.
+pub fn places(s: zlo.State, profile_id: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let here = true
+    for x in s.mission.live.sources {
+        let has = if x.map is .Some(m) { m.profiles.any({ f => f.profile_id == profile_id }) } else { false }
+        if x.who.is_empty() { here = has } else if has && !x.unsupported && !x.label.is_empty() { out.push(Place { who: x.who.clone(), label: x.label.clone(), away: x.gone }) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.label, b.label) }
+    if !out.is_empty() && here { out.insert(0, Place { who: "", label: s.mission.peers.here.clone(), away: false }) catch { std.NotFound { .. } => {} } }
+    out
+}
+
+/// The computers to ask for something every one of them has a part of.
+pub fn answering(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for x in s.mission.live.sources { if !x.who.is_empty() && !x.gone && !x.unsupported { out.push(x.who.clone()) } }
+    out
+}
+
+/// The linked computers that do not answer now, by name: "fedora and Studio"; empty when all do.
+pub fn missing(s: zlo.State) -> str {
+    let names: Vec<str> = []
+    for x in s.mission.live.sources { if !x.who.is_empty() && x.gone && !x.label.is_empty() { names.push(x.label.clone()) } }
+    std.text.join(names, " and ")
+}
+
+/// Whether the linked computer `key` answers now.
+pub fn is_there(s: zlo.State, key: str) -> bool {
+    let .Some(ix) = s.mission.live.at(key) else { return false }
+    !s.mission.live.sources[ix].gone && s.mission.live.sources[ix].map is .Some(_)
+}
+
+/// Whether `thread_id` runs on a linked computer that answers now.
+pub fn reaches(s: zlo.State, thread_id: str) -> bool {
+    let who = runs_on(s, thread_id)
+    if who.is_empty() { return false }
+    let .Some(ix) = s.mission.live.at(who) else { return false }
+    !s.mission.live.sources[ix].gone
+}
+
+/// Reads the last turns of a thread on a linked computer, for its sheet.
+pub fn read_thread(mut s: zlo.State, thread_id: str, asked: u64) {
+    if zlo.mission.peers.at(s, runs_on(s, thread_id)) is .Some(at) { s.run("", .Mission(.Live(.Told { at: at.clone(), thread_id: thread_id.clone(), asked }))) }
+}
+
+/// Looks `query` up in every computer's history, for the command menu.
+pub fn search_history(mut s: zlo.State, query: str, asked: u64) {
+    for who in answering(s) { if zlo.mission.peers.at(s, who) is .Some(at) { s.run("", .Mission(.Live(.Search { at: at.clone(), query: query.clone(), asked }))) } }
+}
+
+/// The computer `request` goes to. What is asked may come from a helper's thread, which the map does not list,
+/// or name no thread: its project says.
+pub fn asked_of(s: zlo.State, request: Request) -> str {
+    match request {
+        .Ledger { on, .. } => on.clone()
+        .Start { on, .. } => on.clone()
+        .DeclineAgentAsk { request_id } => of_item(s, request_id, "")
+        .MarkAttention(m) => of_item(s, m.source_ref, "")
+        other => {
+            let .Some(thread) = other.thread() else { return "" }
+            let on = runs_on(s, thread)
+            if on.is_empty() && s.mission.store.locate(thread) is .None { of_item(s, "", thread) } else { on }
+        }
+    }
+}
+
+fn of_item(s: zlo.State, source_ref: str, thread_id: str) -> str {
+    for a in s.mission.store.map.attention {
+        if (if thread_id.is_empty() { a.source_ref == source_ref } else { a.thread_id == thread_id }) { return runs_on(s, a.root_thread_id) }
+    }
+    ""
+}
+
+// --- changing things ---
+
+/// What did not happen, when `request` is refused.
+fn undone(request: Request) -> str {
+    match request {
+        .Start { .. } => "That didn't start."
+        .Settle(_) => "That didn't settle."
+        .ResolveGate { .. } | .AnswerQuestion { .. } | .DeclineAgentAsk { .. } => "Your answer didn't get through."
+        .Message { .. } => "Your words didn't get through."
+        _ => "That didn't go through."
+    }
+}
+
+/// Sends one change to its engine. In a picture or a test nothing leaves: `sent` holds what would have.
+pub fn send(mut s: zlo.State, move request: Request) {
+    if s.fixture { s.mission.live.sent.push(move request); return }
+    let who = asked_of(s, request)
+    match zlo.mission.peers.at(s, who) {
+        .Some(at) => s.run("", .Mission(.Live(.Send { at, request })))
+        .None => answered(mut s, who, move request, .Err(zlo.client.Failure.of_kind(.NotThere)))
+    }
+}
+
+/// A change went through (or did not): read what the engine holds now. A refusal is said once, in plain words,
+/// with the way to try again. True when it went through.
+fn settled(mut s: zlo.State, move request: Request, failed: Option<zlo.client.Failure>) -> bool {
+    let ok = true
+    if failed is .Some(f) {
+        ok = false
+        if request is .MarkRead(mark) && zlo.mission.phrase.is_unanswered(f) {
+            // Read here while its computer is away: told when it is back.
+            owe(mut s, asked_of(s, request), mark)
+            return false
+        }
+        let words = "${undone(request)} ${zlo.mission.phrase.refusal(f)}"
+        let again: Option<Request> = if zlo.mission.phrase.worth_retrying(f) { .Some(move request) } else { .None }
+        zlo.mission.refused(mut s, words, move again)
+    }
+    refetch(mut s)
+    ok
+}
+
+fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<Reply, zlo.client.Failure>) {
+    let reply: Option<Reply> = .None
+    let failed: Option<zlo.client.Failure> = .None
+    match move got {
+        .Ok(r) => reply = .Some(move r)
+        .Err(f) => failed = .Some(zlo.mission.phrase.from_computer(move f, label(s, who)))
+    }
+    let unanswered = if failed is .Some(f) { zlo.mission.phrase.is_unanswered(f) } else { false }
+    match request {
+        // A mark changes nothing the map has not already drawn.
+        .MarkAttention(_) => {}
+        .Start { start, .. } => {
+            let id = start.client_action_id ?? ""
+            if unanswered && !who.is_empty() {
+                // Its computer went away: the start waits for it.
+                zlo.mission.held.keep_start(mut s, who, start)
+                zlo.mission.held.went(mut s, who, id, .None)
+                return
+            }
+            zlo.mission.held.went(mut s, who, id, .Some(failed is .None))
+            let again = request.clone()
+            let _ = settled(mut s, move again, failed)
+            // The engine wants the person's word first (a start Nova asked for): Nova asks.
+            if reply is .Some(.Started(r)) {
+                if r.needs_confirmation {
+                    let start = zlo.client.mission.MissionPendingStart { profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), computer: if who.is_empty() { .None } else { .Some(who.clone()) } }
+                    zlo.mission.queue.propose(mut s, start, r.confirmation_reason)
+                }
+            }
+        }
+        .NovaThread => match (reply, failed) {
+            (.Some(.Nova { thread_id }), _) => zlo.mission.talk.arrived(mut s, thread_id)
+            (_, .Some(f)) => zlo.mission.talk.unreachable(mut s, zlo.mission.phrase.refusal(f))
+            _ => {}
+        }
+        .NovaMessage(text) => if failed is .Some(f) { zlo.mission.talk.unsaid(mut s, text, zlo.mission.phrase.refusal(f)) }
+        .Ledger { request: asked_for, asked, .. } => {
+            let page: Result<zlo.client.mission.MissionLedgerPage, str> = match (reply, failed) {
+                (.Some(.Page(p)), _) => .Ok(p.clone())
+                (_, .Some(f)) => .Err(zlo.mission.phrase.refusal(f))
+                _ => .Err("")
+            }
+            zlo.mission.ledger.landed(mut s, who, asked, asked_for.cursor is .Some(_), move page)
+        }
+        .AnswerQuestion { thread_id, .. } => {
+            let again = request.clone()
+            // The gate refused (the form changed, or was answered elsewhere): its sheet has the whole form.
+            if !settled(mut s, move again, failed) && s.mission.store.task(thread_id) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread_id.clone())) }
+        }
+        .Message { id, thread_id, text } => {
+            let ack: Option<zlo.client.wire.SubmitAck> = if reply is .Some(.Sent(a)) { .Some(a.clone()) } else { .None }
+            zlo.mission.afar.sent(mut s, thread_id, ack)
+            if unanswered && !who.is_empty() {
+                // Its computer went away: the words wait for it.
+                zlo.mission.held.keep(mut s, id, thread_id, text)
+                zlo.mission.held.went(mut s, who, id, .None)
+                return
+            }
+            zlo.mission.held.went(mut s, who, id, if unanswered { .None } else { .Some(failed is .None) })
+            let again = request.clone()
+            let _ = settled(mut s, move again, failed)
+        }
+        _ => {
+            let again = request.clone()
+            let _ = settled(mut s, move again, failed)
+        }
+    }
+}
+
+// --- on a worker ---
+
+/// The gate a question's attention item stands for. The item names the parked `ask_user` call; a CLI's question
+/// is listed by its gate ref already.
+fn question_gate_ref(call_id: str) -> str { if call_id.starts_with("gate:") { call_id.clone() } else { "gate:external_tool-$call_id" } }
+
+fn ask(c: zlo.client.Client, channel: str, request: Request) -> Reply needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    match request {
+        .MarkAttention(r) => { let _ = zlo.client.mission.mark_attention(c, r)? }
+        .MarkRead(r) => { let _ = zlo.client.mission.mark_read(c, r)? }
+        .Settle(r) => { let _ = zlo.client.mission.settle(c, r)? }
+        .Start { start, .. } => return .Started(zlo.client.mission.start(c, start)?)
+        .NovaThread => return .Nova { thread_id: zlo.client.mission.nova_thread(c)?.thread_id }
+        .NovaMessage(text) => {
+            let nova = zlo.client.mission.nova_thread(c)?
+            let _ = zlo.client.threads.send_message(c, channel, nova.thread_id, text, [])?
+        }
+        .Ledger { request, .. } => return .Page(zlo.client.mission.ledger(c, request)?)
+        .ResolveGate { gate, decision } => zlo.client.threads.resolve_gate(c, gate, decision)?
+        .AnswerQuestion { thread_id, run_id, call_id, field_id, value } => {
+            let values: Map<str, zlo.client.wire.QuestionValue> = Map.new()
+            values.insert(field_id.clone(), value.clone())
+            let gate = zlo.client.threads.GateAt { thread_id: thread_id.clone(), run_id: run_id.clone(), gate_ref: question_gate_ref(call_id) }
+            zlo.client.threads.answer_question(c, gate, .Some(zlo.client.wire.QuestionAnswer { values }))?
+        }
+        .Keep { thread_id, keep } => { let _ = zlo.client.inbox.mutate(c, thread_id, if keep { .Pin } else { .Unpin })? }
+        .DeclineAgentAsk { request_id } => { let _ = zlo.client.environment_calls.answer_agent_request(c, request_id, .Decline)? }
+        .RunGoalCheck { thread_id, revision } => { let _ = zlo.client.inbox.goal_check_action(c, thread_id, .RunNow, revision)? }
+        .Continue { thread_id, run_id } => match run_id {
+            .Some(run) => zlo.client.threads.retry_run(c, thread_id, run)?
+            // No run to retry (a restart cut it): the thread goes on from where it stopped.
+            .None => { let _ = zlo.client.threads.send_message(c, channel, thread_id, CONTINUE, [])? }
+        }
+        .Message { id, thread_id, text } => return .Sent(zlo.client.threads.send_words(c, channel, thread_id, zlo.client.threads.Outgoing { id: id.clone(), words: text.clone() })?)
+    }
+    .Done
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let own: Option<zlo.client.Client> = match job {
+        .Read { at, .. } => at.client.clone()
+        .Follow { at } => at.client.clone()
+        .Send { at, .. } => at.client.clone()
+        .Told { at, .. } => at.client.clone()
+        .Search { at, .. } => at.client.clone()
+    }
+    let there = if own is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
+    match move job {
+        .Read { at, asked } => {
+            let got: Result<zlo.client.mission.MissionMap, zlo.client.Failure> = try { .Ok(zlo.client.mission.map(there)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Read { who: at.key.clone(), generation: at.generation, asked, got: move got })))
+        }
+        .Follow { at } => {
+            let end = zlo.client.mission_stream.follow(there, cancel,
+                { status => zlo.crew.tell(msgs, wake, .Mission(.Live(.Stream { who: at.key.clone(), generation: at.generation, status }))) },
+                { hint => zlo.crew.tell(msgs, wake, .Mission(.Live(.Hint { who: at.key.clone(), generation: at.generation, hint: hint.clone() }))) })
+            if !(end is .Superseded) { let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Ended { who: at.key.clone(), generation: at.generation }))) }
+        }
+        .Send { at, request } => {
+            let got: Result<Reply, zlo.client.Failure> = try { .Ok(ask(there, at.channel, request)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Answered { who: at.key.clone(), request: request.clone(), got: move got })))
+        }
+        .Told { at, thread_id, asked } => {
+            let got: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> = try { .Ok(zlo.client.threads.timeline(there, thread_id, LAST_TURNS)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Told { thread_id: thread_id.clone(), asked, got: move got })))
+        }
+        .Search { at, query, asked } => {
+            let request = zlo.client.mission.MissionLedgerRequest { query: .Some(query.clone()), limit: .Some(12) }
+            // A history that cannot be searched adds nothing to the menu; the rest of it stands.
+            let page = zlo.client.mission.ledger(there, request) catch { zlo.client.Failure { .. } => return }
+            let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Found { who: at.key.clone(), asked, rows: page.rows })))
+        }
+    }
+}
+
+/// A linked computer in a scene or a test, as it was last seen.
+pub fn stand_in(mut s: zlo.State, key: str, label: str, gone: bool, move map: zlo.client.mission.MissionMap) {
+    let ix = source(mut s, key)
+    s.mission.live.sources[ix].label = label.clone()
+    s.mission.live.sources[ix].gone = gone
+    s.mission.live.sources[ix].map = .Some(move map)
+    read_owed(mut s, key)
+    zlo.mission.herald.heard(mut s, key)
+    remerge(mut s)
+    if !gone { pay(mut s, key); zlo.mission.held.go_out(mut s, key) }
+}

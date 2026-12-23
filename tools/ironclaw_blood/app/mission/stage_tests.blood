@@ -1,0 +1,489 @@
+/// The hand on the camera, going places and coming back, and what a garden at rest costs: `tests/pulling.rs`,
+/// `travel.rs`, `opening.rs`, `resting.rs` and `sizes.rs` of the Rune app, driven through the messages the
+/// window sends.
+namespace zlo.mission.stage
+
+/// One frame of a 60 Hz screen.
+const TICK_NS: u64 = 16_666_667
+/// Bare floor: a corner of the garden with nothing on it.
+const FLOOR_X: f32 = 40.0
+const FLOOR_Y: f32 = 168.0
+
+/// The garden over `map`, moving as the real one does, in a window that is not in front (so nothing breathes).
+pub fn garden_of(move map: zlo.client.mission.MissionMap, w: f32, h: f32) -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.window.w = w
+    s.window.h = h
+    s.window.active = false
+    s.now_ns = 1_000_000_000
+    zlo.scenes.mission.scene(mut s, move map)
+    s.mission.demo_motion = true
+    land(mut s)
+    s
+}
+
+/// The working day with nothing waiting on the person.
+pub fn calm() -> zlo.State {
+    let map = zlo.scenes.data.day()
+    map.attention.clear()
+    garden_of(move map, 1280.0, 820.0)
+}
+
+/// Runs `n` frames; answers how many of them still moved.
+pub fn frames(mut s: zlo.State, n: u64) -> u64 {
+    let moved: u64 = 0
+    for _ in 0..n { s.now_ns += TICK_NS; if frame(mut s) { moved += 1; s.mission.picture.block.clear(); s.mission.picture.block.append_copy(s.mission.rig.scene.block) } }
+    moved
+}
+
+/// Until every spring has landed.
+pub fn land(mut s: zlo.State) { let _ = frames(mut s, 180) }
+
+fn scroll(mut s: zlo.State, up: f32) { on(mut s, .Wheel { dx: 0.0, dy: -up, precise: true }); let _ = frames(mut s, 1) }
+/// One two-finger scroll: `n` moves of `up`, and the fingers rest.
+fn swipe(mut s: zlo.State, up: f32, n: u64) { for _ in 0..n { scroll(mut s, up) }; let _ = frames(mut s, 20) }
+
+fn at_planet(s: zlo.State, id: str) -> [f32; 3] {
+    let t = s.mission.rig.planet_tag(0, id) ?? zlo.mission.orrery.Tag {}
+    [t.at[0], t.at[1], t.r]
+}
+fn at_moon(s: zlo.State, id: str) -> [f32; 3] {
+    let .Some(j) = s.mission.rig.moon_at_or(0, id) else { return [0.0, 0.0, 0.0] }
+    let t = s.mission.rig.moons[j].tag
+    [t.at[0], t.at[1], t.r]
+}
+fn hover(mut s: zlo.State, x: f32, y: f32) { on(mut s, .Move { x, y, w: s.mission.size.w, h: s.mission.size.h + zlo.frame.BAND }); let _ = frames(mut s, 1) }
+fn click(mut s: zlo.State, at: [f32; 3]) {
+    on(mut s, .Down { x: at[0], y: at[1] })
+    on(mut s, .Up { x: at[0], y: at[1] })
+    let _ = frames(mut s, 1)
+}
+fn press(mut s: zlo.State, key: ui.KeyIn) { on(mut s, .Key { key, mods: ui.Mods {} }); let _ = frames(mut s, 1) }
+fn types(mut s: zlo.State, text: str) { on(mut s, .Typed { text: text.clone() }); let _ = frames(mut s, 1) }
+fn focus(s: zlo.State) -> str { if s.mission.focus is .Some(id) { id.clone() } else { "" } }
+
+test "a scroll in enters the planet in front and a scroll out leaves it" {
+    let s = calm()
+    let front = s.mission.rig.nearest() ?? ""
+    assert !front.is_empty()
+    swipe(mut s, 20.0, 8)
+    assert focus(s) == front
+    land(mut s)
+    assert focus(s) == front
+    swipe(mut s, -20.0, 8)
+    assert focus(s) == ""
+    // The planet under the pointer goes before the one in front.
+    land(mut s)
+    let other = if front == "club" { "zlo" } else { "club" }
+    let at = at_planet(s, other)
+    hover(mut s, at[0], at[1])
+    swipe(mut s, 20.0, 8)
+    assert focus(s) == other
+}
+
+test "one pull is one level however long it is" {
+    for by in [60.0f32, 400.0] {
+        let s = calm()
+        // From the garden: a planet, and never on into one of its moons.
+        swipe(mut s, by, 30)
+        land(mut s)
+        assert focus(s) != ""
+        assert s.mission.selected is .None
+        // From an open project: its planet, and never out to the garden.
+        zlo.mission.open_project(mut s, "zlo-map")
+        land(mut s)
+        swipe(mut s, -by, 30)
+        land(mut s)
+        assert focus(s) == "zlo"
+        assert !zlo.mission.sheet.shown(s)
+        swipe(mut s, -by, 30)
+        land(mut s)
+        assert focus(s) == ""
+    }
+}
+
+test "a pull too small to mean it goes back and closes nothing" {
+    let s = calm()
+    let before = at_planet(s, "zlo")
+    swipe(mut s, 4.0, 3)
+    land(mut s)
+    assert focus(s) == ""
+    let after = at_planet(s, "zlo")
+    assert (before[0] - after[0]).abs() < 1.0 && (before[2] - after[2]).abs() < 1.0
+}
+
+test "a pull nobody ends lets go by itself and the next one works" {
+    let s = calm()
+    for _ in 0u64..3 {
+        for _ in 0u64..8 { scroll(mut s, 25.0) }
+        land(mut s)
+        assert focus(s) != ""
+        for _ in 0u64..8 { scroll(mut s, -25.0) }
+        land(mut s)
+        assert focus(s) == ""
+    }
+}
+
+test "a notch of a mouse wheel is one level" {
+    let s = calm()
+    // A fast spin brings several at once: still one level.
+    for _ in 0u64..4 { on(mut s, .Wheel { dx: 0.0, dy: -40.0, precise: false }) }
+    assert focus(s) != ""
+    land(mut s)
+    on(mut s, .Wheel { dx: 0.0, dy: 40.0, precise: false })
+    assert focus(s) == ""
+}
+
+test "a press or a key wins over a pull still in the hand" {
+    let s = calm()
+    // A light touch on the pad, then a press before it has let go.
+    scroll(mut s, 4.0)
+    let club = at_planet(s, "club")
+    click(mut s, club)
+    land(mut s)
+    assert focus(s) == "club"
+    scroll(mut s, -4.0)
+    types(mut s, "0")
+    land(mut s)
+    assert focus(s) == ""
+}
+
+test "a drag circles the garden wherever it starts and presses nothing" {
+    for start in 0u64..3 {
+        let s = calm()
+        let from = match start { 0 => [FLOOR_X, FLOOR_Y, 0.0], 1 => at_planet(s, "zlo"), _ => [s.mission.rig.lamp.at[0], s.mission.rig.lamp.at[1], 0.0] }
+        let before = at_planet(s, "club")
+        on(mut s, .Down { x: from[0], y: from[1] })
+        for step in 1u64..9 { hover(mut s, from[0] + 20.0 * step.to_f32(), from[1]) }
+        let held = at_planet(s, "club")
+        assert std.f32.hypot(held[0] - before[0], held[1] - before[1]) > 30.0
+        assert s.mission.hand.dragging
+        on(mut s, .Up { x: from[0] + 160.0, y: from[1] })
+        assert !s.mission.hand.dragging
+        assert focus(s) == ""
+        assert !zlo.mission.sheet.shown(s)
+    }
+}
+
+test "a scroll still works after the planet under the pointer left" {
+    let s = calm()
+    let at = at_planet(s, "club")
+    hover(mut s, at[0], at[1])
+    assert s.mission.hover == .Some(.Profile("club"))
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    map.profiles.retain { p => p.profile_id != "club" }
+    zlo.mission.set_map(mut s, move map)
+    on(mut s, .Leave)
+    swipe(mut s, 25.0, 8)
+    assert focus(s) != ""
+}
+
+test "a press on a planet enters it and its projects come within reach" {
+    let s = calm()
+    let small = at_planet(s, "zlo")
+    click(mut s, small)
+    land(mut s)
+    assert focus(s) == "zlo"
+    // It came nearer.
+    assert at_planet(s, "zlo")[2] > small[2] * 1.5
+    assert at_moon(s, "zlo-start")[2] > 0.0 && at_moon(s, "zlo-old-1")[2] > 0.0
+    // Another planet's moon is out of reach.
+    let club = at_moon(s, "club-page")
+    assert !(zlo.mission.names.at(s, club[0], club[1]) == .Some(.Project("club-page")))
+    let label = zlo.mission.bar.address(s).label()
+    assert label == "@ZLO"
+}
+
+/// The lamp that glowed because an agent waited could not be pressed from the whole garden, and nothing there
+/// said what it was.
+test "a moon seen from the whole garden says what it is and opens" {
+    let named: u64 = 0
+    let opened: u64 = 0
+    let sky = calm().mission.sky
+    for p in sky.planets { for m in p.moons {
+        let s = calm()
+        let at = at_moon(s, m.project_id)
+        // Behind its planet it is not there to be pressed.
+        if at[2] <= 0.0 { continue }
+        hover(mut s, at[0], at[1])
+        land(mut s)
+        // Two may stand so close that the nearer one takes the pointer.
+        if s.mission.hover != .Some(.Project(m.project_id.clone())) { continue }
+        let ink = if s.mission.rig.moon_at_or(0, m.project_id) is .Some(j) { s.mission.rig.moons[j].tag.ink } else { 0.0 }
+        assert ink > 0.9
+        named += 1
+        let now = at_moon(s, m.project_id)
+        click(mut s, now)
+        land(mut s)
+        assert focus(s) == p.profile_id
+        assert s.mission.selected == .Some(.Project(m.project_id.clone()))
+        assert zlo.mission.sheet.shown(s)
+        opened += 1
+    } }
+    assert named > 5 && opened == named
+}
+
+/// Left alone again, the garden shows its planets' names and no moon's.
+test "a moon that was pointed at falls silent" {
+    let s = calm()
+    let at = at_moon(s, "thesis-ch3")
+    hover(mut s, at[0], at[1])
+    land(mut s)
+    let .Some(j) = s.mission.rig.moon_at_or(0, "thesis-ch3") else { assert false; return }
+    let lit = s.mission.rig.moons[j].tag.ink
+    assert lit > 0.9
+    hover(mut s, FLOOR_X, FLOOR_Y)
+    land(mut s)
+    let (left, reach) = (s.mission.rig.moons[j].tag.ink, s.mission.rig.moons[j].tag.r)
+    // And it can be pressed as before.
+    assert left < 0.02 && reach > 0.0
+}
+
+test "a press while the camera flies elsewhere goes to what was pressed" {
+    let s = calm()
+    let club = at_planet(s, "club")
+    click(mut s, club)
+    let _ = frames(mut s, 8)
+    let depth = at_planet(s, "club")[2]
+    // Half-way to Tech Club, Homelab is still on the page: pressed, it wins.
+    let home = at_planet(s, "homelab")
+    click(mut s, home)
+    assert focus(s) == "homelab"
+    land(mut s)
+    assert at_planet(s, "homelab")[2] > depth
+    assert s.mission.rig.at_planet() == .Some("homelab")
+}
+
+test "opening a project flies there and closing comes back" {
+    let s = calm()
+    zlo.mission.focus_profile(mut s, "thesis")
+    land(mut s)
+    let before = at_planet(s, "thesis")
+    zlo.mission.open_project(mut s, "thesis-ch3")
+    land(mut s)
+    assert s.mission.selected == .Some(.Project("thesis-ch3"))
+    assert focus(s) == "thesis"
+    assert zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+    // The moon stands in what the sheet leaves of the garden.
+    let left = s.mission.size.w - zlo.mission.pane.room(s)
+    assert at_moon(s, "thesis-ch3")[0] < left
+    // Reading is per project: this one is read, and nothing else is.
+    let .Some(p) = s.mission.store.project("thesis-ch3") else { assert false; return }
+    let state = zlo.mission.model.project_state(p)
+    assert state is .CompleteRead
+    let .Some(t) = s.mission.store.task("mob-pair") else { assert false; return }
+    let other = zlo.mission.model.task_state(t)
+    assert other is .NewResult
+    press(mut s, .Escape)
+    land(mut s)
+    assert focus(s) == "thesis"
+    assert !zlo.mission.sheet.shown(s)
+    assert s.mission.selected is .None
+    let after = at_planet(s, "thesis")
+    assert (before[0] - after[0]).abs() < 1.0 && (before[1] - after[1]).abs() < 1.0 && (before[2] - after[2]).abs() < 1.0
+}
+
+test "backing out of a planet returns to the bearing the person left" {
+    let s = calm()
+    s.mission.rig.face(2.1)
+    land(mut s)
+    let left: Vec<[f32; 3]> = [at_planet(s, id) for id in ["zlo", "club", "homelab", "thesis"]]
+    // By way of one planet and on to another.
+    for id in ["homelab", "zlo"] { zlo.mission.focus_profile(mut s, id); land(mut s) }
+    press(mut s, .Escape)
+    land(mut s)
+    let i: u64 = 0
+    for id in ["zlo", "club", "homelab", "thesis"] {
+        let (is, was) = (at_planet(s, id), left[i])
+        assert std.f32.hypot(is[0] - was[0], is[1] - was[1]) < 1.5
+        i += 1
+    }
+}
+
+test "numbers fly to planets and zero backs out" {
+    let s = calm()
+    types(mut s, "3")
+    assert focus(s) == "club"
+    types(mut s, "1")
+    assert focus(s) == "zlo"
+    types(mut s, "0")
+    assert focus(s) == ""
+    // There is no ninth planet.
+    types(mut s, "9")
+    assert focus(s) == ""
+}
+
+fn stood(s: zlo.State) -> str { if s.mission.cursor is .Some(id) { id.key() } else { "" } }
+
+test "the arrows go all the way round and come back" {
+    let s = calm()
+    let met: Vec<str> = []
+    for _ in 0u64..7 { press(mut s, .Right); let at = stood(s); assert !met.contains(at); met.push(at) }
+    // And round again.
+    press(mut s, .Right)
+    assert stood(s) == met[0]
+    // The one it stands at is the one Enter goes into.
+    land(mut s)
+    let at = stood(s)
+    press(mut s, .Enter)
+    assert "mc-core-${focus(s)}" == at
+    // Up close they hop from planet to planet.
+    press(mut s, .Left)
+    assert "mc-core-${focus(s)}" != at && focus(s) != ""
+}
+
+test "a planet removed while the camera is in it lets the person out" {
+    let s = garden_of(zlo.scenes.data.day(), 1280.0, 820.0)
+    zlo.mission.open_node(mut s, .Task("club-event"))
+    land(mut s)
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    map.profiles.retain { p => p.profile_id != "club" }
+    map.attention.retain { a => a.profile_id != "club" }
+    zlo.mission.set_map(mut s, move map)
+    land(mut s)
+    assert s.mission.focus is .None
+    assert s.mission.selected is .None
+    assert !zlo.mission.sheet.shown(s)
+    // The garden is whole and still answers to the hand.
+    let at = at_planet(s, "zlo")
+    click(mut s, at)
+    assert focus(s) == "zlo"
+}
+
+// ---- what it costs ----
+
+test "a resting garden asks for no frames" {
+    for map in [zlo.scenes.data.day(), zlo.scenes.data.crowd(), zlo.scenes.data.many(60), zlo.scenes.data.empty(), zlo.scenes.dense.map()] {
+        let s = garden_of(map.clone(), 1280.0, 820.0)
+        assert frames(mut s, 30) == 0
+        let first = s.mission.store.map.profiles[0].profile_id.clone()
+        zlo.mission.focus_profile(mut s, first)
+        assert frames(mut s, 5) > 0
+        land(mut s)
+        land(mut s)
+        assert frames(mut s, 30) == 0
+    }
+}
+
+test "every journey and every event comes to rest" {
+    let map = zlo.scenes.data.day()
+    // Moving as the real page does, with nothing at work in it.
+    for i in 0..map.profiles.len() {
+        let kept: Vec<zlo.client.mission.MapProject> = [p.clone() for p in map.profiles[i].projects if p.project_id == "thesis-ch3"]
+        map.profiles[i].projects = move kept
+    }
+    map.attention.clear()
+    let s = garden_of(move map, 1280.0, 820.0)
+    s.window.active = true
+    zlo.mission.focus_profile(mut s, "thesis")
+    land(mut s)
+    assert frames(mut s, 30) == 0
+    zlo.mission.open_project(mut s, "thesis-ch3")
+    land(mut s)
+    land(mut s)
+    assert frames(mut s, 30) == 0
+    press(mut s, .Escape)
+    press(mut s, .Escape)
+    land(mut s)
+    land(mut s)
+    assert frames(mut s, 30) == 0
+    // A report is a light to Nova, whose lantern answers and then rests.
+    s.mission.rig.report("thesis")
+    land(mut s)
+    land(mut s)
+    assert frames(mut s, 30) == 0
+}
+
+test "the lantern answers a report without anything else waking the page" {
+    // The light lands on the last frame that moves: the flare it starts must ask for its own frames.
+    let s = calm()
+    s.mission.rig.report("thesis")
+    let (awake, stopped) = (0u64, false)
+    for _ in 0u64..240 {
+        let moved = frames(mut s, 1) > 0
+        assert !(stopped && moved)
+        if moved { awake += 1 } else if awake > 0 { stopped = true }
+    }
+    // 1.3 s of light and then the flare, at sixty frames a second.
+    assert awake > 90
+    assert stopped
+}
+
+test "a planet pointed at rises and falls back" {
+    let s = calm()
+    let rest = at_planet(s, "club")[1]
+    s.mission.hover = .Some(.Profile("club"))
+    land(mut s)
+    assert at_planet(s, "club")[1] < rest - 2.0
+    s.mission.hover = .None
+    land(mut s)
+    assert (at_planet(s, "club")[1] - rest).abs() < 0.5
+    assert frames(mut s, 30) == 0
+}
+
+test "with reduced motion the camera is there at once" {
+    let s = calm()
+    s.l.reduced = true
+    types(mut s, "5")
+    assert focus(s) == "thesis"
+    let _ = frames(mut s, 2)
+    let at = at_planet(s, "thesis")
+    land(mut s)
+    let end = at_planet(s, "thesis")
+    assert (at[0] - end[0]).abs() < 1.0 && (at[1] - end[1]).abs() < 1.0 && (at[2] - end[2]).abs() < 1.0
+}
+
+// ---- the opening ----
+
+test "nova speaks once the garden stands" {
+    let s = garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0)
+    s.mission.rig.first_light()
+    let _ = frames(mut s, 20)
+    // Not a word in the dark.
+    assert s.mission.rig.hushed()
+    let spoke: u64 = 0
+    for i in 0u64..400 { let _ = frames(mut s, 1); if spoke == 0 && !s.mission.rig.hushed() { spoke = i } }
+    assert spoke >= 60 && spoke < 150
+    assert !s.mission.rig.opening()
+}
+
+test "with reduced motion the garden is there at once" {
+    let s = garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0)
+    s.l.reduced = true
+    s.mission.rig.first_light()
+    let _ = frames(mut s, 4)
+    assert !s.mission.rig.opening()
+}
+
+// ---- sizes ----
+
+test "the garden stands at any size with any number of profiles" {
+    for count in [0u64, 1, 2, 8, 30, 60] {
+        let s = garden_of(zlo.scenes.data.many(count), 1280.0, 820.0)
+        for size in [(1280.0f32, 820.0f32), (720.0, 480.0), (2560.0, 1400.0)] {
+            // As the window's edge is dragged: it stands anew at once.
+            s.window.w = size.0
+            s.window.h = size.1
+            s.mission.size = ui.Size { w: size.0, h: size.1 - zlo.frame.BAND }
+            s.mission.rig.still()
+            let _ = frames(mut s, 2)
+            assert frames(mut s, 10) == 0
+            for g in s.mission.rig.globes {
+                let (x, y, r) = (g.tag.at[0], g.tag.at[1], g.tag.r)
+                assert r > 0.0
+                assert x > 0.0 && x < size.0 && y > 0.0 && y < size.1
+            }
+        }
+    }
+}
+
+test "a press on the title bar leaves the keys with the garden" {
+    let s = calm()
+    zlo.on(mut s, .Frame(.Grab { at: .Some((40.0, 10.0)) }))
+    assert s.focus == .Some(viewport())
+    s.focus = .None
+    zlo.on(mut s, .Frame(.Grab { at: .None }))
+    assert s.focus == .Some(viewport())
+}
