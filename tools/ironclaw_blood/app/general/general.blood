@@ -238,8 +238,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 /// What ZLO calls this computer: the name its engine reports, else its host name.
 fn computer_name(c: Option<zlo.client.Client>) -> str needs { zlo.client.Wire, std.sys.Fs } {
     if c is .Some(on_it) {
-        let label = try { zlo.client.environment_calls.fetch_descriptor(on_it.base_url().clone(), 5_000)?.label } catch { _ => "" }
-        if !label.trim().is_empty() { return std.text.trim(label) }
+        let label: Option<str> = try { .Some(zlo.client.environment_calls.fetch_descriptor(on_it.base_url().clone(), 5_000)?.label.trim().clone()) } catch { zlo.client.Failure { .. } => .None }
+        if label is .Some(name) && !name.is_empty() { return name.clone() }
     }
     let host = std.text.trim(std.sys.Fs.read_text("/etc/hostname") ?? "")
     if host.is_empty() { "This computer" } else { host }

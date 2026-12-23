@@ -47,7 +47,7 @@ pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
-    sheet(mut v, l, key, spot, ui.Style { bg: .Some(list_fill(l.p)), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
+    sheet(mut v, l, key, spot, ui.Style { bg: .Some(l.p.sheet(list_fill(l.p))), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
 }
 
 /// A sheet at `spot` over a clear layer that closes it. The sheet hugs its content up to the

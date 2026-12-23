@@ -79,18 +79,18 @@ fn data(mut s: zlo.State) {
     let import = std.json.decode<zlo.client.inbox.SessionImportStatus>(r#"{"sources":[
 {"source":"claude_code","label":"Claude Code","enabled":true,"available":true,"counts":{"found":42,"imported":3,"updated":1,"unchanged":38}},
 {"source":"codex","label":"Codex","enabled":false,"available":false}],
-"background":true,"running":false,"projects":["/Users/me/code/ironclaw","/Users/me/src/rune"],"last_run_at":1797940080000}"#) catch { _ => return }
+"background":true,"running":false,"projects":["/Users/me/code/ironclaw","/Users/me/src/rune"],"last_run_at":1797940080000}"#) catch { std.json.Bad { .. } => return }
     s.general.running.import = .Some(move import)
     let credits = std.json.decode<zlo.client.settings.RebornTraceCreditsResponse>(r#"{"enrolled":true,"pending_credit":1.25,"final_credit":4.5,"delayed_credit_delta":-0.0,
 "submissions_total":9,"submissions_submitted":8,"submissions_accepted":6,"submissions_revoked":0,"submissions_expired":1,"credit_events_total":7,
 "recent_explanations":["Accepted: shell session with a fixed test"],
 "holds":[{"submission_id":"sub_7f3a","reason":"High residual PII risk"}],
-"note":"Credit shown is your local view as of the last sync."}"#) catch { _ => return }
+"note":"Credit shown is your local view as of the last sync."}"#) catch { std.json.Bad { .. } => return }
     credits.last_submission_at = .Some(zlo.client.Stamp { ms: NOW - 3 * 3_600_000 })
     credits.last_credit_sync_at = .Some(zlo.client.Stamp { ms: NOW - 20 * 60_000 })
     s.general.traces.credits = .Some(move credits)
     let account = std.json.decode<zlo.client.settings.RebornAccountTracesResponse>(r#"{"enrolled":true,"traces":[
 {"submission_id":"sub_51c2","status":"accepted","pending_credit":0.0,"final_credit":0.75,"received_at":"2026-11-05"},
-{"submission_id":"sub_51c3","status":"pending","pending_credit":0.5}]}"#) catch { _ => return }
+{"submission_id":"sub_51c3","status":"pending","pending_credit":0.5}]}"#) catch { std.json.Bad { .. } => return }
     s.general.traces.account = .Some(move account)
 }
