@@ -29,6 +29,18 @@ pub struct Part {
     pub reply: zlo.kit.Editor = zlo.kit.Editor.of("")
 }
 
+/// What only the whole conversation of `thread` can do.
+@derive(Eq) pub enum Want {
+    /// Its composer's choice of another model.
+    Model
+    /// The page to sign in on for `asked`, a gate or its run.
+    SignIn { asked: str }
+}
+pub struct Wish { thread: str, want: Want, since_ns: u64 }
+
+/// How long a sign-in pressed waits for its conversation; later, the card in it is pressed instead.
+priv const PRESSED_FOR_NS: u64 = 20_000_000_000
+
 pub enum Msg {
     Say(zlo.kit.EditorSay)
     /// Words came from the clipboard.
@@ -71,7 +83,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             let taken = std.mem.replace(mut s.mission.sheet.open, .None)
             if move taken is .Some(x) { x.work = !x.work; s.mission.sheet.open = .Some(move x) }
         }
-        .There => open_there(mut s)
+        .There => if thread(s) is .Some(id) { let _ = open_there(mut s, id) }
         .Full => if full(s) { let _ = narrow(mut s) } else if thread(s) is .Some(id) { widen(mut s, id) }
         .Resume { thread } => zlo.mission.live.send(mut s, .Continue { thread_id: thread, run_id: .None })
         .Runs { from } => if thread(s) is .Some(id) { zlo.compose.runs_on(mut s, id, from) }
@@ -183,16 +195,16 @@ pub fn widen(mut s: zlo.State, thread_id: str) {
 }
 
 /// "Open on NAME": work on a linked computer opens there. The app moves to that computer and shows the
-/// whole conversation on it.
-fn open_there(mut s: zlo.State) {
-    let .Some(id) = thread(s) else { return }
+/// whole conversation on it. False when `id` is on the one in use.
+fn open_there(mut s: zlo.State, id: str) -> bool {
     let env: Option<zlo.client.mission.MapEnvironment> = if s.mission.store.task(id) is .Some(t) { t.runs_on.clone() } else if s.mission.store.project_of(id) is .Some(p) { p.runs_on.clone() } else { .None }
     // Settled work is on no map: where its history was read is where it is.
     let past = zlo.mission.live.runs_on(s, id)
     let (key, name) = if env is .Some(e) { (e.environment_id.clone(), e.label.clone()) } else { (past.clone(), zlo.mission.live.label(s, past)) }
-    if key.is_empty() { return }
+    if key.is_empty() { return false }
     let _ = close(mut s)
-    if zlo.computers.focus.open_linked(mut s, key, name, id) is .Some(why) { zlo.mission.notice(mut s, why) }
+    if zlo.computers.focus.open_linked(mut s, key, name, id) is .Some(why) { s.mission.afar.wish = .None; zlo.mission.notice(mut s, why) }
+    true
 }
 
 /// A conversation leads to another (a subagent's, a fork, the one it came from): the sheet that
@@ -221,12 +233,34 @@ priv fn set_full(mut s: zlo.State, on: bool) {
     if move taken is .Some(x) { x.full = on; s.mission.sheet.open = .Some(move x) }
 }
 
-/// The whole conversation of `thread_id`, for a question only it can ask: another model picked in
-/// its composer, a page to sign in on.
-pub fn pick_model(mut s: zlo.State, thread_id: str) { widen(mut s, thread_id) }
-pub fn sign_in(mut s: zlo.State, thread_id: str, source_ref: str) {
-    let _ = source_ref
-    widen(mut s, thread_id)
+/// The whole conversation of `thread_id`, with the choice of another model open in its composer.
+pub fn pick_model(mut s: zlo.State, thread_id: str) { ask_of(mut s, thread_id, .Model) }
+
+/// The same, and the page to sign in on in the browser: one press goes there, by way of the conversation,
+/// whose card says when it is done.
+pub fn sign_in(mut s: zlo.State, thread_id: str, source_ref: str) { ask_of(mut s, thread_id, .SignIn { asked: source_ref.clone() }) }
+
+priv fn ask_of(mut s: zlo.State, thread_id: str, move want: Want) {
+    s.mission.afar.wish = .Some(Wish { thread: thread_id.clone(), want, since_ns: s.now_ns })
+    if open_there(mut s, thread_id) { return }
+    // Its own node: what opens a thread by its id would open the project a task belongs to.
+    if thread(s) != .Some(thread_id.clone()) { if zlo.mission.live.node_for(s, thread_id) is .Some(id) { zlo.mission.open_node(mut s, id) } else { zlo.mission.open_thread(mut s, thread_id, .None) } }
+    let _ = grant(mut s)
+}
+
+/// Does what a press asked of a conversation, once that is open here. Looked at after every turn. True when
+/// it did.
+pub fn grant(mut s: zlo.State) -> bool {
+    let .Some(w) = s.mission.afar.wish else { return false }
+    if w.want is .SignIn { .. } && s.now_ns.saturating_sub(w.since_ns) > PRESSED_FOR_NS { s.mission.afar.wish = .None; return false }
+    let id = w.thread.clone()
+    if thread(s) != .Some(id.clone()) || !zlo.mission.thread.held(s, id) { return false }
+    let taken = std.mem.replace(mut s.mission.afar.wish, .None)
+    if !full(s) { widen(mut s, id) }
+    if move taken is .Some(Wish { want, .. }) {
+        match want { .Model => zlo.compose.model.ask(mut s, id), .SignIn { asked } => zlo.chat.sign_in(mut s, id, asked) }
+    }
+    true
 }
 
 /// The node the open sheet is about, or what the history said of it.

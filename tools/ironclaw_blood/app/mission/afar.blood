@@ -21,6 +21,9 @@ struct Told {
 
 pub struct Part {
     told: Told = Told { t: zlo.client.transcript.Transcript.new() }
+    /// What a press asked of a thread's conversation, until that is open here: it may be on another
+    /// computer, and the app on its way there (`sheet.grant`).
+    pub wish: Option<zlo.mission.sheet.Wish> = .None
     /// What was written to a thread there and not sent.
     drafts: Map<str, str> = Map.new()
 }

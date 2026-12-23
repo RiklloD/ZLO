@@ -72,6 +72,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if stands != s.mission.pane.stood { s.mission.pane.stood = stands; changed = true }
     zlo.mission.pictures.fetch(mut s)
     zlo.mission.sheet.recover(mut s)
+    if zlo.mission.sheet.grant(mut s) { changed = true }
     if zlo.mission.picking.settle(mut s, scene) { changed = true }
     keys(mut s, scene)
     changed
