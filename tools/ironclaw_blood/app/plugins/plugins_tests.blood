@@ -118,6 +118,41 @@ test "a lost gateway ends the wait and says so" {
     }
 }
 
+/// Only the engine this app keeps on this computer is restarted from here; the card then waits until
+/// the change is in effect, and says so when it is not in time.
+test "restarting for Computer Use is offered for this apps own engine and waits for the change" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.fixture = false
+        s.plugins.host.base = "http://127.0.0.1:33113"
+        assert !zlo.plugins.computer.can_restart_here(s)
+        s.engine.allowed = true
+        s.engine.phase = .Running { pid: 4_000_000u32 }
+        assert zlo.plugins.computer.can_restart_here(s)
+        s.plugins.host.base = "http://100.64.0.2:3000"
+        assert !zlo.plugins.computer.can_restart_here(s)
+        // Somebody else's engine.
+        s.fixture = true
+        s.engine.phase = .Another
+        zlo.plugins.computer.on(mut s, .Restart)
+        assert s.plugins.computer.error == "This app did not start ZLO's backend, so restart it yourself to finish." && !s.plugins.computer.restarting
+        s.engine.phase = .Running { pid: 4_000_000u32 }
+        zlo.plugins.computer.on(mut s, .Restart)
+        assert s.plugins.computer.restarting && s.plugins.computer.error.is_empty() && zlo.providers.install.restarting(s)
+        // Not back yet, then back without the change, then with it.
+        zlo.plugins.computer.on(mut s, .CameBack(.Err(zlo.client.Failure.of_kind(.NotThere))))
+        zlo.plugins.computer.on(mut s, .CameBack(.Ok(zlo.client.computer_use.ComputerUsePluginAnswer { status: status(.Installed, true) })))
+        assert s.plugins.computer.restarting
+        zlo.plugins.computer.on(mut s, .CameBack(.Ok(zlo.client.computer_use.ComputerUsePluginAnswer { status: status(.Installed, false) })))
+        assert !s.plugins.computer.restarting && s.plugins.computer.error.is_empty()
+        // Its time is up.
+        s.plugins.computer.restarting = true
+        s.now_ns = s.plugins.computer.restart_by_ns
+        zlo.plugins.computer.on(mut s, .CameBack(.Err(zlo.client.Failure.of_kind(.NotThere))))
+        assert !s.plugins.computer.restarting && s.plugins.computer.error == "ZLO's backend did not come back in time. Try again."
+    }
+}
+
 fn switch(on: bool) -> zlo.client.plugins.PluginSetting {
     zlo.client.plugins.PluginSetting { id: "notify", kind: .Known(.Switch), label: "Notify", value: zlo.client.Json { text: if on { "true" } else { "false" } } }
 }

@@ -657,7 +657,10 @@ pub fn classes(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
             let .Some(to) = d.at(b) else { continue }
             // What stands beside the ends (`"1" --> "*"`) is said with the label.
             let said: Vec<str> = [t.clone() for t in [near, if at is .Some(c) { zlo.rich.mermaid.clean(s[c + 1..]) } else { "" }, far] if !t.is_empty()]
-            d.wires.push(Wire { from, to, label: std.text.join(said, " "), start, end, dotted })
+            let label = std.text.join(said, " · ")
+            // The class others come from stands above them, on whichever side it is written.
+            if end is .Triangle && start is .None { d.wires.push(Wire { from: to, to: from, label, start: end, end: start, dotted }) }
+            else { d.wires.push(Wire { from, to, label, start, end, dotted }) }
             continue
         }
         if at is .Some(c) { if d.at(s[..c]) is .Some(k) { d.member(k, s[c + 1..]) } }

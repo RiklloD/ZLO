@@ -8,7 +8,7 @@ fn tones(lang: str, lines: [str]) -> str {
     for l in lines {
         let marks: Vec<syntax.Span> = []
         line(mut x, l, mut marks)
-        for m in marks { if !(m.tone is .Punctuation | .Operator) { out.push("${l[m.start..m.end]}:${m.tone}") } }
+        for m in marks { if !(m.tone is .Punctuation | .Operator) { out.push("${l[m.start..m.end]}:${m.tone}".replace("Tone.", "")) } }
     }
     std.text.join(out, " | ")
 }

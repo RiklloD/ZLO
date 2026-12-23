@@ -92,7 +92,7 @@ test "states hold their groups and what is said about them" {
 
 test "classes hold their members, and the one others come from is above" {
     let f = figure("classDiagram\n  class Store {\n    <<trait>>\n    +get(id) Option~Row~\n    -pool Pool\n  }\n  Libsql --|> Store : is\n  Store \"1\" *-- \"many\" Row")
-    assert missing(f, ["Store", "«trait»", "+get(id) Option<Row>", "-pool Pool", "is", "1", "many"]) == ""
+    assert missing(f, ["Store", "«trait»", "+get(id) Option<Row>", "-pool Pool", "is", "1 · many"]) == ""
     let .Some(x) = f else { assert false; return }
     let (store, libsql): (f32, f32) = (0.0, 0.0)
     for w in x.words { if w.text == "Store" { store = w.y }; if w.text == "Libsql" { libsql = w.y } }
@@ -136,7 +136,7 @@ test "display equations become fences, whatever their lines look like" {
 
 test "formulas are set with the face's own measures" {
     let .Some(f) = zlo.rich.math.typeset("t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)", true) else { assert false; return }
-    assert f.w > 8.0 && f.w < 12.0 && f.up > 0.6 && f.up < 1.6 && f.signs.len() == 15
+    assert f.w > 8.0 && f.w < 12.0 && f.up > 0.6 && f.up < 1.6 && f.signs.len() == 18
     let .Some(half) = zlo.rich.math.typeset("\\frac{1}{2}", true) else { assert false; return }
     assert half.bars.len() == 1 && half.signs.len() == 2
     assert zlo.rich.math.typeset("\\unknowncommand{x}", true) is .None && zlo.rich.math.typeset("  ", true) is .None

@@ -71,6 +71,18 @@ test "a thread that was handed over gives up its words, a refused one keeps them
     assert s.compose.boxes[0].edit.text.is_empty()
 }
 
+test "the pill never takes a thread it does not know for one on the default profile" {
+    let s = state()
+    zlo.compose.open(mut s, "new")
+    s.fixture = false
+    s.jobs.clear()
+    zlo.compose.access.load(mut s, "new")
+    let asked: Vec<str> = []
+    for t in s.jobs { if t.job is .Compose(.Access(.Read { profile, .. })) { asked.push(profile.clone()) } }
+    // The engine is asked which one it is on.
+    assert asked == [""]
+}
+
 test "the access menu offers read only alone with an engine" {
     let a = zlo.compose.access.Access {}
     assert !zlo.compose.access.lines(a).any({ x => x.1 is .ReadOnly })

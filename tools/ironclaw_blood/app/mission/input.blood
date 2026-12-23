@@ -185,5 +185,7 @@ pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.key(.Char { ch: 'z' }, cmd, .Mission(.Undo))
     v.key(.Char { ch: 'n' }, cmd, .Mission(.Speak))
     v.key(.Char { ch: 'j' }, cmd, .Mission(.History))
+    v.key(.Char { ch: 'e' }, cmd, .Mission(.History))
+    v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .Mission(.Desk(.ToggleActivity)))
     if s.over.pop is .None && !s.command.open { v.key(.Escape, ui.Mods {}, .Mission(.Field { key: .Escape })) }
 }
