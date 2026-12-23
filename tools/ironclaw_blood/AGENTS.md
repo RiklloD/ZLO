@@ -218,6 +218,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `std.sys.argv_command` throws a program's output away: `zlo.startup.asking` keeps it. A program the app starts
   outlives it unless it is tied to its stdin (`desktop.follow`); a test that leaves one behind leaves it for good.
 - `push_byte` traps on a byte that is not ASCII. A scroll box needs its own `max_h`.
+- The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
+  the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
+- Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
