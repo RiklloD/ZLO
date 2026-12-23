@@ -1,0 +1,208 @@
+/// Gantt charts: sections of tasks as bars on a time axis.
+namespace zlo.rich.gantt
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+
+/// A task as written; its times come from the ones it names.
+struct Raw { name: str, section: Option<u64>, done: bool = false, active: bool = false, crit: bool = false, point: bool = false, mark: bool = false, id: str = "", from: str = "", to: str }
+struct Task { raw: Raw, start: f64, end: f64 }
+
+const SECTIONS: [f32; 8] = [255.0, 150.0, 70.0, 305.0, 195.0, 110.0, 280.0, 225.0]
+const CRIT: f32 = 25.0
+const BAR: f32 = 22.0
+const PITCH: f32 = 28.0
+
+struct Plan { title: Option<str> = .None, sections: Vec<str> = [], tasks: Vec<Task> = [], axis: str = "%Y-%m-%d", tick: Option<zlo.rich.days.Step> = .None, week: Vec<bool> = [false, false, false, false, false, false, false], off: Vec<i64> = [] }
+
+fn closed(p: Plan, day: i64) -> bool { p.week[zlo.rich.days.week_day(day)] || p.off.contains(day) }
+
+fn task(name: str, section: Option<u64>, meta: str) -> Option<Raw> {
+    let r = Raw { name: zlo.rich.mermaid.clean(name), section, to: "" }
+    let parts: Vec<str> = [x.trim().clone() for x in meta.split(",")]
+    let i: u64 = 0
+    while i < parts.len() {
+        match parts[i] { "done" => r.done = true, "active" => r.active = true, "crit" => r.crit = true, "milestone" => r.point = true, "vert" => r.mark = true, _ => break }
+        i += 1
+    }
+    match parts.len() - i {
+        1 => r.to = parts[i].clone()
+        2 => { r.from = parts[i].clone(); r.to = parts[i + 1].clone() }
+        3 => { r.id = parts[i].clone(); r.from = parts[i + 1].clone(); r.to = parts[i + 2].clone() }
+        _ => return .None
+    }
+    .Some(move r)
+}
+
+fn plan(lines: [str]) -> Option<Plan> {
+    let p = Plan {}
+    let (pattern, whole, friday, weekends) = ("YYYY-MM-DD", false, false, false)
+    let raws: Vec<Raw> = []
+    let offs: Vec<str> = []
+    // The pattern of the dates holds for every task, wherever it is said.
+    for l in lines { if zlo.rich.mermaid.after(l, "dateFormat") is .Some(t) && !t.is_empty() { pattern = t } }
+    let names: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+    for l in lines {
+        if zlo.rich.mermaid.after(l, "axisFormat") is .Some(t) { if !t.is_empty() { p.axis = t }; continue }
+        if zlo.rich.mermaid.after(l, "tickInterval") is .Some(t) { p.tick = zlo.rich.days.step(t); continue }
+        if l == "inclusiveEndDates" { whole = true; continue }
+        if zlo.rich.mermaid.after(l, "weekend") is .Some(t) { friday = std.text.lower(t) == "friday"; continue }
+        if zlo.rich.mermaid.after(l, "title") is .Some(t) { p.title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(l, "excludes") is .Some(t) {
+            for x in t.replace(",", " ").split(" ") {
+                if x.is_empty() { continue }
+                let low = std.text.lower(x)
+                if low == "weekends" { weekends = true; continue }
+                let day = false
+                for k in 0u64..7 { if names[k] == low { p.week[k] = true; day = true } }
+                if !day && zlo.rich.days.read(x, pattern) is .Some(at) { p.off.push(std.f64.floor(at / zlo.rich.days.DAY).to_i64()) }
+            }
+            continue
+        }
+        if zlo.rich.mermaid.after(l, "section") is .Some(t) { p.sections.push(zlo.rich.mermaid.clean(t)); continue }
+        let other = false
+        for w in ["dateFormat", "includes", "todayMarker", "topAxis", "weekday", "displayMode", "click"] { if zlo.rich.mermaid.after(l, w) is .Some(_) { other = true } }
+        if other || l.starts_with("acc") { continue }
+        let at = l.find(":") ?? continue
+        if task(l[..at], if p.sections.is_empty() { .None } else { .Some(p.sections.len() - 1) }, l[at + 1..]) is .Some(r) { raws.push(r.clone()) }
+    }
+    let _ = offs
+    if weekends { p.week[if friday { 5u64 } else { 6u64 }] = true; p.week[if friday { 6u64 } else { 0u64 }] = true }
+    // Tasks name others in any order; one that names nothing that is there is dropped.
+    let times: Vec<Option<(f64, f64)>> = [.None for _ in 0..raws.len()]
+    for _ in 0..raws.len() + 1 {
+        let moved = false
+        for i in 0..raws.len() {
+            if times[i] is .Some(_) { continue }
+            let from = raws[i].from.clone()
+            let start: Option<f64> = if from.is_empty() { if i == 0 { .None } else if times[i - 1] is .Some((_, e)) { .Some(e) } else { .None } }
+                else if from.starts_with("after ") { of(raws, times, from[6..], false) } else { zlo.rich.days.read(from, pattern) }
+            let .Some(a) = start else { continue }
+            let to = raws[i].to.clone()
+            let end: Option<f64> = if to.starts_with("until ") { of(raws, times, to[6..], true) }
+                else if zlo.rich.days.later(a, to) is .Some(e) { .Some(pushed(p, a, e)) }
+                else if zlo.rich.days.read(to, pattern) is .Some(e) { .Some(e + if whole { zlo.rich.days.DAY } else { 0.0 }) } else { .None }
+            if end is .Some(e) { times[i] = .Some((a, std.num.max<f64>(e, a))); moved = true }
+        }
+        if !moved { break }
+    }
+    for i in 0..raws.len() { if times[i] is .Some((start, end)) { p.tasks.push(Task { raw: raws[i].clone(), start, end }) } }
+    if p.tasks.is_empty() || p.tasks.len() > zlo.rich.mermaid.MOST { .None } else { .Some(move p) }
+}
+
+/// The last end of the named tasks, or their first start.
+fn of(raws: [Raw], times: [Option<(f64, f64)>], names: str, first: bool) -> Option<f64> {
+    let out: Option<f64> = .None
+    for n in names.split(" ") {
+        if n.is_empty() { continue }
+        for i in 0..raws.len() {
+            if raws[i].id != n { continue }
+            let .Some((a, b)) = times[i] else { return .None }
+            let v = if first { a } else { b }
+            out = .Some(if out is .Some(x) { if first { std.num.min<f64>(x, v) } else { std.num.max<f64>(x, v) } } else { v })
+        }
+    }
+    out
+}
+
+/// An end pushed back a day for each closed day before it.
+fn pushed(p: Plan, start: f64, end: f64) -> f64 {
+    let e = end
+    let day = std.f64.floor(start / zlo.rich.days.DAY).to_i64()
+    for _ in 0u64..3660 {
+        if day.to_f64() * zlo.rich.days.DAY >= e { break }
+        if closed(p, day) { e += zlo.rich.days.DAY }
+        day += 1
+    }
+    e
+}
+
+pub fn read(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let .Some(p) = plan(lines) else { return .None }
+    let f = zlo.rich.figure.Figure {}
+    let w = room
+    let side = std.f32.floor(w * 0.28)
+    let left: f32 = 0.0
+    for t in p.tasks { if !t.raw.mark && t.raw.section is .Some(s) { let (_, sw) = zlo.rich.mermaid.wrapped(p.sections[s], 12.0, side - 16.0, true); left = std.num.max<f32>(left, sw + 16.0) } }
+    left = std.num.min<f32>(left, side)
+    let (x0, x1) = (left + 4.0, w - 4.0)
+    let (lo, hi) = (p.tasks[0].start, p.tasks[0].end)
+    for t in p.tasks { lo = std.num.min<f64>(lo, t.start); hi = std.num.max<f64>(hi, t.end) }
+    if hi - lo < 1.0 { hi = lo + zlo.rich.days.DAY }
+    let rows: Vec<u64> = [i for i in 0..p.tasks.len() if !p.tasks[i].raw.mark]
+    let marked = rows.len() < p.tasks.len()
+    let top: f32 = if marked { 22.0 } else { 0.0 }
+    let bottom = top + rows.len().to_f32() * PITCH + 4.0
+    let sx = Axis { lo, hi, x0, x1 }
+
+    // Bands, then the days left out, then the grid, then the bars.
+    let r0: u64 = 0
+    while r0 < rows.len() {
+        let sec = p.tasks[rows[r0]].raw.section
+        let r1 = r0
+        while r1 < rows.len() && p.tasks[rows[r1]].raw.section == sec { r1 += 1 }
+        let (y0, y1) = (top + r0.to_f32() * PITCH, top + r1.to_f32() * PITCH + if r1 == rows.len() { 4.0 } else { 0.0 })
+        if sec is .Some(s) {
+            f.plates.push(zlo.rich.figure.Plate { x: 0.0, y: y0, w: x1, h: y1 - y0, fill: .Band { h: SECTIONS[s % 8] } })
+            let (set, _) = zlo.rich.mermaid.wrapped(p.sections[s], 12.0, side - 16.0, true)
+            zlo.rich.mermaid.set(mut f, set, 0.0, (y0 + y1) * 0.5 - set.len().to_f32() * 8.0, left, 12.0, 16.0, .Text, .Center, true)
+        }
+        r0 = r1
+    }
+    let (d0, d1) = (std.f64.floor(lo / zlo.rich.days.DAY).to_i64(), std.f64.ceil(hi / zlo.rich.days.DAY).to_i64())
+    if d1 - d0 <= 400 {
+        for day in d0..d1 {
+            if !closed(p, day) { continue }
+            let (a, b) = (std.num.max<f32>(sx.at(day.to_f64() * zlo.rich.days.DAY), x0), std.num.min<f32>(sx.at((day + 1).to_f64() * zlo.rich.days.DAY), x1))
+            f.plates.push(zlo.rich.figure.Plate { x: a, y: top, w: std.num.max<f32>(b - a, 0.0), h: bottom - top, fill: .Grid })
+        }
+    }
+    let probe = zlo.rich.widths.of(zlo.rich.days.say(lo, p.axis), 12.0) + 16.0
+    let step = p.tick ?? zlo.rich.days.fitting(hi - lo, (x1 - x0).to_f64(), probe.to_f64())
+    f.plates.push(zlo.rich.figure.Plate { x: x0, y: bottom, w: x1 - x0, h: 1.0, fill: .NodeEdge })
+    let right: f32 = -1000.0
+    for t in zlo.rich.days.marks(step, lo, hi) {
+        let x = sx.at(t)
+        if x < x0 - 0.5 || x > x1 + 0.5 { continue }
+        f.plates.push(zlo.rich.figure.Plate { x: x - 0.5, y: top, w: 1.0, h: bottom - top, fill: .Grid })
+        f.plates.push(zlo.rich.figure.Plate { x: x - 0.5, y: bottom, w: 1.0, h: 4.0, fill: .NodeEdge })
+        let words = zlo.rich.days.say(t, p.axis)
+        let ww = zlo.rich.widths.of(words, 12.0)
+        let at = std.num.clamp<f32>(x - ww * 0.5, x0, std.num.max<f32>(x1 - ww, x0))
+        if at < right + 8.0 { continue }
+        f.word(words, at, bottom + 6.0, ww, 12.0, .Muted, .Left, false, 16.0)
+        right = at + ww
+    }
+    for t in p.tasks {
+        if !t.raw.mark { continue }
+        let x = sx.at(t.start)
+        let ink: zlo.rich.figure.Ink = if t.raw.crit { .Strong { h: CRIT } } else { .Muted }
+        f.rule(P(x, top - 2.0), P(x, bottom), ink, 1.25, 7.0)
+        let ww = zlo.rich.widths.of(t.raw.name, 12.0)
+        f.word(t.raw.name, std.num.clamp<f32>(x - ww * 0.5, 0.0, std.num.max<f32>(x1 - ww, 0.0)), 0.0, ww, 12.0, ink, .Left, false, 16.0)
+    }
+    for r in 0..rows.len() {
+        let t = p.tasks[rows[r]]
+        let y = top + r.to_f32() * PITCH + (PITCH - BAR) * 0.5 + 2.0
+        let h = if t.raw.crit { CRIT } else { SECTIONS[(t.raw.section ?? 0) % 8] }
+        let fill: zlo.rich.figure.Ink = if t.raw.done { .Chip } else if t.raw.active { .Band { h } } else { .Soft { h } }
+        let edge: zlo.rich.figure.Ink = if t.raw.done && !t.raw.crit { .NodeEdge } else { .Strong { h } }
+        let ww = zlo.rich.widths.of(t.raw.name, 12.0)
+        let (a, b) = (sx.at(t.start), std.num.max<f32>(sx.at(t.end), sx.at(t.start) + 2.0))
+        let mid = y + BAR * 0.5
+        if t.raw.point {
+            let k = BAR * 0.5
+            f.shape([P(a, mid - k), P(a + k, mid), P(a, mid + k), P(a - k, mid)], fill, edge)
+            f.word(t.raw.name, if a + k + 6.0 + ww <= x1 { a + k + 6.0 } else { std.num.max<f32>(a - k - 6.0 - ww, 0.0) }, mid - 8.0, ww, 12.0, .Text, .Left, false, 16.0)
+            continue
+        }
+        f.plates.push(zlo.rich.figure.Plate { x: a, y, w: b - a, h: BAR, radius: 3.0, fill, edge, edge_w: if t.raw.active { 1.5 } else { 1.0 } })
+        let at = if ww + 12.0 <= b - a { (a + b - ww) * 0.5 } else if b + 6.0 + ww <= x1 { b + 6.0 } else { std.num.max<f32>(a - 6.0 - ww, 0.0) }
+        f.word(t.raw.name, at, mid - 8.0, ww, 12.0, .Text, .Left, false, 16.0)
+    }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, p.title)
+    .Some(move f)
+}
+
+@derive(Copy) struct Axis { lo: f64, hi: f64, x0: f32, x1: f32 }
+fn Axis.at(a: Axis, t: f64) -> f32 { a.x0 + ((t - a.lo) / (a.hi - a.lo)).to_f32() * (a.x1 - a.x0) }

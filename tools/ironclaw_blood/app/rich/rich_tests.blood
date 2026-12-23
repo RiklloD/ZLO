@@ -1,0 +1,190 @@
+/// How answers are cut and read, with the cases of the Rune app's `chat::notes`, rune-kit's notes
+/// and Markdown formulas, and rune-mermaid.
+namespace zlo.rich
+
+test "blocks are cut out of the prose around them" {
+    let all = cut("Done.\n\n> [!warning]\n> The migration is one-way.\n\n```steps\n{built} Schema\n{proposed} Backfill\n```\n\nNext I'll backfill.", false)
+    assert all.len() == 4
+    assert all[0] is .Prose { text } && text.contains("Done.")
+    assert all[1] is .Drawn(.Note(.Callout { label: .Some(l), body })) && l == "warning" && body.blocks.len() == 1
+    assert all[2] is .Drawn(.Note(.Steps(rows))) && rows.len() == 2 && rows[0].status == "built" && rows[1].title == "Backfill"
+    assert all[3] is .Prose { text } && text.contains("backfill")
+}
+
+test "a block inside code or still arriving stays prose" {
+    let code = cut("```md\n> [!note]\n> shown as written\n```", false)
+    assert code.len() == 1 && code[0] is .Prose { .. }
+    let open = cut("Working:\n\n```steps\n{built} One", true)
+    assert open.len() == 1 && open[0] is .Prose { .. }
+    assert !holds("a plain reply with `code`")
+}
+
+test "a visual waits while it arrives, and says why it cannot be drawn" {
+    let half = cut("Here:\n\n```visual\n{\"type\":\"bar\"", true)
+    assert half.len() == 2 && half[1] is .Drawn(.Pending)
+    let bad = cut("```visual\n{\"type\":\"radar\"}\n```", false)
+    assert bad.len() == 2
+    assert bad[0] is .Drawn(.Broken { why }) && why.contains("unknown type \"radar\"")
+    assert bad[1] is .Prose { text } && text.starts_with("```json")
+}
+
+test "facts, steps and sizes read as they are written" {
+    let all = cut("```facts\nBranch: `x`\nTests: {verified} 909 passed\n  and more\n```\n\n```size\napp +1,212 −40 · tests +96 −0 · 7 files\n```\n\n```steps\n- {built} Back-off · capped at 64 s\nAck ledger\n```", false)
+    assert all.len() == 3
+    assert all[0] is .Drawn(.Note(.Facts(rows))) && rows.len() == 2 && rows[1].value == "{verified} 909 passed and more"
+    assert all[1] is .Drawn(.Note(.Size(z))) && z.parts.len() == 2 && z.parts[0].adds == 1212 && z.parts[0].dels == 40 && z.files == .Some("7 files")
+    assert all[2] is .Drawn(.Note(.Steps(rows))) && rows[0].note == .Some("capped at 64 s") && rows[1].status == "proposed"
+}
+
+test "a bar of ten blocks is shared by size" {
+    let all: Vec<zlo.rich.notes.Share> = [zlo.rich.notes.Share { name: "app", adds: 212, dels: 40 }, zlo.rich.notes.Share { name: "tests", adds: 96, dels: 0 }]
+    assert zlo.rich.notes.blocks(all) == [7, 3]
+}
+
+fn figure(source: str) -> Option<zlo.rich.figure.Figure> { zlo.rich.mermaid.read(source, 680.0) }
+
+fn says(f: Option<zlo.rich.figure.Figure>, word: str) -> bool {
+    let .Some(x) = f else { return false }
+    x.words.any({ w => w.text == word })
+}
+
+/// The words of `all` that `f` does not say.
+fn missing(f: Option<zlo.rich.figure.Figure>, all: [str]) -> str {
+    let out = ""
+    for w in all { if !says(f, w) { out.push("$w; ") } }
+    out
+}
+
+test "every kind of diagram that is drawn draws" {
+    for source in [
+        "flowchart LR\n  A[One] --> B{Two}\n  B -->|yes| C((Three))", "graph TD;A-->B;", "sequenceDiagram\n  A->>B: hi", "stateDiagram-v2\n  [*] --> Idle"
+        "classDiagram\n  A <|-- B", "erDiagram\n  A ||--o{ B : has", "gantt\n  A : 2026-01-01, 3d", "pie\n  \"A\" : 1", "mindmap\n  root\n    A", "timeline\n  2026 : One"
+    ] {
+        let f = figure(source)
+        assert f is .Some(_)
+        if f is .Some(x) { assert x.w > 10.0 && x.h > 10.0 && !x.words.is_empty() }
+    }
+}
+
+test "what is not drawn stays code" {
+    assert figure("kanban\n  todo") is .None
+    assert figure("") is .None && figure("%% nothing") is .None && figure("flowchart LR\n") is .None
+    assert fence("mermaid", "kanban\n  todo", 0, false) is .None
+    assert fence("rust", "fn main() {}", 0, false) is .None
+}
+
+test "a diagram grows line by line and never flashes its source" {
+    assert fence("mermaid", "flowch", 0, true) is .Some(.Coming)
+    assert fence("mermaid", "flowchart LR\n  A[On", 0, true) is .Some(.Coming)
+    assert fence("mermaid", "flowchart LR\n  A[One] --> B[Two]\n  B --> C[Th", 0, true) is .Some(.Diagram { figure, .. }) && !figure.words.any({ w => w.text.starts_with("Th") })
+    assert fence_open("a\n```mermaid\nflowchart") && !fence_open("```x\n```\n")
+}
+
+test "a sequence has its people, numbers, notes and frames" {
+    let f = figure("sequenceDiagram\n  autonumber\n  participant App as Desktop app\n  actor You\n  You->>+App: Send\n  Note over App: Thinks\n  alt covered\n    App-->>-You: Answer\n  else not\n    App--xYou: Parked\n  end")
+    assert missing(f, ["Desktop app", "You", "Send", "Thinks", "alt", "covered", "not", "Answer", "Parked", "1", "3"]) == ""
+}
+
+/// Seven heads beside the plain box, each with its name; a name after the braces counts.
+test "people in a sequence stand under the head their kind has" {
+    let plain = figure("sequenceDiagram\n  participant A as Store\n  A->>A: hi") ?? zlo.rich.figure.Figure {}
+    for kind in ["boundary", "control", "entity", "database", "collections", "queue", "actor"] {
+        let f = figure("sequenceDiagram\n  participant A@{ \"type\": \"$kind\" } as Store\n  A->>A: hi")
+        assert missing(f, ["Store", "hi"]) == ""
+        let .Some(x) = f else { assert false; return }
+        assert x.strokes.len() + x.tris.len() + x.plates.len() > plain.strokes.len() + plain.tris.len() + plain.plates.len()
+    }
+}
+
+test "states hold their groups and what is said about them" {
+    let f = figure("stateDiagram-v2\n  Idle : Waits\n  Idle --> Work : go\n  state Work {\n    Think --> Call\n  }\n  note right of Idle : Keeps its place")
+    assert missing(f, ["Idle", "Waits", "go", "Work", "Think", "Call"]) == ""
+}
+
+test "classes hold their members, and the one others come from is above" {
+    let f = figure("classDiagram\n  class Store {\n    <<trait>>\n    +get(id) Option~Row~\n    -pool Pool\n  }\n  Libsql --|> Store : is\n  Store \"1\" *-- \"many\" Row")
+    assert missing(f, ["Store", "«trait»", "+get(id) Option<Row>", "-pool Pool", "is", "1 · many"]) == ""
+    let .Some(x) = f else { assert false; return }
+    let (store, libsql): (f32, f32) = (0.0, 0.0)
+    for w in x.words { if w.text == "Store" { store = w.y }; if w.text == "Libsql" { libsql = w.y } }
+    assert store < libsql
+}
+
+test "entities hold their attributes, in marks or in words" {
+    let f = figure("erDiagram\n  CAR ||--o{ DRIVER : allows\n  CAR {\n    string plate PK \"The key\"\n  }\n  PERSON only one to zero or more CAR : owns")
+    assert missing(f, ["CAR", "DRIVER", "allows", "string", "plate", "PK", "The key", "PERSON", "owns"]) == ""
+}
+
+test "tasks follow each other, and closed days push them on" {
+    let day = zlo.rich.days.DAY
+    assert zlo.rich.days.read("2026-12-23", "YYYY-MM-DD") == .Some(20810.0 * day)
+    assert zlo.rich.days.read("23/12/2026 14:30", "DD/MM/YYYY HH:mm") == .Some(20810.0 * day + 14.5 * 3600000.0)
+    assert zlo.rich.days.say(20810.0 * day, "%a %b %e, %Y") == "Wed Dec 23, 2026"
+    assert zlo.rich.days.later(0.0, "1.5h") == .Some(5400000.0) && zlo.rich.days.later(0.0, "x") is .None
+    // January has 31 days, February 28.
+    assert zlo.rich.days.later(30.0 * day, "1M") == .Some(58.0 * day)
+    let f = figure("gantt\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  section One\n  First :done, a, 2026-12-24, 2d\n  Second :crit, after a, 1d\n  Lost :after nobody, 1d")
+    assert missing(f, ["One", "First", "Second"]) == ""
+    assert !says(f, "Lost")
+}
+
+test "formulas are told from prices and variables" {
+    for (text, count) in [("costs $$0.60 to $$12.50", 0u64), ("$$5.00/$$6.00", 0), ("$$HOME/$$USER", 0), ("where $$x$$ and $$y_1$$", 2), ("`$$x$$` stays", 0), ("\\(a+b\\) too", 1), ("$$ x$$ no", 0), ("a $$$$x^2$$$$ b", 1)] {
+        let found: Vec<zlo.rich.math.Lifted> = []
+        let out = zlo.rich.math.lift(text, mut found)
+        assert found.len() == count
+        if count == 0 { assert out == text }
+    }
+}
+
+test "display equations become fences, whatever their lines look like" {
+    let found: Vec<zlo.rich.math.Lifted> = []
+    let out = zlo.rich.math.lift("So\n\n$$$$\na\n= b\n---\n$$$$\n\nand\n\n$$$$E = mc^2$$$$\n", mut found)
+    assert out.contains("```math\na\n= b\n---\n```") && out.contains("```math\nE = mc^2\n```") && found.is_empty()
+    let code = "```\n$$$$\nx\n$$$$\n```"
+    assert zlo.rich.math.lift(code, mut found) == code
+}
+
+test "formulas are set with the face's own measures" {
+    let .Some(f) = zlo.rich.math.typeset("t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)", true) else { assert false; return }
+    assert f.w > 8.0 && f.w < 12.0 && f.up > 0.6 && f.up < 1.6 && f.signs.len() == 18
+    let .Some(half) = zlo.rich.math.typeset("\\frac{1}{2}", true) else { assert false; return }
+    assert half.bars.len() == 1 && half.signs.len() == 2
+    assert zlo.rich.math.typeset("\\unknowncommand{x}", true) is .None && zlo.rich.math.typeset("  ", true) is .None
+}
+
+test "commands the package lacks are said with ones it has" {
+    for tex in ["\\operatorname{argmax}_x f(x)", "\\begin{align}a &= b \\\\ c &= d\\end{align}", "\\binom{n}{k}", "\\mathcal{L}(\\theta)", "\\bigl( x \\bigr)", "\\begin{vmatrix} a & b \\\\ c & d \\end{vmatrix}", "\\boldsymbol{x} \\not= y", "a \\tag{1}"] {
+        assert zlo.rich.math.typeset(tex, true) is .Some(_)
+    }
+}
+
+test "a formula keeps its place and its source in the text" {
+    let known = zlo.chat.links.Known {}
+    let parts = zlo.chat.reply.read("The mean is $$\\bar{x}$$ here.\n\n- and $$y$$", false, mut known)
+    assert parts.len() == 1
+    let .Prose(d) = parts[0] else { assert false; return }
+    let .Text { runs } = d.blocks[0].kind else { assert false; return }
+    assert runs.len() == 3 && runs[1].formula is .Some(_) && runs[1].text == "$$\\bar{x}$$" && runs[2].text == " here."
+    assert zlo.chat.reply.passages(parts)[0].text == "The mean is $$\\bar{x}$$ here."
+}
+
+/// A thing lights every line it is joined by, a line only itself, and what nothing is joined to
+/// lights nothing. A thing wins over the line that ends at it.
+test "the pointer lights a things lines, or one line" {
+    let .Some(f) = figure("flowchart TD\n  A[One] -->|first| B[Two]\n  A --> C[Three]\n  D[Alone]") else { assert false; return }
+    assert f.nodes.len() == 4 && f.traces.len() == 2
+    let mid = middle(f.nodes[0])
+    assert f.under(mid) == .Some(0) && f.lit(0, .Some(0)) && f.lit(1, .Some(0))
+    assert f.under(middle(f.nodes[1])) == .Some(1) && f.lit(0, .Some(1)) && !f.lit(1, .Some(1))
+    assert f.under(middle(f.nodes[3])) is .None
+    let .Some(chip) = f.traces[0].chip else { assert false; return }
+    let b = f.plates[chip]
+    assert f.under(zlo.rich.figure.Pt { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }) == .Some(4)
+    assert f.lit(0, .Some(4)) && !f.lit(1, .Some(4)) && !f.lit(0, .None)
+    let .Line { a, .. } = f.strokes[f.traces[1].strokes.0].shape else { return }
+    assert f.under(zlo.rich.figure.Pt { x: a.x + 3.0, y: a.y + 3.0 }) is .Some(_)
+    assert f.under(zlo.rich.figure.Pt { x: -50.0, y: -50.0 }) is .None
+}
+
+fn middle(r: ui.Rect) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }

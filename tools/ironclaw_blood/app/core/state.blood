@@ -91,7 +91,11 @@ pub enum Act {
     /// Puts a decoded picture on the graphics card, or takes one off it (`zlo.images`).
     Upload { key: str, picture: zlo.images.Picture }
     DropImage { id: ui.ImageId }
+    /// Another launch of the app handed over to this one: answer it, and come to the front.
+    Answer
     Quit
+    /// The system asked the app to end: quit, and wait for the engine this app ran.
+    Terminate
 }
 
 /// Where a paste goes.
@@ -173,7 +177,9 @@ pub struct State {
     pub mission: zlo.mission.Part = zlo.mission.Part {}
     pub command: zlo.command.Part = zlo.command.Part {}
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
+    pub engine: zlo.engine.Part = zlo.engine.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
+    pub rich: zlo.rich.Part = zlo.rich.Part {}
     pub share: zlo.share.Part = zlo.share.Part {}
 
     // Drained by the loop after every turn.
@@ -279,7 +285,9 @@ pub enum Msg {
     Mission(zlo.mission.Msg)
     Command(zlo.command.Msg)
     Welcome(zlo.welcome.Msg)
+    Engine(zlo.engine.Msg)
     Voice(zlo.voice.Msg)
+    Rich(zlo.rich.Msg)
     Share(zlo.share.Msg)
     Quit
 }
@@ -312,6 +320,7 @@ pub enum Job {
     Mission(zlo.mission.Job)
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
+    Engine(zlo.engine.Job)
     Voice(zlo.voice.Job)
     Share(zlo.share.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
@@ -339,7 +348,7 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
-            if turned && active { zlo.chat.awake(mut s) }
+            if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }
             if turned { zlo.voice.window_turned(mut s) }
             if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
@@ -379,7 +388,9 @@ pub fn on(mut s: State, move msg: Msg) {
         .Mission(m) => zlo.mission.on(mut s, move m)
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
+        .Engine(m) => zlo.engine.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
+        .Rich(m) => zlo.rich.on(mut s, move m)
         .Share(m) => zlo.share.on(mut s, move m)
         .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }

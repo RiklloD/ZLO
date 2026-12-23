@@ -7,6 +7,9 @@ namespace zlo.plugins.computer
 priv const JOB_POLL_MS: u64 = 1_000
 /// Failed status reads in a row before the card gives up.
 priv const TRIES: u32 = 10
+/// How long a restarted engine gets to come back with the change, and how often it is asked.
+priv const RESTART_MS: u64 = 45_000
+priv const BACK_MS: u64 = 1_000
 
 /// An action, and the engine it is for.
 pub struct Doing { pub action: zlo.client.computer_use.ComputerUsePluginAction, pub engine: Option<str> = .None }
@@ -23,6 +26,9 @@ pub struct Computer {
     /// Goes up with every new look at the status, which ends an older one.
     pub generation: u64 = 0
     pub confirm_remove: bool = false
+    /// Waiting for the restarted engine, until then.
+    pub restarting: bool = false
+    pub restart_by_ns: u64 = 0
     pub error: str = ""
 }
 
@@ -36,6 +42,10 @@ pub enum Msg {
     Acted { doing: Doing, got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> }
     Look { generation: u64, tries: u32 }
     Looked { generation: u64, tries: u32, got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> }
+    Restart
+    /// Asks a restarted engine where Computer Use stands, until the change is in effect.
+    Back
+    CameBack(Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure>)
 }
 
 pub enum Job {
@@ -43,6 +53,7 @@ pub enum Job {
     Ready
     Act { doing: Doing }
     Look { generation: u64, tries: u32 }
+    Back
 }
 
 /// The action under way: asked for here, or running at the gateway.
@@ -108,7 +119,33 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Look { generation, tries } => if s.plugins.computer.generation == generation { s.run("computer-look", .Plugins(.Computer(.Look { generation, tries }))) }
         .Looked { generation, tries, got } => if s.plugins.computer.generation == generation { looked(mut s, generation, tries, move got) }
+        .Restart => restart(mut s)
+        .Back => if s.plugins.computer.restarting { s.run("computer-back", .Plugins(.Computer(.Back))) }
+        .CameBack(got) => if s.plugins.computer.restarting { came_back(mut s, move got) }
     }
+}
+
+/// This app can restart the engine the card is about: it is this computer's, and ours.
+pub fn can_restart_here(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) && (s.fixture || s.plugins.host.is_here() && zlo.engine.runs(s)) }
+
+/// Restarts this computer's engine once, then waits for it to answer with the change in effect.
+fn restart(mut s: zlo.State) {
+    if s.plugins.computer.restarting || zlo.providers.install.restarting(s) || !can_restart_here(s) { return }
+    if !zlo.engine.restart(mut s) { s.plugins.computer.error = "This app did not start ZLO's backend, so restart it yourself to finish."; return }
+    zlo.providers.install.note_restart(mut s)
+    s.plugins.computer.restarting = true
+    s.plugins.computer.restart_by_ns = s.now_ns + RESTART_MS * 1_000_000
+    s.plugins.computer.error = ""
+    s.later("computer-back", BACK_MS, .Plugins(.Computer(.Back)))
+}
+
+fn came_back(mut s: zlo.State, move got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure>) {
+    let settled = false
+    // One that does not answer yet is still coming back.
+    if move got is .Ok(answer) { settled = !answer.status.restart_needed; s.plugins.computer.status = .Some(answer.status.clone()) }
+    if !settled && s.now_ns < s.plugins.computer.restart_by_ns { s.later("computer-back", BACK_MS, .Plugins(.Computer(.Back))); return }
+    s.plugins.computer.restarting = false
+    if !settled { s.plugins.computer.error = "ZLO's backend did not come back in time. Try again." }
 }
 
 fn act(mut s: zlo.State, doing: Doing) {
@@ -161,6 +198,7 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
             let got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_plugin(c)?) } catch { f => .Err(f) }
             .Looked { generation, tries, got: move got }
         }
+        .Back => .CameBack(try { .Ok(zlo.client.computer_use.computer_plugin(c)?) } catch { f => .Err(f) })
     }
     let _ = zlo.crew.tell(msgs, wake, .Plugins(.Computer(move told)))
 }
@@ -215,7 +253,7 @@ priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.
     let l = s.l
     let c = s.plugins.computer
     let running = c.running()
-    let busy = running is .Some(_)
+    let busy = running is .Some(_) || c.restarting
     v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -243,8 +281,13 @@ priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.
             }
         }
         if (state is .NotInstalled | .Installed) && !st.turned_off { for e in st.engines { offer(s, mut v, st, e, busy, on) } }
-        // This app starts no engine, so it cannot restart one either.
-        if st.restart_needed { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { zlo.pages.engine_host.label(s) }} to finish.") }
+        if st.restart_needed {
+            if can_restart_here(s) {
+                v.row("restart", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.pages.button(mut v, l, "do", zlo.pages.Press { label: "Restart ZLO backend", look: .Primary, disabled: busy, loading: c.restarting, tip: "Running threads stop", on: .Some(on) }, .Plugins(.Computer(.Restart)))
+                }
+            } else { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { zlo.pages.engine_host.label(s) }} to finish.") }
+        }
         if st.engines.is_empty() || c.installed() { zlo.kit.line_fill(mut v, l, "source", "${st.source} · ${st.release}", l.xs()) }
         let why = c.failure()
         if !busy && !why.is_empty() { zlo.pages.error(mut v, l, why) }

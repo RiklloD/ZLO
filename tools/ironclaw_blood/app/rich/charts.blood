@@ -1,0 +1,796 @@
+/// User journeys, quadrant charts, charts on two axes, git graphs and sankeys written in Mermaid.
+namespace zlo.rich.charts
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+fn wide(text: str, bold: bool = false) -> f32 { std.f32.ceil(zlo.rich.widths.of(text, 12.0, bold)) }
+fn finite(s: str) -> Option<f32> {
+    let v = std.num.parse_f64(s.trim()) ?? return .None
+    if std.f64.is_finite(v) { .Some(v.to_f32()) } else { .None }
+}
+
+/// A box around two corners, for what a line must not run under.
+fn around(at: zlo.rich.figure.Pt, r: f32) -> ui.Rect { ui.Rect.new(at.x - r, at.y - r, 2.0 * r, 2.0 * r) }
+
+/// Bands over columns, one per section from its first column to its last, named in the middle.
+fn bands(mut f: zlo.rich.figure.Figure, names: [str], of: [Option<u64>], step: f32, col: f32, y: f32, h: f32, most: f32) {
+    for s in 0..names.len() {
+        let (first, last): (u64, u64) = (of.len(), 0)
+        for i in 0..of.len() { if of[i] == .Some(s) { first = std.num.min<u64>(first, i); last = i } }
+        if first == of.len() { continue }
+        let (x0, x1) = (first.to_f32() * step, last.to_f32() * step + col)
+        let hue = zlo.rich.figure.hue(s)
+        f.plates.push(zlo.rich.figure.Plate { x: x0, y, w: x1 - x0, h, radius: 6.0, fill: .Solid { h: hue } })
+        let (set, _) = zlo.rich.mermaid.wrapped(names[s], 13.0, most, true)
+        zlo.rich.mermaid.set(mut f, set, x0, y + (h - set.len().to_f32() * 18.0) * 0.5, x1 - x0, 13.0, 18.0, .On { h: hue }, .Center, true)
+    }
+}
+
+// --- journey ---
+
+struct Task { name: Vec<str>, score: f32, actors: Vec<u64>, section: Option<u64> }
+
+const COL: f32 = 112.0
+const GAP: f32 = 10.0
+const FACE: f32 = 11.0
+const DOT: f32 = 4.5
+
+/// Tasks left to right under their sections, each with a face at its score, 1 to 5, and a dot for
+/// everybody in it.
+pub fn journey(lines: [str]) -> Option<zlo.rich.figure.Figure> {
+    let title: Option<str> = .None
+    let (sections, actors): (Vec<str>, Vec<str>) = ([], [])
+    let all: Vec<Task> = []
+    for l in lines {
+        if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(l, "section") is .Some(t) { sections.push(zlo.rich.mermaid.clean(t)); continue }
+        if l.starts_with("accTitle") || l.starts_with("accDescr") { continue }
+        let parts: Vec<str> = [x.clone() for x in l.split(":")]
+        if parts.len() < 2 { continue }
+        let score = finite(parts[1]) ?? continue
+        let who: Vec<u64> = []
+        if parts.len() > 2 {
+            for a in parts[2].split(",") {
+                let name = zlo.rich.mermaid.clean(a)
+                if name.is_empty() { continue }
+                let at = actors.len()
+                for i in 0..actors.len() { if actors[i] == name { at = i } }
+                if at == actors.len() { actors.push(name) }
+                if !who.contains(at) { who.push(at) }
+            }
+        }
+        let (set, _) = zlo.rich.mermaid.wrapped(zlo.rich.mermaid.clean(parts[0]), 13.0, COL - 16.0)
+        all.push(Task { name: move set, score: std.num.clamp<f32>(score, 1.0, 5.0), actors: move who, section: if sections.is_empty() { .None } else { .Some(sections.len() - 1) } })
+    }
+    if all.is_empty() || all.len() + sections.len() > zlo.rich.mermaid.MOST { return .None }
+    let f = zlo.rich.figure.Figure {}
+    let y: f32 = 0.0
+    if !actors.is_empty() {
+        let x: f32 = 0.0
+        for i in 0..actors.len() {
+            f.disc(P(x + DOT + 1.0, 8.0), DOT + 1.0, .Solid { h: zlo.rich.figure.hue(i + 6) })
+            f.word(actors[i], x + 2.0 * DOT + 8.0, 0.0, wide(actors[i]), 12.0, .Muted, .Left, false, 16.0)
+            x += 2.0 * DOT + 24.0 + wide(actors[i])
+        }
+        y = 28.0
+    }
+    let step = COL + GAP
+    if !sections.is_empty() {
+        let rows: u64 = 1
+        for s in sections { let (set, _) = zlo.rich.mermaid.wrapped(s, 13.0, 3.0 * COL, true); rows = std.num.max<u64>(rows, set.len()) }
+        let h = rows.to_f32() * 18.0 + 14.0
+        let of: Vec<Option<u64>> = [t.section for t in all]
+        bands(mut f, sections, of, step, COL, y, h, 3.0 * COL)
+        y += h + 8.0
+    }
+    let rows: u64 = 1
+    for t in all { rows = std.num.max<u64>(rows, t.name.len()) }
+    let tall = rows.to_f32() * 18.0 + 20.0
+    let top = y + tall + 22.0 + FACE
+    let base = top + 80.0 + FACE + 8.0
+    for i in 0..all.len() {
+        let x = i.to_f32() * step
+        let mid = x + COL * 0.5
+        let hue = zlo.rich.figure.hue(all[i].section ?? 0)
+        let score = all[i].score
+        let at = P(mid, top + (5.0 - score) * 20.0)
+        f.rule(P(mid, y + tall), P(mid, base), .Tint { k: 0.25 }, 1.0, 7.0)
+        f.plates.push(zlo.rich.figure.Plate { x, y, w: COL, h: tall, radius: 6.0, fill: .Soft { h: hue }, edge: .Strong { h: hue } })
+        zlo.rich.mermaid.set(mut f, all[i].name, x, y + 2.0 + (tall - all[i].name.len().to_f32() * 18.0) * 0.5, COL)
+        for k in 0..all[i].actors.len() { f.disc(P(x + 12.0 + k.to_f32() * (2.0 * DOT + 4.0), y), DOT, .Solid { h: zlo.rich.figure.hue(all[i].actors[k] + 6) }, .Ground, 1.5) }
+        // Green for 5 down to red for 1.
+        f.disc(at, FACE, .Mood { h: 25.0 + (score - 1.0) / 4.0 * 125.0 }, .Ink)
+        f.disc(P(at.x - 3.8, at.y - 3.0), 1.5, .Ink)
+        f.disc(P(at.x + 3.8, at.y - 3.0), 1.5, .Ink)
+        if score == 3.0 { f.line(P(at.x - 4.5, at.y + 4.5), P(at.x + 4.5, at.y + 4.5), .Ink, 1.3); continue }
+        let (cy, ry, a0): (f32, f32, f32) = if score > 3.0 { (at.y + 1.0, 4.0, 20.0) } else { (at.y + 8.0, 3.5, 200.0) }
+        let mouth: Vec<zlo.rich.figure.Pt> = []
+        for k in 0u64..13 { let t = (a0 + 140.0 * k.to_f32() / 12.0) * 0.017453292; mouth.push(P(at.x + 5.0 * std.f32.cos(t), cy + ry * std.f32.sin(t))) }
+        f.path(mouth, 1.3, .Ink, [])
+    }
+    let right = all.len().to_f32() * step - GAP + 12.0
+    f.plates.push(zlo.rich.figure.Plate { x: -4.0, y: base - 0.75, w: right - 4.0, h: 1.5, fill: .Line })
+    f.head(P(right - 9.0, base), P(right, base), .Line, 9.0)
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+// --- quadrants ---
+
+/// How a point looks where it says so.
+@derive(Copy) struct Look { radius: Option<f32> = .None, fill: Option<ui.Color> = .None, edge: Option<ui.Color> = .None, edge_w: Option<f32> = .None }
+struct Spot { name: str, x: f32, y: f32, look: Look }
+
+/// `#f00`, `rgb(…)` or a name of CSS.
+pub fn colour(s: str) -> Option<ui.Color> {
+    let b = std.bytes.of_str(s.trim())
+    let bits = color.parse_hex(b) ?? color.parse_rgb(b) ?? color.lookup_named(b) ?? return .None
+    .Some(ui.Color.from_rgb(bits >> 8, (bits & 255u32).to_f32() / 255.0))
+}
+
+pub fn px(s: str) -> Option<f32> { let t = s.trim(); finite(if t.ends_with("px") { t[..t.len() - 2].clone() } else { t.clone() }) }
+
+fn look(props: str) -> Look {
+    let out = Look {}
+    for part in props.split(",") {
+        let at = part.find(":") ?? continue
+        let v = part[at + 1..].trim()
+        match part[..at].trim() {
+            "radius" => out.radius = if px(v) is .Some(r) { .Some(std.num.clamp<f32>(r, 1.0, 30.0)) } else { .None }
+            "color" => out.fill = colour(v)
+            "stroke-color" => out.edge = colour(v)
+            "stroke-width" => out.edge_w = if px(v) is .Some(r) { .Some(std.num.clamp<f32>(r, 0.0, 8.0)) } else { .None }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Four named fields and points between 0 and 1 on both axes.
+pub fn quadrant(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let title: Option<str> = .None
+    // The low and the high end of each axis, and the fields from the top right against the clock.
+    let ends: Vec<str> = ["", "", "", ""]
+    let names: Vec<str> = ["", "", "", ""]
+    let classes: Vec<(str, Look)> = []
+    let spots: Vec<Spot> = []
+    let any = false
+    for l in lines { if zlo.rich.mermaid.after(l, "classDef") is .Some(t) { let at = t.find(" ") ?? continue; let name = t[..at].clone(); let how = look(t[at + 1..]); classes.push((name, how)) } }
+    for l in lines {
+        if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(l, "classDef") is .Some(_) { continue }
+        let axis: Option<(u64, str)> = if zlo.rich.mermaid.after(l, "x-axis") is .Some(t) { .Some((0, t)) } else if zlo.rich.mermaid.after(l, "y-axis") is .Some(t) { .Some((2, t)) } else { .None }
+        if axis is .Some((k, t)) {
+            let at = t.find("-->") ?? t.len()
+            ends[k] = zlo.rich.mermaid.clean(t[..at])
+            ends[k + 1] = if at < t.len() { zlo.rich.mermaid.clean(t[at + 3..]) } else { "" }
+            any = true
+            continue
+        }
+        if l.starts_with("quadrant-") && l.len() > 11 {
+            let n = std.bytes.of_str(l)[9]
+            if n >= '1' && n <= '4' { names[(n - '1').to_u64()] = zlo.rich.mermaid.clean(l[10..]); any = true }
+            continue
+        }
+        let open = l.find("[") ?? continue
+        let shut = l.find_from("]", open) ?? continue
+        let head = l[..open].trim()
+        if !head.ends_with(":") { continue }
+        let name = head[..head.len() - 1].clone()
+        let own = look(l[shut + 1..])
+        if zlo.rich.at(name, ":::") is .Some(at) {
+            let class = name[at + 3..].trim().clone()
+            name = name[..at].clone()
+            for (n, base) in classes { if n == class { own = Look { radius: if own.radius is .Some(_) { own.radius } else { base.radius }, fill: if own.fill is .Some(_) { own.fill } else { base.fill }, edge: if own.edge is .Some(_) { own.edge } else { base.edge }, edge_w: if own.edge_w is .Some(_) { own.edge_w } else { base.edge_w } } } }
+        }
+        let two = l[open + 1..shut].clone()
+        let comma = two.find(",") ?? continue
+        let (x, y) = (finite(two[..comma]) ?? continue, finite(two[comma + 1..]) ?? continue)
+        spots.push(Spot { name: zlo.rich.mermaid.clean(name), x: std.num.clamp<f32>(x, 0.0, 1.0), y: std.num.clamp<f32>(y, 0.0, 1.0), look: own })
+    }
+    if (!any && spots.is_empty()) || spots.len() > zlo.rich.mermaid.MOST { return .None }
+    let f = zlo.rich.figure.Figure {}
+    let (low, lw) = zlo.rich.mermaid.wrapped(ends[2], 12.0, 96.0)
+    let (high, hw) = zlo.rich.mermaid.wrapped(ends[3], 12.0, 96.0)
+    let yw = std.num.max<f32>(lw, hw)
+    let x0: f32 = if yw > 0.0 { yw + 12.0 } else { 0.0 }
+    let side = std.num.clamp<f32>(room - x0, 220.0, 440.0)
+    let half = side * 0.5
+    let tones: [f32; 4] = [0.95, 0.7, 0.45, 0.7]
+    for q in 0u64..4 {
+        let ox = if q == 0 || q == 3 { x0 + half } else { x0 }
+        let oy: f32 = if q < 2 { 0.0 } else { half }
+        // A line of the ground is left between the fields.
+        f.plates.push(zlo.rich.figure.Plate { x: if ox > x0 { ox + 1.0 } else { ox }, y: if oy > 0.0 { oy + 1.0 } else { oy }, w: half - 1.0, h: half - 1.0, fill: .Tone { h: 255.0, k: tones[q] } })
+        let (set, _) = zlo.rich.mermaid.wrapped(names[q], 13.0, half - 16.0, true)
+        let h = set.len().to_f32() * 18.0
+        zlo.rich.mermaid.set(mut f, set, ox, if spots.is_empty() { oy + (half - h) * 0.5 } else { oy + 10.0 }, half, 13.0, 18.0, .Text, .Center, true)
+    }
+    for k in 0u64..2 {
+        if ends[k].is_empty() { continue }
+        let one = ends[1].is_empty()
+        let (set, _) = zlo.rich.mermaid.wrapped(ends[k], 12.0, half - 8.0)
+        zlo.rich.mermaid.set(mut f, set, if one { x0 } else { x0 + half * k.to_f32() }, side + 8.0, if one { side } else { half }, 12.0, 16.0, .Muted)
+    }
+    let (lh, hh) = (low.len().to_f32() * 16.0, high.len().to_f32() * 16.0)
+    if yw > 0.0 {
+        zlo.rich.mermaid.set(mut f, low, 0.0, if ends[3].is_empty() { half - lh * 0.5 } else { half * 1.5 - lh * 0.5 }, yw, 12.0, 16.0, .Muted, .Right)
+        if !ends[3].is_empty() { zlo.rich.mermaid.set(mut f, high, 0.0, half * 0.5 - hh * 0.5, yw, 12.0, 16.0, .Muted, .Right) }
+    }
+    for s in spots {
+        let at = P(x0 + s.x * side, side - s.y * side)
+        let r = s.look.radius ?? 5.0
+        let fill: zlo.rich.figure.Ink = if s.look.fill is .Some(c) { .Own { ink: c } } else { .Strong { h: 255.0 } }
+        let edge = s.look.edge_w ?? if s.look.edge is .Some(_) { 2.0 } else { 0.0 }
+        if edge > 0.0 { f.disc(at, r + edge * 0.5, fill, if s.look.edge is .Some(c) { .Own { ink: c } } else { fill }, edge) } else { f.disc(at, r, fill) }
+        f.word(s.name, at.x - wide(s.name) * 0.5, at.y + r + 3.0, wide(s.name), 12.0, .Text, .Center, false, 16.0)
+    }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+// --- two axes ---
+
+struct Series { line: bool, name: str, values: Vec<f32> }
+
+/// The things of `[a, "b, c", d]`.
+fn list(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = s.trim()
+    if !t.starts_with("[") { return out }
+    let end = t.rfind("]") ?? return out
+    let inner = t[1..end].clone()
+    if inner.trim().is_empty() { return out }
+    let (from, quoted): (u64, bool) = (0, false)
+    let bytes = std.bytes.of_str(inner)
+    for i in 0..bytes.len() {
+        if bytes[i] == '"' { quoted = !quoted } else if bytes[i] == ',' && !quoted { out.push(inner[from..i].trim().clone()); from = i + 1 }
+    }
+    out.push(inner[from..].trim().clone())
+    out
+}
+
+struct AxisOf { title: str, names: Vec<str> = [], ends: Option<(f32, f32)> = .None }
+
+/// `"Title" [a, b]`, `Title 0 --> 10`, or a title alone.
+fn axis(s: str) -> AxisOf {
+    if zlo.rich.at(s, "[") is .Some(at) { return AxisOf { title: zlo.rich.mermaid.clean(s[..at]), names: [zlo.rich.mermaid.clean(x) for x in list(s[at..])] } }
+    if zlo.rich.at(s, "-->") is .Some(at) {
+        let a = s[..at].trim().clone()
+        let cut = if zlo.rich.last(a, " ") is .Some(k) { k + 1 } else { 0 }
+        if finite(a[cut..]) is .Some(lo) && finite(s[at + 3..]) is .Some(hi) && lo != hi { return AxisOf { title: zlo.rich.mermaid.clean(a[..cut]), ends: .Some((std.num.min<f32>(lo, hi), std.num.max<f32>(lo, hi))) } }
+    }
+    AxisOf { title: zlo.rich.mermaid.clean(s) }
+}
+
+/// A round step near `raw`: 1, 2 or 5 times a power of ten.
+fn nice(raw: f32) -> f32 {
+    let p = std.f32.pow(10.0, std.f32.floor(std.f32.log10(std.num.max<f32>(raw, 0.000000001))))
+    let m = raw / p
+    p * if m <= 1.0 { 1.0 } else if m <= 2.0 { 2.0 } else if m <= 5.0 { 5.0 } else { 10.0 }
+}
+
+/// The ends of the values' axis and its marks: `ends` as given, or the data's, zero with them,
+/// rounded out.
+pub fn scale(ends: Option<(f32, f32)>, values: [f32]) -> (f32, f32, Vec<f32>) {
+    let (lo, hi): (f32, f32) = (0.0, 0.0)
+    if ends is .Some((a, b)) { lo = a; hi = b } else { for v in values { lo = std.num.min<f32>(lo, v); hi = std.num.max<f32>(hi, v) }; if hi - lo < 0.000000001 { hi = lo + 1.0 } }
+    let step = nice((hi - lo) / 5.0)
+    if ends is .None { lo = std.f32.floor(lo / step) * step; hi = std.f32.ceil(hi / step) * step }
+    let first = std.f32.ceil(lo / step - 0.001)
+    let marks: Vec<f32> = []
+    for k in 0u64..12 {
+        let t = (first + k.to_f32()) * step
+        if t > hi + step * 0.001 { break }
+        marks.push(if t.abs() < step * 0.001 { 0.0 } else { t })
+    }
+    (lo, hi, marks)
+}
+
+/// Bars and lines over named places or a range, upright or, `horizontal`, on their side.
+pub fn axes(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let title: Option<str> = .None
+    let side = !lines.is_empty() && lines[0] == "horizontal"
+    let (across, up) = (AxisOf { title: "" }, AxisOf { title: "" })
+    let all: Vec<Series> = []
+    let items: u64 = 0
+    for l in lines {
+        if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(l, "x-axis") is .Some(t) { across = axis(t); items += across.names.len(); continue }
+        if zlo.rich.mermaid.after(l, "y-axis") is .Some(t) { up = axis(t); continue }
+        let line = zlo.rich.mermaid.after(l, "line") is .Some(_)
+        let rest = zlo.rich.mermaid.after(l, if line { "line" } else { "bar" }) ?? continue
+        let open = rest.find("[") ?? continue
+        let values: Vec<f32> = []
+        let whole = true
+        for x in list(rest[open..]) { if finite(x) is .Some(v) { values.push(v) } else { whole = false } }
+        if !whole || values.is_empty() { continue }
+        items += values.len()
+        all.push(Series { line, name: zlo.rich.mermaid.clean(rest[..open]), values: move values })
+    }
+    if all.is_empty() || items > zlo.rich.mermaid.MOST { return .None }
+    let n: u64 = 1
+    let flat: Vec<f32> = []
+    let named = false
+    for s in all { n = std.num.max<u64>(n, s.values.len()); for v in s.values { flat.push(v) }; if !s.name.is_empty() { named = true } }
+    let (lo, hi, marks) = scale(up.ends, flat)
+    let names: Vec<str> = []
+    for i in 0..n {
+        names.push(if !across.names.is_empty() { if i < across.names.len() { across.names[i].clone() } else { "" } }
+            else if across.ends is .Some((a, b)) { zlo.rich.plots.number((a + (b - a) * i.to_f32() / (std.num.max<u64>(n, 2) - 1).to_f32()).to_f64()) } else { "" })
+    }
+    let f = zlo.rich.figure.Figure {}
+    let top: f32 = 0.0
+    if named {
+        let at: f32 = 0.0
+        for i in 0..all.len() {
+            f.disc(P(at + 5.0, 8.0), 5.0, .Solid { h: zlo.rich.figure.hue(i) })
+            f.word(all[i].name, at + 14.0, 0.0, wide(all[i].name), 12.0, .Muted, .Left, false, 16.0)
+            at += 30.0 + wide(all[i].name)
+        }
+        top = 28.0
+    }
+    let base = share(0.0, lo, hi)
+    let words: Vec<str> = [zlo.rich.plots.number(m.to_f64()) for m in marks]
+    let set: Vec<Vec<str>> = []
+    let plot: Plot = if side {
+        let (lw, rows): (f32, u64) = (0.0, 1)
+        for t in names { let (one, w) = zlo.rich.mermaid.wrapped(t, 12.0, 120.0); lw = std.num.max<f32>(lw, w); rows = std.num.max<u64>(rows, one.len()); set.push(move one) }
+        let band = std.num.max<f32>(rows.to_f32() * 16.0 + 10.0, 26.0)
+        if !across.title.is_empty() { f.word(across.title, 0.0, top, wide(across.title), 12.0, .Muted, .Left, false, 16.0); top += 22.0 }
+        let x0: f32 = if lw > 0.0 { lw + 10.0 } else { 0.0 }
+        Plot { side, x0, y0: top, x1: std.num.max<f32>(room, x0 + 200.0), y1: top + band * n.to_f32() }
+    } else {
+        let vw: f32 = 0.0
+        for t in words { vw = std.num.max<f32>(vw, wide(t)) }
+        if !up.title.is_empty() { f.word(up.title, 0.0, top, wide(up.title), 12.0, .Muted, .Left, false, 16.0); top += 24.0 }
+        let x0 = vw + 10.0
+        let x1 = std.num.max<f32>(room, x0 + 200.0)
+        for t in names { let (one, _) = zlo.rich.mermaid.wrapped(t, 12.0, std.num.max<f32>((x1 - x0) / n.to_f32() - 4.0, 24.0)); set.push(move one) }
+        Plot { side, x0, y0: top, x1, y1: top + 240.0 }
+    }
+    let long = if side { plot.y1 - plot.y0 } else { plot.x1 - plot.x0 }
+    let band = long / n.to_f32()
+    // The values' axis: its grid and what each line of it says.
+    let right: f32 = -1000.0
+    if side { f.plates.push(zlo.rich.figure.Plate { x: plot.x0, y: plot.y1 - 0.5, w: plot.x1 - plot.x0, h: 1.0, fill: .NodeEdge }) }
+    for i in 0..marks.len() {
+        let at = plot.at(0.0, share(marks[i], lo, hi))
+        let w = wide(words[i])
+        if side {
+            f.plates.push(zlo.rich.figure.Plate { x: at.x - 0.5, y: plot.y0, w: 1.0, h: plot.y1 - plot.y0, fill: .Grid })
+            f.plates.push(zlo.rich.figure.Plate { x: at.x - 0.5, y: plot.y1, w: 1.0, h: 4.0, fill: .NodeEdge })
+            let x = std.num.clamp<f32>(at.x - w * 0.5, plot.x0, std.num.max<f32>(plot.x1 - w, plot.x0))
+            if x < right + 8.0 { continue }
+            f.word(words[i], x, plot.y1 + 6.0, w, 12.0, .Muted, .Left, false, 16.0)
+            right = x + w
+        } else {
+            f.plates.push(zlo.rich.figure.Plate { x: plot.x0, y: at.y - 0.5, w: plot.x1 - plot.x0, h: 1.0, fill: .Grid })
+            f.word(words[i], plot.x0 - 8.0 - w, at.y - 8.0, w, 12.0, .Muted, .Right, false, 16.0)
+        }
+    }
+    if side && !up.title.is_empty() { f.word(up.title, plot.x0, plot.y1 + 30.0, plot.x1 - plot.x0, 12.0, .Muted, .Center, false, 16.0) }
+    let zero = plot.at(0.0, base)
+    f.plates.push(if side { zlo.rich.figure.Plate { x: zero.x - 0.5, y: plot.y0, w: 1.0, h: long, fill: .NodeEdge } } else { zlo.rich.figure.Plate { x: plot.x0, y: zero.y - 0.5, w: long, h: 1.0, fill: .NodeEdge } })
+    let deep: u64 = 0
+    for i in 0..n {
+        let mid = (i.to_f32() + 0.5) * band
+        deep = std.num.max<u64>(deep, set[i].len())
+        if side { zlo.rich.mermaid.set(mut f, set[i], 0.0, plot.y0 + mid - set[i].len().to_f32() * 8.0, plot.x0 - 10.0, 12.0, 16.0, .Muted, .Right) }
+        else { zlo.rich.mermaid.set(mut f, set[i], plot.x0 + mid - band * 0.5, plot.y1 + 6.0, band, 12.0, 16.0, .Muted) }
+    }
+    if !side && !across.title.is_empty() { f.word(across.title, plot.x0, plot.y1 + deep.to_f32() * 16.0 + 14.0, plot.x1 - plot.x0, 12.0, .Muted, .Center, false, 16.0) }
+    // Bars beside each other in their place, then lines over them.
+    let bars: Vec<u64> = [i for i in 0..all.len() if !all[i].line]
+    let group = band * 0.72
+    let each = group / std.num.max<u64>(bars.len(), 1).to_f32()
+    for k in 0..bars.len() {
+        let i = bars[k]
+        for b in 0..all[i].values.len() {
+            let u = b.to_f32() * band + (band - group) * 0.5 + k.to_f32() * each + each * 0.06
+            let (p, q) = (plot.at(u, base), plot.at(u + each * 0.88, share(all[i].values[b], lo, hi)))
+            let (x, y) = (std.num.min<f32>(p.x, q.x), std.num.min<f32>(p.y, q.y))
+            f.plates.push(zlo.rich.figure.Plate { x, y, w: (p.x - q.x).abs(), h: (p.y - q.y).abs(), fill: .Solid { h: zlo.rich.figure.hue(i) } })
+        }
+    }
+    for i in 0..all.len() {
+        if !all[i].line { continue }
+        let ink: zlo.rich.figure.Ink = .Solid { h: zlo.rich.figure.hue(i) }
+        let pts: Vec<zlo.rich.figure.Pt> = [plot.at((b.to_f32() + 0.5) * band, share(all[i].values[b], lo, hi)) for b in 0..all[i].values.len()]
+        f.path(pts, 2.0, ink, [])
+        // The dots are drawn as strokes, since those lie over everything but words.
+        for q in pts {
+            f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid: q, r: 3.5, from: 0.0, to: 6.2831855 }, width: 1.0, ink: .Ground })
+            f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid: q, r: 1.5, from: 0.0, to: 6.2831855 }, width: 3.0, ink })
+        }
+    }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+@derive(Copy) struct Plot { side: bool, x0: f32, y0: f32, x1: f32, y1: f32 }
+/// Where a value's share of its axis lies, `u` points along the places.
+fn Plot.at(p: Plot, u: f32, v: f32) -> zlo.rich.figure.Pt { if p.side { P(p.x0 + v * (p.x1 - p.x0), p.y0 + u) } else { P(p.x0 + u, p.y1 - v * (p.y1 - p.y0)) } }
+fn share(v: f32, lo: f32, hi: f32) -> f32 { std.num.clamp<f32>((v - lo) / (hi - lo), 0.0, 1.0) }
+
+// --- git ---
+
+@derive(Copy, Eq) enum Mark { Normal, Reverse, Highlight, Merge, Pick }
+struct Commit { id: str, tag: str, mark: Mark, branch: u64, parents: Vec<u64>, picked: Option<u64> = .None }
+struct Branch { name: str, order: Option<f32> = .None, head: Option<u64> = .None }
+@derive(Copy, Eq) enum Flow { Right, Down, Up }
+
+const R: f32 = 9.0
+
+/// The value of `key` in `id: "a" tag: b`, or nothing.
+fn attr(s: str, key: str) -> str {
+    let rest = s.trim().clone()
+    while zlo.rich.at(rest, ":") is .Some(at) {
+        let before = rest[..at].trim().clone()
+        let name = if zlo.rich.last(before, " ") is .Some(k) { before[k + 1..].clone() } else { before }
+        let after = rest[at + 1..].trim().clone()
+        let (value, next) = if after.starts_with("\"") {
+            let end = after.find_from("\"", 1) ?? after.len()
+            let said = after[1..end].clone()
+            let more = if end < after.len() { after[end + 1..].clone() } else { "" }
+            (said, more)
+        } else {
+            let end = after.find(" ") ?? after.len()
+            let said = after[..end].clone()
+            let more = after[end..].clone()
+            (said, more)
+        }
+        if name == key { return zlo.rich.mermaid.clean(value) }
+        rest = next.trim().clone()
+    }
+    ""
+}
+
+/// A branch's name, quoted or bare, and what follows it.
+fn named(s: str) -> (str, str) {
+    let t = s.trim().clone()
+    if t.starts_with("\"") && zlo.rich.at(t, "\"", 1) is .Some(end) { return (zlo.rich.mermaid.clean(t[1..end]), t[end + 1..].clone()) }
+    let end = t.find(" ") ?? t.len()
+    (zlo.rich.mermaid.clean(t[..end]), t[end..].clone())
+}
+
+fn reaches(all: [Commit], from: u64, to: u64) -> bool {
+    let seen: Vec<bool> = [false for _ in 0..all.len()]
+    let stack: Vec<u64> = [from]
+    while !stack.is_empty() {
+        let c = stack[stack.len() - 1]
+        zlo.rich.drop_last(mut stack)
+        if c == to { return true }
+        if seen[c] { continue }
+        seen[c] = true
+        for p in all[c].parents { stack.push(p) }
+    }
+    false
+}
+
+fn mark_of(rest: str, other: Mark) -> Mark { match attr(rest, "type") { "REVERSE" => .Reverse, "HIGHLIGHT" => .Highlight, "NORMAL" => .Normal, _ => other } }
+
+/// One lane per branch in its own colour. A commit without an `id` has no label, since Mermaid
+/// would give it a random one.
+pub fn git(lines: [str]) -> Option<zlo.rich.figure.Figure> {
+    let flow: Flow = .Right
+    let branches: Vec<Branch> = [Branch { name: "main" }]
+    let all: Vec<Commit> = []
+    let cur: u64 = 0
+    for l in lines {
+        let cut = l.find(" ") ?? l.len()
+        let rest = l[cut..].trim().clone()
+        match l[..cut].clone() {
+            "TB:" | "TD:" | "TB" | "TD" => flow = .Down
+            "BT:" | "BT" => flow = .Up
+            "commit" => {
+                all.push(Commit { id: attr(rest, "id"), tag: attr(rest, "tag"), mark: mark_of(rest, .Normal), branch: cur, parents: if branches[cur].head is .Some(h) { [h] } else { [] } })
+                branches[cur].head = .Some(all.len() - 1)
+            }
+            "branch" => {
+                let (name, more) = named(rest)
+                if name.is_empty() || lane(branches, name) is .Some(_) { continue }
+                let head = branches[cur].head
+                branches.push(Branch { name, order: finite(attr(more, "order")), head })
+                cur = branches.len() - 1
+            }
+            "checkout" | "switch" => { let (name, _) = named(rest); cur = lane(branches, name) ?? cur }
+            "merge" => {
+                let (name, more) = named(rest)
+                let b = lane(branches, name) ?? continue
+                let theirs = branches[b].head ?? continue
+                if b == cur { continue }
+                let parents: Vec<u64> = []
+                if branches[cur].head is .Some(ours) { if reaches(all, ours, theirs) { continue }; parents.push(ours) }
+                parents.push(theirs)
+                all.push(Commit { id: attr(more, "id"), tag: attr(more, "tag"), mark: mark_of(more, .Merge), branch: cur, parents: move parents })
+                branches[cur].head = .Some(all.len() - 1)
+            }
+            "cherry-pick" => {
+                let id = attr(rest, "id")
+                let from: Option<u64> = .None
+                for i in 0..all.len() { if !id.is_empty() && all[i].id == id { from = .Some(i); break } }
+                let source = from ?? continue
+                if all[source].branch == cur { continue }
+                all.push(Commit { id: "", tag: attr(rest, "tag"), mark: .Pick, branch: cur, parents: if branches[cur].head is .Some(h) { [h] } else { [] }, picked: .Some(source) })
+                branches[cur].head = .Some(all.len() - 1)
+            }
+            _ => {}
+        }
+    }
+    if all.is_empty() || all.len() + branches.len() > zlo.rich.mermaid.MOST { return .None }
+    // Lanes by their `order`, then as they were made; the first one is the first.
+    let lanes: Vec<u64> = [i for i in 0..branches.len()]
+    let rank: Vec<f32> = [branches[i].order ?? if i == 0 { -1000000.0 } else { i.to_f32() } for i in 0..branches.len()]
+    for i in 1..lanes.len() { let k = i; while k > 0 && rank[lanes[k - 1]] > rank[lanes[k]] { let held = lanes[k]; lanes[k] = lanes[k - 1]; lanes[k - 1] = held; k -= 1 } }
+    let lane_of: Vec<u64> = [0u64 for _ in 0..branches.len()]
+    for i in 0..lanes.len() { lane_of[lanes[i]] = i }
+    let across = flow == .Right
+    let line_h: f32 = 20.0
+    let along: Vec<f32> = []
+    let last: Vec<Option<u64>> = [.None for _ in 0..branches.len()]
+    for k in 0..all.len() {
+        let u: f32 = if k == 0 { 0.0 } else { along[k - 1] + 44.0 }
+        // Clear of the label before it on its lane.
+        if across && last[all[k].branch] is .Some(p) { u = std.num.max<f32>(u, along[p] + (chip(all[p]) + chip(all[k])) * 0.5 + 10.0) }
+        along.push(u)
+        last[all[k].branch] = .Some(k)
+    }
+    let at_lane: Vec<f32> = []
+    if across {
+        let v: f32 = 0.0
+        for b in lanes {
+            for c in all { if c.branch == b && !c.tag.is_empty() { v += line_h + 10.0; break } }
+            at_lane.push(v)
+            v += 2.0 * R + 22.0 + line_h
+        }
+    } else {
+        let (ids, tags, heads): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for c in all { ids = std.num.max<f32>(ids, boxed(c.id)); tags = std.num.max<f32>(tags, boxed(c.tag)) }
+        for b in branches { heads = std.num.max<f32>(heads, wide(b.name, true) + 24.0) }
+        let one = std.num.max<f32>(2.0 * R + 28.0 + ids + tags + if tags > 0.0 { 10.0 } else { 0.0 }, heads)
+        for i in 0..lanes.len() { at_lane.push(tags + i.to_f32() * one) }
+    }
+    let map = Map { flow, lanes: move at_lane }
+    let end = along[along.len() - 1] + 2.0 * R
+    let f = zlo.rich.figure.Figure {}
+    for b in 0..branches.len() {
+        let v = lane_of[b]
+        let h = zlo.rich.figure.hue(b)
+        let (w, tall): (f32, f32) = (wide(branches[b].name, true) + 16.0, 24.0)
+        let o = map.at(0.0, v)
+        let at = match flow { .Right => P(o.x - 2.0 * R - 10.0 - w, o.y - tall * 0.5), .Down => P(o.x - w * 0.5, -2.0 * R - 10.0 - tall), .Up => P(o.x - w * 0.5, 2.0 * R + 10.0) }
+        let (p, q) = (map.at(-2.0 * R, v), map.at(end, v))
+        f.rule(if flow == .Up { q } else { p }, if flow == .Up { p } else { q }, .Faint { h }, 1.0, 9.0)
+        f.plates.push(zlo.rich.figure.Plate { x: at.x, y: at.y, w, h: tall, radius: tall * 0.5, fill: .Solid { h } })
+        f.word(branches[b].name, at.x + 8.0, at.y + 4.0, w - 16.0, 12.0, .On { h }, .Left, true, 16.0)
+    }
+    // Lines end where a commit or a label begins, since those lie under them.
+    let holes: Vec<ui.Rect> = []
+    for k in 0..all.len() {
+        let at = map.at(along[k], lane_of[all[k].branch])
+        holes.push(around(at, R))
+        if !all[k].id.is_empty() {
+            let w = boxed(all[k].id)
+            let o = if across { P(at.x - w * 0.5, at.y + R + 6.0) } else { P(at.x + R + 8.0, at.y - line_h * 0.5) }
+            holes.push(ui.Rect.new(o.x, o.y, w, line_h))
+            f.plates.push(zlo.rich.figure.Plate { x: o.x, y: o.y, w, h: line_h, radius: 4.0, fill: .Tint { k: 0.08 } })
+            f.word(all[k].id, o.x + 6.0, o.y + 2.0, w - 12.0, 12.0, .Muted, .Left, false, 16.0)
+        }
+        if !all[k].tag.is_empty() {
+            let w = boxed(all[k].tag)
+            let o = if across { P(at.x - w * 0.5, at.y - R - 8.0 - line_h) } else { P(at.x - R - 8.0 - w, at.y - line_h * 0.5) }
+            holes.push(ui.Rect.new(o.x, o.y, w, line_h))
+            f.plates.push(zlo.rich.figure.Plate { x: o.x, y: o.y, w, h: line_h, radius: 3.0, fill: .Note, edge: .NoteEdge })
+            f.word(all[k].tag, o.x + 6.0, o.y + 2.0, w - 12.0, 12.0, .Text, .Left, false, 16.0)
+        }
+    }
+    // An elbow toward the lower lane, in that lane's colour.
+    for k in 0..all.len() {
+        let vk = lane_of[all[k].branch]
+        let b = map.at(along[k], vk)
+        for p in all[k].parents.clone() {
+            let vp = lane_of[all[p].branch]
+            let a = map.at(along[p], vp)
+            let pts: Vec<zlo.rich.figure.Pt> = if vp == vk { [a, b] } else if vp < vk { elbow(a, map.at(along[p], vk), b) } else { elbow(a, map.at(along[k], vp), b) }
+            f.path(pts, 2.0, .Solid { h: zlo.rich.figure.hue(if vp < vk { all[k].branch } else { all[p].branch }) }, holes)
+        }
+        if all[k].picked is .Some(s) {
+            let vs = lane_of[all[s].branch]
+            f.path(elbow(map.at(along[s], vs), map.at(along[k], vs), b), 1.5, .Solid { h: zlo.rich.figure.hue(all[k].branch) }, holes, 4.0, 3.0)
+        }
+    }
+    for k in 0..all.len() {
+        let at = map.at(along[k], lane_of[all[k].branch])
+        let h = zlo.rich.figure.hue(all[k].branch)
+        if all[k].mark is .Highlight {
+            f.plates.push(zlo.rich.figure.Plate { x: at.x - R, y: at.y - R, w: 2.0 * R, h: 2.0 * R, radius: 3.0, fill: .Solid { h } })
+            f.plates.push(zlo.rich.figure.Plate { x: at.x - R * 0.5, y: at.y - R * 0.5, w: R, h: R, radius: 1.5, fill: .Shade { h } })
+            continue
+        }
+        f.disc(at, R, .Solid { h })
+        match all[k].mark {
+            .Merge => f.disc(at, R * 0.45, .Ground)
+            .Reverse => { let d = R * 0.45; f.line(P(at.x - d, at.y - d), P(at.x + d, at.y + d), .On { h }, 1.75); f.line(P(at.x - d, at.y + d), P(at.x + d, at.y - d), .On { h }, 1.75) }
+            .Pick => {
+                f.disc(P(at.x - 2.6, at.y + 2.0), 2.3, .On { h })
+                f.disc(P(at.x + 2.6, at.y + 2.0), 2.3, .On { h })
+                f.line(P(at.x - 2.0, at.y), P(at.x + 0.5, at.y - 5.0), .On { h }, 1.0)
+                f.line(P(at.x + 0.5, at.y - 5.0), P(at.x + 2.4, at.y), .On { h }, 1.0)
+            }
+            _ => {}
+        }
+    }
+    f.fit()
+    .Some(move f)
+}
+
+struct Map { flow: Flow, lanes: Vec<f32> }
+fn Map.at(m: Map, u: f32, lane: u64) -> zlo.rich.figure.Pt { let v = m.lanes[lane]; match m.flow { .Right => P(u, v), .Down => P(v, u), .Up => P(v, -u) } }
+
+fn lane(all: [Branch], name: str) -> Option<u64> { for i in 0..all.len() { if all[i].name == name { return .Some(i) } }; .None }
+fn boxed(text: str) -> f32 { if text.is_empty() { 0.0 } else { wide(text) + 12.0 } }
+fn chip(c: Commit) -> f32 { std.num.max<f32>(boxed(c.id), boxed(c.tag)) }
+
+/// `a` to `b` through the corner `k`, rounded.
+fn elbow(a: zlo.rich.figure.Pt, k: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt) -> Vec<zlo.rich.figure.Pt> {
+    let (da, db) = ((a.x - k.x).abs() + (a.y - k.y).abs(), (b.x - k.x).abs() + (b.y - k.y).abs())
+    let r = std.num.min<f32>(std.num.min<f32>(10.0, da * 0.5), db * 0.5)
+    if r < 0.5 { return [a, b] }
+    let (p, q) = (zlo.rich.figure.between(k, a, r / da), zlo.rich.figure.between(k, b, r / db))
+    let out: Vec<zlo.rich.figure.Pt> = [a]
+    for i in 0u64..7 { let t = i.to_f32() / 6.0; out.push(zlo.rich.figure.between(zlo.rich.figure.between(p, k, t), zlo.rich.figure.between(k, q, t), t)) }
+    out.push(b)
+    out
+}
+
+// --- sankey ---
+
+@derive(Copy) struct Flowing { from: u64, to: u64, v: f32 }
+
+/// A row of comma-separated fields; `""` in quotes is a quote.
+fn fields(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (cur, quoted, i): (Vec<u8>, bool, u64) = ([], false, 0)
+    let b = std.bytes.of_str(l)
+    while i < b.len() {
+        if b[i] == '"' { if quoted && i + 1 < b.len() && b[i + 1] == '"' { cur.push('"'); i += 1 } else { quoted = !quoted } }
+        else if b[i] == ',' && !quoted { out.push(std.text.from_utf8(cur) ?? ""); cur = [] }
+        else { cur.push(b[i]) }
+        i += 1
+    }
+    out.push(std.text.from_utf8(cur) ?? "")
+    out
+}
+
+/// Each node's column: its longest way from a source; what nothing leaves stands in the last.
+fn columns(n: u64, links: [Flowing]) -> Vec<u64> {
+    let depth: Vec<u64> = [0u64 for _ in 0..n]
+    for _ in 0..n {
+        let moved = false
+        for l in links { if depth[l.to] < depth[l.from] + 1 && depth[l.from] + 1 < n { depth[l.to] = depth[l.from] + 1; moved = true } }
+        if !moved { break }
+    }
+    let leaves: Vec<bool> = [false for _ in 0..n]
+    let last: u64 = 0
+    for l in links { leaves[l.from] = true }
+    for d in depth { last = std.num.max<u64>(last, d) }
+    for i in 0..n { if !leaves[i] { depth[i] = last } }
+    depth
+}
+
+const TALL: f32 = 300.0
+const NODE: f32 = 10.0
+const PAD: f32 = 12.0
+
+/// Columns of nodes joined by bands as thick as what flows.
+pub fn sankey(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let nodes: Vec<str> = []
+    let links: Vec<Flowing> = []
+    for l in lines {
+        let row = fields(l)
+        if row.len() != 3 { continue }
+        let v = finite(row[2]) ?? continue
+        let (a, b) = (zlo.rich.mermaid.clean(row[0]), zlo.rich.mermaid.clean(row[1]))
+        if v < 0.0 || a.is_empty() || b.is_empty() || a == b { continue }
+        let (from, to) = (place(mut nodes, a), place(mut nodes, b))
+        links.push(Flowing { from, to, v })
+    }
+    if links.is_empty() || links.len() + nodes.len() > zlo.rich.mermaid.MOST { return .None }
+    let n = nodes.len()
+    let col = columns(n, links)
+    let cols: u64 = 1
+    for c in col { cols = std.num.max<u64>(cols, c + 1) }
+    let ins: Vec<f32> = [0.0f32 for _ in 0..n]
+    let outs: Vec<f32> = [0.0f32 for _ in 0..n]
+    for l in links { outs[l.from] += l.v; ins[l.to] += l.v }
+    let value: Vec<f32> = [std.num.max<f32>(ins[i], outs[i]) for i in 0..n]
+    let order: Vec<Vec<u64>> = []
+    let ky: f32 = 1000000000.0
+    for c in 0..cols {
+        let m: Vec<u64> = [i for i in 0..n if col[i] == c]
+        let sum: f32 = 0.0
+        for i in m { sum += value[i] }
+        if !m.is_empty() { ky = std.num.min<f32>(ky, (TALL - PAD * (m.len().to_f32() - 1.0)) / std.num.max<f32>(sum, 0.000001)) }
+        order.push(move m)
+    }
+    ky = std.num.max<f32>(ky, 0.0)
+    let h: Vec<f32> = [std.num.max<f32>(value[i] * ky, 1.0) for i in 0..n]
+    // Each column stands in the middle, its nodes where what they are joined to is.
+    let y: Vec<f32> = [0.0f32 for _ in 0..n]
+    for c in 0..cols { stack(mut y, h, order[c]) }
+    for pass in 0u64..4 {
+        let forward = pass % 2 == 0
+        for k in 0..cols {
+            let c = if forward { k } else { cols - 1 - k }
+            let m = order[c].clone()
+            let want: Vec<f32> = [0.0f32 for _ in 0..n]
+            for i in m {
+                let (sum, w): (f32, f32) = (0.0, 0.0)
+                for l in links {
+                    let other = if l.to == i && forward { l.from } else if l.from == i && !forward { l.to } else { continue }
+                    sum += (y[other] + h[other] * 0.5) * l.v
+                    w += l.v
+                }
+                want[i] = if w > 0.0 { sum / w } else { y[i] + h[i] * 0.5 }
+            }
+            for i in 1..m.len() { let j = i; while j > 0 && want[m[j - 1]] > want[m[j]] { let held = m[j]; m[j] = m[j - 1]; m[j - 1] = held; j -= 1 } }
+            stack(mut y, h, m)
+            order[c] = move m
+        }
+    }
+    let f = zlo.rich.figure.Figure {}
+    // Where each band leaves and arrives, those of one node in the order of their other ends.
+    let begin: Vec<f32> = [0.0f32 for _ in 0..links.len()]
+    let end: Vec<f32> = [0.0f32 for _ in 0..links.len()]
+    for i in 0..links.len() {
+        let (a, b): (f32, f32) = (y[links[i].from], y[links[i].to])
+        for j in 0..links.len() {
+            if j == i { continue }
+            let (t, u) = (y[links[j].to] - y[links[i].to], y[links[j].from] - y[links[i].from])
+            if links[j].from == links[i].from && (t < 0.0 || (t == 0.0 && j < i)) { a += links[j].v * ky }
+            if links[j].to == links[i].to && (u < 0.0 || (u == 0.0 && j < i)) { b += links[j].v * ky }
+        }
+        begin[i] = a
+        end[i] = b
+    }
+    let step = if cols == 1 { 0.0 } else { (room - NODE) / (cols - 1).to_f32() }
+    for i in 0..links.len() {
+        let l = links[i]
+        let t = std.num.max<f32>(l.v * ky, 0.5)
+        let (x0, x1) = (col[l.from].to_f32() * step + NODE, col[l.to].to_f32() * step)
+        let over = zlo.rich.figure.curve(P(x0, begin[i]), P(x1, end[i]), false)
+        let ink: zlo.rich.figure.Ink = .Wash { h: zlo.rich.figure.hue(l.from) }
+        for k in 1..over.len() {
+            let (a, b) = (over[k - 1], over[k])
+            let (c, d) = (P(b.x, b.y + t), P(a.x, a.y + t))
+            f.tris.push(zlo.rich.figure.Tri { a, b, c, ink, inner: ui.engine.TRI_SHARP_CA | ui.engine.TRI_SHARP_BC })
+            f.tris.push(zlo.rich.figure.Tri { a, b: c, c: d, ink, inner: ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA })
+        }
+    }
+    for i in 0..n {
+        let x = col[i].to_f32() * step
+        f.plates.push(zlo.rich.figure.Plate { x, y: y[i], w: NODE, h: h[i], fill: .Solid { h: zlo.rich.figure.hue(i) } })
+        let words = "${nodes[i]} ${zlo.rich.plots.number(value[i].to_f64())}"
+        let w = wide(words)
+        let at = y[i] + h[i] * 0.5 - 8.0
+        if col[i] + 1 == cols && cols > 1 { f.word(words, x - 6.0 - w, at, w, 12.0, .Text, .Right, false, 16.0) } else { f.word(words, x + NODE + 6.0, at, w, 12.0, .Text, .Left, false, 16.0) }
+    }
+    f.fit()
+    .Some(move f)
+}
+
+fn place(mut nodes: Vec<str>, name: str) -> u64 {
+    for i in 0..nodes.len() { if nodes[i] == name { return i } }
+    nodes.push(name.clone())
+    nodes.len() - 1
+}
+
+fn stack(mut y: Vec<f32>, h: [f32], m: [u64]) {
+    let total = PAD * (m.len().to_f32() - 1.0)
+    for i in m { total += h[i] }
+    let at = (TALL - total) * 0.5
+    for i in m { y[i] = at; at += h[i] + PAD }
+}

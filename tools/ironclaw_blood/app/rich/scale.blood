@@ -1,0 +1,117 @@
+/// The figures behind a chart: a value axis whose ends are round, and which labels of the other axis
+/// fit under it. Ported from rune-kit's charts, so both apps draw the same axis.
+namespace zlo.rich.scale
+
+/// A round step near `raw`: 1, 2 or 5 times a power of ten.
+pub fn nice(raw: f64) -> f64 {
+    let at = std.num.max<f64>(raw, 0.000000001)
+    let p = std.f64.pow(10.0, std.f64.floor(std.f64.log10(at)))
+    let m = raw / p
+    if m <= 1.0 { p } else if m <= 2.0 { 2.0 * p } else if m <= 5.0 { 5.0 * p } else { 10.0 * p }
+}
+
+/// A value axis: its ends, rounded out to whole steps and taking in zero, and the ticks between.
+pub struct Scale { pub lo: f64, pub hi: f64, pub ticks: Vec<f64> }
+
+/// The scale over the finite `values`; zero and one when there are none.
+pub fn Scale.of(values: [f64]) -> Scale {
+    let (low, high): (f64, f64) = (0.0, 0.0)
+    for v in values { if std.f64.is_finite(v) { low = std.num.min<f64>(low, v); high = std.num.max<f64>(high, v) } }
+    if high - low < 0.000000001 { high = low + 1.0 }
+    let step = nice((high - low) / 4.0)
+    let lo = std.f64.floor(low / step) * step
+    let hi = std.f64.ceil(high / step) * step
+    let first = std.f64.ceil(lo / step - 0.001)
+    let ticks: Vec<f64> = []
+    for k in 0u64..12 {
+        let t = (first + k.to_f64()) * step
+        if t > hi + step * 0.001 { break }
+        ticks.push(if std.f64.abs(t) < step * 0.001 { 0.0 } else { t })
+    }
+    Scale { lo, hi, ticks }
+}
+
+/// Where `v` falls between the ends: 0 at the low one, 1 at the high one.
+pub fn Scale.at(s: Scale, v: f64) -> f32 { std.num.clamp<f64>((v - s.lo) / (s.hi - s.lo), 0.0, 1.0).to_f32() }
+
+// --- the labels under the plot ---
+
+/// How a label stands in its band: at the plot's edges a wide one stays inside.
+@derive(Copy, Eq, Show) pub enum Stand { Start, Middle, End }
+
+/// A label that is shown: its band, and the left edge of its words in the plot.
+@derive(Copy, Eq, Show) pub struct Label { pub ix: u64, pub stand: Stand }
+
+/// The most labels ever shown, and the least room between two.
+const MOST: u64 = 12
+const GAP: f32 = 8.0
+
+/// Where label `i` of `n`, `w` wide, lies in a plot `plot` wide.
+pub fn span(i: u64, n: u64, w: f32, plot: f32) -> (Stand, f32, f32) {
+    let band = plot / std.num.max<u64>(n, 1).to_f32()
+    if n > 1 && i == 0 && w > band { return (.Start, 0.0, w) }
+    if n > 1 && i + 1 == n && w > band { return (.End, plot - w, plot) }
+    let mid = (i.to_f32() + 0.5) * band
+    (.Middle, mid - w * 0.5, mid + w * 0.5)
+}
+
+/// The labels every `stride` bands, or nothing when two of them come too close, one leaves the plot,
+/// or there are too many.
+fn every(stride: u64, widths: [f32], n: u64, plot: f32) -> Option<Vec<Label>> {
+    let out: Vec<Label> = []
+    let end: f32 = -1000.0
+    let i: u64 = 0
+    while i < widths.len() {
+        if widths[i] > 0.0 {
+            let (stand, from, to) = span(i, n, widths[i], plot)
+            if out.len() >= MOST { return .None }
+            if !out.is_empty() && (from < end + GAP - 0.001 || (i + 1 < n && to > plot + 0.5)) { return .None }
+            out.push(Label { ix: i, stand })
+            end = to
+        }
+        i += stride
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Which of the labels, `widths` wide (0 for an empty one), stand under a plot `plot` wide with `n`
+/// bands without touching.
+pub fn labels(widths: [f32], n: u64, plot: f32) -> Vec<Label> {
+    if n == 0 { return [] }
+    let known: Vec<u64> = [i for i in 0..std.num.min<u64>(widths.len(), n) if widths[i] > 0.0]
+    if known.is_empty() { return [] }
+    let (first, last) = (known[0], known[known.len() - 1])
+    let (first_stand, first_from, first_to) = span(first, n, widths[first], plot)
+    if first == last { return [Label { ix: first, stand: first_stand }] }
+    let stride = std.num.max<u64>((n + MOST - 1) / MOST, 1)
+    let out: Vec<Label> = []
+    let chosen = n
+    while stride <= n {
+        if every(stride, widths, n, plot) is .Some(all) { out = all; chosen = stride; break }
+        stride += 1
+    }
+    if out.is_empty() { out = [Label { ix: first, stand: first_stand }] }
+    let (last_stand, last_from, last_to) = span(last, n, widths[last], plot)
+    let inside = last + 1 == n || last_to <= plot + 0.5
+    if out.len() <= 2 {
+        // Too few to tell anything: the two ends then.
+        if (first == 0 || first_from >= -0.5) && inside && last_from >= first_to + GAP - 0.001 { return [Label { ix: first, stand: first_stand }, Label { ix: last, stand: last_stand }] }
+    } else if out.len() < MOST && last + 1 == n {
+        let prev = out[out.len() - 1].ix
+        let (_, _, prev_to) = span(prev, n, widths[prev], plot)
+        if prev < last && (last - prev) * 3 >= chosen * 2 && last_from >= prev_to + GAP - 0.001 { out.push(Label { ix: last, stand: last_stand }) }
+    }
+    out
+}
+
+/// The runs of values that follow each other without a gap: where each starts and ends.
+pub fn runs(values: [f64]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: Option<u64> = .None
+    for i in 0..values.len() {
+        if std.f64.is_finite(values[i]) { if from is .None { from = .Some(i) } }
+        else if from is .Some(a) { out.push((a, i)); from = .None }
+    }
+    if from is .Some(a) { out.push((a, values.len())) }
+    out
+}

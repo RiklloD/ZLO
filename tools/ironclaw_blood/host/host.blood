@@ -12,6 +12,10 @@ pub shareable extern service Pipe {
     fn read(fd: i32, mut buf: Drain, count: u64) -> i64 fails { std.os.Errno } = "read";
     fn write(fd: i32, buf: OneByte, count: u64) -> i64 fails { std.os.Errno } = "write";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    // Watching a program end (`exit_watch`).
+    @target(os: "linux") fn pidfd_open(number: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    @target(os: "macos") fn kqueue() -> i32 fails { std.os.Errno } = "kqueue";
+    @target(os: "macos") fn kevent(kq: i32, change: Kevent, changes: i32, events: u64, room: i32, timeout: u64) -> i32 fails { std.os.Errno } = "kevent";
 }
 
 /// Wakes the window from any task: a byte in a pipe the window waits on.
@@ -23,6 +27,9 @@ pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
     let _ = Pipe.open(mut ends)?
     Wake { rx: ends[0], tx: ends[1] }
 }
+
+/// One that wakes nobody, for tests.
+pub fn Wake.none() -> Wake { Wake { rx: -1, tx: -1 } }
 
 /// A full pipe already has a wake waiting, so nothing is lost.
 pub fn Wake.ring(w: Wake) needs { Pipe } { let _ = Pipe.write(w.tx, OneByte { b: 1 }, 1) ?? 0 }

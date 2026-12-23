@@ -1,62 +1,353 @@
-/// The opening scene and the first-run steps.
+/// The first evening: setting ZLO up on the garden's pane (`zlo.mission.setup` gives it the pane, its
+/// head and Nova's words). The first time the app reaches an engine without a single conversation, four
+/// steps come before the rest:
+///
+/// 1. **Connect**: the computer to work on, its name, and other computers (`connect.blood`).
+/// 2. **Agents**: coding agents installed and signed in, or a provider (`agents.blood`, `offers.blood`).
+/// 3. **Memory**: Supermemory or a local wiki (`memory.blood`).
+/// 4. **Projects**: folders agents worked in before, brought in as conversations (`projects.blood`).
+///
+/// Done before (`onboarding.json`, shared with the Rune app) or an engine with conversations goes
+/// straight on, and the second case is written down. A settings page opened meanwhile shows as asked, so
+/// setup locks nobody out. Putting it off ends it without an import; the usual import of every folder
+/// then runs, as it does without setup.
 namespace zlo.welcome
+
+@derive(Copy, Eq, Show)
+pub enum Decision {
+    /// Not connected yet, or the conversations not read.
+    Pending
+    App
+    Wizard
+}
+
+@derive(Copy, Eq, Show)
+pub enum Step { Connect, Agents, Memory, Projects }
+
+pub const STEPS: [(Step, str); 4] = [(.Connect, "Connect"), (.Agents, "Agents"), (.Memory, "Memory"), (.Projects, "Projects")]
+
+pub fn Step.index(x: Step) -> u64 { match x { .Connect => 0, .Agents => 1, .Memory => 2, .Projects => 3 } }
+
+/// How setup ends: what the Projects step brought in, and what of it did not come.
+@derive(Eq, Show)
+pub struct Finish { pub imported: u32 = 0, pub warning: str = "" }
+
+/// How long a copy button shows its check.
+const COPIED_MS: u64 = 1_400
+const TOAST_MS: u64 = 8_000
+/// The step's words fade over this much where they run on.
+const FADE: f32 = 28.0
+const STEP_IN: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
+/// How far a step's words travel as they arrive, from where the person is going.
+const NUDGE: f32 = 22.0
 
 /// What this area remembers. Lives in `State.welcome`.
 pub struct Part {
-    pub opened: bool = false
+    pub decision: Decision = .Pending
+    pub step: Step = .Connect
+    /// Goes up with every step entered: each visit scrolls on its own, from its top.
+    pub entry: u64 = 0
+    /// Which way the last change went: 1 on, -1 back.
+    pub way: f32 = 0.0
+    /// The record says that setup was done here; read before the window opens.
+    pub done: bool = false
+    /// Where the record is; empty without a settings folder.
+    pub record: str = ""
+    pub connect: zlo.welcome.connect.Part = zlo.welcome.connect.Part {}
+    pub agents: zlo.welcome.agents.Part = zlo.welcome.agents.Part {}
+    pub memory: zlo.welcome.memory.Part = zlo.welcome.memory.Part {}
+    pub projects: zlo.welcome.projects.Part = zlo.welcome.projects.Part {}
+    pub finishing: bool = false
+    pub finish_error: str = ""
+    /// The copy button that copied last, while its check shows.
+    pub copied: str = ""
+    /// A field to give the keyboard to once it is on screen: what its container is found by, and its key.
+    wants_of: str = ""
+    wants_key: str = ""
+    /// The step's words go on above, and below, what is in sight.
+    over: bool = false
+    under: bool = false
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    /// "Not now".
+    Close
+    Go { step: Step }
+    Written { how: Option<Finish>, why: str }
+    Copy { key: str, text: str }
+    CopyShown
+    Connect(zlo.welcome.connect.Msg)
+    Agents(zlo.welcome.agents.Msg)
+    Memory(zlo.welcome.memory.Msg)
+    Projects(zlo.welcome.projects.Msg)
+}
 
-pub enum Job { None }
+pub enum Job {
+    /// Puts down that setup is done; `how` ends it once that is kept.
+    Write { path: str, at_ms: i64, how: Option<Finish> }
+    Connect(zlo.welcome.connect.Job)
+    Agents(zlo.welcome.agents.Job)
+    Memory(zlo.welcome.memory.Job)
+    Projects(zlo.welcome.projects.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+// --- the record ---
+
+@derive(std.Json) struct Record { completed_at: Option<str> = .None }
+
+pub fn record_file(config: str) -> str { if config.is_empty() { "" } else { std.path.join(config, "ZLO/onboarding.json") } }
+
+/// Whether the record says that setup was done. A damaged one counts as done: it must not put anyone
+/// through setup again and again.
+pub fn was_done(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() || !zlo.client.is_there(path) { return false }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return true }
+    let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => return true }
+    r.completed_at is .Some(_)
+}
+
+// --- when it shows ---
+
+/// Done before, or conversations exist (then that is written down), goes on; an empty engine gets setup.
+pub fn resolve(done: bool, threads: u64) -> (Decision, bool) { if done { (.App, false) } else if threads > 0 { (.App, true) } else { (.Wizard, false) } }
+
+/// The engine answered and its conversations are read: decided once per launch.
+pub fn decide(mut s: zlo.State) {
+    if !s.fixture { zlo.welcome.connect.named(mut s, s.link.label) }
+    if !(s.welcome.decision is .Pending) { return }
+    let threads = s.inbox.rows.len()
+    let (decision, write) = resolve(s.welcome.done, threads)
+    s.welcome.decision = decision
+    if write && !s.fixture { write_down(mut s, .None) }
+    // Set up, and nothing was ever done: perhaps nothing can.
+    if decision is .App && !write && threads == 0 { zlo.welcome.agents.look(mut s) }
+}
+
+fn write_down(mut s: zlo.State, move how: Option<Finish>) { s.run("", .Welcome(.Write { path: s.welcome.record.clone(), at_ms: s.wall_ms, how: move how })) }
+
+/// While setup is open no sessions are imported: its last step says which.
+pub fn holds_import(s: zlo.State) -> bool { s.welcome.decision is .Wizard }
+
+/// Setup is what the garden's pane is for now.
+pub fn shown(s: zlo.State) -> bool { s.welcome.decision is .Wizard && s.page is .Mission }
+
+/// Its agents are on screen.
+pub fn agents_open(s: zlo.State) -> bool { shown(s) && s.welcome.step is .Agents }
+
+/// The name of the computer that is set up.
+pub fn computer_label(s: zlo.State) -> str { s.link.label.clone() }
+
+/// The window came to the front: an agent set up in a terminal may be ready now.
+pub fn front(mut s: zlo.State) {
+    if agents_open(s) { zlo.welcome.agents.refresh(mut s) } else if s.page is .Mission && mute(s) { zlo.welcome.agents.look(mut s) }
+}
+
+/// Another computer came into use: what was learned of the last one is gone.
+pub fn computer_switched(mut s: zlo.State) {
+    zlo.welcome.connect.reset(mut s)
+    zlo.welcome.projects.reset(mut s)
+    zlo.welcome.agents.reset(mut s)
+    zlo.welcome.memory.reset(mut s)
+}
+
+/// Nothing on this computer can run a turn, as far as it was asked.
+pub fn mute(s: zlo.State) -> bool { zlo.welcome.agents.mute(s) }
+
+/// What Nova says beside the step.
+pub fn word(s: zlo.State) -> str {
+    match s.welcome.step {
+        .Connect => "This is where your agents live. First, the computer they will work on."
+        .Agents => if zlo.welcome.agents.thinks(s) { "They can think now. Add another, or go on." } else { "Every planet here is an agent. This is what they think with." }
+        .Memory => "What one of them learns should stay. This is where."
+        .Projects => if zlo.welcome.projects.nothing(s) { "Nothing to bring along: it starts here." } else { "And this is what you already have going." }
+    }
+}
+
+/// Gives the keyboard to the field `key` in the container named `of` (`zlo.kit.named`).
+pub fn want(mut s: zlo.State, of: str, key: str) { s.welcome.wants_of = of.clone(); s.welcome.wants_key = key.clone() }
+
+// --- what happens ---
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.welcome.opened = true }
+    match move msg {
+        .Close => close(mut s)
+        .Go { step } => go_to(mut s, step)
+        .Written { how, why } => {
+            let .Some(end) = how else { return }
+            if why.is_empty() { land(mut s, end) } else { s.welcome.finishing = false; s.welcome.finish_error = why }
+        }
+        .Copy { key, text } => { s.acts.push(.Copy { text }); s.welcome.copied = key; s.later("setup-copied", COPIED_MS, .Welcome(.CopyShown)) }
+        .CopyShown => s.welcome.copied = ""
+        .Connect(m) => zlo.welcome.connect.on(mut s, move m)
+        .Agents(m) => zlo.welcome.agents.on(mut s, move m)
+        .Memory(m) => zlo.welcome.memory.on(mut s, move m)
+        .Projects(m) => zlo.welcome.projects.on(mut s, move m)
+    }
+}
+
+/// Opens a step.
+pub fn go_to(mut s: zlo.State, step: Step) {
+    if s.welcome.projects.importing { return }
+    let from = s.welcome.step
+    if step != from {
+        s.welcome.way = if step.index() > from.index() { 1.0 } else { -1.0 }
+        s.welcome.entry += 1
+        s.welcome.over = false
+        s.welcome.under = false
+        if from is .Agents { zlo.welcome.agents.left(mut s) }
+    }
+    s.welcome.step = step
+    match step {
+        .Connect => {}
+        .Agents => zlo.welcome.agents.entered(mut s)
+        .Memory => zlo.welcome.memory.entered(mut s)
+        .Projects => zlo.welcome.projects.entered(mut s)
+    }
+}
+
+/// Puts setup off. Not while something of it is under way.
+pub fn close(mut s: zlo.State) {
+    if s.welcome.projects.importing || zlo.welcome.connect.busy(s) { return }
+    finish(mut s, Finish {})
+}
+
+/// Setup is over: that is kept, then the pane leaves and what it held back runs.
+pub fn finish(mut s: zlo.State, move how: Finish) {
+    if s.welcome.finishing { return }
+    s.welcome.finishing = true
+    s.welcome.finish_error = ""
+    if s.fixture { land(mut s, how) } else { write_down(mut s, .Some(move how)) }
+}
+
+fn land(mut s: zlo.State, how: Finish) {
+    s.welcome.finishing = false
+    s.welcome.decision = .App
+    s.welcome.done = true
+    if s.welcome.step is .Agents { zlo.welcome.agents.left(mut s) }
+    s.welcome.step = .Connect
+    s.welcome.way = 0.0
+    if !how.warning.is_empty() {
+        zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Some history was not imported", detail: how.warning.clone(), icon: zlo.kit.glyphs.TRIANGLE_ALERT.clone(), stays: true })
+    } else if how.imported > 0 {
+        zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Imported ${how.imported} ${if how.imported == 1 { "thread" } else { "threads" }}", detail: "They wait in Settled, ready to continue.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), tone: .Good, ms: TOAST_MS })
+    }
+    if s.fixture { return }
+    // The import setup held back is due now: every folder after "Not now", the picked ones after a pick.
+    zlo.link.import(mut s, true)
+    zlo.inbox.on(mut s, .Refresh)
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job {
+        .Write { path, at_ms, how } => {
+            let why = keep(path, at_ms)
+            let _ = zlo.crew.tell(msgs, wake, .Welcome(.Written { how: move how, why }))
+        }
+        .Agents(j) => zlo.welcome.agents.run(move j, c, msgs, wake)
+        .Connect(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Connect(zlo.welcome.connect.run(move j, c)))) }
+        .Memory(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Memory(zlo.welcome.memory.run(move j, c)))) }
+        .Projects(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, .Welcome(.Projects(zlo.welcome.projects.run(move j, c)))) }
+    }
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
+/// Writes the record; why it could not be, in words.
+fn keep(path: str, at_ms: i64) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "No settings folder on ${zlo.client.os_words.mac_or("this Mac", "this computer")}." }
+    let text = std.json.encode(Record { completed_at: .Some(std.time.format_rfc3339(std.time.Timestamp { ns: at_ms * 1_000_000 })) })
+    try { keep_text(path, text)?; "" } catch { std.sys.IoError { .. } => "Your settings could not be saved. Try again." }
 }
 
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "welcome", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+fn keep_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write_atomic(path, text)?
 }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+/// One of its pages came to the front. It has none of its own: it stands in the garden.
+pub fn opened(mut s: zlo.State, page: zlo.Page) { let _ = (page, s.page) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = (s.page, v.vp(), w + h) }
+
+pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> { let _ = s.page; match m { .None => [] } }
+
+pub fn picked(mut s: zlo.State, m: Menu, ix: u64) { let _ = (s.page, ix); match m { .None => {} } }
+
+pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) { let _ = (s.page, v.vp()); match m { .None => {} } }
+
+// --- on the pane ---
+
+/// How the scrolling part and its words are found on screen.
+const VIEW: str = "setup:step"
+const WORDS: str = "setup:words"
+
+/// The step the person is at, in a room `w` wide of which `pad` is left free at each side, and at most
+/// `most` high; `fill` takes all of the room.
+pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32) {
+    let x = s.welcome
+    let on = zlo.welcome.parts.ground(s)
+    let room = w - 2.0 * pad
+    // A change of step arrives from where the person is going.
+    let go = if s.l.reduced { 0.0 } else { x.entry.to_f32() - v.spring("step-in", x.entry.to_f32(), ui.motion.Token { enter: STEP_IN, exit: STEP_IN }) }
+    let come = std.num.clamp<f32>(go, 0.0, 1.0)
+    v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, max_h: most }) { mut v =>
+        v.scroll("scroll-${x.entry}", ui.Box { w: .Fill, h: .Hug, max_h: most }) { mut v =>
+            zlo.kit.named(mut v, VIEW)
+            v.col("words", ui.Box { style: v.style(ui.Style { opacity: 1.0 - come }), w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.max<f32>(pad + come * x.way * NUDGE, 0.0), top: 20.0, bottom: 24.0 } }) { mut v =>
+                zlo.kit.named(mut v, WORDS)
+                v.col("in", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+                    match x.step {
+                        .Connect => zlo.welcome.connect.draw(s, mut v, room)
+                        .Agents => zlo.welcome.agents.draw(s, mut v, room)
+                        .Memory => zlo.welcome.memory.draw(s, mut v)
+                        .Projects => zlo.welcome.folders.draw(s, mut v, room)
+                    }
+                    if !x.finish_error.is_empty() { zlo.welcome.parts.note(s, mut v, "onboarding-finish-error", "Could not finish setup. ${x.finish_error}", 12.0, .Some(s.l.p.danger)) }
+                }
+            }
+        }
+        if x.over {
+            v.rect("over", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+            v.decorative()
+        }
+        if x.under {
+            v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } }) }
+            v.decorative()
+        }
+    }
 }
 
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+fn next(on: ui.Color, off: bool) -> zlo.pages.Press { zlo.welcome.parts.press("Continue", .Primary, on, off, zlo.kit.glyphs.ARROW_RIGHT) }
+
+/// What the step offers to do next, at the pane's foot.
+pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let on = zlo.welcome.parts.ground(s)
+    match s.welcome.step {
+        .Connect => zlo.pages.button(mut v, s.l, "connect-continue", next(on, !zlo.welcome.connect.ready(s)), .Welcome(.Connect(.Continue)))
+        .Agents => zlo.pages.button(mut v, s.l, "agents-continue", next(on, false), .Welcome(.Go { step: .Memory }))
+        .Memory => zlo.pages.button(mut v, s.l, "memory-continue", next(on, !zlo.welcome.memory.can_go_on(s.welcome.memory) || s.welcome.memory.busy), .Welcome(.Go { step: .Projects }))
+        .Projects => zlo.welcome.folders.foot(s, mut v)
+    }
 }
 
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
-}
-
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
+/// After every turn: whether the step's words go on above and below, and a field that wants the keys.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
+    if !shown(s) { return false }
+    let changed = false
+    if !s.welcome.wants_of.is_empty() {
+        if zlo.kit.find_described(scene, s.welcome.wants_of) is .Some(at) { s.focus = .Some(at.child(s.welcome.wants_key).child("in")); s.welcome.wants_of = ""; changed = true }
+    }
+    let (over, under) = (false, false)
+    if zlo.kit.find_described(scene, VIEW) is .Some(view) && zlo.kit.find_described(scene, WORDS) is .Some(words) {
+        if scene.rect_of(view) is .Some(a) && scene.rect_of(words) is .Some(b) {
+            let at = scene.scroll_of(view)
+            over = at > 0.5
+            under = b.h - at - a.h > 1.0
+        }
+    }
+    if over != s.welcome.over || under != s.welcome.under { s.welcome.over = over; s.welcome.under = under; changed = true }
+    changed
 }

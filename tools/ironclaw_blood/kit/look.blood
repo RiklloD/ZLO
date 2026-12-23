@@ -22,8 +22,11 @@ pub const SANS_TITLE: u8 = 26
 pub const SANS_LEAD: u8 = 27
 pub const SANS_NAME: u8 = 28
 
+/// The face of formulas (`zlo.kit.Formula`).
+pub const MATH: u8 = 29
+
 /// The faces the app brings, as files under its assets folder.
-pub const FACES: [(u8, str); 13] = [
+pub const FACES: [(u8, str); 14] = [
     (SANS, "fonts/HostGrotesk-Regular.ttf"),
     (SANS_MEDIUM, "fonts/HostGrotesk-Medium.ttf"),
     (SANS_SEMIBOLD, "fonts/HostGrotesk-SemiBold.ttf"),
@@ -37,6 +40,7 @@ pub const FACES: [(u8, str); 13] = [
     (SANS_TITLE, "fonts/HostGrotesk-Title.ttf"),
     (SANS_LEAD, "fonts/HostGrotesk-Lead.ttf"),
     (SANS_NAME, "fonts/HostGrotesk-Name.ttf"),
+    (MATH, "fonts/ZLOMath.ttf"),
 ]
 
 /// Small text and body text of the interface, at the 16 point base.

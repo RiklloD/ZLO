@@ -1,0 +1,161 @@
+/// Mermaid diagrams, read into figures. Flowcharts are read by Blood's own `mermaid` package, the
+/// others here; what joins things by lines is laid out by `layered` and `routes`, and the charts have
+/// layouts of their own. What cannot be read answers nothing, and its source is shown as code.
+namespace zlo.rich.mermaid
+
+/// What a diagram's first word says it is, as a reader names it; nothing for one that is not drawn.
+pub fn kind(source: str) -> Option<str> {
+    let word = header(source)
+    let bare = if word.ends_with("-beta") { word[..word.len() - 5].clone() } else if word.ends_with("-v2") { word[..word.len() - 3].clone() } else { word }
+    match bare {
+        "graph" | "flowchart" => .Some("Flowchart")
+        "sequenceDiagram" => .Some("Sequence diagram")
+        "stateDiagram" => .Some("State diagram")
+        "classDiagram" => .Some("Class diagram")
+        "erDiagram" => .Some("Entity relationship diagram")
+        "gantt" => .Some("Gantt chart")
+        "pie" => .Some("Pie chart")
+        "mindmap" => .Some("Mind map")
+        "timeline" => .Some("Timeline")
+        "journey" => .Some("User journey")
+        "quadrantChart" => .Some("Quadrant chart")
+        "xychart" => .Some("XY chart")
+        "gitGraph" => .Some("Git graph")
+        "sankey" => .Some("Sankey diagram")
+        "requirementDiagram" => .Some("Requirement diagram")
+        "block" => .Some("Block diagram")
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => .Some("C4 diagram")
+        _ => .None
+    }
+}
+
+/// The first word of the first line that says something.
+fn header(source: str) -> str {
+    for l in body(source) {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        let end = t.find(" ") ?? t.len()
+        let word = t[..end].clone()
+        return if word.ends_with(":") || word.ends_with(";") { word[..word.len() - 1].clone() } else { word }
+    }
+    ""
+}
+
+/// The lines of a diagram, without comments, directives and the front matter.
+pub fn body(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let front = source.trim_start().starts_with("---")
+    let marks: u64 = 0
+    for l in zlo.rich.notes.lines_of(source) {
+        if front && marks < 2 { if l.trim() == "---" { marks += 1 }; continue }
+        if l.trim_start().starts_with("%%") { continue }
+        out.push(l.clone())
+    }
+    out
+}
+
+/// The statements after the header, one to a line; the title of the front matter is not one.
+pub fn statements(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = true
+    for l in body(source) {
+        for part in l.split(";") {
+            let t = part.trim()
+            if t.is_empty() { continue }
+            if first {
+                first = false
+                // What stands on the header's own line behind it (`pie title Pets`).
+                if zlo.rich.at(t, " ") is .Some(at) { let rest = t[at + 1..].trim(); if !rest.is_empty() { out.push(rest.clone()) } }
+                continue
+            }
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+/// The most things in one diagram.
+pub const MOST: u64 = 400
+
+/// The figure `source` says, laid out for a column `room` wide.
+pub fn read(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
+    let .Some(what) = kind(source) else { return .None }
+    if source.len() > 60_000 { return .None }
+    let made: Option<zlo.rich.figure.Figure> = match what {
+        "Flowchart" => zlo.rich.graph.flowchart(source, room)
+        "Sequence diagram" => zlo.rich.sequence.read(statements(source))
+        "State diagram" => zlo.rich.graph.states(statements(source), room)
+        "Class diagram" => zlo.rich.graph.classes(statements(source), room)
+        "Entity relationship diagram" => zlo.rich.graph.entities(statements(source), room)
+        "Gantt chart" => zlo.rich.gantt.read(statements(source), room)
+        "Pie chart" => zlo.rich.plots.pie(statements(source), room)
+        "Mind map" => zlo.rich.plots.mindmap(body(source))
+        "Timeline" => zlo.rich.plots.timeline(statements(source), room)
+        "User journey" => zlo.rich.charts.journey(statements(source))
+        "Quadrant chart" => zlo.rich.charts.quadrant(statements(source), room)
+        "XY chart" => zlo.rich.charts.axes(statements(source), room)
+        "Git graph" => zlo.rich.charts.git(statements(source))
+        "Sankey diagram" => zlo.rich.charts.sankey(statements(source), room)
+        "Requirement diagram" => zlo.rich.more.requirements(statements(source), room)
+        "Block diagram" => zlo.rich.more.blocks(statements(source))
+        "C4 diagram" => zlo.rich.more.c4(source, statements(source), room)
+        _ => .None
+    }
+    if move made is .Some(f) {
+        let out = move f
+        out.kind = what
+        out.source = source.clone()
+        return .Some(move out)
+    }
+    .None
+}
+
+// --- words ---
+
+/// A label as written: quotes, entities and markup dropped, `<br>` a new line.
+pub fn clean(text: str) -> str {
+    let t = text.trim()
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("`") && t.ends_with("`"))) { t = t[1..t.len() - 1].trim() }
+    let out = t.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n").replace("\\n", "\n").replace("**", "")
+    for (from, to) in [("#quot;", "\""), ("&quot;", "\""), ("#amp;", "&"), ("&amp;", "&"), ("#lt;", "<"), ("&lt;", "<"), ("#gt;", ">"), ("&gt;", ">"), ("#35;", "#"), ("#59;", ";"), ("<b>", ""), ("</b>", ""), ("<i>", ""), ("</i>", "")] { if out.contains(from) { out = out.replace(from, to) } }
+    out
+}
+
+/// `text` in lines of at most `most` points, and how wide the widest is.
+pub fn wrapped(text: str, pt: f32, most: f32, bold: bool = false) -> (Vec<str>, f32) {
+    let out: Vec<str> = []
+    let widest: f32 = 0.0
+    for para in text.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            if word.is_empty() { continue }
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if !line.is_empty() && zlo.rich.widths.of(longer, pt, bold) > most { out.push(line); line = word.clone() } else { line = longer }
+        }
+        out.push(line)
+    }
+    for l in out { widest = std.num.max<f32>(widest, zlo.rich.widths.of(l, pt, bold)) }
+    (out, std.f32.ceil(widest))
+}
+
+/// Lines of words in the middle of a box, or from its left edge.
+pub fn set(mut f: zlo.rich.figure.Figure, lines: [str], x: f32, y: f32, w: f32, pt: f32 = 13.0, line_h: f32 = 18.0, ink: zlo.rich.figure.Ink = .Text, side: ui.TextAlign = .Center, bold: bool = false) {
+    for i in 0..lines.len() { if !lines[i].is_empty() { f.word(lines[i], x, y + i.to_f32() * line_h, w, pt, ink, side, bold, line_h) } }
+}
+
+/// The rest of `s` after the word `word`, when it starts with it.
+pub fn after(s: str, word: str) -> Option<str> {
+    if s == word { return .Some("") }
+    if s.starts_with(word) && (s[word.len()..].starts_with(" ") || s[word.len()..].starts_with("\t")) { .Some(s[word.len()..].trim().clone()) } else { .None }
+}
+
+/// A title over the figure, in its middle.
+pub fn titled(mut f: zlo.rich.figure.Figure, title: Option<str>) {
+    let .Some(t) = title else { return }
+    if t.is_empty() { return }
+    let w = zlo.rich.widths.of(t, 14.0, true) + 4.0
+    f.shift(std.num.max<f32>((w - f.w) * 0.5, 0.0), 32.0)
+    f.w = std.num.max<f32>(f.w, w)
+    f.h += 32.0
+    f.word(t, 0.0, 0.0, f.w, 14.0, .Text, .Center, true, 20.0)
+}

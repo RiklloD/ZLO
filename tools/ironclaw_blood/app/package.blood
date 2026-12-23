@@ -5,8 +5,11 @@ Package {
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     entry: "zlo.main"
     deps: [
+        Dep { name: "color", source: .Blood },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "image", source: .Blood },
+        Dep { name: "math.tex", source: .Blood },
+        Dep { name: "mermaid", source: .Blood },
         Dep { name: "svg", source: .Blood },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.app", allow_ffi: true },

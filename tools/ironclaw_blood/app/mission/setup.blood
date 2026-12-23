@@ -1,4 +1,6 @@
-/// The first evening: setting ZLO up on the pane beside the garden it is for.
+/// The first evening: setting ZLO up on the pane beside the garden it is for. The steps are
+/// `zlo.welcome`'s; here they stand on the glass everything else is read on, and Nova says what each is
+/// about.
 namespace zlo.mission.setup
 
 pub struct Part {}
@@ -7,10 +9,7 @@ pub enum Msg { None }
 
 pub enum Job { None }
 
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    let _ = s.page
-    match move msg { .None => {} }
-}
+pub fn on(mut s: zlo.State, move msg: Msg) { let _ = s.page; match move msg { .None => {} } }
 
 /// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
@@ -20,31 +19,39 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 }
 
 /// Setup is on.
-pub fn here(s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
+pub fn here(s: zlo.State) -> bool { zlo.welcome.shown(s) }
 
 /// It is what stands on the pane, and nothing opened over it.
-pub fn in_front(s: zlo.State) -> bool {
-    here(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s)
-}
+pub fn in_front(s: zlo.State) -> bool { here(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s) }
 
 /// What Nova says while setup is on.
-pub fn word(s: zlo.State) -> str {
-    let _ = s.page
-    ""
-}
+pub fn word(s: zlo.State) -> str { zlo.welcome.word(s) }
 
 /// Nothing on this computer can run a turn, as far as it was asked.
-pub fn mute(s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
+pub fn mute(s: zlo.State) -> bool { zlo.welcome.mute(s) }
+
+/// What the head with the steps, and the foot with the buttons, take of the pane's height.
+priv const HEAD: f32 = 104.0
+priv const FOOT: f32 = 54.0
 
 /// Draws it on the pane, `w` wide and at most `tall`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, tall: f32) {
-    let _ = s.page
-    let _ = v.vp()
-    let _ = w + tall
+    let g = zlo.mission.pane.GUTTER
+    let on = zlo.mission.pane.paper(s)
+    // Over a small window's whole garden, what Nova says about the step keeps its place at the foot, and the
+    // buttons end above it.
+    let fill = zlo.mission.pane.covers(s)
+    let under = if fill { zlo.mission.nova.room(s) } else { 0.0 }
+    v.col("mc-setup", ui.Box { w: .Fill, h: if fill { .Fill } else { .Hug } }) { mut v =>
+        v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: g, top: 18.0, right: g } }) { mut v =>
+            v.row("mc-setup-head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "t", "Setting up ZLO", zlo.mission.optics.word(s.l.p).tint(s.l.p.muted))
+                zlo.mission.pane.sign_button(s, mut v, "mc-setup-close", zlo.kit.glyphs.CLOSE, "Not now", on, .Welcome(.Close))
+            }
+            zlo.welcome.stepper.draw(s, mut v, w - 2.0 * g)
+        }
+        zlo.welcome.step(s, mut v, w, g, std.num.max<f32>(tall - HEAD - FOOT - under, 80.0))
+        v.row("mc-setup-foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 20.0 } }) { mut v => zlo.welcome.foot(s, mut v) }
+    }
+    v.describe(0, "Set up ZLO")
 }

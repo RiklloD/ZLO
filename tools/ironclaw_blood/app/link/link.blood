@@ -128,10 +128,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Looked { heard: back } => if back { heard(mut s) } else { unanswered(mut s) }
         .UnreadDue => { refresh_unread(mut s); poll_unread(mut s) }
         .Unread { got } => unread_landed(mut s, move got)
-        .ImportDue => { s.run("", .Link(.Import { launch: false })); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
+        .ImportDue => { import(mut s, false); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
         .Triage => triage(mut s)
         .TriageFailed { command } => note(mut s, "${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\n$command")
-        .NotOpened { path, why } => zlo.opening.refused(mut s, zlo.chat.links.last_part(path), why)
+        .NotOpened { path, why } => zlo.opening.refused(mut s, if path.starts_with("/") { zlo.chat.links.last_part(path) } else { "The link" }, why)
         .Logs => open_logs(mut s)
     }
 }
@@ -143,8 +143,11 @@ priv fn begin(mut s: zlo.State) {
     s.link.silence = .None
     s.forget("connect")
     if s.fixture { return }
+    // It runs beside another computer in use, too.
+    zlo.engine.sync(mut s)
     // A saved computer is reached over its routes; only this one's engine is looked for here.
-    if !zlo.computers.focus.takes_try(mut s) { s.acts.push(.Discover { turn: s.link.turn }) }
+    if zlo.computers.focus.takes_try(mut s) { return }
+    s.acts.push(.Discover { turn: s.link.turn })
 }
 
 /// The computer in use answered: its conversations show and everything about it starts.
@@ -156,20 +159,28 @@ pub fn connected(mut s: zlo.State, move o: Opened) {
     s.conn = .Ready
     let there = s.link.url.clone()
     zlo.log.note(mut s, "connected to $there")
+    if s.link.computer == zlo.peers.THIS { zlo.engine.answered(mut s) }
     zlo.inbox.start(mut s, move inbox)
     refresh_unread(mut s)
     poll_unread(mut s)
     zlo.status.refresh(mut s)
     zlo.general.connected(mut s)
     zlo.chat.back_in_touch(mut s)
+    zlo.welcome.decide(mut s)
     if !s.link.imported {
         s.link.imported = true
-        s.run("", .Link(.Import { launch: true }))
+        import(mut s, true)
         s.later("import", IMPORT_MS, .Link(.ImportDue))
     }
     // What is on screen reads for itself; at the launch that is Mission Control.
     let page = s.page
     zlo.pages.opened(mut s, page)
+}
+
+/// Sessions of the agents' own programs come in as threads, when that is due (the engine decides).
+/// While setup is open none do: its last step says which.
+pub fn import(mut s: zlo.State, launch: bool) {
+    if !zlo.welcome.holds_import(s) { s.run("", .Link(.Import { launch })) }
 }
 
 /// Still starting: how soon to knock again, or nothing once the grace is over.
@@ -181,13 +192,19 @@ fn knock_after(elapsed_ms: u64) -> Option<u64> {
 fn retry_after(attempt: u64) -> u64 { RETRY[std.num.min<u64>(attempt, RETRY.len() - 1)] }
 
 pub fn failed(mut s: zlo.State, move p: Problem) {
-    if p.network && s.link.runs_engine {
+    // This app's engine already ended with its own error: that, now, rather than waiting out the
+    // grace for a vaguer one.
+    let crashed: Option<str> = if p.network && s.link.runs_engine { zlo.engine.failure(s) } else { .None }
+    if p.network && s.link.runs_engine && crashed is .None {
         let waited = s.now_ns.saturating_sub(s.link.since_ns) / 1_000_000
         if knock_after(waited) is .Some(ms) { s.conn = .Connecting; s.later("connect", ms, .Link(.Try)); return }
     }
     let wait: Option<u64> = if p.network { .Some(retry_after(s.link.attempt)) } else { .None }
     let here = !zlo.computers.focus.remote(s)
-    s.conn = .Failed { message: if p.network && here { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }, retry_in: wait }
+    let message = if crashed is .Some(error) {
+        "ZLO's engine on ${zlo.client.os_words.THIS_COMPUTER} stopped while starting:\n\n$error\n\nZLO keeps trying. Triage looks into it for you."
+    } else if p.network && here { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }
+    s.conn = .Failed { message, retry_in: wait }
     if s.link.attempt == 0 { zlo.log.note(mut s, "cannot connect: ${p.message}") }
     if wait is .Some(_) {
         s.link.attempt += 1
@@ -252,7 +269,10 @@ priv fn unanswered(mut s: zlo.State) {
     s.link.silence = .Some(Silence { sure: true, ..q.clone() })
     // It may answer over another of its routes, or need its tunnel opened again: `no_route` or a
     // new connection follows.
-    if zlo.computers.focus.remote(s) && s.computers.trying is .None { zlo.computers.focus.refresh(mut s) } else { look_later(mut s) }
+    if zlo.computers.focus.remote(s) && s.computers.trying is .None { zlo.computers.focus.refresh(mut s); return }
+    // This computer's may be gone for good, with the other app that kept it.
+    if !zlo.computers.focus.remote(s) { zlo.engine.sync(mut s) }
+    look_later(mut s)
 }
 
 /// The next look, a little later each time.
@@ -376,7 +396,10 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         if zlo.mission.made.hand_over(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Link(.NotOpened { path: path.clone(), why })) }
         return
     }
-    if job is .Show { what } { for w in what { if !w.starts_with("/") || zlo.client.is_there(w) { show(w) } }; return }
+    if job is .Show { what } {
+        for w in what { if !w.starts_with("/") || zlo.client.is_there(w) { if zlo.system.open(w) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Link(.NotOpened { path: w.clone(), why })) } } }
+        return
+    }
     // A log that cannot be written is nothing to tell the person about.
     if job is .Note { path, at_ms, line } { zlo.log.write(path, at_ms, line) catch { std.sys.IoError { .. } => return }; return }
     if job is .Triage { command, path } {
@@ -403,11 +426,4 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Import { launch } => zlo.client.inbox.session_import_tick(c, if launch { .Launch } else { .Background }) catch { zlo.client.Failure { .. } => return }
         .Triage { .. } | .Show { .. } | .OpenFile { .. } | .Note { .. } => {}
     }
-}
-
-/// Opens an address or a file with whatever the person uses for it.
-priv fn show(what: str) needs { std.sys.Process } {
-    let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" })
-    std.sys.arg(mut cmd, what)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }

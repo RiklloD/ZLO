@@ -13,6 +13,8 @@ priv const LOOK_NS: u64 = 150_000_000
 priv const GRACE_NS: u64 = 3_000_000_000
 /// The longest code or pasted address taken.
 priv const MAX_CODE: u64 = 4096
+/// How the row with the code's field is found on screen.
+priv const CODE: str = "agy:code"
 /// The longest line of agy quoted in a failure.
 priv const LINE_CHARS: u64 = 200
 /// The engine keeps what it knows of sign-ins for five seconds: look again after that.
@@ -94,12 +96,14 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if l.generation != generation || !(l.phase is .Starting) { return }
             if !(std.os.target() is .MacOs) { s.acts.push(.OpenUrl { url: url.clone() }) }
             s.providers.agy.current = .Some(Login { phase: .Waiting, url, ..l.clone() })
+            if zlo.welcome.agents_open(s) { zlo.welcome.want(mut s, CODE, "code"); return }
             s.focus = .Some(zlo.pages.place.of(.Providers, "providers", ["add", "cli", "cli-${row(s)}", "card", "agy", "paste", "code", "in"]))
         }
         .Done { generation, why } => {
             if !s.providers.agy.is(generation) { return }
             if !why.is_empty() { gave_up(mut s, why); return }
             s.providers.agy.current = .None
+            zlo.welcome.agents.sign_in_finished(mut s, "antigravity")
             zlo.providers.on(mut s, .Refresh)
             s.later("agy-settled", SETTLE_MS, .Providers(.Agy(.Settled)))
         }
@@ -184,7 +188,7 @@ fn profile_dir(home: str) -> str needs { std.sys.Fs } {
 
 /// Makes the folder `dir`, for this person alone like the engine makes it; answers why it could not.
 fn private_dir(dir: str) -> str needs { std.sys.Process } {
-    let made = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", "umask 077; mkdir -p -- \"$1\" 2>&1", "sh", dir.clone()])) catch { std.sys.IoError { kind, .. } => return kind.message() }
+    let made = std.sys.Process.run_status(zlo.system.command(["/bin/sh", "-c", "umask 077; mkdir -p -- \"$1\" 2>&1", "sh", dir.clone()])) catch { std.sys.IoError { kind, .. } => return kind.message() }
     if made.status is .Code { code: 0 } { "" } else { made.stdout.trim() }
 }
 
@@ -289,6 +293,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
         }
         if it.phase is .Waiting {
             v.row("paste", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.named(mut v, CODE)
                 zlo.kit.plain.input(mut v, l, "code", zlo.kit.plain.Input { hint: "Paste the code", name: "Code from the Antigravity page", on: .Some(on) }, it.code, .Some(.Providers(.Agy(.Submit))), { move text => .Providers(.Agy(.Code { text })) })
                 zlo.pages.button(mut v, l, "submit", press("Sign in", .Primary, on), .Providers(.Agy(.Submit)))
             }

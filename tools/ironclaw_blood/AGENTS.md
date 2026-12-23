@@ -299,6 +299,17 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A stray `@derive` over a function is reported as a "derive cycle" somewhere in `std`. A list comprehension over a
   constant list of tuples can fail with an unrelated type (`expected zlo.State`): write the loop.
 - Voice: `build/zlo --voice` offers its controls on Linux, `dev/live-voice` drives them with a scripted engine.
+- There is no `use`: write the whole path. A tuple of slices of a local cannot be returned: bind each `.clone()` with
+  a `let` first. A `Map` is walked with `for k in m.keys()`. The two arms of an `if` that hold array literals need
+  a type on the `let`. `"""` must be followed by a line break.
+- Within one layer everything of a kind is painted together: boxes, then triangles, then strokes, then text. A stroke
+  that must go under a box is cut where the box lies (`Figure.path`); a wash over text needs `overlay: true` in its
+  style. Text is clipped to the box it is painted in. A hairline between two whole points is twice as wide and pale.
+- `opacity` is blended in linear light and for every child by itself: half of a pale ink is still a bright one. A
+  control that takes no press is mixed with `zlo.kit.pale`.
+- An `on_input` area swallows the wheel of a list whose scrolling is a message (`zlo.kit.feed`): hand it on, as the
+  blocks of an answer do (`zlo.rich.Wheel`).
+- `Net.accept_nonblocking` refuses a Unix socket: poll it first. `s.run` does nothing in a scene (`s.fixture`).
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at

@@ -12,6 +12,8 @@ pub struct Inline {
     pub code: bool = false
     /// The link it belongs to, counted from 1 in `Doc.links`; 0 for none.
     pub link: u32 = 0
+    /// Drawn in place of the text, which is how it was written.
+    pub formula: Option<Formula> = .None
 }
 
 @derive(Copy, Eq, Show) pub enum Side { Left, Center, Right }

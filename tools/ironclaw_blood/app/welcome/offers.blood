@@ -1,0 +1,159 @@
+/// "Connect a provider instead": ZLO's own agent on the ChatGPT plan (a sign-in with a code, as on
+/// Settings → Providers) or on an API key, folded under the agents.
+namespace zlo.welcome.offers
+
+/// What is offered here: the ChatGPT plan, the common API keys, then any other already connected. The
+/// rest is in the settings.
+const OFFERED: [str; 4] = ["openai_codex", "anthropic", "openai", "openrouter"]
+const CODEX: str = "openai_codex"
+
+pub enum Msg {
+    Fold
+    OpenKey { provider: str }
+    Save
+    Saved { got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> }
+}
+
+pub enum Job { Save { provider: zlo.client.operator_llm.LlmProviderView, key: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Agents(.Offers(move m))) }
+
+/// Where the key's field is.
+fn field(provider: str) -> str { "setup:key:$provider" }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Fold => {
+            s.welcome.agents.offers = !s.welcome.agents.offers
+            if s.welcome.agents.offers && s.providers.llm is .None && !s.fixture { zlo.providers.on(mut s, .Refresh) }
+        }
+        .OpenKey { provider } => {
+            s.providers.key_input.clear()
+            s.providers.key_editor = provider.clone()
+            zlo.welcome.want(mut s, field(provider), "field")
+        }
+        .Save => {
+            if s.providers.key_input.is_empty() || s.welcome.agents.saving { return }
+            let .Some(p) = zlo.providers.provider(s, s.providers.key_editor) else { return }
+            s.welcome.agents.saving = true
+            s.welcome.agents.error = ""
+            // The request owns the key from here on; the field forgets it.
+            s.run("", .Welcome(.Agents(.Offers(.Save { provider: p, key: s.providers.key_input.take() }))))
+        }
+        .Saved { got } => {
+            s.welcome.agents.saving = false
+            match move got {
+                .Ok(llm) => {
+                    s.providers.llm = .Some(move llm)
+                    s.providers.key_editor = ""
+                    s.welcome.agents.saved = "API key saved to the encrypted secret store."
+                }
+                .Err(f) => s.welcome.agents.error = f.message.clone()
+            }
+        }
+    }
+}
+
+/// The first provider connected becomes the active one, so ZLO's agent can run on it at once.
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    let .Save { provider, key } = move job
+    let got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> = try {
+        let llm = zlo.client.settings.set_provider_key(c, provider, key)?
+        .Ok(if llm.active is .None { zlo.client.settings.set_active_llm(c, provider.id, .None)? } else { llm })
+    } catch { f => .Err(f) }
+    .Saved { got: move got }
+}
+
+/// The ids of the providers listed.
+pub fn offered(s: zlo.State) -> Vec<str> {
+    let .Some(llm) = s.providers.llm else { return [] }
+    let out: Vec<str> = [id.clone() for id in OFFERED if llm.providers.any({ p => p.id == id })]
+    for p in llm.providers { if zlo.providers.is_connected(p) && !out.contains(p.id) { out.push(p.id.clone()) } }
+    out
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let a = s.welcome.agents
+    let on = zlo.welcome.parts.block(s)
+    let _ = w
+    zlo.welcome.parts.section(s, mut v, "agents-providers", "", 12.0) { mut v =>
+        zlo.welcome.parts.row(s, mut v, "providers-toggle", "Connect a provider instead", "No CLI needed: ZLO's own agent runs on your ChatGPT plan or an API key.",
+            { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.BOT) }, { mut v => zlo.kit.chevron(mut v, "chevron", a.offers, 16.0, l.p.muted) }, .Some(msg(.Fold)), "Connect a provider instead")
+        if a.offers {
+            lines(s, mut v)
+            if s.providers.llm is .None {
+                zlo.welcome.parts.rule(s, mut v, "rule-loading")
+                v.col("providers-loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0) }) { mut v => zlo.pages.spinner_line(mut v, l, "t", "Loading providers") }
+            }
+            for id in offered(s) {
+                zlo.welcome.parts.rule(s, mut v, "rule-$id")
+                if zlo.providers.provider(s, id) is .Some(p) { card(s, mut v, p, on) }
+            }
+        }
+    }
+    if a.offers {
+        v.row("all", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            zlo.pages.button(mut v, l, "agents-all-providers", zlo.pages.Press { tip: "Settings → Providers. Setup comes back when you return.", ..zlo.welcome.parts.press("All providers", .Ghost, zlo.welcome.parts.ground(s), false, zlo.kit.glyphs.EXTERNAL_LINK, true) }, .Frame(.Show { page: .Providers }))
+        }
+    }
+}
+
+/// What went wrong or well with one of them.
+priv fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let a = s.welcome.agents
+    if a.error.is_empty() && s.providers.error.is_empty() && a.saved.is_empty() { return }
+    let t = s.l.sm()
+    zlo.welcome.parts.rule(s, mut v, "rule-lines")
+    v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+        if !a.error.is_empty() { zlo.kit.para(mut v, s.l, "agents-error", a.error, t.tint(s.l.p.danger)) }
+        if !s.providers.error.is_empty() { zlo.kit.para(mut v, s.l, "providers-error", s.providers.error, t.tint(s.l.p.danger)) }
+        if !a.saved.is_empty() { zlo.kit.para(mut v, s.l, "agents-notice", a.saved, t.tint(s.l.p.success)) }
+    }
+}
+
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.client.operator_llm.LlmProviderView, on: ui.Color) {
+    let l = s.l
+    let codex = p.adapter == CODEX
+    let editing = s.providers.key_editor == p.id
+    v.col("provider-${p.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            zlo.brands.logo(s, mut v, "logo", [p.id.clone(), p.adapter.clone()], zlo.welcome.parts.LOGO, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "name", zlo.providers.catalog.display_name(p.id), l.sm().medium())
+                zlo.kit.line_fill(mut v, l, "about", p.description, l.xs())
+            }
+            v.row("trail", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if p.active { zlo.pages.tag(mut v, l, "tag", "Active", .Success, .Some(on)) } else if p.api_key_set { zlo.pages.tag(mut v, l, "tag", "Key saved", .Quiet, .Some(on)) }
+                if codex && !p.active { zlo.pages.button(mut v, l, "sign-in", zlo.welcome.parts.press("Sign in with ChatGPT", .Outline, on, s.providers.codex is .Some(_)), .Providers(.SignIn { provider: p.id.clone() })) }
+                else if !codex && p.accepts_api_key && !editing { zlo.pages.button(mut v, l, "key", zlo.welcome.parts.press(if p.api_key_set { "Replace key" } else { "Add key" }, .Outline, on), msg(.OpenKey { provider: p.id.clone() })) }
+            }
+        }
+        if s.providers.codex is .Some(login) && login.provider == p.id { signing(s, mut v, login, on) }
+        if editing { editor(s, mut v, p.id, on) }
+    }
+}
+
+/// The code to type on ChatGPT's page.
+priv fn signing(s: zlo.State, mut v: ui.View<zlo.Msg>, login: zlo.providers.CodexLogin, on: ui.Color) {
+    let l = s.l
+    v.row("codex-login", ui.Box { style: v.style(ui.Style { fade_enter: !l.reduced }), w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "t", if login.code.is_empty() { "Finish signing in on the ChatGPT page that just opened." } else { "Enter this code on the ChatGPT page that just opened:" }, l.xs()) }
+        if !login.code.is_empty() { zlo.kit.line(mut v, l, "code", login.code, zlo.kit.Type { pt: 16.0, face: zlo.kit.MONO_SEMIBOLD, ink: l.p.text }) }
+        zlo.kit.spinner(mut v, "spin", 12.0, l.p.muted)
+        zlo.pages.button(mut v, l, "open", zlo.welcome.parts.press("Open page", .Ghost, on, false, "", true), .Providers(.SignInPage))
+        zlo.pages.button(mut v, l, "cancel", zlo.welcome.parts.press("Cancel", .Ghost, on, false, "", true), .Providers(.SignInCancel))
+    }
+}
+
+priv fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, on: ui.Color) {
+    let l = s.l
+    v.row("key-editor", ui.Box { style: v.style(ui.Style { fade_enter: !l.reduced }), w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+        v.col("hold", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            zlo.kit.named(mut v, field(id))
+            zlo.kit.secret.field(mut v, l, "field", zlo.kit.plain.Input { hint: "Paste the API key", name: "API key", on: .Some(on) }, s.providers.key_input, .Some(msg(.Save)), { move change => .Providers(.TypeKey(change)) })
+        }
+        zlo.pages.button(mut v, l, "save", zlo.pages.Press { loading: s.welcome.agents.saving, ..zlo.welcome.parts.press("Save", .Primary, on) }, msg(.Save))
+        zlo.pages.button(mut v, l, "cancel", zlo.welcome.parts.press("Cancel", .Ghost, on), .Providers(.CloseKey))
+    }
+}

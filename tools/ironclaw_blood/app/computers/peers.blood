@@ -185,7 +185,8 @@ pub fn connect(mut s: zlo.State, key: str) {
     s.computers.peers[i].waiting = false
     s.computers.peers[i].readiness = .None
     s.forget("peer-$key")
-    if key == zlo.peers.THIS { s.acts.push(.FindHere { generation }); return }
+    // Another app may have kept it, and be gone.
+    if key == zlo.peers.THIS { zlo.engine.sync(mut s); s.acts.push(.FindHere { generation }); return }
     let .Some(ask) = zlo.computers.focus.ask_for(s, key, .None) else { return }
     s.run("peer-$key", .Computers(.Peer(.Connect { key: key.clone(), generation, ask })))
 }

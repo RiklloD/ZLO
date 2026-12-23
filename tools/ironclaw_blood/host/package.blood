@@ -1,5 +1,6 @@
-/// The few native calls ZLO makes itself: a pipe that wakes the window from background tasks,
-/// and the window as the system has it (`Window`): the title bar the app draws on Linux
+/// The few native calls ZLO makes itself: a pipe that wakes the window from background tasks, a
+/// descriptor that tells when a program has ended (`exit_watch`), and the window as the system has
+/// it (`Window`): the title bar the app draws on Linux
 /// (`patches/0001-ui-linux-host.patch`), the traffic lights, menus and look of macOS
 /// (`host_mac.m`). Everything else goes through `std` and `ui`.
 Package {
@@ -7,7 +8,7 @@ Package {
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["read", "write", "close", "zlo_wake_pipe", "zlo_window_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
+        symbols: ["read", "write", "close", "syscall", "kqueue", "kevent", "zlo_wake_pipe", "zlo_window_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
         linux: Link {
             c_sources: ["host_common.c", "host_linux.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]

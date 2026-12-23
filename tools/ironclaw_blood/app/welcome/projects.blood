@@ -1,0 +1,271 @@
+/// Setup's "Import your projects": the folders sessions of Claude Code and Codex ran in, grouped by
+/// repository, every one picked. "Import N projects" limits the session import to the picked folders
+/// and runs it; "Do not import projects" limits it to none. With nothing listed the button only ends
+/// setup and saves nothing, so an agent found later still brings its sessions in. Settings → Threads
+/// shows the limit and imports every folder again. `folders.blood` draws it.
+namespace zlo.welcome.projects
+
+const POLL_MS: u64 = 1_000
+
+pub enum Scan {
+    Pending
+    Ready(zlo.client.inbox.SessionImportProjects)
+    Failed { why: str }
+    /// The engine is from before the list of folders.
+    Unsupported
+}
+
+pub struct Part {
+    pub scan: Option<Scan> = .None
+    scan_turn: u64 = 0
+    /// The person's pick; nothing keeps every listed folder.
+    pub picked: Option<Vec<str>> = .None
+    /// Groups that are open or folded other than they start.
+    pub flipped: Vec<str> = []
+    pub importing: bool = false
+    import_turn: u64 = 0
+    pub error: str = ""
+}
+
+/// Whose run is waited for.
+@derive(Copy, Eq, Show)
+pub enum Waiting {
+    /// The one started here: its end is the import's end.
+    Ours
+    /// Another was going on (from Settings, a rescan) and read the settings before the pick: once it
+    /// ends, ask again.
+    Other { retries: u32 }
+}
+
+pub enum Msg {
+    Scan
+    Scanned { turn: u64, scan: Scan }
+    Pick { paths: Vec<str>, on: bool }
+    PickNone
+    Flip { key: str }
+    Skip
+    Skipped { why: str }
+    Import
+    /// How an import stands.
+    Status { turn: u64, waiting: Waiting, got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> }
+    Poll { turn: u64, waiting: Waiting }
+}
+
+pub enum Job {
+    Scan { turn: u64 }
+    Skip
+    Import { turn: u64, limit: zlo.client.inbox.ProjectSelection, retries: u32 }
+    Status { turn: u64, waiting: Waiting }
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Projects(move m)) }
+
+pub fn listed(p: Part) -> Vec<zlo.client.inbox.SessionImportProject> { if p.scan is .Some(.Ready(all)) { all.projects.clone() } else { [] } }
+
+/// What the quiet button saves: no folder, for a list that is there, on its way or failed; nothing at
+/// all where there is nothing to decline, or an engine that cannot limit the import.
+pub fn skip_limit(scan: Option<Scan>) -> Option<zlo.client.inbox.ProjectSelection> {
+    match scan {
+        .Some(.Unsupported) => .None
+        .Some(.Ready(all)) => if all.projects.is_empty() { .None } else { .Some(.Only([])) }
+        _ => .Some(.Only([]))
+    }
+}
+
+pub fn skip_label(scan: Option<Scan>) -> str { if skip_limit(scan) is .Some(_) { "Do not import projects" } else { "Finish" } }
+
+/// There is nothing to pick here.
+pub fn nothing(s: zlo.State) -> bool { skip_limit(s.welcome.projects.scan) is .None }
+
+/// What "Import N projects" saves: every folder, also ones found later, when each listed one is picked;
+/// else just the pick.
+pub fn import_limit(pick: Vec<str>, all: [zlo.client.inbox.SessionImportProject]) -> zlo.client.inbox.ProjectSelection {
+    if !all.is_empty() && !all.any({ p => !pick.contains(p.path) }) { .All } else { .Only(pick.clone()) }
+}
+
+/// The picked folders, in the list's order.
+pub fn picked(p: Part) -> Vec<str> {
+    let all = listed(p)
+    if p.picked is .Some(pick) { [x.path.clone() for x in all if pick.contains(x.path)] } else { [x.path.clone() for x in all] }
+}
+
+pub struct Group {
+    pub key: str
+    pub label: str
+    pub folders: Vec<zlo.client.inbox.SessionImportProject>
+    pub threads: u32
+    pub last: Option<i64>
+}
+
+fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> { if a is .Some(x) && b is .Some(y) { .Some(std.num.max<i64>(x, y)) } else if a is .Some(_) { a } else { b } }
+
+/// Clones of one repository together, newest first; the folders outside of git apart.
+pub fn group(all: [zlo.client.inbox.SessionImportProject]) -> (Vec<Group>, Vec<zlo.client.inbox.SessionImportProject>) {
+    let groups: Vec<Group> = []
+    let other: Vec<zlo.client.inbox.SessionImportProject> = []
+    for p in all {
+        let .Some(git) = p.git else { other.push(p.clone()); continue }
+        let key = if git.remote_key is .Some(remote) { "remote:$remote" } else { "path:${p.path}" }
+        let at: Option<u64> = .None
+        for i in 0..groups.len() { if groups[i].key == key { at = .Some(i); break } }
+        if at is .Some(i) {
+            groups[i].folders.push(p.clone())
+            groups[i].threads += p.thread_count
+            groups[i].last = later(groups[i].last, p.last_active_at)
+        } else { groups.push(Group { key, label: (git.repository ?? p.title).clone(), folders: [p.clone()], threads: p.thread_count, last: p.last_active_at }) }
+    }
+    let never: i64 = -1
+    groups.sort_by({ a, b => {
+        let (x, y) = (a.last ?? never, b.last ?? never)
+        if x != y { y.cmp(x) } else { std.text.cmp(a.label, b.label) }
+    } })
+    (move groups, move other)
+}
+
+/// `/work/app` as `app` and `/work/`.
+pub fn split_path(path: str) -> (str, str) {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { return (path.clone(), "") }
+    let at = end
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    (path[at..end].clone(), path[0..at].clone())
+}
+
+/// `now`, `5m`, `3h`, `2d`, `6w`, `1y`.
+pub fn short_age(at_ms: i64, now_ms: i64) -> str {
+    let secs = std.num.max<i64>(now_ms - at_ms, 0) / 1_000
+    if secs < 60 { "now" }
+    else if secs < 3_600 { "${secs / 60}m" }
+    else if secs < 86_400 { "${secs / 3_600}h" }
+    else if secs < 7 * 86_400 { "${secs / 86_400}d" }
+    else if secs < 365 * 86_400 { "${secs / (7 * 86_400)}w" }
+    else { "${secs / (365 * 86_400)}y" }
+}
+
+/// The computer changed: its folders are another list.
+pub fn reset(mut s: zlo.State) {
+    s.forget("setup-import")
+    s.welcome.projects = Part { scan_turn: s.welcome.projects.scan_turn + 1, import_turn: s.welcome.projects.import_turn + 1 }
+}
+
+/// An agent turned up since: its sessions belong in the list too.
+pub fn stale(mut s: zlo.State) {
+    if s.welcome.projects.importing { return }
+    s.welcome.projects.scan_turn += 1
+    s.welcome.projects.scan = .None
+    if s.welcome.step is .Projects && s.conn is .Ready { scan(mut s) }
+}
+
+/// The step opened: the folders are listed, once.
+pub fn entered(mut s: zlo.State) {
+    if !(s.welcome.projects.scan is .Some(.Ready(_))) { scan(mut s) }
+}
+
+fn scan(mut s: zlo.State) {
+    if s.fixture { return }
+    s.welcome.projects.scan_turn += 1
+    s.welcome.projects.scan = .Some(.Pending)
+    s.run("", .Welcome(.Projects(.Scan { turn: s.welcome.projects.scan_turn })))
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Scan => scan(mut s)
+        .Scanned { turn, scan } => if s.welcome.projects.scan_turn == turn { s.welcome.projects.scan = .Some(move scan) }
+        .Pick { paths, on } => {
+            if s.welcome.projects.importing { return }
+            let pick = picked(s.welcome.projects)
+            for path in paths { if on { if !pick.contains(path) { pick.push(path.clone()) } } else { pick.retain { x => x != path } } }
+            s.welcome.projects.picked = .Some(move pick)
+        }
+        .PickNone => if !s.welcome.projects.importing { s.welcome.projects.picked = .Some([]) }
+        .Flip { key } => if s.welcome.projects.flipped.contains(key) { s.welcome.projects.flipped.retain { x => x != key } } else { s.welcome.projects.flipped.push(key) }
+        .Skip => {
+            if s.welcome.projects.importing { return }
+            if nothing(s) { zlo.welcome.finish(mut s, zlo.welcome.Finish {}); return }
+            // Busy until that is saved: closing setup meanwhile would release the held import under the
+            // settings of before.
+            s.welcome.projects.importing = true
+            s.welcome.projects.error = ""
+            s.run("", .Welcome(.Projects(.Skip)))
+        }
+        .Skipped { why } => {
+            s.welcome.projects.importing = false
+            // Finishing now would let the held import bring in every folder, the opposite of what was asked.
+            if why.is_empty() { zlo.welcome.finish(mut s, zlo.welcome.Finish {}) } else { s.welcome.projects.error = "Could not save your choice: $why. Try again." }
+        }
+        .Import => {
+            let pick = picked(s.welcome.projects)
+            if s.welcome.projects.importing || pick.is_empty() { return }
+            s.welcome.projects.importing = true
+            s.welcome.projects.error = ""
+            s.welcome.projects.import_turn += 1
+            send(mut s, 1u32)
+        }
+        .Status { turn, waiting, got } => status(mut s, turn, waiting, move got)
+        .Poll { turn, waiting } => if s.welcome.projects.import_turn == turn { s.run("", .Welcome(.Projects(.Status { turn, waiting }))) }
+    }
+}
+
+fn send(mut s: zlo.State, retries: u32) {
+    let limit = import_limit(picked(s.welcome.projects), listed(s.welcome.projects))
+    s.run("", .Welcome(.Projects(.Import { turn: s.welcome.projects.import_turn, limit, retries })))
+}
+
+@derive(Eq, Show)
+pub enum Next { Poll, Ask, Finish, GiveUp }
+
+pub fn next(running: bool, waiting: Waiting) -> Next {
+    if running { return .Poll }
+    match waiting { .Ours => .Finish, .Other { retries } => if retries > 0 { .Ask } else { .GiveUp } }
+}
+
+fn status(mut s: zlo.State, turn: u64, waiting: Waiting, move got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure>) {
+    if s.welcome.projects.import_turn != turn { return }
+    match move got {
+        .Err(f) => { s.welcome.projects.importing = false; s.welcome.projects.error = "Could not import: ${f.message}" }
+        .Ok(st) => match next(st.running, waiting) {
+            .Poll => s.later("setup-import", POLL_MS, msg(.Poll { turn, waiting }))
+            .Ask => send(mut s, if waiting is .Other { retries } { retries - 1 } else { 0u32 })
+            .Finish => { s.welcome.projects.importing = false; zlo.welcome.finish(mut s, outcome(st)) }
+            .GiveUp => { s.welcome.projects.importing = false; s.welcome.projects.error = "Another import was running. Try again." }
+        }
+    }
+}
+
+fn threads(n: u32) -> str { if n == 1 { "thread" } else { "threads" } }
+
+/// What a finished run brought in, and what to say when some of it did not come.
+pub fn outcome(st: zlo.client.inbox.SessionImportStatus) -> zlo.welcome.Finish {
+    let (imported, failed, deferred): (u32, u32, u32) = (0, 0, 0)
+    for x in st.sources { if x.counts is .Some(c) { imported += c.imported; failed += c.failed; deferred += c.deferred } }
+    let warning = if st.last_error is .Some(why) { why.clone() }
+        else if failed > 0 && imported > 0 { "Imported $imported ${threads(imported)}. $failed ${threads(failed)} could not be imported." }
+        else if failed > 0 { "$failed ${threads(failed)} could not be imported." }
+        else if deferred > 0 { "Imported $imported ${threads(imported)}. The rest comes in on the next rescan." }
+        else { "" }
+    zlo.welcome.Finish { imported, warning }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Scan { turn } => {
+            let scan: Scan = try { .Ready(zlo.client.inbox.session_import_projects(c)?) } catch { f => if f.is_not_found() { .Unsupported } else { .Failed { why: f.message.clone() } } }
+            .Scanned { turn, scan: move scan }
+        }
+        .Skip => {
+            let why: str = try { let _ = zlo.client.inbox.session_import(c, zlo.client.inbox.SessionImportRequest { projects: .Some(.Only([])) })?; "" } catch { zlo.client.Failure { message, .. } => message.clone() }
+            .Skipped { why }
+        }
+        .Import { turn, limit, retries } => {
+            let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import(c, zlo.client.inbox.SessionImportRequest { projects: .Some(limit), run: .Some(.Manual) })?) } catch { f => .Err(f) }
+            let waiting: Waiting = if got is .Ok(st) && st.started { .Ours } else { .Other { retries } }
+            .Status { turn, waiting, got: move got }
+        }
+        .Status { turn, waiting } => {
+            let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import_status(c)?) } catch { f => .Err(f) }
+            .Status { turn, waiting, got: move got }
+        }
+    }
+}

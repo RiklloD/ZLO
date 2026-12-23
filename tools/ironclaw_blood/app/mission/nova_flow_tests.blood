@@ -133,7 +133,7 @@ test "an answer that comes after closing is what the garden says" {
     }
 }
 
-test "an answer with a chart or a note is drawn by the conversation" {
+test "an answer with a chart or a note is kept in its parts" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-talk")
         for (words, drawn) in [("Two files.", false), ("Done.\n\n```steps\n{built} Schema\n```", true), ("> [!note]\n> Read it first.", true)] {
@@ -141,8 +141,14 @@ test "an answer with a chart or a note is drawn by the conversation" {
             let _ = zlo.mission.talk.read(mut s)
             let .Some((key, said)) = zlo.mission.talk.newest(s) else { assert false; return }
             assert said == words
-            assert (if s.mission.talk.docs.get_view(key) is .Some(d) { d.drawn } else { !drawn }) == drawn
+            assert (if s.mission.talk.docs.get_view(key) is .Some(d) { !d.parts.is_empty() } else { !drawn }) == drawn
         }
+        // Its names lead into the garden like any other answer's.
+        zlo.scenes.pane.fill(mut s, zlo.mission.talk.thread(s), [zlo.scenes.pane.asked("And now?"), zlo.scenes.pane.told("Thesis is through.\n\n```steps\n{built} Schema\n```")], false)
+        let _ = zlo.mission.talk.read(mut s)
+        let .Some((key, _)) = zlo.mission.talk.newest(s) else { assert false; return }
+        let .Some(d) = s.mission.talk.docs.lookup(key) else { assert false; return }
+        assert d.parts.any({ part => part is .Prose(doc) && !doc.links.is_empty() })
     }
 }
 

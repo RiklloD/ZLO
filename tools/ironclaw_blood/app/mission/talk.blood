@@ -27,9 +27,9 @@ pub struct Fold {
     pub more: bool = false
 }
 
-/// An answer, its names made ways there, and what it was read from. `drawn`: it holds a chart or a
-/// note, which only the conversation's own reply draws.
-struct Read { len: u64, streaming: bool, print: u64, drawn: bool, doc: zlo.kit.Doc }
+/// An answer, its names made ways there, and what it was read from. One that holds a chart or a note is
+/// in `parts` instead of `doc`.
+struct Read { len: u64, streaming: bool, print: u64, parts: Vec<zlo.chat.reply.Part>, doc: zlo.kit.Doc }
 
 pub struct Part {
     pub open: bool = false
@@ -569,7 +569,12 @@ fn read(mut s: zlo.State) -> bool {
     for (key, text, streaming) in due {
         let hits = found(all, text)
         if hits.is_empty() { let _ = s.mission.talk.names.remove(key) } else { s.mission.talk.names.insert(key.clone(), hits[hits.len() - 1].id.clone()) }
-        s.mission.talk.docs.insert(key.clone(), Read { len: text.len(), streaming, print, drawn: !streaming && zlo.chat.reply.holds_blocks(text), doc: linked(zlo.kit.Doc.read(text), all) })
+        let parts: Vec<zlo.chat.reply.Part> = []
+        if zlo.chat.reply.holds_blocks(text) {
+            for part in move zlo.chat.reply.page(text, streaming) { parts.push(match move part { .Prose(d) => .Prose(linked(move d, all)), .Rich(b) => .Rich(move b) }) }
+        }
+        let doc = if parts.is_empty() { linked(zlo.kit.Doc.read(text), all) } else { zlo.kit.Doc.read("") }
+        s.mission.talk.docs.insert(key.clone(), Read { len: text.len(), streaming, print, parts: move parts, doc: move doc })
     }
     !due.is_empty()
 }
@@ -603,10 +608,13 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
         match all[ix] {
             .Said { words, by, .. } => { let _ = zlo.kit.told(mut v, s.l, "said", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width) }
             .Told { key, .. } => if s.mission.talk.docs.get_view(key) is .Some(d) {
-                if d.drawn && zlo.chat.answer(s, mut v, thread(s), key, width, p.bg) { return }
                 let lead = zlo.mission.optics.lead(p)
                 let look = zlo.kit.DocLook { width, ink: p.text, on: p.bg, pt: reading.pt, line_h: reading.line, link: .Some(p.text), h1: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h2: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h3: zlo.kit.Measure { pt: reading.pt, line: reading.line }, live: d.streaming }
-                zlo.kit.document(mut v, s.l, "told", d.doc, look, { move say => msg(.Doc { key: key.clone(), say }) })
+                if d.parts.is_empty() { zlo.kit.document(mut v, s.l, "told", d.doc, look, { move say => msg(.Doc { key: key.clone(), say }) }) }
+                else {
+                    let none = zlo.kit.Reader.off()
+                    zlo.chat.rows.parts(s, mut v, d.parts, look, mut none, { move say => msg(.Doc { key: key.clone(), say }) }, .Talk)
+                }
             }
             .Card { key } => { let _ = zlo.chat.card(s, mut v, thread(s), key, width, p.bg) }
             .Busy(words) => zlo.kit.line(mut v, s.l, "busy", words, reading.tint(p.faint))

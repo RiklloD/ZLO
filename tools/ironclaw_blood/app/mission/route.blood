@@ -223,7 +223,6 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     zlo.mission.stage.draw(s, mut v, w, h)
     zlo.mission.desk.keys(s, mut v)
-    zlo.mission.pictures.over(s, mut v)
 }
 
 /// Its left bar, inside the window frame's sidebar.

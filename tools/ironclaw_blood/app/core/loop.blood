@@ -4,9 +4,15 @@ namespace zlo.app
 /// The pointer rests this long on a control before its words show.
 priv const TIP_AFTER_NS: u64 = 500_000_000
 
-/// Runs the app in one window until it closes. Answers the exit code.
-pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+/// Descriptors the window waits on beside its own: the launches that follow this one
+/// (`zlo.single`) and the system's request to end; -1 for none.
+@derive(Copy) pub struct Doors { pub launches: i32 = -1, pub signals: i32 = -1 }
+
+/// Runs the app in one window until it closes. Answers the exit code. `door` is where later
+/// launches of the app knock.
+pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+    defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
@@ -31,7 +37,14 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
     if shown { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
     if shown && !s.fixture { let _ = zlo.host.Window.notes() }
+    let doors = Doors { launches: if door is .Some(d) { d.borrow().raw_fd() } else { -1 } }
+    // Before the workers start: they inherit that the signal is held back.
+    let term: Option<std.sys.SignalWatcher> = if s.fixture { .None } else { try { .Some(std.sys.Signals.open([.Term])?) } catch { std.sys.IoError { .. } => .None } }
+    if term is .Some(t) && std.sys.Signals.poll_fd(t) is .Some(fd) { doors.signals = fd.raw_fd() }
+    if !s.fixture { s.engine.bell = try { .Some(zlo.host.Wake.open()?) } catch { std.os.Errno { .. } => .None } }
     let code: u8 = 0
+    // The system, not the person, ends the app.
+    let told = false
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, pickers, wake) }) }
@@ -51,7 +64,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         r.wake_now()
         if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
-            { s, mut sh => declare(s, mut sh, wake, shown) },
+            { s, mut sh => declare(s, mut sh, wake, doors, shown) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
             { mut s, move msg, mut c =>
                 // The clock still stands where the wait began, which may be long ago.
@@ -76,6 +89,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             while !quit && !s.acts.is_empty() { for act in move std.mem.take(mut s.acts) {
                 match move act {
                     .Quit => quit = true
+                    .Terminate => { quit = true; told = true }
+                    .Answer => if door is .Some(d) { if zlo.single.knocked(d) is .Some(token) { perform(mut r, mut s, .Raise { token }) } }
                     .Stop { key } => end(mut live, key)
                     // Here and not in `perform`: only this thread reads the environment, and the
                     // key the engine writes on its first start may be new since the last try.
@@ -83,7 +98,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                         let found: Result<zlo.client.Client, zlo.client.Failure> = try { .Ok(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch { f => .Err(f) }
                         match move found {
                             .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(c.clone()); zlo.on(mut s, .Link(.Found { turn, address, client: .Some(move c), problem: .None })) }
-                            .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", client: .None, problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
+                            .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", client: .None, problem: .Some(zlo.link.problem(f, zlo.engine.makes_key(s))) }))
                         }
                         r.invalidate(0)
                     }
@@ -147,12 +162,17 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             }
         }
         for l in live { l.stop.cancel() }
+        zlo.engine.leave(s)
         zlo.stand.save(s)
         orders.close()
         crew.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
+    if told { zlo.engine.wait_gone(s, 6_000) }
+    if move term is .Some(t) { unhook(move t) }
     code
 }
+
+pub fn shut(move door: Option<std.os.Fd>) needs { std.sys.Fs } { if move door is .Some(d) { std.sys.Fs.close_quiet(move d) } }
 
 priv fn picture(mut r: ui.app.Runner<u8, zlo.Msg>, path: str) -> bool needs { ui.WindowHost } {
     let ok = false
@@ -213,7 +233,7 @@ fn step(mut s: zlo.State, move msg: zlo.Msg, mut c: ui.Cmds<zlo.Msg>) {
 pub struct Shot { pub path: str, pub turns: u64 = 30, pub retina: bool = false, pub driven: bool = false, pub steps: Vec<zlo.drive.Step> = [] }
 
 /// A window that is not `shown`, a picture, counts as the one in front.
-fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, shown: bool) {
+fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, doors: Doors, shown: bool) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.app.Size.new(720.0, 480.0)) }
         theme: if s.l.p.light { .Light } else { .Dark }
@@ -222,6 +242,8 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake,
     })
     sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused || !shown } }
     sh.fd(wake.rx, .Wake)
+    if doors.launches >= 0 { sh.fd(doors.launches, .Engine(.Knock)) }
+    if doors.signals >= 0 { sh.fd(doors.signals, .Engine(.Terminate)) }
     for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
     let still = s.resting
     if !still.id.is_none() && !still.shown { sh.at("tip", still.since_ns + TIP_AFTER_NS, .ShowTip) }
@@ -428,7 +450,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .Voice(ask) => if zlo.voice.machine.do(ask) is .Some(m) { zlo.on(mut s, .Voice(move m)); r.invalidate(0) }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
-        .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Quit => {}
+        .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Answer | .Quit | .Terminate => {}
     }
 }
 
@@ -444,3 +466,6 @@ pub fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
     "assets"
 }
+
+/// The process ends right after: a handler that cannot be taken down goes with it.
+priv fn unhook(move t: std.sys.SignalWatcher) needs { std.sys.Signals } { std.sys.Signals.close(move t) catch { std.sys.IoError { .. } => return } }

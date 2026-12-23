@@ -1,0 +1,212 @@
+/// Setup's rules, with the cases of the Rune app's `onboarding/*` and `mission/tests/first_day.rs`.
+namespace zlo.welcome
+
+const DAY: i64 = 86_400_000
+
+fn project(path: str, remote: Option<str>, threads: u32, last: Option<i64>) -> zlo.client.inbox.SessionImportProject {
+    let git: Option<zlo.client.inbox.SessionImportGit> = if remote is .Some(r) {
+        let parts = r.split("/")
+        .Some(zlo.client.inbox.SessionImportGit { repository: if parts.len() >= 2 { .Some("${parts[parts.len() - 2]}/${parts[parts.len() - 1]}") } else { .None }, remote_key: if r.is_empty() { .None } else { .Some(r.clone()) } })
+    } else { .None }
+    zlo.client.inbox.SessionImportProject { path: path.clone(), title: zlo.welcome.projects.split_path(path).0, sources: ["claude_code"], thread_count: threads, last_active_at: last, git }
+}
+
+fn ready(move all: Vec<zlo.client.inbox.SessionImportProject>) -> zlo.welcome.projects.Scan { .Ready(zlo.client.inbox.SessionImportProjects { projects: all, truncated: false }) }
+
+fn route(provider: str, runtime: str, authenticated: bool) -> zlo.client.orchestration.RouteProvider { zlo.client.orchestration.RouteProvider { provider: provider.clone(), runtime: runtime.clone(), authenticated } }
+
+test "setup shows only on an empty workspace never done before" {
+    assert resolve(false, 0) == (Decision.Wizard, false)
+    // Threads exist: the app, and setup is recorded as done.
+    assert resolve(false, 3) == (Decision.App, true)
+    assert resolve(true, 0) == (Decision.App, false)
+    assert resolve(true, 5) == (Decision.App, false)
+}
+
+test "steps count up in order" {
+    for i in 0..STEPS.len() { assert STEPS[i].0.index() == i }
+}
+
+test "a record that cannot be read counts as done, and none does not" {
+    provide { std.sys.MemFs } {
+        assert !was_done("") && !was_done("/c/ZLO/onboarding.json")
+        std.sys.Fs.make_dir_all("/c/ZLO")?
+        std.sys.Fs.write("/c/ZLO/onboarding.json", std.bytes.of_str("{ not json"))?
+        assert was_done("/c/ZLO/onboarding.json")
+        std.sys.Fs.write("/c/ZLO/onboarding.json", std.bytes.of_str("{\"completed_at\":\"2026-12-01T00:00:00Z\"}"))?
+        assert was_done("/c/ZLO/onboarding.json")
+    }
+}
+
+test "every listed folder is picked by default" {
+    let now = 100 * DAY
+    let all: Vec<zlo.client.inbox.SessionImportProject> = [project("/w/app", .Some("github.com/acme/app"), 5, .Some(now - DAY)), project("/w/lib", .Some("github.com/acme/lib"), 1, .Some(now - 400 * DAY)), project("/w/notes", .None, 2, .None)]
+    let p = zlo.welcome.projects.Part { scan: .Some(ready(all)) }
+    assert zlo.welcome.projects.picked(p) == ["/w/app", "/w/lib", "/w/notes"]
+}
+
+test "declining an empty list saves no limit" {
+    // An agent found later still brings its sessions in.
+    assert zlo.welcome.projects.skip_limit(.Some(ready([]))) is .None
+    assert zlo.welcome.projects.skip_limit(.Some(.Unsupported)) is .None
+    assert zlo.welcome.projects.skip_limit(.Some(ready([project("/w/app", .None, 1, .None)]))) is .Some(.Only(none)) && none.is_empty()
+    assert zlo.welcome.projects.skip_limit(.Some(.Failed { why: "down" })) is .Some(.Only(_))
+    assert zlo.welcome.projects.skip_limit(.Some(.Pending)) is .Some(.Only(_))
+    assert zlo.welcome.projects.skip_label(.Some(ready([]))) == "Finish"
+    assert zlo.welcome.projects.skip_label(.Some(.Pending)) == "Do not import projects"
+}
+
+test "the whole list picked brings in every folder found later too" {
+    let all = [project("/w/app", .None, 1, .None), project("/w/lib", .None, 1, .None)]
+    assert zlo.welcome.projects.import_limit(["/w/app", "/w/lib"], all) is .All
+    assert zlo.welcome.projects.import_limit(["/w/app"], all) is .Only(some) && some == ["/w/app"]
+}
+
+test "clones of one repository group and plain folders stand apart" {
+    let all = [
+        project("/w/app", .Some("github.com/acme/app"), 2, .Some(10)), project("/w/app-2", .Some("github.com/acme/app"), 3, .Some(30)), project("/w/lib", .Some("github.com/acme/lib"), 1, .Some(20))
+        project("/w/scratch", .Some(""), 1, .Some(5)), project("/tmp/x", .None, 1, .Some(50))
+    ]
+    let (groups, other) = zlo.welcome.projects.group(all)
+    assert groups.len() == 3 && groups[0].label == "acme/app" && groups[1].label == "acme/lib" && groups[2].label == "scratch"
+    assert groups[0].folders.len() == 2 && groups[0].threads == 5 && groups[0].last == .Some(30)
+    assert groups[2].key == "path:/w/scratch" && other.len() == 1
+}
+
+test "paths split and ages shorten" {
+    assert zlo.welcome.projects.split_path("/work/app/") == ("app", "/work/")
+    assert zlo.welcome.projects.split_path("app") == ("app", "")
+    assert zlo.welcome.projects.split_path("/") == ("/", "")
+    assert zlo.welcome.projects.short_age(0, 30_000) == "now" && zlo.welcome.projects.short_age(0, 3 * 3_600_000) == "3h"
+    assert zlo.welcome.projects.short_age(0, 2 * DAY) == "2d" && zlo.welcome.projects.short_age(0, 14 * DAY) == "2w"
+}
+
+test "an import that joined another run asks again once it ends" {
+    let other: zlo.welcome.projects.Waiting = .Other { retries: 1 }
+    assert zlo.welcome.projects.next(true, other) is .Poll && zlo.welcome.projects.next(false, other) is .Ask
+    assert zlo.welcome.projects.next(false, .Other { retries: 0 }) is .GiveUp
+    assert zlo.welcome.projects.next(true, .Ours) is .Poll && zlo.welcome.projects.next(false, .Ours) is .Finish
+}
+
+fn ran(imported: u32, failed: u32, deferred: u32, move error: Option<str> = .None) -> zlo.client.inbox.SessionImportStatus {
+    zlo.client.inbox.SessionImportStatus { background: true, last_error: error, sources: [zlo.client.inbox.SessionImportSource { source: "claude_code", label: "Claude Code", enabled: true, available: true, counts: .Some(zlo.client.inbox.SessionImportCounts { imported, failed, deferred }) }] }
+}
+
+test "a finished run says what did not come in" {
+    assert zlo.welcome.projects.outcome(ran(3, 0, 0)).warning == ""
+    assert zlo.welcome.projects.outcome(ran(3, 1, 0)).warning == "Imported 3 threads. 1 thread could not be imported."
+    assert zlo.welcome.projects.outcome(ran(0, 2, 0)).warning == "2 threads could not be imported."
+    assert zlo.welcome.projects.outcome(ran(1, 0, 4)).warning == "Imported 1 thread. The rest comes in on the next rescan."
+    assert zlo.welcome.projects.outcome(ran(0, 0, 0, .Some("disk full"))).warning == "disk full"
+}
+
+test "agents stand as the catalog says" {
+    let none: Vec<zlo.client.orchestration.RouteProvider> = []
+    assert zlo.welcome.agents.stand(.None, [], "codex") is .Checking
+    assert zlo.welcome.agents.stand(.Some(none), [], "codex") is .Install
+    let all: Vec<zlo.client.orchestration.RouteProvider> = [route("claude-cli", "claude-cli", false), route("claude-cli-2", "claude-cli-2", true), route("codex", "codex", false)]
+    // The most ready account wins.
+    assert zlo.welcome.agents.stand(.Some(all.clone()), [], "claude-cli") is .Ready
+    assert zlo.welcome.agents.stand(.Some(all.clone()), [], "codex") is .SignIn
+    assert zlo.welcome.agents.stand(.Some(all.clone()), ["codex"], "codex") is .Removed
+    // A hidden signed-in account does not make the agent ready.
+    assert zlo.welcome.agents.stand(.Some(all.clone()), ["claude-cli-2"], "claude-cli") is .SignIn
+}
+
+test "every agent with an installer is offered, and Muse only once found" {
+    assert zlo.welcome.agents.listed(.Some([])) == ["codex", "claude-cli", "antigravity"]
+    assert zlo.welcome.agents.listed(.Some([route("muse", "muse", false)])) == ["codex", "claude-cli", "antigravity", "muse"]
+}
+
+test "setup says when nothing can answer, and nothing while it does not know" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        assert !zlo.welcome.mute(s)
+        s.welcome.agents.catalog = .Some([route("codex", "codex", false)])
+        assert !zlo.welcome.mute(s)
+        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [] })
+        assert zlo.welcome.mute(s)
+        s.welcome.agents.trouble = "timed out"
+        assert !zlo.welcome.mute(s)
+        s.welcome.agents.trouble = ""
+        s.welcome.agents.catalog = .Some([route("codex", "codex", true)])
+        assert !zlo.welcome.mute(s)
+    }
+}
+
+fn key(stored: bool) -> zlo.client.key.ServiceKeyStatus { zlo.client.key.ServiceKeyStatus { id: "supermemory_api_key", label: "Supermemory", purpose: "Memory", stored } }
+
+test "memory needs a key or a wiki, unless the engine offers neither" {
+    let m = zlo.welcome.memory.Part {}
+    assert !zlo.welcome.memory.can_go_on(m)
+    m.loaded = true
+    m.key = .Some(key(false))
+    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: false, pages: 0 })
+    assert !zlo.welcome.memory.can_go_on(m)
+    m.key = .Some(key(true))
+    assert zlo.welcome.memory.can_go_on(m)
+    m.key = .Some(key(false))
+    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: true, pages: 3 })
+    assert zlo.welcome.memory.can_go_on(m)
+    m.key = .None
+    m.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: false, initialized: false, pages: 0 })
+    assert zlo.welcome.memory.can_go_on(m)
+}
+
+test "setup holds the import of sessions until it is over, and a failed end keeps it open" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.welcome.decision = .Wizard
+        s.welcome.step = .Projects
+        assert holds_import(s)
+        zlo.link.import(mut s, true)
+        assert s.jobs.is_empty()
+        // The decline is on its way: setup cannot be closed under it.
+        s.welcome.projects.importing = true
+        on(mut s, .Close)
+        assert s.welcome.decision is .Wizard
+        on(mut s, .Projects(.Skipped { why: "down" }))
+        assert !s.welcome.projects.importing && s.welcome.decision is .Wizard && !s.welcome.projects.error.is_empty()
+        on(mut s, .Projects(.Skipped { why: "" }))
+        assert s.jobs.any({ t => t.job is .Welcome(.Write { .. }) })
+        on(mut s, .Written { how: .Some(Finish { imported: 0, warning: "" }), why: "" })
+        assert s.welcome.decision is .App && !holds_import(s)
+    }
+}
+
+test "another computer's setup starts from nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.welcome.projects.scan = .Some(ready([project("/w/app", .None, 1, .None)]))
+        s.welcome.projects.picked = .Some(["/w/app"])
+        s.welcome.agents.catalog = .Some([route("codex", "codex", true)])
+        computer_switched(mut s)
+        assert s.welcome.projects.scan is .None && s.welcome.projects.picked is .None && s.welcome.agents.catalog is .None
+    }
+}
+
+test "an agent installed since makes setup look for projects again, but never under an import" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.welcome.decision = .Wizard
+        s.welcome.step = .Agents
+        s.welcome.projects.scan = .Some(ready([]))
+        zlo.welcome.agents.found(mut s, "Claude Code is installed.")
+        assert s.welcome.projects.scan is .None
+        s.welcome.projects.scan = .Some(.Pending)
+        s.welcome.projects.importing = true
+        zlo.welcome.agents.found(mut s, "Codex CLI is installed.")
+        assert s.welcome.projects.scan is .Some(_)
+    }
+}
+
+test "Nova says what each step is" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.welcome.decision = .Wizard
+        for (step, says) in [(Step.Connect, "This is where your agents live."), (Step.Agents, "Every planet here is an agent.")] {
+            s.welcome.step = step
+            assert word(s).contains(says)
+        }
+    }
+}

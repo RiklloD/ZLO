@@ -396,9 +396,12 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .Approve { always } => approve(mut s, s.chat.talks[i].thread_id.clone(), always)
         .Show { page } => zlo.on(mut s, .Frame(.Show { page }))
         .File { chip } => {
-            // A path the engine names is on its computer: only this one's own opens by it.
+            // A path the engine names is on its computer: only this one's own opens by it, a picture here.
             let far = zlo.computers.focus.remote(s)
-            if chip.local_path is .Some(path) && !far { s.acts.push(.OpenFile { path: path.clone() }); return }
+            if chip.local_path is .Some(path) && !far {
+                if zlo.mission.pictures.shows(chip.filename) { zlo.mission.pictures.show(mut s, chip.filename, .File { path: path.clone() }) } else { s.acts.push(.OpenFile { path: path.clone() }) }
+                return
+            }
             if s.chat.talks[i].fetching.contains(chip.id) { return }
             let .Some(message_id) = chip.message_id.clone() else {
                 if chip.local_path is .Some(path) { made(mut s, i, path) }

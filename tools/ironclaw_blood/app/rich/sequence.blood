@@ -1,0 +1,464 @@
+/// Sequence diagrams: who says what to whom, down the page.
+namespace zlo.rich.sequence
+
+@derive(Copy, Eq) enum Tip { None, Filled, Open, Cross }
+
+/// What stands at the head of somebody's line.
+@derive(Copy, Eq) enum Head { Plain, Actor, Boundary, Control, Entity, Database, Collections, Queue }
+
+/// The head `@{ "type": "database" }` names; anything else is a plain box.
+fn head_of(meta: str) -> Head {
+    let at = zlo.rich.at(meta, "type") ?? return .Plain
+    let name = ""
+    for c in meta[at + 4..].chars() { if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' { name.push_char(c) } else if !name.is_empty() { break } }
+    match name { "actor" => .Actor, "boundary" => .Boundary, "control" => .Control, "entity" => .Entity, "database" => .Database, "collections" => .Collections, "queue" => .Queue, _ => .Plain }
+}
+
+struct Person { id: str, label: str, head: Head = .Plain, group: Option<u64> = .None }
+struct Column { title: str, ink: Option<ui.Color> = .None }
+
+enum Event {
+    Message { from: u64, to: u64, text: str, dotted: bool, tip: Tip, both: bool, on: bool, off: bool }
+    /// A note from one lifeline to another; `side` -1 left of it, 1 right of it, 0 over them.
+    Note { a: u64, b: u64, side: i64, text: str }
+    Wake { who: u64 }
+    Rest { who: u64 }
+    Join { who: u64 }
+    Leave { who: u64 }
+    Count { on: bool, from: u64, step: u64 }
+    Open { kind: str, label: str, ink: Option<ui.Color> }
+    Else { label: str }
+    End
+}
+
+/// The arrows, longest first: dotted, the tip, and whether both ends have one.
+const ARROWS: [(str, bool, Tip, bool); 10] = [
+    ("<<-->>", true, .Filled, true), ("<<->>", false, .Filled, true), ("-->>", true, .Filled, false), ("->>", false, .Filled, false),
+    ("--x", true, .Cross, false), ("--)", true, .Open, false), ("-->", true, .None, false), ("-x", false, .Cross, false), ("-)", false, .Open, false), ("->", false, .None, false),
+]
+
+struct Script { people: Vec<Person> = [], names: Map<str, u64> = Map.new(), events: Vec<Event> = [], columns: Vec<Column> = [], inside: Option<u64> = .None }
+
+fn Script.who(mut d: Script, raw: str) -> u64 {
+    let id = raw.trim().clone()
+    if d.names.lookup(id) is .Some(i) { return i }
+    let group = d.inside
+    d.people.push(Person { id: id.clone(), label: zlo.rich.mermaid.clean(id), group })
+    d.names.insert(id, d.people.len() - 1)
+    d.people.len() - 1
+}
+
+/// `rgb(…)`, `#…` or one of the common names.
+pub fn colour(text: str) -> Option<ui.Color> {
+    let t = std.text.lower(text.trim())
+    if t.starts_with("rgb") {
+        let open = t.find("(") ?? return .None
+        let inner = t[open + 1..].clone().replace(")", "")
+        let nums: Vec<f32> = [(std.num.parse_f64(x.trim().clone()) ?? 0.0).to_f32() for x in inner.split(",")]
+        if nums.len() < 3 { return .None }
+        return .Some(zlo.kit.rgb((nums[0].to_u32() << 16u32) | (nums[1].to_u32() << 8u32) | nums[2].to_u32()))
+    }
+    if t.starts_with("#") {
+        let hex = t[1..].clone()
+        let long = if hex.len() == 3 { "${hex[0..1]}${hex[0..1]}${hex[1..2]}${hex[1..2]}${hex[2..3]}${hex[2..3]}" } else { hex }
+        if long.len() != 6 { return .None }
+        let n: u32 = 0
+        for b in std.bytes.of_str(long) { let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }; n = n * 16 + d.to_u32() }
+        return .Some(zlo.kit.rgb(n))
+    }
+    let named: [(str, u32); 14] = [("red", 0xE5484D), ("green", 0x30A46C), ("blue", 0x3B82F6), ("lightblue", 0x7CC4F0), ("yellow", 0xE8C93A), ("lightyellow", 0xEFE08C), ("orange", 0xF5862F), ("purple", 0x8E4EC6), ("pink", 0xE58BB5), ("aqua", 0x39C3CF), ("teal", 0x12A594), ("gray", 0x8B8D91), ("grey", 0x8B8D91), ("lightgreen", 0x8BD49C)]
+    for (name, hex) in named { if name == t { return .Some(zlo.kit.rgb(hex)) } }
+    .None
+}
+
+fn script(lines: [str]) -> (Script, Option<str>) {
+    let d = Script {}
+    let title: Option<str> = .None
+    for s in lines {
+        if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if s.starts_with("title:") { title = .Some(zlo.rich.mermaid.clean(s[6..])); continue }
+        if s.starts_with("acc") || s.starts_with("link ") || s.starts_with("links ") || s.starts_with("properties ") { continue }
+        let made = s.starts_with("create ")
+        let line = if made { s[7..].trim().clone() } else { s.clone() }
+        let actor = line.starts_with("actor ")
+        if actor || line.starts_with("participant ") {
+            let rest = line[if actor { 6 } else { 12 }..].trim().clone()
+            let kind: Head = if actor { .Actor } else { .Plain }
+            if zlo.rich.at(rest, "@{") is .Some(at) {
+                // What follows the braces (`as …`) belongs to the name.
+                let shut = zlo.rich.at(rest, "}", at) ?? rest.len() - 1
+                kind = head_of(rest[at..shut])
+                rest = "${rest[..at].trim()} ${rest[shut + 1..].trim()}".trim().clone()
+            }
+            let (id, label) = if zlo.rich.at(rest, " as ") is .Some(at) { (rest[..at].trim().clone(), zlo.rich.mermaid.clean(rest[at + 4..])) } else { (rest.clone(), zlo.rich.mermaid.clean(rest)) }
+            let k = d.who(id)
+            d.people[k].label = label
+            d.people[k].head = kind
+            if made { d.events.push(.Join { who: k }) }
+            continue
+        }
+        if zlo.rich.mermaid.after(s, "destroy") is .Some(t) { d.events.push(.Leave { who: d.who(t) }); continue }
+        if zlo.rich.mermaid.after(s, "activate") is .Some(t) { d.events.push(.Wake { who: d.who(t) }); continue }
+        if zlo.rich.mermaid.after(s, "deactivate") is .Some(t) { d.events.push(.Rest { who: d.who(t) }); continue }
+        if zlo.rich.mermaid.after(s, "autonumber") is .Some(t) {
+            let n: Vec<u64> = [std.num.parse_u64(x) ?? 1 for x in t.split(" ") if !x.is_empty() && x != "off"]
+            d.events.push(.Count { on: t != "off", from: if n.is_empty() { 1 } else { n[0] }, step: if n.len() > 1 { n[1] } else { 1 } })
+            continue
+        }
+        if zlo.rich.mermaid.after(s, "box") is .Some(t) {
+            let first = t[..t.find(" ") ?? t.len()].clone()
+            let ink = if t.starts_with("rgb") { colour(t[..(t.find(")") ?? t.len() - 1) + 1]) } else { colour(first) }
+            let rest = if ink is .None { if first == "transparent" { t[first.len()..].clone() } else { t.clone() } } else if t.starts_with("rgb") { t[(t.find(")") ?? t.len() - 1) + 1..].clone() } else { t[first.len()..].clone() }
+            d.columns.push(Column { title: zlo.rich.mermaid.clean(rest), ink })
+            d.inside = .Some(d.columns.len() - 1)
+            continue
+        }
+        if s == "end" { if d.inside is .Some(_) { d.inside = .None } else { d.events.push(.End) }; continue }
+        if zlo.rich.mermaid.after(s, "rect") is .Some(t) { d.events.push(.Open { kind: "", label: "", ink: .Some(colour(t) ?? ui.Color.clear()) }); continue }
+        let frame = ""
+        for word in ["loop", "alt", "opt", "par", "critical", "break"] { if zlo.rich.mermaid.after(s, word) is .Some(_) { frame = word.clone() } }
+        if !frame.is_empty() { d.events.push(.Open { kind: frame.clone(), label: zlo.rich.mermaid.clean(s[frame.len()..]), ink: .None }); continue }
+        let split = ""
+        for word in ["else", "and", "option"] { if zlo.rich.mermaid.after(s, word) is .Some(_) { split = word.clone() } }
+        if !split.is_empty() { d.events.push(.Else { label: zlo.rich.mermaid.clean(s[split.len()..]) }); continue }
+        if std.text.lower(s).starts_with("note ") { note(mut d, s[5..]); continue }
+        message(mut d, s)
+    }
+    (move d, title)
+}
+
+fn note(mut d: Script, rest: str) {
+    let at = rest.find(":") ?? return
+    let text = zlo.rich.mermaid.clean(rest[at + 1..])
+    let place = rest[..at].trim().clone()
+    let low = std.text.lower(place)
+    if low.starts_with("left of ") { let k = d.who(place[8..]); d.events.push(.Note { a: k, b: k, side: -1, text }) }
+    else if low.starts_with("right of ") { let k = d.who(place[9..]); d.events.push(.Note { a: k, b: k, side: 1, text }) }
+    else if low.starts_with("over ") {
+        let who: Vec<u64> = []
+        for x in place[5..].clone().split(",") { who.push(d.who(x)) }
+        let (a, b) = (who[0], who[who.len() - 1])
+        d.events.push(.Note { a: std.num.min<u64>(a, b), b: std.num.max<u64>(a, b), side: 0, text })
+    }
+}
+
+fn message(mut d: Script, s: str) {
+    for at in 0..s.len() {
+        if !s.is_char_boundary(at) { continue }
+        for (mark, dotted, tip, both) in ARROWS {
+            if !s[at..].starts_with(mark) { continue }
+            let left = s[..at].trim().clone()
+            let rest = s[at + mark.len()..].trim().clone()
+            if left.is_empty() || rest.is_empty() { return }
+            let (on, off) = (rest.starts_with("+"), rest.starts_with("-"))
+            if on || off { rest = rest[1..].trim().clone() }
+            let colon = zlo.rich.at(rest, ":")
+            let to = if colon is .Some(c) { rest[..c].trim().clone() } else { rest.clone() }
+            if to.is_empty() { return }
+            let text = if colon is .Some(c) { zlo.rich.mermaid.clean(rest[c + 1..]) } else { "" }
+            let a = d.who(left)
+            let b = d.who(to)
+            d.events.push(.Message { from: a, to: b, text, dotted, tip, both, on, off })
+            return
+        }
+    }
+}
+
+// --- drawn ---
+
+const BAR: f32 = 10.0
+
+/// A frame that is still open: where it begins, its parts, and how far it reaches.
+struct Frame { kind: str, label: Vec<str>, ink: Option<ui.Color>, top: f32, parts: Vec<(f32, Vec<str>)> = [], x0: f32 = 100000.0, x1: f32 = -100000.0 }
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+
+fn touch(mut open: Vec<Frame>, x0: f32, x1: f32) { for i in 0..open.len() { open[i].x0 = std.num.min<f32>(open[i].x0, x0); open[i].x1 = std.num.max<f32>(open[i].x1, x1) } }
+
+fn head_size(p: Person) -> (f32, f32) {
+    let (lines, w) = zlo.rich.mermaid.wrapped(p.label, 13.0, 160.0)
+    let h = lines.len().to_f32() * 18.0
+    match p.head {
+        .Plain => (std.num.max<f32>(w + 24.0, 72.0), h + 16.0)
+        .Actor => (std.num.max<f32>(w, 40.0), 40.0 + h)
+        .Boundary | .Control | .Entity => (std.num.max<f32>(w, 44.0), 36.0 + h)
+        .Database | .Collections | .Queue => { let s = zlo.rich.shapes.size(shape_of_head(p.head), w, h); (s.x, s.y) }
+    }
+}
+
+fn shape_of_head(h: Head) -> zlo.rich.shapes.Shape { match h { .Database => .Cylinder, .Queue => .HCylinder, _ => .StackedRect } }
+
+/// A ring in the node's own fill.
+fn ring(mut f: zlo.rich.figure.Figure, mid: zlo.rich.figure.Pt, r: f32) {
+    f.disc(mid, r, .Node)
+    f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid, r, from: 0.0, to: 6.2831855 }, width: 1.25 })
+}
+
+fn head(mut f: zlo.rich.figure.Figure, p: Person, x: f32, y: f32) {
+    let (w, h) = head_size(p)
+    let (lines, tw) = zlo.rich.mermaid.wrapped(p.label, 13.0, 160.0)
+    let under: f32 = if p.head is .Actor { 40.0 } else { 36.0 }
+    match p.head {
+        .Plain => {
+            f.plates.push(zlo.rich.figure.Plate { x: x - w * 0.5, y, w, h, radius: 4.0, fill: .Node, edge: .NodeEdge })
+            zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + 8.0, w)
+            return
+        }
+        .Database | .Collections | .Queue => { zlo.rich.shapes.draw(mut f, shape_of_head(p.head), P(x, y + h * 0.5), P(w, h), lines, tw, zlo.rich.shapes.Paint {}); return }
+        .Actor => {
+            ring(mut f, P(x, y + 7.0), 7.0)
+            f.line(P(x, y + 14.0), P(x, y + 26.0), .Line, 1.25)
+            f.line(P(x - 10.0, y + 18.0), P(x + 10.0, y + 18.0), .Line, 1.25)
+            f.line(P(x - 8.0, y + 36.0), P(x, y + 26.0), .Line, 1.25)
+            f.line(P(x, y + 26.0), P(x + 8.0, y + 36.0), .Line, 1.25)
+        }
+        .Boundary => {
+            ring(mut f, P(x + 5.0, y + 15.0), 11.0)
+            f.line(P(x - 14.0, y + 4.0), P(x - 14.0, y + 26.0), .Line, 1.25)
+            f.line(P(x - 14.0, y + 15.0), P(x - 6.0, y + 15.0), .Line, 1.25)
+        }
+        .Control => {
+            ring(mut f, P(x, y + 17.0), 12.0)
+            f.line(P(x + 4.0, y + 1.0), P(x - 1.0, y + 5.0), .Line, 1.25)
+            f.line(P(x - 1.0, y + 5.0), P(x + 4.0, y + 9.0), .Line, 1.25)
+        }
+        .Entity => {
+            ring(mut f, P(x, y + 14.0), 12.0)
+            f.line(P(x - 12.0, y + 29.0), P(x + 12.0, y + 29.0), .Line, 1.25)
+        }
+    }
+    zlo.rich.mermaid.set(mut f, lines, x - w * 0.5, y + under, w)
+}
+
+fn tip(mut f: zlo.rich.figure.Figure, t: Tip, x: f32, y: f32, d: f32) {
+    match t {
+        .None => {}
+        .Filled => f.shape([P(x, y), P(x - d * 9.0, y - 4.0), P(x - d * 9.0, y + 4.0)], .Line, .Clear)
+        .Open => { f.line(P(x - d * 8.0, y - 4.5), P(x, y), .Line, 1.25); f.line(P(x - d * 8.0, y + 4.5), P(x, y), .Line, 1.25) }
+        .Cross => { f.line(P(x - d * 9.0, y - 4.0), P(x - d, y + 4.0)); f.line(P(x - d * 9.0, y + 4.0), P(x - d, y - 4.0)) }
+    }
+}
+
+/// Where a line meets the lifeline of `i`: at its bars when it has some.
+fn side(cx: [f32], open: [Vec<f32>], i: u64, right: bool) -> f32 {
+    let n = open[i].len()
+    if n == 0 { cx[i] } else { cx[i] + (n - 1).to_f32() * 4.0 + if right { BAR * 0.5 } else { -BAR * 0.5 } }
+}
+
+fn close(mut bars: Vec<zlo.rich.figure.Plate>, cx: [f32], mut open: Vec<Vec<f32>>, i: u64, y: f32) {
+    let n = open[i].len()
+    let top = open[i].pop() ?? return
+    let x = cx[i] + (n - 1).to_f32() * 4.0
+    bars.push(zlo.rich.figure.Plate { x: x - BAR * 0.5, y: top, w: BAR, h: std.num.max<f32>(y - top, 8.0), radius: 1.0, fill: .Node, edge: .NodeEdge })
+}
+
+pub fn read(lines: [str]) -> Option<zlo.rich.figure.Figure> {
+    let (d, title) = script(lines)
+    let n = d.people.len()
+    if n == 0 || n + d.events.len() > zlo.rich.mermaid.MOST { return .None }
+    let heads: Vec<(f32, f32)> = [head_size(p) for p in d.people]
+    let titled: f32 = if d.columns.is_empty() { 0.0 } else { 28.0 }
+    let tallest: f32 = 0.0
+    for (_, h) in heads { tallest = std.num.max<f32>(tallest, h) }
+    let top = tallest + titled
+
+    // How far apart the lifelines must stand for the words between them.
+    let need: Vec<(u64, u64, f32)> = []
+    for e in d.events {
+        match e {
+            .Message { from, to, text, .. } => {
+                let (_, w) = zlo.rich.mermaid.wrapped(text, 12.0, 260.0)
+                if from == to { if from + 1 < n { need.push((from, from + 1, std.num.max<f32>(w + 24.0, 48.0))) } }
+                else { need.push((std.num.min<u64>(from, to), std.num.max<u64>(from, to), w + 32.0)) }
+            }
+            .Note { a, b, side: at, text } => {
+                let (_, w) = zlo.rich.mermaid.wrapped(text, 12.0, 220.0)
+                if at > 0 && a + 1 < n { need.push((a, a + 1, w + 44.0)) }
+                if at < 0 && a > 0 { need.push((a - 1, a, w + 44.0)) }
+                if at == 0 && a == b { if a + 1 < n { need.push((a, a + 1, w * 0.5 + 40.0)) }; if a > 0 { need.push((a - 1, a, w * 0.5 + 40.0)) } }
+            }
+            _ => {}
+        }
+    }
+    let cx: Vec<f32> = [heads[0].0 * 0.5 + if d.people[0].group is .Some(_) { 10.0 } else { 0.0 }]
+    for j in 1..n {
+        let x = cx[j - 1] + (heads[j - 1].0 + heads[j].0) * 0.5 + 24.0 + if d.people[j - 1].group == d.people[j].group { 0.0 } else { 20.0 }
+        for (a, b, room) in need { if b == j { x = std.num.max<f32>(x, cx[a] + room) } }
+        cx.push(x)
+    }
+
+    let f = zlo.rich.figure.Figure {}
+    // What lies behind: bands and frames, then lifelines, then bars, then what is said.
+    let under: Vec<zlo.rich.figure.Plate> = []
+    let back: Vec<zlo.rich.figure.Plate> = []
+    let bars: Vec<zlo.rich.figure.Plate> = []
+    let front: Vec<zlo.rich.figure.Plate> = []
+    let open: Vec<Vec<f32>> = [[] for _ in 0..n]
+    let frames: Vec<Frame> = []
+    let starts: Vec<f32> = [top for _ in 0..n]
+    let ends: Vec<f32> = [-1.0f32 for _ in 0..n]
+    let joined: Vec<bool> = [false for _ in 0..n]
+    let leaving: Vec<u64> = []
+    let counting = false
+    let (number, step): (u64, u64) = (1, 1)
+    let y = top + 20.0
+    for e in d.events {
+        match e {
+            .Message { from, to, text, dotted, tip: t, both, on, off } => {
+                let (said, w) = zlo.rich.mermaid.wrapped(text, 12.0, 260.0)
+                let h = said.len().to_f32() * 16.0
+                if on { open[to].push(y + h + 6.0) }
+                let inset: f32 = if t is .Filled { 8.0 } else { 0.0 }
+                let dash: f32 = if dotted { 4.0 } else { 0.0 }
+                let last: f32 = 0.0
+                if from == to {
+                    let x = side(cx, open, from, true)
+                    zlo.rich.mermaid.set(mut f, said, x + 8.0, y, w, 12.0, 16.0, .Muted, .Left)
+                    let at = y + h + 6.0
+                    f.path([P(x, at), P(x + 30.0, at), P(x + 30.0, at + 18.0), P(x + 2.0 + inset, at + 18.0)], 1.25, .Line, [], dash, 3.0)
+                    tip(mut f, t, x, at + 18.0, -1.0)
+                    touch(mut frames, cx[from] - BAR, std.num.max<f32>(x + 30.0, x + 8.0 + w))
+                    if off { close(mut bars, cx, mut open, from, at) }
+                    last = at + 18.0
+                    y = last + 16.0
+                } else {
+                    let right = to > from
+                    let (sx, ex) = (side(cx, open, from, right), side(cx, open, to, !right))
+                    let dir: f32 = if right { 1.0 } else { -1.0 }
+                    let mid = (sx + ex) * 0.5
+                    zlo.rich.mermaid.set(mut f, said, mid - w * 0.5, y, w, 12.0, 16.0, .Muted)
+                    let at = y + if text.is_empty() { 4.0 } else { h + 6.0 }
+                    f.path([P(if both { sx + dir * inset } else { sx }, at), P(ex - dir * inset, at)], 1.25, .Line, [], dash, 3.0)
+                    tip(mut f, t, ex, at, dir)
+                    if both { tip(mut f, t, sx, at, -dir) }
+                    if counting {
+                        let words = "$number"
+                        let half = std.num.max<f32>(zlo.rich.widths.of(words, 11.0, true) * 0.5 + 4.0, 8.0)
+                        // The line begins at the number's edge: lines lie over plates.
+                        front.push(zlo.rich.figure.Plate { x: sx - half, y: at - 8.0, w: 2.0 * half, h: 16.0, radius: 8.0, fill: .Line })
+                        f.word(words, sx - half, at - 7.0, 2.0 * half, 11.0, .Ground, .Center, true, 14.0)
+                        number += step
+                    }
+                    touch(mut frames, std.num.min<f32>(std.num.min<f32>(cx[from], cx[to]) - BAR, mid - w * 0.5), std.num.max<f32>(std.num.max<f32>(cx[from], cx[to]) + BAR, mid + w * 0.5))
+                    if off { close(mut bars, cx, mut open, from, at) }
+                    last = at
+                    y = at + 16.0
+                }
+                let stay: Vec<u64> = []
+                for who in leaving {
+                    if who != from && who != to { stay.push(who); continue }
+                    ends[who] = last + 14.0
+                    let x = cx[who]
+                    f.line(P(x - 7.0, last + 7.0), P(x + 7.0, last + 21.0), .Line, 2.0)
+                    f.line(P(x - 7.0, last + 21.0), P(x + 7.0, last + 7.0), .Line, 2.0)
+                    y = std.num.max<f32>(y, last + 30.0)
+                }
+                leaving = move stay
+            }
+            .Join { who } => {
+                let (w, h) = heads[who]
+                head(mut f, d.people[who], cx[who], y)
+                joined[who] = true
+                starts[who] = y + h
+                touch(mut frames, cx[who] - w * 0.5, cx[who] + w * 0.5)
+                y += h + 14.0
+            }
+            .Leave { who } => leaving.push(who)
+            .Count { on, from, step: by } => { counting = on; number = from; step = by }
+            .Note { a, b, side: at, text } => {
+                let (said, tw) = zlo.rich.mermaid.wrapped(text, 12.0, 220.0)
+                let w = tw + 20.0
+                let h = said.len().to_f32() * 16.0 + 14.0
+                let span = std.num.max<f32>(cx[b] - cx[a] + 40.0, w)
+                let mid = (cx[a] + cx[b]) * 0.5
+                let (x0, x1) = if at < 0 { (cx[a] - 12.0 - w, cx[a] - 12.0) } else if at > 0 { (cx[a] + 12.0, cx[a] + 12.0 + w) } else { (mid - span * 0.5, mid + span * 0.5) }
+                y += 2.0
+                front.push(zlo.rich.figure.Plate { x: x0, y, w: x1 - x0, h, radius: 2.0, fill: .Note, edge: .NoteEdge })
+                zlo.rich.mermaid.set(mut f, said, x0, y + 7.0, x1 - x0, 12.0, 16.0)
+                touch(mut frames, x0, x1)
+                y += h + 14.0
+            }
+            .Wake { who } => open[who].push(y - 8.0)
+            .Rest { who } => close(mut bars, cx, mut open, who, y - 8.0)
+            .Open { kind, label, ink } => {
+                let (said, _) = zlo.rich.mermaid.wrapped(label, 12.0, 300.0)
+                let h: f32 = if kind.is_empty() { 8.0 } else { said.len().to_f32() * 16.0 + 14.0 }
+                frames.push(Frame { kind: kind.clone(), label: move said, ink, top: y })
+                y += h
+            }
+            .Else { label } => {
+                let (said, _) = zlo.rich.mermaid.wrapped(label, 12.0, 300.0)
+                let h = said.len().to_f32() * 16.0 + 14.0
+                if !frames.is_empty() { let k = frames.len() - 1; frames[k].parts.push((y, move said)) }
+                y += h
+            }
+            .End => {
+                let g = frames.pop() ?? continue
+                let (lo, hi) = if g.x0 > g.x1 { (cx[0], cx[n - 1]) } else { (g.x0, g.x1) }
+                let x0 = lo - 12.0
+                let tab: f32 = if g.kind.is_empty() { 0.0 } else { zlo.rich.widths.of(g.kind, 12.0, true) + 18.0 }
+                let long: f32 = 0.0
+                for l in g.label { long = std.num.max<f32>(long, zlo.rich.widths.of(l, 12.0)) }
+                let x1 = std.num.max<f32>(hi + 12.0, x0 + tab + long + 20.0)
+                let bottom = y - 4.0
+                if g.kind.is_empty() {
+                    under.push(zlo.rich.figure.Plate { x: x0, y: g.top - 2.0, w: x1 - x0, h: bottom - g.top + 2.0, radius: 4.0, fill: if g.ink is .Some(c) && c.a > 0.0 { .Own { ink: c.with_alpha(0.16) } } else { .Cluster } })
+                } else {
+                    let h = std.num.max<f32>(g.label.len().to_f32() * 16.0, 16.0) + 6.0
+                    frame_line(mut back, x0, g.top, x1, bottom)
+                    front.push(zlo.rich.figure.Plate { x: x0, y: g.top, w: tab, h, radius: 2.0, fill: .Node, edge: .NodeEdge })
+                    f.word(g.kind, x0 + 9.0, g.top + 3.0, tab - 10.0, 12.0, .Text, .Left, true, 16.0)
+                    zlo.rich.mermaid.set(mut f, g.label, x0 + tab + 8.0, g.top + 3.0, long, 12.0, 16.0, .Muted, .Left)
+                    for (at, said) in g.parts {
+                        dashes(mut back, x0, x1, at)
+                        zlo.rich.mermaid.set(mut f, said, x0 + 9.0, at + 4.0, 300.0, 12.0, 16.0, .Muted, .Left)
+                    }
+                }
+                touch(mut frames, x0, x1)
+                y = bottom + 16.0
+            }
+        }
+    }
+    let end = y + 4.0
+    for i in 0..n { while !open[i].is_empty() { close(mut bars, cx, mut open, i, end - 8.0) } }
+
+    let all: Vec<zlo.rich.figure.Plate> = []
+    for g in 0..d.columns.len() {
+        let (first, last): (u64, u64) = (n, 0)
+        for i in 0..n { if d.people[i].group == .Some(g) { first = std.num.min<u64>(first, i); last = std.num.max<u64>(last, i) } }
+        if first == n { continue }
+        let (x0, x1) = (cx[first] - heads[first].0 * 0.5 - 10.0, cx[last] + heads[last].0 * 0.5 + 10.0)
+        let tw = zlo.rich.widths.of(d.columns[g].title, 12.0, true) + 20.0
+        if x1 - x0 < tw { let mid = (x0 + x1) * 0.5; x0 = mid - tw * 0.5; x1 = mid + tw * 0.5 }
+        all.push(zlo.rich.figure.Plate { x: x0, y: 0.0, w: x1 - x0, h: end + tallest + 10.0, radius: 6.0, fill: if d.columns[g].ink is .Some(c) { .Own { ink: c.with_alpha(0.12) } } else { .Cluster }, edge: .ClusterEdge })
+        f.word(d.columns[g].title, x0, 7.0, x1 - x0, 12.0, .Muted, .Center, true, 16.0)
+    }
+    // A band inside another is told first: the outer one goes under it.
+    for i in 0..under.len() { all.push(under[under.len() - 1 - i]) }
+    all.append_move(move back)
+    for i in 0..n {
+        let stop = if ends[i] >= 0.0 { ends[i] } else { end }
+        all.push(zlo.rich.figure.Plate { x: cx[i] - 0.5, y: starts[i], w: 1.0, h: std.num.max<f32>(stop - starts[i], 0.0), fill: .NodeEdge })
+    }
+    all.append_move(move bars)
+    all.append_move(move front)
+    all.append_move(std.mem.take(mut f.plates))
+    f.plates = move all
+    for i in 0..n {
+        if !joined[i] { head(mut f, d.people[i], cx[i], top - heads[i].1) }
+        if ends[i] < 0.0 { head(mut f, d.people[i], cx[i], end) }
+    }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+/// The four sides of a frame, under everything.
+fn frame_line(mut out: Vec<zlo.rich.figure.Plate>, x0: f32, y0: f32, x1: f32, y1: f32) {
+    for (x, y, w, h) in [(x0, y0, x1 - x0, 1.0f32), (x0, y1 - 1.0, x1 - x0, 1.0f32), (x0, y0, 1.0f32, y1 - y0), (x1 - 1.0, y0, 1.0f32, y1 - y0)] { out.push(zlo.rich.figure.Plate { x, y, w, h, fill: .NodeEdge }) }
+}
+
+fn dashes(mut out: Vec<zlo.rich.figure.Plate>, x0: f32, x1: f32, y: f32) {
+    let x = x0
+    while x < x1 { out.push(zlo.rich.figure.Plate { x, y, w: std.num.min<f32>(4.0, x1 - x), h: 1.0, fill: .NodeEdge }); x += 7.0 }
+}

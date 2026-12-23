@@ -397,6 +397,7 @@ fn reset(mut s: zlo.State, next: str) {
     s.link.session = .None
     zlo.computers.pairing.forget_computer(mut s)
     zlo.computers.linked.forget_computer(mut s)
+    zlo.welcome.computer_switched(mut s)
 }
 
 /// Whether a message that waits speaks of one computer's data. Drafts are kept on this one,

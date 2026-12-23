@@ -1,0 +1,313 @@
+/// What a node of a diagram looks like: every shape Mermaid knows, how big it is around its words,
+/// its outline, which is what lines meet, and how it is drawn.
+namespace zlo.rich.shapes
+
+@derive(Copy, Eq) pub enum Shape {
+    Rect, Round, Stadium, Subroutine, Cylinder, Circle, DoubleCircle, Asymmetric, Diamond, Hexagon
+    LeanRight, LeanLeft
+    /// Wider at the bottom, and wider at the top.
+    TrapBottom, TrapTop
+    SmallCircle, FilledCircle, FramedCircle, CrossedCircle, Bang, Cloud, Card, Hourglass, Bolt, BraceLeft, BraceRight, Braces
+    Delay, HCylinder, LinedCylinder, CurvedTrapezoid, DividedRect, Document, LinedDocument, Documents, TaggedDocument
+    Triangle, FlippedTriangle, Fork, WindowPane, LinedRect, NotchedPentagon, SlopedRect, StackedRect, Flag, BowRect, TaggedRect, Text
+    /// A sticky note with a folded corner.
+    Note
+}
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+fn most(a: f32, b: f32) -> f32 { std.num.max<f32>(a, b) }
+const TURN: f32 = 6.2831855
+
+/// The shape a name in `@{ shape: … }` stands for.
+pub fn called(name: str) -> Option<Shape> {
+    .Some(match name {
+        "rect" | "proc" | "process" | "rectangle" | "icon" | "image" => .Rect
+        "rounded" | "event" => .Round
+        "stadium" | "pill" | "terminal" => .Stadium
+        "fr-rect" | "framed-rectangle" | "subproc" | "subprocess" | "subroutine" => .Subroutine
+        "cyl" | "cylinder" | "database" | "db" => .Cylinder
+        "circle" | "circ" => .Circle
+        "dbl-circ" | "double-circle" => .DoubleCircle
+        "odd" => .Asymmetric
+        "diam" | "decision" | "diamond" | "question" => .Diamond
+        "hex" | "hexagon" | "prepare" => .Hexagon
+        "lean-r" | "lean-right" | "in-out" => .LeanRight
+        "lean-l" | "lean-left" | "out-in" => .LeanLeft
+        "trap-b" | "priority" | "trapezoid" | "trapezoid-bottom" => .TrapBottom
+        "trap-t" | "inv-trapezoid" | "manual" | "trapezoid-top" => .TrapTop
+        "sm-circ" | "small-circle" | "start" => .SmallCircle
+        "f-circ" | "filled-circle" | "junction" => .FilledCircle
+        "fr-circ" | "framed-circle" | "stop" => .FramedCircle
+        "cross-circ" | "crossed-circle" | "summary" => .CrossedCircle
+        "bang" => .Bang
+        "cloud" => .Cloud
+        "notch-rect" | "card" | "notched-rectangle" => .Card
+        "hourglass" | "collate" => .Hourglass
+        "bolt" | "com-link" | "lightning-bolt" => .Bolt
+        "brace" | "brace-l" | "comment" => .BraceLeft
+        "brace-r" => .BraceRight
+        "braces" => .Braces
+        "delay" | "half-rounded-rectangle" => .Delay
+        "h-cyl" | "das" | "horizontal-cylinder" => .HCylinder
+        "lin-cyl" | "disk" | "lined-cylinder" => .LinedCylinder
+        "curv-trap" | "curved-trapezoid" | "display" => .CurvedTrapezoid
+        "div-rect" | "div-proc" | "divided-process" | "divided-rectangle" => .DividedRect
+        "doc" | "document" => .Document
+        "lin-doc" | "lined-document" => .LinedDocument
+        "docs" | "documents" | "st-doc" | "stacked-document" => .Documents
+        "tag-doc" | "tagged-document" => .TaggedDocument
+        "tri" | "extract" | "triangle" => .Triangle
+        "flip-tri" | "flipped-triangle" | "manual-file" => .FlippedTriangle
+        "fork" | "join" => .Fork
+        "win-pane" | "internal-storage" | "window-pane" => .WindowPane
+        "lin-rect" | "lin-proc" | "lined-process" | "lined-rectangle" | "shaded-process" => .LinedRect
+        "notch-pent" | "loop-limit" | "notched-pentagon" => .NotchedPentagon
+        "sl-rect" | "manual-input" | "sloped-rectangle" => .SlopedRect
+        "st-rect" | "processes" | "procs" | "stacked-rectangle" => .StackedRect
+        "flag" | "paper-tape" => .Flag
+        "bow-rect" | "bow-tie-rectangle" | "stored-data" => .BowRect
+        "tag-rect" | "tag-proc" | "tagged-process" | "tagged-rectangle" => .TaggedRect
+        "text" => .Text
+        _ => return .None
+    })
+}
+
+/// Whether the side facing the next rank is straight, so that lines can meet it anywhere along it.
+pub fn Shape.flat(s: Shape) -> bool {
+    match s {
+        .Stadium | .Cylinder | .Circle | .DoubleCircle | .Diamond | .Hexagon | .LeanRight | .LeanLeft | .TrapBottom | .TrapTop | .SmallCircle | .FilledCircle | .FramedCircle | .CrossedCircle | .Bang | .Cloud | .LinedCylinder | .Triangle | .FlippedTriangle => false
+        _ => true
+    }
+}
+
+const GLYPH: f32 = 32.0
+/// How far the back copies of a stacked shape sit up and to the right.
+const STACK: f32 = 5.0
+const LINED: f32 = 6.0
+
+/// How deep a cylinder `w` wide draws its rims: half their height.
+pub fn rim(w: f32) -> f32 { w * 0.5 / (2.5 + w / 50.0) }
+
+/// The size of a node around words of `tw` by `th`.
+pub fn size(s: Shape, tw: f32, th: f32) -> zlo.rich.figure.Pt {
+    let (w, h) = (tw + 28.0, most(th + 16.0, 36.0))
+    let rect = most(w, 60.0)
+    match s {
+        .Rect | .Round | .TaggedRect | .Note => P(rect, h)
+        .Stadium | .Hexagon | .Delay | .CurvedTrapezoid | .BowRect => P(w + h * 0.5, h)
+        .Subroutine | .LinedRect | .Card => P(w + 16.0, h)
+        .Asymmetric => P(w + h / 3.0, h)
+        .Cylinder => P(rect, h + 3.0 * rim(rect))
+        .LinedCylinder => P(rect, h + 3.0 * rim(rect) + LINED)
+        .HCylinder | .NotchedPentagon => P(w + 24.0, h)
+        .LeanRight | .LeanLeft | .TrapBottom | .TrapTop => P(w + h * 0.6, h)
+        .Circle | .DoubleCircle => { let d = most(std.f32.sqrt(tw * tw + th * th) + if s is .Circle { 20.0 } else { 30.0 }, 48.0); P(d, d) }
+        .Diamond => { let a = tw * 0.5 + th + 12.0; P(2.0 * a, most(2.0 * (th * 0.5 * a / (th + 12.0) + 10.0), 40.0)) }
+        .SmallCircle | .FilledCircle => P(14.0, 14.0)
+        .FramedCircle => P(20.0, 20.0)
+        .CrossedCircle => P(30.0, 30.0)
+        .Fork => P(70.0, 10.0)
+        .Bang => P(w * 1.5, h * 1.7)
+        .Cloud => P(w * 1.35, h * 1.55)
+        .Hourglass | .Bolt => P(most(tw, GLYPH), if th > 0.0 { GLYPH + 6.0 + th } else { GLYPH })
+        .BraceLeft | .BraceRight => P(w + 6.0, h)
+        .Braces => P(w + 18.0, h)
+        .DividedRect => P(rect, h + 10.0)
+        .Document | .LinedDocument | .TaggedDocument | .Flag | .SlopedRect => P(rect + 8.0, h + 12.0)
+        .Documents => P(rect + 8.0 + 2.0 * STACK, h + 12.0 + 2.0 * STACK)
+        .StackedRect => P(rect + 2.0 * STACK, h + 2.0 * STACK)
+        .Triangle | .FlippedTriangle => { let k = 1.6 * (tw + 16.0); P(most(k, 60.0), most(0.7 * k, 3.0 * th + 16.0)) }
+        .WindowPane => P(rect + 10.0, h + 10.0)
+        .Text => P(tw + 12.0, th + 12.0)
+    }
+}
+
+/// Part of an ellipse, from and to in degrees.
+fn arc(mut out: Vec<zlo.rich.figure.Pt>, mid: zlo.rich.figure.Pt, rx: f32, ry: f32, from: f32, to: f32, n: u64 = 16) {
+    for i in 0..n + 1 { let a = (from + (to - from) * i.to_f32() / n.to_f32()) * TURN / 360.0; out.push(P(mid.x + rx * std.f32.cos(a), mid.y + ry * std.f32.sin(a))) }
+}
+
+fn quad(mut out: Vec<zlo.rich.figure.Pt>, a: zlo.rich.figure.Pt, k: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt) {
+    for i in 0u64..9 { let t = i.to_f32() / 8.0; let m = 1.0 - t; out.push(P(m * m * a.x + 2.0 * m * t * k.x + t * t * b.x, m * m * a.y + 2.0 * m * t * k.y + t * t * b.y)) }
+}
+
+/// A line that waves one and a half times.
+fn wave(mut out: Vec<zlo.rich.figure.Pt>, x0: f32, x1: f32, y: f32) { for i in 0u64..25 { let f = i.to_f32() / 24.0; out.push(P(x0 + (x1 - x0) * f, y + 5.0 * std.f32.sin(f * TURN * 1.5))) } }
+
+fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<zlo.rich.figure.Pt> {
+    let k = std.num.min<f32>(r, std.num.min<f32>(x1 - x0, y1 - y0) * 0.5)
+    let p: Vec<zlo.rich.figure.Pt> = []
+    arc(mut p, P(x0 + k, y0 + k), k, k, 180.0, 270.0, 6)
+    arc(mut p, P(x1 - k, y0 + k), k, k, 270.0, 360.0, 6)
+    arc(mut p, P(x1 - k, y1 - k), k, k, 0.0, 90.0, 6)
+    arc(mut p, P(x0 + k, y1 - k), k, k, 90.0, 180.0, 6)
+    p
+}
+
+/// The corners of a node at `c`, `s` big.
+pub fn outline(shape: Shape, c: zlo.rich.figure.Pt, s: zlo.rich.figure.Pt) -> Vec<zlo.rich.figure.Pt> {
+    let (x0, y0, x1, y1, h) = (c.x - s.x * 0.5, c.y - s.y * 0.5, c.x + s.x * 0.5, c.y + s.y * 0.5, s.y)
+    let p: Vec<zlo.rich.figure.Pt> = []
+    match shape {
+        .Rect | .Subroutine | .DividedRect | .LinedRect | .WindowPane | .TaggedRect => return rounded(x0, y0, x1, y1, 3.0)
+        .Round => return rounded(x0, y0, x1, y1, 10.0)
+        .Stadium => return rounded(x0, y0, x1, y1, h * 0.5)
+        .Fork => return rounded(x0, y0, x1, y1, 2.0)
+        .Circle | .DoubleCircle | .SmallCircle | .FilledCircle | .FramedCircle | .CrossedCircle => arc(mut p, c, s.x * 0.5, s.y * 0.5, 0.0, 360.0 * 47.0 / 48.0, 47)
+        .Diamond => return [P(c.x, y0), P(x1, c.y), P(c.x, y1), P(x0, c.y)]
+        .Hexagon => { let i = h * 0.25; return [P(x0 + i, y0), P(x1 - i, y0), P(x1, c.y), P(x1 - i, y1), P(x0 + i, y1), P(x0, c.y)] }
+        .Asymmetric => return [P(x0 + h / 3.0, c.y), P(x0, y0), P(x1, y0), P(x1, y1), P(x0, y1)]
+        .LeanRight => return [P(x0 + h * 0.3, y0), P(x1, y0), P(x1 - h * 0.3, y1), P(x0, y1)]
+        .LeanLeft => return [P(x0, y0), P(x1 - h * 0.3, y0), P(x1, y1), P(x0 + h * 0.3, y1)]
+        .TrapBottom => return [P(x0 + h * 0.3, y0), P(x1 - h * 0.3, y0), P(x1, y1), P(x0, y1)]
+        .TrapTop => return [P(x0, y0), P(x1, y0), P(x1 - h * 0.3, y1), P(x0 + h * 0.3, y1)]
+        .Cylinder | .LinedCylinder => { let ry = rim(s.x); arc(mut p, P(c.x, y0 + ry), s.x * 0.5, ry, 180.0, 360.0, 20); arc(mut p, P(c.x, y1 - ry), s.x * 0.5, ry, 0.0, 180.0, 20) }
+        .HCylinder => { arc(mut p, P(x1 - 8.0, c.y), 8.0, h * 0.5, -90.0, 90.0, 20); arc(mut p, P(x0 + 8.0, c.y), 8.0, h * 0.5, 90.0, 270.0, 20) }
+        .Bang => for i in 0u64..28 { let a = i.to_f32() * TURN / 28.0; let r: f32 = if i % 2 == 0 { 1.0 } else { 0.8 }; p.push(P(c.x + s.x * 0.5 * r * std.f32.cos(a), c.y + s.y * 0.5 * r * std.f32.sin(a))) }
+        .Cloud => for i in 0u64..120 { let a = i.to_f32() * TURN / 120.0; let r = 0.84 + 0.16 * std.f32.sqrt(std.f32.sin(5.0 * a).abs()); p.push(P(c.x + s.x * 0.5 * r * std.f32.cos(a), c.y + s.y * 0.5 * r * std.f32.sin(a))) }
+        .Card => return [P(x0 + 12.0, y0), P(x1, y0), P(x1, y1), P(x0, y1), P(x0, y0 + 12.0)]
+        .Note => return [P(x0, y0), P(x1 - 10.0, y0), P(x1, y0 + 10.0), P(x1, y1), P(x0, y1)]
+        .NotchedPentagon => return [P(x0 + 12.0, y0), P(x1 - 12.0, y0), P(x1, y0 + 12.0), P(x1, y1), P(x0, y1), P(x0, y0 + 12.0)]
+        .SlopedRect => return [P(x0, y0 + 12.0), P(x1, y0), P(x1, y1), P(x0, y1)]
+        .Delay => { p.push(P(x0, y0)); arc(mut p, P(x1 - h * 0.5, c.y), h * 0.5, h * 0.5, -90.0, 90.0); p.push(P(x0, y1)) }
+        .CurvedTrapezoid => { let k = h * 0.25; p.push(P(x0 + k, y0)); arc(mut p, P(x1 - h * 0.5, c.y), h * 0.5, h * 0.5, -90.0, 90.0); quad(mut p, P(x0 + k, y1), P(x0, y1), P(x0, c.y)); quad(mut p, P(x0, c.y), P(x0, y0), P(x0 + k, y0)) }
+        .BowRect => { arc(mut p, P(x1, c.y), h * 0.25, h * 0.5, 270.0, 90.0); arc(mut p, P(x0 + h * 0.25, c.y), h * 0.25, h * 0.5, 90.0, 270.0) }
+        .Document | .LinedDocument | .TaggedDocument => { p.push(P(x0, y0)); p.push(P(x1, y0)); wave(mut p, x1, x0, y1 - 6.0) }
+        .Documents => { p.push(P(x0, y0 + 2.0 * STACK)); p.push(P(x1 - 2.0 * STACK, y0 + 2.0 * STACK)); wave(mut p, x1 - 2.0 * STACK, x0, y1 - 6.0) }
+        .StackedRect => return [P(x0, y0 + 2.0 * STACK), P(x1 - 2.0 * STACK, y0 + 2.0 * STACK), P(x1 - 2.0 * STACK, y1), P(x0, y1)]
+        .Flag => { wave(mut p, x0, x1, y0 + 6.0); wave(mut p, x1, x0, y1 - 6.0) }
+        .Triangle => return [P(c.x, y0), P(x1, y1), P(x0, y1)]
+        .FlippedTriangle => return [P(x0, y0), P(x1, y0), P(c.x, y1)]
+        .Hourglass | .Bolt | .BraceLeft | .BraceRight | .Braces | .Text => return [P(x0, y0), P(x1, y0), P(x1, y1), P(x0, y1)]
+    }
+    p
+}
+
+/// Where the line from `c` toward `to` leaves the outline `poly`, or stops when it ends inside.
+pub fn leaves(poly: [zlo.rich.figure.Pt], c: zlo.rich.figure.Pt, to: zlo.rich.figure.Pt) -> zlo.rich.figure.Pt {
+    let (dx, dy) = (to.x - c.x, to.y - c.y)
+    let best: f32 = 0.0
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()])
+        let (ex, ey) = (q.x - p.x, q.y - p.y)
+        let den = dx * ey - dy * ex
+        if den.abs() < 0.000001 { continue }
+        let (wx, wy) = (p.x - c.x, p.y - c.y)
+        let (t, u) = ((wx * ey - wy * ex) / den, (wx * dy - wy * dx) / den)
+        if u >= 0.0 && u <= 1.0 { best = most(best, t) }
+    }
+    let t = std.num.min<f32>(best, 1.0)
+    P(c.x + dx * t, c.y + dy * t)
+}
+
+/// The colours of a node.
+@derive(Copy) pub struct Paint { pub fill: zlo.rich.figure.Ink = .Node, pub edge: zlo.rich.figure.Ink = .NodeEdge, pub ink: zlo.rich.figure.Ink = .Text, pub width: f32 = 1.0 }
+
+/// A shape seen whole from its middle, filled and outlined.
+pub fn star(mut f: zlo.rich.figure.Figure, mid: zlo.rich.figure.Pt, pts: [zlo.rich.figure.Pt], fill: zlo.rich.figure.Ink, edge: zlo.rich.figure.Ink, width: f32) {
+    let n = pts.len()
+    for i in 0..n { f.tris.push(zlo.rich.figure.Tri { a: mid, b: pts[i], c: pts[(i + 1) % n], ink: fill, inner: ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA }) }
+    if !(edge is .Clear) { for i in 0..n { f.line(pts[i], pts[(i + 1) % n], edge, width) } }
+}
+
+/// The straight pieces through `pts`.
+fn drawn(mut f: zlo.rich.figure.Figure, pts: [zlo.rich.figure.Pt], ink: zlo.rich.figure.Ink, width: f32) { for i in 1..pts.len() { f.line(pts[i - 1], pts[i], ink, width) } }
+
+/// A curly brace down the line `x`, its point toward `side`: -1 left, 1 right.
+fn brace(mut f: zlo.rich.figure.Figure, x: f32, y0: f32, y1: f32, side: f32, ink: zlo.rich.figure.Ink) {
+    let (r, cy): (f32, f32) = (6.0, (y0 + y1) * 0.5)
+    let p: Vec<zlo.rich.figure.Pt> = []
+    quad(mut p, P(x - side * r, y0), P(x, y0), P(x, y0 + r))
+    quad(mut p, P(x, cy - r), P(x, cy), P(x + side * r, cy))
+    quad(mut p, P(x + side * r, cy), P(x, cy), P(x, cy + r))
+    quad(mut p, P(x, y1 - r), P(x, y1), P(x - side * r, y1))
+    drawn(mut f, p, ink, 1.25)
+}
+
+/// Draws a node of `shape` at `c`, `s` big, with its words, `tw` wide.
+pub fn draw(mut f: zlo.rich.figure.Figure, shape: Shape, c: zlo.rich.figure.Pt, s: zlo.rich.figure.Pt, words: [str], tw: f32, look: Paint) {
+    let (x0, y0, x1, y1, h) = (c.x - s.x * 0.5, c.y - s.y * 0.5, c.x + s.x * 0.5, c.y + s.y * 0.5, s.y)
+    let (fill, edge, wide) = (look.fill, look.edge, look.width)
+    let th = words.len().to_f32() * 18.0
+    let (ax, ay) = (c.x, c.y)
+    // The open end of a cylinder: a shade off its side.
+    let lid_ink: zlo.rich.figure.Ink = if fill is .Own { ink: c } { .Own { ink: zlo.kit.tint(c, zlo.kit.WHITE, 0.08) } } else { .Lid }
+    let radius: Option<f32> = match shape { .Rect | .Subroutine | .DividedRect | .LinedRect | .WindowPane | .TaggedRect => .Some(3.0), .Round => .Some(10.0), .Stadium => .Some(h * 0.5), .StackedRect => .Some(0.0), .Circle | .DoubleCircle | .CrossedCircle | .SmallCircle => .Some(s.x * 0.5), _ => .None }
+    match shape {
+        .Text => {}
+        .BraceLeft => { brace(mut f, x0 + 6.0, y0 + 2.0, y1 - 2.0, -1.0, edge); ax += 3.0 }
+        .BraceRight => { brace(mut f, x1 - 6.0, y0 + 2.0, y1 - 2.0, 1.0, edge); ax -= 3.0 }
+        .Braces => { brace(mut f, x0 + 6.0, y0 + 2.0, y1 - 2.0, -1.0, edge); brace(mut f, x1 - 6.0, y0 + 2.0, y1 - 2.0, 1.0, edge) }
+        .FilledCircle => { f.disc(c, s.x * 0.5, .Line); return }
+        .Fork => { f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: s.x, h, radius: 2.0, fill: .Line }); return }
+        .FramedCircle => { f.disc(c, s.x * 0.5, fill, .Line, 1.5); f.disc(c, 5.5, .Line); return }
+        .Hourglass => {
+            let (g0, g1, bottom, mid) = (c.x - GLYPH * 0.5, c.x + GLYPH * 0.5, y0 + GLYPH, P(c.x, y0 + GLYPH * 0.5))
+            f.shape([mid, P(g0, y0), P(g1, y0)], fill, edge, wide)
+            f.shape([mid, P(g1, bottom), P(g0, bottom)], fill, edge, wide)
+            ay = bottom + 6.0 + th * 0.5
+        }
+        .Bolt => {
+            let g0 = c.x - GLYPH * 0.5
+            let q: Vec<zlo.rich.figure.Pt> = []
+            for (x, y) in [(0.6f32, 0.0f32), (0.15, 0.58), (0.45, 0.58), (0.35, 1.0), (0.85, 0.4), (0.55, 0.4), (0.75, 0.0)] { q.push(P(g0 + x * GLYPH, y0 + y * GLYPH)) }
+            star(mut f, P(g0 + 0.5 * GLYPH, y0 + 0.49 * GLYPH), q, fill, edge, wide)
+            ay = y0 + GLYPH + 6.0 + th * 0.5
+        }
+        .Documents => {
+            for k in [2.0f32, 1.0f32, 0.0f32] {
+                let d = k * STACK
+                let q: Vec<zlo.rich.figure.Pt> = [P(x0 + d, y0 + 2.0 * STACK - d), P(x1 - 2.0 * STACK + d, y0 + 2.0 * STACK - d)]
+                wave(mut q, x1 - 2.0 * STACK + d, x0 + d, y1 - d - 6.0)
+                // A copy shows only where the ones in front of it do not lie; its lines end there.
+                if k == 0.0 { star(mut f, P(c.x - STACK, c.y), q, fill, edge, wide) } else { star(mut f, P(c.x, c.y), q, fill, .Clear, wide); drawn(mut f, [P(x0 + d, y0 + 3.0 * STACK - d), P(x0 + d, y0 + 2.0 * STACK - d), P(x1 - 2.0 * STACK + d, y0 + 2.0 * STACK - d), P(x1 - 2.0 * STACK + d, y1 - d - 6.0), P(x1 - 3.0 * STACK + d, y1 - d - 7.5)], edge, wide) }
+            }
+            ax -= STACK
+            ay += STACK - 3.0
+        }
+        .StackedRect => {
+            for k in [2.0f32, 1.0f32, 0.0f32] { let d = k * STACK; f.plates.push(zlo.rich.figure.Plate { x: x0 + d, y: y0 + 2.0 * STACK - d, w: s.x - 2.0 * STACK, h: h - 2.0 * STACK, fill, edge, edge_w: wide }) }
+            ax -= STACK
+            ay += STACK
+        }
+        .Note => {
+            f.shape([P(x0, y0), P(x1 - 10.0, y0), P(x1, y0 + 10.0), P(x1, y1), P(x0, y1)], .Note, .NoteEdge)
+            drawn(mut f, [P(x1 - 10.0, y0), P(x1 - 10.0, y0 + 10.0), P(x1, y0 + 10.0)], .NoteEdge, 1.0)
+        }
+        _ => {
+            if radius is .Some(r) { f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: s.x, h, radius: r, fill, edge, edge_w: wide }) }
+            else { star(mut f, if shape is .Triangle { P(c.x, y0 + 0.66 * h) } else if shape is .FlippedTriangle { P(c.x, y0 + 0.33 * h) } else if shape is .Asymmetric { P(x0 + h * 0.5, c.y) } else { c }, outline(shape, c, s), fill, edge, wide) }
+            match shape {
+                .Subroutine => { f.rule(P(x0 + 8.0, y0 + 1.0), P(x0 + 8.0, y1 - 1.0), edge); f.rule(P(x1 - 8.0, y0 + 1.0), P(x1 - 8.0, y1 - 1.0), edge) }
+                // The top is a lid, a shade off the side; the words stand in the body under it.
+                .Cylinder | .LinedCylinder => {
+                    let ry = rim(s.x)
+                    let lid: Vec<zlo.rich.figure.Pt> = []
+                    arc(mut lid, P(c.x, y0 + ry), s.x * 0.5, ry, 0.0, 360.0 * 39.0 / 40.0, 39)
+                    star(mut f, P(c.x, y0 + ry), lid, lid_ink, edge, wide)
+                    ay += ry * 0.5
+                    if shape is .LinedCylinder { let q: Vec<zlo.rich.figure.Pt> = []; arc(mut q, P(c.x, y0 + ry + LINED), s.x * 0.5, ry, 0.0, 180.0, 24); drawn(mut f, q, edge, wide); ay += LINED * 0.5 }
+                }
+                .HCylinder => { let lid: Vec<zlo.rich.figure.Pt> = []; arc(mut lid, P(x1 - 8.0, c.y), 8.0, h * 0.5, 0.0, 360.0 * 39.0 / 40.0, 39); star(mut f, P(x1 - 8.0, c.y), lid, lid_ink, edge, wide); ax -= 4.0 }
+                .DoubleCircle => f.disc(c, s.x * 0.5 - 5.0, fill, edge, wide)
+                .CrossedCircle => { let r = s.x * 0.5 * 0.70710677; f.line(P(c.x - r, c.y - r), P(c.x + r, c.y + r), edge, wide); f.line(P(c.x - r, c.y + r), P(c.x + r, c.y - r), edge, wide) }
+                .DividedRect => { f.rule(P(x0 + 1.0, y0 + 10.0), P(x1 - 1.0, y0 + 10.0), edge); ay += 5.0 }
+                .LinedRect => { f.rule(P(x0 + 8.0, y0 + 1.0), P(x0 + 8.0, y1 - 1.0), edge); ax += 4.0 }
+                .WindowPane => { f.rule(P(x0 + 10.0, y0 + 1.0), P(x0 + 10.0, y1 - 1.0), edge); f.rule(P(x0 + 1.0, y0 + 10.0), P(x1 - 1.0, y0 + 10.0), edge); ax += 5.0; ay += 5.0 }
+                .TaggedRect => f.line(P(x1 - 12.0, y1), P(x1, y1 - 12.0), edge, wide)
+                .LinedDocument => { f.line(P(x0 + 8.0, y0), P(x0 + 8.0, y1 - 6.0), edge, wide); ax += 4.0; ay -= 3.0 }
+                .TaggedDocument => { f.line(P(x1 - 14.0, y1 - 4.0), P(x1, y1 - 16.0), edge, wide); ay -= 3.0 }
+                .Document => ay -= 3.0
+                .SlopedRect => ay += 6.0
+                .CurvedTrapezoid => ax -= h / 8.0
+                .Delay => ax -= h / 6.0
+                .Card => ax += 4.0
+                .Triangle => ay = y0 + 0.68 * h
+                .FlippedTriangle => ay = y0 + 0.32 * h
+                _ => {}
+            }
+            if shape is .CrossedCircle || shape is .SmallCircle { return }
+        }
+    }
+    zlo.rich.mermaid.set(mut f, words, ax - tw * 0.5, ay - th * 0.5, tw, 13.0, 18.0, look.ink)
+}

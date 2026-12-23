@@ -12,7 +12,7 @@ priv const ALL: [Page; 20] = [
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
 ]
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -47,6 +47,17 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
         }
         i += 1
     }
+    let facts = if scene.is_empty() { zlo.finding.read() } else { zlo.finding.Facts {} }
+    // One window for each data folder: a later launch hands over to it, before it starts anything.
+    let door: Option<std.os.Fd> = if scene.is_empty() {
+        let runtime = zlo.single.runtime_dir(std.sys.Env.var("USER") ?? "")
+        let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? (std.sys.Env.var("DESKTOP_STARTUP_ID") ?? "")
+        match zlo.single.claim(if runtime.is_empty() { "" } else { zlo.single.socket_path(runtime, facts.home, facts.config, facts.user_home) }, token) {
+            .HandedOver => return 0
+            .First { listener } => .Some(listener)
+            .Alone => .None
+        }
+    } else { .None }
     let assets = zlo.app.assets()
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
@@ -82,27 +93,53 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Log
     s.chat.stage = thread.clone()
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns, retina }) }
     if drive && shot is .Some(k) {
-        let script = zlo.drive.parse(steps) catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 2 } }
+        let script = zlo.drive.parse(steps) catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); zlo.app.shut(move door); return 2 } }
         shot = .Some(zlo.app.Shot { path: k.path.clone(), retina, driven: true, steps: script })
     }
     if !scene.is_empty() {
         s.fixture = true
-        if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
-        return zlo.app.run(mut s, assets, shot)?
+        if scene == "mission-file" || zlo.scenes.set(mut s, scene) {
+            if scene == "mission-file" { from_file(mut s) }
+            return zlo.app.run(mut s, assets, shot, move door)?
+        }
+        std.sys.Stdio.eprintln("no scene called $scene")
+        zlo.app.shut(move door)
+        return 2
     }
     s.places = zlo.places.read()
     zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
+    s.welcome.record = zlo.welcome.record_file(facts.config)
+    s.welcome.done = zlo.welcome.was_done(s.welcome.record)
+    s.places.engine = if facts.engine is .Some(e) { e.path.clone() } else { "" }
+    s.engine.facts = move facts
     zlo.computers.started(mut s)
     zlo.mission.start(mut s)
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
+    if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
     zlo.voice.start(mut s, dir, if dir.is_empty() { zlo.voice.prefs.Prefs {} } else { zlo.voice.prefs.load(dir) }, shot is .None || voice)
-    let code = zlo.app.run(mut s, assets, shot)?
+    let code = zlo.app.run(mut s, assets, shot, move door)?
     // The crew is gone: whatever was typed last is written here.
     let lost = s.compose.store.flush()
     if lost > 0 { std.sys.Stdio.eprintln("$lost unsent drafts could not be saved") }
     code
+}
+
+/// The scene `mission-file`: the map saved in the file `ZLO_SCENE_MAP` names (what the engine answers
+/// for `mission/map`), at the present hour, empty without one. For looking at a garden without touching
+/// its window; in its person's own type and colours with `ZLO_SCENE_PREFS` naming a `prefs.json`.
+fn from_file(mut s: zlo.State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let words = if std.sys.Env.var("ZLO_SCENE_MAP") is .Some(path) { std.sys.Fs.read_text(path) ?? "" } else { "" }
+    let none = zlo.client.mission.MissionMap { revision: 0 }
+    zlo.scenes.mission.scene(mut s, std.json.decode<zlo.client.mission.MissionMap>(words) ?? none)
+    s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+    s.zone_ms = s.zone.offset(s.wall_ms) * 1_000
+    if std.sys.Env.var("ZLO_SCENE_PREFS") is .Some(path) {
+        s.prefs = std.json.decode<zlo.prefs.Prefs>(std.sys.Fs.read_text(path) ?? "") ?? return
+        s.prefs.migrate()
+        s.l = s.prefs.look(true, false)
+    }
 }
 
 pub fn main() -> u8 {

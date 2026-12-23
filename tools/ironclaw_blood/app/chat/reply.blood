@@ -1,11 +1,8 @@
 /// A reply, read once per change of its text: its prose as Markdown, and between it the blocks
-/// only `zlo.rich` draws (charts, notes, diagrams, formulas).
+/// that `zlo.rich` draws (charts, notes, diagrams, formulas).
 namespace zlo.chat.reply
 
-/// The fence tags drawn as more than code.
-const RICH: [str; 9] = ["visual", "facts", "compare", "steps", "size", "mermaid", "math", "latex", "tex"]
-
-pub enum Part { Prose(zlo.kit.Doc), Rich { lang: str, source: str } }
+pub enum Part { Prose(zlo.kit.Doc), Rich(zlo.rich.Block) }
 
 pub struct Parsed {
     /// The text this was read from: its row's revision, and how much of it showed.
@@ -14,35 +11,58 @@ pub struct Parsed {
     pub parts: Vec<Part>
 }
 
-pub fn is_rich(lang: str) -> bool {
-    for t in RICH { if t == lang { return true } }
-    false
-}
-
 /// Whether a reply holds blocks only the chat can draw, for a surface that sets plain prose itself.
-pub fn holds_blocks(text: str) -> bool {
-    if text.contains("[!") { return true }
-    for t in RICH { if text.contains("```$t") { return true } }
-    false
-}
+pub fn holds_blocks(text: str) -> bool { zlo.rich.holds(text) || zlo.rich.holds_fence(text) }
 
 /// Reads `text`; `known` turns the paths of a finished reply into links.
-pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {
-    let d = zlo.kit.Doc.read(if streaming { text.clone() } else { zlo.chat.links.link_paths(text, mut known) })
-    let any = false
-    for b in d.blocks { if b.kind is .Code { lang, .. } && is_rich(lang) && b.depth == 0 && b.quotes == 0 { any = true } }
-    if !any { return [.Prose(move d)] }
-    let zlo.kit.Doc { blocks, links } = move d
+pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> { cut(text, streaming, !streaming, mut known) }
+
+/// Reads a page that was not written in a conversation, or not for reading there: its paths stay words.
+pub fn page(text: str, streaming: bool = false) -> Vec<Part> {
+    let none = zlo.chat.links.Known {}
+    cut(text, streaming, false, mut none)
+}
+
+priv fn cut(text: str, streaming: bool, linked: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {
     let out: Vec<Part> = []
-    let prose: Vec<zlo.kit.DocBlock> = []
-    for b in move blocks {
-        if b.kind is .Code { lang, text: source } && is_rich(lang) && b.depth == 0 && b.quotes == 0 {
-            if !prose.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: std.mem.take(mut prose), links: links.clone() })) }
-            out.push(.Rich { lang: lang.clone(), source: source.clone() })
-        } else { prose.push(move b) }
+    let pieces = zlo.rich.cut(text, streaming)
+    let last = pieces.len()
+    let i: u64 = 0
+    for p in move pieces {
+        i += 1
+        match move p {
+            .Drawn(b) => out.push(.Rich(move b))
+            .Prose { text: words } => prose(mut out, words, linked, streaming && i == last, mut known)
+        }
     }
-    if !prose.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: move prose, links })) }
+    if out.is_empty() { out.push(.Prose(zlo.kit.Doc.read(""))) }
     out
+}
+
+/// A stretch of Markdown. Its fences of diagrams and formulas are drawn, at the edge of the column
+/// and inside a list; `open`: its last line is still being written.
+priv fn prose(mut out: Vec<Part>, text: str, linked: bool, open: bool, mut known: zlo.chat.links.Known) {
+    let formulas: Vec<zlo.rich.math.Lifted> = []
+    let lifted = zlo.rich.math.lift(text, mut formulas)
+    let d = zlo.kit.Doc.read(if linked { zlo.chat.links.link_paths(lifted, mut known) } else { lifted })
+    zlo.rich.math.place(mut d, formulas)
+    let any = false
+    for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) && b.quotes == 0 { any = true } }
+    if !any { out.push(.Prose(move d)); return }
+    let unfinished = open && zlo.rich.fence_open(text)
+    let zlo.kit.Doc { blocks, links } = move d
+    let count = blocks.len()
+    let n: u64 = 0
+    let kept: Vec<zlo.kit.DocBlock> = []
+    for b in move blocks {
+        n += 1
+        let drawn: Option<zlo.rich.Block> = if b.kind is .Code { lang, text: source } && zlo.rich.is_fence(lang) && b.quotes == 0 { zlo.rich.fence(lang, source, b.depth, unfinished && n == count) } else { .None }
+        if drawn is .Some(_) {
+            if !kept.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: std.mem.take(mut kept), links: links.clone() })) }
+            if move drawn is .Some(x) { out.push(.Rich(move x)) }
+        } else { kept.push(move b) }
+    }
+    if !kept.is_empty() { out.push(.Prose(zlo.kit.Doc { blocks: move kept, links })) }
 }
 
 /// The blocks a reader counts, in the order they are drawn.
@@ -51,7 +71,7 @@ pub fn passages(parts: [Part]) -> Vec<zlo.kit.Passage> {
     for p in parts {
         match p {
             .Prose(d) => out.append_move(d.pieces())
-            .Rich { source, .. } => out.push(zlo.kit.Passage { text: source.clone() })
+            .Rich(b) => out.append_move(zlo.rich.passages(b))
         }
     }
     out
