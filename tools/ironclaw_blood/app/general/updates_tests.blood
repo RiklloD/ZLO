@@ -81,19 +81,22 @@ test "a run is followed by its own number, else by when it began" {
     assert lost.0 is .Failed { .. } && lost.1
 }
 
-test "everything downloads before anything restarts, and this computer goes last" {
+test "what is downloaded is installed first, and this computer goes last" {
     let u = zlo.updates.Part {}
     u.rows.insert(zlo.updates.HERE.clone(), here(2))
     u.rows.insert("b", waits(2))
     u.rows.insert("c", waits(2))
     u.no_download = [zlo.updates.HERE.clone(), "c"]
-    assert zlo.updates.next_step(u) == .Some(.Download) && zlo.updates.waiting(u) == ["b"]
+    assert zlo.updates.next_step(u) == .Some(.Install) && zlo.updates.waiting(u) == ["b"]
     // A download wins over an old "cannot download" note, and names the commit the person sees.
     assert zlo.updates.install_task(u, zlo.updates.HERE) == .Some(.Install { commit: B.clone() })
     assert zlo.updates.install_task(u, "b") is .None && zlo.updates.install_task(u, "c") == .Some(.Update) && zlo.updates.install_task(u, "gone") is .None
     assert zlo.updates.installable(u) == ["c", zlo.updates.HERE.clone()]
+    let behind_only = zlo.updates.Part {}
+    behind_only.rows.insert("b", waits(2))
+    assert zlo.updates.next_step(behind_only) == .Some(.Download)
     u.rows.insert("b", here(1))
-    assert zlo.updates.next_step(u) == .Some(.Install) && zlo.updates.installable(u) == ["b", "c", zlo.updates.HERE.clone()]
+    assert zlo.updates.installable(u) == ["b", "c", zlo.updates.HERE.clone()]
     u.updating = true
     assert zlo.updates.next_step(u) is .None
 }

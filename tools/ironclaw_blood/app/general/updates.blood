@@ -179,8 +179,8 @@ fn here_last(keys: [str]) -> Vec<str> {
 pub fn next_step(u: Part) -> Option<Step> {
     if u.updating || u.failed_run || u.checking || u.fleet { return .None }
     if u.downloading { return .Some(.Downloading) }
-    // Everything is downloaded before anything restarts.
-    if !waiting(u).is_empty() { .Some(.Download) } else if !installable(u).is_empty() { .Some(.Install) } else { .None }
+    // What is ready goes before what waits.
+    if !installable(u).is_empty() { .Some(.Install) } else if !waiting(u).is_empty() { .Some(.Download) } else { .None }
 }
 
 /// The question before an install: its title, and what it does to whom. `running`: conversations

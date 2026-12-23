@@ -4,8 +4,10 @@ Runs BIN in its own off-screen X server (software Vulkan) and performs steps:
   sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:KEYSYM
   wheel:N (N>0 down)  shot:FILE  sh:COMMAND (in a shell, waited for)
   quit (asks the window to close, as its frame's button does, and waits for the program to end)
-Prints the program's stderr/stdout tail."""
-import os, subprocess, sys, time, random
+Prints the program's stderr/stdout tail.
+The program gets a message bus and a runtime folder of its own: through the person's it would open file
+dialogs, notices and windows on their desktop."""
+import atexit, os, shutil, signal, subprocess, sys, tempfile, time, random
 a=sys.argv[1:]; out=a.pop(0); binp=os.path.abspath(a.pop(0))
 size="1440x900"; env=dict(os.environ); args=[]; steps=[]; keep=False
 while a:
@@ -22,12 +24,27 @@ env.update(DISPLAY=f":{d}",VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86
 for _ in range(50):
     if os.path.exists(f"/tmp/.X11-unix/X{d}"): break
     time.sleep(.05)
+run=tempfile.mkdtemp(prefix="zlo-xdrive-"); os.chmod(run,0o700)
+for k in ("DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","XDG_SESSION_ID","DESKTOP_STARTUP_ID","XDG_ACTIVATION_TOKEN"): env.pop(k,None)
+env.update(XDG_RUNTIME_DIR=run,DBUS_SESSION_BUS_ADDRESS="disabled:",GTK_USE_PORTAL="0",XDG_SESSION_TYPE="x11")
+bus=None
+if shutil.which("dbus-daemon"):
+    # No service folders: nothing is started through this bus.
+    with open(run+"/bus.conf","w") as f: f.write(f"""<busconfig><type>session</type><listen>unix:path={run}/bus</listen>
+<auth>EXTERNAL</auth><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+    bus=subprocess.Popen(["dbus-daemon","--nofork","--nopidfile",f"--config-file={run}/bus.conf"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    env["DBUS_SESSION_BUS_ADDRESS"]=f"unix:path={run}/bus"
+def clean():
+    for q in (p,bus,wm,xv):
+        if q and q.poll() is None: q.terminate()
+    shutil.rmtree(run,ignore_errors=True)
+wm=p=None
+atexit.register(clean); signal.signal(signal.SIGTERM,lambda *_: sys.exit("cut short"))
 wm=subprocess.Popen(["openbox"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) if env.get("XD_WM") else None
 log=open(out+".log","w")
 try: p=subprocess.Popen([binp]+args,env=env,stdout=log,stderr=log)
 except OSError as e:
-    if wm: wm.terminate()
-    xv.terminate(); sys.exit(f"cannot start {binp}: {e}")
+    sys.exit(f"cannot start {binp}: {e}")
 def x(*c): subprocess.run(["xdotool",*map(str,c)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def shot(f): subprocess.run(["magick","import","-window","root",f],env=env)
 time.sleep(float(env.get("XD_BOOT","1.5")))
@@ -58,6 +75,5 @@ rc=p.poll()
 p.terminate()
 try: p.wait(3)
 except Exception: p.kill()
-if wm: wm.terminate()
-xv.terminate(); log.close()
+log.close()
 print("exit",rc if rc is not None else "running"); print(open(out+".log").read()[-1500:])

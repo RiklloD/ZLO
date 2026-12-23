@@ -20,7 +20,7 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.kit.dialog(mut v, l, "update-all", 562.0, all(.Close)) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                zlo.kit.para(mut v, l, "title", title, l.sm().sized(15.0).semibold())
+                zlo.kit.para(mut v, l, "title", title, l.sm().semibold())
                 if !words.is_empty() { zlo.kit.para(mut v, l, "words", words, l.sm().sized(13.0).tint(p.muted)) }
             }
             zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(p.overlay), ..zlo.kit.Button.glyph("Close", zlo.kit.glyphs.CLOSE, .Small) }, all(.Close))
