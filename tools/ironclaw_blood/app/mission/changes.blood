@@ -145,7 +145,7 @@ pub fn open(mut s: zlo.State, thread: str, change: zlo.client.mission.CodeChange
     let who = zlo.mission.live.runs_on(s, thread)
     if zlo.mission.made.away(s, thread) is .Some(there) { zlo.mission.notice(mut s, "The change is on $there, which is away."); return }
     zlo.mission.reader.show(mut s, thread, .Change(change))
-    let .Some(at) = zlo.mission.peers.at(s, who) else { return }
+    let .Some(at) = zlo.mission.peers.at(s, who) else { zlo.mission.reader.land_change(mut s, thread, .Failed(silent(s, who)), false); return }
     s.run("mission-read", .Mission(.Changes(.Read { on: at.client, thread: thread.clone() })))
 }
 
@@ -158,12 +158,19 @@ fn is_loose(patch: str, now: [str]) -> bool {
 /// What the agent is told when the person likes what they read.
 priv const COMMIT: str = "Commit what you just changed, and only that, with a message that says what it does and why."
 
+/// The computer `who` does not answer, by its name.
+priv fn silent(s: zlo.State, who: str) -> str {
+    let name = if who.is_empty() { "" } else { zlo.mission.live.label(s, who) }
+    if name.is_empty() { "ZLO's engine isn't answering." } else { "$name isn't answering." }
+}
+
 /// Take back what a thread changed, or put it back: where the work is, all of it or nothing.
 /// The page says how it is now.
 priv fn undo(mut s: zlo.State, by: By) {
     let again = by.change.undone
     if s.fixture { undone(mut s, by.thread, !again); return }
-    let .Some(at) = zlo.mission.peers.at(s, zlo.mission.live.runs_on(s, by.thread)) else { return }
+    let who = zlo.mission.live.runs_on(s, by.thread)
+    let .Some(at) = zlo.mission.peers.at(s, who) else { zlo.mission.notice(mut s, silent(s, who)); return }
     s.run("", .Mission(.Changes(.Undo { on: at.client, thread: by.thread.clone(), again })))
 }
 

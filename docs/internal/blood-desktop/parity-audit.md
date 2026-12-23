@@ -52,7 +52,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] P16 Pictures over 12 MB are not read for the small preview. R mission/pictures.rs:22,89-93. B mission/pictures.blood:109, images/images.blood:89.
 - [x] P17 A clipped line's earliest sentence end. R mission/words.rs:427. B mission/words.blood:356.
 - [=] P18 A document also draws charts; the sheet has the thread's error and a voice pill: more than Rune, wanted. It is under the deliberate differences in known-gaps.md.
-- [ ] P19 To settle: subagents on the sheet (R mission/sheet.rs:575, B mission/sheet.blood:592), "Undo this change" silent when the computer is away (B mission/changes.blood:166), Nova's "Try again" (R mission/talk.rs:314, B mission/talk.blood:250), Ctrl+Z on the page against the field's own (B mission/input.blood:186).
+- [x] P19 To settle: subagents on the sheet (R mission/sheet.rs:575, B mission/sheet.blood:592), "Undo this change" silent when the computer is away (B mission/changes.blood:166), Nova's "Try again" (R mission/talk.rs:314, B mission/talk.blood:250), Ctrl+Z on the page against the field's own (B mission/input.blood:186).
   Settled, all four as the Rune app does it:
   - Subagents: the sheet lists the thread's whole list, in the engine's order, also those of turns not loaded (`sheet.hands`).
   - "Undo this change" and opening one say "NAME isn't answering." when that computer is away (`changes.undo`, `changes.open`).

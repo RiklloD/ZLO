@@ -595,3 +595,27 @@ test "the history tells a time by the clock of its own day" {
         assert zlo.words.when(at, s.zone.at(at)) == "25.10. 00:30"
     }
 }
+
+test "a sheet lists every subagent, in the engine's order" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-research-sheet")
+        let .Some(x) = s.mission.sheet.open else { assert false; return }
+        let .Some(i) = zlo.chat.find(s, x.thread) else { assert false; return }
+        // The first belongs to a turn the conversation holds no more.
+        s.chat.talks[i].work.tasks = std.json.decode<Vec<zlo.client.orchestration.TaskView>>("[{\"taskId\":\"old\",\"title\":\"Read the sources\",\"status\":\"completed\",\"parentRunId\":\"long-gone\",\"createdAt\":1},{\"taskId\":\"new\",\"title\":\"Draw the figures\",\"status\":\"running\",\"createdAt\":2}]")?
+        zlo.chat.work.show_tasks(mut s, i)
+        let (heading, all) = zlo.mission.sheet.hands(s, x)
+        assert heading == "Subagents"
+        assert ["${h.name}: ${h.word}" for h in all] == ["Read the sources: Done", "Draw the figures: Working"]
+    }
+}
+
+test "a change on a computer that went away says why it is not undone" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(false)
+        s.fixture = false
+        let change = zlo.client.mission.CodeChange { files: 1, added: 2, removed: 0, mixed: false, undone: false }
+        zlo.on(mut s, .Mission(.Changes(.Undo { by: zlo.mission.changes.By { thread: "box-bench", change } })))
+        assert s.mission.toast is .Some(t) && t.text == "Fedora isn't answering."
+    }
+}

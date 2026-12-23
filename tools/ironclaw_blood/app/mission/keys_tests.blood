@@ -121,3 +121,21 @@ test "a section narrows a crowded garden and going outside it opens it again" {
     zlo.mission.focus_profile(mut s, outside)
     assert s.mission.section is .None
 }
+
+test "a field takes back its own words before the page takes back what was put away" {
+    provide { std.sys.Random.Fixed } {
+        let s = put_away()
+        let w = zlo.hand.window(mut s)
+        zlo.hand.wake(mut s, mut w)
+        zlo.hand.types(mut s, mut w, "Wait")
+        zlo.hand.wake(mut s, mut w)
+        assert s.mission.bar.input.text == "Wait" && s.mission.settling is .Some(_)
+        let undo: ui.Input = .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }
+        zlo.hand.act(mut s, mut w, [undo.clone()])
+        assert s.mission.settling is .Some(_)
+        s.mission.bar.input.focused = false
+        zlo.hand.wake(mut s, mut w)
+        zlo.hand.act(mut s, mut w, [undo])
+        assert s.mission.settling is .None
+    }
+}
