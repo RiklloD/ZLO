@@ -193,6 +193,8 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
+  A compiler run takes 1 to 3.6 GB. On the shared build machine `~/.local/blood/blood` is a queue in front of the
+  compiler (two at once): wait with a long timeout, never start a second run because the first is slow.
   `blood check` beside `blood test` can also refuse the test run as "superseded".
 - One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
   parentheses: `match (try f(c)) { .. }`. A catch-all `catch` arm takes no guard. Ordinary functions take no
