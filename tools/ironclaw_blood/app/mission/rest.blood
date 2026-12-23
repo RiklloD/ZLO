@@ -126,10 +126,11 @@ pub fn poll(mut s: zlo.State) -> bool {
     false
 }
 
-/// The camera went somewhere: `home` when it went back to the whole garden.
+/// The camera went somewhere: `home` when it went back to the whole garden, which puts away what is
+/// told of an absence.
 pub fn moved(mut s: zlo.State, home: bool) {
     s.mission.rest.read = false
-    if !home { s.mission.rest.back = .None }
+    if home { s.mission.rest.back = .None }
 }
 
 // ── what there is to say ─────────────────────────────────────────────────
