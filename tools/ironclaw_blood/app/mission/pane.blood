@@ -65,7 +65,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.mission.changes.settle(mut s, scene) { changed = true }
     let stands: f32 = if open(s) { if scene.rect_of(zlo.mission.stage.page().child("mc-pane-from").child("mc-pane-at").child("mc-pane").child("on")) is .Some(at) { at.h } else { s.mission.pane.stood } } else { 0.0 }
     if stands != s.mission.pane.stood { s.mission.pane.stood = stands; changed = true }
-    if zlo.mission.sheet.settle(mut s, scene) { changed = true }
     zlo.mission.pictures.fetch(mut s)
     zlo.mission.sheet.recover(mut s)
     keys(mut s, scene)

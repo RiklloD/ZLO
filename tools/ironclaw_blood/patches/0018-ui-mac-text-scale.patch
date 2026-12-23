@@ -1,0 +1,263 @@
+ui: text on macOS shrinks and grows with the control it is in
+
+What 0005 asks of the Metal host: a run whose TextRun.loose is above 1 is drawn loose - 1 times as large from its
+rect's corner. The host draws the raster the run rests with, stretched, so nothing is rasterized again while a
+press springs back. RunPose carries shift, rounding and scale through the text code; a width below zero in
+GlyphInst says that the raster is stretched, glyph_vs then reaches a pixel past it and glyph_fs reads it between
+its texels, never outside its own bitmap.
+
+Cost: nothing for text at rest but one comparison a glyph; four texture reads a pixel for text on a scale spring.
+Limit: at most eight times as large. Text scaled for long would look soft; it is meant for motion.
+
+The shader source is newer than the library built into Blood (shaders.metallib), so macOS compiles the source at
+the first start of a new build (about 0.15 s on an M-series chip) and keeps the result (0.4 ms at every later start).
+Who has Apple's Metal toolchain can run mac/build-metallib.sh and have it built in again.
+
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 541d8e2..77120a8 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -2882,6 +2882,12 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+     return &m->glyph_map[idx];
+ }
+ 
++// How a run is drawn off its rest: moved by `shift` pixels, `loose` of its rounding let go, and `k` times as
++// large from the pixel `from` (TextRun.shift, TextRun.loose and TextRun.scaled); {0} but for k at rest.
++typedef struct {
++    float shift[2], loose, k, from[2];
++} RunPose;
++
+ static bool emit_glyph_inst(
+     UiMetal *m,
+     CTFontRef rf,
+@@ -2890,8 +2896,7 @@ static bool emit_glyph_inst(
+     CGGlyph glyph,
+     float gx_px,
+     float gy_px,
+-    const float shift_px[2],
+-    float loose,
++    const RunPose *pose,
+     const _Float16 col[4],
+     uint32_t clip_ix,
+     float inv_atlas,
+@@ -2916,16 +2921,23 @@ static bool emit_glyph_inst(
+     GlyphInst *gi = &((GlyphInst *)out_glyphs->items)[(*out_count)++];
+     gi->pos[0] = floor_x + (float)e->bx;
+     gi->pos[1] = snap_y + (float)e->by;
+-    if (shift_px[0] != 0.0f || shift_px[1] != 0.0f || loose != 0.0f) {
++    if (pose->shift[0] != 0.0f || pose->shift[1] != 0.0f || pose->loose != 0.0f) {
+         // A run in motion (TextRun.shift) is that same raster moved by the shift, between
+         // pixels (glyph_fs), plus the share of the rest's rounding it has let go of
+         // (TextRun.loose). Holding all of it, the run arrives exactly on its rest as the
+         // shift reaches zero; letting all of it go, it is exactly at rect plus shift.
+-        gi->pos[0] += shift_px[0] + loose * (gx_px - floor_x - 0.25f * (float)subbin);
+-        gi->pos[1] += shift_px[1] + loose * (gy_px - snap_y);
++        gi->pos[0] += pose->shift[0] + pose->loose * (gx_px - floor_x - 0.25f * (float)subbin);
++        gi->pos[1] += pose->shift[1] + pose->loose * (gy_px - snap_y);
+     }
+     gi->size[0] = (_Float16)e->w;
+     gi->size[1] = (_Float16)e->h;
++    if (pose->k != 1.0f) {
++        // The same raster drawn smaller or larger, from where the run rests. A width below zero tells
++        // glyph_vs to stretch it and glyph_fs to read it between its texels.
++        for (int i = 0; i < 2; i++) gi->pos[i] = pose->from[i] + pose->shift[i] + pose->k * (gi->pos[i] - pose->shift[i] - pose->from[i]);
++        gi->size[0] = (_Float16)(-(float)e->w * pose->k);
++        gi->size[1] = (_Float16)((float)e->h * pose->k);
++    }
+     if (e->texture) {
+         gi->uv_pos[0] = 0; gi->uv_pos[1] = 0;
+         gi->uv_size[0] = 1; gi->uv_size[1] = 1;
+@@ -3199,8 +3211,7 @@ static bool try_emit_fast_single_line(
+     bool has_color,
+     const float own[2],
+     float cap,
+-    const float shift_px[2],
+-    float loose,
++    const RunPose *pose,
+     const _Float16 col[4],
+     InstanceBuffer *out_glyphs,
+     uint32_t *out_glyph_count,
+@@ -3227,7 +3238,7 @@ static bool try_emit_fast_single_line(
+         float ox = 0.0f, by = 0.0f;
+         single_line_origin(tr, trim_cap, al, tw, own, sc, cap, &ox, &by);
+         *out_ok = emit_glyph_inst(m, rf, entry.res_font_id, entry.single_bin != 0u, entry.glyph,
+-                                  ox * sc, by * sc, shift_px, loose, col, 0u, inv_atlas,
++                                  ox * sc, by * sc, pose, col, 0u, inv_atlas,
+                                   out_glyphs, out_glyph_count);
+         return true;
+     }
+@@ -3258,7 +3269,7 @@ static bool try_emit_fast_single_line(
+         float gy_px = by * sc;
+         for (uint32_t i = 0; i < run_len; i++) {
+             if (!emit_glyph_inst(m, font, font_id, single_bin, gs[i], (ox + xs[i]) * sc, gy_px,
+-                                 shift_px, loose, col, 0u, inv_atlas, out_glyphs, out_glyph_count)) {
++                                 pose, col, 0u, inv_atlas, out_glyphs, out_glyph_count)) {
+                 *out_ok = false;
+                 return true;
+             }
+@@ -3276,8 +3287,7 @@ static bool emit_ct_line_glyphs(
+     uint8_t face,
+     float origin_x_pt,
+     float baseline_y_pt,
+-    const float shift_px[2],
+-    float loose,
++    const RunPose *pose,
+     const _Float16 col[4],
+     uint32_t clip_ix,
+     InstanceBuffer *out_glyphs,
+@@ -3318,7 +3328,7 @@ static bool emit_ct_line_glyphs(
+             float gx_px = (origin_x_pt + (float)pbuf[j].x) * sc;
+             float gy_px = (baseline_y_pt - (float)pbuf[j].y) * sc;
+             if (!emit_glyph_inst(m, rf, font_id, single_bin, gbuf[j], gx_px, gy_px,
+-                                 shift_px, loose, col, clip_ix, inv_atlas, out_glyphs, out_count)) {
++                                 pose, col, clip_ix, inv_atlas, out_glyphs, out_count)) {
+                 if (owned_rf) CFRelease(owned_rf);
+                 return false;
+             }
+@@ -3479,6 +3489,12 @@ static inline bool glyphs_inside_clip(const GlyphInst *gs, uint32_t n, float sc,
+         float grow_x = ceilf(gx - px0), grow_y = ceilf(gy - py0);
+         double px1 = (double)px0 + (double)(float)gs[i].size[0] + (double)grow_x;
+         double py1 = (double)py0 + (double)(float)gs[i].size[1] + (double)grow_y;
++        if (gs[i].size[0] < 0) {
++            // A stretched one reaches a pixel past its raster on every side (glyph_vs).
++            px0 = gx - 1.0f; py0 = gy - 1.0f;
++            px1 = (double)gx - (double)(float)gs[i].size[0] + 1.0;
++            py1 = (double)gy + (double)(float)gs[i].size[1] + 1.0;
++        }
+         if (!((double)px0 >= bx0 && (double)py0 >= by0 && px1 <= bx1 && py1 <= by1)) return false;
+         if (rounded) {
+             double qx0 = (double)px0 / dsc, qy0 = (double)py0 / dsc;
+@@ -3586,8 +3602,13 @@ static bool shape_runs_to_glyphs(
+         // A run in motion is drawn TextRun.shift points from its rect, and its rect clips it there.
+         float shift_x = isfinite(tr->shift[0]) ? tr->shift[0] : 0.0f;
+         float shift_y = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
+-        float shift_px[2] = { shift_x * m->scale, shift_y * m->scale };
+-        float loose = isfinite(tr->loose) ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
++        bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
++        RunPose pose = {
++            .shift = { shift_x * m->scale, shift_y * m->scale },
++            .loose = isfinite(tr->loose) && !scaled ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f,
++            .k = scaled ? fminf(tr->loose - 1.0f, 8.0f) : 1.0f,
++            .from = { tr->rect[0] * m->scale, tr->rect[1] * m->scale },
++        };
+ 
+         bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
+         bool banded = clip_indexed && (tr->align & UI_RUN_BANDED) != 0u;
+@@ -3615,11 +3636,11 @@ static bool shape_runs_to_glyphs(
+             rclip[2] = tr->clip[2]; rclip[3] = tr->clip[3];
+             has_clip = true;
+         }
+-        bool self_clipped_scroll = shift_x < 0.0f && has_clip && rclip[2] > 0.0f && rclip[3] > 0.0f &&
++        bool self_clipped_scroll = !scaled && shift_x < 0.0f && has_clip && rclip[2] > 0.0f && rclip[3] > 0.0f &&
+             rclip[0] >= tr->rect[0] - 0.5f &&
+             (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
+-        float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2];
+-        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = reach_w, ch = tr->rect[3];
++        float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2] * pose.k;
++        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = reach_w, ch = tr->rect[3] * pose.k;
+         if (has_clip) {
+             float x0 = fmaxf(cx, rclip[0]);
+             float y0 = fmaxf(cy, rclip[1]);
+@@ -3762,7 +3783,7 @@ static bool shape_runs_to_glyphs(
+                         // CoreText broke the lines; they stand exactly line_h apart, the first where a
+                         // line of its own would.
+                         float by = tr->rect[1] + line_base((float)line_h, cur_own, m->scale) + (float)((double)(first + li) * (double)line_h);
+-                        ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
++                        ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, &pose, col, clip_ix, out_glyphs, out_glyph_count);
+                         if (!ok) break;
+                     }
+                 }
+@@ -3771,7 +3792,7 @@ static bool shape_runs_to_glyphs(
+         } else if (cur_has_features || !try_emit_fast_single_line(m, tr, text_bytes + tr->byte_off, tr->byte_len,
+                                               trim_cap, self_clipped_scroll, font, cur_font_id,
+                                               cur_system_mono, cur_is_mono, cur_has_color,
+-                                              cur_own, cur_cap, shift_px, loose, col,
++                                              cur_own, cur_cap, &pose, col,
+                                               out_glyphs, out_glyph_count, &ok)) {
+             double tw = 0;
+             Label *slot = NULL;
+@@ -3792,7 +3813,7 @@ static bool shape_runs_to_glyphs(
+                         ox = tr->rect[0] + (float)((tr->rect[2] - gb.size.width) * 0.5 - gb.origin.x);
+                     }
+                 }
+-                ok = emit_ct_line_glyphs(m, draw_line, tr->size_milli, tr->face, ox, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
++                ok = emit_ct_line_glyphs(m, draw_line, tr->size_milli, tr->face, ox, by, &pose, col, clip_ix, out_glyphs, out_glyph_count);
+                 if (draw_line != line) CFRelease(draw_line);
+                 CFRelease(line);
+             }
+@@ -3805,7 +3826,7 @@ static bool shape_runs_to_glyphs(
+         if (g_end > g_start) {
+             GlyphInst *g_items = (GlyphInst *)out_glyphs->items;
+             ClipRect run_box = {
+-                .rect = { tr->rect[0] + shift_x, tr->rect[1] + shift_y, reach_w, tr->rect[3] },
++                .rect = { tr->rect[0] + shift_x, tr->rect[1] + shift_y, reach_w, tr->rect[3] * pose.k },
+                 .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
+             };
+             uint32_t base_slot = resolve_run_clip(m, g_items + g_start, g_end - g_start,
+diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
+index 855971c..3705a05 100644
+--- a/pkg/ui/mac/shaders.metal.inc
++++ b/pkg/ui/mac/shaders.metal.inc
+@@ -99,6 +99,8 @@ struct GlyphVOut {
+     half4  color     [[flat]];
+     uint   clip_ix   [[flat]];
+     // How far right of and below the pixel grid the glyph sits, 0..1 pixels: zero for text at rest.
++    // Below zero the raster is stretched: `cell` is the place in it from 0 to 1, `uv` its corner in the
++    // atlas and `size` its extent there.
+     float2 frac      [[flat]];
+     float2 size      [[flat]];
+ };
+@@ -508,6 +510,22 @@ vertex GlyphVOut glyph_vs(
+         float2(1.0f, 0.0f), float2(1.0f, 1.0f), float2(0.0f, 1.0f)
+     };
+     float2 o = offs[vid];
++    if (sz.x < 0.0f) {
++        // A scaled run (TextRun.scaled) draws its raster larger or smaller than it is: the quad reaches a
++        // pixel past it, and glyph_fs reads the raster between its texels.
++        sz.x = -sz.x;
++        float2 at = g.pos - 1.0f + o * (sz + 2.0f);
++        GlyphVOut s;
++        s.pt = at / max(u.scale, 1e-4f);
++        s.pos = float4(to_ndc_pt(s.pt, u.viewport_pt), 0.0f, 1.0f);
++        s.uv = uv0;
++        s.cell = (at - g.pos) / max(sz, float2(0.01f));
++        s.color = g.color;
++        s.clip_ix = g.clip_ix;
++        s.frac = float2(-1.0f);
++        s.size = uvs;
++        return s;
++    }
+     float2 px = px0 + o * sz + o * grow;
+     float2 pt = px / max(u.scale, 1e-4f);
+     float2 ndc = to_ndc_pt(pt, u.viewport_pt);
+@@ -553,6 +571,21 @@ static inline float txb_text_coverage(float cov, float luminance, uint pol) {
+     return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94f), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06f), t);
+ }
+ 
++// The raster of a scaled glyph between its texels; nothing outside its own bitmap counts, for the atlas holds
++// other glyphs there.
++static inline float scaled_coverage(GlyphVOut in, texture2d<float> atlas) {
++    float2 dim = float2(atlas.get_width(), atlas.get_height());
++    float2 org = round(in.uv * dim), own = round(in.size * dim);
++    float2 at = in.cell * own - 0.5f;
++    float2 base = floor(at), f = at - base;
++    float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++    for (uint i = 0u; i < 4u; i++) {
++        float2 t = base + float2(float(i & 1u), float(i >> 1u));
++        if (all(t >= 0.0f) && all(t < own)) c[i] = atlas.read(uint2(org + t)).r;
++    }
++    return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
++}
++
+ fragment float4 glyph_fs(
+     GlyphVOut in                  [[stage_in]],
+     constant FrameUniforms &u     [[buffer(1)]],
+@@ -580,7 +613,7 @@ fragment float4 glyph_fs(
+         }
+     }
+     constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+-    float cov = atlas.sample(s, in.uv).r;
++    float cov = in.frac.x < 0.0f ? scaled_coverage(in, atlas) : atlas.sample(s, in.uv).r;
+     if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
+         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
+         // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a

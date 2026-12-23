@@ -174,11 +174,12 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
     let p = l.p
     let fill = p.layer(1)
     let spans = l.code_spans(code, lang, 13.0)
-    let laid = lay(mut v, l, spans, width - 26.0, 20.0)
-    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid, 13.0, 13.0)
-    let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(tint(p.bg, p.text, 0.08)), radius: 6.0, corners: .Squircle })
-    v.stack(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: laid.height() + 26.0 } }) { mut v =>
-        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints, 13.0, 13.0) }
+    let edge = 12.0 + l.hair
+    let laid = lay(mut v, l, spans, width - 2.0 * edge, 20.0)
+    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid, edge, edge)
+    let st = v.style(ui.Style { bg: .Some(fill), border_w: l.hair, border: .Some(ring(p, p.bg)), radius: 6.0, corners: .Squircle })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: laid.height() + 2.0 * edge } }) { mut v =>
+        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints, edge, edge) }
         read_as(mut v, spans)
         v.row("tools", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
             let quiet = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
@@ -221,15 +222,16 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
     let p = l.p
     let pt = l.rem(k.pt)
     let line_h = l.rem(k.line_h)
-    let widths = table_widths(mut v, l, columns, rows, pt, width - 2.0, k.widest_first)
+    let widths = table_widths(mut v, l, columns, rows, pt, width - 2.0 * l.hair, k.widest_first)
     let total: f32 = 0.0
     for w in widths { total += w }
     let rule = tint(k.on, p.text, 0.08)
-    let frame = v.style(ui.Style { border_w: 1.0, border: .Some(rule), radius: 6.0, corners: .Squircle, clip_children: true, pad: ui.Insets.all(1.0) })
-    v.col(key, ui.Box { style: frame, w: .Fixed { pt: total + 2.0 }, h: .Hug }) { mut v =>
+    let frame = v.style(ui.Style { border_w: l.hair, border: .Some(rule), radius: 6.0, corners: .Squircle, clip_children: true, pad: ui.Insets.all(l.hair) })
+    v.col(key, ui.Box { style: frame, w: .Fixed { pt: total + 2.0 * l.hair }, h: .Hug }) { mut v =>
         for ri in 0..rows.len() + 1 {
             let head = ri == 0
-            if !head { hairline(mut v, "rule$ri", rule) }
+            // Half a point: one pixel, whatever the screen has to a point.
+            if !head { v.rect("rule$ri", ui.Box { style: v.style(ui.Style { bg: .Some(rule) }), w: .Fill, h: .Fixed { pt: 0.5 } }) }
             let st = v.style(ui.Style { bg: if head { .Some(p.layer(1)) } else { .None } })
             v.row("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
                 for ci in 0..columns.len() {

@@ -67,18 +67,15 @@ pub fn tint(hue: f32, much: f32) -> ui.Color {
     zlo.kit.from_oklab(zlo.kit.Oklab { l: 0.62, a: c * std.f32.cos(hue), b: c * std.f32.sin(hue) }, 1.0)
 }
 
-/// Whether the window can show a blur of what lies under a pane, and the person wants it.
-fn clear(p: zlo.kit.Palette) -> bool { p.frost > 0.0 && std.os.target() is .Linux }
-
 /// A pane laid over the garden: smoked glass at night, vellum by day. What is behind it comes through as
 /// light and colour only, held down so that the type on it reads the same over bare sand and over the
-/// lantern, and a deep soft shadow lies round it. With "Frosted menus" off it is plain. Lay `edge` on it.
+/// lantern, and a deep soft shadow lies round it. Without `clear` it is plain. Lay `edge` on it.
 pub fn glass(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
     let plain = ui.Style {
         bg: .Some(smoke(p)), radius, corners: .Squircle
         shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
     }
-    if !clear(p) { return plain }
+    if !p.clear { return plain }
     // The lantern is the brightest thing in the room: the glass is smoked before it is tinted.
     let (keep, backdrop) = if p.light { (0.80f32, ui.Backdrop { blur: 30.0, saturate: 1.25 }) } else { (0.52f32, ui.Backdrop { blur: 34.0, saturate: 1.5, brightness: 0.62 }) }
     ui.Style { bg: .Some(smoke(p).with_alpha(keep)), frost: 1.0, backdrop, ..plain }
@@ -88,7 +85,5 @@ pub fn glass(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
 pub fn edge(p: zlo.kit.Palette, radius: f32 = PANEL_RADIUS) -> ui.Style {
     let on = glass_ink(p)
     let (lit, dim) = if p.light { (zlo.kit.WHITE, zlo.kit.tint(on, zlo.kit.rgb(0x4a4238), 0.16)) } else { (zlo.kit.tint(on, zlo.kit.rgb(0xffe9cc), 0.30), zlo.kit.tint(on, zlo.kit.rgb(0xffe9cc), 0.05)) }
-    // Only Linux draws a ring of two colours.
-    if !(std.os.target() is .Linux) { return ui.Style { border_w: 1.0, border: .Some(dim), radius, corners: .Squircle } }
     ui.Style { gradient: .Some(ui.Gradient { from: lit, to: dim, vertical: true, ring: true }), border_w: 1.0, radius, corners: .Squircle }
 }

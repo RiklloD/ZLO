@@ -16,8 +16,8 @@ real window code in a window that is never shown.
 | MAC-08 | Menu bar: app, Edit, View, Window | `app/src/workspace/keys.rs`, Rune's `default_macos.rs` | `host_mac.m`, `app/frame/menubar.blood` | TESTED | Host check: lines, order, keys, picking; `menubar_tests.blood` | | Three titles differ on purpose: "New Thread", "Toggle Right Pane" and "Toggle Workspace Panel" name parts of Classic, so their keys are called "Talk to Nova", "Toggle Activity" and "Toggle History", which is what they do in the garden. "New Thread in Current Profile", "New Side Chat" and "Mission Control" are Classic's alone |
 | MAC-09 | Command shortcuts | `workspace/keys.rs` | `ui.Mods.cmd` is Command here and Ctrl on Linux | TESTED | `menubar_tests.blood`, `dev/live` | | |
 | MAC-10 | Right and middle button, Control-click, keys held while the pointer moves | Rune's `host_events/pointer.rs` | patch 0010 | TESTED | Host check | | The middle button and the keys held on a move are not covered by it |
-| MAC-11 | Dark and light, reduced motion from the system, changing while it runs | `app/src/design/look.rs` | `zlo.host.facts`, `State.follow_system` | TESTED | `stand_tests.blood` | pictures of both | The switch while a window is open not seen |
-| MAC-12 | Text weight; every line of a wrapped text | Rune's `raster/macos/smoothing.rs` | patch 0010, `ink_weight`; patch 0012 (lines as far apart as the font says, not its leading twice) | PARITY_VERIFIED |  | Ink of the same words against the Rune app's picture: within 0.3 % dark on light, 1.4 to 4 % light on dark; widths within a pixel. All 273 scenes beside the Rune app's (`dev/parity`) | Curves are not compared pixel by pixel. Before patch 0012 the last line of a wrapped text was missing in 39 of the scenes |
+| MAC-11 | Dark and light, less motion and less transparency as the system asks, changing while it runs | `app/src/design/look.rs` | `zlo.host.facts`, `State.follow_system` | TESTED | `stand_tests.blood` | pictures of both | The switch while a window is open not seen |
+| MAC-12 | Text weight; every line where the Rune app has it | Rune's `raster/macos/smoothing.rs` | patch 0010, `ink_weight`; patch 0012 (lines as far apart as the font says, not its leading twice); patch 0017 (the baseline by the family's own height, in whole pixels); patch 0022 (icons without the weight of text) | PARITY_VERIFIED |  | Ink of the same words against the Rune app's picture: within 0.3 % dark on light, 1.4 to 4 % light on dark; widths within a pixel. Of 160 lines of text on ten pages 138 stand on the very pixel rows of the Rune app's, the rest a pixel or two off; an icon is the same to the pixel. See "Beside the Rune app" | Curves are not compared pixel by pixel. Before patch 0012 the last line of a wrapped text was missing in 39 of the scenes |
 | MAC-13 | https | `reqwest` with rustls | `tls/tls_shim.c`, Network.framework | TESTED | `dev/tls-check` (16 cases), `--stress` under the address and thread checkers | | See below |
 | MAC-14 | Computers' tokens in the login Keychain | `client/src/keychain.rs` | `client/keychain.blood`, `keychain_mac.c`, service "ZLO Blood" | TESTED | `dev/keychain-check` with a throwaway item | | An ad-hoc signed build is a stranger to the items of the build before it: macOS asks once per item |
 | MAC-15 | Settings folder, words, opening links and files | `client/src/os_words.rs`, `app/src/system.rs` | `prefs.blood`, `os_words.blood`, `open` in `app/engine/system.blood` and `app/mission/made.blood` | TESTED | `client` tests; `dev/first-day` with a stand-in for `open`: the right address, and the notice when nothing opens it |  | Nothing real was opened: it would come up on the person's screen. "Show in Finder" is in Classic's side panes only |
@@ -32,8 +32,30 @@ real window code in a window that is never shown.
 | MAC-21 | Input methods, dictation, VoiceOver | Rune | Blood's own (`shell_mac.m`, `a11y_mac.m`) | IMPLEMENTED | Host check: an input method's unfinished word is heard and the chosen one typed; `flow_tests` for what is composed in a field |  | Where the list of candidates stands, dead keys on a real keyboard, macOS's own dictation and VoiceOver need a person |
 | MAC-22 | SnapShots, starting the engine, native previews | `snapshot/`, `native_view/`, `service.rs` | `app/mac/snaps.blood`, `host/snap_mac.m`; `app/engine/` (ENG-01 to ENG-12) | TESTED | `snaps_tests`, host check, `dev/engine-check` | `snapshot-staged`: the chip as in Rune's `snapshot-chip`; `settings-snapshots` | No SnapShot of another app's window was taken: it needs Screen Recording. Native previews stand in Classic's side pane only |
 | MAC-26 | Open at login | `app/src/login_item.rs` | `app/general/startup.blood`, a LaunchAgent named `com.numoh.desktop.blood` | IMPLEMENTED | `startup_tests.blood` |  | A name of its own, so the installed ZLO's login item is never touched. Never switched on: the file would lie in the person's LaunchAgents |
-| MAC-27 | Frosted menus | `prefs.frosted_menus`, Rune's backdrop blur | `Style.frost` of Blood's Mac host | TESTED | | `appearance-select-open`, command menu, live | The Rune app's pictures are drawn without it, so there is nothing to compare with |
+| MAC-27 | Glass: panes over the garden, menus, a picture over the blurred window | `mission/optics.rs`, `design/look.rs`, Rune's backdrop blur | patch 0021, `Palette.clear`; solid where "Frosted menus" is off or the Mac asks for less transparency | PARITY_VERIFIED | Blood's `frost_tests` and `gpu_abi_tests` on this Mac; `stand_tests` | `mission-sheet-decision`, `mission-drawer`, `mission-keys`, `mission-look`: the pane's ground within 1 of 255 of the Rune app's, its rim within 6 on the sides | The rim's top edge is lighter than the Rune app's (88 for 63). One soft shadow under a pane where the Rune app has two |
+| MAC-29 | Soft ends of lists; soft shadows under the garden's names; words that shrink with a pressed button | Rune's scroll fade, `text_shadow`, press scale | patches 0019, 0020 and 0018 | TESTED | Blood's `ends_tests` and `text_shadow_tests` on this Mac | `mission-ledger-all`, `mission-sheet-picture`, `mission-talk`; names in every `mission-*` | A press was not felt with a hand |
 | MAC-28 | Files dropped on the window; a pinch | `chat/view.rs` (`on_drop_files`, `on_drop_hover`), `mission/stage.rs` (`on_magnify`) | `host/hands_mac.m`, `app/mac/hands.blood` | TESTED | `hands_tests`; host check with a made-up drag and a made-up pinch | `dev/first-day`: a dropped file in the draft, the camera at the planet after a pinch | Finder's own drag and real fingers were not tried. Files go to the conversation in front, wherever in the window they are let go; Rune takes them over the conversation only |
+
+## Beside the Rune app
+
+Every scene but one draws (`snapshot-chip` puts the chip on the Voice page; the same chip is in `snapshot-staged`): 284 pictures at two
+pixels a point against the Rune app `7c5f9287b` (`--at 3`, nobody's preferences). The mean difference is 0.048, on Linux it was
+0.047; over Mission Control alone 0.026 and 0.027. All were looked at in pairs. What stays visibly different is what
+[visual-parity.md](../visual-parity.md) lists: scenes the Rune app draws over Classic, made-up names and dates.
+
+What is left of real differences is small and comes from code both systems share: corners a little tighter than the Rune app's,
+plates on glass mixed for its mean colour (a few steps of 255), things at a fraction of their strength a little brighter (the
+window blends in linear light), the marks of profiles lit from above instead of from the side, a table two points lower under its
+heading, the five glyphs of the left column a point further apart.
+
+Hairlines of buttons, segments, fields, selects, tables, blocks of code, dialogs and notices are one pixel on a Retina screen, as in
+the Rune app. The garden stands on the same pixels; the four points it was short of at the foot came from comparing with the Rune
+app's very first frame, and are gone. The paper of Lamplight has the Rune app's mean and spread at two pixels a point (28.5 and
+5.28 for 28.4 and 5.28).
+
+A window on macOS hears of each next frame from the screen; one without a screen hears of none. Until this day a menu opened in a
+driven run stood still while fading in. `--snap` and `--drive` now draw for as long as something moves. That the screen gives those
+frames to a real window was seen for the garden, not yet for a menu.
 
 ## The garden
 
@@ -42,7 +64,7 @@ with naga 30, the translator the Rune app uses at run time. Metal compiles it in
 keeps the result for later launches. Until it is there the floor is bare, as on Linux.
 
 On this Mac (measured off-screen, 600 paintings each): 4.1 ms of GPU time a painting at 2880 x 1800, 7.5 ms at
-3840 x 2400; the rest of the frame 2 ms and 3.5 ms; under 0.1 ms on the processor to hand it over. So a 60 Hz
+3840 x 2400; the rest of the frame 2 ms and 3.5 ms (glass: [performance.md](../performance.md)); under 0.1 ms on the processor to hand it over. So a 60 Hz
 picture has room to spare at both sizes, a 120 Hz one at the first only. At rest nothing is painted.
 
 macOS needed no counterpart of `patches/0004-ui-linux-watch-fd.patch`: Blood's host there already waits on

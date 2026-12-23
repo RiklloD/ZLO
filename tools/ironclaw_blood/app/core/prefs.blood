@@ -21,8 +21,9 @@ pub enum Wallpaper {
 pub enum FollowUps { Steer, Queue }
 
 pub const VERSION: u32 = 6
-/// How solid a frosted surface is in a window the desktop shows through.
+/// How solid a frosted surface is in a window the desktop shows through, and how far what is under it blurs.
 priv const GLASS: f32 = 0.9
+priv const GLASS_BLUR: f32 = 16.0
 
 @derive(std.Json)
 pub struct Prefs {
@@ -117,13 +118,13 @@ pub fn Prefs.palette(p: Prefs, system_dark: bool) -> zlo.kit.Palette {
 
 pub fn Prefs.dark(p: Prefs, system_dark: bool) -> bool { if p.scheme == "light" { false } else if p.scheme == "system" { system_dark } else { true } }
 
-/// `clear`: the window can let the desktop through.
-pub fn Prefs.look(p: Prefs, system_dark: bool, system_reduced: bool, clear: bool = true) -> zlo.kit.Look {
+/// `clear`: the window can let the desktop through. `solid`: the system asks for less transparency.
+pub fn Prefs.look(p: Prefs, system_dark: bool, system_reduced: bool, clear: bool = true, solid: bool = false) -> zlo.kit.Look {
     let tune = zlo.tune.tune_of(p.tuning)
     let glass = p.translucent && clear
     let frost: f32 = if glass { GLASS } else if p.frosted_menus { tune.frost_fill } else { 0.0 }
     zlo.kit.Look {
-        p: zlo.kit.Palette { frost, frost_blur: tune.frost_blur, glass, ..p.palette(system_dark) }
+        p: zlo.kit.Palette { frost, frost_blur: if glass { GLASS_BLUR } else { tune.frost_blur }, clear: p.frosted_menus && !solid, glass, ..p.palette(system_dark) }
         scale: if p.ui_font_size > 0.0 { p.ui_font_size / 16.0 } else { 1.0 }
         reduced: if p.reduce_motion == "on" { true } else if p.reduce_motion == "off" { false } else { system_reduced }
         tune

@@ -276,6 +276,7 @@ uint64_t zlo_window_facts(uint64_t host) {
     uint64_t facts = FACT_LOOK;
     if ([look isEqualToString:NSAppearanceNameDarkAqua]) facts |= FACT_DARK;
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) facts |= FACT_REDUCED;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) facts |= FACT_SOLID;
     NSWindow *win = host ? window_of(host) : nil;
     if (win.styleMask & NSWindowStyleMaskFullScreen) facts |= FACT_FULL_SCREEN;
     else if (win.isZoomed) facts |= FACT_MAXIMISED;

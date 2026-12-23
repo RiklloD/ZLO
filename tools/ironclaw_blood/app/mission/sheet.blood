@@ -27,9 +27,6 @@ pub struct Part {
     pub open: Option<Sheet> = .None
     /// The field to answer or go on in.
     pub reply: zlo.kit.Editor = zlo.kit.Editor.of("")
-    /// The brief runs on over and under what is in view.
-    over: bool = false
-    under: bool = false
 }
 
 pub enum Msg {
@@ -354,28 +351,6 @@ pub fn tell(mut s: zlo.State, words: str) {
     if !kept.is_empty() && zlo.compose.draft_of(s, id).is_empty() { zlo.compose.set_draft(mut s, id, kept) }
 }
 
-/// After a layout: whether the brief runs on past its edges. True to draw them again.
-pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    // On Linux the words themselves thin out (`zlo.kit.soft`), so a frosted pane keeps its glass there.
-    if !std.os.macos() { return false }
-    let now = (false, false)
-    if s.mission.sheet.open is .Some(_) && zlo.kit.find_described(scene, BRIEF) is .Some(at) {
-        let list = at.child("mc-sheet-scroll")
-        for r in scene.routing.displayed.scrolls {
-            if r.key == list.bits { let y = scene.scroll_of(list); now = (y > 1.0, y < r.most - 1.0) }
-        }
-    }
-    let changed = now != (s.mission.sheet.over, s.mission.sheet.under)
-    s.mission.sheet.over = now.0
-    s.mission.sheet.under = now.1
-    changed
-}
-
-/// What the brief is found by on screen.
-priv const BRIEF: str = "mission:brief"
-/// How far its edges are soft, where words run on.
-priv const FADE: f32 = 28.0
-
 /// What the field is found by on screen, to give it the keys.
 pub const FIELD: str = "mission:reply"
 
@@ -522,22 +497,8 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
         } else {
             let room = tall - head_h - foot_h
             v.stack("mc-sheet-read", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
-                zlo.kit.named(mut v, BRIEF)
                 v.scroll("mc-sheet-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
                     brief(s, mut v, x, f, col, on)
-                }
-                // The shades leave the pane's rim, a point wide, as it is.
-                if s.mission.sheet.over {
-                    v.col("over", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
-                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-                    }
-                    v.decorative()
-                }
-                if s.mission.sheet.under {
-                    v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
-                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-                    }
-                    v.decorative()
                 }
             }
         }

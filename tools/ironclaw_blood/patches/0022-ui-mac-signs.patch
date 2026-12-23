@@ -1,0 +1,110 @@
+ui: macOS draws signs as their outlines say
+
+0010 draws text as strong as macOS does everywhere, a little stronger than its outlines. That is right for words and
+wrong for an icon font: its lines came out up to half a pixel thicker than drawn, and than on Linux. A font without
+letters is taken as a font of signs and drawn without the growth.
+
+Cost: one more look into each cached font, when it is made; nothing while drawing.
+Limit: an icon inside a font that has letters too is drawn as text.
+
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index ee04382..1851684 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -209,8 +209,9 @@ @implementation UiMetalAsyncState
+     CTFontRef font;
+     // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
+     uint64_t last_use;
+-    // The family's own ascent and descent in points (own_metrics).
++    // The family's own ascent and descent in points (own_metrics), and whether it is a font of signs.
+     float    own_up, own_down;
++    bool     signs;
+ } CachedFont;
+ 
+ // Retained CTFontRef -> monotonic 32-bit generation ID table. Retaining the font while resident
+@@ -1030,14 +1031,19 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
+     }
+     float own_up = 0.0f, own_down = 0.0f;
+     own_metrics(base, &own_up, &own_down);
+-    m->fonts[slot] = (CachedFont){ size_milli, face, base, ++m->font_clock, own_up, own_down };
++    // A font without letters holds signs: icons, drawn as their outlines say.
++    UniChar letter = 'n';
++    CGGlyph found = 0;
++    bool signs = !CTFontGetGlyphsForCharacters(base, &letter, &found, 1);
++    m->fonts[slot] = (CachedFont){ size_milli, face, base, ++m->font_clock, own_up, own_down, signs };
+     return base;
+ }
+ 
+ // Returns a +1 retained CTFontRef so concurrent LRU eviction or face rebinding never frees a
+ // borrowed font while a caller is measuring, querying metrics, or shaping a run.
+-static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features, float out_own[2]) {
++static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features, float out_own[2], bool *out_signs) {
+     if (out_own) out_own[0] = out_own[1] = 0.0f;
++    if (out_signs) *out_signs = false;
+     if (out_system_mono) *out_system_mono = false;
+     if (out_has_features) *out_has_features = false;
+     if (!m || size_milli == 0u) return NULL;
+@@ -1049,6 +1055,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
+             if (m->fonts[i].font != font || m->fonts[i].size_milli != size_milli || m->fonts[i].face != face) continue;
+             out_own[0] = m->fonts[i].own_up;
+             out_own[1] = m->fonts[i].own_down;
++            if (out_signs) *out_signs = m->fonts[i].signs;
+             break;
+         }
+     }
+@@ -1059,7 +1066,7 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
+ }
+ 
+ static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
+-    return copy_font_with_meta(m, size_milli, face, NULL, NULL, NULL);
++    return copy_font_with_meta(m, size_milli, face, NULL, NULL, NULL, NULL);
+ }
+ 
+ // Releases every cached multiline frame and drops its text copies.
+@@ -2956,10 +2963,11 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+ 
+ // How a run is drawn off its rest: moved by `shift` pixels, `loose` of its rounding let go, and `k` times as
+ // large from the pixel `from` (TextRun.shift, TextRun.loose and TextRun.scaled); {0} but for k at rest. `soft` is
+-// the blur of a run that is a shadow (TextRun.shade), as atlas_lookup_or_raster takes it.
++// the blur of a run that is a shadow (TextRun.shade), as atlas_lookup_or_raster takes it; a run of `signs` grows no ink.
+ typedef struct {
+     float shift[2], loose, k, from[2];
+     uint32_t soft;
++    bool signs;
+ } RunPose;
+ 
+ static bool emit_glyph_inst(
+@@ -2986,7 +2994,7 @@ static bool emit_glyph_inst(
+     }
+     // A blur hides a quarter pixel.
+     if (pose->soft) subbin = 0;
+-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, ink_weight(rf, m->scale, col), pose->soft);
++    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, pose->signs ? 5u : ink_weight(rf, m->scale, col), pose->soft);
+     if (!e || e->w == 0 || e->h == 0) return true;
+ 
+     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
+@@ -3665,6 +3673,7 @@ static bool shape_runs_to_glyphs(
+     bool cur_has_features = false;
+     bool cur_is_mono = false;
+     bool cur_has_color = false;
++    bool cur_signs = false;
+     float cur_own[2] = { 0.0f, 0.0f }, cur_cap = 0.0f;
+     for (uint32_t i = 0; i < run_count; i++) {
+         const TextRun *tr = &runs[i];
+@@ -3771,7 +3780,7 @@ static bool shape_runs_to_glyphs(
+ 
+         if (!cur_font || tr->size_milli != cur_size || tr->face != cur_face) {
+             if (cur_font) CFRelease(cur_font);
+-            cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono, &cur_has_features, cur_own);
++            cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono, &cur_has_features, cur_own, &cur_signs);
+             if (!cur_font) { cur_size = 0u; cur_font_id = 0u; cur_has_features = false; continue; }
+             cur_size = tr->size_milli;
+             cur_face = tr->face;
+@@ -3784,6 +3793,7 @@ static bool shape_runs_to_glyphs(
+             cur_font_id = font_id_for_ctfont(m, cur_font);
+         }
+         CTFontRef font = cur_font;
++        pose.signs = cur_signs;
+         uint32_t g_start = *out_glyph_count;
+         if (__builtin_expect(m->trace.enabled, 0)) {
+             if (want_overlay) m->trace.cur.ov_runs++; else m->trace.cur.base_runs++;

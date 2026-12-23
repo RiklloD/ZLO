@@ -46,7 +46,7 @@ test "full screen keeps the last windowed frame, and quitting writes it" {
     }
 }
 
-test "dark and light follow the system only where the person said so" {
+test "dark and light follow the system only where the person said so, and glass turns solid where it asks for that" {
     provide { std.sys.Random.Live } {
     let s = state()
     let light = zlo.host.Facts { framed: false, maximised: false, full_screen: false, dark: .Some(false), reduced: false }
@@ -56,5 +56,6 @@ test "dark and light follow the system only where the person said so" {
     s.prefs.reduce_motion = "system"
     assert s.follow_system(zlo.host.Facts { reduced: true, ..light }) && s.l.p.light && s.l.reduced
     assert s.follow_system(zlo.host.Facts { dark: .Some(true), ..light }) && !s.l.p.light && !s.l.reduced
+    assert s.l.p.clear && s.follow_system(zlo.host.Facts { solid: true, ..light }) && !s.l.p.clear && s.l.p.frost > 0.0
     }
 }

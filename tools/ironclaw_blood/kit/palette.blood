@@ -29,6 +29,9 @@ pub struct Palette {
     pub frost: f32 = 0.0
     /// How far what is under one blurs, in points.
     pub frost_blur: f32 = 22.0
+    /// A pane over the garden may let it through as a blur: Frosted menus is on and the system does not ask
+    /// for less transparency.
+    pub clear: bool = false
     /// The desktop shows through the window (Appearance, Translucent window). Only macOS does that.
     pub glass: bool = false
     pub hover: Wash

@@ -33,9 +33,14 @@ if [ ! -d "$root" ]; then
     n=$((n + 1)); project="$root/home/work/$name"; id="00000000-0000-4000-8000-00000000000$n"
     talk="$root/home/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$project")"
     mkdir -p "$project/.git" "$talk"
-    for row in "user 0 Look at $name" "assistant 1 It is a small site."; do
-      read -r kind at text <<<"$row"
-      printf '{"type":"%s","uuid":"%s-%s","sessionId":"%s","cwd":"%s","timestamp":"2026-12-20T09:0%s:00.000Z","entrypoint":"cli","message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$kind" "$kind" "$n" "$id" "$project" "$at" "$kind" "$text"
+    # The first is long enough to scroll.
+    rows=("user Look at $name" "assistant It is a small site.")
+    [ "$name" != site ] || for k in 1 2 3 4 5 6 7 8 9 10 11 12; do rows+=("user What is on page $k?" "assistant Page $k has a heading, a picture and three short paragraphs."); done
+    at=0
+    for row in "${rows[@]}"; do
+      kind=${row%% *}; text=${row#* }
+      printf '{"type":"%s","uuid":"%s-%s","sessionId":"%s","cwd":"%s","timestamp":"2026-12-20T09:%02d:00.000Z","entrypoint":"cli","message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$kind" "$kind" "$n-$at" "$id" "$project" "$at" "$kind" "$text"
+      at=$((at + 1))
     done > "$talk/$id.jsonl"
   done
 fi

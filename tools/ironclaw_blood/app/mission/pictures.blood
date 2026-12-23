@@ -142,8 +142,10 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, thread: str, made: 
     let .Some((id, i, size)) = seen(s, thread, made, w, h) else { return }
     let rim = zlo.mission.optics.wash_hover(s.l.p).on(s.l.p.bg)
     let at = v.scope_id().child(key).child("hit")
+    // The one looked at large is up there, not here too, and so is one on its way back.
+    let away = if s.mission.pictures.open is .Some(x) { x.stands.is_none() && x.files[x.at].path == made[i].path } else if s.mission.pictures.leaving is .Some(x) { x.files[x.at].path == made[i].path } else { false }
     v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l, true), ..ui.Box.fixed(size.w, size.h) }) { mut v =>
-        v.col("frame", ui.Box { style: v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 10.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v => v.image("picture", size, id) }
+        v.col("frame", ui.Box { style: v.style(ui.Style { opacity: if away { 0.0 } else { 1.0 }, border_w: 1.0, border: .Some(rim), radius: 10.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v => v.image("picture", size, id) }
         let clear = ui.Color.clear()
         v.button_box("hit", "Open ${made[i].name}", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 10.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Small { thread: thread.clone(), file: made[i].clone(), at }))
     }
@@ -320,7 +322,7 @@ priv fn press(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph
 /// What lies over the window under the picture, `much` of it.
 priv fn shade(s: zlo.State, much: f32, open: bool) -> ui.Style {
     let light = s.l.p.light
-    let clear = zlo.mission.optics.clear(s.l.p)
+    let clear = s.l.p.clear
     let full: f32 = if clear { if light { 0.55 } else { 0.72 } } else { if light { 0.83 } else { 0.94 } }
     ui.Style { overlay: true, blocks_input: open, bg: .Some(zlo.kit.BLACK.with_alpha(full * much)), frost: if clear { much } else { 0.0 }, backdrop: ui.Backdrop { blur: 14.0 }, clip_children: true }
 }

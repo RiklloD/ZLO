@@ -124,6 +124,7 @@ pub struct State {
     pub l: zlo.kit.Look
     pub system_dark: bool = true
     pub system_reduced: bool = false
+    pub system_solid: bool = false
     /// The battery saver: loops rest while nobody looks.
     pub quiet: zlo.quiet.Quiet = zlo.quiet.Quiet {}
     /// Set in pictures and tests: nothing outside the app is touched.
@@ -224,12 +225,13 @@ pub fn State.forget(mut s: State, name: str) {
     }
 }
 
-/// Takes on the system's dark or light and its wish for less motion. True when either changed.
+/// Takes on the system's dark or light and its wish for less motion or transparency. True when one changed.
 pub fn State.follow_system(mut s: State, f: zlo.host.Facts) -> bool {
     let dark = f.dark ?? s.system_dark
-    if dark == s.system_dark && f.reduced == s.system_reduced { return false }
+    if dark == s.system_dark && f.reduced == s.system_reduced && f.solid == s.system_solid { return false }
     s.system_dark = dark
     s.system_reduced = f.reduced
+    s.system_solid = f.solid
     s.l = s.look_now()
     true
 }
@@ -239,8 +241,8 @@ pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name
 
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
-    let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true)
-    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
+    let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true, s.system_solid)
+    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), hair: zlo.kit.hair_at(s.window.scale), ..l }
 }
 
 /// Changes preferences: the look follows at once and the changed keys are saved.
@@ -353,6 +355,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Window { w, h, scale, active } => {
             let turned = active != s.window.active
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
+            s.l.hair = zlo.kit.hair_at(scale)
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
             if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }

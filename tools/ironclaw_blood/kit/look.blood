@@ -63,7 +63,12 @@ pub struct Look {
     /// Reduce motion: loops rest and springs land.
     pub reduced: bool = false
     pub tune: Tune = Tune {}
+    /// The thinnest line this screen draws at its full strength, in points (`hair_at`).
+    pub hair: f32 = 1.0
 }
+
+/// Half a point, one sharp pixel, on a Retina screen; a point, one pixel too, on others.
+pub fn hair_at(scale: f32) -> f32 { if scale >= 2.0 { 0.5 } else { 1.0 } }
 
 /// A size given at the 16 point base, at the person's scale: whole points once scaled.
 pub fn Look.rem(l: Look, pt: f32) -> f32 {
