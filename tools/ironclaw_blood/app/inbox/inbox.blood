@@ -68,7 +68,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             .Some(words) => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't delete the conversation", detail: words, tone: .Bad })
             .None => {
                 s.inbox.rows.retain { r => r.thread_id != thread_id }
-                if s.chat.thread_id == thread_id { zlo.chat.close(mut s) }
+                zlo.chat.close(mut s, thread_id)
             }
         }
     }

@@ -58,13 +58,15 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
 }
 
 /// Lays out and paints one paragraph, with its links pressable. Answers its height.
-pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, say: |move DocSay| -> M) -> f32 {
+pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, mut r: Reader, say: |move DocSay| -> M) -> f32 {
     let laid = lay(mut v, l, spans, width, line_h)
     let h = laid.height()
+    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid)
     let linked = false
     for s in spans { if s.link > 0 { linked = true } }
     v.stack(key, ui.Box.fixed(width, h)) { mut v =>
-        v.col("ink", ui.Box.fill()) { mut v => laid.paint(mut v, spans, tint(on, l.p.text, 0.08), []) }
+        v.col("ink", ui.Box.fill()) { mut v => laid.paint(mut v, spans, tint(on, l.p.text, 0.08), tints) }
+        read_as(mut v, spans)
         if linked {
             for i in 0..laid.frags.len() {
                 let f = laid.frags[i]
@@ -129,14 +131,16 @@ pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
 }
 
 /// A framed block of code that copies itself.
-pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str, width: f32, say: |move DocSay| -> M) {
+pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str, width: f32, mut r: Reader, say: |move DocSay| -> M) {
     let p = l.p
     let fill = p.layer(1)
     let spans = l.code_spans(code, lang, 13.0)
     let laid = lay(mut v, l, spans, width - 26.0, 20.0)
+    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid, 13.0, 13.0)
     let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(tint(p.bg, p.text, 0.08)), radius: 6.0, corners: .Squircle })
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: laid.height() + 26.0 } }) { mut v =>
-        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, [], 13.0, 13.0) }
+        v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints, 13.0, 13.0) }
+        read_as(mut v, spans)
         v.row("tools", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
             let quiet = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
             v.col("quiet", ui.Box { style: quiet, w: .Hug }) { mut v =>
@@ -168,7 +172,7 @@ priv fn natural<M>(mut v: ui.View<M>, l: Look, runs: [Inline], pt: f32, strong: 
     laid.w
 }
 
-priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: [Vec<Vec<Inline>>], links: [str], k: DocLook, width: f32, say: |move DocSay| -> M) {
+priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: [Vec<Vec<Inline>>], links: [str], k: DocLook, width: f32, mut r: Reader, say: |move DocSay| -> M) {
     let p = l.p
     let pt = l.rem(k.pt)
     let line_h = l.rem(k.line_h)
@@ -191,7 +195,7 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
                     let room = std.num.max<f32>(inner - w, 0.0)
                     let left: f32 = match columns[ci].side { .Left => 0.0, .Center => room * 0.5, .Right => room }
                     v.col("c$ci", ui.Box { w: .Fixed { pt: widths[ci] }, h: .Hug, pad: ui.Insets { left: 10.0 + left, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
-                        let _ = rich(mut v, l, "t", spans, links, inner, line_h, k.on, say)
+                        let _ = rich(mut v, l, "t", spans, links, inner, line_h, k.on, mut r, say)
                     }
                 }
             }
@@ -201,6 +205,12 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
 
 /// Draws the whole document in a column `k.width` points wide.
 pub fn document<M>(mut v: ui.View<M>, l: Look, key: str, d: Doc, k: DocLook, say: |move DocSay| -> M) {
+    let none = Reader.off()
+    document_in(mut v, l, key, d, k, mut none, say)
+}
+
+/// `document`, with its text open to `r`: selected, searched, copied.
+pub fn document_in<M>(mut v: ui.View<M>, l: Look, key: str, d: Doc, k: DocLook, mut r: Reader, say: |move DocSay| -> M) {
     let p = l.p
     let line_h = l.rem(k.line_h)
     v.col(key, ui.Box { w: .Fixed { pt: k.width }, h: .Hug }) { mut v =>
@@ -217,7 +227,7 @@ pub fn document<M>(mut v: ui.View<M>, l: Look, key: str, d: Doc, k: DocLook, say
                     gap_w(mut v, "qg$q", 12.0)
                 }
                 if b.depth > 0 { marker(mut v, l, "m", b.marker, indent, line_h, k) }
-                block(mut v, l, "k", b, d.links, k, width, say)
+                block(mut v, l, "k", b, d.links, k, width, mut r, say)
             }
         }
     }
@@ -230,8 +240,8 @@ priv fn marker<M>(mut v: ui.View<M>, l: Look, key: str, m: Marker, w: f32, line_
             .None => {}
             .Bullet => {
                 let st = v.style(ui.Style { bg: .Some(p.muted), corners: .Circle })
-                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 } })
-                gap_w(mut v, "in", 4.0)
+                v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 3.6 }, h: .Fixed { pt: 3.6 } })
+                gap_w(mut v, "in", 6.2)
             }
             .Number { n } => line(mut v, l, "n", "$n.", Type { pt: k.pt, ink: p.muted })
             .Task { done } => {
@@ -246,22 +256,22 @@ priv fn marker<M>(mut v: ui.View<M>, l: Look, key: str, m: Marker, w: f32, line_
     }
 }
 
-priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str], k: DocLook, width: f32, say: |move DocSay| -> M) {
+priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str], k: DocLook, width: f32, mut r: Reader, say: |move DocSay| -> M) {
     let p = l.p
     match b.kind {
         .Text { runs } => {
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(k.pt), k.ink), links, width, l.rem(k.line_h), k.on, say)
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(k.pt), k.ink), links, width, l.rem(k.line_h), k.on, mut r, say)
         }
         .Heading { level, runs } => {
             let (pt, lh): (f32, f32) = if level <= 1 { (17.0, 24.0) } else if level == 2 { (15.0, 24.0) } else { (13.0, 20.0) }
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(pt), p.text, true), links, width, l.rem(lh), k.on, say)
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(pt), p.text, true), links, width, l.rem(lh), k.on, mut r, say)
         }
-        .Code { lang, text } => code_block(mut v, l, key, text, lang, width, say)
-        .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, say)
+        .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say)
+        .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, mut r, say)
         .Image { src, alt } => {
             // Pictures are fetched by the app; here one is a link to itself.
             let words = if alt.is_empty() { src.clone() } else { alt.clone() }
-            let _ = rich(mut v, l, key, [Span { text: words, pt: l.rem(k.pt), ink: p.info(), deco: .Underline, link: 1 }], [src.clone()], width, l.rem(k.line_h), k.on, say)
+            let _ = rich(mut v, l, key, [Span { text: words, pt: l.rem(k.pt), ink: p.info(), deco: .Underline, link: 1 }], [src.clone()], width, l.rem(k.line_h), k.on, mut r, say)
         }
         .Rule => hairline(mut v, key, p.border.on(k.on))
     }

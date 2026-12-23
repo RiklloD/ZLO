@@ -6,6 +6,7 @@ namespace zlo.pop
 /// hand it back to that area.
 @derive(Eq, Show)
 pub enum What {
+    Chat(zlo.chat.Menu)
     Compose(zlo.compose.Menu)
     General(zlo.general.Menu)
     Usage(zlo.usage.Menu)
@@ -43,6 +44,8 @@ pub struct Pop {
     pub w: f32 = 220.0
     /// For a popover drawn by `body`: how tall it may want to be.
     pub h: f32 = 0.0
+    /// It hangs from a composer: the card's colours, exactly `h` tall.
+    pub own: bool = false
 }
 
 /// A question that must be answered before something happens that cannot be undone.
@@ -102,6 +105,7 @@ pub fn tell(mut s: zlo.State, move t: Toast) {
 /// The lines of a menu, or nothing for a popover that draws itself.
 fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
+        .Chat(m) => zlo.chat.items(s, m)
         .Compose(m) => zlo.compose.items(s, m)
         .General(m) => zlo.general.items(s, m)
         .Usage(m) => zlo.usage.items(s, m)
@@ -127,6 +131,7 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
 
 fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
+        .Chat(m) => zlo.chat.picked(mut s, m, ix)
         .Compose(m) => zlo.compose.picked(mut s, m, ix)
         .General(m) => zlo.general.picked(mut s, m, ix)
         .Usage(m) => zlo.usage.picked(mut s, m, ix)
@@ -153,6 +158,7 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
 /// Draws a popover that is more than a menu.
 fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
+        .Chat(_) => {}
         .Compose(m) => zlo.compose.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
         .Usage(m) => zlo.usage.body(s, mut v, m)
@@ -215,6 +221,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.compose.over(s, mut v)
     if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
     if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
     if !s.over.toasts.is_empty() { toasts(s, mut v) }
@@ -225,6 +232,11 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let menu = !lines.is_empty()
     let want = if menu { zlo.kit.menu_height(lines) } else { p.h }
     let spot = zlo.kit.beside(p.at, p.side, p.at_end, 4.0, p.w, want, v.vp())
+    if p.own {
+        let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.card), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
+        zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
+        return
+    }
     zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
         if menu {
             v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))
