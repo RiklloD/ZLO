@@ -103,16 +103,16 @@ if [ -n "$fresh" ]; then
 fi
 # as NAME CMD...: the engine's program on NAME's data, with that computer's tailscale
 as() { local h=$mine; [ "$1" = studio ] && h=$ref/home12; local me=$1; shift
-  env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN -u IRONCLAW_REBORN_HOME ZLO_HOME="$h" HOME="$h/home" XDG_CONFIG_HOME="$h/home/.config" \
+  ${run:-} env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN -u IRONCLAW_REBORN_HOME ZLO_HOME="$h" HOME="$h/home" XDG_CONFIG_HOME="$h/home/.config" \
     XDG_DATA_HOME="$h/home/.local/share" TS_ME="$me" SSL_CERT_FILE="$w/cert" PATH="$w/bin:/usr/bin:/bin" "$engine" "$@"; }
 for n in 11 12; do cp "$ref/home$n/config.toml" "$w/config$n.toml"; done
-end() { kill ${studio:-} ${front:-} ${model:-} 2>/dev/null || true; for n in 11 12; do cp "$w/config$n.toml" "$ref/home$n/config.toml"; done; }
+end() { kill ${studio:-} ${front:-} ${model:-} 2>/dev/null || true; wait; for n in 11 12; do cp "$w/config$n.toml" "$ref/home$n/config.toml"; done; }
 trap end EXIT
 # Both engines are on one computer here: each needs a door for the tailnet of its own.
 for at in "$mine 3011" "$ref/home12 3012"; do grep -q '^\[remote\]' "${at% *}/config.toml" || printf '\n[remote]\nenabled = false\nidentity_port = %s\n' "${at##* }" >>"${at% *}/config.toml"; done
 as studio remote enable --json >"$w/studio/said" || { cat "$w/studio/said"; exit 1; }
 [ -z "$both" ] || as fedora remote enable --json >"$w/fedora/said"
-(cd "$ref/home12/workspace" && as studio serve --host 127.0.0.1 --port 33112 --create-token-if-missing >"$w/studio/log" 2>&1) & studio=$!
+(cd "$ref/home12/workspace" && run=exec && as studio serve --host 127.0.0.1 --port 33112 --create-token-if-missing >"$w/studio/log" 2>&1) & studio=$!
 for _ in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:33112/.well-known/ironclaw/environment && break; sleep .2; done
 [ -n "$fresh" ] || printf '{"completed_at":"2026-12-23T00:00:00Z"}' >"$w/config/ZLO/onboarding.json"
 cp "$ref/config11/ZLO/prefs.json" "$w/config/ZLO/" 2>/dev/null || true
