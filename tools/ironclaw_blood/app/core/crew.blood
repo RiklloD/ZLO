@@ -47,7 +47,7 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
 /// `done` hears the lane of every job that ended.
 pub fn worker(orders: std.sync.Channel<Order>, lanes: Vec<std.sync.Channel<zlo.Msg>>, done: std.sync.Channel<u64>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     loop {
-        let order = orders.recv() catch { _ => return }
+        let order = orders.recv() catch { std.sync.ChannelClosed => return }
         let Order { task, client, cancel, lane } = move order
         defer std.tasks.CancelSource.close(move cancel)
         run(move task.job, client, lanes[lane], wake, cancel.token())
