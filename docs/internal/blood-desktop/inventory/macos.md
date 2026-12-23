@@ -24,10 +24,25 @@ real window code in a window that is never shown.
 | MAC-16 | The @ menu's file listing cannot be led out of its folder | `client/src/file_index.rs` | `/.vol/<device>/<inode>` in `file_index.blood` | TESTED | `file_index_tests.blood` | | Volumes without it fall back to comparing paths |
 | MAC-17 | App bundle | `bundle.sh` | `bundle-macos.sh`: "ZLO Blood.app", `com.numoh.desktop.blood`, icon, fonts, ad hoc | TESTED | Built, sealed, run headless from another folder | | Not notarised; `--install` not run |
 | MAC-18 | Dock icon | `bundle.sh` | the bundle's; outside one `assets/icon.png` | IMPLEMENTED | | | Not seen in the Dock |
-| MAC-19 | The garden's shader in Metal | `app/src/mission/orrery/orrery.wgsl` | | BLOCKED | | | Waits for `patches/0003-ui-shader-element.patch` |
+| MAC-19 | The garden's shader in Metal | `app/src/mission/orrery/orrery.wgsl` | `patches/0011-ui-mac-shader-element.patch`, `assets/shaders/orrery.metal` made by `dev/metal-shader` | PARITY_VERIFIED | `dev/metal-shader --check` in `check.sh`; Metal's API and shader validation say nothing | Five `mission-*` scenes at 2880 x 1800 beside the Rune app's: where only the shader paints, the same picture to the pixel or within 1 of 255 | See below: what it costs in a visible window is not measured yet |
+| MAC-23 | The garden rests while nobody can see the window | Rune's `occlusion` | `blood_ui_window_shown`, `host_mac.m` hears `NSWindowDidChangeOcclusionState` | TESTED | `dev/garden-cost` with the screen asleep: no painting, no processor time | | |
+| MAC-24 | Motion nobody steers is drawn 60 times a second on a 120 Hz screen | `ambient_fps(60)` in `app/src/main.rs` | `PACE_MS` in `app/mission/stage.blood` | IMPLEMENTED | | | For the garden, the one large picture; the small loops follow the screen. Not seen on the screen yet |
 | MAC-20 | Translucent window | `app/src/backdrop.rs` | | UNEXPLORED | | | The preference is kept, the window stays solid |
 | MAC-21 | Input methods, dictation, VoiceOver | Rune | Blood's own (`shell_mac.m`, `a11y_mac.m`) | UNEXPLORED | | | Not tried: they need the person's keyboard |
 | MAC-22 | Voice, SnapShots, native previews, starting the engine | `voice/`, `snapshot/`, `native_view/`, `service.rs` | | UNEXPLORED | | | Not part of this area |
+
+## The garden
+
+`orrery.wgsl` is the Rune app's file and stays the only text a person edits. `dev/metal-shader` turns it into Metal
+with naga 30, the translator the Rune app uses at run time. Metal compiles it in about 0.35 s the first time and
+keeps the result for later launches. Until it is there the floor is bare, as on Linux.
+
+On this Mac (measured off-screen, 600 paintings each): 4.1 ms of GPU time a painting at 2880 x 1800, 7.5 ms at
+3840 x 2400; the rest of the frame 2 ms and 3.5 ms; under 0.1 ms on the processor to hand it over. So a 60 Hz
+picture has room to spare at both sizes, a 120 Hz one at the first only. At rest nothing is painted.
+
+macOS needed no counterpart of `patches/0004-ui-linux-watch-fd.patch`: Blood's host there already waits on
+descriptors.
 
 ## https
 

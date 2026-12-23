@@ -222,6 +222,11 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A service cannot be provided inside an ordinary function, only at a root (`main`, a test) or carried in `needs`.
 - `if x is .Some(mut y)` does not exist; a field's default must be a constant (`const A: bool = if std.os.macos() ..` is).
 - Blood keeps packages under `XDG_CACHE_HOME` and objects under `BLOOD_CACHE_DIR`; set both to move its cache.
+- `assets/shaders/orrery.metal` is made from `orrery.wgsl` and `prelude.wgsl`: after changing either run
+  `dev/metal-shader` (needs naga 30); `check.sh` says when it was forgotten.
+- A wash on the garden must let the sand through (`Wash.through`); `Wash.on` is for ground of one colour.
+- An off-screen window on macOS reports no focus and no events: the loop counts it as the one in front, and asks for
+  its first turn itself (`r.wake_now()`), or it waits two seconds.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with

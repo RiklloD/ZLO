@@ -44,9 +44,11 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         // The wait for the engine and the timers count from now. The runner's own clock stands at
         // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
+        // The first turn is due at once, whether or not the system has anything to say yet.
+        r.wake_now()
         if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
-            { s, mut sh => declare(s, mut sh, wake) },
+            { s, mut sh => declare(s, mut sh, wake, shown) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
             { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
@@ -89,7 +91,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                     other => perform(mut r, mut s, move other)
                 }
             } }
-            if s.window.ask { s.window.ask = false; measure(mut r, mut s) }
+            if s.window.ask { s.window.ask = false; if shown { measure(mut r, mut s) } }
             rest(mut r, mut s)
             settle(mut r, mut s)
             garden(mut r, mut s)
@@ -198,14 +200,15 @@ fn step(mut s: zlo.State, move msg: zlo.Msg, mut c: ui.Cmds<zlo.Msg>) {
 /// A picture to take once the window has settled, or when the steps of a `driven` app are through.
 pub struct Shot { pub path: str, pub turns: u64 = 30, pub retina: bool = false, pub driven: bool = false, pub steps: Vec<zlo.drive.Step> = [] }
 
-fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake) {
+/// A window that is not `shown`, a picture, counts as the one in front.
+fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake, shown: bool) {
     sh.window_with(0, "ZLO", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size.new(s.window.w, s.window.h), initial_origin: s.window.at, min: .Some(ui.app.Size.new(720.0, 480.0)) }
         theme: if s.l.p.light { .Light } else { .Dark }
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused || !shown } }
     sh.fd(wake.rx, .Wake)
     for t in s.timers { sh.at(t.name, t.at_ns, .Due { name: t.name.clone() }) }
     let still = s.resting

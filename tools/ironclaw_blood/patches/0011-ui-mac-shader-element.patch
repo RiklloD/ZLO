@@ -1,0 +1,305 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index e26dc28..bf84958 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -33,6 +33,7 @@
+ #include <string.h>
+ #include <dispatch/dispatch.h>
+ #include "ui_abi.h"
++#include "../ui_shader.h"
+ #include "../ui_clips.h"
+ 
+ // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
+@@ -392,6 +393,24 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
+ 
+ static atomic_uint_fast64_t g_trace_win_seq = 0;
+ 
++// One of the app's own fragment shaders (ui_shader.h). Metal compiles it beside the window's own
++// work; the object outlives the window for as long as that takes.
++@interface UiAppShader : NSObject {
++@public
++    atomic_uint state;
++    // With BLOOD_UI_METAL_TRACE: what the paintings since the last line took on the GPU.
++    bool        traced;
++    uint32_t    painted;
++    double      gpu_s, most_s;
++}
++@property(atomic, strong) id<MTLRenderPipelineState> pso;
++// Pictures of numbers no frame on the GPU reads, to be written again. Guarded by the object.
++@property(nonatomic, strong) NSMutableArray<id<MTLTexture>> *idle;
++@end
++
++@implementation UiAppShader
++@end
++
+ struct UiMetal {
+     id<MTLDevice>              device;
+     id<MTLCommandQueue>        queue;
+@@ -454,6 +473,7 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
+     // externals[slot - 1], retained the same way; ext_premul says its texels are premultiplied.
+     id<MTLTexture>             externals[UI_MAX_EXTERNAL];
+     bool                       ext_premul[UI_MAX_EXTERNAL];
++    UiAppShader               *app_shaders[UI_MAX_SHADERS];
+     uint32_t                   ring_ix;
+     uint32_t                   encode_ri;
+     bool                       encode_pending;
+@@ -1819,6 +1839,142 @@ void ui_metal_release_image(UiMetal *m, uint32_t image) {
+     m->image_active[slot] = 0u;
+ }
+ 
++// ---- shader images (ui_shader.h) ----
++
++static const char app_shader_vs[] =
++    "#include <metal_stdlib>\n"
++    "struct UiShaderOut { float4 pos [[position]]; float2 uv [[user(loc0), center_perspective]]; };\n"
++    "vertex UiShaderOut ui_shader_vs(uint i [[vertex_id]]) {\n"
++    "    float2 p = float2(float((i << 1u) & 2u), float(i & 2u));\n"
++    "    return UiShaderOut{ float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0), p };\n"
++    "}\n";
++
++static void app_shader_done(UiAppShader *a, id<MTLRenderPipelineState> pso, NSError *err) {
++    if (!pso) fprintf(stderr, "ui metal: shader refused: %s\n", err.localizedDescription.UTF8String ?: "no reason given");
++    a.pso = pso;
++    atomic_store_explicit(&a->state, pso ? UI_SHADER_READY : UI_SHADER_REFUSED, memory_order_release);
++}
++
++static MTLRenderPipelineDescriptor *app_shader_pipeline(id<MTLLibrary> vs, id<MTLLibrary> fs) {
++    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
++    pd.vertexFunction = [vs newFunctionWithName:@"ui_shader_vs"];
++    pd.fragmentFunction = [fs newFunctionWithName:@"fs_main"];
++    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm_sRGB;
++    return pd.vertexFunction && pd.fragmentFunction ? pd : nil;
++}
++
++bool ui_metal_shader_compile(UiMetal *m, uint32_t slot, const uint8_t *src, uint64_t len) {
++    if (!m || !m->device || slot >= UI_MAX_SHADERS || !src || len == 0 || len > (1u << 20)) return false;
++    if (m->app_shaders[slot]) return true;
++    NSString *text = [[NSString alloc] initWithBytes:src length:(NSUInteger)len encoding:NSUTF8StringEncoding];
++    if (!text) return false;
++    UiAppShader *a = [UiAppShader new];
++    a.idle = [NSMutableArray new];
++    a->traced = m->trace.enabled;
++    atomic_init(&a->state, UI_SHADER_COMPILING);
++    m->app_shaders[slot] = a;
++    id<MTLDevice> dev = m->device;
++    NSError *err = nil;
++    // A few lines, compiled in a moment. The app's own may take a good part of a second.
++    id<MTLLibrary> vs = [dev newLibraryWithSource:@(app_shader_vs) options:nil error:&err];
++    if (!vs) { app_shader_done(a, nil, err); return true; }
++    if (m->headless) {
++        // A picture made off-screen waits for its shader; a window goes on without it.
++        id<MTLLibrary> fs = [dev newLibraryWithSource:text options:nil error:&err];
++        MTLRenderPipelineDescriptor *pd = fs ? app_shader_pipeline(vs, fs) : nil;
++        app_shader_done(a, pd ? [dev newRenderPipelineStateWithDescriptor:pd error:&err] : nil, err);
++        return true;
++    }
++    [dev newLibraryWithSource:text options:nil completionHandler:^(id<MTLLibrary> fs, NSError *why) {
++        MTLRenderPipelineDescriptor *pd = fs ? app_shader_pipeline(vs, fs) : nil;
++        if (!pd) { app_shader_done(a, nil, why); return; }
++        [dev newRenderPipelineStateWithDescriptor:pd completionHandler:^(id<MTLRenderPipelineState> pso, NSError *no) { app_shader_done(a, pso, no); }];
++    }];
++    return true;
++}
++
++uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot) {
++    if (!m || slot >= UI_MAX_SHADERS || !m->app_shaders[slot]) return UI_SHADER_NONE;
++    return atomic_load_explicit(&m->app_shaders[slot]->state, memory_order_acquire);
++}
++
++// The picture of numbers for one painting: one the GPU is done with, or a new one.
++static id<MTLTexture> app_shader_data(UiMetal *m, UiAppShader *a, const uint8_t *rgba, uint32_t w, uint32_t h) {
++    id<MTLTexture> tex = nil;
++    @synchronized(a) {
++        tex = a.idle.lastObject;
++        if (tex) [a.idle removeLastObject];
++    }
++    if (!tex || tex.width != w || tex.height != h) {
++        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
++        td.usage = MTLTextureUsageShaderRead;
++        td.storageMode = cpu_tex_storage_mode(m->device);
++        tex = [m->device newTextureWithDescriptor:td];
++    }
++    [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w * 4u];
++    return tex;
++}
++
++uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++    enum { MOST = 8192 };
++    if (ui_metal_shader_state(m, slot) != UI_SHADER_READY || !m->queue) return 0;
++    if (w == 0 || h == 0 || w > MOST || h > MOST || image > MAX_IMAGES) return 0;
++    if (!block || block_n == 0 || block_n % 4u != 0 || block_n * sizeof(float) > UI_SHADER_BLOCK_MAX) return 0;
++    if (!data || data_w == 0 || data_h == 0 || data_w > MOST || data_h > MOST) return 0;
++    if ((uint64_t)data_w * data_h * 4u > data_len) return 0;
++    uint32_t at = image ? image - 1u : 0u;
++    if (image == 0) while (at < MAX_IMAGES && m->images[at]) at++;
++    if (at == MAX_IMAGES) return 0;
++    UiAppShader *a = m->app_shaders[slot];
++    // The same texture as long as its size stays: Metal orders this pass after the frames that
++    // still read it and before the one that shows it, all of them on one queue. One that was
++    // uploaded cannot be painted into and is replaced.
++    id<MTLTexture> target = m->images[at];
++    if (!target || target.width != w || target.height != h || !(target.usage & MTLTextureUsageRenderTarget)) {
++        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
++        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++        td.storageMode = MTLStorageModePrivate;
++        target = [m->device newTextureWithDescriptor:td];
++    }
++    id<MTLTexture> numbers = target ? app_shader_data(m, a, data, data_w, data_h) : nil;
++    id<MTLCommandBuffer> cb = numbers ? [m->queue commandBuffer] : nil;
++    if (!cb) return 0;
++    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++    pass.colorAttachments[0].texture = target;
++    // Every pixel is written.
++    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
++    if (!enc) return 0;
++    [enc setRenderPipelineState:a.pso];
++    // Metal wants what the shader declares, which may be more than the app has: the rest is 0.
++    float all[UI_SHADER_BLOCK_MAX / sizeof(float)] = { 0 };
++    memcpy(all, block, (size_t)block_n * sizeof(float));
++    [enc setFragmentBytes:all length:sizeof(all) atIndex:0];
++    [enc setFragmentTexture:numbers atIndex:0];
++    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [enc endEncoding];
++    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
++        double took = done.GPUEndTime - done.GPUStartTime;
++        @synchronized(a) {
++            if (a.idle.count < RING_COUNT) [a.idle addObject:numbers];
++            if (!a->traced) return;
++            a->gpu_s += took;
++            if (took > a->most_s) a->most_s = took;
++            if (++a->painted < 120u) return;
++            fprintf(stderr, "ui metal: shader %u, %u x %u, 120 paintings: gpu %.2f ms each, most %.2f ms\n", slot, w, h, a->gpu_s / 120.0 * 1e3, a->most_s * 1e3);
++            a->painted = 0u;
++            a->gpu_s = a->most_s = 0.0;
++        }
++    }];
++    [cb commit];
++    invalidate_last_frame_for_image(m, at + 1u);
++    m->images[at] = target;
++    return at + 1u;
++}
++
+ // A texture over the IOSurface `surf`, or nil when it is not one 8-bit BGRA or RGBA plane. The
+ // texture retains the surface, so the slot keeps it alive for as long as it is bound.
+ static id<MTLTexture> surface_texture(UiMetal *m, IOSurfaceRef surf, bool linear) {
+@@ -5186,7 +5342,10 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
+         *premul = m->ext_premul[slot - 1] ? 1u : 0u;
+         return m->externals[slot - 1];
+     }
+-    return (img >= 1 && img <= MAX_IMAGES) ? m->images[img - 1] : nil;
++    if (img < 1 || img > MAX_IMAGES) return nil;
++    // What a shader painted is premultiplied, an uploaded picture is not.
++    *premul = m->images[img - 1].usage & MTLTextureUsageRenderTarget ? 1u : 0u;
++    return m->images[img - 1];
+ }
+ 
+ // Draws `count` image instances from `first` in `buf`, one draw per run of instances naming the
+@@ -6774,6 +6933,7 @@ void ui_metal_destroy(UiMetal *m) {
+         m->faces[i].features = NULL;
+     }
+     for (uint32_t i = 0; i < MAX_IMAGES; i++) m->images[i] = nil;
++    for (uint32_t i = 0; i < UI_MAX_SHADERS; i++) m->app_shaders[i] = nil;
+     clear_image_ring(m);
+     // Drop every pointer before the bytes go away, so a late handler or a double destroy can
+     // never dereference this struct's fields through a second, stale owner.
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 64f6a53..24b22f7 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -42,6 +42,7 @@
+ #include "../ui_host_table.h"
+ #include "../ui_shell_core.h"
+ #include "../ui_ime.h"
++#include "../ui_shader.h"
+ #include "../ui_inbox.h"
+ 
+ #define INBOX_CAP 256
+@@ -3608,6 +3609,39 @@ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
+     return 1;
+ }
+ 
++uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *src, uint64_t src_len) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal || slot >= UI_MAX_SHADERS) return 0;
++    @autoreleasepool {
++        return ui_metal_shader_compile(s->metal, (uint32_t)slot, src, src_len);
++    }
++}
++
++uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
++    BORROW_SHELL(s, host);
++    return s && s->metal && slot < UI_MAX_SHADERS ? ui_metal_shader_state(s->metal, (uint32_t)slot) : UI_SHADER_NONE;
++}
++
++uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal || slot >= UI_MAX_SHADERS || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX ||
++        data_w > UINT32_MAX || data_h > UINT32_MAX) return 0;
++    @autoreleasepool {
++        return ui_metal_shader_paint(s->metal, (uint32_t)slot, (uint32_t)image, (uint32_t)w, (uint32_t)h, block, block_n,
++                                     data, data_len, (uint32_t)data_w, (uint32_t)data_h);
++    }
++}
++
++uint64_t blood_ui_window_shown(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || ui_shell_core_is_closing(&s->core)) return 0;
++    if (s->headless) return 1;
++    // Covered whole, on another Space, minimised, or behind a sleeping screen.
++    return ui_shell_core_is_visible(&s->core) && (s->window.occlusionState & NSWindowOcclusionStateVisible) ? 1u : 0u;
++}
++
+ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
+     BORROW_SHELL(s, host);
+     if (!s || !knobs || count < 1) return 0;
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 362c027..19fc0ac 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -110,6 +110,12 @@ float    ui_metal_measure_text(UiMetal *m, const uint8_t *text, uint64_t text_le
+ bool     ui_metal_font_metrics(UiMetal *m, float size_pt, uint32_t face, float out[4]);
+ uint32_t ui_metal_upload_image(UiMetal *m, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_metal_release_image(UiMetal *m, uint32_t image);
++// The app's own fragment shaders and the images they paint (ui_shader.h).
++bool     ui_metal_shader_compile(UiMetal *m, uint32_t slot, const uint8_t *src, uint64_t len);
++uint32_t ui_metal_shader_state(UiMetal *m, uint32_t slot);
++uint32_t ui_metal_shader_paint(UiMetal *m, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h);
+ bool     ui_metal_set_external(UiMetal *m, uint32_t slot, uint32_t kind, void *object, uint32_t flags);
+ bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, uint64_t len, uint32_t w, uint32_t h, uint64_t row_bytes, uint32_t order);
+ bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index d4ba1ee..601839a 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -18,7 +18,7 @@ Package {
+         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"]
+         common: Link { include_dirs: ["."] }
+         macos: Link {
+-            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
++            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
+             include_dirs: ["mac"]
+             c_flags: ["-std=c23", "-fobjc-arc"]
+             frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
+diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
+index d98bd6e..b114752 100644
+--- a/pkg/ui/ui_shader.h
++++ b/pkg/ui/ui_shader.h
+@@ -4,8 +4,8 @@
+ // picture. The host never runs a shader by itself: a picture that is not painted again costs
+ // what a still image costs.
+ //
+-// Linux has it (wgpu_linux.c). macOS and Windows answer 0 everywhere (ui_shader_none.c) and the
+-// app then draws something calmer of its own. What a host needs to add it:
++// Linux (wgpu_linux.c) and macOS (metal_mac.m) have it. Windows answers 0 everywhere
++// (ui_shader_none.c) and the app then draws something calmer of its own. What a host needs to add it:
+ //
+ //   source   The app hands over the text in its host's own language: WGSL for wgpu. A Metal host
+ //            wants the same text as MSL (`naga scene.wgsl scene.metal`, or by hand). The fragment

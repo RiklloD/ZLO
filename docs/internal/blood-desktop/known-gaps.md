@@ -12,7 +12,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   Rune app too.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
   panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
-- macOS (`blood/app-macos`), waiting for the user's Mac.
+- macOS (`blood/app-macos`): the whole app builds and paints the garden there; the full menu bar, the bundle and what
+  only macOS has are being built.
 
 ## Blood and its toolkit
 

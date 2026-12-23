@@ -26,6 +26,7 @@ library cannot do, and is written down here:
 |---|---|---|
 | TLS shim, C | `tls/tls_shim.c` | An audited TLS library is a hard requirement. Seven functions; it can only make verified connections |
 | A pipe and `fcntl` | `host/host.blood` | Wakes the window from a worker |
+| The garden's shader in Metal | `patches/0011-ui-mac-shader-element.patch`, `assets/shaders/orrery.metal` | Generated from the Rune app's WGSL by `dev/metal-shader` with naga 30; naga is needed only to make it anew |
 | Window on macOS, Objective-C | `host/host_mac.m`, `patches/0010-ui-mac-host.patch` | Traffic lights, menus, moving the window, the system's look; right clicks and text weight in Blood's host |
 | Keychain, C | `client/keychain_mac.c` | Computers' tokens on macOS. Three operations on one service name |
 | Window host changes, C | `patches/0001-ui-linux-host.patch` | Moving, resizing and naming a window that draws its own title bar |

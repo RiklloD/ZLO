@@ -136,7 +136,8 @@ pub fn Line.close(l: Line) needs { Pipe } {
     let _ = Pipe.close(l.tx) ?? 0
 }
 
-/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`;
+/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`,
+/// `0011-ui-mac-shader-element.patch`;
 /// `pkg/ui/ui_shader.h` there says what each call does and what a host needs to have them). A host without
 /// them answers 0.
 pub extern service Shader {

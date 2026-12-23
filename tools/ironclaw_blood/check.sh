@@ -28,6 +28,7 @@ stores=.blood/check
 mkdir -p "$stores"
 # Advice is not held against a change; warnings are.
 lint() {
+  dev/metal-shader --check || return 1
   blood lint app kit client tls host probe gallery --db "$stores/lint" >"$out/lint.all" 2>&1
   ! grep -E 'warning lint|^error|rejected' "$out/lint.all" | cut -c1-260
 }

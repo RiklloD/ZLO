@@ -209,7 +209,7 @@ uint64_t zlo_window_dress(uint64_t host) {
       }
       fill_menus();
     }
-    for (NSNotificationName name in @[ NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification ])
+    for (NSNotificationName name in @[ NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification, NSWindowDidChangeOcclusionStateNotification ])
       [news addObserver:desk selector:@selector(changed:) name:name object:win];
     NSButton *close = [win standardWindowButton:NSWindowCloseButton];
     close.target = desk;
