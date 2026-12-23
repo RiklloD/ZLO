@@ -57,15 +57,11 @@ pub enum Msg {
     Terminate
     /// A later launch of the app knocked: this window comes forward.
     Knock
-    CouldNotOpen { what: str, why: str }
 }
 
 pub enum Job {
     Keep { turn: u64, order: zlo.keeper.Order }
     Signal { pid: u32 }
-    /// Opens a file, folder or link in the app the system picks, or shows it in the file manager.
-    Open { target: str }
-    Reveal { path: str }
 }
 
 /// This app starts the engine of this computer, and makes its key on a first start: a missing key
@@ -149,7 +145,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Ended { turn, how } => if turn == s.engine.turn { ended(mut s, move how) }
         .Terminate => s.acts.push(.Terminate)
         .Knock => s.acts.push(.Answer)
-        .CouldNotOpen { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't open $what", detail: why, tone: .Bad })
     }
 }
 
@@ -200,7 +195,5 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let _ = zlo.crew.tell(msgs, wake, .Engine(.Ended { turn, how }))
         }
         .Signal { pid } => zlo.keeper.signal(pid.to_u64(), zlo.keeper.SIGTERM)
-        .Open { target } => if zlo.system.open(target) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: target, why })) }
-        .Reveal { path } => if zlo.system.reveal(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: path, why })) }
     }
 }

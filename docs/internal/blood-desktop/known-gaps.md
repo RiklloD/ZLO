@@ -5,9 +5,6 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Being built
 
-- First day, the opening at launch, starting the engine by itself, "Restart ZLO backend" after a plugin;
-  charts, notes, diagrams and formulas in a reply (until then their source in a code block); the picture
-  viewer (`blood/app-welcome`).
 - Voice: the settings page, the microphone, the HUD (`blood/app-voice`). The speech engine is macOS's, in the
   Rune app too.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
@@ -22,6 +19,18 @@ What is missing or different and known to be, for the whole app. A feature's own
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
+
+## Setup, the engine and what answers hold
+
+- **Folders ZLO may read** (`folder_access.rs`) are macOS's own bookmarks: Blood has no way to them yet.
+- **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
+  place and lets it glide.
+- **Behind an open picture** the window is darkened, not blurred.
+- **Formulas** Blood's `math.tex` does not know stay as they were written: `\underbrace`, `\dot`, an `array` with columns
+  of its own, colours.
+- A chart or a diagram inside a block quote stays code.
+- **The mark of setup's current step** fades from one to the next where the Rune app's glides.
+- **The opening at launch** (`launch-*`) is Classic's and is not here; the garden opens with its own.
 
 ## Deliberate differences from the Rune app
 

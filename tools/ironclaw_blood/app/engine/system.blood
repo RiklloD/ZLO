@@ -63,15 +63,6 @@ priv const SAYS_NO_NS: u64 = 3_000_000_000
 /// Opens a file, a folder or a link in the app the system picks for it; why it could not otherwise.
 pub fn open(target: str) -> Option<str> needs { std.sys.Process } { start(openers(), [target.clone()]) }
 
-/// Shows `path` in the file manager: selected on macOS; on Linux the folder that holds it, since
-/// file managers there have no common way to select.
-pub fn reveal(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
-    if std.os.target() is .MacOs { return start(openers(), ["-R", path.clone()]) }
-    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?) } catch { std.sys.IoError { .. } => .None }
-    let folder = if st is .Some(k) && k.kind is .Dir { path.clone() } else { std.path.parent(path) ?? path }
-    open(folder)
-}
-
 /// This computer's name as people know it: the Sharing name on macOS, the host name elsewhere.
 pub fn computer_name(host_env: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {

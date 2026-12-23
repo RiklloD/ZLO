@@ -15,6 +15,7 @@ beside each other.
 | Client against a real gateway | `build/zlo-probe` | Creates a thread, sends, follows the answer |
 | Pictures | `dev/snap SCENE` | One screen with made-up data beside the Rune app's picture of the same scene |
 | Live | `dev/live OUT.png N -- STEPS` | The real app against an isolated gateway, driven by mouse and keys in its own X server |
+| Live, two computers | `dev/two OUT.png -- STEPS` | The same beside a second isolated gateway behind https, saved as "Studio": switching, starting work there, both in one garden |
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
 its own port and a scripted model (see `AGENTS.md`).

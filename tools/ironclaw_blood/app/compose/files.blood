@@ -202,7 +202,8 @@ fn on(mut s: zlo.State, move msg: Msg) {
             let .Some(i) = zlo.compose.at(s, thread) else { return }
             let at = s.compose.boxes[i].files.find_index({ f => f.key == key }) ?? return
             let f = s.compose.boxes[i].files[at].clone()
-            zlo.mission.pictures.show(mut s, f.filename, match f.body { .Path { path } => .File { path: path.clone() }, .Bytes { data } => .Bytes { data: data.clone() } })
+            if zlo.mission.pictures.shows(f.filename) { zlo.mission.pictures.show(mut s, f.filename, match f.body { .Path { path } => .File { path: path.clone() }, .Bytes { data } => .Bytes { data: data.clone() } }) }
+            else if f.body is .Path { path } { s.acts.push(.OpenFile { path: path.clone() }) }
         }
     }
 }

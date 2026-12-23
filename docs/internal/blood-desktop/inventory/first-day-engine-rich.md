@@ -26,11 +26,11 @@ seen, but without a test of its own.
 | ENG-07 | Closing the app stops the engine it started and only that; SIGTERM waits for it | `service.rs` (`stop`, `stop_on_terminate`, `shut_down`) | - | `engine/engine.blood` (`leave`, `wait_gone`), `core/loop.blood` | PARITY_VERIFIED | `engine_tests` | live | all |  |
 | ENG-08 | One window for a data folder: a second launch brings the first one forward and ends | `main.rs` | host patch 0003, 0004 | `engine/single.blood`, `main.blood` | TESTED | `single_tests` | live: the second launch ends in 10 ms, one engine | Linux; on macOS the system does it for a bundle | Whether the compositor brings the first window forward was not seen: the test screen has none |
 | ENG-09 | The search path of the person's own shell, read once and kept until a start-up file changes | `login_path.rs` | - | `engine/login_path.blood` | PARITY_VERIFIED | `login_path_tests` | live: a folder an installer added to the login path is there after the restart | all |  |
-| ENG-10 | Files, folders and links open in the app the system picks; the file manager shows one | `system.rs` (`open`, `reveal`) | - | `engine/system.blood` | IMPLEMENTED | none | live, with a stand-in opener | all |  |
+| ENG-10 | Files, folders and links open in the app the system picks; one that does not open says why | `system.rs` (`open`, `open_told`) | - | `engine/system.blood`, `link/link.blood`, `link/opening.blood` | TESTED | `opening_tests` | live, with a stand-in opener | Linux; `open` on macOS untried | "Show in the file manager" is Classic's and left out |
 | ENG-11 | Folders ZLO may read on macOS: bookmarks kept, handed to the engine, "Restart to use" | `folder_access.rs` | macOS security scope | none | BLOCKED | none | none | macOS only | Blood has no bridge to `NSURL` bookmarks; on Linux nothing asks for it |
 | ENG-12 | launchd: jobs of an older ZLO retired at the first start | `service.rs` (`retire_launchd_jobs`) | - | `engine/keeper.blood` | IMPLEMENTED | `engine_tests` (the names) | none | macOS only | untried |
-| ENG-13 | A new version of the app reopens itself | `relaunch.rs` | updates | `updates/relaunch.blood` (settings worker) | see `settings.md` | | | Linux | |
-| ENG-14 | Signing in to the desktop without a password | `auto_login.rs` | - | `general/startup.blood` (settings worker) | see `settings.md` | | | Linux | |
+| ENG-13 | A new version of the app reopens itself | `relaunch.rs` | updates | `updates/relaunch.blood` | PARITY_VERIFIED | `relaunch_tests` | live | Linux | Counted as U6 in `inbox-and-frame.md` |
+| ENG-14 | Signing in to the desktop without a password | `auto_login.rs` | - | `general/startup.blood` | TESTED | `startup_tests` | picture settings | Linux | Counted as GEN-02 in `settings.md` |
 | ENG-15 | "Run ZLO on this computer" where nothing answers and the switch is off | `disconnected.rs` | computers | `frame/away.blood`, `computers/computers.blood` (`run_here`) | PARITY_VERIFIED | `computers_tests` | live | all |  |
 
 ## Agents' command-line programs
@@ -83,8 +83,8 @@ seen, but without a test of its own.
 | RICH-15 | Colours of code | rune-kit syntax | Blood `syntax` | `kit/markdown.blood`, `kit/tongues.blood` | TESTED | `tongues_tests` | pictures of the chat | all | Rust, JSON, Python, shell, JavaScript and TypeScript, SQL and Blood by the `syntax` package; the other languages Rune knows by `kit/tongues.blood`, by words and marks rather than by a grammar |
 | RICH-16 | The picture viewer: zoom, drag, double click, fit, keys, albums | `chat/viewer.rs` | images | `mission/pictures.blood` (pane worker) | TESTED | `making_tests` | picture chat-viewer | all | What is behind it is darkened, not blurred |
 | RICH-17 | A staged picture, and one sent from this computer, open in the viewer | `chat/thumbs.rs`, `chat/rows.rs` | RICH-16 | `compose/files.blood`, `chat/chat.blood`, `mission/pictures.blood` (`show`) | IMPLEMENTED | none | picture chat-viewer | all |  |
-| RICH-18 | Attachments are fetched into the download folder, whole or not at all | `chat/downloads.rs` | - | `chat/chat.blood` (chat worker) | see `chat.md` | | | all | |
-| RICH-19 | Paths in an answer are links | `chat/file_links.rs` | - | `chat/links.blood` (chat worker) | see `chat.md` | | | all | |
+| RICH-18 | Attachments are fetched into the download folder, whole or not at all | `chat/downloads.rs` | - | `chat/chat.blood` | IMPLEMENTED | none | none | all | Not driven live |
+| RICH-19 | Paths in an answer are links | `chat/file_links.rs` | - | `chat/links.blood` | TESTED | `links_tests` | live: the link drawn | all | Counted as CHAT-34 in `chat.md` |
 
 ## Scenes
 

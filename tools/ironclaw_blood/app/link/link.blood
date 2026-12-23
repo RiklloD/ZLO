@@ -79,6 +79,8 @@ pub enum Msg {
     ImportDue
     Triage
     TriageFailed { command: str }
+    /// The system had no way to open a file, and why.
+    NotOpened { path: str, why: str }
     Logs
 }
 
@@ -91,6 +93,7 @@ pub enum Job {
     /// Opens an address or files with whatever the person uses for them; files that are not there
     /// are left out.
     Show { what: Vec<str> }
+    OpenFile { path: str }
     Note { path: str, at_ms: i64, line: str }
 }
 
@@ -128,6 +131,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .ImportDue => { import(mut s, false); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
         .Triage => triage(mut s)
         .TriageFailed { command } => note(mut s, "${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\n$command")
+        .NotOpened { path, why } => zlo.opening.refused(mut s, if path.starts_with("/") { zlo.chat.links.last_part(path) } else { "The link" }, why)
         .Logs => open_logs(mut s)
     }
 }
@@ -388,7 +392,14 @@ priv fn open(c: zlo.client.Client) -> Opened needs { zlo.client.Wire } fails { z
 
 pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
     // These need no engine.
-    if job is .Show { what } { for w in what { if !w.starts_with("/") || zlo.client.is_there(w) { show(w) } }; return }
+    if job is .OpenFile { path } {
+        if zlo.mission.made.hand_over(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Link(.NotOpened { path: path.clone(), why })) }
+        return
+    }
+    if job is .Show { what } {
+        for w in what { if !w.starts_with("/") || zlo.client.is_there(w) { if zlo.system.open(w) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Link(.NotOpened { path: w.clone(), why })) } } }
+        return
+    }
     // A log that cannot be written is nothing to tell the person about.
     if job is .Note { path, at_ms, line } { zlo.log.write(path, at_ms, line) catch { std.sys.IoError { .. } => return }; return }
     if job is .Triage { command, path } {
@@ -413,13 +424,6 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         }
         // The threads it brings arrive through the inbox; an engine that cannot is not worth a word.
         .Import { launch } => zlo.client.inbox.session_import_tick(c, if launch { .Launch } else { .Background }) catch { zlo.client.Failure { .. } => return }
-        .Triage { .. } | .Show { .. } | .Note { .. } => {}
+        .Triage { .. } | .Show { .. } | .OpenFile { .. } | .Note { .. } => {}
     }
-}
-
-/// Opens an address or a file with whatever the person uses for it.
-priv fn show(what: str) needs { std.sys.Process } {
-    let cmd = std.sys.command(if std.os.target() is .MacOs { "open" } else { "xdg-open" })
-    std.sys.arg(mut cmd, what)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }

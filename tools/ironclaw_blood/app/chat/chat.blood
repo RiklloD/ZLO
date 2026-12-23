@@ -390,20 +390,24 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .Approve { always } => approve(mut s, s.chat.talks[i].thread_id.clone(), always)
         .Show { page } => zlo.on(mut s, .Frame(.Show { page }))
         .File { chip } => {
-            if chip.local_path is .Some(path) {
-                // A picture on this computer is looked at here.
-                if zlo.computers.focus.remote(s) || !zlo.mission.pictures.shows(chip.filename) { s.acts.push(.Reveal { path }) } else { zlo.mission.pictures.show(mut s, chip.filename, .File { path }) }
+            // A path the engine names is on its computer: only this one's own opens by it, a picture here.
+            let far = zlo.computers.focus.remote(s)
+            if chip.local_path is .Some(path) && !far {
+                if zlo.mission.pictures.shows(chip.filename) { zlo.mission.pictures.show(mut s, chip.filename, .File { path: path.clone() }) } else { s.acts.push(.OpenFile { path: path.clone() }) }
                 return
             }
-            let .Some(message_id) = chip.message_id.clone() else { return }
             if s.chat.talks[i].fetching.contains(chip.id) { return }
+            let .Some(message_id) = chip.message_id.clone() else {
+                if chip.local_path is .Some(path) { made(mut s, i, path) }
+                return
+            }
             s.chat.talks[i].fetching.push(chip.id.clone())
             let thread_id = s.chat.talks[i].thread_id.clone()
             fetch(mut s, i, chip.id, "attachment", [thread_id.clone(), message_id.clone(), chip.id.clone()], chip.filename, .Attachment { thread_id, message_id, id: chip.id.clone() })
         }
         .Fetched { id, path } => {
             s.chat.talks[i].fetching = [x.clone() for x in s.chat.talks[i].fetching if x != id]
-            match path { .Ok(p) => s.acts.push(.Reveal { path: p.clone() }), .Err(why) => fail_with(mut s, i, why) }
+            match path { .Ok(p) => s.acts.push(.OpenFile { path: p.clone() }), .Err(why) => fail_with(mut s, i, why) }
         }
         .PutBack { words } => { let thread_id = s.chat.talks[i].thread_id.clone(); zlo.compose.put_back(mut s, thread_id, words) }
     }
@@ -441,12 +445,16 @@ pub fn Talk.accepts(mut c: Talk, asked: u64, floor: str) -> bool {
 priv fn follow_link(mut s: zlo.State, i: u64, href: str) {
     match zlo.chat.links.target(href, s.chat.known.home) {
         .Web { url } | .Other { url } => if !url.starts_with("#") { s.acts.push(.OpenUrl { url }) }
-        .Local { path } => s.acts.push(.Reveal { path })
-        .Agent { path } => {
-            let thread_id = s.chat.talks[i].thread_id.clone()
-            fetch(mut s, i, path, "file", [thread_id.clone(), path.clone()], zlo.chat.links.last_part(path), .Made { thread_id, path: path.clone() })
-        }
+        // A path from another computer's engine is on that computer, not here.
+        .Local { path } => if zlo.computers.focus.remote(s) { made(mut s, i, path) } else { s.acts.push(.OpenFile { path }) }
+        .Agent { path } => made(mut s, i, path)
     }
+}
+
+/// Has the gateway hand over a file as the conversation's agent names it, and opens the copy.
+priv fn made(mut s: zlo.State, i: u64, path: str) {
+    let thread_id = s.chat.talks[i].thread_id.clone()
+    fetch(mut s, i, path, "file", [thread_id.clone(), path.clone()], zlo.chat.links.last_part(path), .Made { thread_id, path: path.clone() })
 }
 
 /// Every id and name here comes from the gateway, so none of it is used as a path: the folder is

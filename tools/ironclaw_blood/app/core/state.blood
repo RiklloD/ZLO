@@ -50,7 +50,8 @@ pub struct Timer { pub name: str, pub at_ns: u64, pub msg: Msg }
 pub enum Act {
     OpenUrl { url: str }
     /// Shows a file or folder in the system's file manager.
-    Reveal { path: str }
+    /// A file on this computer, in the app the person has for it.
+    OpenFile { path: str }
     Copy { text: str }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }

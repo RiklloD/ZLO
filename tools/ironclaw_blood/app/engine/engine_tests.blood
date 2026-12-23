@@ -121,7 +121,7 @@ fn app() -> zlo.State needs { std.sys.Random } {
 /// How many engines were asked for since the last look, and how many ends.
 fn asked(mut s: zlo.State) -> (u64, u64) {
     let (starts, ends): (u64, u64) = (0, 0)
-    for t in s.jobs { match t.job { .Engine(j) => match j { .Keep { .. } => starts += 1, .Signal { .. } => ends += 1, _ => {} }, _ => {} } }
+    for t in s.jobs { match t.job { .Engine(j) => match j { .Keep { .. } => starts += 1, .Signal { .. } => ends += 1 }, _ => {} } }
     s.jobs.clear()
     (starts, ends)
 }

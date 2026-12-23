@@ -18,7 +18,7 @@ merged, tested, looked at), *in work* (a branch is being written), *open*. Featu
 | Settings, all pages but Voice | done | merged |
 | Several computers: pairing, links, sync, moving work | done on Linux | merged |
 | Installer beside the Rune app (Linux) | done, tried in a throwaway home | `blood-desktop` |
-| First day, starting the engine, launch opening, charts, notes, diagrams, picture viewer | in work | `blood/app-welcome` |
+| First day, starting and keeping the engine, charts, notes, diagrams, formulas, picture viewer | done on Linux | `blood/app-welcome` |
 | Voice | in work; the speech engine itself needs the Mac | `blood/app-voice` |
 | Motion, blur, dropping files, input methods | in work | `blood/app-feel` |
 | macOS: window, TLS, keychain, menus, shader, bundle | in work on the user's Mac, waiting for it to be awake | `blood/app-macos` |
