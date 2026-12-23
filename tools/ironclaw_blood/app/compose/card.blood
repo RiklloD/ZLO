@@ -27,7 +27,7 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
     v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: if b.context.stands() { EDGE - 6.0 } else { EDGE } } }) { mut v =>
-        if b.edit.focused || s.compose.boxes.len() == 1 { v.key(.Char { ch: 'm' }, ui.Mods { cmd: true, shift: true }, .Compose(.Model(.Toggle { slot: thread.clone() }))) }
+        if b.edit.focused || s.compose.boxes.len() == 1 { v.key(.Char { ch: 'm' }, ui.Mods { cmd: true, shift: true }, .Compose(.Model(.Toggle { thread: thread.clone() }))) }
         let talk = zlo.chat.find(s, thread)
         // The computer that runs this thread is out of reach: said once, in place of what failed
         // because of it.

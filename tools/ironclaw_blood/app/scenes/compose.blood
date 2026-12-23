@@ -199,7 +199,7 @@ pub fn small() -> zlo.compose.model.Picker {
         ]
         picker: picker.clone()
     }
-    zlo.compose.model.Picker { slot: THREAD.clone(), thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "anthropic", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+    zlo.compose.model.Picker { thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "anthropic", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
 }
 
 /// Several providers, as a real catalog has them: some hidden, one signed out, and models with no
@@ -224,7 +224,7 @@ pub fn large() -> zlo.compose.model.Picker {
         ]
         picker: picker.clone()
     }
-    zlo.compose.model.Picker { slot: THREAD.clone(), thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "claude-cli", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+    zlo.compose.model.Picker { thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "claude-cli", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
 }
 
 priv fn picker(mut s: zlo.State, effort: bool) {

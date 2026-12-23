@@ -97,7 +97,7 @@ pub enum Job {
 @derive(Eq, Show)
 pub enum Menu {
     /// The model sheet of a picker.
-    Model { slot: str }
+    Model { thread: str }
     /// What the agent may do without asking.
     Access { thread: str }
     /// What fills the context window.
@@ -109,7 +109,7 @@ pub enum Menu {
 }
 
 /// The thread whose composer `m` hangs from.
-priv fn owner(m: Menu) -> str { match m { .Model { slot } => slot.clone(), .Access { thread } | .Context { thread } | .SendTo { thread } | .RunsOn { thread } => thread.clone() } }
+priv fn owner(m: Menu) -> str { match m { .Model { thread } | .Access { thread } | .Context { thread } | .SendTo { thread } | .RunsOn { thread } => thread.clone() } }
 
 /// Which of the boxes is `thread`'s.
 pub fn at(s: zlo.State, thread: str) -> Option<u64> { s.compose.boxes.find_index({ b => b.thread == thread }) }
@@ -151,7 +151,7 @@ pub fn open(mut s: zlo.State, thread: str) {
     zlo.compose.files.thumbs(mut s, thread)
     zlo.compose.menu.load(mut s)
     zlo.compose.offload.load(mut s)
-    zlo.compose.model.start(mut s, thread, thread)
+    zlo.compose.model.start(mut s, thread)
     zlo.compose.access.load(mut s, thread)
     zlo.compose.goals.load(mut s, thread)
     zlo.compose.context.start(mut s, thread)
@@ -416,7 +416,7 @@ pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
 }
 
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    match m { .Model { slot } => zlo.compose.model_view.draw(s, mut v, slot), .Access { .. } | .SendTo { .. } | .RunsOn { .. } => {}, .Context { thread } => zlo.compose.context.draw(s, mut v, thread) }
+    match m { .Model { thread } => zlo.compose.model_view.draw(s, mut v, thread), .Access { .. } | .SendTo { .. } | .RunsOn { .. } => {}, .Context { thread } => zlo.compose.context.draw(s, mut v, thread) }
 }
 
 /// After every turn: finds where each composer's card is, so what hangs from it can be placed.
@@ -445,7 +445,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         let now = spot ?? ui.Rect.zero()
         if now != s.compose.boxes[i].spot { s.compose.boxes[i].spot = now; again = true }
         // A model sheet asked for before its card was drawn.
-        if !id.is_none() && s.compose.pickers.any({ p => p.slot == s.compose.boxes[i].thread && p.wanted }) {
+        if !id.is_none() && s.compose.pickers.any({ p => p.thread == s.compose.boxes[i].thread && p.wanted }) {
             let thread = s.compose.boxes[i].thread.clone()
             zlo.compose.model.ask(mut s, thread)
             again = true

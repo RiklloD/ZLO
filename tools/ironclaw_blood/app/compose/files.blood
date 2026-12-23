@@ -24,7 +24,6 @@ pub enum Msg {
 
 pub enum Job {
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
-    Stage { thread: str, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
     Clipboard { thread: str, text: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
 }
@@ -83,12 +82,6 @@ fn roots(mut s: zlo.State, thread: str, text: str) -> Vec<str> {
 }
 
 // ── staging ──────────────────────────────────────────────────────────────
-
-/// Attaches files by their paths.
-pub fn attach(mut s: zlo.State, thread: str, paths: Vec<str>) {
-    if paths.is_empty() { return }
-    s.run("", .Compose(.Files(.Stage { thread: thread.clone(), paths: paths.clone(), limits: limits(s), backend: backend(s) })))
-}
 
 /// Files made here (a thread as text) go through the same limits.
 pub fn stage(mut s: zlo.State, thread: str, move all: Vec<Staged>) {
@@ -218,7 +211,6 @@ fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, canc
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }
             if !all.is_empty() { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all }))) }
         }
-        .Stage { thread, paths, limits, backend } => { let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(paths, limits, backend) }))) }
         .Check { thread, files } => {
             let keys: Vec<str> = []
             for f in files { if !(std.sys.Fs.exists(f.1) ?? true) { keys.push(f.0.clone()) } }

@@ -21,67 +21,62 @@ test "levels read like words" {
     assert zlo.compose.model.level_name(.None) == "Auto"
 }
 
-/// A picker of something new, with the small catalog.
-fn fresh() -> zlo.State {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
-    s.fixture = true
-    s.prefs.recent_models = [["anthropic", "claude-opus-5-5"]]
-    zlo.compose.model.start(mut s, "new", "")
-    let turn = zlo.compose.steer_tests.turn_of(s)
-    let route = zlo.scenes.compose.small().route ?? return s
-    route.effort = .None
-    zlo.compose.model.on(mut s, .Read { slot: "new", turn, route: .Ok(route.clone()) })
-    s
-}
-
 fn effort(s: zlo.State) -> str { (s.compose.pickers[0].effort ?? "auto").clone() }
-fn pick(mut s: zlo.State, provider: str, model: str) { zlo.compose.model.on(mut s, .Pick { slot: "new", choice: zlo.compose.model.Choice { provider: provider.clone(), model: model.clone() } }) }
-
-test "something new starts on medium until a level is picked" {
-    let s = fresh()
-    assert s.compose.pickers[0].current_provider() == "anthropic"
-    assert effort(s) == "medium"
-    // Codex here has no Medium: Auto.
-    pick(mut s, "codex", "gpt-6.1-sol")
-    assert effort(s) == "auto"
-    pick(mut s, "anthropic", "claude-opus-5-5")
-    assert effort(s) == "medium"
-    // Auto picked by hand stays Auto.
-    zlo.compose.model.on(mut s, .Effort { slot: "new", level: .None })
-    pick(mut s, "anthropic", "claude-sonnet-5-5")
-    assert effort(s) == "auto"
-}
+fn pick(mut s: zlo.State, provider: str, model: str) { zlo.compose.model.on(mut s, .Pick { thread: "t1", choice: zlo.compose.model.Choice { provider: provider.clone(), model: model.clone() } }) }
 
 /// An open picker of a thread, thinking High.
 fn thread() -> zlo.State {
     let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
     s.fixture = true
     s.compose.pickers.push(zlo.scenes.compose.small())
-    s.compose.pickers[0].slot = "new"
+    s.compose.pickers[0].thread = "t1"
     s
 }
 
 test "tab steps the thinking level and wraps past auto" {
     let s = thread()
     assert effort(s) == "high"
-    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: false })
+    zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: false })
     assert effort(s) == "xhigh"
-    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: false })
+    zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: false })
     assert effort(s) == "auto"
-    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: true })
+    zlo.compose.model.on(mut s, .StepEffort { thread: "t1", back: true })
     assert effort(s) == "xhigh"
 }
 
 test "the thinking knob follows and snaps" {
     let s = thread()
     // Stops: Auto, Low, Medium, High, Extra High.
-    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.27, done: false, cancelled: false })
+    zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.27, done: false, cancelled: false })
     assert effort(s) == "high"
     assert s.compose.pickers[0].drag is .Some(at) && std.f32.abs(at - 0.27) < 0.001
-    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.27, done: true, cancelled: false })
+    zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.27, done: true, cancelled: false })
     assert effort(s) == "low"
-    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.9, done: true, cancelled: true })
+    zlo.compose.model.on(mut s, .Knob { thread: "t1", at: 0.9, done: true, cancelled: true })
     assert effort(s) == "low"
+}
+
+/// What the engine is asked to run the thread on: each model, and the level with it.
+fn asked(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.jobs { if t.job is .Compose(.Model(.Pick { choice, effort: level, .. })) { out.push("${choice.model} ${level ?? "auto"}") } }
+    out
+}
+
+test "a pick keeps the level the new model has too, and asks once" {
+    let s = thread()
+    s.fixture = false
+    let was = s.compose.pickers[0].current.clone()
+    pick(mut s, "anthropic", "claude-sonnet-5-5")
+    // Until the engine answered, the pill names the old one and no other pick goes out.
+    assert s.compose.pickers[0].busy && s.compose.pickers[0].current == was
+    pick(mut s, "codex", "gpt-6.1-sol")
+    assert asked(s) == ["claude-sonnet-5-5 high"]
+    let other = thread()
+    other.fixture = false
+    other.compose.pickers[0].effort = .Some("xhigh")
+    pick(mut other, "codex", "gpt-6.1-sol")
+    assert asked(other) == ["gpt-6.1-sol auto"]
 }
 
 // ── the matrix ───────────────────────────────────────────────────────────
