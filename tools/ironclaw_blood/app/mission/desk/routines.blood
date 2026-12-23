@@ -1,0 +1,252 @@
+/// Routines: what runs by itself, in the order it will. Its time stands before its name, how often it
+/// runs and how it last went under it. Under the pointer that gives way to Run now and Pause.
+namespace zlo.mission.desk.routines
+
+/// The column the times stand in.
+const TIME_W: f32 = 44.0
+
+/// What one computer keeps.
+pub struct List {
+    pub key: str
+    pub schedules: Vec<zlo.client.schedules.ScheduleInfo> = []
+    pub automations: Vec<zlo.client.pages.RebornAutomationInfo> = []
+    /// Its scheduler is switched off: nothing there runs by itself.
+    pub off: bool = false
+    pub read: bool = false
+    pub trouble: Option<str> = .None
+}
+
+@derive(Copy, Eq, Show) pub enum Act { Run, Pause, Resume }
+
+/// What was asked of a routine and is not answered yet.
+@derive(std.Eq) pub struct Busy { pub computer: str, pub id: str, pub act: Act }
+
+pub struct Part { pub lists: Vec<List> = [], pub busy: Vec<Busy> = [] }
+
+pub enum Msg {
+    Read { key: str, got: Result<List, zlo.client.Failure> }
+    Act { item: zlo.mission.desk.timetable.Item, act: Act }
+    Done { item: zlo.mission.desk.timetable.Item, act: Act, why: Option<zlo.client.Failure> }
+    /// Open what its last run did.
+    Open { item: zlo.mission.desk.timetable.Item }
+}
+
+pub enum Job {
+    Read { on: Option<zlo.client.Client>, key: str }
+    Act { on: Option<zlo.client.Client>, item: zlo.mission.desk.timetable.Item, act: Act }
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Routines(move m))) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Read { key, got } => {
+            let .Some(i) = s.mission.desk.routines.lists.find_index({ l => l.key == key }) else { return }
+            match move got {
+                .Ok(list) => s.mission.desk.routines.lists[i] = move list
+                // What was read before stays.
+                .Err(f) => s.mission.desk.routines.lists[i].trouble = .Some(zlo.mission.phrase.refusal(f))
+            }
+        }
+        .Act { item, act } => {
+            if busy(s, item) is .Some(_) { return }
+            s.mission.desk.routines.busy.push(Busy { computer: item.computer.clone(), id: item.id.clone(), act })
+            let on = zlo.computers.peers.client(s, item.computer)
+            s.run("", .Mission(.Desk(.Routines(.Act { on, item, act }))))
+        }
+        .Done { item, act, why } => {
+            s.mission.desk.routines.busy.retain { b => !(b.computer == item.computer && b.id == item.id) }
+            if why is .Some(f) {
+                let what = match act { .Run => "did not start", .Pause => "is not paused", .Resume => "is still paused" }
+                zlo.mission.notice(mut s, "“${item.name}” $what. ${zlo.mission.phrase.refusal(f)}")
+            }
+            load_one(mut s, item.computer)
+        }
+        .Open { item } => {
+            if item.last is .Some(l) { if l.thread is .Some(t) { zlo.mission.desk.on(mut s, .Visit { computer: item.computer.clone(), thread: t.clone(), title: item.name.clone() }); return } }
+            zlo.frame.show(mut s, .Automations)
+        }
+    }
+}
+
+fn busy(s: zlo.State, x: zlo.mission.desk.timetable.Item) -> Option<Act> {
+    for b in s.mission.desk.routines.busy { if b.computer == x.computer && b.id == x.id { return .Some(b.act) } }
+    .None
+}
+
+/// Reads every connected computer's.
+pub fn load(mut s: zlo.State) {
+    let fleet = zlo.mission.desk.fleet.all(s)
+    s.mission.desk.routines.lists.retain { l => fleet.any({ m => m.key == l.key }) }
+    for m in fleet { if m.answers() { load_one(mut s, m.key) } }
+}
+
+fn load_one(mut s: zlo.State, key: str) {
+    if !s.mission.desk.routines.lists.any({ l => l.key == key }) { s.mission.desk.routines.lists.push(List { key: key.clone() }) }
+    s.run("desk-routines-$key", .Mission(.Desk(.Routines(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() }))))
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Read { on, key } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let got: Result<List, zlo.client.Failure> = try { .Ok(read(to, key)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
+        }
+        .Act { on, item, act } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let why: Option<zlo.client.Failure> = try { ask(to, item, act)?; .None } catch { f => .Some(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Done { item, act, why }))
+        }
+    }
+}
+
+fn read(c: zlo.client.Client, key: str) -> List needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    // A gateway without schedules keeps routines only.
+    let schedules: Vec<zlo.client.schedules.ScheduleInfo> = try { zlo.client.schedules.list(c)?.schedules } catch { zlo.client.Failure { status, .. } if status == 404u16 => [], f => fail f }
+    let all = zlo.client.pages.list_automations(c)?
+    List { key: key.clone(), schedules, automations: all.automations.clone(), off: !all.scheduler_enabled, read: true }
+}
+
+fn ask(c: zlo.client.Client, x: zlo.mission.desk.timetable.Item, act: Act) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    match x.kind {
+        .Schedule => if act is .Run { let _ = zlo.client.schedules.run(c, x.id)? } else { let _ = zlo.client.schedules.set_enabled(c, x.id, act is .Resume)? }
+        .Automation => { let _ = zlo.client.pages.automation_action(c, x.id, match act { .Run => .RunNow, .Pause => .Pause, .Resume => .Resume })? }
+    }
+}
+
+/// Every routine there is, in the order they run.
+pub fn items(s: zlo.State) -> Vec<zlo.mission.desk.timetable.Item> {
+    let now = s.wall_ms
+    let all: Vec<zlo.mission.desk.timetable.Item> = []
+    for l in s.mission.desk.routines.lists {
+        for x in l.schedules {
+            let status: Option<zlo.client.inbox.InboxStatus> = if zlo.mission.desk.timetable.last_thread(x) is .Some(t) { zlo.mission.desk.fleet.status(s, l.key, t) } else { .None }
+            all.push(zlo.mission.desk.timetable.schedule(l.key, x, status, now))
+        }
+        for x in l.automations { if zlo.mission.desk.timetable.automation(l.key, x, now) is .Some(i) { all.push(i) } }
+    }
+    zlo.mission.desk.timetable.in_order(s.zone, zlo.mission.desk.timetable.without_copies(all), now)
+}
+
+/// Whether the scheduler of `computer` is on.
+fn is_on(s: zlo.State, computer: str) -> bool {
+    for l in s.mission.desk.routines.lists { if l.key == computer { return !l.off } }
+    false
+}
+
+/// What runs by itself next, on any computer whose scheduler is on: its name and when.
+pub fn next(s: zlo.State) -> Option<(str, i64)> {
+    let best: Option<(str, i64)> = .None
+    for x in items(s) {
+        if x.paused || !is_on(s, x.computer) { continue }
+        let .Some(at) = x.next else { continue }
+        if at <= s.wall_ms { continue }
+        if best is .Some(b) && b.1 <= at { continue }
+        best = .Some((x.name.clone(), at))
+    }
+    best
+}
+
+/// One that was to run by now has: its list is old.
+pub fn due(s: zlo.State) -> bool {
+    for x in items(s) { if x.next is .Some(at) && at < s.wall_ms && is_on(s, x.computer) { return true } }
+    false
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.desk.timetable.Item, on: str) {
+    let p = s.l.p
+    let time = zlo.mission.desk.timetable.at(s.zone, x, s.wall_ms)
+    let said: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: x.often.clone(), ink: p.muted }]
+    let spoken = "${x.name}, ${x.often}"
+    if x.last is .Some(l) {
+        said.push(zlo.mission.desk.parts.Said { words: l.said.clone(), ink: if l.sign is .Still | .Working { p.faint } else { zlo.mission.words.sign_ink(p, l.sign) } })
+        spoken.push(", ${l.said}")
+    }
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-routine-${x.id}-${x.computer}", zlo.mission.desk.parts.Press { spoken, send: msg(.Open { item: x.clone() }) }) { mut v =>
+        v.row("when", ui.Box { w: .Fixed { pt: TIME_W }, h: .Hug }) { mut v =>
+            if time.is_empty() { zlo.mission.desk.parts.sign(s, mut v, if x.paused { zlo.kit.glyphs.PAUSE } else { zlo.kit.glyphs.ZAP }, 13.0, p.faint) }
+            else { zlo.kit.line(mut v, s.l, "t", time, zlo.mission.optics.name(p).tint(p.muted)) }
+        }
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.mission.desk.parts.first(s, mut v, x.name, if x.paused { p.muted } else { p.text }) { mut v => zlo.mission.desk.parts.time(s, mut v, on) }
+            if busy(s, x) is .Some(act) {
+                zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: match act { .Run => "Starting", .Pause => "Pausing", .Resume => "Waking it" }, ink: p.muted }])
+            } else {
+                v.stack("under", ui.Box { h: .Fixed { pt: s.l.line_h(zlo.mission.optics.line(p)) } }) { mut v =>
+                    v.col("rest", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), h: .Hug }) { mut v => zlo.mission.desk.parts.under(s, mut v, said) }
+                    // At the end: the middle of a row opens it.
+                    v.row("acts", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        zlo.mission.desk.parts.act(s, mut v, "run", "Run now", msg(.Act { item: x.clone(), act: .Run }))
+                        if x.paused { zlo.mission.desk.parts.act(s, mut v, "resume", "Resume", msg(.Act { item: x.clone(), act: .Resume })) } else { zlo.mission.desk.parts.act(s, mut v, "pause", "Pause", msg(.Act { item: x.clone(), act: .Pause })) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The computers whose routines are not here, and why nothing may run.
+fn missing(s: zlo.State) -> Vec<str> {
+    let out: Vec<str> = []
+    let away: Vec<str> = []
+    for m in zlo.mission.desk.fleet.all(s) {
+        if !m.answers() { away.push(m.label.clone()); continue }
+        for l in s.mission.desk.routines.lists {
+            if l.key != m.key { continue }
+            if l.off { out.push("Scheduling is switched off on ${m.label}: nothing runs there by itself.") }
+            else if l.trouble is .Some(why) { out.push("${m.label} could not be read. $why") }
+        }
+    }
+    if away.len() == 1 { out.push("${away[0]} is away, so its routines are not here.") }
+    if away.len() > 1 {
+        let last = away[away.len() - 1].clone()
+        away.truncate(away.len() - 1)
+        out.push("${std.text.join(away, ", ")} and $last are away, so their routines are not here.")
+    }
+    out
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let items = items(s)
+    let lists = s.mission.desk.routines.lists
+    let fleet = zlo.mission.desk.fleet.all(s)
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-routines-scroll", zlo.mission.desk.parts.APART) { mut v =>
+        if items.is_empty() {
+            if lists.is_empty() || lists.any({ l => !l.read && l.trouble is .None }) { zlo.mission.desk.parts.note(s, mut v, "reading", "Reading what is scheduled") }
+            else { zlo.mission.desk.parts.empty(s, mut v, "Nothing runs by itself yet", "Tell Nova what to do and when, like “every morning at 8, sum up my mail”.") }
+        } else {
+            let next: Option<i64> = .None
+            for x in items { if next is .None { next = x.next } }
+            zlo.mission.desk.parts.lead(s, mut v, if next is .Some(at) { "Next one ${zlo.mission.desk.timetable.until(s.zone, at, s.wall_ms)}" } else { "Nothing is due by itself" })
+        }
+        let i: u64 = 0
+        while i < items.len() {
+            let part = zlo.mission.desk.timetable.part(s.zone, items[i], s.wall_ms)
+            let to = i
+            while to < items.len() && zlo.mission.desk.timetable.part(s.zone, items[to], s.wall_ms) == part { to += 1 }
+            let title = zlo.mission.desk.timetable.title(s.zone, part, s.wall_ms)
+            let from = i
+            v.col("mc-routines-$title", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                zlo.mission.desk.parts.heading(s, mut v, title, p.faint)
+                zlo.mission.desk.parts.rows(mut v) { mut v =>
+                    for k in from..to {
+                        // Where it runs, when that is another computer.
+                        let on = ""
+                        for m in fleet { if m.key == items[k].computer && !m.in_use { on = m.label.clone() } }
+                        line(s, mut v, items[k], on)
+                    }
+                }
+            }
+            i = to
+        }
+        let gone = missing(s)
+        for k in 0..gone.len() { zlo.mission.desk.parts.aside(s, mut v, "gone-$k", gone[k]) }
+        v.row("all", ui.Box { h: .Hug, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, 0.0) }) { mut v =>
+            zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-routines-all", label: "All routines", send: .Frame(.Show { page: .Automations }) }, zlo.mission.desk.parts.ground(s))
+        }
+    }
+}

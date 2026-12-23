@@ -72,13 +72,18 @@ fn label_for(s: zlo.State, computer: str) -> Option<str> {
 pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNotification]) {
     let fresh = s.alerts.take_new(computer, page)
     let here = computer == s.link.computer
-    let looking = s.window.active && s.page is .Mission && here
+    let open: Option<str> = if s.window.active && s.page is .Mission && here { zlo.mission.sheet.thread(s) } else { .None }
     for n in fresh {
         let thread = zlo.notices.thread_of(n)
-        if looking && thread is .Some(id) && id == s.chat.stage { continue }
-        let named: Option<str> = if thread is .Some(id) && here { zlo.titles.get(s, id) } else { .None }
-        post(mut s, computer, n, named)
+        if thread is .Some(_) && thread == open || zlo.mission.herald.takes(mut s, computer, n) { continue }
+        tell(mut s, computer, n)
     }
+}
+
+/// Tells of the notice `n` of `computer` as it is, by what its thread is called.
+pub fn tell(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotification) {
+    let named: Option<str> = if zlo.notices.thread_of(n) is .Some(id) && computer == s.link.computer { zlo.titles.get(s, id) } else { .None }
+    post(mut s, computer, n, named)
 }
 
 /// Tells of the notice `n` of `computer`; `thread` is its thread's title.
@@ -108,7 +113,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         // Its thread opens, and it counts as read.
         .Clicked { computer, thread_id, notice } => {
             let other = if computer == s.link.computer { "" } else { computer }
-            if thread_id is .Some(id) { zlo.peers.open(mut s, other, id) }
+            // On the map it is found where it stands in the garden.
+            if thread_id is .Some(id) && !zlo.mission.herald.finds(mut s, id) { zlo.peers.open(mut s, other, id) }
             if notice is .Some(id) { zlo.notices.seen(mut s, other, id) }
         }
     }

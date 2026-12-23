@@ -1,0 +1,47 @@
+namespace zlo.share.pointer_tests
+
+const S: u64 = 1_000_000_000
+
+fn session(kind: str, seq: u64, at: i64, x: f64, to: Option<f64>) -> zlo.client.computer_use.ComputerSession {
+    zlo.client.computer_use.ComputerSession { thread_id: "a", pointer: .Some(zlo.client.computer_use.ComputerPointer { kind: kind.clone(), x, y: 0.5, to_x: to, to_y: to, window_id: 11u32, seq, at }) }
+}
+
+test "the pointer glides to a new target, and an old one is only put there" {
+    let c = zlo.share.cards.Card { window: 11u32 }
+    zlo.share.pointer.follow(mut c, session("move", 1, 0, 0.2, .None), 100, S)
+    assert c.glide is .Some(g) && !g.at(S).1 == false && g.at(S).0.x == 0.2f32
+    zlo.share.pointer.follow(mut c, session("click", 2, 100, 0.8, .None), 200, 2 * S)
+    let .Some(g) = c.glide else { return }
+    assert g.at(2 * S).0.x == 0.2f32 && g.at(2 * S).1
+    let (half, _) = g.at(2 * S + zlo.share.pointer.GLIDE_NS / 2)
+    assert half.x > 0.7f32 && half.x < 0.8f32
+    assert g.at(2 * S + zlo.share.pointer.GLIDE_NS) == (zlo.share.pointer.Spot { x: 0.8, y: 0.5 }, false)
+    // It ripples where it lands, once it is there.
+    assert c.ripples.len() == 1 && c.ripples[0].start_ns == 2 * S + zlo.share.pointer.GLIDE_NS && !c.ripples[0].right
+    zlo.share.pointer.follow(mut c, session("double_click", 3, 0, 0.4, .None), 9_000, 3 * S)
+    assert c.ripples.len() == 1 && c.glide is .Some(late) && late.at(3 * S).0.x == 0.4f32
+    // In another window it is not on this card.
+    let other = zlo.share.cards.Card { window: 12u32, glide: c.glide }
+    zlo.share.pointer.follow(mut other, session("move", 4, 0, 0.4, .None), 0, 3 * S)
+    assert other.glide is .None
+}
+
+test "a trail fades at its end, with no clock running before" {
+    let (whole, fade) = (zlo.share.pointer.TRAIL_NS, zlo.share.pointer.TRAIL_FADE_NS)
+    assert zlo.share.pointer.trail_alpha(0) == 1.0f32 && zlo.share.pointer.trail_alpha(whole - fade) == 1.0f32
+    assert std.f32.abs(zlo.share.pointer.trail_alpha(whole - fade / 2) - 0.5f32) < 0.01f32
+    assert zlo.share.pointer.trail_alpha(whole) == 0.0f32
+    let at = zlo.share.pointer.Spot { x: 0.1, y: 0.1 }
+    let c = zlo.share.cards.Card { window: 11u32, trail: .Some(zlo.share.pointer.Trail { from: at, to: at, start_ns: S }) }
+    // Fresh, it stands still: one look when its fade begins.
+    assert zlo.share.pointer.next(mut c, S) == .Some(1_401)
+    assert zlo.share.pointer.next(mut c, S + whole - fade / 2) == .Some(16)
+    assert zlo.share.pointer.next(mut c, S + whole + 1) is .None && c.trail is .None
+}
+
+test "a drag draws its way and the pointer follows it" {
+    let c = zlo.share.cards.Card { window: 11u32, pointer_seq: 1 }
+    zlo.share.pointer.follow(mut c, session("drag", 2, 0, 0.2, .Some(0.6)), 100, S)
+    assert c.trail is .Some(t) && t.from.x == 0.2f32 && t.to.x == 0.6f32
+    assert c.glide is .Some(g) && g.at(S).0.x == 0.2f32 && g.at(S + 2 * zlo.share.pointer.GLIDE_NS).0.x == 0.6f32
+}

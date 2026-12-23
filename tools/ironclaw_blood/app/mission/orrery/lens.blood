@@ -1,0 +1,72 @@
+/// The camera of the orrery: one perspective lens over the garden's floor.
+///
+/// World space: `y` is up, the floor is `y = 0`, Nova's lantern stands over the origin. One world unit is one
+/// point at the lens's own distance. The shader and the labels read the same lens, so a name never drifts off
+/// the body it belongs to.
+namespace zlo.mission.orrery
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+/// Where the lens stands and what it looks at.
+@derive(Copy)
+pub struct Pose {
+    /// The world point the view turns about.
+    pub target: [f32; 3]
+    /// Around the garden, and down onto it, in radians.
+    pub yaw: f32
+    pub pitch: f32
+    /// From the target to the eye.
+    pub distance: f32
+    /// Points per unit at distance one: a long lens flattens, a short one exaggerates depth.
+    pub focal: f32
+    /// Where on the page the target lands, in points.
+    pub center: [f32; 2]
+}
+
+/// A pose with its axes worked out.
+@derive(Copy)
+pub struct Lens {
+    pub eye: [f32; 3]
+    pub right: [f32; 3]
+    pub up: [f32; 3]
+    pub ahead: [f32; 3]
+    pub focal: f32
+    pub center: [f32; 2]
+}
+
+/// A world point as the page shows it.
+@derive(Copy)
+pub struct Seen {
+    pub at: [f32; 2]
+    /// Points per world unit there.
+    pub scale: f32
+    /// How far ahead of the eye.
+    pub depth: f32
+}
+
+/// Nothing nearer than this to the eye is drawn.
+const NEAR: f32 = 8.0
+
+pub fn Pose.lens(p: Pose) -> Lens {
+    let (sy, cy) = std.f32.sin_cos(p.yaw)
+    let (sp, cp) = std.f32.sin_cos(p.pitch)
+    // Yaw 0 looks along -z: +z is towards the person.
+    let ahead: [f32; 3] = [-sy * cp, -sp, -cy * cp]
+    Lens {
+        eye: [p.target[0] - ahead[0] * p.distance, p.target[1] - ahead[1] * p.distance, p.target[2] - ahead[2] * p.distance]
+        right: [cy, 0.0, -sy]
+        up: [-sy * sp, cp, -cy * sp]
+        ahead
+        focal: p.focal
+        center: p.center
+    }
+}
+
+pub fn Lens.see(l: Lens, p: [f32; 3]) -> Option<Seen> {
+    let v: [f32; 3] = [p[0] - l.eye[0], p[1] - l.eye[1], p[2] - l.eye[2]]
+    let depth = dot(v, l.ahead)
+    // Written so that what is no number is not seen either.
+    if !(depth >= NEAR) { return .None }
+    let scale = l.focal / depth
+    .Some(Seen { at: [l.center[0] + dot(v, l.right) * scale, l.center[1] - dot(v, l.up) * scale], scale, depth })
+}

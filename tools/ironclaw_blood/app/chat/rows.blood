@@ -87,7 +87,9 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
         })
     }
     let line_h = l.rem(22.0)
-    let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(w * 0.8) - 32.0, line_h)
+    // Four fifths of the reading width the person chose: all of a pane that is narrower than that.
+    let most = std.f32.min(std.f32.clamp(s.prefs.conversation_width, 480.0, 1200.0) * 0.8, w)
+    let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(most) - 32.0, line_h)
     let fill = if p.light && zlo.kit.to_oklab(p.card).l >= zlo.kit.to_oklab(p.bg).l - 0.005 { zlo.kit.tint(p.bg, p.text, 0.05) } else { p.card }
     let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(p.border.on(fill)), radius: 12.0 })
     let tints = r.take(mut v, v.scope_id().child("bubble").child("ink"), spans, laid, 16.0, 10.0)

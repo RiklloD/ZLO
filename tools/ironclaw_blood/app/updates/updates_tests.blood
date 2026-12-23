@@ -1,0 +1,243 @@
+namespace zlo.updates
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+pub fn waits(n: u32) -> Pending { Pending { behind: n, to: B.clone() } }
+
+fn status(state: zlo.client.update.UpdateRunState, started: Option<i64>, message: str) -> UpdateFacts {
+    let st = zlo.client.update.UpdateStatus {
+        method: .Known(.Source), current: zlo.client.update.BuildInfo { version: "1.2.0" }
+        last_run: zlo.client.update.UpdateRun { state: .Known(state), job: .Known(.Update), message: .Some(message.clone()) }
+    }
+    if started is .Some(ms) { st.last_run.started_at = .Some(zlo.client.Stamp { ms }) }
+    UpdateFacts { st }
+}
+
+/// A status to change in steps.
+struct UpdateFacts { st: zlo.client.update.UpdateStatus }
+
+fn UpdateFacts.behind(f: UpdateFacts, n: u32) -> zlo.client.update.UpdateStatus {
+    let st = f.st.clone()
+    st.available = .Some(zlo.client.update.AvailableUpdate { commit: B.clone(), behind: n, subjects: [], checked_at: zlo.client.Stamp { ms: 0 } })
+    st
+}
+
+fn UpdateFacts.of(f: UpdateFacts, job: zlo.client.update.UpdateJob) -> zlo.client.update.UpdateStatus {
+    let st = f.st.clone()
+    st.last_run.job = .Known(job)
+    st
+}
+
+fn ok(st: zlo.client.update.UpdateStatus) -> Result<zlo.client.update.UpdateStatus, zlo.client.update.UpdateCallError> { .Ok(st.clone()) }
+
+test "check rows" {
+    assert from_status(status(.Idle, .None, "").behind(3)) == .Behind(waits(3))
+    assert from_status(status(.Succeeded, .Some(0), "x").st) == .UpToDate
+    let off = status(.Idle, .None, "").st
+    off.method = .Known(.None)
+    assert from_status(off) == .NotSetUp { can_enable: false }
+    off.can_enable = true
+    assert from_status(off) == .NotSetUp { can_enable: true }
+    assert from_error(.NotSetUp { message: "add [update]" }) == .NotSetUp { can_enable: false }
+    assert from_error(.Refused { message: "The checkout has local changes" }) == .Failed { why: "The checkout has local changes" }
+    assert Row.Behind(waits(1)).label() == "Update available · 1 change"
+    assert Row.Behind(waits(4)).label() == "Update available · 4 changes"
+    // Built from work the update source lacks: calm, and nothing to download or install.
+    let local = status(.Idle, .None, "").st
+    local.local_changes = 9
+    let row = from_status(local)
+    assert row == .LocalBuild { changes: 9 }
+    assert row.label().starts_with("Built here with 9 changes of its own")
+    let u = Part {}
+    u.rows.insert(HERE.clone(), row)
+    assert waiting_keys(u).is_empty() && installable_keys(u).is_empty()
+}
+
+test "the background read only changes rows with something new" {
+    let two = status(.Idle, .None, "").behind(2)
+    assert from_look(.None, ok(two)) == .Some(.Behind(waits(2)))
+    assert from_look(.Some(.Behind(waits(2))), ok(two)) is .None
+    assert from_look(.Some(.Behind(waits(2))), ok(status(.Idle, .None, "").behind(3))) == .Some(.Behind(waits(3)))
+    // Asleep or offline: the row keeps what it last said.
+    assert from_look(.Some(.Behind(waits(2))), .Err(.Unreachable { why: "no route" })) is .None
+    assert from_look(.None, .Err(.Unreachable { why: "no route" })) is .None
+    // Why the last update failed stays until something else happens there.
+    assert from_look(.Some(.Failed { why: "dirty" }), ok(status(.Failed, .None, "").behind(2))) is .None
+    assert from_look(.Some(.Failed { why: "dirty" }), ok(two)) == .Some(.Behind(waits(2)))
+    // "Updated" stays until there is a newer update.
+    assert from_look(.Some(.Updated { line: "Updated to b" }), ok(status(.Succeeded, .Some(1), "Updated to b").st)) is .None
+    assert from_look(.Some(.Updated { line: "Updated to b" }), ok(status(.Succeeded, .None, "").behind(1))) == .Some(.Behind(waits(1)))
+}
+
+test "turn off is offered only where updates are on and nothing is in flight" {
+    assert can_turn_off(.Behind(waits(2))) && can_turn_off(.UpToDate)
+    assert !can_turn_off(.NotSetUp { can_enable: true })
+    assert !can_turn_off(.Updating { step: "" })
+    assert !can_turn_off(.Checking)
+}
+
+test "polls ignore the previous job and end on ours" {
+    let since = Since { at: .Some(10) }
+    assert after_look(.Update, since, status(.Succeeded, .Some(1), "old").st) == .Continue(.Updating { step: "Starting" })
+    assert after_look(.Update, since, status(.Running, .Some(10), "Building").st) == .Continue(.Updating { step: "Building" })
+    assert after_look(.Update, since, status(.Succeeded, .Some(11), "Updated to b").st) == .Done(.Updated { line: "Updated to b" })
+    assert after_look(.Update, since, status(.Failed, .Some(11), "dirty").st) == .Done(.Failed { why: "dirty" })
+    // By name: another client's job in its place ends ours without an outcome.
+    let theirs = status(.Running, .Some(11), "Building").st
+    theirs.last_run.id = .Some("b")
+    assert after_look(.Update, Since { at: .Some(10), id: .Some("a") }, theirs) == .Done(.Failed { why: "another update job started there; check for updates again" })
+    assert !progressing(.Update, Since { id: .Some("a") }, theirs)
+    assert progressing(.Update, Since { id: .Some("b") }, theirs)
+}
+
+test "a download reads as downloading then downloaded" {
+    let running = status(.Running, .Some(1), "Building b")
+    assert from_status(running.of(.Download)) == .Downloading { step: "Building b" }
+    assert from_status(running.of(.Install)) == .Updating { step: "Building b" }
+    let staged = status(.Succeeded, .Some(10), "Downloaded").behind(3)
+    staged.staged = .Some(zlo.client.update.StagedUpdate { commit: B.clone(), staged_at: zlo.client.Stamp { ms: 1 } })
+    assert from_status(staged) == .Downloaded(waits(3))
+    // Newer commits since the download: its own range is not known, so no list.
+    let older = staged.clone()
+    older.staged = .Some(zlo.client.update.StagedUpdate { commit: A.clone(), staged_at: zlo.client.Stamp { ms: 1 } })
+    assert from_status(older) == .Downloaded(Pending { behind: 0, to: A.clone() })
+    assert Row.Downloaded(waits(1)).label() == "Update downloaded · restart to install"
+    // A download's end reads the computer again.
+    let done = staged.clone()
+    done.last_run.job = .Known(.Download)
+    assert after_look(.Download, Since { at: .Some(10) }, done) == .Done(.Downloaded(waits(3)))
+}
+
+test "this mac is listed last" {
+    let u = Part {}
+    u.rows.insert(HERE.clone(), .Downloaded(waits(1)))
+    u.rows.insert("zeta", .Downloaded(waits(1)))
+    u.rows.insert("alpha", .UpToDate)
+    assert installable_keys(u) == ["zeta", "this-mac"]
+    // An install names the build that was confirmed; an old engine updates in one go.
+    assert install_task(u, "zeta") == .Some(Task { job: .Install, commit: B.clone() })
+    u.rows.insert("old", .Behind(waits(1)))
+    assert install_task(u, "old") is .None
+    u.no_download.push("old")
+    assert install_task(u, "old") == .Some(Task { job: .Update })
+    assert waiting_keys(u).is_empty()
+}
+
+test "a stale check waits for age and leaves busy rows alone" {
+    let keys: Vec<str> = ["this-mac", "box", "studio"]
+    let now: u64 = 100_000_000_000
+    let u = Part {}
+    u.rows.insert(HERE.clone(), .UpToDate)
+    u.rows.insert("box", .UpToDate)
+    u.rows.insert("studio", .Downloading { step: "fetching" })
+    assert stale_keys(u, keys, now) == ["this-mac", "box"]
+    for k in keys { u.checked.insert(k.clone(), now) }
+    assert stale_keys(u, keys, now).is_empty()
+    let later = now + FRESH_NS
+    assert stale_keys(u, keys, later) == ["this-mac", "box"]
+    // An answer that says nothing leaves the row and its age, and frees the key.
+    u.refreshing.push("box")
+    assert refreshed(mut u, "box", .Err(.Running), later) is .None
+    assert u.refreshing.is_empty() && u.checked.lookup("box") == .Some(now)
+    // A run that started meanwhile wins over the answer.
+    u.refreshing.push("box")
+    u.fleet = true
+    assert refreshed(mut u, "box", ok(status(.Idle, .None, "").behind(2)), later) is .None
+    assert u.refreshing.is_empty() && u.checked.lookup("box") == .Some(now)
+}
+
+test "opening update all checks a computer that has not seen the new commit" {
+    let keys: Vec<str> = ["this-mac", "fedora"]
+    let u = Part {}
+    u.rows.insert(HERE.clone(), .Behind(waits(9)))
+    u.rows.insert("fedora", .UpToDate)
+    for k in keys { u.checked.insert(k.clone(), 5) }
+    assert begin_refresh(mut u, keys, 5) == ["fedora"]
+    // Opened again while that check is on its way: none is started twice.
+    assert begin_refresh(mut u, keys, 5).is_empty()
+    assert refreshed(mut u, "fedora", ok(status(.Idle, .None, "").behind(9)), 6) == .Some(.Behind(waits(9)))
+    u.rows.insert("fedora", .Behind(waits(9)))
+    assert stale_keys(u, keys, 6).is_empty()
+}
+
+// --- in the state ---
+
+fn tasks(s: zlo.State) -> Vec<(str, Task)> {
+    [(key.clone(), task.clone()) for j in s.jobs if j.job is .General(.Updates(.Begin { key, task, .. }))]
+}
+
+test "the others update at once and this computer goes last" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.general.computer = "fedora"
+        for key in ["studio", "mini"] { s.inbox.peers.push(zlo.peers.Peer { key: key.clone(), label: key.clone(), conn: .Ready }) }
+        for key in ["studio", "mini", "this-mac"] { set_row(mut s, key, .Downloaded(waits(2))) }
+        on(mut s, .AskInstall)
+        assert s.general.updates.confirm == .Some(["mini", "studio", "this-mac"])
+        on(mut s, .Install { keys: ["mini", "studio", "this-mac"] })
+        assert s.general.updates.confirm is .None && s.general.updates.updating
+        assert [t.0.clone() for t in tasks(s)] == ["mini", "studio"]
+        s.jobs.clear()
+        on(mut s, .Began { key: "studio", job: .Install, got: .Is(.Updated { line: "Updated to b" }) })
+        assert tasks(s).is_empty()
+        on(mut s, .Began { key: "mini", job: .Install, got: .Is(.Failed { why: "The checkout has local changes" }) })
+        assert [t.0.clone() for t in tasks(s)] == ["this-mac"]
+        on(mut s, .Began { key: HERE.clone(), job: .Install, got: .Is(.Failed { why: "disk full" }) })
+        assert !s.general.updates.updating && s.general.updates.failed_run
+    }
+}
+
+test "an install rides out the engine restarting, and gives up on one that stays away" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000
+        set_row(mut s, HERE, .Downloaded(waits(2)))
+        install(mut s, ["this-mac"])
+        on(mut s, .Began { key: HERE.clone(), job: .Install, got: .Going(Since { id: .Some("j") }) })
+        assert s.waits_for("update-follow-this-mac")
+        on(mut s, .Followed { key: HERE.clone(), got: .Err(.Unreachable { why: "restarting" }) })
+        assert s.general.updates.rows.lookup(HERE) == .Some(.Updating { step: "Restarting; waiting for it to answer" })
+        assert s.general.updates.updating
+        s.now_ns += 46 * 60_000_000_000
+        on(mut s, .Followed { key: HERE.clone(), got: .Err(.Unreachable { why: "gone" }) })
+        assert s.general.updates.rows.lookup(HERE) == .Some(.Failed { why: "no answer or progress for 45 minutes" })
+        assert !s.general.updates.updating && s.general.updates.follows.is_empty()
+    }
+}
+
+test "a download names the engines too old for it and says when it is done" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.inbox.peers = [zlo.peers.Peer { key: "old", label: "Old", conn: .Ready }]
+        set_row(mut s, "old", .Behind(waits(2)))
+        set_row(mut s, HERE, .Behind(waits(2)))
+        s.general.updates.downloading = true
+        s.general.updates.run = ["old", "this-mac"]
+        s.general.updates.going = ["old", "this-mac"]
+        on(mut s, .Began { key: "old", job: .Download, got: .TooOld })
+        assert s.general.updates.no_download == ["old"]
+        assert s.general.updates.rows.lookup("old") == .Some(.Behind(waits(2)))
+        assert s.general.updates.downloading
+        on(mut s, .Began { key: HERE.clone(), job: .Download, got: .Is(.Downloaded(waits(2))) })
+        assert !s.general.updates.downloading && !s.general.updates.failed_run
+        assert s.over.toasts.any({ t => t.text == "Update downloaded" })
+    }
+}
+
+test "a computer that was removed keeps no row, and the dialog closes with its last update" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.inbox.peers = [zlo.peers.Peer { key: "studio", label: "Studio", conn: .Ready }]
+        set_row(mut s, "studio", .Downloaded(waits(1)))
+        on(mut s, .AskInstall)
+        assert s.general.updates.confirm is .Some(_)
+        set_row(mut s, "studio", .UpToDate)
+        assert s.general.updates.confirm is .None
+        s.inbox.peers.clear()
+        name_all(mut s)
+        assert s.general.updates.rows.lookup("studio") is .None
+        set_row(mut s, "studio", .Behind(waits(1)))
+        assert s.general.updates.rows.lookup("studio") is .None
+    }
+}

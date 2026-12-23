@@ -1,0 +1,47 @@
+namespace zlo.share.readiness_tests
+
+fn mac(accessibility: zlo.client.computer_use.ComputerUsePermissionState, screen: zlo.client.computer_use.ComputerUsePermissionState) -> zlo.client.computer_use.ComputerUseReadiness {
+    zlo.client.computer_use.ComputerUseReadiness { platform: .Known(.Macos), engine: .Known(.Present), accessibility: .Known(accessibility), screen_recording: .Known(screen) }
+}
+
+fn linux(helper: zlo.client.computer_use.ComputerUseWaylandHelper) -> zlo.client.computer_use.ComputerUseReadiness {
+    zlo.client.computer_use.ComputerUseReadiness {
+        platform: .Known(.Linux), engine: .Known(.Present), accessibility: .Known(.NotApplicable), screen_recording: .Known(.NotApplicable)
+        linux: .Some(zlo.client.computer_use.ComputerUseLinuxDesktop { display_server: .Known(.Wayland), gnome: true, wayland_helper: .Known(helper) })
+    }
+}
+
+fn said(name: str, r: zlo.client.computer_use.ComputerUseReadiness) -> str { zlo.share.readiness.line(name, r) ?? "" }
+
+test "the line names the computer and what it lacks" {
+    assert zlo.share.readiness.line("Studio", mac(.Granted, .Granted)) is .None
+    assert said("Studio", mac(.Granted, .Missing)) == "Computer use on Studio: needs Screen Recording — grant it on Studio"
+    assert said("Studio", mac(.Missing, .Missing)) == "Computer use on Studio: needs Accessibility and Screen Recording — grant it on Studio"
+    assert said("Studio", mac(.Unknown, .Granted)) == "Computer use on Studio: permissions unknown — check them on Studio"
+    let bare = mac(.Granted, .Granted)
+    bare.engine = .Known(.Missing)
+    assert said("Studio", bare) == "Computer use on Studio: no engine installed — install one in Settings → Plugins"
+    bare.engine = .Known(.Disabled)
+    assert said("Studio", bare) == "Computer use on Studio: turned off"
+    let none = mac(.NotApplicable, .NotApplicable)
+    none.platform = .Known(.Unsupported)
+    assert said("Box", none) == "Computer use isn't available on Box: no engine runs on its operating system"
+}
+
+test "a Linux computer lacks its desktop, said as such" {
+    assert zlo.share.readiness.line("Fedora", linux(.Active)) is .None
+    assert said("Fedora", linux(.Missing)).starts_with("Computer use on Fedora: install the GNOME Wayland helper")
+    assert said("Fedora", linux(.NotLoaded)).contains("log out and back in")
+    let refuses = said("Fedora", linux(.Unsupported))
+    assert refuses.contains("GNOME 50+") && refuses.contains("Open Computer Use engine in Settings → Plugins") && !refuses.contains("log out and back in")
+}
+
+test "a ready computer is not asked again, a waiting one is after a while" {
+    let now: u64 = 1_000_000_000
+    assert zlo.share.readiness.due(.None, now)
+    let ready = zlo.share.readiness.Answer { ready: mac(.Granted, .Granted), at_ns: now }
+    assert !zlo.share.readiness.due(.Some(ready), now + 4 * zlo.share.readiness.AGAIN_NS)
+    let waiting = zlo.share.readiness.Answer { ready: mac(.Granted, .Missing), at_ns: now }
+    assert !zlo.share.readiness.due(.Some(waiting.clone()), now + 1_000_000_000)
+    assert zlo.share.readiness.due(.Some(waiting), now + zlo.share.readiness.AGAIN_NS)
+}

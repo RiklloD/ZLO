@@ -1,0 +1,55 @@
+/// Stop, Take over, Hand back and Read only: what is asked, and what comes of it.
+namespace zlo.share.control
+
+pub fn ask(mut s: zlo.State, thread: str, act: zlo.client.computer_use.ComputerControl) {
+    let .Some(i) = zlo.share.find(s, thread) else { return }
+    if s.share.all[i].busy { return }
+    s.share.all[i].busy = true
+    s.share.all[i].note = ""
+    s.run("", .Share(.Control { on: s.share.all[i].on.clone(), turn: s.share.all[i].turn, thread: thread.clone(), viewer: s.share.all[i].viewer.clone(), act }))
+}
+
+/// Gives the computer `viewer` holds in `thread` back to the agent.
+pub fn hand_back(mut s: zlo.State, on: Option<zlo.client.Client>, thread: str, viewer: str) {
+    s.run("", .Share(.Control { on: on.clone(), turn: 0, thread: thread.clone(), viewer: viewer.clone(), act: .HandBack }))
+}
+
+/// A take over that came true after its share went away has nobody to hand it back later, so it is
+/// handed back at once.
+pub fn landed(mut s: zlo.State, turn: u64, thread: str, viewer: str, on: Option<zlo.client.Client>, act: zlo.client.computer_use.ComputerControl, why: Option<zlo.client.Failure>) {
+    let .Some(i) = s.share.all.find_index({ x => x.turn == turn }) else {
+        if why is .None && act is .TakeOver { hand_back(mut s, on, thread, viewer) }
+        return
+    }
+    s.share.all[i].busy = false
+    if why is .Some(_) {
+        s.share.all[i].note = match act { .Stop => "Could not stop the agent", .TakeOver => "Could not take over", .HandBack => "Could not hand back" }
+        return
+    }
+    s.share.all[i].mine = act is .TakeOver
+    zlo.share.cards.sync(mut s, i)
+}
+
+/// Asks for the thread's Read only setting, with or without anything on the screen. It shows what
+/// the gateway answers, never a guess.
+pub fn set_read_only(mut s: zlo.State, thread: str, to: bool) {
+    let .Some(i) = zlo.share.find(s, thread) else { return }
+    if s.share.all[i].busy || s.share.all[i].locked { return }
+    s.share.all[i].busy = true
+    s.share.all[i].note = ""
+    s.run("", .Share(.ReadOnly { on: s.share.all[i].on.clone(), turn: s.share.all[i].turn, thread: thread.clone(), to }))
+}
+
+pub fn read_only_landed(mut s: zlo.State, turn: u64, move got: Result<bool, zlo.client.Failure>) {
+    let .Some(i) = s.share.all.find_index({ x => x.turn == turn }) else { return }
+    s.share.all[i].busy = false
+    match move got {
+        .Ok(now) => {
+            s.share.all[i].read_only = now
+            s.share.all[i].read_only_ns = .Some(s.now_ns)
+            let had = s.share.all[i].session.clone()
+            if move had is .Some(v) { v.read_only = now; s.share.all[i].session = .Some(move v) }
+        }
+        .Err(f) => s.share.all[i].note = if zlo.client.orchestration.is_refusal(f) { f.message.clone() } else { "Could not change read-only" }
+    }
+}

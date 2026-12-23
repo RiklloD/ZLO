@@ -1,0 +1,467 @@
+/// What this computer says while ZLO is in the back: what waits on the person and what came in,
+/// in the words the garden has for it, and a question with its answers as buttons.
+///
+/// It hears every map as it is read and tells what was not in the one before. In front of the
+/// person the garden itself shows it, so nothing is said. A result waits a moment for its line,
+/// which is written after the run has ended; more than a few at once are told as one.
+///
+/// An answer is offered only where the whole question and every answer fit on a notification,
+/// and never on an approval, a sign-in, a secret or a link: what they would let happen is read
+/// in full first. A result that hands over a document has a button that opens it.
+namespace zlo.mission.herald
+
+/// How long a result waits for its line to be written.
+priv const WRITTEN: u64 = 12_000_000_000
+/// How long the gateway's own notice waits for the map to list its thread.
+priv const HELD: u64 = 8_000_000_000
+/// What came in this shortly before the person turned away was not taken in.
+priv const GLIMPSED: u64 = 4_000_000_000
+/// More than this at once are told as one.
+priv const APART: u64 = 3
+/// Notifications have room for three answers, and for this much of each.
+priv const ANSWERS: u64 = 3
+priv const LABEL_MAX: u64 = 26
+/// A title past this many letters is not one to say in a sentence.
+priv const SAYABLE: u64 = 40
+/// Notifications that can still be pressed.
+priv const KEPT: u64 = 64
+
+/// One thing to tell.
+struct News {
+    /// The computer it is on, as `live` names it.
+    who: str
+    /// The profile it is in, by name.
+    name: str
+    thread: str
+    title: str
+    body: str
+    /// What asks, or stopped; none is a result.
+    item: Option<zlo.client.mission.AttentionItem> = .None
+    /// The answers on its buttons.
+    answers: Vec<zlo.client.mission.AttentionChoice> = []
+    /// The first document a result hands over: a button opens it.
+    made: Option<zlo.client.mission.MadeFile> = .None
+    /// Else what it changed in the code: the button shows that.
+    changed: Option<zlo.client.mission.CodeChange> = .None
+}
+
+/// Something of a map, with an id of its own.
+struct Found { id: str, news: News }
+
+/// A result whose line is not written yet.
+struct Unwritten { who: str, id: str, until: u64 }
+
+/// What came in before the person's eyes, and when.
+struct Glimpse { at: u64, found: Found }
+
+/// The gateway's own notice of something the garden may tell better.
+struct Notice { who: str, item: zlo.client.pages.ProductNotification, until: u64 }
+
+/// Where pressing a notification leads.
+enum Target {
+    One(News)
+    /// Several at once: the walk through all of them.
+    Walk
+    /// The conversation with Nova.
+    Nova
+}
+
+/// A notification that was shown.
+struct Told { n: u64, title: str, body: str, target: Target }
+
+pub struct Part {
+    /// The computers whose map was read before. One not in here yet is told nothing of: what it
+    /// lists first was there before.
+    primed: Vec<str> = []
+    /// What each computer's maps have listed, as "computer id".
+    known: Map<str, bool> = Map.new()
+    /// The line each thread last had while it was at work: one that still stands when it is done
+    /// is about the run before.
+    before: Map<str, str> = Map.new()
+    unwritten: Vec<Unwritten> = []
+    glimpsed: Vec<Glimpse> = []
+    notices: Vec<Notice> = []
+    told: Vec<Told> = []
+    count: u64 = 0
+}
+
+pub enum Msg {
+    /// The notification `n` was pressed: the garden, at what it told of.
+    Pressed { n: u64 }
+    /// One of its answers was.
+    Answered { n: u64, choice: u64 }
+    /// Its button for what a result made or changed was.
+    Shown { n: u64 }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Pressed { n } => if target(s, n) is .Some(t) { pressed(mut s, t) }
+        .Answered { n, choice } => if target(s, n) is .Some(.One(news)) && news.item is .Some(item) && choice < news.answers.len() { answer(mut s, news, item, news.answers[choice].id) }
+        .Shown { n } => if target(s, n) is .Some(.One(news)) { show(mut s, news) }
+    }
+}
+
+fn target(s: zlo.State, n: u64) -> Option<Target> {
+    for t in s.mission.herald.told { if t.n == n { return .Some(t.target.clone()) } }
+    .None
+}
+
+/// The streams closed: what happened meanwhile is no news.
+pub fn rested(mut s: zlo.State) {
+    s.mission.herald.primed.clear()
+    s.mission.herald.known = Map.new()
+    s.mission.herald.unwritten.clear()
+    s.mission.herald.glimpsed.clear()
+}
+
+// ── what a map has to tell ──
+
+/// A name and what follows it, or the name alone when that is too long.
+fn finished(name: str, title: str) -> str {
+    if zlo.client.words.char_count(title) <= SAYABLE && !title.trim().is_empty() { "$name finished $title" } else { "$name has a new result" }
+}
+
+/// What `item` asks, as a notification's first line.
+fn asks(name: str, item: zlo.client.mission.AttentionItem) -> str {
+    match item.kind {
+        .Known(.Question) => "$name asks"
+        .Known(.Approval) | .Known(.CliApproval) => "$name needs your OK"
+        .Known(.SignIn) => "$name needs you to sign in"
+        .Known(.Secret) => "$name needs a key or password"
+        .Known(.LinkComputer) => "$name wants to link a computer"
+        .Known(.CheckFailed) => "A check failed in $name"
+        .Known(.Broken) => "$name stopped on an error"
+        _ => "$name needs you"
+    }
+}
+
+/// The answers that fit on `item`'s notification: all of them or none.
+fn answers(item: zlo.client.mission.AttentionItem, whole: bool) -> Vec<zlo.client.mission.AttentionChoice> {
+    if item.forbids_preselect() || !whole { return [] }
+    let all: Vec<zlo.client.mission.AttentionChoice> = []
+    for c in item.choices {
+        if zlo.mission.queue.act(item, c.id) is .Send(_) { all.push(c.clone()) } else if item.kind is .Known(.Question) { return [] }
+    }
+    if all.len() > ANSWERS { return [] }
+    for c in all { let label = c.label.trim(); if label.is_empty() || zlo.client.words.char_count(label) > LABEL_MAX { return [] } }
+    all
+}
+
+fn ask(who: str, name: str, item: zlo.client.mission.AttentionItem) -> News {
+    let question = zlo.mission.words.gist(item.question)
+    let whole = !question.ends_with("…")
+    let why = if item.why is .Some(w) { zlo.mission.words.gist(w) } else { "" }
+    // What stopped, then why.
+    let first = if item.kind is .Known(.Broken) { (item.task_title ?? item.project_title).clone() } else { question }
+    News { who: who.clone(), name: name.clone(), thread: item.thread_id.clone(), title: asks(name, item), body: "$first\n$why".trim().clone(), item: .Some(item.clone()), answers: answers(item, whole) }
+}
+
+/// The newest result of a finished project: its lead's, or that of a task that ended after it.
+fn result(who: str, name: str, p: zlo.client.mission.MapProject) -> Found {
+    let ended = p.last_ended_at ?? 0
+    let late: Option<u64> = .None
+    for i in 0..p.tasks.len() {
+        if !(zlo.mission.model.task_state(p.tasks[i]) is .NewResult) || p.tasks[i].last_activity_at <= ended { continue }
+        if late is .Some(k) && p.tasks[k].last_activity_at > p.tasks[i].last_activity_at { continue }
+        late = .Some(i)
+    }
+    if late is .Some(k) {
+        let t = p.tasks[k]
+        return found(who, name, t.thread_id, t.title, t.outcome, t.last_activity_at, t.made, t.changed)
+    }
+    found(who, name, p.lead_thread_id, p.title, p.outcome, ended, p.made, p.changed)
+}
+
+fn found(who: str, name: str, thread: str, title: str, line: Option<str>, at: i64, made: [zlo.client.mission.MadeFile], changed: Option<zlo.client.mission.CodeChange>) -> Found {
+    let file: Option<zlo.client.mission.MadeFile> = if made.is_empty() { .None } else { .Some(made[0].clone()) }
+    let body = if line is .Some(l) { zlo.mission.words.gist(l) } else { "" }
+    Found { id: "$thread@$at", news: News { who: who.clone(), name: name.clone(), thread: thread.clone(), title: finished(name, title), body, made: file, changed } }
+}
+
+/// Everything `map` has to tell.
+fn all(who: str, map: zlo.client.mission.MissionMap) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for item in map.attention {
+        let name = "ZLO"
+        for p in map.profiles { if p.profile_id == item.profile_id { name = p.display_name.clone() } }
+        out.push(Found { id: "${item.source_ref}@${item.raised_at}", news: ask(who, name, item) })
+    }
+    for f in map.profiles { for p in f.projects { if zlo.mission.model.project_state(p) is .CompleteUnread { out.push(result(who, f.display_name, p)) } } }
+    out
+}
+
+/// Remembers the line each thread of `map` has now, for those still at work.
+fn at_work(mut before: Map<str, str>, map: zlo.client.mission.MissionMap) {
+    for f in map.profiles { for p in f.projects {
+        if !(zlo.mission.model.project_state(p) is .CompleteUnread) { before.insert(p.lead_thread_id.clone(), (p.outcome ?? "").clone()) }
+        for t in p.tasks { if !(zlo.mission.model.task_state(t) is .NewResult) { before.insert(t.thread_id.clone(), (t.outcome ?? "").clone()) } }
+    } }
+}
+
+/// Whether a result's line is there, and about this run.
+fn written(h: Part, news: News) -> bool {
+    if news.body.is_empty() { return false }
+    let last = h.before.lookup(news.thread) ?? ""
+    last.is_empty() || zlo.mission.words.gist(last) != news.body
+}
+
+/// What `thread` is called on `map`.
+fn title_in(map: zlo.client.mission.MissionMap, thread: str) -> str {
+    for f in map.profiles { for p in f.projects {
+        if p.lead_thread_id == thread { return p.title.clone() }
+        for t in p.tasks { if t.thread_id == thread { return t.title.clone() } }
+    } }
+    ""
+}
+
+/// Whether `who`'s map lists `thread`: the garden then tells of it.
+fn lists(s: zlo.State, who: str, thread: str) -> bool {
+    let .Some(map) = zlo.mission.live.map_of(s, who) else { return false }
+    for a in map.attention { if a.thread_id == thread || a.root_thread_id == thread { return true } }
+    for f in map.profiles { for p in f.projects {
+        if p.lead_thread_id == thread { return true }
+        for t in p.tasks { if t.thread_id == thread { return true } }
+    } }
+    false
+}
+
+/// Whether the person sees the garden itself.
+fn in_front(s: zlo.State) -> bool { s.window.active && s.page is .Mission }
+
+/// `who`'s own map came anew, before it is merged: tells what it did not list before.
+pub fn heard(mut s: zlo.State, who: str) {
+    let map = if zlo.mission.live.map_of(s, who) is .Some(m) { m.to_owned() } else { return }
+    let (now, front) = (s.now_ns, in_front(s))
+    let first = true
+    for w in s.mission.herald.primed { if w == who { first = false } }
+    if first { s.mission.herald.primed.push(who.clone()) }
+    // What this map does not list any more was read, or goes on.
+    let waited: Vec<Unwritten> = []
+    let others: Vec<Unwritten> = []
+    for u in s.mission.herald.unwritten { if u.who == who { waited.push(u.clone()) } else { others.push(u.clone()) } }
+    s.mission.herald.unwritten = move others
+    let seen: Vec<Glimpse> = []
+    for g in s.mission.herald.glimpsed { if now - g.at < GLIMPSED { seen.push(g.clone()) } }
+    s.mission.herald.glimpsed = move seen
+    let ready: Vec<News> = []
+    for f in all(who, map) {
+        let key = "$who ${f.id}"
+        let fresh = !s.mission.herald.known.contains_str(key)
+        if fresh { s.mission.herald.known.insert(key, true) }
+        if first { continue }
+        if front { if fresh { s.mission.herald.glimpsed.push(Glimpse { at: now, found: f.clone() }) }; continue }
+        let until: Option<u64> = .None
+        for u in waited { if u.id == f.id { until = .Some(u.until) } }
+        if !fresh && until is .None { continue }
+        if f.news.item is .None && !written(s.mission.herald, f.news) {
+            s.mission.herald.unwritten.push(Unwritten { who: who.clone(), id: f.id.clone(), until: until ?? now + WRITTEN })
+            continue
+        }
+        ready.push(f.news.clone())
+    }
+    at_work(mut s.mission.herald.before, map)
+    tell(mut s, move ready)
+    wake(mut s)
+}
+
+/// The person turned away: what came in the moment before, and still stands, is told as if they
+/// had been gone already.
+pub fn turned_away(mut s: zlo.State) {
+    let seen = s.mission.herald.glimpsed.clone()
+    s.mission.herald.glimpsed.clear()
+    let ready: Vec<News> = []
+    for g in seen {
+        if s.now_ns - g.at >= GLIMPSED || !stands(s, g.found.news) { continue }
+        let .Some(map) = zlo.mission.live.map_of(s, g.found.news.who) else { continue }
+        // As the map has it now: a result's line may be written meanwhile.
+        for f in all(g.found.news.who, map) { if f.id == g.found.id { ready.push(f.news.clone()) } }
+    }
+    tell(mut s, move ready)
+}
+
+/// Whether the person has neither answered nor read it.
+fn stands(s: zlo.State, news: News) -> bool {
+    if news.item is .Some(item) { return s.mission.store.attention_at(item.source_ref) is .Some(_) }
+    if s.mission.store.locate(news.thread) is .Some(at) { zlo.mission.model.project_state(s.mission.store.map.profiles[at.profile].projects[at.project]) is .CompleteUnread } else { false }
+}
+
+/// One wake at the next moment something has waited long enough.
+fn wake(mut s: zlo.State) {
+    let next: Option<u64> = .None
+    for u in s.mission.herald.unwritten { next = .Some(std.num.min<u64>(next ?? u.until, u.until)) }
+    for n in s.mission.herald.notices { next = .Some(std.num.min<u64>(next ?? n.until, n.until)) }
+    if next is .Some(at) { s.later("herald", at.saturating_sub(s.now_ns) / 1_000_000 + 1, .Wake) } else { s.forget("herald") }
+}
+
+/// After every turn: what waited long enough is told as it is.
+pub fn poll(mut s: zlo.State) {
+    let now = s.now_ns
+    if s.mission.herald.unwritten.any({ u => u.until <= now }) {
+        let due: Vec<Unwritten> = []
+        let still: Vec<Unwritten> = []
+        for u in s.mission.herald.unwritten { if u.until <= now { due.push(u.clone()) } else { still.push(u.clone()) } }
+        s.mission.herald.unwritten = move still
+        let ready: Vec<News> = []
+        for u in due {
+            let .Some(map) = zlo.mission.live.map_of(s, u.who) else { continue }
+            for f in all(u.who, map) {
+                if f.id != u.id { continue }
+                let news = f.news.clone()
+                // No line, or the last run's: its title says more.
+                if !written(s.mission.herald, news) { news.body = title_in(map, news.thread) }
+                ready.push(news)
+            }
+        }
+        if !in_front(s) { tell(mut s, move ready) }
+        wake(mut s)
+    }
+    if s.mission.herald.notices.any({ n => n.until <= now }) {
+        let due: Vec<Notice> = []
+        let still: Vec<Notice> = []
+        for n in s.mission.herald.notices { if n.until <= now { due.push(n.clone()) } else { still.push(n.clone()) } }
+        s.mission.herald.notices = move still
+        for n in due { if !(zlo.notices.thread_of(n.item) is .Some(t) && lists(s, n.who, t)) { let computer = if n.who.is_empty() { s.link.computer.clone() } else { n.who.clone() }; zlo.alerts.tell(mut s, computer, n.item) } }
+        wake(mut s)
+    }
+}
+
+/// Whether the garden tells of the end of a run in `thread` itself.
+pub fn tells_of(s: zlo.State, thread: str) -> bool { zlo.mission.live.hears(s, "") && lists(s, "", thread) }
+
+/// Takes the gateway's notice of something the garden may have better words for; it is told as
+/// it is if the garden turns out to have none. `computer` is the one it is of, by its key.
+pub fn takes(mut s: zlo.State, computer: str, item: zlo.client.pages.ProductNotification) -> bool {
+    let who = if computer == s.link.computer { "" } else { computer.clone() }
+    if !(item.kind is .Known(.ApprovalRequired) | .Known(.AuthenticationRequired) | .Known(.RunFailed) | .Known(.RunCompleted)) { return false }
+    if zlo.notices.thread_of(item) is .None || !zlo.mission.live.hears(s, who) { return false }
+    s.mission.herald.notices.push(Notice { who, item: item.clone(), until: s.now_ns + HELD })
+    wake(mut s)
+    true
+}
+
+// ── telling it ──
+
+/// "Thesis, Techclub and 2 more".
+fn places(news: [News]) -> str {
+    let names: Vec<str> = []
+    for one in news { if !names.any({ n => n == one.name }) { names.push(one.name.clone()) } }
+    match names.len() {
+        0 => ""
+        1 => names[0].clone()
+        2 => "${names[0]} and ${names[1]}"
+        3 => "${names[0]}, ${names[1]} and ${names[2]}"
+        n => "${names[0]}, ${names[1]} and ${n - 2} more"
+    }
+}
+
+fn things(n: u64) -> str { if n == 1 { "one thing" } else { "${zlo.mission.phrase.count(n)} things" } }
+
+/// "Two things wait on you, and four came in".
+fn count(news: [News]) -> str {
+    let asked: u64 = 0
+    for n in news { if n.item is .Some(_) { asked += 1 } }
+    let came = news.len() - asked
+    let waits = if asked == 1 { "waits" } else { "wait" }
+    zlo.mission.phrase.capital(if asked == 0 { "${things(came)} came in" } else if came == 0 { "${things(asked)} $waits on you" } else { "${things(asked)} $waits on you, and ${zlo.mission.phrase.count(came)} came in" })
+}
+
+fn tell(mut s: zlo.State, move news: Vec<News>) {
+    if news.is_empty() || zlo.mission.presence(s) is .Quiet { return }
+    if news.len() > APART { post(mut s, count(news), places(news), .Walk); return }
+    for one in news { post(mut s, one.title, one.body, .One(one.clone())) }
+}
+
+fn post(mut s: zlo.State, title: str, body: str, move target: Target) {
+    s.mission.herald.count += 1
+    let n = s.mission.herald.count
+    let buttons: Vec<zlo.notify.Button> = []
+    if target is .One(news) {
+        for i in 0..news.answers.len() { buttons.push(zlo.notify.Button { label: news.answers[i].label.trim().clone(), msg: .Mission(.Herald(.Answered { n, choice: i })) }) }
+        let shows = if news.made is .Some(file) { "Open ${zlo.mission.made.short(file.name)}" } else if news.changed is .Some(_) { "See what changed" } else { "" }
+        if !shows.is_empty() { buttons.push(zlo.notify.Button { label: shows, msg: .Mission(.Herald(.Shown { n })) }) }
+    }
+    if s.mission.herald.told.len() >= KEPT { let _ = s.mission.herald.told.remove(0) catch { std.NotFound { .. } => return } }
+    s.mission.herald.told.push(Told { n, title: title.clone(), body: body.clone(), target })
+    zlo.notify.show(mut s, zlo.notify.Post { tag: "garden:$n", title: title.clone(), body: body.clone(), press: .Some(.Mission(.Herald(.Pressed { n }))), buttons }, .None)
+}
+
+/// A run of the conversation `thread`, which is open here, ended. Whoever is not looking is told:
+/// by the garden's map when it lists the thread, else by its last words.
+pub fn run_ended(mut s: zlo.State, thread: str, failed: bool) {
+    zlo.status.refresh(mut s)
+    let watched = s.page is .Mission && (zlo.mission.sheet.thread(s) == .Some(thread.clone()) || zlo.mission.talk.showing(s) && s.mission.store.map.nova_thread_id == .Some(thread.clone()))
+    zlo.inbox.run_ended(mut s, thread, failed, watched)
+    if s.window.active || tells_of(s, thread) { return }
+    let said = zlo.chat.last_words(s, thread)
+    if nova_answered(mut s, thread, failed, said ?? "") { return }
+    let (computer, title) = (s.link.computer.clone(), zlo.titles.get(s, thread))
+    zlo.alerts.post_run(mut s, computer, thread, failed, title, said)
+}
+
+/// Nova's answer in `thread` came in while the person was elsewhere. False when that is not
+/// Nova's thread.
+pub fn nova_answered(mut s: zlo.State, thread: str, failed: bool, said: str) -> bool {
+    if s.mission.store.map.nova_thread_id != .Some(thread.clone()) { return false }
+    post(mut s, if failed { "Nova could not finish the answer" } else { "Nova answered" }, zlo.mission.words.gist(said), .Nova)
+    true
+}
+
+/// Something the person asked for did not happen, and they are not looking: `said`, in plain words.
+pub fn undone(mut s: zlo.State, said: str) {
+    if s.window.active { return }
+    let (title, more) = zlo.mission.words.told(said)
+    post(mut s, title, more ?? "", .Walk)
+}
+
+// ── pressed ──
+
+fn pressed(mut s: zlo.State, target: Target) {
+    home(mut s)
+    match target {
+        .Walk => zlo.mission.round.set_out(mut s)
+        .Nova => zlo.mission.talk.open(mut s)
+        // Settled, or on no map any more: its thread has it.
+        .One(news) => if !go(mut s, news.item, news.thread) { zlo.mission.open_thread(mut s, news.thread, .None) }
+    }
+}
+
+fn home(mut s: zlo.State) { if !(s.page is .Mission) { zlo.frame.on(mut s, .Show { page: .Mission }) } }
+
+/// Goes to `thread` in the garden, and to what it asks if it still does.
+fn go(mut s: zlo.State, item: Option<zlo.client.mission.AttentionItem>, thread: str) -> bool {
+    if item is .Some(a) && s.mission.store.attention_at(a.source_ref) is .Some(_) { zlo.mission.go_to_attention(mut s, a.source_ref); return true }
+    if s.mission.store.task(thread) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread.clone())); return true }
+    let .Some(at) = s.mission.store.locate(thread) else { return false }
+    let id = s.mission.store.map.profiles[at.profile].projects[at.project].project_id.clone()
+    zlo.mission.open_node(mut s, .Project(id))
+    true
+}
+
+/// The gateway's own notification of `thread` was pressed: the garden goes there when it is on
+/// the map.
+pub fn finds(mut s: zlo.State, thread: str) -> bool {
+    if s.mission.store.task(thread) is .None && s.mission.store.locate(thread) is .None { return false }
+    home(mut s)
+    let item: Option<zlo.client.mission.AttentionItem> = .None
+    for a in s.mission.store.map.attention { if a.thread_id == thread { item = .Some(a.clone()); break } }
+    go(mut s, item, thread)
+}
+
+/// What a result made, or changed. The window comes forward only for what ZLO shows itself.
+fn show(mut s: zlo.State, news: News) {
+    let here = if news.made is .Some(file) { zlo.mission.made.shown_here(file) } else { true }
+    if here { home(mut s); s.acts.push(.Raise { token: s.alerts.system.token.clone() }) }
+    if news.made is .Some(file) { zlo.mission.made.open(mut s, news.thread, file) } else if news.changed is .Some(c) { zlo.mission.changes.open(mut s, news.thread, c) }
+}
+
+/// An answer is given from the notification, and the window stays where it is.
+fn answer(mut s: zlo.State, news: News, item: zlo.client.mission.AttentionItem, choice: str) {
+    if s.mission.store.attention_at(item.source_ref) is .Some(_) { zlo.mission.queue.answer(mut s, item.source_ref, choice); return }
+    // The map is read as it changes and does not list it: it is over.
+    if zlo.mission.live.hears(s, news.who) { post(mut s, "That was answered already", news.title, .One(news.clone())); return }
+    if zlo.mission.queue.act(item, choice) is .Send(request) {
+        zlo.mission.live.remember(mut s, news.who, [item.thread_id.clone()])
+        zlo.mission.live.send(mut s, request.clone())
+    }
+}

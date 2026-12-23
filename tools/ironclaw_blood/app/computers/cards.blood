@@ -160,9 +160,9 @@ pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             switch_row(mut v, l, "access", "Tailscale access", access_words(s, ready), access_on, c.pair.access.busy || !ready && !access_on, .Computers(.Pair(.SetAccess { on: !access_on })))
             if !c.pair.access.note.is_empty() { inset(mut v, "note", 0.0) { mut v => zlo.kit.para(mut v, l, "t", c.pair.access.note, l.xs()) } }
         }
-        if s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && u.news() {
+        if s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && has_news(u) {
             rule(mut v, l, "r3")
-            inset(mut v, "updates", 0.0) { mut v => zlo.updates.line_in_card(s, mut v, zlo.peers.THIS, u, on(l)) }
+            inset(mut v, "updates", 0.0) { mut v => updates(s, mut v, zlo.peers.THIS, u) }
         }
     }
 }
@@ -245,13 +245,13 @@ pub fn saved(s: zlo.State, mut v: ui.View<zlo.Msg>, env: zlo.client.environments
         section(mut v, l, "threads", "Threads", env.label, false) { mut v => threads(mut v, l, zlo.computers.roles.threads_row(st, env.legacy_token)) }
         agents(s, mut v, id, env.label, legend)
         let sync = zlo.computers.syncing.line(s, id, env.label)
-        let news = s.general.updates.rows.get_view_str(id) is .Some(u) && u.news()
+        let news = s.general.updates.rows.get_view_str(id) is .Some(u) && has_news(u)
         if sync is .Some(_) || news {
             rule(mut v, l, "r3")
             section(mut v, l, "sync", "Sync & updates", "", false) { mut v =>
                 v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     if sync is .Some(line) { synced(s, mut v, id, env.label, line) }
-                    if s.general.updates.rows.get_view_str(id) is .Some(u) && u.news() { zlo.updates.line_in_card(s, mut v, id, u, on(l)) }
+                    if s.general.updates.rows.get_view_str(id) is .Some(u) && has_news(u) { updates(s, mut v, id, u) }
                 }
             }
         }
@@ -313,13 +313,14 @@ fn direction(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, d: 
     if !why.is_empty() { zlo.kit.para(mut v, l, "$key-why", why, l.xs().tint(l.p.danger)) }
 }
 
-/// A direction's tag; the check before a live link is drawn, as the text font has none.
+/// A direction's tag; its check or cross is drawn, as the text font has neither.
 fn linked_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, tone: zlo.pages.Tone) {
-    if !words.starts_with("✓ ") { zlo.pages.tag(mut v, l, "pill", words, tone, .Some(on(l))); return }
+    let mark = if words.starts_with("✓ ") { zlo.kit.glyphs.CHECK } else if words.starts_with("✗ ") { zlo.kit.glyphs.CLOSE } else { "" }
+    if mark.is_empty() { zlo.pages.tag(mut v, l, "pill", words, tone, .Some(on(l))); return }
     let ink = tone.ink(l.p)
     let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on(l), ink, if tone is .Quiet { 0.12 } else { 0.15 })), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
     v.row("pill", ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs()) + 4.0) }, gap: 3.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHECK, 11.0, ink)
+        zlo.kit.icon(mut v, "g", mark, 11.0, ink)
         zlo.kit.line(mut v, l, "t", words["✓ ".len()..], l.xs().medium().tint(ink))
     }
 }
@@ -419,5 +420,15 @@ pub fn main_row(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.pages.setting(mut v, s.l, "Main computer", main_words(s)) { mut v =>
             zlo.pages.select(mut v, s, "select-main-computer", "Main computer", now, .Computers(.MainComputer), 200.0)
         }
+    }
+}
+
+/// Whether a computer's card has something to say about its updates: not one that is simply up to date.
+fn has_news(r: zlo.updates.Row) -> bool { r is .Behind(_) | .Downloaded(_) | .Downloading { .. } | .Updating { .. } | .Failed { .. } | .NotSetUp { can_enable: true } }
+
+fn updates(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: zlo.updates.Row) {
+    v.row("updates", ui.Box { h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", "Updates", s.l.xs().tint(s.l.p.faint))
+        zlo.updates.line(s, mut v, key, row)
     }
 }

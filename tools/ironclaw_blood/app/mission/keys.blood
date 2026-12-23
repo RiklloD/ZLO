@@ -1,0 +1,112 @@
+/// `?`: every key the garden hears, on one sheet of glass over it.
+///
+/// What a key does is written once, here; `input` is what does it, and `keys_tests` presses each of them.
+namespace zlo.mission.keys
+
+/// One line of the sheet: the keys, any of which does it, and what it is. `~` before a key stands for the
+/// command key (⌘, or Ctrl+).
+pub struct Line { pub keys: Vec<str>, pub does: str }
+
+pub struct Group {
+    pub name: str
+    /// What the widest keys of the group take, so that what they do starts in one place.
+    pub keys_w: f32
+    pub lines: Vec<Line>
+}
+
+fn line(keys: Vec<str>, does: str) -> Line { Line { keys: keys.clone(), does: does.clone() } }
+
+pub fn groups() -> Vec<Group> {
+    let mac = std.os.target() is .MacOs
+    let (back, any, nova, first, column, history) = if mac { ("⌘Z", "⌘K", "⌘N", "⌘1", "⌘B", "⌘J") } else { ("Ctrl+Z", "Ctrl+K", "Ctrl+N", "Ctrl+1", "Ctrl+B", "Ctrl+J") }
+    [
+        Group { name: "Get round", keys_w: 64.0, lines: [
+            line(["Space"], "Catch up, one thing at a time")
+            line(["←", "→"], "From planet to planet")
+            line(["Tab"], "Through planets and projects")
+            line(["Enter"], "Go in, or take the answer advised")
+            line(["1", "–", "9"], "Pick an answer, or a planet")
+            line(["Esc"], "One step back")
+        ] }
+        Group { name: "Say and do", keys_w: 50.0, lines: [
+            line(["/"], "Talk to Nova, or to who you are at")
+            line(["@"], "Choose who to talk to")
+            line(["R"], "Read the next result")
+            line(["O"], "Open the page it points at")
+            line(["E"], "Put it away")
+            line([back], "Bring it back")
+        ] }
+        Group { name: "Open", keys_w: 90.0, lines: [
+            line([any], "Anything, by its name")
+            line([nova], "The talk with Nova")
+            line([first, "–", "5"], "The left column's places")
+            line([column], "The left column")
+            line([history], "What was done before")
+            line(["?"], "These keys")
+        ] }
+    ]
+}
+
+/// Under this much garden the groups stand in one column.
+const ABREAST: f32 = 900.0
+const WIDTH: f32 = 960.0
+const NARROW: f32 = 420.0
+const CAP: f32 = 24.0
+
+/// A key as it looks under a finger.
+fn cap(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, on: ui.Color) {
+    let p = s.l.p
+    let t = zlo.mission.optics.small(p).tint(p.muted)
+    if name == "–" { zlo.kit.line(mut v, s.l, key, name, t); return }
+    let face = zlo.mission.optics.wash(p).on(on)
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: CAP } }) { mut v =>
+        // The lower edge a little deeper, as a key has it.
+        let edge = v.style(ui.Style { bg: .Some(zlo.kit.tint(face, p.text, if p.light { 0.12 } else { 0.16 })), radius: 7.0, corners: .Squircle })
+        v.col("edge", ui.Box { style: edge, w: .Hug, h: .Fixed { pt: CAP }, min_w: CAP }) { mut v =>
+            v.row("face", ui.Box { style: v.style(ui.Style { bg: .Some(face), radius: 7.0, corners: .Squircle }), w: .Hug, h: .Fixed { pt: CAP - 1.0 }, min_w: CAP, align: .Center, justify: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v => zlo.kit.line(mut v, s.l, "t", name, t) }
+        }
+    }
+}
+
+fn group(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, g: Group, w: f32, on: ui.Color) {
+    let p = s.l.p
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { mut v =>
+        zlo.kit.line(mut v, s.l, "name", g.name, zlo.mission.optics.word(p).tint(p.faint))
+        for i in 0..g.lines.len() {
+            v.row("l$i", ui.Box { w: .Fixed { pt: w }, h: .Hug, min_h: CAP, gap: 12.0, align: .Center }) { mut v =>
+                v.row("keys", ui.Box { w: .Fixed { pt: g.keys_w }, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    for j in 0..g.lines[i].keys.len() { cap(s, mut v, "k$j", g.lines[i].keys[j], on) }
+                }
+                zlo.kit.para(mut v, s.l, "does", g.lines[i].does, zlo.mission.optics.line(p))
+            }
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let come = if s.l.reduced { if s.mission.keys { 1.0 } else { 0.0 } } else { v.spring("mc-keys-in", if s.mission.keys { 1.0 } else { 0.0 }, ui.motion.SETTLE) }
+    if come < 0.004 { return }
+    let p = s.l.p
+    let abreast = w >= ABREAST
+    let width = std.f32.min(if abreast { WIDTH } else { NARROW }, w - 32.0)
+    let on = zlo.mission.optics.glass_ink(p)
+    if s.mission.keys {
+        // A press beside the sheet puts it down and does nothing else.
+        v.rect("mc-keys-beside", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(.Mission(.Keys)), .Wheel { .. } | .Move => .Take, _ => .Pass } }
+    }
+    let fall = std.f32.round((1.0 - come) * 24.0)
+    v.col("mc-keys", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + fall * 2.0 } }) { mut v =>
+        v.col("pane", ui.Box { style: v.style(zlo.mission.optics.glass(p, come)), w: .Fixed { pt: width }, h: .Hug, max_h: h - zlo.frame.BAND - 48.0 }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 26.0, top: 16.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "t", "Keys", zlo.mission.optics.lead(p))
+                zlo.kit.button(mut v, s.l, "mc-keys-close", zlo.kit.Button.glyph("Close  Esc", zlo.kit.glyphs.CLOSE), .Mission(.Keys))
+            }
+            let all = groups()
+            let each = if abreast { (width - 52.0 - 56.0) / 3.0 } else { width - 52.0 }
+            let pad = ui.Insets { left: 26.0, right: 26.0, bottom: 26.0 }
+            if abreast { v.row("groups", ui.Box { w: .Fill, h: .Hug, gap: 28.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+            else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+        }
+    }
+}

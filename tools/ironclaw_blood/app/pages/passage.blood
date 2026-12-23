@@ -49,6 +49,8 @@ pub fn apply(mut h: Held, d: zlo.kit.Doc, mut acts: Vec<zlo.Act>, move say: Say)
         .Copy => { let text = h.text(d); if !text.is_empty() { acts.push(.Copy { text }) } }
         .Doc(.Link { href }) => acts.push(.OpenUrl { url: href })
         .Doc(.Copy { text }) => acts.push(.Copy { text })
+        // Where a link goes is told by its tooltip.
+        .Doc(.Over { .. }) => {}
     }
 }
 

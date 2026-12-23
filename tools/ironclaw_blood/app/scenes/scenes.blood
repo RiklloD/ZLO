@@ -7,7 +7,7 @@ namespace zlo.scenes
 /// while `s.fixture` is set. A scene that shows times sets `s.wall_ms`, and the clock stays there.
 pub fn set(mut s: zlo.State, name: str) -> bool {
     s.conn = .Ready
-    if zlo.scenes.inbox.set(mut s, name) { return true }
+    if zlo.scenes.update.set(mut s, name) { return true }
     if zlo.scenes.chat.set(mut s, name) { return true }
     if zlo.scenes.rich.set(mut s, name) { return true }
     if zlo.scenes.compose.set(mut s, name) { return true }
@@ -26,6 +26,9 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if zlo.scenes.projects.set(mut s, name) { return true }
     if zlo.scenes.operator.set(mut s, name) { return true }
     if zlo.scenes.computers.set(mut s, name) { return true }
+    if zlo.scenes.desk.set(mut s, name) { return true }
+    if zlo.scenes.share.set(mut s, name) { return true }
+    if zlo.scenes.pane.set(mut s, name) { return true }
     if zlo.scenes.mission.set(mut s, name) { return true }
     if zlo.scenes.command.set(mut s, name) { return true }
     if zlo.scenes.welcome.set(mut s, name) { return true }

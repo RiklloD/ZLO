@@ -1,0 +1,263 @@
+/// What is meant for a computer that is away: words for a thread there, or a new project to
+/// start on it. It waits here, over a restart too, and goes out in the order it was written as
+/// soon as that computer answers. Each goes under the id it was first sent with: a gateway
+/// takes an id once, so what lost its reply on the way does not happen twice. Until it is
+/// gone the person can take it back.
+namespace zlo.mission.held
+
+/// One thing that waits for its computer, as `prefs.json` keeps it (`mission_held`).
+@derive(std.Json, std.Eq)
+pub struct Held {
+    /// The id it goes out under.
+    pub id: str
+    /// The computer it is for.
+    pub computer: str
+    /// The thread the words are for; empty for a start.
+    pub thread: str = ""
+    /// The message, or what the new project is told.
+    pub text: str
+    @std.Json(omit_empty: true) pub start: Option<Start> = .None
+}
+
+/// A new project that waits.
+@derive(std.Json, std.Eq)
+pub struct Start { pub profile_id: str, pub goal: str, pub origin: zlo.client.mission.MissionOrigin }
+
+pub struct Part {
+    /// The one that waited and is on its way now.
+    pub going: Option<str> = .None
+}
+
+pub enum Msg { TakeBack { id: str } }
+
+pub fn on(mut s: zlo.State, move m: Msg) { match move m { .TakeBack { id } => take_back(mut s, id) } }
+
+pub fn all(s: zlo.State) -> Vec<Held> { s.prefs.mission_held.read<Vec<Held>>() ?? [] }
+
+fn keep_all(mut s: zlo.State, held: Vec<Held>) {
+    let before = s.prefs.keys()
+    s.prefs.mission_held = zlo.client.Json { text: std.json.encode(held) }
+    if !s.fixture { s.save_prefs(before) }
+}
+
+/// The computer `thread` is on, by name, when it is away and words for it can wait here; empty
+/// when it can be told now.
+pub fn waits_for(s: zlo.State, thread: str) -> str {
+    let key = zlo.mission.live.runs_on(s, thread)
+    if key.is_empty() || zlo.mission.live.reaches(s, thread) { "" } else { zlo.mission.live.label(s, key) }
+}
+
+/// How many messages, and how many new projects, wait for `computer`.
+pub fn count(s: zlo.State, computer: str) -> (u64, u64) {
+    let (words, starts): (u64, u64) = (0, 0)
+    for h in all(s) { if h.computer == computer { if h.start is .Some(_) { starts += 1 } else { words += 1 } } }
+    (words, starts)
+}
+
+priv fn has(held: [Held], id: str) -> bool {
+    for h in held { if h.id == id { return true } }
+    false
+}
+
+/// Keeps `text` for `thread` until its computer is back. Kept already, it stays where it is
+/// in line.
+pub fn keep(mut s: zlo.State, id: str, thread: str, text: str) {
+    let computer = zlo.mission.live.runs_on(s, thread)
+    if computer.is_empty() { return }
+    let held = all(s)
+    if has(held, id) { return }
+    held.push(Held { id: id.clone(), computer, thread: thread.clone(), text: text.clone() })
+    keep_all(mut s, held)
+}
+
+/// Keeps `start` until `computer` is back. Kept already, it stays where it is in line.
+pub fn keep_start(mut s: zlo.State, computer: str, start: zlo.client.mission.MissionStartRequest) {
+    let id = if start.client_action_id is .Some(known) { known.clone() } else { zlo.mission.next_action(mut s) }
+    let held = all(s)
+    if has(held, id) { return }
+    held.push(Held {
+        id, computer: computer.clone(), text: start.prompt.clone()
+        start: .Some(Start { profile_id: start.profile_id.clone(), goal: (start.goal ?? start.prompt).clone(), origin: start.origin })
+    })
+    keep_all(mut s, held)
+}
+
+/// A project Nova was asked to start on a computer that is away.
+pub fn leave_start(mut s: zlo.State, revision: u64, directive: zlo.client.mission.MissionPresentDirective) {
+    let .Some(start) = directive.pending_start else { return }
+    let .Some(computer) = start.computer else { return }
+    // The agents reach it over a link of their own; this app does not.
+    if zlo.mission.live.label(s, computer).is_empty() {
+        zlo.mission.notice(mut s, "“${start.goal ?? start.prompt}” could not wait here: this app has no link to that computer.")
+        return
+    }
+    keep_start(mut s, computer, zlo.client.mission.MissionStartRequest {
+        profile_id: start.profile_id.clone(), prompt: start.prompt.clone(), goal: start.goal.clone(), origin: .Nova, confirmed: true
+        client_action_id: .Some(same_id(revision, start.profile_id, start.prompt))
+    })
+    // It came back in the meantime.
+    if zlo.mission.live.is_there(s, computer) { go_out(mut s, computer) }
+}
+
+/// Words Nova was asked to leave for a project whose computer is away. Every open app hears
+/// of them: the same id lets them arrive once.
+pub fn leave(mut s: zlo.State, revision: u64, directive: zlo.client.mission.MissionPresentDirective) {
+    let .Some(thread) = directive.thread_id else { return }
+    let .Some(text) = directive.message else { return }
+    keep(mut s, same_id(revision, thread, text), thread, text)
+    // It came back in the meantime.
+    if zlo.mission.live.reaches(s, thread) { let who = zlo.mission.live.runs_on(s, thread); go_out(mut s, who) }
+}
+
+/// The id every open app gives the same words of Nova's, the Rune app too: SipHash-1-3 over
+/// them, as Rust's `DefaultHasher` writes it.
+fn same_id(revision: u64, a: str, b: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(revision)
+    bytes.push_str(a)
+    bytes.push_byte(0xff)
+    bytes.push_str(b)
+    bytes.push_byte(0xff)
+    let hex = ""
+    let h = siphash(bytes.view_of())
+    for i in 0..16 {
+        let d = (h >> (60 - 4 * i)) & 15
+        hex.push(std.text.from_scalar((if d < 10 { 48 + d } else { 87 + d }).to_u32()))
+    }
+    "nova-$hex"
+}
+
+fn rotl(x: u64, by: u64) -> u64 { (x << by) | (x >> (64 - by)) }
+
+@overflow(wrap)
+fn siphash(bytes: [u8]) -> u64 {
+    let v0: u64 = 0x736f6d6570736575
+    let v1: u64 = 0x646f72616e646f6d
+    let v2: u64 = 0x6c7967656e657261
+    let v3: u64 = 0x7465646279746573
+    let n = bytes.len()
+    let at: u64 = 0
+    let last = false
+    while !last {
+        let m: u64 = 0
+        if at + 8 <= n { for i in 0..8 { m = m | (bytes[at + i].to_u64() << (8 * i)) } } else {
+            for i in at..n { m = m | (bytes[i].to_u64() << (8 * (i - at))) }
+            m = m | ((n & 0xff) << 56)
+            last = true
+        }
+        at += 8
+        v3 = v3 ^ m
+        for _ in 0..1 {
+            v0 = v0 + v1; v1 = rotl(v1, 13) ^ v0; v0 = rotl(v0, 32); v2 = v2 + v3; v3 = rotl(v3, 16) ^ v2
+            v0 = v0 + v3; v3 = rotl(v3, 21) ^ v0; v2 = v2 + v1; v1 = rotl(v1, 17) ^ v2; v2 = rotl(v2, 32)
+        }
+        v0 = v0 ^ m
+    }
+    v2 = v2 ^ 0xff
+    for _ in 0..3 {
+        v0 = v0 + v1; v1 = rotl(v1, 13) ^ v0; v0 = rotl(v0, 32); v2 = v2 + v3; v3 = rotl(v3, 16) ^ v2
+        v0 = v0 + v3; v3 = rotl(v3, 21) ^ v0; v2 = v2 + v1; v1 = rotl(v1, 17) ^ v2; v2 = rotl(v2, 32)
+    }
+    v0 ^ v1 ^ v2 ^ v3
+}
+
+/// `who` answers: the first message that waits for it goes out, and the next one when that
+/// arrived.
+pub fn go_out(mut s: zlo.State, computer: str) {
+    if computer.is_empty() || s.mission.held.going is .Some(_) { return }
+    for h in all(s) {
+        if h.computer != computer { continue }
+        s.mission.held.going = .Some(h.id.clone())
+        if h.start is .Some(start) {
+            zlo.mission.began(mut s, start.profile_id, start.goal)
+            zlo.mission.live.send(mut s, .Start {
+                on: computer.clone()
+                start: zlo.client.mission.MissionStartRequest {
+                    profile_id: start.profile_id.clone(), prompt: h.text.clone(), goal: .Some(start.goal.clone()), origin: start.origin, confirmed: true
+                    client_action_id: .Some(h.id.clone())
+                }
+            })
+        } else {
+            // Settled meanwhile, it is on no map: this says where it is.
+            zlo.mission.live.remember(mut s, computer, [h.thread.clone()])
+            zlo.mission.live.send(mut s, .Message { id: h.id.clone(), thread_id: h.thread.clone(), text: h.text.clone() })
+        }
+        return
+    }
+}
+
+/// What became of message `id`: with its computer (true), refused (false), or still
+/// unanswered (none), when it waits on.
+pub fn went(mut s: zlo.State, who: str, id: str, arrived: Option<bool>) {
+    if s.mission.held.going == .Some(id.clone()) { s.mission.held.going = .None }
+    let held = all(s)
+    if arrived is .None || !has(held, id) { return }
+    held.retain { h => h.id != id }
+    keep_all(mut s, held)
+    go_out(mut s, who)
+}
+
+/// "Take back": the words go back where they can be changed and sent again.
+fn take_back(mut s: zlo.State, id: str) {
+    if s.mission.held.going == .Some(id.clone()) { return }
+    let held = all(s)
+    let .Some(at) = held.find_index({ h => h.id == id }) else { return }
+    let one = held.remove(at) catch { std.NotFound { .. } => return }
+    keep_all(mut s, held)
+    if one.start is .Some(start) {
+        zlo.mission.bar.take_up(mut s, start.profile_id, one.computer, one.text)
+        return
+    }
+    let written = s.mission.sheet.reply.text.trim()
+    s.mission.sheet.reply.set(if written.is_empty() { one.text.clone() } else { "${one.text}\n\n$written" })
+    zlo.mission.sheet.focus_field(mut s)
+}
+
+fn named(s: zlo.State, key: str) -> str {
+    let name = zlo.mission.live.label(s, key)
+    if name.is_empty() { "its computer" } else { name }
+}
+
+/// Something waits for `thread`'s computer.
+pub fn any(s: zlo.State, thread: str) -> bool { all(s).any({ h => h.thread == thread }) }
+
+/// What waits for `thread`'s computer, on its sheet, `w` wide on `on`.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let mine = all(s)
+    mine.retain { h => h.thread == thread }
+    if mine.is_empty() { return }
+    let name = named(s, zlo.mission.live.runs_on(s, thread))
+    v.col("mc-held", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+        for h in mine {
+            let going = s.mission.held.going == .Some(h.id.clone())
+            v.col("mc-held-${h.id}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                let _ = zlo.kit.told(mut v, s.l, "words", h.text, zlo.mission.optics.reading(p), w, 4)
+                v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    let small = zlo.mission.optics.small(p)
+                    zlo.kit.line_fill(mut v, s.l, "when", if going { "On its way" } else { "Goes to $name as soon as it is back" }, small.tint(p.faint))
+                    if !going { zlo.kit.link(mut v, s.l, "mc-held-back", "Take back", small, on, .Mission(.Held(.TakeBack { id: h.id.clone() }))) }
+                }
+            }
+        }
+    }
+}
+
+/// A new project that waits for its computer, as Activity lists it.
+pub struct Later { pub id: str, pub profile_id: str, pub goal: str, pub profile: str, pub when: str, pub going: bool }
+
+/// The new projects that wait for their computer ("Starts later"); `Msg.TakeBack` takes one back.
+pub fn starts(s: zlo.State) -> Vec<Later> {
+    let out: Vec<Later> = []
+    for h in all(s) {
+        if h.start is .Some(start) {
+            let going = s.mission.held.going == .Some(h.id.clone())
+            let name = named(s, h.computer)
+            out.push(Later {
+                id: h.id.clone(), profile_id: start.profile_id.clone(), goal: start.goal.clone(), profile: zlo.mission.profile_name(s, start.profile_id) ?? ""
+                when: if going { "Starting now" } else { "When $name is back" }, going
+            })
+        }
+    }
+    out
+}

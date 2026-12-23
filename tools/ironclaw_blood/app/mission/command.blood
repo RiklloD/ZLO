@@ -1,0 +1,120 @@
+/// The command menu's view of the map: every project on it, the settled work its search finds, each
+/// profile's glaze, and acting on any.
+namespace zlo.mission.command
+
+/// The prefix of the menu's glaze entries (they travel in the thread-id slot): `mc-dial:<glaze>:<profile>`.
+priv const GLAZE: str = "mc-dial:"
+/// The same for a document an agent made: `mc-file:<which>:<its thread>`.
+pub const FILE: str = "mc-file:"
+/// Settled projects the menu lists at most.
+priv const FOUND_MAX: u64 = 24
+
+/// How long ago something was, as the menu tells like-named things apart.
+pub fn ago(s: zlo.State, at_ms: i64) -> str { "${zlo.mission.words.span(at_ms, s.wall_ms)} ago" }
+
+/// How a project stands, in as few words as tell it from the next.
+fn standing(s: zlo.State, sign: zlo.mission.sky.Sign, at_ms: i64) -> str {
+    let when = ago(s, at_ms)
+    match sign { .Asks => "Waits on you", .Broken => "Stopped $when", .News => "New $when", .Working => "Working", .Still => when }
+}
+
+@derive(Copy) priv struct Listed { at: zlo.mission.model.At, sign: zlo.mission.sky.Sign }
+
+fn add_files(mut out: Vec<zlo.command.Mapped>, thread: str, made: Vec<zlo.client.mission.MadeFile>, whose: str, title: str) {
+    for i in 0..made.len() { out.push(zlo.command.Mapped { id: "$FILE$i:$thread", title: made[i].name.clone(), document: true, hint: "Open it · $whose, $title" }) }
+}
+
+/// What the menu lists from the map: every project on it, what matters most first, then the settled work its
+/// search found, the documents of both once something is typed, then each profile's planet (the next glaze;
+/// the focused profile lists all ten).
+pub fn entries(s: zlo.State) -> Vec<zlo.command.Mapped> {
+    let map = s.mission.store.map
+    let all: Vec<Listed> = []
+    for i in 0..map.profiles.len() {
+        for j in 0..map.profiles[i].projects.len() {
+            let p = map.profiles[i].projects[j]
+            if !p.project_id.starts_with("starting:") { all.push(Listed { at: zlo.mission.model.At { profile: i, project: j }, sign: zlo.mission.sky.sign_of(map, p) }) }
+        }
+    }
+    // What asks, broke, came in, runs; then the rest. The newest of each first.
+    let rank = [4u64, 3, 2, 1, 0]
+    all.sort_by { a, b =>
+        rank[place(a.sign)].cmp(rank[place(b.sign)]).then(s.mission.store.at(b.at).last_activity_at.cmp(s.mission.store.at(a.at).last_activity_at))
+    }
+    let out: Vec<zlo.command.Mapped> = []
+    for x in all {
+        let p = s.mission.store.at(x.at)
+        out.push(zlo.command.Mapped { id: p.lead_thread_id.clone(), title: p.title.clone(), hint: "${standing(s, x.sign, p.last_activity_at)} · ${map.profiles[x.at.profile].display_name}" })
+    }
+    for r in s.mission.found.rows { out.push(zlo.command.Mapped { id: r.thread_id.clone(), title: r.title.clone(), hint: "Settled ${ago(s, r.settled_at)} · ${zlo.mission.profile_name(s, r.profile_id) ?? r.profile_id.clone()}" }) }
+    if !s.mission.found.query.is_empty() {
+        for x in all {
+            let p = s.mission.store.at(x.at)
+            let whose = map.profiles[x.at.profile].display_name.clone()
+            add_files(mut out, p.lead_thread_id, p.made, whose, p.title)
+            for t in p.tasks { add_files(mut out, t.thread_id, t.made, whose, t.title) }
+        }
+        for r in s.mission.found.rows { add_files(mut out, r.thread_id, r.made, zlo.mission.profile_name(s, r.profile_id) ?? r.profile_id.clone(), r.title) }
+    }
+    let names = zlo.mission.glaze.NAMES
+    for f in map.profiles {
+        let now: u64 = if s.mission.sky.planet(f.profile_id) is .Some(p) { p.dial } else { 0 }
+        if s.mission.focus == .Some(f.profile_id.clone()) {
+            for i in 0..names.len() { out.push(zlo.command.Mapped { id: "$GLAZE$i:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[i]}", hint: "Its planet in Mission control${if i == now { " · now" } else { "" }}" }) }
+        } else {
+            let next = (now + 1) % names.len()
+            out.push(zlo.command.Mapped { id: "$GLAZE$next:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[next]}", hint: "Its planet in Mission control, now ${names[now]}" })
+        }
+    }
+    out
+}
+
+fn place(sign: zlo.mission.sky.Sign) -> u64 { match sign { .Still => 0, .Working => 1, .News => 2, .Broken => 3, .Asks => 4 } }
+
+/// Gives a planet the glaze the person picked: stored with its seat, kept until they pick another.
+pub fn set_glaze(mut s: zlo.State, profile_id: str, glaze: u64) {
+    let before = s.prefs.keys()
+    s.prefs.mission_dials.insert(profile_id.clone(), glaze)
+    s.save_prefs(before)
+    zlo.mission.relayout(mut s)
+}
+
+/// The menu's search changed: looks the words up in the history of every profile, on every computer.
+pub fn search(mut s: zlo.State, typed: str) {
+    let query = typed.trim()
+    if s.mission.found.query == query { return }
+    s.mission.found.query = query.clone()
+    s.mission.found.asked += 1
+    if zlo.client.words.char_count(query) < 2 { s.mission.found.rows.clear(); return }
+    zlo.mission.live.search_history(mut s, query, s.mission.found.asked)
+}
+
+/// Settled work one more computer found for search number `asked`.
+pub fn found_there(mut s: zlo.State, asked: u64, move rows: Vec<zlo.client.mission.MissionLedgerRow>) {
+    if s.mission.found.asked != asked { return }
+    // The first to answer clears what the search before had found.
+    if s.mission.found.taken != asked { s.mission.found.taken = asked; s.mission.found.rows.clear() }
+    for r in move rows { if !s.mission.found.rows.any({ x => x.thread_id == r.thread_id }) { s.mission.found.rows.push(r) } }
+    s.mission.found.rows.sort_by { a, b => b.settled_at.cmp(a.settled_at) }
+    s.mission.found.rows.truncate(std.num.min<u64>(s.mission.found.rows.len(), FOUND_MAX))
+}
+
+/// Opens what was picked in the menu: a project or a settled thread, a glaze, a document. On the map when it
+/// is there, else its sheet alone.
+pub fn open(mut s: zlo.State, id: str) {
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
+    if id.starts_with(GLAZE) || id.starts_with(FILE) {
+        let from = if id.starts_with(GLAZE) { GLAZE.len() } else { FILE.len() }
+        let rest = std.text.split_once(id[from..id.len()], ":") catch { NotFound => return }
+        let which = std.num.parse_u64(rest.before) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+        if id.starts_with(GLAZE) { if which < 10 { set_glaze(mut s, rest.after, which) }; return }
+        let made: Vec<zlo.client.mission.MadeFile> = if s.mission.store.task(rest.after) is .Some(t) { t.made.clone() } else if s.mission.store.project_of(rest.after) is .Some(p) { p.made.clone() }
+            else if s.mission.found.rows.find({ r => r.thread_id == rest.after }) is .Some(r) { r.made } else { [] }
+        if which < made.len() { zlo.mission.made.open(mut s, rest.after, made[which]) }
+        return
+    }
+    if s.mission.store.project_of(id) is .Some(p) { let project = p.project_id.clone(); zlo.mission.open_project(mut s, project); return }
+    let past = s.mission.found.rows.find({ r => r.thread_id == id })
+    zlo.mission.close_panels(mut s)
+    if past is .Some(row) { zlo.mission.sheet.open_past(mut s, row) } else { zlo.mission.sheet.open(mut s, id, "") }
+}

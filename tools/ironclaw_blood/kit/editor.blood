@@ -312,6 +312,11 @@ pub struct EditorLook {
     pub on: Option<ui.Color> = .None
     /// The placeholder's ink.
     pub ghost: Option<ui.Color> = .None
+    /// Every line stands in the middle of the width; the placeholder does too, with the caret
+    /// before its first letter.
+    pub centered: bool = false
+    /// One line that never wraps: longer text runs out to the left while the caret is past its end.
+    pub single: bool = false
     /// The text's ink; the interface's own when not said.
     pub ink: Option<ui.Color> = .None
     /// Text to read: the keyboard's place in it is not drawn.
@@ -341,12 +346,16 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     let shown = if e.composing.is_empty() { e.text.clone() } else { "${e.text[0..a.to_u64()]}${e.composing}${e.text[b.to_u64()..]}" }
     let under = k.on ?? p.bg
     let spans = pieces(e, move shown, face, pt, k.ink ?? p.text)
-    let laid = lay(mut v, l, spans, k.width, line_h)
+    let laid = lay(mut v, l, spans, if k.single { 100_000.0 } else { k.width }, line_h)
+    if k.centered { center(mut laid, k.width) }
+    let ghost_x = if k.centered { std.num.max<f32>((k.width - v.measure_text(k.placeholder, ui.Font.sized(pt, face))) * 0.5, 0.0) } else { 0.0 }
     let rows = std.num.clamp<u32>(laid.lines, k.min_lines, k.max_lines)
     let h = rows.to_f32() * line_h
     let caret_at = if e.composing.is_empty() { e.caret } else { a + e.composing.len().to_u32() }
     let (line, x) = laid.place(mut v, spans, caret_at)
-    // Keep the caret's line in view once the text is taller than the editor.
+    if k.centered && spans.len() == 1 && spans[0].text.is_empty() { x = ghost_x }
+    // Keep the caret in view once the text is longer than the line, or taller than the editor.
+    let dx = if k.single && e.focused { std.num.min<f32>(k.width - 2.0 - x, 0.0) } else { 0.0 }
     let first = if laid.lines <= rows || line < rows - 1 { 0.0 } else { (std.num.min<u32>(line, laid.lines - 1) + 1 - rows).to_f32() }
     let most = std.num.max<f32>(laid.height() - h, 0.0)
     let shift = if e.scroll is .Some(at) { std.num.clamp<f32>(at, 0.0, most) } else { std.num.min<f32>(first * line_h, most) }
@@ -355,12 +364,12 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: k.width }, h: .Fixed { pt: h } }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if e.text.is_empty() && e.composing.is_empty() {
-                let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(0.0, 0.0, k.width, line_h), color: k.ghost ?? p.muted, font: ui.Font.sized(pt, face) })
+                let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(ghost_x, 0.0, k.width, line_h), color: k.ghost ?? p.muted, font: ui.Font.sized(pt, face) })
             }
             let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(under, p.accent, 0.28) }] } else { [] }
-            laid.paint(mut v, spans, p.hover.on(under), tints, 0.0, dy)
+            laid.paint(mut v, spans, p.hover.on(under), tints, dx, dy)
             if e.focused && !k.disabled && !k.still {
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x + dx, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
             }
         }
         // Where the caret's line is, for a page that scrolls to it (`key`/`at`/`caret`).
@@ -372,7 +381,7 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
         .Some(pt) => {
             let goal = e.goal ?? x
             let mid = (line.to_f32() + 0.5) * line_h
-            (laid.hit(mut v, spans, pt.x, pt.y - dy), laid.hit(mut v, spans, goal, mid - line_h), laid.hit(mut v, spans, goal, mid + line_h), goal)
+            (laid.hit(mut v, spans, pt.x - dx, pt.y - dy), laid.hit(mut v, spans, goal, mid - line_h), laid.hit(mut v, spans, goal, mid + line_h), goal)
         }
         .None => (0, 0, 0, 0.0)
     }
@@ -413,6 +422,16 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
             _ => .Pass
         }
     } }
+}
+
+/// Moves each line of `laid` to the middle of `width`.
+priv fn center(mut laid: Laid, width: f32) {
+    let ends: Vec<f32> = [0.0 for _ in 0..laid.lines]
+    for f in laid.frags { ends[f.line.to_u64()] = std.num.max<f32>(ends[f.line.to_u64()], f.x + f.w) }
+    for i in 0..laid.frags.len() {
+        let f = laid.frags[i]
+        laid.frags[i] = Frag { x: f.x + std.num.max<f32>((width - ends[f.line.to_u64()]) * 0.5, 0.0), ..f }
+    }
 }
 
 priv fn step_of(u: ui.CaretUnit) -> Step { match u { .Grapheme => .Grapheme, .Word => .Word, .Line => .Line } }

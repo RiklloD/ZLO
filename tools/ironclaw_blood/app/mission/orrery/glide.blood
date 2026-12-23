@@ -1,0 +1,50 @@
+/// One number on its way somewhere: a critically damped spring stepped by hand, exact for any step, so a
+/// dropped frame never changes where it goes.
+namespace zlo.mission.orrery
+
+@derive(Copy, Show)
+pub struct Glide { pub x: f32 = 0.0, pub v: f32 = 0.0, pub to: f32 = 0.0 }
+
+pub fn Glide.at(x: f32) -> Glide { Glide { x, v: 0.0, to: x } }
+
+pub fn Glide.snap(mut g: Glide) { g.x = g.to; g.v = 0.0 }
+
+/// Steps `dt` seconds of a spring that covers most of its way in `time`. `rest` is the distance nobody can
+/// see. Answers whether it still moves.
+pub fn Glide.step(mut g: Glide, dt: f32, time: f32, rest: f32) -> bool {
+    let w = 4.6 / std.f32.max(time, 0.001)
+    let c = g.x - g.to
+    if std.f32.abs(c) < rest && std.f32.abs(g.v) < rest * w {
+        let moved = g.x != g.to
+        g.snap()
+        return moved
+    }
+    let j = g.v + w * c
+    let e = std.f32.exp(-w * dt)
+    g.x = g.to + (c + j * dt) * e
+    g.v = (g.v - w * j * dt) * e
+    true
+}
+
+/// Aims at angle `to` the short way round. Aimed there already, it stays as it is: worked out again from
+/// where it stands, the aim differs in its last digit every time, and a garden at rest would never rest.
+pub fn Glide.turn_to(mut g: Glide, to: f32) {
+    let aim = g.x + std.f32.rem_euclid(to - g.x + std.f32.PI, std.f32.TAU) - std.f32.PI
+    if std.f32.abs(aim - g.to) > 0.00001 { g.to = aim }
+}
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)] }
+
+/// A soft step from `lo` to `hi`, either of which may be the larger.
+pub fn ease(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = clamp((x - lo) / (hi - lo), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `x` between `lo` and `hi`; `hi` where there is nothing between them.
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+/// An angle as the short turn it is: half a turn at most, either way.
+fn turn(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }

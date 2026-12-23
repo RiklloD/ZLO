@@ -201,6 +201,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Doc(say) => match move say {
             .Link { href } => s.acts.push(.OpenUrl { url: href })
             .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
         }
     }
 }

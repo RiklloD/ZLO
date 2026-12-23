@@ -1,0 +1,151 @@
+/// Finding one's way: the keyboard's walk, the section, the command menu, the glazes, and what was pointed at.
+/// `tests/finding.rs` and `kept.rs` of the Rune app.
+namespace zlo.mission.finding
+
+fn calm() -> zlo.State { zlo.mission.stage.calm() }
+fn crowded() -> zlo.State { zlo.mission.stage.garden_of(zlo.scenes.data.crowd(), 1280.0, 820.0) }
+fn press(mut s: zlo.State, k: ui.KeyIn) { let _ = zlo.mission.input.key(mut s, k, ui.Mods {}); let _ = zlo.mission.stage.frames(mut s, 1) }
+fn focus(s: zlo.State) -> str { if s.mission.focus is .Some(id) { id.clone() } else { "" } }
+fn cursor(s: zlo.State) -> str { if s.mission.cursor is .Some(.Profile(id)) { id.clone() } else { "" } }
+fn members(s: zlo.State, section: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.mission.store.map.profiles { if p.section == .Some(section.clone()) { out.push(p.profile_id.clone()) } }
+    out
+}
+fn without(mut s: zlo.State, id: str) {
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    map.profiles.retain { p => p.profile_id != id }
+    zlo.mission.set_map(mut s, move map)
+}
+fn wears(s: zlo.State, id: str) -> u64 {
+    for p in s.mission.sky.planets { if p.profile_id == id { return p.dial } }
+    99
+}
+
+test "the arrows go on when the cursors planet left or is out of the section" {
+    let s = crowded()
+    let (work, study) = (members(s, "Work"), members(s, "Study"))
+    s.mission.cursor = .Some(.Profile(work[0].clone()))
+    zlo.mission.show_section(mut s, .Some("Study"))
+    zlo.mission.stage.land(mut s)
+    press(mut s, .Right)
+    let now = cursor(s)
+    assert study.contains(now)
+    without(mut s, now)
+    press(mut s, .Right)
+    assert cursor(s) != now && !cursor(s).is_empty()
+}
+
+test "the garden is walked and entered with the keyboard without a list" {
+    let s = calm()
+    press(mut s, .Down)
+    press(mut s, .Down)
+    assert cursor(s) == "mobile"
+    press(mut s, .Enter)
+    assert focus(s) == "mobile"
+    // Its projects and tasks are stops now.
+    press(mut s, .Tab)
+    assert s.mission.cursor == .Some(.Project("mob-rel"))
+    press(mut s, .Tab)
+    assert s.mission.cursor is .Some(.Task(_))
+    let at = s.mission.cursor.clone()
+    press(mut s, .Enter)
+    assert s.mission.selected == at
+    press(mut s, .Escape)
+    press(mut s, .Up)
+    press(mut s, .Up)
+    assert cursor(s) == "mobile"
+}
+
+test "what is pointed at and leaves the map is pointed at no longer" {
+    let s = calm()
+    s.mission.hover = .Some(.Profile("club"))
+    without(mut s, "club")
+    assert s.mission.hover is .None
+}
+
+test "the command menu lists every project and opens what is picked" {
+    let s = calm()
+    let all = zlo.mission.command.entries(s)
+    for f in s.mission.store.map.profiles { for p in f.projects { assert all.any({ x => x.id == p.lead_thread_id }) } }
+    // What matters most is first, and each says how it stands.
+    let (first, later) = (all.find_index({ x => x.id == "thesis-ch3" }) ?? 999, all.find_index({ x => x.id == "club-sponsors" }) ?? 0)
+    assert first < later
+    let busy = zlo.mission.stage.garden_of(zlo.scenes.data.day(), 1280.0, 820.0)
+    assert zlo.mission.command.entries(busy)[0].hint.starts_with("Waits on you")
+
+    zlo.mission.command.open(mut s, "club-sponsors")
+    assert focus(s) == "club"
+    assert s.mission.selected == .Some(.Project("club-sponsors"))
+    // A settled thread the search found opens alone, in its sheet.
+    s.mission.found.rows = zlo.scenes.data.ledger_rows("zlo")
+    zlo.mission.command.open(mut s, "zlo-settled-1")
+    assert zlo.mission.sheet.thread(s) == .Some("zlo-settled-1")
+    assert s.mission.selected is .None
+}
+
+test "a planets glaze is picked in the command menu and kept" {
+    let s = calm()
+    let (club, before) = (wears(s, "club"), wears(s, "zlo"))
+    let entry = ""
+    for x in zlo.mission.command.entries(s) { if entry.is_empty() && x.id.starts_with("mc-dial:") && x.id.ends_with(":zlo") { entry = x.id.clone() } }
+    assert !entry.is_empty()
+    zlo.mission.command.open(mut s, entry)
+    let picked = wears(s, "zlo")
+    assert picked != before
+    // It holds across maps, and nobody else's changed.
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    map.profiles.reverse()
+    zlo.mission.set_map(mut s, move map)
+    assert wears(s, "zlo") == picked
+    assert wears(s, "club") == club
+}
+
+test "a small idle project is pressed from a little way off" {
+    let s = zlo.mission.stage.garden_of(zlo.scenes.data.day(), 1280.0, 820.0)
+    zlo.mission.focus_profile(mut s, "zlo")
+    zlo.mission.stage.land(mut s)
+    let idle = ""
+    for p in s.mission.sky.planets { if p.profile_id == "zlo" { for m in p.moons { if m.parked && idle.is_empty() { idle = m.project_id.clone() } } } }
+    assert !idle.is_empty()
+    let .Some(j) = s.mission.rig.moon_at_or(0, idle) else { assert false; return }
+    let at = s.mission.rig.moons[j].tag.at
+    // Above it, away from its name and its line to the planet.
+    assert zlo.mission.stage.under(s, at[0], at[1] - 19.0) == .Body { id: .Project(idle) }
+}
+
+test "a map comes back as it was unless it is old or broken" {
+    provide { std.sys.Host } { kept()? }
+}
+
+fn kept() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("zlo-kept")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    keeps(std.test.TempDir.path(tmp).clone())?
+}
+
+fn keeps(dir: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // It stays in its folder.
+    assert (std.path.parent(zlo.mission.kept.file(dir, "7a/../b c")) ?? "") == dir
+    let old = zlo.mission.kept.TOO_OLD_S
+    assert zlo.mission.kept.last(dir, "a", old) is .None
+    let map = zlo.scenes.data.day()
+    zlo.mission.kept.keep(dir, "a", map)
+    assert zlo.mission.kept.last(dir, "a", old) == .Some(map)
+    assert zlo.mission.kept.last(dir, "a", 0) is .None
+    std.sys.Fs.write_atomic(zlo.mission.kept.file(dir, "a"), "{")?
+    assert zlo.mission.kept.last(dir, "a", old) is .None
+    zlo.mission.kept.forget(dir, "a")
+    assert zlo.mission.kept.last(dir, "a", old) is .None
+}
+
+test "a planets settings open its profile and an empty garden makes a new one" {
+    let s = calm()
+    zlo.mission.rest.on(mut s, .Profile { id: .Some("club") })
+    assert s.page is .Profiles
+    let t = calm()
+    zlo.mission.rest.on(mut t, .Profile { id: .None })
+    assert t.page is .Profiles
+}

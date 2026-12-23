@@ -1,0 +1,79 @@
+/// The agent's pointer on a card: its glide to each target, the ripple of a click and the trail of a
+/// drag, and the steps that move them while any is under way.
+namespace zlo.share.pointer
+
+pub const GLIDE_NS: u64 = 550_000_000
+pub const RIPPLE_NS: u64 = 600_000_000
+pub const TRAIL_NS: u64 = 1_800_000_000
+/// A trail fades over the last part of its life.
+pub const TRAIL_FADE_NS: u64 = 400_000_000
+/// An older pointer is put where it is, not moved there.
+const FRESH_MS: i64 = 3_000
+const DOUBLE_NS: u64 = 180_000_000
+const STEP_MS: u64 = 16
+
+/// A place on the picture: 0 to 1 across and down.
+@derive(Copy, Eq, Show) pub struct Spot { pub x: f32, pub y: f32 }
+
+@derive(Copy) pub struct Glide { pub from: Spot, pub to: Spot, pub start_ns: u64 }
+@derive(Copy) pub struct Ripple { pub at: Spot, pub start_ns: u64, pub right: bool }
+@derive(Copy) pub struct Trail { pub from: Spot, pub to: Spot, pub start_ns: u64 }
+
+/// Where it is, and whether it still moves.
+pub fn Glide.at(g: Glide, now_ns: u64) -> (Spot, bool) {
+    let t = std.num.min<f32>(now_ns.saturating_sub(g.start_ns).to_f32() / GLIDE_NS.to_f32(), 1.0)
+    let e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+    (Spot { x: g.from.x + (g.to.x - g.from.x) * e, y: g.from.y + (g.to.y - g.from.y) * e }, t < 1.0)
+}
+
+/// How much of a trail is left to see at `age_ns`: all of it, then less over its last moments.
+pub fn trail_alpha(age_ns: u64) -> f32 { ui.clamp01(TRAIL_NS.saturating_sub(age_ns).to_f32() / TRAIL_FADE_NS.to_f32()) }
+
+/// Sends the card's pointer to the session's, when that is in its window.
+pub fn follow(mut c: zlo.share.cards.Card, session: zlo.client.computer_use.ComputerSession, gateway_ms: i64, now_ns: u64) {
+    let .Some(p) = session.pointer else { c.glide = .None; return }
+    if p.window_id != c.window { c.glide = .None; return }
+    if p.seq == c.pointer_seq { return }
+    let to = Spot { x: p.x.to_f32(), y: p.y.to_f32() }
+    let first = c.pointer_seq == 0
+    c.pointer_seq = p.seq
+    let fresh = gateway_ms - p.at < FRESH_MS
+    let from = if c.glide is .Some(g) { g.at(now_ns).0 } else { to }
+    c.glide = .Some(Glide { from: if first || !fresh { to } else { from }, to, start_ns: now_ns })
+    if first || !fresh { return }
+    if p.kind.contains("click") {
+        c.ripples.push(Ripple { at: to, start_ns: now_ns + GLIDE_NS, right: p.kind == "right_click" })
+        if p.kind == "double_click" { c.ripples.push(Ripple { at: to, start_ns: now_ns + GLIDE_NS + DOUBLE_NS, right: false }) }
+    }
+    if p.kind == "drag" && p.to_x is .Some(x) && p.to_y is .Some(y) {
+        let end = Spot { x: x.to_f32(), y: y.to_f32() }
+        c.trail = .Some(Trail { from: to, to: end, start_ns: now_ns })
+        // It follows the drag once it has reached where that starts.
+        c.glide = .Some(Glide { from: to, to: end, start_ns: now_ns + GLIDE_NS })
+    }
+}
+
+/// Lets go of what is over. The milliseconds to the next step, none when all rests: a trail that
+/// only stands still asks for one, when its fade begins.
+pub fn next(mut c: zlo.share.cards.Card, now_ns: u64) -> Option<u64> {
+    c.ripples.retain { r => now_ns < r.start_ns + RIPPLE_NS }
+    if c.trail is .Some(t) && now_ns.saturating_sub(t.start_ns) > TRAIL_NS { c.trail = .None }
+    let moves = c.glide is .Some(g) && g.at(now_ns).1
+    if moves || !c.ripples.is_empty() { return .Some(STEP_MS) }
+    let .Some(t) = c.trail else { return .None }
+    let left = (TRAIL_NS - TRAIL_FADE_NS).saturating_sub(now_ns.saturating_sub(t.start_ns))
+    .Some(if left == 0 { STEP_MS } else { left / 1_000_000 + 1 })
+}
+
+/// Asks for the next step, when anything moves.
+pub fn arm(mut s: zlo.State) {
+    if s.fixture { return }
+    let soon: Option<u64> = .None
+    for i in 0..s.share.all.len() {
+        if s.share.all[i].hidden || s.share.all[i].session is .None { continue }
+        for k in 0..s.share.all[i].cards.len() {
+            if next(mut s.share.all[i].cards[k], s.now_ns) is .Some(ms) { soon = .Some(std.num.min<u64>(ms, soon ?? ms)) }
+        }
+    }
+    if soon is .Some(ms) { s.later("share-step", ms, .Share(.Step)) } else { s.forget("share-step") }
+}

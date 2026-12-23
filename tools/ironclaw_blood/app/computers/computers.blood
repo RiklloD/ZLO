@@ -265,9 +265,17 @@ pub fn open_thread(mut s: zlo.State, thread: str) {
 
 // --- changes ---
 
-/// The routes a computer reports now replace the ones learned before; the person's stay.
+/// The routes a computer reports now replace the ones learned before (the person's stay), and
+/// its name follows.
 pub fn learn(mut s: zlo.State, key: str, d: Option<zlo.client.environment_access.EnvironmentDescriptor>) {
-    if d is .Some(x) && key != zlo.peers.THIS { if s.computers.registry.learn_routes(key, x.addresses) { save(mut s) } }
+    let .Some(x) = d else { return }
+    if key == zlo.peers.THIS { return }
+    let changed = s.computers.registry.learn_routes(key, x.addresses)
+    // One renamed over there goes by its new name here too.
+    for i in 0..s.computers.registry.environments.len() {
+        if s.computers.registry.environments[i].environment_id == key && s.computers.registry.environments[i].label != x.label && !x.label.is_empty() { s.computers.registry.environments[i].label = x.label.clone(); changed = true }
+    }
+    if changed { save(mut s) }
 }
 
 /// Writes the list, one write at a time so an older one never lands last.
@@ -306,6 +314,7 @@ pub fn remove(mut s: zlo.State, key: str) {
     // An attempt at it ends: its late answer must not bring back what is no longer saved.
     if s.computers.trying is .Some(t) && (in_use || t.key == key) { zlo.computers.focus.cancel(mut s); s.computers.open_there = .None }
     s.computers.registry.remove(key)
+    zlo.mission.peers.dropped(mut s, key)
     zlo.updates.forget(mut s, key)
     let _ = s.computers.problems.shift_remove(key)
     if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }
@@ -467,6 +476,12 @@ pub fn tunnels(mut s: zlo.State) {
     for p in s.computers.peers { keep.push(p.tunnel.clone()) }
     for w in s.computers.waiting { keep.push(zlo.computers.tunnel.key(w.target, w.port)) }
     if s.computers.pair_wait is .Some(p) { keep.push(zlo.computers.tunnel.key(p.target, p.port)) }
+    // A computer being reached may be about to ask for its tunnel: one just paired over SSH.
+    let reaching: Vec<str> = [p.key.clone() for p in s.computers.peers if p.conn is .Connecting]
+    if s.computers.trying is .Some(t) { reaching.push(t.key.clone()) }
+    for key in reaching {
+        if s.computers.registry.get(key) is .Some(e) { for r in e.routes { if r.kind is .Ssh { keep.push(zlo.computers.tunnel.key(zlo.client.ssh.SshTarget.from_url(r.url) ?? continue, r.remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT)) } } }
+    }
     for key in zlo.computers.tunnel.unneeded(s.computers.tunnels, keep) { s.stop("tunnel-$key"); s.computers.tunnels.retain { t => t.key != key } }
 }
 

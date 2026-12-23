@@ -1,0 +1,73 @@
+/// Picking a place: five glyphs that keep their places, and the picked one's name at the row's end.
+/// One wash lies behind the picked glyph and glides to the next.
+namespace zlo.mission.desk.tabs
+
+pub const H: f32 = 34.0
+const GLYPH: f32 = 17.0
+/// From the column's edge to the first glyph's button.
+const INSET: f32 = 10.0
+/// A button, at its widest and at the narrowest that leaves room for a name.
+const WIDEST: f32 = 40.0
+const NARROWEST: f32 = 30.0
+/// Between the last glyph and the name.
+const BESIDE: f32 = 14.0
+
+/// How wide each glyph's button is, and whether the picked one is named beside them. The room for a
+/// name is the longest one's, so nothing moves from one place to the next.
+pub fn slots(room: f32, longest: f32) -> (f32, bool) {
+    let beside = (room - longest - BESIDE) / 5.0
+    if beside >= NARROWEST { (std.f32.floor(std.num.min<f32>(beside, WIDEST)), true) } else { (std.f32.floor(std.num.min<f32>(room / 5.0, WIDEST)), false) }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let word = zlo.mission.optics.word(p)
+    let on = zlo.mission.desk.parts.ground(s)
+    let picked: Option<zlo.mission.desk.Place> = if s.mission.desk.over is .None { .Some(zlo.mission.desk.place(s)) } else { .None }
+    let longest: f32 = 0.0
+    for place in zlo.mission.desk.PLACES { longest = std.num.max<f32>(longest, std.f32.ceil(v.measure_text(place.name(), s.l.font(word))) + 1.0) }
+    let (w, named) = slots(zlo.mission.desk.width(s) - 2.0 * INSET, longest)
+    // Broken work is told in the garden; the dot is for what only the person can go on with.
+    let waits = s.mission.store.map.attention.any({ a => !zlo.mission.model.is_broken(a) })
+    let at = zlo.mission.desk.PLACES.find_index({ x => picked is .Some(k) && k == x })
+    let mark = v.spring("mark", (at ?? 0).to_f32(), ui.motion.GLIDE)
+    let shown = v.spring("shown", if at is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    v.stack("mc-desk-tabs", ui.Box { h: .Fixed { pt: H + 4.0 }, pad: ui.Insets { left: INSET, right: INSET, top: 4.0 } }) { mut v =>
+        if shown > 0.01 {
+            v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: mark * w } }) { mut v =>
+                v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash_hover(p).on(on)), corners: .Capsule, opacity: shown }), w: .Fixed { pt: w }, h: .Fixed { pt: H } })
+            }
+            v.decorative()
+        }
+        v.row("line", ui.Box { h: .Fixed { pt: H } }) { mut v =>
+            for n in 0..zlo.mission.desk.PLACES.len() {
+                let place = zlo.mission.desk.PLACES[n]
+                let here = at is .Some(i) && i == n
+                v.stack("mc-desk-${place.id()}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: H } }) { mut v =>
+                    v.button_box("hit", place.name(), .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), corners: .Capsule, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), .Mission(.Desk(.Pick { place })))
+                    zlo.kit.tip(mut v, "${place.name()}  ${zlo.client.os_words.mac_or("⌘", "Ctrl+")}${n + 1}")
+                    if here { v.describe(ui.SELECTED, "") }
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.stack("glyph", ui.Box.fixed(GLYPH, GLYPH)) { mut v =>
+                            zlo.kit.icon(mut v, "i", place.glyph(), GLYPH, if here { p.text } else { p.muted }, .Some(p.text))
+                            // Lime, as everywhere: something waits on the person.
+                            if place is .Activity && waits && !here { dot(mut v, "waits", GLYPH - 3.0, -2.0, zlo.mission.optics.orange(p)) }
+                        }
+                    }
+                    v.decorative()
+                }
+            }
+            if named && picked is .Some(place) {
+                v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: zlo.mission.desk.parts.GUTTER - INSET } }) { mut v =>
+                    v.row("mc-desk-name-${place.id()}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", place.name(), word.tint(p.muted)) }
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// A small round mark at `x`, `y` of the stack it is in.
+pub fn dot(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, ink: ui.Color) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v => v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }) }
+}

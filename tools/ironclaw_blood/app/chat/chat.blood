@@ -19,8 +19,6 @@ pub struct Chats {
     pub places: Map<u64, ui.Rect> = Map.new()
     /// Which of the chat's own lines asked for the clipboard.
     pub pasting: Option<Line> = .None
-    /// How far this computer's clock is ahead of UTC, in seconds.
-    pub zone_s: i64 = 0
     /// The conversation that fills the window: `zlo --thread ID`, and the pictures.
     pub stage: str = ""
 }
@@ -142,27 +140,16 @@ pub fn close(mut s: zlo.State, thread_id: str) {
     let _ = s.chat.talks.remove(i) catch { std.NotFound { .. } => return }
 }
 
-/// The same engine answers at another address: every stream opens there, and what was missed is
-/// read.
-pub fn rejoin(mut s: zlo.State) {
-    for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { follow(mut s, i); load(mut s, i) } }
-}
+/// The same engine answers at another address: the streams open there and what was missed is read.
+pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { follow(mut s, i); load(mut s, i) } } }
 
-/// Another computer comes into use: no conversation of this one stays open.
+/// Another computer comes into use: nothing of these conversations stays.
 pub fn forget_computer(mut s: zlo.State) {
-    for id in [c.thread_id.clone() for c in s.chat.talks] { close(mut s, id) }
+    for t in [c.thread_id.clone() for c in s.chat.talks] { close(mut s, t) }
     s.chat.asks = zlo.chat.asks.Part {}
     s.chat.known.there.clear()
     s.chat.known.ask.clear()
     s.chat.pasting = .None
-}
-
-/// Opens the conversation that fills the window (`--thread`), once the engine answers.
-pub fn open_stage(mut s: zlo.State) {
-    if s.chat.stage.is_empty() { return }
-    let id = s.chat.stage.clone()
-    open(mut s, id)
-    zlo.compose.open(mut s, id)
 }
 
 /// Subscribes to the thread's live events, in a free slot or the one of the conversation opened
@@ -234,8 +221,28 @@ pub fn awake(mut s: zlo.State) {
     if !s.chat.talks.is_empty() { zlo.chat.asks.refresh(mut s) }
 }
 
+/// The engine answers again, or on a new address: what could not be read is read now, a line that
+/// only said so goes, and the conversations are followed anew.
+pub fn back_in_touch(mut s: zlo.State) {
+    if !s.chat.stage.is_empty() && s.chat.talks.is_empty() {
+        let thread = s.chat.stage.clone()
+        open(mut s, thread)
+        zlo.compose.open(mut s, thread)
+        zlo.compose.focus(mut s, thread)
+        return
+    }
+    for i in 0..s.chat.talks.len() {
+        let unread = s.chat.talks[i].error_reading
+        s.chat.talks[i].error_reading = false
+        if s.chat.talks[i].error_silence { s.chat.talks[i].error_silence = false; s.chat.talks[i].error = "" }
+        if s.chat.talks[i].lane is .Some(_) { follow(mut s, i) }
+        if unread || !s.chat.talks[i].loaded { load(mut s, i) }
+    }
+}
+
 /// Shows why something did not work, over the composer.
 pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
+    zlo.link.listen(mut s, f)
     let silent = f.kind is .NotThere | .TooLate | .CutOff
     let words = f.message.clone()
     if silent && !words.ends_with(".") { words = "$words." }
@@ -257,7 +264,7 @@ priv fn forgive(mut c: Talk, reading: bool) { if reading && c.error_reading || !
 /// Shows another conversation where this one is: a subagent's, a fork, the one it came from.
 pub fn go_to(mut s: zlo.State, thread_id: str) {
     open(mut s, thread_id)
-    if s.chat.stage.is_empty() { return }
+    if s.chat.stage.is_empty() { zlo.mission.sheet.follow(mut s, thread_id); return }
     zlo.compose.close(mut s, s.chat.stage)
     s.chat.stage = thread_id.clone()
     zlo.compose.open(mut s, thread_id)
@@ -334,6 +341,8 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                 }
                 if done.run_ended is .Some(_) { zlo.compose.run_ended(mut s, s.chat.talks[i].thread_id.clone()) }
                 if done.reload_timeline { load(mut s, i) }
+                // Stopping a run is the person's own doing: nobody is told of that.
+                if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
             // What it said is in the stored messages once the run ends.
@@ -363,6 +372,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         .Doc(m) => match move m {
             .Link { href } => follow_link(mut s, i, href)
             .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
         }
         .Toggle { key, open } => {
             // Whoever is at the end reads on from the line they pressed, not from the new end.
