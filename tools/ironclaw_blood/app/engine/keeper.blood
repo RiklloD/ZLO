@@ -35,8 +35,12 @@ fn parse_proc(line: str) -> Option<Proc> {
     .Some(Proc { parent, name: std.text.join([w.clone() for w in words[1..]], " ") })
 }
 
-/// The name of an engine a desktop app starts, now or in an earlier version.
-fn is_engine(name: str) -> bool { name.contains("zlo-backend") || name.contains("numoh-backend") || name.contains("ironclaw") }
+/// The name of an engine a desktop app starts, now or in an earlier version. macOS tells the whole path, and a
+/// folder on the way may be called anything.
+fn is_engine(path: str) -> bool {
+    let name = std.path.file_name(path) ?? path
+    name.contains("zlo-backend") || name.contains("numoh-backend") || name.contains("ironclaw")
+}
 
 /// Who takes over a process whose parent ended: the system's first process or the session's manager.
 fn adopts(p: Proc) -> bool {
@@ -70,6 +74,9 @@ pub struct Order {
     pub engine: zlo.finding.Engine
     /// Rung when the app closes: this worker lets the engine go and returns.
     pub bell: zlo.host.Wake
+    /// The folders the person gave ZLO on macOS, for the engine's standard input (`zlo.mac.folders`). They are
+    /// capabilities: never in an argument, the environment or a log.
+    pub grants: str = ""
 }
 
 fn pid_file(home: str) -> str { std.path.join(home, PID_FILE) }
@@ -131,6 +138,7 @@ pub fn command(o: Order, home: str, path: str) -> std.sys.Command {
     // On a new computer nobody has made the key yet: this engine makes it on its first start and
     // never replaces one. An older command-line `zlo` would refuse the flag.
     if o.engine.ours { std.sys.arg(mut cmd, "--create-token-if-missing") }
+    if !o.grants.is_empty() { std.sys.arg(mut cmd, "--folder-grants-stdin") }
     std.sys.in_dir(mut cmd, std.path.join(home, "workspace"))
     // The second name is for an engine from before ZLO, which only knows that one.
     cmd.env = .Some(with_env(o.facts.env, [("ZLO_HOME", home.clone()), ("IRONCLAW_REBORN_HOME", home.clone()), ("PATH", path.clone())]))
@@ -209,9 +217,26 @@ fn settled_home(o: Order) -> Result<str, str> needs { std.sys.Process } {
     if out.status is .Code { code: 0 } && line.starts_with("/") && !line.contains("\n") { .Ok(line.clone()) } else { .Ok(o.facts.home.clone()) }
 }
 
+/// Jobs that would run a second engine beside this app's: of `ironclaw service`, from before ZLO, and `zlo service`.
+priv const JOBS: [str; 2] = ["com.ironclaw.reborn", "com.zlo.serve"]
+
+/// Older installs ran the engine as a launchd job. It is unloaded (`-w` keeps it from coming back at login) and its
+/// file moved beside the data in `home`, so that two engines never fight over the port.
+fn retire_jobs(user_home: str, home: str, launchctl: str) needs { std.sys.Process, std.sys.Fs } {
+    if user_home.is_empty() { return }
+    for label in JOBS {
+        let plist = std.path.join(user_home, "Library/LaunchAgents/$label.plist")
+        if !(std.sys.Fs.exists(plist) ?? false) { continue }
+        let _ = try std.sys.Process.run_status(zlo.system.command([launchctl.clone(), "unload", "-w", plist.clone()]))
+        // What cannot be moved is unloaded all the same, and tried again at the next start.
+        let _ = try { std.sys.Fs.make_dir_all(home)?; std.sys.Fs.rename(plist, std.path.join(home, "retired-$label.plist"))? }
+    }
+}
+
 /// Starts an engine unless one is there, and stays until it ends. `started` hears its number.
 pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> Ended needs { zlo.crew.Hands, std.sys.Fs } {
     let home = match settled_home(o) { .Ok(h) => h.clone(), .Err(why) => return .NotStarted { why: why.clone() } }
+    if std.os.macos() { retire_jobs(o.facts.user_home, home, "/bin/launchctl") }
     match look(home, o.facts.env) {
         .Another => return .Another
         .Leftover { pid } => stop_leftover(pid, cancel)
@@ -228,13 +253,18 @@ pub fn run(o: Order, cancel: std.tasks.CancelToken, started: |u32| -> ()) -> End
     let path = zlo.login_path.read(o.facts, now)
     if cancel.is_cancelled() { return .LetGo }
     let options = std.sys.SpawnOptions {
-        stdin: .Null, stdout: .File { path: std.path.join(logs, "serve.stdout.log"), append: true }, stderr: .File { path: log.clone(), append: true }
+        stdin: if o.grants.is_empty() { .Null } else { .Pipe }, stdout: .File { path: std.path.join(logs, "serve.stdout.log"), append: true }, stderr: .File { path: log.clone(), append: true }
         own_group: false, reset_sigpipe: true
     }
     let timer = std.time.Timer.start()
     let child = std.sys.spawn_io(command(o, home, path.path), options) catch { std.sys.IoError { kind, .. } => return .NotStarted { why: "ZLO could not start ${o.engine.path}: ${kind.message()}" } }
     let pid = child.pid()
     note_pid(home, pid)
+    if !o.grants.is_empty() {
+        // The engine reads it to the end before anything else; one that died first takes nothing.
+        let _ = try child.write_all(std.bytes.of_str(o.grants))
+        child.close_stdin()
+    }
     started(pid)
     // Behind the start: the next one finds a fresh answer.
     if !path.asked { zlo.login_path.renew(o.facts, now) }

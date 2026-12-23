@@ -1,0 +1,6 @@
+namespace zlo.picker
+
+test "a picked folder has no slash at its end, whatever the dialog says" {
+    assert picked("/Users/me/site/\n") == .Some("/Users/me/site") && picked("/home/me/site\n") == .Some("/home/me/site")
+    assert picked("/\n") == .Some("/") && picked("\n") is .None
+}

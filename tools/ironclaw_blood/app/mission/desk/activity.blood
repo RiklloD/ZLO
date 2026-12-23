@@ -1,6 +1,6 @@
 /// Activity: everything going on, strongest first. What waits on the person is said as its question,
 /// what is new as what was found, what runs as what it does this second. A press flies to where it
-/// is. At its foot, how the person wants to hear of what waits.
+/// is.
 namespace zlo.mission.desk.activity
 
 const BALL: f32 = 14.0
@@ -10,7 +10,6 @@ pub enum Msg {
     MarkRead { project_id: str }
     /// The pointer came to a row, or left it: its planet answers as if it were over it there.
     Over { profile_id: str, inside: bool }
-    Reach { mode: zlo.client.mission.MissionPresenceMode }
 }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Activity(move m))) }
@@ -22,11 +21,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Over { profile_id, inside } => {
             let planet: zlo.mission.model.NodeId = .Profile(profile_id)
             if inside { s.mission.hover = .Some(planet) } else if s.mission.hover == .Some(planet) { s.mission.hover = .None }
-        }
-        .Reach { mode } => {
-            let before = s.prefs.keys()
-            s.prefs.mission_presence = zlo.client.Json { text: std.json.encode(mode) }
-            s.save_prefs(before)
         }
     }
 }
@@ -119,60 +113,10 @@ fn starts_later(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.mission.held.La
     }
 }
 
-/// How the person hears of what waits on them, in words.
-struct Reach { mode: zlo.client.mission.MissionPresenceMode, label: str, help: str }
-
-fn ways() -> [Reach; 3] {
-    [
-        Reach { mode: .Here, label: "Tell me here", help: "Nova says it, then this computer notifies you" }
-        Reach { mode: .Away, label: "My phone", help: "It goes to your phone" }
-        Reach { mode: .Quiet, label: "Stay quiet", help: "It only shows in the garden" }
-    ]
-}
-
-/// Quiet and away are kept as they are; anything else is here.
-pub fn reach(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here }
-
-fn presence(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let p = s.l.p
-    let word = zlo.mission.optics.word(p)
-    let all = ways()
-    let now = reach(s)
-    let wide: Vec<f32> = [std.f32.ceil(v.measure_text(x.label, s.l.font(word))) + 1.0 for x in all]
-    let sum: f32 = 0.0
-    for w in wide { sum += w }
-    let hang = zlo.mission.desk.parts.HANG
-    let gutter = zlo.mission.desk.parts.GUTTER
-    // A slim column keeps the words whole and draws them together.
-    let beside = std.num.clamp<f32>((zlo.mission.desk.width(s) - 2.0 * (gutter - hang) - sum) / 6.0, 1.0, hang)
-    let (at, w): (f32, f32) = (0.0, 0.0)
-    let x: f32 = 0.0
-    for i in 0u64..3 { if all[i].mode == now { at = x; w = wide[i] + 2.0 * beside }; x += wide[i] + 2.0 * beside }
-    let slid = v.spring("reach-x", at, ui.motion.GLIDE)
-    let grown = v.spring("reach-w", w, ui.motion.GLIDE)
-    let ground = zlo.mission.desk.parts.ground(s)
-    v.col("mc-reach", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { top: 10.0, bottom: 6.0 } }) { mut v =>
-        v.row("when", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "When something waits on you", zlo.mission.optics.small(p).tint(p.faint)) }
-        v.row("ways", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter - hang, 0.0) }) { mut v =>
-            v.stack("in", ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
-                v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: slid } }) { mut v => v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(ground)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fixed { pt: grown }, h: .Fill }) }
-                v.decorative()
-                v.row("line", ui.Box { h: .Fill }) { mut v =>
-                    for i in 0u64..3 {
-                        let on = all[i].mode == now
-                        v.stack("mc-reach-${all[i].label}", ui.Box { w: .Fixed { pt: wide[i] + 2.0 * beside }, h: .Fill }) { mut v =>
-                            let clear = ui.Color.clear()
-                            v.button_box("hit", "${all[i].label}: ${all[i].help}", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: zlo.mission.optics.CONTROL_RADIUS, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Reach { mode: all[i].mode }))
-                            zlo.kit.tip(mut v, all[i].help)
-                            if on { v.describe(ui.SELECTED, "") }
-                            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", all[i].label, word.tint(if on { p.text } else { p.muted }).lit(p.text)) }
-                            v.decorative()
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// The days ahead among the groups.
+fn coming_up(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.ahead.Soon) {
+    if x.some.is_empty() { return }
+    v.col("ahead", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => zlo.mission.ahead.draw(s, mut v, x) }
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
@@ -181,14 +125,18 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let waits = if !groups.is_empty() && groups[0].sign is .Asks { groups[0].things.len() } else { 0 }
     let lately = zlo.mission.desk.lately.all(s)
     let later = zlo.mission.held.starts(s)
+    let ahead = zlo.mission.ahead.soon(s, !groups.is_empty())
     zlo.mission.desk.parts.scroll(mut v, "mc-now-scroll", 0.0) { mut v =>
         // What matters most is said first, in words.
-        if groups.is_empty() && lately.is_empty() && later.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
+        if groups.is_empty() && lately.is_empty() && later.is_empty() && ahead.some.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
         else {
             let n = zlo.mission.phrase.capital(zlo.mission.phrase.count(waits))
             zlo.mission.desk.parts.lead(s, mut v, if waits == 0 { "Nothing waits on you" } else if waits == 1 { "One thing waits on you" } else { "$n things wait on you" }, if waits > 0 { .Some(zlo.mission.optics.orange(p)) } else { .None })
         }
+        let said = false
         for g in groups {
+            // Today and tomorrow come before what can be read any time.
+            if ahead.pressing && !said && !(g.sign is .Asks | .Broken) { said = true; coming_up(s, mut v, ahead) }
             // The leading words are the first group's heading.
             v.col("mc-now-${title(g.sign)}", ui.Box { h: .Hug, gap: 3.0, pad: ui.Insets { top: if g.sign is .Asks { 10.0 } else { zlo.mission.desk.parts.APART } } }) { mut v =>
                 if !(g.sign is .Asks) { zlo.mission.desk.parts.heading(s, mut v, title(g.sign), if g.sign is .Broken { zlo.mission.optics.crimson(p) } else { p.faint }) }
@@ -196,7 +144,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             }
         }
         if !later.is_empty() { v.col("later", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => starts_later(s, mut v, later) } }
+        if !said { coming_up(s, mut v, ahead) }
         if !lately.is_empty() { v.col("lately", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => zlo.mission.desk.lately.draw(s, mut v, lately) } }
     }
-    presence(s, mut v)
 }

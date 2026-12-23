@@ -23,6 +23,8 @@ pub enum Msg {
     Go { key: str, id: str, unread: bool, thread: Option<str>, title: str }
     AllRead
     Marked { ok: bool }
+    /// How the person wants to hear of what waits on them.
+    Reach { mode: zlo.client.mission.MissionPresenceMode }
 }
 
 pub enum Job {
@@ -55,6 +57,11 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .AllRead => for x in [t.key.clone() for t in s.mission.desk.bell.told] { mark(mut s, x, "") }
         // One that did not arrive is unread again.
         .Marked { ok } => { zlo.link.refresh_unread(mut s); if !ok { load(mut s) } }
+        .Reach { mode } => {
+            let before = s.prefs.keys()
+            s.prefs.mission_presence = zlo.client.Json { text: std.json.encode(mode) }
+            s.save_prefs(before)
+        }
     }
 }
 
@@ -171,6 +178,62 @@ pub fn whole(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, page: 
     }
 }
 
+/// How the person hears of what waits on them, in words.
+struct Reach { mode: zlo.client.mission.MissionPresenceMode, label: str, help: str }
+
+fn ways() -> [Reach; 3] {
+    [
+        Reach { mode: .Here, label: "Tell me here", help: "Nova says it, then this computer notifies you" }
+        Reach { mode: .Away, label: "My phone", help: "It goes to your phone" }
+        Reach { mode: .Quiet, label: "Stay quiet", help: "It only shows in the garden" }
+    ]
+}
+
+/// Quiet and away are kept as they are; anything else is here.
+pub fn reach(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here }
+
+fn presence(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    let word = zlo.mission.optics.word(p)
+    let all = ways()
+    let now = reach(s)
+    let wide: Vec<f32> = [std.f32.ceil(v.measure_text(x.label, s.l.font(word))) + 1.0 for x in all]
+    let sum: f32 = 0.0
+    for w in wide { sum += w }
+    let hang = zlo.mission.desk.parts.HANG
+    let gutter = zlo.mission.desk.parts.GUTTER
+    // A slim column keeps the words whole and draws them together.
+    let beside = std.num.clamp<f32>((zlo.mission.desk.width(s) - 2.0 * (gutter - hang) - sum) / 6.0, 1.0, hang)
+    let (at, w): (f32, f32) = (0.0, 0.0)
+    let x: f32 = 0.0
+    for i in 0u64..3 { if all[i].mode == now { at = x; w = wide[i] + 2.0 * beside }; x += wide[i] + 2.0 * beside }
+    let slid = v.spring("reach-x", at, ui.motion.GLIDE)
+    let grown = v.spring("reach-w", w, ui.motion.GLIDE)
+    let ground = zlo.mission.desk.parts.ground(s)
+    v.col("mc-reach", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { top: 10.0, bottom: 6.0 } }) { mut v =>
+        v.row("when", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "When something waits on you", zlo.mission.optics.small(p).tint(p.faint)) }
+        v.row("ways", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter - hang, 0.0) }) { mut v =>
+            v.stack("in", ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
+                v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: slid } }) { mut v => v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(ground)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fixed { pt: grown }, h: .Fill }) }
+                v.decorative()
+                v.row("line", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0u64..3 {
+                        let on = all[i].mode == now
+                        v.stack("mc-reach-${all[i].label}", ui.Box { w: .Fixed { pt: wide[i] + 2.0 * beside }, h: .Fill }) { mut v =>
+                            let clear = ui.Color.clear()
+                            v.button_box("hit", "${all[i].label}: ${all[i].help}", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: zlo.mission.optics.CONTROL_RADIUS, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Reach { mode: all[i].mode }))
+                            zlo.kit.tip(mut v, all[i].help)
+                            if on { v.describe(ui.SELECTED, "") }
+                            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", all[i].label, word.tint(if on { p.text } else { p.muted }).lit(p.text)) }
+                            v.decorative()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let all = entries(s)
     let b = s.mission.desk.bell
@@ -183,4 +246,5 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         zlo.mission.desk.parts.rows(mut v) { mut v => for e in all { line(s, mut v, e) } }
         whole(s, mut v, "mc-bell-page", "All notifications", .Notifications)
     }
+    presence(s, mut v)
 }

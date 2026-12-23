@@ -34,6 +34,8 @@ pub struct Part {
     /// The sheet of keys lies over the garden (`?`).
     pub keys: bool = false
     pub toast: Option<Toast> = .None
+    /// The dates taken off last, while they can be kept again.
+    pub dropped: Vec<zlo.mission.ahead.Dropped> = []
     /// The section the garden is narrowed to.
     pub section: Option<str> = .None
     /// Threads put back from the history with "Keep": kept once they land.
@@ -122,6 +124,7 @@ pub enum Msg {
     Changes(zlo.mission.changes.Msg)
     Setup(zlo.mission.setup.Msg)
     Pane(zlo.mission.pane.Msg)
+    Ahead(zlo.mission.ahead.Msg)
 }
 
 pub enum Job {
@@ -153,7 +156,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Recalled { who, map } => zlo.mission.peers.recalled(mut s, who, move map)
         .ToastGone => s.mission.toast = .None
         .Settled => { let _ = zlo.mission.settling.finish_settle(mut s) }
-        .Undo => { let _ = zlo.mission.settling.undo_settle(mut s) }
+        .Undo => { let _ = zlo.mission.settling.undo(mut s) }
         .Press { id } => zlo.mission.names.press(mut s, id)
         .NodeMenu { id, x, y } => zlo.mission.names.menu(mut s, id, x, y)
         .Hover { id, inside } => if inside { s.mission.hover = .Some(id) } else if s.mission.hover == .Some(id.clone()) { s.mission.hover = .None }
@@ -189,6 +192,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Changes(m) => zlo.mission.changes.on(mut s, move m)
         .Setup(m) => zlo.mission.setup.on(mut s, move m)
         .Pane(m) => zlo.mission.pane.on(mut s, move m)
+        .Ahead(m) => zlo.mission.ahead.on(mut s, move m)
     }
 }
 

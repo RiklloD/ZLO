@@ -26,7 +26,7 @@ priv const TERMINALS: [(str, str); 9] = [
 /// Opens a terminal on `command`; false when none did. Call it on a worker.
 pub fn open(command: str, path: str) -> bool needs { std.sys.Process, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        let cmd = std.sys.command("/usr/bin/osascript")
+        let cmd = std.sys.command("osascript")
         std.sys.arg(mut cmd, "-e")
         std.sys.arg(mut cmd, "tell application \"Terminal\"\nactivate\ndo script ${applescript(script(command))}\nend tell")
         let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }

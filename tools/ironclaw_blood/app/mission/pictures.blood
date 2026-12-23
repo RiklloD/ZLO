@@ -50,7 +50,7 @@ pub enum Msg {
     InApp
     /// Larger or smaller by a step, or fitted again.
     Zoom { larger: bool }
-    /// Two fingers opened to `by` times as far apart.
+    /// Two fingers went this much further apart, as a part of how far they were; below zero closer.
     Pinch { by: f32 }
     Fit
     /// A double click: its own size, and back.
@@ -211,7 +211,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Pinch { by } => {
             let now = scale(s)
             change(mut s) { mut x => {
-                let next = std.num.clamp<f32>(now * by, 0.05, 8.0)
+                let next = std.num.clamp<f32>(now * (1.0 + by), 0.05, 8.0)
                 // About the middle of the window: what was moved aside moves with the size.
                 x.moved_x *= next / now
                 x.moved_y *= next / now
@@ -290,7 +290,7 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                     .Down { button: .Left, clicks } => .Send(msg(if clicks == 2 { .Whole } else { .Drag { x: e.rect.x + e.x, y: e.rect.y + e.y } }))
                     .Move => if x.from is .Some(_) { .Send(msg(.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass }
                     .Up { .. } | .Cancel => .Send(msg(.Drop))
-                    .Pinch { by } => .Send(msg(.Pinch { by }))
+                    .Pinch { by } => .Send(msg(.Pinch { by: by - 1.0 }))
                     .Wheel { dy, gliding, .. } => if gliding { .Take } else if e.mods.cmd || e.mods.ctrl { .Send(msg(.Zoom { larger: dy < 0.0 })) } else { .Pass }
                     _ => .Pass
                 } }

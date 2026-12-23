@@ -67,13 +67,18 @@ test "imported app round trips and reads unknown apps" {
 
 test "task models round trip with tasks off" {
     assert std.json.decode<TaskModels>("{}")? == TaskModels {}
-    assert std.json.encode(TaskModels {}) == "{}"
+    assert std.json.encode(TaskModels {}) == r#"{"outcomes_off":false}"#
     let set = r#"{"thread_titles":{"provider_id":"glm","model":"glm-4.6"}}"#
     let m = std.json.decode<TaskModels>(set)?
     // No effort: the field is left out, as older readers expect.
-    assert std.json.encode(m) == set
+    assert std.json.encode(m) == r#"{"thread_titles":{"provider_id":"glm","model":"glm-4.6"},"outcomes_off":false}"#
     let cli = std.json.decode<TaskModels>(r#"{"thread_titles":{"provider_id":"claude-cli","model":"claude-sonnet-5-5","effort":"low"}}"#)?
     assert (cli.thread_titles ?? TaskModelChoice { provider_id: "", model: "" }).effort == .Some("low")
+    // What came of a turn is told by the titles' model until it has its own or is off.
+    assert m.for_outcomes() == m.thread_titles
+    let off = std.json.decode<TaskModels>(r#"{"thread_titles":{"provider_id":"glm","model":"glm-4.6"},"outcomes_off":true}"#)?
+    assert off.for_outcomes() is .None && std.json.decode<TaskModels>(std.json.encode(off))? == off
+    assert TaskModels { thread_titles: m.thread_titles, outcomes: cli.thread_titles.clone() }.for_outcomes() == cli.thread_titles
 }
 
 test "the calls hit their routes with the bodies the engine reads" {

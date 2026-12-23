@@ -126,8 +126,13 @@ priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, c: zl
     let ink = match now { .Dictating | .Listening => p.danger, .Thinking => p.warning, .Speaking => p.accent, _ => p.faint }
     let speaking = now is .Speaking
     // The words change in place, and the pill's width follows them on a spring.
-    let want = label_width(s, mut v, now)
-    let w = if s.l.reduced { want } else { v.spring("voice-pill-words", want, s.l.roll()) }
+    // The place among the words is sprung and not the width: on macOS a width measured before the fonts are in
+    // is wrong, and a spring over it would start from there.
+    let place: f32 = match now { .Thinking => 1.0, .Speaking => 2.0, _ => 0.0 }
+    let at = if s.l.reduced { place } else { std.num.clamp<f32>(v.spring("voice-pill-words", place, s.l.roll()), 0.0, 2.0) }
+    let (from, to): (zlo.voice.Status, zlo.voice.Status) = if at <= 1.0 { (.Listening, .Thinking) } else { (.Thinking, .Speaking) }
+    let part = if at <= 1.0 { at } else { at - 1.0 }
+    let w = label_width(s, mut v, from) * (1.0 - part) + label_width(s, mut v, to) * part
     v.row("voice-pill", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, pad: ui.Insets { left: 10.0, right: 7.5 } }) { mut v =>
         wave(s, mut v, now, ink)
         zlo.kit.gap_w(mut v, "g1", 6.0)

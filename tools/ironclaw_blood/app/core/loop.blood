@@ -154,6 +154,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                     // Nothing else slows this loop down.
                     std.tasks.sleep(std.time.millis(4)) ?? ()
                     if script.turn(r.window_handle(0), r.now_ns()) is .Some(path) { let _ = picture(mut r, path) }
+                    for m in move std.mem.take(mut script.mac) { zlo.mac.heard(mut s, m.0, m.1); r.invalidate(0) }
                     over = script.done()
                 }
                 if over {
@@ -282,6 +283,7 @@ fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.
         zlo.mac.heard(mut s, e.0, e.1)
         r.invalidate(0)
     }
+    if std.os.macos() { zlo.mac.hands.reach(mut s, host) }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.

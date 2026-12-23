@@ -118,7 +118,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Cancel => { s.mission.hand.down = .None; if s.mission.hand.dragging { s.mission.hand.dragging = false; s.mission.rig.coast(0.0) } }
         .Leave => { s.mission.hand.at = .None; if s.mission.hover is .Some(_) { s.mission.hover = .None } }
         .Wheel { dx, dy, precise } => wheel(mut s, -dx, -dy, precise)
-        .Pinch { by } => pinch(mut s, by)
+        .Pinch { by } => pinched(mut s, by)
         .Menu { x, y, at_x, at_y } => if under(s, x, y) is .Body { id } { zlo.mission.names.menu(mut s, id, at_x, at_y) }
         .Key { key, mods } => { let _ = zlo.mission.input.key(mut s, key, mods) }
         .Typed { text } => { let _ = zlo.mission.input.typed(mut s, text) }
@@ -251,15 +251,25 @@ fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
     s.mission.rig.pull(dy / DIVE, to, now)
 }
 
-/// A pinch pulls the camera as a scroll does.
-fn pinch(mut s: zlo.State, by: f32) {
+/// A pinch where the system tells no end of it: once it rests it is over, as a scroll is, and one pull moves one
+/// level. `by`: how many times as far apart the fingers are.
+fn pinched(mut s: zlo.State, by: f32) {
     let now = clock(s)
     if now - s.mission.hand.scrolled > SCROLL_REST { s.mission.hand.spent = false }
     s.mission.hand.scrolled = now
     s.mission.hand.round = .Some(false)
-    if s.mission.hand.spent { return }
-    let to = towards(s)
-    s.mission.rig.pull((by - 1.0) * PINCH, to, now)
+    if !s.mission.hand.spent { pinch(mut s, by - 1.0, false) }
+}
+
+/// A pinch over the garden pulls the camera, wider is nearer; `ended`: the fingers let go.
+pub fn pinch(mut s: zlo.State, by: f32, ended: bool) {
+    let now = clock(s)
+    if ended {
+        if s.mission.rig.released(now, true) is .Some(level) { arrive(mut s, level) }
+    } else {
+        let to = towards(s)
+        s.mission.rig.pull(by * PINCH, to, now)
+    }
 }
 
 /// The window's own part of the garden: its hands and its keys.

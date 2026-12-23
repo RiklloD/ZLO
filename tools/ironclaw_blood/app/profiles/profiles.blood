@@ -35,6 +35,8 @@ pub struct Part {
     /// What the profile is for, in one line.
     pub about: str = ""
     pub soul: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// Something that is to hold from now on, being written.
+    pub word: str = ""
     pub picks: zlo.profile_picks.Picks = zlo.profile_picks.Picks {}
     /// The picks the form opened with, to tell edited fields apart.
     pub origin: zlo.profile_picks.Picks = zlo.profile_picks.Picks {}
@@ -89,6 +91,10 @@ pub enum Msg {
     About { text: str }
     Section { text: str }
     KeepSection
+    /// The line for what holds from now on; Enter keeps it, and one kept is taken back.
+    Word { text: str }
+    Hold
+    Unhold { of: zlo.mission.holding.Holding }
     PickSection { name: str }
     Sectioned(Result<zlo.client.profile.ProfileInfo, zlo.client.Failure>)
     Soul(zlo.kit.EditorSay)
@@ -204,6 +210,7 @@ pub fn select(mut s: zlo.State, id: Option<str>) {
     s.profiles.confirm_delete = false
     s.profiles.notice = ""
     s.profiles.said = .None
+    s.profiles.word = ""
     close_menu(mut s)
     s.profiles.fill()
 }
@@ -262,6 +269,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .About { text } => s.profiles.about = text
         .Section { text } => s.profiles.section = text
         .KeepSection => save_section(mut s)
+        .Word { text } => s.profiles.word = text
+        .Hold => hold(mut s)
+        .Unhold { of } => zlo.mission.holding.drop_word(mut s, of)
         .PickSection { name } => { s.profiles.section = name; save_section(mut s) }
         .Sectioned(got) => match move got {
             .Ok(saved) => {

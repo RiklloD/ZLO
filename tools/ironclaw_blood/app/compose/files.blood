@@ -11,8 +11,10 @@ pub enum Staged { File(zlo.client.attachments.StagedFile), No { why: str } }
 
 pub enum Msg {
     Pick { thread: str }
-    /// A file dragged here from another program.
-    Dropped { thread: str, path: str }
+    /// Files let go over the window: their addresses, a line each.
+    Dropped { thread: str, list: str }
+    /// One of the files let go over the window, where they come one by one.
+    DroppedOne { thread: str, path: str }
     /// All the files let go together have been told.
     DroppedAll
     Staged { thread: str, all: Vec<Staged> }
@@ -27,6 +29,7 @@ pub enum Msg {
 }
 
 pub enum Job {
+    Dropped { thread: str, list: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Pick { thread: str, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Stage { thread: str, paths: Vec<str>, limits: zlo.client.attachments.AttachmentLimits, backend: zlo.client.attachments.Backend }
     Check { thread: str, files: Vec<(str, str)> }
@@ -189,8 +192,9 @@ priv fn unescaped(text: str) -> str {
 fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         // One dialog at a time: the button again closes the last one and opens a new one.
+        .Dropped { thread, list } => s.run("", .Compose(.Files(.Dropped { thread, list, limits: limits(s), backend: backend(s) })))
         .Pick { thread } => s.run("pick-files", .Compose(.Files(.Pick { thread, limits: limits(s), backend: backend(s) })))
-        .Dropped { thread, path } => {
+        .DroppedOne { thread, path } => {
             // One message a file: they are staged together, in their order, once the last is here.
             if s.compose.dropped_on != thread { s.compose.dropped_on = thread; s.compose.dropped = [] }
             s.compose.dropped.push(path)
@@ -228,6 +232,9 @@ fn on(mut s: zlo.State, move msg: Msg) {
 
 fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     match move job {
+        .Dropped { thread, list, limits, backend } => {
+            let _ = zlo.crew.tell(msgs, wake, .Compose(.Files(.Staged { thread, all: each(uri_paths(list), limits, backend) })))
+        }
         .Pick { thread, limits, backend } => {
             let picked = dialog(cancel)
             let all: Vec<Staged> = match picked { .Ok(paths) => each(paths, limits, backend), .Err(why) => [Staged.No { why: why.clone() }] }

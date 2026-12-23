@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""dev/engine-check [APP]: the engine's keeper on macOS, off-screen, against a data folder made for it (`dev/throwaway.py`).
+
+APP is a bundle with an engine inside (default: build/ZLO Blood.app). The part with folders runs outside `dev/apart`:
+macOS makes no lasting bookmark for a program in a sandbox. There the app itself keeps panels and questions away, as it
+has no window on the screen. About 20 seconds.
+"""
+import re, signal, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from throwaway import *
+
+
+def check():
+    # A first start, on a computer without a key.
+    app = launch("sleep:60")
+    pid = until(serving, 25)
+    if not say(bool(pid), "opening the app starts the engine of its own bundle, and writes its number down"): return
+    parent, line = proc(pid)
+    say(parent == app.pid and line == f"{ENGINE} serve --create-token-if-missing", "it is the app's child: serve --create-token-if-missing, and no folders, as none were given")
+    ports = set(re.findall(r":(\d+) \(LISTEN", out("/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN")))
+    say(str(PORT) in ports and not ports & {"3000", "3002"}, f"it listens where its data folder says ({', '.join(sorted(ports))})")
+    key = DATA / "webui-token"
+    say(key.is_file() and key.stat().st_mode & 0o77 == 0, "the key it made is for this person alone")
+
+    # A second launch.
+    t = time.monotonic(); second = launch("sleep:60"); code = None if ends(second, 8) is None else second.returncode
+    say(code == 0 and written() == pid and proc(app.pid) is not None, f"a second launch hands over and ends ({time.monotonic() - t:.2f} s), and the engine stays the same")
+
+    # The app dies: launchd takes the engine over, and the next launch replaces it.
+    app.kill(); app.wait()
+    orphan = until(lambda: (proc(pid) or (0,))[0] == 1, 5)
+    say(bool(orphan), "after a crash of the app the engine is launchd's")
+    app = launch("sleep:60")
+    new = until(lambda: (n := serving()) and n != pid and n, 30)
+    say(bool(new) and proc(pid) is None, "the next launch ends that one and starts its own")
+    pid = new or pid
+
+    # Being told to end, as by a logout or an update.
+    app.send_signal(signal.SIGTERM); took = ends(app, 12)
+    say(took is not None and proc(pid) is None and free(), f"SIGTERM: the app waits for its engine ({took or 0:.1f} s) and the port is free")
+
+    # The end the person chooses.
+    app = launch("sleep:7")
+    pid = until(serving, 25)
+    took = ends(app, 25)
+    gone = until(lambda: proc(pid) is None, 8) if pid else None
+    say(bool(pid) and took is not None and bool(gone), "closing the app stops the engine it started")
+
+    folders()
+    say("open " not in asked() and "osascript " not in asked(), "nothing was opened on the screen")
+
+
+def folders():
+    """A folder is given and the engine restarted, both on the page a person would use."""
+    seen = lambda pid: out("/bin/ps", "-wwE", "-o", "command=", "-p", str(pid))
+    logs = lambda: "".join(f.read_text(errors="replace") for f in [*DATA.rglob("*.log"), ROOT / "app.log"] if f.is_file())
+    # A bookmark begins with "book", here in hexadecimal and in base64.
+    secret = re.compile(r"626f6f6b[0-9a-f]{40}|Ym9va[A-Za-z0-9+/]{40}")
+    handed = lambda: re.findall(r"folder grants from the app.*?sent\D*(\d+).*?opened\D*(\d+)", re.sub(r"\x1b\[[0-9;]*m", "", logs()))
+
+    app = launch("sleep:4", f"folder:{GIVEN}", "sleep:1", f"shot:{ROOT}/added.png", "click:1165,510", "sleep:1", f"shot:{ROOT}/restarting.png", "sleep:60", page="permissions", apart=False)
+    first = until(serving, 25)
+    if not say(bool(first) and "--folder-grants-stdin" not in seen(first), "without folders nothing is handed over"): return
+    pid = until(lambda: (n := serving()) and n != first and n, 25)
+    if not say(bool(pid) and proc(first) is None, "a folder added, then \"Restart ZLO's backend\" on the Permissions page: another engine"): return
+    say("--folder-grants-stdin" in seen(pid) and until(lambda: handed()[-1:] == [("1", "1")], 5), "it was handed that folder and could open it")
+    say(not secret.search(seen(pid) + logs()), "the folder's bookmark is in no argument, environment or log")
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+    app = launch("sleep:60", apart=False)
+    pid = until(serving, 25)
+    say(bool(pid) and "--folder-grants-stdin" in seen(pid) and until(lambda: handed()[-1:] == [("1", "1")] and len(handed()) == 2, 5), "the next launch hands it over at once")
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+
+
+run(check)

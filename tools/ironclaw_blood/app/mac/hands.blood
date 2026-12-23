@@ -1,0 +1,33 @@
+/// What a hand does on macOS that Blood's window does not hear of (`host/hands_mac.m`): files dropped on the window
+/// go into the draft of the conversation in front, and a pinch pulls the garden or zooms the picture that is open.
+namespace zlo.mac.hands
+
+pub struct Part {
+    /// Files are held over the window.
+    pub over: bool = false
+    /// What macOS was told last: whether files may be dropped now. None before the window was there.
+    takes: Option<bool> = .None
+}
+
+/// Tells macOS whether a drop has somewhere to go, when that changed; without a draft the pointer says no.
+pub fn reach(mut s: zlo.State, host: u64) needs { zlo.host.Mac } {
+    let takes = zlo.mac.snaps.landing(s) is .Some(_)
+    if s.mac.hands.takes == .Some(takes) || zlo.host.Mac.hands(host, if takes { 1 } else { 0 }) == 0 { return }
+    s.mac.hands.takes = .Some(takes)
+}
+
+/// `list`: the files' addresses, a line each.
+pub fn dropped(mut s: zlo.State, list: str) {
+    s.mac.hands.over = false
+    if zlo.mac.snaps.landing(s) is .Some(thread) { zlo.on(mut s, .Compose(.Files(.Dropped { thread, list: list.clone() }))) }
+}
+
+/// How much wider the fingers went since the last word, or `end`.
+pub fn pinched(mut s: zlo.State, said: str) {
+    let by = std.num.parse_f32(said) ?? 0.0
+    if s.mission.pictures.open is .Some(_) { if by != 0.0 { zlo.mission.pictures.on(mut s, .Pinch { by }) } }
+    else if s.page is .Mission && s.chat.stage.is_empty() && (said == "end" || s.mission.hand.at is .Some(_)) { zlo.mission.stage.pinch(mut s, by, said == "end") }
+}
+
+/// The ground of a conversation, tinted while files are held over it.
+pub fn ground(s: zlo.State, on: ui.Color) -> Option<ui.Color> { if s.mac.hands.over { .Some(s.l.p.accent_wash.on(on)) } else { .None } }

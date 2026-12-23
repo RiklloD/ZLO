@@ -11,7 +11,7 @@ static uint64_t last;
 
 uint64_t zlo_mac_folder_ask(uint64_t host, const uint8_t *title, size_t title_len) {
   NSWindow *win = (__bridge NSWindow *)blood_mac_nswindow(host);
-  if (!win || win.attachedSheet) return 0;
+  if (!win || win.attachedSheet || !zlo_mac_seen()) return 0;
   @autoreleasepool {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.canChooseFiles = NO;

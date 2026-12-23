@@ -1,0 +1,14 @@
+#!/bin/bash
+# dev/speech-check: runs speech/speech_mac.m without the calls that open the microphone, ask the person or make a
+# sound: they are left out of the program, and it is not started if one of them is in it after all. macOS only.
+set -eu; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/speech-check is for macOS" >&2; exit 2; }
+out=build/host-check; mkdir -p "$out"; rm -f "$out/speech"
+clang -fobjc-arc -g -Wall -Wextra -Ispeech dev/speech_check.m speech/queue.c speech/level.c -framework AppKit -framework ApplicationServices -framework CoreGraphics -o "$out/speech"
+for call in requestAccess requestAuthorization recognitionTaskWith speakUtterance: AVCaptureDevice AVAudioEngine AVAudioRecorder AVCaptureSession; do
+  # Types and this file's own names do not count: what is looked for is a selector or a class it could call.
+  if otool -v -s __TEXT __objc_methname "$out/speech" | grep -q "$call" || strings -a -n 8 - "$out/speech" | grep -qx "$call.*"; then
+    echo "not started: it contains $call" >&2; exit 1
+  fi
+done
+perl -e 'alarm shift; exec @ARGV' 60 "$out/speech"

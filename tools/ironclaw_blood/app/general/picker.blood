@@ -24,11 +24,16 @@ fn ask(ways: Vec<Vec<str>>, script: str) -> Result<Option<str>, str> needs { std
     for argv in all {
         let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => continue }
         if zlo.startup.well(out) {
-            let path = out.stdout.replace("\n", "")
-            return .Ok(if path.is_empty() { .None } else { .Some(path) })
+            return .Ok(picked(out.stdout))
         }
         // 127: the program is missing. Anything else is the person closing the dialog.
         if !(out.status is .Code { code: 127 }) { return .Ok(.None) }
     }
     .Err("No file dialog on this computer: install zenity or kdialog.")
+}
+
+/// The path a dialog printed. macOS ends a folder's with a slash, which is no part of its name.
+fn picked(said: str) -> Option<str> {
+    let path = said.replace("\n", "")
+    if path.is_empty() { .None } else if path.len() > 1 && path.ends_with("/") { .Some(path[..path.len() - 1].clone()) } else { .Some(path) }
 }

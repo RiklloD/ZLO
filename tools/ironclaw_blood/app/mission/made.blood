@@ -254,7 +254,7 @@ fn hand_over(path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, ASK)
-    std.sys.arg(mut cmd, if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" })
+    std.sys.arg(mut cmd, if std.os.target() is .MacOs { "open" } else { "xdg-open" })
     std.sys.arg(mut cmd, path)
     let status = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .Some("this computer has nothing to open it with") }
     if status.status == .Code(0) { .None } else { .Some("no app on this computer opens it") }

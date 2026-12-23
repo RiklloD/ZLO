@@ -1,0 +1,101 @@
+/// The days ahead: what is listed, where a press leads, and taking one off.
+namespace zlo.mission.ahead
+
+fn busy_day() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    zlo.scenes.desk.day(mut s, .Activity)
+    zlo.scenes.desk.ahead(mut s)
+    s
+}
+
+fn quiet_day() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    zlo.scenes.mission.morning(mut s)
+    zlo.scenes.desk.ahead(mut s)
+    s
+}
+
+fn asked(s: zlo.State) -> Vec<zlo.client.mission.MissionKeepRequest> {
+    let out: Vec<zlo.client.mission.MissionKeepRequest> = []
+    for r in s.mission.live.sent { if r is .Kept { change, .. } { out.push(change.clone()) } }
+    out
+}
+
+fn ids(all: [Ahead]) -> Vec<str> { [x.ids[0].clone() for x in all] }
+
+/// The day `id`; one of no day where there is none.
+fn the(s: zlo.State, id: str) -> Ahead {
+    for x in all(s) { if x.ids[0] == id { return x.clone() } }
+    Ahead { ids: ["none"], profile_id: "", profile: "", what: "", day: 0, days: 0 }
+}
+
+test "the next days of every profile are listed, soonest first" {
+    provide { std.sys.Random.Fixed } {
+        let s = busy_day()
+        assert ["${x.when()} | ${x.what} | ${x.told()}" for x in all(s)] == [
+            "Tomorrow | Sponsors' evening, 18:30 | tomorrow"
+            "Monday | Chapter 3 to the supervisor | on Monday"
+            "15 Jan | Tax return due | on 15 January"
+            "3 Mar | Talk at the grid workshop | on 3 March"
+        ]
+        assert [away(x) for x in all(s)] == ["", "in 5 days", "in 4 weeks", "in 2 months"]
+        assert next_of(s, "thesis") is .Some(x) && x.ids == ["d-ch"] && next_of(s, "zlo") is .None
+    }
+}
+
+test "a day two computers know is listed once, and one nobody can read is passed over" {
+    provide { std.sys.Random.Fixed } {
+        let s = busy_day()
+        for f in mut s.mission.store.map.profiles {
+            if f.profile_id != "finance" { continue }
+            f.dates.push(zlo.client.mission.MissionDate { date_id: "d-there", day: "2026-01-15", what: "Tax return due" })
+            f.dates.push(zlo.client.mission.MissionDate { date_id: "d-odd", day: "in spring", what: "Pay" })
+        }
+        assert the(s, "d-tax").ids == ["d-tax", "d-there"] && all(s).len() == 4
+        drop_date(mut s, the(s, "d-tax"))
+        assert asked(s).len() == 2 && all(s).len() == 3
+    }
+}
+
+test "a busy day names what is near and the calendar holds them all" {
+    provide { std.sys.Random.Fixed } {
+        let s = busy_day()
+        let near = soon(s, true)
+        assert near.pressing && ids(near.some) == ["d-party"] && near.all == 4
+        on(mut s, .All)
+        assert zlo.mission.desk.place(s) is .Routines
+        // Nothing goes on: the month to come, not the talk in March.
+        let quiet = soon(quiet_day(), false)
+        assert !quiet.pressing && ids(quiet.some) == ["d-party", "d-ch", "d-tax"]
+        // Busy, with nothing near: the month, further down.
+        drop_date(mut s, the(s, "d-party"))
+        let later = soon(s, true)
+        assert !later.pressing && ids(later.some) == ["d-ch", "d-tax"]
+    }
+}
+
+test "a date that is none is taken off and can come back" {
+    provide { std.sys.Random.Fixed } {
+        let s = busy_day()
+        on(mut s, .Off { of: the(s, "d-tax") })
+        assert asked(s) == [zlo.client.mission.MissionKeepRequest.Drop { id: "d-tax" }]
+        assert !all(s).any({ x => x.what == "Tax return due" })
+        assert s.mission.toast is .Some(t) && t.undo && t.text == "'Tax return due' is no date any more"
+        assert zlo.mission.settling.undo(mut s)
+        assert asked(s).len() == 2 && asked(s)[1] == zlo.client.mission.MissionKeepRequest.Date { profile_id: "finance", day: "2026-01-15", what: "Tax return due" }
+        // It is gone once.
+        assert !undo(mut s) && s.mission.toast is .None
+    }
+}
+
+test "a press leads to the work it came up in, else to its planet" {
+    provide { std.sys.Random.Fixed } {
+        let s = busy_day()
+        let tax = the(s, "d-tax")
+        on(mut s, .Go { thread: tax.thread, profile_id: tax.profile_id })
+        assert s.mission.focus == .Some("finance")
+        let chapter = the(s, "d-ch")
+        on(mut s, .Go { thread: chapter.thread, profile_id: chapter.profile_id })
+        assert zlo.mission.sheet.thread(s) == .Some("thesis-ch3")
+    }
+}

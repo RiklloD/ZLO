@@ -3,11 +3,6 @@
 What is missing or different and known to be, for the whole app. A feature's own gaps are in its row under
 `inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-23.
 
-## Being built
-
-- Voice's engine for macOS (`speech/speech_mac.m`) is written and has never been compiled. What to try on a Mac is in
-  [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
-
 ## Blood and its toolkit
 
 - **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
@@ -23,8 +18,6 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Setup, the engine and what answers hold
 
-- **Folders ZLO may read** (`folder_access.rs`) are macOS's own: `host/folders_mac.m` is there, the app does not use it
-  yet.
 - **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
   place and lets it glide.
 - **Formulas** Blood's `math.tex` does not know stay as they were written: `\underbrace`, `\dot`, an `array` with columns
@@ -35,11 +28,13 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## macOS
 
-- Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
-  methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
+- Everything that needs a hand, a voice or an unlocked screen is untried. [mac-by-hand.md](mac-by-hand.md) is ten
+  minutes of it for a person, with `dev/by-hand`.
+- **Nobody has spoken to voice on macOS yet**: microphone, recognizer and loudspeaker were left out of every check.
+- **Signing with the hardened runtime** needs `com.apple.security.device.audio-input`, or voice stays deaf.
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
-- **Not there yet of the feel:** frosted panes (menus and dialogs are frosted), the soft ends of lists, the soft ground
-  under the garden's names, dropped files and a pinch. What each needs is in the header of its patch.
+- **Not there yet of the feel:** frosted panes (menus and dialogs are frosted), the soft ends of lists and the soft
+  ground under the garden's names. What each needs is in the header of its patch.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
 - **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
   smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.
@@ -65,6 +60,14 @@ What is missing or different and known to be, for the whole app. A feature's own
   new chat.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
+
+## Found in the Rune app, and not changed there
+
+- **The reminder of a day ahead rarely comes.** `mission::herald::remind` runs only when the unread count is
+  polled (`workspace/polling.rs`), and that poll stands still while the inbox's stream is open, which is nearly
+  always. Here it has a wake of its own.
+- **Talk mode refuses its own message** (read in the source, not tried).
+- **"Read replies aloud" reads an old answer out again** when a conversation is opened.
 
 ## Not tested yet
 

@@ -177,6 +177,12 @@ priv fn moved_on(t: Transcript, no: u64, since: u64) -> bool {
     match t.runs[no].status { .Some(s) => s.tick > since && !s.status.starts_with("blocked"), .None => false }
 }
 
+/// Whether the question was announced after its run ended: it outlives the run,
+/// and the answer begins the next one.
+priv fn outlives(t: Transcript, no: u64, since: u64) -> bool {
+    match t.runs[no].status { .Some(s) => is_terminal(s.status) && s.tick < since, .None => false }
+}
+
 /// Closed by its own close frame, or by the run's end. A CLI run asks several
 /// questions at once (`gate:question-*`), so only that form's close counts
 /// there; a native run parks on one gate at a time, so a later non-blocked run
@@ -185,7 +191,7 @@ priv fn question_state(t: Transcript, e: Entry, gate_ref: str, closed: bool) -> 
     let sent = t.question_sends.lookup_str(gate_ref)
     let over = closed
     if e.run is .Some(no) {
-        over = over || t.runs[no].settled
+        over = over || (t.runs[no].settled && !outlives(t, no, e.tick))
             || (!gate_ref.starts_with(zlo.client.wire.QUESTION_GATE_REF_PREFIX) && moved_on(t, no, e.tick))
     }
     if over { return .Closed(sent) }

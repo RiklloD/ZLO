@@ -64,6 +64,8 @@ enum Target {
     Walk
     /// The conversation with Nova.
     Nova
+    /// The days ahead.
+    Calendar
 }
 
 /// A notification that was shown.
@@ -83,6 +85,8 @@ pub struct Part {
     notices: Vec<Notice> = []
     told: Vec<Told> = []
     count: u64 = 0
+    /// The minute the days ahead were last looked at for a reminder.
+    looked: i64 = 0
 }
 
 pub enum Msg {
@@ -297,6 +301,7 @@ fn wake(mut s: zlo.State) {
 /// After every turn: what waited long enough is told as it is.
 pub fn poll(mut s: zlo.State) {
     let now = s.now_ns
+    watch_days(mut s)
     if s.mission.herald.unwritten.any({ u => u.until <= now }) {
         let due: Vec<Unwritten> = []
         let still: Vec<Unwritten> = []
@@ -414,6 +419,49 @@ pub fn undone(mut s: zlo.State, said: str) {
     post(mut s, title, more ?? "", .Walk)
 }
 
+// ── the days ahead ──
+
+/// Nobody is told of a day before this hour.
+priv const MORNING: i64 = 8 * zlo.local.HOUR
+/// How many days the person was reminded of are remembered.
+priv const REMINDED: u64 = 64
+
+fn reminder(x: zlo.mission.ahead.Ahead) -> str { "${x.ids[0]}: ${std.time.format_date(x.date())}" }
+
+/// After every turn, a minute apart: tells of the days that are near, and asks for one wake at the next
+/// morning there is something to tell. In front of the person the garden shows them itself.
+fn watch_days(mut s: zlo.State) {
+    let minute = s.wall_ms / zlo.local.MINUTE
+    if s.fixture || minute == s.mission.herald.looked || in_front(s) || zlo.mission.presence(s) is .Quiet { return }
+    s.mission.herald.looked = minute
+    remind(mut s)
+    let next: Option<i64> = .None
+    for x in zlo.mission.ahead.all(s) {
+        if s.prefs.mission_reminded.contains(reminder(x)) { continue }
+        // The morning of the day before, else this one's.
+        let eve = std.num.max<i64>(x.day - 1, s.zone.day(s.wall_ms))
+        let at = eve * zlo.local.DAY + MORNING - s.zone_ms
+        if at > s.wall_ms { next = .Some(std.num.min<i64>(next ?? at, at)) }
+    }
+    if next is .Some(at) { s.later("mission-days", (at - s.wall_ms + 20).to_u64(), .Wake) } else { s.forget("mission-days") }
+}
+
+/// What is tomorrow, once, and what is today when there was no telling it before.
+fn remind(mut s: zlo.State) {
+    if in_front(s) || zlo.mission.presence(s) is .Quiet || std.i64.rem_floor(s.wall_ms + s.zone_ms, zlo.local.DAY) < MORNING { return }
+    let due: Vec<zlo.mission.ahead.Ahead> = [x.clone() for x in zlo.mission.ahead.all(s) if x.days <= 1 && !s.prefs.mission_reminded.contains(reminder(x))]
+    if due.is_empty() { return }
+    let said: Vec<str> = ["${x.what}, ${x.profile}" for x in due]
+    let (title, body) = if due.len() == 1 { ("${due[0].when()}: ${due[0].what}", due[0].profile.clone()) }
+        else if due.all({ x => x.days == due[0].days }) { ("${zlo.mission.phrase.capital(zlo.mission.phrase.count(due.len()))} things ${due[0].told()}", std.text.join(said, "\n")) }
+        else { ("Today and tomorrow", std.text.join(said, "\n")) }
+    let before = s.prefs.keys()
+    for x in due { s.prefs.mission_reminded.push(reminder(x)) }
+    s.prefs.mission_reminded.drop_front(s.prefs.mission_reminded.len().saturating_sub(REMINDED))
+    s.save_prefs(before)
+    post(mut s, title, body, .Calendar)
+}
+
 // ── pressed ──
 
 fn pressed(mut s: zlo.State, target: Target) {
@@ -421,6 +469,7 @@ fn pressed(mut s: zlo.State, target: Target) {
     match target {
         .Walk => zlo.mission.round.set_out(mut s)
         .Nova => zlo.mission.talk.open(mut s)
+        .Calendar => zlo.mission.desk.show(mut s, .Routines)
         // Settled, or on no map any more: its thread has it.
         .One(news) => if !go(mut s, news.item, news.thread) { zlo.mission.open_thread(mut s, news.thread, .None) }
     }

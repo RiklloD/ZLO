@@ -164,7 +164,9 @@ build/zlo --thread ID                      # one conversation fills the window, 
 
 On macOS both work without a window: `dev/snap` compares at two pixels a point with pictures in
 `~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
-`dev/mac-backend start N`. `dev/host-check` proves the window code, `dev/window-check` opens the real window, and only
+`dev/mac-backend start N`, inside `dev/apart`: a macOS sandbox in which no wrong click opens an app, asks a question,
+hears the microphone, reaches Tailscale or touches the person's own ZLO. Try new things in it. `dev/engine-check` proves
+the engine's keeper with the bundle, `dev/host-check` the window code, `dev/window-check` opens the real window, and only
 when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
@@ -241,6 +243,10 @@ when you have driven it live against an isolated backend. Say what does not matc
   (`zlo.mac.heard`). `dev/host-check` runs all of them without showing a window.
 - CoreText adds a font's leading to a line height that already has it. A wrapped text that is a little too tall is
   not to be given room; its paragraph style is to be told so (patch 0012).
+- Replacing one of Apple's methods at run time does not keep macOS from asking its question: a check that must not ask
+  leaves the call out of the program (`dev/speech-check`) or runs in `dev/apart`. The question is charged to the app
+  the shell was started from. In a sandbox macOS makes no security-scoped bookmark.
+- An engine started for a check gets its own `HOME` besides its own `ZLO_HOME`, or it reads the person's Keychain.
 - A spring over a width that was just measured starts from the wrong one: spring the index and multiply.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on

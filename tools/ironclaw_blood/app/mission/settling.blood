@@ -49,6 +49,7 @@ fn settle_now(mut s: zlo.State, project_id: str) -> bool {
     let now = s.wall_ms
     let .Some(request) = s.mission.store.settle(project_id, now) else { return false }
     let undo = s.mission.store.last_settled() == .Some(title.clone())
+    s.mission.dropped.clear()
     tell(mut s, request, on)
     // Its sheet goes with it.
     if s.mission.selected == .Some(.Project(project_id.clone())) || zlo.mission.sheet.thread(s) == .Some(thread) { let _ = zlo.mission.sheet.close(mut s) }
@@ -97,6 +98,9 @@ pub fn settle_due(mut s: zlo.State, project_id: str) -> bool {
     s.mission.store.next_batch()
     settle_now(mut s, project_id)
 }
+
+/// Takes back what was done last (`mod+z`, the passing line's Undo).
+pub fn undo(mut s: zlo.State) -> bool { zlo.mission.ahead.undo(mut s) || undo_settle(mut s) }
 
 /// Puts the last settled project back. One still on its way home turns round: nobody was told of it yet.
 pub fn undo_settle(mut s: zlo.State) -> bool {

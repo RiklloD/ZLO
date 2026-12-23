@@ -8,7 +8,13 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "mission-first-day" | "onboarding-connect" => connect(mut s)
         "mission-first-day-light" => { s.system_dark = false; s.l = s.prefs.look(false, s.system_reduced); connect(mut s) }
-        "onboarding-connect-access" => { at(mut s, .Connect) }
+        "onboarding-connect-access" => {
+            at(mut s, .Connect)
+            s.computers.registry.run_local_backend = true
+            s.computers.pair.tailscale = .Some(.Running(zlo.client.tailnet.TailnetSelfInfo {
+                dns_name: "new-mac.tailabc123.ts.net", host_name: "new-mac", tailnet_name: "tailabc123.ts.net", login_name: .Some("you@example.com"), ips: [], https_ready: true, version: "1.90.0"
+            }))
+        }
         "onboarding-pairing" => {
             at(mut s, .Connect)
             s.welcome.connect.adding = true

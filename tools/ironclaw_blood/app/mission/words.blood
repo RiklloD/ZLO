@@ -32,6 +32,12 @@ pub fn since(since_ms: i64, now_ms: i64) -> str {
     if m <= 0 { "now" } else if m >= 60 && m < 1440 { "${m / 60} h" } else { span(since_ms, now_ms) }
 }
 
+/// How long ago, inside a sentence: "a moment ago", "14 min ago", "yesterday".
+pub fn while_ago(at: i64, now: i64, zone_s: i64) -> str {
+    let m = now.saturating_sub(at) / MINUTE
+    if m <= 1 { "a moment ago" } else if m < 360 { "${span(at, now)} ago" } else { since_day(at, now, zone_s) }
+}
+
 /// How a task or project stands, in one plain line, and what that means.
 pub struct Standing { pub said: str, pub sign: zlo.mission.sky.Sign }
 

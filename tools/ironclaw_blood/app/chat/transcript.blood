@@ -277,7 +277,7 @@ priv fn hit(f: zlo.chat.find.Find, key: str, nth: u64) -> Option<zlo.kit.Found> 
 /// The conversation that fills the window, with its composer.
 pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     if find(s, s.chat.stage) is .None { return }
-    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.col("stage", ui.Box { style: v.style(ui.Style { bg: zlo.mac.hands.ground(s, s.l.p.bg) }), w: .Fill, h: .Fill }) { mut v =>
         v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => transcript(s, mut v, s.chat.stage, w, s.l.p.bg, .Full) }
         zlo.compose.dock(s, mut v, s.chat.stage, w)
     }
