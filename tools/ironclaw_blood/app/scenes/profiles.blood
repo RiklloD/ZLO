@@ -1,9 +1,79 @@
 /// Made-up data for the pictures of `profiles`, the same as the Rune app's fixtures.
 namespace zlo.scenes.profiles
 
+priv const HOUR: i64 = 3_600_000
+
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "profiles" => list(mut s)
+        "profile-pickers" => {
+            list(mut s)
+            zlo.profiles.select(mut s, .Some("work"))
+            s.profiles.picks.tools = ["files.read", "old.tool"]
+            menu(mut s, .Tools, ["capabilities", "setting-Tools", "control", "pick", "hit"])
+        }
+        "profile-editor" => editor(mut s)
+        "profile-unsaved" => {
+            editor(mut s)
+            s.profiles.name = "Workshop"
+            s.profiles.say(.Leaving(.List))
+        }
+        "profile-soul-copy" => {
+            editor(mut s)
+            s.profiles.soul = zlo.kit.Editor.of("Be terse.")
+        }
+        // No picture of the Rune app shows these two.
+        "profile-model" => { editor(mut s); menu(mut s, .Model, ["access", "setting-Default model", "control", "pick", "hit"]) }
+        "profile-new" => { list(mut s); zlo.profiles.select(mut s, .None) }
+        _ => return false
+    }
+    true
+}
+
+priv fn menu(mut s: zlo.State, m: zlo.profiles.Menu, path: [str]) {
+    let pop = zlo.profiles.pop_of(s, m)
+    s.over.pop = .Some(zlo.pop.Pop { from: zlo.pages.place.of("profiles", path), ..move pop })
+}
+
+priv fn profile(id: str, name: str, hours_ago: Option<i64>, threads: u64) -> zlo.client.profile.ProfileInfo {
+    let used: Option<i64> = if hours_ago is .Some(h) { .Some(zlo.scenes.automations.NOW - h * HOUR) } else { .None }
+    zlo.client.profile.ProfileInfo { thread_count: threads, last_used_at: used, ..zlo.scenes.automations.profile(id, name) }
+}
+
+priv fn provider(id: str, name: str, models: Vec<str>) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider { provider: id.clone(), name: name.clone(), runtime: id.clone(), authenticated: true, models: models.clone() }
+}
+
+/// The list: recently used and never used profiles, an import notice.
+pub fn list(mut s: zlo.State) {
+    zlo.scenes.automations.clock(mut s)
+    s.page = .Profiles
+    s.profiles.catalog.providers = [
+        provider("claude_cli", "Claude", ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"])
+        provider("codex", "Codex", ["gpt-5.1-codex", "gpt-5.1"])
+    ]
+    s.profiles.catalog.tools = [("shell.exec", "Run a shell command"), ("files.read", "Read a file"), ("files.write", "Write a file"), ("web.fetch", "Fetch a URL")]
+    s.profiles.catalog.skills = [("deploy", "Ship to staging")]
+    s.profiles.catalog.mcp = [("github", "GitHub"), ("linear", "Linear")]
+    let work = profile("work", "Work", .Some(2), 14)
+    work.settings.default_provider = .Some("claude_cli")
+    work.settings.default_model = .Some("claude-opus-4-5")
+    work.git_branch = .Some("rune-port")
+    let research = profile("research", "Deep Research", .Some(30), 3)
+    research.settings.default_provider = .Some("gemini")
+    s.profiles.items = [work, research, profile("default", "Default", .Some(80), 52), profile("home", "Home Lab", .None, 0)]
+    s.profiles.last_used = .Some("work")
+    s.profiles.loaded = true
+    s.profiles.notice = "Imported 1: home. Skipped: coder (already exists)."
+}
+
+/// The editor on "Work", with a long SOUL.md as real ones are, and other profiles' sections for
+/// its Section field to offer.
+pub fn editor(mut s: zlo.State) {
+    list(mut s)
+    let rules: Vec<str> = ["- Rule $n: say the point first, then the reason; keep numbers with their units and dates, and cut words before cutting precision." for n in 1..31]
+    s.profiles.items[0].settings.soul = std.text.join(rules, "\n")
+    s.profiles.items[1].settings.section = .Some("Life")
+    zlo.profiles.select(mut s, .Some("work"))
 }

@@ -1,0 +1,42 @@
+namespace zlo.profile_picks
+
+/// Typing a section reuses an existing one whatever its case, makes a new one otherwise, and
+/// saves nothing when blank.
+test "a typed section joins or makes one" {
+    let known = sections(["Work", "work ", "School"])
+    assert known == ["School", "Work"]
+    assert resolve_section("  work ", known) == .Some("Work")
+    assert resolve_section("Life", known) == .Some("Life")
+    assert resolve_section("   ", known) is .None
+    let long = ""
+    for _ in 0..60 { long.push("x") }
+    assert resolve_section(long, known) is .Some(x) && x.len() == 40
+    assert in_section(.Some("WORK"), .Some("Work"))
+    assert !in_section(.None, .Some("Work"))
+    assert in_section(.None, .None)
+}
+
+test "untouched security fields follow the server" {
+    let origin = Picks {}
+    let picks = Picks { model: .Some("m") }
+    let out = zlo.client.profile.ProfileSettings { display_name: "" }
+    picks.write(mut out, .None)
+    let now = zlo.client.profile.ProfileSettings { display_name: "", approval_mode: .Some(.Known(.FullAccess)), allowed_capabilities: .Some([]), private_to_nova: true }
+    picks.keep_untouched(origin, mut out, now)
+    assert out.approval_mode == .Some(.Known(.FullAccess))
+    assert out.allowed_capabilities is .Some(none) && none.is_empty()
+    assert out.default_model == .Some("m")
+    assert out.private_to_nova
+}
+
+test "a new profile's id is its name's" {
+    assert id_for("Thesis", []) == "thesis"
+    assert id_for("  Swiss Taxes 2026! ", []) == "swiss-taxes-2026"
+    assert id_for("Work", ["work", "work-2"]) == "work-3"
+    assert id_for("日本", []) == "project"
+}
+
+test "ticking puts a name in and takes it out" {
+    assert flipped(["b"], "a") == ["a", "b"]
+    assert flipped(["a", "b"], "a") == ["b"]
+}

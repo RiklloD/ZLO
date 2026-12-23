@@ -1,0 +1,144 @@
+/// What the editor picks for a profile, how it goes into the profile's settings, and the rules
+/// for sections and ids.
+namespace zlo.profile_picks
+
+/// The editor's picked values. The lists are kept in order, each name once.
+@derive(std.Eq)
+pub struct Picks {
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    pub folder: Option<str> = .None
+    pub memory: Option<str> = .None
+    /// Empty: every tool.
+    pub tools: Vec<str> = []
+    pub hidden_skills: Vec<str> = []
+    /// Empty: every MCP server.
+    pub mcp: Vec<str> = []
+    /// Nothing follows the global auto-approve setting.
+    pub approval: Option<zlo.client.Maybe<zlo.client.profile.ApprovalMode>> = .None
+    /// Nova sees that it works, and never what came of it.
+    pub private: bool = false
+}
+
+/// `all` in order, each once.
+pub fn set_of(all: [str]) -> Vec<str> {
+    let sorted: Vec<str> = [x.clone() for x in all]
+    sorted.sort_by { a, b => a.cmp(b) }
+    let out: Vec<str> = []
+    for x in sorted { if !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+
+/// `list` with `x` taken out when it was in it, else put in its place.
+pub fn flipped(list: Vec<str>, x: str) -> Vec<str> {
+    if list.contains(x) { return [y.clone() for y in list if y != x] }
+    let more = list.clone()
+    more.push(x.clone())
+    set_of(more)
+}
+
+pub fn Picks.of(s: zlo.client.profile.ProfileSettings) -> Picks {
+    let tools: Vec<str> = s.allowed_capabilities ?? []
+    let mcp: Vec<str> = s.enabled_mcp_servers ?? []
+    Picks {
+        provider: s.default_provider.clone(), model: s.default_model.clone(), folder: s.working_folder.clone()
+        memory: if s.supermemory is .Some(m) { .Some(m.container.clone()) } else { .None }
+        tools: set_of(tools), hidden_skills: set_of(s.hidden_skills), mcp: set_of(mcp), approval: s.approval_mode.clone(), private: s.private_to_nova
+    }
+}
+
+fn unless_empty(list: Vec<str>) -> Option<Vec<str>> { if list.is_empty() { .None } else { .Some(list.clone()) } }
+
+/// Writes the picks into `out`; `base` keeps the Supermemory fields this form does not edit.
+pub fn Picks.write(p: Picks, mut out: zlo.client.profile.ProfileSettings, base: Option<zlo.client.profile.ProfileSettings>) {
+    let before: Option<zlo.client.profile.ProfileSupermemory> = if base is .Some(b) { b.supermemory.clone() } else { .None }
+    out.supermemory = if p.memory is .Some(container) {
+        if before is .Some(m) { .Some(zlo.client.profile.ProfileSupermemory { container: container.clone(), read_containers: m.read_containers.clone(), instructions: m.instructions.clone() }) }
+        else { .Some(zlo.client.profile.ProfileSupermemory { container: container.clone() }) }
+    } else { .None }
+    out.allowed_capabilities = unless_empty(p.tools)
+    out.hidden_skills = p.hidden_skills.clone()
+    out.enabled_mcp_servers = unless_empty(p.mcp)
+    out.default_provider = p.provider.clone()
+    out.default_model = p.model.clone()
+    out.working_folder = p.folder.clone()
+    out.approval_mode = p.approval.clone()
+    out.private_to_nova = p.private
+}
+
+/// The approval mode and allowlists the person did not change since `origin` (the picks the form
+/// opened with) take `now`, the profile as the server has it. So a stale form never puts back
+/// "Full access" set elsewhere, and an untouched "allow nothing" list never turns into "allow
+/// everything".
+pub fn Picks.keep_untouched(p: Picks, origin: Picks, mut out: zlo.client.profile.ProfileSettings, now: zlo.client.profile.ProfileSettings) {
+    if p.approval == origin.approval { out.approval_mode = now.approval_mode.clone() }
+    if p.private == origin.private { out.private_to_nova = now.private_to_nova }
+    if p.tools == origin.tools { out.allowed_capabilities = now.allowed_capabilities.clone() }
+    if p.mcp == origin.mcp { out.enabled_mcp_servers = now.enabled_mcp_servers.clone() }
+}
+
+/// The approval modes in the order they are offered.
+pub fn modes() -> Vec<Option<zlo.client.Maybe<zlo.client.profile.ApprovalMode>>> { [.Some(.Known(.FullAccess)), .Some(.Known(.AskFirst)), .None] }
+
+pub fn mode_label(m: Option<zlo.client.Maybe<zlo.client.profile.ApprovalMode>>) -> str {
+    let .Some(set) = m else { return "Follow global setting" }
+    // One this version does not know asks.
+    if set.known() is .Some(.FullAccess) { "Full access" } else { "Ask first" }
+}
+
+/// Longest section name the backend takes.
+priv const MAX_SECTION_CHARS: u64 = 40
+
+/// The first `n` characters of `text`.
+pub fn cut(text: str, n: u64) -> str {
+    let out = ""
+    let left = n
+    for c in std.text.chars(text) { if left == 0 { break }; std.text.push_scalar(mut out, c); left -= 1 }
+    out
+}
+
+/// The sections `named`, each once (its first spelling, matched whatever its case), in name order.
+/// Sections are made by naming them on a profile; there are no presets.
+pub fn sections(named: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in named {
+        let name = raw.trim().clone()
+        let low = std.text.lower(name)
+        if !name.is_empty() && !out.any({ x => std.text.lower(x) == low }) { out.push(name) }
+    }
+    out.sort_by { a, b => std.text.lower(a).cmp(std.text.lower(b)) }
+    out
+}
+
+/// What typing `typed` in the Section field saves: nothing when blank, an existing section's own
+/// spelling when it names one ("work" joins "Work"), else a new section.
+pub fn resolve_section(typed: str, existing: [str]) -> Option<str> {
+    let name = cut(typed.trim(), MAX_SECTION_CHARS).trim().clone()
+    if name.is_empty() { return .None }
+    let low = std.text.lower(name)
+    for x in existing { if std.text.lower(x) == low { return .Some(x.clone()) } }
+    .Some(name)
+}
+
+/// Whether a profile of `section` sits in the section tab `tab` (nothing: All).
+pub fn in_section(section: Option<str>, tab: Option<str>) -> bool {
+    let .Some(t) = tab else { return true }
+    if section is .Some(x) { std.text.lower(x) == std.text.lower(t) } else { false }
+}
+
+/// The id a profile called `name` gets: its name as a folder's name, numbered when it is taken.
+pub fn id_for(name: str, taken: [str]) -> str {
+    let slug = ""
+    for c in std.text.chars(std.text.lower(name)) {
+        // a to z, 0 to 9 and _.
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 { std.text.push_scalar(mut slug, c) }
+        else if !slug.is_empty() && !slug.ends_with("-") { slug.push("-") }
+    }
+    while slug.starts_with("-") || slug.starts_with("_") { slug = slug[1..].clone() }
+    while slug.ends_with("-") || slug.ends_with("_") { slug = slug[0..slug.len() - 1].clone() }
+    let base = if slug.is_empty() { "project" } else { cut(slug, 56) }
+    if !taken.any({ t => t == base }) { return base }
+    let n: u64 = 2
+    while taken.any({ t => t == "$base-$n" }) { n += 1 }
+    "$base-$n"
+}

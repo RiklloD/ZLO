@@ -4,8 +4,8 @@ namespace zlo.choices
 
 pub fn row_h(l: zlo.kit.Look) -> f32 { std.num.max<f32>(30.0, l.line_h(l.sm()) + 8.0) }
 
-/// The button that shows a value and opens `what` under it, `w` points wide.
-pub fn trigger(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, summary: str, w: f32, move pop: zlo.pop.Pop, under: ui.Color) {
+/// The button that shows a value and opens `pop` under it, `w` points wide; `send` opens it.
+pub fn trigger(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, summary: str, w: f32, move pop: zlo.pop.Pop, under: ui.Color, send: |move zlo.pop.Pop| -> zlo.Msg) {
     let l = s.l
     let p = l.p
     let open = s.over.pop is .Some(o) && o.what == pop.what
@@ -16,7 +16,7 @@ pub fn trigger(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, summary: str, w:
             bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(under)), pressed_bg: .Some(p.active.on(under)), border_w: 1.0, border: .Some(if open { p.accent } else { p.border.on(under) })
             radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
         })
-        v.button_box("hit", summary, .Fill, .Fill, st, .Pop(.Toggle { pop: zlo.pop.Pop { from: id, ..move pop } }))
+        v.button_box("hit", summary, .Fill, .Fill, st, send(zlo.pop.Pop { from: id, ..move pop }))
         v.describe(if open { ui.EXPANDED } else { 0 }, "")
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             zlo.kit.line_fill(mut v, l, "t", summary, l.sm())
@@ -28,7 +28,7 @@ pub fn trigger(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, summary: str, w:
 
 /// One of several values, with a tick when it is the one.
 pub fn pick(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, text: str, on: bool, move msg: zlo.Msg) {
-    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: text.clone(), active: on, h: row_h(l), on: .Some(l.p.overlay) }, move msg) { mut v =>
+    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: text.clone(), active: on, h: row_h(l), on: .Some(zlo.kit.list_fill(l.p)) }, move msg) { mut v =>
         zlo.kit.line_fill(mut v, l, "t", text, l.sm())
         if on { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHECK, 13.0, l.p.muted) }
     }
@@ -41,9 +41,9 @@ pub fn check_h(l: zlo.kit.Look, detail: bool) -> f32 { std.num.max<f32>(30.0, l.
 pub fn check(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, detail: str, on: bool, move msg: zlo.Msg) {
     let p = l.p
     let h = check_h(l, !detail.is_empty())
-    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: label.clone(), h, on: .Some(p.overlay) }, move msg) { mut v =>
+    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: label.clone(), h, on: .Some(zlo.kit.list_fill(p)) }, move msg) { mut v =>
         v.col("box", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(if on { p.accent } else { ui.Color.clear() }), border_w: 1.0, border: .Some(if on { p.accent } else { p.border_strong.on(p.overlay) }), radius: 4.0, corners: .Squircle })
+            let st = v.style(ui.Style { bg: .Some(if on { p.accent } else { ui.Color.clear() }), border_w: 1.0, border: .Some(if on { p.accent } else { p.border_strong.on(zlo.kit.list_fill(p)) }), radius: 4.0, corners: .Squircle })
             v.row("b", ui.Box { style: st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
                 if on { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHECK, 10.0, p.on_solid) }
             }

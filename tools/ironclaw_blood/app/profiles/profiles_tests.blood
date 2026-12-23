@@ -1,0 +1,331 @@
+/// Edits to a profile are never dropped without a word, what became of a save is said where the
+/// person is looking, and a profile made, renamed or archived here is in the pickers at once.
+namespace zlo.profiles
+
+/// The editor on "Work", as the pictures have it, over a gateway that is there.
+fn editing() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+    s.conn = .Ready
+    zlo.scenes.profiles.editor(mut s)
+    s.inbox.loaded = true
+    s.inbox.profiles = [zlo.client.inbox.InboxProfile { profile_id: "work", display_name: "Work", last_used_at: .Some(500) }]
+    s
+}
+
+/// What the page asked the gateway for since the last look.
+fn asked(mut s: zlo.State) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for t in std.mem.take(mut s.jobs) { if t.job is .Profiles(j) { out.push(j.clone()) } }
+    out
+}
+
+fn updated(jobs: Vec<Job>) -> Option<zlo.client.profile.ProfileSettings> {
+    for j in jobs { if j is .Update { settings, .. } { return .Some(settings.clone()) } }
+    .None
+}
+
+fn failed(message: str) -> zlo.client.Failure { zlo.client.Failure { kind: .Api, message: message.clone(), status: 500 } }
+
+fn saved_with(s: zlo.State, about: str) -> zlo.client.profile.ProfileInfo {
+    let x = s.profiles.items[0].clone()
+    x.settings.about = .Some(about.clone())
+    x
+}
+
+test "leaving with edits asks first and an untouched form just closes" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .Back)
+        assert !s.profiles.open
+
+        select(mut s, .Some("work"))
+        s.profiles.soul = zlo.kit.Editor.of("Be kind.")
+        on(mut s, .About { text: "Books" })
+        on(mut s, .Back)
+        assert s.profiles.open
+        assert s.profiles.word() == .Some(.Leaving(.List))
+        assert s.profiles.soul.text == "Be kind."
+
+        // Writing on is not leaving any more.
+        on(mut s, .About { text: "Books and maps" })
+        assert s.profiles.word() is .None
+
+        on(mut s, .Back)
+        on(mut s, .Discard)
+        assert !s.profiles.open
+        select(mut s, .Some("work"))
+        assert s.profiles.soul.text != "Be kind."
+    }
+}
+
+/// A planet's Settings, pressed while another profile holds edits.
+test "another profile waits for the answer about this one" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .About { text: "Books" })
+        edit(mut s, "work")
+        assert s.profiles.word() is .None
+        assert s.profiles.about == "Books"
+        edit(mut s, "research")
+        assert s.profiles.selected == .Some("work")
+        on(mut s, .Discard)
+        assert s.profiles.selected == .Some("research")
+    }
+}
+
+test "leaving settings asks too and escape takes the question back" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .About { text: "Books" })
+        zlo.frame.show(mut s, .Skills)
+        assert s.page is .Profiles
+        assert s.profiles.word() == .Some(.Leaving(.Page { page: .Skills }))
+
+        zlo.frame.on(mut s, .Escape)
+        assert s.profiles.word() is .None
+        assert s.page is .Profiles && s.profiles.changed()
+
+        zlo.frame.on(mut s, .Back)
+        assert s.page is .Profiles
+        assert s.profiles.word() == .Some(.Leaving(.Page { page: .Mission }))
+        go(mut s, .Page { page: .Skills })
+        assert s.page is .Skills
+        assert !s.profiles.open
+    }
+}
+
+/// A new profile is written name first, and asked for by name.
+test "a new profile starts at its name" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        new_profile(mut s)
+        assert s.focus == .Some(name_field())
+        s.focus = .None
+        let _ = asked(mut s)
+        on(mut s, .Save)
+        assert s.profiles.word() == .Some(.Problem { why: "Give it a name first." })
+        assert s.focus == .Some(name_field())
+        assert asked(mut s).is_empty()
+    }
+}
+
+test "a save that fails says so in the bar and keeps the edits" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .About { text: "Books" })
+        on(mut s, .Back)
+        on(mut s, .Save)
+        assert s.profiles.saving.is_some()
+        on(mut s, .Saved(.Err(failed("The computer did not take it."))))
+        assert s.profiles.saving.is_none()
+        assert s.profiles.word() == .Some(.Problem { why: "Not saved. The computer did not take it." })
+        assert s.profiles.open && s.profiles.changed()
+        assert s.profiles.about == "Books"
+    }
+}
+
+test "saving on the way out goes on and a plain save stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .About { text: "Books" })
+        on(mut s, .Keep)
+        on(mut s, .Saved(.Ok(saved_with(s, "Books"))))
+        assert s.profiles.open && !s.profiles.changed()
+        assert s.profiles.word() == .Some(.Saved)
+        let change = s.profiles.changes
+        on(mut s, .Unsay { change })
+        assert s.profiles.word() is .None
+        // Nothing left to save.
+        let _ = asked(mut s)
+        on(mut s, .Keep)
+        assert asked(mut s).is_empty()
+
+        on(mut s, .About { text: "Maps" })
+        on(mut s, .Back)
+        on(mut s, .Save)
+        on(mut s, .Saved(.Ok(saved_with(s, "Maps"))))
+        assert !s.profiles.open
+    }
+}
+
+/// Words written while the save is on its way used to be replaced by what was saved.
+test "what is written during a save stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .About { text: "Books" })
+        on(mut s, .Save)
+        on(mut s, .About { text: "Books and maps" })
+        on(mut s, .Saved(.Ok(saved_with(s, "Books"))))
+        assert s.profiles.about == "Books and maps"
+        assert s.profiles.changed()
+    }
+}
+
+/// Its section, typed in any case, joins the section another profile named.
+test "a saved new profile is in the picker without a thread" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.profiles.items[1].settings.section = .Some("School")
+        select(mut s, .None)
+        on(mut s, .Name { text: "Thesis" })
+        on(mut s, .Section { text: " school " })
+        let _ = asked(mut s)
+        on(mut s, .Save)
+        let jobs = asked(mut s)
+        assert jobs.len() == 1
+        // Its id is its name's; nobody has to think of one.
+        assert jobs[0] is .Create { id, settings } && id == "thesis" && settings.section == .Some("School") && settings.display_name == "Thesis"
+        let made = zlo.scenes.automations.profile("thesis", "Thesis")
+        made.settings.section = .Some("School")
+        on(mut s, .Saved(.Ok(made)))
+        assert s.profiles.word() == .Some(.Saved)
+        assert s.profiles.items[0].profile_id == "thesis"
+        assert s.inbox.profiles.any({ p => p.profile_id == "thesis" && p.section == .Some("School") })
+    }
+}
+
+test "a renamed profile keeps one row with its new name" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .Name { text: "Day job" })
+        on(mut s, .Save)
+        let x = s.profiles.items[0].clone()
+        x.settings.display_name = "Day job"
+        x.last_used_at = .Some(500)
+        on(mut s, .Saved(.Ok(x)))
+        assert s.inbox.profiles.len() == 1
+        assert s.inbox.profiles[0].display_name == "Day job"
+        assert s.inbox.profiles[0].last_used_at == .Some(500)
+    }
+}
+
+test "an archived profile leaves the picker and the list" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.inbox.last_used = .Some("work")
+        on(mut s, .Archive)
+        assert asked(mut s).any({ j => j is .Archive { id } && id == "work" })
+        on(mut s, .Archived { id: "work", why: .None })
+        assert s.inbox.profiles.is_empty()
+        assert s.inbox.last_used is .None
+        assert !s.profiles.has("work") && !s.profiles.open
+    }
+}
+
+/// Pressing Archive while a Save is in flight must not send a delete that races with its reply.
+test "archive is ignored while a save is in flight" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .Name { text: "Work 2" })
+        on(mut s, .Save)
+        let _ = asked(mut s)
+        on(mut s, .Archive)
+        assert !s.profiles.deleting
+        assert asked(mut s).is_empty()
+    }
+}
+
+/// The planet's Settings opens the editor before the list is read, and what the form does not show
+/// (or was not touched) is still there after a save.
+test "a profile opened from its planet keeps what the form does not edit" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs {}, zlo.client.thread_stream.StreamLane.new())
+        s.conn = .Ready
+        s.page = .Profiles
+        let there = zlo.scenes.automations.profile("thesis", "Thesis")
+        there.settings.about = .Some("The thesis, chapter by chapter")
+        there.settings.private_to_nova = true
+        there.settings.supermemory = .Some(zlo.client.profile.ProfileSupermemory { container: "thesis", read_containers: ["books"], instructions: .Some("Keep sources.") })
+        edit(mut s, "thesis")
+        assert !s.profiles.open
+        on(mut s, .Read(.Ok(zlo.client.profile.ProfileListResponse { profiles: [there.clone()] })))
+        assert s.profiles.selected == .Some("thesis")
+        assert s.profiles.about == "The thesis, chapter by chapter"
+        on(mut s, .Name { text: "Bachelor thesis" })
+        let _ = asked(mut s)
+        on(mut s, .Save)
+        let .Some(sent) = updated(asked(mut s)) else { assert false; return }
+        assert sent.display_name == "Bachelor thesis"
+        assert sent.about == .Some("The thesis, chapter by chapter")
+        assert sent.private_to_nova
+        assert sent.supermemory is .Some(m) && m.read_containers == ["books"] && m.instructions == .Some("Keep sources.")
+
+        // One that is not here says so.
+        edit(mut s, "gone")
+        on(mut s, .Read(.Ok(zlo.client.profile.ProfileListResponse { profiles: [there] })))
+        assert s.profiles.error == "That profile is not on this computer."
+    }
+}
+
+/// A form nobody has touched follows its profile; one with edits keeps them.
+test "a read does not replace edits" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        let newer = saved_with(s, "Set elsewhere")
+        on(mut s, .Read(.Ok(zlo.client.profile.ProfileListResponse { profiles: [newer.clone()] })))
+        assert s.profiles.about == "Set elsewhere"
+        on(mut s, .About { text: "Mine" })
+        let third = saved_with(s, "Set again")
+        on(mut s, .Read(.Ok(zlo.client.profile.ProfileListResponse { profiles: [third] })))
+        assert s.profiles.about == "Mine"
+    }
+}
+
+/// "Copy from…" beside SOUL.md lists the other profiles with one (never the open profile), and a
+/// pick puts that SOUL.md in the editor.
+test "copy from puts another profiles soul in the editor" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.profiles.items[3].settings.soul = "  "
+        assert [x.0.clone() for x in soul_sources(s.profiles)] == ["research", "default"]
+        on(mut s, .CopySoul { id: "research" })
+        assert s.profiles.soul.text == "You are Deep Research. Work carefully, explain briefly."
+        assert s.profiles.changed()
+    }
+}
+
+/// A section picked from the chips is saved on its own, and is no edit any more.
+test "a picked section saves itself" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        let _ = asked(mut s)
+        on(mut s, .PickSection { name: "Life" })
+        assert !s.profiles.changed()
+        assert asked(mut s).any({ j => j is .SetSection { id, section } && id == "work" && section == .Some("Life") })
+        assert s.inbox.profiles[0].section == .Some("Life")
+        on(mut s, .Back)
+        assert !s.profiles.open
+    }
+}
+
+test "a checklist keeps what is not installed any more, and searches" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        on(mut s, .Tick { menu: .Tools, id: "files.read" })
+        on(mut s, .Tick { menu: .Tools, id: "old.tool" })
+        let all = lines(s.profiles, .Tools)
+        assert all.len() == 5
+        assert all[4].detail == "Not installed" && all[4].on
+        assert summary(s.profiles, .Tools) == "2 tools allowed"
+        on(mut s, .Search { text: "FILE" })
+        assert [x.id.clone() for x in lines(s.profiles, .Tools)] == ["files.read", "files.write"]
+        on(mut s, .Untick { menu: .Tools })
+        assert summary(s.profiles, .Tools) == "All tools"
+        assert !s.profiles.changed()
+    }
+}
+
+test "containers are the ones in use, and one of its own" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        s.profiles.items[1].settings.supermemory = .Some(zlo.client.profile.ProfileSupermemory { container: "papers", read_containers: ["books"] })
+        assert containers(s.profiles) == [("books", false), ("papers", false), ("work", true)]
+    }
+}
+
+fn skip(source: str, reason: str) -> zlo.client.profile.ProfileImportSkipped { zlo.client.profile.ProfileImportSkipped { source: source.clone(), reason: reason.clone() } }
+
+test "an import says what came and what did not" {
+    assert import_summary(zlo.client.profile.HermesImportResponse { imported: ["home"], skipped: [skip("coder", "already exists"), skip("x", "excluded")] }) == "Imported 1: home. Skipped: coder (already exists)."
+    assert import_summary(zlo.client.profile.HermesImportResponse { imported: [], skipped: [] }) == "Nothing new to import."
+}

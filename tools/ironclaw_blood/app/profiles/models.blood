@@ -42,7 +42,7 @@ fn listed(p: zlo.client.orchestration.RouteProvider, prefs: zlo.client.orchestra
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, providers: [zlo.client.orchestration.RouteProvider], prefs: zlo.client.orchestration.PickerPrefs, at: At, send: |move Say| -> zlo.Msg) {
     let l = s.l
-    let on = l.p.overlay
+    let on = zlo.kit.list_fill(l.p)
     let rail = shown(providers, at)
     v.col("models", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
         zlo.choices.pick(mut v, l, "none", at.none, at.provider.is_none() && at.model.is_none(), send(.Pick { provider: .None, model: .None }))
