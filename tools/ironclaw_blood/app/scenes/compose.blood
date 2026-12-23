@@ -15,14 +15,13 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     let slim = name.ends_with("-slim")
     let base = if slim { name[..name.len() - 5].clone() } else { name.clone() }
     if !fill(mut s, base) { return false }
-    if slim { s.compose.stage = .Some(Stage { x: 0.0, w: 440.0 }) }
+    if slim { s.compose.stage = .Some(Stage { x: 0.0, w: 440.0, ..s.compose.stage ?? Stage {} }) }
     true
 }
 
 priv fn fill(mut s: zlo.State, name: str) -> bool {
     match name {
-        "chat-steering" => steering(mut s)
-        "chat-steering-queue-default" => { steering(mut s); s.prefs.follow_ups = .Known(.Queue) }
+        "chat-steering-queue-default" => { open(mut s); write(mut s, "then commit"); queued(mut s); s.prefs.follow_ups = .Known(.Queue) }
         "chat-long-draft" => {
             open(mut s)
             write(mut s, "Before we merge, walk the whole sidebar animation again at the narrow window widths: open and close it with an empty composer and with this long message in it, and check that the transcript, the composer and the sidebar all move on the same curve, with nothing drifting up or down after the slide has ended.")
@@ -32,6 +31,8 @@ priv fn fill(mut s: zlo.State, name: str) -> bool {
             s.compose.lists.sources = zlo.client.commands.MenuSources { commands: [command("new", "Start a new conversation"), command("status", "Show the thread's run and model"), command("compact", "Summarize the history to save context")] }
             write(mut s, "/")
         }
+        "chat-context-banner" => { full(mut s); s.compose.boxes[0].context.report = .None }
+        "context-meter" => { full(mut s); s.compose.boxes[0].edit.focused = false; zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.Context { thread: THREAD }), at: ui.Rect.new(941.0, 879.0, 312.0, 16.0), placed: true, side: .Above, w: 312.0, h: 270.0 }) }
         "goals" => goal(mut s, .None)
         "goals-editor" => goal(mut s, .Some(false))
         "composer-access" => access(mut s)
@@ -72,6 +73,24 @@ priv fn access(mut s: zlo.State) {
     zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.Access { thread: THREAD }), at: ui.Rect.new(482.0, 798.0, 0.0, 90.0), placed: true, side: .Above, w: 270.0 })
 }
 
+priv fn part(c: zlo.client.usage.ContextCategory, tokens: u64) -> zlo.client.usage.ContextCategoryUsage { zlo.client.usage.ContextCategoryUsage { category: .Known(c), tokens } }
+
+/// A window that is nearly full, with what fills it.
+priv fn full(mut s: zlo.State) {
+    open(mut s)
+    s.compose.boxes[0].context.telemetry = .Some(zlo.client.usage.ThreadTelemetry { thread_id: THREAD, context_used: .Some(171_000), context_max: .Some(200_000), context_pct: .Some(85.5), tps: .Some(62.0), cache_hit_rate: .Some(0.74) })
+    s.compose.boxes[0].context.report = .Some(zlo.client.usage.ThreadContextReport {
+        thread_id: THREAD, runtime_id: "claude-cli", used: 171_000, max: .Some(200_000), level: .Known(.Warning), source: .Known(.Provider)
+        categories: [part(.SystemPrompt, 9_000), part(.ToolDefinitions, 22_000), part(.UserMessages, 18_000), part(.AssistantMessages, 41_000), part(.ToolResults, 80_000), part(.Attachments, 1_000)]
+        tool_owners: [
+            zlo.client.usage.ContextToolOwnerUsage { owner: .Known(.Builtin), tokens: 15_000, tools: 24u32 }
+            zlo.client.usage.ContextToolOwnerUsage { owner: .Known(.Mcp { name: "notion" }), tokens: 7_000, tools: 9u32 }
+        ]
+        compact_prompt: .Some("/compact"), auto_compacts: true
+    })
+    s.compose.stage = .Some(Stage { talk: true })
+}
+
 /// A goal with a failed check, at the end of a conversation with no words yet; `check` opens the
 /// editor on the objective or on the check.
 priv fn goal(mut s: zlo.State, check: Option<bool>) {
@@ -96,9 +115,8 @@ priv fn command(n: str, about: str) -> zlo.client.commands.RebornProductCommandI
 
 priv fn item(id: str, text: str, kind: zlo.client.orchestration.QueueItemKind) -> zlo.client.orchestration.QueueItem { zlo.client.orchestration.QueueItem { id: id.clone(), text: text.clone(), kind: .Known(kind) } }
 
-priv fn steering(mut s: zlo.State) {
-    open(mut s)
-    write(mut s, "then commit")
+/// Four messages wait behind a running turn.
+fn queued(mut s: zlo.State) {
     s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc {
         runtime: .Some("codex"), running: true
         items: [item("q1", "Then run the headless scenes.", .RecoveredSteer), item("q2", "Compare the PNGs with main.", .Message), item("q3", "Commit on the branch.", .Message), item("q4", "Write the report.", .Message)]

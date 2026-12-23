@@ -65,6 +65,8 @@ pub enum Say {
     Toggle { key: str, open: bool }
     Retry { run: str }
     Stop
+    /// The keys that say yes to the newest open approval.
+    Approve { always: bool }
     Show { page: zlo.Page }
     /// A sent file was pressed.
     File { chip: zlo.client.transcript.AttachmentChip }
@@ -353,6 +355,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
             refold(mut s, i)
             act(mut s, i, .Stop { run })
         }
+        .Approve { always } => approve(mut s, s.chat.talks[i].thread_id.clone(), always)
         .Show { page } => zlo.on(mut s, .Frame(.Show { page }))
         .File { chip } => {
             if chip.local_path is .Some(path) { s.acts.push(.Reveal { path }); return }

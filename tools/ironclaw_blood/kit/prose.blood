@@ -25,9 +25,10 @@ pub struct Span {
     pub icon: str = ""
 }
 
-/// A run as painted: bytes `from..to` of span `span`, on line `line`, from `x`.
+/// A run as painted: bytes `from..to` of span `span`, on line `line`, from `x`. A `tab` is room
+/// only: no face has a glyph for it.
 @derive(Copy)
-pub struct Frag { pub span: u32, pub from: u32, pub to: u32, pub at: u32, pub line: u32, pub x: f32, pub w: f32 }
+pub struct Frag { pub span: u32, pub from: u32, pub to: u32, pub at: u32, pub line: u32, pub x: f32, pub w: f32, priv tab: bool = false }
 
 pub struct Laid {
     pub frags: Vec<Frag> = []
@@ -61,7 +62,7 @@ fn chip_trail(sp: Span) -> f32 { if sp.deco is .Card { CARD_TRAIL } else { CHIP_
 @derive(Copy, Eq) priv enum Piece { Word, Space, Break }
 
 @derive(Copy)
-priv struct Token { span: u32, from: u32, to: u32, at: u32, piece: Piece, w: f32, lead: f32, trail: f32 }
+priv struct Token { span: u32, from: u32, to: u32, at: u32, piece: Piece, w: f32, lead: f32, trail: f32, tab: bool = false }
 
 /// A script written without spaces: a line may end after any character of it.
 fn unspaced(c: u32) -> bool { c >= 0x2E80 && c < 0xFE70 || c >= 0x20000 && c < 0x3FFFF }
@@ -109,12 +110,13 @@ priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
             let from = i
             let piece: Piece = if b == '\n' { .Break } else if b == ' ' || b == '\t' { .Space } else { .Word }
             let w: f32 = 0.0
+            let tab = false
             match piece {
                 .Break => i += 1
                 .Space => {
                     let n: f32 = 0.0
                     while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') {
-                        n += if s.byte(i) == 9 { 4.0 } else { 1.0 }
+                        if s.byte(i) == 9 { tab = true; n += 4.0 } else { n += 1.0 }
                         i += 1
                     }
                     w = n * if cell > 0.0 { cell } else { v.measure_text(" ", font) }
@@ -126,7 +128,7 @@ priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
                 }
             }
             out.push(Token {
-                span: si.to_u32(), from: from.to_u32(), to: i.to_u32(), at: (base + from).to_u32(), piece, w
+                span: si.to_u32(), from: from.to_u32(), to: i.to_u32(), at: (base + from).to_u32(), piece, w, tab
                 lead: if from == 0 { pad } else { 0.0 }, trail: if i == s.len() { pad } else { 0.0 }
             })
         }
@@ -213,17 +215,18 @@ priv fn Laid.put(mut o: Laid, t: Token, from: u32, to: u32, line: u32, x: f32, w
     let n = o.frags.len()
     if n > 0 && !(t.piece is .Break) {
         let f = o.frags[n - 1]
-        if f.span == t.span && f.line == line && f.to == from {
+        if !f.tab && !t.tab && f.span == t.span && f.line == line && f.to == from {
             o.frags[n - 1] = Frag { to, w: x + w - f.x, ..f }
             return
         }
     }
-    o.frags.push(Frag { span: t.span, from, to, at: t.at + (from - t.from), line, x, w })
+    o.frags.push(Frag { span: t.span, from, to, at: t.at + (from - t.from), line, x, w, tab: t.tab })
 }
 
 /// The part of a frag's width taken by its first `upto` bytes.
 fn advance<M>(mut v: ui.View<M>, sp: Span, f: Frag, upto: u32) -> f32 {
     if upto <= f.from { return 0.0 }
+    if f.tab { return f.w * (upto - f.from).to_f32() / (f.to - f.from).to_f32() }
     if upto >= f.to { return f.w }
     v.measure_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.Font.sized(sp.pt, sp.face))
 }
@@ -267,6 +270,7 @@ pub fn Laid.hit<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) ->
         }
         if x <= f.x { return f.at }
         if x < f.x + f.w {
+            if f.tab { return if x - f.x > f.w * 0.5 { f.at + (f.to - f.from) } else { f.at } }
             let (to, w) = fit(mut v, sp.text, f.from.to_u64(), f.to.to_u64(), ui.Font.sized(sp.pt, sp.face), x - f.x)
             if w > x - f.x { return if x - f.x > w * 0.5 { f.at + (to.to_u32() - f.from) } else { f.at } }
             if to < f.to.to_u64() {
@@ -323,7 +327,7 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         }
     }
     for f in o.frags {
-        if f.w <= 0.0 { continue }
+        if f.w <= 0.0 || f.tab { continue }
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
         let _ = v.paint_text(sp.text[f.from.to_u64()..f.to.to_u64()], ui.PaintText {

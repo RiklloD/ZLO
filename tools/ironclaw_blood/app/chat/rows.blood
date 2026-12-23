@@ -58,7 +58,6 @@ pub const STEER_WAITS: (str, str) = ("Steer · waiting to be read", "Waiting for
 pub fn user(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.transcript.Row, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
     let .User { key, text, pending, attachments, steer, scheduled } = row else { return }
     let l = s.l
-    let p = l.p
     let c = s.chat.talks[i]
     let no = c.no
     let parts = bits(text, attachments)
@@ -92,7 +91,7 @@ priv fn bubble(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, parts: [Bit], chi
     let laid = zlo.kit.lay(mut v, l, spans, std.f32.floor(w * 0.8) - 32.0, line_h)
     let fill = if p.light && zlo.kit.to_oklab(p.card).l >= zlo.kit.to_oklab(p.bg).l - 0.005 { zlo.kit.tint(p.bg, p.text, 0.05) } else { p.card }
     let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(p.border.on(fill)), radius: 12.0 })
-    let tints = r.take(mut v, v.scope_id().child("bubble"), spans, laid, 16.0, 10.0)
+    let tints = r.take(mut v, v.scope_id().child("bubble").child("ink"), spans, laid, 16.0, 10.0)
     v.stack("bubble", ui.Box { style: st, w: .Fixed { pt: std.f32.ceil(laid.w) + 32.0 }, h: .Fixed { pt: laid.height() + 20.0 } }) { mut v =>
         for f in laid.frags {
             let link = spans[f.span.to_u64()].link

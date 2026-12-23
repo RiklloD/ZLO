@@ -66,6 +66,7 @@ priv fn show(mut s: zlo.State, move rows: Vec<zlo.client.transcript.Row>, live: 
     s.chat.stage = THREAD.clone()
     zlo.mission.thread.open(mut s, THREAD)
     s.chat.talks[0].stage(move rows, live, NOW)
+    zlo.compose.open(mut s, THREAD)
     zlo.chat.refold(mut s, 0)
 }
 
@@ -172,6 +173,7 @@ priv fn steering(mut s: zlo.State) {
         steer("msg:6", "Skip the bench targets.", true, false, .None)
     ], true)
     zlo.compose.set_draft(mut s, THREAD, "then commit")
+    zlo.scenes.compose.queued(mut s)
 }
 
 /// 250 turns: what a very long conversation costs.

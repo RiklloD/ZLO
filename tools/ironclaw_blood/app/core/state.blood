@@ -265,7 +265,10 @@ pub fn on(mut s: State, move msg: Msg) {
         .Due { name } => {
             for i in 0..s.timers.len() {
                 if s.timers[i].name == name {
-                    let Timer { msg: then, .. } = s.timers.swap_remove(i) catch { std.NotFound { .. } => return }
+                    let Timer { msg: then, at_ns, .. } = s.timers.swap_remove(i) catch { std.NotFound { .. } => return }
+                    // The clock still stands at the turn before. A timer asked for again from
+                    // there would get the deadline that just passed, which never comes twice.
+                    s.now_ns = std.num.max<u64>(s.now_ns, at_ns)
                     on(mut s, move then)
                     return
                 }
