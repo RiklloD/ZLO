@@ -202,12 +202,23 @@ priv fn well(s: zlo.State, mut v: ui.View<zlo.Msg>, st: Step, w: f32, on: ui.Col
     let t = zlo.kit.Type { pt: 11.0, face: zlo.kit.MONO, ink: p.muted, line: 15.0 }
     v.col("well", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, clip_children: true }), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         if st.cut { zlo.kit.line_fill(mut v, l, "more", "…", t.tint(p.faint)) }
-        // Never wrapped: a long line runs out of the well, as in a terminal.
+        // Never wrapped: a line longer than the well ends in an ellipsis. It is not cut itself, so it is copied whole.
         let spans = [zlo.kit.Span { text: std.text.join(st.output, "\n"), face: zlo.kit.MONO, pt: l.rem(11.0), ink: p.muted }]
-        let laid = zlo.kit.lay(mut v, l, spans, 0.0, l.rem(15.0))
-        let tints = r.take(mut v, v.scope_id().child("out"), spans, laid)
-        v.col("out", ui.Box { w: .Fill, h: .Fixed { pt: laid.height() } }) { mut v => laid.paint(mut v, spans, fill, tints) }
-        zlo.kit.read_as(mut v, spans)
+        let line_h = l.rem(15.0)
+        let laid = zlo.kit.lay(mut v, l, spans, 0.0, line_h)
+        let tints = r.take(mut v, v.scope_id().child("lines").child("out"), spans, laid)
+        let room = w - 16.0
+        let long: Vec<bool> = [v.measure_text(x, l.font(t)) > room for x in st.output]
+        let any = false
+        for x in long { if x { any = true } }
+        // Every letter of this face is as wide as the next: the ellipsis takes the place of the last that fits.
+        let cell = v.measure_text("0", l.font(t))
+        let shown = if any { std.num.max<f32>(std.f32.floor(room / cell) - 1.0, 0.0) * cell } else { room }
+        v.row("lines", ui.Box { w: .Fill, h: .Fixed { pt: laid.height() } }) { mut v =>
+            v.col("out", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fixed { pt: shown }, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints) }
+            zlo.kit.read_as(mut v, spans)
+            if any { v.col("ends", ui.Box { w: .Fill, h: .Fill }) { mut v => for k in 0..long.len() { if long[k] { zlo.kit.line_fill(mut v, l, "e$k", "…", t) } else { zlo.kit.gap_h(mut v, "e$k", line_h) } } } }
+        }
         if st.leaf.running { zlo.kit.line_fill(mut v, l, "caret", "▍", t.tint(p.faint)) }
     }
 }
@@ -232,7 +243,8 @@ pub fn tasks(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, plan: zlo.
         let off = zlo.kit.Reader.off()
         if plan.explanation is .Some(why) {
             let _ = zlo.kit.words(mut v, l, "why", why, zlo.kit.Type { pt: 12.0, ink: p.faint, line: 18.0 }, w - HANG, mut off)
-            zlo.kit.gap_h(mut v, "after", 4.0)
+            // With the column's own gap on both sides, the 4 points under it.
+            zlo.kit.gap_h(mut v, "after", 2.0)
         }
         for k in 0..plan.entries.len() { entry(s, mut v, k, plan.entries[k], w - HANG, on) }
     }

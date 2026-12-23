@@ -108,29 +108,35 @@ priv fn link(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.peer.AgentRequ
     let p = l.p
     let id = r.request_id
     let busy = s.chat.asks.answering == id
-    let wanted: zlo.client.environment_access.PeerLinkAccess = access ?? .Operate
+    let wanted = zlo.chat.asks.wanted(s, access)
+    let room = w - 28.0
     frame(s, mut v, r, from, ui.Insets.all(14.0), 8.0, on, w) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.icon(mut v, "i", zlo.kit.glyphs.NETWORK, 15.0, p.muted)
-            zlo.kit.line_fill(mut v, l, "t", if hint is .Some(h) { "Link “$h” so agents here can work there" } else { "Link another computer so agents here can work there" }, l.sm().medium())
-            zlo.kit.badge(mut v, l, "access", access_label(wanted), p.muted, p.hover.on(p.surface))
+            // The agent's own words for the computer are shown whole, the access right behind them.
+            let title = if hint is .Some(h) { "Link “$h” so agents here can work there" } else { "Link another computer so agents here can work there" }
+            let t = l.sm().medium()
+            let left = room - 15.0 - 8.0 - 8.0 - zlo.kit.plain.tag_width(mut v, l, access_label(wanted))
+            let off = zlo.kit.Reader.off()
+            let _ = zlo.kit.words(mut v, l, "t", title, t, std.num.min<f32>(std.f32.ceil(v.measure_text(title, l.font(t))) + 1.0, left), mut off)
+            zlo.kit.plain.tag(mut v, l, "access", access_label(wanted), .Quiet, .Some(p.surface))
         }
         zlo.kit.para(mut v, l, "how", "Pick a linked computer, or enter the other computer's address and a link code made there (Settings → Computers → Make a link code, or `zlo pair --link operate`). Only paste a code for an address you trust: it is sent there.", l.xs())
-        v.row("picks", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            let known: Vec<zlo.client.peer.PeerLinkSummary> = if s.computers.linked.links is .Some(.Ok(all)) { all.clone() } else { [] }
-            for k in known {
-                if k.revoked { continue }
-                let near = if hint is .Some(h) { std.text.ascii_lower_str(k.label).contains(std.text.ascii_lower_str(h)) } else { false }
-                let lit = environment_id == .Some(k.environment_id.clone()) || near
-                zlo.kit.plain.button(mut v, l, "to-${k.environment_id}", zlo.kit.plain.Push { disabled: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new(k.label, if lit { .Primary } else { .Secondary }) }, asks(.LinkTo { id: id.clone(), environment_id: k.environment_id.clone(), access: wanted }))
-            }
+        let known: Vec<zlo.client.peer.PeerLinkSummary> = if s.computers.linked.links is .Some(.Ok(all)) { [k.clone() for k in all if !k.revoked] } else { [] }
+        let picks: Vec<zlo.kit.plain.Push> = []
+        for k in known {
+            let near = if hint is .Some(h) { std.text.ascii_lower_str(k.label).contains(std.text.ascii_lower_str(h)) } else { false }
+            let lit = environment_id == .Some(k.environment_id.clone()) || near
+            picks.push(zlo.kit.plain.Push { disabled: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new(k.label, if lit { .Primary } else { .Secondary }) })
         }
+        // Its row is there as soon as the links were read, also when there are none, as in the Rune app.
+        if s.computers.linked.links is .Some(.Ok(_)) { zlo.kit.plain.buttons(mut v, l, "picks", picks, room, 6.0, { i => asks(.LinkTo { id: id.clone(), environment_id: known[i].environment_id.clone(), access: wanted }) }) }
         v.row("new", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let (address, code) = (zlo.chat.asks.input_key(id, "url"), zlo.chat.asks.input_key(id, "code"))
             zlo.kit.plain.input(mut v, l, "url", zlo.kit.plain.Input { hint: (url ?? "https://vps.tailnet.ts.net").clone(), name: "Address", on: .Some(p.surface) }, s.chat.asks.plain.lookup(address) ?? "", .None, { move t => asks(.Plain { key: address.clone(), text: t }) })
             zlo.kit.plain.input(mut v, l, "code", zlo.kit.plain.Input { hint: "7KQ2-M9XD-4TRA", name: "Link code", w: .Fixed { pt: 150.0 }, on: .Some(p.surface) }, s.chat.asks.plain.lookup(code) ?? "", .None, { move t => asks(.Plain { key: code.clone(), text: t }) })
             zlo.kit.plain.button(mut v, l, "go", zlo.kit.plain.Push { loading: busy, on: .Some(p.surface), ..zlo.kit.plain.Push.new("Link", .Primary) }, asks(.LinkNew { id: id.clone() }))
         }
-        v.row("acts", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.plain.button(mut v, l, "decline", zlo.kit.plain.Push { on: .Some(p.surface), ..zlo.kit.plain.Push.new("Decline", .Ghost) }, asks(.Decline { id: id.clone() })) }
+        v.row("acts", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.plain.button(mut v, l, "decline", zlo.kit.plain.Push { fill: true, on: .Some(p.surface), ..zlo.kit.plain.Push.new("Decline", .Ghost) }, asks(.Decline { id: id.clone() })) }
     }
 }

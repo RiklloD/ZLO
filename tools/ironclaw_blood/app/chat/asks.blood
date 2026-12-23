@@ -72,8 +72,9 @@ pub fn on(mut s: zlo.State, move say: Say) {
                 s.chat.asks.errors.insert(id, "Enter the other computer's address and a link code made there.")
                 return
             }
-            let access: zlo.client.environment_access.PeerLinkAccess = .Operate
-            for r in s.chat.asks.requests { if r.request_id == id && r.kind is .EnvironmentLink { access: .Some(a), .. } { access = a } }
+            let asked: Option<zlo.client.environment_access.PeerLinkAccess> = .None
+            for r in s.chat.asks.requests { if r.request_id == id && r.kind is .EnvironmentLink { access: a, .. } { asked = a } }
+            let access = wanted(s, asked)
             answer(mut s, id, .Link { url: .Some(url), pairing_code: .Some(code), access })
         }
         .Decline { id } => answer(mut s, id, .Decline)
@@ -105,6 +106,10 @@ pub fn take(mut s: zlo.State, requests: Vec<zlo.client.peer.AgentRequestView>) {
     if fresh { zlo.computers.linked.load(mut s) }
     for i in 0..s.chat.talks.len() { if touched.contains(s.chat.talks[i].thread_id) { zlo.chat.refold(mut s, i) } }
 }
+
+/// The access a link is made with: what the agent asked for, else what the person picked for new links on the
+/// Computers page.
+pub fn wanted(s: zlo.State, asked: Option<zlo.client.environment_access.PeerLinkAccess>) -> zlo.client.environment_access.PeerLinkAccess { asked ?? s.computers.linked.access }
 
 priv fn typed(p: Part, key: str) -> str { (p.plain.lookup(key) ?? "").trim() }
 

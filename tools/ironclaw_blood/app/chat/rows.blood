@@ -355,16 +355,16 @@ pub fn command(s: zlo.State, mut v: ui.View<zlo.Msg>, row: zlo.client.transcript
 }
 
 /// The host's own remedy under a failed call, and the way to the plugin's setup when it is known.
-pub fn fix_it(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, text: str, plugin: bool, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+pub fn fix_it(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, text: str, plugin: Option<str>, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
     let l = s.l
     let p = l.p
     v.row("fix", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
         v.col("i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 3.0 } }) { mut v => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.SETTINGS, 12.0, p.muted) }
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             let _ = zlo.kit.words(mut v, l, "t", text, set(12.0, 18.0, p.muted), w - 24.0, mut r, 6)
-            if plugin {
+            if plugin is .Some(id) {
                 v.row("acts", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    zlo.kit.plain.button(mut v, l, "open", zlo.kit.plain.Push { on: .Some(on), tip: "Settings → Plugins, at this plugin's setup", ..zlo.kit.plain.Push.new("Open plugin settings", .Secondary) }, .Chat(.At { no, say: .Show { page: .Extensions } }))
+                    zlo.kit.plain.button(mut v, l, "open", zlo.kit.plain.Push { on: .Some(on), tip: "Settings → Plugins, at this plugin's setup", ..zlo.kit.plain.Push.new("Open plugin settings", .Secondary) }, .Chat(.At { no, say: .SetUp { plugin: id.clone() } }))
                 }
             }
         }

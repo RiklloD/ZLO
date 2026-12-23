@@ -189,7 +189,7 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, ix: u64, answer: Opti
         .RunNotice { .. } => zlo.chat.rows.run_notice(s, mut v, no, it, w, on, mut r)
         .SteerNotice { title, text, words, .. } => zlo.chat.rows.steer_notice(s, mut v, no, title, text, words, w, on, mut r)
         .Command { .. } => zlo.chat.rows.command(s, mut v, it, w, on, mut r)
-        .FixIt { text, extension, .. } => zlo.chat.rows.fix_it(s, mut v, no, text, extension is .Some(_), w, on, mut r)
+        .FixIt { text, extension, .. } => zlo.chat.rows.fix_it(s, mut v, no, text, extension, w, on, mut r)
         .Plan { key, plan } => zlo.chat.lines.tasks(s, mut v, i, key, plan, w, on)
         .Subagent { key, task, preview } => zlo.chat.delegates.row(s, mut v, i, key, task.task_id, preview, on)
         // Work folds into groups, and a delegation's marker is never drawn.

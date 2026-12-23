@@ -96,6 +96,54 @@ test "a card to link a computer offers those linked by now" {
     }
 }
 
+test "a new link asks for the access the agent named, else the one picked for new links" {
+    provide { std.sys.Random.Fixed } {
+        for (named, picked, want) in [("", zlo.client.environment_access.PeerLinkAccess.ReadOnly, zlo.client.environment_access.PeerLinkAccess.ReadOnly), (",\"access\":\"full\"", .ReadOnly, .Full)] {
+            let s = state()
+            s.computers.linked.access = picked
+            zlo.chat.asks.take(mut s, [asked("\"kind\":\"environment_link\"$named")])
+            s.jobs.clear()
+            zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+            assert answer(mut s) is .None && s.chat.asks.errors.lookup("r1") == .Some("Enter the other computer's address and a link code made there.")
+            zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\nurl", text: " https://studio.example " })))
+            zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\ncode", text: "7KQ2-M9XD-4TRA" })))
+            zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+            assert answer(mut s) == .Some(.Link { url: .Some("https://studio.example"), pairing_code: .Some("7KQ2-M9XD-4TRA"), access: want })
+        }
+    }
+}
+
+test "the computers to pick from go on under each other instead of out of the card" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.fixture = true
+        let names: Vec<str> = []
+        for k in 1..9 { names.push("Workshop computer number $k") }
+        s.computers.linked.links = .Some(.Ok(links(names).links))
+        zlo.chat.asks.take(mut s, [asked("\"kind\":\"environment_link\",\"hint\":\"the computer in the workshop behind the house, the one with the big screen and the loud fan\"")])
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        let widest: f32 = 0.0
+        let shown = w.slab.shown
+        for m in w.slab.v.decl.marks { let n = m.node.to_u64(); if n < shown.presented.len() { widest = std.num.max<f32>(widest, shown.presented[n].right()) } }
+        assert widest > 0.0 && widest <= 800.0
+    }
+}
+
+test "the remedy under a failed call leads to that plugin's own setup" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.chat.driven.state([.FixIt { key: "f1", run_id: "r1", text: "Gmail isn't connected. Connect it in Settings, then try again.", extension: .Some("gmail") }])
+        s.conn = .Ready
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let button = zlo.hand.find(w, ["fix", "words", "acts", "open", "hit"])
+        zlo.hand.press(mut s, mut w, button)
+        assert s.page is .Extensions
+        assert s.plugins.setup is .Some(x) && x.id == "gmail"
+    }
+}
+
 // --- the files replies name ---
 
 /// The paths the disk is asked for now.
