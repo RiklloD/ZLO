@@ -106,7 +106,6 @@ pub fn relayout(mut s: zlo.State) {
         worn.push(zlo.mission.orrery.Worn { hue, much, said: said.saturating_sub(3) * 5 / 6 })
     }
     s.mission.rig.wear(sky.planets, worn)
-    s.mission.rig.tagged(sky.nodes())
     s.mission.sky = move sky
 }
 

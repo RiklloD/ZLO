@@ -84,7 +84,7 @@ pub fn stops(s: zlo.State) -> Vec<Stop> {
     let ring: Vec<(f32, u64)> = []
     for i in 0..s.mission.sky.planets.len() { ring.push((s.mission.sky.planets[i].angle, i)) }
     ring.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
-    let facing = if s.mission.focus is .Some(at) { at.clone() } else { s.mission.rig.front() ?? "" }
+    let facing = if s.mission.focus is .Some(at) { at.clone() } else { s.mission.rig.nearest() ?? "" }
     let from: u64 = 0
     for i in 0..ring.len() { if s.mission.sky.planets[ring[i].1].profile_id == facing { from = i } }
     for k in 0..ring.len() {

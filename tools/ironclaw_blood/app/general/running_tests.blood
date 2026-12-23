@@ -1,0 +1,14 @@
+namespace zlo.running
+
+test "counts read as one line without zeros" {
+    let c = zlo.client.inbox.SessionImportCounts { found: 5, imported: 3, skipped: 2 }
+    assert counts_line(c) == "5 found · 3 imported · 2 skipped"
+    assert counts_line(zlo.client.inbox.SessionImportCounts {}) == "No sessions found"
+}
+
+test "the hours of mission control read as days from a day on" {
+    assert [hours(h) for h in SETTLE_HOURS] == ["1 h", "4 h", "12 h", "1 day"]
+    assert [hours(h) for h in PARK_HOURS] == ["1 day", "2 days", "4 days", "7 days"]
+    assert nearest(SETTLE_HOURS, 5) == 1
+    assert nearest(PARK_HOURS, 500) == 3
+}

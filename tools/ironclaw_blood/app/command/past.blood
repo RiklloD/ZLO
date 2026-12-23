@@ -1,0 +1,126 @@
+/// Search in the text of past conversations. The engine owns the index
+/// (`GET /history/search`); this keeps one question under way for the latest words and the
+/// answer to the words it was asked with, so an old answer never shows under newer ones. While
+/// the engine still reads older conversations its answer says so, and it is asked again a
+/// number of times.
+namespace zlo.past
+
+/// Typing settles for this long before a question goes out.
+priv const REST_MS: u64 = 180
+/// Fewer letters match too much to be useful.
+priv const LEAST: u64 = 2
+priv const THREADS: u64 = 20
+priv const AGAIN_MS: u64 = 1_500
+/// About a minute; then the last answer stands.
+const AGAIN_MOST: u64 = 40
+
+pub struct Past {
+    /// The words `found` answers, and those of the question under way or waiting.
+    pub answered: str = ""
+    pub asked: str = ""
+    pub found: Vec<zlo.client.history.HistoryThreadResult> = []
+    /// The answer covers every conversation.
+    pub complete: bool = false
+    /// Times it was asked again for the same words.
+    again: u64 = 0
+}
+
+pub enum Msg { Due, Answered { query: str, got: Result<zlo.client.history.HistorySearchResponse, zlo.client.Failure> } }
+
+pub enum Job { Search { query: str } }
+
+fn plain(query: str) -> str { std.text.lower(zlo.client.words.trim(query)) }
+
+/// Conversations that hold `query`, best first; none until the answer to exactly these words.
+pub fn results(s: zlo.State, query: str) -> Vec<zlo.client.history.HistoryThreadResult> { if plain(query) == s.command.past.answered { s.command.past.found.clone() } else { [] } }
+
+/// Older conversations are still being read for the answer to `query`.
+pub fn Past.indexing(p: Past, query: str) -> bool {
+    let q = plain(query)
+    zlo.client.words.char_count(q) >= LEAST && (q != p.answered || !p.complete)
+}
+
+/// Asks for `query` once typing rests; newer words replace it.
+pub fn search(mut s: zlo.State, query: str) {
+    let q = plain(query)
+    if q == s.command.past.asked { return }
+    s.command.past.asked = q.clone()
+    s.command.past.again = 0
+    if zlo.client.words.char_count(q) < LEAST {
+        s.forget("past")
+        s.command.past = Past { answered: q.clone(), asked: q, complete: true }
+        return
+    }
+    s.later("past", REST_MS, .Command(.Past(.Due)))
+}
+
+/// Whether to ask again: only while the engine still reads, somebody looks, and so many times.
+fn asks_again(complete: bool, again: u64, wanted: bool) -> bool { wanted && !complete && again < AGAIN_MOST }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Due => {
+            // Nothing shows these words any more: the next search starts afresh.
+            if !s.command.open { s.command.past.asked = ""; return }
+            s.run("past", .Command(.Past(.Search { query: s.command.past.asked.clone() })))
+        }
+        .Answered { query, got } => {
+            if query != s.command.past.asked { return }
+            match move got {
+                .Ok(r) => {
+                    s.command.past.answered = query
+                    s.command.past.complete = r.index_complete
+                    s.command.past.found = move r.threads
+                    if asks_again(s.command.past.complete, s.command.past.again, s.command.open) {
+                        s.command.past.again += 1
+                        s.later("past", AGAIN_MS, .Command(.Past(.Due)))
+                    }
+                }
+                // Titles are still found; the next letter asks again.
+                .Err(f) => zlo.link.listen(mut s, f)
+            }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let .Search { query } = move job
+    let got: Result<zlo.client.history.HistorySearchResponse, zlo.client.Failure> = try {
+        .Ok(zlo.client.history.search(c, zlo.client.history.HistorySearchRequest { query: .Some(query.clone()), limit: .Some(THREADS) })?)
+    } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, .Command(.Past(.Answered { query, got })))
+}
+
+/// "Automation" or "Subagent" for conversations that are not the person's own.
+pub fn origin_label(o: zlo.client.Maybe<zlo.client.history.HistoryThreadOrigin>) -> str {
+    match o.known() { .Some(.Automation) => "Automation", .Some(.Subagent) => "Subagent", _ => "" }
+}
+
+/// `text`, a piece of an answer, without the marks that lay the answer out (`**`, backticks,
+/// headings, table bars, a link's address), and where each byte of it went.
+pub fn unmarked(text: str) -> (str, Vec<u64>) {
+    let out = ""
+    let at: Vec<u64> = []
+    let address = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = std.text.scalar_at(text, i)
+        let next = std.num.min<u64>(i + std.text.scalar_len(text.byte(i)), text.len())
+        for _ in i..next { at.push(out.len()) }
+        let rest = text[next..text.len()]
+        if address { address = c != ')' } else if c == ']' && rest.starts_with("(") { address = true }
+        else if c == '[' && rest.contains("](") || c == '`' || c == '|' {}
+        else if c == '*' {
+            // "3*4" says something, "**so**" does not.
+            if i > 0 && word_before(text, i) && !rest.is_empty() && std.text.is_alphanumeric(std.text.decode_char(rest, 0).c) { out.push("*") }
+        }
+        else if c == '#' && (rest.starts_with("#") || rest.starts_with(" ")) && (out.is_empty() || out.ends_with(" ") || out.ends_with("…")) {}
+        else if c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 0xA0 { if !out.is_empty() && !out.ends_with(" ") { out.push(" ") } }
+        else { out.push(text[i..next]) }
+        i = next
+    }
+    at.push(out.len())
+    (out, at)
+}
+
+priv fn word_before(text: str, at: u64) -> bool { std.text.is_alphanumeric(std.text.decode_char(text, std.text.char_start_before(text, at)).c) }

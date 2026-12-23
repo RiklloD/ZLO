@@ -489,7 +489,7 @@ priv fn introduction(s: zlo.State) -> Option<(str, str)> {
     if !folder.is_empty() { under.push(if f.git_branch is .Some(branch) { "Works in $folder, on $branch." } else { "Works in $folder." }) }
     let busy = if s.mission.sky.planet(at) is .Some(p) { p.tally.working > 0 } else { false }
     if !busy {
-        if f.last_activity_at is .Some(last) { under.push("Last at work ${zlo.mission.words.since_day(last, s.wall_ms, s.mission.zone_s)}.") }
+        if f.last_activity_at is .Some(last) { under.push("Last at work ${zlo.mission.words.since_day(last, s.wall_ms, (s.zone_ms / 1000))}.") }
         // A computer that does not answer may know better.
         else if zlo.mission.live.missing(s).is_empty() { under.push("Nothing was asked of it yet.") }
     }

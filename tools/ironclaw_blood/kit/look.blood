@@ -13,8 +13,11 @@ pub const ICONS: u8 = 23
 /// Slanted Host Grotesk: the family has no italic, so `assets/make_oblique.py` slants it.
 pub const SANS_OBLIQUE: u8 = 24
 
+/// The regular cut with lines 1.5 times its size apart: wrapped descriptions in settings rows.
+pub const SANS_LOOSE: u8 = 25
+
 /// The faces the app brings, as files under its assets folder.
-pub const FACES: [(u8, str); 9] = [
+pub const FACES: [(u8, str); 10] = [
     (SANS, "fonts/HostGrotesk-Regular.ttf"),
     (SANS_MEDIUM, "fonts/HostGrotesk-Medium.ttf"),
     (SANS_SEMIBOLD, "fonts/HostGrotesk-SemiBold.ttf"),
@@ -24,6 +27,7 @@ pub const FACES: [(u8, str); 9] = [
     (MONO_SEMIBOLD, "fonts/JetBrainsMono-SemiBold.ttf"),
     (ICONS, "fonts/ZLOIcons.ttf"),
     (SANS_OBLIQUE, "fonts/HostGrotesk-Oblique.ttf"),
+    (SANS_LOOSE, "fonts/HostGrotesk-Loose.ttf"),
 ]
 
 /// Small text and body text of the interface, at the 16 point base.
@@ -73,6 +77,8 @@ pub fn Look.mono(l: Look) -> Type { Type { pt: l.code_pt, face: MONO, ink: l.p.t
 
 pub fn Type.medium(t: Type) -> Type { Type { face: if t.face >= MONO { MONO_MEDIUM } else { SANS_MEDIUM }, ..t } }
 pub fn Type.semibold(t: Type) -> Type { Type { face: if t.face >= MONO { MONO_SEMIBOLD } else { SANS_SEMIBOLD }, ..t } }
+/// Lines 1.5 times the size apart where it wraps.
+pub fn Type.loose(t: Type) -> Type { Type { face: SANS_LOOSE, line: t.pt * 1.5, ..t } }
 pub fn Type.tint(t: Type, ink: ui.Color) -> Type { Type { ink, ..t } }
 pub fn Type.lit(t: Type, hover: ui.Color) -> Type { Type { hover: .Some(hover), ..t } }
 pub fn Type.sized(t: Type, pt: f32) -> Type { Type { pt, ..t } }
