@@ -122,9 +122,9 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col(CARD, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.col("at", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: at.x, bottom: s.window.h - at.y + 8.0 } }) { mut v =>
             let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !s.l.reduced, ..zlo.kit.floating(p, 10.0) })
-            v.col("sheet", ui.Box { style: plate, w: .Fixed { pt: CARD_W }, h: .Hug, max_h: 440.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.col("sheet", ui.Box { style: plate, w: .Fixed { pt: CARD_W }, h: .Hug, max_h: 440.0, pad: ui.Insets.xy(4.0, 8.0) }) { mut v =>
                 v.on_click(.Wake)
-                let w = CARD_W - 24.0
+                let w = CARD_W - 16.0
                 v.scroll("in", ui.Box { w: .Fill, h: .Hug, max_h: 424.0, gap: 2.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     let _ = zlo.kit.told(mut v, s.l, "title", x.title, s.l.sm().medium(), w)
                     zlo.kit.line_fill(mut v, s.l, "detail", x.detail, s.l.xs())
