@@ -214,12 +214,18 @@ priv fn glyph(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, tip: s
     }
 }
 
+/// `look` with the links the garden has. The accent means one thing there, that something waits on
+/// the person: links are in the ink of the words, over a faint line.
+pub fn garden_links(s: zlo.State, look: zlo.kit.DocLook) -> zlo.kit.DocLook {
+    if s.page is .Mission && s.chat.stage.is_empty() { zlo.kit.DocLook { link: .Some(s.l.p.text), under: 0.3, ..look } } else { look }
+}
+
 /// A reply's parts under each other: its prose, and the blocks `zlo.rich` draws.
 pub fn reply(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, w: f32, on: ui.Color, mut r: zlo.kit.Reader, quiet: bool = false, to: Option<zlo.rich.Wheel> = .None) {
     let no = s.chat.talks[i].no
     if s.chat.talks[i].read.get_view(key) is .Some(read) {
         let look = zlo.kit.DocLook { width: w, ink: if quiet { s.l.p.muted } else { s.l.p.text }, on, pt: if quiet { 13.0 } else { 14.0 }, line_h: if quiet { 20.0 } else { 22.0 }, after: if quiet { 4.0 } else { 12.0 } }
-        parts(s, mut v, read.parts, look, mut r, { move say => .Chat(.At { no, say: .Doc(move say) }) }, to ?? .Feed { no })
+        parts(s, mut v, read.parts, if quiet { look } else { garden_links(s, look) }, mut r, { move say => .Chat(.At { no, say: .Doc(move say) }) }, to ?? .Feed { no })
     }
 }
 

@@ -5,7 +5,8 @@
 /// decision is answered where it stands and the round goes on by itself; a result is read as
 /// the person moves on. Any of them opens whole, and closing it comes back here. At the end
 /// the person is out in the garden again, and everything read on the way can be put away in
-/// one press.
+/// one press. Many results of one profile are one stop (`together.blood`): after a week away the
+/// way is as short as after a day.
 ///
 /// What asks is drawn by `asking.blood` as always (only its place in line is the round's);
 /// what came in, and the end, are drawn here.
@@ -13,9 +14,12 @@ namespace zlo.mission.round
 
 /// New tasks of one project past this many are told as one.
 priv const APART: u64 = 3
+/// This many new results of one profile are one stop.
+priv const MANY: u64 = 5
 priv const FROM_H: f32 = 26.0
 priv const OVER_PLATES: f32 = 16.0
 priv const OVER_MORE: f32 = 5.0
+priv const OVER_MOVES: f32 = 8.0
 
 /// One place the round goes.
 @derive(Eq)
@@ -24,6 +28,13 @@ pub enum Stop {
     Ask(str)
     /// A result nobody has read.
     News(zlo.mission.model.NodeId)
+    /// Many of one profile, told as one, the latest first.
+    Many { profile: str, ids: Vec<zlo.mission.model.NodeId> }
+}
+
+/// Whether this one tells the result of `id`.
+priv fn Stop.tells(x: Stop, id: zlo.mission.model.NodeId) -> bool {
+    match x { .Ask(_) => false, .News(at) => at == id, .Many { ids, .. } => ids.contains(id) }
 }
 
 pub struct Round {
@@ -41,12 +52,12 @@ pub struct Part {
 }
 
 /// What can be done about the result that is told; each has its key.
-@derive(Copy, Eq, Show) pub enum Msg { Next, Look, Open, Reply, PutAway }
+@derive(Copy, Eq, Show) pub enum Msg { Next, Look, Open, Reply, PutAway, OneByOne }
 
 priv fn msg(m: Msg) -> zlo.Msg { .Mission(.Round(m)) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
-    let _ = match m { .Next => next(mut s), .Look => look(mut s), .Open => open(mut s), .Reply => reply(mut s), .PutAway => put_away(mut s) }
+    let _ = match m { .Next => next(mut s), .Look => look(mut s), .Open => open(mut s), .Reply => reply(mut s), .PutAway => put_away(mut s), .OneByOne => one_by_one(mut s) }
 }
 
 /// The new results of one project: itself once it is finished, else each task that has one,
@@ -85,19 +96,50 @@ pub fn stops(s: zlo.State) -> Vec<Stop> {
         let order: Vec<(i64, u64)> = []
         for i in 0..projects.len() { order.push((projects[i].last_activity_at, i)) }
         order.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
-        for o in order { for id in news_of(projects[o.1]) { out.push(.News(id.clone())) } }
+        let ids: Vec<zlo.mission.model.NodeId> = []
+        for o in order { ids.append_move(news_of(projects[o.1])) }
+        if ids.len() >= MANY { out.push(.Many { profile: planet.profile_id.clone(), ids }) } else { for id in ids { out.push(.News(id.clone())) } }
     }
     out
 }
 
-/// How many things a round would stop at.
-pub fn waiting(s: zlo.State) -> u64 { stops(s).len() }
+/// How many things a round would tell of.
+pub fn waiting(s: zlo.State) -> u64 {
+    let n: u64 = 0
+    for x in stops(s) { n += if x is .Many { ids, .. } { ids.len() } else { 1 } }
+    n
+}
+
+/// The round's line with what came in since: at its end, or with the many of its profile while those
+/// are still ahead.
+priv fn joined(s: zlo.State, r: Round) -> Vec<Stop> {
+    let line = r.stops.clone()
+    for x in stops(s) {
+        match x {
+            .Ask(_) => if !line.contains(x) { line.push(x.clone()) }
+            .News(id) => if !line.any({ y => y.tells(id) }) { line.push(x.clone()) }
+            .Many { profile, ids } => {
+                let new: Vec<zlo.mission.model.NodeId> = [id.clone() for id in ids if !line.any({ y => y.tells(id) })]
+                let ahead: Option<u64> = .None
+                for i in r.at + 1..line.len() { if ahead is .None && line[i] is .Many { profile: of, .. } && of == profile { ahead = .Some(i) } }
+                if ahead is .Some(i) {
+                    let all = new
+                    if line[i] is .Many { ids: there, .. } { for id in there { all.push(id.clone()) } }
+                    line[i] = .Many { profile: profile.clone(), ids: all }
+                } else if new.len() >= MANY { line.push(.Many { profile: profile.clone(), ids: new }) }
+                else { for id in new { line.push(.News(id.clone())) } }
+            }
+        }
+    }
+    line
+}
 
 /// Whether a stop is still there to go to.
 priv fn stands(s: zlo.State, x: Stop) -> bool {
     match x {
         .Ask(r) => s.mission.store.attention(r) is .Some(_)
         .News(id) => match id { .Project(p) => s.mission.store.project(p) is .Some(_), .Task(t) => s.mission.store.task(t) is .Some(_), _ => false }
+        .Many { ids, .. } => ids.any({ id => project_of(s, id) is .Some(_) })
     }
 }
 
@@ -111,8 +153,17 @@ pub fn telling(s: zlo.State) -> Option<zlo.mission.model.NodeId> { if here(s) is
 
 priv fn is_over(s: zlo.State) -> bool { if s.mission.round.going is .Some(r) { r.over } else { false } }
 
-/// Whether the foot of the garden is the round's own: a result, or its end.
-pub fn speaks(s: zlo.State) -> bool { telling(s) is .Some(_) || is_over(s) }
+/// Many results of one profile: whose they are, and those still on the map.
+pub struct Gathered { pub profile: str, pub ids: Vec<zlo.mission.model.NodeId> }
+
+/// The many the round is telling as one.
+pub fn gathered(s: zlo.State) -> Option<Gathered> {
+    let .Some(.Many { profile, ids }) = here(s) else { return .None }
+    .Some(Gathered { profile: profile.clone(), ids: [id.clone() for id in ids if project_of(s, id) is .Some(_)] })
+}
+
+/// Whether the foot of the garden is the round's own: a result, many of them, or its end.
+pub fn speaks(s: zlo.State) -> bool { here(s) is .Some(.News(_)) | .Some(.Many { .. }) || is_over(s) }
 
 pub fn going(s: zlo.State) -> bool { s.mission.round.going is .Some(_) }
 
@@ -122,8 +173,8 @@ pub fn place(s: zlo.State) -> Option<(u64, u64)> {
     if r.over { return .None }
     let (n, before): (u64, u64) = (0, 0)
     // What came in meanwhile stands at the end of the line already.
-    for x in stops(s) { if !r.stops.contains(x) { n += 1 } }
-    for i in 0..r.stops.len() { if stands(s, r.stops[i]) { n += 1; if i < r.at { before += 1 } } }
+    for x in joined(s, r) { if stands(s, x) { n += 1 } }
+    for i in 0..std.num.min<u64>(r.at, r.stops.len()) { if stands(s, r.stops[i]) { before += 1 } }
     .Some((before, std.num.max<u64>(n, before + 1)))
 }
 
@@ -137,7 +188,9 @@ pub fn next(mut s: zlo.State) -> bool {
     if is_over(s) { return end(mut s) }
     if going(s) {
         // Reading one of them whole: that one is done with.
-        let _ = zlo.mission.sheet.close(mut s)
+        let whole = zlo.mission.sheet.close(mut s)
+        // The others are still to be looked at.
+        if whole && gathered(s) is .Some(_) { stand(mut s); return true }
         return step(mut s, true)
     }
     let all = stops(s)
@@ -153,7 +206,11 @@ pub fn next(mut s: zlo.State) -> bool {
 pub fn step(mut s: zlo.State, forward: bool) -> bool {
     if !going(s) { return false }
     if forward {
-        if telling(s) is .Some(id) { read(mut s, id) }
+        match here(s) {
+            .Some(.News(id)) => read(mut s, id)
+            .Some(.Many { ids, .. }) => for id in ids { read(mut s, id) }
+            .Some(.Ask(_)) | .None => {}
+        }
         // What came in meanwhile goes to the end of the line.
         gather(mut s)
     }
@@ -179,12 +236,9 @@ pub fn step(mut s: zlo.State, forward: bool) -> bool {
 
 /// Adds what is new since the round set out.
 priv fn gather(mut s: zlo.State) {
-    let now = stops(s)
+    let line: Vec<Stop> = if s.mission.round.going is .Some(r) { joined(s, r) } else { return }
     let taken = std.mem.replace(mut s.mission.round.going, .None)
-    if move taken is .Some(r) {
-        for x in now { if !r.stops.contains(x) { r.stops.push(x.clone()) } }
-        s.mission.round.going = .Some(move r)
-    }
+    if move taken is .Some(r) { r.stops = move line; s.mission.round.going = .Some(move r) }
 }
 
 /// The project a node belongs to; none for one that is away from the map.
@@ -202,7 +256,10 @@ priv fn read(mut s: zlo.State, id: zlo.mission.model.NodeId) {
     // counts as read after its last.
     let known = false
     if s.mission.round.going is .Some(r) {
-        for i in r.at + 1..r.stops.len() { if r.stops[i] is .News(other) { if project_id(s, other) == project { return } } }
+        for i in r.at + 1..r.stops.len() {
+            let more = match r.stops[i] { .News(other) => project_id(s, other) == project, .Many { ids, .. } => ids.any({ other => project_id(s, other) == project }), .Ask(_) => false }
+            if more { return }
+        }
         known = r.read.contains(project)
     }
     zlo.mission.mark_read(mut s, project)
@@ -223,6 +280,12 @@ priv fn stand(mut s: zlo.State) {
             zlo.mission.see(mut s, item.source_ref)
             if s.mission.store.task(item.thread_id) is .Some(_) { .Task(item.thread_id.clone()) } else { .Project(item.root_thread_id.clone()) }
         }
+        .Some(.Many { profile, .. }) => {
+            go_to(mut s, profile)
+            s.mission.cursor = .None
+            s.mission.selected = .None
+            return
+        }
         .None => {
             let round = std.mem.replace(mut s.mission.round.going, .None)
             zlo.mission.overview(mut s)
@@ -231,16 +294,20 @@ priv fn stand(mut s: zlo.State) {
         }
     }
     let .Some(at) = project_of(s, id) else { return }
-    let profile_id = s.mission.store.map.profiles[at.profile].profile_id.clone()
+    go_to(mut s, s.mission.store.map.profiles[at.profile].profile_id.clone())
+    s.mission.cursor = .Some(id.clone())
+    s.mission.selected = .Some(id)
+    zlo.mission.pictures.fetch(mut s)
+}
+
+/// Stands before a profile with nothing over it.
+priv fn go_to(mut s: zlo.State, profile_id: str) {
     let _ = zlo.mission.reader.close(mut s)
     let _ = zlo.mission.sheet.close(mut s)
     let _ = zlo.mission.ledger.close(mut s)
     s.mission.drawer = .None
     zlo.mission.stand_at(mut s, profile_id)
     s.mission.hover = .None
-    s.mission.cursor = .Some(id.clone())
-    s.mission.selected = .Some(id)
-    zlo.mission.pictures.fetch(mut s)
 }
 
 /// A sheet opened from the round was closed: be where the round is.
@@ -265,8 +332,33 @@ pub fn end(mut s: zlo.State) -> bool {
 /// Open what is being told, whole (`Enter`).
 pub fn open(mut s: zlo.State) -> bool {
     if is_over(s) { return finish(mut s) }
+    if gathered(s) is .Some(_) { return one_by_one(mut s) }
     let .Some(id) = telling(s) else { return false }
     zlo.mission.open_node(mut s, id)
+    true
+}
+
+/// Stop at each of the many after all.
+pub fn one_by_one(mut s: zlo.State) -> bool {
+    let .Some(.Many { ids, .. }) = here(s) else { return false }
+    let taken = std.mem.replace(mut s.mission.round.going, .None)
+    if move taken is .Some(r) {
+        let line: Vec<Stop> = []
+        for i in 0..r.stops.len() { if i == r.at { for id in ids { line.push(.News(id.clone())) } } else { line.push(r.stops[i].clone()) } }
+        r.stops = move line
+        s.mission.round.going = .Some(move r)
+    }
+    stand(mut s)
+    // The first of them may be gone from the map by now.
+    tidy(mut s)
+    true
+}
+
+/// A number key while many are told as one: that one, whole.
+pub fn take_number(mut s: zlo.State, n: u64) -> bool {
+    if zlo.mission.sheet.shown(s) { return false }
+    let .Some(all) = gathered(s) else { return false }
+    if n >= 1 && n <= zlo.mission.together.rows(s, all.ids.len()) { zlo.mission.open_node(mut s, all.ids[n - 1]) }
     true
 }
 
@@ -276,6 +368,14 @@ pub fn reply(mut s: zlo.State) -> bool { telling(s) is .Some(_) && open(mut s) &
 /// Put what is being told away and go on; at the end, everything read (`E`).
 pub fn put_away(mut s: zlo.State) -> bool {
     if is_over(s) { return finish(mut s) }
+    if gathered(s) is .Some(all) {
+        let projects: Vec<str> = []
+        for id in all.ids { let project = project_id(s, id); if !projects.contains(project) { projects.push(project) } }
+        let _ = step(mut s, true)
+        projects.retain { x => may_go(s, x) }
+        if !projects.is_empty() { let _ = zlo.mission.settling.settle_these(mut s, projects) }
+        return true
+    }
     let .Some(id) = telling(s) else { return false }
     let project = project_id(s, id)
     let _ = step(mut s, true)
@@ -286,10 +386,11 @@ pub fn put_away(mut s: zlo.State) -> bool {
 /// The projects read on the way that may be put away.
 priv fn done_with(s: zlo.State) -> Vec<str> {
     let .Some(r) = s.mission.round.going else { return [] }
-    let out: Vec<str> = []
-    for id in r.read { if s.mission.store.can_settle(id) && s.mission.store.project(id) is .Some(p) { if !p.keep { out.push(id.clone()) } } }
-    out
+    [id.clone() for id in r.read if may_go(s, id)]
 }
+
+/// Whether nothing holds a project on the map.
+priv fn may_go(s: zlo.State, project: str) -> bool { s.mission.store.can_settle(project) && s.mission.store.project(project) is .Some(p) && !p.keep }
 
 /// Put everything read away, and be done.
 priv fn finish(mut s: zlo.State) -> bool {
@@ -388,7 +489,23 @@ priv fn closing(s: zlo.State) -> Told {
     Told { lead: "That's everything.", more: .Some("$left $working") }
 }
 
-priv fn say(s: zlo.State) -> Option<Told> { if telling(s) is .Some(id) { told(s, id) } else { .Some(closing(s)) } }
+fn say(s: zlo.State) -> Option<Told> {
+    if gathered(s) is .Some(all) { return all_told(s, all) }
+    if telling(s) is .Some(id) { told(s, id) } else { .Some(closing(s)) }
+}
+
+/// Many of one profile: where it stands now, if that was written knowing of them, else how many they are.
+priv fn all_told(s: zlo.State, all: Gathered) -> Option<Told> {
+    let .Some(f) = s.mission.store.profile(all.profile) else { return .None }
+    let last: Option<i64> = .None
+    for id in all.ids { if zlo.mission.together.one(s, id) is .Some(x) { last = .Some(std.num.max<i64>(last ?? x.at, x.at)) } }
+    let .Some(newest) = last else { return .None }
+    let n = zlo.mission.phrase.count(all.ids.len())
+    let who = f.display_name.clone()
+    if f.standing is .Some(x) && x.written_at >= newest { return .Some(Told { who, about: "$n results", lead: x.text.clone() }) }
+    .Some(Told { who, lead: "${zlo.mission.phrase.capital(n)} things are done." })
+}
+
 
 // ── setting it ───────────────────────────────────────────────────────────
 
@@ -437,6 +554,8 @@ pub fn height(s: zlo.State, width: f32) -> f32 {
         let r = zlo.mission.optics.reading(s.l.p)
         h += OVER_MORE + std.num.min<u64>(zlo.mission.measure.lines(more, r.pt, width * 0.9), MORE_LINES).to_f32() * r.line
     }
+    if telling(s) is .Some(id) { let moves = zlo.mission.moves.height(s, id); if moves > 0.0 { h += moves + OVER_MOVES } }
+    if gathered(s) is .Some(all) { h += OVER_MOVES + zlo.mission.together.height(s, all.ids.len()) }
     h + OVER_PLATES + zlo.mission.asking.PLATE_H + zlo.mission.asking.foot_height(s, place(s))
 }
 
@@ -454,6 +573,12 @@ priv fn may_put_away(s: zlo.State, id: zlo.mission.model.NodeId) -> bool {
 
 priv fn acts(s: zlo.State) -> Vec<Act> {
     let out: Vec<Act> = []
+    if gathered(s) is .Some(_) {
+        out.push(Act { key: "mc-round-next", label: "Next", hint: "Space", weight: .Primary, does: .Next })
+        out.push(Act { key: "mc-round-open", label: "One by one", hint: "Enter", weight: .Plain, does: .Open })
+        out.push(Act { key: "mc-round-away", label: "Put them away", hint: "E", weight: .Quiet, does: .PutAway })
+        return out
+    }
     if telling(s) is .Some(id) {
         out.push(Act { key: "mc-round-next", label: "Next", hint: "Space", weight: .Primary, does: .Next })
         let look = shown(s, id)
@@ -473,7 +598,8 @@ priv fn acts(s: zlo.State) -> Vec<Act> {
 pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     let .Some(t) = say(s) else { return }
     let p = s.l.p
-    let at = if telling(s) is .Some(id) { id.key() } else { "end" }
+    let many = gathered(s)
+    let at = if many is .Some(all) { "many-${all.profile}" } else if telling(s) is .Some(id) { id.key() } else { "end" }
     if pictured(s) is .Some(by) {
         if zlo.mission.pictures.height(s, by.thread, by.files, PICTURE_W, PICTURE_H) > 0.0 {
             zlo.mission.pictures.view(s, mut v, "mc-round-picture-$at", by.thread, by.files, PICTURE_W, PICTURE_H)
@@ -487,6 +613,14 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         let r = zlo.mission.optics.reading(p).tint(p.muted).centered()
         zlo.kit.gap_h(mut v, "over-more", OVER_MORE)
         v.row("mc-round-more-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", more, r, zlo.mission.measure.balanced(more, r.pt, width * 0.9), MORE_LINES.to_u32()) }
+    }
+    if telling(s) is .Some(id) && zlo.mission.moves.height(s, id) > 0.0 {
+        zlo.kit.gap_h(mut v, "over-moves", OVER_MOVES)
+        v.row("mc-round-moves-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => zlo.mission.moves.view(s, mut v, id, width, p.bg) }
+    }
+    if many is .Some(all) {
+        zlo.kit.gap_h(mut v, "over-each", OVER_MOVES)
+        v.row("mc-round-each-$at", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug }) { mut v => zlo.mission.together.view(s, mut v, all.ids, width) }
     }
     zlo.kit.gap_h(mut v, "over-plates", OVER_PLATES)
     v.row(if at == "end" { "mc-round-end" } else { "mc-round-acts" }, ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>

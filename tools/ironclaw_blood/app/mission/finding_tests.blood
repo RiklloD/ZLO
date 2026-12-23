@@ -154,3 +154,84 @@ test "a planets settings open its profile and an empty garden makes a new one" {
     zlo.mission.rest.on(mut t, .Profile { id: .None })
     assert t.page is .Profiles
 }
+
+fn told(name: str) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.window.w = 1440.0
+    s.window.h = 900.0
+    assert zlo.scenes.pane.set(mut s, name)
+    s
+}
+/// Whom the words on the line are for, when that is a profile.
+fn whom(s: zlo.State) -> str { if zlo.mission.bar.address(s) is .Profile { id, .. } { id.clone() } else { "" } }
+
+/// Back at a profile after days, the person reads where it stands, and gives it what could come next without
+/// thinking up the words.
+test "a planet says where it stands and takes the next step from there" {
+    provide { std.sys.Random.Fixed } {
+        let s = told("mission-stands")
+        let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert x.lead.starts_with("Chapter 3 is drafted") && x.under == "Written 25 min ago." && x.next.len() == 3
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let step = "Draw the three figures of the method chapter"
+        assert zlo.mission.driving.press(mut s, mut w, ["mc-intro", "steps", "mc-next-thesis-$step", "face", "step"])
+        // It can be said better first.
+        assert s.mission.bar.input.focused && s.mission.bar.input.text == step
+        assert whom(s) == "thesis"
+        // Put aside, a word on the line is not lost to another press.
+        zlo.mission.bar.rest(mut s)
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 2_000_000_000 }])
+        zlo.mission.rest.on(mut s, .Step { to: .None, words: "Ask the supervisor for a date in February" })
+        assert s.mission.bar.input.text.lines().len() == 2
+
+        // Passing over a quiet planet says the same in a line.
+        let .Some(line) = zlo.mission.rest.pointed(told("mission-stands-point")) else { assert false; return }
+        assert line.1.starts_with("Homelab: Backups run every night")
+    }
+}
+
+fn offered(s: zlo.State) -> str { std.text.join(["${x.at}: ${x.step}" for x in zlo.mission.rest.could_come(s)], " | ") }
+
+/// With several things side by side, a quiet moment offers one next step in each: a press writes it, addressed
+/// there, and what is not wanted goes for good.
+test "a quiet garden offers what could come next across profiles" {
+    provide { std.sys.Random.Fixed } {
+        let s = told("mission-could-come")
+        // One each, where there is one.
+        assert offered(s) == "club: Write to the three speakers for the open evening | thesis: Draw the three figures of the method chapter"
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let first = "mc-next-thesis-Draw the three figures of the method chapter"
+        assert zlo.mission.driving.press(mut s, mut w, ["mc-could-come", first, "face", "not", "press"])
+        // Only that: the row under it was not pressed with it.
+        assert s.mission.bar.input.text.is_empty() && s.prefs.mission_declined == ["thesis: Draw the three figures of the method chapter"]
+        assert offered(s).ends_with("| thesis: Prepare the questions for the January interviews")
+        assert zlo.mission.driving.drawn(w, ["mc-could-come", "mc-next-thesis-Prepare the questions for the January interviews"])
+
+        let speakers = "Write to the three speakers for the open evening"
+        assert zlo.mission.driving.press(mut s, mut w, ["mc-could-come", "mc-next-club-$speakers", "face", "step"])
+        assert whom(s) == "club" && s.mission.bar.input.text == speakers
+        // Something new, or an old note, and there is nothing to offer.
+        assert offered(told("mission-stands")).is_empty()
+        let old = told("mission-could-come")
+        old.wall_ms += 15 * 86_400_000
+        assert offered(old).is_empty()
+    }
+}
+
+/// A day of the person's own, this week, comes before any routine.
+test "a day ahead is said before what runs by itself" {
+    provide { std.sys.Random.Fixed } {
+        let map = zlo.scenes.pane.still()
+        map.profiles[2].dates = [zlo.client.mission.MissionDate { date_id: "d1", day: "2025-12-18", what: "Sponsors' evening" }]
+        let s = zlo.mission.driving.garden(map.clone())
+        assert zlo.mission.rest.sentence(s).0.words == "All quiet. Sponsors' evening is tomorrow."
+        zlo.mission.focus_profile(mut s, "club")
+        let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
+        assert x.under.starts_with("Sponsors' evening is tomorrow. ")
+        // One that is weeks off is not what matters today.
+        map.profiles[2].dates[0].day = "2026-01-14"
+        assert zlo.mission.rest.sentence(zlo.mission.driving.garden(move map)).0.words == "All quiet. Nothing needs you."
+    }
+}

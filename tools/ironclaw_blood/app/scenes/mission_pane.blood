@@ -157,6 +157,22 @@ fn result(mut s: zlo.State) {
     ])
 }
 
+/// A long report, and what it comes to before it.
+fn sheet_long(mut s: zlo.State) {
+    let map = zlo.scenes.data.day()
+    for i in 0..map.profiles.len() { for k in 0..map.profiles[i].projects.len() {
+        if map.profiles[i].projects[k].project_id != "thesis-ch3" { continue }
+        map.profiles[i].projects[k].outcome = .Some("Chapter 3 is drafted at 4,100 words. Two citations still need their page numbers, and the sampling step now stands before the model.")
+        map.profiles[i].projects[k].outcome_source = .Some(.Known(.TaskModel))
+    } }
+    scene(mut s, move map)
+    let part = "The chapter keeps to the outline. It opens with the related work, in the order of what each paper measures, and then comes to the method."
+    sheet_on(mut s, .Project("thesis-ch3"), [
+        asked("Draft chapter 3 from the outline, with the three figures.")
+        told("## Chapter 3\n\n$part\n\n1. **Related work** covers 22 papers; 9 are cited.\n2. **Method** follows the outline, with the sampling step moved before the model, because the model needs its numbers.\n3. **Figures** 3.1 to 3.3 are referenced in the text.\n\n### What is open\n\nTwo citations need page numbers, marked in the text. $part\n\n$part")
+    ])
+}
+
 /// Changes the chapter on the map.
 fn chapter(mut s: zlo.State, made: Vec<zlo.client.mission.MadeFile>, changed: Option<zlo.client.mission.CodeChange>) {
     let map = s.mission.store.map.clone()
@@ -268,6 +284,25 @@ pub fn still() -> zlo.client.mission.MissionMap {
 }
 
 pub fn with(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { scene(mut s, move map); s.mission.rig.still() }
+
+/// A calm day where profiles say where they stand.
+pub fn standing() -> zlo.client.mission.MissionMap { noted(calm()) }
+
+/// `map` with where three of its profiles stand.
+fn noted(move map: zlo.client.mission.MissionMap) -> zlo.client.mission.MissionMap {
+    for i in 0..map.profiles.len() {
+        let (text, next): (str, Vec<str>) = match map.profiles[i].profile_id {
+            "club" => ("The spring launch page is up; the programme has one open evening.", ["Write to the three speakers for the open evening"])
+            "thesis" => ("Chapter 3 is drafted and reads well; the method chapter still lacks its figures. The interviews are booked for January.", [
+                "Draw the three figures of the method chapter", "Prepare the questions for the January interviews", "Ask the supervisor for a date in February"
+            ])
+            "homelab" => ("Backups run every night and were restored once as a test. Nothing is open.", [])
+            _ => continue
+        }
+        map.profiles[i].standing = .Some(zlo.client.mission.ProfileStanding { text, next, written_at: zlo.scenes.data.NOW - 25 * zlo.scenes.data.MINUTE })
+    }
+    map
+}
 
 /// Ten tasks of the calm day stopped, and there are results as well.
 fn stopped() -> zlo.client.mission.MissionMap {
@@ -409,6 +444,31 @@ fn round_picture(mut s: zlo.State) {
     s.mission.rig.still()
 }
 
+/// Catching up after a week away: what one profile did meanwhile is one stop.
+fn round_many(mut s: zlo.State) {
+    let done: [(str, str); 8] = [
+        ("Interview guide", "Twelve questions in four parts, tried out on two friends."), ("Related work", "22 papers are summarised, 9 of them worth citing.")
+        ("Mail to the supervisor", "She can meet on 14 or 15 January, both in the morning."), ("Clean the survey data", "412 of 430 answers can be used. The rest are listed with why.")
+        ("Figures of chapter 2", "All four are redrawn in one style and readable in print."), ("Check the citations", "Three page numbers were wrong. They are corrected.")
+        ("Title and abstract", "Three titles to choose from, with an abstract of 180 words."), ("Print shop", "Two offers, the cheaper one takes four days.")
+    ]
+    let map = standing()
+    map.attention.clear()
+    for f in 0..map.profiles.len() {
+        if map.profiles[f].profile_id != "thesis" { map.profiles[f].projects.clear(); continue }
+        for i in 0..done.len() {
+            map.profiles[f].projects.push(zlo.client.mission.MapProject {
+                outcome: .Some(done[i].1.clone()), last_activity_at: zlo.scenes.data.NOW - (i.to_i64() * 19 + 40) * 15 * zlo.scenes.data.MINUTE
+                ..zlo.scenes.data.project("week-$i", done[i].0, .CompleteUnread, [])
+            })
+        }
+        if map.profiles[f].standing is .Some(x) { map.profiles[f].standing = .Some(zlo.client.mission.ProfileStanding { text: x.text.clone(), next: x.next.clone(), written_at: zlo.scenes.data.NOW - 5 * zlo.scenes.data.MINUTE }) }
+    }
+    scene(mut s, move map)
+    let _ = zlo.mission.round.next(mut s)
+    s.mission.rig.still()
+}
+
 /// All of it seen.
 fn round_end(mut s: zlo.State) {
     round(mut s)
@@ -434,6 +494,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "mission-sheet-decision" => decision(mut s)
         "mission-sheet-result" => result(mut s)
+        "mission-sheet-long" => sheet_long(mut s)
         "mission-sheet-picture" => picture(mut s)
         "mission-work" => { result(mut s); zlo.mission.sheet.on(mut s, .Work) }
         "mission-full" => full(mut s)
@@ -479,6 +540,9 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-rest" => with(mut s, calm())
         "mission-rest-broken" => { with(mut s, stopped()); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
         "mission-rest-point" => { with(mut s, calm()); s.mission.hover = .Some(.Profile("zlo")) }
+        "mission-stands" => { with(mut s, standing()); zlo.mission.focus_profile(mut s, "thesis"); s.mission.rig.still() }
+        "mission-stands-point" => { with(mut s, standing()); s.mission.hover = .Some(.Profile("homelab")) }
+        "mission-could-come" => with(mut s, noted(still()))
         "mission-rest-still" => with(mut s, still())
         "mission-rest-next" => { with(mut s, still()); zlo.scenes.desk.routines(mut s) }
         "mission-rest-away" => { with(mut s, calm()); s.mission.rest.back = .Some([]) }
@@ -490,6 +554,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-round-picture" => round_picture(mut s)
         "mission-round-ask" => { scene(mut s, zlo.scenes.data.day()); let _ = zlo.mission.round.next(mut s); s.mission.rig.still() }
         "mission-round-end" => round_end(mut s)
+        "mission-round-many" => round_many(mut s)
         "mission-now" => { scene(mut s, zlo.scenes.data.day_busy()); zlo.scenes.mission.dock(mut s); s.mission.rig.still() }
         "mission-now-quiet" => { scene(mut s, zlo.scenes.data.empty()); zlo.scenes.mission.dock(mut s); s.mission.rig.still() }
         _ => return false

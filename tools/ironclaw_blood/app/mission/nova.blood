@@ -176,6 +176,37 @@ pub fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, hint:
     }
 }
 
+/// How tall a line that is pressed stands (a next step, a move, one of many results), and the room
+/// either side of its words.
+pub const STEP_H: f32 = 28.0
+pub const STEP_PAD: f32 = 10.0
+
+/// How wide `words` come out on one line.
+pub fn wide(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str, t: zlo.kit.Type) -> f32 { std.f32.ceil(v.measure_text(words, s.l.font(t))) + 1.0 }
+
+/// A line that is pressed, `w` wide on `on`: `body` is what stands in it. While the pointer is over it,
+/// `of` in the garden answers too.
+@inline
+pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, spoken: str, w: f32, on: ui.Color, send: zlo.Msg, of: Option<zlo.mission.model.NodeId> = .None, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let wash = zlo.mission.asking.laid(zlo.mission.optics.wash(s.l.p), on, s.l.p)
+    v.stack(key, ui.Box.fixed(w, STEP_H)) { mut v =>
+        v.button_box("hit", spoken, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        }), send.clone())
+        if of is .Some(id) {
+            v.on_input { move e => match e.kind {
+                .Move => .Send(.Mission(.Hover { id: id.clone(), inside: true }))
+                .Leave => .Send(.Mission(.Hover { id: id.clone(), inside: false }))
+                .Wheel { dx, dy, precise } => .Send(.Mission(.Stage(.Wheel { dx, dy, precise })))
+                _ => .Pass
+            } }
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(STEP_PAD, 0.0) }) { mut v => body(mut v) }
+        v.decorative()
+    }
+}
+
 /// How Nova's words come and go: they rise a little into place.
 pub fn rise(l: zlo.kit.Look) -> ui.Style { ui.Style { enter_dy: if l.reduced { 0.0 } else { 7.0 }, fade_enter: !l.reduced, fade_exit: !l.reduced } }
 

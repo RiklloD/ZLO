@@ -8,6 +8,21 @@ test "a link reads as the host it leads to" {
     assert zlo.chat.asks.link_host("not a url") == "not a url"
 }
 
+/// The accent means one thing in the garden: something waits on the person.
+test "links in the garden are in the ink of the words" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        let plain = zlo.kit.DocLook { width: 400.0, ink: s.l.p.text, on: s.l.p.bg }
+        let there = zlo.chat.rows.garden_links(s, plain)
+        assert there.link == .Some(s.l.p.text) && there.under == 0.3
+        let spans = s.l.spans([zlo.kit.Inline { text: "the store", link: 1 }], 14.0, s.l.p.text, false, there.link, there.rule(s.l.p))
+        assert spans[0].ink == s.l.p.text && spans[0].rule == .Some(zlo.kit.tint(s.l.p.bg, s.l.p.text, 0.3))
+        // A conversation that has the window to itself keeps the colour of links.
+        s.chat.stage = "t1"
+        assert zlo.chat.rows.garden_links(s, plain).link is .None
+    }
+}
+
 test "spans and countdowns read naturally" {
     assert zlo.chat.work.span(45) == "45 s" && zlo.chat.work.span(185) == "3 min" && zlo.chat.work.span(7_500) == "2 h 5 min"
     assert zlo.chat.work.countdown(1_000, 5_000) == "any moment now"

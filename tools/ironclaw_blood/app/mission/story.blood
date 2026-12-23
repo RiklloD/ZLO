@@ -1,0 +1,62 @@
+/// What a conversation comes to, for its sheet: the last thing asked, what the person decided on the way,
+/// and the answer, with a line before one that is long.
+namespace zlo.mission.story
+
+/// An answer longer than this is worth a line before it.
+priv const LONG: u64 = 500
+
+/// What came of it, when it was put in words and is no excerpt of the answer.
+pub fn in_words(outcome: Option<str>, source: Option<zlo.client.Maybe<zlo.client.mission.OutcomeSource>>) -> str {
+    if source is .Some(.Known(.TaskModel)) { (outcome ?? "").trim() } else { "" }
+}
+
+/// `said` is the person's answer to a question of a turn that did not wait for it: the question, and
+/// under it what they answered.
+priv fn answers(said: str, decided: [zlo.client.mission.SettledQuestion]) -> bool {
+    let all = said.trim()
+    for d in decided {
+        let asked = d.question.trim()
+        if all.starts_with(asked) && all[asked.len()..].trim_start().starts_with(d.answer.trim()) { return true }
+    }
+    false
+}
+
+/// What a conversation comes to: the last thing asked, and what was answered since anything was said
+/// to it.
+pub struct Story {
+    pub asked: Option<str> = .None
+    pub answer: Option<str> = .None
+    /// The answer is long, and `first` what it comes to, where somebody put that in words.
+    pub long: bool = false
+    pub first: str = ""
+}
+
+/// The same, as far as the conversation is here: the words of the first, the key of the second. What
+/// was said before it was asked is no answer to it, and an answer of the person's that began a turn
+/// is told as what was decided.
+pub fn of(rows: [zlo.client.transcript.Row], decided: [zlo.client.mission.SettledQuestion]) -> Story {
+    let i = rows.len()
+    let out = Story {}
+    let since = true
+    while i > 0 {
+        i -= 1
+        match rows[i] {
+            .User { text, attachments, .. } => {
+                since = false
+                if answers(text, decided) { continue }
+                out.asked = .Some(zlo.client.transcript.readable(text, attachments))
+                return out
+            }
+            .Assistant { key, text, .. } => if since && out.answer is .None && !text.trim().is_empty() { out.answer = .Some(key.clone()); out.long = zlo.client.words.char_count(text) > LONG }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A question it asked, and the person's answer in full ink.
+pub fn settled(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: zlo.client.mission.SettledQuestion, w: f32) {
+    let t = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(s.l.p) }
+    let set = zlo.kit.set(mut v, s.l, [s.l.span("${d.question.trim()} ", t.tint(s.l.p.muted)), s.l.span(d.answer.trim(), t)], w, t.line, 3)
+    set.draw(mut v, s.l, key)
+}

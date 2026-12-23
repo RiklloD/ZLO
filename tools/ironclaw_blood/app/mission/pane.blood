@@ -59,6 +59,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let changed = zlo.mission.ledger.settle(mut s, scene)
     if zlo.mission.talk.settle(mut s, scene) { changed = true }
     if zlo.mission.changes.settle(mut s, scene) { changed = true }
+    if zlo.mission.sheet.settle(mut s, scene) { changed = true }
     zlo.mission.pictures.fetch(mut s)
     zlo.mission.sheet.recover(mut s)
     keys(mut s, scene)
