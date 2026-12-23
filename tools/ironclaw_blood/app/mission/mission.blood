@@ -203,6 +203,8 @@ pub fn began(mut s: zlo.State, profile_id: str, words: str) {
     let title = first[0..zlo.client.words.char_start(first, 80) ?? first.len()].clone()
     let _ = s.mission.store.add_planning(profile_id, title, s.wall_ms)
     relayout(mut s)
+    // A folder of wallpapers set to "New chat" moves on with every conversation that starts.
+    zlo.wallpaper.reshuffle(mut s)
 }
 
 /// Has Nova say what was refused, and offers to try it again.

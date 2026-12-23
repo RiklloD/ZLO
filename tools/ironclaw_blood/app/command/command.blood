@@ -37,6 +37,8 @@ pub enum Cmd {
     Tune
     Keys
     Browser
+    /// A coding agent in a terminal that looks into what went wrong.
+    Triage
 }
 
 /// The entry's identity: the same entry keeps its row as the list filters and reorders.
@@ -48,7 +50,7 @@ pub fn Cmd.key(c: Cmd) -> str {
         .Page { page } => "page:$page"
         .Setting { page, name } => "setting:$page:$name"
         .Scheme { value } => "scheme:$value"
-        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser"
+        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser", .Triage => "triage"
     }
 }
 
@@ -151,6 +153,7 @@ priv fn pick(mut s: zlo.State, move cmd: Cmd) {
         .Tune => zlo.tune.on(mut s, .Toggle)
         .Keys => zlo.mission.show_keys(mut s)
         .Browser => if !s.link.url.is_empty() { s.acts.push(.OpenUrl { url: s.link.url.clone() }) }
+        .Triage => zlo.link.on(mut s, .Triage)
     }
 }
 
@@ -186,6 +189,8 @@ fn entries(s: zlo.State) -> Vec<Entry> {
     out.push(entry(.Tune, zlo.kit.glyphs.SLIDERS_HORIZONTAL, "Tune motion", zlo.client.os_words.mac_or("⌃⌥⌘K", "Ctrl+Alt+Shift+K")))
     out.push(entry(.Keys, zlo.kit.glyphs.KEYBOARD, "Show every key of Mission Control", "?"))
     out.push(entry(.Browser, zlo.kit.glyphs.GLOBE, "Open the web UI in the browser", "Action"))
+    // In a terminal, where a coding agent looks into it: that works on this computer's own engine.
+    if !zlo.computers.focus.remote(s) && !s.computers.app_only && !s.places.elsewhere { out.push(entry(.Triage, zlo.kit.glyphs.CIRCLE_ALERT, "Triage an issue", "Help")) }
     out
 }
 
