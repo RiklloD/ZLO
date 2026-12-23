@@ -38,7 +38,7 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
                 zlo.kit.para(mut v, s.l, "t", line, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.muted) })
             }
         }
-        let wrong = if b.error.is_empty() && talk is .Some(n) { shown_error(s.chat.talks[n], silent.is_some()) } else { b.error.clone() }
+        let wrong = wrong(s, b, silent.is_some())
         if !wrong.is_empty() { v.col("wrong", ui.Box { style: v.style(s.l.wipe(ui.Style {})), w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) } }
         zlo.compose.goals.editor(s, mut v, b)
         zlo.compose.panel.queued(s, mut v, b, read)
@@ -51,12 +51,14 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     }
 }
 
-/// The conversation's error. Beside the line that the computer does not answer, only what that
-/// one does not say.
-fn shown_error(c: zlo.chat.Talk, silent: bool) -> str {
-    if !(silent && c.error_silence) { return c.error.clone() }
-    let at = c.error.find(". ") catch { std.NotFound => return "" }
-    c.error[at + 2..].clone()
+/// The one line about what went wrong over the composer: the message's, or else the conversation's.
+/// Beside the line that the computer does not answer (`silent`), only what that one does not say.
+fn wrong(s: zlo.State, b: zlo.compose.Box, silent: bool) -> str {
+    let (words, unreached) = if !b.error.is_empty() { (b.error.clone(), b.unreached) }
+        else if zlo.chat.find(s, b.thread) is .Some(n) { (s.chat.talks[n].error.clone(), s.chat.talks[n].error_silence) } else { ("", false) }
+    if !(silent && unreached) { return words }
+    let at = words.find(". ") catch { std.NotFound => return "" }
+    words[at + 2..].clone()
 }
 
 priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) {

@@ -397,3 +397,44 @@ test "Up in an empty composer brings the last message back, and only there" {
     zlo.compose.on(mut s, .Say { thread: ID, say: .Leave { up: true } })
     assert text(s) == "ship it"
 }
+
+fn no_answer(kind: zlo.client.FailureKind) -> zlo.client.Failure { zlo.client.Failure.of_kind(kind) }
+
+/// What stands over the composer: the line about the computer, and the one about what went wrong.
+fn lines(s: zlo.State) -> (str, str) {
+    let silent = zlo.link.silent_sentence(s)
+    let wrong = zlo.compose.card.wrong(s, s.compose.boxes[0], silent.is_some())
+    if silent is .Some(line) { (line.clone(), wrong) } else { ("", wrong) }
+}
+
+test "a send that gets no answer is one line with the computer's name, and goes once it is back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        s.link.computer = "studio"
+        s.link.label = "Studio"
+        s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+        zlo.chat.open(mut s, ID)
+        zlo.compose.open(mut s, ID)
+        zlo.compose.set_draft(mut s, ID, "also check clippy")
+        zlo.compose.send.send(mut s, ID, false)
+        let sub = s.compose.flying[0].sub.clone()
+        zlo.on(mut s, .Compose(.Send(.Landed { sub, answer: .Err(no_answer(.NotThere)) })))
+        assert lines(s) == ("", "Studio isn't answering. Your message was not sent.")
+        assert text(s) == "also check clippy"
+        // The reads of the conversation fail for the same reason: they add nothing.
+        zlo.chat.failed(mut s, zlo.chat.find(s, ID) ?? 99, no_answer(.CutOff))
+        zlo.on(mut s, .Link(.Looked { heard: false }))
+        assert lines(s) == ("Studio isn't answering. This goes on as soon as it is back.", "Your message was not sent.")
+        zlo.on(mut s, .Link(.Looked { heard: true }))
+        assert lines(s) == ("", "")
+        // What the engine said itself stays.
+        zlo.compose.set_error(mut s, ID, "The queue is busy with another change; try again.")
+        zlo.link.doubt(mut s)
+        zlo.on(mut s, .Link(.Looked { heard: false }))
+        zlo.on(mut s, .Link(.Looked { heard: true }))
+        assert lines(s) == ("", "The queue is busy with another change; try again.")
+    }
+}
+
+priv fn profile() -> zlo.client.profile.ProfileInfo { zlo.computers.tests.read("{\"profile_id\":\"work\",\"display_name\":\"Work\",\"is_default\":false,\"effective_folder\":\"/w\",\"thread_count\":0,\"created_at\":0,\"updated_at\":0}") }

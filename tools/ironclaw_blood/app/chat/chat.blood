@@ -224,6 +224,7 @@ pub fn awake(mut s: zlo.State) {
 /// The engine answers again, or on a new address: what could not be read is read now, a line that
 /// only said so goes, and the conversations are followed anew.
 pub fn back_in_touch(mut s: zlo.State) {
+    zlo.compose.back_in_touch(mut s)
     if !s.chat.stage.is_empty() && s.chat.talks.is_empty() {
         let thread = s.chat.stage.clone()
         open(mut s, thread)
@@ -244,7 +245,7 @@ pub fn back_in_touch(mut s: zlo.State) {
 pub fn failed(mut s: zlo.State, i: u64, f: zlo.client.Failure) {
     zlo.link.listen(mut s, f)
     let silent = f.kind is .NotThere | .TooLate | .CutOff
-    let words = f.message.clone()
+    let words = if silent { zlo.link.unanswered_by(s, f.message) ?? f.message } else { f.message.clone() }
     if silent && !words.ends_with(".") { words = "$words." }
     // A read that failed for the same reason adds nothing to a line that also says what became
     // of the person's message.

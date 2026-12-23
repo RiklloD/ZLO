@@ -92,7 +92,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C4 A flowchart with a `subgraph` disappears while it streams. R rune-mermaid lib.rs:92-94, fence.rs:2-8. B rich/rich.blood:96,127.
 - [ ] C5 State diagrams draw a composite twice. R rune-mermaid state/composite.rs:25. B rich/graph.blood:404,536.
 - [x] C6 The `/` and `@` menu: the picked row scrolls into view, hovering picks. R chat/menu.rs:210,519. B compose/menu.blood:103-106,300.
-- [ ] C7 A send that gets no answer: one line, the right computer's name, cleared when it is back. R chat.rs:1162,1187. B compose/send.blood:194,261, compose/card.blood:41, chat/chat.blood:226.
+- [x] C7 A send that gets no answer: one line, the right computer's name, cleared when it is back. R chat.rs:1162,1187. B compose/send.blood:194,261, compose/card.blood:41, chat/chat.blood:226.
 - [ ] C8 A steer over a reply taller than the window glides to the top and holds. R chat/view/transcript.rs:294-325. B chat/host.blood:18-20, chat/chat.blood:481, chat/talk.blood:135.
 - [ ] C9 Diagram lines starting with "acc" are dropped. R rune-mermaid er.rs:133 and siblings. B rich/graph.blood:434,634,801, sequence.blood:80, gantt.blood:64, plots.blood:25,100,211.
 - [ ] C10 An agent's secret request whose save fails keeps what was typed, untrimmed. R remote/linked.rs:443-475. B chat/asks.blood:114-140, kit/secret.blood:23.
@@ -104,7 +104,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C16 A delegated task on a linked computer opens there. R chat/orchestration/view.rs:523-537. B chat/delegates.blood:40, computers/focus.blood:97.
 - [ ] C17 Open `loop`/`alt` frames in a streaming sequence diagram. R rune-mermaid sequence/mod.rs:123. B rich/sequence.blood:116,395.
 - [ ] C18 "Forked from…" by its title. R chat/orchestration.rs:306. B chat/delegates.blood:98.
-- [ ] C19 Words of engine errors: the most specific code, capitalised. R client/src/error.rs:155-183. B client/failure.blood:69-95.
+- [x] C19 Words of engine errors: the most specific code, capitalised. R client/src/error.rs:155-183. B client/failure.blood:69-95. (A sentence the engine wrote itself, as for a missing device permission, is still shown in place of its code, and one with no code says what its status means: the Rune app drops the one and says "Request failed" for the other.)
 - [ ] C20 Plugin buttons in the composer are read again on a connection, a plugin change and after a failure. R workspace/connection.rs:50, pages/extensions/plugin.rs:93. B compose/offload.blood:72, compose/compose.blood:137.
 - [ ] C21 A steer that ends queued or refused restores the room. R chat/steer.rs:441. B chat/host.blood:31.
 - [ ] C22 "Triage an issue" on Linux with the login shell's PATH. R terminal.rs:61-66, system.rs:231. B link/link.blood:360, link/terminal.blood:36.

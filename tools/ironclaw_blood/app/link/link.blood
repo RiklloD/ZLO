@@ -304,6 +304,18 @@ pub fn silent_sentence(s: zlo.State) -> Option<str> {
     .Some(if !q.refused.is_empty() { q.refused.clone() } else if asleep(s) { "${who(s)} is asleep. This goes on as soon as it wakes." } else { "${who(s)} isn't answering. This goes on as soon as it is back." })
 }
 
+/// `words` with the computer in use named in place of its engine, when they say that no answer came;
+/// nothing when they are about something else.
+pub fn unanswered_by(s: zlo.State, words: str) -> Option<str> {
+    for kind in [zlo.client.FailureKind.NotThere, .TooLate, .CutOff] {
+        let said = zlo.client.Failure.of_kind(kind).message
+        let at = words.find(said) catch { std.NotFound => continue }
+        let engine = "ZLO's engine"
+        return .Some("${words[..at]}${who(s)}${words[at + engine.len()..]}")
+    }
+    .None
+}
+
 priv fn asleep(s: zlo.State) -> bool { zlo.computers.asleep(s, s.link.computer) }
 
 priv fn who(s: zlo.State) -> str { if s.link.computer == zlo.peers.THIS { "ZLO's engine" } else { s.link.label.clone() } }

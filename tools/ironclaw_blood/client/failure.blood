@@ -73,26 +73,33 @@ pub fn Failure.is_refused_key(f: Failure) -> bool { f.status == 401u16 || f.stat
 pub fn Failure.from_status(status: u16, text: str) -> Failure {
     let body: Option<ErrorBody> = try { .Some(std.json.decode<ErrorBody>(text)?) } catch { std.json.Bad { .. } => .None }
     let code: str = ""
-    let words: str = ""
+    let said: str = ""
     let refused: str = ""
     let retryable = false
     if body is .Some(b) {
         retryable = b.retryable
         refused = (b.field ?? "").clone()
         code = first_text([b.validation_code.clone(), b.kind.clone(), b.error.clone()])
-        words = first_text([b.message.clone(), b.error.clone(), b.kind.clone()])
-        if b.field is .Some(field) {
-            if field.len() > 0 { words.push(" ($field)") }
-        }
+        // The few routes that write a sentence say more in it than their code does.
+        said = first_text([b.message.clone()])
+        if said.is_empty() { said = as_words(code) }
+        if said.is_empty() { said = status_words(status) }
+        if !refused.is_empty() { said.push(" ($refused)") }
     } else if text.len() <= 200 && !text.starts_with("{") && !text.starts_with("<") {
         // A route's own refusal can be a plain sentence ("unknown field `x`"); a
         // proxy's page is none.
-        words = text.trim()
+        said = text.trim()
     }
-    if words.is_empty() { words = status_words(status) }
-    // A bare reason such as `not_found` reads as words.
-    let said = if words.contains(" ") { words } else { words.replace("_", " ") }
+    if said.is_empty() { said = status_words(status) }
     Failure { kind: .Api, message: "$said (HTTP ${status})", status, code, field: refused, retryable }
+}
+
+/// A code such as `not_found` as a person reads it: "Not found".
+priv fn as_words(code: str) -> str {
+    let spaced = code.replace("_", " ").replace("-", " ")
+    let words = spaced.trim()
+    if words.is_empty() { return "" }
+    "${std.text.from_scalar(std.text.ascii_upper(words.byte(0)).to_u32())}${words[1..]}"
 }
 
 priv fn first_text(options: [Option<str>]) -> str {
@@ -106,11 +113,11 @@ priv fn status_words(status: u16) -> str {
     match status {
         400u16 | 422u16 => "ZLO's engine did not accept the request"
         401u16 | 403u16 => "ZLO's engine refused this app's key"
-        404u16 => "not found"
-        409u16 => "something else changed it first"
-        413u16 => "the request is too large"
-        429u16 => "too many requests at once"
+        404u16 => "Not found"
+        409u16 => "Something else changed it first"
+        413u16 => "The request is too large"
+        429u16 => "Too many requests at once"
         500u16 | 502u16 | 503u16 | 504u16 => "ZLO's engine had an error"
-        _ => "the request failed"
+        _ => "The request failed"
     }
 }

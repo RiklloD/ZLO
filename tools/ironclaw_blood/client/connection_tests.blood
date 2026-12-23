@@ -41,10 +41,16 @@ test "an engine that never started says so" {
 
 test "an API failure keeps its code and reads as words" {
     let f = Failure.from_status(404u16, "{\"error\":\"not_found\",\"kind\":\"not_found\",\"retryable\":false}")
-    assert f.message == "not found (HTTP 404)"
+    assert f.message == "Not found (HTTP 404)"
     assert f.code == "not_found" && f.is_not_found()
     let g = Failure.from_status(422u16, "{\"error\":\"invalid\",\"validation_code\":\"too_long\",\"message\":\"The name is too long\",\"field\":\"name\"}")
     assert g.message == "The name is too long (name) (HTTP 422)"
     assert g.code == "too_long"
     assert Failure.from_status(502u16, "<html>").message == "ZLO's engine had an error (HTTP 502)"
+    // The most specific code, as words; the part refused beside it.
+    let h = Failure.from_status(400u16, "{\"error\":\"invalid_request\",\"kind\":\"validation\",\"validation_code\":\"invalid-value\",\"field\":\"url\"}")
+    assert h.message == "Invalid value (url) (HTTP 400)" && h.code == "invalid-value"
+    assert Failure.from_status(429u16, "{\"error\":\"rate_limited\",\"kind\":\"busy\",\"retryable\":true}").message == "Busy (HTTP 429)"
+    assert Failure.from_status(404u16, "").message == "Not found (HTTP 404)"
+    assert Failure.from_status(400u16, "unknown field `x`").message == "unknown field `x` (HTTP 400)"
 }
