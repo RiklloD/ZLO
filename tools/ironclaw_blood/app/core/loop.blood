@@ -213,7 +213,8 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     // The bar folded away is drawn only while the pointer holds it out.
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    if again || moved { lw.session.invalidate() }
 }
 
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
@@ -234,6 +235,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)
+        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }

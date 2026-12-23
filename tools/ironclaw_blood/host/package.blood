@@ -6,7 +6,7 @@ Package {
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["pipe", "read", "write", "close", "fcntl", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
+        symbols: ["pipe", "read", "write", "close", "fcntl", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id", "blood_linux_activate", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
         // An installed copy brings its wgpu-native along in `lib/` beside the program.
         linux: Link { ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"] }
     }
