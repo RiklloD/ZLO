@@ -1,0 +1,44 @@
+namespace zlo.providers.catalog_tests
+
+fn route(runtime: str, authenticated: bool, launch: Option<zlo.client.Maybe<zlo.client.orchestration.CatalogLaunch>>) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider { provider: runtime.clone(), runtime: runtime.clone(), authenticated, launch: launch.clone() }
+}
+
+fn cli(runtime: str) -> zlo.providers.catalog.KnownCli { zlo.providers.catalog.known_cli(runtime) ?? zlo.providers.catalog.KnownCli { runtime: "", name: "", blurb: "", binary: "" } }
+
+test "a legacy runtime offers the cli install not its sign in" {
+    let agy = cli("antigravity")
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", false, .Some(.Known(.Legacy)))) == [("Install", agy.install.clone())]
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", false, .Some(.Known(.Native)))) == [("Sign in", "agy acp --login")]
+    // An older engine sends no launch kind, so a signed-out one may be the runtime without a
+    // sign-in: both ways are offered.
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", false, .None)) == [("Sign in", "agy acp --login"), ("Install the CLI", agy.install.clone())]
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", false, .Some(.Unknown { json: "\"other\"" }))) == [("Sign in", "agy acp --login"), ("Install the CLI", agy.install.clone())]
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", true, .Some(.Known(.Legacy)))).is_empty()
+    assert zlo.providers.catalog.next_steps(agy, route("antigravity", true, .None)).is_empty()
+    assert zlo.providers.catalog.next_steps(cli("claude-cli"), route("claude-cli", false, .None)) == [("Sign in", "claude auth login")]
+}
+
+test "names and kinds" {
+    assert zlo.providers.catalog.display_name("openai_codex") == "ChatGPT plan"
+    assert zlo.providers.catalog.display_name("some_new-host") == "Some New Host"
+    assert zlo.providers.catalog.kind_of("openai_codex") == .Account
+    assert zlo.providers.catalog.kind_of("lmstudio") == .Local
+    assert zlo.providers.catalog.kind_of("groq") == .ApiKey
+}
+
+test "model ids read as names" {
+    assert zlo.providers.catalog.pretty_model("claude-opus-5-5") == "Claude Opus 5.5"
+    assert zlo.providers.catalog.pretty_model("gpt-6.1-sol") == "GPT 6.1 Sol"
+    assert zlo.providers.catalog.pretty_model("anthropic/claude-haiku-5-5") == "Claude Haiku 5.5"
+    assert zlo.providers.catalog.pretty_model("opus") == "Opus"
+}
+
+test "a legacy runtime alone is not the installed cli" {
+    let agy = cli("antigravity")
+    assert !zlo.providers.catalog.listed([route("antigravity", false, .Some(.Known(.Legacy)))], agy)
+    assert zlo.providers.catalog.listed([route("antigravity", false, .Some(.Known(.Native)))], agy)
+    let claude = cli("claude-cli")
+    assert zlo.providers.catalog.listed([route("claude-cli-2", false, .None)], claude)
+    assert !zlo.providers.catalog.listed([route("codex", false, .None)], claude)
+}

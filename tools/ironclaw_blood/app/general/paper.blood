@@ -1,0 +1,94 @@
+/// Paper texture: an even film grain over the whole window, so a flat panel reads matte rather
+/// than glowing. Fine specks a pixel or two across, lighter and darker in equal measure, with no
+/// pattern to find. One seamless tile is painted once per theme by a worker and repeated across
+/// the window. Appearance, Paper texture: "auto" shows it on night themes, "on" on every theme,
+/// "off" never.
+namespace zlo.paper
+
+/// Texels per tile side, drawn at half that in points: one texel is one pixel on a dense screen.
+priv const TILE: u64 = 512
+priv const TILE_PT: f32 = 256.0
+
+pub struct Part {
+    /// The theme the tile was painted for, and its key in `zlo.images`.
+    painted: str = ""
+}
+
+pub enum Msg { Painted { theme: str, picture: zlo.images.Picture } }
+pub enum Job { Paint { theme: str, light: bool, ink: zlo.wallpaper.Ink } }
+
+/// Whether the texture shows with these preferences on a palette.
+pub fn enabled(p: zlo.prefs.Prefs, night: bool) -> bool { match p.paper { "on" => true, "off" => false, _ => night } }
+
+/// What a tile depends on: the theme's fill and text.
+fn name(p: zlo.kit.Palette) -> str { "${p.bg.r} ${p.bg.g} ${p.bg.b} ${p.text.r}" }
+fn key(theme: str) -> str { "paper:$theme" }
+
+/// Asks for the tile when the texture shows and this theme has none.
+pub fn wanted(mut s: zlo.State) {
+    if !enabled(s.prefs, s.l.p.night) || s.general.wall.paper.painted == name(s.l.p) { return }
+    let theme = name(s.l.p)
+    s.general.wall.paper.painted = theme.clone()
+    s.jobs.push(zlo.Task { key: "paper", job: .General(.Wallpaper(.Paper(.Paint { theme, light: s.l.p.light, ink: zlo.wallpaper.Ink.of(s.l.p, 1.0) }))) })
+    s.general.wall.painting = true
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let .Painted { theme, picture } = move msg
+    if s.general.wall.paper.painted != theme { return }
+    s.general.wall.painting = false
+    zlo.images.keep(mut s, key(theme), move picture)
+}
+
+pub fn run(j: Job) -> Msg {
+    let .Paint { theme, light, ink } = j
+    .Painted { theme: theme.clone(), picture: tile(TILE, light, ink) }
+}
+
+/// How much one texel leans: above 0 toward light, below toward dark. The sum of four uniforms
+/// is near a bell curve, mostly one texel each with a little two-texel clumping, as film grain
+/// has. The clumps sit on a 2 by 2 grid that divides the tile, so it stays seamless.
+pub fn grain(x: u64, y: u64, light: bool) -> f32 {
+    let v = speck(x, y, 1) * 0.8 + speck(x / 2, y / 2, 9) * 0.45
+    // Grain shows more on dark paper; it stays a whisper on light.
+    let a = std.num.min<f32>(v.abs() * (if light { 0.03 } else { 0.042 }), 0.11)
+    if v >= 0.0 { a } else { -a }
+}
+
+fn speck(x: u64, y: u64, seed: u32) -> f32 {
+    let (a, b) = (x.to_i32(), y.to_i32())
+    (zlo.paint.hash(a, b, seed) + zlo.paint.hash(a, b, seed + 1) + zlo.paint.hash(a, b, seed + 2) + zlo.paint.hash(a, b, seed + 3) - 2.0) * 1.73
+}
+
+/// A seamless tile, `size` texels (even) a side. The grain takes 256 strengths, each worked out
+/// once for the theme it lies on.
+pub fn tile(size: u64, light: bool, ink: zlo.wallpaper.Ink) -> zlo.images.Picture {
+    let pale: Vec<[u8; 4]> = [ink.speck(zlo.paint.rgb(1.0, 246.0 / 255.0, 230.0 / 255.0), i.to_f32() / 255.0) for i in 0u64..32]
+    let deep: Vec<[u8; 4]> = [ink.speck(zlo.paint.rgb(12.0 / 255.0, 8.0 / 255.0, 4.0 / 255.0), i.to_f32() / 255.0) for i in 0u64..32]
+    let rgba: Vec<u8> = Vec.with_capacity(size * size * 4)
+    for y in 0..size {
+        for x in 0..size {
+            let v = grain(x, y, light)
+            let i = std.f32.round(v.abs() * 255.0).to_u64()
+            let t = if v >= 0.0 { pale[i] } else { deep[i] }
+            for c in t { rgba.push(c) }
+        }
+    }
+    zlo.images.Picture { w: size, h: size, rgba }
+}
+
+/// The texture over a window `w` by `h`: its last child, over the wallpaper.
+pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    if !enabled(s.prefs, s.l.p.night) { return }
+    let .Some((id, _, _)) = zlo.images.get(s, key(name(s.l.p))) else { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    let (across, down) = (std.f32.ceil(w / TILE_PT).to_u64(), std.f32.ceil(h / TILE_PT).to_u64())
+    v.col("paper-texture", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        for y in 0..down {
+            v.row("$y", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                for x in 0..across { v.image("$x", ui.Size { w: TILE_PT, h: TILE_PT }, id) }
+            }
+        }
+    }
+    v.decorative()
+}

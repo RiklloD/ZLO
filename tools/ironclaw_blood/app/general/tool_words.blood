@@ -1,0 +1,81 @@
+/// ZLO's own tools as Settings > Permissions names them: what each is and what it does, for a
+/// person. The gateway's descriptions are written for the model that calls them.
+namespace zlo.tool_words
+
+pub struct Word { pub tool: str, pub name: str, pub line: str }
+
+/// By a tool's id without `builtin.` or `ironclaw.`.
+pub const WORDS: [Word; 65] = [
+    Word { tool: "read_file", name: "Read files", line: "Open a file, a document or a spreadsheet." },
+    Word { tool: "write_file", name: "Write files", line: "Make a file, or replace what is in one." },
+    Word { tool: "list_dir", name: "List folders", line: "See what a folder holds." },
+    Word { tool: "glob", name: "Find files", line: "Find files by their name." },
+    Word { tool: "grep", name: "Search in files", line: "Find words inside files." },
+    Word { tool: "apply_patch", name: "Edit files", line: "Change parts of a file." },
+    Word { tool: "document_edit", name: "Edit documents", line: "Change Word, Excel and PowerPoint files, tracked changes too." },
+    Word { tool: "html_to_pdf", name: "Make PDFs", line: "Turn a page it wrote into a PDF." },
+    Word { tool: "attach_workspace_file_to_reply", name: "Attach files", line: "Put a file from its folder on its answer." },
+    Word { tool: "shell", name: "Run commands", line: "Run a command in a terminal on this computer." },
+    Word { tool: "http", name: "Open addresses", line: "Ask a web address for what it has." },
+    Word { tool: "http.save", name: "Download files", line: "Save what a web address has as a file." },
+    Word { tool: "echo", name: "Echo", line: "Say something back. For trying things out." },
+    Word { tool: "time", name: "Time and dates", line: "Tell the time, and reckon with dates." },
+    Word { tool: "json", name: "Work with data", line: "Look things up and count in structured data." },
+    Word { tool: "plan_update", name: "Show its plan", line: "Keep a checklist you can watch." },
+    Word { tool: "spawn_subagent", name: "Start a helper", line: "Have a helper do part of the work." },
+    Word { tool: "t3_capabilities", name: "See who can help", line: "See which agents, models and computers can take over work." },
+    Word { tool: "t3_delegate", name: "Hand over a task", line: "Hand a task to a helper, here or on another computer." },
+    Word { tool: "t3_task", name: "Follow handed-over tasks", line: "Follow the tasks it handed over, stop them, and take in their changes." },
+    Word { tool: "t3_thread", name: "Work with other threads", line: "Read, message, fork, merge and move your other threads." },
+    Word { tool: "t3_queue", name: "Queue messages", line: "Line up messages for a thread that is still working." },
+    Word { tool: "t3_schedule", name: "Schedules", line: "Make, change, run and delete schedules and webhooks." },
+    Word { tool: "t3_files", name: "Files on other computers", line: "Copy files between this computer and your others." },
+    Word { tool: "t3_request_secret", name: "Ask for a secret", line: "Ask you for a password or key in a private card." },
+    Word { tool: "t3_environment_link", name: "Link a computer", line: "Ask you to link another computer." },
+    Word { tool: "project_create", name: "Start a project", line: "Start a new project." },
+    Word { tool: "trigger_create", name: "Make a schedule", line: "Have something done at set times." },
+    Word { tool: "trigger_list", name: "See schedules", line: "List what is scheduled." },
+    Word { tool: "trigger_status", name: "Look at a run", line: "See how a scheduled run went." },
+    Word { tool: "trigger_remove", name: "Delete a schedule", line: "Take a schedule away for good." },
+    Word { tool: "trigger_pause", name: "Pause a schedule", line: "Keep a schedule, but stop it for now." },
+    Word { tool: "trigger_resume", name: "Resume a schedule", line: "Let a paused schedule run again." },
+    Word { tool: "trigger_run", name: "Run a schedule now", line: "Start a schedule without waiting for its time." },
+    Word { tool: "skill_list", name: "See skills", line: "List the skills it has." },
+    Word { tool: "skill_activate", name: "Use a skill", line: "Load a skill's instructions and tools into the thread." },
+    Word { tool: "skill_install", name: "Install skills", line: "Add a skill from a file, an address or GitHub." },
+    Word { tool: "skill_update", name: "Change skills", line: "Change a skill you installed." },
+    Word { tool: "skill_remove", name: "Remove skills", line: "Take away a skill you installed." },
+    Word { tool: "skill_auto_activate_set", name: "Let a skill start itself", line: "Say whether a skill turns on when a message fits it." },
+    Word { tool: "skill_auto_activate_learned_set", name: "Let learned skills start", line: "Say whether skills it learned turn on by themselves." },
+    Word { tool: "extension_search", name: "Find plugins", line: "Search the plugins ZLO can install." },
+    Word { tool: "extension_install", name: "Install plugins", line: "Add a plugin to ZLO." },
+    Word { tool: "extension_activate", name: "Turn plugins on", line: "Start a plugin that is installed." },
+    Word { tool: "extension_remove", name: "Remove plugins", line: "Take a plugin away." },
+    Word { tool: "extension_register_hosted_mcp", name: "Add an MCP server", line: "Connect a server of tools by its address." },
+    Word { tool: "ironhub_search", name: "Search IronHub", line: "Look through IronHub's tools and skills." },
+    Word { tool: "ironhub_info", name: "Look at IronHub", line: "Read about one tool or skill on IronHub." },
+    Word { tool: "ironhub_install", name: "Install from IronHub", line: "Add a tool or skill from IronHub." },
+    Word { tool: "outbound_deliver", name: "Send messages", line: "Send something to a channel you connected." },
+    Word { tool: "notification_channels_set", name: "Choose where to tell you", line: "Set where ZLO tells you about work in the background." },
+    Word { tool: "memory.read", name: "Read its memory", line: "Open a note it keeps." },
+    Word { tool: "memory.write", name: "Write its memory", line: "Add to or change the notes it keeps." },
+    Word { tool: "memory.search", name: "Search its memory", line: "Find something in its notes." },
+    Word { tool: "memory.tree", name: "List its memory", line: "See which notes there are." },
+    Word { tool: "memory.profile_set", name: "Remember about you", line: "Keep a fact about you, such as your timezone." },
+    Word { tool: "operator_config_set_auto_approve", name: "Change approvals", line: "Say whether tools run without asking you." },
+    Word { tool: "operator_config_set_tool_permission", name: "Change a permission", line: "Say what one tool may do." },
+    Word { tool: "admin_configuration_replace", name: "Change a plugin's setup", line: "Replace what a plugin needs to run, for everyone here." },
+    Word { tool: "trace_commons.onboard", name: "Join Trace Commons", line: "Sign this ZLO up with an invite you were given." },
+    Word { tool: "trace_commons.status", name: "Trace Commons status", line: "See whether you take part, and how." },
+    Word { tool: "trace_commons.credits", name: "Trace Commons credits", line: "See your credits." },
+    Word { tool: "trace_commons.profile_token", name: "Trace Commons profile key", line: "Make a short-lived key to manage your profile there." },
+    Word { tool: "trace_commons.profile_set", name: "Trace Commons profile", line: "Make or change your public profile there." },
+    Word { tool: "trace_commons.account_login_link", name: "Trace Commons sign-in", line: "Make a link you can sign in with once." },
+]
+
+/// The name and line of ZLO's own tool `id`; nothing for a plugin's.
+pub fn of(id: str) -> Option<(str, str)> {
+    let own = if id.starts_with("builtin.") { id[8..].clone() } else if id.starts_with("ironclaw.") { id[9..].clone() } else { return .None }
+    for w in WORDS { if w.tool == own { return .Some((w.name.clone(), w.line.clone())) } }
+    .None
+}

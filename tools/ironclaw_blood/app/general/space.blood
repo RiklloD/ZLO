@@ -1,0 +1,503 @@
+/// The two space scenes, Galaxy and Nebula, painted the way a telescope picture forms: light is
+/// added up in linear units (starlight, glowing gas), dust in front absorbs it and reddens what
+/// gets through, bright parts bloom, and only then is the sum folded into display colours.
+namespace zlo.space
+
+/// Tasks a picture is shared between.
+pub const HANDS: u64 = 8
+priv const TAU: f32 = 6.2831853
+
+fn rgb(r: f32, g: f32, b: f32) -> zlo.paint.Rgb { zlo.paint.Rgb { r, g, b } }
+fn smooth(a: f32, b: f32, x: f32) -> f32 { zlo.paint.smooth(a, b, x) }
+fn hash(x: i32, y: i32, seed: u32) -> f32 { zlo.paint.hash(x, y, seed) }
+fn floor0(x: f32) -> f32 { std.num.max<f32>(x, 0.0) }
+
+/// Unit vectors for the gradient noise, so no trigonometry runs per sample.
+fn vectors() -> Vec<(f32, f32)> { [(std.f32.cos(i.to_f32() / 256.0 * TAU), std.f32.sin(i.to_f32() / 256.0 * TAU)) for i in 0u64..256] }
+
+fn corner(t: [(f32, f32)], ix: i32, iy: i32, tx: f32, ty: f32, seed: u32) -> f32 {
+    let g = t[(hash(ix, iy, seed) * 255.99).to_u64()]
+    g.0 * tx + g.1 * ty
+}
+
+fn fade(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// Gradient noise in about -1 to 1: smoother and less bound to its grid than the clouds' noise,
+/// which matters for thin filaments.
+fn noise(t: [(f32, f32)], x: f32, y: f32, seed: u32) -> f32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let (tx, ty) = (x - fx, y - fy)
+    let (ix, iy) = (fx.to_i32(), fy.to_i32())
+    let (u, v) = (fade(tx), fade(ty))
+    let a = corner(t, ix, iy, tx, ty, seed)
+    let b = corner(t, ix + 1, iy, tx - 1.0, ty, seed)
+    let c = corner(t, ix, iy + 1, tx, ty - 1.0, seed)
+    let d = corner(t, ix + 1, iy + 1, tx - 1.0, ty - 1.0, seed)
+    (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v) * 1.5
+}
+
+/// Layered noise in about -1 to 1.
+fn fbm(t: [(f32, f32)], x0: f32, y0: f32, octaves: u32, seed: u32) -> f32 {
+    let (x, y) = (x0, y0)
+    let (sum, amp, norm): (f32, f32, f32) = (0.0, 0.5, 0.0)
+    for i in 0..octaves {
+        sum += amp * noise(t, x, y, seed.wrapping_add(i))
+        norm += amp
+        let (nx, ny) = (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y)
+        x = nx * 2.03 + 1.7
+        y = ny * 2.03 + 9.2
+        amp *= 0.5
+    }
+    sum / norm
+}
+
+/// Layered ridges, 0 to 1: thin bright creases, the shape of shock fronts and filaments.
+fn ridged(t: [(f32, f32)], x0: f32, y0: f32, octaves: u32, seed: u32) -> f32 {
+    let (x, y) = (x0, y0)
+    let (sum, amp, norm, carry): (f32, f32, f32, f32) = (0.0, 0.5, 0.0, 1.0)
+    for i in 0..octaves {
+        let k = 1.0 - std.num.min<f32>(noise(t, x, y, seed.wrapping_add(i)).abs(), 1.0)
+        let crease = k * k
+        sum += amp * crease * carry
+        norm += amp
+        carry = crease
+        let (nx, ny) = (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y)
+        x = nx * 2.07 + 3.1
+        y = ny * 2.07 + 5.7
+        amp *= 0.5
+    }
+    sum / norm
+}
+
+fn plus(c: zlo.paint.Rgb, tint: zlo.paint.Rgb, k: f32) -> zlo.paint.Rgb { rgb(c.r + tint.r * k, c.g + tint.g * k, c.b + tint.b * k) }
+fn times(c: zlo.paint.Rgb, k: f32) -> zlo.paint.Rgb { rgb(c.r * k, c.g * k, c.b * k) }
+
+/// Dust dims blue more than red, which is why lanes look brown.
+fn through_dust(c: zlo.paint.Rgb, depth: f32) -> zlo.paint.Rgb {
+    rgb(c.r * std.f32.exp(-depth * 0.72), c.g * std.f32.exp(-depth), c.b * std.f32.exp(-depth * 1.32))
+}
+
+/// Deep space is not quite black: a breath of blue from unresolved stars.
+fn void(t: [(f32, f32)], x: f32, y: f32) -> zlo.paint.Rgb {
+    let drift = 0.5 + 0.5 * fbm(t, x * 0.8 + 3.0, y * 0.8, 3, 11)
+    times(rgb(0.0010, 0.0013, 0.0030), 0.5 + 1.2 * drift)
+}
+
+// --- light on the picture ---
+
+/// The pixels a round thing at `at` reaches, `span` either side, within `n`.
+fn reach(at: f32, span: i64, n: u64) -> (u64, u64) {
+    let c = std.f32.floor(at).to_i64()
+    let from = std.num.max<i64>(c - span, 0)
+    let to = std.num.min<i64>(c + span + 1, n.to_i64())
+    if to <= from { (0, 0) } else { (from.to_u64(), to.to_u64()) }
+}
+
+fn splat(mut c: zlo.paint.Canvas, x: f32, y: f32, radius: f32, tint: zlo.paint.Rgb, amount: f32) {
+    let span = std.f32.ceil(radius * 3.0).to_i64()
+    let (y0, y1) = reach(y, span, c.h)
+    let (x0, x1) = reach(x, span, c.w)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (dx, dy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            let i = py * c.w + px
+            c.px[i] = plus(c.px[i], tint, amount * std.f32.exp(-(dx * dx + dy * dy) / (radius * radius)))
+        }
+    }
+}
+
+/// An unresolved galaxy: a soft ellipse, brightest at its heart.
+fn smudge(mut c: zlo.paint.Canvas, x: f32, y: f32, long: f32, short: f32, turn: f32, tint: zlo.paint.Rgb, peak: f32) {
+    let (sin, cos) = std.f32.sin_cos(turn)
+    let span = std.f32.ceil(long * 5.0).to_i64()
+    let (y0, y1) = reach(y, span, c.h)
+    let (x0, x1) = reach(x, span, c.w)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (dx, dy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            let (a, b) = ((dx * cos + dy * sin) / long, (dy * cos - dx * sin) / short)
+            let i = py * c.w + px
+            c.px[i] = plus(c.px[i], tint, peak / std.f32.pow(1.0 + a * a + b * b, 1.8))
+        }
+    }
+}
+
+/// A star's colour from cool (0) to hot (1): amber, white, blue-white.
+fn star_tint(heat: f32) -> zlo.paint.Rgb {
+    let ramp: [zlo.paint.Rgb; 5] = [rgb(1.0, 0.56, 0.30), rgb(1.0, 0.80, 0.58), rgb(1.0, 0.95, 0.88), rgb(0.82, 0.89, 1.0), rgb(0.62, 0.76, 1.0)]
+    let at = std.num.clamp<f32>(heat, 0.0, 0.999) * 4.0
+    let i = at.to_u64()
+    zlo.paint.mix(ramp[i], ramp[i + 1], at - i.to_f32())
+}
+
+/// One star: a tight core, the faint wide skirt every lens adds, and for the brightest a thin
+/// cross of diffraction spikes.
+fn star(mut c: zlo.paint.Canvas, x: f32, y: f32, lit: zlo.paint.Rgb, flux: f32, size: f32) {
+    let core = 0.62 * size
+    let skirt = 1.5 * size
+    let spikes = smooth(4.0, 30.0, flux)
+    let far = size * (3.0 + 2.4 * std.f32.sqrt(flux) + 26.0 * spikes)
+    let span = std.f32.ceil(far).to_i64()
+    let (y0, y1) = reach(y, span, c.h)
+    let (x0, x1) = reach(x, span, c.w)
+    // The cross sits a little off the pixel grid, as a mounted mirror does.
+    let (sin, cos) = std.f32.sin_cos(0.3)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (dx, dy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            let d2 = dx * dx + dy * dy
+            let fall = std.f32.exp(-d2 / (2.0 * core * core)) + 0.012 / std.f32.pow(1.0 + d2 / (skirt * skirt), 1.7)
+            if spikes > 0.0 {
+                let (a, b) = (dx * cos + dy * sin, dy * cos - dx * sin)
+                let (along, off) = if a.abs() > b.abs() { (a, b) } else { (b, a) }
+                let thin = std.f32.exp(-(off * off) / (0.4 * size * size))
+                let r = along / (size * (3.0 + 1.1 * std.f32.sqrt(flux)))
+                fall += spikes * 0.012 * thin / (1.0 + r * r)
+            }
+            let i = py * c.w + px
+            c.px[i] = plus(c.px[i], lit, fall)
+        }
+    }
+}
+
+fn star_size(c: zlo.paint.Canvas) -> f32 { std.num.clamp<f32>(std.num.min<u64>(c.w, c.h).to_f32() / 900.0, 1.0, 2.5) }
+
+/// Scatters foreground stars. Brightness follows a power law, as in the real sky: for every
+/// bright star there are dozens of faint ones. `veil` holds how much dust lies in front of each
+/// pixel (empty for none); stars behind it dim and redden.
+fn stars(mut c: zlo.paint.Canvas, seed: u32, per_megapixel: f32, veil: [f32]) {
+    let (w, h) = (c.w.to_f32(), c.h.to_f32())
+    let size = star_size(c)
+    let count = (per_megapixel * w * h / 1000000.0 / (size * size)).to_i32()
+    for i in 0..count {
+        let x = hash(i, 0, seed) * w
+        let y = hash(i, 1, seed) * h
+        let rank = std.num.max<f32>(hash(i, 2, seed), 0.0001)
+        let flux = std.num.min<f32>(0.018 * std.f32.pow(rank, -0.95), 60.0)
+        // Bright stars lean blue-white, the faint crowd is warmer.
+        let heat = hash(i, 3, seed) * 0.75 + 0.25 * smooth(0.2, 6.0, flux)
+        let dust: f32 = if veil.is_empty() { 0.0 } else { veil[pixel(x, y, c.w, c.h)] }
+        star(mut c, x, y, times(through_dust(star_tint(heat), dust), flux), flux, size)
+    }
+}
+
+/// The pixel at a point, inside the picture.
+fn pixel(x: f32, y: f32, w: u64, h: u64) -> u64 {
+    std.num.clamp<i64>(y.to_i64(), 0, h.to_i64() - 1).to_u64() * w + std.num.clamp<i64>(x.to_i64(), 0, w.to_i64() - 1).to_u64()
+}
+
+/// A few far galaxies, small smudges that give the dark its depth.
+fn distant_galaxies(mut c: zlo.paint.Canvas, seed: u32, size: f32) {
+    let (w, h) = (c.w.to_f32(), c.h.to_f32())
+    let count = (w * h / 150000.0 / (size * size)).to_i32()
+    for i in 0..count {
+        let k = hash(i, 2, seed)
+        let long = size * (2.5 + 6.0 * k * k)
+        let short = long * (0.3 + 0.6 * hash(i, 3, seed))
+        let b = hash(i, 5, seed)
+        smudge(mut c, hash(i, 0, seed) * w, hash(i, 1, seed) * h, long, short, hash(i, 4, seed) * TAU, star_tint(0.1 + 0.5 * hash(i, 6, seed)), 0.012 + 0.05 * b * b)
+    }
+}
+
+priv const STEP: u64 = 4
+
+/// Light scattered in the optics: what is brighter than `floor` spreads into a soft glow.
+fn bloom(mut c: zlo.paint.Canvas, radius: f32, floor: f32, strength: f32) {
+    let (sw, sh) = ((c.w + STEP - 1) / STEP, (c.h + STEP - 1) / STEP)
+    let small = zlo.paint.Canvas.new(sw, sh)
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let p = c.px[y * c.w + x]
+            let over = rgb(std.num.clamp<f32>(p.r - floor, 0.0, 4.0), std.num.clamp<f32>(p.g - floor, 0.0, 4.0), std.num.clamp<f32>(p.b - floor, 0.0, 4.0))
+            let i = y / STEP * sw + x / STEP
+            small.px[i] = plus(small.px[i], over, 1.0 / (STEP * STEP).to_f32())
+        }
+    }
+    let wide = std.num.max<i64>(std.f32.round(radius / STEP.to_f32()).to_i64(), 1)
+    for _ in 0..3 {
+        small = box_blur(small, wide, true)
+        small = box_blur(small, wide, false)
+    }
+    for y in 0..c.h {
+        let fy = std.num.clamp<f32>((y.to_f32() + 0.5) / STEP.to_f32() - 0.5, 0.0, (sh - 1).to_f32())
+        let y0 = fy.to_u64()
+        let ty = fy - y0.to_f32()
+        let y1 = std.num.min<u64>(y0 + 1, sh - 1)
+        for x in 0..c.w {
+            let fx = std.num.clamp<f32>((x.to_f32() + 0.5) / STEP.to_f32() - 0.5, 0.0, (sw - 1).to_f32())
+            let x0 = fx.to_u64()
+            let tx = fx - x0.to_f32()
+            let x1 = std.num.min<u64>(x0 + 1, sw - 1)
+            let glow = zlo.paint.mix(zlo.paint.mix(small.at(x0, y0), small.at(x1, y0), tx), zlo.paint.mix(small.at(x0, y1), small.at(x1, y1), tx), ty)
+            let i = y * c.w + x
+            c.px[i] = plus(c.px[i], glow, strength)
+        }
+    }
+}
+
+/// A running mean `wide` either side, along rows or columns.
+fn box_blur(src: zlo.paint.Canvas, wide: i64, across: bool) -> zlo.paint.Canvas {
+    let out = zlo.paint.Canvas.new(src.w, src.h)
+    let (lines, len) = if across { (src.h, src.w) } else { (src.w, src.h) }
+    let (along, over): (u64, u64) = if across { (1, src.w) } else { (src.w, 1) }
+    let last = len.to_i64() - 1
+    let k = 1.0 / (2 * wide + 1).to_f32()
+    for line in 0..lines {
+        let base = line * over
+        let sum = rgb(0.0, 0.0, 0.0)
+        for i in -wide..wide + 1 { sum = plus(sum, src.px[base + std.num.clamp<i64>(i, 0, last).to_u64() * along], 1.0) }
+        for i in 0..len {
+            out.px[base + i * along] = times(sum, k)
+            let at = i.to_i64()
+            sum = plus(sum, src.px[base + std.num.clamp<i64>(at + wide + 1, 0, last).to_u64() * along], 1.0)
+            sum = plus(sum, src.px[base + std.num.clamp<i64>(at - wide, 0, last).to_u64() * along], -1.0)
+        }
+    }
+    out
+}
+
+fn developed(ch: f32, exposure: f32, grain: f32) -> f32 {
+    zlo.paint.unit(std.f32.pow(1.0 - std.f32.exp(-floor0(ch) * exposure), 0.45454545) + grain)
+}
+
+/// Folds the light into display colours: a soft shoulder so bright cores keep their shape, then
+/// the display curve, then a trace of grain.
+fn develop(mut c: zlo.paint.Canvas, exposure: f32) {
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let grain = (hash(x.to_i32(), y.to_i32(), 82) - 0.5) * 0.012
+            let p = c.px[y * c.w + x]
+            c.px[y * c.w + x] = rgb(developed(p.r, exposure, grain), developed(p.g, exposure, grain), developed(p.b, exposure, grain))
+        }
+    }
+}
+
+// --- the spiral ---
+
+/// What the galaxy's disc holds at one point of its own plane: old yellow starlight, young blue
+/// starlight in the arms, dust in front as optical depth, and how strongly the point belongs to
+/// an arm.
+@derive(Copy) struct Disc { old: f32, young: f32, dust: f32, arm: f32 }
+
+fn cube(x: f32) -> f32 { x * x * x }
+
+/// The disc at (x, y) in its own plane, radius 1 near the visible edge.
+fn disc(t: [(f32, f32)], x: f32, y: f32) -> Disc {
+    let r = std.f32.sqrt(x * x + y * y)
+    // Arms are trailing spirals. Unwinding the rotation turns them into straight spokes, and
+    // noise read in the unwound plane comes back sheared along the arms, as real clouds are.
+    let (sin, cos) = std.f32.sin_cos(2.5 * std.f32.ln(r + 0.09))
+    let (ux, uy) = (x * cos + y * sin, y * cos - x * sin)
+    let angle = std.f32.atan2(uy, ux)
+    let sway = fbm(t, ux * 1.2, uy * 1.2, 3, 42)
+    let phase = 2.0 * angle + 1.5 * sway
+    let arm = cube(0.5 + 0.5 * std.f32.cos(phase))
+    let spur = cube(0.5 + 0.5 * std.f32.cos(4.0 * angle + 2.6 * fbm(t, ux * 2.0, uy * 2.0, 3, 57)))
+    let clumps = 0.5 * fbm(t, ux * 3.0, uy * 3.0, 4, 25) + 0.6 * fbm(t, x * 6.5, y * 6.5, 5, 26)
+    let fine = fbm(t, x * 19.0, y * 19.0, 6, 31)
+
+    let inside = smooth(0.10, 0.34, r)
+    let edge = smooth(2.4, 0.75, r)
+    let arms = (arm + 0.3 * spur) * inside * edge
+    let young = std.f32.exp(-r / 0.56) * arms * (0.25 + 1.5 * floor0(clumps + 0.35)) * (1.0 + 0.6 * fine)
+    let old = std.f32.exp(-r / 0.40) * (0.8 + 0.4 * arm) * std.num.max<f32>(edge, 0.25)
+
+    // Dust gathers on the inner edge of each arm.
+    let hug = 0.5 + 0.5 * std.f32.cos(phase + 0.85)
+    let lane = hug * hug * cube(hug)
+    // Dust feathers cross the arms at a shallower angle than the arms wind.
+    let (fs, fc) = std.f32.sin_cos(1.3 * std.f32.ln(r + 0.09))
+    let (wx, wy) = (x * fc + y * fs, y * fc - x * fs)
+    let webs = 0.75 * ridged(t, wx * 4.5, wy * 4.5, 5, 73) + 0.45 * ridged(t, wx * 12.0, wy * 12.0, 4, 74)
+    let dust = (3.4 * lane * (0.2 + 1.5 * webs) + 0.9 * floor0(fine + 0.15) * arm) * std.f32.exp(-r / 1.1) * smooth(0.06, 0.22, r) * edge
+    Disc { old, young, dust, arm: std.num.min<f32>(arms, 1.0) }
+}
+
+priv const TILT: f32 = 0.46
+priv const LEAN: f32 = -0.42
+
+/// Where the spiral lies in a picture `w` by `h`: its middle and its size.
+fn spiral_at(w: u64, h: u64) -> (f32, f32, f32) { (0.57 * w.to_f32(), 0.48 * h.to_f32(), 0.33 * std.num.min<u64>(w, h).to_f32()) }
+
+fn spiral_rows(w: u64, h: u64, from: u64, to: u64) -> Vec<zlo.paint.Rgb> {
+    let t = vectors()
+    let (cx, cy, scale) = spiral_at(w, h)
+    let (sin, cos) = std.f32.sin_cos(LEAN)
+    let out: Vec<zlo.paint.Rgb> = Vec.with_capacity((to - from) * w)
+    for py in from..to {
+        for px in 0..w {
+            let (sx, sy) = ((px.to_f32() + 0.5 - cx) / scale, (py.to_f32() + 0.5 - cy) / scale)
+            let (xr, yr) = (sx * cos + sy * sin, sy * cos - sx * sin)
+            let at = disc(t, xr, yr / TILT)
+            let r = std.f32.sqrt(xr * xr + (yr / TILT) * (yr / TILT))
+            let light = plus(plus(rgb(0.0, 0.0, 0.0), rgb(1.0, 0.76, 0.50), at.old * 0.6), rgb(0.22, 0.48, 1.0), at.young * 2.6)
+            // Individual stars never quite blend: a fine sparkle over the disc.
+            let sparkle = 1.0 + 0.22 * (hash(px.to_i32(), py.to_i32(), 5) - 0.5)
+            let c = plus(void(t, sx, sy), times(through_dust(light, at.dust), sparkle), 1.0)
+            c = plus(c, rgb(0.55, 0.65, 1.0), 0.012 * std.f32.exp(-r))
+            // The bulge stands out of the disc; dust only crosses its near side.
+            let rb = xr * xr + (yr / 0.74) * (yr / 0.74)
+            let bulge = 1.5 / std.f32.pow(1.0 + rb / 0.016, 1.35)
+            out.push(plus(c, through_dust(rgb(1.0, 0.84, 0.60), at.dust * smooth(-0.05, 0.10, yr)), bulge))
+        }
+    }
+    out
+}
+
+/// A spiral galaxy seen from outside: a tilted disc, a warm bulge of old stars, blue arms
+/// threaded with dust and pink star-forming knots, alone in a field of foreground stars.
+pub fn galaxy(w: u64, h: u64) -> zlo.paint.Canvas needs { std.tasks.Tasks } {
+    let c = zlo.paint.Canvas { w, h, px: shared(.Spiral, w, h) }
+    let side = std.num.min<u64>(w, h).to_f32()
+    let (cx, cy, scale) = spiral_at(w, h)
+    let (sin, cos) = std.f32.sin_cos(LEAN)
+    let t = vectors()
+    // Star-forming knots and young clusters, strung along the arms.
+    let size = std.num.clamp<f32>(side / 900.0, 1.0, 2.5)
+    // As many as the galaxy's size on screen can show.
+    let room = (scale / 300.0) * (scale / 300.0) / size
+    let knots = (1500.0 * room).to_i32()
+    for i in 0..(16000.0 * room).to_i32() {
+        let r = 0.18 + 1.6 * std.f32.pow(hash(i, 0, 91), 0.8)
+        let (sn, cs) = std.f32.sin_cos(hash(i, 1, 91) * TAU)
+        let (x, y) = (r * cs, r * sn)
+        let at = disc(t, x, y)
+        if hash(i, 2, 91) > at.arm * at.arm * (1.2 - 0.5 * r) { continue }
+        let yr = y * TILT
+        let (px, py) = (cx + (x * cos - yr * sin) * scale, cy + (x * sin + yr * cos) * scale)
+        let seen = std.f32.exp(-at.dust * 0.6)
+        let big = hash(i, 4, 91)
+        // The arms' brightest single stars, just resolved; then glowing gas and clusters.
+        if i >= knots { splat(mut c, px, py, size * 0.6, rgb(0.62, 0.78, 1.0), seen * 0.22 * big * big) }
+        else if hash(i, 3, 91) < 0.3 { splat(mut c, px, py, size * (0.7 + 1.3 * big * big), rgb(1.0, 0.20, 0.32), seen * (0.12 + 0.4 * big)) }
+        else { splat(mut c, px, py, size * (0.7 + 0.8 * big), rgb(0.55, 0.74, 1.0), seen * (0.12 + 0.5 * big * big)) }
+    }
+    // A small companion, the kind most large spirals keep.
+    smudge(mut c, cx - 1.02 * scale, cy - 0.72 * scale, 0.07 * scale, 0.05 * scale, 0.5, rgb(1.0, 0.82, 0.60), 0.32)
+    distant_galaxies(mut c, 23, size)
+    stars(mut c, 67, 1300.0, [])
+    bloom(mut c, side * 0.018, 0.55, 0.5)
+    develop(mut c, 1.4)
+    c
+}
+
+// --- the nebula ---
+
+enum Sight { Spiral, Gas }
+
+/// Every row of a picture, shared between a few tasks. The gas' dust rides along in `veil`.
+fn shared(what: Sight, w: u64, h: u64) -> Vec<zlo.paint.Rgb> needs { std.tasks.Tasks } {
+    let out: Vec<zlo.paint.Rgb> = []
+    let step = (h + HANDS - 1) / HANDS
+    let gas = what is .Gas
+    scope {
+        let crew = Vec.new_linear<std.tasks.Task<Vec<zlo.paint.Rgb>, std.tasks.NoError>>()
+        for i in 0..HANDS {
+            let from = std.num.min<u64>(i * step, h)
+            let to = std.num.min<u64>(from + step, h)
+            crew.push_linear(fork { if gas { gas_rows(w, h, from, to) } else { spiral_rows(w, h, from, to) } })
+        }
+        crew.drain_with { move t => out.append_move(std.tasks.Task.join_ok(move t)) }
+    }
+    out
+}
+
+/// Where the cluster that lights the nebula is: right of centre, a little above.
+fn cluster(w: u64, h: u64) -> (f32, f32) {
+    let side = std.num.min<u64>(w, h).to_f32()
+    (0.11 * w.to_f32() / side, -0.07 * h.to_f32() / side)
+}
+
+/// The gas and dust of rows `from..to`: two entries a pixel, the glow, then dust and how lit it is.
+fn gas_rows(w: u64, h: u64, from: u64, to: u64) -> Vec<zlo.paint.Rgb> {
+    let t = vectors()
+    let side = std.num.min<u64>(w, h).to_f32()
+    let (wf, hf) = (w.to_f32(), h.to_f32())
+    let (lx, ly) = cluster(w, h)
+    // A denser screen shows finer turbulence.
+    let finer: u32 = if side > 1300.0 { 2 } else { 0 }
+    let out: Vec<zlo.paint.Rgb> = Vec.with_capacity((to - from) * w * 2)
+    for py in from..to {
+        for px in 0..w {
+            let (u, v) = ((px.to_f32() + 0.5) / wf, (py.to_f32() + 0.5) / hf)
+            let (x, y) = ((u - 0.5) * wf / side, (v - 0.5) * hf / side)
+            // Turbulence: bend the space the gas is read from, twice.
+            let ax = fbm(t, x * 0.9, y * 0.9, 4, 81)
+            let ay = fbm(t, x * 0.9 + 5.2, y * 0.9 + 1.3, 4, 37)
+            let (qx, qy) = (x + 0.42 * ax, y + 0.42 * ay)
+            let bx = fbm(t, qx * 1.9 + 1.7, qy * 1.9 + 9.2, 4, 13)
+            let by = fbm(t, qx * 1.9 + 8.3, qy * 1.9 + 2.8, 4, 58)
+            let (rx, ry) = (qx + 0.17 * bx, qy + 0.17 * by)
+            let body = 0.5 + 0.5 * fbm(t, rx * 1.5, ry * 1.5, 7 + finer, 21)
+            let threads = 0.7 * ridged(t, rx * 2.6 + 4.0, ry * 2.6, 6 + finer, 95) + 0.5 * ridged(t, rx * 6.3 + 1.0, ry * 6.3 + 7.0, 4 + finer, 44)
+
+            // The cloud leans across the window and thins toward its corners.
+            let (eu, ev) = (u - 0.56 + 0.16 * ax, v - 0.47 + 0.16 * ay)
+            let along = eu * 0.86 - ev * 0.5
+            let across = eu * 0.5 + ev * 0.86
+            let gather = std.f32.exp(-(along * along) / 0.22 - (across * across) / 0.07)
+            let gas = smooth(0.34, 0.92, body * 0.55 + gather * 0.62 + threads * 0.12 - 0.02)
+
+            let (dx, dy) = (x - lx, y - ly)
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let near = 1.0 / (1.0 + far * far / 0.05)
+            // The cluster's wind has hollowed the gas around it.
+            let hollow = smooth(0.02, 0.26, far + 0.16 * bx + 0.08 * by)
+            let hydrogen = std.f32.pow(gas, 1.4) * (0.25 + 0.75 * hollow) * (0.07 + 0.95 * near) * (0.22 + 1.8 * std.f32.pow(threads, 1.3))
+            let oxygen = gather * (1.0 / std.num.max<f32>(1.0 + far * far / 0.028 + 0.9 * ax, 1.0)) * (0.55 + 0.45 * fbm(t, qx * 1.3 + 9.0, qy * 1.3, 4, 29)) * (0.35 + 0.65 * gas)
+            let glow = plus(plus(rgb(0.0, 0.0, 0.0), rgb(1.0, 0.12, 0.19), hydrogen), rgb(0.10, 0.66, 0.74), oxygen * 1.7)
+            // Starlight on dust far from the cluster scatters blue.
+            let (hu, hv) = (u - 0.27 + 0.2 * ay, v - 0.66 + 0.2 * ax)
+            let haze = std.f32.exp(-(hu * hu) / 0.05 - (hv * hv) / 0.06)
+            glow = plus(glow, rgb(0.14, 0.30, 1.0), haze * (0.25 + 0.75 * body) * (0.5 + 0.9 * threads) * 0.34)
+
+            let clouds = 0.5 + 0.5 * fbm(t, qx * 1.7 + 8.0, qy * 1.7 + 3.0, 6 + finer, 71)
+            // Small dark knots and wisps drift in front of the bright gas.
+            let wisps = 0.5 + 0.5 * fbm(t, x * 4.2 + 2.0 + 0.3 * ax, y * 4.2 + 6.0 + 0.3 * ay, 5 + finer, 64)
+            let knots = 1.1 * smooth(0.60, 0.86, wisps) * gas * hollow
+            let dust = 4.2 * smooth(0.46, 0.80, clouds) * (0.15 + 0.85 * hollow) * smooth(0.02, 0.5, gather + 0.4 * body)
+            out.push(glow)
+            out.push(rgb(dust + knots, near, 0.0))
+        }
+    }
+    out
+}
+
+/// Inside an emission nebula: hydrogen glowing red around the cavity a young cluster has blown
+/// clear, oxygen teal at its heart, and dark dust in front whose edges catch the light.
+pub fn nebula(w: u64, h: u64) -> zlo.paint.Canvas needs { std.tasks.Tasks } {
+    let side = std.num.min<u64>(w, h).to_f32()
+    let (wf, hf) = (w.to_f32(), h.to_f32())
+    let (lx, ly) = cluster(w, h)
+    let gas = shared(.Gas, w, h)
+    let veil: Vec<f32> = [gas[i * 2 + 1].r for i in 0..w * h]
+    let (sx, sy) = (0.5 * wf + lx * side, 0.5 * hf + ly * side)
+    let step = side * 0.014
+    let t = vectors()
+    let c = zlo.paint.Canvas.new(w, h)
+    for py in 0..h {
+        for px in 0..w {
+            let i = py * w + px
+            let (fx, fy) = (px.to_f32() + 0.5, py.to_f32() + 0.5)
+            let dust = veil[i]
+            let out = plus(void(t, (fx - 0.5 * wf) / side, (fy - 0.5 * hf) / side), through_dust(gas[i * 2], dust), 1.0)
+            // Where dust faces the cluster its skin glows: a bright rim.
+            let (tx, ty) = (sx - fx, sy - fy)
+            let d = std.num.max<f32>(std.f32.sqrt(tx * tx + ty * ty), 1.0)
+            let toward = veil[pixel(fx + tx / d * step, fy + ty / d * step, w, h)]
+            c.px[i] = plus(out, rgb(1.0, 0.30, 0.30), smooth(0.25, 1.4, dust - toward) * gas[i * 2 + 1].g * 0.35)
+        }
+    }
+    // The cluster itself: a handful of hot stars in the hollow.
+    let size = std.num.clamp<f32>(side / 900.0, 1.0, 2.5)
+    for i in 0i32..9 {
+        let spread = 0.05 * side * std.f32.pow(hash(i, 0, 7), 0.7)
+        let (sn, cs) = std.f32.sin_cos(hash(i, 1, 7) * TAU)
+        let flux = 2.0 + 34.0 * cube(hash(i, 2, 7))
+        star(mut c, sx + cs * spread, sy + sn * spread, times(star_tint(0.8 + 0.2 * hash(i, 3, 7)), flux), flux, size)
+    }
+    stars(mut c, 19, 2400.0, veil)
+    bloom(mut c, side * 0.02, 0.5, 0.55)
+    develop(mut c, 1.45)
+    c
+}
