@@ -594,6 +594,15 @@ fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
 
 /// What needs the person, what it is doing, then what was asked and what
 /// came of it.
+/// `said` is the person's answer to a question of a turn that did not wait
+/// for it: the question, and under it what they answered.
+fn answers(said: &str, decided: &[SettledQuestion]) -> bool {
+    decided.iter().any(|d| {
+        let rest = said.trim().strip_prefix(d.question.trim());
+        rest.is_some_and(|rest| rest.trim_start().starts_with(d.answer.trim()))
+    })
+}
+
 /// A question it asked, and the person's answer in full ink.
 fn settled(p: &crate::design::Palette, decided: &SettledQuestion) -> El {
     let (question, answer) = (decided.question.trim(), decided.answer.trim());
@@ -621,10 +630,12 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     let last = rows
         .iter()
         .rposition(|r| matches!(r.as_ref(), Row::User { .. }));
-    let asked = match last.map(|i| rows[i].as_ref()) {
-        Some(Row::User { text, .. }) => Some(text.clone()),
-        _ => f.goal.clone(),
-    };
+    // An answer that began a turn is told below, as what was decided.
+    let asked = rows.iter().rev().find_map(|r| match r.as_ref() {
+        Row::User { text, .. } if !answers(text, &f.decided) => Some(text.clone()),
+        _ => None,
+    });
+    let asked = asked.or_else(|| f.goal.clone());
     // What was said before it was asked is no answer to it.
     let since = &rows[last.map_or(0, |i| i + 1)..];
     let answer = since.iter().rev().find_map(|r| match r.as_ref() {

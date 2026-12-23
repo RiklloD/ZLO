@@ -52,6 +52,30 @@ fn a_document_opens_from_the_list_the_sheet_and_the_way_through() {
 
     let mut rt = runtime(fixtures::sheet_result);
     land(&mut rt);
+    // What was settled on the way stands under what was asked, once, also
+    // when the answer began the last turn.
+    let told = |rt: &Runtime<State>| {
+        let tree = rt.elements();
+        let of = |part: &str| tree.iter().any(|e| e.path.contains(part));
+        (of("mc-sheet-asked"), of("mc-sheet-decided"))
+    };
+    assert_eq!(told(&rt), (true, true));
+    let says = |rt: &Runtime<State>, part: &str| {
+        let tree = rt.elements();
+        let mut said = tree.iter().filter_map(|e| e.text.as_deref());
+        said.any(|w| w.contains(part))
+    };
+    assert!(says(&rt, "Which style for the references? APA 7"));
+    rt.update(|s, _| {
+        let said = fixtures::said("msg:3", "Which style for the references?\nAPA 7");
+        if let Some(chat) = s.chat.as_mut() {
+            std::rc::Rc::make_mut(&mut chat.rows).push(std::rc::Rc::new(said));
+        }
+    });
+    land(&mut rt);
+    assert!(says(&rt, "Draft chapter 3 from the outline"));
+    let mut rt = runtime(fixtures::sheet_result);
+    land(&mut rt);
     rt.click("mc-sheet-made-1");
     land(&mut rt);
     assert_eq!(opened(&rt), [("thesis-ch3", FIGURES)]);
