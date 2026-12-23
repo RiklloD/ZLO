@@ -1,0 +1,96 @@
+/// Mission Control driven as the window drives it, over the pictures' maps: its keys, its presses
+/// and its timers. What the tests of this folder share.
+namespace zlo.mission.driving
+
+/// The garden in a window, with `map` in it and everything at rest.
+pub fn garden(move map: zlo.client.mission.MissionMap) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new()])
+    s.window.w = 1280.0
+    s.window.h = 820.0
+    s.window.active = true
+    s.now_ns = 1_000_000_000_000
+    zlo.scenes.mission.scene(mut s, move map)
+    land(mut s)
+    s
+}
+
+/// The working day with `items` as all that waits on the person.
+pub fn waiting(move items: Vec<zlo.client.mission.AttentionItem>) -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.day()
+    map.attention = move items
+    map
+}
+
+/// The working day with nothing waiting on the person.
+pub fn calm() -> zlo.client.mission.MissionMap { waiting([]) }
+
+/// `ms` pass: what was asked for by then happens.
+pub fn pass(mut s: zlo.State, ms: u64) {
+    s.now_ns += ms * 1_000_000
+    let due: Vec<zlo.Msg> = []
+    let later: Vec<zlo.Timer> = []
+    for t in move std.mem.take(mut s.timers) { if t.at_ns <= s.now_ns { due.push(t.msg.clone()) } else { later.push(move t) } }
+    s.timers = move later
+    for m in move due { zlo.on(mut s, move m) }
+    let _ = zlo.mission.poll(mut s)
+}
+
+/// Everything that moves arrives.
+pub fn land(mut s: zlo.State) { s.mission.rig.still(); pass(mut s, 3_000) }
+
+pub fn key(mut s: zlo.State, k: ui.KeyIn) {
+    if !zlo.mission.input.field(mut s, k) { let _ = zlo.mission.input.key(mut s, k, ui.Mods {}) }
+    pass(mut s, 16)
+}
+
+/// What is typed goes to the field that has the keyboard, else to the garden.
+pub fn typed(mut s: zlo.State, words: str) {
+    if s.mission.bar.input.focused { zlo.mission.bar.on(mut s, .Say(.Edit(.Insert { text: words.clone() }))) } else { let _ = zlo.mission.input.typed(mut s, words) }
+    pass(mut s, 16)
+}
+
+/// The engine's next map: the one there is, changed.
+pub fn remap(mut s: zlo.State, change: |mut zlo.client.mission.MissionMap| -> ()) {
+    let map = s.mission.store.map.clone()
+    map.revision += 1
+    change(mut map)
+    zlo.mission.set_map(mut s, move map)
+    pass(mut s, 16)
+}
+
+pub fn waits(s: zlo.State, source: str) -> bool { s.mission.store.attention_at(source) is .Some(_) }
+
+/// The last thing asked of an engine.
+pub fn last(s: zlo.State) -> zlo.mission.live.Request { s.mission.live.sent[s.mission.live.sent.len() - 1].clone() }
+
+/// An approval on ZLO Mobile's push task, as the gateway lists one.
+pub fn approval(source: str) -> zlo.client.mission.AttentionItem {
+    zlo.client.mission.AttentionItem {
+        kind: .Known(.Approval), source_ref: source.clone(), thread_id: "mob-push", root_thread_id: "mob-rel", profile_id: "mobile"
+        project_title: "Android 0.7 release", task_title: .Some("Push notifications"), tool_name: .Some("shell"), question: "Run git push --force"
+        choices: [zlo.client.mission.AttentionChoice { id: "approve_once", label: "Approve" }, zlo.client.mission.AttentionChoice { id: "always_allow", label: "Always allow" }, zlo.client.mission.AttentionChoice { id: "deny", label: "Decline" }]
+        raised_at: zlo.scenes.data.NOW - 60_000, run_id: .Some("run-push")
+        approval: .Some(zlo.client.mission.ApprovalAsk { question: "Run this command?", exactly: .Some("git push --force"), change: .None })
+    }
+}
+
+/// The day's questions, each with the run that asked it.
+pub fn questions() -> Vec<zlo.client.mission.AttentionItem> {
+    let all = zlo.scenes.data.day().attention
+    for i in 0..all.len() { all[i].run_id = .Some("run-${all[i].source_ref}") }
+    all
+}
+
+/// The project `id` of `map`: its profile's place and its own.
+pub fn at(map: zlo.client.mission.MissionMap, id: str) -> (u64, u64) {
+    for f in 0..map.profiles.len() { for p in 0..map.profiles[f].projects.len() { if map.profiles[f].projects[p].project_id == id { return (f, p) } } }
+    (0, 0)
+}
+
+/// `id` finished, with `line` as what came of it.
+pub fn done(mut map: zlo.client.mission.MissionMap, id: str, line: Option<str>) {
+    let (f, p) = at(map, id)
+    map.profiles[f].projects[p].state = .Known(.CompleteUnread)
+    map.profiles[f].projects[p].last_ended_at = .Some(zlo.scenes.data.NOW)
+    map.profiles[f].projects[p].outcome = line.clone()
+}

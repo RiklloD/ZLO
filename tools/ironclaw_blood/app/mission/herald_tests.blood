@@ -1,0 +1,214 @@
+/// What the computer says while ZLO is in the back: the question itself with its answers, a result
+/// in its own words, and nothing the person can see.
+namespace zlo.mission.herald
+
+/// The engine's map as its stream brings it.
+fn takes_map(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { zlo.mission.live.stand_in(mut s, "", "Mac", false, move map) }
+
+/// The day on this computer, already heard once, with the window in the back.
+fn away() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.window.active = false
+    takes_map(mut s, zlo.mission.driving.calm())
+    s
+}
+
+/// The computer's next map: the calm day, changed.
+fn next(mut s: zlo.State, change: |mut zlo.client.mission.MissionMap| -> ()) {
+    let map = zlo.mission.driving.calm()
+    change(mut map)
+    takes_map(mut s, move map)
+    zlo.mission.driving.pass(mut s, 16)
+}
+
+/// The Tech Club's question, as an engine that can take its answer lists it.
+fn undated() -> zlo.client.mission.AttentionItem {
+    let item = zlo.scenes.data.day().attention[0].clone()
+    item.run_id = .Some("run-event")
+    item
+}
+
+fn labels(t: Told) -> Vec<str> { if t.target is .One(news) { [a.label.clone() for a in news.answers] } else { [] } }
+
+test "a question is answered from the notification and the window stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        assert s.mission.herald.told.is_empty()
+        next(mut s, { mut map => map.attention = [undated()] })
+        let item = undated()
+        assert s.mission.herald.told.len() == 1
+        let post = s.mission.herald.told[0].clone()
+        assert post.title == "Tech Club asks"
+        assert post.body.starts_with(item.question)
+        assert labels(post) == [c.label.clone() for c in item.choices]
+        on(mut s, .Answered { n: post.n, choice: 1 })
+        let .AnswerQuestion { run_id, value, .. } = zlo.mission.driving.last(s) else { assert false; return }
+        assert run_id == "run-event" && value == .Choices([item.choices[1].label.clone()])
+        assert !zlo.mission.sheet.shown(s) && s.mission.focus is .None
+        assert s.mission.herald.told.len() == 1
+    }
+}
+
+test "what is let happen is read in full first" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        next(mut s, { mut map =>
+            let long = undated()
+            long.source_ref = "long"
+            long.choices[0].label = "Keep the event hidden until the venue confirms"
+            map.attention = [zlo.mission.driving.approval("a-1"), long]
+        })
+        assert s.mission.herald.told.len() == 2
+        let (ok, long) = (s.mission.herald.told[0].clone(), s.mission.herald.told[1].clone())
+        assert ok.title == "ZLO Mobile needs your OK"
+        assert ok.body.contains("git push --force")
+        assert labels(ok).is_empty()
+        // An answer that would be cut is not offered.
+        assert labels(long).is_empty()
+    }
+}
+
+/// The report is ready, and ZLO in the back: one press on the notification opens it.
+fn finished_with(name: str) -> zlo.State needs { std.sys.Random } {
+    let s = away()
+    next(mut s, { mut map =>
+        zlo.mission.driving.done(mut map, "club-sponsors", .Some("The list has twelve names."))
+        let (f, p) = zlo.mission.driving.at(map, "club-sponsors")
+        map.profiles[f].projects[p].made = if name.is_empty() { [] } else { [zlo.scenes.data.file(name)] }
+        map.profiles[f].projects[p].changed = .Some(zlo.client.mission.CodeChange { files: 3, added: 24, removed: 7, mixed: false, undone: false })
+    })
+    s.page = .Notifications
+    s.acts.clear()
+    if s.mission.herald.told.len() == 1 { on(mut s, .Shown { n: s.mission.herald.told[0].n }) }
+    s
+}
+fn raised(s: zlo.State) -> bool { for a in s.acts { if a is .Raise { .. } { return true } }; false }
+
+test "a document opens from the notification of its result" {
+    provide { std.sys.Random.Fixed } {
+        let picture = finished_with("Sponsors.png")
+        assert raised(picture) && picture.page is .Mission && zlo.mission.pictures.looking(picture)
+        let table = finished_with("Sponsors.csv")
+        assert raised(table) && zlo.mission.reader.shown(table)
+        let code = finished_with("")
+        assert raised(code) && zlo.mission.reader.shown(code)
+        // Another app shows it: ZLO stays where it is.
+        let sheet = finished_with("Sponsors.xlsx")
+        assert !raised(sheet) && sheet.page is .Notifications && !zlo.mission.sheet.shown(sheet)
+    }
+}
+
+test "a result is told in its own words once they are written" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        // Its last run left a line behind. That one is not this run's.
+        next(mut s, { mut map =>
+            zlo.mission.driving.done(mut map, "club-sponsors", .Some("Eight drafts were ready."))
+            let (f, p) = zlo.mission.driving.at(map, "club-sponsors")
+            map.profiles[f].projects[p].state = .Known(.Open)
+        })
+        next(mut s, { mut map => zlo.mission.driving.done(mut map, "club-sponsors", .Some("Eight drafts were ready.")) })
+        assert s.mission.herald.told.is_empty()
+        next(mut s, { mut map => zlo.mission.driving.done(mut map, "club-sponsors", .Some("All **twelve** emails are drafted.")) })
+        assert s.mission.herald.told.len() == 1
+        assert s.mission.herald.told[0].title == "Tech Club finished Sponsor outreach"
+        assert s.mission.herald.told[0].body == "All twelve emails are drafted."
+        zlo.mission.driving.pass(mut s, 13_000)
+        assert s.mission.herald.told.len() == 1
+
+        // One whose line never comes is told all the same.
+        let quiet = away()
+        next(mut quiet, { mut map => zlo.mission.driving.done(mut map, "club-sponsors", .None) })
+        assert quiet.mission.herald.told.is_empty()
+        zlo.mission.driving.pass(mut quiet, 13_000)
+        assert quiet.mission.herald.told.len() == 1 && quiet.mission.herald.told[0].body == "Sponsor outreach"
+    }
+}
+
+test "pressing it goes to that thing in the garden" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        next(mut s, { mut map => map.attention = [undated()] })
+        s.page = .Notifications
+        on(mut s, .Pressed { n: s.mission.herald.told[0].n })
+        assert s.page is .Mission
+        assert s.mission.focus == .Some("club")
+        assert s.mission.walked == .Some(undated().source_ref)
+    }
+}
+
+test "many at once are one and open the walk" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        next(mut s, { mut map =>
+            map.attention = [undated(), zlo.mission.driving.approval("a-1")]
+            zlo.mission.driving.done(mut map, "club-sponsors", .Some("All twelve emails are drafted."))
+            zlo.mission.driving.done(mut map, "zlo-map", .Some("The map draws at 120 frames a second."))
+        })
+        assert s.mission.herald.told.len() == 1
+        assert s.mission.herald.told[0].title == "Two things wait on you, and two came in"
+        assert s.mission.herald.told[0].body == "Tech Club, ZLO Mobile and ZLO"
+        on(mut s, .Pressed { n: s.mission.herald.told[0].n })
+        assert zlo.mission.round.going(s)
+    }
+}
+
+test "nothing is said in front of the garden or when asked to be quiet" {
+    provide { std.sys.Random.Fixed } {
+        let front = away()
+        front.window.active = true
+        next(mut front, { mut map => map.attention = [undated()] })
+        assert front.mission.herald.told.is_empty()
+        let quiet = away()
+        quiet.prefs.mission_presence = zlo.client.Json { text: std.json.encode(zlo.client.mission.MissionPresenceMode.Quiet) }
+        next(mut quiet, { mut map => map.attention = [undated()] })
+        assert zlo.mission.presence(quiet) is .Quiet
+        assert quiet.mission.herald.told.is_empty()
+    }
+}
+
+fn leave(mut s: zlo.State) { s.window.active = true; zlo.on(mut s, .Window { w: 1280.0, h: 820.0, scale: 1.0, active: false }) }
+
+test "what came in as the person turned away is told" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        s.window.active = true
+        next(mut s, { mut map => map.attention = [undated()] })
+        assert s.mission.herald.told.is_empty()
+        leave(mut s)
+        assert s.mission.herald.told.len() == 1
+        leave(mut s)
+        assert s.mission.herald.told.len() == 1
+
+        // What they answered before they went is over.
+        let answered = away()
+        answered.window.active = true
+        next(mut answered, { mut map => map.attention = [undated()] })
+        let _ = answered.mission.store.drop_attention(undated().source_ref)
+        leave(mut answered)
+        assert answered.mission.herald.told.is_empty()
+    }
+}
+
+test "an answer that did not get through is said where the person is" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        zlo.mission.refused(mut s, "Your answer didn't get through. The computer is asleep.", .None)
+        assert s.mission.herald.told.len() == 1
+        assert s.mission.herald.told[0].title == "Your answer didn't get through."
+        assert s.mission.herald.told[0].body == "The computer is asleep."
+    }
+}
+
+test "nova answers by name and pressing it opens the talk" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        s.mission.store.map.nova_thread_id = .Some("nova")
+        assert !nova_answered(mut s, "zlo-map", false, "")
+        assert nova_answered(mut s, "nova", false, "Two profiles are **done**.\n\n| a | b |\n|---|---|")
+        assert s.mission.herald.told[0].title == "Nova answered"
+        assert s.mission.herald.told[0].body == "Two profiles are done."
+        on(mut s, .Pressed { n: s.mission.herald.told[0].n })
+        assert zlo.mission.talk.showing(s)
+    }
+}
