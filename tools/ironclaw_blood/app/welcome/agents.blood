@@ -1,0 +1,420 @@
+/// Setup's "Connect your agents": the coding-agent programs of the computer, each Ready, Checking,
+/// Removed, or with a button to install or sign in. An install runs in its row on the engine's own
+/// computer (`zlo.providers.install`), Antigravity signs in there too (`zlo.providers.agy`); any
+/// other sign-in opens a terminal of the person's with the command shown, which runs once they
+/// press Enter. An agent of another computer is set up there: its command is only shown.
+///
+/// Instead of a program ZLO's own agent can run on a provider (`offers.blood`).
+namespace zlo.welcome.agents
+
+/// The programs setup offers, by runtime id: the two most people have first. Muse Code has no
+/// public installer, so it is listed only once the computer has it.
+pub const DRIVERS: [str; 4] = ["codex", "claude-cli", "antigravity", "muse"]
+
+/// How often setup looks again while it waits for a sign-in, and for how long after its panel
+/// closed.
+const LOOK_MS: u64 = 2_000
+const WATCH_NS: u64 = 90_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Stand {
+    Checking
+    Removed
+    Install
+    /// Found only through an older runtime with no sign-in of its own: its own program is the way to
+    /// sign in.
+    NeedsCli
+    SignIn
+    /// Signed out, and the engine did not say which program it found (an older one): it may be the
+    /// runtime without a sign-in, so both are offered.
+    SignInOrInstall
+    Ready
+}
+
+/// Still waiting for the person to sign in.
+fn Stand.signed_out(x: Stand) -> bool { x is .SignIn | .SignInOrInstall | .Checking }
+
+pub enum Panel {
+    Opening
+    Ready
+    Failed { why: str }
+    /// The agent belongs to another computer: its command is to run there, not in a terminal here.
+    Remote { host: str }
+}
+
+/// The command a terminal was opened with, and how that went.
+pub struct Terminal { pub runtime: str, pub command: str, pub install: bool, pub panel: Panel }
+
+pub struct Part {
+    /// The agents and whether they are signed in; nothing while they are checked.
+    pub catalog: Option<Vec<zlo.client.orchestration.RouteProvider>> = .None
+    pub hidden: Vec<str> = []
+    pub trouble: str = ""
+    /// Goes up when the computer changes: an answer about the old one lands nowhere.
+    turn: u64 = 0
+    /// One request at a time: asked again while one is out, one more goes once it lands.
+    asking: bool = false
+    again: bool = false
+    pub terminal: Option<Terminal> = .None
+    /// The agents whose sign-in setup looks for, after their panels closed; one watch for them all.
+    pub watching: Vec<str> = []
+    /// When the watch gives up; 0 while none runs.
+    until_ns: u64 = 0
+    /// What came of an install, under the agents.
+    pub notice: str = ""
+    /// "Connect a provider instead" is open.
+    pub offers: bool = false
+    pub saving: bool = false
+    pub saved: str = ""
+    pub error: str = ""
+}
+
+pub enum Msg {
+    Landed { turn: u64, got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> }
+    Press { runtime: str, install: bool }
+    /// The command in a terminal, whatever could run here.
+    InTerminal { runtime: str, install: bool }
+    TerminalSaid { command: str, why: str }
+    CloseTerminal
+    Look
+    Offers(zlo.welcome.offers.Msg)
+}
+
+pub enum Job {
+    Ask { turn: u64 }
+    Terminal { command: str, user: str, home: str }
+    Offers(zlo.welcome.offers.Job)
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Agents(move m)) }
+
+fn known(runtime: str) -> zlo.providers.catalog.KnownCli { zlo.providers.catalog.known_cli(runtime) ?? zlo.providers.catalog.KnownCli { runtime: runtime.clone(), name: runtime.clone(), blurb: "", binary: "" } }
+
+/// Its short name here; Settings says "Codex CLI".
+pub fn name(runtime: str) -> str { if runtime == "codex" { "Codex" } else { zlo.providers.catalog.cli_name(runtime) } }
+
+/// How an agent stands, by its most ready account that is not removed from ZLO.
+pub fn stand(catalog: Option<Vec<zlo.client.orchestration.RouteProvider>>, hidden: [str], runtime: str) -> Stand {
+    let .Some(all) = catalog else { return .Checking }
+    let k = known(runtime)
+    let (found, shown, ready, old, unsure): (u64, u64, bool, u64, u64) = (0, 0, false, 0, 0)
+    for r in all {
+        if !r.runtime.starts_with(runtime) { continue }
+        found += 1
+        if hidden.contains(r.provider) { continue }
+        shown += 1
+        if r.authenticated { ready = true }
+        if r.needs_native_cli() { old += 1 }
+        if r.launch_unknown() || r.needs_native_cli() { unsure += 1 }
+    }
+    if found == 0 { .Install }
+    else if shown == 0 { .Removed }
+    else if ready { .Ready }
+    else if old == shown && !k.install.is_empty() { .NeedsCli }
+    else if k.legacy_runtime && !k.install.is_empty() && unsure == shown { .SignInOrInstall }
+    else { .SignIn }
+}
+
+/// The agents listed: those with an installer, and any other the computer already has.
+pub fn listed(catalog: Option<Vec<zlo.client.orchestration.RouteProvider>>) -> Vec<str> {
+    [d.clone() for d in DRIVERS if !known(d).install.is_empty() || (catalog is .Some(all) && all.any({ r => r.runtime.starts_with(d) }))]
+}
+
+/// Both lists are in and nothing can run a turn: no agent signed in, no provider active. A check that
+/// failed knows nothing.
+pub fn mute(s: zlo.State) -> bool {
+    let a = s.welcome.agents
+    if !a.trouble.is_empty() || a.catalog is .None { return false }
+    let .Some(llm) = s.providers.llm else { return false }
+    if llm.active is .Some(_) { return false }
+    for d in listed(a.catalog) { if stand(a.catalog, a.hidden, d) is .Ready { return false } }
+    true
+}
+
+/// Something here can run a turn, and that is known.
+pub fn thinks(s: zlo.State) -> bool { s.welcome.agents.catalog is .Some(_) && s.welcome.agents.trouble.is_empty() && s.providers.llm is .Some(_) && !mute(s) }
+
+/// The computer changed: its agents and providers are another set.
+pub fn reset(mut s: zlo.State) {
+    s.welcome.agents = Part { turn: s.welcome.agents.turn + 1, offers: s.welcome.agents.offers }
+    s.forget("setup-sign-in")
+    s.providers.llm = .None
+    s.providers.codex = .None
+    s.providers.key_editor = ""
+    s.providers.key_input.clear()
+}
+
+pub fn entered(mut s: zlo.State) {
+    ask(mut s)
+    if s.fixture { return }
+    // Whether an installer may run here is a matter of where the engine is.
+    if s.link.computer == zlo.peers.THIS { s.plugins.host = zlo.pages.engine_host.EngineHost { base: s.link.url.clone() } }
+    zlo.brands.ready(mut s)
+    zlo.providers.on(mut s, .Refresh)
+    // One installed while the step is open (another computer's terminal, the person's own) turns up.
+    zlo.providers.install.watch(mut s)
+}
+
+/// The step was left: coming back starts its watch afresh.
+pub fn left(mut s: zlo.State) { stop(mut s) }
+
+fn stop(mut s: zlo.State) {
+    s.welcome.agents.watching = []
+    s.welcome.agents.until_ns = 0
+    s.forget("setup-sign-in")
+}
+
+/// The window came back to the front, maybe from a sign-in in a terminal: looked for until it shows.
+pub fn refresh(mut s: zlo.State) {
+    let signing: Option<str> = if s.welcome.agents.terminal is .Some(t) && !t.install { .Some(t.runtime.clone()) } else { .None }
+    if signing is .Some(runtime) { watch(mut s, runtime) }
+    ask(mut s)
+}
+
+/// What could run a turn here: the agents and the providers.
+pub fn look(mut s: zlo.State) {
+    ask(mut s)
+    if !s.fixture { zlo.providers.on(mut s, .Refresh) }
+}
+
+/// An install found its agent.
+pub fn found(mut s: zlo.State, notice: str) {
+    s.welcome.agents.notice = notice.clone()
+    ask(mut s)
+    zlo.welcome.projects.stale(mut s)
+}
+
+/// A sign-in that ran in the app ended: looked for as after a panel closed.
+pub fn sign_in_finished(mut s: zlo.State, runtime: str) { watch(mut s, runtime); ask(mut s) }
+
+fn ask(mut s: zlo.State) {
+    if s.fixture { return }
+    if s.welcome.agents.asking { s.welcome.agents.again = true; return }
+    s.welcome.agents.asking = true
+    s.run("", .Welcome(.Agents(.Ask { turn: s.welcome.agents.turn })))
+}
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Landed { turn, got } => {
+            if s.welcome.agents.turn != turn { return }
+            s.welcome.agents.asking = false
+            landed(mut s, move got)
+            if s.welcome.agents.again { s.welcome.agents.again = false; ask(mut s) }
+        }
+        .Press { runtime, install } => press(mut s, runtime, install)
+        .InTerminal { runtime, install } => { zlo.providers.install.on(mut s, .Dismiss { runtime: runtime.clone() }); open(mut s, runtime, install) }
+        .TerminalSaid { command, why } => {
+            let mine = s.welcome.agents.terminal is .Some(t) && t.command == command
+            if mine { panel(mut s, if why.is_empty() { .Ready } else { .Failed { why } }) }
+        }
+        .CloseTerminal => close(mut s)
+        .Look => {
+            if !keeps_watching(s) { stop(mut s); return }
+            ask(mut s)
+            s.later("setup-sign-in", LOOK_MS, msg(.Look))
+        }
+        .Offers(m) => zlo.welcome.offers.on(mut s, move m)
+    }
+}
+
+fn panel(mut s: zlo.State, move to: Panel) {
+    if std.mem.replace(mut s.welcome.agents.terminal, .None) is .Some(t) { s.welcome.agents.terminal = .Some(Terminal { panel: move to, ..t }) }
+}
+
+/// An answer. A failed one keeps the agents seen last (an engine that blinks must not read as one
+/// without agents) and says that it could not check.
+fn landed(mut s: zlo.State, move got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure>) {
+    match move got {
+        .Ok(c) => {
+            s.welcome.agents.hidden = c.picker.hidden_providers.clone()
+            s.welcome.agents.catalog = .Some(c.providers.clone())
+            s.welcome.agents.trouble = ""
+            let done = if s.welcome.agents.terminal is .Some(t) { !t.install && stand(s.welcome.agents.catalog, s.welcome.agents.hidden, t.runtime) is .Ready } else { false }
+            // Signed in from the terminal: its panel has nothing left to say.
+            if done { s.welcome.agents.terminal = .None; s.welcome.agents.notice = "" }
+        }
+        .Err(f) => {
+            if s.welcome.agents.catalog is .None { s.welcome.agents.catalog = .Some([]) }
+            s.welcome.agents.trouble = f.message.clone()
+        }
+    }
+    let left: Vec<str> = [r.clone() for r in s.welcome.agents.watching if stand(s.welcome.agents.catalog, s.welcome.agents.hidden, r).signed_out()]
+    s.welcome.agents.watching = move left
+}
+
+/// Install runs the installer here where the engine is here, and Antigravity signs in here too;
+/// everything else opens the command in a terminal.
+fn press(mut s: zlo.State, runtime: str, install: bool) {
+    if !install && runtime == "antigravity" && zlo.providers.agy.available(s) { zlo.providers.agy.on(mut s, .Start) }
+    else if install && zlo.providers.install.can_here(s, known(runtime)) { zlo.providers.install.on(mut s, .Start { runtime: runtime.clone() }) }
+    else { open(mut s, runtime, install) }
+}
+
+/// Opens a terminal with the command shown; it runs once Enter is pressed.
+fn open(mut s: zlo.State, runtime: str, install: bool) {
+    let k = known(runtime)
+    let command = if install { k.install.clone() } else { k.login.clone() }
+    if command.is_empty() { return }
+    if !s.plugins.host.is_here() {
+        s.welcome.agents.terminal = .Some(Terminal { runtime: runtime.clone(), command, install, panel: .Remote { host: zlo.pages.engine_host.label(s) } })
+        return
+    }
+    s.welcome.agents.terminal = .Some(Terminal { runtime: runtime.clone(), command: command.clone(), install, panel: .Opening })
+    if !s.fixture { s.run("", .Welcome(.Agents(.Terminal { command, user: s.here.user.clone(), home: s.here.home.clone() }))) }
+}
+
+/// An install made there is looked for like one from the row: the engine looks again, and a restart,
+/// when it takes one, is the person's to press.
+fn close(mut s: zlo.State) {
+    let .Some(t) = std.mem.replace(mut s.welcome.agents.terminal, .None) else { return }
+    if t.install { zlo.providers.install.after_terminal(mut s, t.runtime) } else { watch(mut s, t.runtime) }
+    ask(mut s)
+}
+
+/// After a sign-in's panel closed: the agents are looked at again every two seconds until each one
+/// watched is settled, the step is left, or it took too long. A second one joins the watch.
+fn watch(mut s: zlo.State, runtime: str) {
+    if !s.welcome.agents.watching.contains(runtime) { s.welcome.agents.watching.push(runtime.clone()) }
+    let runs = s.welcome.agents.until_ns > 0
+    s.welcome.agents.until_ns = s.now_ns + WATCH_NS
+    if !runs { s.later("setup-sign-in", LOOK_MS, msg(.Look)) }
+}
+
+fn keeps_watching(s: zlo.State) -> bool { s.now_ns < s.welcome.agents.until_ns && !s.welcome.agents.watching.is_empty() && zlo.welcome.agents_open(s) }
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Ask { turn } => {
+            let .Some(c) = c else { return }
+            let got: Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.providers(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Landed { turn, got: move got }))
+        }
+        .Terminal { command, user, home } => { let why = zlo.providers.shell.in_terminal(command, user, home); let _ = zlo.crew.tell(msgs, wake, msg(.TerminalSaid { command, why })) }
+        .Offers(j) => { let .Some(c) = c else { return }; let _ = zlo.crew.tell(msgs, wake, msg(.Offers(zlo.welcome.offers.run(move j, c)))) }
+    }
+}
+
+// --- the step ---
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let a = s.welcome.agents
+    let on = zlo.welcome.parts.block(s)
+    zlo.welcome.parts.shell(s, mut v, "Connect your agents", "Sign in to the one you have. You can add more later.")
+    zlo.welcome.parts.section(s, mut v, "agents-computer", zlo.welcome.computer_label(s), 20.0) { mut v =>
+        let all = listed(a.catalog)
+        for i in 0..all.len() {
+            if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-$i") }
+            agent(s, mut v, all[i], on)
+        }
+    }
+    if a.terminal is .Some(t) { terminal(s, mut v, t, on) }
+    if s.providers.agy.current is .Some(_) {
+        zlo.welcome.parts.section(s, mut v, "agy-login", "", 8.0) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 12.0 } }) { mut v => zlo.providers.agy.draw(s, mut v, on) }
+        }
+    }
+    if zlo.providers.install.restarting(s) {
+        v.col("agents-restarting", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 10.0 } }) { mut v => zlo.pages.spinner_line(mut v, s.l, "t", "Restarting ZLO's backend so it finds the new agent…") }
+    } else if !a.trouble.is_empty() { zlo.welcome.parts.note(s, mut v, "agents-catalog-error", "Could not check the agents: ${a.trouble}") }
+    if !a.notice.is_empty() { zlo.welcome.parts.note(s, mut v, "agents-notice", a.notice) }
+    else if mute(s) { zlo.welcome.parts.note(s, mut v, "agents-none-ready", "Nothing can answer yet. Sign in to one agent, or connect a provider below.") }
+    zlo.welcome.offers.draw(s, mut v, w)
+}
+
+priv enum Trail { Ready, Waiting { words: str }, Tag { words: str, tone: zlo.pages.Tone }, Press { install: bool }, Both, Busy { words: str }, Restart, Again }
+
+fn headline(x: Stand) -> str {
+    match x {
+        .Ready => "Ready to code."
+        .Checking => "Checking…"
+        .Removed => "Removed from ZLO. Add it back in Settings → Providers."
+        .Install => "Not installed on this computer."
+        .NeedsCli => "Found an older runtime with no sign-in. Install the CLI to sign in."
+        .SignIn => "Installed. Sign in to use your plan."
+        .SignInOrInstall => "Installed. Sign in to use your plan; if it has no sign-in, install the CLI."
+    }
+}
+
+/// What an agent's row says, and what stands at its end: its install while one runs or failed.
+priv fn told(s: zlo.State, runtime: str) -> (str, Trail) {
+    if s.providers.installs.find(runtime) is .Some(i) {
+        let it = s.providers.installs.all[i]
+        return match it.phase {
+            .Running => (if it.tail.is_empty() { "Starting the installer…" } else { it.tail[it.tail.len() - 1].clone() }, .Busy { words: "Installing…" })
+            .Stopping => ("Stopping the installer…", .Waiting { words: "Stopping…" })
+            .Finding => ("Installed. Finding it…", .Waiting { words: "Finding it…" })
+            .NeedsRestart { why } => (why.clone(), .Restart)
+            .Failed { why } => (why.clone(), .Again)
+        }
+    }
+    let x = if zlo.providers.install.restarting(s) { .Checking } else { stand(s.welcome.agents.catalog, s.welcome.agents.hidden, runtime) }
+    let k = known(runtime)
+    (headline(x), match x {
+        .Ready => .Ready
+        .Checking => .Waiting { words: "Checking…" }
+        .Removed => .Tag { words: "Removed", tone: .Quiet }
+        .Install | .NeedsCli => if k.install.is_empty() { .Tag { words: "Not installed", tone: .Warning } } else { .Press { install: true } }
+        // Without a command for it, Settings → Providers says how.
+        .SignIn => if k.login.is_empty() { .Tag { words: "Not signed in", tone: .Warning } } else { .Press { install: false } }
+        .SignInOrInstall => .Both
+    })
+}
+
+priv fn agent(s: zlo.State, mut v: ui.View<zlo.Msg>, runtime: str, on: ui.Color) {
+    let (l, p) = (s.l, s.l.p)
+    let (words, trail) = told(s, runtime)
+    let held = s.welcome.agents.terminal is .Some(_) || s.providers.agy.current is .Some(_)
+    let look = { install: bool, label: str => zlo.welcome.parts.press(label, .Outline, on, held, zlo.kit.glyphs.SQUARE_TERMINAL) }
+    zlo.welcome.parts.row(s, mut v, "agent-$runtime", name(runtime), words, { mut v => zlo.brands.logo(s, mut v, "logo", [runtime.clone()], zlo.welcome.parts.LOGO, on) }, { mut v =>
+        v.row("trail", ui.Box { style: v.style(ui.Style { fade_enter: !l.reduced }), w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            match trail {
+                .Ready => {
+                    zlo.kit.icon(mut v, "check", zlo.kit.glyphs.CHECK, 14.0, p.success)
+                    zlo.kit.line(mut v, l, "t", "Ready", l.xs().tint(p.success))
+                }
+                .Waiting { words: w } => zlo.welcome.parts.busy(s, mut v, "t", w)
+                .Tag { words: w, tone } => zlo.pages.tag(mut v, l, "tag", w, tone, .Some(on))
+                .Press { install } => zlo.pages.button(mut v, l, "act", look(install, if install { "Install" } else { "Sign in" }), msg(.Press { runtime: runtime.clone(), install }))
+                .Both => {
+                    zlo.pages.button(mut v, l, "install", look(true, "Install CLI"), msg(.Press { runtime: runtime.clone(), install: true }))
+                    zlo.pages.button(mut v, l, "act", look(false, "Sign in"), msg(.Press { runtime: runtime.clone(), install: false }))
+                }
+                .Busy { words: w } => {
+                    zlo.welcome.parts.busy(s, mut v, "t", w)
+                    zlo.pages.button(mut v, l, "cancel", zlo.welcome.parts.press("Cancel", .Ghost, on), .Providers(.Install(.Cancel { runtime: runtime.clone() })))
+                }
+                .Restart => {
+                    let going = zlo.providers.install.restarting(s)
+                    zlo.pages.button(mut v, l, "restart", zlo.welcome.parts.press(if going { "Restarting…" } else { "Restart ZLO's backend" }, .Outline, on, going || !s.plugins.host.is_here()), .Providers(.Install(.Restart)))
+                }
+                .Again => {
+                    zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() })))
+                    zlo.pages.button(mut v, l, "terminal", zlo.welcome.parts.press("Open in Terminal", .Ghost, on, false, zlo.kit.glyphs.SQUARE_TERMINAL), msg(.InTerminal { runtime: runtime.clone(), install: true }))
+                }
+            }
+        }
+    })
+}
+
+priv fn terminal(s: zlo.State, mut v: ui.View<zlo.Msg>, t: Terminal, on: ui.Color) {
+    let l = s.l
+    let words = match t.panel {
+        .Opening => "Opening Terminal…"
+        .Ready => "Review the command in Terminal, then press Enter to run it. Close this when it is done."
+        .Failed { why } => why.clone()
+        .Remote { host } => if t.install { "Run this in a terminal on $host, then restart ZLO's backend there so it finds the agent. Close this when it is done." } else { "Run this in a terminal on $host. Close this when it is done." }
+    }
+    zlo.welcome.parts.section(s, mut v, "agent-terminal", "", 8.0) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("caption", ui.Box { w: .Fill, h: .Hug }) { mut v => if t.panel is .Opening { zlo.welcome.parts.busy(s, mut v, "t", words) } else { zlo.kit.para(mut v, l, "t", words, l.xs()) } }
+                v.row("acts", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    if t.panel is .Failed { .. } { zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Ghost, on, small: true), msg(.InTerminal { runtime: t.runtime.clone(), install: t.install })) }
+                    zlo.pages.button(mut v, l, "close", zlo.welcome.parts.press(if t.install { "Done" } else { "Close" }, .Ghost, on, small: true), msg(.CloseTerminal))
+                }
+            }
+            zlo.welcome.parts.command(s, mut v, "agent-command", t.command)
+        }
+    }
+}

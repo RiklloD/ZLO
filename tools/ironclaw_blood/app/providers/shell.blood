@@ -23,6 +23,7 @@ fn login_shell(user: str) -> str needs { std.sys.Fs } {
 priv const MARK: str = "__ZLO_LOGIN_PATH__"
 /// A slow profile must not hold anything up for longer.
 priv const PATH_NS: u64 = 3_000_000_000
+priv const LOOKUP_NS: u64 = 5_000_000_000
 
 /// What stands between the first two marks in a shell's output.
 fn marked(out: str) -> str {
@@ -35,12 +36,21 @@ fn marked(out: str) -> str {
 /// that. The folders installers put theirs in come last.
 pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
     let ask = "printf '%s%s%s' $MARK \"$${PATH}\" $MARK"
-    let cmd = std.sys.argv_command([login_shell(user), "-ilc", ask])
+    let cmd = zlo.system.command([login_shell(user), "-ilc", ask])
     std.sys.timeout(mut cmd, PATH_NS)
     // Without an answer of the shell the usual folders are left.
     let said: Option<str> = try { .Some(std.sys.Process.run_status(cmd)?.stdout) } catch { std.sys.IoError { .. } => .None }
     let all: Vec<str> = [marked(said ?? ""), "$home/.local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     std.text.join([p.clone() for p in all if !p.is_empty()], ":")
+}
+
+/// A login shell of `user` finds the program `binary` (where installers put theirs). One that takes
+/// too long to say counts as not found.
+pub fn has(binary: str, user: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.argv_command([login_shell(user), "-lc", "command -v ${quote(binary)}"])
+    std.sys.timeout(mut cmd, LOOKUP_NS)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    out.status is .Code { code: 0 }
 }
 
 pub fn find_on(name: str, path: str) -> Option<str> needs { std.sys.Fs } {

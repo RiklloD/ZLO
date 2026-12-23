@@ -1,0 +1,53 @@
+/// The steps over setup: where the person is, what is done (and can be gone back to), and one
+/// highlight that glides to the current step.
+namespace zlo.welcome.stepper
+
+priv const PAD: f32 = 4.0
+priv const HIGH: f32 = 34.0
+
+/// Draws them, `w` wide.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let p = s.l.p
+    let on = zlo.kit.tint(zlo.welcome.parts.ground(s), if p.light { zlo.kit.BLACK } else { zlo.kit.WHITE }, if p.light { 0.035 } else { 0.04 })
+    let here = s.welcome.step.index()
+    let busy = s.welcome.projects.importing
+    let n = zlo.welcome.STEPS.len().to_f32()
+    let slot = (w - 2.0 * PAD - (n - 1.0) * PAD) / n
+    v.stack("onboarding-steps", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: HIGH + 2.0 * PAD } }) { mut v =>
+        v.rect("ground", ui.Box { style: v.style(ui.Style { bg: .Some(on), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle }), w: .Fill, h: .Fill })
+        let at = if s.l.reduced { here.to_f32() } else { v.spring("pill", here.to_f32(), s.l.pill()) }
+        v.row("track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAD + at * (slot + PAD), top: PAD } }) { mut v =>
+            v.rect("onboarding-step-pill", ui.Box { style: v.style(ui.Style {
+                bg: .Some(if p.light { p.raised } else { zlo.kit.tint(on, zlo.kit.WHITE, 0.12) }), radius: zlo.kit.ROW_RADIUS, corners: .Squircle
+                shadow_blur: if p.light { 2.0 } else { 0.0 }, shadow_dy: if p.light { 1.0 } else { 0.0 }, shadow_alpha: if p.light { 0.05 } else { 0.0 }
+            }), w: .Fixed { pt: slot }, h: .Fixed { pt: HIGH } })
+        }
+        v.decorative()
+        v.row("items", ui.Box { w: .Fill, h: .Fill, gap: PAD, pad: ui.Insets.all(PAD) }) { mut v =>
+            for i in 0..zlo.welcome.STEPS.len() {
+                let (step, name) = zlo.welcome.STEPS[i]
+                item(s, mut v, step, name, i, here, slot, busy, on)
+            }
+        }
+    }
+    v.describe(0, "Setup progress")
+}
+
+priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, step: zlo.welcome.Step, name: str, i: u64, here: u64, slot: f32, busy: bool, on: ui.Color) {
+    let p = s.l.p
+    let (is_here, done) = (i == here, i < here)
+    let said = "$name, step ${i + 1}"
+    v.stack("onboarding-step-$i", ui.Box { w: .Fixed { pt: slot }, h: .Fixed { pt: HIGH } }) { mut v =>
+        if done && !busy { zlo.welcome.parts.hit(s, mut v, said, 8.0, on, .Welcome(.Go { step })) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let full = if s.l.reduced { if is_here { 1.0 } else { 0.0 } } else { v.spring("badge", if is_here { 1.0 } else { 0.0 }, s.l.slide()) }
+            let rim = zlo.kit.mix(p.border_strong.on(on), p.text, full)
+            v.row("badge", ui.Box { style: v.style(ui.Style { bg: .Some(p.text.with_alpha(full)), corners: .Circle, border_w: 1.0, border: .Some(rim) }), w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                if done { zlo.kit.icon(mut v, "check", zlo.kit.glyphs.CHECK, 12.0, p.text) }
+                else { zlo.kit.line(mut v, s.l, "number", "${i + 1}", s.l.xs().medium().tint(if is_here { p.bg } else { p.muted })) }
+            }
+            zlo.kit.line_fill(mut v, s.l, "name", name, s.l.sm().medium().tint(if is_here { p.text } else { p.muted }))
+        }
+        if done && !busy { v.decorative() } else { v.describe(if is_here { ui.SELECTED } else { 0 }, said) }
+    }
+}

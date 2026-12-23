@@ -111,7 +111,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Looked { heard: back } => if back { heard(mut s) } else { unanswered(mut s) }
         .UnreadDue => { refresh_unread(mut s); poll_unread(mut s) }
         .Unread { got } => unread_landed(mut s, move got)
-        .ImportDue => { s.run("", .Link(.Import { launch: false })); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
+        .ImportDue => { import(mut s, false); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
         .Triage => triage(mut s)
         .TriageFailed { command } => note(mut s, "${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\n$command")
         .Logs => open_logs(mut s)
@@ -144,14 +144,21 @@ priv fn connected(mut s: zlo.State, move o: Opened) {
     zlo.status.refresh(mut s)
     zlo.general.connected(mut s)
     zlo.chat.back_in_touch(mut s)
+    zlo.welcome.decide(mut s)
     if !s.link.imported {
         s.link.imported = true
-        s.run("", .Link(.Import { launch: true }))
+        import(mut s, true)
         s.later("import", IMPORT_MS, .Link(.ImportDue))
     }
     // What is on screen reads for itself; at the launch that is Mission Control.
     let page = s.page
     zlo.pages.opened(mut s, page)
+}
+
+/// Sessions of the agents' own programs come in as threads, when that is due (the engine decides).
+/// While setup is open none do: its last step says which.
+pub fn import(mut s: zlo.State, launch: bool) {
+    if !zlo.welcome.holds_import(s) { s.run("", .Link(.Import { launch })) }
 }
 
 /// Still starting: how soon to knock again, or nothing once the grace is over.

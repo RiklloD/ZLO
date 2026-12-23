@@ -1,0 +1,128 @@
+/// What setup's steps are built from: a step's title and line, a group of rows, one row, a round
+/// check, and a command to copy. They lie on the garden's pane.
+namespace zlo.welcome.parts
+
+/// A leading mark is this wide.
+pub const MARK: f32 = 16.0
+pub const LOGO: f32 = 20.0
+
+/// The pane under it all, and the block rows lie on.
+pub fn ground(s: zlo.State) -> ui.Color { zlo.mission.pane.paper(s) }
+pub fn block(s: zlo.State) -> ui.Color { s.l.p.wash(ground(s), 0.045, 0.045) }
+
+/// Words of a step that wrap: 12 points, muted.
+pub fn small(s: zlo.State) -> zlo.kit.Type { s.l.xs() }
+
+/// A step's title, and what it is about.
+pub fn shell(s: zlo.State, mut v: ui.View<zlo.Msg>, title: str, about: str) {
+    let p = s.l.p
+    zlo.kit.line_fill(mut v, s.l, "step-title", title, zlo.kit.Type { pt: 22.0, face: zlo.kit.SANS_SEMIBOLD, ink: p.text })
+    zlo.kit.gap_h(mut v, "under-title", 6.0)
+    zlo.kit.para(mut v, s.l, "about", about, s.l.sm().tint(p.muted))
+}
+
+/// A group of rows on one block, `top` under what is above it.
+@inline
+pub fn section(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, top: f32, rows: |mut ui.View<zlo.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top } }) { mut v =>
+        if !title.is_empty() {
+            zlo.kit.line_fill(mut v, s.l, "title", title, s.l.sm().medium())
+            zlo.kit.gap_h(mut v, "under", 8.0)
+        }
+        v.col("rows", ui.Box { style: v.style(ui.Style { bg: .Some(block(s)), radius: 12.0, clip_children: true }), w: .Fill, h: .Hug }) { mut v => rows(mut v) }
+    }
+}
+
+/// Between two rows.
+pub fn rule(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        zlo.kit.hairline(mut v, "r", zlo.kit.tint(block(s), s.l.p.line_ink(), s.l.p.border.alpha * 0.6))
+    }
+}
+
+/// One row: a mark, a title over a line, and at the right how it stands or what to do. With `press`
+/// the whole row takes it, and `does` is what a screen reader calls it.
+@inline
+pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, title: str, words: str, lead: |mut ui.View<zlo.Msg>| -> (), trail: |mut ui.View<zlo.Msg>| -> (), press: Option<zlo.Msg> = .None, does: str = "", bad: str = "") {
+    v.stack(key, ui.Box { w: .Fill, h: .Hug, min_h: 56.0 }) { mut v =>
+        if press is .Some(m) { hit(s, mut v, does, 0.0, block(s), m.clone()) }
+        v.row("face", ui.Box { w: .Fill, h: .Hug, min_h: 56.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            lead(mut v)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "title", title, s.l.sm().medium())
+                if !words.is_empty() { zlo.kit.para(mut v, s.l, "line", words, small(s)) }
+                if !bad.is_empty() { zlo.kit.para(mut v, s.l, "bad", bad, small(s).tint(s.l.p.danger)) }
+            }
+            trail(mut v)
+        }
+    }
+}
+
+/// What makes a whole row pressable, under its words.
+pub fn hit(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, radius: f32, on: ui.Color, move send: zlo.Msg) {
+    let p = s.l.p
+    v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius
+        font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+    }), move send)
+}
+
+/// A mark before a row's words.
+pub fn mark(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: str) { zlo.kit.icon(mut v, "mark", sign, MARK, s.l.p.muted) }
+
+/// How a check stands; `Some` of its folders are picked.
+@derive(Copy, Eq, Show) pub enum Mark { Off, On, Some }
+
+/// A round check, 16 points, on `on`. One that is `held` takes no press.
+pub fn check(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, how: Mark, on: ui.Color, held: bool, move send: zlo.Msg) {
+    let p = s.l.p
+    let full = !(how is .Off)
+    let rest = if full { p.wash(on, 0.045, 0.06) } else { ui.Color.clear() }
+    let plate = ui.Style { bg: .Some(rest), corners: .Circle, border_w: 1.0, border: .Some(p.border_strong.on(on)), opacity: if held { 0.5 } else { 1.0 } }
+    v.stack(key, ui.Box.fixed(16.0, 16.0)) { mut v =>
+        if held {
+            let _ = move send
+            v.rect("hit", ui.Box { style: v.style(plate), w: .Fill, h: .Fill })
+            v.describe(if full { ui.CHECKED | ui.DISABLED } else { ui.DISABLED }, label)
+        } else {
+            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { hover_bg: .Some(if full { rest } else { p.hover.on(on) }), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit"), ..plate }), move send)
+            v.describe(if full { ui.CHECKED } else { 0 }, "")
+        }
+        if full {
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "c", if how is .On { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.MINUS }, 10.0, p.text) }
+            v.decorative()
+        }
+    }
+}
+
+/// `$ command`, with a button that copies it.
+pub fn command(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) {
+    let p = s.l.p
+    let mono = zlo.kit.Type { pt: zlo.kit.XS, face: zlo.kit.MONO, ink: p.text }
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), radius: 8.0, corners: .Squircle, border_w: 1.0, border: .Some(p.border.on(p.bg)) }), w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 12.0, top: 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            zlo.kit.line(mut v, s.l, "sign", "$$", mono.tint(p.muted))
+            zlo.kit.line_fill(mut v, s.l, "t", words, mono)
+        }
+        let done = s.welcome.copied == key
+        zlo.pages.icon_button(mut v, s.l, "copy", if done { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, if done { "Copied" } else { "Copy command" }, .Welcome(.Copy { key: key.clone(), text: words.clone() }), under: .Some(p.bg))
+    }
+}
+
+/// A button of a row or of the foot.
+pub fn press(label: str, look: zlo.pages.Btn, on: ui.Color, disabled: bool = false, icon: str = "", small: bool = false) -> zlo.pages.Press {
+    zlo.pages.Press { label: label.clone(), look, small, icon: icon.clone(), disabled, on: .Some(on) }
+}
+
+/// A line under the rows.
+pub fn note(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, top: f32 = 10.0, ink: Option<ui.Color> = .None) {
+    v.col(key, ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Fill, h: .Hug, pad: ui.Insets { top } }) { mut v => zlo.kit.para(mut v, s.l, "t", words, small(s).tint(ink ?? s.l.p.muted)) }
+}
+
+/// Words that say something goes on, as wide as themselves.
+pub fn busy(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, s.l, "t", words, small(s))
+        zlo.kit.pulse_dots(mut v, "dots", s.l.p.muted)
+    }
+}

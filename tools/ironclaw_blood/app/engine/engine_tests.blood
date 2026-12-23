@@ -115,7 +115,7 @@ test "the launch reads the two files, and a broken one never means this computer
 // --- the state machine ---
 
 fn app() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.testing.state()
+    let s = zlo.testing.live()
     s.engine.allowed = true
     s.engine.bell = .Some(zlo.host.Wake.none())
     s.engine.facts.engine = .Some(zlo.finding.Engine { path: "/opt/zlo/zlo-backend", ours: true })
