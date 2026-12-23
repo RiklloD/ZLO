@@ -89,7 +89,7 @@ fn moved_away(s: zlo.State, thread: str) -> Option<str> {
 }
 
 /// The channel this app's messages go through.
-priv fn channel(s: zlo.State) -> Option<str> { if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None } }
+fn channel(s: zlo.State) -> Option<str> { if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None } }
 
 /// Why `thread` cannot send now, checked before anything leaves the composer. Empty words are a
 /// silent no: the moment after Stop.

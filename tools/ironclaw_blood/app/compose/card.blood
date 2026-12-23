@@ -26,7 +26,7 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let b = s.compose.boxes[i]
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
-    v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: EDGE } }) { mut v =>
+    v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: if b.context.telemetry.is_some() { EDGE - 6.0 } else { EDGE } } }) { mut v =>
         let talk = zlo.chat.find(s, thread)
         let wrong = if b.error.is_empty() && talk is .Some(n) { s.chat.talks[n].error.clone() } else { b.error.clone() }
         if !wrong.is_empty() { zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
@@ -35,6 +35,7 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
         if talk is .Some(n) { zlo.chat.delegates.strip(s, mut v, n, read, s.l.p.bg) }
         zlo.kit.gap_h(mut v, "over", 8.0)
         card(s, mut v, b, read)
+        zlo.compose.context.meter(s, mut v, b)
     }
 }
 
