@@ -1,0 +1,55 @@
+#!/usr/bin/python3 -I
+"""dev/scripted-model PORT: a model that does as it is told, for engines started by dev/mac-backend (which starts it).
+
+It speaks the chat completions of OpenAI on 127.0.0.1, streamed or whole. The last thing the person wrote is its script,
+steps with " ;; " between them: `do: TOOL {"json": "arguments"}` calls a tool, `slow WORDS` says them over some seconds,
+`say WORDS` says them (`\\n` breaks a line). After a tool's answer it goes on with the next step. Anything else it repeats.
+"""
+import json, re, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def plan(messages, tools):
+    said, answers = "", 0
+    for m in messages:
+        body = m.get("content") or ""
+        if isinstance(body, list): body = " ".join(p.get("text") or "" for p in body)
+        if m.get("role") == "user" and (found := re.search(r"(do:|say |slow )[^\n<]*", body)): said, answers = found[0], 0
+        elif m.get("role") == "user": said, answers = body.strip().split("\n")[-1][:200], 0
+        elif m.get("role") == "tool": answers += 1
+    steps = [s.strip() for s in said.split(" ;; ")]
+    step = steps[min(answers, len(steps) - 1)]
+    if (call := re.match(r"do: *(\S+) *(\{.*\})", step)) and tools:
+        name = next((t["function"]["name"] for t in tools if t["function"]["name"].replace("__", ".").split(".")[-1] == call[1] or t["function"]["name"] == call[1]), call[1])
+        return None, {"id": f"call_{answers}", "type": "function", "function": {"name": name, "arguments": call[2]}}, 0
+    slow = step.startswith("slow ")
+    return re.sub(r"^(say|slow) ", "", step).replace("\\n", "\n") or "Done.", None, 0.12 if slow else 0.0
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+
+    def answer(self, body, kind="application/json"):
+        data = body.encode(); self.send_response(200); self.send_header("content-type", kind); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+    def do_GET(self): self.answer(json.dumps({"object": "list", "data": [{"id": "scripted", "object": "model"}]}))
+
+    def do_POST(self):
+        ask = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        words, call, pause = plan(ask.get("messages", []), ask.get("tools"))
+        end = "tool_calls" if call else "stop"
+        head = {"id": "scripted", "created": 0, "model": "scripted"}
+        if not ask.get("stream"):
+            message = {"role": "assistant", "content": words, **({"tool_calls": [call]} if call else {})}
+            return self.answer(json.dumps({**head, "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": end}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}))
+        self.send_response(200); self.send_header("content-type", "text/event-stream"); self.send_header("connection", "close"); self.end_headers(); self.close_connection = True
+        def send(delta, why=None): self.wfile.write(("data: " + json.dumps({**head, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": why}]}) + "\n\n").encode()); self.wfile.flush()
+        try:
+            if call: send({"role": "assistant", "tool_calls": [{"index": 0, **call}]})
+            else:
+                for piece in re.findall(r"\s*\S+\s*", words) or [words]: send({"role": "assistant", "content": piece}); time.sleep(pause)
+            send({}, end); self.wfile.write(b"data: [DONE]\n\n")
+        except OSError: pass  # the engine stopped listening: the person pressed Stop
+
+
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Model).serve_forever()

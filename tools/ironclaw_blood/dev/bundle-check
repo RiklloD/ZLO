@@ -1,0 +1,146 @@
+#!/usr/bin/python3 -I
+"""dev/bundle-check [APP]: the finished bundle and the script that installs it, on macOS, with nothing on the screen
+(`dev/throwaway.py`). What is in the bundle and who it says it is; that it draws from its own files wherever it lies;
+"Open at login"; and `install_app.sh` between folders made for it: over an older app, over one that runs, over one that
+will not quit, and everything it refuses. The person's own ZLO is only looked at: it runs on, untouched. A minute.
+"""
+import filecmp, plistlib, subprocess, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from throwaway import *
+
+ENV["ZLO_QUIT_SIGNAL_ONLY"] = "1"  # no Apple event: it would go through the person's session
+RES = APP / "Contents/Resources"
+# A program that runs until it is told to end, or, called with a word, past that.
+RUNS = """#include <signal.h>
+#include <unistd.h>
+int main(int n, char **v) { (void)v; if (n > 1) signal(SIGTERM, SIG_IGN); for (;;) pause(); }
+"""
+
+
+def got(*args, cwd="/"):
+    p = subprocess.run([str(a) for a in args], capture_output=True, text=True, env=ENV, cwd=cwd, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout + p.stderr
+
+
+def contents():
+    info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
+    version = re.search(r'^ *version: "(.*)"$', (HERE / "app/package.blood").read_text(), re.M)[1]
+    oldest = re.search(r"minos (\S+)", got("/usr/bin/otool", "-l", EXE)[1])[1]
+    say(info["CFBundleIdentifier"] == "com.numoh.desktop" and info["CFBundleName"] == info["CFBundleDisplayName"] == "ZLO" and info["CFBundleExecutable"] == "zlo", "it is ZLO, com.numoh.desktop")
+    say(info["CFBundleShortVersionString"] == version and info["LSMinimumSystemVersion"] == oldest, f"version {version}, for macOS {oldest} and newer, as its program says")
+    asks = {k for k in info if k.endswith("UsageDescription")}
+    say(len(asks) == 10 and all(info[k].startswith("ZLO") for k in asks), f"it has its words for each of {len(asks)} permissions")
+    code, _ = got("/usr/bin/codesign", "--verify", "--deep", "--strict", APP)
+    who = {f.name: re.search(r"^Identifier=(.*)$", got("/usr/bin/codesign", "-dv", f)[1], re.M)[1] for f in (EXE, ENGINE)}
+    say(code == 0 and who == {"zlo": "com.numoh.desktop", "zlo-backend": "com.numoh.backend"}, "its seal is whole; window and engine have the names macOS keeps permissions and Keychain items under")
+    got("/usr/bin/iconutil", "-c", "iconset", RES / f"{info['CFBundleIconFile']}.icns", "-o", ROOT / "icon.iconset")
+    sizes = {f.name: int(re.search(r"pixelWidth: (\d+)", got("/usr/bin/sips", "-g", "pixelWidth", f)[1])[1]) for f in (ROOT / "icon.iconset").glob("*.png")}
+    far = got(pictures(), HERE / "assets/icon.png", ROOT / "icon.iconset/icon_512x512@2x.png", ROOT / "icons.png")[1].strip()
+    say(len(sizes) == 10 and max(sizes.values()) == 1024 and float(far) < 0.01, f"its icon is ZLO's, in ten sizes ({far} from the drawing)")
+    say(filecmp.cmp(RES / "assets/icon.png", HERE / "assets/icon.png", False) and not filecmp.dircmp(RES / "assets", HERE / "assets").left_only and (RES / "LICENSE-blood").is_file(), "its assets and licences lie in it")
+
+
+def pictures():
+    tool = HERE / "build/pictures"
+    if not tool.exists() or tool.stat().st_mtime < (HERE / "dev/pictures.m").stat().st_mtime:
+        subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-O2", str(HERE / "dev/pictures.m"), *"-framework Foundation -framework CoreGraphics -framework ImageIO -o".split(), str(tool)], check=True)
+    return tool
+
+
+def elsewhere():
+    """Copied to another folder with a space in its name, away from the checkout: the same picture as the build's."""
+    there = ROOT / "Other place/ZLO.app"; there.parent.mkdir()
+    subprocess.run(["/bin/cp", "-cR", str(APP), str(there)], check=True)
+    for exe, name, env in ((HERE / "build/zlo", "build", {"ZLO_ASSETS": str(HERE / "assets")}), (there / "Contents/MacOS/zlo", "bundle", {})):
+        subprocess.run([str(HERE / "dev/apart"), str(exe), "--scene", "mission-now", "--snap", str(ROOT / f"{name}.png"), "--size", "1440x900"], env={**ENV, **env}, cwd="/", capture_output=True, timeout=60)
+    far = got(pictures(), ROOT / "build.png", ROOT / "bundle.png", ROOT / "both.png")[1].strip()
+    say(far.replace(".", "").isdigit() and float(far) < 0.001, f"it finds its letters, icons and shaders in itself, wherever it lies ({far} from the build's picture)")
+    shutil.rmtree(there.parent)
+
+
+def by_itself():
+    """A build outside a bundle opens nobody's data unasked, and a slip in an option is said."""
+    env = {k: v for k, v in ENV.items() if k != "ZLO_HOME"}
+    lone = subprocess.run([str(HERE / "dev/apart"), str(HERE / "build/zlo")], env=env, capture_output=True, text=True, timeout=30)
+    slip = subprocess.run([str(HERE / "dev/apart"), str(EXE), "--snapp"], env=ENV, capture_output=True, text=True, timeout=30)
+    say(lone.returncode == 2 and "not an installed one" in lone.stderr, "the build outside a bundle refuses to start without ZLO_HOME or --mine")
+    say(slip.returncode == 2 and "no option called --snapp" in slip.stderr, "an unknown option is named, and nothing opens")
+
+
+def login():
+    item = PERSON / "Library/LaunchAgents/com.numoh.desktop.plist"
+    # The switch is where dev/bundle-check last saw it: the picture tells when the page has moved.
+    app = launch("sleep:4", "click:1210,223", "sleep:1.5", f"shot:{ROOT}/login-on.png", "sleep:3", "click:1210,223", "sleep:1.5", f"shot:{ROOT}/login-off.png", "sleep:60", page="settings")
+    on = until(lambda: item.is_file() and (ROOT / "login-on.png").exists() and plistlib.loads(item.read_bytes()), 30)
+    say(bool(on) and on == {"Label": "com.numoh.desktop", "ProgramArguments": ["/usr/bin/open", "-a", str(APP)], "RunAtLoad": True}, "\"Open at login\" writes the login item ZLO always had, for this app")
+    say(bool(until(lambda: (ROOT / "login-off.png").exists(), 20)) and not item.exists(), "switched off, it is gone")
+    app.send_signal(signal.SIGTERM); ends(app, 12)
+
+
+def installer():
+    subprocess.run(["/usr/bin/clang", "-O1", "-x", "c", "-", "-o", str(ROOT / "runs")], input=RUNS, text=True, check=True)
+    (ROOT / "bin/open").write_text(f'#!/bin/sh\necho "open $*" >> "{ROOT}/asked"\n')
+
+    def made(path, words, whole=True):
+        """An app of nobody: its window only runs."""
+        (path / "Contents/MacOS").mkdir(parents=True)
+        if whole: shutil.copy2(ROOT / "runs", path / "Contents/MacOS/zlo")
+        (path / "Contents/words").write_text(words)
+        return path
+
+    words = lambda app: (app / "Contents/words").read_text() if (app / "Contents/words").is_file() else None
+    left = lambda app: [f.name for f in app.parent.iterdir() if f.name != app.name]
+    script = [ "/bin/sh", HERE / "install_app.sh" ]
+    install = lambda src, dest: got(*script, src, dest)
+    new = made(ROOT / "new/ZLO.app", "new")
+
+    # One that will not quit takes the script half a minute: it is asked first and looked at last.
+    stubborn = made(ROOT / "stubborn/ZLO.app", "old")
+    deaf = subprocess.Popen([str(stubborn / "Contents/MacOS/zlo"), "deaf"]); started.append(deaf.pid)
+    waits = subprocess.Popen([str(x) for x in (*script, new, stubborn)], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    # This very build over an older app, neither of them running.
+    dest = made(ROOT / "A [b] c/ZLO.app", "old")
+    code, said = install(APP, dest)
+    same = got("/usr/bin/diff", "-r", APP, dest)
+    say(code == 0 and said.strip() == f"Installed {dest}" and same == (0, "") and not left(dest) and got("/usr/bin/codesign", "--verify", "--deep", "--strict", dest)[0] == 0, "over an older ZLO.app: the new one stands there whole, nothing of the old one is left beside it")
+    say("open " not in asked(), "one that did not run is not opened")
+    fresh = ROOT / "nobody/yet/ZLO.app"
+    say(install(new, fresh)[0] == 0 and words(fresh) == "new" and not left(fresh), "where there was none, folder and all")
+
+    # One that runs, beside another copy of ZLO that must not notice.
+    dest = made(ROOT / "runs-here/ZLO.app", "old"); other = made(ROOT / "other/ZLO.app", "other")
+    mine, theirs = (subprocess.Popen([str(a / "Contents/MacOS/zlo")]) for a in (dest, other)); started.extend((mine.pid, theirs.pid))
+    # Nobody else waits for it: a finished child would look alive to the script.
+    import threading; threading.Thread(target=mine.wait, daemon=True).start()
+    code, _ = install(new, dest)
+    say(code == 0 and words(dest) == "new" and mine.poll() is not None and f"open {dest}" in asked().splitlines(), "one that runs is quit, replaced and opened again")
+    say(theirs.poll() is None and words(other) == "other", "another copy of ZLO runs on")
+    theirs.kill()
+
+    # What it refuses; the installed app stays as it was each time.
+    dest = made(ROOT / "keeps/ZLO.app", "old"); hollow = made(ROOT / "hollow/ZLO.app", "hollow", whole=False)
+    kept = lambda: words(dest) == "old" and not left(dest)
+    say(got(*script)[0] == 2 and got(*script, new)[0] == 2, "without both paths it says how it is used")
+    say(install(new, "ZLO.app")[0] == 2 and install(new, ROOT / "keeps/ZLO")[0] == 2 and not (ROOT / "keeps/ZLO").exists(), "a destination that is no absolute path to a .app is refused")
+    say(install(ROOT / "given", dest)[0] == 2 and kept(), "what is no built app is refused")
+    code, said = install(hollow, dest)
+    say(code == 1 and "incomplete" in said and kept(), "a build without its window is refused, and the old app stays")
+    # A run that was killed between its two renames.
+    dest.rename(dest.parent / ".ZLO.app.old")
+    say(install(hollow, dest)[0] == 1 and kept(), "an app an interrupted run left aside is put back first")
+
+    out, _ = waits.communicate(timeout=60)
+    say(waits.returncode == 1 and "did not quit" in out and words(stubborn) == "old" and not left(stubborn) and deaf.poll() is None, "one that will not quit is left as it is, and the script says so")
+    deaf.kill()
+
+
+def check():
+    theirs = [int(x.split(None, 1)[0]) for x in out("/bin/ps", "-axo", "pid=,command=").splitlines() if re.search(r"/ZLO\.app/Contents/MacOS/zlo", x) and str(ROOT) not in x and str(APP) not in x]
+    contents(); elsewhere(); by_itself(); login(); installer()
+    say(all(proc(p) for p in theirs), f"the ZLO of the person runs on ({len(theirs)} processes)")
+
+
+run(check)

@@ -174,7 +174,8 @@ On macOS both work without a window: `dev/snap` compares at two pixels a point w
 `~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
 `dev/mac-backend start N`, inside `dev/apart`: a macOS sandbox in which no wrong click opens an app, asks a question,
 hears the microphone, reaches Tailscale or touches the person's own ZLO. Try new things in it. `dev/engine-check` proves
-the engine's keeper with the bundle, `dev/host-check` the window code, `dev/window-check` opens the real window, and only
+the engine's keeper with the bundle, `dev/host-check` the window code, `dev/bundle-check` the
+finished bundle and its installer, `dev/takeover-check` that tokens and folders outlive an update, `dev/window-check` opens the real window, and only
 when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
@@ -368,7 +369,7 @@ Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
 your own, and `refback stop 3` when done; 2 to 13 are taken), or with
-`../ironclaw_rune/dev/second-backend.sh` anywhere:
+`../../archive/ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh
 ZLO_HOME=~/.cache/zlo-ref/home0 ./build/zlo-probe 'do: shell {"command":"echo hi"} ;; say done'

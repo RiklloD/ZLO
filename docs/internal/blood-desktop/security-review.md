@@ -23,8 +23,8 @@ type system is no argument here, only the behaviour that was tested is.
 
 - Bearer tokens are a type without a way to print it. Keys typed into fields go to the gateway and are cleared.
 - Tokens of other computers: a file readable only by the person (mode 0600) on Linux, as the Rune app keeps
-  them; items of the login Keychain under this app's own name, "ZLO Blood", on macOS. It never reads the Rune
-  app's.
+  them; items of the login Keychain under the name "ZLO" on macOS, where macOS gives them to apps with ZLO's bundle id
+  and signature only: the Rune app's are read without a question, a stranger is refused (`dev/takeover-check`).
 - The gateway's `config.toml` and `webui-token` are only read. `webui-token` above 4 KiB is refused.
 
 ## Untrusted text

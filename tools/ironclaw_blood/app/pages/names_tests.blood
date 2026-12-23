@@ -1,0 +1,36 @@
+/// What a screen reader is told: every control it can reach has a name.
+namespace zlo.pages.names
+
+const SCREENS: [str; 30] = [
+    "mission-now", "mission-sheet-decision", "mission-talk", "mission-drawer", "mission-keys", "mission-look", "mission-ledger-all", "mission-desk-agents", "mission-desk-computers", "mission-desk-browser-page"
+    "chat", "chat-long", "chat-question", "chat-gate", "chat-secret-fields", "chat-steering", "settings", "settings-search", "settings-threads", "appearance"
+    "voice-settings", "permissions", "computers", "usage", "providers", "profiles", "skills", "automations", "command-menu", "onboarding-agents"
+]
+
+/// The controls of the screen on show without a name, by the path they are drawn at.
+fn nameless(w: ui.Scene<zlo.Msg>) -> (u64, Vec<str>) {
+    let (nodes, removed, bytes): (Vec<ui.engine.A11yNode>, Vec<u64>, Vec<u8>) = ([], [], [])
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let (all, out): (u64, Vec<str>) = (0, [])
+    for n in nodes {
+        if n.role != ui.engine.Role.Button.raw() && n.role != ui.engine.Role.TextField.raw() && n.role != ui.engine.Role.Switch.raw() { continue }
+        all += 1
+        if n.label_len == 0 { out.push("role ${n.role} at ${n.x},${n.y} ${n.w}x${n.h}") }
+    }
+    (all, out)
+}
+
+test "every control has a name" {
+    provide { std.sys.Random.Fixed } {
+        let bad: Vec<str> = []
+        for name in SCREENS {
+            let s = zlo.testing.state()
+            assert zlo.scenes.set(mut s, name)
+            let w = zlo.hand.window(mut s)
+            let (all, without) = nameless(w)
+            assert all > 2
+            for x in without { bad.push("$name: $x") }
+        }
+        assert std.text.join(bad, "\n") == ""
+    }
+}

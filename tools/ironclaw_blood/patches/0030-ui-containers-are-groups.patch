@@ -1,0 +1,19 @@
+ui: a container that can be pressed is no button of its own to a screen reader.
+
+A row, a column or a stack has no words, so as a button it had no name either. Those that take a press hold the button
+that names it, or only own the hover of what is in them; VoiceOver stopped at each of them and said "button". They are
+groups now. `app/pages/names_tests.blood` looks for controls without a name on thirty screens.
+diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -255,7 +255,9 @@
+     match seat {
+         ui.engine.Seat.Header => Option<ui.engine.Role>.Some { value: ui.engine.Role.Heading }
+         ui.engine.Seat.Row { pos: _, of: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.ListItem }
+-        ui.engine.Seat.Plain => if clickable { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
++        // A container has no words of its own: one that can be pressed holds the button that names it, and as a
++        // button itself it would be a second one that says nothing.
++        ui.engine.Seat.Plain => if clickable && !(k is ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack) { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
+             ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack => Option<ui.engine.Role>.Some { value: ui.engine.Role.Group }
+             ui.engine.Kind.Grid { at: _, cols: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.Grid }
+             ui.engine.Kind.Scroll => Option<ui.engine.Role>.Some { value: ui.engine.Role.ScrollView }

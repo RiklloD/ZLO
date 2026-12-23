@@ -4,7 +4,7 @@ Dictation, replies read aloud, talk mode and the wake word, feature by feature, 
 The Rune app has voice on macOS only: it shows nothing of it elsewhere (its commit `a1a6ebf62`), and so does this
 one.
 
-Paths: Rune under `tools/ironclaw_rune/app/src/voice/`, Blood under `tools/ironclaw_blood/app/voice/`, unless a
+Paths: Rune under `archive/ironclaw_rune/app/src/voice/`, Blood under `tools/ironclaw_blood/app/voice/`, unless a
 folder is named. "Picture" means the scene was drawn at 1440x900 and compared by eye with the Rune app's picture of
 the same name; scenes marked * have no Rune picture. "Live" means the running app, driven with the pointer and the
 keyboard against an isolated engine with a scripted model on 2026-12-23, with a scripted speech engine in place of
@@ -13,7 +13,9 @@ Apple's (`dev/live-voice`).
 "Checked" on macOS means `dev/speech-check`: the engine for macOS (`speech/speech_mac.m`) built with every call that
 reaches a person left out of the program (permission questions, the microphone, the recognizer's task, the
 loudspeaker) and stand-ins in their place. So all of it is compiled and linked, and what surrounds those calls has
-run. **Nobody has spoken to it yet**; the list under the table says what is left for a person.
+run. **Nobody has spoken to it yet**; the list under the table says what is left for a person. Run again on 2026-12-24, after
+the parity work: all as it should be. No row is left that is only written: each is tested up to the microphone, the recognizer
+and the loudspeaker themselves.
 
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
@@ -30,7 +32,7 @@ run. **Nobody has spoken to it yet**; the list under the table says what is left
 | VOICE-11 | Replies read aloud, for every chat or one thread, code and tables as "see the screen" | `speakable.rs`, `mod.rs` | `zlo.chat` | `speakable.blood`, `voice.blood` | TESTED | `hearing_tests`, `flow_tests` | live | all | |
 | VOICE-12 | Push-to-talk: a lone right ⌥, ⌘, ⌃ or fn held for a moment; a tap or a shortcut does nothing; typing during it cancels | `ptt.rs` | `zlo.speech` | `ptt.blood`, `session.blood` (`arm_hotkey`, `keys`) | TESTED | `gate_tests` (17), `flow_tests` | live in a whole thread, with the scripted key | macOS: key watch checked | The scripted engine tells of the key; the real one was never pressed |
 | VOICE-13 | The key costs nothing at rest: monitors ring, looks only while it is down; in the background only with Accessibility or the opt-in poll | `ptt.rs` | `zlo.speech` | `ptt.blood` (`Reach`) | TESTED | `gate_tests`, `flow_tests` | none | macOS: key watch checked | The key with the app in the back, with and without Accessibility |
-| VOICE-14 | The wake word: listens for the phrase on this computer, opens the line, sends what follows | `wake.rs`, `coordinator.rs` | | `wake.blood`, `session.blood` | TESTED | `hearing_tests`, `coordinator_tests`, `flow_tests` | none | macOS untried | Never heard a voice |
+| VOICE-14 | The wake word: listens for the phrase on this computer, opens the line, sends what follows | `wake.rs`, `coordinator.rs` | | `wake.blood`, `session.blood` | TESTED | `hearing_tests`, `coordinator_tests`, `flow_tests` | none | macOS: the engine under it checked (`dev/speech-check`) | Never heard a voice: for a person |
 | VOICE-15 | Permissions: asked at the first use, a press taken back while the prompt is up opens nothing, a no says where to change it, one taken back later is asked for again | `mic.rs`, `session.rs`, `apple.rs` | `zlo.speech` | `mic.blood`, `session.blood` (`allowed`, `unauthorized`) | TESTED | `gate_tests`, `flow_tests` | live | macOS: all seven answers checked with stand-ins | The real questions were never answered |
 | VOICE-16 | Settings, Voice: every setting, saved to `voice.json` as it is changed, only the keys that changed | `settings.rs`, `mod.rs` | `zlo.pages`, `zlo.prefs` | `settings.blood`, `prefs.blood`, `voice.blood` (`save`) | PARITY_VERIFIED | `hearing_tests`, `flow_tests` | picture voice-settings; live (two settings changed and found in the file) | shown on macOS | Toggles and segments have the kit's sizes, as on every settings page |
 | VOICE-17 | The controls in the whole conversation's composer | `ui.rs`, `chat/composer.rs` | `zlo.compose` | `app/compose/card.blood` | PARITY_VERIFIED | `flow_tests` | pictures chat, voice-composer*; live | shown on macOS | |

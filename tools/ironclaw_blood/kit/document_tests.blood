@@ -51,3 +51,23 @@ test "markup is shown as text and never run" {
     let .Text { runs } = d.blocks[0].kind else { assert false; return }
     assert words(runs) == "<script>alert(1)</script>"
 }
+
+/// Whether two colours are the same to the eye.
+fn same(a: ui.Color, b: ui.Color) -> bool {
+    let (x, y) = (zlo.kit.to_oklab(a), zlo.kit.to_oklab(b))
+    std.f32.abs(x.l - y.l) < 0.012 && std.f32.abs(x.a - y.a) < 0.012 && std.f32.abs(x.b - y.b) < 0.012
+}
+
+// The inks as they were measured in the Rune app's pictures `chat-light-theme` and `chat`.
+test "names in code step back, a parameter where it is named does not, a path has a colour" {
+    for light in [true, false] {
+        let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", light)) }
+        let spans = l.code_spans("fn view(cx: &mut Cx) {\n    chat::draw(layer)", "rust", 13.0)
+        let of = [("cx", 0x141413u32, 0xf2f2f0u32), ("layer", 0x6c6b69u32, 0xd5d5d3u32), ("chat", 0x904d00u32, 0xeeaf7bu32), ("&", 0x3c3a36u32, 0xceccc9u32), ("{", 0x524f49u32, 0x9e9a94u32)]
+        for (word, day, night) in of {
+            let seen = false
+            for s in spans { if s.text.trim() == word { seen = true; assert same(s.ink, ui.Color.from_rgb(if light { day } else { night }, 1.0)) } }
+            assert seen
+        }
+    }
+}

@@ -124,7 +124,8 @@ pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str]
     h
 }
 
-priv fn code_tone(t: syntax.Tone) -> CodeTone {
+/// `rest` is the line from this word on.
+priv fn code_tone(t: syntax.Tone, word: str, rest: str) -> CodeTone {
     match t {
         .Keyword => .Keyword
         .StringLit => .Text
@@ -132,13 +133,19 @@ priv fn code_tone(t: syntax.Tone) -> CodeTone {
         .Number | .Constant => .Number
         .Type => .Type
         .Function => .Function
-        .Property | .Parameter => .Property
+        .Property => .Property
+        // A parameter where it is named stands out by being the text's own colour; every other name steps back.
+        .Parameter => .Plain
         .Operator => .Operator
         .Punctuation => .Punctuation
         .Addition => .Inserted
         .Deletion => .Deleted
         .Info => .Link
-        .Plain | .Space | .Variable => .Plain
+        .Plain | .Variable => {
+            let named = !word.is_empty() && (std.text.is_ascii_alpha(word.byte(0)) || word.byte(0) == '_')
+            if !named { .Plain } else if rest[word.len()..].starts_with("::") { .Number } else { .Variable }
+        }
+        .Space => .Plain
     }
 }
 
@@ -159,7 +166,7 @@ pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
         let at: u64 = 0
         for m in marks {
             if m.start > at { out.push(Span { text: text[at..m.start].clone(), face: MONO, pt, ink: l.p.text }) }
-            out.push(Span { text: text[m.start..m.end].clone(), face: MONO, pt, ink: l.p.code(code_tone(m.tone)) })
+            out.push(Span { text: text[m.start..m.end].clone(), face: MONO, pt, ink: l.p.code(code_tone(m.tone, text[m.start..m.end], text[m.start..])) })
             at = m.end
         }
         if at < text.len() { out.push(Span { text: text[at..].clone(), face: MONO, pt, ink: l.p.text }) }

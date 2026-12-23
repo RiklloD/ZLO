@@ -33,32 +33,27 @@ that changed and keeps every key it does not know.
 ```sh
 cd tools/ironclaw_blood
 ./bootstrap.sh --install      # once
-./install-linux.sh            # or ./bundle-macos.sh on a Mac
+./install-linux.sh            # or ./bundle.sh on a Mac
 ./install-linux.sh --remove   # takes away only what it installed
 ```
 
 With data of its own, away from the real profile: `ZLO_HOME=/some/empty/folder build/zlo`.
 
-On a Mac `bundle-macos.sh` puts an engine into the app: the one of the ZLO that is installed there, or `ZLO_BACKEND=/path/to/zlo`.
-The bundle made on 2026-12-23 therefore holds the engine of 2026-12-22, older than the reference. The app works with it, but
-what the engine learned since is not in it: the days ahead, words that hold for an area, questions that outlive the
-engine. Bring the engine up to `7c5f9287b` first, then build the bundle again. On Linux the app brings no engine and
-uses the installed one; the same holds there.
+On a Mac `bundle.sh` builds the engine of the same commit into the app, or takes `ZLO_BACKEND=/path/to/zlo`.
+On Linux the app brings no engine and uses the installed one.
 
 ## Last checks, 2026-12-23
 
-**macOS was last checked before the parity work** (commit `8e6101259`). What was changed there since, and never compiled: the hand
-that holds the garden, full screen and the open hand (`host/host_mac.m`), the pinch in a picture (`app/mac/hands.blood`), the
-desk's page under dialogs (`app/mac/page.blood`), the SnapShot settings that are carried over. Run `./check.sh`, `dev/host-check` and
-`dev/parity` on a Mac first.
+**macOS was checked again after the parity work and under the official names** on 2026-12-24: [macos.md](inventory/macos.md). What
+had changed there since the last look compiled and passed as it was.
 
-| | Linux, after the parity work | macOS, before it |
+| | Linux, after the parity work | macOS, after it (2026-12-24) |
 |---|---|---|
-| `./check.sh`, whole | exit 0: client 430, app 1170, kit 43, speech 6, TLS cases, TLS stress, lint | exit 0: client 430, app 962, kit 35, speech 6, with the keychain and window code |
+| `./check.sh`, whole | exit 0: client 430, app 1170, kit 43, speech 6, TLS cases, TLS stress, lint | exit 0: client 430, app 1173, kit 44, speech 6, with the keychain and window code |
 | Pictures against the Rune app | 284 of 284, mean 0.047 | 284 of 285, mean 0.048 |
-| In a real window | on Wayland (`dev/waydesk`): 100 % and 125 %, the scale changed while open, tiled, full screen, maximised, moved, the hands, the corners in both themes, the day, the quiet | - |
-| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings; after the parity work Nova, the day and the quiet once more | engine 15 of 15, first day 10 of 10, on the engine of 2026-12-22 |
-| Installing | installed, started and removed in a throwaway home | bundle built and its signature (ad hoc) verified; in neither Applications folder |
+| In a real window | on Wayland (`dev/waydesk`): 100 % and 125 %, the scale changed while open, tiled, full screen, maximised, moved, the hands, the corners in both themes, the day, the quiet | behind the lock screen: its frame, its lights, 20 ms of processor time in 4 s at rest |
+| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings; after the parity work Nova, the day and the quiet once more | engine 15 of 15, first day 10 of 10, Nova, a thread with a tool, Stop, a second computer paired and worked on, all on the engine of the same commit |
+| Installing | installed, started and removed in a throwaway home | `dev/bundle-check` 23 of 23: signed as the installed app is, installed over older and running apps between throwaway folders; `dev/takeover-check` 4 of 4 |
 
 ## What a person has to look at
 
