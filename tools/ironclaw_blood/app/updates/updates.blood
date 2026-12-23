@@ -295,7 +295,7 @@ pub fn progressing(job: zlo.client.update.UpdateJob, since: Since, st: zlo.clien
 
 /// Every computer the app works with, this one last.
 pub fn members(s: zlo.State) -> Vec<Member> {
-    let mine = here_label(s)
+    let mine = zlo.computers.here_label(s)
     let out: Vec<Member> = []
     let with_here = s.link.computer == HERE
     for p in s.inbox.peers { if p.key == HERE { with_here = true } else { out.push(Member { key: p.key.clone(), label: p.label.clone() }) } }
@@ -303,8 +303,6 @@ pub fn members(s: zlo.State) -> Vec<Member> {
     if with_here { out.push(Member { key: HERE.clone(), label: mine }) }
     out
 }
-
-pub fn here_label(s: zlo.State) -> str { if s.general.computer.is_empty() { "This computer" } else { s.general.computer.clone() } }
 
 /// How each of them is asked, this one last: on its own connection, else over its saved addresses.
 /// One whose engine restarts has no connection for a while; it is never asked on another's.

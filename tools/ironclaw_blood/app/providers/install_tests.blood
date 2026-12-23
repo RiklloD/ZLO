@@ -139,6 +139,33 @@ test "another computer's agents are installed there" {
     }
 }
 
+test "over an SSH tunnel to another computer nothing is installed, signed in or restarted on this one" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        // The tunnel ends on this computer: the address is one of its own.
+        s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:40211" }
+        s.computers.focus = zlo.computers.focus.Focus { key: "env-studio", label: "Studio" }
+        let codex = zlo.computers.tests.need(zlo.providers.catalog.known_cli("codex"))
+        assert !zlo.providers.install.can_here(s, codex) && !zlo.plugins.computer.can_restart_here(s)
+        zlo.on(mut s, .Providers(.Install(.Start { runtime: "codex" })))
+        zlo.on(mut s, .Providers(.Install(.InTerminal { runtime: "codex" })))
+        zlo.on(mut s, .Providers(.Agy(.Start)))
+        assert phase(s, "codex") is .None && s.providers.agy.current is .None && s.jobs.is_empty()
+        // One installed over there asks for a restart over there.
+        let turn = s.providers.installs.put("codex", .Finding, [])
+        zlo.on(mut s, .Providers(.Install(.Found { runtime: "codex", generation: turn, attempt: 1u32, got: .Ok(zlo.providers.tests.catalog([], [])) })))
+        assert phase(s, "codex") is .Some(.NeedsRestart { why }) && why.ends_with(" is installed. Restart ZLO's backend on that computer so it finds it.")
+        zlo.on(mut s, .Providers(.Install(.Restart)))
+        assert phase(s, "codex") is .Some(.NeedsRestart { .. }) && !zlo.providers.install.restarting(s)
+        // What is to be done there names it.
+        assert zlo.pages.engine_host.place(s) == "Studio"
+        // An address set by hand is this app's own computer to nobody.
+        s.computers.focus = zlo.computers.focus.Focus {}
+        s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://192.168.1.20:3000" }
+        assert !zlo.pages.engine_host.here(s) && zlo.pages.engine_host.place(s) == "192.168.1.20"
+    }
+}
+
 test "a terminal shows the command and waits for Enter" {
     let line = zlo.providers.shell.asking("claude auth login")
     assert line.contains("'claude auth login'") && line.ends_with("read _ && claude auth login")

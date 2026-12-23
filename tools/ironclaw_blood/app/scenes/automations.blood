@@ -8,7 +8,7 @@ priv const DAY: i64 = 86_400_000
 
 /// The clock of a picture that shows times, and the computer it was taken on.
 pub fn clock(mut s: zlo.State) {
-    s.general.computer = "fedora"
+    s.computers.here_name = "fedora"
     s.wall_ms = NOW
     s.zone_ms = HOUR
     s.automations.zone = zlo.timetable.Zone { name: "Europe/Zurich", base: HOUR }

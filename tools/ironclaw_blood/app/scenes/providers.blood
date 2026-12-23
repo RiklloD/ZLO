@@ -57,7 +57,7 @@ fn base(mut s: zlo.State) {
 /// The providers alone, for setup's pictures too.
 pub fn fill(mut s: zlo.State) {
     s.conn = .Ready
-    s.general.computer = "fedora"
+    s.computers.here_name = "fedora"
     s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }
     let anthropic = provider("anthropic", "anthropic", "Claude models on your Anthropic API key", true)
     anthropic.active = true

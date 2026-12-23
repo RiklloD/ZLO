@@ -64,7 +64,7 @@ fn wall(mut s: zlo.State, name: str, effect: str, opacity: f32, light: bool) {
 
 fn data(mut s: zlo.State) {
     s.general.login = zlo.general.Login { on: true, installed: false, gdm: true, auto: false }
-    s.general.computer = "fedora"
+    s.computers.here_name = "fedora"
     s.general.tools.auto_approve = .Some(false)
     let tools = std.json.decode<Vec<zlo.client.settings.ToolPermission>>(r#"[
 {"name":"builtin.apply_patch","description":"Apply a unified diff to files in the workspace.","state":"default","locked":false,"effective_source":"global"},

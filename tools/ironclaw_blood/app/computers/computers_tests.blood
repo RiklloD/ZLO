@@ -158,6 +158,31 @@ test "what the old computer still says is not shown on the new one" {
     }
 }
 
+test "the settings pages of the old computer go with it, and those of the new one name it" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.page = .Permissions
+        assert zlo.pages.engine_host.label(s) == "Fedora"
+        zlo.on(mut s, .General(.Tools(.Listed(.Ok(read<zlo.client.operator.RebornOperatorConfigListResponse>("{\"entries\":[{\"key\":\"agent.auto_approve_tools\",\"value\":true,\"source\":\"default\",\"redacted\":false,\"mutable\":true}]}"))))))
+        zlo.on(mut s, .General(.Running(.Compact { got: .Ok(true) })))
+        zlo.on(mut s, .General(.Running(.Import { got: .Ok(zlo.client.inbox.SessionImportStatus { sources: [], background: false, running: true }) })))
+        s.general.traces.notice = "Trace authorized for submission."
+        s.general.error = "It could not be saved"
+        assert s.general.tools.auto_approve == .Some(true) && s.waits_for("session-import")
+        s.run("tools", .General(.Tools(.AutoApprove { on: false })))
+        zlo.on(mut s, .General(.Running(.Clean)))
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.general.tools.auto_approve is .None && s.general.running.compact is .None && s.general.running.import is .None && !s.general.running.cleaning
+        assert s.general.traces.notice.is_empty() && s.general.error.is_empty()
+        // Nor is anything asked of the old one carried out on the new one: its page is read there.
+        assert !s.waits_for("session-import")
+        let kinds: Vec<str> = []
+        for t in s.jobs { if t.job is .General(.Tools(j)) { kinds.push(if j is .List { "list" } else { "change" }) }; if t.job is .General(.Running(.Clean)) { kinds.push("clean") } }
+        assert kinds == ["list"]
+        assert zlo.pages.engine_host.label(s) == "Studio" && zlo.computers.here_label(s) == "Fedora"
+    }
+}
+
 test "mission control keeps its garden, its ids and what is unsent when the app moves to another computer" {
     provide { std.sys.Random.Fixed } {
         let s = two()

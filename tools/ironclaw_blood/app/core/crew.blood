@@ -24,7 +24,7 @@ pub fn tied(job: zlo.Job) -> bool {
         .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) | .Mac(_) => false
         .Link(j) => !(j is .Triage { .. })
         .Frame(j) => j is .Status(_)
-        .General(j) => j is .Tools(_) | .Traces(_)
+        .General(j) => j is .Tools(_) | .Traces(_) | .Running(_)
         .Compose(j) => !(j is .WriteDrafts { .. })
         // What the desktop is told, and what comes back from it, is of every computer.
         .Notices(j) => !(j is .Alerts(_))

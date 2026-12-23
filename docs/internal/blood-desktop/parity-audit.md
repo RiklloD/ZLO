@@ -58,8 +58,8 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 - [x] D1 Switching computers wipes the desk (bell, usage, the Browser's page and recents, routines, loads). R mission/mod.rs:595-599, mission/desk/mod.rs:237-241. B mission/mission.blood:167-196, computers/focus.blood:372.
 - [x] D2 Routine buttons and Stop for a computer that went away act on the one in use. Must refuse. R mission/desk/routines.rs:197-246, remote/peers.rs:568-594. B mission/desk/routines.blood:51-99, mission/desk/fleet.blood:49, mission/desk/agents.blood:68,74.
-- [ ] D3 An agent can be installed, signed in or the engine restarted on the wrong computer over an SSH tunnel. R cli_install.rs:157-167. B providers/install.blood:127,184,227,277, providers/agy.blood:74, pages/engine_host.blood:12 (guard as plugins/computer.blood:129).
-- [ ] D4 Pages name the wrong computer after a switch. R cli_install.rs:358-368, pages/extensions/view.rs:662,749. B general/general.blood:197-201, pages/engine_host.blood:18, providers/cli.blood:179, plugins/computer.blood:264,289, welcome/agents.blood:260.
+- [x] D3 An agent can be installed, signed in or the engine restarted on the wrong computer over an SSH tunnel. R cli_install.rs:157-167. B providers/install.blood:127,184,227,277, providers/agy.blood:74, pages/engine_host.blood:12 (guard as plugins/computer.blood:129).
+- [x] D4 Pages name the wrong computer after a switch. R cli_install.rs:358-368, pages/extensions/view.rs:662,749. B general/general.blood:197-201, pages/engine_host.blood:18, providers/cli.blood:179, plugins/computer.blood:264,289, welcome/agents.blood:260.
 - [ ] D5 macOS: the desk's web page covers dialogs, toasts and the update card. R workspace/shell.rs:141-173, native_view.rs:193-205. B mac/page.blood:57.
 - [ ] D6 Started with another computer in use, the tailnet is never looked at. R workspace/connection.rs:43-44, remote/tailnet_offer.rs:99-115. B computers/focus.blood:351-357, computers/offer.blood:40-42.
 - [x] D7 The bell: a thread outside the inbox list by its title; "N new" gone after reading another computer's notice. R pages/notifications.rs:189-196,287,516-521. B mission/desk/bell.blood:59,131-135,151.
@@ -79,7 +79,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] D21 Text that cannot be selected: a memory document, a plugin's own text, a computer's address, sync notes, `zlo update enable …` (add Copy). R pages/memory.rs:831, plugins/render.rs:193,227, pages/computers.rs:202,1192. B memory/local.blood:143, plugins/tree.blood:52,62, computers/cards.blood:74,381, updates/card.blood:60.
 - [ ] D22 "Approve tools automatically" does not reach open conversations. R pages/settings.rs:156. B general/tools.blood:50-57, compose/access.blood:84.
 - [ ] D23 Selects take Home, End and typing; segments and tabs are one Tab stop with Left and Right. R rune focus.rs:353-364, rune-headless select.rs:614, segmented.rs:78. B core/pop.blood:293-295, pages/controls.blood:130-166.
-- [ ] D24 After switching computers the old one's settings stay. R remote/connect.rs `reset_for_switch`. B computers/focus.blood `reset` (`s.general.tools`, `.traces`, `.running`).
+- [x] D24 After switching computers the old one's settings stay. R remote/connect.rs `reset_for_switch`. B computers/focus.blood `reset` (`s.general.tools`, `.traces`, `.running`).
 - [ ] D25 "Remove empty worktrees" refreshes the list. R pages/settings/worktrees.rs:99-100. B general/running.blood:90-93.
 - [ ] D26 "Restart ZLO's backend" on a CLI agent's row says "Restarting…". R pages/providers/cli.rs:216-229. B providers/cli.blood:133.
 - [ ] D27 Operator > Config: invalid JSON by line and column. R pages/operator/config.rs:142,154. B operator/config.blood:41-50.

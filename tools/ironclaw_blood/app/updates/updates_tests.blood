@@ -170,7 +170,7 @@ fn tasks(s: zlo.State) -> Vec<(str, Task)> {
 test "the others update at once and this computer goes last" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        s.general.computer = "fedora"
+        s.computers.here_name = "fedora"
         for key in ["studio", "mini"] { s.inbox.peers.push(zlo.peers.Peer { key: key.clone(), label: key.clone(), conn: .Ready }) }
         for key in ["studio", "mini", "this-mac"] { set_row(mut s, key, .Downloaded(waits(2))) }
         on(mut s, .AskInstall)

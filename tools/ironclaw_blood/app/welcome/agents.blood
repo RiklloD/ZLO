@@ -256,8 +256,8 @@ fn open(mut s: zlo.State, runtime: str, install: bool) {
     let k = known(runtime)
     let command = if install { k.install.clone() } else { k.login.clone() }
     if command.is_empty() { return }
-    if !s.plugins.host.is_here() {
-        s.welcome.agents.terminal = .Some(Terminal { runtime: runtime.clone(), command, install, panel: .Remote { host: zlo.pages.engine_host.label(s) } })
+    if !zlo.pages.engine_host.here(s) {
+        s.welcome.agents.terminal = .Some(Terminal { runtime: runtime.clone(), command, install, panel: .Remote { host: zlo.pages.engine_host.place(s) } })
         return
     }
     s.welcome.agents.terminal = .Some(Terminal { runtime: runtime.clone(), command: command.clone(), install, panel: .Opening })
@@ -388,7 +388,7 @@ priv fn agent(s: zlo.State, mut v: ui.View<zlo.Msg>, runtime: str, on: ui.Color)
                 }
                 .Restart => {
                     let going = zlo.providers.install.restarting(s)
-                    zlo.pages.button(mut v, l, "restart", zlo.welcome.parts.press(if going { "Restarting…" } else { "Restart ZLO's backend" }, .Outline, on, going || !s.plugins.host.is_here()), .Providers(.Install(.Restart)))
+                    zlo.pages.button(mut v, l, "restart", zlo.welcome.parts.press(if going { "Restarting…" } else { "Restart ZLO's backend" }, .Outline, on, going || !zlo.pages.engine_host.here(s)), .Providers(.Install(.Restart)))
                 }
                 .Again => {
                     zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() })))
