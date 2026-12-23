@@ -62,6 +62,8 @@ pub struct Part {
     pub loads: zlo.mission.desk.load.Loads = zlo.mission.desk.load.Loads {}
     pub bell: zlo.mission.desk.bell.Part = zlo.mission.desk.bell.Part {}
     pub limits: zlo.mission.desk.limits.Part = zlo.mission.desk.limits.Part {}
+    /// Where the update button lies, while what is in the update is shown over it.
+    pub news: Option<ui.Rect> = .None
     /// The computer whose address and version are shown.
     pub opened: Option<str> = .None
     /// What a computer that does not answer lists.
@@ -77,6 +79,8 @@ pub enum Msg {
     Over { over: Over }
     /// What the foot opened goes.
     Close
+    /// The pointer left the update button, and what it told.
+    NewsGone
     /// Go to a thread on the computer `computer`.
     Visit { computer: str, thread: str, title: str }
     Activity(zlo.mission.desk.activity.Msg)
@@ -107,6 +111,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Show { place } => show(mut s, place)
         .Over { over } => s.mission.desk.over = if s.mission.desk.over == .Some(over) { .None } else { .Some(over) }
         .Close => s.mission.desk.over = .None
+        .NewsGone => s.mission.desk.news = .None
         .Visit { computer, thread, title } => visit(mut s, computer, thread, title)
         .Activity(m) => zlo.mission.desk.activity.on(mut s, move m)
         .Agents(m) => zlo.mission.desk.agents.on(mut s, move m)
@@ -190,12 +195,11 @@ pub fn back(mut s: zlo.State) -> bool {
 }
 
 /// Its address line has the keys.
-pub fn typing(s: zlo.State) -> bool { s.mission.desk.browser.typing && is_on(s, .Browser) }
+pub fn typing(s: zlo.State) -> bool { s.mission.desk.browser.address.focused && is_on(s, .Browser) }
 
 /// Hands the keys back. False when it had none.
 pub fn rest(mut s: zlo.State) -> bool {
-    let had = s.mission.desk.browser.typing
-    s.mission.desk.browser.typing = false
+    let had = s.mission.desk.browser.address.focused
     if had { s.focus = .Some(ui.Id.none()) }
     had
 }
@@ -242,7 +246,8 @@ fn load(mut s: zlo.State) {
             .Agents => zlo.inbox.on(mut s, .Refresh)
             .Browser => zlo.mission.desk.browser.load(mut s)
             .Routines => zlo.mission.desk.routines.load(mut s)
-            .Computers => {}
+            // Which of them sleep, and what else runs ZLO nearby.
+            .Computers => zlo.computers.pairing.discover(mut s)
         }
     }
 }

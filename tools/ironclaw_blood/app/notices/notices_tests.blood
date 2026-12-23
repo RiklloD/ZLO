@@ -3,7 +3,7 @@
 namespace zlo.notices
 
 fn state() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new()])
     s.fixture = true
     let _ = zlo.scenes.notices.set(mut s, "notifications")
     s

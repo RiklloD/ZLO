@@ -27,6 +27,8 @@ fn peer(key: str, label: str, conn: zlo.peers.Conn, move rows: Option<Vec<zlo.cl
     zlo.peers.Peer { key: key.clone(), label: label.clone(), conn, list }
 }
 
+fn saved(key: str, label: str) -> zlo.client.environments.SavedEnvironment { zlo.client.environments.SavedEnvironment { environment_id: key.clone(), label: label.clone(), routes: [] } }
+
 /// Who is at work: the garden's own day, on this computer and on fedora.
 fn threads(mut s: zlo.State) {
     s.inbox.loaded = true
@@ -46,6 +48,8 @@ fn threads(mut s: zlo.State) {
         row("fed-fuzz", "Run the nightly fuzz targets", "homelab", "", "codex", .Some(.Failed), 190)
     ]
     s.inbox.peers = [peer(FEDORA, "fedora", .Ready, .Some(there)), peer(MINI, "Mac mini", .Asleep, .None)]
+    s.computers.registry.environments = [saved(FEDORA, "fedora"), saved(MINI, "Mac mini")]
+    s.computers.peers = [zlo.computers.peers.Peer { key: FEDORA.clone(), label: "fedora", conn: .Ready }, zlo.computers.peers.Peer { key: MINI.clone(), label: "Mac mini", conn: .Asleep }]
 }
 
 /// `cpu` 0 to 1 now, after two minutes that led up to it. Memory in GiB and disk in GB, used and whole.
@@ -91,7 +95,8 @@ fn day(mut s: zlo.State, place: zlo.mission.desk.Place) {
         }
     }
     zlo.scenes.mission.scene(mut s, move map)
-    s.link.label = "MacBook Pro"
+    s.computers.here_name = "MacBook Pro"
+    zlo.computers.focus.name_link(mut s)
     threads(mut s)
     load(mut s, zlo.peers.THIS, 10, 0.14, (17.1, 32.0), (865.0, 993.0))
     load(mut s, FEDORA, 20, 0.86, (14.7, 30.6), (128.0, 2000.0))
@@ -168,10 +173,24 @@ fn limits(mut s: zlo.State) {
     s.mission.desk.over = .Some(.Usage)
 }
 
+fn waits() -> zlo.updates.Pending {
+    zlo.updates.Pending { behind: 7, from: .Some("68d1df2"), to: "a4f19b3", subjects: [
+        "feat(rune): update button in the sidebar footer", "fix(webui): pin the storage key for setLang", "test(trace-commons): one mkdtemp dir per call"
+        "chore(deps): pin TypeScript to 6.0.3 for the WebUI frontend", "fix(rune): the Working shelf keeps its fold across switches"
+    ] }
+}
+
+/// The foot while something is new for ZLO itself.
+fn update(mut s: zlo.State, move row: zlo.updates.Row) {
+    day(mut s, .Activity)
+    zlo.updates.set_row(mut s, zlo.peers.THIS, move row)
+}
+
 /// `place` on a first day: one computer, nothing asked of it yet.
 fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
-    s.link.label = "MacBook Pro"
+    s.computers.here_name = "MacBook Pro"
+    zlo.computers.focus.name_link(mut s)
     s.inbox.loaded = true
     if place is .Routines { s.mission.desk.routines.lists = [zlo.mission.desk.routines.List { key: zlo.peers.THIS, read: true }] }
     dock(mut s, place)
@@ -181,6 +200,7 @@ fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
 fn alone(mut s: zlo.State, place: zlo.mission.desk.Place) {
     day(mut s, place)
     s.inbox.peers[0].conn = .Failed
+    s.computers.peers[0].conn = .Failed("fedora did not answer. It may be off, or on another network.")
     s.mission.desk.routines.lists.retain { l => l.key != FEDORA }
     for f in mut s.mission.store.map.profiles { for p in mut f.projects { for t in mut p.tasks { if t.runs_on is .Some(e) { t.runs_on = .Some(zlo.client.mission.MapEnvironment { reachable: false, ..e.clone() }) } } } }
 }
@@ -206,6 +226,12 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-desk-browser" => day(mut s, .Browser)
         "mission-desk-routines" => day(mut s, .Routines)
         "mission-desk-computers" => day(mut s, .Computers)
+        "update-available" => update(mut s, .Behind(waits()))
+        "update-preview" => { update(mut s, .Behind(waits())); s.mission.desk.news = .Some(ui.Rect.new(9.0, 860.0, 121.0, 32.0)) }
+        "update-downloading" => { update(mut s, .Downloading { step: "Building" }); s.general.updates.downloading = true }
+        "update-downloaded" => update(mut s, .Downloaded(waits()))
+        "update-failed" => { update(mut s, .Failed { why: "the build stopped" }); s.general.updates.failed_run = true }
+        "update-running" => { update(mut s, .Updating { step: "Installing" }); s.general.updates.updating = true }
         "mission-desk-agents-wide" => wide(mut s, .Agents, 460.0)
         "mission-desk-computers-wide" => wide(mut s, .Computers, 460.0)
         "mission-desk-computers-slim" => wide(mut s, .Computers, 220.0)

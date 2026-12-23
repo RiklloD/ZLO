@@ -1,0 +1,313 @@
+/// Agent links of the computer in use (`remote/linked.rs`, `link_tasks.rs`): which computers and
+/// clouds its agents hand work to, what each runs for it, what that costs and may cost.
+///
+/// The requests agents raise for the person (a secret, a machine to link) are the chat's.
+namespace zlo.computers.linked
+
+/// A live link this close to its end gets a note: engines renew at seven days, so six leave a
+/// full day before anything is said.
+priv const NOTE_WITHIN_MS: i64 = 518_400_000
+priv const DAY_MS: i64 = 86_400_000
+
+/// A one-time code made here for another computer to redeem. No `Show`.
+pub struct Code { pub code: str, pub access: zlo.client.environment_access.PeerLinkAccess, pub expires_ms: i64 }
+
+@derive(Eq) pub struct Ending { pub id: str = "", pub task: str = "" }
+
+pub struct Part {
+    pub links: Option<Result<Vec<zlo.client.peer.PeerLinkSummary>, str>> = .None
+    pub loading: bool = false
+    /// "Link a computer": its address and the code made there.
+    pub url: str = ""
+    pub code: str = ""
+    pub access: zlo.client.environment_access.PeerLinkAccess = .Operate
+    pub linking: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+    pub made: Option<Code> = .None
+    pub issuing: bool = false
+    /// The link whose Forget waits for a second press.
+    pub confirm_forget: str = ""
+    /// Per computer: what it runs for this one, or why that could not be read. One that keeps no
+    /// such list is absent.
+    pub tasks: Map<str, Result<zlo.client.peer.PeerLinkTaskList, str>> = Map.new()
+    pub limits: Map<str, zlo.client.peer.PeerLinkLimits> = Map.new()
+    /// The spend caps as typed.
+    pub caps: Map<str, str> = Map.new()
+    /// The computer and the task being ended.
+    pub ending: Ending = Ending {}
+}
+
+pub enum Msg {
+    Listed { generation: u64, got: Result<zlo.client.peer.PeerLinkList, zlo.client.Failure> }
+    Url { text: str }
+    CodeText { text: str }
+    NextAccess
+    Link
+    Linked { generation: u64, got: Result<zlo.client.peer.PeerLinkSummary, zlo.client.Failure> }
+    MakeCode
+    Made { generation: u64, got: Result<zlo.client.environment_access.PairingCodeIssued, zlo.client.Failure> }
+    AskForget { id: str }
+    Forget { id: str }
+    NextPreference { id: str, now: zlo.client.peer.BalancePreference }
+    /// A change to a link ended; `why` is empty when it went well.
+    Changed { generation: u64, why: str }
+    Tasks { generation: u64, id: str, got: Result<zlo.client.peer.PeerLinkTaskList, zlo.client.Failure> }
+    Limits { generation: u64, id: str, limits: Option<zlo.client.peer.PeerLinkLimits> }
+    LimitsSet { generation: u64, id: str, got: Result<zlo.client.peer.PeerLinkLimits, zlo.client.Failure> }
+    End { id: str, task: str }
+    Ended { generation: u64, id: str, why: str }
+    NextMachine { id: str }
+    Cap { id: str, text: str }
+    SaveCap { id: str }
+    ToggleForm
+}
+
+pub enum Job {
+    List { generation: u64, client: zlo.client.Client }
+    Link { generation: u64, client: zlo.client.Client, ask: zlo.client.peer.LinkEnvironmentRequest }
+    Code { generation: u64, client: zlo.client.Client, access: zlo.client.environment_access.PeerLinkAccess }
+    Forget { generation: u64, client: zlo.client.Client, id: str }
+    Prefer { generation: u64, client: zlo.client.Client, id: str, preference: zlo.client.peer.BalancePreference }
+    Tasks { generation: u64, client: zlo.client.Client, id: str }
+    End { generation: u64, client: zlo.client.Client, id: str, task: str }
+    Limit { generation: u64, client: zlo.client.Client, id: str, change: zlo.client.peer.PeerLinkLimitsChange }
+}
+
+pub fn preference_label(p: zlo.client.peer.BalancePreference) -> str { match p { .Prefer => "Prefer", .Normal => "Normal", .LessOften => "Less often", .ManualOnly => "Manual only" } }
+
+/// How often work goes there; what this app does not know reads as Normal.
+pub fn preference_of(l: zlo.client.peer.PeerLinkSummary) -> zlo.client.peer.BalancePreference { l.preference.known() ?? .Normal }
+
+fn next_access(a: zlo.client.environment_access.PeerLinkAccess) -> zlo.client.environment_access.PeerLinkAccess { match a { .ReadOnly => .Operate, .Operate => .Full, .Full => .ReadOnly } }
+
+fn next_preference(p: zlo.client.peer.BalancePreference) -> zlo.client.peer.BalancePreference { match p { .Prefer => .Normal, .Normal => .LessOften, .LessOften => .ManualOnly, .ManualOnly => .Prefer } }
+
+/// The next largest machine after `now`: any, the smallest, ... the largest, any.
+pub fn next_machine(now: Option<str>, machines: [str]) -> str {
+    let at: Option<u64> = if now is .Some(m) { machines.find_index({ x => x == m }) } else { .None }
+    let next = if at is .Some(i) { i + 1 } else { 0 }
+    if next < machines.len() { machines[next].clone() } else { "any" }
+}
+
+/// The cap field as dollars: 0 lifts the cap, none is not a number.
+pub fn cap_of(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.starts_with("$$") { t = t[1..].clone() }
+    if t.is_empty() || std.text.eq_fold(t, "none") { return .Some(0.0) }
+    for b in std.bytes.of_str(t) { if !(b >= '0' && b <= '9' || b == '.') { return .None } }
+    let n = std.num.parse_f64(t) ?? return .None
+    .Some(n)
+}
+
+/// Dollars with two places.
+pub fn dollars(x: f64) -> str {
+    let cents = std.num.max<f64>(x * 100.0 + 0.5, 0.0).to_u64()
+    let rest = cents % 100
+    "${cents / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// What a row cost so far, and costs per hour while it is billed.
+pub fn cost_line(cost: Option<f64>, per_minute: Option<f64>) -> str {
+    let so_far = if cost is .Some(c) { "$$${dollars(c)} so far" } else { "" }
+    let now = if per_minute is .Some(m) && m > 0.0 { "$$${dollars(m * 60.0)}/h now" } else { "" }
+    if so_far.is_empty() || now.is_empty() { "$so_far$now" } else { "$so_far · $now" }
+}
+
+/// A task under way stops, a kept machine ends, a finished task has no button.
+pub fn end_label(kind: str, live: bool) -> str { if kind == "session" { "End" } else if live { "Stop" } else { "" } }
+
+/// The note on a link that ended or is about to; empty for one with time left.
+pub fn expiry_note(l: zlo.client.peer.PeerLinkSummary, now_ms: i64) -> str {
+    if l.revoked { return "" }
+    let left = l.expires_at.ms - now_ms
+    if left <= 0 { return "Expired: link ${l.label} again." }
+    if left > NOTE_WITHIN_MS { return "" }
+    let when = match left / DAY_MS { 0 => "today", 1 => "in 1 day", n => "in $n days" }
+    "Expires $when: renews once ${l.label} answers (keep it online and up to date)."
+}
+
+/// Links that reach no saved computer: a cloud, or one linked by code only. A saved computer's
+/// link is on its own card.
+pub fn listed(s: zlo.State) -> Vec<zlo.client.peer.PeerLinkSummary> {
+    let .Some(.Ok(all)) = s.computers.linked.links else { return [] }
+    [l.clone() for l in all if s.computers.registry.get(l.environment_id) is .None]
+}
+
+/// The link this computer holds to `key`, a live one before a revoked one. Known only while
+/// this computer is the one in use.
+pub fn outbound(s: zlo.State, key: str) -> Option<zlo.client.peer.PeerLinkSummary> {
+    if zlo.computers.focus.remote(s) { return .None }
+    let .Some(.Ok(all)) = s.computers.linked.links else { return .None }
+    let best: Option<zlo.client.peer.PeerLinkSummary> = .None
+    for l in all { if l.environment_id == key && (best is .None || best is .Some(b) && b.revoked && !l.revoked) { best = .Some(l.clone()) } }
+    best
+}
+
+/// A new connection: the composer offers linked computers, so they are read at once.
+pub fn start(mut s: zlo.State) { load(mut s) }
+
+pub fn forget_computer(mut s: zlo.State) { s.computers.linked = Part {} }
+
+pub fn load(mut s: zlo.State) {
+    if s.fixture || s.computers.linked.loading { return }
+    let .Some(client) = s.computers.focus.client.clone() else { return }
+    s.computers.linked.loading = true
+    s.run("", .Computers(.Linked(.List { generation: s.computers.focus.generation, client })))
+}
+
+fn go(mut s: zlo.State, make: |u64, zlo.client.Client| -> Job) {
+    let .Some(client) = s.computers.focus.client.clone() else { return }
+    s.run("", .Computers(.Linked(make(s.computers.focus.generation, client))))
+}
+
+fn load_tasks(mut s: zlo.State, id: str) { go(mut s, { generation, client => .Tasks { generation, client: client.clone(), id: id.clone() } }) }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let live = s.computers.focus.generation
+    match move msg {
+        .Listed { generation, got } => {
+            if generation != live { return }
+            s.computers.linked.loading = false
+            match got {
+                .Err(f) => s.computers.linked.links = .Some(.Err(if f.is_not_found() { "This computer's ZLO is too old for linked environments. Update it." } else { f.message.clone() }))
+                .Ok(list) => {
+                    s.computers.linked.links = .Some(.Ok(list.links.clone()))
+                    for l in list.links { if !l.revoked { load_tasks(mut s, l.environment_id) } }
+                }
+            }
+        }
+        .Url { text } => s.computers.linked.url = move text
+        .CodeText { text } => s.computers.linked.code = move text
+        .NextAccess => s.computers.linked.access = next_access(s.computers.linked.access)
+        .Link => {
+            if s.computers.linked.linking { return }
+            let (url, code) = (s.computers.linked.url.trim().clone(), s.computers.linked.code.trim().clone())
+            if url.is_empty() || code.is_empty() { s.computers.linked.error = "Enter the other computer's address and the link code made there."; return }
+            s.computers.linked.linking = true
+            s.computers.linked.error = ""
+            s.computers.linked.notice = ""
+            let access = s.computers.linked.access
+            go(mut s, { generation, client => .Link { generation, client: client.clone(), ask: zlo.client.peer.LinkEnvironmentRequest { url: url.clone(), pairing_code: code.clone(), access } } })
+        }
+        .Linked { generation, got } => {
+            if generation != live { return }
+            s.computers.linked.linking = false
+            match got {
+                .Ok(l) => {
+                    s.computers.linked.url = ""
+                    s.computers.linked.code = ""
+                    s.computers.linked.notice = "Linked ${l.label} (${zlo.computers.roles.access_label(zlo.computers.roles.access_of(l.access))}). Agents here can work there now."
+                    load(mut s)
+                }
+                .Err(f) => s.computers.linked.error = f.message.clone()
+            }
+        }
+        .MakeCode => {
+            if s.computers.linked.issuing { return }
+            s.computers.linked.issuing = true
+            s.computers.linked.error = ""
+            let access = s.computers.linked.access
+            go(mut s, { generation, client => .Code { generation, client: client.clone(), access } })
+        }
+        .Made { generation, got } => {
+            if generation != live { return }
+            s.computers.linked.issuing = false
+            match got {
+                .Ok(i) => s.computers.linked.made = .Some(Code { code: i.code.clone(), access: if i.peer_link is .Some(a) { zlo.computers.roles.access_of(a) } else { s.computers.linked.access }, expires_ms: i.expires_at.ms })
+                .Err(f) => s.computers.linked.error = f.message.clone()
+            }
+        }
+        .AskForget { id } => s.computers.linked.confirm_forget = move id
+        .Forget { id } => {
+            s.computers.linked.confirm_forget = ""
+            // Removed on purpose: never put back on its own.
+            zlo.computers.agents.forgotten(mut s, id)
+            go(mut s, { generation, client => .Forget { generation, client: client.clone(), id: id.clone() } })
+        }
+        .NextPreference { id, now } => go(mut s, { generation, client => .Prefer { generation, client: client.clone(), id: id.clone(), preference: next_preference(now) } })
+        .Changed { generation, why } => { if generation != live { return }; if !why.is_empty() { s.computers.linked.error = why }; load(mut s) }
+        .Tasks { generation, id, got } => {
+            if generation != live { return }
+            match got {
+                .Ok(list) => s.computers.linked.tasks.insert(id, .Ok(list.clone()))
+                // One that keeps no such list (a plain ZLO, an older one) shows nothing, not an error.
+                .Err(f) => if f.is_not_found() || f.code == "unsupported" || f.code == "not_supported" || f.code == "unknown_action" { let _ = s.computers.linked.tasks.shift_remove(id) } else { s.computers.linked.tasks.insert(id, .Err(f.message.clone())) }
+            }
+        }
+        .Limits { generation, id, limits } => if generation == live { if limits is .Some(l) { set_limits(mut s, id, l) } else { let _ = s.computers.linked.limits.shift_remove(id) } }
+        .LimitsSet { generation, id, got } => if generation == live { match got { .Ok(l) => set_limits(mut s, id, l), .Err(f) => s.computers.linked.error = f.message.clone() } }
+        .End { id, task } => {
+            if !s.computers.linked.ending.task.is_empty() { return }
+            s.computers.linked.ending = Ending { id: id.clone(), task: task.clone() }
+            go(mut s, { generation, client => .End { generation, client: client.clone(), id: id.clone(), task: task.clone() } })
+        }
+        .Ended { generation, id, why } => {
+            if generation != live { return }
+            s.computers.linked.ending = Ending {}
+            if !why.is_empty() { s.computers.linked.error = why }
+            load_tasks(mut s, id)
+        }
+        .NextMachine { id } => {
+            let .Some(l) = s.computers.linked.limits.lookup(id) else { return }
+            change(mut s, id, zlo.client.peer.PeerLinkLimitsChange { max_machine: .Some(next_machine(l.max_machine, l.machines)) })
+        }
+        .Cap { id, text } => s.computers.linked.caps.insert(id, text)
+        .SaveCap { id } => match cap_of(s.computers.linked.caps.lookup(id) ?? "") {
+            .Some(cap) => change(mut s, id, zlo.client.peer.PeerLinkLimitsChange { cap_usd: .Some(cap) })
+            .None => s.computers.linked.error = "The spend cap is a dollar amount, or empty for none."
+        }
+        .ToggleForm => s.computers.pair.form_open = !s.computers.pair.form_open
+    }
+}
+
+fn change(mut s: zlo.State, id: str, change: zlo.client.peer.PeerLinkLimitsChange) { go(mut s, { generation, client => .Limit { generation, client: client.clone(), id: id.clone(), change: change.clone() } }) }
+
+pub fn set_limits(mut s: zlo.State, id: str, l: zlo.client.peer.PeerLinkLimits) {
+    s.computers.linked.caps.insert(id.clone(), if l.cap_usd is .Some(c) { dollars(c) } else { "" })
+    s.computers.linked.limits.insert(id.clone(), l.clone())
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .List { generation, client } => {
+            let got: Result<zlo.client.peer.PeerLinkList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.peer_links(client)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Listed { generation, got })
+        }
+        .Link { generation, client, ask } => {
+            let got: Result<zlo.client.peer.PeerLinkSummary, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.link_environment(client, ask)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Linked { generation, got })
+        }
+        .Code { generation, client, access } => {
+            let got: Result<zlo.client.environment_access.PairingCodeIssued, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.issue_scoped_code(client, zlo.client.environment_access.PairingCodeRequest { peer_link: .Some(access) })?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Made { generation, got })
+        }
+        .Forget { generation, client, id } => {
+            let why: str = try { let _ = zlo.client.environment_calls.forget_environment(client, id)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            tell(msgs, wake, .Changed { generation, why })
+        }
+        .Prefer { generation, client, id, preference } => {
+            let why: str = try { let _ = zlo.client.environment_calls.set_link_preference(client, id, preference)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            tell(msgs, wake, .Changed { generation, why })
+        }
+        .Tasks { generation, client, id } => {
+            let got: Result<zlo.client.peer.PeerLinkTaskList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.link_tasks(client, id)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .Tasks { generation, id: id.clone(), got })
+            // A computer without limits (a plain ZLO) has nothing to show.
+            let limits: Option<zlo.client.peer.PeerLinkLimits> = try { .Some(zlo.client.environment_calls.link_limits(client, id)?) } catch { zlo.client.Failure { .. } => .None }
+            tell(msgs, wake, .Limits { generation, id, limits })
+        }
+        .End { generation, client, id, task } => {
+            let why: str = try { let _ = zlo.client.environment_calls.end_link_task(client, id, task)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            tell(msgs, wake, .Ended { generation, id, why })
+        }
+        .Limit { generation, client, id, change: c } => {
+            let got: Result<zlo.client.peer.PeerLinkLimits, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.set_link_limits(client, id, c)?) } catch { f => .Err(f) }
+            tell(msgs, wake, .LimitsSet { generation, id, got })
+        }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move m: Msg) needs { zlo.host.Pipe } { let _ = zlo.crew.tell(msgs, wake, .Computers(.Linked(move m))) }

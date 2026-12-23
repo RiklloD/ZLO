@@ -59,7 +59,7 @@ priv fn one(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, node: zlo.client
             zlo.pages.button(mut v, l, "b", zlo.pages.Press { label: label.clone(), look, disabled: at.busy, on: .Some(at.on) }, press(at, action, payload))
         }
         .List { items } => list(mut v, l, key, items, at, room)
-        .Markdown { source } => zlo.kit.document(mut v, l, key, zlo.kit.Doc.read(source), zlo.kit.DocLook { on: at.on, ..l.reading(room) }, { move say => .Plugins(.Doc(move say)) })
+        .Markdown { source } => zlo.kit.document(mut v, l, key, zlo.kit.Doc.read(source), zlo.kit.DocLook { on: at.on, ..l.reading(room) }, { move say => match move say { .Link { href } => .Plugins(.OpenUrl { url: href }), .Copy { text } => .Plugins(.Copy { text }), .Over { .. } => .Wake } })
         .Divider => v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => zlo.kit.hairline(mut v, "r", p.rule(at.on)) }
         .Unknown => {}
     }

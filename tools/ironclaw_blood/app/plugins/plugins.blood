@@ -91,8 +91,6 @@ pub enum Msg {
     InBrowser
     OpenUrl { url: str }
     Copy { text: str }
-    /// Something in a plugin's text was pressed.
-    Doc(zlo.kit.DocSay)
     Computer(zlo.plugins.computer.Msg)
     Slots(zlo.plugins.slots.Msg)
     Detail(zlo.plugins.detail.Msg)
@@ -316,11 +314,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .InBrowser => s.acts.push(.OpenUrl { url: "${s.plugins.host.base}/extensions" })
         .OpenUrl { url } => s.acts.push(.OpenUrl { url })
-        .Doc(say) => match move say {
-            .Link { href } => s.acts.push(.OpenUrl { url: href })
-            .Copy { text } => s.acts.push(.Copy { text })
-            .Over { .. } => {}
-        }
         .Copy { text } => s.acts.push(.Copy { text })
         .Computer(m) => zlo.plugins.computer.on(mut s, move m)
         .Slots(m) => zlo.plugins.slots.on(mut s, move m)

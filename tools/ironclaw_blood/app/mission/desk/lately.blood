@@ -72,7 +72,7 @@ pub fn load(mut s: zlo.State) {
     s.mission.desk.lately.count = .Some(settled_in_all(s))
     let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
     s.mission.desk.lately.settled.retain { x => keys.contains(x.key) }
-    for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.peers.client(s, key), key: key.clone() })))) }
+    for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() })))) }
 }
 
 /// Something was settled since the list was read.

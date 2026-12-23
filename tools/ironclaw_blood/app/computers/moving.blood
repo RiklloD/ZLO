@@ -1,0 +1,192 @@
+/// "Continue on <computer>": a conversation sent from the computer it is on to another connected
+/// one, and opened there (`remote/thread_move.rs`). The app carries it over connections it holds.
+/// The other computer makes one thread per source however often it is sent; the source keeps
+/// every row and marks it moved. What travels is the engines' business.
+namespace zlo.computers.moving
+
+/// Most "moved to" marks `live_copy` follows.
+priv const MAX_HOPS: u64 = 8
+/// The settings pass before a move gets this long.
+priv const PRE_SYNC_MS: i64 = 10_000
+
+/// A send that failed, kept until the person closes its notice or sends again.
+pub struct Failed { pub from: str, pub thread: str, pub title: str, pub to: str, pub to_label: str, pub why: str }
+
+pub struct Sending { pub from: str, pub thread: str, pub to: str, pub run: u64 }
+
+pub struct Part { pub sending: Option<Sending> = .None, pub failed: Option<Failed> = .None, runs: u64 = 0 }
+
+pub enum Msg {
+    Send { from: str, thread: str, to: str }
+    Landed { run: u64, got: Result<zlo.client.thread_move.Moved, zlo.client.Failure> }
+    /// "Open on": the live copy of a thread that moved.
+    Open { computer: str, thread: str }
+    Retry
+    Dismiss
+}
+
+pub enum Job { Move { run: u64, from: zlo.client.Client, to: zlo.client.Client, thread: str, from_end: zlo.client.thread_move.MoveEnd, to_end: zlo.client.thread_move.MoveEnd, sync: bool } }
+
+/// The connected computers other than `from`: key and name.
+pub fn targets(s: zlo.State, from: str) -> Vec<(str, str)> { [(l.key.clone(), zlo.computers.peers.label_of(s, l.key)) for l in zlo.computers.peers.lines(s) if l.key != from] }
+
+/// Why a thread cannot be sent now; empty when it can. The engine refuses the same ones.
+pub fn blocker(row: Option<zlo.client.inbox.InboxRow>) -> str {
+    let .Some(r) = row else { return "" }
+    match zlo.inbox.status_of(r) {
+        .Some(.Working) => "Available once this turn ends"
+        .Some(.NeedsInput) => "Available once you answer it"
+        .Some(.Background) => "Available once its subagents finish"
+        _ => ""
+    }
+}
+
+/// The line a moved thread shows in place of its composer.
+pub fn continues_on(label: str) -> str { "This thread continues on $label. Open it there, or start a new thread here." }
+
+/// Why `thread` on the computer in use takes no message; empty when it does.
+pub fn moved_away(s: zlo.State, thread: str) -> str { if row_of(s, s.computers.focus.key, thread) is .Some(r) && r.moved_to is .Some(m) { continues_on(m.label) } else { "" } }
+
+/// One row of any connected computer's list.
+pub fn row_of(s: zlo.State, computer: str, thread: str) -> Option<zlo.client.inbox.InboxRow> {
+    if computer == s.computers.focus.key { for r in s.inbox.rows { if r.thread_id == thread { return .Some(r.clone()) } }; return .None }
+    let i = zlo.computers.peers.at(s, computer)?
+    if s.computers.peers[i].inbox is .Some(l) { for r in l.rows { if r.thread_id == thread { return .Some(r.clone()) } } }
+    .None
+}
+
+@derive(Eq, Show) pub struct Copy { pub key: str, pub label: str, pub thread: str }
+
+/// Where `thread` on `computer` continues: its marks followed over the connected computers, to
+/// the furthest copy known. None when it did not move.
+pub fn live_copy(s: zlo.State, computer: str, thread: str) -> Option<Copy> {
+    let own = zlo.computers.here_id(s) ?? ""
+    let seen: Vec<(str, str)> = [(computer.clone(), thread.clone())]
+    let found: Option<Copy> = .None
+    let (at, id) = (computer.clone(), thread.clone())
+    for _ in 0..MAX_HOPS {
+        let .Some(r) = row_of(s, at, id) else { break }
+        let .Some(m) = r.moved_to else { break }
+        at = if !own.is_empty() && m.environment_id == own { zlo.peers.THIS.clone() } else { m.environment_id.clone() }
+        id = m.thread_id.clone()
+        found = .Some(Copy { key: at.clone(), label: m.label.clone(), thread: id.clone() })
+        // Marks that run in a circle stop where they close.
+        if seen.contains((at.clone(), id.clone())) { break }
+        seen.push((at.clone(), id.clone()))
+    }
+    found
+}
+
+pub fn sending(s: zlo.State, from: str, thread: str) -> bool { s.computers.moving.sending is .Some(x) && x.from == from && x.thread == thread }
+
+/// Sends `thread` from one computer to another, then opens it there. One at a time.
+pub fn send(mut s: zlo.State, from: str, thread: str, to: str) {
+    if s.computers.moving.sending is .Some(x) {
+        if !(x.from == from && x.thread == thread) { fail_with(mut s, from, thread, to, "Another thread is on its way to another computer. Send this one once it lands.") }
+        return
+    }
+    let (.Some(a), .Some(b)) = (zlo.computers.peers.client(s, from), zlo.computers.peers.client(s, to)) else { fail_with(mut s, from, thread, to, "That computer is not connected now."); return }
+    s.computers.moving.runs += 1
+    let run = s.computers.moving.runs
+    s.computers.moving.failed = .None
+    s.computers.moving.sending = .Some(Sending { from: from.clone(), thread: thread.clone(), to: to.clone(), run })
+    let sync = !zlo.computers.syncing.running(s, from) && !zlo.computers.syncing.running(s, to) && zlo.computers.syncing.enabled(s, from) && zlo.computers.syncing.enabled(s, to)
+    s.run("", .Computers(.Moving(.Move { run, from: a, to: b, thread: thread.clone(), from_end: end_of(s, from), to_end: end_of(s, to), sync })))
+}
+
+fn end_of(s: zlo.State, key: str) -> zlo.client.thread_move.MoveEnd {
+    let id = if key == zlo.peers.THIS { zlo.computers.here_id(s) ?? key.clone() } else { key.clone() }
+    zlo.client.thread_move.MoveEnd { environment_id: id, label: zlo.computers.peers.label_of(s, key) }
+}
+
+pub fn fail_with(mut s: zlo.State, from: str, thread: str, to: str, why: str) {
+    let title = if row_of(s, from, thread) is .Some(r) { zlo.inbox.title_of(r) } else { "" }
+    s.computers.moving.failed = .Some(Failed { from: from.clone(), thread: thread.clone(), title, to: to.clone(), to_label: zlo.computers.peers.label_of(s, to), why: why.clone() })
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Send { from, thread, to } => send(mut s, from, thread, to)
+        .Landed { run, got } => {
+            let .Some(x) = s.computers.moving.sending else { return }
+            if x.run != run { return }
+            let (from, thread, to) = (x.from.clone(), x.thread.clone(), x.to.clone())
+            s.computers.moving.sending = .None
+            match got {
+                .Ok(m) => {
+                    zlo.inbox.on(mut s, .Refresh)
+                    zlo.computers.peers.refresh(mut s)
+                    zlo.computers.focus.go_to_thread(mut s, to, m.thread_id)
+                }
+                // A refusal speaks for itself.
+                .Err(f) => fail_with(mut s, from, thread, to, if zlo.client.orchestration.is_refusal(f) { f.message.clone() } else { "The thread could not be sent: ${f.message}" })
+            }
+        }
+        .Open { computer, thread } => if live_copy(s, computer, thread) is .Some(c) { zlo.computers.focus.go_to_thread(mut s, c.key, c.thread) }
+        .Retry => if s.computers.moving.failed is .Some(f) { let (from, thread, to) = (f.from.clone(), f.thread.clone(), f.to.clone()); send(mut s, from, thread, to) }
+        .Dismiss => s.computers.moving.failed = .None
+    }
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let .Move { run: number, from, to, thread, from_end, to_end, sync } = move job
+    if sync { pre_sync(from, to) }
+    let got: Result<zlo.client.thread_move.Moved, zlo.client.Failure> = try { .Ok(zlo.client.thread_move.move_thread(from, to, thread, from_end, to_end)?) } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, .Computers(.Moving(.Landed { run: number, got })))
+}
+
+/// Profiles and skills first, so the thread lands with its own even when settings sync has not
+/// run yet. An older engine, a slow link or a failure lets the move go on.
+fn pre_sync(from: zlo.client.Client, to: zlo.client.Client) needs { zlo.crew.Hands } {
+    let others = [d for d in zlo.client.config_sync.DOMAINS if !(d is .Profiles | .Skills)]
+    let stop = std.tasks.CancelSource.new()
+    let token = stop.token()
+    let done = std.tasks.CancelSource.new()
+    let ended = done.token()
+    scope {
+        let clock = fork { if !ended.wait_timeout(PRE_SYNC_MS.to_u64() * 1_000_000) { token.cancel() } }
+        let memo = zlo.client.config_sync_engine.SyncMemo.new()
+        let _ = try zlo.client.config_sync.sync_once(from, to, others, mut memo, token, true)
+        ended.cancel()
+        std.tasks.Task.join_ok(move clock)
+    }
+    std.tasks.CancelSource.close(move stop)
+    std.tasks.CancelSource.close(move done)
+}
+
+/// What a conversation's menu offers for the other computers, each with what it does: "Continue
+/// on Studio", off with the reason while it cannot be sent, or for one already sent "Open on" the
+/// computer its live copy is on. Every menu of a thread adds these lines.
+pub fn menu(s: zlo.State, computer: str, thread: str) -> Vec<(zlo.kit.Item, zlo.Msg)> {
+    if live_copy(s, computer, thread) is .Some(c) {
+        return [(zlo.kit.Item { label: "Open on ${c.label}", icon: zlo.kit.glyphs.MONITOR.clone() }, .Computers(.Moving(.Open { computer: computer.clone(), thread: thread.clone() })))]
+    }
+    let why = blocker(row_of(s, computer, thread))
+    if why.is_empty() && sending(s, computer, thread) { why = "Sending…" }
+    let off = !why.is_empty()
+    // The last send of this thread failed: why, under each choice.
+    if !off && s.computers.moving.failed is .Some(f) && f.from == computer && f.thread == thread { why = f.why.clone() }
+    [(zlo.kit.Item { label: "Continue on ${t.1}", icon: zlo.kit.glyphs.MONITOR.clone(), detail: why.clone(), disabled: off }, .Computers(.Moving(.Send { from: computer.clone(), thread: thread.clone(), to: t.0.clone() }))) for t in targets(s, computer)]
+}
+
+/// The line in place of the composer of a thread that moved, with the way to its live copy; draws
+/// nothing for one that did not. True when it drew.
+pub fn closed_composer(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, thread: str) -> bool {
+    let .Some(c) = live_copy(s, computer, thread) else { return false }
+    let l = s.l
+    let fill = zlo.pages.card_fill(l.p, l.p.bg)
+    let st = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(l.p.border.on(fill)), radius: 12.0, corners: .Squircle })
+    v.row("composer-moved", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        zlo.kit.icon(mut v, "g", zlo.kit.glyphs.MONITOR, 14.0, l.p.faint)
+        zlo.kit.para(mut v, l, "why", continues_on(c.label), l.sm().tint(l.p.muted))
+        zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open on ${c.label}", on: .Some(fill) }, .Computers(.Moving(.Open { computer: computer.clone(), thread: thread.clone() })))
+    }
+    true
+}
+
+/// The notice of a send that failed, wherever the person is.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(f) = s.computers.moving.failed else { return }
+    let words = if f.title.is_empty() { f.why.clone() } else { "“${f.title}”: ${f.why}" }
+    zlo.computers.notice.draw(s, mut v, "thread-move-failed", "Not sent to ${f.to_label}", words, .Some(("Try again", .Computers(.Moving(.Retry)), .Computers(.Moving(.Dismiss)))))
+}

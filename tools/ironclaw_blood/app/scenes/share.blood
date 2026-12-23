@@ -1,0 +1,55 @@
+/// The pictures of the screen share, under the Rune app's scene names: three windows, a pointer at
+/// rest and a word being typed, over the conversation that drives them. `computer-big`: the front
+/// one enlarged. `computer-lacks`: a computer whose desktop its agents cannot use.
+namespace zlo.scenes.share
+
+const THREAD: str = "zlo-build"
+
+fn window(id: u32, app: str, title: str, age: f64) -> zlo.client.computer_use.ComputerApp {
+    zlo.client.computer_use.ComputerApp {
+        pid: 1, window_id: id, app: app.clone(), title: title.clone(), width: .Some(1_440u32), height: .Some(900u32)
+        capture: zlo.client.computer_use.ComputerCapture { method: .Some("window"), frame_age: .Some(age) }
+    }
+}
+
+/// The share of `thread`, as it is while the agent works. The cards behind have no picture yet.
+pub fn driving(thread: str, now_ms: i64) -> zlo.share.Share {
+    let session = zlo.client.computer_use.ComputerSession {
+        thread_id: thread.clone(), inflight: 1u32, label: "Clicking “Install”", last_activity: now_ms, watchable: true
+        apps: [window(11u32, "Safari", "IronClaw docs", 1.0), window(12u32, "Notes", "Port plan", 12.0), window(13u32, "Terminal", "zsh", 90.0)]
+        pointer: .Some(zlo.client.computer_use.ComputerPointer { kind: "move", x: 0.42, y: 0.36, window_id: 11u32, seq: 7, at: now_ms - 10_000 })
+        typing: .Some(zlo.client.computer_use.ComputerTyping { text: "rune port", at: now_ms, window_id: .Some(11u32) })
+    }
+    let at = zlo.share.pointer.Spot { x: 0.42, y: 0.36 }
+    zlo.share.Share {
+        turn: 1, thread: thread.clone(), viewer: "scene", on: .None, attached: true, session: .Some(session)
+        cards: [
+            zlo.share.cards.Card { window: 11u32, mode: .Live, pointer_seq: 7, wide: 1_440u32, high: 900u32, glide: .Some(zlo.share.pointer.Glide { from: at, to: at, start_ns: 0 }) }
+            zlo.share.cards.Card { window: 12u32, mode: .Still }
+            zlo.share.cards.Card { window: 13u32, mode: .Still }
+        ]
+    }
+}
+
+/// Fills `s` with scene `name`; false when it is not one of these.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    if name != "computer" && name != "computer-big" && name != "computer-lacks" { return false }
+    let _ = zlo.scenes.mission.set(mut s, "mission-sidebar")
+    zlo.mission.sheet.widen(mut s, THREAD)
+    s.share.all = [driving(THREAD, s.wall_ms)]
+    if name == "computer-lacks" {
+        s.link.label = "Fedora"
+        s.share.all[0].session = .None
+        s.share.all[0].ready = .Some(zlo.share.readiness.Answer { at_ns: 0, ready: zlo.client.computer_use.ComputerUseReadiness {
+            platform: .Known(.Linux), engine: .Known(.Present), accessibility: .Known(.NotApplicable), screen_recording: .Known(.NotApplicable)
+            linux: .Some(zlo.client.computer_use.ComputerUseLinuxDesktop { display_server: .Known(.Wayland), gnome: true, wayland_helper: .Known(.NotLoaded) })
+        } })
+        return true
+    }
+    // A grey picture, so the scene shows where one goes.
+    let grey: Vec<u8> = []
+    for _ in 0..160 { for part in [40u8, 44u8, 52u8, 255u8] { grey.push(part) } }
+    zlo.share.cards.put(mut s, 0, 0, "share-scene", zlo.images.Picture { w: 16, h: 10, rgba: grey })
+    if name == "computer-big" { s.share.all[0].big = .Some(11u32); s.share.all[0].last_big = 11u32; s.share.all[0].at = ui.Rect.new(1_124.0, 100.0, 300.0, 200.0) }
+    true
+}

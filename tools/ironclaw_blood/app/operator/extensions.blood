@@ -1,0 +1,130 @@
+/// Operator, Extensions: the credentials extensions need from whoever runs ZLO (a Slack bot token,
+/// a Telegram bot, a Google OAuth client). One form for each group; a blank secret keeps the stored one.
+namespace zlo.operator.extensions
+
+pub struct Part {
+    pub groups: Vec<Group> = []
+    pub loaded: bool = false
+    pub error: str = ""
+}
+
+/// A group with what is typed in its fields, in their order. A secret is held apart.
+pub struct Group {
+    pub group: zlo.client.operator.AdminConfigGroup
+    pub texts: Vec<str>
+    pub secrets: Vec<zlo.kit.secret.Secret>
+    pub saving: bool = false
+    pub saved: bool = false
+}
+
+pub fn Group.of(g: zlo.client.operator.AdminConfigGroup) -> Group {
+    Group { group: g.clone(), texts: [if f.secret { "" } else { (f.value ?? "").clone() } for f in g.fields], secrets: [zlo.kit.secret.Secret.new() for _ in g.fields] }
+}
+
+pub enum Msg {
+    Read(Result<zlo.client.operator.AdminConfigGroups, zlo.client.Failure>)
+    Typed { group: u64, field: u64, text: str }
+    TypedSecret { group: u64, field: u64, change: ui.FieldChange }
+    Save { group: u64 }
+    Saved { id: str, got: Result<zlo.client.operator.AdminConfigGroups, zlo.client.Failure> }
+}
+
+pub enum Job { Read, Save { id: str, revision: u64, values: Vec<zlo.client.operator.AdminConfigValue> } }
+
+fn has(s: zlo.State, group: u64, field: u64) -> bool { group < s.operator.extensions.groups.len() && field < s.operator.extensions.groups[group].texts.len() }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read(got) => {
+            match move got {
+                .Ok(r) => { s.operator.extensions.groups = [Group.of(g) for g in r.groups]; s.operator.extensions.error = "" }
+                .Err(f) => s.operator.extensions.error = f.message.clone()
+            }
+            s.operator.extensions.loaded = true
+        }
+        .Typed { group, field, text } => if has(s, group, field) { s.operator.extensions.groups[group].texts[field] = text }
+        .TypedSecret { group, field, change } => if has(s, group, field) { s.operator.extensions.groups[group].secrets[field].apply(change) }
+        .Save { group } => save(mut s, group)
+        .Saved { id, got } => match move got {
+            .Ok(r) => {
+                s.operator.extensions.groups = [Group { saved: g.group_id == id, ..Group.of(g) } for g in r.groups]
+                s.operator.extensions.error = ""
+            }
+            .Err(f) => {
+                for i in 0..s.operator.extensions.groups.len() { if s.operator.extensions.groups[i].group.group_id == id { s.operator.extensions.groups[i].saving = false } }
+                s.operator.extensions.error = if f.status == 409u16 { "Someone saved this group in the meantime. Refresh and try again." } else { f.message.clone() }
+            }
+        }
+    }
+}
+
+/// The request owns the secrets from here on; the fields forget them.
+fn save(mut s: zlo.State, ix: u64) {
+    if ix >= s.operator.extensions.groups.len() || s.operator.extensions.groups[ix].saving { return }
+    let values: Vec<zlo.client.operator.AdminConfigValue> = []
+    for i in 0..s.operator.extensions.groups[ix].texts.len() {
+        let handle = s.operator.extensions.groups[ix].group.fields[i].handle.clone()
+        let value = if s.operator.extensions.groups[ix].group.fields[i].secret { s.operator.extensions.groups[ix].secrets[i].take() } else { s.operator.extensions.groups[ix].texts[i].trim() }
+        values.push(zlo.client.operator.AdminConfigValue { handle, value })
+    }
+    s.operator.extensions.groups[ix].saving = true
+    s.operator.extensions.groups[ix].saved = false
+    let (id, revision) = (s.operator.extensions.groups[ix].group.group_id.clone(), s.operator.extensions.groups[ix].group.revision)
+    s.run("", .Operator(.Extensions(.Save { id, revision, values })))
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Read => {
+            let got: Result<zlo.client.operator.AdminConfigGroups, zlo.client.Failure> = try { .Ok(zlo.client.operator.extension_configuration(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Extensions(.Read(move got))))
+        }
+        .Save { id, revision, values } => {
+            let got: Result<zlo.client.operator.AdminConfigGroups, zlo.client.Failure> = try {
+                zlo.client.operator.replace_extension_configuration(c, id, revision, move values)?
+                // What the engine stored.
+                .Ok(zlo.client.operator.extension_configuration(c)?)
+            } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Extensions(.Saved { id, got })))
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let o = s.operator.extensions
+    v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        zlo.pages.muted(mut v, l, "about", "Credentials extensions need from the operator before anyone can connect them. Each person still connects their own account on the Extensions page.")
+        zlo.pages.error(mut v, l, o.error)
+        if !o.loaded && o.error.is_empty() { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
+        if o.loaded && o.groups.is_empty() { zlo.pages.empty(mut v, l, "No extension declares deployment settings.") }
+        for i in 0..o.groups.len() { group(mut v, l, i, o.groups[i]) }
+    }
+}
+
+fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, g: Group) {
+    let on = zlo.operator.plate(l)
+    zlo.pages.card(mut v, l, "group-${g.group.group_id}", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", g.group.display_name, l.sm().semibold())
+            zlo.pages.tag(mut v, l, "state", if g.group.complete { "Configured" } else { "Needs values" }, if g.group.complete { .Success } else { .Warning }, .Some(on))
+        }
+        if !g.group.description.is_empty() { zlo.pages.muted(mut v, l, "about", g.group.description) }
+        let users = std.text.join([if u.installed { "${u.display_name} (installed)" } else { u.display_name.clone() } for u in g.group.used_by], ", ")
+        if !users.is_empty() { zlo.pages.muted(mut v, l, "users", "Used by: $users") }
+        for i in 0..g.group.fields.len() {
+            let f = g.group.fields[i]
+            v.col("field-$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "${f.label}${if f.required { " *" } else { "" }}", l.xs().medium().tint(l.p.text))
+                let look = zlo.kit.plain.Input { hint: if f.secret && f.provided { "Saved. Leave blank to keep it." } else { "" }, name: f.label.clone(), on: .Some(on) }
+                if f.secret { zlo.kit.secret.field(mut v, l, "value", look, g.secrets[i], .None, { move change => .Operator(.Extensions(.TypedSecret { group: ix, field: i, change })) }) }
+                else { zlo.kit.plain.input(mut v, l, "value", look, g.texts[i], .None, { move text => .Operator(.Extensions(.Typed { group: ix, field: i, text })) }) }
+                if !f.description.is_empty() { zlo.pages.muted(mut v, l, "d", f.description) }
+            }
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+            if g.saved { zlo.kit.line(mut v, l, "saved", "Saved.", l.xs()) }
+            zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, loading: g.saving, on: .Some(on) }, .Operator(.Extensions(.Save { group: ix })))
+        }
+    }
+}

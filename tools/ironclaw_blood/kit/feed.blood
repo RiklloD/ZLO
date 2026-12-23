@@ -14,9 +14,14 @@ pub struct Feed {
     priv list: ui.VList
     priv known: Map<str, f32> = Map.new()
     priv view: f32 = 600.0
+    /// False for a list read from its top: at its end it stays put as more is added below.
+    pub follows: bool = true
 }
 
 pub fn Feed.new() -> Feed { Feed { list: ui.VList.from(12, 4, [], [], 600.0, OVER) } }
+
+/// A list read from its top, such as a log with the newest line first.
+pub fn Feed.from_top() -> Feed { Feed { stick: false, follows: false, ..Feed.new() } }
 
 priv const OVER: f32 = 500.0
 priv const GUESS: f32 = 60.0
@@ -65,7 +70,7 @@ pub fn Feed.is_at_end(f: Feed) -> bool {
 /// Points the person scrolled: a feed that leaves its end stops following it.
 pub fn Feed.scroll(mut f: Feed, dy: f32) {
     let _ = f.list.scroll_by(dy)
-    f.stick = f.is_at_end()
+    f.stick = f.follows && f.is_at_end()
 }
 
 /// Points all rows take together, as far as they were measured.

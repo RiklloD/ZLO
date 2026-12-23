@@ -1,0 +1,12 @@
+/// Brings a view scrolled beyond its content back to its end. The toolkit keeps where a view was
+/// scrolled to when what is in it gets shorter: a list that lost its rows, or a page whose next
+/// screen is short, would then show nothing at all.
+namespace zlo.pages.fit
+
+/// True when something moved and must be drawn again.
+pub fn all(mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let over: Vec<(u64, f32)> = []
+    for r in scene.routing.displayed.scrolls { if scene.scroll_of(ui.Id { bits: r.key }) > r.most + 0.5 { over.push((r.key, r.most)) } }
+    for x in over { let _ = scene.eph.scroll_by(ui.Id { bits: x.0 }, 0.0, x.1, scene.now_ns) }
+    !over.is_empty()
+}
