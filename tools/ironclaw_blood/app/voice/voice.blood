@@ -247,6 +247,13 @@ pub fn hush(mut s: zlo.State) -> bool {
     true
 }
 
+/// Another computer comes into use: a dictation or a talk with this one ends, its words staying in the draft. The wake
+/// word goes on listening.
+pub fn forget_computer(mut s: zlo.State) {
+    if !(status(s) is .Off | .Waiting) { exit(mut s) }
+    s.voice.engine.target = .None
+}
+
 /// The window came to the front or went to the back: the key is heard in other ways there.
 pub fn window_turned(mut s: zlo.State) { if s.voice.engine.on { zlo.voice.session.follow_keys(mut s) } }
 
@@ -306,11 +313,12 @@ pub fn submission_silent(mut s: zlo.State, claim: Option<zlo.voice.turn.Submissi
 }
 
 /// The run `run` of the open conversation `thread` ended. Talk mode speaks it only when it answers its own message;
-/// otherwise the thread's read-aloud choice decides.
-pub fn run_ended(mut s: zlo.State, thread: str, run: Option<str>, completed: bool) {
+/// otherwise the thread's read-aloud choice decides, for `news` only: a conversation that is opened first hears how its
+/// old runs ended, and nobody asked to have yesterday's answer read out.
+pub fn run_ended(mut s: zlo.State, thread: str, run: Option<str>, completed: bool, news: bool = true) {
     if !s.voice.engine.on { return }
     let thinking = s.voice.engine.c.mode == .Talk(.Thinking)
-    let reads = completed && s.voice.prefs.reads(thread)
+    let reads = news && completed && s.voice.prefs.reads(thread)
     if !thinking && !reads { return }
     let spoken = if completed { zlo.voice.speakable.speakable(if zlo.chat.find(s, thread) is .Some(i) { last_reply(s.chat.talks[i].list.rows) } else { "" }) } else { "That run failed. See the screen." }
     if thinking { if s.voice.engine.turn.run_ended(thread, run, spoken) is .Some(answer) { zlo.voice.session.deliver(mut s, answer); return } }

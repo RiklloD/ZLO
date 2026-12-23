@@ -15,4 +15,4 @@ out=$1; shift; n=0; [ "$1" != "--" ] && { n=$1; shift; }
 dir=$(mktemp -d); trap 'cp -f "$dir/pipe.log" "$out.voice.log" 2>/dev/null || true; rm -rf "$dir"' EXIT
 mkfifo "$dir/pipe"; printf '#!/bin/sh\necho "$*" >"%s"\n' "$dir/pipe" >"$dir/hear"; chmod +x "$dir/hear"
 mkdir -p "$ref/config$n" "$ref/home$n/home"
-PATH="$dir:$PATH" "$here/dev/xdrive" "$out" "$copy/build/zlo" --env ZLO_SPEECH_SCRIPT="$dir/pipe" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900 --voice" "$@"
+PATH="$dir:$PATH" "$here/dev/xdrive" "$out" "$copy/build/zlo" --env ZLO_SPEECH_SCRIPT="$dir/pipe" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900 --voice ${VOICE_ARGS:-}" "$@"

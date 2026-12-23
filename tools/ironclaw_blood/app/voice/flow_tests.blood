@@ -518,6 +518,21 @@ test "in the garden talk mode is the conversation with Nova" {
     }
 }
 
+test "another computer ends the talk and leaves the wake word" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, zlo.voice.prefs.Prefs { wake_enabled: true })
+        talked(mut m, mut s)
+        assert zlo.voice.status(s) is .Thinking
+        zlo.voice.forget_computer(mut s)
+        m.turn(mut s)
+        assert zlo.voice.status(s) is .Waiting && s.voice.engine.target is .None
+        zlo.voice.forget_computer(mut s)
+        m.turn(mut s)
+        assert zlo.voice.status(s) is .Waiting && m.on
+    }
+}
+
 test "Nova out of reach ends talk mode" {
     provide { std.sys.Random.Fixed } {
         let m = Mac {}
@@ -592,6 +607,36 @@ test "replies are read where the person chose it" {
         tell(mut s, .Set(.ReadAloud(true)))
         zlo.voice.picked(mut s, menu, 1)
         assert s.voice.prefs.read_aloud_threads.lookup(ID) == .Some(false)
+    }
+}
+
+/// What the engine's stream says of run `id` of the thread: news, or how it stood when the stream began.
+fn told(mut s: zlo.State, id: str, how: str, standing: bool) {
+    let json = "{\"thread_id\":\"$ID\",\"items\":[{\"run_status\":{\"run_id\":\"$id\",\"status\":\"$how\"}}]}"
+    let state = std.json.decode<zlo.client.wire.ProductProjectionState>(json) catch { std.json.Bad { .. } => { assert false; return } }
+    let ev: zlo.client.wire.StreamEvent = if standing { .ProjectionSnapshot { state } } else { .ProjectionUpdate { state } }
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Frame { frame: .Event(move ev) } }))
+}
+
+/// Found live: the Rune app reads the last answer out again whenever a conversation is opened.
+test "how old runs ended is not read out when a conversation is opened" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = chat(mut m, zlo.voice.prefs.Prefs { read_aloud: true })
+        s.chat.talks[0].stage([asked("so?"), said("Yesterday's.")], false, s.wall_ms)
+        told(mut s, "r1", "completed", true)
+        m.turn(mut s)
+        assert m.spoken.is_empty()
+        for how in ["queued", "running", "completed"] { told(mut s, "r2", how, false) }
+        m.turn(mut s)
+        assert m.spoken.len() == 1
+        // One that ended while the stream was down is news when it comes back.
+        m.speaking = false
+        m.pass(mut s, 3_000)
+        told(mut s, "r3", "running", false)
+        told(mut s, "r3", "completed", true)
+        m.turn(mut s)
+        assert m.spoken.len() == 2
     }
 }
 

@@ -330,6 +330,8 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         }
         .Frame { frame } => match move frame {
             .Event(ev) => {
+                let news = s.chat.talks[i].caught_up || !(ev is .ProjectionSnapshot { .. })
+                if !news { s.chat.talks[i].caught_up = true }
                 let done = s.chat.talks[i].t.apply(move ev, s.wall_ms)
                 if done.changed {
                     forgive(mut s.chat.talks[i], true)
@@ -343,7 +345,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                 if done.reload_timeline { load(mut s, i) }
                 if done.run_ended is .Some(end) && !(end is .Cancelled) {
                     let (thread, run) = (s.chat.talks[i].thread_id.clone(), s.chat.talks[i].t.last_settled_run())
-                    zlo.voice.run_ended(mut s, thread, run, end is .Completed)
+                    zlo.voice.run_ended(mut s, thread, run, end is .Completed, news)
                 }
                 // Stopping a run is the person's own doing: nobody is told of that.
                 if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }

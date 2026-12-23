@@ -371,6 +371,7 @@ fn reset(mut s: zlo.State) {
     s.over.confirm = .None
     s.jobs.retain { t => !zlo.crew.tied(t.job) }
     s.timers.retain { t => !tied(t.msg) }
+    zlo.voice.forget_computer(mut s)
     zlo.compose.forget_computer(mut s)
     zlo.chat.forget_computer(mut s)
     s.usage = zlo.usage.Part {}
