@@ -13,7 +13,7 @@ fn away(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     if s.conn is .Failed { message, retry_in } { failed(s, mut v, message, retry_in) } else { loading(s, mut v, w, h) }
     // The bare window still moves by its top.
     v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: BAND } }) { mut v => v.space() }
-    grab(mut v)
+    grab(s, mut v)
 }
 
 priv fn spot(x: f32, y: f32, h: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * h, y: y * h } }
