@@ -385,11 +385,20 @@ pub struct TaskModelChoice {
     @std.Json(omit_empty: true) pub effort: Option<str> = .None
 }
 
-/// Every background task's model; nothing turns the task off.
+/// Every background task's model. Titles without one are off; what came of a
+/// turn is told by the model of the titles until it has one of its own or is off.
 @derive(std.Json, std.Eq, std.Show)
 pub struct TaskModels {
     @std.Json(omit_empty: true) pub thread_titles: Option<TaskModelChoice> = .None
     @std.Json(omit_empty: true) pub outcomes: Option<TaskModelChoice> = .None
+    /// Always written: an engine without it passes it over.
+    pub outcomes_off: bool = false
+}
+
+/// Whose model tells what came of a turn, as things are set.
+pub fn TaskModels.for_outcomes(m: TaskModels) -> Option<TaskModelChoice> {
+    if m.outcomes_off { return .None }
+    if m.outcomes is .Some(own) { .Some(own.clone()) } else { m.thread_titles.clone() }
 }
 
 // --- the calls ---

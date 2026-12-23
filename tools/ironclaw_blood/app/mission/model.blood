@@ -450,6 +450,9 @@ fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     match (a, b) { (.Some(x), .Some(y)) => .Some(std.num.max<i64>(x, y)), (.Some(x), .None) => .Some(x), (.None, y) => y }
 }
 
+/// When what is said of where it stands was written; 0 for nothing.
+fn written(f: zlo.client.mission.MapProfile) -> i64 { if f.standing is .Some(x) { x.written_at } else { 0 } }
+
 fn join(mut ours: zlo.client.mission.MapProfile, move theirs: zlo.client.mission.MapProfile) {
     // A thread moved between computers is listed once.
     theirs.projects.retain { p => !has_any(ours, p.project_id) }
@@ -457,6 +460,9 @@ fn join(mut ours: zlo.client.mission.MapProfile, move theirs: zlo.client.mission
     ours.settled_count += theirs.settled_count
     ours.last_settled_at = later(ours.last_settled_at, theirs.last_settled_at)
     ours.last_activity_at = later(ours.last_activity_at, theirs.last_activity_at)
+    // One profile, two computers: the newer word counts.
+    if written(theirs) > written(ours) { ours.standing = theirs.standing.clone() }
+    ours.dates.append_cloned(theirs.dates)
     ours.recent_settled_notches.append_copy(theirs.recent_settled_notches)
     ours.recent_settled_notches.sort()
     let over = ours.recent_settled_notches.len().saturating_sub(zlo.client.mission.MAX_RECENT_SETTLED_NOTCHES)

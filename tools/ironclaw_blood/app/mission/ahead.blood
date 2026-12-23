@@ -1,0 +1,201 @@
+/// What is coming up: the days the person has to keep, from every profile on every computer. An exam,
+/// a deadline, a booking that runs out: agents come upon them in their work, so nobody has to enter
+/// them, and one that is none is taken off with a press.
+namespace zlo.mission.ahead
+
+/// How many are listed, and how far ahead.
+const SHOWN: u64 = 4
+const SOON_DAYS: i64 = 30
+/// The planet at a row's start.
+const BALL: f32 = 14.0
+
+/// One day ahead, as every computer that knows it has it.
+@derive(Eq, Show)
+pub struct Ahead {
+    pub ids: Vec<str>
+    pub profile_id: str
+    pub profile: str
+    pub what: str
+    /// Counted from 1970, as `zlo.local.Zone.day` does.
+    pub day: i64
+    /// From today: 0 is today.
+    pub days: i64
+    /// The work it came up in.
+    pub thread: Option<str> = .None
+}
+
+/// A date just taken off, and the computer it was on, to be kept again.
+pub struct Dropped { pub on: str, pub back: zlo.client.mission.MissionKeepRequest }
+
+pub enum Msg {
+    /// To where it came up, else to its planet.
+    Go { thread: Option<str>, profile_id: str }
+    /// It is no date of the person's.
+    Off { of: Ahead }
+    /// The calendar, which lists them all.
+    All
+}
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Ahead(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Go { thread, profile_id } => go(mut s, thread, profile_id)
+        .Off { of } => drop_date(mut s, of)
+        .All => zlo.mission.desk.show(mut s, .Routines)
+    }
+}
+
+/// Every day ahead, the soonest first.
+pub fn all(s: zlo.State) -> Vec<Ahead> {
+    let today = s.zone.day(s.wall_ms)
+    let out: Vec<Ahead> = []
+    for f in s.mission.store.map.profiles {
+        for d in f.dates {
+            // A day an engine writes in letters this app cannot read is no day to list.
+            let day = std.time.days_from_civil(std.time.parse_date(d.day) catch { std.Malformed { .. } => continue })
+            let days = day - today
+            if days < 0 { continue }
+            match out.find_index({ x => x.profile_id == f.profile_id && x.day == day && x.what == d.what }) {
+                .Some(ix) => out[ix].ids.push(d.date_id.clone())
+                .None => out.push(Ahead { ids: [d.date_id.clone()], profile_id: f.profile_id.clone(), profile: f.display_name.clone(), what: d.what.clone(), day, days, thread: d.thread_id.clone() })
+            }
+        }
+    }
+    out.sort_by { a, b =>
+        let by = a.days.cmp(b.days)
+        if by is .Equal { std.text.cmp(a.profile, b.profile) } else { by }
+    }
+    out
+}
+
+/// The next one in `profile_id`.
+pub fn next_of(s: zlo.State, profile_id: str) -> Option<Ahead> {
+    for x in all(s) { if x.profile_id == profile_id { return .Some(x.clone()) } }
+    .None
+}
+
+fn date(x: Ahead) -> std.time.Date { std.time.civil_from_days(std.num.clamp<i64>(x.day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+
+fn weekday(x: Ahead) -> str { std.time.weekday_long(std.time.weekday(date(x))) }
+
+/// "Today", "Tomorrow", "Thursday", "14 Jan".
+pub fn Ahead.when(x: Ahead) -> str {
+    let d = date(x)
+    if x.days == 0 { "Today" } else if x.days == 1 { "Tomorrow" } else if x.days < 7 { weekday(x) } else { "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+}
+
+/// The same inside a sentence: "today", "on Thursday", "on 14 January".
+pub fn Ahead.told(x: Ahead) -> str {
+    let d = date(x)
+    if x.days == 0 { "today" } else if x.days == 1 { "tomorrow" } else if x.days < 7 { "on ${weekday(x)}" } else { "on ${d.day.to_u64()} ${std.time.month_long(d.month)}" }
+}
+
+/// How far off it is, where `when` does not say; empty for today and tomorrow.
+fn away(x: Ahead) -> str {
+    if x.days <= 1 { "" } else if x.days <= 13 { "in ${x.days} days" } else if x.days <= 60 { "in ${x.days / 7} weeks" } else { "in ${x.days / 30} months" }
+}
+
+/// Where it came up, else its planet.
+fn go(mut s: zlo.State, thread: Option<str>, profile_id: str) {
+    if thread is .Some(id) {
+        if s.mission.store.task(id) is .Some(_) { zlo.mission.open_node(mut s, .Task(id.clone())); return }
+        if s.mission.store.locate(id) is .Some(_) { zlo.mission.open_node(mut s, .Project(id.clone())); return }
+    }
+    zlo.mission.focus_profile(mut s, profile_id)
+}
+
+/// It is no date of the person's, or no longer: gone everywhere, with the way back.
+pub fn drop_date(mut s: zlo.State, of: Ahead) {
+    let dropped: Vec<Dropped> = []
+    for id in of.ids {
+        let on = zlo.mission.live.of_date(s, id)
+        dropped.push(Dropped { on: on.clone(), back: .Date { profile_id: of.profile_id.clone(), day: std.time.format_date(date(of)), what: of.what.clone(), thread_id: of.thread.clone() } })
+        zlo.mission.live.send(mut s, .Kept { on, change: .Drop { id: id.clone() } })
+    }
+    for i in 0..s.mission.store.map.profiles.len() {
+        let had = std.mem.take(mut s.mission.store.map.profiles[i].dates)
+        s.mission.store.map.profiles[i].dates = [d.clone() for d in had if !of.ids.contains(d.date_id)]
+    }
+    s.mission.dropped = move dropped
+    zlo.mission.pass(mut s, zlo.mission.Toast { text: "'${of.what}' is no date any more", undo: true })
+}
+
+/// Keeps again what was just taken off.
+pub fn undo(mut s: zlo.State) -> bool {
+    let dropped = std.mem.take(mut s.mission.dropped)
+    if dropped.is_empty() { return false }
+    s.mission.toast = .None
+    for x in dropped { zlo.mission.live.send(mut s, .Kept { on: x.on.clone(), change: x.back.clone() }) }
+    true
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+/// One day: what is on it, whose it is, and the way to take it off, after its sign. `when` is said at
+/// its end; empty for none.
+@inline
+fn row_of(s: zlo.State, mut v: ui.View<zlo.Msg>, of: Ahead, when: str, set_off: f32, sign: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    let far = away(of)
+    let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: of.profile.clone(), ink: p.muted }]
+    if !far.is_empty() { under.push(zlo.mission.desk.parts.Said { words: far, ink: p.faint }) }
+    let end = std.num.max<f32>(if when.is_empty() { 0.0 } else { zlo.mission.desk.parts.time_width(s, mut v, when) }, 20.0)
+    let room = zlo.mission.desk.parts.room(s) - set_off - zlo.mission.desk.parts.GAP
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-ahead-${of.ids[0]}", zlo.mission.desk.parts.Press { spoken: "${of.what}, ${of.when()}, ${of.profile}", send: msg(.Go { thread: of.thread.clone(), profile_id: of.profile_id.clone() }) }) { mut v =>
+        sign(mut v)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            v.row("first", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                v.col("what", ui.Box { w: .Fill, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", of.what, zlo.mission.optics.name(p), room - end - 10.0, 2) }
+                v.stack("end", ui.Box { w: .Fixed { pt: end }, h: .Fixed { pt: 19.0 } }) { mut v =>
+                    v.row("time", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, false)), w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                        // What is today or tomorrow is in full ink.
+                        if !when.is_empty() { zlo.kit.line(mut v, s.l, "time", when, zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(p) }.tint(if of.days <= 1 { p.text } else { p.faint })) }
+                    }
+                    v.row("off", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        let send = msg(.Off { of: of.clone() })
+                        zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.sign_button(s, mut v, "mc-ahead-off", zlo.kit.glyphs.CLOSE, "Take it off", zlo.mission.desk.parts.ground(s), send.clone()) }
+                    }
+                }
+            }
+            zlo.mission.desk.parts.under(s, mut v, under)
+        }
+    }
+}
+
+/// Its row in the calendar, where a heading says the day, but for one that is further off. `wide` is
+/// the room the times have there.
+pub fn in_calendar(s: zlo.State, mut v: ui.View<zlo.Msg>, of: Ahead, wide: f32) {
+    let when = of.when()
+    row_of(s, mut v, of, "", wide) { mut v =>
+        v.row("day", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
+            if of.days < 7 { zlo.mission.desk.parts.planet(s, mut v, of.profile_id, BALL) } else { zlo.kit.line(mut v, s.l, "t", when, zlo.mission.optics.name(s.l.p).tint(s.l.p.muted)) }
+        }
+    }
+}
+
+/// What the desk lists of the days ahead: the next few of the month, or the very next one. On a `busy`
+/// day today's and tomorrow's alone are pressing, which is said first.
+pub struct Soon { pub pressing: bool = false, pub some: Vec<Ahead> = [], pub all: u64 = 0 }
+
+pub fn soon(s: zlo.State, busy: bool) -> Soon {
+    let list = all(s)
+    let count = list.len()
+    let (near, month): (u64, u64) = (0, 0)
+    for x in list { if x.days <= 1 { near += 1 }; if x.days <= SOON_DAYS { month += 1 } }
+    let pressing = busy && near > 0
+    list.truncate(std.num.min<u64>(count, std.num.clamp<u64>(if pressing { near } else { month }, 1, SHOWN)))
+    Soon { pressing, some: move list, all: count }
+}
+
+/// The group among what goes on, when there is anything ahead.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Soon) {
+    if x.some.is_empty() { return }
+    v.col("mc-ahead", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets { right: zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG } }) { mut v =>
+            v.row("name", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.mission.desk.parts.heading(s, mut v, "Coming up", s.l.p.faint) }
+            if x.all > x.some.len() { zlo.mission.desk.parts.act(s, mut v, "mc-ahead-all", "All ${x.all}", msg(.All)) }
+        }
+        zlo.mission.desk.parts.rows(mut v) { mut v => for of in x.some { let when = of.when(); row_of(s, mut v, of, when, BALL) { mut v => zlo.mission.desk.parts.planet(s, mut v, of.profile_id, BALL) } } }
+    }
+}

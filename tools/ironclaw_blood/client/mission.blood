@@ -107,6 +107,10 @@ pub struct MapProject {
     pub state: zlo.client.Maybe<MapProjectState>
     pub outcome: Option<str> = .None
     pub outcome_source: Option<zlo.client.Maybe<OutcomeSource>> = .None
+    /// What the person would most likely ask for now.
+    pub next: Vec<str> = []
+    /// What the person settled in it when they were asked, the latest first.
+    pub decided: Vec<SettledQuestion> = []
     pub made: Vec<MadeFile> = []
     pub changed: Option<CodeChange> = .None
     pub live_verb: Option<str> = .None
@@ -125,6 +129,42 @@ pub struct MapProject {
     pub tasks: Vec<MapTask> = []
 }
 
+/// A question an agent asked and the person's answer.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SettledQuestion { pub question: str, pub answer: str, pub at: i64 }
+
+/// Where a profile stands as a whole, and what could come next: a line the
+/// background model keeps from what came of its work.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileStanding {
+    pub text: str
+    pub next: Vec<str> = []
+    pub written_at: i64
+}
+
+/// A day the person has to keep or have something ready by.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MissionDate {
+    pub date_id: str
+    /// As `2027-01-14`: the day where the person is.
+    pub day: str
+    pub what: str
+    /// The work it came up in; none when the person named it.
+    pub thread_id: Option<str> = .None
+}
+
+/// What holds for all work of a profile: a word of the person's, or what they
+/// answered when an agent asked.
+@derive(std.Json, std.Eq, std.Show)
+pub struct HeldWord {
+    pub id: str
+    pub text: str
+    pub question: Option<str> = .None
+    pub at: i64
+    /// It holds in every profile.
+    pub everywhere: bool = false
+}
+
 /// One profile seat on the map.
 @derive(std.Json, std.Eq)
 pub struct MapProfile {
@@ -134,6 +174,10 @@ pub struct MapProfile {
     pub section: Option<str> = .None
     /// What the profile is for, in the person's words.
     pub about: Option<str> = .None
+    pub standing: Option<ProfileStanding> = .None
+    /// The days ahead, the soonest first.
+    pub dates: Vec<MissionDate> = []
+    pub holds: Vec<HeldWord> = []
     pub git_branch: Option<str> = .None
     pub folder: Option<str> = .None
     pub last_activity_at: Option<i64> = .None
@@ -385,6 +429,31 @@ pub struct MissionSettleRequest {
     pub settle: bool
 }
 
+/// What the person wants kept, or no longer.
+@std.Json(tag: "action", rename_all: "snake_case")
+@derive(std.Json, std.Eq, std.Show)
+pub enum MissionKeepRequest {
+    /// A day ahead. The same thing on another day has moved, and `moves` says so
+    /// for one in other words.
+    Date {
+        profile_id: str
+        day: str
+        what: str
+        @std.Json(omit_empty: true)
+        thread_id: Option<str> = .None
+        @std.Json(omit_empty: true)
+        moves: Option<str> = .None
+    }
+    /// A word that holds for all work of a profile; without one, everywhere.
+    Rule {
+        @std.Json(omit_empty: true)
+        profile_id: Option<str> = .None
+        text: str
+    }
+    /// A [[MissionDate]] or [[HeldWord]], by its id.
+    Drop { id: str }
+}
+
 /// Who asked for a project. Whoever it was, it runs at its profile's own access
 /// mode: Nova starts work only on the person's own words.
 @std.Json(rename_all: "snake_case")
@@ -465,6 +534,12 @@ pub fn mark_read(c: zlo.client.Client, req: MissionMarkReadRequest) -> MissionAc
 pub fn settle(c: zlo.client.Client, req: MissionSettleRequest) -> MissionAck
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
     zlo.client.post_document(c, "${zlo.client.V2}/mission/projects/settle", req)?
+}
+
+/// Keeps a day ahead or a word that holds, or drops one.
+pub fn keep(c: zlo.client.Client, req: MissionKeepRequest) -> MissionAck
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/keep", req)?
 }
 
 /// Starts a project (a root thread, its goal and first prompt) in a profile.

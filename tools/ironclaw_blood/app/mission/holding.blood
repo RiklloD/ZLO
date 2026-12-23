@@ -1,0 +1,66 @@
+/// What holds for all work of a profile: the person's own words ("the club's texts are in German"), and
+/// what they answered when an agent asked. Every agent there is told. The profile's page lists them
+/// (`app/profiles/holds.blood`); here is what they are over all computers, and how one is added or taken
+/// back.
+namespace zlo.mission.holding
+
+/// Where a word is kept, and its id there.
+@derive(Eq, Show)
+pub struct Kept { pub who: str, pub id: str }
+
+/// One of them, on every computer that keeps it.
+@derive(Eq, Show)
+pub struct Holding {
+    pub on: Vec<Kept>
+    pub text: str
+    /// What an agent asked, when it is an answer.
+    pub question: Option<str> = .None
+    pub at: i64
+    /// It holds in every profile.
+    pub everywhere: bool = false
+}
+
+/// What holds in `profile`: the person's words in the order they were said, then their answers, the
+/// latest first. Nothing when no computer that can be seen has the profile.
+pub fn all(s: zlo.State, profile: str) -> Option<Vec<Holding>> {
+    let out: Vec<Holding> = []
+    let seen = false
+    for x in s.mission.live.sources {
+        let .Some(map) = x.map else { continue }
+        for f in map.profiles {
+            if f.profile_id != profile { continue }
+            seen = true
+            for w in f.holds {
+                let kept = Kept { who: x.who.clone(), id: w.id.clone() }
+                match out.find_index({ o => o.text == w.text && o.question == w.question && o.everywhere == w.everywhere }) {
+                    .Some(ix) => out[ix].on.push(move kept)
+                    .None => out.push(Holding { on: [move kept], text: w.text.clone(), question: w.question.clone(), at: w.at, everywhere: w.everywhere })
+                }
+            }
+        }
+    }
+    if !seen { return .None }
+    let words: Vec<Holding> = [x.clone() for x in out if x.question is .None]
+    let answers: Vec<Holding> = [x.clone() for x in out if x.question is .Some(_)]
+    words.sort_by { a, b => a.at.cmp(b.at) }
+    answers.sort_by { a, b => b.at.cmp(a.at) }
+    words.append_move(move answers)
+    .Some(move words)
+}
+
+/// It holds no longer, on any computer.
+pub fn drop_word(mut s: zlo.State, of: Holding) {
+    for x in of.on {
+        zlo.mission.live.forget_word(mut s, x.who, x.id)
+        zlo.mission.live.send(mut s, .Kept { on: x.who.clone(), change: .Drop { id: x.id.clone() } })
+    }
+}
+
+/// `text` holds in `profile` from now on, on every computer that has it.
+pub fn hold(mut s: zlo.State, profile: str, text: str) {
+    for who in zlo.mission.live.answering(s) {
+        let .Some(ix) = s.mission.live.at(who) else { continue }
+        let has = if s.mission.live.sources[ix].map is .Some(m) { m.profiles.any({ f => f.profile_id == profile }) } else { false }
+        if has { zlo.mission.live.send(mut s, .Kept { on: who.clone(), change: .Rule { profile_id: .Some(profile.clone()), text: text.clone() } }) }
+    }
+}

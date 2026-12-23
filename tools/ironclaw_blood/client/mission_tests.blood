@@ -37,6 +37,22 @@ test "tasks and their state decode, and a newer state loses nothing else" {
     assert m.attention[0].kind.known() is .None && m.attention[0].forbids_preselect()
 }
 
+test "what stands, the days ahead and the words that hold decode" {
+    let m = std.json.decode<MissionMap>(r#"{"revision":2,"profiles":[{"profile_id":"p","display_name":"P","standing":{"text":"The new start is quicker.","next":["Write the release notes"],"written_at":7},"dates":[{"date_id":"d-1","day":"2027-01-14","what":"Release day"}],"holds":[{"id":"w-1","text":"Plain words","at":5,"everywhere":true},{"id":"w-2","text":"Use tabs","question":"Tabs or spaces?","at":6}],"projects":[{"project_id":"t","lead_thread_id":"t","title":"T","state":"complete_read","last_activity_at":1,"engine":{"runtime_id":"codex"},"next":["Ship it"],"decided":[{"question":"Which?","answer":"This one","at":3}]}]}]}"#)?
+    let p = m.profiles[0].clone()
+    assert p.standing == .Some(ProfileStanding { text: "The new start is quicker.", next: ["Write the release notes"], written_at: 7 })
+    assert p.dates == [MissionDate { date_id: "d-1", day: "2027-01-14", what: "Release day" }]
+    assert p.holds.len() == 2 && p.holds[0].everywhere && p.holds[0].question is .None && p.holds[1].question == .Some("Tabs or spaces?") && !p.holds[1].everywhere
+    assert p.projects[0].next == ["Ship it"] && p.projects[0].decided == [SettledQuestion { question: "Which?", answer: "This one", at: 3 }]
+}
+
+test "what is kept goes out as the engine reads it" {
+    assert std.json.encode(MissionKeepRequest.Date { profile_id: "p", day: "2027-01-14", what: "Release" }) == r#"{"action":"date","profile_id":"p","day":"2027-01-14","what":"Release"}"#
+    assert std.json.encode(MissionKeepRequest.Date { profile_id: "p", day: "2027-01-14", what: "Release", thread_id: .Some("t"), moves: .Some("d-1") }) == r#"{"action":"date","profile_id":"p","day":"2027-01-14","what":"Release","thread_id":"t","moves":"d-1"}"#
+    assert std.json.encode(MissionKeepRequest.Rule { text: "Plain words" }) == r#"{"action":"rule","text":"Plain words"}"#
+    assert std.json.encode(MissionKeepRequest.Drop { id: "w-1" }) == r#"{"action":"drop","id":"w-1"}"#
+}
+
 test "the ledger is asked for exactly what was given" {
     assert ledger_path(MissionLedgerRequest {}) == "/api/webchat/v2/mission/ledger?"
     assert ledger_path(MissionLedgerRequest { profile_id: .Some("my work"), query: .Some("  "), limit: .Some(20) }) == "/api/webchat/v2/mission/ledger?profile_id=my%20work&limit=20"
@@ -78,6 +94,7 @@ test "the mission calls hit their routes" {
             assert (mark_attention(c, MissionAttentionMarkRequest { kind: .Question, source_ref: "x", action: .Nudged }) ?? MissionAck { revision: 0 }).revision == 26
             assert (mark_read(c, MissionMarkReadRequest { thread_id: "t" }) ?? MissionAck { revision: 0 }).revision == 26
             assert (settle(c, MissionSettleRequest { thread_ids: ["t"], settle: true }) ?? MissionAck { revision: 0 }).revision == 26
+            assert (keep(c, .Drop { id: "w-1" }) ?? MissionAck { revision: 0 }).revision == 26
             assert (start(c, MissionStartRequest { profile_id: "default", prompt: "Hi", origin: .Nova }) ?? MissionStartResponse { profile_id: "" }).needs_confirmation
             assert (nova_thread(c) ?? MissionNovaThreadResponse { thread_id: "", profile_id: "" }).profile_id == "nova"
             assert (present(c, MissionPresentDirective { action: .Known(.CatchUp) }) ?? MissionAck { revision: 0 }).revision == 26
@@ -92,10 +109,11 @@ test "the mission calls hit their routes" {
             "POST /api/webchat/v2/mission/attention/mark",
             "POST /api/webchat/v2/mission/projects/read",
             "POST /api/webchat/v2/mission/projects/settle",
+            "POST /api/webchat/v2/mission/keep",
             "POST /api/webchat/v2/mission/start",
             "POST /api/webchat/v2/mission/nova/thread",
             "POST /api/webchat/v2/mission/present",
         ]
-        assert seen[5].body == r#"{"thread_ids":["t"],"settle":true}"# && seen[7].body == "{}" && seen[8].body == r#"{"action":"catch_up"}"#
+        assert seen[5].body == r#"{"thread_ids":["t"],"settle":true}"# && seen[6].body == r#"{"action":"drop","id":"w-1"}"# && seen[8].body == "{}" && seen[9].body == r#"{"action":"catch_up"}"#
     }
 }

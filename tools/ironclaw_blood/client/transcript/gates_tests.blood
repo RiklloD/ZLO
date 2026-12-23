@@ -128,6 +128,26 @@ test "a native question closes when its run moves on" {
     assert question_of(t, "gate:ask") is .Some(.Closed(.None))
 }
 
+// An agent that asked and ended its turn gets the answer as its next message:
+// until then the form stays, also in a thread opened later.
+test "a_question_that_outlives_its_run_stays_a_form" {
+    let gate = "gate:question-1"
+    for watched in [true, false] {
+        let t = Transcript.new()
+        if watched {
+            status(mut t, "running")?
+            feed(mut t, "[${question(gate, false)}]")?
+        }
+        status(mut t, "completed")?
+        // Its turn is over.
+        if watched { assert question_of(t, gate) is .Some(.Closed(.None)) } else { assert question_of(t, gate) is .None }
+        feed(mut t, "[${question(gate, false)}]")?
+        assert question_of(t, gate) is .Some(.Open)
+        feed(mut t, "[${question(gate, true)}]")?
+        assert question_of(t, gate) is .Some(.Closed(.None))
+    }
+}
+
 test "gate_closes_when_run_moves_on" {
     let t = Transcript.new()
     feed(mut t, "[{'gate':{'run_id':'$RUN','gate_kind':'approval','gate_ref':'g1','headline':'Run shell?','allow_always':true}}]")?

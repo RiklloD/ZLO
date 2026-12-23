@@ -89,6 +89,10 @@ pub struct Prefs {
     pub mission_park_hours: u32 = 48
     pub mission_presence: zlo.client.Json = zlo.client.Json { text: "\"auto\"" }
     pub mission_place: str = ""
+    /// What could come next and was turned down ("profile id: step"), the last ones.
+    pub mission_declined: Vec<str> = []
+    /// The days ahead ("date id: day") the person was reminded of, the last ones.
+    pub mission_reminded: Vec<str> = []
 }
 
 pub fn Prefs.follow(p: Prefs) -> FollowUps { p.follow_ups.known() ?? .Steer }

@@ -34,6 +34,8 @@ pub enum Request {
     MarkAttention(zlo.client.mission.MissionAttentionMarkRequest)
     MarkRead(zlo.client.mission.MissionMarkReadRequest)
     Settle(zlo.client.mission.MissionSettleRequest)
+    /// Something kept for the person, or no longer, on the computer `on`.
+    Kept { on: str, change: zlo.client.mission.MissionKeepRequest }
     /// A new project, on the computer `on`.
     Start { on: str, start: zlo.client.mission.MissionStartRequest }
     /// Make sure Nova's thread exists, and show it.
@@ -612,6 +614,27 @@ pub fn place(s: zlo.State, thread_id: str) -> (str, str) {
     if key.is_empty() || s.mission.live.at(key) is .None { (s.computers.focus.key.clone(), zlo.computers.focus.label(s)) } else { (key.clone(), label(s, key)) }
 }
 
+/// The computer that keeps the day `date_id`.
+pub fn of_date(s: zlo.State, date_id: str) -> str {
+    for x in s.mission.live.sources {
+        if x.map is .Some(m) { if m.profiles.any({ f => f.dates.any({ d => d.date_id == date_id }) }) { return x.who.clone() } }
+    }
+    ""
+}
+
+/// `who` keeps the word `id` no longer: it is off its map before that is read again.
+pub fn forget_word(mut s: zlo.State, who: str, id: str) {
+    let .Some(ix) = s.mission.live.at(who) else { return }
+    let taken = std.mem.replace(mut s.mission.live.sources[ix].map, .None)
+    if move taken is .Some(map) {
+        for i in 0..map.profiles.len() {
+            let had = std.mem.take(mut map.profiles[i].holds)
+            map.profiles[i].holds = [w.clone() for w in had if w.id != id]
+        }
+        s.mission.live.sources[ix].map = .Some(move map)
+    }
+}
+
 /// Threads read from `who`'s history: what is asked of them goes there.
 pub fn remember(mut s: zlo.State, who: str, threads: Vec<str>) {
     for t in threads { if who.is_empty() { let _ = s.mission.live.elsewhere.remove(t) } else { s.mission.live.elsewhere.insert(t.clone(), who.clone()) } }
@@ -692,6 +715,7 @@ pub fn asked_of(s: zlo.State, request: Request) -> str {
     match request {
         .Ledger { on, .. } => on.clone()
         .Start { on, .. } => on.clone()
+        .Kept { on, .. } => on.clone()
         .DeclineAgentAsk { request_id } => of_item(s, request_id, "")
         .MarkAttention(m) => of_item(s, m.source_ref, "")
         other => {
@@ -831,6 +855,7 @@ fn ask(c: zlo.client.Client, channel: str, request: Request) -> Reply needs { zl
         .MarkAttention(r) => { let _ = zlo.client.mission.mark_attention(c, r)? }
         .MarkRead(r) => { let _ = zlo.client.mission.mark_read(c, r)? }
         .Settle(r) => { let _ = zlo.client.mission.settle(c, r)? }
+        .Kept { change, .. } => { let _ = zlo.client.mission.keep(c, change)? }
         .Start { start, .. } => return .Started(zlo.client.mission.start(c, start)?)
         .NovaThread => return .Nova { thread_id: zlo.client.mission.nova_thread(c)?.thread_id }
         .NovaMessage(text) => {
@@ -893,6 +918,12 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Found { who: at.key.clone(), asked, rows: page.rows })))
         }
     }
+}
+
+/// Scenes: `map` is this computer's.
+pub fn lay_out(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
+    let ix = source(mut s, "")
+    s.mission.live.sources[ix].map = .Some(move map)
 }
 
 /// A linked computer in a scene or a test, as it was last seen.
