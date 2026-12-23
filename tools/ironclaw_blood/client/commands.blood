@@ -257,9 +257,9 @@ priv fn Matcher.ranked(m: Matcher, items: Vec<MenuItem>, limit: u64) -> Vec<Menu
 }
 
 /// A query prepared once for scoring many names: lowercase, without spaces.
-struct Prepared { chars: Vec<std.text.Char>, text: str }
+priv struct Prepared { chars: Vec<std.text.Char>, text: str }
 
-fn prepare(query: str) -> Prepared {
+priv fn prepare(query: str) -> Prepared {
     let chars: Vec<std.text.Char> = []
     let text = ""
     for c in query.lower().chars() {
@@ -273,7 +273,7 @@ fn prepare(query: str) -> Prepared {
 /// The fuzzy score of `query` against a name (higher is better); nothing when its
 /// letters are not all there in order. The composer's mentions score paths the
 /// same way (`mentions`).
-fn score(query: Prepared, candidate: str) -> Option<i64> {
+priv fn score(query: Prepared, candidate: str) -> Option<i64> {
     if query.chars.is_empty() { return .Some(0) }
     let slash = (try candidate.rfind("/")).ok()
     let name = if slash is .Some(i) { candidate[i + 1..].clone() } else { candidate.clone() }

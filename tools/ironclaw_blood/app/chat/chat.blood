@@ -73,11 +73,10 @@ pub enum Say {
     Fetched { id: str, path: Result<str, str> }
     /// A steer's words go back to the composer.
     PutBack { words: str }
-    Compose(zlo.chat.composer.Say)
 }
 
 /// A line of the chat's own a person writes in.
-@derive(std.Eq) pub enum Line { Composer { no: u64 }, Why { no: u64 }, Words { no: u64, run: str, gate_ref: str, field: u64 } }
+@derive(std.Eq) pub enum Line { Why { no: u64 }, Words { no: u64, run: str, gate_ref: str, field: u64 } }
 
 /// A change asked of the gateway; the stream shows what came of it, so only a failure answers.
 pub enum Act {
@@ -100,7 +99,6 @@ pub enum Job {
     Work { no: u64, thread_id: str, job: zlo.chat.work.Job }
     Asks(zlo.chat.asks.Job)
     Look { paths: Vec<str> }
-    Send { no: u64, thread_id: str, channel: str, row: u64, text: str }
     /// A file of a message, or one the agent made, put on this computer to open.
     Fetch { no: u64, id: str, source: Source, dir: str, name: str }
 }
@@ -175,7 +173,7 @@ pub fn act(mut s: zlo.State, i: u64, move what: Act) { s.run("", .Chat(.Do { no:
 /// while words are still being let out or a run's seconds pass.
 pub fn refold(mut s: zlo.State, i: u64) {
     let now = Now { ns: s.now_ns, ms: s.wall_ms, still: s.l.reduced || !s.window.active || s.fixture }
-    let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id)
+    let tail = zlo.chat.asks.waiting(s.chat.asks, s.chat.talks[i].thread_id) || zlo.compose.goals.shown(s, s.chat.talks[i].thread_id)
     let since: Option<i64> = if s.inbox.find(s.chat.talks[i].thread_id) is .Some(r) { s.inbox.rows[r].working_since } else { .None }
     s.chat.talks[i].refold(now, since, tail, mut s.chat.known)
     let no = s.chat.talks[i].no
@@ -236,7 +234,10 @@ priv fn forgive(mut c: Talk, reading: bool) { if reading && c.error_reading || !
 /// Shows another conversation where this one is: a subagent's, a fork, the one it came from.
 pub fn go_to(mut s: zlo.State, thread_id: str) {
     open(mut s, thread_id)
-    if !s.chat.stage.is_empty() { s.chat.stage = thread_id.clone() }
+    if s.chat.stage.is_empty() { return }
+    zlo.compose.close(mut s, s.chat.stage)
+    s.chat.stage = thread_id.clone()
+    zlo.compose.open(mut s, thread_id)
 }
 
 /// What an edit in one of the chat's own lines came to.
@@ -264,7 +265,6 @@ pub fn pasted(mut s: zlo.State, text: str) {
     let edit: zlo.kit.EditorSay = .Edit(.Insert { text: text.clone() })
     if move line is .Some(l) {
         match move l {
-            .Composer { no } => on(mut s, .At { no, say: .Compose(.Edit(move edit)) })
             .Why { no } => on(mut s, .At { no, say: .Gate(.WhyEdit(move edit)) })
             .Words { no, run, gate_ref, field } => on(mut s, .At { no, say: .Gate(.Words { run, gate_ref, field, say: move edit }) })
         }
@@ -367,8 +367,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
             s.chat.talks[i].fetching = [x.clone() for x in s.chat.talks[i].fetching if x != id]
             match path { .Ok(p) => s.acts.push(.Reveal { path: p.clone() }), .Err(why) => fail_with(mut s, i, why) }
         }
-        .PutBack { words } => { let _ = zlo.chat.composer.put_back(mut s, i, words) }
-        .Compose(m) => zlo.chat.composer.on(mut s, i, move m)
+        .PutBack { words } => { let thread_id = s.chat.talks[i].thread_id.clone(); zlo.compose.put_back(mut s, thread_id, words) }
     }
 }
 
@@ -492,7 +491,6 @@ pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>,
             let found: Vec<(str, bool)> = [(p.clone(), zlo.client.is_there(p)) for p in paths]
             let _ = zlo.crew.tell(msgs, wake, .Chat(.Found { paths: found }))
         }
-        .Send { no, thread_id, channel, row, text } => zlo.chat.composer.send(no, thread_id, channel, row, text, c, msgs, wake)
         .Fetch { no, id, source, dir, name } => {
             let path: Result<str, str> = try {
                 let data = match source {

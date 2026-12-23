@@ -281,8 +281,8 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
 /// How tall a field is at the person's text size.
 pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(28.0, l.line_h(l.sm().sized(13.0)) + 11.0) }
 
-/// A field over a text in the app's state; Enter in it sends `enter`.
-pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M) {
+/// A field over a text in the app's state; Enter in it sends `enter`, Escape `escape`.
+pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M, move escape: Option<M> = .None) {
     let p = l.p
     let h = std.num.max<f32>(input_height(l), f.h)
     let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
@@ -291,6 +291,7 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
         v.field("in", f.hint, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
+        if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }
         if !f.name.is_empty() { v.describe(0, f.name) }
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }

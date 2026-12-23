@@ -59,6 +59,22 @@ pub fn popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, m
     }
 }
 
+/// The same with a plate of its own, and exactly as tall as `spot`.
+@inline
+pub fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_click(move close)
+        v.decorative()
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 6.0 }, clip_children: true, ..plate })
+            v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v => body(mut v) }
+        }
+    }
+}
+
 @derive(Eq, Show) pub enum ItemKind { Action, Header, Rule }
 
 /// One line of a menu.
@@ -193,4 +209,19 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
         }
     }
     ""
+}
+
+/// The container of the node that `describe` gave the value `words` to, in the frame on screen. A
+/// view cannot tell the app where it put itself; it can carry a name to be found by after the
+/// layout. (`describe` speaks of the node declared last, so a container is named by a plate in it.)
+pub fn find_described<M>(scene: ui.Scene<M>, words: str) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    for m in d.marks {
+        if m.value_len.to_u64() != words.len() { continue }
+        let at = m.value_at.to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + words.len()]) != words { continue }
+        let above = d.parent[m.node.to_u64()].to_u64()
+        return if above < scene.slab.shown.id.len() { .Some(scene.slab.shown.id[above]) } else { .None }
+    }
+    .None
 }

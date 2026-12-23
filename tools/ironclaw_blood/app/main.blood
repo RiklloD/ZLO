@@ -58,8 +58,14 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
         zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
     }
-    if !thread.is_empty() { zlo.chat.open(mut s, thread) }
-    zlo.app.run(mut s, client, assets, shot)?
+    s.compose.home = s.chat.known.home.clone()
+    if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
+    if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
+    let code = zlo.app.run(mut s, client, assets, shot)?
+    // The crew is gone: whatever was typed last is written here.
+    let lost = s.compose.store.flush()
+    if lost > 0 { std.sys.Stdio.eprintln("$lost unsent drafts could not be saved") }
+    code
 }
 
 pub fn main() -> u8 {

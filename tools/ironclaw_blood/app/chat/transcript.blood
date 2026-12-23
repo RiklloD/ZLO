@@ -20,7 +20,8 @@ pub fn column(s: zlo.State, w: f32) -> f32 { std.num.min<f32>(std.num.clamp<f32>
 /// The node that holds conversation `no`'s list: `settle` finds the list by it.
 priv fn holder(no: u64) -> str { "talk-$no" }
 
-/// `thread`'s transcript in a pane `w` wide that lies on `on`. It fills the height it is given.
+/// `thread`'s transcript in a pane `w` wide that lies on `on`, drawn in a column. It fills the
+/// height it is given.
 /// Nothing until the thread was opened (`zlo.chat.open`).
 pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color, look: Look) {
     let .Some(i) = find(s, thread) else { return }
@@ -28,6 +29,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
     let no = c.no
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
+    if look is .Full { zlo.compose.context.banner(s, mut v, thread, w, on) }
     v.stack("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let r = reader(s, v, i, v.scope_id().child(holder(no)))
         v.col(holder(no), ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -37,7 +39,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
                     let top = zlo.chat.flow.top_gap(c.list.rows, c.items, k)
                     v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
                         r.start(k, if c.find is .Some(f) { f.lit(c.items[k].key()) } else { [] })
-                        item(s, mut v, i, k, read, on, mut r)
+                        item(s, mut v, i, k, read, on, look, mut r)
                     }
                 }
             }
@@ -142,7 +144,7 @@ priv fn page_keys(mut v: ui.View<zlo.Msg>, c: Talk, field: ui.Id) {
 }
 
 /// Item `k` of the list, `w` wide.
-priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, look: Look, mut r: zlo.kit.Reader) {
     let c = s.chat.talks[i]
     match c.items[k] {
         .Row { ix, .. } => row(s, mut v, i, ix, if k < c.answers.len() { c.answers[k] } else { .None }, w, on, mut r)
@@ -150,7 +152,11 @@ priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: 
         .Working { waits } => zlo.chat.lines.working(s, mut v, i, waits, on)
         .TurnFold { key, label, open, .. } => zlo.chat.lines.turn_fold(s, mut v, i, key, label, open, on)
         .Pending { stopping, writing } => zlo.chat.lines.pending(s, mut v, stopping, writing, on)
-        .Tail => zlo.chat.ask_cards.cards(s, mut v, c.thread_id, w, on)
+        .Tail => v.col("tail", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if zlo.chat.asks.waiting(s.chat.asks, c.thread_id) { zlo.chat.ask_cards.cards(s, mut v, c.thread_id, w, on) }
+            // Under a pane's own heading the goal already is that heading.
+            if look is .Full { zlo.compose.goals.strip(s, mut v, c.thread_id, w, on) }
+        }
         .Reserve => zlo.kit.gap_h(mut v, "room", c.reserve_h())
     }
 }
@@ -210,25 +216,6 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32
 pub fn rich_block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, lang: str, source: str, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
     let _ = on
     zlo.kit.code_block(mut v, s.l, key, source, lang, w, mut r, say)
-}
-
-/// What stands between the transcript and the composer: where the conversation came from and
-/// what holds it up, and what went wrong last. `w` is the pane's width.
-pub fn notices(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
-    let .Some(i) = find(s, thread) else { return }
-    let c = s.chat.talks[i]
-    let strip = zlo.chat.delegates.has_strip(c.work)
-    if !strip && c.error.is_empty() { return }
-    let read = column(s, w)
-    v.row("notices", ui.Box { w: .Fixed { pt: w }, h: .Hug, justify: .Center }) { mut v =>
-        v.col("in", ui.Box { w: .Fixed { pt: read }, h: .Hug, gap: 4.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
-            if strip { zlo.chat.delegates.strip(s, mut v, i, read) }
-            if !c.error.is_empty() {
-                let off = zlo.kit.Reader.off()
-                let _ = zlo.kit.words(mut v, s.l, "error", c.error, zlo.kit.Type { pt: 13.0, ink: s.l.p.danger, line: 19.0 }, read, mut off)
-            }
-        }
-    }
 }
 
 /// After a layout: the drawn lists learn their rows' heights, the places of the text on screen are
@@ -299,11 +286,9 @@ priv fn hit(f: zlo.chat.find.Find, key: str, nth: u64) -> Option<zlo.kit.Found> 
 
 /// The conversation that fills the window, with its composer.
 pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
-    let on = s.l.p.bg
-    let .Some(i) = find(s, s.chat.stage) else { return }
+    if find(s, s.chat.stage) is .None { return }
     v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => transcript(s, mut v, s.chat.stage, w, on, .Full) }
-        notices(s, mut v, s.chat.stage, w)
-        v.row("write", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: GUTTER, top: 8.0, right: GUTTER, bottom: GUTTER } }) { mut v => zlo.chat.composer.draw(s, mut v, i, column(s, w)) }
+        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => transcript(s, mut v, s.chat.stage, w, s.l.p.bg, .Full) }
+        zlo.compose.dock(s, mut v, s.chat.stage, w)
     }
 }

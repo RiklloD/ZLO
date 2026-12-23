@@ -85,7 +85,6 @@ pub struct Talk {
     /// What the person has filled in on open question forms, by gate.
     pub drafts: Map<str, zlo.chat.questions.Draft> = Map.new()
     pub work: zlo.chat.work.Part = zlo.chat.work.Part {}
-    pub composer: zlo.kit.Editor = zlo.kit.Editor.of("")
     /// The rows are a scene's, not read from the transcript.
     pub staged: bool = false
     pub staged_run: bool = false

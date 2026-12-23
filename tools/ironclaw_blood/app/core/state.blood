@@ -44,7 +44,7 @@ pub enum Act {
     /// Shows a file or folder in the system's file manager.
     Reveal { path: str }
     Copy { text: str }
-    /// Reads the clipboard; the answer is `Msg.Pasted` for the same place.
+    /// Reads the clipboard; the answer is `Msg.Pasted` for the same place, empty when it holds no text.
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
@@ -247,7 +247,7 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.active = active
             if back { zlo.chat.awake(mut s) }
         }
-        .Pasted { to, text } => if to is .Chat { zlo.chat.pasted(mut s, text) }
+        .Pasted { to, text } => if to is .Chat { zlo.chat.pasted(mut s, text) } else if to is .Composer { zlo.compose.pasted(mut s, text) }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
         .Pop(m) => zlo.pop.on(mut s, move m)

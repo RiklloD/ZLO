@@ -66,6 +66,7 @@ priv fn show(mut s: zlo.State, move rows: Vec<zlo.client.transcript.Row>, live: 
     s.chat.stage = THREAD.clone()
     zlo.chat.open(mut s, THREAD)
     s.chat.talks[0].stage(move rows, live, NOW)
+    zlo.compose.open(mut s, THREAD)
     zlo.chat.refold(mut s, 0)
 }
 
@@ -101,7 +102,7 @@ priv fn running(mut s: zlo.State) {
     rows.push(thought("think:9", "Two tests fail in pace.rs."))
     rows.push(reply("text:live", "Running the suite now. So far **two failures** in", true))
     show(mut s, move rows, true)
-    s.chat.talks[0].composer.set("also check clippy")
+    zlo.compose.set_draft(mut s, THREAD, "also check clippy")
 }
 
 priv fn plan(text: str) -> Option<zlo.client.wire.AgentPlan> { try { .Some(std.json.decode<zlo.client.wire.AgentPlan>(text.replace("'", "\""))?) } catch { std.json.Bad { .. } => .None } }
@@ -171,7 +172,8 @@ priv fn steering(mut s: zlo.State) {
         tool("tool:9", "cli.bash", "cargo clippy --all-targets", .Running)
         steer("msg:6", "Skip the bench targets.", true, false, .None)
     ], true)
-    s.chat.talks[0].composer.set("then commit")
+    zlo.compose.set_draft(mut s, THREAD, "then commit")
+    zlo.scenes.compose.queued(mut s)
 }
 
 /// 250 turns: what a very long conversation costs.
