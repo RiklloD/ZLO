@@ -1,0 +1,46 @@
+namespace zlo.usage
+
+test "pace flags only overspending" {
+    assert ahead_of_pace(60.0, 0.5) == "10% ahead of pace"
+    assert ahead_of_pace(52.0, 0.5) == ""
+}
+
+test "countdowns read as hours and minutes" {
+    let now: i64 = 1_797_940_800_000
+    assert short_countdown(now - 1000, now) is .None
+    assert countdown(now - 1000, now) == "resetting"
+    assert countdown(now + 14 * 60_000 + 30_000, now) == "resets in 15m"
+    assert countdown(now + 2 * 3_600_000 + 14 * 60_000, now) == "resets in 2h 14m"
+    assert countdown(now + 52 * 3_600_000, now) == "resets in 2d 4h"
+}
+
+test "the busiest window is found across accounts" {
+    let r = std.json.decode<zlo.client.usage.UsageReport>(r#"{"providers":[
+{"provider":"a","label":"A","status":"ok","windows":[{"id":"x","label":"X","usedPercent":40.0},{"id":"y","label":"Y","usedPercent":90.5}]},
+{"provider":"b","label":"B","status":"ok","windows":[{"id":"z","label":"Z","usedPercent":72.0}]}]}"#)?
+    let .Some((who, window)) = peak(r) else { assert false; return }
+    assert who.label == "A" && window.label == "Y"
+    assert peak(zlo.client.usage.UsageReport { providers: [] }) is .None
+}
+
+test "numbers read shortly" {
+    assert zlo.usage.spent.format_tokens(1_234_567) == "1.2M"
+    assert zlo.usage.spent.format_tokens(950) == "950"
+    assert zlo.usage.spent.format_usd(0.004) == "<$$0.01"
+    assert zlo.usage.spent.format_usd(12.345) == "$$12.35" || zlo.usage.spent.format_usd(12.345) == "$$12.34"
+    assert zlo.usage.spent.percent(0.5, 100.0) == "<1%"
+    assert zlo.usage.spent.period_days("2026-10-30", "2026-11-02") == ["2026-10-30", "2026-10-31", "2026-11-01", "2026-11-02"]
+    assert zlo.usage.spent.period_days("x", "2026-11-02").is_empty()
+    assert zlo.usage.spent.short_day("2026-11-03") == "3 Nov"
+}
+
+test "every account has its own colour" {
+    let grey = zlo.usage.spent.provider_color("unknown")
+    let ids: [str; 4] = ["claude_cli", "claude_cli_2", "codex", "antigravity"]
+    for i in 0..4 {
+        let a = zlo.usage.spent.provider_color(ids[i])
+        assert a != grey
+        for j in i + 1..4 { assert a != zlo.usage.spent.provider_color(ids[j]) }
+    }
+    assert zlo.providers.catalog.pretty_model("gemini-4-neon") == "Gemini 4 Neon"
+}

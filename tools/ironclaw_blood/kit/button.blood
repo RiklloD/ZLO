@@ -40,7 +40,11 @@ pub fn Button.glyph(label: str, icon: str, size: Size = .Small) -> Button {
 
 /// The text drawn for `tip` when the pointer rests on control `id`; kept in the
 /// frame's own description of the control, so a tooltip costs nothing until shown.
-pub fn tip<M>(mut v: ui.View<M>, text: str) { if !text.is_empty() { v.describe(0, text) } }
+pub fn tip<M>(mut v: ui.View<M>, text: str) { if !text.is_empty() { v.describe(0, "$TIP$text") } }
+
+/// Marks a description as one to show: a word joiner, which nothing draws. A control's value (a
+/// select's) is described the same way and is no tooltip.
+pub const TIP: str = "\u{2060}"
 
 pub fn button<M>(mut v: ui.View<M>, l: Look, key: str, b: Button, move msg: M) {
     let p = l.p
@@ -120,6 +124,8 @@ pub struct Row {
     pub gap: f32 = 8.0
     pub radius: f32 = ROW_RADIUS
     pub on: Option<ui.Color> = .None
+    /// The fill of an active row, where the list's own is not the usual wash.
+    pub lit: Option<ui.Color> = .None
     /// A wash at rest (an unsent draft).
     pub rest: Option<ui.Color> = .None
     pub tip: str = ""
@@ -132,7 +138,7 @@ pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |
     let p = l.p
     let on = r.on ?? p.surface
     let id = v.scope_id().child(key).child("hit")
-    let bg = if r.active { p.selected(on) } else { r.rest ?? ui.Color.clear() }
+    let bg = if r.active { r.lit ?? p.selected(on) } else { r.rest ?? ui.Color.clear() }
     let over = if r.active { bg } else { p.hovered(on) }
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: r.h } }) { mut v =>
         if r.disabled {

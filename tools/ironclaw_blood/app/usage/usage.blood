@@ -1,62 +1,325 @@
-/// The Usage page and the peak figure in the status bar.
+/// The Usage page. Limits shows each account's subscription windows as bars with the time to
+/// their reset and a mark for even spending; Cost and Tokens show what the coding CLIs spent over
+/// a period (`spent.blood`, `compactions.blood`).
 namespace zlo.usage
+
+/// The gateway asks each provider at most once a minute; asking more often only returns what it
+/// remembers.
+priv const MIN_REFRESH_NS: u64 = 60_000_000_000
+
+/// A reading older than this is flagged: limits move within minutes.
+priv const STALE_MS: i64 = 1_800_000
+/// The width of an account's name column, and the least its limits are given beside it.
+priv const NAME_W: f32 = 190.0
+priv const WINDOWS_W: f32 = 300.0
+/// Limit windows per line of an account's row.
+priv const COLUMNS: u64 = 3
+/// Room left of each window.
+priv const LEAD: f32 = 28.0
+
+@derive(Copy, Eq, Show) pub enum Metric { Limits, Cost, Tokens }
+
+priv const METRICS: [(Metric, str); 3] = [(.Limits, "Limits"), (.Cost, "Cost"), (.Tokens, "Tokens")]
+priv const PERIODS: [(u32, str); 4] = [(1, "24h"), (7, "7d"), (30, "30d"), (90, "90d")]
 
 /// What this area remembers. Lives in `State.usage`.
 pub struct Part {
-    pub opened: bool = false
+    /// The last subscription report; Mission Control's desk shows it too.
+    pub report: Option<zlo.client.usage.UsageReport> = .None
+    pub error: str = ""
+    /// When it was read; 0 before that.
+    pub fetched_ns: u64 = 0
+    pub reading: bool = false
+    /// What the CLIs spent over `spent.days` days.
+    pub spent: Option<zlo.usage.spent.Digest> = .None
+    pub spent_error: str = ""
+    pub spent_ns: u64 = 0
+    /// The period being read; 0 when none is.
+    pub scanning: u32 = 0
+    pub metric: Metric = .Limits
+    /// The period of Cost and Tokens.
+    pub days: u32 = 30
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Report { got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> }
+    History { days: u32, got: Result<zlo.client.usage.UsageHistory, zlo.client.Failure> }
+    Show { metric: u64 }
+    Span { period: u64 }
+    Refresh
+}
 
-pub enum Job { None }
+pub enum Job { Report, History { days: u32 } }
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+// --- what others read ---
+
+/// The busiest window across the accounts.
+pub fn peak(r: zlo.client.usage.UsageReport) -> Option<(zlo.client.usage.ProviderUsage, zlo.client.usage.UsageWindow)> {
+    let best: Option<(u64, u64)> = .None
+    let most: f64 = -1.0
+    for i in 0..r.providers.len() {
+        let windows = r.providers[i].windows
+        for j in 0..windows.len() { if windows[j].used_percent >= most { most = windows[j].used_percent; best = .Some((i, j)) } }
+    }
+    if best is .Some((i, j)) { .Some((r.providers[i].clone(), r.providers[i].windows[j].clone())) } else { .None }
+}
+
+/// Quiet until it matters: colour only as a limit nears.
+pub fn level_color(p: zlo.kit.Palette, pct: f64) -> ui.Color { if pct >= 90.0 { p.danger } else if pct >= 70.0 { p.warning } else { p.faint } }
+
+/// "2d 4h", "2h 14m", "14m"; nothing once past.
+pub fn short_countdown(resets_ms: i64, now_ms: i64) -> Option<str> {
+    let s = (resets_ms - now_ms) / 1000
+    if s <= 0 { .None } else if s < 3600 { .Some("${(s + 59) / 60}m") } else if s < 86_400 { .Some("${s / 3600}h ${s % 3600 / 60}m") } else { .Some("${s / 86_400}d ${s % 86_400 / 3600}h") }
+}
+
+/// "resets in 2h 14m", "resetting".
+pub fn countdown(resets_ms: i64, now_ms: i64) -> str { if short_countdown(resets_ms, now_ms) is .Some(c) { "resets in $c" } else { "resetting" } }
+
+/// Reads the report unless the last answer is younger than a minute (`force` skips that).
+pub fn refresh(mut s: zlo.State, force: bool) {
+    let u = s.usage
+    if u.reading || !force && u.fetched_ns != 0 && s.now_ns - u.fetched_ns < MIN_REFRESH_NS { return }
+    s.usage.reading = !s.fixture
+    s.run("usage", .Usage(.Report))
+}
+
+/// Reads the period on show unless it was read within the minute (`force` skips that). A scan
+/// reads transcripts from disk, so it only ever answers something the person did here.
+fn scan(mut s: zlo.State, force: bool) {
+    let u = s.usage
+    let same = u.spent is .Some(d) && d.days == u.days
+    if u.scanning == u.days || !force && same && s.now_ns - u.spent_ns < MIN_REFRESH_NS { return }
+    s.usage.scanning = if s.fixture { 0 } else { s.usage.days }
+    // The same key: a scan of the period that was on show before ends.
+    s.run("usage-history", .Usage(.History { days: s.usage.days }))
+}
+
+fn read(mut s: zlo.State, force: bool) { if s.usage.metric is .Limits { refresh(mut s, force) } else { scan(mut s, force) } }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.usage.opened = true }
+    match move msg {
+        .Report { got } => {
+            s.usage.reading = false
+            s.usage.fetched_ns = std.num.max<u64>(s.now_ns, 1)
+            match move got {
+                .Ok(r) => { s.usage.report = .Some(move r); s.usage.error = "" }
+                .Err(f) => s.usage.error = f.message.clone()
+            }
+        }
+        .History { days, got } => {
+            if days != s.usage.scanning { return }
+            s.usage.scanning = 0
+            s.usage.spent_ns = std.num.max<u64>(s.now_ns, 1)
+            match move got {
+                .Ok(h) => { s.usage.spent = .Some(zlo.usage.spent.Digest.of(days, move h)); s.usage.spent_error = "" }
+                .Err(f) => s.usage.spent_error = f.message.clone()
+            }
+        }
+        .Show { metric } => if metric < METRICS.len() { s.usage.metric = METRICS[metric].0; read(mut s, false) }
+        .Span { period } => if period < PERIODS.len() { s.usage.days = PERIODS[period].0; read(mut s, false) }
+        .Refresh => read(mut s, true)
+    }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(on_it) = c else { return }
+    let told: Msg = match job {
+        .Report => { let got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> = try { .Ok(zlo.client.usage.report(on_it)?) } catch { f => .Err(f) }; .Report { got } }
+        .History { days } => { let got: Result<zlo.client.usage.UsageHistory, zlo.client.Failure> = try { .Ok(zlo.client.usage.history(on_it, days)?) } catch { f => .Err(f) }; .History { days, got } }
+    }
+    if cancel.is_cancelled() { return }
+    let _ = zlo.crew.tell(msgs, wake, .Usage(move told))
 }
 
-/// One of its pages came to the front.
+/// The page came to the front: read on the first visit, read again after a minute.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    zlo.brands.ready(mut s)
+    read(mut s, false)
 }
 
-/// Draws the page that is open, in a main area `w` by `h`.
+// --- the page ---
+
+pub fn body(l: zlo.kit.Look) -> zlo.kit.Type { l.sm().exact() }
+pub fn small(l: zlo.kit.Look) -> zlo.kit.Type { l.xs().exact().tint(l.p.faint) }
+
+fn labels_of<T>(options: [(T, str)]) -> Vec<str> { [o.1.clone() for o in options] }
+
+/// Draws the page, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "usage", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let u = s.usage
+    let limits = u.metric is .Limits
+    let busy = if limits { u.reading } else { u.scanning != 0 }
+    let need: f32 = if limits { 198.0 } else { 426.0 }
+    // The periods slide in beside the metrics, and leave faster.
+    let open = v.spring("period", if limits { 0.0 } else { 1.0 }, ui.motion.SETTLE)
+    zlo.pages.page(mut v, "usage", w) { mut v =>
+        zlo.pages.header_in(mut v, l, zlo.pages.header_stacks(w, need), "Usage", "") { mut v =>
+            let at: u64 = match u.metric { .Limits => 0, .Cost => 1, .Tokens => 2 }
+            zlo.kit.segmented(mut v, l, "metric", labels_of(METRICS), at, false, { ix => .Usage(.Show { metric: ix }) })
+            if !limits {
+                let span: u64 = 0
+                for i in 0..PERIODS.len() { if PERIODS[i].0 == u.days { span = i } }
+                let slide = v.style(ui.Style { opacity: open })
+                v.row("period", ui.Box { style: slide, w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0 } }) { mut v =>
+                    zlo.kit.segmented(mut v, l, "seg", labels_of(PERIODS), span, false, { ix => .Usage(.Span { period: ix }) })
+                }
+            }
+            zlo.pages.refresh(mut v, l, busy, .Usage(.Refresh))
+        }
+        if limits { limits_view(s, mut v, w) } else { spent_view(s, mut v, w) }
+    }
 }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+priv fn spent_view(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let u = s.usage
+    zlo.pages.error(mut v, s.l, u.spent_error)
+    if u.spent is .Some(d) { zlo.usage.spent.draw(s, mut v, w, d, u.metric, u.scanning != 0 || d.days != u.days) }
+    else if u.spent_error.is_empty() { zlo.pages.empty(mut v, s.l, "Reading the CLIs' transcripts…") }
 }
 
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+priv fn limits_view(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let u = s.usage
+    zlo.pages.error(mut v, l, u.error)
+    let .Some(r) = u.report else {
+        if u.error.is_empty() { zlo.pages.empty(mut v, l, "Loading usage…") }
+        return
+    }
+    if r.providers.is_empty() { zlo.pages.empty(mut v, l, "No providers to show."); return }
+    // One panel, a row an account: the ones with windows first, the ones without after them.
+    zlo.pages.panel(mut v, l, "limits") { mut v =>
+        let first = true
+        for live in [true, false] {
+            for a in r.providers {
+                if a.windows.is_empty() == live { continue }
+                if !first { zlo.pages.panel_rule(mut v, l, "rule-${a.provider}") }
+                first = false
+                account(s, mut v, a, zlo.pages.column(w))
+            }
+        }
+    }
 }
 
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
+fn status_text(st: zlo.client.Maybe<zlo.client.usage.UsageStatus>) -> str {
+    match st { .Known(.Ok) => "", .Known(.NotConfigured) => "Not set up", .Known(.Unauthorized) => "Sign-in needed", .Known(.RateLimited) => "Rate limited", _ => "Unavailable" }
 }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
-pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
+/// One account: logo, name, plan and freshness on the left, its limit windows on the right (or
+/// why there are none). In a narrow page the windows go under the name.
+priv fn account(s: zlo.State, mut v: ui.View<zlo.Msg>, a: zlo.client.usage.ProviderUsage, w: f32) {
+    let l = s.l
+    let p = l.p
+    let live = !a.windows.is_empty()
+    let stacked = w - 40.0 < NAME_W + WINDOWS_W
+    let pad = if live { ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 16.0 } } else { ui.Insets.xy(20.0, 14.0) }
+    let b = ui.Box { h: .Hug, gap: if stacked { 14.0 } else { 0.0 }, pad }
+    let g = if stacked { v.open_col("account-${a.provider}", b) } else { v.open_row("account-${a.provider}", b) }
+    v.col("who", ui.Box { w: .Fixed { pt: NAME_W }, h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+            zlo.brands.logo(s, mut v, "logo", [a.provider.clone()], 18.0, p.card)
+            zlo.kit.line(mut v, l, "t", a.label, l.sm().semibold().tint(if live { p.text } else { p.muted }))
+            if a.plan is .Some(plan) {
+                v.row("plan", ui.Box { style: v.style(ui.Style { bg: .Some(p.raised), radius: 5.0 }), w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 1.0) }) { mut v => zlo.kit.line(mut v, l, "t", plan, small(l).medium().tint(p.muted)) }
+            }
+        }
+        if live {
+            v.col("notes", ui.Box { w: .Fixed { pt: NAME_W + 4.0 }, h: .Hug, gap: 2.0, pad: ui.Insets { left: 26.0 } }) { mut v =>
+                if a.fetched_at is .Some(at) {
+                    let when = zlo.words.ago(at, s.wall_ms, s.zone_ms)
+                    if s.wall_ms - at > STALE_MS { zlo.kit.para(mut v, l, "fresh", "Updated $when, may be out of date", small(l).tint(p.warning)) }
+                    else { zlo.kit.line_fill(mut v, l, "fresh", "Updated $when", small(l)) }
+                }
+                let st = status_text(a.status)
+                if !st.is_empty() { zlo.kit.line_fill(mut v, l, "status", st, small(l).tint(p.warning)) }
+                if a.detail is .Some(d) { zlo.kit.para(mut v, l, "detail", d, small(l).tint(p.muted)) }
+            }
+        }
+    }
+    let lead: f32 = if stacked { 0.0 } else { LEAD }
+    if live {
+        let each = ((if stacked { w - 40.0 } else { w - 40.0 - NAME_W }) / COLUMNS.to_f32())
+        // Rows of `COLUMNS` cells, so windows line up from account to account.
+        v.col("windows", ui.Box { h: .Hug, gap: 22.0 }) { mut v =>
+            if a.message is .Some(m) { v.col("why", ui.Box { h: .Hug, pad: ui.Insets { left: lead } }) { mut v => zlo.kit.para(mut v, l, "t", m, l.sm().tint(p.muted)) } }
+            let i: u64 = 0
+            while i < a.windows.len() {
+                v.row("line-$i", ui.Box { h: .Hug }) { mut v =>
+                    for j in i..std.num.min<u64>(i + COLUMNS, a.windows.len()) {
+                        v.col("window-${a.windows[j].id}", ui.Box { w: .Fixed { pt: each }, h: .Hug, pad: ui.Insets { left: LEAD } }) { mut v => tile(s, mut v, a.windows[j], each - LEAD) }
+                    }
+                }
+                i += COLUMNS
+            }
+        }
+    } else {
+        let st = status_text(a.status)
+        let why = a.message ?? if st.is_empty() { "No limits reported." } else { st }
+        v.col("why", ui.Box { h: .Hug, pad: ui.Insets { left: lead } }) { mut v => zlo.kit.para(mut v, l, "t", why, l.sm().tint(p.faint)) }
+    }
+    v.end(move g)
+}
+
+/// The text colour while there is room, then `level_color`.
+fn meter_color(p: zlo.kit.Palette, pct: f64) -> ui.Color { if pct >= 70.0 { level_color(p, pct) } else { p.text } }
+
+/// Share of the window already gone, from its reset and length.
+pub fn elapsed_share(w: zlo.client.usage.UsageWindow, now_ms: i64) -> Option<f64> {
+    let .Some(resets) = w.resets_at else { return .None }
+    let length = (w.window_minutes ?? 0).to_f64() * 60_000.0
+    if length <= 0.0 { return .None }
+    .Some(std.num.clamp<f64>((length - (resets - now_ms).to_f64()) / length, 0.0, 1.0))
+}
+
+/// Only overspending earns words: more than 5 points over even spending for the time gone.
+pub fn ahead_of_pace(used: f64, elapsed: f64) -> str {
+    let gap = used - elapsed * 100.0
+    if gap > 5.0 { "${std.text.fmt_f64_fixed_ties_even(gap, 0)}% ahead of pace" } else { "" }
+}
+
+/// `s` with its first letter in capitals.
+fn sentence(s: str) -> str { if s.is_empty() { "" } else { "${std.text.upper(s[0..1])}${s[1..]}" } }
+
+/// One limit window, `w` wide: its name, the share used, the meter with the mark where even
+/// spending would be by now, then the reset and (only when overspending) the pace.
+priv fn tile(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.usage.UsageWindow, w: f32) {
+    let l = s.l
+    let p = l.p
+    let pct = std.num.clamp<f64>(x.used_percent, 0.0, 100.0)
+    let gone = elapsed_share(x, s.wall_ms)
+    zlo.kit.line_fill(mut v, l, "label", x.label, body(l).tint(p.muted))
+    v.row("figure", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End, pad: ui.Insets { top: 2.0, bottom: 7.0 } }) { mut v =>
+        let big = l.sm().sized(30.0).exact().semibold()
+        zlo.kit.rolling(mut v, l, "pct", std.text.fmt_f64_fixed_ties_even(pct, 0), big.tint(meter_color(p, pct)))
+        v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 5.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "%", body(l).medium().tint(p.faint)) }
+    }
+    let ahead = if gone is .Some(e) { ahead_of_pace(pct, e) } else { "" }
+    let foot = x.resets_at is .Some(_) || !ahead.is_empty()
+    // As tall as the mark, which stands 3 points over the bar on both sides; without a foot
+    // under it the row ends with the bar.
+    v.stack("meter", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if foot { 12.0 } else { 9.0 } } }) { mut v =>
+        let share = v.spring("share-${x.id}", pct.to_f32() / 100.0, ui.motion.REFLOW)
+        v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, pad: ui.Insets { top: 3.0 } }) { mut v =>
+            v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(p.raised), corners: .Capsule }), w: .Fill, h: .Fill })
+            if pct > 0.0 { v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(meter_color(p, pct)), corners: .Capsule, animate: !l.reduced }), w: .Fixed { pt: std.num.max<f32>(w * share, 6.0) }, h: .Fill }) }
+        }
+        if gone is .Some(e) {
+            // Where even spending would be by now.
+            let at = v.spring("pace-${x.id}", e.to_f32(), ui.motion.REFLOW)
+            v.row("pace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                zlo.kit.gap_w(mut v, "lead", w * at)
+                v.rect("mark", ui.Box { style: v.style(ui.Style { bg: .Some(p.muted), radius: 1.0 }), w: .Fixed { pt: 2.0 }, h: .Fill })
+            }
+        }
+    }
+    v.describe(0, "${x.label}: ${std.text.fmt_f64_fixed_ties_even(pct, 0)}%")
+    if !foot { return }
+    v.col("foot", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets { top: 7.0 } }) { mut v =>
+        if x.resets_at is .Some(at) { zlo.kit.para(mut v, l, "reset", sentence(countdown(at, s.wall_ms)), small(l)) }
+        if !ahead.is_empty() { zlo.kit.para(mut v, l, "ahead", ahead, small(l).tint(p.warning)) }
+    }
 }

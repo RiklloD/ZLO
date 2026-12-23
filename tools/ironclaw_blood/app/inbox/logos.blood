@@ -1,0 +1,104 @@
+/// Profile logos. A profile whose folder has a logo lists an `icon_revision`; its bytes come
+/// from that profile's own computer, and the badge draws the picture once it is there. Until
+/// then, or when it fails, the badge shows letters.
+namespace zlo.logos
+
+/// A request whose answer never came is made again after this.
+priv const RETRY_MS: i64 = 60_000
+
+pub struct Logo { pub revision: str, pub asked_at: Option<i64> = .None }
+
+/// Which logos are there or on their way, by "computer/profile".
+pub struct Part { pub seen: Map<str, Logo> = Map.new() }
+
+pub enum Msg { Got { computer: str, profile_id: str, revision: str, source: Option<zlo.images.Source> } }
+
+pub enum Job { Get { computer: str, profile_id: str, revision: str, on: Option<zlo.client.Client> } }
+
+fn slot(computer: str, profile_id: str) -> str { "$computer/$profile_id" }
+fn picture(computer: str, profile_id: str, revision: str) -> str { "profile:$computer/$profile_id@$revision" }
+
+/// The picture of `profile_id` on `computer`, if it has one.
+pub fn get(s: zlo.State, computer: str, profile_id: str) -> Option<(ui.ImageId, u64, u64)> {
+    if s.inbox.logos.seen.get_view(slot(computer, profile_id)) is .Some(l) { zlo.images.get(s, picture(computer, profile_id, l.revision)) } else { .None }
+}
+
+/// Fetches every new or changed logo the lists name, and forgets those that are gone.
+pub fn sync(mut s: zlo.State) {
+    if s.fixture { return }
+    let wanted: Vec<(str, str, str)> = []
+    let listed: Vec<str> = [s.link.computer.clone()]
+    for p in s.inbox.profiles { if p.icon_revision is .Some(r) { wanted.push((s.link.computer.clone(), p.profile_id.clone(), r.clone())) } }
+    for peer in s.inbox.peers {
+        if peer.list is .Some(l) {
+            listed.push(peer.key.clone())
+            for p in l.profiles { if p.icon_revision is .Some(r) { wanted.push((peer.key.clone(), p.profile_id.clone(), r.clone())) } }
+        }
+    }
+    // A computer in use that no longer lists a logo drops it; one that is away keeps what it had.
+    for k in [k.clone() for k in s.inbox.logos.seen.keys_view()] {
+        let computer = k.split("/")[0].clone()
+        if listed.contains(computer) && !wanted.any({ w => slot(w.0, w.1) == k }) { let _ = s.inbox.logos.seen.remove(k) }
+    }
+    for (computer, profile_id, revision) in move wanted {
+        let key = slot(computer, profile_id)
+        let due = match s.inbox.logos.seen.get_view(key) {
+            .None => true
+            .Some(l) => l.revision != revision || l.asked_at is .Some(at) && s.wall_ms - at > RETRY_MS
+        }
+        if !due { continue }
+        s.inbox.logos.seen.insert(key, Logo { revision: revision.clone(), asked_at: .Some(s.wall_ms) })
+        let on = zlo.peers.client(s, computer)
+        s.run("", .Inbox(.Logo(.Get { computer, profile_id, revision, on })))
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let .Got { computer, profile_id, revision, source } = move msg
+    let key = slot(computer, profile_id)
+    // A newer one was asked for since: this is the old file.
+    if !(s.inbox.logos.seen.get_view(key) is .Some(l) && l.revision == revision) { return }
+    s.inbox.logos.seen.insert(key, Logo { revision: revision.clone() })
+    if move source is .Some(from) { zlo.images.want(mut s, picture(computer, profile_id, revision), move from, 64) }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let .Get { computer, profile_id, revision, on: other } = move job
+    // An older engine, or a logo that went away meanwhile: letters, until the revision changes.
+    let icon: Option<zlo.client.profile.ProfileIcon> = try { .Some(zlo.client.profile.icon(other ?? c, profile_id)?) } catch { zlo.client.Failure { .. } => .None }
+    let source: Option<zlo.images.Source> = if icon is .Some(i) { source_of(i.mime, std.enc.base64_decode_vec(std.bytes.of_str(i.data_base64), .Standard) ?? []) } else { .None }
+    let _ = zlo.crew.tell(msgs, wake, .Inbox(.Logo(.Got { computer, profile_id, revision, source })))
+}
+
+/// What a logo file is to the picture store: an outline as SVG, else its bytes. Icons of
+/// Windows and macOS hold several pictures; the largest that is a PNG is taken.
+fn source_of(mime: str, move bytes: Vec<u8>) -> Option<zlo.images.Source> {
+    if bytes.is_empty() { return .None }
+    if mime.contains("svg") { return .Some(.Svg { text: std.text.from_utf8_lossy(bytes), w: 64, h: 64 }) }
+    if mime.contains("icon") || mime.contains("ico") || mime.contains("icns") {
+        let inner = largest_png(bytes)
+        return if inner.is_empty() { .None } else { .Some(.Bytes { data: move inner }) }
+    }
+    .Some(.Bytes { data: move bytes })
+}
+
+/// The biggest PNG inside `bytes`: from its signature to the end of its `IEND` chunk.
+fn largest_png(bytes: [u8]) -> Vec<u8> {
+    let sign: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let best: (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i + 8 <= bytes.len() {
+        if bytes[i] != 0x89 || !(bytes[i..i + 8] == sign) { i += 1; continue }
+        let at = i + 8
+        while at + 12 <= bytes.len() {
+            let size = bytes[at].to_u64() * 16_777_216 + bytes[at + 1].to_u64() * 65_536 + bytes[at + 2].to_u64() * 256 + bytes[at + 3].to_u64()
+            let last = bytes[at + 4] == 'I' && bytes[at + 5] == 'E' && bytes[at + 6] == 'N' && bytes[at + 7] == 'D'
+            at += 12 + size
+            if last { break }
+        }
+        let end = std.num.min<u64>(at, bytes.len())
+        if end - i > best.1 - best.0 { best = (i, end) }
+        i = std.num.max<u64>(end, i + 1)
+    }
+    bytes[best.0..best.1].to_vec()
+}

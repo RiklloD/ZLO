@@ -1,9 +1,45 @@
-/// Made-up data for the pictures of `command`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of the frame, the settings bar and the command menu, the same
+/// as the Rune app's fixtures.
 namespace zlo.scenes.command
+
+/// The moment the reference pictures were taken.
+pub const NOW: i64 = 1_797_972_810_000
+
+fn row(id: str, title: str, profile: str, ago_min: i64) -> zlo.client.inbox.InboxRow {
+    zlo.client.inbox.InboxRow { thread_id: id.clone(), title: .Some(title.clone()), profile_id: profile.clone(), state: .Known(.Inbox), last_activity_at: NOW - ago_min * 60_000 }
+}
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    s.link.label = "fedora"
+    s.wall_ms = NOW
+    match name {
+        "loading" => s.conn = .Connecting
+        "disconnected" => s.conn = .Failed {
+            message: "error sending request: connection refused\n\nIronClaw starts its service when the app opens. If this persists, run `zlo service install` once, then try again."
+            retry_in: .Some(10)
+        }
+        "settings-nav" => { s.page = .Appearance; s.link.unread = 3 }
+        "settings-search" => { s.page = .Appearance; s.frame.search = "work" }
+        "command-menu" => {
+            s.inbox.profiles = [zlo.client.inbox.InboxProfile { profile_id: "work", display_name: "IronClaw" }]
+            s.inbox.rows = [
+                row("t-pin", "Port the frontend to Rune", "work", 90), row("t-plan", "Approve the deploy plan", "default", 12)
+                row("t-prs", "Summarise yesterday's PRs", "default", 20), row("t-plain", "Draft the release notes", "default", 185)
+            ]
+            zlo.on(mut s, .Command(.Toggle))
+            zlo.on(mut s, .Command(.Type { text: "port" }))
+            s.command.past = zlo.past.Past { answered: "port", asked: "port", complete: true, found: [zlo.client.history.HistoryThreadResult {
+                thread_id: "t-old", title: .Some("Rune evaluation"), updated_at: .None, origin: .Known(.Own), lineage_root_thread_id: .None
+                hits: [zlo.client.history.HistoryHit {
+                    thread_id: "t-old", message_id: "m1", sequence: 3, role: .Known(.User), created_at: .None
+                    snippet: "…we should port the sidebar first, then the status bar…", highlights: [zlo.client.history.HistoryHighlight { start: 13, end: 17 }]
+                }]
+            }] }
+            zlo.command.refresh(mut s)
+            s.command.selected = 1
+        }
+        _ => return false
+    }
+    true
 }

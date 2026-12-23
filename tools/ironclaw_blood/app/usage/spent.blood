@@ -1,0 +1,401 @@
+/// The Usage page's Cost and Tokens: the period's total and each account's share, a chart of its
+/// days stacked by account, tokens by type, and a row per model. The numbers come from the CLIs'
+/// own transcripts, priced at list rates, so cost reads as an estimate, not a bill.
+namespace zlo.usage.spent
+
+priv const CHART_H: f32 = 160.0
+/// The overview's left column, and the least a tile of the totals is wide.
+priv const LEFT_W: f32 = 260.0
+priv const TILE_LEAST: f32 = 110.0
+/// Every part of the chart settles on this when the metric or the period changes.
+priv const MORPH: ui.motion.Token = ui.motion.REFLOW
+
+@derive(Copy)
+pub struct Sum {
+    pub uncached: u64 = 0
+    pub cached: u64 = 0
+    pub cache_write: u64 = 0
+    pub output: u64 = 0
+    pub cost: f64 = 0.0
+    pub savings: f64 = 0.0
+    pub records: u32 = 0
+    pub unpriced: u32 = 0
+}
+
+pub fn Sum.tokens(s: Sum) -> u64 { s.uncached + s.cached + s.cache_write + s.output }
+
+pub fn Sum.value(s: Sum, m: zlo.usage.Metric) -> f64 { if m is .Cost { s.cost } else { s.tokens().to_f64() } }
+
+fn Sum.add(mut s: Sum, b: zlo.client.usage.UsageBucket) {
+    s.uncached += b.totals.uncached_input_tokens
+    s.cached += b.totals.cached_input_tokens
+    s.cache_write += b.totals.cache_creation_tokens
+    s.output += b.totals.output_tokens
+    s.cost += b.cost_usd
+    s.savings += b.cache_savings_usd
+    s.records += b.records
+    s.unpriced += b.unpriced_records
+}
+
+/// One account's part of a period or a day, or one model's.
+pub struct Slice { pub provider: str, pub model: str = "", pub sum: Sum = Sum {}, pub sessions: u32 = 0 }
+
+pub struct Day { pub day: str, pub parts: Vec<Slice> = [] }
+
+/// A period as the page draws it, summed once when it arrives.
+pub struct Digest {
+    pub days: u32
+    pub total: Sum = Sum {}
+    pub sessions: u32 = 0
+    /// By account and by model, in the order of their names.
+    pub accounts: Vec<Slice> = []
+    pub models: Vec<Slice> = []
+    /// Every day of the period; an idle one keeps its place, so the axis reads as time.
+    pub calendar: Vec<Day> = []
+    pub sources: Vec<zlo.client.usage.UsageHistorySource> = []
+    pub pricing: zlo.client.usage.UsagePricing
+    pub scan_ms: u64 = 0
+    pub compactions: Vec<zlo.client.usage.UsageCompaction> = []
+}
+
+fn slice_of(mut list: Vec<Slice>, provider: str, model: str) -> u64 {
+    for i in 0..list.len() { if list[i].provider == provider && list[i].model == model { return i } }
+    list.push(Slice { provider: provider.clone(), model: model.clone() })
+    list.len() - 1
+}
+
+pub fn Digest.of(days: u32, move h: zlo.client.usage.UsageHistory) -> Digest {
+    let d = Digest { days, pricing: h.pricing.clone(), scan_ms: h.scan_ms, calendar: [Day { day: day.clone() } for day in period_days(h.since_day, h.until_day)] }
+    let place: Map<str, u64> = Map.new()
+    for i in 0..d.calendar.len() { place.insert(d.calendar[i].day.clone(), i) }
+    for b in h.buckets {
+        d.total.add(b)
+        let a = slice_of(mut d.accounts, b.provider, "")
+        d.accounts[a].sum.add(b)
+        let m = slice_of(mut d.models, b.provider, b.model)
+        d.models[m].sum.add(b)
+        if place.lookup_str(b.day) is .Some(i) {
+            let j = slice_of(mut d.calendar[i].parts, b.provider, "")
+            d.calendar[i].parts[j].sum.add(b)
+        }
+    }
+    for x in h.sources {
+        d.sessions += x.distinct_sessions
+        for i in 0..d.accounts.len() { if d.accounts[i].provider == x.provider { d.accounts[i].sessions = x.distinct_sessions } }
+    }
+    d.accounts.sort_by { a, b => a.provider.cmp(b.provider) }
+    d.models.sort_by { a, b => if a.provider == b.provider { a.model.cmp(b.model) } else { a.provider.cmp(b.provider) } }
+    for i in 0..d.calendar.len() { d.calendar[i].parts.sort_by { a, b => a.provider.cmp(b.provider) } }
+    d.sources = h.sources.clone()
+    d.compactions = h.compactions.clone()
+    d
+}
+
+/// The places of `list` with the largest value first; equal ones keep their order.
+pub fn ranked(list: [Slice], m: zlo.usage.Metric) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..list.len()]
+    for i in 1..std.num.max<u64>(order.len(), 1) {
+        let j = i
+        while j > 0 && list[order[j]].sum.value(m) > list[order[j - 1]].sum.value(m) {
+            let was = order[j]
+            order[j] = order[j - 1]
+            order[j - 1] = was
+            j -= 1
+        }
+    }
+    order
+}
+
+/// The days from `since` to `until`, both included; none when either cannot be read.
+pub fn period_days(since: str, until: str) -> Vec<str> {
+    let first = std.time.days_from_civil(std.time.parse_date(since) catch { std.Malformed { .. } => return [] })
+    let last = std.time.days_from_civil(std.time.parse_date(until) catch { std.Malformed { .. } => return [] })
+    if last < first { return [] }
+    [std.time.format_date(std.time.civil_from_days(n)) for n in first..std.num.min<i64>(last + 1, first + 400)]
+}
+
+/// "3 Nov".
+pub fn short_day(day: str) -> str {
+    let d = std.time.parse_date(day) catch { std.Malformed { .. } => return "" }
+    "${d.day.to_u64()} ${std.time.month_short(d.month)}"
+}
+
+// --- figures ---
+
+fn fixed(v: f64, places: u64) -> str { std.text.fmt_f64_fixed_ties_even(v, places) }
+
+pub fn format_tokens(n: u64) -> str {
+    let v = n.to_f64()
+    if v >= 1000000000.0 { "${fixed(v / 1000000000.0, 2)}B" } else if v >= 1000000.0 { "${fixed(v / 1000000.0, 1)}M" } else if v >= 1000.0 { "${fixed(v / 1000.0, 1)}K" } else { "$n" }
+}
+
+pub fn format_usd(v: f64) -> str {
+    if v <= 0.0 { "$$0" } else if v < 0.01 { "<$$0.01" } else if v >= 1000.0 { "$$${fixed(v, 0)}" } else { "$$${fixed(v, 2)}" }
+}
+
+fn format_value(v: f64, m: zlo.usage.Metric) -> str { if m is .Cost { format_usd(v) } else { format_tokens(v.to_u64()) } }
+
+pub fn percent(part: f64, whole: f64) -> str {
+    if whole <= 0.0 { return "0%" }
+    let p = part / whole * 100.0
+    if p > 0.0 && p < 1.0 { "<1%" } else { "${fixed(p, 0)}%" }
+}
+
+/// A colour per account, the same in every chart.
+pub fn provider_color(provider: str) -> ui.Color {
+    zlo.kit.rgb(match provider { "claude_cli" => 0xD97757, "claude_cli_2" => 0xA78BFA, "codex" => 0x4C9AFF, "antigravity" => 0x2DBFA8, _ => 0x8E8E93 })
+}
+
+fn Digest.label(d: Digest, provider: str) -> str {
+    for x in d.sources { if x.provider == provider { return x.label.clone() } }
+    provider.clone()
+}
+
+// --- the views ---
+
+priv fn dot(mut v: ui.View<zlo.Msg>, key: str, ink: ui.Color) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+    v.decorative()
+}
+
+/// The Cost or Tokens view, in a main area `w` wide; `loading` dims the figure.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, d: Digest, m: zlo.usage.Metric, loading: bool) {
+    let l = s.l
+    let column = zlo.pages.column(w)
+    v.col("spent", ui.Box { h: .Hug, gap: 32.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        if d.total.tokens() == 0 {
+            v.col("idle", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "No token use in this period.", zlo.usage.body(l).tint(l.p.muted))
+                sources(s, mut v, d)
+            }
+        } else {
+            v.row("overview", ui.Box { h: .Hug, gap: 24.0 }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed { pt: LEFT_W }, h: .Hug, gap: 16.0 }) { mut v => shares(s, mut v, d, m, loading) }
+                v.col("right", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", if m is .Cost { "Daily cost" } else { "Daily processed tokens" }, zlo.usage.body(l).medium())
+                    chart(s, mut v, d, m)
+                }
+            }
+            totals(s, mut v, d, column)
+            breakdown(s, mut v, d, m)
+            if !d.compactions.is_empty() { zlo.usage.compactions.draw(s, mut v, d.compactions) }
+            sources(s, mut v, d)
+        }
+    }
+}
+
+/// The period's figure, then each account's share of it, largest first.
+priv fn shares(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Metric, loading: bool) {
+    let l = s.l
+    let p = l.p
+    let whole = d.total.value(m)
+    let caption = if m is .Cost && d.total.unpriced > 0 { "${d.sessions} sessions · API estimate · ${percent(d.total.unpriced.to_f64(), d.total.records.to_f64())} unpriced" }
+        else if m is .Cost { "${d.sessions} sessions · API estimate" } else { "${d.sessions} sessions" }
+    v.col("whole", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        let dim = v.spring("dim", if loading { 0.55 } else { 1.0 }, ui.motion.TRAIL)
+        v.row("dim", ui.Box { style: v.style(ui.Style { opacity: dim }), h: .Hug }) { mut v =>
+            zlo.kit.rolling(mut v, l, "figure", format_value(whole, m), l.sm().sized(34.0).exact().semibold())
+        }
+        zlo.kit.line_fill(mut v, l, "caption", caption, zlo.usage.small(l).tint(p.muted))
+    }
+    for i in ranked(d.accounts, m) {
+        let a = d.accounts[i]
+        let share = percent(a.sum.value(m), whole)
+        let detail = if m is .Cost { "$share of cost · ${format_tokens(a.sum.tokens())} tokens" } else { "$share of tokens · ${format_usd(a.sum.cost)}" }
+        // Shares change places when the metric or the period changes.
+        v.col("share-${a.provider}", ui.Box { h: .Hug, gap: 2.0, style: v.style(ui.Style { animate: !l.reduced }) }) { mut v =>
+            v.row("line", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                v.row("who", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    dot(mut v, "dot", provider_color(a.provider))
+                    zlo.brands.logo(s, mut v, "logo", [a.provider.clone()], 14.0, p.bg)
+                    let name = d.label(a.provider)
+                    let t = zlo.usage.body(l)
+                    let count = "${a.sessions} ${if a.sessions == 1 { "session" } else { "sessions" }}"
+                    // The name gives way: what the counts and the value beside it leave.
+                    let room = LEFT_W - 12.0 - 46.0 - v.measure_text(count, l.font(zlo.usage.small(l))) - v.measure_text(format_value(a.sum.value(m), m), l.font(t.medium())) - 2.0
+                    let wide = std.f32.ceil(v.measure_text(name, l.font(t)))
+                    if wide > room { v.row("name", ui.Box { w: .Fixed { pt: std.num.max<f32>(room, 20.0) }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", name, t) } } else { zlo.kit.line(mut v, l, "name", name, t) }
+                    zlo.kit.line(mut v, l, "count", count, zlo.usage.small(l))
+                }
+                zlo.kit.rolling(mut v, l, "value", format_value(a.sum.value(m), m), zlo.usage.body(l).medium())
+            }
+            zlo.kit.rolling(mut v, l, "detail", detail, zlo.usage.small(l).tint(p.muted))
+        }
+    }
+}
+
+/// One column per day, stacked by account with the largest at the bottom.
+priv fn chart(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Metric) {
+    let l = s.l
+    let p = l.p
+    let peak: f64 = 0.0
+    for day in d.calendar { peak = std.num.max<f64>(peak, day.value(m)) }
+    v.col("chart", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        v.row("days", ui.Box { h: .Fixed { pt: CHART_H }, gap: if d.calendar.len() > 40 { 1.0 } else { 3.0 }, align: .End }) { mut v =>
+            for day in d.calendar {
+                // Keyed by its date: a day keeps its bar from Cost to Tokens and from one period
+                // to the next, and one the new period adds fades in.
+                v.col(day.day, ui.Box { min_w: 2.0, h: .Fill, justify: .End, style: v.style(ui.Style { fade_enter: !l.reduced, radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0 }), clip_children: true }) }) { mut v =>
+                    v.col("bar", ui.Box { h: .Hug }) { mut v =>
+                        let order = ranked(day.parts, m)
+                        for k in 0..order.len() {
+                            let part = day.parts[order[order.len() - 1 - k]]
+                            let h = if peak > 0.0 { (part.sum.value(m) / peak).to_f32() * CHART_H } else { 0.0 }
+                            let tall = v.spring("h-${part.provider}", h, MORPH)
+                            v.rect(part.provider, ui.Box { style: v.style(ui.Style { bg: .Some(provider_color(part.provider)) }), h: .Fixed { pt: tall } })
+                        }
+                    }
+                }
+                v.on_click(.Wake)
+                zlo.kit.tip(mut v, "${day.day}: ${format_value(day.value(m), m)}")
+            }
+        }
+        zlo.kit.hairline(mut v, "axis", p.border.on(p.bg))
+        v.row("ends", ui.Box { h: .Hug }) { mut v =>
+            let t = zlo.usage.small(l)
+            let n = d.calendar.len()
+            zlo.kit.line(mut v, l, "first", if n > 0 { short_day(d.calendar[0].day) } else { "" }, t)
+            v.space()
+            zlo.kit.rolling(mut v, l, "peak", "peak ${format_value(peak, m)}", t)
+            v.space()
+            zlo.kit.line(mut v, l, "last", if n > 0 { short_day(d.calendar[n - 1].day) } else { "" }, t)
+        }
+    }
+}
+
+fn Day.value(d: Day, m: zlo.usage.Metric) -> f64 {
+    let v: f64 = 0.0
+    for x in d.parts { v += x.sum.value(m) }
+    v
+}
+
+priv fn totals(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, column: f32) {
+    let l = s.l
+    let p = l.p
+    let t = d.total
+    let tiles: [(str, str, str); 5] = [
+        ("processed", "Processed tokens", format_tokens(t.tokens())), ("cached", "Cached input", format_tokens(t.cached)), ("uncached", "Uncached input", format_tokens(t.uncached))
+        ("output", "Output", format_tokens(t.output)), ("savings", "Cache savings", format_usd(t.savings)),
+    ]
+    let across = std.num.clamp<u64>(((column + 12.0) / (TILE_LEAST + 12.0)).to_u64(), 1, 5)
+    v.col("totals", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Totals", zlo.usage.body(l).medium())
+        let i: u64 = 0
+        while i < 5 {
+            v.row("tiles-$i", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                for j in i..std.num.min<u64>(i + across, 5) {
+                    let st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+                    v.col("tile-${tiles[j].0}", ui.Box { style: st, h: .Hug, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", tiles[j].1, zlo.usage.small(l).tint(p.muted))
+                        zlo.kit.rolling(mut v, l, "v", tiles[j].2, l.sm().sized(18.0).exact().semibold())
+                    }
+                }
+            }
+            i += across
+        }
+        by_type(s, mut v, t, column)
+    }
+}
+
+/// A bar split by the kind of token, and what each part is.
+priv fn by_type(s: zlo.State, mut v: ui.View<zlo.Msg>, t: Sum, column: f32) {
+    let l = s.l
+    let p = l.p
+    let parts: [(str, u64, u32); 4] = [("Uncached input", t.uncached, 0x4C9AFF), ("Cached input", t.cached, 0x34C759), ("Cache write", t.cache_write, 0xFFB020), ("Output", t.output, 0xD97757)]
+    let whole = t.tokens().to_f64()
+    v.col("by-type", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Tokens by type", zlo.usage.small(l).tint(p.muted))
+        v.row("bar", ui.Box { style: v.style(ui.Style { bg: .Some(p.raised), corners: .Capsule, clip_children: true }), h: .Fixed { pt: 8.0 } }) { mut v =>
+            for (name, n, ink) in parts {
+                let f = if whole > 0.0 { (n.to_f64() / whole).to_f32() } else { 0.0 }
+                let wide = v.spring("w-$name", f * column, MORPH)
+                v.rect(name, ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.rgb(ink)) }), w: .Fixed { pt: wide }, h: .Fill })
+            }
+        }
+        let words = [("${x.0} ${format_tokens(x.1)} · ${percent(x.1.to_f64(), whole)}", x.2) for x in parts]
+        let small = zlo.usage.small(l).tint(p.muted)
+        let i: u64 = 0
+        while i < words.len() {
+            // As many as fit on a line; the rest go under them.
+            let used: f32 = 0.0
+            let j = i
+            while j < words.len() {
+                let need = 14.0 + v.measure_text(words[j].0, l.font(small)) + (if j > i { 16.0 } else { 0.0 })
+                if j > i && used + need > column { break }
+                used += need
+                j += 1
+            }
+            v.row("legend-$i", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+                for k in i..j {
+                    v.row("l$k", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        dot(mut v, "dot", zlo.kit.rgb(words[k].1))
+                        zlo.kit.line(mut v, l, "t", words[k].0, small)
+                    }
+                }
+            }
+            i = j
+        }
+    }
+}
+
+/// A cell `w` wide whose words end at its right.
+pub fn right(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, w: f32, words: str, t: zlo.kit.Type) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, justify: .End }) { mut v => zlo.kit.line(mut v, l, "t", words, t) }
+}
+
+/// A row per model, largest first.
+priv fn breakdown(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Metric) {
+    let l = s.l
+    let p = l.p
+    let t = zlo.usage.body(l)
+    let small = zlo.usage.small(l)
+    let order = ranked(d.models, m)
+    let peak = if order.is_empty() { 0.0 } else { d.models[order[0]].sum.value(m) }
+    v.col("breakdown", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Breakdown", t.medium())
+        zlo.pages.panel(mut v, l, "models") { mut v =>
+            v.row("head", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "model", "Model", small)
+                right(mut v, l, "cost", 90.0, "Cost", small)
+                right(mut v, l, "tokens", 90.0, "Tokens", small)
+                zlo.kit.gap_w(mut v, "bar", 120.0)
+            }
+            for i in order {
+                let x = d.models[i]
+                let key = "${x.provider}-${x.model}"
+                zlo.pages.panel_rule(mut v, l, "rule-$key")
+                // Glides to its new place when the metric or the period changes the order.
+                v.row(key, ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { animate: !l.reduced }) }) { mut v =>
+                    v.row("what", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        dot(mut v, "dot", provider_color(x.provider))
+                        zlo.kit.line(mut v, l, "model", zlo.providers.catalog.pretty_model(x.model), t)
+                        zlo.kit.line_fill(mut v, l, "who", d.label(x.provider), small)
+                    }
+                    // Nothing of it had a price.
+                    if x.sum.records > 0 && x.sum.unpriced == x.sum.records { right(mut v, l, "cost", 90.0, "–", t.tint(p.faint)) }
+                    else { right(mut v, l, "cost", 90.0, format_usd(x.sum.cost), t) }
+                    right(mut v, l, "tokens", 90.0, format_tokens(x.sum.tokens()), t)
+                    v.stack("share", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(p.raised), corners: .Capsule }) }) { mut v =>
+                        let f = v.spring("share", if peak > 0.0 { (x.sum.value(m) / peak).to_f32() } else { 0.0 }, MORPH)
+                        v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(provider_color(x.provider)), corners: .Capsule }), w: .Fixed { pt: 120.0 * f }, h: .Fill })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the prices came from, and any source that could not be read.
+priv fn sources(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest) {
+    let l = s.l
+    let small = zlo.usage.small(l)
+    let updated = if d.pricing.fetched_at is .Some(at) { ", updated ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}" } else { "" }
+    let pricing = if d.pricing.status is .Known(.Fresh) | .Known(.Cached) { "List prices from LiteLLM (${d.pricing.known_models} models)$updated." } else { "Prices unavailable: costs show as unpriced." }
+    v.col("sources", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        zlo.kit.para(mut v, l, "prices", "$pricing Read from the CLIs' transcripts in ${d.scan_ms} ms.", small)
+        for i in 0..d.sources.len() {
+            let x = d.sources[i]
+            if !(x.status is .Known(.Ok)) { zlo.kit.para(mut v, l, "issue-$i", "${x.label}: ${x.message ?? "could not be read"}", small) }
+        }
+    }
+}

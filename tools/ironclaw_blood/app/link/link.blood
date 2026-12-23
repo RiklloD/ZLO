@@ -1,74 +1,343 @@
-/// The connection to this computer's gateway: the first call, the retries while it is away,
-/// and what starts once it answers.
+/// The connection to the gateway: finding it at launch, the wait while it starts, the retries
+/// while it is away, what starts once it answers, and the polls that go on from there.
+///
+/// Once connected, an engine that goes quiet takes nothing off the screen: the status bar says
+/// so, it is looked for again and again, and what was missed is read when it is back.
 namespace zlo.link
 
 /// Seconds between tries while the gateway is unreachable; the last one repeats.
-priv const RETRY: [u64; 5] = [1, 2, 5, 10, 30]
+const RETRY: [u64; 5] = [1, 2, 5, 10, 30]
+/// Right after the launch the engine may still be starting: this long the loading screen stays.
+const GRACE_MS: u64 = 25_000
+/// How long a computer gets to say who it is.
+pub const DESCRIPTOR_MS: u64 = 8_000
+/// From the first request without an answer to the first look, and between two looks after that.
+const FIRST_LOOK_MS: u64 = 900
+const LOOKS: [u64; 6] = [2, 3, 5, 10, 15, 30]
+/// The unread count without a stream: with the window in front, and in the back.
+const UNREAD_MS: u64 = 15_000
+const UNREAD_RESTING_MS: u64 = 30_000
+const IMPORT_MS: u64 = 900_000
+/// Unread notices read per poll.
+const ALERT_PAGE: u32 = 20
+
+/// The engine stopped answering. `sure` once it was asked who it is and said nothing.
+pub struct Silence { pub sure: bool = false, pub looks: u64 = 0 }
 
 pub struct Link {
     pub session: Option<zlo.client.wire.SessionInfo> = .None
+    /// The computer in use: its key (`zlo.peers.THIS`, or an environment id) and its name.
+    pub computer: str = "this-mac"
+    pub label: str = "This computer"
+    /// This app starts that computer's engine itself; it decides what a failed connection says.
+    pub runs_engine: bool = true
     /// Tries since it last answered.
     pub attempt: u64 = 0
     /// Goes up with every try, so an answer to an older one is dropped.
     pub turn: u64 = 0
+    /// When this wait began, on the window's clock.
+    pub since_ns: u64 = 0
     /// The gateway's address without its scheme, for the status bar.
     pub address: str = ""
+    /// The same with it, for the browser.
+    pub url: str = ""
+    pub silence: Option<Silence> = .None
+    /// The inbox's event stream is open: the unread count needs no poll.
+    pub streaming: bool = false
+    /// Unread notices of the computer in use, and all with the other computers' added.
+    pub unread_here: u64 = 0
+    pub unread: u64 = 0
+    imported: bool = false
 }
+
+/// Why a try did not get through. Unreachable is tried again by itself; the rest waits for
+/// the person.
+pub struct Problem { pub network: bool, pub message: str }
+
+pub struct Opened { pub session: zlo.client.wire.SessionInfo, pub inbox: zlo.client.inbox.InboxListResponse, pub label: str }
 
 pub enum Msg {
+    /// Connect; the person's "Try again" starts the retries over.
     Try
+    Again
+    /// The loop looked for the gateway's address and key.
+    Found { turn: u64, address: str, problem: Option<Problem> }
     /// A second of the wait before the next try has passed.
     Count
-    Answered { turn: u64, session: Result<zlo.client.wire.SessionInfo, zlo.client.Failure> }
+    Answered { turn: u64, got: Result<Opened, Problem> }
+    Look
+    Looked { heard: bool }
+    UnreadDue
+    Unread { got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> }
+    ImportDue
+    Triage
+    TriageFailed { command: str }
+    Logs
 }
 
-pub enum Job { Session { turn: u64 } }
+pub enum Job {
+    Open { turn: u64 }
+    Look
+    Unread
+    Import { launch: bool }
+    Triage { command: str, path: str }
+}
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
-        .Try => {
-            s.link.turn += 1
-            if !(s.conn is .Ready) { s.conn = .Connecting }
-            s.forget("connect")
-            s.run("connect", .Link(.Session { turn: s.link.turn }))
+        .Try => begin(mut s)
+        .Again => { s.link.attempt = 0; begin(mut s) }
+        .Found { turn, address, problem } => {
+            if turn != s.link.turn { return }
+            s.link.address = zlo.client.environments.host_of(address)
+            s.link.url = address
+            match move problem { .Some(p) => failed(mut s, move p), .None => s.run("connect", .Link(.Open { turn })) }
         }
         .Count => if s.conn is .Failed { message, retry_in: .Some(left) } {
-            if left <= 1 { on(mut s, .Try) } else {
+            if left <= 1 { begin(mut s) } else {
                 s.conn = .Failed { message: message.clone(), retry_in: .Some(left - 1) }
                 s.later("connect", 1_000, .Link(.Count))
             }
         }
-        .Answered { turn, session } => {
+        .Answered { turn, got } => {
             if turn != s.link.turn { return }
-            match move session {
-                .Ok(info) => {
-                    s.link.attempt = 0
-                    s.link.session = .Some(move info)
-                    s.conn = .Ready
-                    zlo.inbox.start(mut s)
-                    zlo.general.connected(mut s)
-                }
-                .Err(f) => {
-                    let wait = RETRY[std.num.min<u64>(s.link.attempt, RETRY.len() - 1)]
-                    s.link.attempt += 1
-                    s.conn = .Failed { message: explain(f), retry_in: .Some(wait) }
-                    s.later("connect", 1_000, .Link(.Count))
-                }
-            }
+            match move got { .Ok(o) => connected(mut s, move o), .Err(p) => failed(mut s, move p) }
         }
+        .Look => if s.link.silence.is_some() { s.run("look", .Link(.Look)) }
+        .Looked { heard: back } => if back { heard(mut s) } else { unanswered(mut s) }
+        .UnreadDue => { refresh_unread(mut s); poll_unread(mut s) }
+        .Unread { got } => unread_landed(mut s, move got)
+        .ImportDue => { s.run("", .Link(.Import { launch: false })); s.later("import", IMPORT_MS, .Link(.ImportDue)) }
+        .Triage => triage(mut s)
+        .TriageFailed { command } => note(mut s, "${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\n$command")
+        .Logs => open_logs(mut s)
     }
 }
 
-/// A failed first call, in words that say what to do.
-priv fn explain(f: zlo.client.Failure) -> str {
-    if f.never_arrived() { "The gateway isn't answering. ZLO's engine may still be starting." } else { f.message.clone() }
+priv fn begin(mut s: zlo.State) {
+    s.link.turn += 1
+    if s.link.since_ns == 0 || s.conn is .Ready { s.link.since_ns = std.num.max<u64>(s.now_ns, 1) }
+    s.conn = .Connecting
+    s.link.silence = .None
+    s.forget("connect")
+    if !s.fixture { s.acts.push(.Discover { turn: s.link.turn }) }
 }
 
-pub fn run(job: Job, c: zlo.client.Client) -> zlo.Msg needs { zlo.client.Wire } {
-    match job {
-        .Session { turn } => {
-            let session: Result<zlo.client.wire.SessionInfo, zlo.client.Failure> = try { .Ok(c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?) } catch { f => .Err(f) }
-            .Link(.Answered { turn, session })
+priv fn connected(mut s: zlo.State, move o: Opened) {
+    let Opened { session, inbox, label } = move o
+    s.link.attempt = 0
+    s.link.session = .Some(move session)
+    if !label.is_empty() { s.link.label = label }
+    s.conn = .Ready
+    zlo.inbox.start(mut s, move inbox)
+    refresh_unread(mut s)
+    poll_unread(mut s)
+    zlo.status.refresh(mut s)
+    zlo.general.connected(mut s)
+    if !s.link.imported {
+        s.link.imported = true
+        s.run("", .Link(.Import { launch: true }))
+        s.later("import", IMPORT_MS, .Link(.ImportDue))
+    }
+    // What is on screen reads for itself; at the launch that is Mission Control.
+    zlo.pages.opened(mut s, s.page)
+}
+
+/// Still starting: how soon to knock again, or nothing once the grace is over.
+fn knock_after(elapsed_ms: u64) -> Option<u64> {
+    if elapsed_ms >= GRACE_MS { .None } else if elapsed_ms < 500 { .Some(30) } else if elapsed_ms < 1_500 { .Some(60) } else { .Some(150) }
+}
+
+/// Seconds before try number `attempt` (0 is the first after a failure).
+fn retry_after(attempt: u64) -> u64 { RETRY[std.num.min<u64>(attempt, RETRY.len() - 1)] }
+
+priv fn failed(mut s: zlo.State, move p: Problem) {
+    if p.network && s.link.runs_engine {
+        let waited = s.now_ns.saturating_sub(s.link.since_ns) / 1_000_000
+        if knock_after(waited) is .Some(ms) { s.conn = .Connecting; s.later("connect", ms, .Link(.Try)); return }
+    }
+    let wait: Option<u64> = if p.network { .Some(retry_after(s.link.attempt)) } else { .None }
+    s.conn = .Failed { message: if p.network { friendly(p.message, s.link.runs_engine) } else { p.message.clone() }, retry_in: wait }
+    if wait is .Some(_) {
+        s.link.attempt += 1
+        s.later("connect", 1_000, .Link(.Count))
+    }
+}
+
+/// This computer's gateway is not answering: what to do.
+fn friendly(message: str, runs_engine: bool) -> str {
+    let here = zlo.client.os_words.mac_or("this Mac", "this computer")
+    if runs_engine {
+        "$message\n\nZLO starts its engine when the app opens; the first start can take a minute. If this keeps happening, Triage looks into it for you."
+    } else {
+        "$message\n\n\"Run ZLO on $here\" is off in Settings → Computers, so ZLO does not start it. Start `zlo serve` yourself, turn the switch on, or pick another computer."
+    }
+}
+
+/// Adds `line` under the failure's message, once.
+priv fn note(mut s: zlo.State, line: str) {
+    if s.conn is .Failed { message, retry_in } { if !message.contains(line) { s.conn = .Failed { message: "$message\n\n$line", retry_in } } }
+}
+
+// --- an engine that goes quiet ---
+
+/// A request to the engine ended in `f`: no answer at all is a reason to look for it.
+pub fn listen(mut s: zlo.State, f: zlo.client.Failure) {
+    if f.kind is .NotThere | .TooLate | .CutOff { doubt(mut s) }
+}
+
+pub fn doubt(mut s: zlo.State) {
+    if s.fixture || !(s.conn is .Ready) || s.link.silence.is_some() { return }
+    s.link.silence = .Some(Silence {})
+    s.later("look", FIRST_LOOK_MS, .Link(.Look))
+}
+
+/// It answers again: what was missed is read now rather than at the next poll.
+pub fn heard(mut s: zlo.State) {
+    let was = s.link.silence is .Some(q) && q.sure
+    if s.link.silence.is_none() { return }
+    s.link.silence = .None
+    s.forget("look")
+    if was { catch_up(mut s) }
+}
+
+pub fn catch_up(mut s: zlo.State) {
+    zlo.inbox.on(mut s, .Refresh)
+    refresh_unread(mut s)
+    zlo.status.refresh(mut s)
+}
+
+/// Someone is here to use it (the window came to the front): look now.
+pub fn look_now(mut s: zlo.State) {
+    if s.link.silence is .Some(q) {
+        s.link.silence = .Some(Silence { looks: 0, ..q })
+        on(mut s, .Look)
+    }
+}
+
+priv fn unanswered(mut s: zlo.State) {
+    let .Some(q) = s.link.silence else { return }
+    s.link.silence = .Some(Silence { sure: true, looks: q.looks + 1 })
+    s.later("look", LOOKS[std.num.min<u64>(q.looks, LOOKS.len() - 1)] * 1_000, .Link(.Look))
+}
+
+/// One line for the status bar while the engine is silent.
+pub fn silent_words(s: zlo.State) -> Option<str> {
+    if s.link.silence is .Some(q) && q.sure { .Some("${who(s)} isn't answering, trying again") } else { .None }
+}
+
+/// What to know about it under an open conversation.
+pub fn silent_sentence(s: zlo.State) -> Option<str> {
+    if s.link.silence is .Some(q) && q.sure { .Some("${who(s)} isn't answering. This goes on as soon as it is back.") } else { .None }
+}
+
+priv fn who(s: zlo.State) -> str { if s.link.computer == zlo.peers.THIS { "ZLO's engine" } else { s.link.label.clone() } }
+
+// --- polls ---
+
+pub fn refresh_unread(mut s: zlo.State) { s.run("unread", .Link(.Unread)) }
+
+/// While the inbox's stream is open every change reads the count, so no timer runs.
+pub fn poll_unread(mut s: zlo.State) {
+    if s.link.streaming { s.forget("unread"); return }
+    s.later("unread", if s.window.active { UNREAD_MS } else { UNREAD_RESTING_MS }, .Link(.UnreadDue))
+}
+
+pub fn stream_changed(mut s: zlo.State, live: bool) {
+    s.link.streaming = live
+    if live { heard(mut s) } else { doubt(mut s) }
+    poll_unread(mut s)
+}
+
+priv fn unread_landed(mut s: zlo.State, move got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure>) {
+    match move got {
+        .Ok(page) => {
+            // The page lists what the count counts: another number means it is behind.
+            let moved = s.link.unread_here != page.unread_count
+            s.link.unread_here = page.unread_count
+            sync_unread(mut s)
+            let here = s.link.computer.clone()
+            zlo.alerts.landed(mut s, here, page.notifications)
+            if moved && s.page is .Notifications { zlo.notices.refresh(mut s) }
         }
+        // The count is a hint; the page itself shows real errors.
+        .Err(f) => listen(mut s, f)
+    }
+}
+
+pub fn sync_unread(mut s: zlo.State) {
+    let all = s.link.unread_here
+    for p in s.inbox.peers { if p.conn is .Ready { all += p.unread } }
+    s.link.unread = all
+}
+
+// --- the failure screen's buttons ---
+
+/// The shell line for triage: by the engine's full path, so it works while the engine is down
+/// and without `zlo` on the PATH, and on the data folder this app's engine uses.
+fn triage_command(engine: str, home: str) -> str {
+    let go = "${zlo.terminal.quoted(engine)} triage"
+    if home.is_empty() { go } else { "ZLO_HOME=${zlo.terminal.quoted(home)} $go" }
+}
+
+priv fn triage(mut s: zlo.State) {
+    if s.places.engine.is_empty() { note(mut s, "ZLO could not find its command-line tool. Reinstall ZLO, then try again."); return }
+    s.run("", .Link(.Triage { command: triage_command(s.places.engine, s.places.home), path: s.places.path.clone() }))
+}
+
+/// The app's own log, and the engine's while it runs on this computer.
+priv fn open_logs(mut s: zlo.State) {
+    let files: Vec<str> = [s.places.log.clone()]
+    if s.link.computer == zlo.peers.THIS { files.push(std.path.join(s.places.home, "logs/serve.stderr.log")) }
+    for f in files { if !f.is_empty() { s.acts.push(.Reveal { path: f.clone() }) } }
+}
+
+// --- on a worker ---
+
+/// What kept a try from getting through. Without a key the engine has not finished its first
+/// start: worth waiting for where this app starts it, else the person's to look into.
+pub fn problem(f: zlo.client.Failure, runs_engine: bool) -> Problem {
+    Problem { network: f.kind is .NotThere | .TooLate | .CutOff || f.kind is .NoToken && runs_engine, message: f.message.clone() }
+}
+
+priv fn open(c: zlo.client.Client) -> Opened needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    // An engine from before the descriptor answers 404; that is no reason to stop.
+    let label = ""
+    let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = try {
+        .Some(zlo.client.environment_calls.fetch_descriptor(c.base_url(), DESCRIPTOR_MS)?)
+    } catch { f => if f.kind is .NotThere | .TooLate | .CutOff { fail f.clone() } else { .None } }
+    if move d is .Some(found) {
+        zlo.client.environments.check_descriptor(found, .None) catch { p => fail zlo.client.Failure.config(p.message()) }
+        label = found.label.clone()
+    }
+    let session = c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?
+    let inbox = zlo.client.inbox.list(c)?
+    Opened { session, inbox, label }
+}
+
+pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+    if job is .Triage { command, path } {
+        // The one job that needs no engine.
+        if !zlo.terminal.open(command, path) { let _ = zlo.crew.tell(msgs, wake, .Link(.TriageFailed { command: command.clone() })) }
+        return
+    }
+    let .Some(c) = client else { return }
+    match move job {
+        .Open { turn } => {
+            let got: Result<Opened, Problem> = try { .Ok(open(c)?) } catch { f => .Err(problem(f, false)) }
+            let _ = zlo.crew.tell(msgs, wake, .Link(.Answered { turn, got }))
+        }
+        .Look => {
+            // Any answer is one: an older engine has no such route.
+            let heard: bool = try { let _ = zlo.client.environment_calls.fetch_descriptor(c.base_url(), DESCRIPTOR_MS)?; true } catch { f => !(f.kind is .NotThere | .TooLate | .CutOff) }
+            let _ = zlo.crew.tell(msgs, wake, .Link(.Looked { heard }))
+        }
+        .Unread => {
+            let got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_notifications(c, ALERT_PAGE)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Link(.Unread { got }))
+        }
+        // The threads it brings arrive through the inbox; an engine that cannot is not worth a word.
+        .Import { launch } => zlo.client.inbox.session_import_tick(c, if launch { .Launch } else { .Background }) catch { zlo.client.Failure { .. } => return }
+        .Triage { .. } => {}
     }
 }
