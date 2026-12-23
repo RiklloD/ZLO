@@ -66,7 +66,7 @@ seen, but without a test of its own.
 
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
-| RICH-01 | A bar chart: round axis, names under it, the figure of the bar under the pointer, the others dim | `chat/visual.rs`, rune-kit `chart/bar.rs` | `client/visual.blood` | `rich/visual.blood`, `rich/scale.blood` | TESTED | `scale_tests`, `visual_tests`, `pointer_tests` | pictures chat-charts, chat-charts-light, live: the pointer and the wheel | all |  |
+| RICH-01 | A bar chart: round axis, names under it, the figure of the bar under the pointer, the others dim | `chat/visual.rs`, rune-kit `chart/bar.rs` | `client/visual.blood` | `rich/visual.blood`, `rich/scale.blood` | TESTED | `scale_tests`, `visual_tests`, `pointer_tests` | pictures chat-charts, chat-charts-light, live: in an answer of Nova, the pointer and the wheel | all |  |
 | RICH-02 | A line chart of up to six series: legend, guide and dots at the pointer, gaps | `chat/visual.rs`, rune-kit `chart/line.rs` | RICH-01 | `rich/visual.blood` | TESTED | `scale_tests` | pictures chat-charts, chat-charts-light | all |  |
 | RICH-03 | Area and pie charts, a table, stat tiles | `chat/visual.rs` | RICH-01 | `rich/visual.blood` | TESTED | `visual_tests` | picture rich-charts | all | A slice says its figure on its name, not on itself |
 | RICH-04 | "Drawing visual…" while one arrives; why one cannot be drawn, with its source | `chat/visual.rs` | - | `rich/rich.blood` | TESTED | `rich_tests` | picture rich-broken | all |  |
@@ -82,7 +82,7 @@ seen, but without a test of its own.
 | RICH-14 | A formula is copied, searched and read as it was written | rune-kit `markdown` | kit reader | `kit/prose.blood`, `kit/document.blood` | TESTED | `rich_tests` | pictures | all |  |
 | RICH-15 | Colours of code | rune-kit syntax | Blood `syntax` | `kit/markdown.blood`, `kit/tongues.blood` | TESTED | `tongues_tests` | pictures of the chat | all | Rust, JSON, Python, shell, JavaScript and TypeScript, SQL and Blood by the `syntax` package; the other languages Rune knows by `kit/tongues.blood`, by words and marks rather than by a grammar |
 | RICH-16 | The picture viewer: zoom, drag, double click, fit, keys, albums | `chat/viewer.rs` | images | `mission/pictures.blood` (pane worker) | TESTED | `making_tests` | picture chat-viewer | all | What is behind it is darkened, not blurred |
-| RICH-17 | A staged picture, and one sent from this computer, open in the viewer | `chat/thumbs.rs`, `chat/rows.rs` | RICH-16 | `compose/files.blood`, `chat/chat.blood`, `mission/pictures.blood` (`show`) | IMPLEMENTED | none | picture chat-viewer | all |  |
+| RICH-17 | A staged picture, and one sent from this computer, open in the viewer | `chat/thumbs.rs`, `chat/rows.rs` | RICH-16 | `compose/files.blood`, `chat/chat.blood`, `mission/pictures.blood` (`show`) | IMPLEMENTED | none | live: a pasted picture; picture chat-viewer | all | One sent before was not opened live |
 | RICH-18 | Attachments are fetched into the download folder, whole or not at all | `chat/downloads.rs` | - | `chat/chat.blood` | IMPLEMENTED | none | none | all | Not driven live |
 | RICH-19 | Paths in an answer are links | `chat/file_links.rs` | - | `chat/links.blood` | TESTED | `links_tests` | live: the link drawn | all | Counted as CHAT-34 in `chat.md` |
 
