@@ -42,6 +42,8 @@ pub enum Msg {
     Schedules(Result<zlo.client.schedules.ScheduleList, zlo.client.Failure>)
     Routines(Result<zlo.client.pages.RebornListAutomationsResponse, zlo.client.Failure>)
     Zone(zlo.timetable.Zone)
+    /// The schedules switched on on the other computer `label`.
+    There { label: str, ids: Vec<str> }
     /// Does `what` to a routine; a deletion only once it was asked about.
     Routine { id: str, what: Act }
     RoutineDone { id: str, again: bool, got: Result<zlo.client.pages.RebornAutomationMutationResponse, zlo.client.Failure> }
@@ -70,6 +72,7 @@ pub enum Msg {
 
 pub enum Job {
     Zone { now: i64 }
+    There { label: str, client: zlo.client.Client }
     Schedules
     Routines
     Routine { id: str, what: Act }
@@ -95,6 +98,11 @@ fn load(mut s: zlo.State) {
     s.automations.revealed = Map.new()
     s.run("automations-schedules", .Automations(.Schedules))
     s.run("automations-routines", .Automations(.Routines))
+    // The other computers say which of the schedules kept here they run.
+    let there: Vec<(str, str, zlo.client.Client)> = []
+    for p in s.inbox.peers { if p.client is .Some(c) { there.push((p.key.clone(), p.label.clone(), c.clone())) } }
+    s.automations.elsewhere.retain { x => there.any({ y => y.1 == x.0 }) }
+    for x in there { s.run("automations-on-${x.0}", .Automations(.There { label: x.1.clone(), client: x.2.clone() })) }
 }
 
 /// Marks `key` as being worked on; false when it is already.
@@ -110,6 +118,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Refresh => load(mut s)
         .Zone(z) => s.automations.zone = move z
+        .There { label, ids } => {
+            s.automations.elsewhere.retain { x => x.0 != label }
+            if !ids.is_empty() { s.automations.elsewhere.push((label, ids)) }
+        }
         .Schedules(got) => match move got {
             .Ok(list) => {
                 let zlo.client.schedules.ScheduleList { schedules, computer_use } = move list
@@ -218,10 +230,15 @@ fn save_name(mut s: zlo.State) {
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     if job is .Zone { now } { let _ = zlo.crew.tell(msgs, wake, .Automations(.Zone(zlo.timetable.read_zone(now)))) }
+    if job is .There { label, client: other } {
+        // One that does not answer keeps what it said last.
+        let ids = running_on(other) catch { zlo.client.Failure { .. } => return }
+        let _ = zlo.crew.tell(msgs, wake, .Automations(.There { label: label.clone(), ids }))
+    }
     let .Some(client) = c else { return }
     let _ = cancel
     match move job {
-        .Zone { .. } => {}
+        .Zone { .. } | .There { .. } => {}
         .Schedules => {
             let got: Result<zlo.client.schedules.ScheduleList, zlo.client.Failure> = try { .Ok(zlo.client.schedules.list(client)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Automations(.Schedules(move got)))
@@ -262,6 +279,12 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         }
         .Form(j) => zlo.automation_form.run(move j, client, msgs, wake)
     }
+}
+
+/// The schedules a computer starts by itself: the ones switched on, unless its scheduler is off.
+fn running_on(c: zlo.client.Client) -> Vec<str> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    if !zlo.client.pages.list_automations(c)?.scheduler_enabled { return [] }
+    [x.id.clone() for x in zlo.client.schedules.list(c)?.schedules if x.enabled]
 }
 
 /// One of its pages came to the front.
