@@ -5,7 +5,7 @@ dev/xdrive does on X11. Nothing of it reaches the person's screen, bus or settin
 written to LOG (WAYLAND_DEBUG), what the program says to LOG.out.
   sleep:S  move:X,Y  click:X,Y  dbl:X,Y  down:X,Y  up:X,Y  wheel:N (N>0 down)  key:NAME[+NAME...]  type:text
   scale:S (the desktop's scale changes)  shot:FILE.png  wire:TEXT (prints the lines of LOG with TEXT since the last wire)
-  play:FILE.py (a Python file that has these hands: do_step("click:4,5"), and `p`, the program)
+  sh:COMMAND (in a shell of this computer, waited for)  play:FILE.py (a Python file that has these hands: do_step("click:4,5"), and `p`, the program)
 --env WAYLAND_DEBUG= writes no wire down, for a long run; --env VK_ICD_FILENAMES=... picks another Vulkan than
 the software one.
 Coordinates are points of the desktop.
@@ -105,6 +105,7 @@ def do_step(s):
     global read
     k,_,v=s.partition(":")
     if k=="sleep": time.sleep(float(v))
+    elif k=="sh": subprocess.run(v,shell=True)
     elif k=="move": move(v)
     elif k in("click","dbl"):
         move(v)

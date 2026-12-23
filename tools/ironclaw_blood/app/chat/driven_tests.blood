@@ -344,3 +344,71 @@ priv fn strip(w: ui.Scene<zlo.Msg>, n: u64) -> (ui.Rect, Vec<ui.Rect>) {
     for i in 0..n { for l in 0..n { if w.rect_of(card.child("in").child("thumbs").child("rows").child("l$l").child("t-p$i")) is .Some(r) { out.push(r) } } }
     (w.rect_of(card) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), out)
 }
+
+/// All that is read in the conversation, a line a passage.
+priv fn read_out(s: zlo.State) -> str {
+    let out = ""
+    for i in 0..s.chat.talks[0].items.len() { for p in zlo.chat.passages(s.chat.talks[0], i) { out.push(p.text); out.push("\n") } }
+    out
+}
+
+priv fn paragraphs(n: u64) -> str { std.text.join(["Paragraph $k of the reply." for k in 0..n], "\\n\\n") }
+
+/// An answer that is `n` paragraphs long by now.
+priv fn writing(n: u64) -> str { "{'run_status':{'run_id':'$RUN','status':'running'}},{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'${paragraphs(n)}','narration':false}}" }
+
+priv fn frame_of(mut s: zlo.State, kind: str, items: str) {
+    let ev = zlo.client.wire.read_event("{'cursor':'c','type':'$kind','state':{'thread_id':'t1','items':[$items]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Frame { frame: .Event(ev) } }))
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Fold }))
+}
+
+/// Lets what was heard be written out to its end.
+priv fn written(mut s: zlo.State) {
+    for _ in 0..400 {
+        s.now_ns += 16_000_000
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Pace }))
+    }
+}
+
+priv fn line_is(mut s: zlo.State, status: zlo.client.StreamStatus) { zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Status { status } })) }
+
+/// The gateway sends the whole answer again to a stream that comes back: it goes on where it was.
+test "an answer whose line was cut goes on where it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(0)
+        line_is(mut s, .Live)
+        frame_of(mut s, "projection_update", writing(3))
+        written(mut s)
+        let before = read_out(s)
+        assert before.contains("Paragraph 2") && before.contains("Port the page")
+        line_is(mut s, .Reconnecting { attempt: 1, delay_secs: 1 })
+        written(mut s)
+        // What was read stays to be read.
+        assert read_out(s) == before
+        let asked = s.chat.talks[0].asked
+        line_is(mut s, .Live)
+        // What was said meanwhile is in the stored messages.
+        assert s.chat.talks[0].asked == asked + 1
+        frame_of(mut s, "projection_snapshot", writing(5))
+        written(mut s)
+        assert read_out(s) == "$before${std.text.join(["Paragraph $k of the reply.\n" for k in 3..5], "")}"
+    }
+}
+
+test "an answer that was finished while the line was cut stands there once, whole" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(3)
+        written(mut s)
+        line_is(mut s, .Live)
+        line_is(mut s, .Reconnecting { attempt: 1, delay_secs: 1 })
+        line_is(mut s, .Live)
+        let page = zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'submitted','turn_run_id':'$RUN','content':'Port the page'},{'message_id':'m2','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'${paragraphs(5)}'}]}".replace("'", "\""))
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Loaded { asked: s.chat.talks[0].asked, floor: "", page: .Ok(page) } }))
+        // The stream tells of the end after the stored messages do.
+        frame_of(mut s, "projection_snapshot", "{'run_status':{'run_id':'$RUN','status':'completed'}},{'text':{'id':'m2','run_id':'$RUN','body':'${paragraphs(5)}','finalized':true}}")
+        written(mut s)
+        assert read_out(s) == "Port the page\n${std.text.join(["Paragraph $k of the reply.\n" for k in 0..5], "")}"
+        assert !s.chat.talks[0].t.is_running()
+    }
+}
