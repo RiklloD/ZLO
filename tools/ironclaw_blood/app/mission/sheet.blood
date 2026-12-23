@@ -38,6 +38,8 @@ pub enum Msg {
     Focus
     Work
     Full
+    /// The thread on the computer it runs on: the app goes there.
+    There
     Resume { thread: str }
     MarkRead { project: str }
     Keep { project: str }
@@ -67,6 +69,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             let taken = std.mem.replace(mut s.mission.sheet.open, .None)
             if move taken is .Some(x) { x.work = !x.work; s.mission.sheet.open = .Some(move x) }
         }
+        .There => open_there(mut s)
         .Full => if full(s) { let _ = narrow(mut s) } else if thread(s) is .Some(id) { widen(mut s, id) }
         .Resume { thread } => zlo.mission.live.send(mut s, .Continue { thread_id: thread, run_id: .None })
         .MarkRead { project } => zlo.mission.mark_read(mut s, project)
@@ -89,7 +92,16 @@ pub fn thread(s: zlo.State) -> Option<str> { if s.mission.sheet.open is .Some(x)
 pub fn shown(s: zlo.State) -> bool { s.mission.sheet.open is .Some(_) }
 
 /// The name of what it shows.
-pub fn title(s: zlo.State) -> str { if s.mission.sheet.open is .Some(x) { x.title.clone() } else { "" } }
+pub fn title(s: zlo.State) -> str { if s.mission.sheet.open is .Some(x) { called(s, x) } else { "" } }
+
+/// What the sheet's thread is called: one opened by its id alone (from a notification, or on the
+/// computer the app just went to) is named once the map or the list of conversations is here.
+fn called(s: zlo.State, x: Sheet) -> str {
+    if !x.title.is_empty() { return x.title.clone() }
+    if s.mission.store.task(x.thread) is .Some(t) { return t.title.clone() }
+    if s.mission.store.project_of(x.thread) is .Some(p) { return p.title.clone() }
+    zlo.titles.get(s, x.thread) ?? ""
+}
 
 /// It stands over the garden as the whole conversation.
 pub fn full(s: zlo.State) -> bool { if s.mission.sheet.open is .Some(x) { x.full } else { false } }
@@ -165,6 +177,19 @@ pub fn widen(mut s: zlo.State, thread_id: str) {
     leave_draft(mut s)
     set_full(mut s, true)
     zlo.compose.focus(mut s, thread_id)
+}
+
+/// "Open on NAME": work on a linked computer opens there. The app moves to that computer and shows the
+/// whole conversation on it.
+fn open_there(mut s: zlo.State) {
+    let .Some(id) = thread(s) else { return }
+    let env: Option<zlo.client.mission.MapEnvironment> = if s.mission.store.task(id) is .Some(t) { t.runs_on.clone() } else if s.mission.store.project_of(id) is .Some(p) { p.runs_on.clone() } else { .None }
+    // Settled work is on no map: where its history was read is where it is.
+    let past = zlo.mission.live.runs_on(s, id)
+    let (key, name) = if env is .Some(e) { (e.environment_id.clone(), e.label.clone()) } else { (past.clone(), zlo.mission.live.label(s, past)) }
+    if key.is_empty() { return }
+    let _ = close(mut s)
+    if zlo.computers.focus.open_linked(mut s, key, name, id) is .Some(why) { zlo.mission.notice(mut s, why) }
 }
 
 /// A conversation leads to another (a subagent's, a fork, the one it came from): the sheet that
@@ -427,7 +452,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     // Beside the garden everything hangs from one column; wide, from the conversation's own.
     let col = if whole { zlo.chat.column(s, w) } else { w - 2.0 * g }
     let left = (w - col) * 0.5
-    let name = zlo.kit.set(mut v, s.l, [s.l.span(x.title, zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
+    let name = zlo.kit.set(mut v, s.l, [s.l.span(called(s, x), zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
     let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
     let line = if whole { 0.0 } else { field_height(s, mut v, col) }
     let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
@@ -461,7 +486,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             acts(s, mut v, x, f, col, on)
         }
     }
-    v.describe(0, "Sheet: ${x.title}")
+    v.describe(0, "Sheet: ${called(s, x)}")
 }
 
 priv fn trouble(s: zlo.State, x: Sheet) -> str { zlo.mission.thread.trouble(s, x.thread) }
@@ -658,6 +683,7 @@ priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, 
     let left: Vec<zlo.mission.pane.Word> = []
     if here && !x.full { left.push(if x.work { zlo.mission.pane.Word { key: "mc-sheet-brief", label: "Show the brief", send: msg(.Work) } } else { zlo.mission.pane.Word { key: "mc-sheet-work", label: "Show the work", send: msg(.Work) } }) }
     if here { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: if x.full { "Back to the garden" } else { "Open full thread" }, send: msg(.Full), tip: if x.full { "Esc" } else { "" } }) }
+    else if !f.computer.is_empty() { left.push(zlo.mission.pane.Word { key: "mc-sheet-full", label: "Open on ${f.computer}", send: msg(.There) }) }
     let right: Vec<zlo.mission.pane.Word> = []
     if !f.project_id.is_empty() {
         if f.unread { right.push(zlo.mission.pane.Word { key: "mc-sheet-read", label: "Mark read", send: msg(.MarkRead { project: f.project_id.clone() }) }) }
