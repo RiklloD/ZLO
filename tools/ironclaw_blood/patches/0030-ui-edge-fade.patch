@@ -1,0 +1,239 @@
+ui: a box fades out what it holds at its four edges
+
+`Style.edge_fade` lets what is in a box thin out evenly over that many points inside all four of its edges, for something
+larger than the box that is looked at through it: the enlarged picture, moved about in its room. The box's own ground
+stays, and nothing is painted over the edges, so it reads on any ground.
+
+It goes the way of `scroll_fade` (0008-ui-scroll-fade, 0019): motion/ends.blood gives what the box holds a clip that
+carries the fade, and clip_coverage, which every pipeline asks, thins its answer. The four lanes of ClipRect.radii hold
+the corners as before, then the four edges in half points of 14 bits each and the width; a last lane below zero tells the
+two apart. Linux and macOS.
+
+Cost: nothing without one; with one, a slot in the clip table for each different clip in the box and a few operations a
+pixel inside it. Limits: edges to half a point and up to 8191 points, a width of 255 points, one fade a clip.
+Test: `pkg/ui/ends_tests.blood`, the last two.
+
+diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
+index 6794d7b..9569066 100644
+--- a/pkg/ui/ends_tests.blood
++++ b/pkg/ui/ends_tests.blood
+@@ -94,3 +94,64 @@ test "the rows thin out towards the ends" {
+         }
+     }
+ }
++
++// ── all four edges (`Style.edge_fade`) ──
++
++/// A red plate from -50 to 150 across and 10 to 90 down, seen through a black box of 100 by 100 at the corner.
++priv fn draw_plate(s: App, mut v: ui.View<u8>) {
++    let box = v.style(ui.Style { edge_fade: s.fade, clip_children: true, bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) })
++    let plate = v.style(ui.Style { bg: .Some(RED), radius: 7.0, clip_children: true })
++    v.col("box", ui.Box { style: box, w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
++        v.col("around", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 }, pad: ui.Insets { top: 10.0 } }) { mut v => v.col("plate", ui.Box { style: plate, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 80.0 } }) { mut v => v.spacer("in", .Fill, .Fill) } }
++    }
++}
++
++priv fn plate(s: App) -> ui.engine.FrameBuffers {
++    let w = ui.Scene.open<u8>(64, 200.0, 100.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_plate)
++    let fb = ui.engine.FrameBuffers.new()
++    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
++    fb
++}
++
++test "four edges and the corners share the lanes of a clip" {
++    // Wider and taller than ten bits of half points hold.
++    let e = ui.engine.FadedEnds { id: ui.NO_KEY, first: 0u32, end: 1u32, x0: 12.5, x1: 5119.5, y0: 40.0, y1: 1439.0, width: 12.0, top: 1.0, foot: 1.0, sides: true }
++    let r = ui.engine.faded_radii(e, [6.0, 0.0, 14.0, 90.0])
++    assert ((-r[0u64]).to_u32() - 1u32) & 63u32 == 6u32 && r[3u64] < 0.0
++    let (last, across, down) = ((-r[3u64]).to_u32() - 1u32, r[1u64].to_u32(), r[2u64].to_u32())
++    assert (last & 255u32) == 12u32
++    assert (across & 16383u32) == 25u32 && ((across >> 14u32) | (((last >> 8u32) & 15u32) << 10u32)) == 10239u32
++    assert (down & 16383u32) == 80u32 && ((down >> 14u32) | (((last >> 12u32) & 15u32) << 10u32)) == 2878u32
++}
++
++priv fn red_at(b: buf<u8>, x: u64, y: u64) -> u8 { b[(y * 200u64 + x) * 4u64 + 2u64] }
++
++test "what a box holds thins out evenly at its edges" {
++    if std.os.target() is .Linux | .MacOs {
++        // Without it nothing asks the shader for more.
++        assert ends(plate(App { fade: 0.0 }), 1u64) == (0u32, 0u32)
++        provide { ui.WindowHost } {
++            let w = ui.Window.open(200.0, 100.0, "Edges", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
++            defer w.close()
++            if !w.is_open() { return }
++            let from = plate(App {})
++            w.core.fb.clear()
++            for q in from.quads { w.core.fb.quads.push(q) }
++            for c in from.clips { w.core.fb.clips.push(c) }
++            let _ = w.flush_offscreen("", ui.engine.FrameKind.Paint, false)
++            let b: buf<u8> = std.buf.filled<u8>(200 * 100 * 4, 0u8)
++            let got = { let dst: [u8] = std.buf.slice_mut<u8>(mut b, 0u64, 80000u64); w.read_pixels(mut dst) }
++            assert got == 80000u64
++            // Whole in the middle, gone at the right edge of the box and nothing past it, though the plate goes on.
++            assert red_at(b, 50u64, 50u64) == 255u8 && red_at(b, 79u64, 50u64) >= 250u8 && red_at(b, 99u64, 50u64) < 60u8 && red_at(b, 101u64, 50u64) == 0u8
++            for x in 80u64..99u64 { assert red_at(b, x + 1u64, 50u64) <= red_at(b, x, 50u64) }
++            // Half way into the fade half of the light, which is what evenly means.
++            let half = red_at(b, 89u64, 50u64)
++            assert half > 180u8 && half < 196u8
++            // The plate's own top is ten points in, half way as well; its corner is still round.
++            assert red_at(b, 50u64, 9u64) == 0u8 && red_at(b, 50u64, 10u64) > 170u8 && red_at(b, 50u64, 10u64) < 200u8 && red_at(b, 0u64, 10u64) == 0u8
++        }
++    }
++}
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 77ad925..a9af956 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -130,8 +130,18 @@ fn clip_shape(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
+ fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
+     if (!(cr.radii.x < 0.0)) { return clip_shape(cr, pt, aa); }
+     let corners = u32(-cr.radii.x) - 1u;
+-    let soft = u32(cr.radii.w);
+     let radii = vec4<f32>((vec4<u32>(corners) >> vec4<u32>(0u, 6u, 12u, 18u)) & vec4<u32>(63u));
++    if (cr.radii.w < 0.0) {
++        // All four edges, evenly (faded_radii).
++        let last = u32(-cr.radii.w) - 1u;
++        let across = u32(cr.radii.y);
++        let down = u32(cr.radii.z);
++        let from_pt = vec2<f32>(vec2<u32>(across, down) & vec2<u32>(16383u)) * 0.5;
++        let to_pt = vec2<f32>((vec2<u32>(across, down) >> vec2<u32>(14u)) | (((vec2<u32>(last) >> vec2<u32>(8u, 12u)) & vec2<u32>(15u)) << vec2<u32>(10u))) * 0.5;
++        let near = clamp(min(pt - from_pt, to_pt - pt) / max(f32(last & 255u), 1.0), vec2<f32>(0.0), vec2<f32>(1.0));
++        return clip_shape(ClipRect(cr.rect, radii), pt, aa) * near.x * near.y;
++    }
++    let soft = u32(cr.radii.w);
+     let gone = vec2<f32>(f32((soft >> 8u) & 255u), f32((soft >> 16u) & 255u)) / 255.0;
+     let into = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), vec2<f32>(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(f32(soft & 255u), 1.0));
+     let left = vec2<f32>(1.0) - gone * (vec2<f32>(1.0) - into);
+diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
+index fbe5727..40dca73 100644
+--- a/pkg/ui/mac/shaders.metal.inc
++++ b/pkg/ui/mac/shaders.metal.inc
+@@ -95,7 +95,18 @@ static inline float clip_shape(ClipRect cr, float2 pt, float aa) {
+ // into its radii (pkg/ui/motion/ends.blood, faded_radii).
+ static inline float clip_coverage(ClipRect cr, float2 pt, float aa) {
+     if (!(cr.radii.x < 0.0f)) return clip_shape(cr, pt, aa);
+-    uint corners = uint(-cr.radii.x) - 1u, soft = uint(cr.radii.w);
++    uint corners = uint(-cr.radii.x) - 1u;
++    if (cr.radii.w < 0.0f) {
++        // All four edges, evenly (faded_radii).
++        uint last = uint(-cr.radii.w) - 1u;
++        uint2 edges = uint2(uint(cr.radii.y), uint(cr.radii.z));
++        float2 from_pt = float2(edges & 16383u) * 0.5f;
++        float2 to_pt = float2((edges >> 14u) | (((uint2(last) >> uint2(8u, 12u)) & 15u) << 10u)) * 0.5f;
++        float2 near = clamp(min(pt - from_pt, to_pt - pt) / max(float(last & 255u), 1.0f), float2(0.0f), float2(1.0f));
++        cr.radii = float4((uint4(corners) >> uint4(0u, 6u, 12u, 18u)) & 63u);
++        return clip_shape(cr, pt, aa) * near.x * near.y;
++    }
++    uint soft = uint(cr.radii.w);
+     float2 gone = float2(float((soft >> 8u) & 255u), float((soft >> 16u) & 255u)) / 255.0f;
+     float2 into = smoothstep(float2(0.0f), float2(1.0f), float2(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(float(soft & 255u), 1.0f));
+     float2 left = 1.0f - gone * (1.0f - into);
+diff --git a/pkg/ui/motion/ends.blood b/pkg/ui/motion/ends.blood
+index 922c0b8..c7ab091 100644
+--- a/pkg/ui/motion/ends.blood
++++ b/pkg/ui/motion/ends.blood
+@@ -1,4 +1,5 @@
+-/// A scroll view whose content fades out at the ends where more of it is hidden (`Style.scroll_fade`).
++/// A scroll view whose content fades out at the ends where more of it is hidden (`Style.scroll_fade`), and a box
++/// whose content fades out at its four edges (`Style.edge_fade`).
+ ///
+ /// Nothing is painted over the ends, so it reads on any ground, a frosted one too. The encoder gives
+ /// what the rows draw a clip that also carries the fade, and the host's `clip_coverage` thins it:
+@@ -6,9 +7,10 @@
+ namespace ui.engine
+ 
+ /// Rows inside `first..end` of `Shown` fade towards `y0` and `y1`, the view's own top and foot, over
+-/// `width` points: wholly when `top` and `foot` are 1, not at all when they are 0.
++/// `width` points: wholly when `top` and `foot` are 1, not at all when they are 0. With `sides` they fade evenly
++/// towards all four edges, `x0` and `x1` being the left and the right one.
+ @derive(Copy)
+-pub struct FadedEnds { id: ui.Id, first: u32, end: u32, y0: f32, y1: f32, width: f32, top: f32, foot: f32 }
++pub struct FadedEnds { id: ui.Id, first: u32, end: u32, y0: f32, y1: f32, width: f32, top: f32, foot: f32, x0: f32 = 0.0, x1: f32 = 0.0, sides: bool = false }
+ 
+ /// How much has to be hidden at an end for the whole of its fade, in points.
+ const FADE_IN: f32 = 15.0
+@@ -25,6 +27,12 @@ fn pose_ends(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
+     if !decl.has_ends { return }
+     for i in 0u64..decl.len() {
+         let st = decl.style[i].to_u64()
++        let edge = std.num.min<f32>(decl.styles[st].edge_fade, WIDEST)
++        if edge >= 1.0 {
++            let r = shown.presented[i]
++            shown.ends.push(FadedEnds { id: decl.id[i], first: i.to_u32(), end: decl.end[i], y0: r.y, y1: r.y + r.h, x0: r.x, x1: r.x + r.w, width: edge, top: 1.0, foot: 1.0, sides: true })
++            continue
++        }
+         let width = std.num.min<f32>(decl.styles[st].scroll_fade, WIDEST)
+         if !(width >= 1.0) { continue }
+         let at = shown.presented[i]
+@@ -79,15 +87,27 @@ priv fn ends_of(shown: ui.engine.Shown, node: u64) -> Option<FadedEnds> {
+ 
+ /// The corners and the fade of a clip in the four lanes that hold its radii: below zero the first is
+ /// `-(1 + radii)`, six bits each in whole points, then the view's top and foot, then the width and
+-/// how strong either end is, a byte each.
++/// how strong either end is, a byte each. A fade of all four sides has another last lane, below zero:
++/// `-(1 + width + 256 * high)`. Every edge is told in half points, 14 bits each: the second lane holds the left one
++/// and the lower ten bits of the right one above it, the third the top and the foot, and `high` the upper four bits
++/// of the right one, then of the foot.
+ @budget(max_heap_allocs: 0)
+ fn faded_radii(e: FadedEnds, r: [f32; 4]) -> [f32; 4] {
+     let corners: u32 = 0
+     for i in 0u64..4u64 { corners = corners | ((std.num.min<f32>(ui.nonneg_f32(r[i]), 63.0) + 0.5).to_u32() << (i.to_u32() * 6u32)) }
++    if e.sides {
++        let (x0, x1, y0, y1) = (half_points(e.x0), half_points(e.x1), half_points(e.y0), half_points(e.y1))
++        let high = (x1 >> 10u32) | ((y1 >> 10u32) << 4u32)
++        return [-(1.0 + corners.to_f32()), (x0 | ((x1 & 1023u32) << 14u32)).to_f32(), (y0 | ((y1 & 1023u32) << 14u32)).to_f32(), -(1.0 + ((e.width + 0.5).to_u32() | (high << 8u32)).to_f32())]
++    }
+     let soft = (e.width + 0.5).to_u32() | ((e.top * 255.0 + 0.5).to_u32() << 8u32) | ((e.foot * 255.0 + 0.5).to_u32() << 16u32)
+     [-(1.0 + corners.to_f32()), e.y0, e.y1, soft.to_f32()]
+ }
+ 
++@inline(always)
++@budget(max_heap_allocs: 0)
++priv fn half_points(x: f32) -> u32 { std.num.min<f32>(ui.nonneg_f32(x) * 2.0 + 0.5, 16383.0).to_u32() }
++
+ /// The slot of the clip `c` with the fade; `.None` when the table is full.
+ @budget(max_heap_allocs: 0)
+ priv fn faded_slot(mut fb: FrameBuffers, e: FadedEnds, rect: simd<f32, 4>, radii: [f32; 4]) -> Option<u32> {
+@@ -111,6 +131,8 @@ priv fn fade_ends(shown: ui.engine.Shown, node: u64, from: Drawn, mut fb: FrameB
+     if scale_of(shown, node) is .Some(s) {
+         e.y0 = e.y0 * s.k + s.oy
+         e.y1 = e.y1 * s.k + s.oy
++        e.x0 = e.x0 * s.k + s.ox
++        e.x1 = e.x1 * s.k + s.ox
+     }
+     let square: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+     for i in from.quads..fb.quads.len() {
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index e834b94..093723b 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -467,6 +467,9 @@ pub struct Style {
+     /// Off for a view that follows its own end: rows that just came there are about to be scrolled to,
+     /// and must not thin out for the one frame before that.
+     scroll_fade_foot: bool = true
++    /// How many points inside its edges, all four of them, what this box holds fades out over, evenly: something
++    /// larger than the box that is looked at through it. Its own ground stays. On hosts without it the edges stay hard.
++    edge_fade: f32 = 0.0
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     focus_for: ui.Id = ui.NO_KEY
+     /// This box is the caret of the control with that id, one that takes text through `on_input`: while it
+@@ -833,7 +836,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
+     if s.scales() { d.has_scale = true }
+-    if s.scroll_fade > 0.0 && std.os.target() is .Linux | .MacOs { d.has_ends = true }
++    if (s.scroll_fade > 0.0 || s.edge_fade > 0.0) && std.os.target() is .Linux | .MacOs { d.has_ends = true }
+     if !s.caret_for.is_none() { d.has_caret = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+@@ -972,7 +975,7 @@ pub struct Decl {
+     has_overlay: bool = false
+     /// The same latch for `press_scale` and `enter_scale`.
+     has_scale: bool = false
+-    /// The same latch for `scroll_fade`.
++    /// The same latch for `scroll_fade` and `edge_fade`.
+     has_ends: bool = false
+     /// Whether a style says where an `on_input` control writes (`Style.caret_for`).
+     has_caret: bool = false

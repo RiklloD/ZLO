@@ -172,6 +172,9 @@ pub fn put(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, svg
 /// For scenes: `file` of `thread` holds these bytes.
 pub fn put_file(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, move data: Vec<u8>) { zlo.images.want(mut s, whole_key(thread, file), .Bytes { data }, WHOLE, true) }
 
+/// For scenes: the one that is looked at is opened, `scale` times as large as it fits, and moved by `x` and `y`.
+pub fn open_to(mut s: zlo.State, scale: f32, x: f32, y: f32) { change(mut s) { mut l => l.zoom.follow(zlo.mission.zoom.View { scale, x, y }) } }
+
 // ── one of them at its full size ─────────────────────────────────────────
 
 /// Changes the open one, if there is one.
@@ -320,7 +323,7 @@ priv fn drawn(s: zlo.State, x: Look) -> Option<(ui.ImageId, f32, f32)> {
 
 /// Over and under the room a picture is seen in: the bar stands there.
 priv fn band(s: zlo.State) -> f32 { 44.0 + s.l.rem(24.0) - 24.0 }
-/// What a fitted one keeps clear of that room's edges.
+/// What a fitted one keeps clear of that room's edges, and an opened one fades out over (`patches/0030-ui-edge-fade.patch`).
 priv const CLEAR: f32 = 12.0
 
 /// The room it is seen in, in the window.
@@ -357,6 +360,15 @@ priv fn hits(s: zlo.State, x: f32, y: f32) -> bool {
 
 /// How it is found, to give it the keys: what is typed over it is its own.
 const BODY: str = "mission:viewer"
+
+/// The hand over an opened picture: the closed one while it is moved, the open one over the room it is seen in.
+/// Numbers of `zlo.host.Window.act`; none anywhere else.
+pub fn hand(s: zlo.State, scene: ui.Scene<zlo.Msg>) -> Option<u64> {
+    let .Some(x) = s.mission.pictures.open else { return .None }
+    if x.zoom.shown().scale <= 1.0 { return .None }
+    if x.zoom.held() { return .Some(zlo.host.HELD) }
+    if zlo.kit.find_described(scene, BODY) is .Some(body) && scene.hovered() == body { .Some(zlo.host.TO_HOLD) } else { .None }
+}
 
 /// After every turn: a glide takes its next step, and the open one has the keyboard. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
@@ -466,7 +478,7 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             let held = x.zoom.held()
             let opened = x.zoom.shown().scale > 1.0
             v.col("around", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
-                v.stack("viewer-body", ui.Box { style: v.style(ui.Style { bg: .Some(clear), clip_children: true }), ..ui.Box.fixed(r.w, r.h) }) { mut v =>
+                v.stack("viewer-body", ui.Box { style: v.style(ui.Style { bg: .Some(clear), clip_children: true, edge_fade: if opened && fly >= 1.0 { CLEAR } else { 0.0 } }), ..ui.Box.fixed(r.w, r.h) }) { mut v =>
                     v.col("mid", ui.Box { pad: ui.Insets { left: at.x - r.x, top: at.y - r.y }, ..ui.Box.fixed(r.w, r.h) }) { mut v => picture(mut v, id, at, x.zoom.shown().scale) }
                     v.stack("hands", ui.Box.fixed(r.w, r.h)) { mut v => zlo.kit.named(mut v, BODY) }
                     v.on_input { move e => match e.kind {

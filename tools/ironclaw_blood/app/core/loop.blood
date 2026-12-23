@@ -312,10 +312,10 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
     let held = !lw.session.scene.pressed().is_none()
     let id = if held { ui.Id.none() } else { lw.session.scene.hovered() }
     // A drag keeps the pointer it began with.
-    let look = if s.mission.hand.dragging { zlo.host.HELD } else if held { s.window.cursor } else if zlo.mission.day.on_now(s) { zlo.host.CURSOR | 8 } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
+    let look = if s.mission.hand.dragging { zlo.host.HELD } else if zlo.mission.pictures.hand(s, lw.session.scene) is .Some(hand) { hand } else if held { s.window.cursor } else if zlo.mission.day.on_now(s) { zlo.host.CURSOR | 8 } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
     if look != s.window.cursor {
-        // The toolkit was never told of the closed hand, so on macOS it would not take it back.
-        if s.window.cursor == zlo.host.HELD && std.os.macos() { let _ = zlo.host.Window.act(host, zlo.host.HELD_NO_MORE) }
+        // The toolkit was never told of either hand, so on macOS it would not take it back.
+        if (s.window.cursor == zlo.host.HELD || s.window.cursor == zlo.host.TO_HOLD) && std.os.macos() { let _ = zlo.host.Window.act(host, zlo.host.HELD_NO_MORE) }
         s.window.cursor = look
         let _ = if look >= zlo.host.CURSOR { zlo.host.Window.act(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }

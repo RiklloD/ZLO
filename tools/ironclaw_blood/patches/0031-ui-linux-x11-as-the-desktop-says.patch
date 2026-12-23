@@ -1,0 +1,718 @@
+ui, X11: the desktop's scale, see-through corners, windows set against an edge, and the desktop's own pointers
+
+- The scale is what the desktop writes into its resources (`Xft.dpi` in RESOURCE_MANAGER, 96 is 100 %), read when the window
+  opens and whenever it changes. A window that stands by itself keeps its size in points, one the window manager placed
+  keeps its pixels. At 125 % a window has pixels that are no whole number of points: the picture is made exactly as large
+  (`ui_gpu_resize_exact`), and events say the size to a sixteenth of a point.
+- An app that draws its own frame gets a window with alpha (a 32 bit visual) where a compositor runs, so the desktop shows
+  where the app rounds its corners, as patch 0027 does on Wayland. Without a compositor they stay filled.
+- `UI_WINOP_STANDS` says "set against an edge" from `_GTK_EDGE_CONSTRAINTS` (GNOME, Cinnamon, MATE) and from a window that is
+  maximised in one direction only; both and full screen are told when the property changes, which may be after the size did.
+- Pointers come from the desktop's cursor theme in its size, by libxcb-cursor where that is installed (opened at run time);
+  without it the core font's, as before. New is the open hand over something that can be held (`UI_WINOP_CURSOR | 32`), here
+  and on Wayland.
+- On Wayland the pointer was not drawn as asked when it entered with the serial 0, which mutter gives in a session of its
+  own; wayland_tell_solid stands further up, so that Blood's own test finds the function it looks for.
+
+Cost: four atoms and one property at start; a question to the X server when a state is asked for.
+Limits: a window manager that says neither of the two leaves a tiled window its round corners. A
+desktop that says no `Xft.dpi` is drawn at 100 %; the size a screen claims to have in millimetres is not guessed from.
+Test: `linux/x11_linux_test.c`; by hand `dev/waydesk --x11`.
+
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 763b9dc..4e49bde 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -105,8 +105,8 @@ static void linux_patch_synthetic_resize_locked(uint64_t host, LinuxShell *s) {
+     if (!s || !linux_is_resize_synthetic(host, s)) return;
+     for (uint32_t idx = s->head; idx != s->tail; idx = (idx + 1u) % INBOX_CAP) {
+         if (s->inbox[idx].kind == EV_RESIZE && s->inbox[idx].mods == 0u) {
+-            s->inbox[idx].a = (int32_t)(s->w_pt * 16u);
+-            s->inbox[idx].b = (int32_t)(s->h_pt * 16u);
++            s->inbox[idx].a = wide_16(s);
++            s->inbox[idx].b = high_16(s);
+             break;
+         }
+     }
+@@ -317,6 +317,32 @@ UI_LINUX_INTERNAL float effective_scale(const LinuxShell *s) {
+     return bs * ui_scale_of(s);
+ }
+ 
++// A window whose app draws the frame is see-through where the app rounds it. All but the corners is solid, and the
++// compositor need not draw what lies behind that.
++static void wayland_tell_solid(LinuxShell *s) {
++    if (!g_linux_prefs.client_frame || s->is_panel || !s->wl_comp || !s->wl_surf) return;
++    int32_t w = (int32_t)lroundf((float)s->w_pt * ui_scale_of(s)), h = (int32_t)lroundf((float)s->h_pt * ui_scale_of(s));
++    if (w == s->solid_w && h == s->solid_h) return;
++    s->solid_w = w;
++    s->solid_h = h;
++    struct wl_region *solid = wl_compositor_create_region(s->wl_comp);
++    if (!solid) return;
++    int32_t c = (int32_t)ceilf(24.0f * ui_scale_of(s));
++    if (w > 2 * c && h > 2 * c) {
++        wl_region_add(solid, 0, c, w, h - 2 * c);
++        wl_region_add(solid, c, 0, w - 2 * c, h);
++    }
++    wl_surface_set_opaque_region(s->wl_surf, solid);
++    wl_region_destroy(solid);
++}
++
++static int32_t sixteenths(const LinuxShell *s, uint32_t pt, uint32_t px) {
++    if (s->kind != UI_SURFACE_XCB || px == 0u) return (int32_t)(pt * 16u);
++    return (int32_t)lroundf((float)px / effective_scale(s) * 16.0f);
++}
++UI_LINUX_INTERNAL int32_t wide_16(const LinuxShell *s) { return sixteenths(s, s->w_pt, s->xwin_w); }
++UI_LINUX_INTERNAL int32_t high_16(const LinuxShell *s) { return sixteenths(s, s->h_pt, s->xwin_h); }
++
+ static uint32_t gpu_px_for_pt(uint32_t pt, float es) {
+     float f = roundf((float)pt * es);
+     if (!(f >= 1.0f)) return 1u;
+@@ -368,25 +394,6 @@ static void compute_wayland_gpu_dims(
+     *bs_out = want_bs;
+ }
+ 
+-// A window whose app draws the frame is see-through where the app rounds it. All but the corners is solid, and the
+-// compositor need not draw what lies behind that.
+-static void wayland_tell_solid(LinuxShell *s) {
+-    if (!g_linux_prefs.client_frame || s->is_panel || !s->wl_comp || !s->wl_surf) return;
+-    int32_t w = (int32_t)lroundf((float)s->w_pt * ui_scale_of(s)), h = (int32_t)lroundf((float)s->h_pt * ui_scale_of(s));
+-    if (w == s->solid_w && h == s->solid_h) return;
+-    s->solid_w = w;
+-    s->solid_h = h;
+-    struct wl_region *solid = wl_compositor_create_region(s->wl_comp);
+-    if (!solid) return;
+-    int32_t c = (int32_t)ceilf(24.0f * ui_scale_of(s));
+-    if (w > 2 * c && h > 2 * c) {
+-        wl_region_add(solid, 0, c, w, h - 2 * c);
+-        wl_region_add(solid, c, 0, w - 2 * c, h);
+-    }
+-    wl_surface_set_opaque_region(s->wl_surf, solid);
+-    wl_region_destroy(solid);
+-}
+-
+ static void wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
+     int32_t want_bs = 1;
+     wayland_tell_solid(s);
+@@ -422,7 +429,8 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     uint32_t gw = s->w_pt;
+     uint32_t gh = s->h_pt;
+     if (s->kind == UI_SURFACE_WAYLAND) wayland_gpu_dims(s, es, &gw, &gh, &es);
+-    ui_gpu_resize(s->gpu, gw, gh, es);
++    bool xcb = s->kind == UI_SURFACE_XCB;
++    ui_gpu_resize_exact(s->gpu, gw, gh, es, xcb ? s->xwin_w : 0u, xcb ? s->xwin_h : 0u);
+ }
+ 
+ UI_LINUX_INTERNAL bool ui_linux_push_locked(LinuxShell *s, HostEvent ev) {
+@@ -474,7 +482,7 @@ UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
+     s->w_pt = w;
+     s->h_pt = h;
+     resize_gpu_for_shell(s);
+-    push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
++    push(s, (HostEvent){ .kind = EV_RESIZE, .a = wide_16(s), .b = high_16(s), .t_ns = mono_ns() });
+ }
+ 
+ // The compositor or X server has gone: tell the host to quit, once, and never poll the dead fd again.
+@@ -915,6 +923,9 @@ static uint64_t drain_inbox(LinuxShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
+             s->w_pt, s->h_pt, s->head == s->tail,
+             ev_buf, written, ev_cap, mono_ns()
+         );
++        for (uint64_t i = 0u; ev_buf && s->kind == UI_SURFACE_XCB && i < written; i++) {
++            if (ev_buf[i].kind == EV_RESIZE) { ev_buf[i].a = wide_16(s); ev_buf[i].b = high_16(s); }
++        }
+     }
+     pthread_mutex_unlock(&s->mu);
+     return written;
+@@ -1372,8 +1383,8 @@ uint64_t blood_ui_adopt(uint64_t host) {
+     bool resize_queued = push_locked(s, (HostEvent){
+         .kind = EV_RESIZE,
+         .mods = 0u,
+-        .a = (int32_t)(s->w_pt * 16u),
+-        .b = (int32_t)(s->h_pt * 16u),
++        .a = wide_16(s),
++        .b = high_16(s),
+         .t_ns = ts,
+     });
+     linux_set_resize_synthetic(host, s, resize_queued);
+@@ -1468,6 +1479,16 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+     return 1u;
+ }
+ 
++UI_LINUX_INTERNAL const char *const *linux_cursor_names(uint32_t kind) {
++    static const char *const NAMES[UI_CURSOR_KINDS][4] = {
++        { "default", "left_ptr", NULL }, { "pointer", "hand2", "hand1", NULL }, { "text", "xterm", NULL },
++        { "ew-resize", "sb_h_double_arrow", "col-resize", NULL }, { "ns-resize", "sb_v_double_arrow", "row-resize", NULL },
++        { "nwse-resize", "size_fdiag", "bottom_right_corner", NULL }, { "nesw-resize", "size_bdiag", "bottom_left_corner", NULL },
++        { "grabbing", "closedhand", "fleur", NULL }, { "grab", "openhand", "hand1", NULL },
++    };
++    return NAMES[kind < UI_CURSOR_KINDS ? kind : 0u];
++}
++
+ static uint64_t linux_set_cursor(LinuxShell *s, uint32_t kind) {
+     if (s->cursor_kind != kind) {
+         s->cursor_kind = kind;
+@@ -1494,6 +1515,7 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
+             case 5u: case 10u: return linux_set_cursor(s, UI_CURSOR_LINUX_NWSE);
+             case 6u: case 9u: return linux_set_cursor(s, UI_CURSOR_LINUX_NESW);
+             case 16u: return linux_set_cursor(s, UI_CURSOR_LINUX_GRABBING);
++            case 32u: return linux_set_cursor(s, UI_CURSOR_LINUX_GRAB);
+             default: return 0u;
+         }
+     }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 8c858f8..e1f6582 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -230,6 +230,7 @@ typedef struct LinuxShell {
+     double                ptr_x, ptr_y;
+     uint32_t              ptr_serial;      // the last button press, what a move or resize grab names
+     uint32_t              ptr_enter_serial;
++    bool                  ptr_entered;     // it was here once, so the serial above is one, also when it is 0
+     uint32_t              cursor_kind;     // UI_CURSOR_* or UI_CURSOR_LINUX_*, applied on enter and on every change
+ #if UI_LINUX_HAS_WL_CURSOR
+     struct wl_shm          *wl_shm;
+@@ -257,6 +258,11 @@ typedef struct LinuxShell {
+     xcb_window_t      xwin;
+     xcb_window_t      xroot;
+     uint16_t          xscr_w, xscr_h;
++    xcb_screen_t     *xscreen;
++    void             *x11_cursors;     // libxcb-cursor's; none until a cursor was asked for
++    uint32_t          xwin_w, xwin_h;  // the window as it is, in pixels: at 125 % no whole number of points
++    xcb_colormap_t    xcolors;         // of a window with alpha
++    xcb_atom_t        net_max_h, net_max_v, gtk_edges;
+     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
+     uint32_t          x11_last_rel_time;
+     uint8_t           x11_last_rel_detail;
+@@ -355,6 +361,9 @@ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
+ #define UI_CURSOR_LINUX_NESW 6u
+ // And the closed hand of something that is held (UI_WINOP_CURSOR | 16).
+ #define UI_CURSOR_LINUX_GRABBING 7u
++// And the open one over what can be held.
++#define UI_CURSOR_LINUX_GRAB 8u
++#define UI_CURSOR_KINDS 9u
+ 
+ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+     if (!buf || len == 0u) return;
+@@ -374,6 +383,9 @@ UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt,
+ UI_LINUX_INTERNAL void     push_point_mods(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods);
+ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
+ UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
++// The window's size for an event, in sixteenths of a point.
++UI_LINUX_INTERNAL int32_t  wide_16(const LinuxShell *s);
++UI_LINUX_INTERNAL int32_t  high_16(const LinuxShell *s);
+ UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
+ UI_LINUX_INTERNAL void     resize_gpu_for_shell(LinuxShell *s);
+ UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
+@@ -455,6 +467,8 @@ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op);
+ UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_apply_cursor(LinuxShell *s);
++// The names a theme may have for cursor `kind`, the first that is there wins.
++UI_LINUX_INTERNAL const char *const *linux_cursor_names(uint32_t kind);
+ UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+ 
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 4d07870..397bf62 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -207,6 +207,9 @@ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+ 
+ UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+ void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
++// The same for a window of so many pixels, which at 125 % is no whole number of points: the picture is exactly as
++// large, and a point exactly the scale. 0 for the points times the scale.
++void     ui_gpu_resize_exact(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale, uint32_t width_px, uint32_t height_px);
+ // Every slice is copied inside the call; answers the encode and submit time in microseconds.
+ uint64_t ui_gpu_render(
+     UiGpu *g,
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index c3aba4d..3092c46 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -510,6 +510,7 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
+     s->ptr_enter_serial = ser;
++    s->ptr_entered = true;
+     wayland_apply_cursor(s);
+ }
+ // Off the window nothing is hovered: a move far outside clears the last hover.
+@@ -1225,7 +1226,7 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
+ // The theme's picture for the current cursor, in the size the desktop asks for.
+ UI_LINUX_INTERNAL void wayland_apply_cursor(LinuxShell *s) {
+ #if UI_LINUX_HAS_WL_CURSOR
+-    if (!s->wl_ptr || !s->wl_shm || !s->wl_comp || s->ptr_enter_serial == 0u) return;
++    if (!s->wl_ptr || !s->wl_shm || !s->wl_comp || !s->ptr_entered) return;
+     // Pointers come in whole scales: the next larger one, which the desktop makes smaller.
+     int32_t scale = s->port ? (int32_t)ceilf(s->scale - 0.001f) : s->wl_buffer_scale;
+     if (scale < 1) scale = 1;
+@@ -1238,15 +1239,8 @@ UI_LINUX_INTERNAL void wayland_apply_cursor(LinuxShell *s) {
+         s->cursor_theme_scale = scale;
+         if (!s->cursor_theme) return;
+     }
+-    static const char *const NAMES[][3] = {
+-        { "default", "left_ptr", NULL }, { "pointer", "hand2", "hand1" }, { "text", "xterm", NULL },
+-        { "ew-resize", "sb_h_double_arrow", "col-resize" }, { "ns-resize", "sb_v_double_arrow", "row-resize" },
+-        { "nwse-resize", "size_fdiag", "bottom_right_corner" }, { "nesw-resize", "size_bdiag", "bottom_left_corner" },
+-        { "grabbing", "closedhand", "fleur" },
+-    };
+-    uint32_t k = s->cursor_kind < 8u ? s->cursor_kind : 0u;
+     struct wl_cursor *c = NULL;
+-    for (uint32_t i = 0; i < 3u && !c; i++) if (NAMES[k][i]) c = wl_cursor_theme_get_cursor(s->cursor_theme, NAMES[k][i]);
++    for (const char *const *name = linux_cursor_names(s->cursor_kind); *name && !c; name++) c = wl_cursor_theme_get_cursor(s->cursor_theme, *name);
+     if (!c) c = wl_cursor_theme_get_cursor(s->cursor_theme, "left_ptr");
+     if (!c || c->image_count == 0u) return;
+     struct wl_cursor_image *im = c->images[0];
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 2098e18..5a366ec 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -151,6 +151,7 @@ struct UiGpu {
+     bool                surface_configured;
+     bool                headless;
+     uint32_t            width_pt, height_pt;
++    uint32_t            exact_w, exact_h;     // the window's own pixels where it told them (ui_gpu_resize_exact)
+     uint32_t            px_w, px_h;
+     float               scale;
+     uint32_t            frame_ix;
+@@ -375,6 +376,7 @@ static bool configure_targets(UiGpu *g) {
+     float fw = roundf((float)g->width_pt * g->scale), fh = roundf((float)g->height_pt * g->scale);
+     uint32_t pw = !(fw >= 1.0f) ? 1u : (fw > (float)MAX_IMAGE_DIM ? MAX_IMAGE_DIM : (uint32_t)fw);
+     uint32_t ph = !(fh >= 1.0f) ? 1u : (fh > (float)MAX_IMAGE_DIM ? MAX_IMAGE_DIM : (uint32_t)fh);
++    if (g->exact_w > 0u && g->exact_h > 0u && g->exact_w <= MAX_IMAGE_DIM && g->exact_h <= MAX_IMAGE_DIM) { pw = g->exact_w; ph = g->exact_h; }
+     if (g->headless) {
+         if (g->target_tex && g->px_w == pw && g->px_h == ph) return true;
+         if (g->target_view) wgpuTextureViewRelease(g->target_view);
+@@ -619,13 +621,17 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     return g;
+ }
+ 
+-void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
++void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) { ui_gpu_resize_exact(g, width_pt, height_pt, scale, 0u, 0u); }
++
++void ui_gpu_resize_exact(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale, uint32_t width_px, uint32_t height_px) {
+     if (!g) return;
+     uint32_t next_w = width_pt > 0 ? width_pt : g->width_pt;
+     uint32_t next_h = height_pt > 0 ? height_pt : g->height_pt;
+     float next_sc = (isfinite(scale) && scale >= 0.25f) ? scale : g->scale;
+     bool target_ready = g->headless ? (g->target_view != NULL) : g->surface_ok;
+-    if (next_w == g->width_pt && next_h == g->height_pt && next_sc == g->scale && target_ready) return;
++    if (next_w == g->width_pt && next_h == g->height_pt && next_sc == g->scale && width_px == g->exact_w && height_px == g->exact_h && target_ready) return;
++    g->exact_w = width_px;
++    g->exact_h = height_px;
+     g->width_pt = next_w;
+     g->height_pt = next_h;
+     if (next_sc != g->scale) {
+@@ -1455,7 +1461,11 @@ uint64_t ui_gpu_render_scene(
+         WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
+         wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
+     }
+-    FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
++    bool exact = g->exact_w > 0u && g->px_w == g->exact_w && g->px_h == g->exact_h;
++    FrameUniforms u = {
++        .viewport_pt = { exact ? (float)g->px_w / g->scale : (float)g->width_pt, exact ? (float)g->px_h / g->scale : (float)g->height_pt },
++        .scale = g->scale, .frame_ix = g->frame_ix++,
++    };
+     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
+     if (any_frosted(g, qn)) g->frost_idle = 0u;
+     else if (g->frost_copy.tex && ++g->frost_idle > UI_FROST_IDLE) drop_frost(g);
+@@ -1946,6 +1956,10 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     return NULL;
+ }
+ 
++void ui_gpu_resize_exact(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale, uint32_t width_px, uint32_t height_px) {
++    (void)g; (void)width_pt; (void)height_pt; (void)scale; (void)width_px; (void)height_px;
++}
++
+ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+     (void)g; (void)width_pt; (void)height_pt; (void)scale;
+ }
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index e92c1bb..a7ee653 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1,6 +1,7 @@
+ // X11/XCB fallback backend for the Linux ui host (pkg/ui/linux/x11_linux.c):
+ // window creation, EWMH atoms & state messages, event pumping, and RandR display metrics.
+ #include "shell_linux.h"
++#include <dlfcn.h>
+ 
+ #if UI_LINUX_HAS_SHELL
+ #ifndef UI_LINUX_SHELL_UNITY
+@@ -43,6 +44,8 @@ UI_LINUX_INTERNAL void configure_x11_window_size(LinuxShell *s) {
+     uint32_t pw = lpw < 16L ? 16u : (lpw > 65535L ? 65535u : (uint32_t)lpw);
+     uint32_t ph = lph < 16L ? 16u : (lph > 65535L ? 65535u : (uint32_t)lph);
+     uint32_t vals[2] = { pw, ph };
++    s->xwin_w = pw;
++    s->xwin_h = ph;
+     xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, vals);
+     xcb_flush(s->xcb);
+ }
+@@ -1074,11 +1077,62 @@ static void x11_drop_take(LinuxShell *s, xcb_atom_t prop) {
+     x11_drop_end(s);
+ }
+ 
++// The scale a desktop on X11 tells: the "Xft.dpi" of its resources, where 96 is 100 %. GNOME, KDE and Xfce write it there
++// for whatever the person set; without it the window is drawn at 100 %.
++static inline float x11_scale_of_resources(const char *text, size_t len) {
++    static const char KEY[] = "Xft.dpi:";
++    for (size_t i = 0u; i + sizeof(KEY) - 1u < len;) {
++        if (memcmp(text + i, KEY, sizeof(KEY) - 1u) == 0) {
++            char num[32];
++            size_t n = 0u, at = i + sizeof(KEY) - 1u;
++            while (at < len && (text[at] == ' ' || text[at] == '\t')) at++;
++            while (at < len && n + 1u < sizeof(num) && ((text[at] >= '0' && text[at] <= '9') || text[at] == '.')) num[n++] = text[at++];
++            num[n] = 0;
++            // By hand: `strtof` reads a comma for the point in many a language.
++            float dpi = 0.0f, part = 0.0f;
++            for (size_t k = 0u; k < n; k++) {
++                if (num[k] == '.') { if (part > 0.0f) break; part = 1.0f; continue; }
++                if (part > 0.0f) { part *= 0.1f; dpi += part * (float)(num[k] - '0'); } else dpi = dpi * 10.0f + (float)(num[k] - '0');
++            }
++            return dpi >= 24.0f && dpi <= 768.0f ? fminf(fmaxf(dpi / 96.0f, 0.75f), 4.0f) : 1.0f;
++        }
++        const char *line = memchr(text + i, '\n', len - i);
++        if (!line) break;
++        i = (size_t)(line - text) + 1u;
++    }
++    return 1.0f;
++}
++
++static float x11_read_scale(LinuxShell *s) {
++    xcb_get_property_reply_t *r = xcb_get_property_reply(
++        s->xcb, xcb_get_property(s->xcb, 0, s->xroot, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0, 65536u), NULL);
++    float sc = r && r->format == 8u ? x11_scale_of_resources(xcb_get_property_value(r), (size_t)xcb_get_property_value_length(r)) : 1.0f;
++    free(r);
++    return sc;
++}
++
++// A visual whose colours come with alpha, for a window that is see-through where the app rounds it: only where a
++// compositor runs, without which nobody would lay the desktop under it. 0 for the screen's own.
++static xcb_visualid_t x11_alpha_visual(LinuxShell *s, int screen_num) {
++    char name[32];
++    snprintf(name, sizeof(name), "_NET_WM_CM_S%d", screen_num);
++    xcb_get_selection_owner_reply_t *own = xcb_get_selection_owner_reply(s->xcb, xcb_get_selection_owner(s->xcb, intern(s->xcb, name)), NULL);
++    bool composed = own && own->owner != XCB_WINDOW_NONE;
++    free(own);
++    if (!composed) return 0u;
++    for (xcb_depth_iterator_t d = xcb_screen_allowed_depths_iterator(s->xscreen); d.rem; xcb_depth_next(&d)) {
++        if (d.data->depth != 32u) continue;
++        for (xcb_visualtype_iterator_t v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v)) {
++            if (v.data->_class == XCB_VISUAL_CLASS_TRUE_COLOR && v.data->bits_per_rgb_value == 8u && v.data->red_mask == 0xFF0000u) return v.data->visual_id;
++        }
++    }
++    return 0u;
++}
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+     s->xcb = xcb_connect(NULL, &screen_num);
+     if (!s->xcb || xcb_connection_has_error(s->xcb)) return false;
+-    s->scale = 1.0f;
+     const xcb_setup_t *setup = xcb_get_setup(s->xcb);
+     if (!setup) return false;
+     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
+@@ -1086,14 +1140,17 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     xcb_screen_t *scr = it.data;
+     if (!scr) return false;
+     s->xroot = scr->root;
++    s->xscreen = scr;
++    s->scale = x11_read_scale(s);
+     s->xscr_w = scr->width_in_pixels;
+     s->xscr_h = scr->height_in_pixels;
+     s->x11_min_kc = setup->min_keycode;
+     s->x11_max_kc = setup->max_keycode;
+     x11_init_xkb_ext(s);
+     s->xkb_rules_names = intern(s->xcb, "_XKB_RULES_NAMES");
+-    if (!s->no_key && s->xkb_rules_names != XCB_ATOM_NONE) {
+-        // Per-client mask: `setxkbmap` writes `_XKB_RULES_NAMES` after map notification fires.
++    {
++        // Per-client mask: `setxkbmap` writes `_XKB_RULES_NAMES` after map notification fires, and a changed scale
++        // comes with the resources.
+         uint32_t root_mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+         xcb_change_window_attributes(s->xcb, s->xroot, XCB_CW_EVENT_MASK, &root_mask);
+     }
+@@ -1109,19 +1166,29 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     }
+     bool override_redirect = s->no_key || s->is_overlay;
+     // XCB value list entries must match ascending numeric order of XCB_CW_* bitmasks:
+-    // BACK_PIXEL (1<<1) < OVERRIDE_REDIRECT (1<<9) < EVENT_MASK (1<<11).
++    // BACK_PIXEL (1<<1) < BORDER_PIXEL (1<<3) < OVERRIDE_REDIRECT (1<<9) < EVENT_MASK (1<<11) < COLORMAP (1<<13).
+     uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
+-    uint32_t vals[3];
++    uint32_t vals[5];
+     uint32_t vi = 0;
+-    vals[vi++] = scr->black_pixel;
++    xcb_visualid_t alpha = g_linux_prefs.client_frame && !override_redirect && !s->is_panel ? x11_alpha_visual(s, screen_num) : 0u;
++    vals[vi++] = alpha ? 0u : scr->black_pixel;
++    if (alpha) {
++        mask |= XCB_CW_BORDER_PIXEL | XCB_CW_COLORMAP;
++        vals[vi++] = 0u;
++        s->xcolors = xcb_generate_id(s->xcb);
++        xcb_create_colormap(s->xcb, XCB_COLORMAP_ALLOC_NONE, s->xcolors, scr->root, alpha);
++    }
+     if (override_redirect) {
+         mask |= XCB_CW_OVERRIDE_REDIRECT;
+         vals[vi++] = 1u;
+     }
+     vals[vi++] = ev_mask;
++    if (alpha) vals[vi++] = s->xcolors;
+     s->xwin = xcb_generate_id(s->xcb);
+-    xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, s->xwin, scr->root, 0, 0, (uint16_t)s->w_pt, (uint16_t)s->h_pt, 0,
+-                      XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, mask, vals);
++    s->xwin_w = (uint32_t)fminf(fmaxf(roundf((float)s->w_pt * effective_scale(s)), 16.0f), 65535.0f);
++    s->xwin_h = (uint32_t)fminf(fmaxf(roundf((float)s->h_pt * effective_scale(s)), 16.0f), 65535.0f);
++    xcb_create_window(s->xcb, alpha ? 32u : XCB_COPY_FROM_PARENT, s->xwin, scr->root, 0, 0, (uint16_t)s->xwin_w, (uint16_t)s->xwin_h, 0,
++                      XCB_WINDOW_CLASS_INPUT_OUTPUT, alpha ? alpha : scr->root_visual, mask, vals);
+     uint32_t tlen = (uint32_t)strlen(s->title);
+     xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, tlen, s->title);
+     xcb_atom_t net_wm_name = intern(s->xcb, "_NET_WM_NAME");
+@@ -1134,6 +1201,9 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     s->net_state = intern(s->xcb, "_NET_WM_STATE");
+     s->net_full = intern(s->xcb, "_NET_WM_STATE_FULLSCREEN");
+     s->net_above = intern(s->xcb, "_NET_WM_STATE_ABOVE");
++    s->net_max_h = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ");
++    s->net_max_v = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT");
++    s->gtk_edges = intern(s->xcb, "_GTK_EDGE_CONSTRAINTS");
+     s->net_workarea = intern(s->xcb, "_NET_WORKAREA");
+     X11ClipState *cs = x11_clip_acquire(s);
+     if (cs) {
+@@ -1176,9 +1246,10 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     x11_drop_open(s);
+     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
+     xcb_flush(s->xcb);
+-    UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
+-    s->gpu = ui_gpu_create(&sd, s->w_pt, s->h_pt, s->scale);
++    UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin, .see_through = alpha != 0u };
+     s->kind = UI_SURFACE_XCB;
++    x11_apply_min_size(s);
++    s->gpu = ui_gpu_create(&sd, s->w_pt, s->h_pt, effective_scale(s));
+     return s->gpu != NULL;
+ }
+ 
+@@ -1212,13 +1283,24 @@ static bool x11_has_state(LinuxShell *s, xcb_atom_t which) {
+     return on;
+ }
+ 
+-UI_LINUX_INTERNAL bool x11_is_maximized(LinuxShell *s) { return x11_has_state(s, intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ")); }
++UI_LINUX_INTERNAL bool x11_is_maximized(LinuxShell *s) { return x11_has_state(s, s->net_max_h) && x11_has_state(s, s->net_max_v); }
++
++// Whether the window is set against an edge of the screen or another window. GNOME, Cinnamon and MATE tell it as GTK asks
++// for it, an edge at a time (every other bit says that the edge can be dragged); a window that is as tall or as wide as
++// the screen is one more way to say it, which most window managers have.
++static bool x11_is_tiled(LinuxShell *s) {
++    if (x11_has_state(s, s->net_max_h) != x11_has_state(s, s->net_max_v)) return true;
++    if (s->gtk_edges == XCB_ATOM_NONE) return false;
++    xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->gtk_edges, XCB_ATOM_CARDINAL, 0, 1), NULL);
++    bool on = r && r->format == 32u && xcb_get_property_value_length(r) >= 4 && (*(const uint32_t *)xcb_get_property_value(r) & 0x55u) != 0u;
++    free(r);
++    return on;
++}
+ 
+ UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op) {
+     if (!s->xcb || !s->xwin) return 0u;
+     if (op == UI_WINOP_MAXIMIZED) return x11_is_maximized(s) ? 1u : 0u;
+-    // X11 has no word for a window set against an edge.
+-    if (op == UI_WINOP_STANDS) return x11_has_state(s, s->net_full) ? 1u : 0u;
++    if (op == UI_WINOP_STANDS) return (x11_has_state(s, s->net_full) ? 1u : 0u) | (x11_is_tiled(s) ? 2u : 0u);
+     if (op == UI_WINOP_MINIMIZE) {
+         x11_root_message(s, intern(s->xcb, "WM_CHANGE_STATE"), 3u, 0, 0, 0, 0);
+     } else if (op == UI_WINOP_MAXIMIZE) {
+@@ -1250,21 +1332,74 @@ UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op) {
+     return 1u;
+ }
+ 
+-// The core cursor font's glyphs, which every server has.
++// The desktop's own cursor theme, in the size it asks for: libxcb-cursor finds and loads it. It is opened when the
++// first cursor is asked for, and is not on every computer. With 'over' the theme is read anew the next time.
++static xcb_cursor_t themed_cursor(LinuxShell *s, bool over) {
++    static bool tried;
++    static int (*begin)(xcb_connection_t *, xcb_screen_t *, void **);
++    static xcb_cursor_t (*load)(void *, const char *);
++    static void (*drop)(void *);
++    if (over) {
++        if (s->x11_cursors && drop) drop(s->x11_cursors);
++        s->x11_cursors = NULL;
++        return 0u;
++    }
++    if (!tried) {
++        tried = true;
++        void *so = dlopen("libxcb-cursor.so.0", RTLD_NOW | RTLD_LOCAL);
++        if (so) {
++            *(void **)&begin = dlsym(so, "xcb_cursor_context_new");
++            *(void **)&load = dlsym(so, "xcb_cursor_load_cursor");
++            *(void **)&drop = dlsym(so, "xcb_cursor_context_free");
++        }
++    }
++    if (!begin || !load) return 0u;
++    if (!s->x11_cursors && begin(s->xcb, s->xscreen, &s->x11_cursors) < 0) { s->x11_cursors = NULL; return 0u; }
++    xcb_cursor_t cur = 0u;
++    for (const char *const *name = linux_cursor_names(s->cursor_kind); *name && !cur; name++) cur = load(s->x11_cursors, *name);
++    return cur;
++}
++
+ UI_LINUX_INTERNAL void x11_apply_cursor(LinuxShell *s) {
+     if (!s->xcb || !s->xwin) return;
+-    static const uint16_t GLYPH[8] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u, 52u };
+-    uint16_t g = GLYPH[s->cursor_kind < 8u ? s->cursor_kind : 0u];
+-    xcb_font_t font = xcb_generate_id(s->xcb);
+-    xcb_open_font(s->xcb, font, 6u, "cursor");
+-    xcb_cursor_t cur = xcb_generate_id(s->xcb);
+-    xcb_create_glyph_cursor(s->xcb, cur, font, font, g, (uint16_t)(g + 1u), 0, 0, 0, 65535, 65535, 65535);
++    xcb_cursor_t cur = themed_cursor(s, false);
++    if (!cur) {
++        // The core cursor font's glyphs, which every server has.
++        static const uint16_t GLYPH[UI_CURSOR_KINDS] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u, 52u, 58u };
++        uint16_t g = GLYPH[s->cursor_kind < UI_CURSOR_KINDS ? s->cursor_kind : 0u];
++        xcb_font_t font = xcb_generate_id(s->xcb);
++        xcb_open_font(s->xcb, font, 6u, "cursor");
++        cur = xcb_generate_id(s->xcb);
++        xcb_create_glyph_cursor(s->xcb, cur, font, font, g, (uint16_t)(g + 1u), 0, 0, 0, 65535, 65535, 65535);
++        xcb_close_font(s->xcb, font);
++    }
+     xcb_change_window_attributes(s->xcb, s->xwin, XCB_CW_CURSOR, &cur);
+     xcb_free_cursor(s->xcb, cur);
+-    xcb_close_font(s->xcb, font);
+     xcb_flush(s->xcb);
+ }
+ 
++// As many points as before in other pixels.
++static void x11_same_points(LinuxShell *s) {
++    resize_gpu_for_shell(s);
++    push(s, (HostEvent){ .kind = EV_RESIZE, .a = wide_16(s), .b = high_16(s), .t_ns = mono_ns() });
++}
++
++// The desktop's scale may have changed: the window keeps its size in points where it stands by itself, and its pixels
++// where the window manager set them.
++static void x11_rescale(LinuxShell *s) {
++    float next = x11_read_scale(s);
++    if (fabsf(next - s->scale) < 0.0005f) return;
++    bool set = x11_is_maximized(s) || x11_has_state(s, s->net_full) || x11_is_tiled(s);
++    s->scale = next;
++    sync_x11_min_size(s);
++    if (set) (void)x11_configure_size_pt((uint16_t)s->xwin_w, (uint16_t)s->xwin_h, effective_scale(s), &s->w_pt, &s->h_pt);
++    else configure_x11_window_size(s);
++    x11_same_points(s);
++    (void)themed_cursor(s, true);
++    x11_apply_cursor(s);
++    ui_linux_request_repaint(s);
++}
++
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+     xcb_generic_event_t *ev;
+@@ -1289,7 +1424,11 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             // Keep WM_NORMAL_HINTS PMinSize advisory: ConfigureNotify carries the real X11 drawable
+             // size, so clamping up would diverge the wgpu swapchain on tiling WMs or small displays.
+             if (x11_configure_size_pt(cn->width, cn->height, effective_scale(s), &nw, &nh)) {
+-                set_size(s, nw, nh);
++                bool other = cn->width != s->xwin_w || cn->height != s->xwin_h;
++                s->xwin_w = cn->width;
++                s->xwin_h = cn->height;
++                if (nw != s->w_pt || nh != s->h_pt) set_size(s, nw, nh);
++                else if (other) x11_same_points(s);
+             }
+         } else if (type == XCB_KEY_PRESS) {
+             const xcb_key_press_event_t *kp = (const xcb_key_press_event_t *)ev;
+@@ -1378,6 +1517,11 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
+             if (cs && cs->reading && cs->read_incr && pn->window == s->xwin && pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
+                 x11_clip_read_prop(s, cs, cs->atom_prop);
++            } else if (pn->window == s->xroot && pn->atom == XCB_ATOM_RESOURCE_MANAGER) {
++                x11_rescale(s);
++            } else if (pn->window == s->xwin && pn->atom != XCB_ATOM_NONE && (pn->atom == s->net_state || pn->atom == s->gtk_edges)) {
++                // Now maximised, set against an edge, or loose again, which may come after its size did.
++                exposed = true;
+             } else if (!s->no_key && s->xkb_ctx && s->xkb_rules_names != XCB_ATOM_NONE
+                        && pn->window == s->xroot && pn->atom == s->xkb_rules_names
+                        && pn->state == XCB_PROPERTY_NEW_VALUE) {
+@@ -1618,6 +1762,8 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+     if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
+     if (s->xcb) {
+         if (s->xwin) { xcb_destroy_window(s->xcb, s->xwin); s->xwin = 0; }
++        if (s->xcolors) { xcb_free_colormap(s->xcb, s->xcolors); s->xcolors = 0; }
++        (void)themed_cursor(s, true);
+         xcb_disconnect(s->xcb);
+         s->xcb = NULL;
+     }
+diff --git a/pkg/ui/linux/x11_linux_test.c b/pkg/ui/linux/x11_linux_test.c
+new file mode 100644
+index 0000000..8b8625e
+--- /dev/null
++++ b/pkg/ui/linux/x11_linux_test.c
+@@ -0,0 +1,32 @@
++// What a desktop on X11 says of its scale (x11_linux.c), without a display.
++#include "shell_linux.c"
++#include <assert.h>
++
++static float said(const char *text) { return x11_scale_of_resources(text, strlen(text)); }
++
++int main(void) {
++    assert(said("") == 1.0f && said("*background: black\n") == 1.0f);
++    assert(said("Xft.dpi:\t96\n") == 1.0f && said("Xft.dpi: 192") == 2.0f && said("Xft.dpi:120\n") == 1.25f);
++    // Among others, and only at the start of a line.
++    assert(said("Xcursor.size:\t48\nXft.antialias:\t1\nXft.dpi:\t144\nXft.rgba:\tnone\n") == 1.5f);
++    assert(said("My.Xft.dpi:\t144\n") == 1.0f && said("Xft.dpiX: 144") == 1.0f);
++    // Fractions, whatever the language, and what makes no sense.
++    assert(fabsf(said("Xft.dpi: 100.8\n") - 1.05f) < 0.0001f && fabsf(said("Xft.dpi: 109.125\n") - 1.13671875f) < 0.0001f);
++    assert(said("Xft.dpi:\n") == 1.0f && said("Xft.dpi: 0\n") == 1.0f && said("Xft.dpi: 99999\n") == 1.0f && said("Xft.dpi: -3") == 1.0f);
++    assert(said("Xft.dpi: 60\n") == 0.75f && said("Xft.dpi: 480\n") == 4.0f);
++
++    // At 125 % a window has pixels that are no whole number of points, and an event says so to a sixteenth.
++    static LinuxShell s;
++    s.scale = 1.25f;
++    s.ui_scale = 1.0f;
++    s.w_pt = 961u;
++    s.h_pt = 600u;
++    s.kind = UI_SURFACE_XCB;
++    s.xwin_w = 1201u;
++    s.xwin_h = 750u;
++    assert(wide_16(&s) == 15373 && high_16(&s) == 9600);
++    s.kind = UI_SURFACE_WAYLAND;
++    assert(wide_16(&s) == 961 * 16);
++    puts("ok");
++    return 0;
++}
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 1d6db21..a13e995 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -346,6 +346,22 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
+     }
+ }
+ 
++test "what a desktop on X11 says of its scale, and a window of 1201 pixels at 125 %" {
++    if std.os.target() is .Linux {
++        provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++            let td = std.r#test.TempDir.with_prefix("ui_x11")?
++            defer std.r#test.TempDir.close_quiet(move td)
++            let build = r#"pkg-config --exists dbus-1 wayland-client wayland-cursor xkbcommon xcb-randr || exit 77
++exec "$0" -std=gnu23 -Wall -Wextra -pthread $(pkg-config --cflags dbus-1 wayland-client xkbcommon) -Ipkg/ui -Ipkg/ui/linux pkg/ui/linux/x11_linux_test.c -o "$1" -Wl,--unresolved-symbols=ignore-all $(pkg-config --libs dbus-1 wayland-client wayland-cursor xkbcommon xcb xcb-randr) -lm"#
++            let bpath: str = td.join("x11")?
++            let built = run(["sh", "-c", build.clone(), cc_bin(), bpath.clone()])?
++            if built.status is std.sys.Exit.Code { code: 77 } { return }
++            assert built.status is std.sys.Exit.Code { code: 0 }
++            assert run([bpath])?.status is std.sys.Exit.Code { code: 0 }
++        }
++    }
++}
++
+ test "scrolling that glides on, dropped files and dead keys do what they say" {
+     if std.os.target() is .Linux {
+         provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+@@ -664,6 +680,7 @@ uint64_t ui_gpu_render_scene(
+     return next_rc;
+ }
+ void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
++void ui_gpu_resize_exact(UiGpu *, uint32_t, uint32_t, float, uint32_t, uint32_t) {}
+ 
+ static uint64_t present_flags(uint64_t host, uint64_t flags) {
+     return blood_linux_present(host, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, flags, 0);
+@@ -2022,6 +2039,7 @@ uint64_t ui_gpu_render_scene(
+     return next_rc;
+ }
+ void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
++void ui_gpu_resize_exact(UiGpu *, uint32_t, uint32_t, float, uint32_t, uint32_t) {}
+ 
+ static void present(uint64_t host) {
+     (void)blood_linux_present(host, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0);

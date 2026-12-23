@@ -34,6 +34,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     let light = name.ends_with("-light")
     let (file, data): (str, Vec<u8>) = match if light { name[0..name.len() - 6] } else { name[..] } {
         "mission-look-drawing" => ("Umsatz.svg", std.bytes.of_str(DRAWING))
+        "mission-look-opened" => ("Umsatz.svg", std.bytes.of_str(DRAWING))
         "mission-look-avif" => ("Verlauf.avif", std.enc.hex_decode_vec(PHOTO) ?? [])
         _ => return false
     }
@@ -41,5 +42,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     let made = zlo.scenes.data.file(file)
     zlo.mission.pictures.put_file(mut s, "thesis-ch3", made, move data)
     zlo.mission.pictures.look(mut s, "thesis-ch3", made)
+    // So large that it reaches past the room on every side but the left.
+    if name.starts_with("mission-look-opened") { zlo.mission.pictures.open_to(mut s, 3.2, 150.0, 40.0) }
     true
 }

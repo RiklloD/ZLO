@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""dev/waydesk LOG [--scale 1.25] [--size WxH] [--env K=V]... -- PROGRAM... -- STEP...
+"""dev/waydesk LOG [--scale 1.25] [--size WxH] [--env K=V]... [--x11] -- PROGRAM... -- STEP...
 Runs a program in a Wayland desktop of its own (headless mutter, software Vulkan) and performs steps in it, as
 dev/xdrive does on X11. Nothing of it reaches the person's screen, bus or settings. What goes over the wire is
 written to LOG (WAYLAND_DEBUG), what the program says to LOG.out.
   sleep:S  move:X,Y  click:X,Y  dbl:X,Y  down:X,Y  up:X,Y  wheel:N (N>0 down)  key:NAME[+NAME...]  type:text
   scale:S (the desktop's scale changes)  shot:FILE.png  wire:TEXT (prints the lines of LOG with TEXT since the last wire)
-Coordinates are points of the desktop.
+  sh:COMMAND (in a shell on the same desktop)
+Coordinates are points of the desktop. With --x11 the program speaks X11 to it (Xwayland), so there is a window manager
+that sets windows against edges, and a compositor under see-through corners; LOG stays empty.
   dev/waydesk build/way.log --scale 1.25 -- build/zlo --scene mission-overview -- shot:build/way.png wire:create_buffer"""
 import atexit, os, re, shutil, subprocess, sys, tempfile, time
 import gi
 from gi.repository import Gio, GLib
-a=sys.argv[1:]; log=os.path.abspath(a.pop(0)); scale=1.0; size="1600x1000"; more={}
+a=sys.argv[1:]; log=os.path.abspath(a.pop(0)); x11=False; scale=1.0; size="1600x1000"; more={}
 while a and a[0]!="--":
     x=a.pop(0)
     if x=="--scale": scale=float(a.pop(0))
     elif x=="--size": size=a.pop(0)
+    elif x=="--x11": x11=True
     elif x=="--env": k,v=a.pop(0).split("=",1); more[k]=v
 a.pop(0); cut=a.index("--") if "--" in a else len(a); prog,steps=a[:cut],a[cut+1:]
 run=tempfile.mkdtemp(prefix="zlo-way-"); os.chmod(run,0o700)
@@ -46,7 +49,7 @@ def there(path):
 start("bus",["dbus-daemon","--nofork","--nopidfile",f"--config-file={run}/bus.conf"]); there(run+"/bus")
 # Pictures travel through a PipeWire of its own, with no sound cards in it.
 start("pipewire",["pipewire"]); there(run+"/pipewire-0"); start("wireplumber",["wireplumber","-p","policy"])
-start("mutter",["mutter","--headless","--wayland","--no-x11","--wayland-display","zlo-way","--virtual-monitor",size]); there(run+"/zlo-way")
+start("mutter",["mutter","--headless","--wayland",*([] if x11 else ["--no-x11"]),"--wayland-display","zlo-way","--virtual-monitor",size]); there(run+"/zlo-way")
 bus=Gio.DBusConnection.new_for_address_sync(f"unix:path={run}/bus",Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT|Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,None,None)
 def call(dest,path,iface,name,args=None): return bus.call_sync(dest,path,iface,name,args,None,0,8000,None)
 M="org.gnome.Mutter."
@@ -89,7 +92,15 @@ def shot(path):
     if os.path.exists(path) and os.path.getsize(path): print("shot",path); return
     print("shot FAILED\n"+"\n".join(l for l in (g.stderr.read() or "").splitlines() if not l.startswith("["))[-600:])
     for n in("pipewire","wireplumber"): print(n,open(f"{run}/{n}.txt").read()[-500:])
-env.update(WAYLAND_DISPLAY="zlo-way",WAYLAND_DEBUG="client",VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",**more)
+if x11:
+    for _ in range(100):
+        said=re.search(r"Using public X11 display (:\d+)",open(run+"/mutter.txt").read())
+        if said: break
+        time.sleep(.05)
+    else: sys.exit("mutter has no X11: "+open(run+"/mutter.txt").read()[-600:])
+    auth=[f for f in os.listdir(run) if f.startswith(".mutter-Xwaylandauth")]
+    env.update(DISPLAY=said[1],XDG_SESSION_TYPE="x11",**({"XAUTHORITY":run+"/"+auth[0]} if auth else {}))
+env.update(**({} if x11 else dict(WAYLAND_DISPLAY="zlo-way",WAYLAND_DEBUG="client")),VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",**more)
 p=start("program",[os.path.abspath(prog[0])]+prog[1:],env,log); time.sleep(float(os.environ.get("WAY_BOOT","2.5")))
 read=0
 for s in steps:
@@ -111,6 +122,7 @@ for s in steps:
         for ch in v: y=xkb.xkb_utf32_to_keysym(ord(ch)); key(y,True); key(y,False)
     elif k=="scale": set_scale(float(v)); time.sleep(.5)
     elif k=="shot": time.sleep(.3); shot(v)
+    elif k=="sh": subprocess.run(v,shell=True,env=env)
     elif k=="wire":
         with open(log,errors="replace") as f: f.seek(read); new=f.read(); read=f.tell()
         for line in new.splitlines():
