@@ -19,9 +19,19 @@ use crate::llm_admin::llm_catalog::{
 };
 
 const FILE_NAME: &str = "task_models.json";
-/// A title must never hold anything up for long.
-const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_TASK_TOKENS: u32 = 512;
+/// Nobody waits for these, but one that hangs is given up.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most an answer may take.
+const MAX_ANSWER_TOKENS: u32 = 512;
+/// A model that thinks first spends its limit on that, and then has none left
+/// for the answer: every task came back empty from one of them. A limit is
+/// only a ceiling, so one that does not think is no longer for it. Together
+/// they stay within what the smallest models take.
+const THINKING_TOKENS: u32 = 3_500;
+
+fn token_limit(answer: u32) -> u32 {
+    answer.clamp(16, MAX_ANSWER_TOKENS) + THINKING_TOKENS
+}
 
 pub(crate) fn file_path(home: &Path) -> PathBuf {
     home.join(FILE_NAME)
@@ -124,7 +134,7 @@ pub(crate) async fn complete(
         ChatMessage::user(request.prompt),
     ])
     .with_model(choice.model.clone());
-    call.max_tokens = Some(request.max_tokens.clamp(16, MAX_TASK_TOKENS));
+    call.max_tokens = Some(token_limit(request.max_tokens));
     let response = tokio::time::timeout(COMPLETION_TIMEOUT, provider.complete(call))
         .await
         .map_err(|_elapsed| {
@@ -136,7 +146,7 @@ pub(crate) async fn complete(
             LlmConfigServiceError::Unavailable
         })?;
     Ok(TaskCompletionResult {
-        text: Some(response.content),
+        text: Some(response.content).filter(|text| !text.trim().is_empty()),
     })
 }
 
@@ -177,6 +187,13 @@ async fn complete_on_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_that_thinks_first_has_room_left_for_its_answer() {
+        assert_eq!(token_limit(300), 3_800);
+        // Old models take 4,096 at most and refuse more.
+        assert!(token_limit(u32::MAX) <= 4_096);
+    }
 
     #[tokio::test]
     async fn task_models_survive_a_reload_and_reject_blanks() {
