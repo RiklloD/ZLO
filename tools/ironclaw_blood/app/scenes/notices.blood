@@ -1,9 +1,36 @@
 /// Made-up data for the pictures of `notices`, the same as the Rune app's fixtures.
 namespace zlo.scenes.notices
 
+/// 22 December 2026, 20:54 UTC.
+priv const NOW: i64 = 1_797_972_840_000
+
+fn notice(id: str, kind: zlo.client.pages.ProductNotificationKind, severity: zlo.client.pages.ProductNotificationSeverity, thread: str, minutes: i64, read: bool) -> zlo.client.pages.ProductNotification {
+    let at = zlo.client.Stamp { ms: NOW - minutes * 60_000 }
+    zlo.client.pages.ProductNotification {
+        id: id.clone(), kind: .Known(kind), severity: .Known(severity), created_at: at, updated_at: at
+        action: if thread.is_empty() { .Known(.None) } else { .Known(.OpenThread { thread_id: thread.clone() }) }
+        thread_id: if thread.is_empty() { .None } else { .Some(thread.clone()) }, read_at: if read { .Some(zlo.client.Stamp { ms: NOW }) } else { .None }
+    }
+}
+
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name != "notifications" { return false }
+    s.page = .Notifications
+    s.wall_ms = NOW
+    s.notices.items = [
+        notice("n1", .ApprovalRequired, .Warning, "t1", 3, false), notice("n2", .RunFailed, .Error, "t2", 45, false)
+        notice("n3", .RunCompleted, .Success, "t1", 180, true), notice("n4", .DeliveryFailed, .Error, "", 60 * 26, true)
+    ]
+    for (id, title) in [("t1", "Port the frontend to Rune"), ("t2", "Fix the flaky integration test")] { zlo.titles.on(mut s, .Got { thread_id: id.clone(), title: .Some(title.clone()) }) }
+    let all = zlo.client.pages.RebornOutboundDeliveryTargetCapabilities { final_replies: true, gate_prompts: true, auth_prompts: false, notifications: true }
+    s.notices.channels = [
+        zlo.notices.Channel { selected: true, option: zlo.client.pages.RebornOutboundDeliveryTargetOption { capabilities: all, target: zlo.client.pages.RebornOutboundDeliveryTargetSummary { target_id: "slack:dm", channel: "slack", display_name: "Slack DM", description: .Some("A direct message from the ZLO app.") } } },
+        zlo.notices.Channel {
+            selected: false, option: zlo.client.pages.RebornOutboundDeliveryTargetOption { capabilities: all, target: zlo.client.pages.RebornOutboundDeliveryTargetSummary { target_id: "web_push", channel: "web_push", display_name: "Browser push" } }
+            setup: .Some(zlo.client.pages.RebornNotificationSetupStatusResponse { extension_id: "web_push", requires_setup: true, enabled: false })
+        },
+    ]
+    s.notices.loaded = true
+    true
 }

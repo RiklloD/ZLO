@@ -8,7 +8,6 @@ namespace zlo.pop
 pub enum What {
     Compose(zlo.compose.Menu)
     General(zlo.general.Menu)
-    Notices(zlo.notices.Menu)
     Providers(zlo.providers.Menu)
     Keyring(zlo.keyring.Menu)
     Hooks(zlo.hooks.Menu)
@@ -109,7 +108,6 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
         .Compose(m) => zlo.compose.items(s, m)
         .General(m) => zlo.general.items(s, m)
-        .Notices(m) => zlo.notices.items(s, m)
         .Providers(m) => zlo.providers.items(s, m)
         .Keyring(m) => zlo.keyring.items(s, m)
         .Hooks(m) => zlo.hooks.items(s, m)
@@ -133,7 +131,6 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
         .Compose(m) => zlo.compose.picked(mut s, m, ix)
         .General(m) => zlo.general.picked(mut s, m, ix)
-        .Notices(m) => zlo.notices.picked(mut s, m, ix)
         .Providers(m) => zlo.providers.picked(mut s, m, ix)
         .Keyring(m) => zlo.keyring.picked(mut s, m, ix)
         .Hooks(m) => zlo.hooks.picked(mut s, m, ix)
@@ -158,7 +155,6 @@ fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
         .Compose(m) => zlo.compose.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
-        .Notices(m) => zlo.notices.body(s, mut v, m)
         .Providers(m) => zlo.providers.body(s, mut v, m)
         .Keyring(m) => zlo.keyring.body(s, mut v, m)
         .Hooks(m) => zlo.hooks.body(s, mut v, m)

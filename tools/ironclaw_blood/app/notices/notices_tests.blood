@@ -1,0 +1,110 @@
+/// The person's archives and reads show on the click and are taken back when the gateway refuses
+/// them; listings older than a change never overwrite it.
+namespace zlo.notices
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    s.fixture = true
+    let _ = zlo.scenes.notices.set(mut s, "notifications")
+    s
+}
+
+fn ids(s: zlo.State) -> Vec<str> { [n.id.clone() for n in s.notices.shown()] }
+
+fn page(s: zlo.State, without: str) -> Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> {
+    let left = [n.clone() for n in s.notices.items if n.id != without]
+    .Ok(zlo.client.pages.ProductListNotificationsResponse { notifications: left, unread_count: 0 })
+}
+
+fn asked(s: zlo.State, change: Change) -> u64 {
+    for x in s.notices.pending { if x.change == change { return x.asked } }
+    0
+}
+
+test "a refused archive brings the row back" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        on(mut s, .Archive { computer: "", id: "n1" })
+        assert ids(s) == ["n2", "n3", "n4"]
+        assert s.notices.items.len() == 4
+        let change = Change { kind: .Archive, id: "n1" }
+        let at = asked(s, change)
+        on(mut s, .Changed { change: change.clone(), asked: at, why: .Some("refused") })
+        assert ids(s) == ["n1", "n2", "n3", "n4"]
+        assert s.notices.error == "refused"
+    }
+}
+
+test "a refused mark all read brings the unread dots back" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        assert s.notices.unread("", s.notices.items[0])
+        on(mut s, .MarkAll)
+        assert !s.notices.unread("", s.notices.items[0])
+        // The record stays unread until the gateway says so.
+        assert s.notices.items[0].read_at is .None
+        let change = Change { kind: .ReadAll }
+        let at = asked(s, change)
+        on(mut s, .Changed { change: change.clone(), asked: at, why: .Some("refused") })
+        assert s.notices.unread("", s.notices.items[0])
+    }
+}
+
+test "a listing older than an archive never brings the row back" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        refresh(mut s)
+        let old = s.notices.turn
+        on(mut s, .Archive { computer: "", id: "n1" })
+        on(mut s, .Listed { turn: old, got: page(s, "") })
+        assert ids(s) == ["n2", "n3", "n4"]
+        // Asked after the archive, before the gateway applied it: the archive on its way hides it.
+        refresh(mut s)
+        let newer = s.notices.turn
+        on(mut s, .Listed { turn: newer, got: page(s, "") })
+        assert ids(s) == ["n2", "n3", "n4"]
+        // The gateway confirms; the listing after it has no n1 and takes over.
+        let change = Change { kind: .Archive, id: "n1" }
+        let at = asked(s, change)
+        on(mut s, .Changed { change: change.clone(), asked: at, why: .None })
+        let confirming = s.notices.turn
+        on(mut s, .Listed { turn: confirming, got: page(s, "n1") })
+        assert s.notices.pending.is_empty()
+        assert ids(s) == ["n2", "n3", "n4"]
+    }
+}
+
+test "a late refusal of an earlier change leaves a newer one alone" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let change = Change { kind: .Archive, id: "n1" }
+        on(mut s, .Archive { computer: "", id: "n1" })
+        let first = asked(s, change)
+        on(mut s, .Archive { computer: "", id: "n1" })
+        on(mut s, .Changed { change: change.clone(), asked: first, why: .Some("refused") })
+        assert ids(s) == ["n2", "n3", "n4"]
+    }
+}
+
+test "another computer's notices are listed, and its marks go once it shows them itself" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let theirs: Vec<zlo.client.pages.ProductNotification> = [s.notices.items[0].clone(), s.notices.items[1].clone()]
+        s.inbox.peers = [zlo.peers.Peer { key: "studio", label: "Studio", conn: .Ready, unread: 2, notices: theirs }]
+        assert entries(s).len() == 6
+        assert entries(s)[4].label == "Studio" && entries(s)[4].unread
+        on(mut s, .Archive { computer: "studio", id: "n1" })
+        assert entries(s).len() == 5
+        // The same id here is another notice.
+        assert ids(s) == ["n1", "n2", "n3", "n4"]
+        let change = Change { computer: "studio", kind: .Archive, id: "n1" }
+        let at = asked(s, change)
+        on(mut s, .Changed { change: change.clone(), asked: at, why: .None })
+        peers_changed(mut s)
+        assert s.notices.pending.len() == 1
+        s.inbox.peers[0].notices = [s.notices.items[1].clone()]
+        peers_changed(mut s)
+        assert s.notices.pending.is_empty()
+        assert entries(s).len() == 5
+    }
+}

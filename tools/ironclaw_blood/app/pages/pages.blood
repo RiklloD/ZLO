@@ -59,7 +59,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
     if zlo.compose.settle(mut s, scene) { again = true }
     if zlo.general.settle(mut s, scene) { again = true }
-    if zlo.notices.settle(mut s, scene) { again = true }
     if zlo.providers.settle(mut s, scene) { again = true }
     if zlo.keyring.settle(mut s, scene) { again = true }
     if zlo.hooks.settle(mut s, scene) { again = true }

@@ -58,6 +58,8 @@ pub enum Act {
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
+    /// Brings the window to the front, with the desktop's leave from a notification or none.
+    Raise { token: str }
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }
@@ -111,6 +113,7 @@ pub struct State {
     pub general: zlo.general.Part = zlo.general.Part {}
     pub usage: zlo.usage.Part = zlo.usage.Part {}
     pub notices: zlo.notices.Part = zlo.notices.Part {}
+    pub alerts: zlo.alerts.Part = zlo.alerts.Part {}
     pub providers: zlo.providers.Part = zlo.providers.Part {}
     pub keyring: zlo.keyring.Part = zlo.keyring.Part {}
     pub hooks: zlo.hooks.Part = zlo.hooks.Part {}
