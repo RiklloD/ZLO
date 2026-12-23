@@ -265,9 +265,17 @@ pub fn open_thread(mut s: zlo.State, thread: str) {
 
 // --- changes ---
 
-/// The routes a computer reports now replace the ones learned before; the person's stay.
+/// The routes a computer reports now replace the ones learned before (the person's stay), and
+/// its name follows.
 pub fn learn(mut s: zlo.State, key: str, d: Option<zlo.client.environment_access.EnvironmentDescriptor>) {
-    if d is .Some(x) && key != zlo.peers.THIS { if s.computers.registry.learn_routes(key, x.addresses) { save(mut s) } }
+    let .Some(x) = d else { return }
+    if key == zlo.peers.THIS { return }
+    let changed = s.computers.registry.learn_routes(key, x.addresses)
+    // One renamed over there goes by its new name here too.
+    for i in 0..s.computers.registry.environments.len() {
+        if s.computers.registry.environments[i].environment_id == key && s.computers.registry.environments[i].label != x.label && !x.label.is_empty() { s.computers.registry.environments[i].label = x.label.clone(); changed = true }
+    }
+    if changed { save(mut s) }
 }
 
 /// Writes the list, one write at a time so an older one never lands last.

@@ -47,11 +47,29 @@ fn fetch(url: str) needs { zlo.client.Wire, std.sys.Stdio } fails { http.ClientE
     say("${stream.status()} ${body.len()} bytes sum $sum")
 }
 
+/// The gateway at `url` whose data folder is `home`.
+fn at(home: str, url: str) -> zlo.client.Client needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let token = zlo.client.Token.new((std.sys.Fs.read_text(std.path.join(home, "webui-token")) ?? "").trim())?
+    zlo.client.Client.new(zlo.client.Connection { base_url: url.clone(), token, token_source: "file" })
+}
+
+/// `--move THREAD FROM_HOME FROM_URL TO_HOME TO_URL`: sends a conversation from one gateway to
+/// another, as "Continue on" does, and prints where it goes on. The homes hold the tokens.
+fn carry(a: [str]) needs { zlo.client.Wire, std.sys.Fs, std.sys.Stdio } fails { zlo.client.Failure } {
+    let (from, to) = (at(a[2], a[3])?, at(a[4], a[5])?)
+    let (x, y) = (zlo.client.environment_calls.descriptor(from)?, zlo.client.environment_calls.descriptor(to)?)
+    let m = zlo.client.thread_move.move_thread(from, to, a[1], zlo.client.thread_move.MoveEnd { environment_id: x.environment_id, label: x.label }, zlo.client.thread_move.MoveEnd { environment_id: y.environment_id, label: y.label })?
+    say("continues as ${m.thread_id}")
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         let args = std.os.args()
         if args.len() > 1 && args[0] == "--get" {
             return try { fetch(args[1])?; 0 } catch { e => { std.sys.Stdio.eprintln("${std.text.show(e)}"); 1 } }
+        }
+        if args.len() > 5 && args[0] == "--move" {
+            return try { carry(args)?; 0 } catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
         }
         let words = if args.len() > 0 { args[0].clone() } else { "hello" }
         try { go(words)?; 0 } catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
