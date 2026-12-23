@@ -110,6 +110,7 @@ pub enum Msg {
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Down { x, y } => {
+            zlo.mission.picking.clear(mut s)
             s.mission.hand.down = .Some(Down { x, y, on: under(s, x, y), when: clock(s) })
             s.mission.hand.dragging = false
         }

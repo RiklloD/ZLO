@@ -643,8 +643,10 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
             if !f.decided.is_empty() { v.col("mc-sheet-decided", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 3.0 }) { mut v => for i in 0..f.decided.len() { zlo.mission.story.settled(s, mut v, "d$i", f.decided[f.decided.len() - 1 - i], w) } } }
             if !first.is_empty() { v.col("mc-sheet-short", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { bottom: 6.0 } }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", first, zlo.mission.optics.lead(p), w) } }
             if answer is .Some(key) {
-                if here { v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on) } }
-                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), { move say => msg(.Doc(move say)) }) }
+                v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+                    if here { zlo.mission.picking.area(s, mut v, "said", .Row { thread: x.thread.clone(), key: key.clone() }, .Box) { mut v, mut r => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on, mut r) } }
+                    else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.mission.picking.area(s, mut v, "far", .Far { key: key.clone() }, .Box) { mut v, mut r => zlo.kit.document_in(mut v, s.l, "doc", d, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), mut r, { move say => msg(.Doc(move say)) }) } }
+                }
             } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
             if nothing {
                 let line = if !f.computer.is_empty() && zlo.mission.afar.reading(s) { "Reading it on ${f.computer}." }

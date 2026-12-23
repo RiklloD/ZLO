@@ -13,6 +13,13 @@ pub fn passages(c: Talk, i: u64) -> Vec<zlo.kit.Passage> {
     }
 }
 
+/// The blocks of row `key` of `thread`, for a pane that shows it alone.
+pub fn passages_of(s: zlo.State, thread: str, key: str) -> Vec<zlo.kit.Passage> {
+    let .Some(i) = find(s, thread) else { return [] }
+    let c = s.chat.talks[i]
+    if c.list.rows.find_index({ r => r.key() == key }) is .Some(ix) { row_passages(c, ix) } else { [] }
+}
+
 priv fn one(t: str) -> zlo.kit.Passage { zlo.kit.Passage { text: t.clone() } }
 
 priv fn row_passages(c: Talk, ix: u64) -> Vec<zlo.kit.Passage> {

@@ -518,6 +518,20 @@ fn lines(s: zlo.State) -> Vec<Line> {
     out
 }
 
+/// The blocks of the line `key`, in the order they are drawn.
+pub fn passages(s: zlo.State, key: str) -> Vec<zlo.kit.Passage> {
+    for x in lines(s) {
+        if x.key() != key { continue }
+        return match x {
+            .Said { words, by, .. } => [zlo.kit.Passage { text: (by ?? words).clone() }]
+            .Failed { words, .. } => [zlo.kit.Passage { text: words.clone() }]
+            .Told { .. } => if s.mission.talk.docs.get_view(key) is .Some(d) { if d.parts.is_empty() { d.doc.pieces() } else { zlo.chat.reply.passages(d.parts) } } else { [] }
+            .Card { .. } | .Busy(_) => []
+        }
+    }
+    []
+}
+
 /// What the garden's names are, as a number: an answer is read again when they change.
 priv fn print_of(all: [Name]) -> u64 {
     let h = std.hash.Xxh64.new(0)
@@ -600,21 +614,20 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
     let above: f32 = if ix == 0 { TOP_FADE * 0.6 } else if all[ix] is .Said { .. } { 34.0 } else { 10.0 }
     v.col("in", ui.Box { style: if s.mission.talk.feed.fresh(ix) { v.style(s.l.rise(ui.Style {}, 8.0)) } else { ui.StyleId.none() }, w: .Fill, h: .Hug, pad: ui.Insets { left: hang, top: above, right: hang } }) { mut v =>
         match all[ix] {
-            .Said { words, by, .. } => { let _ = zlo.kit.told(mut v, s.l, "said", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width) }
+            .Said { key, words, by } => zlo.mission.picking.area(s, mut v, "said", .Line { key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width, mut r) }
             .Told { key, .. } => if s.mission.talk.docs.get_view(key) is .Some(d) {
                 let lead = zlo.mission.optics.lead(p)
                 let look = zlo.kit.DocLook { width, ink: p.text, on: p.bg, pt: reading.pt, line_h: reading.line, link: .Some(p.text), h1: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h2: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h3: zlo.kit.Measure { pt: reading.pt, line: reading.line }, live: d.streaming }
-                if d.parts.is_empty() { zlo.kit.document(mut v, s.l, "told", d.doc, look, { move say => msg(.Doc { key: key.clone(), say }) }) }
-                else {
-                    let none = zlo.kit.Reader.off()
-                    zlo.chat.rows.parts(s, mut v, d.parts, look, mut none, { move say => msg(.Doc { key: key.clone(), say }) }, .Talk)
+                zlo.mission.picking.area(s, mut v, "told", .Line { key: key.clone() }, .Talk) { mut v, mut r =>
+                    if d.parts.is_empty() { zlo.kit.document_in(mut v, s.l, "doc", d.doc, look, mut r, { move say => msg(.Doc { key: key.clone(), say }) }) }
+                    else { zlo.chat.rows.parts(s, mut v, d.parts, look, mut r, { move say => msg(.Doc { key: key.clone(), say }) }, .Talk) }
                 }
             }
-            .Card { key } => { let _ = zlo.chat.card(s, mut v, thread(s), key, width, p.bg) }
+            .Card { key } => { let id = thread(s); zlo.mission.picking.area(s, mut v, "card", .Row { thread: id.clone(), key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.chat.card(s, mut v, id, key, width, p.bg, mut r) } }
             .Busy(words) => zlo.kit.line(mut v, s.l, "busy", words, reading.tint(p.faint))
-            .Failed { words, retry, accounts, .. } => {
+            .Failed { key, words, retry, accounts } => {
                 let ways = retry is .Some(_) || accounts
-                let _ = zlo.kit.told(mut v, s.l, "why", words, reading.tint(if ways { p.text } else { p.muted }), width)
+                zlo.mission.picking.area(s, mut v, "why", .Line { key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", words, reading.tint(if ways { p.text } else { p.muted }), width, mut r) }
             }
         }
     }

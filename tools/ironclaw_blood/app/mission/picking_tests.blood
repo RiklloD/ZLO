@@ -1,0 +1,86 @@
+/// Text on the pane and in Nova's conversation is selected and copied, as a hand does it in a drawn window.
+namespace zlo.mission.picking
+
+/// The scene `name` in a drawn window.
+fn window(name: str) -> (zlo.State, ui.Scene<zlo.Msg>) needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.set(mut s, name)
+    let w = zlo.hand.window(mut s)
+    (s, w)
+}
+
+/// Where the block of text that reads `words` lies.
+fn block(w: ui.Scene<zlo.Msg>, words: str) -> ui.Rect {
+    let d = w.slab.v.decl
+    for m in d.marks {
+        if m.flags != ui.READ_ONLY { continue }
+        let at = m.value_at.to_u64()
+        if !std.text.from_utf8_lossy(d.bytes[at..at + m.value_len.to_u64()]).contains(words) { continue }
+        if w.rect_of(d.id[m.node.to_u64()]) is .Some(r) { return r }
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+/// Drags from the start of `a` to past the end of `b`.
+fn drag(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, a: ui.Rect, b: ui.Rect) {
+    let (x, y) = (b.right() - 1.0, b.bottom() - 4.0)
+    zlo.hand.act(mut s, mut w, [.Move { x: a.x + 1.0, y: a.y + 6.0 }, .Down { x: a.x + 1.0, y: a.y + 6.0 }, .Move { x: a.x + 30.0, y: a.y + 6.0 }, .Move { x, y }, .Up { x, y }])
+}
+
+fn copy(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) -> str {
+    s.acts.clear()
+    zlo.hand.act(mut s, mut w, [.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }])
+    for a in s.acts { if a is .Copy { text } { return text.clone() } }
+    ""
+}
+
+test "an answer on the sheet is selected across its paragraphs and copied" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = window("mission-sheet-result")
+        let (first, last) = (block(w, "Chapter 3 is drafted."), block(w, "Related work"))
+        drag(mut s, mut w, first, last)
+        let got = copy(mut s, mut w)
+        assert got.starts_with("Chapter 3 is drafted.\n\nRelated work covers 22 papers")
+        // The garden has the keys all the while, and a press on the sand lets go.
+        assert w.focused() == zlo.mission.stage.viewport()
+        zlo.hand.act(mut s, mut w, [.Move { x: 60.0, y: 700.0 }, .Down { x: 60.0, y: 700.0 }, .Up { x: 60.0, y: 700.0 }])
+        assert text(s).is_empty() && copy(mut s, mut w).is_empty()
+    }
+}
+
+test "nova's words, the person's own and a document are selected, one at a time" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = window("mission-talk")
+        let said = block(w, "Is anything late?")
+        drag(mut s, mut w, said, said)
+        // The writing line gives the keys back.
+        assert copy(mut s, mut w) == "Is anything late?" && !s.mission.bar.input.focused
+        let told = block(w, "One thing.")
+        drag(mut s, mut w, told, told)
+        assert copy(mut s, mut w).starts_with("One thing. The sponsor emails")
+        // The line that is written in takes the keys, and the selection goes.
+        zlo.hand.types(mut s, mut w, "What else?")
+        assert s.mission.bar.input.text == "What else?" && text(s).is_empty()
+
+        let (s, w) = window("mission-read")
+        let at = block(w, "The frost came")
+        drag(mut s, mut w, at, at)
+        let got = copy(mut s, mut w)
+        assert !got.is_empty() && zlo.kit.copied(zlo.mission.reader.passages(s), .None, .None).contains(got)
+        // All of it, once some of it is.
+        zlo.hand.act(mut s, mut w, [.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }])
+        assert copy(mut s, mut w) == zlo.kit.copied(zlo.mission.reader.passages(s), .None, .None)
+    }
+}
+
+test "the wheel over nova's words still turns the conversation" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = window("mission-talk")
+        let told = block(w, "One thing.")
+        s.mission.talk.feed.to_top()
+        let stuck = s.mission.talk.feed.stick
+        zlo.hand.act(mut s, mut w, [.Wheel { x: told.x + 20.0, y: told.y + 6.0, dy: 4000.0 }])
+        assert !stuck && s.mission.talk.feed.stick
+    }
+}

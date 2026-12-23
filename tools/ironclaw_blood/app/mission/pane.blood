@@ -27,6 +27,8 @@ pub struct Part {
     /// The field the keyboard was last asked for, and how often in a row.
     asked: str = ""
     tries: u64 = 0
+    /// The text that is selected on it, or in Nova's conversation.
+    pub picks: zlo.mission.picking.Part = zlo.mission.picking.Part {}
 }
 
 pub enum Msg {
@@ -35,6 +37,8 @@ pub enum Msg {
     /// A step of where the subject sits.
     ToProfile { id: str }
     ToProject { id: str }
+    /// Text on it was pressed, dragged over or copied.
+    Pick { what: zlo.mission.picking.What, say: zlo.pages.passage.Say }
 }
 
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pane(move m)) }
@@ -54,6 +58,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         }
         .ToProfile { id } => { zlo.mission.close_panels(mut s); zlo.mission.focus_profile(mut s, id) }
         .ToProject { id } => zlo.mission.open_node(mut s, .Project(id))
+        .Pick { what, say } => zlo.mission.picking.on(mut s, what, move say)
     }
 }
 
@@ -67,6 +72,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if stands != s.mission.pane.stood { s.mission.pane.stood = stands; changed = true }
     zlo.mission.pictures.fetch(mut s)
     zlo.mission.sheet.recover(mut s)
+    if zlo.mission.picking.settle(mut s, scene) { changed = true }
     keys(mut s, scene)
     changed
 }
