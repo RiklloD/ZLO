@@ -129,7 +129,7 @@ A remote update runs as a separate process that outlives the backend's restart. 
 
 ## What an update refuses to do
 
-An update builds the commit it fetched from the remote, in a folder of its own (`~/.zlo/update/build/tree`). The checkout is only where that commit is fetched into, so edits and commits of your own there never block an update, are never built into it and are never changed. A clean checkout that is simply behind is fast-forwarded along.
+An update builds the commit it fetched from the remote, in a folder of its own (`~/.zlo/update/build-trees/tree`). The checkout is only where that commit is fetched into, so edits and commits of your own there never block an update, are never built into it and are never changed. A clean checkout that is simply behind is fast-forwarded along.
 
 An update stops with a clear reason, and changes nothing, when:
 

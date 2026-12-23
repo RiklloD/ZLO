@@ -133,10 +133,16 @@ pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Cl
         .Look { here } => .Looked { replaced: replacement(here) is .Some(_) }
         .Arm { here, own } => {
             let .Some(exe) = replacement(here) else { return .Armed { ok: false, own } }
+            // A session may run on systemd and still have no manager of its own to ask.
             let systemd = std.sys.Fs.exists("/run/systemd/system") ?? false
-            let argv = waiter(std.os.current_pid().to_u64(), exe, systemd, "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}", here.carried)
-            let done = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return .Armed { ok: false, own } }
-            .Armed { ok: zlo.startup.well(done), own }
+            let unit = "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}"
+            let pid = std.os.current_pid().to_u64()
+            .Armed { ok: (systemd && armed(waiter(pid, exe, true, unit, here.carried))) || armed(waiter(pid, exe, false, unit, here.carried)), own }
         }
     }
+}
+
+fn armed(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let done = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return false }
+    zlo.startup.well(done)
 }
