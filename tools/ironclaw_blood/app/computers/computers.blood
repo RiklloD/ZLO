@@ -13,6 +13,7 @@
 /// | `syncing` | settings sync, the main computer |
 /// | `linked` | agent links of the computer in use, clouds, what they run and cost |
 /// | `moving` | a conversation sent to another computer |
+/// | `fleet` | asking any computer, connected or not (updates, `zlo.updates`) |
 /// | `roles`, `qr` | words and QR codes |
 /// | `page`, `map`, `cards`, `pair_view`, `add_view`, `links_view`, `notice` | what is drawn |
 ///

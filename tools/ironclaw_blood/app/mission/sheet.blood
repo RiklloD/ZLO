@@ -40,6 +40,8 @@ pub enum Msg {
     Full
     /// The thread on the computer it runs on: the app goes there.
     There
+    /// The computer's name in the head of the whole conversation was pressed.
+    Runs { from: ui.Id }
     Resume { thread: str }
     MarkRead { project: str }
     Keep { project: str }
@@ -72,6 +74,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .There => open_there(mut s)
         .Full => if full(s) { let _ = narrow(mut s) } else if thread(s) is .Some(id) { widen(mut s, id) }
         .Resume { thread } => zlo.mission.live.send(mut s, .Continue { thread_id: thread, run_id: .None })
+        .Runs { from } => if thread(s) is .Some(id) { zlo.compose.runs_on(mut s, id, from) }
         .MarkRead { project } => zlo.mission.mark_read(mut s, project)
         .Keep { project } => zlo.mission.toggle_keep(mut s, project)
         .BringBack { thread, keep } => if keep { zlo.mission.ledger.keep(mut s, thread) } else { zlo.mission.ledger.reopen(mut s, thread) }
@@ -505,7 +508,7 @@ priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, name: 
     let g = zlo.mission.pane.GUTTER
     let at: Option<zlo.mission.pane.Place> = if f.profile_id.is_empty() { .None } else { .Some(zlo.mission.pane.Place { profile_id: f.profile_id.clone(), project: f.under.clone() }) }
     v.col("mc-sheet-head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: g, top: 16.0 } }) { mut v =>
-        zlo.mission.pane.head(s, mut v, at, w - 2.0 * g, on, "mc-sheet-close")
+        zlo.mission.pane.head(s, mut v, at, w - 2.0 * g, on, "mc-sheet-close", x.full && zlo.mission.thread.held(s, x.thread))
         v.col("name", ui.Box { w: .Fixed { pt: col + left - g }, h: .Hug, gap: 5.0, pad: ui.Insets { left: left - g } }) { mut v =>
             name.draw(mut v, s.l, "title")
             if !f.said.is_empty() {

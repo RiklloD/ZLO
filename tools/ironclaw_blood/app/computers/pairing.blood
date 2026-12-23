@@ -154,6 +154,7 @@ pub fn opened(mut s: zlo.State) {
     s.computers.pair.confirm_revoke = ""
     s.computers.pair.confirm_remove = ""
     refresh(mut s)
+    if s.conn is .Ready { zlo.chat.asks.refresh(mut s) }
 }
 
 pub fn refresh(mut s: zlo.State) {

@@ -139,9 +139,9 @@ fn cloud(mut s: zlo.State) {
 {"taskId":"k17a","kind":"task","title":"Port the lexer to nom","label":"Working (12 min)","state":"running","live":true,"repo":"lorik/zlo","branch":"verpin/port-lexer",
 "machineLabel":"8 vCPU / 16 GB","machineWhy":"asked for max, capped at xlarge (this link's largest size)","costUSD":0.14,"usdPerMinute":0.0059},
 {"taskId":"k09c","kind":"session","title":"Fix the flaky sync test","label":"Idle, sleeps in 6 min","state":"idle","live":false,"repo":"lorik/zlo",
-"machineLabel":"4 vCPU / 8 GB","machineWhy":"Rust folder","costUSD":0.41,"usdPerMinute":0.0039}],"spentUSD":1.92}"#) catch { _ => return }
+"machineLabel":"4 vCPU / 8 GB","machineWhy":"Rust folder","costUSD":0.41,"usdPerMinute":0.0039}],"spentUSD":1.92}"#) catch { std.json.Bad { .. } => return }
     s.computers.linked.tasks.insert(CLOUD.clone(), .Ok(list))
-    let limits = std.json.decode<zlo.client.peer.PeerLinkLimits>(r#"{"maxMachine":"xlarge","maxMachineLabel":"8 vCPU / 16 GB","capUSD":10.0,"spentUSD":1.92,"machines":["standard","large","xlarge","max"]}"#) catch { _ => return }
+    let limits = std.json.decode<zlo.client.peer.PeerLinkLimits>(r#"{"maxMachine":"xlarge","maxMachineLabel":"8 vCPU / 16 GB","capUSD":10.0,"spentUSD":1.92,"machines":["standard","large","xlarge","max"]}"#) catch { std.json.Bad { .. } => return }
     zlo.computers.linked.set_limits(mut s, CLOUD, limits)
 }
 

@@ -178,9 +178,8 @@ pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) 
 /// The notice in the corner, over any page but Computers.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(o) = current(s) else { return }
-    let l = s.l
     let busy = s.computers.offer.connecting == o.id
     let words = if busy { "Connecting…" } else if s.computers.offer.error is .Some(e) && e.0 == o.id { e.1.clone() } else { "Connect to start threads on it from here too." }
-    zlo.computers.notice.draw(s, mut v, "tailnet-offer", "${o.label} is on your tailnet", words, if busy { .None } else { .Some(("Connect", .Computers(.Offer(.Connect { id: o.id.clone() })), .Computers(.Offer(.Dismiss { id: o.id.clone() })))) })
-    let _ = l
+    zlo.computers.notice.draw(s, mut v, "tailnet-offer", "${o.label} is on your tailnet", words, if busy { .None } else { .Some(("Connect", .Computers(.Offer(.Connect { id: o.id.clone() })))) },
+        zlo.kit.glyphs.MONITOR, if busy { .None } else { .Some(.Computers(.Offer(.Dismiss { id: o.id.clone() }))) })
 }

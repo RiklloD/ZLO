@@ -1,0 +1,98 @@
+/// The garden and the other computers: a thread sent on from its menu, and a sheet of work that runs
+/// somewhere else.
+namespace zlo.computers.garden_tests
+
+/// The garden on this computer, with Studio connected and `rows` as this computer's threads.
+fn garden(rows: Vec<zlo.client.inbox.InboxRow>) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    let t = zlo.computers.tests.two()
+    s.fixture = false
+    s.conn = .Ready
+    s.computers = std.mem.replace(mut t.computers, zlo.computers.Part {})
+    s.inbox.rows = rows.clone()
+    s.jobs.clear()
+    s
+}
+
+fn labels(s: zlo.State, id: zlo.mission.model.NodeId) -> Vec<str> { [i.label.clone() for i in zlo.mission.names.items(s, id)] }
+
+/// The first project of the map and its thread.
+fn first(s: zlo.State) -> (zlo.mission.model.NodeId, str) {
+    let p = s.mission.store.map.profiles[0].projects[0]
+    let id: zlo.mission.model.NodeId = .Project(p.project_id.clone())
+    (id.clone(), zlo.computers.tests.need(zlo.mission.thread_of(s, id)))
+}
+
+test "a thread's menu in the garden sends it to another computer, or follows one that was sent" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        let (id, thread) = first(s)
+        // The garden's own books call the computer in use by an empty key.
+        s.fixture = true
+        zlo.mission.live.stand_in(mut s, "", "Fedora", false, zlo.mission.driving.calm())
+        s.fixture = false
+        assert zlo.mission.live.place(s, thread).0 == zlo.peers.THIS
+        s.inbox.rows = [zlo.computers.tests.row(thread, "done")]
+        let all = labels(s, id)
+        assert all.len() == 7 && all[6] == "Continue on Studio"
+        zlo.mission.names.picked(mut s, id, 6)
+        assert zlo.computers.moving.sending(s, zlo.peers.THIS, thread)
+        // While it goes, and while it works, it cannot be sent again.
+        assert zlo.mission.names.items(s, id)[6].disabled
+        s.computers.moving.sending = .None
+        s.inbox.rows = [zlo.computers.tests.row(thread, "working")]
+        let busy = zlo.mission.names.items(s, id)
+        assert busy[6].disabled && busy[6].detail == "Available once this turn ends"
+        s.inbox.rows = [zlo.computers.tests.row(thread, "done", "{\"environment_id\":\"env-studio\",\"label\":\"Studio\",\"thread_id\":\"s1\",\"moved_at\":1}")]
+        assert labels(s, id)[6] == "Open on Studio"
+    }
+}
+
+test "without another computer the menu is as it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        let (id, _thread) = first(s)
+        for i in 0..s.computers.peers.len() { s.computers.peers[i].conn = .Asleep }
+        assert labels(s, id).len() == 5
+    }
+}
+
+test "a sheet of work on another computer opens it there, or says why not" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        // A made-up garden keeps the computers it is given.
+        s.fixture = true
+        zlo.mission.live.stand_in(mut s, "", "Fedora", false, zlo.mission.driving.calm())
+        zlo.mission.live.stand_in(mut s, "env-elsewhere", "Office", false, zlo.mission.live.theirs())
+        zlo.mission.driving.pass(mut s, 16)
+        zlo.mission.open_project(mut s, "box-bench")
+        assert zlo.mission.live.place(s, "box-bench") == ("env-elsewhere", "Office")
+        zlo.mission.on(mut s, .Sheet(.There))
+        assert s.computers.focus.key == zlo.peers.THIS && s.computers.open_there is .None
+        assert s.mission.toast is .Some(t) && t.text == "This subagent runs on Office, which is not added in this app. Add it under Settings → Computers to open its thread."
+    }
+}
+
+test "a thread opened by its number alone is called what is known of it by then" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        zlo.computers.open_thread(mut s, "arrived")
+        assert zlo.mission.sheet.title(s) == ""
+        s.inbox.titles.known.insert("arrived", "Title of arrived")
+        assert zlo.mission.sheet.title(s) == "Title of arrived"
+    }
+}
+
+test "the head of a whole conversation opens the menu of where it can go on" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden([])
+        let (_id, thread) = first(s)
+        s.inbox.rows = [zlo.computers.tests.row(thread, "done")]
+        zlo.computers.open_thread(mut s, thread)
+        assert zlo.mission.sheet.full(s)
+        zlo.mission.on(mut s, .Sheet(.Runs { from: ui.Id.none() }))
+        assert s.over.pop is .Some(p) && p.what is .Compose(.RunsOn { thread: t }) && t == thread
+        let what: zlo.compose.Menu = .RunsOn { thread: thread.clone() }
+        assert zlo.compose.items(s, what).any({ x => x.label == "Continue on Studio" })
+    }
+}

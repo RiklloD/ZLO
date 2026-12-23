@@ -133,6 +133,8 @@ pub fn forget_computer(mut s: zlo.State) {
     s.compose.actions.clear()
     s.compose.actions_read = false
     s.compose.pasting = ""
+    s.compose.hung = ""
+    s.compose.wants_search = false
 }
 
 /// `thread` is on screen and can be written to (its conversation is opened first, with

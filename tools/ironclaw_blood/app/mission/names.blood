@@ -208,17 +208,25 @@ fn of(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<(str, str)> {
     .Some((thread, p.project_id.clone()))
 }
 
+/// Where a menu's lines about other computers begin, after the rule.
+const FIRST_OTHER: u64 = 6
+
 pub fn items(s: zlo.State, id: zlo.mission.model.NodeId) -> Vec<zlo.kit.Item> {
     let .Some(it) = of(s, id) else { return [] }
     let .Some(p) = s.mission.store.project(it.1) else { return [] }
     let unread = p.state is .Known(.CompleteUnread) || p.tasks.any({ t => t.state is .Known(.NewResult) })
-    [
+    let out: Vec<zlo.kit.Item> = [
         zlo.kit.Item.new("Open full thread")
         zlo.kit.Item.rule()
         zlo.kit.Item { disabled: !unread, ..zlo.kit.Item.new("Mark read") }
         zlo.kit.Item { disabled: !s.mission.store.can_settle(it.1), ..zlo.kit.Item.new("Settle") }
         zlo.kit.Item.new(if p.keep { "Stop keeping" } else { "Keep in the garden" })
     ]
+    // "Continue on Studio", or where a thread that was sent goes on.
+    let other = zlo.computers.moving.menu(s, zlo.mission.live.place(s, it.0).0, it.0)
+    if !other.is_empty() { out.push(zlo.kit.Item.rule()) }
+    for m in other { out.push(m.0.clone()) }
+    out
 }
 
 pub fn picked(mut s: zlo.State, id: zlo.mission.model.NodeId, ix: u64) {
@@ -228,6 +236,9 @@ pub fn picked(mut s: zlo.State, id: zlo.mission.model.NodeId, ix: u64) {
         2 => zlo.mission.mark_read(mut s, it.1)
         3 => zlo.mission.settling.settle(mut s, it.1)
         4 => zlo.mission.toggle_keep(mut s, it.1)
-        _ => {}
+        _ => {
+            let other = zlo.computers.moving.menu(s, zlo.mission.live.place(s, it.0).0, it.0)
+            if ix >= FIRST_OTHER && ix - FIRST_OTHER < other.len() { zlo.on(mut s, other[ix - FIRST_OTHER].1.clone()) }
+        }
     }
 }

@@ -580,6 +580,17 @@ fn known(s: zlo.State, on: Option<zlo.client.mission.MapEnvironment>) -> str {
     if s.mission.live.at(e.environment_id) is .Some(_) { e.environment_id.clone() } else { "" }
 }
 
+/// The computer a thread is on, by key and name, also one this app does not have: the one in use
+/// has its own key here.
+pub fn place(s: zlo.State, thread_id: str) -> (str, str) {
+    let on: Option<zlo.client.mission.MapEnvironment> = if s.mission.store.task(thread_id) is .Some(t) { t.runs_on.clone() }
+        else if s.mission.store.project_of(thread_id) is .Some(p) { p.runs_on.clone() } else { .None }
+    if on is .Some(e) { return (e.environment_id.clone(), e.label.clone()) }
+    let key = s.mission.live.elsewhere.lookup(thread_id) ?? ""
+    // The empty key is the computer in use in this folder's own books.
+    if key.is_empty() || s.mission.live.at(key) is .None { (s.computers.focus.key.clone(), zlo.computers.focus.label(s)) } else { (key.clone(), label(s, key)) }
+}
+
 /// Threads read from `who`'s history: what is asked of them goes there.
 pub fn remember(mut s: zlo.State, who: str, threads: Vec<str>) {
     for t in threads { if who.is_empty() { let _ = s.mission.live.elsewhere.remove(t) } else { s.mission.live.elsewhere.insert(t.clone(), who.clone()) } }

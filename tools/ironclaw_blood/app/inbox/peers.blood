@@ -27,11 +27,11 @@ pub fn changed(mut s: zlo.State) {
     zlo.notices.peers_changed(mut s)
 }
 
-/// Shows `thread` of `computer` (empty for the one in use) in Mission Control, whose garden
-/// holds the threads of them all.
+/// Shows `thread` of `computer` (empty for the one in use) in Mission Control. One on another
+/// computer opens there: that one comes into use first.
 pub fn open(mut s: zlo.State, computer: str, thread: str) {
-    let _ = computer
-    zlo.mission.open_thread(mut s, thread, .None)
+    if computer.is_empty() || computer == s.computers.focus.key { zlo.mission.open_thread(mut s, thread, .None) }
+    else { zlo.computers.focus.go_to_thread(mut s, computer, thread) }
 }
 
 /// The connection to `computer`, unless it is the one in use.

@@ -36,7 +36,8 @@ pub enum Say {
 /// `answer` may hold secrets: the job is the only place it is.
 pub enum Job { List, Links, Answer { id: str, answer: zlo.client.peer.AgentRequestAnswer } }
 
-/// How often waiting requests are read while a conversation is open and the window in front.
+/// How often waiting requests are read while a conversation or the Computers page is open and the
+/// window in front.
 priv const POLL_MS: u64 = 4_000
 
 pub fn waiting(p: Part, thread: str) -> bool { p.requests.find_index({ r => r.thread_id == thread }) is .Some(_) }
@@ -57,7 +58,7 @@ pub fn on(mut s: zlo.State, move say: Say) {
         .Poll => {
             // Nobody watches a window in the back; coming to the front reads at once.
             s.chat.asks.polling = false
-            if !s.chat.talks.is_empty() && s.window.active { refresh(mut s) }
+            if (!s.chat.talks.is_empty() || s.page is .Computers) && s.window.active { refresh(mut s) }
         }
         .Secret { key, change } => {
             let at = s.chat.asks.secrets.index_of_str_opt(key) ?? s.chat.asks.secrets.put(key.clone(), zlo.kit.secret.Secret.new())

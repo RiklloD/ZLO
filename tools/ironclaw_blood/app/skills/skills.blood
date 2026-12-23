@@ -408,6 +408,7 @@ priv fn skill(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.settings.Rebo
                 else { zlo.kit.plain.glyph(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove skill", .Skills(.AskRemove { name: x.name.clone() }), 24.0, false, .Some(on), "Remove ${x.name}") }
             }
         }
+        if sure { zlo.computers.syncing.removed_line(s, mut v) }
         zlo.skills.listing.control(s, mut v, x.name, w - 26.0, on)
         if open is .Some(_) {
             v.col("open", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>

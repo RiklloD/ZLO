@@ -161,6 +161,8 @@ pub fn menu(s: zlo.State, computer: str, thread: str) -> Vec<(zlo.kit.Item, zlo.
     if live_copy(s, computer, thread) is .Some(c) {
         return [(zlo.kit.Item { label: "Open on ${c.label}", icon: zlo.kit.glyphs.MONITOR.clone() }, .Computers(.Moving(.Open { computer: computer.clone(), thread: thread.clone() })))]
     }
+    // One that is away cannot give its thread.
+    if zlo.computers.peers.client(s, computer) is .None { return [] }
     let why = blocker(row_of(s, computer, thread))
     if why.is_empty() && sending(s, computer, thread) { why = "Sending…" }
     let off = !why.is_empty()
@@ -173,5 +175,5 @@ pub fn menu(s: zlo.State, computer: str, thread: str) -> Vec<(zlo.kit.Item, zlo.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let .Some(f) = s.computers.moving.failed else { return }
     let words = if f.title.is_empty() { f.why.clone() } else { "“${f.title}”: ${f.why}" }
-    zlo.computers.notice.draw(s, mut v, "thread-move-failed", "Not sent to ${f.to_label}", words, .Some(("Try again", .Computers(.Moving(.Retry)), .Computers(.Moving(.Dismiss)))))
+    zlo.computers.notice.draw(s, mut v, "thread-move-failed", "Not sent to ${f.to_label}", words, .Some(("Try again", .Computers(.Moving(.Retry)))), zlo.kit.glyphs.MONITOR, .Some(.Computers(.Moving(.Dismiss))))
 }
