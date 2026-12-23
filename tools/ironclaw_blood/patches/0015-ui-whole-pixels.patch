@@ -1,0 +1,114 @@
+ui: what rests lies on whole device pixels
+
+Layout counts in points and keeps halves (a 14 point line is 17.5 tall); a hairline between two pixels is drawn as
+two grey ones. After each pass over the tree the runner's scale (`Tracks.px`) puts every edge of a resting box, and
+of its clip, on the nearest device pixel, at least one across, as browsers and the Rune app do. A node that a track
+moves, or that lies in one that moves, stays between pixels (`Style.adrift`), so motion is as smooth as before. A
+line of text keeps its exact place: the host finds its row of pixels from that, as Rune does.
+Shared Blood code: macOS has it too, where half points are whole pixels already.
+
+diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -933,6 +933,8 @@
+             continue
+         }
+         ui.engine.sync_field_clipboard_out(mut r.live[ix].session.scene, r.live[ix].sh.host_handle())
++        let px = slot_window_info(r, ix).scale
++        r.live[ix].session.scene.on_pixels(px)
+         let ht = r.live[ix].session.scene.slab.laid.begin_host(r.live[ix].sh)
+         ui.prepare_host_measure_window(mut r.live[ix].session.scene, ht)
+         let ctx = ui.step_begin(mut r.live[ix].session.scene, mut r.live[ix].sh)
+diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -326,6 +326,32 @@
+     bits
+ }
+ 
++/// The box with every edge on the nearest device pixel, at least one across: a hairline stays one, and boxes
++/// that share an edge still do.
++@budget(max_heap_allocs: 0)
++fn on_pixels(r: ui.Rect, px: f32) -> ui.Rect {
++    if !finite_rect(r) { return r }
++    let x = std.f32.floor(r.x * px + 0.5) / px
++    let y = std.f32.floor(r.y * px + 0.5) / px
++    ui.Rect {
++        x, y
++        w: if r.w > 0.0 { std.num.max<f32>(std.f32.floor((r.x + r.w) * px + 0.5) / px - x, 1.0 / px) } else { r.w }
++        h: if r.h > 0.0 { std.num.max<f32>(std.f32.floor((r.y + r.h) * px + 0.5) / px - y, 1.0 / px) } else { r.h }
++    }
++}
++
++/// Puts what rests on whole device pixels. After the pass over the tree, which counts from the exact places, so
++/// that nothing is rounded twice.
++@budget(max_heap_allocs: 0)
++priv fn seat(px: f32, n: u64, mut shown: ui.engine.Shown) {
++    for i in 0u64..n {
++        if shown.style[i].adrift { continue }
++        // A line of text finds its own row of pixels from the exact place.
++        if !(shown.kind[i] is .Text) { shown.presented[i] = on_pixels(shown.presented[i], px) }
++        if !is_no_clip(shown.clip[i]) && shown.clip[i].w > 0.0 && shown.clip[i].h > 0.0 { shown.clip[i] = on_pixels(shown.clip[i], px) }
++    }
++}
++
+ /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
+ /// Projection, accessibility and native encoding only borrow the sealed result.
+ /// What this frame shows at its present time `t_ns`. Reads `decl`, `laid`, `eph` and
+@@ -429,6 +455,10 @@
+         shown.clip.push(p_clip)
+         shown.clip_radii.push(p_clip_radii)
+         push_style_reserved(decl, i, mut shown.style)
++        if dx != 0.0 || dy != 0.0 || r.w != l.w || r.h != l.h || (p_node != ui.NO_NODE && shown.style[p_node.to_u64()].adrift) {
++            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
++            st[0u64].adrift = true
++        }
+         let op = shown.style[i].opacity
+         let cur_fade = shown.style[i].fade_exit
+         let snap_fade = shown.style[i].transition is .Snap
+@@ -497,6 +527,7 @@
+         }
+     }
+     shown.has_hover_effects = any_hover_fx
++    if motion.px > 0.0 { seat(motion.px, n, mut shown) }
+     motion.sweep_states(t_ns)
+     for s in decl.shares { shown.tags.push(s) }
+     ui.engine.hand_off(decl, motion, t_ns, mut shown)
+diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
+--- a/pkg/ui/slab/motion.blood
++++ b/pkg/ui/slab/motion.blood
+@@ -208,6 +208,8 @@
+     styling: bool = false
+     stretching: bool = false
+     scaling: bool = false
++    /// Device pixels in a point, where what rests is drawn on whole ones; 0 leaves it where layout put it.
++    px: f32 = 0.0
+     /// Seconds a node takes to show that it is hovered, pressed or focused, and to stop (`motion/state.blood`).
+     state_fade: f32 = 0.0
+     fades: Vec<ui.engine.StateFade> = []
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -426,6 +426,8 @@
+     fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     snap_children: bool = false
++    /// Set by the engine: a track moves this node, or one it is in, so it is drawn between pixels.
++    adrift: bool = false
+     /// How large the node and all that is in it is drawn while the pointer holds it down and is
+     /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
+     /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -282,6 +282,10 @@
+     w.motion.restrict(pref)
+ }
+ 
++/// Device pixels in a point: what rests is then drawn on whole ones.
++@budget(max_heap_allocs: 0)
++pub fn Scene.on_pixels<Msg>(mut w: ui.Scene<Msg>, px: f32) { w.motion.px = if std.f32.is_finite(px) && px > 0.0 { px } else { 0.0 } }
++
+ /// Sets how many seconds hover, press and keyboard focus take to show, from the next frame on;
+ /// 0 shows them at once.
+ @budget(max_heap_allocs: 0)

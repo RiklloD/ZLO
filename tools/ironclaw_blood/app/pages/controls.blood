@@ -24,14 +24,13 @@ pub struct Press {
     pub small: bool = false
     pub icon: str = ""
     pub disabled: bool = false
+    /// Cannot be pressed now, and looks as if it could: a computer that is asleep.
+    pub still: bool = false
     pub loading: bool = false
     pub tip: str = ""
     /// What it lies on: a card of rows (`block_fill`) unless said otherwise.
     pub on: Option<ui.Color> = .None
 }
-
-/// The hairline around a raised control on `on`.
-fn ring(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text, 0.055) }
 
 pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move msg: zlo.Msg) {
     let p = l.p
@@ -39,12 +38,13 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     let full = match b.look { .Primary => p.bg, .Danger => p.danger, .Quiet => p.muted, _ => p.text }
     let radius: f32 = if b.small { 8.0 } else { 6.0 }
     let base = ui.Style { radius, corners: .Squircle, border_w: 1.0 }
-    let whole = if b.loading { ui.Style { bg: .Some(p.layer(2)), border: .Some(p.layer(2)), ..base } } else {
+    let whole = if b.loading { ui.Style { bg: .Some(p.layer(2)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.tint(on, p.text, 0.08)), ..base } } else {
         match b.look {
             .Primary => ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), border_w: 0.0, ..base }
             .Secondary | .Danger => {
                 let rest = p.layer(1)
-                ui.Style { bg: .Some(rest), hover_bg: .Some(p.hover.on(rest)), pressed_bg: .Some(p.active.on(rest)), border: .Some(ring(p, on)), ..base }
+                ui.Style { bg: .Some(rest), hover_bg: .Some(p.hover.on(rest)), pressed_bg: .Some(p.active.on(rest)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, on)), border_out: true
+                    shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if p.light { 0.12 } else { 0.30 }, ..base }
             }
             .Outline => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), border: .Some(zlo.kit.tint(on, p.text, 0.08)), ..base }
             .Ghost | .Quiet => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), border_w: 0.0, ..base }
@@ -55,8 +55,9 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     let words = if b.look is .Quiet { t } else { t.medium() }
     let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
     let id = v.scope_id().child(key).child("hit")
-    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: if b.disabled || b.loading { 1.0 } else { l.press() } }), w: .Hug, h: .Fixed { pt: h } }) { mut v =>
-        if b.disabled || b.loading {
+    let inert = b.disabled || b.still || b.loading
+    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: if inert { 1.0 } else { l.press() } }), w: .Hug, h: .Fixed { pt: h } }) { mut v =>
+        if inert {
             let _ = move msg
             let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })
             v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
@@ -113,7 +114,7 @@ pub fn toggle(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, on
 priv fn segment_type(l: zlo.kit.Look) -> zlo.kit.Type { l.xs().sized(13.0) }
 
 /// How wide `segments` of `labels` is.
-pub fn segments_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -> f32 { segment_width(mut v, l, labels) * labels.len().to_f32() + 2.0 }
+pub fn segments_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -> f32 { segment_width(mut v, l, labels) * labels.len().to_f32() }
 
 priv fn segment_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -> f32 {
     let widest: f32 = 0.0
@@ -129,32 +130,32 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     let on = under ?? block_fill(p)
     let n = labels.len()
     let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
-    let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
-    let w = each * n.to_f32() + 2.0
+    let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, room / n.to_f32()) } else { want }
+    let w = each * n.to_f32()
     // Counted in segments: when their width changes, the frame stays on the one that is picked.
     let at = each * v.spring(key, picked.to_f32(), l.tab_slide())
-    let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
-    let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
+    let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, on)), border_out: true, radius: 6.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
+    let h = std.num.max<f32>(28.0, l.line_h(segment_type(l)) + 8.0)
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         if picked < n {
             v.row("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 zlo.kit.gap_w(mut v, "lead", at)
-                let knob = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(zlo.kit.tint(p.layer(1), p.text, 0.147)), radius: 8.0, corners: .Squircle })
-                v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: each + 2.0 }, h: .Fill })
+                let knob = v.style(ui.Style { bg: .Some(p.bg), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.strong_ring(p, p.layer(1))), border_out: true, radius: 6.0, corners: .Squircle })
+                v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: each }, h: .Fill })
             }
             v.decorative()
         }
-        v.row("segs", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+        v.row("segs", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             for i in 0..n {
                 let it = i == picked
                 let s = v.style(ui.Style {
                     font: ui.Font.aligned(l.rem(13.0), zlo.kit.SANS, .Center), color: .Some(if it { p.text } else { p.muted }), hover_color: .Some(p.text)
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 7.0, pad: ui.Insets.zero()
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.zero()
                 })
                 if disabled {
                     v.text_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: l.line_h(segment_type(l)) }, s)
                 } else {
-                    v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: h - 2.0 }, s, pick(i))
+                    v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: h }, s, pick(i))
                     v.describe(if it { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                 }
             }

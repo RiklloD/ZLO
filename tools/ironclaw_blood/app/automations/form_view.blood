@@ -82,7 +82,7 @@ fn who(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
     let all: Vec<zlo.pages.Press> = []
     for p in f.profiles { all.push(zlo.pages.press.choice(if p.settings.display_name.trim().is_empty() { p.profile_id } else { p.settings.display_name }, p.profile_id == f.profile, plate(l))) }
     zlo.pages.press.line(mut v, l, "profiles", all, room, 4.0, { i => tell(.Profile { id: f.profiles[i].profile_id.clone() }) })
-    if f.catalog.providers.is_empty() { return }
+    if f.catalog.providers.is_empty() { v.spacer("no-models", .Fill, .Fixed { pt: 0.0 }); return }
     let at = at(f)
     let pop = zlo.pop.Pop { what: .Automations(.Model), w: zlo.model_menu.WIDTH, raised: true, h: zlo.model_menu.height(l, f.catalog.providers, f.catalog.picker, at) }
     zlo.choices.trigger(s, mut v, "model", model_words(f), 280.0, move pop, plate(l), { move pop => .Pop(.Toggle { pop: move pop }) })

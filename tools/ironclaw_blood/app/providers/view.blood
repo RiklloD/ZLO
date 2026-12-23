@@ -348,7 +348,7 @@ priv fn choices(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, 
 priv fn tabs(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
     let l = s.l
     let labels = ["Accounts & API keys", "CLI agents"]
-    let (w, full) = (zlo.pages.column(main), 2.0 * (std.text.char_count(labels[0]).to_f32() * 7.4 + 28.0) * l.scale + 2.0)
+    let (w, full) = (zlo.pages.column(main), 2.0 * (std.text.char_count(labels[0]).to_f32() * 7.4 + 28.0) * l.scale)
     let stacked = full + 16.0 + SEARCH_W > w
     let b = ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: if stacked { .Start } else { .Center } }
     let g = if stacked { v.open_col("find", b) } else { v.open_row("find", b) }

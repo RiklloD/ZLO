@@ -201,7 +201,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         }
     }
     v.row("foot", ui.Box { h: .Hug, pad: ui.Insets { left: 11.0, top: 9.0, bottom: 7.0 } }) { mut v =>
-        zlo.kit.button(mut v, s.l, "back", zlo.kit.Button { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), variant: .Ghost, size: .XSmall, on: .Some(p.surface) }, .Frame(.Back))
+        zlo.pages.button(mut v, s.l, "back", zlo.pages.Press { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), look: .Ghost, small: true, on: .Some(p.surface) }, .Frame(.Back))
     }
 }
 

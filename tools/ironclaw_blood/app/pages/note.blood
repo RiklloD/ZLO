@@ -18,10 +18,12 @@ pub struct Note {
 /// The box; give the keyboard to `key`/`text`.
 pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, e: zlo.kit.Editor, n: Note, send: |move zlo.kit.EditorSay| -> zlo.Msg) {
     let p = l.p
-    let rim = if e.focused { p.focus() } else { zlo.kit.tint(n.on ?? zlo.pages.block_fill(p), p.text, 0.055) }
-    let st = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(rim), radius: 6.0, corners: .Squircle })
+    let base = ui.Style { bg: .Some(p.bg), radius: 6.0, corners: .Squircle }
+    // At rest the line lies outside the box, as every field's does; with the keyboard in it, inside.
+    let st = v.style(if e.focused { ui.Style { border_w: 1.0, border: .Some(p.focus()), ..base } }
+        else { ui.Style { border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, n.on ?? zlo.pages.block_fill(p))), border_out: true, ..base } })
     v.col(key, ui.Box { style: st, w: .Fixed { pt: n.w }, h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
-        let look = zlo.kit.EditorLook { label: n.label.clone(), width: n.w - 18.0, min_lines: n.min, max_lines: n.max, pt: 13.0, line_h: if n.mono { 17.5 } else { 17.0 }, mono: n.mono, on: .Some(p.bg), placeholder: n.hint.clone(), ghost: .Some(p.faint) }
+        let look = zlo.kit.EditorLook { label: n.label.clone(), width: n.w - 16.0, min_lines: n.min, max_lines: n.max, pt: 13.0, line_h: 17.5, mono: n.mono, on: .Some(p.bg), placeholder: n.hint.clone(), ghost: .Some(p.faint) }
         zlo.kit.editor(mut v, l, "text", e, look, false, send)
         v.describe(0, n.label)
     }

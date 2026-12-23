@@ -1,0 +1,78 @@
+ui: Linux sets a line of text as browsers and Parley do
+
+The baseline of a line stands on ascent and descent counted in whole pixels, with the room over them rounded
+down; and a paragraph's lines stand as far apart as the font's design says, not as FreeType's rounded metrics
+do. Without this every other line of text is a pixel lower than in the Rune app, and a page of 14 point
+paragraphs grows by half a pixel a line. The family's own ascent and descent come from OS/2's fields for
+Windows, where `assets/make_faces.py` keeps them; a font without them uses its ascent and descent.
+
+macOS needs the same two rules in the Metal host, in device pixels.
+
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -54,6 +54,8 @@
+     float      descent_px;
+     float      line_px;
+     float      cap_px;
++    // What the family came with, where a face keeps it beside the leading it was given: whole pixels.
++    float      own_up, own_down;
+     uint64_t   last_use;
+     bool       used;
+ } SizedFont;
+@@ -347,11 +349,20 @@
+     f->key = key;
+     f->ft = face;
+     f->hb = hb;
+-    f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
+-    f->descent_px = -(float)face->size->metrics.descender / 64.0f;
+-    f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
++    // From the design, not `size->metrics`, which FreeType rounds to whole pixels: a paragraph's lines then stand
++    // as far apart as the font says, and every column of them is as tall as it is elsewhere.
++    f->ascent_px = (float)FT_MulFix(face->ascender, face->size->metrics.y_scale) / 64.0f;
++    f->descent_px = -(float)FT_MulFix(face->descender, face->size->metrics.y_scale) / 64.0f;
++    f->line_px = fmaxf((float)FT_MulFix(face->height, face->size->metrics.y_scale) / 64.0f, f->ascent_px + f->descent_px);
++    f->own_up = roundf(f->ascent_px);
++    f->own_down = roundf(f->descent_px);
+     float cap_px = 0.0f;
+     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
++    // `assets/make_faces.py` keeps the family's own ascent and descent here.
++    if (os2 && os2->version != 0xFFFFu && os2->usWinAscent > 0u) {
++        f->own_up = roundf((float)FT_MulFix(os2->usWinAscent, face->size->metrics.y_scale) / 64.0f);
++        f->own_down = roundf((float)FT_MulFix(os2->usWinDescent, face->size->metrics.y_scale) / 64.0f);
++    }
+     if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
+         cap_px = (float)FT_MulFix(os2->sCapHeight, face->size->metrics.y_scale) / 64.0f;
+     }
+@@ -581,6 +592,13 @@
+     }
+ }
+ 
++// How far the baseline stands under the top of a line `h` pixels tall: ascent and descent count in whole
++// pixels and the room over them is rounded down, as browsers and Parley set a line. A line then stands where
++// its neighbour in another size does, whatever the fractions of its font are.
++static float line_base(float h, const SizedFont *f) {
++    return f->own_up + floorf((h - f->own_up - f->own_down) * 0.5f);
++}
++
+ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+@@ -604,7 +622,7 @@
+     else if (al == 2 && tw < box_w) ox += box_w - tw;
+     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
+         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
+-        : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
++        : (tr->rect[1] * sc + line_base(tr->rect[3] * sc, f));
+     emit_range(t, em, f, fb, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+@@ -619,7 +637,7 @@
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float bottom = (tr->rect[1] + tr->rect[3]) * sc;
+     float pitch = f->line_px;
+-    float base = tr->rect[1] * sc + pitch - f->descent_px;
++    float base = tr->rect[1] * sc + line_base(pitch, f);
+     uint32_t lines = 0;
+     uint32_t p0 = 0;
+     while (p0 <= len) {

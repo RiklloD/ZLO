@@ -136,6 +136,11 @@ Fill it; you rarely need to touch a shared file. An area has:
 - **Colour.** Never draw a translucent colour over a surface: compose it (`Wash.on(surface)`,
   `tint(surface, ink, alpha)`), and tell a control what it lies on (`Button.on`). Blood blends in linear
   light, where the design's alphas come out wrong.
+- **Hairlines and halves.** Type keeps its half points (a 14 point line is 17.5 tall); what rests is put on whole device
+  pixels when it is drawn (`patches/0015`), so never round a height yourself. A raised control's line is half a point wide
+  and *outside* its box: `border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, on)), border_out: true` (`patches/0014`).
+  A line of text finds its row of pixels as the Rune app's does (`patches/0013`), from the family's own ascent and
+  descent, which `assets/make_faces.py` keeps in the faces.
 - **Pictures.** `zlo.images.want` while handling a message, `zlo.images.get` while drawing.
 - **Icons** are named after `assets/icons/*.svg` in capitals (`trash-2.svg` is `zlo.kit.glyphs.TRASH_2`);
   add an SVG and run `assets/make_icons.py` for a new one.

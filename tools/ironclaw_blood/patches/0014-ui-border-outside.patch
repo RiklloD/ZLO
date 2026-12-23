@@ -1,0 +1,53 @@
+ui: a border around the box
+
+`Style.border_out` draws the border around the box instead of along the inside of its edge, as a CSS `box-shadow`
+with only a spread does: the raised buttons of the Rune app's kit are 24 points tall with their hairline outside.
+`pressed_border_w` is the width it has while pressed or focused, inside the edge again: a field's focus. Drawn by the shared encoder, so every host has it.
+
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -907,7 +907,10 @@
+ @inline
+ @budget(max_heap_allocs: 0)
+ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_btn: bool,
+-    keep_clear: bool, at: ui.Rect, clip: ui.Rect, clip_r: [f32; 4], alpha: f32, mut bands: DrawBands, mut fb: FrameBuffers, state: u8 = 0u8) -> bool {
++    keep_clear: bool, inner: ui.Rect, clip: ui.Rect, clip_r: [f32; 4], alpha: f32, mut bands: DrawBands, mut fb: FrameBuffers, state: u8 = 0u8) -> bool {
++    let held = (state & (ui.engine.PRESS | ui.engine.FOCUS)) != 0u8 && shown.style[i].pressed_border_w is .Some(_)
++    let out: f32 = if !held && shown.style[i].border_out && inner.w > 0.0 && inner.h > 0.0 { ui.nonneg_f32(shown.style[i].border_w) } else { 0.0 }
++    let at = if out > 0.0 { inner.inset(-out) } else { inner }
+     // Zero-area or NaN bounds paint nothing (prevents 1 px squircle AA hairlines and bogus band/glass bits).
+     if !(at.w > 0.0 && at.h > 0.0) { return false }
+     let focus = shown.focus_anchor.to_u64() == i
+@@ -917,7 +920,7 @@
+     let frost: f32 = if overlay || std.os.target() is .Linux { shown.style[i].frost * alpha } else { 0.0 }
+     let is_glass = !(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_))
+     let vibrancy = shown.style[i].vibrancy
+-    let border_w = ui.nonneg_f32(shown.style[i].border_w)
++    let border_w = ui.nonneg_f32(if held { shown.style[i].pressed_border_w ?? shown.style[i].border_w } else { shown.style[i].border_w })
+     let shadow_alpha = shown.style[i].shadow_alpha
+     let draw_focus = focus
+     let has_body = true
+@@ -930,6 +933,7 @@
+         }
+     }
+     let (eff_radii, eff_squircle) = resolve_corners(shown.style[i], at)
++    if out > 0.0 { for k in 0u64..4u64 { eff_radii[k] += out } }
+     let eff_radius: f32 = eff_radii[0u64]
+     let asym = shown.style[i].radii is .Some(_)
+     let reach = if draw_focus { at.inset(-FOCUS_OUTSET) } else { at }
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -354,6 +354,11 @@
+     /// `vibrancy`, opacity fades, or `Spacer`-backed `View.canvas` nodes) so clipping and scroll
+     /// bounds never jump with paint state.
+     border_w: f32 = 0.0
++    /// The border lies around the box instead of along the inside of its edge, as a CSS `box-shadow` with
++    /// only a spread does. Drawing only: layout and hit testing keep the box.
++    border_out: bool = false
++    /// How wide the border is while pressed or keyboard-focused, then along the inside of the edge again.
++    pressed_border_w: Option<f32> = Option.None
+     /// Optional direct fill color (e.g. translucent Liquid Glass tint); `.None` leaves containers clear and uses `ui.Theme` steps on buttons.
+     bg: Option<ui.Color> = Option.None
+     /// Optional explicit fill color used on the Paint-only path while hovered (and while pressed/focused when `pressed_bg` is `.None`).

@@ -107,7 +107,7 @@ fn switch_row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, wo
     inset(mut v, key, 0.0) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 17.0, ..l.sm().medium() })
+                zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
                 zlo.kit.para(mut v, l, "d", words, l.xs())
             }
             zlo.pages.toggle(mut v, l, "on", title, is_on, move msg, off, .Some(on(l)))

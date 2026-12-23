@@ -377,7 +377,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let m = s.memory
     zlo.pages.page(mut v, "memory", w) { mut v =>
         zlo.pages.header(mut v, l, "Memory", "", { mut v => zlo.pages.refresh(mut v, l, false, .Memory(.Refresh)) })
-        v.col("tabs", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+        v.col("tabs", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
             let labels = [zlo.client.os_words.mac_or("Local (on this Mac)", "Local (on this computer)"), "Supermemory (remote)"]
             zlo.pages.tabs(mut v, l, "bar", w, labels, if m.far { 1 } else { 0 }, { i => .Memory(.Tab { far: i == 1 }) })
         }

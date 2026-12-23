@@ -4,8 +4,9 @@ namespace zlo.scenes.skills
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
     if name != "skills" && name != "skills-editor" { return false }
+    // Studio shares this computer's settings: a removal reaches it.
+    zlo.scenes.computers.set(mut s, "computers-sync")
     s.page = .Skills
-    s.general.computer = "fedora"
     fill(mut s)
     if name == "skills-editor" {
         s.skills.notice = ""

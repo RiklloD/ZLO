@@ -65,7 +65,7 @@ pub fn button<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, b: Push, move msg
         match b.kind { .Primary => p.bg, .Quiet => p.muted, .Danger => p.danger, _ => p.text }
     }
     let whole: ui.Style = if b.loading {
-        ui.Style { bg: .Some(p.layer(2)), border_w: 1.0, border: .Some(zlo.kit.tint(on, p.text, 0.04)), radius, corners: .Squircle }
+        ui.Style { bg: .Some(p.layer(2)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.tint(on, p.text, 0.08)), radius, corners: .Squircle }
     } else {
         match b.kind {
             .Primary => {
@@ -79,7 +79,7 @@ pub fn button<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, b: Push, move msg
                 let fill = p.layer(1)
                 ui.Style {
                     bg: .Some(fill), hover_bg: .Some(over(p, fill)), pressed_bg: .Some(down(p, fill))
-                    border_w: 1.0, border: .Some(zlo.kit.tint(on, p.text, 0.055)), radius, corners: .Squircle
+                    border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, on)), border_out: true, radius, corners: .Squircle
                     shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if p.light { 0.12 } else { 0.30 }
                 }
             }
@@ -252,12 +252,12 @@ pub fn segments<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, labels: [str], 
     let each = if w > 0.0 { w / n } else { std.f32.ceil(widest) + 24.0 }
     let h = std.num.max<f32>(28.0, l.line_h(t) + 10.0)
     let at = v.spring(key, (picked ?? 0).to_f32() * each, l.tab_slide())
-    let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(zlo.kit.tint(p.layer(1), p.text, 0.03)), radius: 6.0, corners: .Squircle })
+    let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.ring(p, p.bg)), border_out: true, radius: 6.0, corners: .Squircle })
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: each * n }, h: .Fixed { pt: h } }) { mut v =>
         if picked is .Some(_) {
             v.row("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 zlo.kit.gap_w(mut v, "lead", at)
-                v.rect("knob", ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(zlo.kit.tint(p.bg, p.text, 0.16)), radius: 6.0, corners: .Squircle }), w: .Fixed { pt: each }, h: .Fill })
+                v.rect("knob", ui.Box { style: v.style(ui.Style { bg: .Some(p.bg), border_w: zlo.kit.RING_W, border: .Some(zlo.kit.strong_ring(p, p.layer(1))), border_out: true, radius: 6.0, corners: .Squircle }), w: .Fixed { pt: each }, h: .Fill })
             }
             v.decorative()
         }
@@ -325,11 +325,13 @@ pub struct Input {
 }
 
 fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left: f32, top: f32) -> ui.Style {
-    let rim = if f.invalid { p.danger } else { zlo.kit.tint(f.on ?? p.bg, p.text, 0.055) }
+    let rim = if f.invalid { p.danger } else { zlo.kit.ring(p, f.on ?? p.bg) }
     let near = if f.invalid { p.danger } else { p.focus() }
     ui.Style {
-        bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0, border: .Some(rim), pressed_border: .Some(near)
-        radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: 9.0, bottom: top }
+        bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), pressed_border: .Some(near), pressed_border_w: .Some(1.0)
+        border_w: if f.invalid { 1.0 } else { zlo.kit.RING_W }, border: .Some(rim), border_out: !f.invalid
+        shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if f.invalid { 0.0 } else if p.light { 0.12 } else { 0.30 }
+        radius: 6.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: 9.0, bottom: top }
     }
 }
 
@@ -347,11 +349,10 @@ pub fn Input.hinted<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, empty: bool
     v.decorative()
 }
 
-/// How tall a field is at the person's text size, with its rim.
-pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(30.0, l.line_h(l.sm().sized(13.0)) + 13.0) }
+/// How tall a field is at the person's text size; its rim lies outside.
+pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(28.0, l.line_h(l.sm().sized(13.0)) + 11.0) }
 
-/// How tall `f` is, with its rim, which lies outside of the room it takes, as in the Rune app.
-pub fn Input.height(f: Input, l: zlo.kit.Look) -> f32 { std.num.max<f32>(input_height(l), f.h + 2.0) }
+pub fn Input.height(f: Input, l: zlo.kit.Look) -> f32 { std.num.max<f32>(input_height(l), f.h) }
 
 /// A field over a text in the app's state; Enter in it sends `enter`, Escape `escape`.
 pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M, move escape: Option<M> = .None) {
@@ -361,7 +362,7 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     let top = std.num.max<f32>((h - l.line_h(l.sm().sized(13.0))) * 0.5 - 1.0, 0.0)
     let left: f32 = if f.icon.is_empty() { 9.0 } else { 31.0 }
     let st = v.style(f.style(p, f.ink(p, value.is_empty()), font, left, top))
-    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h - 2.0 } }) { mut v =>
+    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
         v.field("in", f.label(), value, ui.FieldSpec { h: .Fixed { pt: h }, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
         if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }

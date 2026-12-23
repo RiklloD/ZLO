@@ -109,10 +109,10 @@ pub fn Look.font(l: Look, t: Type) -> ui.Font {
     ui.Font.aligned(if t.scales { l.rem(t.pt) } else { t.pt }, t.face, t.align)
 }
 
-/// The height of one line of `t`, on whole points so neighbours share a baseline.
+/// The height of one line of `t`. It may end in a half point; the baseline is put on a whole pixel when it is drawn.
 pub fn Look.line_h(l: Look, t: Type) -> f32 {
     if t.line > 0.0 { return if t.scales { l.rem(t.line) } else { t.line } }
-    std.f32.ceil((if t.scales { l.rem(t.pt) } else { t.pt }) * LINE)
+    (if t.scales { l.rem(t.pt) } else { t.pt }) * LINE
 }
 
 fn Look.type_style<M>(l: Look, mut v: ui.View<M>, t: Type) -> ui.StyleId {

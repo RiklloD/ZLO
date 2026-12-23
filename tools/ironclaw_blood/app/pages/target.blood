@@ -3,8 +3,10 @@
 /// which, with its operating system, and where there are several, switches between them.
 namespace zlo.target
 
-/// How much of the page's top the line takes.
-pub const H: f32 = 32.0
+/// How much of the page's top the line takes: the switch between computers is taller than the words.
+pub fn height(s: zlo.State) -> f32 { 12.0 + line_h(targets(s).len()) }
+
+priv fn line_h(computers: u64) -> f32 { if computers > 1 { 24.0 } else { 20.0 } }
 
 /// Pages whose settings live on the engine this app is connected to.
 pub fn machine_scoped(page: zlo.Page) -> bool {
@@ -50,7 +52,7 @@ pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let l = s.l
     let all = targets(s)
     v.row("target", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + 12.0 } }) { mut v =>
-        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: line_h(all.len()) }, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.line(mut v, l, "t", heading(s), l.xs().semibold().tint(l.p.text))
             for t in all { if t.used && !t.os.is_empty() { zlo.pages.tag(mut v, l, "os", t.os, .Quiet) } }
             // Switching is a press here, not a side effect of opening a thread there.
@@ -60,7 +62,7 @@ pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
                     for t in all {
                         zlo.pages.button(mut v, l, "target-${t.key}", zlo.pages.Press {
                             label: if t.os.is_empty() { t.label.clone() } else { "${t.label} · ${t.os}" }
-                            look: if t.used { .Secondary } else { .Quiet }, disabled: !t.used && !t.ready, on: .Some(l.p.bg)
+                            look: if t.used { .Secondary } else { .Quiet }, still: t.used || !t.ready, on: .Some(l.p.bg)
                         }, .Computers(.Focus(.To { key: t.key.clone() })))
                     }
                 }

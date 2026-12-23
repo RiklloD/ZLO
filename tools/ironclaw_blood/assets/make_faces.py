@@ -33,6 +33,9 @@ def save(font, path):
 # The middle of a line above its baseline, in ems: half of ascent less descent as each family
 # came. Kept here because `lines` writes over both.
 MIDDLE = {"HostGrotesk": 0.35, "JetBrainsMono": 0.36}
+# Those ascents and descents, in ems. They stay in the fields only Windows reads: the Linux host rounds with
+# them, as Rune does, to find a line's baseline (`line_base` in `text_linux.c`).
+OWN = {"HostGrotesk": (1.015, 0.315), "JetBrainsMono": (1.02, 0.3)}
 
 
 def lines(font, family, ratio):
@@ -44,6 +47,7 @@ def lines(font, family, ratio):
     hhea.ascent = os2.sTypoAscender = round(base + body / 2)
     hhea.descent = os2.sTypoDescender = round(base - body / 2)
     hhea.lineGap = os2.sTypoLineGap = round(ratio * em) - (hhea.ascent - hhea.descent)
+    os2.usWinAscent, os2.usWinDescent = (round(x * em) for x in OWN[family])
 
 
 def oblique():

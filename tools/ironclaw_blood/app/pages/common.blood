@@ -142,7 +142,7 @@ pub fn setting_in(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, stacked: bool, title
     let b = ui.Box { h: .Hug, min_h: 60.0, gap: if stacked { 8.0 } else { 16.0 }, align: if stacked { .Start } else { .Center }, justify: if stacked { .Center } else { .Start }, pad: ui.Insets.xy(16.0, 12.0) }
     let g = if stacked { v.open_col("setting-$title", b) } else { v.open_row("setting-$title", b) }
     v.col("words", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
-        zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 17.0, ..l.sm().medium() })
+        zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
         if !words.is_empty() { zlo.kit.para(mut v, l, "d", words, l.xs().loose()) }
     }
     v.row("control", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
