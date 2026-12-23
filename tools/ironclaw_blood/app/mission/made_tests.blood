@@ -18,6 +18,61 @@ test "names keep only their last plain component" {
     assert file_name("report.pdf") == "report.pdf"
 }
 
+/// The sheet of a result with a chart and two files, in a garden whose engine is on this computer.
+fn finished() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.pane.set(mut s, "mission-sheet-picture")
+    s.link.computer = zlo.client.environments.THIS_MAC.clone()
+    // What is asked of a worker is noted.
+    s.fixture = false
+    s
+}
+
+/// A press on a link in the sheet's answer.
+fn press(mut s: zlo.State, href: str) {
+    let thread = zlo.mission.sheet.thread(s) ?? ""
+    let .Some(i) = zlo.chat.find(s, thread) else { assert false; return }
+    s.jobs.clear()
+    s.acts.clear()
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[i].no, say: .Doc(.Link { href: href.clone() }) }))
+}
+
+/// What a worker was asked to bring from the thread's engine.
+fn fetched(s: zlo.State) -> str { for t in s.jobs { if t.job is .Mission(.Made(.Fetch { file, .. })) { return file.path.clone() } }; "" }
+/// What it was asked to read off this disk.
+fn read(s: zlo.State) -> str { for t in s.jobs { if t.job is .Mission(.Reader(.Read { path, .. })) { return path.clone() } }; "" }
+
+test "a file link in an answer opens where the person is" {
+    provide { std.sys.Random.Fixed } {
+        // What the result hands over, by its name: a picture at its full size.
+        let s = finished()
+        press(mut s, "/workspace/out/Readings%20by%20month.png")
+        assert s.mission.pictures.open is .Some(x) && x.files[x.at].path == zlo.scenes.data.file("Readings by month.png").path
+        // Any other: a page to read, from the agent's own workspace, or off this disk.
+        let s = finished()
+        press(mut s, "/workspace/Field%20notes.md")
+        assert zlo.mission.reader.shown(s) && fetched(s) == "/workspace/Field notes.md"
+        let s = finished()
+        press(mut s, "/home/sam/notes.txt")
+        assert zlo.mission.reader.shown(s) && read(s) == "/home/sam/notes.txt"
+        // What ZLO does not show goes to its own app, and a page to the browser.
+        press(mut s, "/home/sam/talk.pptx")
+        assert s.mission.toast is .Some(t) && t.text == "Opening talk.pptx"
+        press(mut s, "https://zlo.dev/a")
+        assert s.acts.len() == 1 && s.acts[0] is .OpenUrl { url } && url == "https://zlo.dev/a"
+    }
+}
+
+test "a file nova links opens over the garden" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-talk")
+        s.fixture = false
+        zlo.on(mut s, .Mission(.Talk(.Doc { key: "m1", say: .Link { href: "/workspace/plan.md" } })))
+        assert zlo.mission.reader.shown(s) && fetched(s) == "/workspace/plan.md"
+    }
+}
+
 test "hostile ids stay inside the download root" {
     for ids in [["/etc", "passwd"], ["../../..", "x"], ["..", ".."], ["a/../../b", "/"]] {
         assert (std.path.parent(dir_for("/tmp/zlo", "made", ids)) ?? "") == "/tmp/zlo"

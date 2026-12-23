@@ -447,8 +447,10 @@ pub fn Talk.accepts(mut c: Talk, asked: u64, floor: str) -> bool {
     true
 }
 
-/// Opens what a link in a reply points at: a page in the browser, a file with its own program.
+/// Opens what a link in a reply points at: a page in the browser, a file in the garden's pane, or with its
+/// own program.
 priv fn follow_link(mut s: zlo.State, i: u64, href: str) {
+    if s.page is .Mission && s.chat.stage.is_empty() { let thread = s.chat.talks[i].thread_id.clone(); if zlo.mission.made.follow(mut s, thread, href) { return } }
     match zlo.chat.links.target(href, s.chat.known.home) {
         .Web { url } | .Other { url } => if !url.starts_with("#") { s.acts.push(.OpenUrl { url }) }
         // A path from another computer's engine is on that computer, not here.

@@ -124,8 +124,10 @@ priv fn glyph(name: str) -> str {
 /// Whether ZLO shows `file` itself.
 pub fn shown_here(file: zlo.client.mission.MadeFile) -> bool { zlo.mission.reader.takes(file) || zlo.mission.pictures.shows(file.name) }
 
-/// Where `file`, which `thread` made, lies on this computer; none when it is on another one.
+/// Where `file`, which `thread` made, lies on this computer; none when it is on another one, or named as
+/// its agent has it in a workspace of its own: then the engine hands it over.
 pub fn at(s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) -> Option<str> {
+    if file.path.starts_with("/workspace/") || file.path.starts_with("/project/") { return .None }
     if !zlo.mission.live.runs_on(s, thread).is_empty() || !zlo.mission.thread.engine_is_here(s) { .None } else { .Some(file.path.clone()) }
 }
 
@@ -217,6 +219,20 @@ pub fn open(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
     else if zlo.mission.pictures.shows(file.name) { zlo.mission.pictures.look(mut s, thread, file) }
     else if zlo.mission.reader.takes(file) && s.page == .Mission { zlo.mission.reader.open(mut s, thread, file) }
     else { open_in_app(mut s, thread, file) }
+}
+
+/// A link in an answer of `thread` was pressed. A file opens where the person is: the one the open sheet's
+/// result hands over by that name, else the one at the path the answer says. False when it is no file's.
+pub fn follow(mut s: zlo.State, thread: str, href: str) -> bool {
+    let home = if zlo.mission.live.runs_on(s, thread).is_empty() { s.chat.known.home.clone() } else { "" }
+    let path = match zlo.chat.links.target(href, home) { .Local { path } | .Agent { path } => path, .Web { .. } | .Other { .. } => return false }
+    let name = zlo.chat.links.last_part(path)
+    if name.is_empty() { return false }
+    if s.mission.sheet.open is .Some(x) && (zlo.mission.sheet.handed(s, x) is .Some(by)) {
+        for f in by.files { if f.name == name { open(mut s, by.thread, f.clone()); return true } }
+    }
+    open(mut s, thread, zlo.client.mission.MadeFile { name, path })
+    true
 }
 
 /// Opens `file` in the app the person has for it.

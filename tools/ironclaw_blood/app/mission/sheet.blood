@@ -91,7 +91,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Keep { project } => zlo.mission.toggle_keep(mut s, project)
         .BringBack { thread, keep } => if keep { zlo.mission.ledger.keep(mut s, thread) } else { zlo.mission.ledger.reopen(mut s, thread) }
         .Doc(say) => match move say {
-            .Link { href } => s.acts.push(.OpenUrl { url: href })
+            .Link { href } => { let id = thread(s) ?? ""; if !zlo.mission.made.follow(mut s, id, href) { s.acts.push(.OpenUrl { url: href }) } }
             .Copy { text } => s.acts.push(.Copy { text })
             .Over { .. } => {}
         }
@@ -615,7 +615,7 @@ priv fn hand(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, word: s
 struct Hand { key: str, name: str, word: str, sign: zlo.mission.sky.Sign, send: Option<zlo.Msg> = .None }
 
 /// Who is on it: a project's tasks, each the way to its own sheet, or a task's subagents.
-priv fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
+fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
     let out: Vec<Hand> = []
     if s.mission.store.project(x.thread) is .Some(p) {
         for t in p.tasks {
@@ -623,18 +623,17 @@ priv fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
         }
         if !out.is_empty() { return ("Tasks", out) }
     }
-    if zlo.mission.thread.rows(s, x.thread) is .Some(rows) {
-        for i in 0..rows.len() {
-            if rows[i] is .Subagent { key, task, .. } {
-                let (word, sign): (str, zlo.mission.sky.Sign) = match task.status.known() ?? .Cancelled {
-                    .Starting | .Running => ("Working", .Working)
-                    .Waiting | .WaitingChildren => ("Waiting", .Working)
-                    .Completed => ("Done", .Still)
-                    .Failed | .Interrupted => ("Stopped", .Broken)
-                    .Cancelled => ("Cancelled", .Still)
-                }
-                out.push(Hand { key: key.clone(), name: task.title.clone(), word, sign })
+    // All of them, also those of turns the conversation shows no more.
+    if zlo.chat.find(s, x.thread) is .Some(i) {
+        for task in s.chat.talks[i].work.tasks {
+            let (word, sign): (str, zlo.mission.sky.Sign) = match task.status.known() ?? .Cancelled {
+                .Starting | .Running => ("Working", .Working)
+                .Waiting | .WaitingChildren => ("Waiting", .Working)
+                .Completed => ("Done", .Still)
+                .Failed | .Interrupted => ("Stopped", .Broken)
+                .Cancelled => ("Cancelled", .Still)
             }
+            out.push(Hand { key: "subagent-${task.task_id}", name: task.title.clone(), word, sign })
         }
     }
     ("Subagents", out)
@@ -679,7 +678,7 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
             if answer is .Some(key) {
                 v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
                     if here { zlo.mission.picking.area(s, mut v, "said", .Row { thread: x.thread.clone(), key: key.clone() }, .Box) { mut v, mut r => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on, mut r) } }
-                    else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.mission.picking.area(s, mut v, "far", .Far { key: key.clone() }, .Box) { mut v, mut r => zlo.kit.document_in(mut v, s.l, "doc", d, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), mut r, { move say => msg(.Doc(move say)) }) } }
+                    else if zlo.mission.afar.read_of(s, key) is .Some(x) { zlo.mission.picking.area(s, mut v, "far", .Far { key: key.clone() }, .Box) { mut v, mut r => zlo.chat.rows.parts(s, mut v, x.parts, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), mut r, { move say => msg(.Doc(move say)) }) } }
                 }
             } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
             if nothing {

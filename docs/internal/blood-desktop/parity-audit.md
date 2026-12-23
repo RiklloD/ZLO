@@ -39,11 +39,11 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] P3 Nothing can be selected or copied in Nova's conversation, the sheet's answer and cards, a document being read. R mission/talk.rs:764,848,890, mission/reader.rs:271, chat/visual.rs:260. B mission/talk.blood:603-617, mission/reader.blood:215, mission/sheet.blood:646, chat/transcript.blood:189-209 (a real `zlo.kit.Reader`, as chat/transcript.blood:62 and pages/passage.blood:60).
 - [x] P4 "Sign in" opens the thread and the sign-in page at once (waits up to 20 s, asks for a fresh link). R mission/queue.rs:211-215, chat/auth_gate.rs:50-105. B mission/sheet.blood:227-230.
 - [x] P5 "Another model" opens the thread with the picker open. R mission/queue.rs:206-210, chat/model_picker.rs:430-446. B mission/sheet.blood:226.
-- [ ] P6 A file link inside an answer opens the file in the pane or viewer. R chat/side.rs:909-930, mission/sheet.rs:197, mission/talk.rs:867-870. B chat/chat.blood:414-464, mission/talk.blood:93-96, mission/sheet.blood:82.
+- [x] P6 A file link inside an answer opens the file in the pane or viewer. R chat/side.rs:909-930, mission/sheet.rs:197, mission/talk.rs:867-870. B chat/chat.blood:414-464, mission/talk.blood:93-96, mission/sheet.blood:82.
 - [ ] P7 The picture viewer: Cmd/Ctrl + - 0 and plain 0, the wheel pans, zoom about the pointer, never below fit, clamped, gliding. R chat/viewer.rs, rune-kit image_zoom/mod.rs:243-380. B mission/pictures.blood:253-272,366-387.
 - [ ] P8 An SVG an agent made opens; AVIF too if the toolkit can. R chat/viewer.rs:32,104. B mission/pictures.blood:89,391, images/images.blood:89-100. SVG opens. AVIF stays open: Blood's packages have no AV1 decoder, so such a file opens in its own app (known-gaps.md).
 - [x] P9 "While you were away, …" is put away on coming back to the whole garden (it is inverted). R mission/mod.rs:657-669, nova_flow_tests.rs:832. B mission/rest.blood:130-133.
-- [ ] P10 Nova's waiting line stays "Looking into it" between two tools. R mission/talk.rs:681,725-731. B mission/talk.blood:499,517.
+- [x] P10 Nova's waiting line stays "Looking into it" between two tools. R mission/talk.rs:681,725-731. B mission/talk.blood:499,517.
 - [x] P11 The history across a clock change: the offset of that day, not of today. R mission/ledger.rs:111-125,360-367. B mission/ledger.blood:157-168,262,290,313,490, mission/words.blood:36-39,407-421, core/words.blood:32 and its other callers (use `s.zone`).
 - [x] P12 Notifications about another computer's thread say "Conversation". R workspace/polling.rs:186-300. B notices/alerts.blood:79-97.
 - [x] P13 A press on a garden notification whose thread has left the map goes to that computer. R mission/herald.rs:605-611. B mission/herald.blood:474.
