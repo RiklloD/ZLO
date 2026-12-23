@@ -462,7 +462,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let filled = work || zlo.mission.pane.covers(s)
     // Files let go anywhere on it go to the conversation; it says so while they are held over it.
     let takes = whole && v.files_held() && v.hover_within(v.scope_id().child("mc-sheet"))
-    let bed = v.style(ui.Style { bg: .Some(if takes { s.l.p.accent_wash.on(on) } else { ui.Color.clear() }), transition: s.l.sliding() })
+    let bed = v.style(ui.Style { bg: .Some(if takes { zlo.kit.veil(on, s.l.p.accent_wash.on(on)) } else { ui.Color.clear() }), transition: s.l.sliding() })
     v.col("mc-sheet", ui.Box { style: bed, w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
         header(s, mut v, x, f, name, w, left, col, on)
         if work {

@@ -4,10 +4,12 @@ Wayland's zwp_text_input_v3 was written but its protocol files were not there, s
 now, and it is told once that text is written, not at every move of the caret: each `enable` starts the input
 method anew, which lost what was being composed at every letter. It is told again when the surface comes back.
 
-X11 had none. ime_linux.c asks IBus or Fcitx 5 over D-Bus (org.freedesktop.portal.IBus, which both answer;
-libdbus is linked for accessibility already): while text is written every key goes there first, and the text
+X11 had none. ime_linux.c asks IBus or Fcitx 5 over D-Bus (org.freedesktop.portal.IBus, which both answer): while text is written every key goes there first, and the text
 being composed and the finished one come as the same UI_EV_PREEDIT and UI_EV_COMMIT. Nothing is asked in a
 session that has no input method, and one that hangs is waited for a quarter of a second a key.
+package.blood named libdbus but not the folder of its headers, so nothing that needs it was ever built. It
+names it now, and third_party/dbus has the one header systems keep out of /usr/include. Accessibility, which
+needs D-Bus too, keeps its own switch and stays off.
 
 Dead keys and the Compose key work on both without an input method, by the locale's own table (xkbcommon).
 
@@ -16,6 +18,18 @@ input method knows that it takes text, and where its candidates belong. Only ui'
 
 macOS: caret_for sets the same ime_cursor its fields do, so nothing is to be added there.
 
+diff --git a/pkg/ui/linux/AGENTS.md b/pkg/ui/linux/AGENTS.md
+index e6520f6..65a0778 100644
+--- a/pkg/ui/linux/AGENTS.md
++++ b/pkg/ui/linux/AGENTS.md
+@@ -12,6 +12,6 @@ on the translation units in `linux_c()` (`shell_linux.c` includes the Wayland an
+ 
+ ## Traps
+ - `shaders_wgsl.h` embeds `shaders.wgsl.inc` directly with C23 `#embed`. Keep the `.inc` suffix: the native object cache tracks it as a header dependency.
+-- `third_party/` is `wayland-scanner` 1.22 output for xdg-shell and xdg-decoration-unstable-v1; regenerate, never hand-edit. The optional text-input-v3 bindings are absent. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
++- `third_party/` is `wayland-scanner` 1.22 output for xdg-shell and xdg-decoration-unstable-v1; regenerate, never hand-edit. The text-input-v3 bindings are there too. AT-SPI stays off by default (`UI_LINUX_A11Y_ENABLED = 0`).
+ - WGSL storage carries no f16: each `f16x4` is `vec2<u32>` read by `unpack2x16float`; `meta` is `info` (reserved word).
+ - App-specific desktop host pieces (icons, SVG, dictionary, media, notifications, tabs, file watching, daemon socket) stay in each app's own host layer.
 diff --git a/pkg/ui/linux/hand_linux_test.c b/pkg/ui/linux/hand_linux_test.c
 new file mode 100644
 index 0000000..f00530f
@@ -619,6 +633,32 @@ index 7f5b5be..a0899e8 100644
  UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
  UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
  UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, int timeout);
+diff --git a/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h b/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h
+new file mode 100644
+index 0000000..f770959
+--- /dev/null
++++ b/pkg/ui/linux/third_party/dbus/dbus-arch-deps.h
+@@ -0,0 +1,20 @@
++// Stands in for the one header of libdbus that systems keep beside the library (/usr/lib*/dbus-1.0/include),
++// where a package may not look: the sizes it writes out for its machine, here from C's own types.
++#ifndef DBUS_ARCH_DEPS_H
++#define DBUS_ARCH_DEPS_H
++
++#include <stdint.h>
++#include <dbus/dbus-macros.h>
++
++#define DBUS_HAVE_INT64 1
++typedef int64_t  dbus_int64_t;
++typedef uint64_t dbus_uint64_t;
++#define DBUS_INT64_CONSTANT(val)  INT64_C(val)
++#define DBUS_UINT64_CONSTANT(val) UINT64_C(val)
++typedef int            dbus_int32_t;
++typedef unsigned int   dbus_uint32_t;
++typedef short          dbus_int16_t;
++typedef unsigned short dbus_uint16_t;
++#define DBUS_SIZEOF_VOID_P __SIZEOF_POINTER__
++
++#endif
 diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
 new file mode 100644
 index 0000000..bbdd458
@@ -1661,6 +1701,19 @@ index e20ddd0..6fc7cfc 100644
 +    let at = w.slab.shown.ime_cursor
 +    assert at.active == 1u32 && at.x == 30.0 && at.y == 10.0 && at.h == 20.0
 +}
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index d4ba1ee..1e4b7eb 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -29,7 +29,7 @@ Package {
+         linux: Link {
+             c_sources: ["linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+             include_dirs: ["linux", "linux/third_party", "mac"]
+-            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
++            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/include/dbus-1.0", "-I/usr/local/include"]
+             libs: [
+                 "m",
+                 "optional=wayland-client",
 diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
 index 9e6a44f..92a2ef1 100644
 --- a/pkg/ui/slab/field.blood
