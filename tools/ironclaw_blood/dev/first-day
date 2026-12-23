@@ -92,13 +92,15 @@ def check():
     say(json.loads(ask("/api/webchat/v2/memory/wiki"))["initialized"], "the wiki is there")
     app.send_signal(signal.SIGTERM); ends(app, 12)
 
-    # Again: no setup, and the dialogs up to where macOS would show them. That setup stays away, the file is staged
-    # and the folder is in its field is to be seen in the pictures.
+    # Again: no setup, and the dialogs up to where macOS would show them. That setup stays away, a pinch
+    # goes to the planet, the picked and the dropped file are staged and the folder is in its field is to be seen in
+    # the pictures.
     (GIVEN / "plan.txt").write_text("Paint the fence")
-    app = launch("sleep:4", shot("6-again"), "sleep:200")
-    until(lambda: (SHOTS / "6-again.png").exists(), 25)
+    (GIVEN / "list.txt").write_text("Brush, paint")
+    app = launch("sleep:3", shot("6-again"), "move:868,640", "pinch:.15", "pinch:.15", "pinch:.15", "pinch:end", "sleep:1.5", shot("6-pinched"), "sleep:200")
+    until(lambda: (SHOTS / "6-pinched.png").exists(), 25)
     app.send_signal(signal.SIGTERM); ends(app, 12)
-    app = launch("sleep:3", "click:1171,843", "sleep:2", shot("7-thread"), "sleep:200", thread=rows[0]["thread_id"])
+    app = launch("sleep:3", "click:1171,843", "sleep:2", f"drop:{GIVEN}/list.txt", "sleep:1", shot("7-thread"), "sleep:200", thread=rows[0]["thread_id"])
     until(lambda: (SHOTS / "7-thread.png").exists(), 25)
     app.send_signal(signal.SIGTERM); ends(app, 12)
     app = launch("sleep:3", "click:1190,98", "sleep:1.5", "click:1183,769", "sleep:1.5", shot("8-folder"), "sleep:200", page="profiles")

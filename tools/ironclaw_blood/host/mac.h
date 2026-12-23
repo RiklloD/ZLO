@@ -19,6 +19,8 @@ int64_t zlo_mac_folder_open(const uint8_t *mark, size_t mark_len, uint8_t *out, 
 uint64_t zlo_mac_folder_shut(uint64_t handle);
 int64_t zlo_mac_folder_pass(uint64_t handle, uint8_t *out, size_t cap);
 
+uint64_t zlo_mac_hands(uint64_t host, uint64_t files);
+
 uint64_t zlo_mac_snap_watch(uint64_t on, uint32_t key, uint32_t mods);
 uint64_t zlo_mac_snap_take(uint64_t with_text, const uint8_t *dir, size_t dir_len);
 

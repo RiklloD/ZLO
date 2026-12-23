@@ -1,0 +1,43 @@
+#!/bin/bash
+# dev/by-hand: opens the bundled app for the list in docs/internal/blood-desktop/mac-by-hand.md, with a home, data and
+# an engine of its own, so nothing of the person's ZLO is read or changed. What was done there stays until --remove.
+#   dev/by-hand             opens it (again: it is another start, with the same data)
+#   dev/by-hand --measure   three measurements in real windows, half a minute, hands off; needs dev/mac-backend
+#   dev/by-hand --remove    takes the data and the answers to macOS's questions away again
+#   dev/by-hand --print     makes the data and says what it would open
+set -eu; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/by-hand is for macOS" >&2; exit 2; }
+app="$HOME/.cache/zlo-blood-mac/Applications/ZLO Blood.app"; [ -d "$app" ] || app="$PWD/build/ZLO Blood.app"
+[ -d "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+root="${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}/by-hand"; port=3351
+case "${1:-}" in
+  "") print= ;;
+  --print) print=1 ;;
+  --measure)
+    dev/mac-backend start 1 >/dev/null; trap 'dev/mac-backend stop 1 >/dev/null' EXIT
+    [ -d "build/ZLO Blood.app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+    for what in window-check garden-cost window-page; do echo "== $what"; "dev/$what" --now || true; done 2>&1 | tee build/by-hand.txt
+    exit 0 ;;
+  --remove)
+    ! pgrep -f "$app/Contents/MacOS/" >/dev/null || { echo "Quit ZLO Blood first (Command Q)." >&2; exit 1; }
+    rm -rf "$root"; tccutil reset All com.numoh.desktop.blood >/dev/null || true
+    echo "Removed. Your ZLO was not touched."; exit 0 ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac
+if [ ! -d "$root" ]; then
+  mkdir -p "$root/home" "$root/data"
+  printf 'api_version = "ironclaw.runtime/v1"\n\n[boot]\nprofile = "local-dev"\n\n[webui]\nlisten_host = "127.0.0.1"\nlisten_port = %s\n' $port > "$root/data/config.toml"
+  # Two conversations for setup to bring in, so that there is one to open.
+  n=0
+  for name in site notes; do
+    n=$((n + 1)); project="$root/home/work/$name"; id="00000000-0000-4000-8000-00000000000$n"
+    talk="$root/home/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$project")"
+    mkdir -p "$project/.git" "$talk"
+    for row in "user 0 Look at $name" "assistant 1 It is a small site."; do
+      read -r kind at text <<<"$row"
+      printf '{"type":"%s","uuid":"%s-%s","sessionId":"%s","cwd":"%s","timestamp":"2026-12-20T09:0%s:00.000Z","entrypoint":"cli","message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$kind" "$kind" "$n" "$id" "$project" "$at" "$kind" "$text"
+    done > "$talk/$id.jsonl"
+  done
+fi
+set -- open -n --env HOME="$root/home" --env ZLO_HOME="$root/data" --env IRONCLAW_DESKTOP_URL= "$app"
+if [ -n "$print" ]; then printf '%q ' "$@"; echo; else exec "$@"; fi

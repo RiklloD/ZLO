@@ -20,10 +20,10 @@ merged, tested, looked at), *in work* (a branch is being written), *open*. Featu
 | Installer beside the Rune app (Linux) | done, tried in a throwaway home | `blood-desktop` |
 | First day, starting and keeping the engine, charts, notes, diagrams, formulas, picture viewer | done on Linux | merged |
 | Voice: rules, controls, talk mode, the Voice page | done, tried live with a scripted engine | merged |
-| Voice: the speech engine for macOS | written, never compiled | `blood/app-voice` |
-| Motion, blur, dropping files, input methods | in work | `blood/app-feel` |
-| macOS: window, TLS, keychain, menus, shader, bundle | in work on the user's Mac, waiting for it to be awake | `blood/app-macos` |
-| SnapShots, folders, permissions (macOS only in the Rune app) | open | |
+| Voice: the speech engine for macOS | built and checked without a microphone | `blood/app-macos` |
+| Motion, blur; dropping files, pinch and input methods on Linux | in work | `blood/app-feel` |
+| macOS: window, TLS, keychain, menus, shader, bundle, the engine, the first day | done, but for [mac-by-hand.md](mac-by-hand.md) | `blood/app-macos` |
+| SnapShots, folders, permissions (macOS only in the Rune app) | done, but for macOS's own questions and panels | `blood/app-macos` |
 | Whole days of work live, final comparison and review | open | |
 
 Classic, the Rune app's older view, is out of scope by the user's decision (see [README.md](README.md)). What

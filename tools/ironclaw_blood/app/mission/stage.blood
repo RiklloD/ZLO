@@ -246,6 +246,17 @@ fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
     s.mission.rig.pull(dy / DIVE, to, now)
 }
 
+/// A pinch over the garden pulls the camera, wider is nearer; `ended`: the fingers let go.
+pub fn pinch(mut s: zlo.State, by: f32, ended: bool) {
+    let now = clock(s)
+    if ended {
+        if s.mission.rig.released(now, true) is .Some(level) { arrive(mut s, level) }
+    } else if s.mission.hand.at is .Some(_) {
+        let to = towards(s)
+        s.mission.rig.pull(by * 1.3, to, now)
+    }
+}
+
 /// The window's own part of the garden: its hands and its keys.
 pub fn viewport() -> ui.Id { page().child("hands") }
 fn page() -> ui.Id { ui.Id.root().child("window").child("page").child("main").child("panel").child("garden") }

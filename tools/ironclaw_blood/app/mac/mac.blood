@@ -1,5 +1,5 @@
 /// What only macOS has: computer use's two permissions, the window the desktop shows through, folders given one
-/// at a time (`folders`), SnapShots (`snaps`), a web page in the window (`page`), and the `zlo` command from the app bundle (`command`). The calls themselves are `zlo.host.Mac`, on the window's own thread.
+/// at a time (`folders`), SnapShots (`snaps`), a web page in the window (`page`), dropped files and pinches (`hands`), and the `zlo` command from the app bundle (`command`). The calls themselves are `zlo.host.Mac`, on the window's own thread.
 namespace zlo.mac
 
 pub struct Part {
@@ -11,6 +11,7 @@ pub struct Part {
     pub folders: zlo.mac.folders.Part = zlo.mac.folders.Part {}
     pub snaps: zlo.mac.snaps.Part = zlo.mac.snaps.Part {}
     pub page: zlo.mac.page.Part = zlo.mac.page.Part {}
+    pub hands: zlo.mac.hands.Part = zlo.mac.hands.Part {}
 }
 
 pub enum Msg {
@@ -73,6 +74,9 @@ pub fn heard(mut s: zlo.State, what: str, rest: str) {
         "snap" => zlo.mac.snaps.on(mut s, .Taken { at: rest.clone() })
         "snap-failed" => zlo.mac.snaps.on(mut s, .Read { got: .Err(rest.clone()) })
         "page" => s.acts.push(.Mac(.Page(.Read)))
+        "drop-over" => s.mac.hands.over = rest == "1"
+        "drop" => zlo.mac.hands.dropped(mut s, rest)
+        "pinch" => zlo.mac.hands.pinched(mut s, rest)
         _ => {}
     }
 }

@@ -1,0 +1,34 @@
+namespace zlo.mac.hands
+
+test "dropped files go to the draft of the conversation in front, and nowhere without one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.mac.hands.over = true
+        dropped(mut s, "file:///tmp/a%20plan.txt\n")
+        assert !s.mac.hands.over && s.jobs.is_empty()
+        assert zlo.scenes.share.set(mut s, "computer")
+        s.fixture = false
+        s.jobs.clear()
+        dropped(mut s, "file:///tmp/a%20plan.txt\nfile:///tmp/b.png\n")
+        assert s.jobs.any({ t => t.job is .Compose(.Files(.Dropped { list, .. })) && list.contains("a%20plan.txt") })
+    }
+}
+
+test "a conversation shows that files are held over it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        assert ground(s, s.l.p.bg) is .None
+        s.mac.hands.over = true
+        assert ground(s, s.l.p.bg) is .Some(c) && c != s.l.p.bg
+    }
+}
+
+test "a pinch leaves the garden alone where the pointer is not over it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        let before = s.mission.rig.depth.x
+        pinched(mut s, "0.2")
+        pinched(mut s, "end")
+        assert s.mission.rig.depth.x == before
+    }
+}
