@@ -8,6 +8,7 @@ use libsql::Value;
 
 use crate::error::OrchestratorError;
 use crate::model::{Millis, ProfileId};
+use crate::outcomes::Note;
 use crate::profiles::ProfileOwner;
 use crate::store::{Cols, Result, Store, s};
 
@@ -41,7 +42,7 @@ pub struct StandingRecord {
 }
 
 /// The note in a model's answer: what stands, and what could come next.
-pub fn read_standing(answer: &str) -> Option<(String, Vec<String>)> {
+pub fn read_standing(answer: &str) -> Option<Note> {
     crate::outcomes::read_note(answer, "stands", TEXT_MAX, NEXT_COUNT)
 }
 
@@ -143,7 +144,8 @@ mod tests {
         let answer = "Here is the note.\n\n**Stands:** The chapter is drafted; the figures are \
             still missing.\nNext: Draw the three figures.\n- Next: *Send the draft to Ana*\n\
             Next: none\nNext: Draw the three figures";
-        let (text, next) = read_standing(answer).unwrap();
+        let Note { text, next, dates } = read_standing(answer).unwrap();
+        assert_eq!(dates, []);
         assert_eq!(
             text,
             "The chapter is drafted; the figures are still missing."
@@ -151,7 +153,8 @@ mod tests {
         assert_eq!(next, ["Draw the three figures", "Send the draft to Ana"]);
         assert_eq!(read_standing("I cannot help with that."), None);
         let long = format!("Stands: Fine.\nNext: {}", "and ".repeat(40));
-        assert_eq!(read_standing(&long), Some(("Fine.".into(), Vec::new())));
+        let short = read_standing(&long).unwrap();
+        assert_eq!((short.text.as_str(), short.next.len()), ("Fine.", 0));
     }
 
     #[tokio::test]

@@ -236,11 +236,6 @@ pub enum SyncRole {
     Mirror,
 }
 
-/// Request body for `operator.config_sync.manifest` (empty).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConfigSyncManifestRequest {}
-
 /// Lightweight per-domain digest returned by `manifest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigSyncDomainDigest {
@@ -717,7 +712,7 @@ pub enum ConfigSyncApplyOutcome {
 }
 
 /// Reads the per-domain content digests of this backend
-/// ([`ConfigSyncManifestRequest`] to [`ConfigSyncManifest`]).
+/// (nothing in, [`ConfigSyncManifest`] out).
 pub const CONFIG_SYNC_MANIFEST_VIEW_ID: &str = "operator.config_sync.manifest";
 
 /// Exports configuration domains as a [`ConfigSnapshotV1`]. Takes raw JSON,

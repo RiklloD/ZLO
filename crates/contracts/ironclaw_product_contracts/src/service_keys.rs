@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::descriptors::{EmptyProductCommandInput, ProductSurfaceCommandDescriptor, ProductView};
 use crate::surface::ProductSurfaceCaller;
 
 /// Longest key a client may paste, in bytes.
@@ -95,10 +95,6 @@ pub trait ServiceKeyImportSource: Send + Sync {
 
 // --- list ---
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceKeysListRequest {}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceKeyStatus {
     pub id: String,
@@ -120,7 +116,7 @@ pub struct ServiceKeysListResponse {
 }
 
 /// `GET /api/webchat/v2/keys`.
-pub const SERVICE_KEYS_VIEW: ProductView<ServiceKeysListRequest, ServiceKeysListResponse> =
+pub const SERVICE_KEYS_VIEW: ProductView<EmptyProductCommandInput, ServiceKeysListResponse> =
     ProductView::unpaginated("service_keys.list");
 
 // --- set / import / remove ---

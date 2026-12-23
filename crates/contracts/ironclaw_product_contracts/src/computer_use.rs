@@ -16,7 +16,7 @@ use ironclaw_host_api::resource::ResourceScope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
+use crate::descriptors::{EmptyProductCommandInput, ProductSurfaceCommandDescriptor, ProductView};
 
 /// Capability ids are `computer_use.<engine>.<tool>` (so an approval, a
 /// per-tool permission or "always allow" belongs to one engine, and a call
@@ -413,13 +413,8 @@ pub enum ComputerUsePermissionState {
     NotApplicable,
 }
 
-/// `GET /api/webchat/v2/computer-use/readiness` (operator only).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComputerUseReadinessRequest {}
-
 /// Output: [`ComputerUseReadiness`] plus `"ready": bool`.
-pub const COMPUTER_USE_READINESS_VIEW: ProductView<ComputerUseReadinessRequest, Value> =
+pub const COMPUTER_USE_READINESS_VIEW: ProductView<EmptyProductCommandInput, Value> =
     ProductView::unpaginated("computer_use.readiness");
 
 /// Implemented by `ironclaw_computer_use` (the preflight the engine's own
@@ -505,13 +500,8 @@ pub struct ComputerUsePluginStatus {
     pub engines: Vec<ComputerUseEngineOffer>,
 }
 
-/// `GET /api/webchat/v2/computer-use/plugin` (operator only).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComputerUsePluginRequest {}
-
 /// Output: [`ComputerUsePluginStatus`].
-pub const COMPUTER_USE_PLUGIN_VIEW: ProductView<ComputerUsePluginRequest, Value> =
+pub const COMPUTER_USE_PLUGIN_VIEW: ProductView<EmptyProductCommandInput, Value> =
     ProductView::unpaginated("computer_use.plugin");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

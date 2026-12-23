@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Tx};
 
 use super::model::NodeId;
-use super::{ask, asking, rest, round, stage, talk, undo_settle};
+use super::{ask, asking, rest, round, stage, talk, undo};
 use super::{
     back, bar, desk, finish_settle, focus_profile, index, ledger, live, moves, queue, sheet,
 };
@@ -191,7 +191,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if ev.is_command('z') && !ev.mods.shift {
-        return undo_settle(s, tx);
+        return undo(s, tx);
     }
     if ev.is_command('n') && !ev.mods.shift {
         talk::open(s, tx);

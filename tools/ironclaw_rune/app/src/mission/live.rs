@@ -22,9 +22,10 @@ use std::time::{Duration, Instant};
 use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use rune::Tx;
 use zlo_client::mission::{
-    AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionHintEvent, MissionHintKind,
-    MissionLedgerPage, MissionLedgerRequest, MissionMap, MissionMarkReadRequest,
-    MissionPresentAction, MissionPresentDirective, MissionSettleRequest, MissionStartRequest,
+    AttentionItem, MapEnvironment, MissionAttentionMarkRequest, MissionDateRequest,
+    MissionHintEvent, MissionHintKind, MissionLedgerPage, MissionLedgerRequest, MissionMap,
+    MissionMarkReadRequest, MissionPresentAction, MissionPresentDirective, MissionSettleRequest,
+    MissionStartRequest,
 };
 use zlo_client::{Backend, Client, ClientError, MissionEventStream, MissionStreamMessage};
 
@@ -52,6 +53,11 @@ pub enum Request {
     MarkAttention(MissionAttentionMarkRequest),
     MarkRead(MissionMarkReadRequest),
     Settle(MissionSettleRequest),
+    /// A day ahead kept, moved or dropped, on the computer that has it.
+    Date {
+        on: Who,
+        change: MissionDateRequest,
+    },
     /// A new project, on the computer `on`.
     Start {
         on: Who,
@@ -845,6 +851,18 @@ pub(super) fn runs_on(s: &State, thread_id: &str) -> Who {
     known(s.mission.live.elsewhere.get(thread_id)?)
 }
 
+/// The computer that keeps the day `date_id`.
+pub(super) fn of_date(s: &State, date_id: &str) -> Who {
+    let has = |source: &Source| {
+        let profiles = source.map.iter().flat_map(|map| &map.profiles);
+        let mut dates = profiles.flat_map(|p| &p.dates);
+        dates.any(|d| d.date_id == date_id)
+    };
+    let mut sources = s.mission.live.sources.iter();
+    let found = sources.find(|(_, source)| has(source));
+    found.and_then(|(who, _)| who.clone())
+}
+
 /// Threads read from `who`'s history: what is asked of them goes there.
 pub(super) fn remember(s: &mut State, who: &Who, threads: Vec<String>) {
     let elsewhere = &mut s.mission.live.elsewhere;
@@ -990,7 +1008,9 @@ pub(super) fn asked_of(s: &State, request: &Request) -> Who {
         runs_on(s, &item.root_thread_id)
     };
     match request {
-        Request::Ledger { on, .. } | Request::Start { on, .. } => on.clone(),
+        Request::Ledger { on, .. } | Request::Start { on, .. } | Request::Date { on, .. } => {
+            on.clone()
+        }
         Request::DeclineAgentAsk { request_id } => of(&|a| &a.source_ref == request_id),
         Request::MarkAttention(mark) => of(&|a| a.source_ref == mark.source_ref),
         other => {
@@ -1123,6 +1143,14 @@ pub fn send(s: &mut State, request: Request) {
             s,
             &who,
             move |c| async move { c.mission_settle(&req).await },
+            move |s, result, tx| {
+                settled(s, asked, result, tx);
+            },
+        ),
+        Request::Date { change, .. } => ask(
+            s,
+            &who,
+            move |c| async move { c.mission_date(&change).await },
             move |s, result, tx| {
                 settled(s, asked, result, tx);
             },

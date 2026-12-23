@@ -183,7 +183,10 @@ pub fn view(s: &State) -> El {
     };
     let lately = lately::view(s);
     let later = crate::mission::held::starts(s);
-    let first = if groups.is_empty() && lately.is_none() && later.is_none() {
+    let (pressing, ahead) = crate::mission::ahead::view(s, !groups.is_empty()).unzip();
+    let mut ahead = ahead.map(|ahead| (pressing == Some(true), ahead));
+    let bare = lately.is_none() && later.is_none() && ahead.is_none();
+    let first = if groups.is_empty() && bare {
         let then = if crate::onboarding::mute(s) {
             "Nothing is running either. Your agents need an AI account first."
         } else {
@@ -206,6 +209,11 @@ pub fn view(s: &State) -> El {
         first
     });
     for (sign, things) in groups {
+        // Today and tomorrow come before what can be read any time.
+        if !matches!(sign, Sign::Asks | Sign::Broken) {
+            let now = ahead.take_if(|(pressing, _)| *pressing);
+            list = list.children(now.map(|(_, ahead)| ahead));
+        }
         list = list.child(
             col()
                 .key(format!("mc-now-{sign:?}"))
@@ -227,7 +235,10 @@ pub fn view(s: &State) -> El {
                 .child(parts::rows(things.into_iter().map(|x| line(s, sign, x)))),
         );
     }
-    list = list.children(later).children(lately);
+    list = list
+        .children(later)
+        .children(ahead.map(|(_, ahead)| ahead))
+        .children(lately);
     col()
         .key("mc-now")
         .w_full()

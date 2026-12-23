@@ -32,6 +32,7 @@
 //! open; the camera and the bodies write `Live` values and never rebuild it.
 
 mod afar;
+pub mod ahead;
 mod ask;
 mod asking;
 pub mod bar;
@@ -105,8 +106,10 @@ pub use desk::{
 };
 pub use input::{on_key, on_key_capture, poll};
 pub use pane::toggle_history;
+#[cfg(test)]
+use settling::undo_settle;
 use settling::{finish_settle, settle_due};
-pub use settling::{settle, settle_all_read, undo_settle};
+pub use settling::{settle, settle_all_read, undo};
 use stage::go_to_attention;
 pub use stage::{first_light, view};
 
@@ -184,6 +187,8 @@ pub struct MissionState {
     /// The sheet of keys lies over the garden (`?`).
     pub keys: bool,
     pub toast: Option<Toast>,
+    /// The dates taken off last, while they can be kept again.
+    pub dropped: ahead::Dropped,
     /// The section the garden is narrowed to.
     pub section: Option<String>,
     /// Threads put back from the ledger with "Keep": kept once they land.

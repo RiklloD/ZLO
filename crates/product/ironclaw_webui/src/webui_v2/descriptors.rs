@@ -371,6 +371,7 @@ pub const WEBUI_V2_ROUTE_MISSION_EVENTS: &str = "webui.v2.mission.events";
 pub const WEBUI_V2_ROUTE_MISSION_ATTENTION_MARK: &str = "webui.v2.mission.attention_mark";
 pub const WEBUI_V2_ROUTE_MISSION_PROJECT_READ: &str = "webui.v2.mission.project_read";
 pub const WEBUI_V2_ROUTE_MISSION_PROJECT_SETTLE: &str = "webui.v2.mission.project_settle";
+pub const WEBUI_V2_ROUTE_MISSION_DATE: &str = "webui.v2.mission.date";
 pub const WEBUI_V2_ROUTE_MISSION_START: &str = "webui.v2.mission.start";
 pub const WEBUI_V2_ROUTE_MISSION_NOVA_THREAD: &str = "webui.v2.mission.nova_thread";
 pub const WEBUI_V2_ROUTE_MISSION_PRESENT: &str = "webui.v2.mission.present";
@@ -381,6 +382,7 @@ pub const WEBUI_V2_PATTERN_MISSION_EVENTS: &str = "/api/webchat/v2/mission/event
 pub const WEBUI_V2_PATTERN_MISSION_ATTENTION_MARK: &str = "/api/webchat/v2/mission/attention/mark";
 pub const WEBUI_V2_PATTERN_MISSION_PROJECT_READ: &str = "/api/webchat/v2/mission/projects/read";
 pub const WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE: &str = "/api/webchat/v2/mission/projects/settle";
+pub const WEBUI_V2_PATTERN_MISSION_DATE: &str = "/api/webchat/v2/mission/dates";
 pub const WEBUI_V2_PATTERN_MISSION_START: &str = "/api/webchat/v2/mission/start";
 pub const WEBUI_V2_PATTERN_MISSION_NOVA_THREAD: &str = "/api/webchat/v2/mission/nova/thread";
 pub const WEBUI_V2_PATTERN_MISSION_PRESENT: &str = "/api/webchat/v2/mission/present";
@@ -889,6 +891,11 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_MISSION_PROJECT_SETTLE,
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_MISSION_PROJECT_SETTLE,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_MISSION_DATE,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_MISSION_DATE,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_MISSION_START,

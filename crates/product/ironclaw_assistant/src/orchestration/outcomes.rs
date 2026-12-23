@@ -47,7 +47,7 @@ use crate::reborn_services::TIMELINE_VIEW;
 /// outcome task model (ARCHITECTURE.md §4).
 const ANSWER_INPUT_MAX_CHARS: usize = 6_000;
 const ASK_INPUT_MAX_CHARS: usize = 1_000;
-const OUTCOME_MAX_TOKENS: u32 = 260;
+const OUTCOME_MAX_TOKENS: u32 = 460;
 const TIMELINE_LIMIT: u64 = 40;
 
 #[derive(Deserialize, Default)]
@@ -76,8 +76,12 @@ fn head_chars(raw: &str, max_chars: usize) -> String {
     raw.chars().take(max_chars).collect()
 }
 
-fn build_outcome_prompt(ask: Option<&str>, answer: &str) -> String {
-    let mut out = String::new();
+/// `dates` are those known in its profile, a line each.
+fn build_outcome_prompt(ask: Option<&str>, answer: &str, dates: Option<&str>) -> String {
+    let mut out = super::ahead::calendar(super::ahead::today());
+    if let Some(dates) = dates {
+        out.push_str(&format!("<dates_known>\n{dates}\n</dates_known>\n\n"));
+    }
     if let Some(ask) = ask
         && !ask.trim().is_empty()
     {
@@ -451,10 +455,11 @@ impl OutcomeGenerator {
         if writer == Writer::Model
             && let Some(answer_text) = answer.as_deref().filter(|s| !s.trim().is_empty())
         {
+            let dates = super::ahead::known(&engine, thread).await;
             let completion = TaskCompletionRequest {
                 task: BackgroundTask::Outcomes,
                 system: OUTCOME_SYSTEM_PROMPT.to_string(),
-                prompt: build_outcome_prompt(ask.as_deref(), answer_text),
+                prompt: build_outcome_prompt(ask.as_deref(), answer_text, dates.as_deref()),
                 max_tokens: OUTCOME_MAX_TOKENS,
             };
             if let Ok(input) = serde_json::to_value(completion)
@@ -470,17 +475,19 @@ impl OutcomeGenerator {
                     )
                     .await
                 && let Ok(result) = serde_json::from_value::<TaskCompletionResult>(response.output)
-                && let Some((text, next)) = result.text.as_deref().and_then(read_result)
+                && let Some(note) = result.text.as_deref().and_then(read_result)
             {
+                super::ahead::note(&engine, thread, &note.dates, (ask.as_deref(), answer_text))
+                    .await;
                 let record = OutcomeRecord {
                     thread_id: id.clone(),
                     run_id: run_key,
-                    text,
+                    text: note.text,
                     source: OutcomeSource::TaskModel,
                     created_at,
                     made,
                     changed: None,
-                    next,
+                    next: note.next,
                 };
                 return store
                     .record_outcome(&record)
@@ -537,6 +544,9 @@ impl OutcomeGenerator {
     }
 }
 
+/// Before the first message, after the last one.
+pub(super) const BEGAN: &str = "\n\n(It began with: ";
+
 /// Read the first user ask and the final assistant answer (never tool output)
 /// from the thread's scoped timeline view.
 pub(super) async fn read_ask_and_final_answer(
@@ -571,7 +581,7 @@ pub(super) async fn read_ask_and_final_answer(
         .filter(|s| !s.is_empty());
     // What it was all about, and what was asked last: that is answered.
     let ask = match (asked.next(), asked.next_back()) {
-        (Some(first), Some(last)) => Some(format!("{last}\n\n(It began with: {first})")),
+        (Some(first), Some(last)) => Some(format!("{last}{BEGAN}{first})")),
         (first, _) => first.map(str::to_string),
     };
     let answer = doc

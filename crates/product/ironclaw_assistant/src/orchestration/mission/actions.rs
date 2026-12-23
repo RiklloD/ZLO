@@ -19,6 +19,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceValidationCode,
 };
 
+use super::super::ahead;
 use super::super::outcomes::{in_words, read_ask_and_final_answer};
 use super::super::profiles::ProfileHome;
 use super::super::surface::scope_of;
@@ -598,6 +599,16 @@ pub(in crate::orchestration) async fn dispatch_command(
             encode_mission_output(
                 start_project(surface, engine, caller, req, inbox_hints, mission_hints).await?,
             )?
+        }
+        MISSION_DATE_COMMAND_ID => {
+            let req: MissionDateRequest = decode_mission_input(input)?;
+            let owner = ProfileOwner::from(&scope_of(caller));
+            let changed = ahead::change(engine, &owner, &req).await;
+            if changed.map_err(map_orch_error)? {
+                let (tenant, user) = (caller.tenant_id.clone(), caller.user_id.clone());
+                mission_hints.notify_kind(tenant, Some(user), MissionHintKind::Structure, None);
+            }
+            encode_mission_output(MissionAck::default())?
         }
         MISSION_NOVA_THREAD_COMMAND_ID => {
             encode_mission_output(ensure_nova_thread(surface, engine, caller).await?)?

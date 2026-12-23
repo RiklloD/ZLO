@@ -56,6 +56,8 @@ pub(super) enum NovaOp {
     },
     /// [`Opened`]: a profile for something none of them is for.
     Open(NewArea),
+    /// The person's own change to the days ahead.
+    Date(MissionDateRequest),
     /// [`Told`].
     Tell {
         project: String,
@@ -98,6 +100,7 @@ impl NovaOp {
                     | MissionPresentAction::OpenChange
             ),
             Self::Open(_)
+            | Self::Date(_)
             | Self::Tell { .. }
             | Self::Stop { .. }
             | Self::Tidy(_)
@@ -426,6 +429,10 @@ impl<'a> Call<'a> {
                 goal,
             } => self.start(profile_id, prompt, goal).await,
             NovaOp::Open(area) => encode(self.open(area).await?),
+            NovaOp::Date(change) => {
+                self.invoke("Changing that date", MISSION_DATE_COMMAND_ID, change)
+                    .await
+            }
             NovaOp::Tell {
                 project,
                 message,

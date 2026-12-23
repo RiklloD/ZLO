@@ -18,7 +18,8 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
-use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, span};
+use super::words::{ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, span};
+use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
 
 /// How long the page may get on an ordinary turn, and when it is asked for
@@ -186,6 +187,7 @@ impl Page<'_> {
         if asked {
             out.push_str(ANSWERED);
         }
+        self.write_ahead(&mut out, &near, rows.max(6));
         section(&mut out, "BROKE, newest first", parts.broke);
         section(
             &mut out,
@@ -206,6 +208,42 @@ impl Page<'_> {
         self.write_profiles(&mut out, chars, rows <= 8);
         out.push_str(CLOSE);
         out
+    }
+
+    /// The days ahead, the soonest first; one that two computers know, once.
+    fn write_ahead(&self, out: &mut String, near: &[&Computer], rows: usize) {
+        let at = chrono::DateTime::from_timestamp_millis(self.now).unwrap_or_default();
+        let today = at.with_timezone(&chrono::Local).date_naive();
+        let mut dates: Vec<(&MissionDate, &MapProfile)> = near
+            .iter()
+            .filter_map(|c| c.state())
+            .flat_map(|state| &state.map.profiles)
+            .filter(|p| self.shows(&p.profile_id))
+            .flat_map(|p| p.dates.iter().map(move |d| (d, p)))
+            .collect();
+        dates.sort_by(|(a, p), (b, q)| {
+            (&a.day, &p.profile_id, &a.what).cmp(&(&b.day, &q.profile_id, &b.what))
+        });
+        dates.dedup_by(|(a, p), (b, q)| {
+            a.day == b.day && a.what == b.what && p.profile_id == q.profile_id
+        });
+        if dates.is_empty() {
+            return;
+        }
+        out.push_str("\nCOMING UP (days the person has to keep), soonest first\n");
+        let more = dates.len().saturating_sub(rows);
+        for (date, profile) in dates.into_iter().take(rows) {
+            out.push_str(&format!(
+                "- [{}] {}: {}, {}\n",
+                date_ref(&date.date_id),
+                ahead::said(&date.day, today),
+                line(&date.what, 60),
+                line(&profile.display_name, 40)
+            ));
+        }
+        if more > 0 {
+            out.push_str(&format!("- and {more} later\n"));
+        }
     }
 
     fn write_computers(&self, out: &mut String) {

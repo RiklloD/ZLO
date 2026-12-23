@@ -33,6 +33,7 @@ mod code_changes;
 mod code_undo;
 mod console;
 pub mod context_report;
+pub mod dates;
 pub mod decisions;
 pub mod delegation;
 pub mod engine;

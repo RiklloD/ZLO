@@ -485,6 +485,22 @@ pub const SCENES: &[Scene] = &[
     // The left column: a working day in each of its places, a first day, the
     // others out of reach, and what its foot opens.
     ("mission-desk-activity", |s| desk::day(s, Place::Activity)),
+    ("mission-ahead", |s| {
+        desk::day(s, Place::Activity);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-quiet", |s| {
+        desk::morning(s);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-calendar", |s| {
+        desk::day(s, Place::Routines);
+        desk::ahead(s);
+    }),
+    ("mission-ahead-planet", |s| {
+        crate::mission::fixtures::focused(s);
+        desk::ahead(s);
+    }),
     ("mission-desk-agents", |s| desk::day(s, Place::Agents)),
     ("mission-desk-browser", |s| desk::day(s, Place::Browser)),
     ("mission-desk-browser-page", desk::page),

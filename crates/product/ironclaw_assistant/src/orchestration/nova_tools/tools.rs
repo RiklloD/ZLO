@@ -19,11 +19,14 @@ use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
-use super::words::{ago, changed_code, decision_ref, file_names, kind_word, line, quote, span};
-use super::{
-    MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL, MISSION_START_TOOL,
-    MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+use super::words::{
+    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, quote, span,
 };
+use super::{
+    MISSION_DATE_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
+    MISSION_START_TOOL, MISSION_STOP_TOOL, MISSION_TELL_TOOL, MISSION_TIDY_TOOL,
+};
+use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
 
 type Said = Result<String, Refusal>;
@@ -68,6 +71,7 @@ impl Garden<'_> {
             MISSION_STOP_TOOL => self.stop(arguments(input)?).await,
             MISSION_TIDY_TOOL => self.tidy(arguments(input)?).await,
             MISSION_SCHEDULE_TOOL => self.schedule(arguments(input)?).await,
+            MISSION_DATE_TOOL => self.date(arguments(input)?).await,
             MISSION_PRESENT_TOOL => self.present(arguments(input)?).await,
             _ => Err(Refusal::new("unknown_tool", "There is no such tool.")),
         }
@@ -645,6 +649,88 @@ impl Garden<'_> {
             (true, true) => "Asked to stop; it is ending its current step.",
         }
         .to_string())
+    }
+}
+
+// ── mission_date ────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DateAction {
+    Keep,
+    Drop,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DateArgs {
+    action: DateAction,
+    profile: Option<String>,
+    day: Option<String>,
+    what: Option<String>,
+    date: Option<String>,
+    computer: Option<String>,
+}
+
+/// The day ahead that `named` refers to, and the computer that keeps it.
+fn kept<'c>(
+    computers: &'c [Computer],
+    named: &str,
+) -> Result<(&'c Computer, MissionDate), Refusal> {
+    let named = named.trim_matches(['[', ']']);
+    let found = computers.iter().find_map(|computer| {
+        let profiles = computer.state()?.map.profiles.iter();
+        let mut dates = profiles.flat_map(|p| &p.dates);
+        let date = dates.find(|d| date_ref(&d.date_id) == named)?;
+        Some((computer, date.clone()))
+    });
+    found.ok_or_else(|| Refusal::new("not_found", "No day ahead has that reference."))
+}
+
+impl Garden<'_> {
+    async fn date(&self, args: DateArgs) -> Said {
+        let computers = self.recall().await?;
+        let known = given(args.date);
+        let (computer, change, done) = match args.action {
+            DateAction::Keep => {
+                let profile = given(args.profile).ok_or_else(|| missing("a profile"))?;
+                let day = given(args.day).ok_or_else(|| missing("a day, as 2027-01-14"))?;
+                let what = given(args.what).ok_or_else(|| missing("what is on that day"))?;
+                ahead::checked(&day, &what).map_err(missing)?;
+                let named = args.computer.as_deref();
+                let (mut computer, profile_id) = self.place(&computers, named, &profile)?;
+                let mut moves = None;
+                if let Some(known) = known {
+                    let (on, date) = kept(&computers, &known)?;
+                    (computer, moves) = (on, Some(date.date_id));
+                }
+                let done = format!("Kept: {}, {what}.", ahead::said(&day, ahead::today()));
+                let keep = MissionDateRequest::Keep {
+                    profile_id,
+                    day,
+                    what,
+                    thread_id: None,
+                    moves,
+                };
+                (computer, keep, done)
+            }
+            DateAction::Drop => {
+                let named = known.ok_or_else(|| missing("the date's reference"))?;
+                let (computer, date) = kept(&computers, &named)?;
+                let done = format!(
+                    "Dropped: {}, {}.",
+                    ahead::said(&date.day, ahead::today()),
+                    line(&date.what, 60)
+                );
+                let drop = MissionDateRequest::Drop {
+                    date_id: date.date_id,
+                };
+                (computer, drop, done)
+            }
+        };
+        self.ask::<MissionAck>(computer, NovaOp::Date(change))
+            .await?;
+        Ok(done)
     }
 }
 

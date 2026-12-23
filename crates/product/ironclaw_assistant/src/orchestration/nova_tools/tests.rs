@@ -29,6 +29,7 @@ use ironclaw_product_contracts::surface::{
 };
 
 use super::*;
+use crate::orchestration::ahead;
 use crate::orchestration::schedules::RoutineSchedulePlanner;
 use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
 use crate::reborn_services::{
@@ -1029,6 +1030,69 @@ async fn something_new_gets_a_profile_of_its_own() {
     assert_eq!(refusal.unwrap_err().code, "not_the_persons_message");
     let map = here.map().await;
     assert!(map.profiles.iter().all(|p| p.display_name != "Boat"));
+}
+
+/// "The exam is on the 14th": Nova keeps it where it belongs, sees it from
+/// then on, moves it and drops it, on whichever computer it is.
+#[tokio::test]
+async fn a_day_the_person_names_is_kept_moved_and_dropped() {
+    let (here, there, _) = two(PeerLinkAccess::Full, false).await;
+    let day = |n| ahead::kept(ahead::today() + chrono::Days::new(n));
+    let keep = |profile: &str, n, what: &str| json!({"action": "keep", "profile": profile, "day": day(n), "what": what});
+    let said = here
+        .said(MISSION_DATE_TOOL, keep("uni", 20, "Statistics exam"))
+        .await;
+    assert!(said.starts_with("Kept: ") && said.contains("in 2 weeks, Statistics exam"));
+    let moved = keep("uni", 9, "Statistics exam, 9:00");
+    here.said(MISSION_DATE_TOOL, moved).await;
+    here.said(MISSION_DATE_TOOL, keep("music", 3, "Choir concert"))
+        .await;
+    let dates = async |house: &House| {
+        let map = house.map().await;
+        let all = map.profiles.into_iter().flat_map(|p| p.dates);
+        all.collect::<Vec<_>>()
+    };
+    let exam = dates(&here).await;
+    assert_eq!(exam.len(), 1);
+    assert_eq!(
+        (exam[0].what.as_str(), &exam[0].day),
+        ("Statistics exam, 9:00", &day(9))
+    );
+    assert_eq!(dates(&there).await[0].what, "Choir concert");
+
+    let state = here.briefing(false).await;
+    let ahead = state.split("COMING UP").nth(1).expect("a part for it");
+    let (concert, exam) = (ahead.find("Choir concert"), ahead.find("Statistics exam"));
+    assert!(concert.is_some() && concert < exam, "{state}");
+
+    // Named by its reference, it moves whatever it is called now.
+    let concert = ahead.split("[d-").nth(1).unwrap();
+    let mut recital = keep("music", 4, "Recital");
+    recital["date"] = json!(format!("d-{}", &concert[..6]));
+    here.said(MISSION_DATE_TOOL, recital).await;
+    let there_now = dates(&there).await;
+    assert_eq!(there_now.len(), 1, "{there_now:?}");
+    assert_eq!(there_now[0].what, "Recital");
+
+    let state = here.briefing(false).await;
+    let ahead = state.split("COMING UP").nth(1).expect("a part for it");
+    for reference in ahead.split("[d-").skip(1).take(2) {
+        let reference = format!("d-{}", &reference[..6]);
+        let drop = json!({"action": "drop", "date": reference});
+        here.said(MISSION_DATE_TOOL, drop.clone()).await;
+        let refusal = here.refused(MISSION_DATE_TOOL, drop).await;
+        assert_eq!(refusal.code, "not_found");
+    }
+    assert!(dates(&here).await.is_empty() && dates(&there).await.is_empty());
+    assert!(!here.briefing(false).await.contains("COMING UP"));
+
+    let over = json!({"action": "keep", "profile": "uni", "day": "2020-01-14", "what": "Exam"});
+    let refusal = here.refused(MISSION_DATE_TOOL, over).await;
+    assert!(refusal.message.contains("that one is over"), "{refusal:?}");
+    let refusal = here
+        .run(MISSION_DATE_TOOL, keep("uni", 9, "Exam"), true)
+        .await;
+    assert_eq!(refusal.unwrap_err().code, "not_the_persons_message");
 }
 
 /// Projects an earlier version started for Nova were promised to ask for

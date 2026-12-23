@@ -15,7 +15,7 @@ use crate::chat::side::machines;
 use crate::design::motion;
 use crate::icons;
 use crate::mission::sky::Sign;
-use crate::mission::{optics, pane, phrase, words};
+use crate::mission::{ahead, optics, pane, phrase, words};
 use crate::remote::EnvState;
 use crate::state::{Page, State};
 
@@ -382,13 +382,18 @@ pub fn view(s: &State) -> El {
     let fleet = machines::fleet(s);
     let label = |key: &str| fleet.iter().find(|m| m.key == key).map(|m| m.label.clone());
     let mut list = col().w_full().gap(APART);
-    if items.is_empty() {
+    let dates = ahead::all(s);
+    let near = dates.first().filter(|x| x.days < 7);
+    if let Some(date) = near {
+        list = list.child(parts::lead(s, format!("{} is {}", date.what, date.told())));
+    } else if items.is_empty() && dates.is_empty() {
         let waits = lists.is_empty() || lists.values().any(|l| !l.read && l.trouble.is_none());
         list = list.child(if waits {
             parts::note(s, "Reading what is scheduled")
         } else {
-            let then = "Tell Nova what to do and when, like \u{201c}every morning at 8, sum up my mail\u{201d}.";
-            parts::empty(s, "Nothing runs by itself yet", then)
+            let then = "Tell Nova a day to keep, like \u{201c}the exam is on the 14th\u{201d}, or \
+                        what to do and when: \u{201c}every morning at 8, sum up my mail\u{201d}.";
+            parts::empty(s, "Nothing is planned yet", then)
         });
     } else {
         let next = items.iter().find_map(|x| x.next);
@@ -396,17 +401,26 @@ pub fn view(s: &State) -> El {
             s,
             match next {
                 Some(next) => format!("Next one {}", timetable::until(next, now)),
+                None if !dates.is_empty() => "Nothing this week".into(),
                 None => "Nothing is due by itself".into(),
             },
         ));
     }
-    let mut groups: Vec<(Part, Vec<Item>)> = Vec::new();
+    // A day of the person's own stands before what runs on it.
+    let mut groups: BTreeMap<Part, Vec<El>> = BTreeMap::new();
+    for date in dates {
+        let part = match date.days {
+            days if days < 7 => Part::Day(days),
+            _ => Part::Later,
+        };
+        let row = ahead::in_calendar(s, date, TIME_W);
+        groups.entry(part).or_default().push(row);
+    }
     for item in items {
+        // Where it runs, when that is another computer.
+        let on = label(&item.computer).filter(|_| item.computer != here);
         let part = timetable::part(&item, now);
-        match groups.last_mut() {
-            Some((last, group)) if *last == part => group.push(item),
-            _ => groups.push((part, vec![item])),
-        }
+        groups.entry(part).or_default().push(line(s, item, on));
     }
     for (part, group) in groups {
         let title = timetable::title(&part, now);
@@ -418,11 +432,7 @@ pub fn view(s: &State) -> El {
                 .role("group")
                 .label(title.clone())
                 .child(parts::heading(title, p.text_faint))
-                .child(parts::rows(group.into_iter().map(|x| {
-                    // Where it runs, when that is another computer.
-                    let on = label(&x.computer).filter(|_| x.computer != here);
-                    line(s, x, on)
-                }))),
+                .child(parts::rows(group)),
         );
     }
     for words in missing(s) {

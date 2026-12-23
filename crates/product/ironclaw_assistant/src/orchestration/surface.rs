@@ -26,6 +26,7 @@ use ironclaw_orchestrator::handoff::HANDOFF_SEP;
 use ironclaw_orchestrator::model::{
     Author, QueueItemId, TaskId, ThreadRecord, ThreadScope, TransferDelivery,
 };
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::inbound_requests::{
     AnchoredPart, ProductCancelRunRequest, ProductCreateThreadRequest, ProductGateResolution,
     ProductResolveGateRequest, ProductSubmitTurnRequest, anchored_parts,
@@ -718,7 +719,7 @@ impl OrchestratedProductSurface {
                 )
             }
             PROFILE_IMPORT_HERMES_COMMAND_ID => {
-                let _: HermesImportRequest = decode(input)?;
+                let _: EmptyProductCommandInput = decode(input)?;
                 answer(
                     async { to_json(profiles::import_hermes(engine, self.home()?, scope).await?) }
                         .await,

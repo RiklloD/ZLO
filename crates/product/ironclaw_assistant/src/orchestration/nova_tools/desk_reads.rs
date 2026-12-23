@@ -26,6 +26,7 @@ fn strip_private(map: &mut MissionMap) {
     let private = private_profiles(map);
     for profile in map.profiles.iter_mut().filter(|p| p.private_to_nova) {
         profile.standing = None;
+        profile.dates.clear();
         for project in profile
             .projects
             .iter_mut()

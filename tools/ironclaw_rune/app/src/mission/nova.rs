@@ -309,7 +309,7 @@ fn passing(s: &State, toast: &super::Toast, large: bool) -> El {
                 zlo_client::mac_or!("⌘Z", "Ctrl+Z"),
             )
             .on_press(|s: &mut State, tx: &mut Tx| {
-                super::undo_settle(s, tx);
+                super::undo(s, tx);
             }),
         );
     }

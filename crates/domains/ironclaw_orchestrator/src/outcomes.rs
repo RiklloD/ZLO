@@ -10,6 +10,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::mission::{CodeChange, MAX_OUTCOME_CHARS, MadeFile, OutcomeSource};
 use libsql::Value;
 
+use crate::dates::Dated;
 use crate::error::OrchestratorError;
 use crate::model::Millis;
 use crate::store::{Cols, Store, opt, s};
@@ -56,16 +57,30 @@ pub struct OutcomeRecord {
 /// Characters of one thing that could come next.
 const NEXT_MAX: usize = 90;
 
+/// What a model was asked to put in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// What could come next.
+    pub next: Vec<String>,
+    /// Days ahead it names.
+    pub dates: Vec<Dated>,
+}
+
+/// Days one answer may name.
+const DATES_MAX: usize = 4;
+/// The kinds of day a person has to keep. A model that is only told to leave
+/// the others out (a plan's own steps, an idea, news) lists them all the same;
+/// asked what each is, it tells them apart.
+const KEPT_KINDS: [&str; 2] = ["appointment", "deadline"];
+
 /// A model's answer in the form the notes are asked for in: what stands after
-/// `label`, cut to `most`, and up to `steps` lines that begin with "Next".
-pub(crate) fn read_note(
-    answer: &str,
-    label: &str,
-    most: usize,
-    steps: usize,
-) -> Option<(String, Vec<String>)> {
+/// `label`, cut to `most`, up to `steps` lines that begin with "Next", and
+/// those that begin with "Date".
+pub(crate) fn read_note(answer: &str, label: &str, most: usize, steps: usize) -> Option<Note> {
     let mut text = None;
     let mut next: Vec<String> = Vec::new();
+    let mut dates: Vec<Dated> = Vec::new();
     for line in answer.lines() {
         let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
         let Some((before, said)) = line.split_once(':') else {
@@ -90,16 +105,29 @@ pub(crate) fn read_note(
             {
                 next.push(said);
             }
+        } else if before == "date"
+            && dates.len() < DATES_MAX
+            && let Some((day, rest)) = said.split_once('|')
+            && let Some((kind, what)) = rest.split_once('|')
+            && KEPT_KINDS.contains(&kind.trim().to_lowercase().as_str())
+            && let Some(date) = Dated::new(day, what)
+            && !dates.contains(&date)
+        {
+            dates.push(date);
         }
     }
-    text.map(|text| (text, next))
+    text.map(|text| Note { text, next, dates })
 }
 
 /// What came of a turn and what could follow, in a model's answer. One that
 /// kept to no form is taken as the result itself.
-pub fn read_result(answer: &str) -> Option<(String, Vec<String>)> {
-    read_note(answer, "result", MAX_OUTCOME_CHARS, 2)
-        .or_else(|| Some((bound_outcome_text(answer, MAX_OUTCOME_CHARS)?, Vec::new())))
+pub fn read_result(answer: &str) -> Option<Note> {
+    read_note(answer, "result", MAX_OUTCOME_CHARS, 2).or_else(|| {
+        Some(Note {
+            text: bound_outcome_text(answer, MAX_OUTCOME_CHARS)?,
+            ..Note::default()
+        })
+    })
 }
 
 /// The columns [`read_outcome`] reads, of an outcome `o` and of what its
@@ -485,12 +513,22 @@ mod tests {
     #[test]
     fn a_result_brings_what_could_follow_and_a_plain_answer_is_the_result() {
         let answer = "Result: Rue du Lac 4 is the one to see first, at 1,840.\n\
-            Next: Write to the owner for a visit on Saturday.\nNext: none";
-        let (text, next) = read_result(answer).unwrap();
-        assert_eq!(text, "Rue du Lac 4 is the one to see first, at 1,840.");
-        assert_eq!(next, ["Write to the owner for a visit on Saturday"]);
+            Next: Write to the owner for a visit on Saturday.\nNext: none\n\
+            Date: 2027-01-31 | deadline | Notice for the old flat\n\
+            Date: 2027-01-31|Deadline|notice for the old flat\n\
+            Date: 2027-01-20 | step | Compare the last three\n\
+            Date: next Friday | appointment | Visit\nDate: 2027-01-08 | Visit\nDate: none";
+        let note = read_result(answer).unwrap();
+        assert_eq!(note.text, "Rue du Lac 4 is the one to see first, at 1,840.");
+        assert_eq!(note.next, ["Write to the owner for a visit on Saturday"]);
+        let notice = Dated::new("2027-01-31", "Notice for the old flat");
+        assert_eq!(note.dates, [notice.unwrap()]);
         let plain = "Three flats fit. The cheapest has no lift.";
-        assert_eq!(read_result(plain), Some((plain.into(), Vec::new())));
+        let said = Note {
+            text: plain.into(),
+            ..Note::default()
+        };
+        assert_eq!(read_result(plain), Some(said));
         assert_eq!(read_result("  "), None);
     }
 

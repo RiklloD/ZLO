@@ -60,6 +60,7 @@ pub const MISSION_TELL_TOOL: &str = "mission_tell";
 pub const MISSION_STOP_TOOL: &str = "mission_stop";
 pub const MISSION_TIDY_TOOL: &str = "mission_tidy";
 pub const MISSION_SCHEDULE_TOOL: &str = "mission_schedule";
+pub const MISSION_DATE_TOOL: &str = "mission_date";
 pub const MISSION_PRESENT_TOOL: &str = "mission_present";
 
 fn nova_capability_id(tool_name: &str) -> String {
@@ -106,7 +107,7 @@ pub(super) fn open_desk(engine: &Arc<Engine>, handle: &Arc<NovaSurfaceHandle>) {
 }
 
 /// Each tool's name, description and input schema.
-pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
+pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
     let reference = "Its reference, as in the state of things: 3f2a9c1e or 3f2a9c1e@mac.";
     [
         (
@@ -208,6 +209,23 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
                     "every_minutes": {"type": "integer", "minimum": 1, "description": "create, instead of at."},
                     "cron": {"type": "string", "description": "create, instead of at, for anything else: 0 9 1 * * is the 1st of each month at 9."},
                     "computer": {"type": "string", "description": "create: leave out unless the person named one."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        (
+            MISSION_DATE_TOOL,
+            "The days ahead: what the person has to keep or have something ready by. keep one they told you of, or drop one that is off. One that is on another day now: keep it with its reference in date. Most are found in the work by themselves, under COMING UP.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["keep", "drop"]},
+                    "profile": {"type": "string", "description": "keep: the profile it belongs to (its id)."},
+                    "day": {"type": "string", "description": "keep: the day, as 2027-01-14."},
+                    "what": {"type": "string", "description": "keep: what is on it, as in a calendar, at most six words, with the time when they said one: Statistics exam, 9:00."},
+                    "date": {"type": "string", "description": "The reference of a known one, like d-1a2b3c: the one to drop, or the one that moves."},
+                    "computer": {"type": "string", "description": "keep: leave out unless the person named one."}
                 },
                 "required": ["action"],
                 "additionalProperties": false

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
+use ironclaw_orchestrator::dates::Dated;
 use ironclaw_orchestrator::decisions::DecisionRecord;
 use ironclaw_orchestrator::handoff::{HANDOFF_SEP, strip_context};
 use ironclaw_orchestrator::model::{ProfileId, now_ms};
@@ -19,6 +20,7 @@ use ironclaw_product_contracts::surface::{
 use ironclaw_product_contracts::task_models::{TASK_COMPLETE_COMMAND_ID, TaskCompletionRequest};
 use serde_json::json;
 
+use super::ahead;
 use super::mission_tests::{query_map, scope, setup};
 use super::standing::{Standings, hand_over};
 use super::surface::OrchestratedProductSurface;
@@ -112,6 +114,16 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
     };
     store.record_decision("gate", &citation).await.unwrap();
 
+    // Far enough ahead to stay so.
+    let day = ahead::kept(ahead::today() + chrono::Days::new(40));
+    let exam = Dated::new(&day, "Defence, 14:00").unwrap();
+    let draft = store.thread(&citation.thread_id).await.unwrap().unwrap();
+    let named = day.rsplit('-').next().unwrap();
+    let said = format!("The defence is on the {named}. of that month, at 14:00.");
+    for said in ["No day in here.", &said] {
+        ahead::note(&engine, &draft, std::slice::from_ref(&exam), (None, said)).await;
+    }
+
     let surface = Arc::new(surface);
     let model = Arc::new(WithModel {
         inner: Arc::clone(&surface),
@@ -145,6 +157,8 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         "Chapter 3 is drafted.",
         "Under way now",
         "Which citation style? APA 7",
+        "in 5 weeks): Defence, 14:00",
+        "<today>",
     ] {
         assert!(asked.contains(part), "{part} in {asked}");
     }
@@ -160,6 +174,9 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         "Chapter 3 is drafted; the data is being checked."
     );
     assert_eq!(stands.next, ["Draw the figures"]);
+    assert_eq!(seat.dates.len(), 1);
+    assert_eq!(seat.dates[0].what, "Defence, 14:00");
+    assert_eq!(seat.dates[0].thread_id.as_deref(), Some("draft"));
     assert_eq!(notes.fill_in().await, 0, "it is not behind any more");
 
     // Work that begins there is told, once, and nobody is shown it as the
@@ -175,6 +192,7 @@ async fn a_profile_says_where_it_stands_from_what_came_of_its_work() {
         for note in waiting.iter().filter_map(|t| t.handoff.as_deref()) {
             assert!(note.contains("the data is being checked."), "{note}");
             assert!(note.contains("- Which citation style? APA 7 ("), "{note}");
+            assert!(note.contains(&format!("- {day} (")), "{note}");
             let whole = format!("{note}{HANDOFF_SEP}Draw the figures.");
             assert_eq!(strip_context(&whole), Some("Draw the figures."));
         }

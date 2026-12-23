@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::SecretHandle;
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::service_keys::*;
 use ironclaw_product_contracts::surface::{
@@ -259,7 +260,7 @@ impl ProductSurface for ServiceKeysSurface {
         if request.view_id.as_str() != SERVICE_KEYS_VIEW.id {
             return self.inner.query(caller, request).await;
         }
-        parse::<ServiceKeysListRequest>(request.input)?;
+        parse::<EmptyProductCommandInput>(request.input)?;
         Ok(ProductSurfaceQueryPage {
             items: vec![to_value(self.list().await?)?],
             next_cursor: None,

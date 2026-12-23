@@ -125,6 +125,11 @@ pub(super) fn decision_ref(source_ref: &str) -> String {
     format!("!{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2])
 }
 
+/// How a day ahead is named.
+pub(super) fn date_ref(date_id: &str) -> String {
+    format!("d-{}", date_id.chars().take(6).collect::<String>())
+}
+
 /// What a decision is, in a word.
 pub(super) fn kind_word(kind: AttentionKind) -> &'static str {
     match kind {

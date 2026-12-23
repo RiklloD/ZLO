@@ -390,6 +390,15 @@ fn working(t: &MapTask) -> bool {
 /// "Zurich flats runs at 07:00.": what happens next by itself, or that
 /// nothing is asked of the person.
 fn coming(s: &State, into: Sentence) -> Sentence {
+    // A day of the person's own, this week, comes before any routine.
+    let ahead = super::ahead::all(s).into_iter().next();
+    let near = |x: &super::ahead::Ahead| x.days < 7 && x.what.chars().count() <= SAYABLE;
+    if let Some(date) = ahead.filter(near) {
+        let to = Way::To(NodeId::Profile(date.profile_id.clone()));
+        return into
+            .way(&date.what, to)
+            .plain(&format!(" is {}.", date.told()));
+    }
     match super::desk::coming(s) {
         Some((name, when)) if name.chars().count() <= SAYABLE => into
             .way(&name, Way::Routines)
@@ -730,13 +739,21 @@ fn introduction(s: &State) -> Option<Intro> {
         let next = steps(s, profile);
         return Some(Intro {
             lead: Some(standing.text.clone()),
-            under: format!("Written {}.", words::while_ago(standing.written_at, now)),
+            under: {
+                let written = words::while_ago(standing.written_at, now);
+                let ahead = super::ahead::next_of(s, at);
+                let ahead = ahead.map(|x| format!("{} is {}. ", x.what, x.told()));
+                format!("{}Written {written}.", ahead.unwrap_or_default())
+            },
             next: next.take(most).cloned().collect(),
         });
     }
     let about = profile.about.as_deref().map(str::trim);
     let about = about.filter(|line| !line.is_empty()).map(str::to_string);
     let mut under = Vec::new();
+    if let Some(ahead) = super::ahead::next_of(s, at) {
+        under.push(format!("{} is {}.", ahead.what, ahead.told()));
+    }
     if let Some(folder) = profile.folder.as_deref().and_then(workplace) {
         under.push(match &profile.git_branch {
             Some(branch) => format!("Works in {folder}, on {branch}."),

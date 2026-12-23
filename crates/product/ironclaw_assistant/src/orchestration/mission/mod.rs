@@ -36,6 +36,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_turns::ExternalToolCatalog;
 
+use super::ahead;
 use super::inbox::is_hidden_parent;
 use super::outcomes::in_words;
 use super::profiles::{self, ProfileHome};
@@ -448,6 +449,15 @@ pub(in crate::orchestration) async fn mission_map(
         })
         .collect();
 
+    let mut dates: HashMap<String, Vec<MissionDate>> = HashMap::new();
+    let today = ahead::kept(ahead::today());
+    for date in store.dates(&owner, &today).await.map_err(map_orch_error)? {
+        let of = dates.entry(date.profile_id.to_string()).or_default();
+        if of.len() < ahead::SHOWN {
+            of.push(ahead::on_map(date));
+        }
+    }
+
     // Prepare profile buckets.
     let mut profile_map: HashMap<String, MapProfile> = HashMap::new();
     for prof in &profiles_list {
@@ -472,6 +482,7 @@ pub(in crate::orchestration) async fn mission_map(
                 section: prof.settings.section.clone(),
                 about: prof.settings.about.clone(),
                 standing: standings.remove(prof.profile_id.as_str()),
+                dates: dates.remove(prof.profile_id.as_str()).unwrap_or_default(),
                 git_branch,
                 folder,
                 last_activity_at: prof.last_used_at,

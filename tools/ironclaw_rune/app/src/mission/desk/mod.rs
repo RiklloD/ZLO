@@ -10,7 +10,7 @@
 //! | `lately.rs` | what came of the last things done |
 //! | `crew.rs`, `agents.rs` | who is at work on which computer, and stopping one |
 //! | `browser.rs` | an address, the page itself, the links of recent work |
-//! | `routines.rs`, `timetable.rs` | what is scheduled, when, and how it went |
+//! | `routines.rs`, `timetable.rs` | the calendar: days ahead, what is scheduled and how it went |
 //! | `computers.rs` | each computer in one glance |
 //! | `bell.rs`, `limits.rs` | what the foot opens in the column |
 //!
@@ -100,7 +100,7 @@ impl Place {
             Self::Activity => "Activity",
             Self::Agents => "Agents",
             Self::Browser => "Browser",
-            Self::Routines => "Routines",
+            Self::Routines => "Calendar",
             Self::Computers => "Computers",
         }
     }

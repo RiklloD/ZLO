@@ -220,6 +220,18 @@ pub struct ProfileStanding {
     pub written_at: i64,
 }
 
+/// A day the person has to keep or have something ready by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionDate {
+    pub date_id: String,
+    /// As `2027-01-14`: the day where the person is.
+    pub day: String,
+    pub what: String,
+    /// The work it came up in; none when the person named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
 /// One profile seat on the Mission Control map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapProfile {
@@ -234,6 +246,9 @@ pub struct MapProfile {
     pub about: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<ProfileStanding>,
+    /// The days ahead, the soonest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<MissionDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -570,6 +585,25 @@ pub struct MissionSettleRequest {
     pub settle: bool,
 }
 
+/// The person's own change to the days ahead. One of the same thing on
+/// another day has moved, and `moves` says so for one in other words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum MissionDateRequest {
+    Keep {
+        profile_id: String,
+        day: String,
+        what: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moves: Option<String>,
+    },
+    Drop {
+        date_id: String,
+    },
+}
+
 /// Who asked for a project. Whoever it was, the project runs at its
 /// profile's own access mode: Nova starts work only on the person's own
 /// words, in their message or on the proposal they confirmed.
@@ -671,6 +705,10 @@ pub const MISSION_SETTLE_COMMAND: ProductSurfaceCommandDescriptor<
     MissionAck,
 > = ProductSurfaceCommandDescriptor::new(MISSION_SETTLE_COMMAND_ID);
 
+pub const MISSION_DATE_COMMAND_ID: &str = "mission.date";
+pub const MISSION_DATE_COMMAND: ProductSurfaceCommandDescriptor<MissionDateRequest, MissionAck> =
+    ProductSurfaceCommandDescriptor::new(MISSION_DATE_COMMAND_ID);
+
 pub const MISSION_START_COMMAND_ID: &str = "mission.start";
 pub const MISSION_START_COMMAND: ProductSurfaceCommandDescriptor<
     MissionStartRequest,
@@ -719,6 +757,12 @@ mod tests {
                     next: vec!["Write the release notes".into()],
                     written_at: 1_700_000_000_000,
                 }),
+                dates: vec![MissionDate {
+                    date_id: "d-1".into(),
+                    day: "2027-01-14".into(),
+                    what: "Release day".into(),
+                    thread_id: None,
+                }],
                 git_branch: Some("main".into()),
                 folder: Some("/Users/lorik/ironclaw".into()),
                 last_activity_at: Some(1_700_000_000_000),

@@ -594,6 +594,7 @@ pub fn merge(local: &MissionMap, peers: &[(MapEnvironment, &MissionMap)]) -> Mis
                     if newer(&theirs.standing) > newer(&ours.standing) {
                         ours.standing.clone_from(&theirs.standing);
                     }
+                    ours.dates.append(&mut theirs.dates);
                     ours.recent_settled_notches
                         .extend(theirs.recent_settled_notches);
                     ours.recent_settled_notches.sort_unstable();

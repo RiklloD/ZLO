@@ -31,6 +31,7 @@ use ironclaw_product_contracts::task_models::{
     BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest, TaskCompletionResult,
 };
 
+use super::ahead;
 use super::nova_tools::words::ago;
 use crate::mission_hints::MissionHintBus;
 
@@ -195,9 +196,15 @@ impl Standings {
             .decisions(owner, Some(profile), since, DECIDED_MAX)
             .await
             .map_err(ProductSurfaceError::internal_from)?;
-        let Some(prompt) = facts(&map, seat, &past.rows, &decided, now) else {
+        let Some(mut prompt) = facts(&map, seat, &past.rows, &decided, now) else {
             return Ok(false);
         };
+        let today = ahead::today().format("%A %-d %B %Y");
+        prompt.push_str(&format!("\n\n<today>{today}</today>"));
+        let dates = ahead::lines(&engine, owner, profile).await;
+        if let Some(dates) = dates.map_err(ProductSurfaceError::internal_from)? {
+            prompt.push_str(&format!("\n\n<dates_ahead>\n{dates}\n</dates_ahead>"));
+        }
         let ask = TaskCompletionRequest {
             // The model that puts results in words puts them together too.
             task: BackgroundTask::Outcomes,
@@ -217,13 +224,13 @@ impl Standings {
             .await?;
         let answer: TaskCompletionResult =
             serde_json::from_value(response.output).map_err(ProductSurfaceError::internal_from)?;
-        let Some((text, next)) = answer.text.as_deref().and_then(read_standing) else {
+        let Some(said) = answer.text.as_deref().and_then(read_standing) else {
             return Ok(false);
         };
         let note = StandingRecord {
             profile_id: profile.clone(),
-            text,
-            next,
+            text: said.text,
+            next: said.next,
             written_at: now,
         };
         engine
@@ -271,15 +278,12 @@ async fn try_hand_over(
     let notes = store.standings(owner).await?;
     let note = notes.into_iter().find(|n| n.profile_id.as_str() == on);
     let now = now_ms();
+    let profile = ProfileId::new(on)?;
     let decided = store
-        .decisions(
-            owner,
-            Some(&ProfileId::new(on)?),
-            now - DECIDED_FOR,
-            DECIDED_MAX,
-        )
+        .decisions(owner, Some(&profile), now - DECIDED_FOR, DECIDED_MAX)
         .await?;
-    if note.is_none() && decided.is_empty() {
+    let dates = ahead::lines(engine, owner, &profile).await?;
+    if note.is_none() && decided.is_empty() && dates.is_none() {
         return Ok(());
     }
     // One start that is sent twice is told once.
@@ -297,6 +301,9 @@ async fn try_hand_over(
     if !decided.is_empty() {
         let settled = settled(&decided, now);
         handoff.push_str(&format!("{DECIDED}\n{settled}\n\n"));
+    }
+    if let Some(dates) = dates {
+        handoff.push_str(&format!("{AHEAD}\n{dates}\n\n"));
     }
     handoff.push_str("[End of context handoff]");
     store
@@ -327,6 +334,9 @@ const HAND_OVER: &str = "Background from ZLO: where the area this work belongs t
 const DECIDED: &str = "What the person answered when they were asked in this area, the latest first. \
      Where one bears on what is asked below it still holds, unless they say otherwise there: \
      keep to it, and do not ask it again.";
+
+const AHEAD: &str =
+    "Days ahead in this area, which the person has to keep or have something ready by:";
 
 /// What a note is written from. `None`: nothing ever came of anything here,
 /// and there is nothing to say.

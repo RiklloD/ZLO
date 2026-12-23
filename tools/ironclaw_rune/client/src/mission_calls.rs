@@ -1,9 +1,10 @@
 //! Mission Control HTTP calls (`GET/POST /api/webchat/v2/mission/*`).
 
 use ironclaw_product_contracts::mission::{
-    MissionAck, MissionAttentionMarkRequest, MissionAttentionResponse, MissionLedgerPage,
-    MissionLedgerRequest, MissionMap, MissionMarkReadRequest, MissionNovaThreadResponse,
-    MissionPresentDirective, MissionSettleRequest, MissionStartRequest, MissionStartResponse,
+    MissionAck, MissionAttentionMarkRequest, MissionAttentionResponse, MissionDateRequest,
+    MissionLedgerPage, MissionLedgerRequest, MissionMap, MissionMarkReadRequest,
+    MissionNovaThreadResponse, MissionPresentDirective, MissionSettleRequest, MissionStartRequest,
+    MissionStartResponse,
 };
 use serde_json::json;
 
@@ -71,6 +72,13 @@ impl Client {
         req: &MissionSettleRequest,
     ) -> Result<MissionAck, ClientError> {
         self.post(&format!("{V2}/mission/projects/settle"), req)
+            .await
+            .and_then(document)
+    }
+
+    /// Keep, move or drop a day ahead.
+    pub async fn mission_date(&self, req: &MissionDateRequest) -> Result<MissionAck, ClientError> {
+        self.post(&format!("{V2}/mission/dates"), req)
             .await
             .and_then(document)
     }
