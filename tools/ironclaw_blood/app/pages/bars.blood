@@ -1,0 +1,55 @@
+/// A bar of segments (`zlo.pages.segments`, `zlo.pages.tabs`, `zlo.kit.segmented`, `zlo.kit.plain.segments`)
+/// is one stop of the Tab key, the segment that is picked: Left, Right, Home and End move on from there and
+/// pick at once. The toolkit makes a stop of every button, so where the keyboard lands on another segment it
+/// is sent on from here: to the picked one when it came from outside, past the bar when it came from within.
+namespace zlo.pages.bars
+
+/// Where the keyboard was after the last turn, and the bar that is part of.
+@derive(Copy)
+pub struct Stop { bar: ui.Id = ui.Id.none(), at: ui.Id = ui.Id.none() }
+
+/// The row of segments that `id` stands in.
+fn bar_of(d: ui.engine.Decl, id: ui.Id) -> Option<ui.Id> {
+    let at = (d.find(id) ?? return .None).to_u64()
+    let row = d.parent[at]
+    if row == ui.NO_NODE { return .None }
+    let bar = d.parent[row.to_u64()]
+    if bar == ui.NO_NODE || d.id[row.to_u64()] != d.id[bar.to_u64()].child("segs") { return .None }
+    .Some(d.id[row.to_u64()])
+}
+
+/// The segments of the bar `row`, in order, and the one that is picked.
+fn segments_of(d: ui.engine.Decl, row: ui.Id) -> (Vec<ui.Id>, Option<ui.Id>) {
+    let all: Vec<ui.Id> = []
+    while d.find(row.child("s${all.len()}")) is .Some(_) { all.push(row.child("s${all.len()}")) }
+    let on: Option<ui.Id> = .None
+    for m in d.marks { if m.flags & ui.SELECTED != 0 { for id in all { if d.id[m.node.to_u64()] == id { on = .Some(id) } } } }
+    (all, on)
+}
+
+/// The control after `from`, or before it, that is no part of `row`.
+fn beyond(scene: ui.Scene<zlo.Msg>, row: ui.Id, from: ui.Id, back: bool) -> Option<ui.Id> {
+    let stops: Vec<ui.Id> = [ui.Id { bits: t.owner.key } for t in scene.routing.displayed.tabs]
+    let at = stops.find_index({ id => id == from }) ?? return .None
+    for k in 1..stops.len() {
+        let next = stops[if back { (at + stops.len() - k) % stops.len() } else { (at + k) % stops.len() }]
+        if bar_of(scene.slab.v.decl, next) != .Some(row) { return .Some(next) }
+    }
+    .None
+}
+
+/// After a turn: keeps the keyboard on what is picked. True when it moves.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let (now, was) = (scene.focused(), s.bar)
+    let bar = if now.is_none() { Option<ui.Id>.None } else { bar_of(scene.slab.v.decl, now) }
+    let .Some(row) = bar else { s.bar = Stop { at: now }; return false }
+    s.bar = Stop { bar: row, at: now }
+    let (all, picked) = segments_of(scene.slab.v.decl, row)
+    let on = picked ?? if all.is_empty() { return false } else { all[0] }
+    // One just pressed is picked once its page says so.
+    if on == now || !scene.focus_visible() { return false }
+    let left = was.bar == row && was.at != now
+    let back = (all.find_index({ id => id == now }) ?? 0) < (all.find_index({ id => id == was.at }) ?? 0)
+    s.focus = .Some(if left { beyond(scene, row, now, back) ?? on } else { on })
+    true
+}

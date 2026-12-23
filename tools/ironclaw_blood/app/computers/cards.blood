@@ -65,13 +65,14 @@ pub fn bare(url: str) -> str {
     url.clone()
 }
 
-fn way(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, w: Way) {
+fn way(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: Way) {
+    let l = s.l
     let p = l.p
     v.row("way", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
         zlo.kit.icon(mut v, "g", w.glyph, 12.0, p.faint)
         zlo.kit.line(mut v, l, "k", w.kind, l.xs().medium())
         zlo.kit.line(mut v, l, "d", "·", l.xs().tint(p.faint))
-        zlo.kit.line(mut v, l, "a", w.address, zlo.computers.map.mono(l).tint(p.muted))
+        zlo.pages.words.draw(s, mut v, "a", "computer-address-$key", w.address, zlo.computers.map.mono(l).tint(p.muted), true, on(l))
         if w.more > 0 {
             zlo.kit.line(mut v, l, "e", "·", l.xs().tint(p.faint))
             zlo.kit.line(mut v, l, "m", "+${w.more} fallback", l.xs().tint(p.faint))
@@ -145,7 +146,7 @@ pub fn here(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                         let failed = s.general.updates.rows.get_view_str(zlo.peers.THIS) is .Some(u) && u is .Failed { .. }
                         state_tag(mut v, l, st, in_use, failed)
                     }
-                    way(mut v, l, way_here(s))
+                    way(s, mut v, zlo.peers.THIS, way_here(s))
                 }
                 if !in_use && !(st is .Connecting) { zlo.pages.button(mut v, l, "use", press("Use", .Secondary, l), .Computers(.Focus(.To { key: zlo.peers.THIS.clone() }))) }
             }
@@ -225,7 +226,7 @@ pub fn saved(s: zlo.State, mut v: ui.View<zlo.Msg>, env: zlo.client.environments
                         let kind = zlo.computers.roles.os_badge(os)
                         if !kind.is_empty() { zlo.pages.tag(mut v, l, "os", kind, .Quiet, .Some(on(l))) }
                     }
-                    way(mut v, l, way_of(env))
+                    way(s, mut v, env.environment_id, way_of(env))
                 }
                 v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     if removing {
@@ -378,7 +379,7 @@ fn synced(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, line: zlo.
             for i in 0..line.notes.len() {
                 v.row("$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     zlo.kit.line(mut v, l, "d", "·", l.xs().tint(p.faint))
-                    zlo.kit.para(mut v, l, "t", line.notes[i], l.xs())
+                    zlo.pages.words.draw(s, mut v, "t", "sync-note-$id-$i", line.notes[i], l.xs(), false, on(l))
                 }
             }
         }

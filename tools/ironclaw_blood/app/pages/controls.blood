@@ -152,13 +152,14 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
                 let it = i == picked
                 let s = v.style(ui.Style {
                     font: ui.Font.aligned(l.rem(13.0), zlo.kit.SANS, .Center), color: .Some(if it { p.text } else { p.muted }), hover_color: .Some(p.text)
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.zero()
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.zero(), focus_for: v.scope_id().child("s$i")
                 })
                 if disabled {
                     v.text_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: l.line_h(segment_type(l)) }, s)
                 } else {
                     v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: h }, s, pick(i))
                     v.describe(if it { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if i == (if picked < n { picked } else { 0 }) { zlo.kit.bar_keys(mut v, n, i, pick) }
                 }
             }
         }

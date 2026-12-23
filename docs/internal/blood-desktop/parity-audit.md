@@ -76,12 +76,12 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] D18 macOS Browser and addresses that are not web pages (known-gaps, on purpose).
 - [ ] D19 Tooltips on the Computers figures, the CPU line's among them. R mission/desk/computers.rs:113-114,232-233. B mission/desk/computers.blood:121-122,181.
 - [ ] D20 Operator > Logs: row heights are never measured. R pages/operator/logs.rs:188-222. B operator/logs.blood:193-196, kit/feed.blood:30,163 (add `aimed`/`room` as pages/place.blood:5-12).
-- [ ] D21 Text that cannot be selected: a memory document, a plugin's own text, a computer's address, sync notes, `zlo update enable …` (add Copy). R pages/memory.rs:831, plugins/render.rs:193,227, pages/computers.rs:202,1192. B memory/local.blood:143, plugins/tree.blood:52,62, computers/cards.blood:74,381, updates/card.blood:60.
+- [x] D21 Text that cannot be selected: a memory document, a plugin's own text, a computer's address, sync notes, `zlo update enable …` (add Copy). R pages/memory.rs:831, plugins/render.rs:193,227, pages/computers.rs:202,1192. B memory/local.blood:143, plugins/tree.blood:52,62, computers/cards.blood:74,381, updates/card.blood:60. The pairing codes and links too would be easy now (`zlo.pages.words`); they have Copy.
 - [ ] D22 "Approve tools automatically" does not reach open conversations. R pages/settings.rs:156. B general/tools.blood:50-57, compose/access.blood:84.
-- [ ] D23 Selects take Home, End and typing; segments and tabs are one Tab stop with Left and Right. R rune focus.rs:353-364, rune-headless select.rs:614, segmented.rs:78. B core/pop.blood:293-295, pages/controls.blood:130-166.
+- [x] D23 Selects take Home, End and typing; segments and tabs are one Tab stop with Left and Right. R rune focus.rs:353-364, rune-headless select.rs:614, segmented.rs:78. B core/pop.blood:293-295, pages/controls.blood:130-166.
 - [x] D24 After switching computers the old one's settings stay. R remote/connect.rs `reset_for_switch`. B computers/focus.blood `reset` (`s.general.tools`, `.traces`, `.running`).
 - [ ] D25 "Remove empty worktrees" refreshes the list. R pages/settings/worktrees.rs:99-100. B general/running.blood:90-93.
-- [ ] D26 "Restart ZLO's backend" on a CLI agent's row says "Restarting…". R pages/providers/cli.rs:216-229. B providers/cli.blood:133.
+- [x] D26 "Restart ZLO's backend" on a CLI agent's row says "Restarting…". R pages/providers/cli.rs:216-229. B providers/cli.blood:133.
 - [ ] D27 Operator > Config: invalid JSON by line and column. R pages/operator/config.rs:142,154. B operator/config.blood:41-50.
 
 ## C: the conversation, the composer, diagrams

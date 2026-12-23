@@ -15,6 +15,8 @@ pub struct Part {
     pub loaded: bool = false
     pub documents: Vec<zlo.client.memory.MemoryDocumentEntry> = []
     pub open: Option<zlo.memory.draft.Open> = .None
+    /// What is selected in it while it is read.
+    pub held: zlo.pages.passage.Held = zlo.pages.passage.Held {}
     /// Where `Open.generation` comes from; also numbers the requests to open one, so only the
     /// latest is shown.
     pub next_generation: u64 = 0
@@ -57,7 +59,8 @@ pub enum Msg {
     AskArchive
     Archive
     Archived { ticket: zlo.memory.draft.Ticket, got: Result<zlo.client.memory.MemoryArchiveResponse, zlo.client.Failure> }
-    Doc(zlo.kit.DocSay)
+    /// The open document as it is read: selecting in it, copying, its links.
+    Doc(zlo.pages.passage.Say)
     Remote(zlo.memory.supermemory.Msg)
 }
 
@@ -140,6 +143,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 .Ok(document) => {
                     s.memory.next_generation += 1
                     s.memory.open = .Some(zlo.memory.draft.Open.of(document, s.memory.next_generation))
+                    s.memory.held = zlo.pages.passage.Held {}
                     s.memory.error = ""
                 }
                 .Err(f) => s.memory.error = f.message.clone()
@@ -164,11 +168,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 .Err(f) => s.memory.error = f.message.clone()
             }
         }
-        .Doc(say) => match move say {
-            .Link { href } => s.acts.push(.OpenUrl { url: href })
-            .Copy { text } => s.acts.push(.Copy { text })
-            .Over { .. } => {}
-        }
+        .Doc(say) => if s.memory.open is .Some(o) { zlo.pages.passage.apply(mut s.memory.held, o.read, mut s.acts, move say) }
         .Remote(m) => zlo.memory.supermemory.on(mut s, move m)
     }
 }
@@ -267,7 +267,7 @@ fn saved(mut s: zlo.State, ticket: zlo.memory.draft.Ticket, move got: Result<zlo
         .Notice(words) => { s.memory.notice = words; s.memory.error = "" }
         .Error(words) => s.memory.error = words
     }
-    if written { s.run("memory-shelf", .Memory(.Shelf)) }
+    if written { s.memory.held = zlo.pages.passage.Held {}; s.run("memory-shelf", .Memory(.Shelf)) }
 }
 
 fn archive(mut s: zlo.State) {
@@ -413,7 +413,6 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
+    if s.page is .Memory && s.memory.open is .Some(o) && o.editor is .None { zlo.pages.passage.laid(mut s.memory.held, scene) }
     false
 }

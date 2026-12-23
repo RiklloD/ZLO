@@ -131,7 +131,8 @@ test "restarting for Computer Use is offered for this apps own engine and waits 
         assert zlo.plugins.computer.can_restart_here(s)
         s.plugins.host.base = "http://100.64.0.2:3000"
         assert !zlo.plugins.computer.can_restart_here(s)
-        // Somebody else's engine.
+        // Somebody else's engine, on this computer.
+        s.plugins.host.base = "http://127.0.0.1:33113"
         s.fixture = true
         s.engine.phase = .Another
         zlo.plugins.computer.on(mut s, .Restart)

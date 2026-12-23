@@ -174,3 +174,27 @@ test "a terminal shows the command and waits for Enter" {
     assert zlo.providers.shell.quote("/Users/a b/zlo") == "'/Users/a b/zlo'"
     assert zlo.providers.shell.quote("/x/it's") == "'/x/it'\\''s'"
 }
+
+/// Asked for on another page, for Computer Use: one restart is enough for both.
+test "the row that waits for a restart says that one is under way" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        s.providers.runtimes = .Some([])
+        s.providers.tab = .Cli
+        s.providers.installs.all = [zlo.providers.install.Install { runtime: "codex", phase: .NeedsRestart { why: "" }, generation: 1 }]
+        s.engine.allowed = true
+        s.engine.phase = .Running { pid: 4_000_000u32 }
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Restart ZLO's backend") && !zlo.hand.shows(w, "Restarting…")
+        zlo.on(mut s, .Plugins(.Computer(.Restart)))
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 1 }])
+        assert zlo.providers.install.restarting(s)
+        assert zlo.hand.shows(w, "Restarting…") && !zlo.hand.shows(w, "Restart ZLO's backend")
+        // It takes no press meanwhile.
+        s.jobs.clear()
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["restart", "hit"]))
+        assert s.providers.installs.all[0].phase is .NeedsRestart { .. } && s.jobs.is_empty()
+    }
+}

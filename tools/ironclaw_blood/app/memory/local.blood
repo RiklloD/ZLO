@@ -140,7 +140,7 @@ priv fn document(s: zlo.State, mut v: ui.View<zlo.Msg>, o: zlo.memory.draft.Open
         if o.editor is .Some(e) {
             zlo.pages.note.draw(mut v, l, "editor", e, zlo.pages.note.Note { label: "Edit ${doc.path}", w: w - 32.0 }, { move say => .Memory(.Write(move say)) })
         } else {
-            zlo.kit.document(mut v, l, "read", o.read, zlo.kit.DocLook { on: fill, ..l.reading(w - 32.0) }, { move say => .Memory(.Doc(move say)) })
+            zlo.pages.passage.draw(mut v, l, "read", o.read, zlo.kit.DocLook { on: fill, ..l.reading(w - 32.0) }, m.held, { move say => .Memory(.Doc(move say)) })
         }
     }
 }

@@ -273,6 +273,7 @@ pub fn segments<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, labels: [str], 
                 else {
                     v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fill, s, pick(i))
                     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if i == (picked ?? 0) { zlo.kit.bar_keys(mut v, labels.len(), i, pick) }
                 }
             }
         }

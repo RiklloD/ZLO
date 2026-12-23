@@ -24,6 +24,9 @@ pub struct McpForm { pub name: str = "", pub endpoint: str = "", pub auth: u64 =
 
 pub const MCP_AUTH: [str; 4] = ["Detect", "None", "API token", "OAuth"]
 
+/// The document of a plugin's own page something is selected in, and where all of them lie.
+pub struct Reading { pub id: str = "", pub held: zlo.pages.passage.Held = zlo.pages.passage.Held {} }
+
 /// What this area remembers. Lives in `State.plugins`.
 pub struct Part {
     pub installed: Vec<zlo.client.extension.InstalledExtension> = []
@@ -40,6 +43,7 @@ pub struct Part {
     pub notice: str = ""
     pub computer: zlo.plugins.computer.Computer = zlo.plugins.computer.Computer {}
     pub slots: zlo.plugins.slots.Slots = zlo.plugins.slots.Slots {}
+    pub reading: Reading = Reading {}
     pub consent: Option<zlo.plugins.detail.Sheet> = .None
     /// A plugin's own page, instead of the list.
     pub detail: Option<zlo.plugins.detail.Detail> = .None
@@ -91,6 +95,8 @@ pub enum Msg {
     InBrowser
     OpenUrl { url: str }
     Copy { text: str }
+    /// Selecting, copying or a link in the document `id` of a plugin's own page.
+    Read { id: str, source: str, say: zlo.pages.passage.Say }
     Computer(zlo.plugins.computer.Msg)
     Slots(zlo.plugins.slots.Msg)
     Detail(zlo.plugins.detail.Msg)
@@ -315,6 +321,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .InBrowser => s.acts.push(.OpenUrl { url: "${s.plugins.host.base}/extensions" })
         .OpenUrl { url } => s.acts.push(.OpenUrl { url })
         .Copy { text } => s.acts.push(.Copy { text })
+        .Read { id, source, say } => {
+            if s.plugins.reading.id != id { s.plugins.reading.held.picked = .None; s.plugins.reading.id = id }
+            zlo.pages.passage.apply(mut s.plugins.reading.held, zlo.kit.Doc.read(source), mut s.acts, move say)
+        }
         .Computer(m) => zlo.plugins.computer.on(mut s, move m)
         .Slots(m) => zlo.plugins.slots.on(mut s, move m)
         .Detail(m) => zlo.plugins.detail.on(mut s, move m)
@@ -471,7 +481,6 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
+    if s.page is .Extensions && s.plugins.detail is .Some(_) { zlo.pages.passage.laid(mut s.plugins.reading.held, scene) }
     false
 }

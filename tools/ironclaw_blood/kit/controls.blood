@@ -61,6 +61,16 @@ priv const SEG_MIN: f32 = 54.0
 /// One segment's width: its text and 7 points either side, never under 54.
 fn segment_width(text_w: f32) -> f32 { std.f32.ceil(std.num.max<f32>(text_w + 14.0, SEG_MIN)) }
 
+/// The keys of a bar of `n` segments, on the one just made, `i`, which is picked: the bar's one stop of the
+/// Tab key (`zlo.pages.bars`).
+pub fn bar_keys<M>(mut v: ui.View<M>, n: u64, i: u64, pick: |u64| -> M) {
+    if n < 2 { return }
+    v.on_key(.Left, ui.Mods {}, pick((i + n - 1) % n))
+    v.on_key(.Right, ui.Mods {}, pick((i + 1) % n))
+    if i > 0 { v.on_key(.Home, ui.Mods {}, pick(0)) }
+    if i + 1 < n { v.on_key(.End, ui.Mods {}, pick(n - 1)) }
+}
+
 /// A choice of a few, whose knob glides to the picked one.
 pub fn segmented<M>(mut v: ui.View<M>, l: Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> M, under: Option<ui.Color> = .None) {
     let p = l.p
@@ -100,6 +110,7 @@ pub fn segmented<M>(mut v: ui.View<M>, l: Look, key: str, labels: [str], picked:
                 } else {
                     v.button_box("s$i", labels[i], .Fixed { pt: widths[i] }, .Fixed { pt: 24.0 }, s, pick(i))
                     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if on { bar_keys(mut v, labels.len(), i, pick) }
                 }
             }
         }

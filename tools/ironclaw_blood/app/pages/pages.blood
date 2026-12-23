@@ -98,5 +98,6 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if zlo.welcome.settle(mut s, scene) { again = true }
     if zlo.voice.settle(mut s, scene) { again = true }
     if zlo.share.settle(mut s, scene) { again = true }
+    if zlo.pages.bars.settle(mut s, scene) { again = true }
     again
 }
