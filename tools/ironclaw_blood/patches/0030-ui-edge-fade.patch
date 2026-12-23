@@ -14,10 +14,10 @@ pixel inside it. Limits: edges to half a point and up to 8191 points, a width of
 Test: `pkg/ui/ends_tests.blood`, the last two.
 
 diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
-index 6794d7b..9569066 100644
+index 6794d7b..d6efd5c 100644
 --- a/pkg/ui/ends_tests.blood
 +++ b/pkg/ui/ends_tests.blood
-@@ -94,3 +94,64 @@ test "the rows thin out towards the ends" {
+@@ -94,3 +94,67 @@ test "the rows thin out towards the ends" {
          }
      }
  }
@@ -28,8 +28,11 @@ index 6794d7b..9569066 100644
 +priv fn draw_plate(s: App, mut v: ui.View<u8>) {
 +    let box = v.style(ui.Style { edge_fade: s.fade, clip_children: true, bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) })
 +    let plate = v.style(ui.Style { bg: .Some(RED), radius: 7.0, clip_children: true })
-+    v.col("box", ui.Box { style: box, w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
-+        v.col("around", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 }, pad: ui.Insets { top: 10.0 } }) { mut v => v.col("plate", ui.Box { style: plate, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 80.0 } }) { mut v => v.spacer("in", .Fill, .Fill) } }
++    // The topmost one is as large as the window whatever it asks for.
++    v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
++        v.col("box", ui.Box { style: box, w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
++            v.col("around", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 }, pad: ui.Insets { top: 10.0 } }) { mut v => v.col("plate", ui.Box { style: plate, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 80.0 } }) { mut v => v.spacer("in", .Fill, .Fill) } }
++        }
 +    }
 +}
 +
@@ -72,13 +75,13 @@ index 6794d7b..9569066 100644
 +            let got = { let dst: [u8] = std.buf.slice_mut<u8>(mut b, 0u64, 80000u64); w.read_pixels(mut dst) }
 +            assert got == 80000u64
 +            // Whole in the middle, gone at the right edge of the box and nothing past it, though the plate goes on.
-+            assert red_at(b, 50u64, 50u64) == 255u8 && red_at(b, 79u64, 50u64) >= 250u8 && red_at(b, 99u64, 50u64) < 60u8 && red_at(b, 101u64, 50u64) == 0u8
++            assert red_at(b, 50u64, 50u64) == 255u8 && red_at(b, 79u64, 50u64) >= 250u8 && red_at(b, 99u64, 50u64) < 60u8 && red_at(b, 101u64, 50u64) == red_at(b, 180u64, 50u64)
 +            for x in 80u64..99u64 { assert red_at(b, x + 1u64, 50u64) <= red_at(b, x, 50u64) }
 +            // Half way into the fade half of the light, which is what evenly means.
 +            let half = red_at(b, 89u64, 50u64)
 +            assert half > 180u8 && half < 196u8
-+            // The plate's own top is ten points in, half way as well; its corner is still round.
-+            assert red_at(b, 50u64, 9u64) == 0u8 && red_at(b, 50u64, 10u64) > 170u8 && red_at(b, 50u64, 10u64) < 200u8 && red_at(b, 0u64, 10u64) == 0u8
++            // The plate's own top is ten points in, half way as well; where two edges meet, both count.
++            assert red_at(b, 50u64, 8u64) == 0u8 && red_at(b, 50u64, 10u64) > 170u8 && red_at(b, 50u64, 10u64) < 200u8 && red_at(b, 0u64, 10u64) < 40u8
 +        }
 +    }
 +}

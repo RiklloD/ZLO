@@ -674,7 +674,7 @@ index 0000000..8b8625e
 +    return 0;
 +}
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index 1d6db21..a13e995 100644
+index 1d6db21..0d450da 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
 @@ -346,6 +346,22 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
@@ -708,7 +708,16 @@ index 1d6db21..a13e995 100644
  
  static uint64_t present_flags(uint64_t host, uint64_t flags) {
      return blood_linux_present(host, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, flags, 0);
-@@ -2022,6 +2039,7 @@ uint64_t ui_gpu_render_scene(
+@@ -1719,6 +1736,8 @@ static int g_flush_calls = 0;
+ static int g_set_resize_calls = 0;
+ static int g_set_resize_vals[8];
+ 
++static int32_t wide_16(const LinuxShell *s) { return (int32_t)(s->w_pt * 16u); }
++static int32_t high_16(const LinuxShell *s) { return (int32_t)(s->h_pt * 16u); }
+ static void wake_shell_for_close(void *ptr);
+ static void shell_die(LinuxShell *s);
+ 
+@@ -2022,6 +2041,7 @@ uint64_t ui_gpu_render_scene(
      return next_rc;
  }
  void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}

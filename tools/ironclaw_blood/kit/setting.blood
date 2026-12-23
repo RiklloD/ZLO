@@ -42,15 +42,17 @@ pub fn set<M>(mut v: ui.View<M>, l: Look, move spans: Vec<Span>, width: f32, lin
         let text: view str = spans[f.span.to_u64()].text[f.from.to_u64()..f.to.to_u64()]
         let keep = text.trim_end_view().len()
         if keep == 0 { continue }
-        let fw = if keep == text.len() { f.w } else { v.measure_text(text[0..keep], ui.Font.sized(spans[f.span.to_u64()].pt, spans[f.span.to_u64()].face)) }
+        let fw = if keep == text.len() || f.rtl { f.w } else { v.measure_text(text[0..keep], ui.Font.sized(spans[f.span.to_u64()].pt, spans[f.span.to_u64()].face)) }
         ends[f.line.to_u64()] = std.num.max<f32>(ends[f.line.to_u64()], f.x + fw)
     }
     for e in ends { w = std.num.max<f32>(w, e) }
     if !(align is .Left) {
+        let starts = laid.spread()
         for i in 0..laid.frags.len() {
             let f = laid.frags[i]
-            let room = w - ends[f.line.to_u64()]
-            laid.frags[i] = Frag { x: f.x + if align is .Center { room * 0.5 } else { room }, ..f }
+            let from = if laid.turned { starts[f.line.to_u64()].0 } else { 0.0 }
+            let room = w - (ends[f.line.to_u64()] - from)
+            laid.frags[i] = Frag { x: f.x - from + if align is .Center { room * 0.5 } else { room }, ..f }
         }
     }
     Set { spans: move spans, w: std.f32.ceil(w), h: laid.height(), laid: move laid, cut: was_cut }
