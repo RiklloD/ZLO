@@ -15,6 +15,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::inbox::{InboxAction, InboxEngine, InboxState, InboxStatus};
 use libsql::Value;
 
+use crate::cli_approvals::ASKED_BY;
 use crate::error::OrchestratorError;
 use crate::model::{HoldReason, Millis, ProfileId, TASK_ACTIVE_SQL, TurnState};
 use crate::profiles::ProfileOwner;
@@ -84,7 +85,8 @@ pub struct InboxFacts {
     /// The running turn waits on the person (an approval or a sign-in).
     pub awaiting_input: bool,
     /// A child of this thread on a linked computer waits on the person
-    /// there (`crate::peer_remote`): the thread needs them too.
+    /// there (`crate::peer_remote`), or a question of its own outlived the
+    /// turn that asked it: the thread needs them, running or not.
     pub awaiting_elsewhere: bool,
     pub live_children: bool,
     pub limit_reset_at: Option<Millis>,
@@ -289,9 +291,9 @@ impl Store {
     pub async fn awaiting_kind(&self, thread: &ThreadId) -> Result<Option<String>> {
         self.row(
             "SELECT kind FROM orch_awaiting WHERE thread_id = ?1 \
-             UNION ALL SELECT 'approval' FROM orch_cli_approvals \
-               WHERE thread_id = ?1 AND decision IS NULL LIMIT 1",
-            vec![s(thread.as_str())],
+             UNION ALL SELECT CASE tool_name WHEN ?2 THEN 'question' ELSE 'approval' END \
+               FROM orch_cli_approvals WHERE thread_id = ?1 AND decision IS NULL LIMIT 1",
+            vec![s(thread.as_str()), s(ASKED_BY)],
             |r| Cols::new(r).text(),
         )
         .await
@@ -638,6 +640,8 @@ impl Store {
                (SELECT COUNT(*) FROM orch_remote_tasks r JOIN orch_tasks k ON k.id = r.task_id \
                   WHERE k.parent_thread = t.thread_id AND r.awaiting IS NOT NULL \
                   AND k.{TASK_ACTIVE_SQL}) \
+                 + (SELECT COUNT(*) FROM orch_cli_approvals q WHERE q.thread_id = t.thread_id \
+                  AND q.decision IS NULL AND q.tool_name = '{ASKED_BY}') \
              FROM orch_threads t LEFT JOIN orch_telemetry tel ON tel.thread_id = t.thread_id \
              WHERE t.tenant_id = ?1 AND t.user_id = ?2"
         );

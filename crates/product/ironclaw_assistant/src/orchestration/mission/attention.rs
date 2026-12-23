@@ -437,11 +437,21 @@ pub(super) async fn collect_attention(
         }
     }
 
+    // What was put away asks nothing until it is taken out again.
+    let put_away: HashSet<&str> = threads
+        .iter()
+        .filter(|t| {
+            let record = records.get(t.thread_id.as_str());
+            classify(&t.facts, record, epoch, now).0 == InboxState::Settled
+        })
+        .map(|t| t.thread_id.as_str())
+        .collect();
+
     // 4. Open CLI approvals (`orch_cli_approvals`).
     for ap in cli_approvals {
         let tid = ap.thread_id.as_str();
         let profile_id = index.profile_id(tid);
-        if profile_id == NOVA_PROFILE_ID {
+        if profile_id == NOVA_PROFILE_ID || put_away.contains(tid) {
             continue;
         }
         // A coding agent's question waits in the same ledger as its approvals.

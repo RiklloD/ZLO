@@ -5,8 +5,9 @@
 use zlo_client::approval_prompt::ApprovalAsk;
 use zlo_client::inbox::InboxEngine;
 use zlo_client::mission::{
-    AttentionChoice, AttentionItem, AttentionKind, Decision, MadeFile, MapProfile, MapProject,
-    MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, TaskHeat,
+    AttentionChoice, AttentionItem, AttentionKind, MadeFile, MapProfile, MapProject,
+    MapProjectState, MapTask, MapTaskState, MissionMap, MissionPendingStart, SettledQuestion,
+    TaskHeat,
 };
 use zlo_client::transcript::Row;
 
@@ -377,7 +378,7 @@ pub fn day() -> MissionMap {
     );
     chapter.outcome = Some("Chapter 3 is drafted at 4,100 words with three figures.".into());
     chapter.made = vec![file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")];
-    chapter.decided = vec![Decision {
+    chapter.decided = vec![SettledQuestion {
         question: "Which style for the references?".into(),
         answer: "APA 7".into(),
         at: NOW - 40 * MINUTE,

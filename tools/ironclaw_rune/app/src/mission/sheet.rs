@@ -12,9 +12,7 @@
 
 use rune::{Cursor, El, Span, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{
-    CodeChange, Decision, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow,
-};
+use zlo_client::mission::{CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
@@ -355,7 +353,7 @@ struct Facts {
     heat: Option<String>,
     outcome: Option<String>,
     /// What the person answered when it asked them.
-    decided: Vec<Decision>,
+    decided: Vec<SettledQuestion>,
     goal: Option<String>,
     keep: bool,
     unread: bool,
@@ -595,7 +593,7 @@ fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
 /// What needs the person, what it is doing, then what was asked and what
 /// came of it.
 /// A question it asked, and the person's answer in full ink.
-fn settled(p: &crate::design::Palette, decided: &Decision) -> El {
+fn settled(p: &crate::design::Palette, decided: &SettledQuestion) -> El {
     let (question, answer) = (decided.question.trim(), decided.answer.trim());
     let from = question.len() + 1;
     let said = format!("{question} {answer}");

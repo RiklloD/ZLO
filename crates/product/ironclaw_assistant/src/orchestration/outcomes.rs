@@ -377,6 +377,11 @@ impl OutcomeGenerator {
         else {
             return Ok(false);
         };
+        // It ended only to wait for an answer: nothing came of it yet.
+        let asks = store.open_questions(id).await;
+        if !asks.map_err(ProductSurfaceError::internal_from)?.is_empty() {
+            return Ok(false);
+        }
         let run_key = turn.run_id.clone().unwrap_or_else(|| turn.turn_id.clone());
         if store
             .has_outcome(id, &run_key)

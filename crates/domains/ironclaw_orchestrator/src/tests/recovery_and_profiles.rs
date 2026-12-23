@@ -70,6 +70,34 @@ async fn restart_cut_turns_continue_once_idle() {
     h.engine.tick().await;
     assert!(h.rt.starts_on(&c).is_empty());
 
+    // One that asked the person something goes on with their answer.
+    let d = tid("d");
+    h.engine.ensure_thread(&d, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    store
+        .set_turn_running(&d, Some("r4"), now_ms())
+        .await
+        .unwrap();
+    let question = crate::cli_approvals::CliApprovalRecord {
+        gate_ref: "gate:question-1".into(),
+        thread_id: d.clone(),
+        run_id: "r4".into(),
+        tool_name: crate::cli_approvals::ASKED_BY.into(),
+        body: None,
+        requested_at: now_ms(),
+        decision: None,
+        reason: None,
+        decided_at: None,
+    };
+    store.cli_approval_opened(&question).await.unwrap();
+    let cut = TurnOutcome {
+        cut_by_restart: true,
+        ..TurnOutcome::ended(TurnEndStatus::Interrupted, None)
+    };
+    finish(&h.engine, &d, cut).await;
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&d).is_empty());
+
     // A clean quit is not a crash: reopening continues nothing and the
     // queue waits until the user presses Continue (releases the hold).
     let q = tid("q");

@@ -169,7 +169,7 @@ pub struct MapProject {
     pub next: Vec<String>,
     /// What the person settled in it when they were asked, the latest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub decided: Vec<Decision>,
+    pub decided: Vec<SettledQuestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<MadeFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,7 +204,7 @@ pub struct MapProject {
 
 /// A question an agent asked and the person's answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Decision {
+pub struct SettledQuestion {
     pub question: String,
     pub answer: String,
     pub at: i64,

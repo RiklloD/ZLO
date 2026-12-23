@@ -19,7 +19,7 @@ use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use ironclaw_cli_providers::bridge::{CliBridge, serve_mcp};
+use ironclaw_cli_providers::bridge::{CliBridge, mcp_progress, mcp_progress_token, serve_mcp};
 use ironclaw_host_api::ingress::{
     AllowedEffectPath, AuditTraceClass, BodyLimitPolicy, CorsPolicy, IngressAuthPolicy,
     IngressAuthScheme, IngressPolicy, IngressPolicyParts, IngressRouteDescriptor,
@@ -149,10 +149,7 @@ async fn cli_bridge_mcp_handler(
     // Dropped with the connection, whichever way it answers: a CLI that is
     // gone waits for nothing.
     let plain_within = state.plain_within;
-    let token = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok() // silent-ok: `serve_mcp` refuses what is no JSON
-        .map(|call| call["params"]["_meta"]["progressToken"].clone())
-        .filter(|token| !token.is_null());
+    let token = mcp_progress_token(&body);
     let mut call = Box::pin(async move {
         let authorization = authorization.as_deref();
         serve_mcp(&state.bridge, &state.engine, loopback, authorization, &body).await
@@ -194,10 +191,7 @@ async fn cli_bridge_mcp_handler(
 /// where the caller named a token for it, else as a comment.
 fn sign_of_life(token: Option<&serde_json::Value>, said: u64) -> Result<Event, axum::Error> {
     match token {
-        Some(token) => Event::default().json_data(serde_json::json!({
-            "jsonrpc": "2.0", "method": "notifications/progress",
-            "params": {"progressToken": token, "progress": said},
-        })),
+        Some(token) => Event::default().json_data(mcp_progress(token, said)),
         None => Ok(Event::default().comment("still at work")),
     }
 }

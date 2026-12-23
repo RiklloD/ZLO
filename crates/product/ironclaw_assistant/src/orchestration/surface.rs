@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_cli_providers::bridge::{CliBridge, GateAnswer};
+use ironclaw_cli_providers::bridge::{CliBridge, GateAnswer, QuestionOutcome};
 use ironclaw_cli_providers::session_import::SessionImporter;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::{CallContext, Engine};
@@ -54,6 +54,7 @@ use serde_json::Value;
 use super::deciding::Deciding;
 use super::external;
 use super::inbox;
+use super::parked;
 use super::profiles::{self, ProfileHome};
 use super::workspace::{self, NoWorkspaceFolders, WorkspaceFolders};
 use crate::reborn_services::{
@@ -1287,6 +1288,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         // CLI engines take text: files land on disk and the
                         // prompt names their paths (T3 Code's model).
                         let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
+                        let said = body.content.clone().unwrap_or_default();
                         let mut prompt = super::cli_attachments::Prompt {
                             text: body.content.unwrap_or_default(),
                             ..Default::default()
@@ -1312,6 +1314,11 @@ impl ProductSurface for OrchestratedProductSurface {
                             .user_turn_once(&thread, &text, body.client_action_id.as_deref())
                             .await
                             .map_err(ProductSurfaceError::internal_from)?;
+                        // Their words are the answer to what it still asks.
+                        if let Some(bridge) = &self.bridge {
+                            let said = QuestionOutcome::Replied(said);
+                            parked::over(self.engine.store(), bridge, &id, &said).await;
+                        }
                         let output = external::submit_response(&id, turn)
                             .ok_or_else(|| ProductSurfaceError::internal_from("submit ref"))?;
                         return Ok(ProductSurfaceInvokeResponse {
@@ -1416,7 +1423,13 @@ impl ProductSurface for OrchestratedProductSurface {
             }
             RESOLVE_GATE_COMMAND_ID => {
                 let bridge = self.bridge.as_deref();
-                let deciding = Deciding::of(bridge, &self.mission_gates, &request.input).await;
+                let deciding = Deciding::of(
+                    self.engine.store(),
+                    bridge,
+                    &self.mission_gates,
+                    &request.input,
+                )
+                .await;
                 if let Some(bridge) = &self.bridge
                     && let Ok(body) =
                         serde_json::from_value::<ProductResolveGateRequest>(request.input.clone())
@@ -1424,7 +1437,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         .thread_id
                         .as_deref()
                         .and_then(|raw| ThreadId::new(raw).ok())
-                    && self.external(&id, &scope).await.is_some()
+                    && let Some(thread) = self.external(&id, &scope).await
                 {
                     let gate_ref = body.gate_ref.as_deref().unwrap_or_default();
                     // A question gate takes answers ("answered") or a dismissal.
@@ -1465,13 +1478,19 @@ impl ProductSurface for OrchestratedProductSurface {
                             },
                         )
                     };
-                    let response = external::resolve_gate(
-                        bridge,
-                        &id,
-                        body.run_id.as_deref().unwrap_or_default(),
-                        gate_ref,
-                        answer,
-                    )?;
+                    let run = body.run_id.as_deref().unwrap_or_default();
+                    let parked = match &answer {
+                        external::CliGateAnswer::Question(said) => {
+                            let said = said.clone();
+                            parked::answer(&self.engine, bridge, &thread, gate_ref, said).await?
+                        }
+                        external::CliGateAnswer::Approval(_) => false,
+                    };
+                    let response = if parked {
+                        external::resumed(run)
+                    } else {
+                        external::resolve_gate(bridge, &id, run, gate_ref, answer)?
+                    };
                     soft("keep decision", deciding.keep(self.engine.store()).await);
                     self.mission_hints.notify_caller(
                         &caller,
@@ -1591,7 +1610,8 @@ impl ProductSurface for OrchestratedProductSurface {
                 .and_then(|raw| ThreadId::new(raw).ok())
             && self.external(&id, &scope_of(&caller)).await.is_some()
         {
-            return external::live_stream(Arc::clone(bridge), id);
+            let store = self.engine.store().clone();
+            return external::live_stream(store, Arc::clone(bridge), id).await;
         }
         self.inner.stream_events(caller, request).await
     }

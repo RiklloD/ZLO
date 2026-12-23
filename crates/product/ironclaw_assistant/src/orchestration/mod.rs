@@ -35,6 +35,7 @@ mod nova_bridge;
 mod nova_tools;
 mod observer;
 mod outcomes;
+mod parked;
 mod plugins;
 mod profile_context;
 mod profile_icon;

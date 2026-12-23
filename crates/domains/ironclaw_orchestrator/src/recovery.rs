@@ -351,6 +351,9 @@ impl Engine {
             Some(_) => return Ok(Some(Err(SkipReason::Stopped))),
             None => {}
         }
+        if !self.store.open_questions(&r.thread_id).await?.is_empty() {
+            return Ok(Some(Err(SkipReason::Asked)));
+        }
         // A later turn already concluded on this thread: nothing is cut any more.
         if !thread.is_running() && thread.turn_ended_at.unwrap_or(0) > cut_at {
             let later_completed = self

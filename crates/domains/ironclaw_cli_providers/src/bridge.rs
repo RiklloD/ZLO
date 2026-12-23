@@ -1432,6 +1432,22 @@ pub async fn serve_mcp(
     }
 }
 
+/// What the caller of the request in `body` wants to be told its progress
+/// under, when it does.
+pub fn mcp_progress_token(body: &[u8]) -> Option<Value> {
+    let call: Value = serde_json::from_slice(body).ok()?; // silent-ok: `serve_mcp` refuses what is no JSON
+    let token = &call["params"]["_meta"]["progressToken"];
+    (!token.is_null()).then(|| token.clone())
+}
+
+/// The word that a call is still at work: the `step`th under `token`.
+pub fn mcp_progress(token: &Value, step: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": token, "progress": step},
+    })
+}
+
 /// One JSON-RPC message on the loopback MCP route, as the session's thread.
 /// `None` for notifications (the route answers 202 with no body).
 pub async fn handle_mcp(engine: &Engine, grant: &SessionGrant, message: &Value) -> Option<Value> {

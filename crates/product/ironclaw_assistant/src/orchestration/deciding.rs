@@ -26,6 +26,7 @@ pub(super) struct Deciding {
 impl Deciding {
     /// Nothing for an approval, a dismissal, or a question that is gone.
     pub(super) async fn of(
+        store: &Store,
         bridge: Option<&CliBridge>,
         gates: &MissionGateSources,
         input: &serde_json::Value,
@@ -36,7 +37,7 @@ impl Deciding {
             let thread = ThreadId::new(body.thread_id.as_deref()?).ok()?;
             let gate_ref = body.gate_ref.clone()?;
             let run = body.run_id.as_deref()?;
-            let form = asked(bridge, gates, &thread, run, &gate_ref).await?;
+            let form = asked(store, bridge, gates, &thread, run, &gate_ref).await?;
             let now = now_ms();
             let decided = form.fields.iter().filter_map(|field| {
                 Some(DecisionRecord {
@@ -64,6 +65,7 @@ impl Deciding {
 }
 
 async fn asked(
+    store: &Store,
     bridge: Option<&CliBridge>,
     gates: &MissionGateSources,
     thread: &ThreadId,
@@ -74,6 +76,12 @@ async fn asked(
     let waiting = live.into_iter().flat_map(|turn| turn.questions);
     if let Some(question) = waiting.into_iter().find(|q| q.gate_ref == gate_ref) {
         return Some(question.form);
+    }
+    if let Some(bridge) = bridge {
+        let parked = super::parked::waiting(store, bridge, thread).await;
+        if let Some(question) = parked.into_iter().find(|q| q.gate_ref == gate_ref) {
+            return Some(question.form);
+        }
     }
     let run = TurnRunId::from_uuid(uuid::Uuid::parse_str(run).ok()?);
     let catalog = gates.external_tools.as_deref()?;

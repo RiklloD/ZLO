@@ -407,9 +407,9 @@ impl QuestionForm {
     pub fn answer_summary(&self, answer: &QuestionAnswer) -> String {
         let mut out = String::from("The user answered:");
         for field in &self.fields {
-            let shown = answer.values.get(&field.id);
-            let shown = shown.map_or_else(|| "(no answer)".to_string(), QuestionValue::in_words);
-            out.push_str(&format!("\n- {}: {}", field.label, shown));
+            let said = answer.values.get(&field.id).map(QuestionValue::in_words);
+            let said = said.as_deref().unwrap_or("(no answer)");
+            out.push_str(&format!("\n- {}: {said}", field.label));
         }
         out
     }

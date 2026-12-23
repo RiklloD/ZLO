@@ -717,7 +717,7 @@ pub(in crate::orchestration) async fn mission_map(
                     asked == tid || project_tasks.iter().any(|t| t.thread_id == asked)
                 })
                 .take(DECIDED_SHOWN)
-                .map(|d| Decision {
+                .map(|d| SettledQuestion {
                     question: d.question.clone(),
                     answer: d.answer.clone(),
                     at: d.decided_at,

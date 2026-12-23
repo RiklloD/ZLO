@@ -6,6 +6,10 @@
 //! outlives the process and a restart can say which calls it cut: rows still
 //! open when the engine opens are closed as `interrupted`. Rows are never
 //! deleted.
+//!
+//! A question asked with ZLO's own tool ([`ASKED_BY`]) needs no process that
+//! waits for it: its row stays open past the call, the turn and the backend
+//! until the person answers, and the answer begins the thread's next turn.
 
 use ironclaw_host_api::ids::ThreadId;
 use libsql::Value;
@@ -30,6 +34,9 @@ CREATE TABLE IF NOT EXISTS orch_cli_approvals (
 );
 CREATE INDEX IF NOT EXISTS orch_cli_approvals_thread ON orch_cli_approvals(thread_id, requested_at);
 "#;
+
+/// The tool whose questions outlive the call that asked them.
+pub const ASKED_BY: &str = "ask_user";
 
 /// How a CLI approval ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,26 +109,36 @@ impl Store {
         Ok(())
     }
 
-    /// Close an open call with its decision; a closed one keeps its first.
+    /// The questions of `thread` that still wait for the person and need no
+    /// call that waits with them ([`ASKED_BY`]), oldest first.
+    pub async fn open_questions(&self, thread: &ThreadId) -> Result<Vec<CliApprovalRecord>> {
+        let mut rows = self.cli_approvals(thread).await?;
+        rows.retain(|row| row.decided_at.is_none() && row.tool_name == ASKED_BY);
+        Ok(rows)
+    }
+
+    /// Close an open call with its decision; a closed one keeps its first
+    /// (`false`).
     pub async fn cli_approval_closed(
         &self,
         gate_ref: &str,
         decision: CliApprovalDecision,
         reason: Option<&str>,
         now: Millis,
-    ) -> Result<()> {
-        self.exec(
-            "UPDATE orch_cli_approvals SET decision = ?2, reason = ?3, decided_at = ?4 \
+    ) -> Result<bool> {
+        let closed = self
+            .exec(
+                "UPDATE orch_cli_approvals SET decision = ?2, reason = ?3, decided_at = ?4 \
              WHERE gate_ref = ?1 AND decided_at IS NULL",
-            vec![
-                s(gate_ref),
-                s(decision.as_str()),
-                reason.map_or(Value::Null, s),
-                Value::Integer(now),
-            ],
-        )
-        .await?;
-        Ok(())
+                vec![
+                    s(gate_ref),
+                    s(decision.as_str()),
+                    reason.map_or(Value::Null, s),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(closed > 0)
     }
 
     /// A thread's CLI approvals, oldest first.
@@ -152,14 +169,16 @@ impl Store {
         .await
     }
 
-    /// Engine open: every call still open belonged to a process that is gone.
+    /// Engine open: every call still open belonged to a process that is gone;
+    /// a question of [`ASKED_BY`] waits on.
     pub(crate) async fn close_interrupted_cli_approvals(&self, now: Millis) -> Result<u64> {
         self.exec(
             "UPDATE orch_cli_approvals SET decision = ?1, reason = 'backend restarted', \
-             decided_at = ?2 WHERE decided_at IS NULL",
+             decided_at = ?2 WHERE decided_at IS NULL AND tool_name <> ?3",
             vec![
                 s(CliApprovalDecision::Interrupted.as_str()),
                 Value::Integer(now),
+                s(ASKED_BY),
             ],
         )
         .await
