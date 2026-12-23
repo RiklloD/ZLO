@@ -20,6 +20,9 @@ pub struct Part {
     /// Where the pointer last was on the pane, to tell a move of the person's from the pane
     /// changing under a resting one.
     pub pointer: Option<(f32, f32)> = .None
+    /// The field the keyboard was last asked for, and how often in a row.
+    asked: str = ""
+    tries: u64 = 0
 }
 
 pub enum Msg {
@@ -35,7 +38,7 @@ priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pane(move m)) }
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
         .Close => {
-            if !zlo.mission.reader.close(mut s) && !zlo.mission.sheet.close(mut s) { let _ = zlo.mission.ledger.close(mut s) }
+            if !zlo.mission.reader.close(mut s) && !zlo.mission.sheet.narrow(mut s) && !zlo.mission.sheet.close(mut s) { let _ = zlo.mission.ledger.close(mut s) }
             zlo.mission.round.resume(mut s)
         }
         .Moved { x, y } => {
@@ -48,6 +51,41 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .ToProfile { id } => { zlo.mission.close_panels(mut s); zlo.mission.focus_profile(mut s, id) }
         .ToProject { id } => zlo.mission.open_node(mut s, .Project(id))
     }
+}
+
+/// After a turn: lists learn their heights, pictures about to be shown are read, and the
+/// keyboard is where the page says it is. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let changed = zlo.mission.ledger.settle(mut s, scene)
+    if zlo.mission.talk.settle(mut s, scene) { changed = true }
+    if zlo.mission.changes.settle(mut s, scene) { changed = true }
+    zlo.mission.pictures.fetch(mut s)
+    zlo.mission.sheet.recover(mut s)
+    keys(mut s, scene)
+    changed
+}
+
+/// The three lines a person writes in say themselves whether they have the keys; a press on one
+/// or a letter typed over the garden changes that, and the window's focus follows here.
+priv fn keys(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) {
+    let has = scene.focused()
+    let left = false
+    for (name, wants) in [(zlo.mission.sheet.FIELD.clone(), s.mission.sheet.reply.focused), (zlo.mission.listen.FIELD.clone(), s.mission.bar.input.focused), (zlo.mission.ledger.SEARCH.clone(), zlo.mission.ledger.typing(s))] {
+        let .Some(at) = zlo.kit.find_described(scene, name) else { continue }
+        let id = at.child("field")
+        if wants && has != id {
+            // One that never gets them (a window in the back) is not asked for ever.
+            if s.mission.pane.asked == name && s.mission.pane.tries >= 3 { continue }
+            s.mission.pane.tries = if s.mission.pane.asked == name { s.mission.pane.tries + 1 } else { 1 }
+            s.mission.pane.asked = name.clone()
+            s.focus = .Some(id)
+            s.later("mission-keys", 0, .Wake)
+            return
+        }
+        if wants { s.mission.pane.asked = "" }
+        if !wants && has == id { left = true }
+    }
+    if left { s.focus = .Some(ui.Id.none()); s.later("mission-keys", 0, .Wake) }
 }
 
 /// A narrow window: the pane covers the garden.

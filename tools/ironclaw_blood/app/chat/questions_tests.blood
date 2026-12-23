@@ -1,0 +1,49 @@
+namespace zlo.chat.questions_tests
+
+fn field(id: str, label: str, required: bool, move kind: zlo.client.wire.QuestionFieldKind) -> zlo.client.wire.QuestionField {
+    zlo.client.wire.QuestionField { id: id.clone(), label: label.clone(), header: .None, description: .None, required, kind }
+}
+
+fn form() -> zlo.client.wire.QuestionForm {
+    zlo.client.wire.QuestionForm { source: .None, message: .None, fields: [
+        field("db", "Database?", true, .Choice { options: [zlo.client.wire.QuestionOption { label: "Postgres", description: .None, value: .None }], multi: false, allow_other: true, min_items: .None, max_items: .None })
+        field("n", "Seats", false, .Number { integer: true, minimum: .None, maximum: .None })
+        field("ok", "Agree?", false, .Boolean { default: .Some(false) })
+    ] }
+}
+
+fn typed(mut d: zlo.chat.questions.Draft, field: str, text: str) { d.inputs.insert(field.clone(), zlo.kit.Editor.of(text)) }
+
+test "a draft becomes answers the form accepts" {
+    let form = form()
+    let d = zlo.chat.questions.Draft.of(form)
+    assert zlo.chat.questions.answer_of(form, d) is .Err(_)
+    d.toggle(form.fields[0], "Postgres")
+    typed(mut d, "n", " 3 ")
+    let .Ok(a) = zlo.chat.questions.answer_of(form, d) else { assert false; return }
+    assert a.values.lookup("db") == .Some(.Choices(["Postgres"]))
+    assert a.values.lookup("n") == .Some(.Number("3"))
+    // The default is kept.
+    assert a.values.lookup("ok") == .Some(.Bool(false))
+}
+
+test "own words answer a choice, and a word is no number" {
+    let form = form()
+    let d = zlo.chat.questions.Draft.of(form)
+    typed(mut d, "db", "DuckDB")
+    let .Ok(a) = zlo.chat.questions.answer_of(form, d) else { assert false; return }
+    assert a.values.lookup("db") == .Some(.Choices(["DuckDB"]))
+    typed(mut d, "n", "three")
+    let .Err(why) = zlo.chat.questions.answer_of(form, d) else { assert false; return }
+    assert why == "“Seats” needs a number"
+}
+
+test "a press only picks where several questions are asked, and takes itself back" {
+    let form = form()
+    assert !zlo.chat.questions.at_once(form)
+    let d = zlo.chat.questions.Draft.of(form)
+    d.toggle(form.fields[0], "Postgres")
+    assert d.picked("db", "Postgres")
+    d.toggle(form.fields[0], "Postgres")
+    assert !d.picked("db", "Postgres")
+}

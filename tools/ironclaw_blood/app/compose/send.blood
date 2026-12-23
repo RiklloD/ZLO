@@ -28,9 +28,6 @@ pub enum Msg {
     Queued { sub: str, turn: u64, answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> }
     Ran { thread: str, line: str, answer: Result<zlo.client.wire.CommandOutcome, zlo.client.Failure> }
     Stopped { thread: str, why: Option<str> }
-    /// An approval given with the keyboard did not arrive.
-    Unanswered { thread: str, gate: str, why: str }
-    Done
 }
 
 pub enum Job {
@@ -38,7 +35,6 @@ pub enum Job {
     Queue { sub: str, thread: str, turn: u64, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str> }
     Run { thread: str, line: str }
     Stop { thread: str, run: str }
-    Answer { at: zlo.client.threads.GateAt, decision: zlo.client.threads.GateDecision }
 }
 
 priv const NOT_SET_UP: str = "ZLO's engine is not set up to take messages from this app."
@@ -187,11 +183,6 @@ fn on(mut s: zlo.State, move msg: Msg) {
             zlo.compose.thread.stopping(mut s, thread, .None)
             zlo.compose.set_error(mut s, thread, words)
         }
-        .Unanswered { thread, gate, why } => {
-            zlo.compose.thread.answer_failed(mut s, thread, gate)
-            zlo.compose.set_error(mut s, thread, why)
-        }
-        .Done => {}
     }
 }
 
@@ -227,7 +218,7 @@ priv fn landed(mut s: zlo.State, sub: str, move answer: Result<zlo.client.wire.S
     }
     outbox_done(mut s, thread, sub)
     if move answer is .Ok(ack) {
-        let how: zlo.compose.thread.Settled = match ack.landed() {
+        let how: zlo.chat.Settled = match ack.landed() {
             // It waits in the queue above the composer, never as a second bubble.
             .Queued => .Gone
             .Steered { waiting } => if waiting && ack.queued_id.is_some() { .Gone } else { .Steered }
@@ -300,10 +291,6 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
         .Stop { thread, run } => {
             let why: Option<str> = try { zlo.client.threads.cancel_run(c, thread, run)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
             .Stopped { thread, why }
-        }
-        .Answer { at, decision } => {
-            let why: Option<str> = try { zlo.client.threads.resolve_gate(c, at, decision)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
-            if why is .Some(words) { .Unanswered { thread: at.thread_id.clone(), gate: at.gate_ref.clone(), why: words.clone() } } else { .Done }
         }
     }
 }

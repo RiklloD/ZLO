@@ -90,9 +90,8 @@ pub enum Msg {
     Open { id: zlo.mission.model.NodeId }
     /// Nova's lantern was pressed: its conversation comes, or goes.
     Lantern
-    /// The conversation with Nova opens (`mod+n`); the left column comes out on its `n`th place (`mod+1`).
+    /// The conversation with Nova opens (`mod+n`).
     Speak
-    Place { n: u64 }
     Section { name: Option<str> }
     Settle { project_id: str }
     SettleAllRead { profile_id: str }
@@ -176,7 +175,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Open { id } => open_node(mut s, id)
         .Lantern => zlo.mission.talk.toggle(mut s)
         .Speak => zlo.mission.talk.open(mut s)
-        .Place { n } => if n < zlo.mission.desk.PLACES.len() { zlo.mission.desk.show(mut s, zlo.mission.desk.PLACES[n]) }
         .Section { name } => show_section(mut s, name)
         .Settle { project_id } => zlo.mission.settling.settle(mut s, project_id)
         .SettleAllRead { profile_id } => { let _ = zlo.mission.settling.settle_these(mut s, s.mission.store.settleable(profile_id)) }
@@ -247,6 +245,7 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     zlo.mission.stage.draw(s, mut v, w, h)
     zlo.mission.desk.keys(s, mut v)
+    zlo.mission.pictures.over(s, mut v)
 }
 
 /// Its left bar, inside the window frame's sidebar.
@@ -305,6 +304,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let changed = poll(mut s)
     if zlo.mission.stage.settle(mut s, scene) { changed = true }
     if s.page is .Mission {
+        if zlo.mission.pane.settle(mut s, scene) { changed = true }
         if zlo.mission.asking.poll(mut s) { changed = true }
         if zlo.mission.rest.poll(mut s) { changed = true }
     }

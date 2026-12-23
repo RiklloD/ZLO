@@ -1,9 +1,146 @@
-/// Made-up data for the pictures of `compose`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of the composer, the same as the Rune app's fixtures. The
+/// composer stands alone where the Rune app's picture has it, so the two can be laid side by side;
+/// a name ending in `-slim` is the same in the width of Mission Control's pane.
 namespace zlo.scenes.compose
+
+/// The thread of every scene.
+const THREAD: str = "t1"
+
+/// Where a scene draws the dock: the pane's left edge and width, and what is kept free under it.
+@derive(Copy) pub struct Stage { pub x: f32 = 296.0, pub w: f32 = 1144.0, pub under: f32 = 0.0 }
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    let slim = name.ends_with("-slim")
+    let base = if slim { name[..name.len() - 5].clone() } else { name.clone() }
+    if !fill(mut s, base) { return false }
+    if slim { s.compose.stage = .Some(Stage { x: 0.0, w: 440.0 }) }
+    true
+}
+
+priv fn fill(mut s: zlo.State, name: str) -> bool {
+    match name {
+        "chat-steering" => steering(mut s)
+        "chat-steering-queue-default" => { steering(mut s); s.prefs.follow_ups = .Known(.Queue) }
+        "chat-long-draft" => {
+            open(mut s)
+            write(mut s, "Before we merge, walk the whole sidebar animation again at the narrow window widths: open and close it with an empty composer and with this long message in it, and check that the transcript, the composer and the sidebar all move on the same curve, with nothing drifting up or down after the slide has ended.")
+        }
+        "chat-menu" => {
+            open(mut s)
+            s.compose.lists.sources = zlo.client.commands.MenuSources { commands: [command("new", "Start a new conversation"), command("status", "Show the thread's run and model"), command("compact", "Summarize the history to save context")] }
+            write(mut s, "/")
+        }
+        "model-picker" => picker(mut s, false)
+        "model-picker-effort" => picker(mut s, true)
+        "model-picker-large-type" => {
+            s.prefs.ui_font_size = 20.0
+            s.l = s.prefs.look(true, false)
+            picker(mut s, false)
+        }
+        "model-picker-matrix" => matrix(mut s)
+        "model-picker-matrix-light" => {
+            s.prefs.scheme = "light"
+            s.l = s.prefs.look(false, false)
+            matrix(mut s)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// The composer of the scenes' thread, focused as an opened chat is.
+fn open(mut s: zlo.State) {
+    s.compose.stage = .Some(Stage {})
+    zlo.compose.open(mut s, THREAD)
+    s.compose.boxes[0].edit.focused = true
+}
+
+fn write(mut s: zlo.State, words: str) { s.compose.boxes[0].edit.fill(words, []) }
+
+priv fn command(n: str, about: str) -> zlo.client.commands.RebornProductCommandInfo { zlo.client.commands.RebornProductCommandInfo { name: n.clone(), title: n.clone(), description: about.clone(), usage: "/$n" } }
+
+priv fn item(id: str, text: str, kind: zlo.client.orchestration.QueueItemKind) -> zlo.client.orchestration.QueueItem { zlo.client.orchestration.QueueItem { id: id.clone(), text: text.clone(), kind: .Known(kind) } }
+
+priv fn steering(mut s: zlo.State) {
+    open(mut s)
+    write(mut s, "then commit")
+    s.compose.boxes[0].queue.doc = zlo.client.orchestration.QueueDoc {
+        runtime: .Some("codex"), running: true
+        items: [item("q1", "Then run the headless scenes.", .RecoveredSteer), item("q2", "Compare the PNGs with main.", .Message), item("q3", "Commit on the branch.", .Message), item("q4", "Write the report.", .Message)]
+    }
+}
+
+/// Draws the dock alone on the panel's colour.
+pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Stage) {
+    let st = v.style(ui.Style { bg: .Some(s.l.p.bg), overlay: true, blocks_input: true })
+    v.col("stage", ui.Box { style: st, w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: at.x, bottom: at.under } }) { mut v =>
+        v.col("pane", ui.Box { w: .Fixed { pt: at.w }, h: .Hug }) { mut v => zlo.compose.dock(s, mut v, THREAD, at.w) }
+    }
+}
+
+// ── the model picker ─────────────────────────────────────────────────────
+
+fn strs(all: [str]) -> Vec<str> { [x.clone() for x in all] }
+
+priv fn provider(id: str, name: str, runtime: str, on: bool, models: [str], efforts: [str]) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider { provider: id.clone(), name: name.clone(), runtime: runtime.clone(), authenticated: on, models: strs(models), efforts: strs(efforts), worktrees: .Some(runtime == "claude-cli") }
+}
+
+priv fn hidden(id: str, model: str) -> zlo.client.orchestration.PickerModel { zlo.client.orchestration.PickerModel { provider: id.clone(), model: model.clone() } }
+
+/// A picker with a small catalog.
+pub fn small() -> zlo.compose.model.Picker {
+    let picker = zlo.client.orchestration.PickerPrefs { hidden_models: [hidden("codex", "gpt-6.1-mini")] }
+    let route = zlo.client.orchestration.ThreadRoute {
+        thread_id: THREAD.clone(), runtime: "claude-cli", provider: .Some("anthropic"), model: .Some("claude-opus-5-5"), effort: .Some("high")
+        providers: [
+            provider("ironclaw", "IronClaw", "ironclaw", true, ["claude-sonnet-5-5"], [])
+            provider("anthropic", "Claude", "claude-cli", true, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], ["low", "medium", "high", "xhigh"])
+            provider("codex", "Codex", "codex", true, ["gpt-6.1-sol", "gpt-6.1-mini"], ["minimal", "high"])
+            provider("openrouter", "OpenRouter", "ironclaw", false, ["deepseek/deepseek-v4"], [])
+        ]
+        picker: picker.clone()
+    }
+    zlo.compose.model.Picker { slot: THREAD.clone(), thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "anthropic", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+}
+
+/// Several providers, as a real catalog has them: some hidden, one signed out, and models with no
+/// published score.
+pub fn large() -> zlo.compose.model.Picker {
+    let picker = zlo.client.orchestration.PickerPrefs {
+        hidden_providers: ["codex"]
+        hidden_models: [hidden("claude-cli", "claude-sonnet-5-5"), hidden("claude-cli", "claude-haiku-5-5"), hidden("antigravity", "gemini-4-argon"), hidden("antigravity", "claude-opus-5-5"), hidden("ironclaw", "gpt-6.1-terra")]
+    }
+    let four: [str; 4] = ["low", "medium", "high", "xhigh"]
+    let route = zlo.client.orchestration.ThreadRoute {
+        thread_id: THREAD.clone(), runtime: "claude-cli", provider: .Some("claude-cli"), model: .Some("claude-opus-5-5"), effort: .Some("high")
+        providers: [
+            provider("claude-cli", "Claude CLI", "claude-cli", true, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"], ["low", "medium", "high", "xhigh", "max"])
+            provider("antigravity", "Antigravity", "antigravity", true, ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5"], four)
+            provider("codex", "Codex", "codex", true, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-mini"], four)
+            provider("ironclaw", "IronClaw", "ironclaw", true, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"], four)
+            provider("glm", "GLM (Z.ai coding plan)", "ironclaw", true, ["glm-5.3-flash", "glm-5.4"], ["low", "medium", "high", "max"])
+            provider("inception", "Inception", "ironclaw", true, ["mercury-3", "mercury-decide"], ["instant", "low", "medium", "high"])
+            provider("kimi", "Kimi", "ironclaw", true, ["kimi-k3.1-pro"], [])
+            provider("openrouter", "OpenRouter", "ironclaw", false, ["deepseek/deepseek-v4"], [])
+        ]
+        picker: picker.clone()
+    }
+    zlo.compose.model.Picker { slot: THREAD.clone(), thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "claude-cli", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+}
+
+priv fn picker(mut s: zlo.State, effort: bool) {
+    s.prefs.recent_models = [["anthropic", "claude-opus-5-5"], ["codex", "gpt-6.1-sol"]]
+    open(mut s)
+    s.compose.pickers[0] = small()
+    if !effort { s.compose.pickers[0].effort = .None }
+    s.compose.pickers[0].wanted = true
+}
+
+priv fn matrix(mut s: zlo.State) {
+    s.prefs.signal_matrix_picker = true
+    open(mut s)
+    s.compose.pickers[0] = large()
+    s.compose.pickers[0].wanted = true
 }

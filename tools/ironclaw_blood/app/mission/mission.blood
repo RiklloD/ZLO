@@ -249,8 +249,10 @@ pub fn overview(mut s: zlo.State) {
 /// One level out: a drawer, the history or the sheet closes, then the profile lets go. False when there was
 /// nothing to back out of.
 pub fn back(mut s: zlo.State) -> bool {
-    if zlo.mission.nova.hush(mut s) { return true }
+    if zlo.mission.pictures.back(mut s) || zlo.mission.nova.hush(mut s) { return true }
     if zlo.mission.reader.close(mut s) { zlo.mission.round.resume(mut s); return true }
+    // The whole conversation gives the garden back before its sheet closes.
+    if zlo.mission.sheet.narrow(mut s) { return true }
     if zlo.mission.round.going(s) {
         // What was opened from it closes to it; then it ends.
         if zlo.mission.ledger.close(mut s) || zlo.mission.sheet.close(mut s) { zlo.mission.round.resume(mut s); return true }

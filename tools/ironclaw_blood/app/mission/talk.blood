@@ -204,7 +204,7 @@ pub fn say(mut s: zlo.State, words: str) {
 /// Stops Nova in the middle of an answer.
 pub fn stop(mut s: zlo.State) {
     let id = thread(s)
-    zlo.compose.stop(mut s, id)
+    zlo.chat.stop(mut s, id)
 }
 
 priv fn pass_on(mut s: zlo.State) {
@@ -447,10 +447,10 @@ pub fn says_more(s: zlo.State, words: str) -> bool {
 enum Line {
     /// The person's words; those of an automation are said by its name, its prompt is in the thread.
     Said { key: str, words: str, by: Option<str> }
-    /// Nova's, row `ix` of the conversation.
-    Told { key: str, ix: u64 }
+    /// Nova's, by its row.
+    Told { key: str }
     /// A form, a card or a command's output: the conversation draws those.
-    Card { key: str, ix: u64 }
+    Card { key: str }
     /// At work, nothing to read yet.
     Busy(str)
     /// Did not get through, or stopped. `retry`: how to go on; none once the conversation did.
@@ -473,7 +473,7 @@ fn lines(s: zlo.State) -> Vec<Line> {
         for i in 0..rows.len() {
             match rows[i] {
                 .User { key, text, attachments, scheduled, .. } => { steps = false; out.push(.Said { key: key.clone(), words: zlo.client.transcript.readable(text, attachments), by: scheduled.clone() }) }
-                .Assistant { key, text, .. } => if !text.trim().is_empty() { out.push(.Told { key: key.clone(), ix: i }) }
+                .Assistant { key, text, .. } => if !text.trim().is_empty() { out.push(.Told { key: key.clone() }) }
                 .RunNotice { run_id, text, failed, retryable, .. } => if failed {
                     let asked: Option<Retry> = .None
                     for line in out { if line is .Said { words, .. } { asked = .Some(.Ask { words: words.clone() }) } }
@@ -481,10 +481,10 @@ fn lines(s: zlo.State) -> Vec<Line> {
                     // A run goes on with the account it had: with that one signed out, only asking anew finds another.
                     out.push(.Failed { key: "failed-$run_id", words: zlo.mission.measure.stopped(text), retry: if retryable && !accounts { .Some(.Run { id: run_id.clone() }) } else { asked }, accounts })
                 }
-                .Gate { key, .. } => out.push(.Card { key: key.clone(), ix: i })
-                .Question { key, .. } => out.push(.Card { key: key.clone(), ix: i })
-                .FixIt { key, .. } => out.push(.Card { key: key.clone(), ix: i })
-                .Command { key, .. } => out.push(.Card { key: key.clone(), ix: i })
+                .Gate { key, .. } => out.push(.Card { key: key.clone() })
+                .Question { key, .. } => out.push(.Card { key: key.clone() })
+                .FixIt { key, .. } => out.push(.Card { key: key.clone() })
+                .Command { key, .. } => out.push(.Card { key: key.clone() })
                 .Tool { status, .. } => if status is .Running { steps = true }
                 _ => {}
             }
@@ -533,11 +533,11 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     for i in 0..all.len() { if all[i] is .Said { .. } { asked = .Some(i) } }
     let .Some(first) = asked else { return changed }
     let turn: f32 = 0.0
-    for i in first..all.len() { turn += s.mission.talk.feed.height(i) }
+    for i in first..all.len() { turn += s.mission.talk.feed.row_height(i) }
     if turn > zlo.mission.nova.column(s) - TOP_FADE {
         s.mission.talk.held = true
         // Whoever is reading further up is left there.
-        if s.mission.talk.feed.stick { s.mission.talk.feed.show(keys[first], TOP_FADE); changed = true }
+        if s.mission.talk.feed.stick { let _ = s.mission.talk.feed.show_at(keys[first], TOP_FADE); changed = true }
     }
     changed
 }
@@ -596,7 +596,7 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
                 let look = zlo.kit.DocLook { width, ink: p.text, on: p.bg, pt: reading.pt, line_h: reading.line, link: .Some(p.text), h1: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h2: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h3: zlo.kit.Measure { pt: reading.pt, line: reading.line }, live: d.streaming }
                 zlo.kit.document(mut v, s.l, "told", d.doc, look, { move say => msg(.Doc { key: key.clone(), say }) })
             }
-            .Card { ix: i, .. } => zlo.mission.thread.card(s, mut v, thread(s), i, width)
+            .Card { key } => { let _ = zlo.chat.card(s, mut v, thread(s), key, width, p.bg) }
             .Busy(words) => zlo.kit.line(mut v, s.l, "busy", words, reading.tint(p.faint))
             .Failed { words, retry, accounts, .. } => {
                 let ways = retry is .Some(_) || accounts
