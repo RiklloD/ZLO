@@ -1,0 +1,54 @@
+ui: a Wayland window at rest shows its last frame
+
+The host paces itself by the compositor's frame callbacks, and the swapchain (Fifo) queued on top of that: it
+asks the compositor to hold each frame until the one before was shown. GNOME 51 lets go of it only when
+something else on the screen moves, so in a window at rest a letter just typed appeared with the next move of
+the mouse, half a second or more later. Wayland windows now take Mailbox where the driver offers it: one frame
+a callback as before, none of them waiting. X11 keeps Fifo, which is what paces it there.
+
+macOS and Windows have their own presentation; nothing is to be done there.
+
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 62eca48..bf4dc01 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -143,6 +143,9 @@ struct UiGpu {
+     WGPUTextureFormat   surface_fmt;
+     WGPUTextureFormat   view_fmt;
+     WGPUCompositeAlphaMode alpha_mode;
++    // Wayland, whose frame callbacks pace the window (wayland_frame_ready): frames are not queued as well.
++    bool                paced;
++    WGPUPresentMode     present_mode;
+     bool                surface_ok;
+     bool                surface_configured;
+     bool                headless;
+@@ -346,6 +349,11 @@ static void choose_surface_format(UiGpu *g) {
+     for (size_t i = 0; i < caps.alphaModeCount; i++) {
+         if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) { g->alpha_mode = WGPUCompositeAlphaMode_Opaque; break; }
+     }
++    // Fifo waits for the frame before to be shown. GNOME shows none while nothing else on the screen
++    // moves, so the last frame of a window at rest, such as a letter just typed, stayed unseen.
++    for (size_t i = 0; g->paced && i < caps.presentModeCount; i++) {
++        if (caps.presentModes[i] == WGPUPresentMode_Mailbox) { g->present_mode = WGPUPresentMode_Mailbox; break; }
++    }
+     wgpuSurfaceCapabilitiesFreeMembers(caps);
+ }
+ 
+@@ -385,7 +393,7 @@ static bool configure_targets(UiGpu *g) {
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+     cfg.viewFormats = &g->view_fmt;
+     cfg.alphaMode = g->alpha_mode;
+-    cfg.presentMode = WGPUPresentMode_Fifo;
++    cfg.presentMode = g->present_mode;
+     wgpuSurfaceConfigure(g->surface, &cfg);
+     g->px_w = pw; g->px_h = ph;
+     g->surface_ok = true;
+@@ -510,6 +518,8 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     g->height_pt = height_pt > 0 ? height_pt : 1u;
+     g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+     g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
++    g->paced = surf && surf->kind == UI_SURFACE_WAYLAND;
++    g->present_mode = WGPUPresentMode_Fifo;
+     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+ 

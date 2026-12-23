@@ -316,6 +316,25 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An `on_input` area swallows the wheel of a list whose scrolling is a message (`zlo.kit.feed`): hand it on, as the
   blocks of an answer do (`zlo.rich.Wheel`).
 - `Net.accept_nonblocking` refuses a Unix socket: poll it first. `s.run` does nothing in a scene (`s.fixture`).
+- Motion is a look, not a call: `l.pop`, `l.wipe`, `l.listed`, `l.travel`, `l.fade`, `l.rise`, `l.glint` (`kit/motion.blood`)
+  give a style its entrance, its exit and its numbers, and `zlo.kit.sinks` makes a plate give under the finger.
+  Reduced motion turns all of them off in the toolkit. Take the numbers from the Rune app, never make them up.
+- An entrance plays on the topmost new node only, and only when its parent was there before; `enter_always` lifts
+  both, for a surface that comes with its layer. `v.spring` starts at rest on its first target, so it never animates
+  an entrance. A row of a list that merely scrolled into view must not play one: ask `Feed.fresh`.
+- `transition: .Curve(..)` also makes a node glide to a new place, as `animate` does: leave it out where the place
+  must follow at once. A mark that moves between places is one node with the same `v.shared(tag)`
+  (`Row.glides`), not a spring over measured positions.
+- What fades out is a ghost of its boxes and text. Pictures and canvas strokes in it are gone at once.
+- Never paint a gradient of the ground's colour over a list's end: it is a dark patch on glass. `zlo.kit.soft` and
+  `soft_feed` let the words themselves thin out.
+- A blur of what lies under a box (`frost`) needs no overlay on Linux, and its fill is mixed as the eye sees (sRGB),
+  where every other see-through colour is mixed in linear light: `zlo.kit.veil(on, to)` finds the veil for the rest.
+- Names in a call exist only for the fields of a struct: `f(x, held: 1.0)` is refused. A parameter with a default
+  goes before the closure, or the call cannot end in a block.
+- `c_flags` of a package may point into `/usr/include` only. Whether an optional C library was really compiled in
+  shows in `strings build/zlo`, not in the build's output.
+- A program copied out of `build/` finds no fonts and no shaders, and draws without them silently: set `ZLO_ASSETS`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
