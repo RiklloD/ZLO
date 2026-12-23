@@ -34,7 +34,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
 pub fn load(mut s: zlo.State) {
     s.mission.desk.unread = s.link.unread
     zlo.notices.refresh(mut s)
-    zlo.computers.peers.refresh(mut s)
 }
 
 /// Reads again when the unread count moved while it is open.

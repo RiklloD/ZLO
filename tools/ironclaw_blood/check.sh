@@ -6,7 +6,7 @@
 # and yielding, for that is a computer somebody works on.
 #
 #   ./check.sh              everything
-#   ./check.sh app kit      only these parts: lint client app kit speech tls shim
+#   ./check.sh app kit      only these parts: lint client app (garden, pages) kit speech tls shim
 set -uo pipefail
 cd "$(dirname "$0")"
 # `~/.local/blood` may be a wrapper that lets only so many runs at once; the pinned folder is for a
@@ -19,6 +19,8 @@ trap 'rm -rf "$out"' EXIT
 blood check || exit 1
 
 wanted=" ${*:-lint client app kit speech tls shim} "
+# The app's tests in one run take more than 12 GB: Mission Control's (garden) and all the others (pages).
+wanted=${wanted/ app / garden pages }
 part() { # name, command...
   local name=$1; shift
   case "$wanted" in *" $name "*) ;; *) return ;; esac
@@ -44,7 +46,8 @@ speech() {
 }
 part lint lint
 part client blood test client --db "$stores/client"
-part app blood test app --db "$stores/app"
+part garden blood test app/mission --db "$stores/app"
+part pages blood test $(find app -mindepth 1 -maxdepth 1 -type d ! -name mission ! -name '.*' | sort) --db "$stores/pages"
 part kit blood test kit --db "$stores/kit"
 part speech speech
 part tls tls
