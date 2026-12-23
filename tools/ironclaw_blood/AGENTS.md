@@ -223,6 +223,15 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
+- `blood check FILE_tests.blood --all-errors` names every mistake in a test file in one go; `blood test` stops at the
+  first of each test. There is no `panic` and `assert` takes no words: a helper that must have a value can end in
+  `assert false; need(Option<T>.None)`.
+- Defaults of parameters and fields are closed values: no tuples, no calls, no arithmetic with a constant.
+- `T.method` cannot be added to a type of another package. A `type` alias needs a rule: write the type out.
+- `std.sys.Command` has no stdin; `std.sys.spawn_stdin(cmd)` with `write_all` and `PipeChild.close` does.
+- Every area's jobs and messages of the computer in use end when another one takes over (`zlo.crew.tied`, `tied` in
+  `app/computers/focus.blood`). One that belongs to this machine (a desktop notification, a file of drafts) has to be
+  named there, or a switch ends it without a word.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
