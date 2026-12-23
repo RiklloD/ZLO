@@ -22,10 +22,11 @@ pub fn Machine.answers(m: Machine) -> bool { m.conn is .Connected }
 /// Every computer: this one first, then the saved ones in their order.
 pub fn all(s: zlo.State) -> Vec<Machine> {
     let out: Vec<Machine> = []
+    let own = s.computers.focus.descriptor.clone()
     for (key, label) in zlo.computers.fleet.members(s) {
         let in_use = key == s.computers.focus.key
         let i = zlo.computers.peers.at(s, key) ?? std.u64.MAX
-        let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = if in_use { s.computers.focus.descriptor.clone() } else if i < s.computers.peers.len() { s.computers.peers[i].descriptor.clone() } else { .None }
+        let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = if in_use { own } else if i < s.computers.peers.len() { s.computers.peers[i].descriptor.clone() } else { .None }
         let address = if s.computers.registry.get(key) is .Some(e) { if e.routes.is_empty() { "" } else { e.routes[0].caption() } }
             else if d is .Some(x) && x.tailnet_url is .Some(url) { zlo.client.environments.host_of(url).clone() } else { "" }
         let version = if d is .Some(x) { if x.build_commit is .Some(c) && c.len() >= 7 { "${x.server_version} · ${c[0..7]}" } else { x.server_version.clone() } } else { "" }

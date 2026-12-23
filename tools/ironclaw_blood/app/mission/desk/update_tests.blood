@@ -31,8 +31,7 @@ test "updates are off only when they are off everywhere" {
 
 test "the card lists what changed on the computer furthest behind" {
     let u = part([("this-mac", zlo.updates.Row.Behind(pending(1, ["one"]))), ("studio", zlo.updates.Row.Behind(pending(7, ["a", "b"])))])
-    let .Some(x) = zlo.mission.desk.update.preview(u, .Available) else { return }
-    assert x.detail == "68d1df2 → a4f19b3 · 7 changes" && x.more == 5 && x.subjects == ["a", "b"]
+    assert zlo.mission.desk.update.preview(u, .Available) is .Some(x) && x.detail == "68d1df2 → a4f19b3 · 7 changes" && x.more == 5 && x.subjects == ["a", "b"]
     assert zlo.mission.desk.update.preview(part([("this-mac", zlo.updates.Row.Behind(pending(3, [])))]), .Available) is .None
     assert zlo.mission.desk.update.preview(u, .Checking) is .None
 }

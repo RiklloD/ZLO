@@ -108,8 +108,9 @@ fn starts_later(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.mission.held.La
                         zlo.mission.desk.parts.first(s, mut v, x.goal, p.text) { mut v =>
                             if !x.going { zlo.kit.link(mut v, s.l, "back", "Take back", zlo.mission.optics.small(p).tint(p.muted), zlo.mission.desk.parts.ground(s), .Mission(.Held(.TakeBack { id: x.id.clone() }))) }
                         }
-                        let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: x.when.clone(), ink: p.muted }]
-                        if !x.profile.is_empty() { under.insert(0, zlo.mission.desk.parts.Said { words: x.profile.clone(), ink: p.muted }) catch { std.NotFound { .. } => {} } }
+                        let under: Vec<zlo.mission.desk.parts.Said> = []
+                        if !x.profile.is_empty() { under.push(zlo.mission.desk.parts.Said { words: x.profile.clone(), ink: p.muted }) }
+                        under.push(zlo.mission.desk.parts.Said { words: x.when.clone(), ink: p.muted })
                         zlo.mission.desk.parts.under(s, mut v, under)
                     }
                 }

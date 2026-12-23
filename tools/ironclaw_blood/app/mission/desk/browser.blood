@@ -55,10 +55,9 @@ fn go(mut s: zlo.State) {
 
 /// Opens a page in the person's own browser, and keeps it among the ones opened before.
 pub fn open_page(mut s: zlo.State, url: str) {
-    let at = url.clone()
-    s.mission.desk.browser.recent.retain { u => u != at }
-    s.mission.desk.browser.recent.insert(0, url.clone()) catch { std.NotFound { .. } => {} }
-    s.mission.desk.browser.recent.truncate(std.num.min<u64>(s.mission.desk.browser.recent.len(), RECENT))
+    let recent: Vec<str> = [url.clone()]
+    for u in s.mission.desk.browser.recent { if u != url && recent.len() < RECENT { recent.push(u.clone()) } }
+    s.mission.desk.browser.recent = move recent
     s.acts.push(.OpenUrl { url: url.clone() })
 }
 

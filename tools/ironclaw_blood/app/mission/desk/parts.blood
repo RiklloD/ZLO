@@ -10,7 +10,8 @@ pub const HANG: f32 = 9.0
 pub const GAP: f32 = 11.0
 /// Between two groups.
 pub const APART: f32 = 24.0
-const FADE: f32 = 28.0
+/// How high the veil at a list's foot is; light mixes stronger on a light ground.
+fn veil(p: zlo.kit.Palette) -> f32 { if p.light { 18.0 } else { 28.0 } }
 
 /// What the column lies on.
 pub fn ground(s: zlo.State) -> ui.Color { if s.frame.sidebar_open { s.l.p.surface } else { zlo.mission.optics.glass_ink(s.l.p) } }
@@ -155,7 +156,7 @@ pub fn scroll(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, gap: f32, body: |
     let on = ground(s)
     v.stack("scrolls", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad: ui.Insets { top: 18.0, bottom: 24.0 } }) { mut v => body(mut v) }
-        v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("end", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } }) }
+        v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("end", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: veil(s.l.p) } }) }
         v.decorative()
     }
 }

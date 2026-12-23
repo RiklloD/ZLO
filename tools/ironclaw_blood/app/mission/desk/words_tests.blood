@@ -29,7 +29,7 @@ test "helpers stand under the one that sent them, in the order they came" {
 }
 
 test "a day ago is a day by the person's own clock" {
-    let z = zlo.local.Zone.fixed(3_600)
+    let z = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 3_600 }] }
     let now: i64 = 1_797_933_600_000
     let day = now - 24 * HOUR
     assert zlo.mission.desk.lately.when(z, now - HOUR, now) == z.say(now - HOUR, "%H:%M")

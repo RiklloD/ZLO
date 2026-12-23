@@ -106,8 +106,7 @@ pub fn Share.apps(x: Share) -> Vec<zlo.client.computer_use.ComputerApp> {
     apps.truncate(MAX_CARDS)
     if x.pinned is .Some((window, front)) && !apps.is_empty() && apps[0].window_id == front {
         if apps.find_index({ a => a.window_id == window }) is .Some(i) {
-            let app = apps.remove(i) catch { std.NotFound { .. } => return apps }
-            apps.insert(0, app) catch { std.NotFound { .. } => {} }
+            while i > 0 { apps.swap(i, i - 1); i -= 1 }
         }
     }
     apps
@@ -118,14 +117,6 @@ pub fn Share.paused(x: Share) -> bool { x.mine || x.session is .Some(v) && v.hum
 
 /// The gateway's clock.
 pub fn Share.now(x: Share, wall_ms: i64) -> i64 { wall_ms - x.skew_ms }
-
-/// The thread's Read only setting: none while no engine is installed (or the computer has not
-/// answered yet), else whether it is on, and whether it can be changed now.
-pub fn read_only(s: zlo.State, thread: str) -> Option<(bool, bool)> {
-    let .Some(i) = find(s, thread) else { return .None }
-    let x = s.share.all[i]
-    if x.attached { .Some((x.read_only, !x.busy && !x.locked)) } else { .None }
-}
 
 // ── opening and closing ──────────────────────────────────────────────────
 

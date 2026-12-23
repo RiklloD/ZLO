@@ -22,7 +22,7 @@ pub enum Msg {
     /// The person went to one: it is seen.
     Go { key: str, id: str, unread: bool, thread: Option<str>, title: str }
     AllRead
-    Marked
+    Marked { ok: bool }
 }
 
 pub enum Job {
@@ -53,7 +53,8 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             if thread is .Some(t) { zlo.mission.desk.on(mut s, .Visit { computer: key, thread: t, title }) }
         }
         .AllRead => for x in [t.key.clone() for t in s.mission.desk.bell.told] { mark(mut s, x, "") }
-        .Marked => zlo.link.refresh_unread(mut s)
+        // One that did not arrive is unread again.
+        .Marked { ok } => { zlo.link.refresh_unread(mut s); if !ok { load(mut s) } }
     }
 }
 
@@ -89,9 +90,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         }
         .Mark { on, id } => {
             let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            // One that did not arrive is unread again when the list is read next.
-            try { if id.is_empty() { let _ = zlo.client.pages.mark_all_notifications_read(to)? } else { let _ = zlo.client.pages.mark_notification_read(to, id)? } } catch { zlo.client.Failure { .. } => {} }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Marked))
+            let ok = try { if id.is_empty() { let _ = zlo.client.pages.mark_all_notifications_read(to)? } else { let _ = zlo.client.pages.mark_notification_read(to, id)? }; true } catch { zlo.client.Failure { .. } => false }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Marked { ok }))
         }
     }
 }
