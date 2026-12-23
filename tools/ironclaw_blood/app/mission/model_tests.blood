@@ -66,6 +66,10 @@ test "work settles only once it is read and finished and can come back" {
     assert !open
 
     let before = settled_of(st, "thesis")
+    // Others of the profile stand behind it.
+    let (its, other) = (st.profile_at("thesis") ?? 0, st.profile_at("zlo") ?? 0)
+    st.map.profiles[its].projects.append_cloned(st.map.profiles[other].projects.clone())
+    let order = lined_up(st, "thesis")
     let .Some(request) = st.settle("thesis-ch3", NOW) else { assert false; return }
     let parts = request.thread_ids.len()
     // The lead and its three tasks.
@@ -76,10 +80,15 @@ test "work settles only once it is read and finished and can come back" {
     let undo = st.undo_settle()
     let ways: Vec<bool> = [r.settle for r in undo]
     assert ways == [false]
-    // It is back.
+    // It is back, at its place.
     assert st.project("thesis-ch3") is .Some(_)
+    assert lined_up(st, "thesis") == order && order.len() > 2 && order[0] == "thesis-ch3"
     assert settled_of(st, "thesis") == before
     assert st.undo_settle().is_empty()
+}
+
+fn lined_up(st: Store, profile: str) -> Vec<str> {
+    if st.profile_at(profile) is .Some(ix) { [p.project_id.clone() for p in st.map.profiles[ix].projects] } else { [] }
 }
 
 fn verb(revision: u64, seq: u64, text: str) -> zlo.client.mission.MissionHintEvent {

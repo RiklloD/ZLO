@@ -132,13 +132,18 @@ fn keeps(dir: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
     let old = zlo.mission.kept.TOO_OLD_S
     assert zlo.mission.kept.last(dir, "a", old) is .None
     let map = zlo.scenes.data.day()
-    zlo.mission.kept.keep(dir, "a", map)
-    assert zlo.mission.kept.last(dir, "a", old) == .Some(map)
+    zlo.mission.kept.keep(dir, "a", map)?
+    assert zlo.mission.kept.last(dir, "a", old) == .Some(map.clone())
     assert zlo.mission.kept.last(dir, "a", 0) is .None
     std.sys.Fs.write_atomic(zlo.mission.kept.file(dir, "a"), "{")?
     assert zlo.mission.kept.last(dir, "a", old) is .None
-    zlo.mission.kept.forget(dir, "a")
+    // What cannot be put down or taken away is told; what is gone already is gone.
+    let nowhere = zlo.mission.kept.file(dir, "a")
+    assert !(try { zlo.mission.kept.keep(nowhere, "b", map)?; true } catch { std.sys.IoError { .. } => false })
+    assert !(try { zlo.mission.kept.forget(nowhere, "b")?; true } catch { std.sys.IoError { .. } => false })
+    zlo.mission.kept.forget(dir, "a")?
     assert zlo.mission.kept.last(dir, "a", old) is .None
+    zlo.mission.kept.forget(dir, "a")?
 }
 
 test "a planets settings open its profile and an empty garden makes a new one" {
