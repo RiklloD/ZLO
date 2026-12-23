@@ -24,7 +24,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let over = s.mission.desk.over
     let unread = s.link.unread
     v.row("mc-desk-foot", ui.Box { h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(9.0, 8.0) }) { mut v =>
-        zlo.kit.push(mut v, "update")
+        v.row("new", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.mission.desk.update.button(s, mut v, zlo.mission.desk.width(s) - 18.0 - 3.0 * (BUTTON + 4.0)) }
         button(s, mut v, "mc-desk-bell", zlo.kit.glyphs.BELL, if unread == 0 { "Notifications" } else { "Notifications, $unread new" }, over is .Some(.Bell), unread > 0, .Mission(.Desk(.Over { over: .Bell })))
         button(s, mut v, "mc-desk-usage", zlo.kit.glyphs.CHART_PIE, "Usage", over is .Some(.Usage), false, .Mission(.Desk(.Over { over: .Usage })))
         button(s, mut v, "mc-desk-settings", zlo.kit.glyphs.SETTINGS, "Settings", false, false, .Frame(.Show { page: .Settings }))
