@@ -67,21 +67,21 @@ priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Op
         v.col("why", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "m", message, l.sm().tint(p.muted).centered()) }
         if retry_in is .Some(left) { zlo.kit.line(mut v, l, "again", "Trying again in $left s", l.xs().tint(p.faint)) }
         v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            let b = zlo.kit.Button { label: "", on: .Some(p.surface) }
-            zlo.kit.button(mut v, l, "again", zlo.kit.Button { label: "Try again", variant: .Primary, ..b.clone() }, .Link(.Again))
+            let on: Option<ui.Color> = .Some(p.surface)
+            zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "Try again", look: .Primary, on }, .Link(.Again))
             // Its engine was switched off (Settings → Computers, which this screen covers).
-            if own && !c.registry.run_local_backend { zlo.kit.button(mut v, l, "run-here", zlo.kit.Button { label: "Run ZLO on $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Turn $here's backend back on", ..b.clone() }, .Computers(.RunHere { on: true })) }
+            if own && !c.registry.run_local_backend { zlo.pages.button(mut v, l, "run-here", zlo.pages.Press { label: "Run ZLO on $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Turn $here's backend back on", on }, .Computers(.RunHere { on: true })) }
             // Computers already connected in the background: one press away.
             for q in c.peers {
-                if q.conn is .Ready { zlo.kit.button(mut v, l, "use-${q.key}", zlo.kit.Button { label: "Use ${q.label}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on ${q.label}, which is connected", ..b.clone() }, .Computers(.Focus(.To { key: q.key.clone() }))) }
+                if q.conn is .Ready { zlo.pages.button(mut v, l, "use-${q.key}", zlo.pages.Press { label: "Use ${q.label}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on ${q.label}, which is connected", on }, .Computers(.Focus(.To { key: q.key.clone() }))) }
             }
             // The way back to this computer, never taken by itself.
-            if (remote || !c.registry_error.is_empty()) && !c.app_only { zlo.kit.button(mut v, l, "use-this", zlo.kit.Button { label: "Use $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on $here instead of ${zlo.computers.focus.label(s)} (it stays saved)", ..b.clone() }, .Computers(.UseThis)) }
+            if (remote || !c.registry_error.is_empty()) && !c.app_only { zlo.pages.button(mut v, l, "use-this", zlo.pages.Press { label: "Use $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on $here instead of ${zlo.computers.focus.label(s)} (it stays saved)", on }, .Computers(.UseThis)) }
             // Its engine is down, and with it the triage inside the app: `zlo triage` in a terminal needs neither.
             if own {
-                zlo.kit.button(mut v, l, "triage", zlo.kit.Button { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), ..b.clone() }, .Link(.Triage))
+                zlo.pages.button(mut v, l, "triage", zlo.pages.Press { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), on }, .Link(.Triage))
             }
-            zlo.kit.button(mut v, l, "logs", zlo.kit.Button { label: "Logs", icon: zlo.kit.glyphs.FILE.clone(), tip: "Open the logs of the app and its engine in Console", ..b }, .Link(.Logs))
+            zlo.pages.button(mut v, l, "logs", zlo.pages.Press { label: "Logs", icon: zlo.kit.glyphs.FILE.clone(), tip: "Open the logs of the app and its engine in Console", on }, .Link(.Logs))
         }
     }
 }

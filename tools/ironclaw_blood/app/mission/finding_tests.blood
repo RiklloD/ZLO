@@ -140,3 +140,12 @@ fn keeps(dir: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
     zlo.mission.kept.forget(dir, "a")
     assert zlo.mission.kept.last(dir, "a", old) is .None
 }
+
+test "a planets settings open its profile and an empty garden makes a new one" {
+    let s = calm()
+    zlo.mission.rest.on(mut s, .Profile { id: .Some("club") })
+    assert s.page is .Profiles
+    let t = calm()
+    zlo.mission.rest.on(mut t, .Profile { id: .None })
+    assert t.page is .Profiles
+}

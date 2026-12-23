@@ -43,8 +43,8 @@ pub enum Msg {
     Over { way: Option<Way> }
     /// "Try again" on a garden out of reach.
     Reread
-    /// The profiles page, on a new one, or on this one.
-    Profiles
+    /// The profiles page, on a new one (none) or on this one.
+    Profile { id: Option<str> }
     /// The line opens, to whom it is addressed.
     Write
     ReadNext
@@ -62,7 +62,10 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             s.mission.hover = if way is .Some(.To(id)) { .Some(id.clone()) } else { .None }
         }
         .Reread => zlo.mission.live.refetch(mut s)
-        .Profiles => zlo.frame.on(mut s, .Show { page: .Profiles })
+        .Profile { id } => {
+            zlo.frame.on(mut s, .Show { page: .Profiles })
+            zlo.profiles.on(mut s, if id is .Some(x) { .Edit { id: x.clone() } } else { .New })
+        }
         .Write => if zlo.mission.bar.address(s) is .Nova | .Answer { .. } { zlo.mission.talk.open(mut s) } else { zlo.mission.bar.focus(mut s, "") }
         .ReadNext => { let _ = read_next(mut s) }
         .More { profile_id } => {
@@ -432,7 +435,7 @@ priv fn offers(s: zlo.State, remedy: Remedy) -> Vec<Offer> {
     let all: Vec<Offer> = []
     match remedy {
         .Reread => all.push(Offer { key: "mc-nova-reread", label: "Try again", send: msg(.Reread) })
-        .NewProfile => all.push(Offer { key: "mc-nova-profile", label: "Make a profile", send: msg(.Profiles) })
+        .NewProfile => all.push(Offer { key: "mc-nova-profile", label: "Make a profile", send: msg(.Profile { id: .None }) })
         .Connect => all.push(Offer { key: "mc-nova-connect", label: "Connect an AI account", send: .Frame(.Show { page: .Providers }) })
         .Wait | .None => {}
     }
@@ -463,7 +466,7 @@ priv fn offers(s: zlo.State, remedy: Remedy) -> Vec<Offer> {
         let n = s.mission.store.settleable(id).len()
         if n > 0 { all.push(Offer { key: "mc-nova-settle", label: "Settle $n read", send: .Mission(.SettleAllRead { profile_id: id.clone() }) }) }
         if s.mission.store.profile(id) is .Some(f) && f.settled_count > 0 { all.push(Offer { key: "mc-nova-history", label: "History", hint: "L", send: msg(.History { profile_id: .Some(id.clone()) }) }) }
-        all.push(Offer { key: "mc-nova-settings", label: "Settings", send: msg(.Profiles) })
+        all.push(Offer { key: "mc-nova-settings", label: "Settings", send: msg(.Profile { id: .Some(id.clone()) }) })
         all.truncate(4)
     }
     all

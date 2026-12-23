@@ -1,0 +1,18 @@
+/// A state for tests: nothing shown yet, and nothing outside it is touched.
+namespace zlo.testing
+
+pub fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.fixture = true
+    s.conn = .Ready
+    s
+}
+
+/// The same for what only runs outside made-up scenes. Its jobs and acts stay where they are.
+pub fn live() -> zlo.State needs { std.sys.Random } {
+    let s = state()
+    s.fixture = false
+    s
+}
+
+pub fn inbox_row(id: str, title: str) -> zlo.client.inbox.InboxRow { zlo.client.inbox.InboxRow { thread_id: id.clone(), title: .Some(title.clone()), profile_id: "default", state: .Known(.Inbox), last_activity_at: 0 } }

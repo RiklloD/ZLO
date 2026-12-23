@@ -28,7 +28,16 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
     v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: if b.context.telemetry.is_some() { EDGE - 6.0 } else { EDGE } } }) { mut v =>
         let talk = zlo.chat.find(s, thread)
-        let wrong = if b.error.is_empty() && talk is .Some(n) { s.chat.talks[n].error.clone() } else { b.error.clone() }
+        // The computer that runs this thread is out of reach: said once, in place of what failed
+        // because of it.
+        let silent = zlo.link.silent_sentence(s)
+        if silent is .Some(line) {
+            v.row("silent", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.status_dot(mut v, "dot", s.l.p.muted, false)
+                zlo.kit.para(mut v, s.l, "t", line, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.muted) })
+            }
+        }
+        let wrong = if b.error.is_empty() && talk is .Some(n) { shown_error(s.chat.talks[n], silent.is_some()) } else { b.error.clone() }
         if !wrong.is_empty() { zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
         zlo.compose.goals.editor(s, mut v, b)
         zlo.compose.panel.queued(s, mut v, b, read)
@@ -37,6 +46,14 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
         card(s, mut v, b, read)
         zlo.compose.context.meter(s, mut v, b)
     }
+}
+
+/// The conversation's error. Beside the line that the computer does not answer, only what that
+/// one does not say.
+fn shown_error(c: zlo.chat.Talk, silent: bool) -> str {
+    if !(silent && c.error_silence) { return c.error.clone() }
+    let at = c.error.find(". ") catch { std.NotFound => return "" }
+    c.error[at + 2..].clone()
 }
 
 priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) {

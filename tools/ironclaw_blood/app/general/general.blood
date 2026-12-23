@@ -227,7 +227,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .PickPicture { folder, home } => .Picked { folder, got: if folder { zlo.picker.folder("Use this folder", home) } else { zlo.picker.file("Use as wallpaper", home, "Pictures", ["png", "jpg", "jpeg", "webp", "heic", "gif"]) } }
         .Watch => { zlo.desktop.watch(msgs, wake, cancel); return }
         .Name => .Named { computer: computer_name(c) }
-        .Updates(j) => { zlo.updates.run(j, msgs, wake, cancel); return }
+        .Updates(j) => { zlo.updates.run(move j, c, msgs, wake); return }
         .Tools(j) => if c is .Some(on_it) { zlo.tools.run(j, on_it) } else { return }
         .Traces(j) => if c is .Some(on_it) { zlo.traces.run(j, on_it) } else { return }
         .Running(j) => if c is .Some(on_it) { zlo.running.run(move j, on_it) } else { return }
