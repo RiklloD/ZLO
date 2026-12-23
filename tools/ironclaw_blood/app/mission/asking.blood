@@ -300,9 +300,11 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
             let t = zlo.mission.optics.line(s.l.p).tint(s.l.p.faint).centered()
             // As wide as it gets, so nothing moves while it counts.
             let wide = std.f32.ceil(v.measure_text("$n of $n", s.l.font(t))) + 2.0
-            turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
-            v.row("count", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "${ix + 1} of $n", t) }
-            turn(s, mut v, "mc-ask-on", zlo.kit.glyphs.CHEVRON_RIGHT, "The next one", true)
+            v.row("pager", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
+                v.row("count", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "${ix + 1} of $n", t) }
+                turn(s, mut v, "mc-ask-on", zlo.kit.glyphs.CHEVRON_RIGHT, "The next one", true)
+            }
         }
         if beyond(s) is .Some(all) { zlo.mission.nova.action(s, mut v, "mc-ask-round", "Catch up on all ${zlo.mission.phrase.count(all)}", "Space", msg(.CatchUp)) }
     }
@@ -313,6 +315,9 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
 /// How much an answer weighs. `Primary` is the agent's own recommendation: the light one.
 @derive(Copy, Eq, Show) pub enum Weight { Primary, Plain, Quiet }
 
+/// On the bare page the garden lies behind a plate, and its sand shows through.
+fn laid(w: zlo.kit.Wash, on: ui.Color, p: zlo.kit.Palette) -> ui.Color { if on == p.bg { w.through(on) } else { w.on(on) } }
+
 /// One answer as a plate on `on`: its number, its words, and with `about` what it would mean.
 /// The open sheet and Nova offer the same ones. `wide` fills the row it stands in.
 pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, label: str, about: Option<str>, weight: Weight, on: ui.Color, max: f32, send: Option<zlo.Msg>, help: str = "", wide: bool = false, check: bool = false, dim: bool = false, hint: str = "") {
@@ -320,8 +325,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     let clear = ui.Color.clear()
     let (fill, over, ink, quiet) = match weight {
         .Primary => (p.text, zlo.kit.mix(p.text, p.bg, 0.12), p.bg, zlo.kit.tint(p.text, p.bg, 0.62))
-        .Plain => (zlo.mission.optics.wash(p).on(on), zlo.mission.optics.wash_hover(p).on(on), p.text, p.muted)
-        .Quiet => (clear, zlo.mission.optics.wash(p).on(on), p.muted, p.faint)
+        .Plain => (laid(zlo.mission.optics.wash(p), on, p), laid(zlo.mission.optics.wash_hover(p), on, p), p.text, p.muted)
+        .Quiet => (clear, laid(zlo.mission.optics.wash(p), on, p), p.muted, p.faint)
     }
     let t = zlo.mission.optics.name(s.l.p).tint(ink)
     let mark: str = if n is .Some(k) { "$k" } else { "" }
@@ -336,7 +341,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
         zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l.p).tint(quiet))], label_w, 18.0, 3)
     } else { zlo.kit.Set { laid: zlo.kit.Laid { line_h: 18.0 } } }
     let h = if about is .Some(_) { 20.0 + 19.0 + said.h } else { PLATE_H }
-    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 } })
+    // The light plate says its colour here too: letters take their weight from what their containers lie on.
+    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 }, bg: if weight is .Primary { .Some(fill) } else { .None }, radius: 11.0, corners: .Squircle })
     v.stack(key, ui.Box { style: faded, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = ui.Style { bg: .Some(fill), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 11.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }
         if send is .Some(m) {

@@ -82,9 +82,11 @@ if [ "$(cat vendor/.stamp 2>/dev/null || true)" != "$stamp" ]; then
   find vendor/blood/pkg -name '*_tests.blood' -delete
   rm -rf vendor/blood/.git vendor/blood/pkg/ui/{android,examples,web,terminal,inbox,desktop}
   # A member of this workspace names its files relative to it, not to Blood's.
-  find vendor/blood/pkg -name package.blood -exec sed -i \
+  # (`-i.was`: the one spelling both GNU's and macOS's sed take.)
+  find vendor/blood/pkg -name package.blood -exec sed -i.was \
     -e 's#"pkg/#"vendor/blood/pkg/#g' -e '/^ *test_deps:/d' -e '/^ *test_caps:/d' \
     -e '/Batch { name: "tests"/d' {} +
+  find vendor/blood/pkg -name package.blood.was -delete
   echo "$stamp" > vendor/.stamp
 fi
 # The plain dependencies, at the versions and hashes in package.lock. Only a

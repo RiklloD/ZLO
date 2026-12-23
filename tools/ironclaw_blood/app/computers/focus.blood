@@ -143,7 +143,7 @@ pub fn adopt_pick(mut s: zlo.State, key: str) {
     s.computers.legacy_active = false
     if changed {
         demote(mut s)
-        reset(mut s)
+        reset(mut s, key)
         s.computers.focus = Focus { key: key.clone(), label: zlo.computers.peers.label_of(s, key), generation: zlo.computers.peers.next_generation(mut s) }
         name_link(mut s)
     }
@@ -307,7 +307,7 @@ fn demote(mut s: zlo.State) {
 fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode: Mode) {
     let old = s.computers.focus.key.clone()
     let moved = old != key
-    if moved { demote(mut s); reset(mut s) }
+    if moved { demote(mut s); reset(mut s, key) }
     let zlo.computers.connect.Reached { client, descriptor, rank, tunnel, session, inbox, unread, .. } = move r
     let name = if descriptor is .Some(d) { d.label.clone() } else { zlo.computers.peers.label_of(s, key) }
     if key == zlo.peers.THIS && descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
@@ -365,10 +365,11 @@ pub fn name_link(mut s: zlo.State) {
 
 /// What belongs to one computer goes when another comes into use: the same id there is another
 /// thread. Jobs and timers of the old one end with it.
-fn reset(mut s: zlo.State) {
+fn reset(mut s: zlo.State, next: str) {
     s.acts.push(.Leave)
     s.over.pop = .None
     s.over.confirm = .None
+    zlo.mission.switched(mut s, s.computers.focus.key.clone(), next)
     s.jobs.retain { t => !zlo.crew.tied(t.job) }
     s.timers.retain { t => !tied(t.msg) }
     zlo.voice.forget_computer(mut s)
@@ -387,7 +388,6 @@ fn reset(mut s: zlo.State) {
     s.files = zlo.files.Part {}
     s.projects = zlo.projects.Part {}
     s.operator = zlo.operator.Part {}
-    s.mission = zlo.mission.Part {}
     s.command = zlo.command.Part {}
     s.frame.status = zlo.status.Part {}
     s.inbox.clear()

@@ -74,6 +74,17 @@ test "what the foot opened goes with a key, and a place from a key brings the ba
     assert s.frame.sidebar_open && zlo.mission.desk.place(s) == .Browser
 }
 
+test "the old key of the right panel brings out what is going on and folds it away again" {
+    let s = state()
+    zlo.mission.desk.on(mut s, .Pick { place: .Computers })
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert !s.frame.sidebar_open
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+}
+
 test "an address opens in the person's own browser and is kept" {
     let s = state()
     zlo.mission.desk.on(mut s, .Show { place: .Browser })

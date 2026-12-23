@@ -5,7 +5,12 @@ Package {
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
-        Dep { name: "zlo.client", caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler] },
+        Dep { name: "zlo.client", allow_ffi: true, caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler] },
         Dep { name: "zlo.tls", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
+    // A trust anchor for `dev/tls-check`, in this program alone (see the file).
+    ffi: Ffi {
+        symbols: ["zlo_tls_test_anchors"]
+        macos: Link { c_sources: ["anchor.c"], frameworks: ["Security", "CoreFoundation"] }
+    }
 }

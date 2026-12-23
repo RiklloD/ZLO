@@ -95,13 +95,14 @@ pub enum Job { Save { path: str, changes: Map<str, zlo.client.Json>, full: Map<s
 
 // ── the preferences ──────────────────────────────────────────────────────
 
-/// Reads the preferences and arms what they turn on. Called once when the app starts.
-pub fn start(mut s: zlo.State, dir: str, move prefs: zlo.voice.prefs.Prefs) {
+/// Takes the preferences and arms what they turn on. Called once when the app starts. `hears`: false for a run nobody
+/// sits at, which has no microphone, key watch or speaker.
+pub fn start(mut s: zlo.State, dir: str, move prefs: zlo.voice.prefs.Prefs, hears: bool = true) {
     s.voice.path = if dir.is_empty() { "" } else { zlo.voice.prefs.path(dir) }
     s.voice.phrase = prefs.wake_phrase.clone()
     s.voice.kept = prefs.keys()
     s.voice.prefs = move prefs
-    if s.fixture || !s.has_mac_parts() || s.voice.engine.on { return }
+    if !hears || s.fixture || !s.has_mac_parts() || s.voice.engine.on { return }
     s.voice.engine.on = true
     s.voice.engine.c = zlo.voice.coordinator.Coordinator.new(s.voice.prefs.timing(), zlo.voice.session.now(s))
     // The wake word waits for the answer: listening before it is known would ask for what is granted already.

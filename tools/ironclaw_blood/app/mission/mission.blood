@@ -161,6 +161,40 @@ pub fn set_map(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
     zlo.mission.round.tidy(mut s)
 }
 
+/// The app works on another computer now; `was` is the one it left. The garden and the camera stay as they
+/// are until the map of the new one, `now`, is read, and what is written and not sent is kept. What was open
+/// here was a thread there, and what was asked of it never answers.
+pub fn switched(mut s: zlo.State, was: str, now: str) {
+    let _ = zlo.mission.sheet.close(mut s)
+    if s.mission.queue.writing.clone() is .Some(asked) { let _ = zlo.mission.bar.let_go(mut s, asked) }
+    // Words Nova has not been given yet go back to the line they were written on.
+    let unsent = std.mem.take(mut s.mission.talk.waiting)
+    if !unsent.is_empty() {
+        let typed = s.mission.bar.input.text.clone()
+        s.mission.bar.input.set(if typed.is_empty() { unsent } else { "$unsent\n$typed" })
+    }
+    let old = std.mem.replace(mut s.mission, Part {})
+    let Part { seed, actions, cache_dir, store, live, peers, sky, rig, size, picture, focus, section, toast, back, loaded, bar, afar, .. } = move old
+    s.mission.seed = move seed
+    s.mission.actions = actions
+    s.mission.cache_dir = move cache_dir
+    s.mission.store = move store
+    s.mission.peers = move peers
+    s.mission.sky = move sky
+    s.mission.rig = move rig
+    s.mission.size = size
+    s.mission.picture = move picture
+    s.mission.focus = move focus
+    s.mission.section = move section
+    s.mission.toast = move toast
+    s.mission.back = move back
+    s.mission.loaded = loaded
+    s.mission.bar = move bar
+    s.mission.bar.place = ""
+    s.mission.afar = move afar
+    s.mission.live = zlo.mission.live.carried(live, was, now)
+}
+
 /// A project was just asked of `profile_id`: a planning moon stands in its place until the engine lists the
 /// real one.
 pub fn began(mut s: zlo.State, profile_id: str, words: str) {
@@ -169,6 +203,8 @@ pub fn began(mut s: zlo.State, profile_id: str, words: str) {
     let title = first[0..zlo.client.words.char_start(first, 80) ?? first.len()].clone()
     let _ = s.mission.store.add_planning(profile_id, title, s.wall_ms)
     relayout(mut s)
+    // A folder of wallpapers set to "New chat" moves on with every conversation that starts.
+    zlo.wallpaper.reshuffle(mut s)
 }
 
 /// Has Nova say what was refused, and offers to try it again.

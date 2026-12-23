@@ -83,7 +83,7 @@ fn refusal(why: zlo.speech.Why, text: str) -> zlo.voice.engine.Refusal {
         .MicDenied => return denied(.Microphone)
         .SpeechDenied => return denied(.SpeechRecognition)
         .NoSystem => zlo.voice.engine.NO_ENGINE.clone()
-        .NoStrings => "Voice works in ZLO.app (tools/ironclaw_blood/bundle.sh); this build has no microphone permission strings."
+        .NoStrings => "Voice works in ZLO.app (tools/ironclaw_blood/bundle-macos.sh); this build has no microphone permission strings."
         .NoFrameworks => zlo.client.os_words.mac_or("This Mac is missing the Speech or AVFoundation framework.", "This computer is missing the Speech or AVFoundation framework.")
         .NoClass => "$text is not available."
         .NoLanguage => "Speech recognition does not support this language."

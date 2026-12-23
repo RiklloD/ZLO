@@ -53,8 +53,8 @@ the Rune app), BLOCKED. Platform is where it was looked at: L is Linux on X11; n
 | PLG-06 | A plugin's page: settings by kind, saved one by one | `extensions/plugin.rs`, `plugin_view.rs` | `/extensions/{id}/settings` | `plugins/detail.blood` | TESTED | `plugins_tests` | picture `plugin-settings`, `plugin-settings-light` | L | the page fades in instead of sliding |
 | PLG-07 | Pages a plugin draws itself, in Settings | `plugins.rs`, `plugins/render.rs` | `/plugin-ui/slots`, `/plugin-ui/render`, `/plugin-ui/event` | `plugins/slots.blood`, `plugins/tree.blood` | TESTED | `plugins_tests` | picture `plugin-settings` | L | |
 | PLG-08 | Computer Use: install, remove, versions, restart, what is missing | `extensions/computer.rs` | `/computer-use/plugin`, `/computer-use/readiness` | `plugins/computer.blood` | IMPLEMENTED | `plugins_tests` | picture `extensions` | L | not installed live; Restart says to do it by hand |
-| PLG-09 | A plugin's panel beside the chat (`plugin-panel*`) | `plugins.rs` | Classic | none | INVENTORIED | | | | left out with Classic: Mission Control has no such place |
-| PLG-10 | A plugin's marks on a conversation's row | `plugins/badges.rs` | Classic | none | INVENTORIED | | | | left out with Classic |
+| PLG-09 | A plugin's panel beside the chat (`plugin-panel*`) | `plugins.rs` | Classic | none | OUT OF SCOPE | | | | left out with Classic: Mission Control has no such place |
+| PLG-10 | A plugin's marks on a conversation's row | `plugins/badges.rs` | Classic | none | OUT OF SCOPE | | | | left out with Classic |
 
 ## For everything above
 

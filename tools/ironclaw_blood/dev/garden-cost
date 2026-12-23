@@ -1,0 +1,28 @@
+#!/bin/bash
+# dev/garden-cost [--now] [WxH]: what the garden costs in a real window: a few seconds of it moving, a few of
+# it at rest. Prints paintings, GPU and CPU time per second. macOS only. It puts a window on the person's
+# screen for about ten seconds, so it does nothing until they have been away for ten minutes; --now is for
+# your own Mac. The scenes touch no data and no engine.
+set -u; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/garden-cost is for macOS" >&2; exit 2; }
+tool=build/window-check
+[ "$tool" -nt dev/window_check.m ] || clang -fobjc-arc -O2 dev/window_check.m -framework AppKit -o "$tool" || exit 1
+now=; size=1440x900
+for a in "$@"; do case $a in --now) now=1 ;; *) size=$a ;; esac; done
+home=$(mktemp -d); trap 'kill $pid 2>/dev/null; rm -rf "$home"' EXIT; pid=
+ms() { ps -o time= -p "$1" | awk -F'[:.]' '{ print ($1 * 60 + $2) * 1000 + $3 * 10 }'; }
+look() { # scene, seconds
+  local idle; idle=$("$tool" --idle)
+  [ -n "$now" ] || [ "$idle" -ge 600 ] || { echo "the person was here $idle s ago: not now" >&2; exit 3; }
+  HOME=$home BLOOD_UI_METAL_TRACE=60 build/zlo --scene "$1" --size "$size" > "$home/log" 2>&1 &
+  pid=$!; read -r _ _ is < <("$tool" $pid); sleep 1.5
+  local lines before; lines=$(grep -c 'shader 0' "$home/log"); before=$(ms $pid); sleep "$2"
+  local after; after=$(ms $pid)
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  tail -n +1 "$home/log" | grep 'shader 0' | tail -n +$((lines + 1)) | awk -v s="$2" -v c=$((after - before)) -v n="$1" -v is="$is" '
+    { for (i = 1; i <= NF; i++) if ($i == "gpu") { gpu += $(i + 1) * 120; p += 120 } }
+    END { printf "%-14s %s: %3.0f paintings a second, garden on the GPU %4.0f ms a second (%.2f ms each), CPU %3.0f ms a second\n", n, is, p / s, gpu / s, p ? gpu / p : 0, c / s }'
+}
+"$tool" --awake || echo "the screen sleeps: this is what a hidden window costs"
+look mission-live 5
+look mission-light 4

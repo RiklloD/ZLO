@@ -35,8 +35,9 @@ fn plain_name(u: str) -> bool {
 
 fn on_mac() -> bool { std.os.target() is .MacOs }
 
-/// Its bundle id, unchanged since the first release so an existing login item keeps working.
-priv const LABEL: str = "com.numoh.desktop"
+/// This app's own bundle id (`bundle-macos.sh`): the Rune app's login item is `com.numoh.desktop`, and never this
+/// app's to write or remove.
+priv const LABEL: str = "com.numoh.desktop.blood"
 
 /// Linux names a running binary that an update replaced `<path> (deleted)`: the installed app
 /// is the path without that mark.
