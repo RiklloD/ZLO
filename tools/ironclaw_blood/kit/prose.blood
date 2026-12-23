@@ -294,8 +294,9 @@ pub fn Laid.link_at(o: Laid, spans: [Span], x: f32, y: f32) -> u32 {
     0
 }
 
-/// A stretch of the block to colour behind its text: a selection, a find match.
-@derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color }
+/// A stretch of the block to colour behind its text: a selection, a find match. With `line` it is that many points
+/// drawn under the text instead: words still being composed.
+@derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color, pub line: f32 = 0.0 }
 
 /// Paints laid out text into the open container, from its top left corner moved by `dx`, `dy`.
 pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Color, tints: [Tinted], dx: f32 = 0.0, dy: f32 = 0.0) {
@@ -323,6 +324,11 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
             let a = if t.from <= f.at { 0.0 } else { advance(mut v, sp, f, f.from + (t.from - f.at)) }
             let b = if t.to >= end { f.w } else { advance(mut v, sp, f, f.from + (t.to - f.at)) }
             let w = if f.w == 0.0 { 4.0 } else { b - a }
+            if t.line > 0.0 {
+                let foot = std.f32.round(top + (o.line_h + sp.pt * 1.3) * 0.5)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, foot - t.line, w, t.line), fill: t.fill })
+                continue
+            }
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, top, w, o.line_h), fill: t.fill, radius: 2.0 })
         }
     }

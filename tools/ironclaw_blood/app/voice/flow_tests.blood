@@ -633,9 +633,11 @@ test "the wake phrase opens the line and sends what follows" {
         m.hears(mut s, "it rained all night")
         assert mode(s) is .WakeListening && !s.mission.bar.input.focused
         m.hears(mut s, "hey zlo")
-        assert mode(s) is .WakeArmed && s.mission.bar.input.focused
+        assert mode(s) is .WakeArmed && !s.mission.bar.input.focused
+        // The line opens once the phrase was followed by a moment of quiet.
+        m.pass(mut s, 700)
+        assert mode(s) is .WakeCapture && s.mission.bar.input.focused
         m.hears(mut s, "hey zlo how is the garden")
-        assert mode(s) is .WakeCapture
         m.hears(mut s, "hey zlo how is the garden today")
         m.pass(mut s, 2_500)
         assert s.compose.flying.len() == 1 && s.compose.flying[0].text == "how is the garden today"

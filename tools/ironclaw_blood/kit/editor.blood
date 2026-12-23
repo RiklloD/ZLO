@@ -366,7 +366,7 @@ pub fn editor<M>(mut v: ui.View<M>, l: Look, key: str, e: Editor, k: EditorLook,
             if e.text.is_empty() && e.composing.is_empty() {
                 let _ = v.paint_text(k.placeholder, ui.PaintText { at: ui.Rect.new(ghost_x, 0.0, k.width, line_h), color: k.ghost ?? p.muted, font: ui.Font.sized(pt, face) })
             }
-            let tints: Vec<Tinted> = if a != b { [Tinted { from: a, to: b, fill: tint(under, p.accent, 0.28) }] } else { [] }
+            let tints: Vec<Tinted> = if !e.composing.is_empty() { [Tinted { from: a, to: caret_at, fill: k.ink ?? p.text, line: 1.0 }] } else if a != b { [Tinted { from: a, to: b, fill: tint(under, p.accent, 0.28) }] } else { [] }
             laid.paint(mut v, spans, p.hover.on(under), tints, dx, dy)
             if e.focused && !k.disabled && !k.still {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min<f32>(x + dx, k.width - 1.5), dy + line.to_f32() * line_h + (line_h - pt * 1.3) * 0.5, 1.5, pt * 1.3), fill: p.text })
