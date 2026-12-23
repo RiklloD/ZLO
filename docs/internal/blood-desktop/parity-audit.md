@@ -87,7 +87,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 ## C: the conversation, the composer, diagrams
 
 - [x] C1 Markup flashes while a reply streams (half-written bold, code, links, tables). R chat/visual.rs:258, rune-kit markdown/stream.rs. B chat/reply.blood:49, kit/document.blood:205.
-- [ ] C2 Letters typed with no field focused in the whole conversation go to the composer, never to the garden ("e" settles the project!). R workspace/keys.rs:245. B mission/input.blood:121-170, mission/sheet.blood:273-278, chat/transcript.blood:75.
+- [x] C2 Letters typed with no field focused in the whole conversation go to the composer, never to the garden ("e" settles the project!). R workspace/keys.rs:245. B mission/input.blood:121-170, mission/sheet.blood:273-278, chat/transcript.blood:75.
 - [ ] C3 One unreadable statement turns a whole flowchart into source; nested brackets. R rune-mermaid flowchart.rs:66-73, lex.rs:64,276. B rich/graph.blood:324, pkg/mermaid.
 - [ ] C4 A flowchart with a `subgraph` disappears while it streams. R rune-mermaid lib.rs:92-94, fence.rs:2-8. B rich/rich.blood:96,127.
 - [ ] C5 State diagrams draw a composite twice. R rune-mermaid state/composite.rs:25. B rich/graph.blood:404,536.
@@ -97,7 +97,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] C9 Diagram lines starting with "acc" are dropped. R rune-mermaid er.rs:133 and siblings. B rich/graph.blood:434,634,801, sequence.blood:80, gantt.blood:64, plots.blood:25,100,211.
 - [ ] C10 An agent's secret request whose save fails keeps what was typed, untrimmed. R remote/linked.rs:443-475. B chat/asks.blood:114-140, kit/secret.blood:23.
 - [ ] C11 `;` cuts text in diagrams. R rune-mermaid syntax.rs:80. B rich/mermaid.blood:62.
-- [ ] C12 Closing Find gives the caret back to the composer. R chat/find.rs:181. B chat/reading.blood:130.
+- [x] C12 Closing Find gives the caret back to the composer. R chat/find.rs:181. B chat/reading.blood:130.
 - [ ] C13 A path named before its file exists becomes a link later. R chat/file_links.rs:25,108. B chat/chat.blood:193,314, chat/links.blood:123.
 - [ ] C14 Files staged by path are refused for another computer. R chat/actions.rs:416, remote.rs:510. B client/attachments.blood:175, compose/send.blood:101.
 - [ ] C15 Wide tables scroll sideways. R chat/visual.rs:256. B kit/markdown.blood:195.

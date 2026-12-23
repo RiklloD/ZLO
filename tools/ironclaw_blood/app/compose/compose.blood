@@ -70,6 +70,8 @@ pub enum Msg {
     Stop { thread: str }
     /// A press on the card beside its controls: the keyboard goes to the field.
     Focus { thread: str }
+    /// Typed over the whole conversation, with no field to take it.
+    Typed { thread: str, text: str }
     Send(zlo.compose.send.Msg)
     Queue(zlo.compose.queue.Msg)
     Menu(zlo.compose.menu.Msg)
@@ -216,6 +218,21 @@ pub fn focus(mut s: zlo.State, thread: str) {
     if s.compose.boxes[i].card.is_none() { s.compose.boxes[i].wants_keys = true } else { s.focus = .Some(zlo.compose.card.field_id(s.compose.boxes[i].card)) }
 }
 
+/// Whether the composer of `thread` has the keyboard, or gets it with the next turn.
+pub fn has_keys(s: zlo.State, thread: str) -> bool { if at(s, thread) is .Some(i) { s.compose.boxes[i].edit.focused } else { false } }
+
+/// Letters nothing else took go into the message: there is one thing to write in a conversation,
+/// wherever the last press landed. A space alone is not writing. False when nothing was written.
+pub fn type_in(mut s: zlo.State, thread: str, text: str) -> bool {
+    let .Some(i) = at(s, thread) else { return false }
+    if text.trim().is_empty() && !s.compose.boxes[i].edit.focused { return false }
+    // The keyboard follows a turn later: what is typed until then is the field's too.
+    s.compose.boxes[i].edit.focused = true
+    said(mut s, thread, .Edit(.Insert { text: text.clone() }))
+    focus(mut s, thread)
+    true
+}
+
 /// Opens `what` over the pills of `thread`'s composer, clear of the whole card.
 fn hang(mut s: zlo.State, thread: str, what: Menu, w: f32, h: f32) {
     let .Some(i) = at(s, thread) else { return }
@@ -273,6 +290,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if resume { zlo.compose.queue.act(mut s, thread, .Release) } else { zlo.compose.send.send(mut s, thread, other) }
         }
         .Focus { thread } => focus(mut s, thread)
+        .Typed { thread, text } => { let _ = type_in(mut s, thread, text) }
         .Stop { thread } => { stop(mut s, thread); focus(mut s, thread) }
         .Send(m) => zlo.compose.send.on(mut s, move m)
         .Queue(m) => zlo.compose.queue.on(mut s, move m)

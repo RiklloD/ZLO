@@ -127,7 +127,12 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             change(mut s, i) { mut f => let _ = f.step(forward) }
             show_match(mut s, i)
         }
-        .FindClose => s.chat.talks[i].find = .None
+        // The keys go back to the message.
+        .FindClose => if s.chat.talks[i].find is .Some(_) {
+            s.chat.talks[i].find = .None
+            let thread = s.chat.talks[i].thread_id.clone()
+            zlo.compose.focus(mut s, thread)
+        }
     }
 }
 
