@@ -9,7 +9,7 @@
 #   --state STATE  what Tailscale says here at first: Running (the usual), Stopped, NeedsLogin
 #   --before CMD   a shell command run once all of it stands and the app does not yet
 # In CMD and in a step `sh:` the folder $TAILNET holds what is played: `state` and `serve.json` of fedora and of studio, `calls` (what
-# `tailscale` was asked), `who` (the login the tailnet names, when it is another person's); an empty file `refuse` makes it refuse to
+# `tailscale` was asked), `who` (the login the tailnet names, when it is another person's), `opened` (the pages a browser was to show); an empty file `refuse` makes it refuse to
 # serve, one called `away` puts that computer to sleep. $TAILNET/config/ZLO is the app's own folder.
 # ENGINE names the engine's program (else the newest `engine-*` beside the backends). It leaves both backends as it found them, but for the threads they have.
 set -euo pipefail
@@ -51,7 +51,9 @@ if a[:1] == ["serve"]:
     kept.write_text("{}" if a[-1] == "off" else json.dumps({"TCP": {port: {"HTTPS": True}}, "Web": {f"{me}.tail1.ts.net:{port}": {"Handlers": {"/": {"Proxy": a[-1]}}}}})); sys.exit()
 sys.exit(1)
 PY
-chmod +x "$w/bin/tailscale"
+# A page that is to open is written to $TAILNET/opened, and no browser starts.
+printf '#!/bin/sh\necho "$*" >>"$TAILNET/opened"\n' >"$w/bin/xdg-open"
+chmod +x "$w/bin/tailscale" "$w/bin/xdg-open"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=played -addext subjectAltName=DNS:fedora.tail1.ts.net,DNS:studio.tail1.ts.net \
   -keyout "$w/key" -out "$w/cert" 2>/dev/null
 
