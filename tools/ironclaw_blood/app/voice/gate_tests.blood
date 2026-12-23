@@ -1,0 +1,225 @@
+/// The push-to-talk key, and the gate in front of the engine with the coordinator behind it.
+namespace zlo.voice.gate_tests
+
+// ── the key ──────────────────────────────────────────────────────────────
+
+struct Keys { d: zlo.voice.ptt.Detector, presses: u32 = 7 }
+
+fn keys() -> Keys { Keys { d: zlo.voice.ptt.Detector.new() } }
+fn Keys.at(mut k: Keys, ms: u64, down: bool, others: bool) -> Option<zlo.voice.ptt.Event> {
+    k.d.update(zlo.voice.ptt.Sample { key_down: down, other_modifiers: others, key_presses: k.presses, at_ms: 5_000 + ms })
+}
+
+test "hold starts and release stops" {
+    let k = keys()
+    assert k.at(0, true, false) is .None
+    assert k.d.held()
+    assert k.at(100, true, false) is .None
+    assert k.at(200, true, false) == .Some(.Start)
+    assert k.at(2000, true, false) is .None
+    assert k.at(2030, false, false) == .Some(.Stop)
+    assert !k.d.held()
+}
+
+test "a tap does nothing" {
+    let k = keys()
+    let _ = k.at(0, true, false)
+    assert k.at(100, false, false) is .None
+    assert k.at(300, false, false) is .None
+}
+
+test "typing during the hold is a chord" {
+    let k = keys()
+    let _ = k.at(0, true, false)
+    k.presses += 1
+    assert k.at(100, true, false) is .None
+    // A chord never starts.
+    assert k.at(500, true, false) is .None
+    assert k.at(600, false, false) is .None
+}
+
+test "typing after the start cancels" {
+    let k = keys()
+    let _ = k.at(0, true, false)
+    assert k.at(200, true, false) == .Some(.Start)
+    k.presses += 1
+    assert k.at(300, true, false) == .Some(.Cancel)
+    assert k.at(400, false, false) is .None
+}
+
+test "other modifiers make a chord" {
+    let k = keys()
+    // Pressed together with Shift.
+    assert k.at(0, true, true) is .None
+    assert k.at(300, true, false) is .None
+    let _ = k.at(400, false, false)
+    // Shift added during an active take.
+    let _ = k.at(500, true, false)
+    assert k.at(700, true, false) == .Some(.Start)
+    assert k.at(800, true, true) == .Some(.Cancel)
+}
+
+fn reach(global: bool, local: bool, foreground: bool, poll: bool, held: bool) -> Option<u64> {
+    zlo.voice.ptt.Reach { global, local, foreground, poll_in_background: poll }.wait(held, zlo.voice.ptt.LOOK_HELD_MS, zlo.voice.ptt.LOOK_IDLE_MS)
+}
+
+/// The regression of the Rune app: without Accessibility the watcher woke ten times a second forever. In
+/// the back, not opted in, there is no timer.
+test "without accessibility the back has no timer" {
+    assert reach(false, true, false, false, false) is .None
+    // Held when the window went to the back: the release is still seen.
+    assert reach(false, true, false, false, true) == .Some(33)
+}
+
+test "in front the local monitor wakes it" {
+    assert reach(false, true, true, false, false) is .None
+    // No monitor could be installed: a look at the keys while in front.
+    assert reach(false, false, true, false, false) == .Some(100)
+}
+
+test "accessibility makes it event driven everywhere" {
+    for front in [true, false] {
+        assert reach(true, true, front, false, false) is .None
+        assert reach(true, true, front, false, true) == .Some(33)
+    }
+}
+
+test "the background poll is an opt in" { assert reach(false, true, false, true, false) == .Some(100) }
+
+// ── the gate ─────────────────────────────────────────────────────────────
+
+/// What the gate asked of the engine, kept the way an engine would.
+struct Calls { starts: Vec<u64> = [], stops: u64 = 0, end_audio: u64 = 0, recording: bool = false }
+
+fn Calls.take(mut c: Calls, move asks: Vec<zlo.voice.engine.Ask>) {
+    for a in asks {
+        match a {
+            .Start { session, .. } => { c.starts.push(session); c.recording = true }
+            .EndAudio => { c.end_audio += 1; c.recording = false }
+            .Stop => { c.stops += 1; c.recording = false }
+            _ => {}
+        }
+    }
+}
+
+fn config(purpose: zlo.voice.engine.Purpose) -> zlo.voice.engine.Config { zlo.voice.engine.Config { purpose } }
+fn ended() -> zlo.voice.engine.Event { .Ended { error: .None, fatal: false } }
+
+/// The coordinator with a real gate in front of a scripted engine, the way the session carries effects out.
+struct Rig { c: zlo.voice.coordinator.Coordinator, m: zlo.voice.mic.Mic, calls: Calls, now: u64 = 10_000 }
+
+fn rig() -> Rig { Rig { c: zlo.voice.coordinator.Coordinator.new(zlo.voice.coordinator.Timing {}, 10_000), m: zlo.voice.mic.Mic.new(), calls: Calls {} } }
+
+fn Rig.start(mut r: Rig, purpose: zlo.voice.engine.Purpose, authorized: bool) -> zlo.voice.mic.Start {
+    let out: Vec<zlo.voice.engine.Ask> = []
+    let did = r.m.start(authorized, config(purpose), r.now, mut out)
+    r.calls.take(move out)
+    did
+}
+
+fn Rig.stop(mut r: Rig) { let out: Vec<zlo.voice.engine.Ask> = []; r.m.stop(mut out); r.calls.take(move out) }
+
+fn Rig.accept(mut r: Rig, ms: u64, session: u64, move event: zlo.voice.engine.Event) -> Option<zlo.voice.engine.Event> {
+    r.now += ms
+    let out: Vec<zlo.voice.engine.Ask> = []
+    let got = r.m.accept(session, move event, r.now, mut out)
+    r.calls.take(move out)
+    got
+}
+
+fn Rig.send(mut r: Rig, ms: u64, input: zlo.voice.coordinator.Input) {
+    r.now += ms
+    for effect in r.c.handle(input.clone(), r.now) {
+        match effect {
+            .StartMic(p) => { let _ = r.start(p, true) }
+            .StopMic => r.stop()
+            .EndAudio => { let out: Vec<zlo.voice.engine.Ask> = []; r.m.end_audio(mut out); r.calls.take(move out) }
+            _ => {}
+        }
+    }
+}
+
+/// An engine event the way the session takes it.
+fn Rig.engine(mut r: Rig, ms: u64, move event: zlo.voice.engine.Event) {
+    let session = r.m.session
+    match r.accept(ms, session, move event) {
+        .Some(.Ended { error, fatal }) => r.send(0, .RecognizerEnded { error: error.clone(), fatal })
+        .Some(.Partial { text }) => r.send(0, .Heard { words: !text.trim().is_empty() })
+        .Some(.Final { text }) => r.send(0, .Heard { words: !text.trim().is_empty() })
+        .None => {}
+    }
+}
+
+test "a start cancelled during the permission prompt never opens" {
+    let r = rig()
+    assert r.start(.Dictation, false) == .Authorize
+    // The person lets go (or presses the cross) while macOS asks.
+    r.stop()
+    // Then grants access: nothing is waiting any more.
+    assert r.m.authorized() is .None
+    assert r.calls.starts.is_empty() && !r.calls.recording
+}
+
+test "the latest start during the prompt is the one that opens" {
+    let r = rig()
+    let _ = r.start(.Dictation, false)
+    r.stop()
+    // One prompt at a time.
+    assert r.start(.Wake, false) == .Waiting
+    assert r.m.authorized() == .Some(.Wake)
+}
+
+test "an ended session stops the engine and drops late events" {
+    let r = rig()
+    let _ = r.start(.Dictation, true)
+    let at = r.m.session
+    assert r.calls.recording
+    let _ = r.accept(3000, at, .Partial { text: "hi" })
+    assert r.accept(0, at, ended()) == .Some(ended())
+    // The sound must not keep the mic open.
+    assert !r.calls.recording && r.calls.stops == 1
+    assert r.accept(0, at, .Partial { text: "late" }) is .None
+}
+
+test "events from a stopped session are ignored" {
+    let r = rig()
+    let _ = r.start(.Talk, true)
+    let old = r.m.session
+    let _ = r.start(.Talk, true)
+    assert r.accept(0, old, .Final { text: "old" }) is .None
+    let now = r.m.session
+    assert r.accept(0, now, .Partial { text: "new" }) is .Some(_)
+}
+
+test "an instant wordless end is a failure" {
+    let r = rig()
+    let _ = r.start(.Wake, true)
+    let at = r.m.session
+    assert r.accept(0, at, ended()) == .Some(.Ended { error: .Some("the recognizer stopped right away"), fatal: false })
+}
+
+test "a dictation the recognizer ends leaves the mic off" {
+    let r = rig()
+    r.send(0, .HotkeyDown)
+    r.engine(1500, .Final { text: "done" })
+    r.engine(0, ended())
+    assert r.c.mode == .Idle
+    assert !r.calls.recording
+}
+
+test "talk mode stops the mic while thinking after a natural end" {
+    let r = rig()
+    r.send(0, .TalkToggled)
+    r.engine(1500, .Partial { text: "what time is it" })
+    r.engine(100, ended())
+    assert r.c.mode == .Talk(.Thinking)
+    assert !r.calls.recording
+}
+
+test "the wake word giving up leaves the mic off" {
+    let r = rig()
+    r.send(0, .SetWake(true))
+    for _ in 0..4 { r.engine(2000, .Ended { error: .Some("glitch"), fatal: false }) }
+    assert r.c.mode == .Idle
+    assert !r.calls.recording
+}

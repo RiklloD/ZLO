@@ -24,8 +24,8 @@ RETINA = ["--retina"] if sys.platform == "darwin" else []
 # Pictures of the Rune app that show nothing but its older view, Classic, or its own tools.
 CLASSIC = re.compile(r"^(inbox|draft|side-|thread-drag|quick-composer|shell$|status-bar|bench-|kit-gallery"
                      r"|chat-(place-local|moved|offload|plugin-offload|wallpaper-)|plugin-panel|profile-(menu|combobox))")
-# Rune has these on macOS only.
-MAC_ONLY = re.compile(r"^(voice-|snapshot-)")
+# Rune has these on macOS only, and so far this app has not.
+MAC_ONLY = re.compile(r"^snapshot-")
 
 
 def draw(scene):

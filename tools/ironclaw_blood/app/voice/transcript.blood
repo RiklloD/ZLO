@@ -1,0 +1,59 @@
+/// Live transcripts: which words are settled and which may still change.
+///
+/// Apple's recognizer sends the whole utterance again on every partial result and may rewrite its last
+/// words as it hears more. A word counts as committed once two partials in a row agree on it and
+/// something follows it; the rest is volatile. Committed text only ever grows, so the composer can
+/// append it as plain text and keep just the volatile tail as text still being composed, the way
+/// macOS dictation shows it.
+namespace zlo.voice.transcript
+
+/// What changed in the composer for one recognizer result.
+@derive(Eq)
+pub struct Change {
+    /// Newly committed text to append (with its leading space).
+    pub append: str = ""
+    /// The whole volatile tail now (with its leading space).
+    pub volatile: str = ""
+}
+
+pub struct Stabilizer { priv committed: Vec<str> = [], priv last: Vec<str> = [] }
+
+pub fn Stabilizer.new() -> Stabilizer { Stabilizer {} }
+
+/// Takes the recognizer's latest full partial transcript.
+pub fn Stabilizer.update(mut t: Stabilizer, partial: str) -> Change {
+    let words = partial.split_whitespace()
+    // Settled: agreed by both partials, and not the newest word.
+    let agreed: u64 = 0
+    while agreed < t.last.len() && agreed < words.len() && t.last[agreed] == words[agreed] { agreed += 1 }
+    agreed = std.num.min<u64>(agreed, words.len().saturating_sub(1))
+    let before = t.committed.len()
+    let kept = before <= words.len()
+    for i in 0..before { if i >= words.len() || words[i] != t.committed[i] { kept = false; break } }
+    let to = if agreed > before && kept { agreed } else { before }
+    let change = Change { append: piece(before > 0, words, before, to), volatile: piece(to > 0, words, to, words.len()) }
+    for i in before..to { t.committed.push(words[i].clone()) }
+    t.last = move words
+    change
+}
+
+/// The recognizer's final transcript: everything left is committed.
+pub fn Stabilizer.finish(mut t: Stabilizer, final_text: str) -> Change {
+    let words = final_text.split_whitespace()
+    let before = t.committed.len()
+    let change = Change { append: piece(before > 0, words, before, words.len()) }
+    for i in before..std.num.max<u64>(words.len(), before) { t.committed.push(words[i].clone()) }
+    t.last = move words
+    change
+}
+
+/// Words `from..to`, with a space before them when words stand before.
+priv fn piece(led: bool, words: [str], from: u64, to: u64) -> str {
+    if from >= std.num.min<u64>(to, words.len()) { return "" }
+    let out = if led { " " } else { "" }
+    for i in from..std.num.min<u64>(to, words.len()) {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}

@@ -173,7 +173,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
 pub fn field(mut s: zlo.State, k: ui.KeyIn) -> bool {
     if !(k is .Escape) { return false }
     if s.mission.bar.input.focused { zlo.mission.bar.dismiss(mut s); return true }
-    if zlo.mission.sheet.writing(s) { zlo.mission.sheet.rest(mut s); return true }
+    if zlo.mission.sheet.writing(s) { zlo.mission.sheet.escape(mut s); return true }
     if zlo.mission.desk.typing(s) || zlo.mission.ledger.typing(s) { return zlo.mission.desk.rest(mut s) || zlo.mission.back(mut s) }
     // Focus went to a button of the page.
     key(mut s, k, ui.Mods {})

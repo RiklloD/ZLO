@@ -1,0 +1,383 @@
+/// Every transition of the one owner of the microphone, as the Rune app's tests pin them.
+namespace zlo.voice.coordinator_tests
+
+struct Clock { c: zlo.voice.coordinator.Coordinator, now: u64 = 1_000 }
+
+fn clock() -> Clock { Clock { c: zlo.voice.coordinator.Coordinator.new(zlo.voice.coordinator.Timing {}, 1_000) } }
+
+fn Clock.at(mut t: Clock, ms: u64, input: zlo.voice.coordinator.Input) -> Vec<zlo.voice.coordinator.Effect> { t.now += ms; t.c.handle(input.clone(), t.now) }
+fn Clock.send(mut t: Clock, input: zlo.voice.coordinator.Input) -> Vec<zlo.voice.coordinator.Effect> { t.at(0, input) }
+
+fn ended(error: str = "") -> zlo.voice.coordinator.Input { .RecognizerEnded { error: if error.is_empty() { .None } else { .Some(error.clone()) }, fatal: false } }
+
+/// The last effect is something to tell the person; its words.
+fn told(fx: Vec<zlo.voice.coordinator.Effect>) -> str { if !fx.is_empty() && fx[fx.len() - 1] is .Notice { text } { text.clone() } else { "" } }
+
+test "push to talk records while held and commits after release" {
+    let t = clock()
+    assert t.send(.HotkeyDown) == [.StartMic(.Dictation)]
+    assert t.c.routes_text()
+    let _ = t.at(300, .Heard { words: true })
+    assert t.at(500, .HotkeyUp) == [.EndAudio]
+    assert t.c.needs_tick()
+    // The final result lands before the grace runs out.
+    assert t.at(200, ended()) == [.StopMic, .Commit]
+    assert t.c.mode == .Idle
+    assert !t.c.needs_tick()
+}
+
+test "auto send sends on release only when words were heard" {
+    let t = clock()
+    let _ = t.send(.SetAutoSend(true))
+    let _ = t.send(.HotkeyDown)
+    let _ = t.at(100, .Heard { words: true })
+    let _ = t.at(100, .HotkeyUp)
+    // No final result: the grace period ends it.
+    assert t.at(100, .Tick).is_empty()
+    assert t.at(700, .Tick) == [.StopMic, .Commit, .Send]
+    let _ = t.send(.HotkeyDown)
+    let _ = t.at(100, .HotkeyUp)
+    assert t.at(800, .Tick) == [.StopMic, .Commit]
+}
+
+test "a chord drops the take" {
+    let t = clock()
+    let _ = t.send(.HotkeyDown)
+    assert t.send(.HotkeyCancel) == [.StopMic, .Discard]
+    assert t.c.mode == .Idle
+}
+
+test "mic button toggles and never auto sends" {
+    let t = clock()
+    let _ = t.send(.SetAutoSend(true))
+    assert t.send(.MicClicked) == [.StartMic(.Dictation)]
+    let _ = t.at(100, .Heard { words: true })
+    assert t.send(.MicClicked) == [.EndAudio]
+    assert t.at(800, .Tick) == [.StopMic, .Commit]
+}
+
+test "talking stops a reply read aloud" {
+    let t = clock()
+    assert t.send(.ReadAloud { text: "Hi." }) == [.Speak { text: "Hi." }]
+    assert t.c.speaking
+    assert t.send(.HotkeyDown) == [.StopSpeaking, .StartMic(.Dictation)]
+    assert !t.c.speaking
+}
+
+test "read aloud waits for the person" {
+    let t = clock()
+    let _ = t.send(.HotkeyDown)
+    assert t.send(.ReadAloud { text: "Hi." }).is_empty()
+    assert t.send(.ReadAloud { text: "" }).is_empty()
+}
+
+test "talk mode loops listen send speak listen" {
+    let t = clock()
+    assert t.send(.TalkToggled) == [.StartMic(.Talk)]
+    let _ = t.at(500, .Heard { words: true })
+    let _ = t.at(900, .Heard { words: true })
+    // 1.9 s of quiet is not yet the end.
+    assert t.at(1900, .Tick).is_empty()
+    assert t.at(100, .Tick) == [.StopMic, .Commit, .Send]
+    assert t.c.mode == .Talk(.Thinking)
+    assert !t.c.mic_on() && !t.c.needs_tick()
+    assert t.at(3000, .ReplyFinished { text: "Sure." }) == [.Speak { text: "Sure." }, .StartMic(.BargeIn)]
+    assert t.c.mode == .Talk(.Speaking)
+    assert !t.c.routes_text()
+    assert t.at(1000, .SpeechFinished) == [.StartMic(.Talk)]
+    assert t.c.mode == .Talk(.Listening)
+}
+
+test "speaking over a reply interrupts it" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    let _ = t.at(100, .Heard { words: true })
+    let _ = t.at(2000, .Tick)
+    let _ = t.send(.ReplyFinished { text: "A long answer." })
+    // Silence (no words) while speaking changes nothing.
+    assert t.at(100, .Heard { words: false }).is_empty()
+    assert t.at(100, .Heard { words: true }) == [.StopSpeaking]
+    assert t.c.mode == .Talk(.Listening)
+    assert t.c.routes_text()
+    // The interruption is the next message.
+    assert t.at(2000, .Tick) == [.StopMic, .Commit, .Send]
+}
+
+test "an empty reply goes straight back to listening" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    let _ = t.at(100, .Heard { words: true })
+    let _ = t.at(2000, .Tick)
+    assert t.send(.ReplyFinished { text: " " }) == [.StartMic(.Talk)]
+}
+
+test "talk mode exits in one click from any phase" {
+    let phases: Vec<Vec<zlo.voice.coordinator.Input>> = [
+        []
+        [.Heard { words: true }, .Tick]
+        [.Heard { words: true }, .Tick, .ReplyFinished { text: "x" }]
+    ]
+    for inputs in phases {
+        let t = clock()
+        let _ = t.send(.TalkToggled)
+        for i in inputs { let _ = t.at(2500, i) }
+        let fx = t.send(.Exit)
+        assert t.c.mode == .Idle
+        assert !t.c.speaking
+        assert fx.any({ e => e is .Discard })
+    }
+}
+
+test "quiet talk mode ends itself" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    assert t.at(60_000, .Tick).is_empty()
+    let fx = t.at(60_000, .Tick)
+    assert fx[0] == .StopMic && fx[1] == .Discard
+    assert told(fx) == "Talk mode ended after a quiet spell."
+    assert t.c.mode == .Idle
+}
+
+test "a dropped recognizer restarts then gives up" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    for _ in 0..zlo.voice.coordinator.MAX_FAILURES { assert t.send(ended("glitch")) == [.StopMic, .StartMic(.Talk)] }
+    let fx = t.send(ended("glitch"))
+    assert t.c.mode == .Idle
+    assert told(fx) == "Voice stopped: glitch"
+}
+
+test "a recognizer that stops after words sends them" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    let _ = t.at(100, .Heard { words: true })
+    assert t.send(ended()) == [.StopMic, .Commit, .Send]
+    assert t.c.mode == .Talk(.Thinking)
+}
+
+test "fatal errors stop everything including the wake word" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    assert t.send(.RecognizerEnded { error: .Some("Microphone access is off."), fatal: true }) == [.StopMic, .Commit, .Notice { text: "Microphone access is off." }]
+    assert t.c.mode == .Idle
+    // Nothing restarts the wake word afterwards.
+    let _ = t.send(.HotkeyDown)
+    assert t.send(.Exit) == [.StopMic, .Commit]
+    assert t.c.mode == .Idle
+}
+
+test "wake word waits for a pause then captures and sends" {
+    let t = clock()
+    assert t.send(.SetWake(true)) == [.StartMic(.Wake)]
+    assert !t.c.routes_text()
+    // Wake listening needs no timer.
+    assert !t.c.needs_tick()
+    let _ = t.at(1000, .WakePhrase)
+    assert t.c.mode == .WakeArmed
+    assert t.at(300, .Tick).is_empty()
+    assert t.at(300, .Tick) == [.OpenComposer]
+    assert t.c.routes_text()
+    let _ = t.at(500, .Heard { words: true })
+    assert t.at(2000, .Tick) == [.StopMic, .Commit, .Send, .StartMic(.Wake)]
+    assert t.c.mode == .WakeListening
+}
+
+test "wake capture without a command gives up" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    let _ = t.send(.WakePhrase)
+    let _ = t.at(600, .Tick)
+    assert t.at(6000, .Tick) == [.StopMic, .Discard, .StartMic(.Wake)]
+}
+
+test "wake capture has a hard stop" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    let _ = t.send(.WakePhrase)
+    let _ = t.at(600, .Tick)
+    // Someone keeps talking: words every second for 20 s.
+    for _ in 0..19 {
+        let _ = t.at(1000, .Heard { words: true })
+        assert t.at(0, .Tick).is_empty()
+    }
+    let _ = t.at(1000, .Heard { words: true })
+    assert t.at(0, .Tick) == [.StopMic, .Commit, .Send, .StartMic(.Wake)]
+}
+
+test "push to talk borrows the mic from the wake word and gives it back" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    assert t.send(.HotkeyDown) == [.StartMic(.Dictation)]
+    let _ = t.at(100, .HotkeyUp)
+    assert t.at(800, .Tick) == [.StopMic, .Commit, .StartMic(.Wake)]
+}
+
+test "talk mode returns to the wake word" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    let _ = t.send(.TalkToggled)
+    assert t.c.mode == .Talk(.Listening)
+    let fx = t.send(.TalkToggled)
+    assert fx[fx.len() - 1] == .StartMic(.Wake)
+}
+
+test "turning the wake word off frees the mic" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    assert t.send(.SetWake(false)) == [.StopMic, .Discard]
+    assert !t.c.mic_on()
+    // Off while dictating changes nothing now, and the rest is idle.
+    let _ = t.send(.SetWake(true))
+    let _ = t.send(.HotkeyDown)
+    assert t.send(.SetWake(false)).is_empty()
+    let _ = t.send(.HotkeyUp)
+    assert t.at(800, .Tick) == [.StopMic, .Commit]
+    assert t.c.mode == .Idle
+}
+
+test "stop button silences without leaving talk mode" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    let _ = t.at(100, .Heard { words: true })
+    let _ = t.at(2000, .Tick)
+    let _ = t.send(.ReplyFinished { text: "Words." })
+    assert t.send(.StopSpeaking) == [.StopSpeaking, .StartMic(.Talk)]
+    assert t.c.mode == .Talk(.Listening)
+}
+
+/// What puts the coordinator in each mode where the mic is on.
+fn setups() -> Vec<Vec<zlo.voice.coordinator.Input>> {
+    [
+        [.HotkeyDown, .Heard { words: true }]
+        [.MicClicked]
+        [.HotkeyDown, .HotkeyUp]
+        [.TalkToggled, .Heard { words: true }]
+        [.TalkToggled]
+        [.TalkToggled, .Heard { words: true }, .Tick, .ReplyFinished { text: "Hi." }]
+        [.SetWake(true)]
+        [.SetWake(true), .WakePhrase]
+        [.SetWake(true), .WakePhrase, .Tick, .Heard { words: true }]
+        [.SetWake(true), .WakePhrase, .Tick]
+    ]
+}
+
+test "every recognizer end tears the session down" {
+    for error in ["", "glitch"] {
+        for inputs in setups() {
+            let t = clock()
+            // Spaced so ticks fire their timers.
+            for i in inputs { let _ = t.at(2100, i) }
+            assert t.c.mic_on()
+            let fx = t.send(ended(error))
+            let stop = fx.find_index({ e => e is .StopMic })
+            assert stop is .Some(_)
+            if fx.find_index({ e => e is .StartMic(_) }) is .Some(start) { assert (stop ?? 99) < start }
+        }
+    }
+}
+
+test "giving up on the wake word frees the mic" {
+    let t = clock()
+    let _ = t.send(.SetWake(true))
+    for _ in 0..zlo.voice.coordinator.MAX_FAILURES { let _ = t.send(ended("glitch")) }
+    let fx = t.send(ended("glitch"))
+    assert t.c.mode == .Idle
+    assert fx[0] == .StopMic
+}
+
+test "talk quiet timeout survives recognizer restarts" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    // The recognizer ends on its own every 50 s and is restarted.
+    for _ in 0..2 {
+        assert t.at(50_000, ended()).any({ e => e == .StartMic(.Talk) })
+        let _ = t.send(.Tick)
+    }
+    // 2 min 10 s with nothing said: talk mode ends.
+    let fx = t.at(30_000, .Tick)
+    assert t.c.mode == .Idle
+    assert !told(fx).is_empty()
+}
+
+test "words reset the talk quiet timeout" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    // Words at 100 s that the recognizer then takes back: talk mode stays listening (nothing to send),
+    // but the person was active.
+    let _ = t.at(100_000, .Heard { words: true })
+    let _ = t.at(100, .Heard { words: false })
+    assert t.c.mode == .Talk(.Listening)
+    // 160 s since talk mode started, 60 s since the words: still on.
+    assert t.at(59_900, .Tick).is_empty()
+    assert t.c.mode == .Talk(.Listening)
+    // 120 s after the words: it ends.
+    let _ = t.at(60_000, .Tick)
+    assert t.c.mode == .Idle
+}
+
+test "a refused send ends talk mode and says why" {
+    let t = clock()
+    let _ = t.send(.TalkToggled)
+    let _ = t.at(100, .Heard { words: true })
+    let _ = t.at(2000, .Tick)
+    assert t.c.mode == .Talk(.Thinking)
+    assert told(t.send(.SendRefused { why: "busy" })) == "busy"
+    assert t.c.mode == .Idle
+    // Outside a waiting turn it changes nothing.
+    assert t.send(.SendRefused { why: "busy" }).is_empty()
+}
+
+test "losing the hotkey mid hold ends the take without sending" {
+    let t = clock()
+    let _ = t.send(.SetAutoSend(true))
+    let _ = t.send(.HotkeyDown)
+    let _ = t.at(100, .Heard { words: true })
+    assert t.send(.HotkeyLost) == [.EndAudio]
+    assert t.at(800, .Tick) == [.StopMic, .Commit]
+    assert t.c.mode == .Idle
+    // Nothing held: losing the key changes nothing.
+    assert t.send(.HotkeyLost).is_empty()
+}
+
+test "dictation has a hard stop" {
+    let starts: Vec<zlo.voice.coordinator.Input> = [.HotkeyDown, .MicClicked]
+    for start in starts {
+        let t = clock()
+        let _ = t.send(start)
+        assert t.c.needs_tick()
+        let _ = t.at(1000, .Heard { words: true })
+        assert t.at(t.c.timing.dictation_max - 2000, .Tick).is_empty()
+        assert t.at(1000, .Tick) == [.EndAudio]
+        assert t.at(800, .Tick) == [.StopMic, .Commit]
+    }
+}
+
+test "a click starts dictation from resting and wake modes only" {
+    let t = clock()
+    assert t.c.starts_dictation()
+    let _ = t.send(.SetWake(true))
+    assert t.c.mic_on()
+    // Wake listening hands the mic to a click.
+    assert t.c.starts_dictation()
+    let _ = t.send(.WakePhrase)
+    assert t.c.starts_dictation()
+    let _ = t.send(.MicClicked)
+    // A second click stops instead.
+    assert !t.c.starts_dictation()
+    let _ = t.send(.Exit)
+    let _ = t.send(.TalkToggled)
+    assert !t.c.starts_dictation()
+}
+
+test "a late permission grant opens only what the mode still wants" {
+    let t = clock()
+    let _ = t.send(.HotkeyDown)
+    assert t.c.mic_purpose() == .Some(.Dictation)
+    // Released while macOS was asking: nothing is wanted any more.
+    let _ = t.send(.HotkeyUp)
+    assert t.c.mic_purpose() is .None
+    let _ = t.at(800, .Tick)
+    assert t.c.mic_purpose() is .None
+    let _ = t.send(.SetWake(true))
+    assert t.c.mic_purpose() == .Some(.Wake)
+}

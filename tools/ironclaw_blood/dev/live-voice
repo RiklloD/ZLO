@@ -1,0 +1,18 @@
+#!/bin/bash
+# dev/live-voice OUT.png [N] -- STEP...: dev/live with voice, and a scripted engine where a Mac has Apple's
+# (dev/speech_script.c). In a step `sh:hear LINE` tells it what to hear; what it was asked is in OUT.png.voice.log.
+# Builds the app once more, in a copy beside the other working files; --build does only that.
+set -eu; here=$(cd "$(dirname "$0")/.." && pwd); ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; copy=$ref/voice-script
+if [ "${1:-}" = --build ]; then
+  mkdir -p "$copy"
+  rsync -a --delete --exclude /build --exclude /.blood --exclude /vendor "$here/" "$copy/"
+  [ -d "$copy/vendor" ] || cp -a --reflink=auto "$here/vendor" "$copy/vendor"
+  mkdir -p "$copy/build"
+  cp "$here/dev/speech_script.c" "$copy/speech/speech_none.c"
+  cd "$copy"; exec blood build zlo.main -o build/zlo
+fi
+out=$1; shift; n=0; [ "$1" != "--" ] && { n=$1; shift; }
+dir=$(mktemp -d); trap 'cp -f "$dir/pipe.log" "$out.voice.log" 2>/dev/null || true; rm -rf "$dir"' EXIT
+mkfifo "$dir/pipe"; printf '#!/bin/sh\necho "$*" >"%s"\n' "$dir/pipe" >"$dir/hear"; chmod +x "$dir/hear"
+mkdir -p "$ref/config$n" "$ref/home$n/home"
+PATH="$dir:$PATH" "$here/dev/xdrive" "$out" "$copy/build/zlo" --env ZLO_SPEECH_SCRIPT="$dir/pipe" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900 --voice ${VOICE_ARGS:-}" "$@"

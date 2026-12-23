@@ -1,0 +1,185 @@
+/// Live dictation into a composer.
+///
+/// Committed words go in as ordinary text at the caret; the volatile tail goes in as text still being
+/// composed (`Editor.composing`), so it shows exactly like macOS's own dictation and input methods, and is
+/// replaced in place as the recognizer revises it. Commit makes the tail typed text; discard drops it.
+///
+/// Voice names the composer it types into and finds its field again every time, for a thread is written to
+/// in two places: small, under its sheet, and whole, in the conversation.
+namespace zlo.voice.live
+
+/// Which composer voice types into.
+@derive(Eq, Show)
+pub enum Composer {
+    /// The one of this thread.
+    Chat { thread: str }
+    /// Mission Control's writing line. It stands in for the Rune app's quick composer, which is the map's own
+    /// line in a window by itself.
+    Line
+}
+
+/// A composer and the thread it writes to (none for the writing line until something was sent from it).
+@derive(Eq)
+pub struct Target { pub composer: Composer = .Line, pub thread: Option<str> = .None }
+
+pub fn Target.of(composer: Composer) -> Target { Target { composer: composer.clone(), thread: if composer is .Chat { thread } { .Some(thread.clone()) } else { .None } } }
+
+/// The field a composer is written in now.
+@derive(Eq)
+priv enum Place { Line, Sheet, Box { thread: str } }
+
+/// The thread's composer is the small one under its open sheet.
+pub fn small(s: zlo.State, thread: str) -> bool { !zlo.mission.sheet.full(s) && zlo.mission.sheet.thread(s) == .Some(thread.clone()) && zlo.mission.sheet.hears(s) }
+
+priv fn place(s: zlo.State, c: Composer) -> Option<Place> {
+    match c {
+        .Line => .Some(.Line)
+        .Chat { thread } => if small(s, thread) { .Some(.Sheet) } else if zlo.compose.at(s, thread) is .Some(_) { .Some(.Box { thread: thread.clone() }) } else { .None }
+    }
+}
+
+/// The composer still exists.
+pub fn Target.alive(t: Target, s: zlo.State) -> bool { place(s, t.composer) is .Some(_) }
+
+/// The composer is drawn where the person can see it. Whether the window is in front does not matter:
+/// push-to-talk is used from other apps.
+pub fn Target.shown(t: Target, s: zlo.State) -> bool {
+    if !(s.page is .Mission) || !t.alive(s) { return false }
+    match t.composer {
+        .Line => zlo.mission.nova.writing(s)
+        .Chat { thread } => s.chat.stage == thread || zlo.mission.sheet.thread(s) == .Some(thread.clone()) && !zlo.mission.reader.shown(s)
+    }
+}
+
+/// Sends what the composer holds, the way Enter does.
+pub fn press_enter(mut s: zlo.State, c: Composer) {
+    match c {
+        .Line => zlo.mission.bar.submit(mut s)
+        .Chat { thread } => if small(s, thread) { zlo.mission.sheet.on(mut s, .Send) } else { zlo.compose.send.send(mut s, thread, false) }
+    }
+}
+
+/// Whether anything is written in it.
+pub fn holds_words(s: zlo.State, c: Composer) -> bool {
+    match place(s, c) {
+        .Some(.Line) => !s.mission.bar.input.text.trim().is_empty()
+        .Some(.Sheet) => !s.mission.sheet.reply.text.trim().is_empty()
+        .Some(.Box { thread }) => !zlo.compose.draft_of(s, thread).trim().is_empty()
+        .None => false
+    }
+}
+
+/// Gives the keyboard back to the composer after a press on one of its buttons.
+pub fn keys(mut s: zlo.State, c: Composer) {
+    match c {
+        .Line => zlo.mission.bar.focus(mut s, "")
+        .Chat { thread } => if small(s, thread) { zlo.mission.sheet.focus_field(mut s) } else { zlo.compose.focus(mut s, thread) }
+    }
+}
+
+/// Takes the field out to change it; `put` gives it back.
+priv fn take(mut s: zlo.State, at: Place) -> Option<zlo.kit.Editor> {
+    match at {
+        .Line => .Some(std.mem.replace(mut s.mission.bar.input, zlo.kit.Editor.of("")))
+        .Sheet => .Some(std.mem.replace(mut s.mission.sheet.reply, zlo.kit.Editor.of("")))
+        .Box { thread } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return .None }
+            .Some(std.mem.replace(mut s.compose.boxes[i].edit, zlo.kit.Editor.of("")))
+        }
+    }
+}
+
+/// `typed`: words went into the text, so its owner looks at them as at any others.
+priv fn put(mut s: zlo.State, at: Place, move e: zlo.kit.Editor, typed: bool) {
+    match at {
+        .Line => { s.mission.bar.input = move e; if typed { zlo.mission.bar.on(mut s, .Changed) } }
+        .Sheet => s.mission.sheet.reply = move e
+        .Box { thread } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            s.compose.boxes[i].edit = move e
+            if typed { zlo.compose.changed(mut s, thread) }
+        }
+    }
+}
+
+/// One utterance being typed into a `Target`.
+pub struct Live {
+    pub on: bool = false
+    composer: Composer = .Line
+    words: zlo.voice.transcript.Stabilizer = zlo.voice.transcript.Stabilizer.new()
+    /// The tail now in the composer, as set.
+    shown: str = ""
+    /// The space between earlier composer text and this utterance, fixed at its first words.
+    lead: Option<str> = .None
+    /// Where the tail was put, and the field's revision then: how a tail the person typed over is told from
+    /// one that only lost the keyboard.
+    at: Option<Place> = .None
+    rev: u64 = 0
+}
+
+pub fn Live.new(t: Target) -> Live { Live { on: true, composer: t.composer.clone() } }
+
+pub fn Live.partial(mut l: Live, text: str, mut s: zlo.State) { let c = l.words.update(text); l.apply(c, mut s) }
+pub fn Live.finish(mut l: Live, text: str, mut s: zlo.State) { let c = l.words.finish(text); l.apply(c, mut s) }
+
+priv fn Live.apply(mut l: Live, change: zlo.voice.transcript.Change, mut s: zlo.State) {
+    if l.lead is .None && change.append.is_empty() && change.volatile.is_empty() { return }
+    let .Some(at) = place(s, l.composer) else { return }
+    l.moved(at, mut s)
+    let .Some(e) = take(mut s, at) else { return }
+    // Space off text already before the caret.
+    let lead = l.lead.clone() ?? space_off(e)
+    l.lead = .Some(lead.clone())
+    let (append, volatile) = (led(lead, change.append), led(lead, change.volatile))
+    // The old tail goes, the newly committed words go in at the caret, then the new tail shows.
+    e.composing = ""
+    if !append.is_empty() { let _ = e.apply(.Insert { text: append.clone() }) }
+    e.composing = volatile.clone()
+    l.shown = volatile
+    l.rev = e.rev
+    l.at = .Some(at.clone())
+    put(mut s, at, move e, !append.is_empty())
+}
+
+/// The thread's composer changed its place (its sheet was widened): the tail does not stay behind.
+priv fn Live.moved(l: Live, now: Place, mut s: zlo.State) {
+    let .Some(was) = l.at else { return }
+    if was == now { return }
+    if take(mut s, was) is .Some(e) { let old = e.clone(); old.composing = ""; put(mut s, was, move old, false) }
+}
+
+/// Keeps the volatile tail as typed text.
+pub fn Live.commit(mut l: Live, mut s: zlo.State) {
+    let tail = std.mem.take(mut l.shown)
+    if tail.is_empty() { return }
+    let .Some(at) = place(s, l.composer) else { return }
+    let elsewhere = l.at != .Some(at.clone())
+    l.moved(at, mut s)
+    let .Some(e) = take(mut s, at) else { return }
+    // A field that loses the keyboard drops what is being composed, and so does one the person types in. The
+    // words were spoken: the first still wants them, the second has moved on.
+    let kept = e.composing == tail || e.composing.is_empty() && (elsewhere || e.rev == l.rev)
+    e.composing = ""
+    if kept { let _ = e.apply(.Insert { text: tail }) }
+    put(mut s, at, move e, kept)
+}
+
+/// Removes the volatile tail.
+pub fn Live.discard(mut l: Live, mut s: zlo.State) {
+    let tail = std.mem.take(mut l.shown)
+    if tail.is_empty() { return }
+    let .Some(at) = l.at else { return }
+    let .Some(e) = take(mut s, at) else { return }
+    if e.composing == tail { e.composing = "" }
+    put(mut s, at, move e, false)
+}
+
+priv fn space_off(e: zlo.kit.Editor) -> str {
+    let (caret, _) = e.span()
+    if caret == 0 { return "" }
+    let at = caret.to_u64()
+    if std.text.is_whitespace(std.text.Char(std.text.scalar_at(e.text, std.text.char_start_before(e.text, at)))) { "" } else { " " }
+}
+
+/// `piece` with `lead` when it starts the utterance (only that one comes without a leading space).
+fn led(lead: str, piece: str) -> str { if piece.is_empty() || piece.starts_with(" ") { piece.clone() } else { "$lead$piece" } }

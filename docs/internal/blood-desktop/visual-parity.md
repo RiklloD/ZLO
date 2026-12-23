@@ -5,8 +5,8 @@ Both apps can draw any screen from made-up data, off-screen, by scene name. The 
 difference and lays the pairs out on contact sheets for the eye. The eye decides: the number only says where
 to look.
 
-- Pictures of Classic, the older view, are out of scope and not compared. Voice and SnapShots exist on macOS
-  only.
+- Pictures of Classic, the older view, are out of scope and not compared. SnapShots exist on macOS
+  only. Voice does too, but its pictures are drawn anywhere.
 - The reference was taken from the Rune app seven commits before the version ported in Mission Control
   (`98cea06b0`, ported: `de2f4ccaf`). Where they differ, the source is right.
 - Text is shaped and drawn by another engine (HarfBuzz and FreeType, against Rune's), so single pixels at the

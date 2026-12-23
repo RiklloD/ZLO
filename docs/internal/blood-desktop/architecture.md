@@ -7,6 +7,7 @@
 | `client/` | `zlo.client` | The gateway client: discovery, calls, streams, wire types, the transcript's reducer | `http`, `toml`, `std` |
 | `tls/` | `zlo.tls` | `http.Tls` over the operating system's TLS library | `http` |
 | `host/` | `zlo.host` | The few native calls the app makes itself | `ui` |
+| `speech/` | `zlo.speech` | The machine that hears and speaks: Apple's on macOS, "there is none" elsewhere | `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown, editor, menus, long lists | `ui` |
 | `app/` | `zlo` | State, messages, screens, the window, the workers | all of the above |
 | `gallery/`, `probe/` | | Every control in one window; a command-line check of the client | |

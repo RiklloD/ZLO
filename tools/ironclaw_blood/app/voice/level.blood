@@ -1,0 +1,42 @@
+/// The mic's live level, for the voice pill's waveform.
+///
+/// The machine folds each buffer of sound into one number from 0 to 1 on its own thread
+/// (`speech/level.h`), and keeps nothing else of it. The app looks at it every `TICK_MS` only while the
+/// pill shows a live mic and motion is allowed (`zlo.voice.session.follow_wave`), and turns it into
+/// `BARS` heights with `bars`. Idle voice looks at nothing and asks for no wake.
+namespace zlo.voice.level
+
+/// Bars in the pill's waveform.
+pub const BARS: u64 = 5
+/// Height steps per bar: a bar is 0 to `STEPS` steps above its floor.
+pub const STEPS: u8 = 10
+/// How often the app looks while the mic is live (16.7 times a second).
+pub const TICK_MS: u64 = 60
+/// At each look while push-to-talk finishes (the sound has stopped): the bars settle to rest over about
+/// 0.4 s.
+pub const SETTLE: f32 = 0.55
+
+/// Each bar's share of the level: tallest in the middle, as a voice waveform reads.
+priv const PROFILE: [f32; 5] = [0.55, 0.8, 1.0, 0.8, 0.55]
+
+/// The bars' heights in steps for `level` at look number `tick`: the profile scaled by the level, each bar
+/// wobbling a little (12 % either way) from look to look, so the shape breathes with the voice instead of
+/// moving as one.
+pub fn bars(level: f32, tick: u32) -> [u8; 5] {
+    let loud = std.num.clamp<f32>(level, 0.0, 1.0)
+    let out: [u8; 5] = [0, 0, 0, 0, 0]
+    for i in 0..BARS {
+        let wobble = 0.88 + 0.24 * jitter(tick, i.to_u32())
+        out[i] = std.num.clamp<f32>(std.f32.round(loud * PROFILE[i] * wobble * STEPS.to_f32()), 0.0, STEPS.to_f32()).to_u8()
+    }
+    out
+}
+
+/// A cheap 0 to 1 per look and bar, always the same for the same two.
+priv fn jitter(tick: u32, bar: u32) -> f32 {
+    let x = tick.wrapping_mul(0x9E37_79B9u32) ^ bar.wrapping_mul(0x85EB_CA6Bu32)
+    x = x ^ (x >> 15)
+    x = x.wrapping_mul(0x2C1B_3C6Du32)
+    x = x ^ (x >> 12)
+    (x & 0xFFFFu32).to_f32() / 65535.0
+}

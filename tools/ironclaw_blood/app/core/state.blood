@@ -84,6 +84,8 @@ pub enum Act {
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }
+    /// Something only the microphone, the speaker or the push-to-talk key can do (`zlo.voice.machine`).
+    Voice(zlo.voice.engine.Ask)
     /// Ends a stream or a job that can be stopped, by the key it was started with.
     Stop { key: str }
     /// Puts a decoded picture on the graphics card, or takes one off it (`zlo.images`).
@@ -118,6 +120,8 @@ pub struct State {
     pub quiet: zlo.quiet.Quiet = zlo.quiet.Quiet {}
     /// Set in pictures and tests: nothing outside the app is touched.
     pub fixture: bool = false
+    /// The parts that only work on macOS are here (`State.has_mac_parts`).
+    pub mac_parts: bool = false
     /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
     pub prefs_path: str = ""
     /// The folder of fonts and pictures the app came with.
@@ -183,6 +187,10 @@ pub fn State.new(move prefs: zlo.prefs.Prefs, move lanes: Vec<zlo.client.thread_
     let frame = zlo.frame.Frame.of(prefs)
     State { prefs: move prefs, l, frame, images: zlo.images.Images.new(), chat: zlo.chat.Chats.new(move lanes) }
 }
+
+/// Whether the parts that only work on macOS are offered: voice for now. A computer that cannot do them says nothing
+/// about them. Pictures and tests have them all, so they can be looked at from any computer.
+pub fn State.has_mac_parts(s: State) -> bool { s.mac_parts || s.fixture }
 
 /// Gives a job to the crew. `key` names it, so `stop` (or another job of that name) ends it.
 pub fn State.run(mut s: State, key: str, move job: Job) {
@@ -332,6 +340,7 @@ pub fn on(mut s: State, move msg: Msg) {
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
             if turned && active { zlo.chat.awake(mut s) }
+            if turned { zlo.voice.window_turned(mut s) }
             if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
         .Pasted { to, text } => match to {

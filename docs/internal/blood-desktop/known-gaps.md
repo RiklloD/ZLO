@@ -8,8 +8,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 - First day, the opening at launch, starting the engine by itself, "Restart ZLO backend" after a plugin;
   charts, notes, diagrams and formulas in a reply (until then their source in a code block); the picture
   viewer (`blood/app-welcome`).
-- Voice: the settings page, the microphone, the HUD (`blood/app-voice`). The speech engine is macOS's, in the
-  Rune app too.
+- Voice's engine for macOS (`speech/speech_mac.m`) is written and has never been compiled. What to try on a Mac is in
+  [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
   panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
 - macOS (`blood/app-macos`): the whole app builds and paints the garden there; the full menu bar, the bundle and what
@@ -39,6 +39,10 @@ What is missing or different and known to be, for the whole app. A feature's own
   on Classic's screen for a new thread, which is not here.
 - **The line under the composer** that says in which folder and branch a thread works belongs to Classic's chat
   and is not here.
+- **No quick composer** (⇧⌘Space, a window of its own): it belongs to Classic. Push-to-talk from another app and the wake
+  word bring ZLO forward with the garden's writing line open, and that line has the mic.
+- **Opening a conversation reads nothing aloud.** The Rune app reads its last answer out again when "Read replies
+  aloud" is on.
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).

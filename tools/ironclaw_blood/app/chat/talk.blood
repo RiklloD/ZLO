@@ -43,6 +43,8 @@ pub struct Talk {
     pub lane: Option<u64> = .None
     pub live: zlo.client.StreamStatus = .Connecting
     pub loaded: bool = false
+    /// The stream has said how the runs before it stand: that is the first thing it tells, and no news.
+    pub caught_up: bool = false
     pub error: str = ""
     /// `error` came from reading the stored messages: it goes with the next good read.
     pub error_reading: bool = false

@@ -1,0 +1,85 @@
+/// Wake phrase matching on a live transcript.
+///
+/// Recognizers spell a made-up name many ways ("Hey ZLO", "hey zlo,", "Hey Zelo"), so the phrase and the
+/// transcript are compared with punctuation, case and spaces gone, allowing one wrong letter in phrases
+/// of five letters or more. The last match wins: whatever follows it is the command.
+namespace zlo.voice.wake
+
+/// Letters and digits only, lowercased.
+priv fn bare(word: str) -> str {
+    let out = ""
+    for c in word.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
+    std.text.lower(out)
+}
+
+/// The bare words of `text`; those without a letter are left out.
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.split_whitespace() { let b = bare(w); if !b.is_empty() { out.push(move b) } }
+    out
+}
+
+priv fn join(all: [str], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push(all[i]) }
+    out
+}
+
+/// Whether `phrase` has anything to listen for.
+pub fn valid(phrase: str) -> bool { let all = words(phrase); std.text.char_count(join(all, 0, all.len())) >= 3 }
+
+/// The word count of `transcript` up to the end of the last wake phrase, or nothing when the phrase is
+/// not in it.
+pub fn find(phrase: str, transcript: str) -> Option<u64> {
+    let parts = words(phrase)
+    let target = join(parts, 0, parts.len())
+    let target_len = std.text.char_count(target)
+    if target_len < 3 { return .None }
+    let tolerance: u64 = if target_len >= 5 { 1 } else { 0 }
+    let heard = words(transcript)
+    let span = parts.len()
+    let found: Option<u64> = .None
+    for start in 0..heard.len() {
+        // The recognizer may split or join words ("z lo", "heyzlo").
+        for len in std.num.max<u64>(span.saturating_sub(1), 1)..span + 2 {
+            if start + len > heard.len() { break }
+            if distance(join(heard, start, start + len), target) <= tolerance { found = .Some(start + len) }
+        }
+    }
+    found
+}
+
+/// The command spoken after the last wake phrase, as transcribed (with its own spelling and punctuation).
+pub fn command_after(phrase: str, transcript: str) -> Option<str> {
+    let .Some(end) = find(phrase, transcript) else { return .None }
+    // `find` counts words that have letters; back to the raw words.
+    let seen: u64 = 0
+    let out = ""
+    for raw in transcript.split_whitespace() {
+        if seen >= end { if !out.is_empty() { out.push(" ") }; out.push(raw) } else if !bare(raw).is_empty() { seen += 1 }
+    }
+    let i: u64 = 0
+    while i < out.len() && leads(out.byte(i)) { i += 1 }
+    .Some(out[i..].clone())
+}
+
+/// What may stand between the phrase and the command.
+priv fn leads(b: u8) -> bool { b == ',' || b == '.' || b == '!' || b == '?' || b == ':' || b == ';' || b == '-' || b == ' ' }
+
+/// Levenshtein distance over characters.
+pub fn distance(a: str, b: str) -> u64 {
+    let right: Vec<std.text.Char> = [c for c in b.chars()]
+    let row: Vec<u64> = [i for i in 0..right.len() + 1]
+    let i: u64 = 0
+    for ca in a.chars() {
+        let prev = row[0]
+        i += 1
+        row[0] = i
+        for j in 0..right.len() {
+            let next = std.num.min<u64>(std.num.min<u64>(row[j + 1] + 1, row[j] + 1), prev + if ca == right[j] { 0 } else { 1 })
+            prev = row[j + 1]
+            row[j + 1] = next
+        }
+    }
+    row[right.len()]
+}

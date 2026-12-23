@@ -312,6 +312,8 @@ priv fn said(mut s: zlo.State, thread: str, move say: zlo.kit.EditorSay) {
         }
         .Escape => {
             if zlo.compose.menu.key(mut s, thread, .Escape) { return }
+            // Dictation into it ends first.
+            if zlo.voice.leave(mut s, .Chat { thread: thread.clone() }) { return }
             // Esc the menu did not take leaves the edit of a queued message, then the field.
             if !zlo.compose.queue.escape_edit(mut s, thread) { escape(mut s, thread) }
         }

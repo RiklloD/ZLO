@@ -97,6 +97,7 @@ priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
         v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             zlo.compose.offload.buttons(s, mut v, b)
             bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
+            zlo.voice.controls.draw(s, mut v, .Chat { thread: thread.clone() }, p.card, w * 0.45)
             sends(s, mut v, b)
         }
     }

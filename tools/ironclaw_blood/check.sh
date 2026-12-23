@@ -6,7 +6,7 @@
 # and yielding, for that is a computer somebody works on.
 #
 #   ./check.sh              everything
-#   ./check.sh app kit      only these parts: lint client app kit tls shim
+#   ./check.sh app kit      only these parts: lint client app kit speech tls shim
 set -uo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/blood-0.0.19:$HOME/.local/blood:$PATH"
@@ -16,7 +16,7 @@ trap 'rm -rf "$out"' EXIT
 ./bootstrap.sh || exit 1
 blood check || exit 1
 
-wanted=" ${*:-lint client app kit tls shim} "
+wanted=" ${*:-lint client app kit speech tls shim} "
 part() { # name, command...
   local name=$1; shift
   case "$wanted" in *" $name "*) ;; *) return ;; esac
@@ -29,7 +29,7 @@ mkdir -p "$stores"
 # Advice is not held against a change; warnings are.
 lint() {
   dev/metal-shader --check || return 1
-  blood lint app kit client tls host probe gallery --db "$stores/lint" >"$out/lint.all" 2>&1
+  blood lint app kit client tls host speech probe gallery --db "$stores/lint" >"$out/lint.all" 2>&1
   ! grep -E 'warning lint|^error|rejected' "$out/lint.all" | cut -c1-260
 }
 tls() {
@@ -40,6 +40,7 @@ part lint lint
 part client blood test client --db "$stores/client"
 part app blood test app --db "$stores/app"
 part kit blood test kit --db "$stores/kit"
+part speech blood test speech --db "$stores/speech"
 part tls tls
 part shim dev/tls-check --stress
 wait

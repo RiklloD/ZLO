@@ -27,6 +27,9 @@ pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
 /// A full pipe already has a wake waiting, so nothing is lost.
 pub fn Wake.ring(w: Wake) needs { Pipe } { let _ = Pipe.write(w.tx, OneByte { b: 1 }, 1) ?? 0 }
 
+/// The end that rings, for a native library that wakes the window itself.
+pub fn Wake.bell(w: Wake) -> i32 { w.tx }
+
 pub fn Wake.drain(w: Wake) needs { Pipe } {
     let buf = Drain { b: [0; 64] }
     while (Pipe.read(w.rx, mut buf, 64) ?? 0) == 64 {}

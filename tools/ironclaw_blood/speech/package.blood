@@ -1,0 +1,22 @@
+/// The machine that hears and speaks for `zlo.voice`: Apple's Speech and AVFoundation on macOS
+/// (`speech_mac.m`), and a stand-in that answers "there is none" everywhere else (`speech_none.c`). The shim is
+/// kept narrow: it carries calls out and puts what happens on a queue (`queue.c`), as codes and the system's own
+/// words. What a code means to a person is said in `app/voice/machine.blood`.
+Package {
+    name: "zlo.speech"
+    caps: []
+    ffi: Ffi {
+        symbols: ["zlo_speech_*"]
+        linux: Link {
+            c_sources: ["queue.c", "level.c", "speech_none.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-pthread"]
+            libs: ["m"]
+        }
+        macos: Link {
+            c_sources: ["queue.c", "level.c", "speech_mac.m"]
+            c_flags: ["-Wall", "-Wextra", "-O2", "-fobjc-arc"]
+            // Speech and AVFoundation are loaded when voice is first used, so they are not named here.
+            frameworks: ["AppKit", "ApplicationServices", "CoreGraphics"]
+        }
+    }
+}

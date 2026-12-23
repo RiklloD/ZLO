@@ -118,6 +118,36 @@ priv fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     }
 }
 
+/// How much wider the keys are for the one that comes with words, or with an answer on its way.
+priv fn grown(s: zlo.State, mut v: ui.View<zlo.Msg>) -> f32 {
+    if !zlo.mission.bar.places(s).is_empty() || !zlo.mission.bar.matches(s).is_empty() { return 0.0 }
+    if !s.mission.bar.input.text.trim().is_empty() { zlo.mission.nova.action_width(s, mut v, "Send", enter()) }
+    else if zlo.mission.talk.showing(s) && zlo.mission.nova.thinking(s) { zlo.mission.nova.action_width(s, mut v, "Stop", "") }
+    else { 0.0 }
+}
+
+/// The keys, and with them the mic and what voice says. The mic stands still, whatever comes and goes beside it: a
+/// second press finds it where the first was. In the conversation it closes the line, as in a composer. On a line
+/// in the middle, what grows on one side of it is weighed out on the other.
+priv fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, column: bool, width: f32) {
+    if !zlo.voice.offered(s) { keys(s, mut v, width); return }
+    let on = s.l.p.bg
+    let room = if column { width * 0.5 } else { std.num.max<f32>((width - 200.0) * 0.5, 140.0) }
+    let says = zlo.voice.controls.said_width(s, mut v, .Line, room)
+    let more = if column { 0.0 } else { says - grown(s, mut v) }
+    v.row("mc-bar-foot", ui.Box { w: if column { .Fixed { pt: width + zlo.mission.nova.ACTION_PAD } } else { .Hug }, h: .Fixed { pt: KEYS_H }, gap: 6.0, align: .Center }) { mut v =>
+        if more > 6.0 { zlo.kit.gap_w(mut v, "left", more - 6.0) }
+        keys(s, mut v, width - 34.0 - if column { says } else { 2.0 * says })
+        if column {
+            v.spacer("between", .Fill, .Fixed { pt: 0.0 })
+            zlo.voice.controls.said(s, mut v, .Line, on, room)
+        }
+        zlo.voice.controls.mic(s, mut v, .Line, on)
+        if !column { zlo.voice.controls.said(s, mut v, .Line, on, room) }
+        if more < 0.0 - 6.0 { zlo.kit.gap_w(mut v, "right", 0.0 - more - 6.0) }
+    }
+}
+
 /// The line, who it is for above it and its keys under it.
 pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     let p = s.l.p
@@ -134,6 +164,6 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
                 label: "Message ${to.label()}", placeholder: hint(to), width, max_lines: set.most.to_u32(), pt: set.pt, line_h: line_h(set.pt), on: .Some(p.bg), ghost: .Some(p.faint), centered: !column
             }, false, { move say => msg(.Say(move say)) })
         }
-        keys(s, mut v, width)
+        foot(s, mut v, column, width)
     }
 }

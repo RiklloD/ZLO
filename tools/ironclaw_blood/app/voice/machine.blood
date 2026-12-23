@@ -1,0 +1,102 @@
+/// Does what the session asks of the machine, and brings back what the machine has to tell. The loop calls it on
+/// the window's thread, which is where Apple wants to be called. Everything the machine says in codes is put in
+/// words here.
+namespace zlo.voice.machine
+
+/// The number `zlo.speech` knows a purpose by.
+priv fn purpose_no(p: zlo.voice.engine.Purpose) -> u64 { match p { .Dictation => 1, .Talk => 2, .BargeIn => 3, .Wake => 4 } }
+
+/// The number it knows a key by (`zlo.voice.ptt.KEYS`); an unknown name is the first of them.
+fn key_no(name: str) -> u64 {
+    if name.is_empty() { return 0 }
+    for i in 0..zlo.voice.ptt.KEYS.len() { if zlo.voice.ptt.KEYS[i].0 == name { return i + 1 } }
+    1
+}
+
+/// Carries out one ask. What is known at once comes back as a message; the rest is told later (`hear`).
+pub fn do(ask: zlo.voice.engine.Ask) -> Option<zlo.voice.Msg> needs { zlo.speech.Native } {
+    match ask {
+        .Access => return .Some(.Access { granted: zlo.speech.Native.access() == 1 })
+        .Allow => zlo.speech.Native.allow()
+        .Start { session, config } => {
+            // It may have been taken back in System Settings since the last look.
+            if zlo.speech.Native.access() != 1 { return .Some(.Unauthorized { session }) }
+            zlo.speech.Native.start(session, purpose_no(config.purpose), if config.on_device_only { 1 } else { 0 }, std.bytes.of_str(std.text.join(config.hints, "\n")))
+        }
+        .EndAudio => zlo.speech.Native.end_audio()
+        .Stop => zlo.speech.Native.stop()
+        .Speak { text, rate } => zlo.speech.Native.speak(std.bytes.of_str(text), rate)
+        .Hush => zlo.speech.Native.hush()
+        .Speaking => return .Some(.Speaks { on: zlo.speech.Native.speaking() != 0 })
+        .Watch { key } => {
+            let hears = zlo.speech.Native.watch(key_no(key))
+            return .Some(.Watching { local: hears & 1 != 0, global: hears & 2 != 0, looks: hears & 4 != 0 })
+        }
+        .Look { key } => {
+            let x = zlo.speech.Native.look(key_no(key))
+            return .Some(.Keys { down: x & 1 != 0, others: x & 2 != 0, presses: (x >> 32).to_u32() })
+        }
+    }
+    .None
+}
+
+/// Everything the machine has to tell, first to last.
+pub fn hear() -> Vec<zlo.voice.Msg> needs { zlo.speech.Native } {
+    let out: Vec<zlo.voice.Msg> = []
+    while zlo.speech.next() is .Some(n) { out.push(told(n)) }
+    out
+}
+
+/// Looks at how loud the microphone is while the pill shows it.
+pub fn glance(mut s: zlo.State) needs { zlo.speech.Native } { if s.voice.engine.wave is .Live { s.voice.engine.level = zlo.speech.Native.level() } }
+
+fn told(n: zlo.speech.News) -> zlo.voice.Msg {
+    match n {
+        .Allowed { why, text } => .Allowed { refusal: if why is .Some(w) { .Some(refusal(w, text)) } else { .None } }
+        .Partial { session, text } => .Said { session, event: .Partial { text: text.clone() } }
+        .Final { session, text } => .Said { session, event: .Final { text: text.clone() } }
+        .Ended { session } => .Said { session, event: .Ended { error: .None, fatal: false } }
+        .Broke { session, code, domain, text } => { let (error, fatal) = classify(code, domain, text); .Said { session, event: .Ended { error, fatal } } }
+        .Unopened { session, why, text } => .Unopened { session, refusal: refusal(why, text) }
+        .Mute { why, text } => .Mute { why: refusal(why, text).message }
+        .Key => .KeyMoved
+    }
+}
+
+/// The message to show for a recognizer's error, and whether it is fatal; no message for the ordinary ends (no
+/// speech, cancelled).
+fn classify(code: i64, domain: str, text: str) -> (Option<str>, bool) {
+    let benign = code == 203 || code == 209 || code == 216 || code == 301 || code == 1110
+    if benign && (domain.contains("Assistant") || domain.contains("Speech")) { return (.None, false) }
+    // Siri & Dictation off (1700, LSR 201): fatal, and say how to fix it.
+    if code == 1700 || domain.contains("LSR") && code == 201 { return (.Some(zlo.voice.engine.DICTATION_OFF.clone()), true) }
+    (.Some(if text.is_empty() { "unknown error" } else { text.clone() }), false)
+}
+
+priv fn denied(pane: zlo.voice.engine.Pane) -> zlo.voice.engine.Refusal {
+    zlo.voice.engine.Refusal { message: "ZLO has no ${pane.label()} access. Turn it on in System Settings → Privacy & Security.", pane: .Some(pane) }
+}
+
+/// What a person reads when something could not be done.
+fn refusal(why: zlo.speech.Why, text: str) -> zlo.voice.engine.Refusal {
+    let message = match why {
+        .MicDenied => return denied(.Microphone)
+        .SpeechDenied => return denied(.SpeechRecognition)
+        .NoSystem => zlo.voice.engine.NO_ENGINE.clone()
+        .NoStrings => "Voice works in ZLO.app (tools/ironclaw_blood/bundle-macos.sh); this build has no microphone permission strings."
+        .NoFrameworks => zlo.client.os_words.mac_or("This Mac is missing the Speech or AVFoundation framework.", "This computer is missing the Speech or AVFoundation framework.")
+        .NoClass => "$text is not available."
+        .NoLanguage => "Speech recognition does not support this language."
+        .NotAvailable => "Speech recognition is not available right now. Check Siri & Dictation in System Settings."
+        .NotOnDevice => "On-device recognition is not installed for your language. Turn on Dictation in System Settings → Keyboard to download it, or allow Apple's servers in ZLO's Voice settings."
+        .NoRequest => "Could not create a request."
+        .NoEngine => "Could not open the audio engine."
+        .NoMicrophone => "No microphone is connected."
+        .NoInput => "No microphone input is available."
+        .NotStarted => "The microphone did not start: $text"
+        .NoSynthesizer => "The speech synthesizer did not start."
+        .Unreadable => "Could not read the reply."
+        .NoUtterance => "Could not prepare the reply for speaking."
+    }
+    zlo.voice.engine.Refusal { message }
+}

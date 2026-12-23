@@ -372,6 +372,7 @@ fn reset(mut s: zlo.State, next: str) {
     zlo.mission.switched(mut s, s.computers.focus.key.clone(), next)
     s.jobs.retain { t => !zlo.crew.tied(t.job) }
     s.timers.retain { t => !tied(t.msg) }
+    zlo.voice.forget_computer(mut s)
     zlo.compose.forget_computer(mut s)
     zlo.chat.forget_computer(mut s)
     s.usage = zlo.usage.Part {}

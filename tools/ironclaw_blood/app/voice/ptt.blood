@@ -1,0 +1,106 @@
+/// The push-to-talk key: hold a lone modifier (Right Option by default).
+///
+/// A modifier on its own is not something a system shortcut can watch, and an event tap needs a permission.
+/// So the machine only says when that key moved (`zlo.speech`), and the app then looks at the keyboard:
+///
+/// - With Accessibility granted (computer use asks for it) the key is heard in every app.
+/// - Without it, it is heard while ZLO is the active app. In the back nothing is watched, unless the person
+///   opted into a look ten times a second there (`Prefs.hotkey_poll_in_background`).
+///
+/// While the key is down the app looks 30 times a second either way: the hold is timed, and typing during it
+/// is a key press that moves no modifier.
+///
+/// Holding is what counts. A quick tap does nothing, the take starts after `HOLD_MS`, and any other key or
+/// modifier pressed during the hold (Option+E typing é) cancels it, so the key keeps its normal job.
+namespace zlo.voice.ptt
+
+/// How long the key must be held alone before the mic opens.
+pub const HOLD_MS: u64 = 180
+pub const LOOK_IDLE_MS: u64 = 100
+pub const LOOK_HELD_MS: u64 = 33
+
+/// The modifier keys Settings offers, as saved names and labels.
+pub const KEYS: [(str, str); 4] = [("right_alt", "R ⌥"), ("right_cmd", "R ⌘"), ("right_ctrl", "R ⌃"), ("fn", "fn")]
+
+/// One look at the keyboard.
+@derive(Copy)
+pub struct Sample {
+    pub key_down: bool
+    /// Any other modifier is down.
+    pub other_modifiers: bool
+    /// The system's running count of key presses (any key).
+    pub key_presses: u32
+    pub at_ms: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Start
+    Stop
+    /// Part of a chord after all: drop what was recorded.
+    Cancel
+}
+
+@derive(Copy, Eq)
+priv enum Stand {
+    Up
+    /// Down alone since `since`, `presses` key presses seen then.
+    Pending { since: u64, presses: u32 }
+    Active { presses: u32 }
+    /// A chord: wait for release and do nothing.
+    Chord
+}
+
+pub struct Detector { priv stand: Stand = .Up }
+
+pub fn Detector.new() -> Detector { Detector {} }
+
+/// Whether the key is down (look more often).
+pub fn Detector.held(d: Detector) -> bool { !(d.stand is .Up) }
+
+pub fn Detector.update(mut d: Detector, s: Sample) -> Option<Event> {
+    let (next, event): (Stand, Option<Event>) = match d.stand {
+        .Up => if !s.key_down { (.Up, .None) } else if s.other_modifiers { (.Chord, .None) } else { (.Pending { since: s.at_ms, presses: s.key_presses }, .None) }
+        .Pending { since, presses } => {
+            if !s.key_down { (.Up, .None) }
+            else if s.other_modifiers || s.key_presses != presses { (.Chord, .None) }
+            else if s.at_ms.saturating_sub(since) >= HOLD_MS { (.Active { presses }, .Some(.Start)) }
+            else { (d.stand, .None) }
+        }
+        .Active { presses } => {
+            if !s.key_down { (.Up, .Some(.Stop)) }
+            else if s.other_modifiers || s.key_presses != presses { (.Chord, .Some(.Cancel)) }
+            else { (d.stand, .None) }
+        }
+        .Chord => (if s.key_down { .Chord } else { .Up }, .None)
+    }
+    d.stand = next
+    event
+}
+
+/// How the app waits between looks at the keyboard, given what can wake it.
+@derive(Copy)
+pub struct Reach {
+    /// The machine hears the key in any app (Accessibility granted).
+    pub global: bool = false
+    /// It hears the key while ZLO is the active app (no permission needed).
+    pub local: bool = false
+    /// ZLO is the active app.
+    pub foreground: bool = true
+    /// The person asked for the key to work in other apps without Accessibility: a look at the keys then runs
+    /// while ZLO is in the back.
+    pub poll_in_background: bool = false
+}
+
+/// How long to wait before the next look; nothing to rest until the key moves (or ZLO comes to the front) with
+/// no timer at all. `held`: the key is down (a hold is timed, and typing during it is a key press no moving
+/// modifier tells of), so the app looks often until release. `idle`: the pace when looking is the only way to
+/// see a press.
+pub fn Reach.wait(r: Reach, held: bool, held_ms: u64, idle_ms: u64) -> Option<u64> {
+    if held { return .Some(held_ms) }
+    // Every change that matters wakes the app.
+    if r.global || r.foreground && r.local { return .None }
+    if r.foreground || r.poll_in_background { return .Some(idle_ms) }
+    // In the back, not heard there and not opted in: rest until ZLO comes to the front (or the opt-in turns on).
+    .None
+}
