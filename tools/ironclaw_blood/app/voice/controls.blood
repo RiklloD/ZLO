@@ -49,10 +49,13 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer, o
     }
 }
 
-/// How wide `draw` comes out at most, for a row that leaves the rest to something else.
-pub fn width(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer) -> f32 {
+/// How wide `said` comes out, the space before it included; 0 when it has nothing to say.
+pub fn said_width(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer, room: f32 = 280.0) -> f32 {
     if !zlo.voice.offered(s) { return 0.0 }
-    28.0 + if pill_of(s, c) is .Some(now) { pill_width(s, mut v, now) + 6.0 } else { 0.0 }
+    let w: f32 = 0.0
+    if s.voice.notice is .Some(n) { w += 6.0 + notice_words(s, mut v, n, room) + notice_rest(s, mut v, n) }
+    if pill_of(s, c) is .Some(now) { w += 6.0 + pill_width(s, mut v, now) }
+    w
 }
 
 /// Whether the controls of `c` have more to say than the mic itself.
@@ -176,14 +179,24 @@ priv fn wave(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, ink: 
     v.decorative()
 }
 
+priv fn open_width(s: zlo.State, mut v: ui.View<zlo.Msg>) -> f32 { std.f32.ceil(v.measure_text("Open Settings", s.l.font(words(s.l)))) + 1.0 }
+
+/// The room around a notice's words: its ends, the cross, and the way to System Settings.
+priv fn notice_rest(s: zlo.State, mut v: ui.View<zlo.Msg>, n: zlo.voice.Notice) -> f32 { 37.0 + if n.pane is .Some(_) { open_width(s, mut v) + 6.0 } else { 0.0 } }
+
+/// The room its words get.
+priv fn notice_words(s: zlo.State, mut v: ui.View<zlo.Msg>, n: zlo.voice.Notice, room: f32) -> f32 {
+    let want = std.f32.ceil(v.measure_text(n.text, s.l.font(words(s.l)))) + 1.0
+    let most = std.num.min<f32>(room, 280.0) - notice_rest(s, mut v, n)
+    std.num.max<f32>(std.num.min<f32>(want, most), 24.0)
+}
+
 /// Something to tell the person, cut to one line, with the pane of System Settings that fixes it.
 priv fn notice(s: zlo.State, mut v: ui.View<zlo.Msg>, n: zlo.voice.Notice, c: zlo.voice.live.Composer, on: ui.Color, room: f32) {
     let p = s.l.p
     let t = words(s.l)
-    let open = if n.pane is .Some(_) { std.f32.ceil(v.measure_text("Open Settings", s.l.font(t))) + 1.0 } else { 0.0 }
-    let rest = 10.0 + 1.5 + 20.0 + 5.5 + if open > 0.0 { open + 6.0 } else { 0.0 }
-    let want = std.f32.ceil(v.measure_text(n.text, s.l.font(t))) + 1.0
-    let w = std.num.max<f32>(std.num.min<f32>(want, std.num.min<f32>(room, 280.0) - rest), 24.0)
+    let open = open_width(s, mut v)
+    let w = notice_words(s, mut v, n, room)
     v.row("voice-notice", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, pad: ui.Insets { left: 10.0, right: 5.5 } }) { mut v =>
         v.row("words", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
             zlo.kit.line_fill(mut v, s.l, "t", n.text, t.tint(p.warning))
