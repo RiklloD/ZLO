@@ -1,57 +1,503 @@
-/// The Profiles page, its editor and the profile pickers.
+/// Profiles: list (most recently used first), edit, create and archive profiles, start a thread
+/// on one, and run the one-time Hermes import. Each profile has its own SOUL.md, default model,
+/// tool allowlist, folder and Supermemory container; skills, keys and MCP servers stay shared, and
+/// a profile only hides or enables some of them. Every field but the id, name and SOUL.md picks
+/// from what the engine has (`menus.blood`); edits are kept from being lost in `unsaved.blood`.
+///
+/// Other areas open the editor with `Msg.Edit` and `Msg.New`, and show the page.
 namespace zlo.profiles
+
+/// What the engine offers each picker, read with the page.
+pub struct Catalog {
+    /// Signed-in providers the model picker does not hide.
+    pub providers: Vec<zlo.client.orchestration.RouteProvider> = []
+    pub picker: zlo.client.orchestration.PickerPrefs = zlo.client.orchestration.PickerPrefs {}
+    /// A capability's id and what it does.
+    pub tools: Vec<(str, str)> = []
+    /// A skill's name and what it does.
+    pub skills: Vec<(str, str)> = []
+    /// An installed MCP server's id and its name.
+    pub mcp: Vec<(str, str)> = []
+}
 
 /// What this area remembers. Lives in `State.profiles`.
 pub struct Part {
-    pub opened: bool = false
+    pub items: Vec<zlo.client.profile.ProfileInfo> = []
+    pub last_used: Option<str> = .None
+    /// The profile in the editor; nothing while creating a new one.
+    pub selected: Option<str> = .None
+    // The written fields; every other field is picked.
+    pub id: str = ""
+    pub name: str = ""
+    /// The section, typed: an existing one is picked from the chips under it, a new name makes a
+    /// new section on save.
+    pub section: str = ""
+    /// What the profile is for, in one line.
+    pub about: str = ""
+    pub soul: zlo.kit.Editor = zlo.kit.Editor.of("")
+    pub picks: zlo.profile_picks.Picks = zlo.profile_picks.Picks {}
+    /// The picks the form opened with, to tell edited fields apart.
+    pub origin: zlo.profile_picks.Picks = zlo.profile_picks.Picks {}
+    /// The settings the form opened with, and what it would have saved then: anything else is an
+    /// edit.
+    pub base: Option<zlo.client.profile.ProfileSettings> = .None
+    pub before: zlo.client.profile.ProfileSettings = blank()
+    /// What the bar says, and the settings it was said about.
+    pub said: Option<(Word, zlo.client.profile.ProfileSettings)> = .None
+    pub catalog: Catalog = Catalog {}
+    /// The provider whose models the model menu lists, and what is searched for in the open menu.
+    pub rail: str = ""
+    pub search: str = ""
+    /// The save on its way: the form it was made of, and where the person goes after it.
+    pub saving: Option<Sent> = .None
+    pub deleting: bool = false
+    /// Counts saves and archives.
+    pub changes: u64 = 0
+    pub importing: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+    pub confirm_delete: bool = false
+    /// The editor is showing (`selected` is nothing while creating).
+    pub open: bool = false
+    /// The profile to open in the editor once the list is read (`edit`).
+    pub wanted: Option<str> = .None
 }
 
-pub enum Msg { Opened }
+pub struct Sent { pub form: zlo.client.profile.ProfileSettings, pub leaving: Option<Leave> }
 
-pub enum Job { None }
+pub enum Msg {
+    Refresh
+    Read(Result<zlo.client.profile.ProfileListResponse, zlo.client.Failure>)
+    Providers(Result<zlo.client.orchestration.ProviderCatalog, zlo.client.Failure>)
+    Tools(Result<Vec<(str, str)>, zlo.client.Failure>)
+    Skills(Result<Vec<(str, str)>, zlo.client.Failure>)
+    Mcp(Result<Vec<(str, str)>, zlo.client.Failure>)
+    Open { id: str }
+    /// From elsewhere (a planet's Settings): opens once the list is read.
+    Edit { id: str }
+    New
+    /// Out of the editor, to the list.
+    Back
+    Thread { id: str }
+    Threaded(Result<zlo.client.profile.ProfileThreadCreateResponse, zlo.client.Failure>)
+    Import
+    Imported(Result<zlo.client.profile.HermesImportResponse, zlo.client.Failure>)
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+    Id { text: str }
+    Name { text: str }
+    About { text: str }
+    Section { text: str }
+    KeepSection
+    PickSection { name: str }
+    Sectioned(Result<zlo.client.profile.ProfileInfo, zlo.client.Failure>)
+    Soul(zlo.kit.EditorSay)
+    Paste { text: str }
+    Private
+    PickFolder
+    Folder(Result<Option<str>, str>)
+    NoFolder
+
+    /// A picker's button: opens its menu, or closes it.
+    Menu { pop: zlo.pop.Pop }
+    Search { text: str }
+    Model(zlo.model_menu.Say)
+    Memory { container: Option<str> }
+    Approval { mode: Option<zlo.client.Maybe<zlo.client.profile.ApprovalMode>> }
+    /// A line of a checklist, and its "all of them" line.
+    Tick { menu: Menu, id: str }
+    Untick { menu: Menu }
+    CopySoul { id: str }
+
+    Save
+    /// Ctrl+S and Enter in a field: saves when there is something to save.
+    Keep
+    Discard
+    Saved(Result<zlo.client.profile.ProfileInfo, zlo.client.Failure>)
+    /// "Saved" has stood long enough.
+    Unsay { change: u64 }
+    AskArchive
+    Archive
+    Archived { id: str, why: Option<str> }
+}
+
+pub enum Job {
+    Read
+    Providers
+    Tools
+    Skills
+    Mcp
+    Thread { id: str }
+    Import
+    SetSection { id: str, section: Option<str> }
+    PickFolder { home: str }
+    Create { id: str, settings: zlo.client.profile.ProfileSettings }
+    Update { id: str, settings: zlo.client.profile.ProfileSettings, picks: zlo.profile_picks.Picks, origin: zlo.profile_picks.Picks }
+    Archive { id: str }
+}
+
+/// The menus and popovers this area opens (`zlo.pop.What`). `Soul` is "Copy from…" beside
+/// SOUL.md: another profile's.
+@derive(Copy, Eq, Show) pub enum Menu { Model, Memory, Tools, Skills, Mcp, Approval, Soul }
+
+fn blank() -> zlo.client.profile.ProfileSettings { zlo.client.profile.ProfileSettings { display_name: "" } }
+
+pub fn Part.profile(p: Part) -> Option<zlo.client.profile.ProfileInfo> {
+    let .Some(id) = p.selected else { return .None }
+    for x in p.items { if x.profile_id == id { return .Some(x.clone()) } }
+    .None
+}
+
+fn Part.of_profile(p: Part) -> Option<zlo.client.profile.ProfileSettings> { if p.profile() is .Some(x) { .Some(x.settings.clone()) } else { .None } }
+
+fn Part.has(p: Part, id: str) -> bool { p.items.any({ x => x.profile_id == id }) }
+
+/// The id a new profile gets: the one typed, else its name's. Empty while it has neither.
+pub fn Part.new_id(p: Part) -> str {
+    let typed = p.id.trim().clone()
+    let name = p.name.trim().clone()
+    if !typed.is_empty() || name.is_empty() { return typed }
+    let taken: Vec<str> = [x.profile_id.clone() for x in p.items]
+    zlo.profile_picks.id_for(name, taken)
+}
+
+/// Every section a profile names.
+pub fn Part.known_sections(p: Part) -> Vec<str> {
+    let named: Vec<str> = []
+    for x in p.items { if x.settings.section is .Some(n) { named.push(n.clone()) } }
+    zlo.profile_picks.sections(named)
+}
+
+/// The settings to save: `base` with what this form edits written over it, so nothing the form
+/// does not show is lost.
+pub fn Part.settings(p: Part, base: Option<zlo.client.profile.ProfileSettings>) -> zlo.client.profile.ProfileSettings {
+    let about = zlo.profile_picks.cut(std.text.join(p.about.split_whitespace(), " "), zlo.client.profile.MAX_ABOUT_CHARS)
+    let out = if base is .Some(b) { b.clone() } else { blank() }
+    out.display_name = p.name.trim().clone()
+    out.soul = p.soul.text.clone()
+    out.section = zlo.profile_picks.resolve_section(p.section, p.known_sections())
+    out.about = if about.is_empty() { .None } else { .Some(about) }
+    p.picks.write(mut out, base)
+    out
+}
+
+/// The form as the selected profile is (blank while creating one).
+fn Part.fill(mut p: Part) {
+    let profile = p.profile()
+    let of = if profile is .Some(x) { x.settings.clone() } else { blank() }
+    p.picks = zlo.profile_picks.Picks.of(of)
+    p.origin = p.picks.clone()
+    p.id = if profile is .Some(x) { x.profile_id.clone() } else { "" }
+    p.name = of.display_name.clone()
+    p.section = of.section ?? ""
+    p.about = of.about ?? ""
+    let held = p.soul.focused
+    p.soul = zlo.kit.Editor.of(of.soul)
+    p.soul.focused = held
+    p.settled()
+}
+
+/// Opens the editor on `id`, or on a blank profile.
+pub fn select(mut s: zlo.State, id: Option<str>) {
+    s.profiles.selected = id.clone()
+    s.profiles.open = true
+    s.profiles.confirm_delete = false
+    s.profiles.notice = ""
+    s.profiles.said = .None
+    close_menu(mut s)
+    s.profiles.fill()
+}
+
+fn close_menu(mut s: zlo.State) { if s.over.pop is .Some(p) && p.what is .Profiles(_) { s.over.pop = .None } }
+
+/// Opens the editor on `id` (a planet's Settings in Mission Control), as soon as its settings are
+/// known.
+fn edit(mut s: zlo.State, id: str) {
+    if s.profiles.has(id) { leave(mut s, .Profile { id: id.clone() }) } else { s.profiles.wanted = .Some(id.clone()) }
+}
+
+/// Opens the editor on a blank profile.
+fn new_profile(mut s: zlo.State) { leave(mut s, .New) }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.profiles.opened = true }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Read(got) => read(mut s, move got)
+        .Providers(got) => match move got {
+            .Ok(c) => {
+                s.profiles.catalog.providers = [p.clone() for p in c.providers if p.authenticated && !c.picker.provider_hidden(p.provider)]
+                s.profiles.catalog.picker = c.picker.clone()
+                fit_menu(mut s)
+            }
+            .Err(f) => s.profiles.error = "Providers: ${f.message}"
+        }
+        .Tools(got) => match move got { .Ok(list) => { s.profiles.catalog.tools = list; fit_menu(mut s) }, .Err(f) => s.profiles.error = "Tools: ${f.message}" }
+        .Skills(got) => match move got { .Ok(list) => { s.profiles.catalog.skills = list; fit_menu(mut s) }, .Err(f) => s.profiles.error = "Skills: ${f.message}" }
+        .Mcp(got) => match move got { .Ok(list) => { s.profiles.catalog.mcp = list; fit_menu(mut s) }, .Err(f) => s.profiles.error = "MCP servers: ${f.message}" }
+        .Open { id } => select(mut s, .Some(id))
+        .Edit { id } => edit(mut s, id)
+        .New => new_profile(mut s)
+        .Back => { save_section(mut s); leave(mut s, .List) }
+        .Thread { id } => s.run("", .Profiles(.Thread { id }))
+        .Threaded(got) => match move got {
+            .Ok(made) => zlo.pages.leave.to_thread(mut s, made.thread_id)
+            .Err(f) => s.profiles.error = f.message.clone()
+        }
+        .Import => if !s.profiles.importing { s.profiles.importing = true; s.run("", .Profiles(.Import)) }
+        .Imported(got) => {
+            s.profiles.importing = false
+            match move got {
+                .Ok(report) => {
+                    s.profiles.notice = import_summary(report)
+                    s.profiles.error = ""
+                    refresh(mut s)
+                    zlo.inbox.profiles_changed(mut s)
+                }
+                .Err(f) => s.profiles.error = f.message.clone()
+            }
+        }
+
+        .Id { text } => s.profiles.id = text
+        .Name { text } => s.profiles.name = text
+        .About { text } => s.profiles.about = text
+        .Section { text } => s.profiles.section = text
+        .KeepSection => save_section(mut s)
+        .PickSection { name } => { s.profiles.section = name; save_section(mut s) }
+        .Sectioned(got) => match move got {
+            .Ok(saved) => {
+                zlo.inbox.profile_saved(mut s, saved)
+                for i in 0..s.profiles.items.len() { if s.profiles.items[i].profile_id == saved.profile_id { s.profiles.items[i].settings.section = saved.settings.section.clone() } }
+            }
+            .Err(f) => { s.profiles.error = "Section not saved: ${f.message}"; zlo.inbox.profiles_changed(mut s) }
+        }
+        .Soul(say) => match move say {
+            // As anywhere else on a settings page.
+            .Escape => zlo.frame.on(mut s, .Escape)
+            other => {
+                // The page follows the caret as the text grows; losing the keyboard moves nothing.
+                let follows = !(other is .Edit(.Focus { .. }) || other is .Edit(.Release) || other is .Edit(.Copy))
+                zlo.pages.note.apply(mut s.profiles.soul, mut s.acts, mut s.focus, after_soul(s.profiles.selected.is_some()), move other)
+                if follows { zlo.pages.place.show(mut s, .Profiles, "profiles", ["soul", "text", "text", "at", "caret"]) }
+            }
+        }
+        .Paste { text } => on(mut s, .Soul(.Edit(.Insert { text })))
+        .Private => s.profiles.picks.private = !s.profiles.picks.private
+        .PickFolder => { let home = s.here.home.clone(); s.run("", .Profiles(.PickFolder { home })) }
+        .Folder(got) => match move got {
+            .Ok(.Some(path)) => s.profiles.picks.folder = .Some(path)
+            .Ok(.None) => {}
+            .Err(why) => s.profiles.error = why
+        }
+        .NoFolder => s.profiles.picks.folder = .None
+
+        .Menu { pop } => { s.profiles.rail = ""; s.profiles.search = ""; zlo.pop.on(mut s, .Toggle { pop: move pop }) }
+        .Search { text } => s.profiles.search = text
+        .Model(say) => match move say {
+            .Rail { provider } => s.profiles.rail = provider
+            .Search { text } => s.profiles.search = text
+            .Pick { provider, model } => { s.profiles.picks.provider = provider; s.profiles.picks.model = model; close_menu(mut s) }
+        }
+        .Memory { container } => { s.profiles.picks.memory = container; close_menu(mut s) }
+        .Approval { mode } => { s.profiles.picks.approval = mode; close_menu(mut s) }
+        .Tick { menu, id } => match menu {
+            .Tools => s.profiles.picks.tools = zlo.profile_picks.flipped(s.profiles.picks.tools, id)
+            .Skills => s.profiles.picks.hidden_skills = zlo.profile_picks.flipped(s.profiles.picks.hidden_skills, id)
+            _ => s.profiles.picks.mcp = zlo.profile_picks.flipped(s.profiles.picks.mcp, id)
+        }
+        .Untick { menu } => match menu {
+            .Tools => s.profiles.picks.tools = []
+            .Skills => s.profiles.picks.hidden_skills = []
+            _ => s.profiles.picks.mcp = []
+        }
+        .CopySoul { id } => {
+            close_menu(mut s)
+            for x in s.profiles.items { if x.profile_id == id { s.profiles.soul.set(x.settings.soul); break } }
+        }
+
+        .Save => save(mut s)
+        .Keep => { let _ = save_open(mut s) }
+        .Discard => discard(mut s)
+        .Saved(got) => saved(mut s, move got)
+        .Unsay { change } => if s.profiles.changes == change && s.profiles.said is .Some(w) && w.0 is .Saved { s.profiles.said = .None }
+        .AskArchive => s.profiles.confirm_delete = true
+        .Archive => archive(mut s)
+        .Archived { id, why } => {
+            s.profiles.deleting = false
+            if why is .Some(words) { s.profiles.say(.Problem { why: "Not archived. $words" }); return }
+            zlo.inbox.profile_gone(mut s, id)
+            s.profiles.items.retain { x => x.profile_id != id }
+            go(mut s, .List)
+        }
+    }
+}
+
+fn refresh(mut s: zlo.State) {
+    s.run("profiles-providers", .Profiles(.Providers))
+    s.run("profiles-tools", .Profiles(.Tools))
+    s.run("profiles-skills", .Profiles(.Skills))
+    s.run("profiles-mcp", .Profiles(.Mcp))
+    s.run("profiles", .Profiles(.Read))
+}
+
+fn read(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileListResponse, zlo.client.Failure>) {
+    let untouched = s.profiles.open && !s.profiles.changed()
+    match move got {
+        .Ok(list) => {
+            s.profiles.items = list.profiles.clone()
+            s.profiles.last_used = list.last_used_profile_id.clone()
+            s.profiles.error = ""
+            // A form nobody has touched follows its profile.
+            let now = s.profiles.of_profile()
+            if untouched && now.is_some() && now != s.profiles.base { s.profiles.fill() }
+        }
+        .Err(f) => s.profiles.error = f.message.clone()
+    }
+    s.profiles.loaded = true
+    let wanted = std.mem.replace(mut s.profiles.wanted, .None)
+    if wanted is .Some(id) {
+        if s.profiles.has(id) { leave(mut s, .Profile { id: id.clone() }) }
+        else if s.profiles.error.is_empty() { s.profiles.error = "That profile is not on this computer." }
+    }
+}
+
+/// Puts profile `id` in `section` (nothing: out of every section) on the server, keeping its other
+/// settings as the server has them. The pickers move it at once; a failed save reads them again.
+pub fn set_section(mut s: zlo.State, id: str, section: Option<str>) {
+    for i in 0..s.inbox.profiles.len() { if s.inbox.profiles[i].profile_id == id { s.inbox.profiles[i].section = section.clone() } }
+    s.run("", .Profiles(.SetSection { id: id.clone(), section: section.clone() }))
+}
+
+/// The editor's Section field, saved on its own as soon as it is picked or entered (and on Done),
+/// so leaving the profile never loses it.
+fn save_section(mut s: zlo.State) {
+    let .Some(id) = s.profiles.selected.clone() else { return }
+    let section = zlo.profile_picks.resolve_section(s.profiles.section, s.profiles.known_sections())
+    s.profiles.section = if section is .Some(x) { x.clone() } else { "" }
+    s.profiles.section_settled()
+    let had: Option<str> = if s.profiles.of_profile() is .Some(x) { x.section.clone() } else { .None }
+    if had == section { return }
+    for i in 0..s.profiles.items.len() { if s.profiles.items[i].profile_id == id { s.profiles.items[i].settings.section = section.clone() } }
+    set_section(mut s, id, section)
+}
+
+fn save(mut s: zlo.State) {
+    if s.profiles.saving.is_some() || s.profiles.deleting { return }
+    let settings = s.profiles.settings(s.profiles.of_profile())
+    if settings.display_name.is_empty() {
+        s.profiles.say(.Problem { why: "Give it a name first." })
+        to_name(mut s)
+        return
+    }
+    s.profiles.changes += 1
+    let leaving: Option<Leave> = if s.profiles.word() is .Some(.Leaving(to)) { .Some(to.clone()) } else { .None }
+    s.profiles.saving = .Some(Sent { form: s.profiles.settings(s.profiles.base), leaving })
+    let job = if s.profiles.selected is .Some(id) { Job.Update { id: id.clone(), settings, picks: s.profiles.picks.clone(), origin: s.profiles.origin.clone() } }
+        else { Job.Create { id: s.profiles.new_id(), settings } }
+    s.run("", .Profiles(move job))
+}
+
+fn saved(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileInfo, zlo.client.Failure>) {
+    let taken = std.mem.replace(mut s.profiles.saving, .None)
+    let .Some(sent) = move taken else { return }
+    let info = match move got { .Ok(x) => x, .Err(f) => { s.profiles.say(.Problem { why: "Not saved. ${f.message}" }); return } }
+    zlo.inbox.profile_saved(mut s, info)
+    let known = false
+    for i in 0..s.profiles.items.len() { if s.profiles.items[i].profile_id == info.profile_id { s.profiles.items[i] = info.clone(); known = true } }
+    if !known {
+        let all: Vec<zlo.client.profile.ProfileInfo> = [info.clone()]
+        for x in s.profiles.items { all.push(x.clone()) }
+        s.profiles.items = all
+    }
+    s.profiles.error = ""
+    // Written while it was being saved: that stays, unsaved.
+    if s.profiles.selected.is_some() && s.profiles.settings(s.profiles.base) != sent.form {
+        s.profiles.said = .None
+        s.profiles.base = s.profiles.of_profile()
+        s.profiles.before = sent.form.clone()
+        return
+    }
+    if sent.leaving is .Some(to) { go(mut s, to.clone()) } else { select(mut s, .Some(info.profile_id.clone())); say_saved(mut s) }
+}
+
+fn archive(mut s: zlo.State) {
+    if s.profiles.saving.is_some() || s.profiles.deleting { return }
+    let .Some(id) = s.profiles.selected.clone() else { return }
+    s.profiles.confirm_delete = false
+    s.profiles.deleting = true
+    s.profiles.changes += 1
+    s.run("", .Profiles(.Archive { id }))
+}
+
+pub fn import_summary(r: zlo.client.profile.HermesImportResponse) -> str {
+    let out = if r.imported.is_empty() { "Nothing new to import." } else { "Imported ${r.imported.len()}: ${std.text.join(r.imported, ", ")}." }
+    let skipped: Vec<str> = ["${x.source} (${x.reason})" for x in r.skipped if x.reason != "excluded"]
+    if skipped.is_empty() { out } else { "$out Skipped: ${std.text.join(skipped, "; ")}." }
+}
+
+/// The tools of the tool settings. A row the engine shapes differently is skipped.
+fn tools_of(list: zlo.client.operator.RebornOperatorConfigListResponse) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for e in list.entries {
+        if !e.key.starts_with("tool.") { continue }
+        if e.value.read<zlo.client.settings.ToolPermission>() is .Some(t) { out.push((t.name.clone(), t.description.clone())) }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    if job is .PickFolder { home } { let _ = zlo.crew.tell(msgs, wake, .Profiles(.Folder(zlo.picker.folder("Use this folder", home)))); return }
+    let .Some(on_it) = c else { return }
+    let told: Msg = match move job {
+        .PickFolder { .. } => return
+        .Read => .Read(try { .Ok(zlo.client.profile.list(on_it)?) } catch { f => .Err(f) })
+        .Providers => .Providers(try { .Ok(zlo.client.orchestration.providers(on_it)?) } catch { f => .Err(f) })
+        .Tools => .Tools(try { .Ok(tools_of(zlo.client.settings.tools(on_it)?)) } catch { f => .Err(f) })
+        .Skills => .Skills(try {
+            let list: Vec<(str, str)> = [(x.name.clone(), x.description.clone()) for x in zlo.client.settings.skills(on_it)?.skills]
+            list.sort_by { a, b => a.0.cmp(b.0) }
+            .Ok(list)
+        } catch { f => .Err(f) })
+        .Mcp => .Mcp(try {
+            let list: Vec<(str, str)> = [(x.id().to_owned(), x.display_name.clone()) for x in zlo.client.settings.extensions(on_it)?.extensions if x.runtime == "mcp"]
+            list.sort_by { a, b => a.1.cmp(b.1) }
+            .Ok(list)
+        } catch { f => .Err(f) })
+        .Thread { id } => .Threaded(try { .Ok(zlo.client.profile.create_thread(on_it, id)?) } catch { f => .Err(f) })
+        .Import => .Imported(try { .Ok(zlo.client.profile.import_hermes(on_it)?) } catch { f => .Err(f) })
+        .SetSection { id, section } => .Sectioned(try {
+            let now = current(on_it, id)? ?? fail zlo.client.Failure { kind: .Config, message: "no profile $id" }
+            now.section = section
+            .Ok(zlo.client.profile.update(on_it, id, now)?)
+        } catch { f => .Err(f) })
+        .Create { id, settings } => .Saved(try { .Ok(zlo.client.profile.create(on_it, id, settings)?) } catch { f => .Err(f) })
+        .Update { id, settings, picks, origin } => .Saved(try {
+            // Untouched security fields follow the server's current value, not the one the form
+            // opened with.
+            let out = settings.clone()
+            if current(on_it, id)? is .Some(now) { picks.keep_untouched(origin, mut out, now) }
+            .Ok(zlo.client.profile.update(on_it, id, out)?)
+        } catch { f => .Err(f) })
+        .Archive { id } => {
+            let why: Option<str> = try { zlo.client.profile.archive(on_it, id)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            .Archived { id, why }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Profiles(move told))
 }
 
-/// One of its pages came to the front.
+/// Profile `id`'s settings as the server has them now.
+fn current(c: zlo.client.Client, id: str) -> Option<zlo.client.profile.ProfileSettings> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    for x in zlo.client.profile.list(c)?.profiles { if x.profile_id == id { return .Some(x.settings.clone()) } }
+    .None
+}
+
+/// Its page came to the front: read, or read again.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
-}
-
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "profiles", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
-}
-
-/// The lines of menu `m`; none for a popover that `body` draws.
-pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
-}
-
-pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
-}
-
-pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
-    let _ = s.page
-    let _ = v.vp()
-    match m { .None => {} }
+    refresh(mut s)
 }
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.

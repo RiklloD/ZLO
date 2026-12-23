@@ -1,0 +1,26 @@
+namespace zlo.pages.passage
+
+fn touch(block: u32, at: u32, word: (u32, u32), len: u32) -> Option<zlo.kit.Touch> { .Some(zlo.kit.Touch { mark: zlo.kit.Mark { row: 0, block, at }, word, len }) }
+
+test "a selection runs over paragraphs, either way, and is copied" {
+    let d = zlo.kit.Doc.read("# Beds\n\nSow the **peas** early.\n\nWater at dusk.")
+    let h = Held {}
+    let acts: Vec<zlo.Act> = []
+    apply(mut h, d, mut acts, .Press { at: touch(2, 5, (0, 5), 14), clicks: 1, extend: false })
+    apply(mut h, d, mut acts, .Drag { at: touch(1, 8, (8, 12), 19) })
+    apply(mut h, d, mut acts, .Release)
+    assert h.text(d) == "peas early.\n\nWater"
+    apply(mut h, d, mut acts, .Copy)
+    assert acts.len() == 1 && acts[0] is .Copy { text } && text == "peas early.\n\nWater"
+    // Twice takes the word, a third time the paragraph, and all is all.
+    apply(mut h, d, mut acts, .Press { at: touch(1, 9, (8, 12), 19), clicks: 2, extend: false })
+    assert h.text(d) == "peas"
+    apply(mut h, d, mut acts, .Press { at: touch(1, 9, (8, 12), 19), clicks: 3, extend: false })
+    assert h.text(d) == "Sow the peas early."
+    apply(mut h, d, mut acts, .All)
+    assert h.text(d) == "Beds\n\nSow the peas early.\n\nWater at dusk."
+    // A press alone picks nothing.
+    apply(mut h, d, mut acts, .Press { at: touch(1, 9, (8, 12), 19), clicks: 1, extend: false })
+    apply(mut h, d, mut acts, .Release)
+    assert h.text(d) == ""
+}

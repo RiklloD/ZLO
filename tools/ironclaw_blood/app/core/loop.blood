@@ -257,21 +257,15 @@ fn place(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     lw.session.invalidate()
 }
 
-/// Long lists learn their rows' heights from the layout just made.
+/// What the app makes of the layout just made; it draws again when something moved.
 fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     // The bar folded away is drawn only while the pointer holds it out.
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
-    let again = zlo.pages.settle(mut s, lw.session.scene)
-    if s.reveal is .Some(r) && glide(mut s, r, lw.session.scene.rect_of(r.id), lw.session.scene.rect_of(r.within), lw.session.scene.scroll_of(r.within)) is .Some(dy) {
-        let _ = lw.session.scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
-        again = true
-    }
-    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
     // The runner sleeps after it has drawn: what this step asks for is drawn at once, and the step after it.
-    if again || moved { lw.session.invalidate(); r.wake_now() }
+    if laid_out(mut s, mut lw.session.scene) { lw.session.invalidate(); r.wake_now() }
 }
 
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
@@ -280,6 +274,19 @@ fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.
     if host == 0 { return }
     if s.mission.picture.waits() { zlo.mission.stage.prepare(mut s, host) }
     if zlo.mission.stage.paint(mut s, host) { r.invalidate(0); r.wake_now() }
+}
+
+/// Long lists learn their rows' heights, and a page goes to what is to be seen in it. True to
+/// draw again.
+pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let again = zlo.pages.settle(mut s, scene)
+    if s.reveal is .Some(r) && glide(mut s, r, scene.rect_of(r.id), scene.rect_of(r.within), scene.scroll_of(r.within)) is .Some(dy) {
+        let _ = scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
+        again = true
+    }
+    if zlo.pages.fit.all(mut scene) { again = true }
+    if zlo.pop.follow(mut s, mut scene) { again = true }
+    again
 }
 
 /// How long a page takes to a control, and what it keeps clear around it.
