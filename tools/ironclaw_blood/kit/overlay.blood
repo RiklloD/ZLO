@@ -51,6 +51,13 @@ pub fn sheet_plate(p: Palette, radius: f32, edge: f32) -> ui.Style {
     ui.Style { bg: .Some(on), border_w: if edge > 0.0 { 1.0 } else { 0.0 }, border: .Some(tint(on, p.text, edge)), ..floating(p, radius) }
 }
 
+/// The plate of what a settings page floats over itself: a picker's popover, the bar that asks.
+pub fn raised(p: Palette) -> ui.Style { ui.Style { bg: .Some(list_fill(p)), border: .Some(p.layer(2)), ..floating(p, PANEL_RADIUS) } }
+
+/// `popover` on that plate.
+@inline
+pub fn raised_popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) { hugged(mut v, l, key, spot, raised(l.p), move close) { mut v => body(mut v) } }
+
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
@@ -186,16 +193,19 @@ pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>
     }
 }
 
+/// What a dialog lies on: a step above the page, for its controls.
+pub fn dialog_fill(p: Palette) -> ui.Color { p.layer(1) }
+
 /// A dialog in the middle of the window, over a dimmed page.
 @inline
 pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move close: M, body: |mut ui.View<M>| -> ()) {
-    modal(mut v, l, key, w, 12.0, ui.Insets.all(18.0), floating(l.p, PANEL_RADIUS), move close) { mut v => body(mut v) }
+    modal(mut v, l, key, w, 12.0, ui.Insets.all(16.0), ui.Style { bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) }, move close) { mut v => body(mut v) }
 }
 
 /// `dialog` with its own plate, and its own room around and between what is in it.
 @inline
 pub fn modal<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, gap: f32, pad: ui.Insets, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.25 } else { 0.5 })), fade_enter: !l.reduced })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.5 } else { 0.45 })), fade_enter: !l.reduced })
     v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })

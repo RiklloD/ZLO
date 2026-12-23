@@ -233,14 +233,52 @@ fn seek(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     }
 }
 
-/// Long lists learn their rows' heights from the layout just made.
+/// What the app makes of the layout just made; it draws again when something moved.
 fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
-    let again = zlo.pages.settle(mut s, lw.session.scene)
-    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
-    if again || moved { lw.session.invalidate() }
+    if laid_out(mut s, mut lw.session.scene) { lw.session.invalidate() }
+}
+
+/// Long lists learn their rows' heights, and a page goes to what is to be seen in it. True to
+/// draw again.
+pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let again = zlo.pages.settle(mut s, scene)
+    if s.reveal is .Some(r) && glide(mut s, r, scene.rect_of(r.id), scene.rect_of(r.within), scene.scroll_of(r.within)) is .Some(dy) {
+        let _ = scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
+        again = true
+    }
+    if zlo.pages.fit.all(mut scene) { again = true }
+    if zlo.pop.follow(mut s, mut scene) { again = true }
+    again
+}
+
+/// How long a page takes to a control, and what it keeps clear around it.
+priv const GLIDE_NS: u64 = 260_000_000
+priv const CLEAR: f32 = 16.0
+/// No page is longer. (`scroll_by` takes an endless limit for none at all.)
+priv const FAR: f32 = 10_000_000.0
+
+/// How far to scroll now to bring `r` into sight, from where it, its page and the page's offset are;
+/// nothing once it is there.
+fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.Rect>, at: f32) -> Option<f32> {
+    if r.since_ns == 0 {
+        let (.Some(it), .Some(page)) = (it, page) else {
+            s.reveal = if r.missed < 30u32 { .Some(zlo.Reveal { missed: r.missed + 1u32, ..r }) } else { .None }
+            return if r.missed < 30u32 { .Some(0.0) } else { .None }
+        }
+        let (over, under) = (it.y - CLEAR - page.y, it.y + it.h + CLEAR - page.y - page.h)
+        // Its top wins where both ends do not fit.
+        let dy = if over < 0.0 { over } else if under > 0.0 { std.num.min<f32>(under, over) } else { 0.0 }
+        if dy == 0.0 || s.l.reduced { s.reveal = .None; return .Some(dy) }
+        s.reveal = .Some(zlo.Reveal { since_ns: std.num.max<u64>(s.now_ns, 1), from: at, to: std.num.max<f32>(at + dy, 0.0), ..r })
+        return .Some(0.0)
+    }
+    let t = std.num.min<f32>((s.now_ns - r.since_ns).to_f32() / GLIDE_NS.to_f32(), 1.0)
+    if t >= 1.0 { s.reveal = .None }
+    let left = 1.0 - t
+    .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {

@@ -48,6 +48,8 @@ pub struct Pop {
     pub max_h: f32 = 0.0
     /// The list of a select: flat, right under its field.
     pub list: bool = false
+    /// On the plate the settings pages' own pickers lie on (`zlo.kit.raised`).
+    pub raised: bool = false
     /// It hangs from a composer: the card's colours, exactly `h` tall.
     pub own: bool = false
 }
@@ -270,6 +272,7 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
         zlo.kit.listbox(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
         return
     }
+    if p.raised { zlo.kit.raised_popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => body(s, mut v, p.what) }; return }
     if p.own {
         let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.sheet(s.l.p.card)), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
         zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }

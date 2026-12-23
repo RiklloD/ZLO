@@ -149,6 +149,30 @@ pub fn buttons<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, all: [Push], roo
     }
 }
 
+/// A bare glyph `side` points square, with a tooltip that also names it.
+pub fn glyph<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, sign: str, tip: str, move msg: M, side: f32 = 24.0, disabled: bool = false, under: Option<ui.Color> = .None, name: str = "", ink: Option<ui.Color> = .None) {
+    let p = l.p
+    let on = under ?? p.bg
+    let id = v.scope_id().child(key).child("hit")
+    let label = if name.is_empty() { tip } else { name }
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } }) }) { mut v =>
+        if disabled {
+            let _ = move msg
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, label)
+        } else {
+            let st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(over(p, on)), pressed_bg: .Some(down(p, on)), radius: 6.0, corners: .Squircle
+                font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+            })
+            v.button_box("hit", label, .Fill, .Fill, st, move msg)
+            zlo.kit.tip(mut v, tip)
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "g", sign, 16.0, ink ?? p.text) }
+        v.decorative()
+    }
+}
+
 /// A switch without a label: 44 by 20, or 36 by 16 when `mini`.
 pub fn toggle<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, on: bool, move msg: M, mini: bool = false, disabled: bool = false, tip: str = "") {
     let p = l.p
@@ -176,6 +200,36 @@ pub fn toggle<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, on: b
         v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(inset, 0.0) }) { mut v =>
             zlo.kit.gap_w(mut v, "lead", (w - 2.0 * inset - kw) * at)
             v.rect("knob", ui.Box { style: v.style(ui.Style { bg: .Some(knob), corners: .Capsule, shadow_blur: 0.5, shadow_dy: 0.5, shadow_alpha: 0.2 }), w: .Fixed { pt: kw }, h: .Fixed { pt: kh } })
+        }
+        v.decorative()
+    }
+}
+
+/// The small switch, 36 by 16.
+pub fn mini<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, on: bool, move msg: M, tip: str = "", disabled: bool = false) {
+    let p = l.p
+    let base = if on { p.accent } else if p.light { zlo.kit.tint(p.bg, p.line_ink(), 0.13) } else { p.layer(4) }
+    let sheen: Option<ui.Gradient> = if on || p.light { .None } else { .Some(ui.Gradient { from: base, to: zlo.kit.tint(base, zlo.kit.WHITE, 0.17), vertical: true }) }
+    let knob = if p.light { zlo.kit.WHITE } else if on && zlo.kit.contrast(p.text, p.accent) < 3.0 { p.on_accent() } else { p.text }
+    let at = v.spring(key, if on { 1.0 } else { 0.0 }, l.slide())
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if disabled { 0.45 } else { 1.0 } }), w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), gradient: sheen, corners: .Capsule
+            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        })
+        if disabled {
+            let _ = move msg
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, label)
+        } else {
+            v.button_box("hit", label, .Fill, .Fill, st, move msg)
+            v.describe_switch(on)
+            zlo.kit.tip(mut v, tip)
+        }
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+            zlo.kit.gap_w(mut v, "lead", 13.0 * at)
+            v.rect("knob", ui.Box { style: v.style(ui.Style { bg: .Some(knob), corners: .Capsule }), w: .Fixed { pt: 21.0 }, h: .Fixed { pt: 14.0 } })
         }
         v.decorative()
     }
@@ -229,12 +283,13 @@ pub fn radio<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, words:
     let p = l.p
     let id = v.scope_id().child(key).child("hit")
     let clear = ui.Color.clear()
+    let dot = if zlo.kit.contrast(p.text, p.accent) < 3.0 { p.on_accent() } else { p.text }
     v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } }), w: .Fill, h: .Hug }) { mut v =>
         v.row("face", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             v.col("stack", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v =>
-                let ring = v.style(ui.Style { bg: .Some(if on { p.accent } else { p.bg }), border_w: 1.0, border: .Some(if on { zlo.kit.tint(p.accent, p.text, 0.20) } else { zlo.kit.tint(p.bg, p.text, 0.14) }), corners: .Circle })
+                let ring = v.style(ui.Style { bg: .Some(if on { p.accent } else { p.bg }), border_w: 1.0, border: .Some(if on { p.accent } else { zlo.kit.tint(p.bg, p.text, 0.16) }), corners: .Circle })
                 v.row("ring", ui.Box { style: ring, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-                    if on { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(if zlo.kit.contrast(p.text, p.accent) < 3.0 { p.on_accent() } else { p.text }), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }) }
+                    if on { v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(dot), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }) }
                 }
             }
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
@@ -254,7 +309,7 @@ pub fn radio<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, words:
     }
 }
 
-/// A one-line field of a page, 28 points tall.
+/// A one-line field of a page, 30 points tall with its rim.
 pub struct Input {
     /// What it says while empty.
     pub hint: str
@@ -274,7 +329,7 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
     let near = if f.invalid { p.danger } else { p.focus() }
     ui.Style {
         bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0, border: .Some(rim), pressed_border: .Some(near)
-        radius: 6.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: 8.0, bottom: top }
+        radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: 9.0, bottom: top }
     }
 }
 
@@ -292,24 +347,27 @@ pub fn Input.hinted<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, empty: bool
     v.decorative()
 }
 
-/// How tall a field is at the person's text size.
-pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(28.0, l.line_h(l.sm().sized(13.0)) + 11.0) }
+/// How tall a field is at the person's text size, with its rim.
+pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(30.0, l.line_h(l.sm().sized(13.0)) + 13.0) }
+
+/// How tall `f` is, with its rim, which lies outside of the room it takes, as in the Rune app.
+pub fn Input.height(f: Input, l: zlo.kit.Look) -> f32 { std.num.max<f32>(input_height(l), f.h + 2.0) }
 
 /// A field over a text in the app's state; Enter in it sends `enter`, Escape `escape`.
 pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M, move escape: Option<M> = .None) {
     let p = l.p
-    let h = std.num.max<f32>(input_height(l), f.h)
+    let h = f.height(l)
     let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
     let top = std.num.max<f32>((h - l.line_h(l.sm().sized(13.0))) * 0.5 - 1.0, 0.0)
-    let left: f32 = if f.icon.is_empty() { 8.0 } else { 30.0 }
+    let left: f32 = if f.icon.is_empty() { 9.0 } else { 31.0 }
     let st = v.style(f.style(p, f.ink(p, value.is_empty()), font, left, top))
-    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
-        v.field("in", f.label(), value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
+    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h - 2.0 } }) { mut v =>
+        v.field("in", f.label(), value, ui.FieldSpec { h: .Fixed { pt: h }, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
         if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }
         f.hinted(mut v, l, value.is_empty(), h, left)
         if !f.icon.is_empty() {
-            v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
+            v.row("lead", ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
         }
     }
@@ -378,5 +436,13 @@ pub fn working<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, words: str) {
 pub fn quiet<M>(mut v: ui.View<M>, l: zlo.kit.Look, words: str) {
     v.col("quiet", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(24.0, 48.0) }) { mut v =>
         v.col("words", ui.Box { w: .Fill, h: .Hug, max_w: 520.0 }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered()) }
+    }
+}
+
+/// Words that say something goes on, with three breathing dots.
+pub fn busy_words<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, words: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.line(mut v, l, "t", words, l.xs())
+        zlo.kit.pulse_dots(mut v, "dots", l.p.muted)
     }
 }

@@ -100,7 +100,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Back => show(mut s, .Mission)
         .Search { text } => s.frame.search = text
         .Found { page, setting } => zlo.nav.open(mut s, page, setting)
-        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else { show(mut s, .Mission) }
+        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else if !zlo.profiles.stay(mut s) { show(mut s, .Mission) }
         .Front { on } => if on {
             zlo.link.look_now(mut s)
             zlo.inbox.on(mut s, .Refresh)
@@ -113,6 +113,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 
 /// Brings `page` to the front and lets it read itself. Every way to a page leads through here.
 pub fn show(mut s: zlo.State, page: zlo.Page) {
+    // A profile with edits asks about them first, and shows the page itself after the answer.
+    if zlo.profiles.asks_before(mut s, page) { return }
     // Settings open on the whole list, never on an old search.
     if page.is_settings() && !s.page.is_settings() { s.frame.search = "" }
     s.page = page

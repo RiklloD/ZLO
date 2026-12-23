@@ -1,0 +1,35 @@
+namespace zlo.timetable
+
+fn zurich() -> Zone { Zone { name: "Europe/Zurich", base: 3_600_000, turns: [(1_774_746_000_000, 7_200_000)] } }
+
+// 22 December 2026, 21:53 in Zurich.
+priv const NOW: i64 = 1_797_972_780_000
+
+test "the next run is said by how far off it is" {
+    let z = Zone { base: 3_600_000 }
+    assert until(NOW - 1, NOW, z) == "any moment"
+    assert until(NOW + 95 * 60_000, NOW, z) == "in 1 h 35 min"
+    assert until(NOW + 14 * 3_600_000, NOW, z) == "tomorrow at 11:53"
+    assert until(NOW + 2 * DAY_MS, NOW, z) == "on Thursday at 21:53"
+    assert until(NOW + 9 * DAY_MS, NOW, z) == "on 31 December"
+    assert until(NOW + 20 * DAY_MS, NOW, z) == "on 11 January 2027"
+}
+
+test "a time past the change of the clocks is told by the new clock" {
+    // 28 March 2026, 12:00 in Zurich; the clocks go forward that night.
+    let now: i64 = 1_774_695_600_000
+    assert until(now + DAY_MS, now, zurich()) == "tomorrow at 13:00"
+}
+
+test "how long ago rounds to the hour once it is hours" {
+    assert ago(NOW - 5_000, NOW) == "just now"
+    assert ago(NOW - 42 * 60_000, NOW) == "42 min ago"
+    assert ago(NOW - 95 * 60_000, NOW) == "1 h ago"
+    assert ago(NOW - 10 * 3_600_000 - 59_000, NOW) == "10 h ago"
+    assert span(0, 26 * 3_600_000) == "a day"
+    assert span(0, 30_000) == "under a minute"
+}
+
+test "a preview's times name their day" {
+    assert moment(NOW, Zone { base: 3_600_000 }) == "Tue 22 Dec, 21:53"
+}
