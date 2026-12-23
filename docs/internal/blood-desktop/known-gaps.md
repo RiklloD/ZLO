@@ -10,8 +10,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   (`patches/0009-linux-input-methods.patch`); no reader was tried. macOS has more, untested so far.
 - **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
 - **What fades out loses its pictures and drawn lines at once;** its boxes and words fade as they should.
-- **Letters of scripts that join** (Arabic, the Indic ones) stand apart when they come from a fallback font, and
-  colour emoji are not drawn on Linux.
+- **Letters of scripts that join** (Arabic, the Indic ones) stand apart when they come from a fallback font. Colour
+  emoji are drawn (`patches/0024-ui-linux-emoji.patch`), without a shadow.
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.

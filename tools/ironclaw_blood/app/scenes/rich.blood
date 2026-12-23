@@ -8,6 +8,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "chat-charts" | "chat-charts-light" => zlo.scenes.chat.answered(mut s, "Chart last week's runs and latency.", CHARTS)
         "chat-notes" | "chat-notes-light" => zlo.scenes.chat.answered(mut s, "Ship the wake back-off and tell me where it stands.", NOTES)
         "chat-diagram" | "chat-diagram-light" => zlo.scenes.chat.answered(mut s, "How does a turn flow, and what is the back-off?", DIAGRAM)
+        "rich-emoji" | "rich-emoji-light" => zlo.scenes.chat.answered(mut s, "Where does the launch stand? 🚀", EMOJI)
         "rich-charts" | "rich-charts-light" => zlo.scenes.chat.answered(mut s, "Every kind of chart.", MORE_CHARTS)
         "rich-graphs" | "rich-graphs-light" => zlo.scenes.chat.answered(mut s, "States, classes and entities.", GRAPHS)
         "rich-wide" | "rich-wide-light" => zlo.scenes.chat.answered(mut s, "A wide one.", WIDE)
@@ -440,6 +441,17 @@ flowchart TD
 """
 
 /// Too wide for the column even at three quarters.
+/// The marks agents like to set, and those that are written with several letters.
+priv const EMOJI: str = """
+## 🎉 Launch check
+
+- ✅ **Site** is up in 🇨🇭, 🇩🇪 and 🏴󠁧󠁢󠁳󠁣󠁴󠁿
+- ⚠️ *Mail* waits for one answer, 7️⃣ of 9️⃣ are in
+- ❌ `press.md` is missing
+
+👩‍🚀 👨‍👩‍👧 👍🏽 ❤️‍🔥 and plain ones: ✓ → ♥ ☎ ⚠
+"""
+
 priv const WIDE: str = "One for every surface:\n\n```mermaid\nflowchart TD\n  R[Release] --> A[Desktop on macOS]\n  R --> B[Desktop on Linux]\n  R --> C[Web interface]\n  R --> D[Command line]\n  R -->|signed| E[Phone companion]\n  R --> F[Plugin gallery]\n  R --> G[Documentation]\n  R --> H[Status page]\n```\n\nAll from one tag."
 
 /// Every head a line of a sequence can have.

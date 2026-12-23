@@ -124,5 +124,5 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [ ] K1 A change of theme crosses over instead of jumping.
 - [ ] K2 A list pulled past its end gives like rubber.
 - [ ] K3 A changed model name rolls over.
-- [ ] K4 Colour emoji on Linux.
+- [x] K4 Colour emoji on Linux: `patches/0024-ui-linux-emoji.patch`, scene `rich-emoji`.
 - [ ] K5 A desktop scaled by a fraction (125 %) is sharp.
