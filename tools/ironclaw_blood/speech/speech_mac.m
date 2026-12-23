@@ -61,7 +61,20 @@ static AVMediaType audio(void) {
     return p ? *p : nil;
 }
 
-// 0 not asked yet, 3 granted, anything else a no: both frameworks number it so.
+// ── what reaches a person ────────────────────────────────────────────────
+
+// The only calls here that ask somebody, open the microphone, listen or make a sound, and the two states that decide
+// about them: 0 not asked yet, 3 granted, anything else a no (both frameworks number it so). `dev/speech-check`
+// builds this file with ZLO_SPEECH_CHECK and brings its own, so that its program does not even contain these.
+static NSInteger mic_status(void);
+static NSInteger speech_status(void);
+static void ask_for_mic(void (^done)(BOOL granted));
+static void ask_for_speech(void (^done)(SFSpeechRecognizerAuthorizationStatus status));
+static AVAudioEngine *microphone(void);
+static SFSpeechRecognitionTask *recognize(SFSpeechRecognizer *recognizer, SFSpeechAudioBufferRecognitionRequest *request, void (^heard)(SFSpeechRecognitionResult *, NSError *));
+static void say(AVSpeechSynthesizer *voice, AVSpeechUtterance *utterance);
+
+#ifndef ZLO_SPEECH_CHECK
 static NSInteger mic_status(void) {
     Class device = NSClassFromString(@"AVCaptureDevice");
     AVMediaType media = audio();
@@ -73,6 +86,23 @@ static NSInteger speech_status(void) {
     Class recognizer = NSClassFromString(@"SFSpeechRecognizer");
     return recognizer ? ((NSInteger (*)(id, SEL))objc_msgSend)(recognizer, @selector(authorizationStatus)) : 2;
 }
+
+static void ask_for_mic(void (^done)(BOOL)) {
+    ((void (*)(id, SEL, id, id))objc_msgSend)(NSClassFromString(@"AVCaptureDevice"), @selector(requestAccessForMediaType:completionHandler:), audio(), done);
+}
+
+static void ask_for_speech(void (^done)(SFSpeechRecognizerAuthorizationStatus)) {
+    ((void (*)(id, SEL, id))objc_msgSend)(NSClassFromString(@"SFSpeechRecognizer"), @selector(requestAuthorization:), done);
+}
+
+static AVAudioEngine *microphone(void) { return [[NSClassFromString(@"AVAudioEngine") alloc] init]; }
+
+static SFSpeechRecognitionTask *recognize(SFSpeechRecognizer *recognizer, SFSpeechAudioBufferRecognitionRequest *request, void (^heard)(SFSpeechRecognitionResult *, NSError *)) {
+    return [recognizer recognitionTaskWithRequest:request resultHandler:heard];
+}
+
+static void say(AVSpeechSynthesizer *voice, AVSpeechUtterance *utterance) { [voice speakUtterance:utterance]; }
+#endif
 
 // Whether both are granted already. Asks nobody.
 uint64_t zlo_speech_access(void) {
@@ -88,7 +118,7 @@ static void ask_speech(void) {
     void (^done)(SFSpeechRecognizerAuthorizationStatus) = ^(SFSpeechRecognizerAuthorizationStatus status) {
         push(ZLO_ALLOWED, status == 3 ? ZLO_OK : ZLO_SPEECH_DENIED, 0, nil);
     };
-    ((void (*)(id, SEL, id))objc_msgSend)(NSClassFromString(@"SFSpeechRecognizer"), @selector(requestAuthorization:), done);
+    ask_for_speech(done);
 }
 
 // Asks for the microphone, then for speech recognition; macOS prompts the first time. One ZLO_ALLOWED answers.
@@ -104,7 +134,7 @@ void zlo_speech_allow(void) {
                 if (granted) ask_speech(); else push(ZLO_ALLOWED, ZLO_MIC_DENIED, 0, nil);
             });
         };
-        ((void (*)(id, SEL, id, id))objc_msgSend)(NSClassFromString(@"AVCaptureDevice"), @selector(requestAccessForMediaType:completionHandler:), audio(), done);
+        ask_for_mic(done);
     }
 }
 
@@ -178,7 +208,7 @@ void zlo_speech_start(uint64_t session, uint64_t purpose, uint64_t on_device_onl
         zlo_speech_stop();
         int why = ready();
         if (why != ZLO_OK) { push(ZLO_UNOPENED, why, session, nil); return; }
-        for (NSString *name in @[ @"SFSpeechRecognizer", @"SFSpeechAudioBufferRecognitionRequest", @"AVAudioEngine" ])
+        for (NSString *name in @[ @"SFSpeechRecognizer", @"SFSpeechAudioBufferRecognitionRequest" ])
             if (!NSClassFromString(name)) { push(ZLO_UNOPENED, ZLO_NO_CLASS, session, name); return; }
 
         SFSpeechRecognizer *recognizer = [[NSClassFromString(@"SFSpeechRecognizer") alloc] init];
@@ -195,7 +225,7 @@ void zlo_speech_start(uint64_t session, uint64_t purpose, uint64_t on_device_onl
         request.taskHint = purpose == 4 ? SFSpeechRecognitionTaskHintSearch : SFSpeechRecognitionTaskHintDictation;
         if (hints_len) request.contextualStrings = [words(hints, hints_len) componentsSeparatedByString:@"\n"] ?: @[];
 
-        AVAudioEngine *engine = [[NSClassFromString(@"AVAudioEngine") alloc] init];
+        AVAudioEngine *engine = microphone();
         if (!engine) { push(ZLO_UNOPENED, ZLO_NO_ENGINE, session, nil); return; }
         AVAudioInputNode *input = engine.inputNode;
         if (!input) { push(ZLO_UNOPENED, ZLO_NO_MICROPHONE, session, nil); return; }
@@ -205,19 +235,28 @@ void zlo_speech_start(uint64_t session, uint64_t purpose, uint64_t on_device_onl
         if (!format || format.sampleRate <= 0 || format.channelCount == 0) { push(ZLO_UNOPENED, ZLO_NO_INPUT, session, nil); return; }
 
         atomic_store_explicit(&loud, 0.0f, memory_order_relaxed);
-        [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        AVAudioNodeTapBlock tap = ^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
             (void)when;
             [request appendAudioPCMBuffer:buffer];
             float *const *channels = buffer.floatChannelData;
             if (!channels || !channels[0]) return;
             float level = zlo_speech_step(atomic_load_explicit(&loud, memory_order_relaxed), channels[0], buffer.frameLength);
             atomic_store_explicit(&loud, level, memory_order_relaxed);
-        }];
-        [engine prepare];
-        NSError *error = nil;
-        if (![engine startAndReturnError:&error]) {
-            [input removeTapOnBus:0];
-            push(ZLO_UNOPENED, ZLO_NOT_STARTED, session, error.localizedDescription ?: @"unknown error");
+        };
+        // AVFAudio throws where a device changed under it (a headset coming or going), which would end the app.
+        NSString *failed = nil;
+        @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations" // its successor came with macOS 27
+            [input installTapOnBus:0 bufferSize:1024 format:format block:tap];
+#pragma clang diagnostic pop
+            [engine prepare];
+            NSError *error = nil;
+            if (![engine startAndReturnError:&error]) failed = error.localizedDescription ?: @"unknown error";
+        } @catch (NSException *thrown) { failed = thrown.reason ?: thrown.name; }
+        if (failed) {
+            @try { [input removeTapOnBus:0]; } @catch (NSException *thrown) { (void)thrown; }
+            push(ZLO_UNOPENED, ZLO_NOT_STARTED, session, failed);
             return;
         }
 
@@ -229,9 +268,7 @@ void zlo_speech_start(uint64_t session, uint64_t purpose, uint64_t on_device_onl
         t->recording = YES;
         take = t;
         __weak ZloTake *mine = t;
-        t->task = [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult *result, NSError *failed) {
-            heard(mine, session, result, failed);
-        }];
+        t->task = recognize(recognizer, request, ^(SFSpeechRecognitionResult *result, NSError *failed) { heard(mine, session, result, failed); });
     }
 }
 
@@ -253,7 +290,7 @@ void zlo_speech_speak(const uint8_t *text, size_t len, float rate) {
         AVSpeechUtterance *utterance = [[NSClassFromString(@"AVSpeechUtterance") alloc] initWithString:said];
         if (!utterance) { push(ZLO_MUTE, ZLO_NO_UTTERANCE, 0, nil); return; }
         utterance.rate = rate < 0.0f ? 0.0f : rate > 1.0f ? 1.0f : rate;
-        [voice speakUtterance:utterance];
+        say(voice, utterance);
     }
 }
 
