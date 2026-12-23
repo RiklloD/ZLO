@@ -436,7 +436,7 @@ priv fn unrated(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pick
     zlo.kit.hairline(mut v, "rule", c.border.on(c.card))
     v.col("unrated", ui.Box { w: .Fill, h: .Fixed { pt: unrated_height(m) - 1.0 }, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 } }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "No published score", zlo.kit.Type { pt: 11.0, ink: c.faint }) }
-        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+        v.scroll("list", ui.Box { style: zlo.kit.soft(mut v, 12.0), w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
             for r in 0..(m.unrated.len() + 1) / 2 {
                 v.row("r$r", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
                     for i in r * 2..std.num.min<u64>(r * 2 + 2, m.unrated.len()) {

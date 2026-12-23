@@ -214,7 +214,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let items = items(s)
     let lists = s.mission.desk.routines.lists
     let fleet = zlo.mission.desk.fleet.all(s)
-    zlo.mission.desk.parts.scroll(s, mut v, "mc-routines-scroll", zlo.mission.desk.parts.APART) { mut v =>
+    zlo.mission.desk.parts.scroll(mut v, "mc-routines-scroll", zlo.mission.desk.parts.APART) { mut v =>
         if items.is_empty() {
             if lists.is_empty() || lists.any({ l => !l.read && l.trouble is .None }) { zlo.mission.desk.parts.note(s, mut v, "reading", "Reading what is scheduled") }
             else { zlo.mission.desk.parts.empty(s, mut v, "Nothing runs by itself yet", "Tell Nova what to do and when, like “every morning at 8, sum up my mail”.") }

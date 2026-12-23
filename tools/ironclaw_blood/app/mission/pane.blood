@@ -13,6 +13,8 @@ pub const GUTTER: f32 = 26.0
 pub const MARGIN: f32 = 10.0
 /// How much a pressed word's wash hangs past its letters.
 pub const WORD_PAD: f32 = 9.0
+/// How far words leave softly at the ends of a scrolling part.
+pub const SOFT: f32 = 28.0
 /// Below this width of the window the pane covers the garden.
 pub const NARROW_W: f32 = 860.0
 

@@ -163,7 +163,7 @@ priv fn sidebar_toggle(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let open = s.frame.sidebar_open
     v.row("toggle", ui.Box { w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: LIGHTS } }) { mut v =>
-        v.stack("b", ui.Box.fixed(TOGGLE, TOGGLE)) { mut v =>
+        v.stack("b", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(TOGGLE, TOGGLE) }) { mut v =>
             let wash = p.wash(p.surface, 0.09, 0.07)
             v.button_box("hit", if open { "Hide sidebar" } else { "Show sidebar" }, .Fill, .Fill, v.style(ui.Style {
                 bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: 7.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()

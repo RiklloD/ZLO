@@ -166,7 +166,7 @@ index 0000000..f00530f
 +}
 diff --git a/pkg/ui/linux/ime_linux.c b/pkg/ui/linux/ime_linux.c
 new file mode 100644
-index 0000000..2b0fa40
+index 0000000..a5ea77e
 --- /dev/null
 +++ b/pkg/ui/linux/ime_linux.c
 @@ -0,0 +1,267 @@
@@ -222,8 +222,11 @@ index 0000000..2b0fa40
 +    pthread_mutex_unlock(&s->mu);
 +}
 +
++// ---- IBus and Fcitx over D-Bus ----
++
++#if UI_LINUX_HAS_ATSPI
 +// 'at' is the caret in the preedit, in bytes; an empty text ends it.
-+UI_LINUX_INTERNAL void ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at) {
++static void ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at) {
 +    size_t len = ui_utf8_clamp((const uint8_t *)text, strlen(text), UI_IME_BUF_CAP - 1u);
 +    pthread_mutex_lock(&s->mu);
 +    if (len > 0u || s->ime_preedit_len > 0u) {
@@ -236,9 +239,6 @@ index 0000000..2b0fa40
 +    pthread_mutex_unlock(&s->mu);
 +}
 +
-+// ---- IBus and Fcitx over D-Bus ----
-+
-+#if UI_LINUX_HAS_ATSPI
 +#define IBUS_NAME    "org.freedesktop.portal.IBus"
 +#define IBUS_PATH    "/org/freedesktop/IBus"
 +#define IBUS_PORTAL  "org.freedesktop.IBus.Portal"
@@ -541,7 +541,7 @@ index 509ebe2..c4e29ac 100644
  // The queue holds dropped files' paths too, so it is there without an input method.
  uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 7f5b5be..ce09146 100644
+index 7f5b5be..a0899e8 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
 @@ -14,6 +14,10 @@
@@ -593,7 +593,7 @@ index 7f5b5be..ce09146 100644
  
  // Scrolling after the hand, and pinches (glide_linux.c).
  UI_LINUX_INTERNAL bool     ui_linux_glides(const LinuxShell *s);
-@@ -364,6 +380,18 @@ UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
+@@ -364,6 +380,17 @@ UI_LINUX_INTERNAL void     ui_linux_glide_step(LinuxShell *s, uint64_t now);
  UI_LINUX_INTERNAL void     ui_linux_glide_still(LinuxShell *s, bool still);
  UI_LINUX_INTERNAL void     ui_linux_pinch(LinuxShell *s, double by, uint32_t mods);
  
@@ -601,7 +601,6 @@ index 7f5b5be..ce09146 100644
 +UI_LINUX_INTERNAL bool     ui_linux_compose(LinuxShell *s, xkb_keysym_t sym);
 +UI_LINUX_INTERNAL void     ui_linux_compose_close(LinuxShell *s);
 +UI_LINUX_INTERNAL void     ui_linux_ime_commit(LinuxShell *s, const char *text, uint32_t len, bool composed);
-+UI_LINUX_INTERNAL void     ui_linux_ime_preedit(LinuxShell *s, const char *text, uint32_t at);
 +UI_LINUX_INTERNAL void     ui_linux_ime_pump(LinuxShell *s);
 +UI_LINUX_INTERNAL int      ui_linux_ime_fd(const LinuxShell *s);
 +UI_LINUX_INTERNAL bool     ui_linux_ime_key(LinuxShell *s, uint32_t sym, uint32_t code, uint32_t state, bool released);
@@ -612,7 +611,7 @@ index 7f5b5be..ce09146 100644
  // Files dragged onto the window (drop_linux.c).
  #define UI_DROP_MOST 512u
  #define UI_DROP_LIST_MAX (1u << 20)
-@@ -402,6 +430,7 @@ UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t
+@@ -402,6 +429,7 @@ UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t
  UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
  UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
  UI_LINUX_INTERNAL bool     open_x11(LinuxShell *s);
@@ -1589,7 +1588,7 @@ index 5616022..2cc8ad0 100644
          if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) shell_die(s);
      }
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index 7776954..bd2839d 100644
+index 3016a01..ff8978a 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
 @@ -346,6 +346,23 @@ test "W1-A: ui_host_table.h enforces 16-slot gen/ABA safety, deferred close, and
@@ -1616,6 +1615,22 @@ index 7776954..bd2839d 100644
  test "W1-A: ui_shell_core.h enforces lock-free wake coalescing, monotonic close, and bounded live-poll depth" {
      provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
          let td = std.r#test.TempDir.with_prefix("ui_shell_core")?
+@@ -1380,6 +1397,7 @@ static int32_t named_key_code(xkb_keysym_t sym) { return sym == XKB_KEY_Return ?
+ static uint64_t mono_ns(void) { return 1uLL; }
+ static int g_fs_toggles = 0;
+ static uint64_t toggle_fullscreen(LinuxShell *s) { (void)s; g_fs_toggles++; return 0u; }
++static bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) { (void)s; (void)sym; return false; }
+ static HostEvent g_events[8];
+ static int g_event_count = 0;
+ static void push(LinuxShell *s, HostEvent ev) {
+@@ -2543,6 +2561,7 @@ static uint64_t mono_ns(void) { return 1uLL; }
+ static int32_t named_key_code(xkb_keysym_t sym) { return sym == XKB_KEY_space ? 32 : 0; }
+ static uint32_t xkb_keysym_to_utf32(xkb_keysym_t sym) { return sym; }
+ static uint64_t toggle_fullscreen(LinuxShell *s) { (void)s; return 0u; }
++static bool ui_linux_compose(LinuxShell *s, xkb_keysym_t sym) { (void)s; (void)sym; return false; }
+ static HostEvent g_ev[16];
+ static int g_n = 0;
+ static void push(LinuxShell *s, HostEvent ev) { (void)s; if (g_n < 16) g_ev[g_n++] = ev; }
 diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
 index e20ddd0..6fc7cfc 100644
 --- a/pkg/ui/offer_tests.blood

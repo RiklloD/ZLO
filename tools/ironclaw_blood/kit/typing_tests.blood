@@ -33,3 +33,40 @@ test "a named field takes text longer than its name, in order" {
     let s = type_into("secret", "test-value-123")
     assert s.secret.take() == "test-value-123"
 }
+
+priv fn note_draw(s: Editor, mut v: ui.View<EditorSay>) {
+    let l = Look { p: Palette.from_seed(theme_for("", false)) }
+    v.col("note", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug }) { mut v => editor(mut v, l, "field", s, EditorLook { label: "Note", width: 300.0 }, false) { move say => move say } }
+}
+
+priv fn note_on(mut s: Editor, move m: EditorSay) { if move m is .Edit(e) { let _ = s.apply(move e) } }
+
+/// The control of the note that takes text, and the box it says is its caret.
+priv fn writes(w: ui.Scene<EditorSay>) -> (Option<ui.Id>, bool) {
+    let field: Option<ui.Id> = .None
+    let tied = false
+    let d = w.slab.v.decl
+    for i in 0..d.len() { if d.styles[d.style[i].to_u64()].caret_for != ui.NO_KEY { field = .Some(d.styles[d.style[i].to_u64()].caret_for); tied = d.find(d.styles[d.style[i].to_u64()].caret_for) is .Some(_) } }
+    (field, tied)
+}
+
+test "what an input method composes shows at the caret and is written once it is done" {
+    let s = Editor.of("ab")
+    let _ = s.apply(.To { at: 1, extend: false, goal: .None })
+    let _ = s.apply(.Focus { on: true })
+    let w = ui.Scene.open<EditorSay>(64, 400.0, 200.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => note_draw(s, mut v) }
+    // The candidates' window stands under the box that says it is the field's caret.
+    let (field, tied) = writes(w)
+    assert tied
+    let .Some(id) = field else { assert false; return }
+    w.input_with(mut s, .Focus { id }, { s, mut v => note_draw(s, mut v) }, { mut s, move m, move c => note_on(mut s, move m); c })
+    w.input_with(mut s, .Preedit { text: "ㅎ", cursor_start: 3u32, cursor_end: 3u32 }, { s, mut v => note_draw(s, mut v) }, { mut s, move m, move c => note_on(mut s, move m); c })
+    assert s.composing == "ㅎ" && s.text == "ab"
+    w.input_with(mut s, .Preedit { text: "하", cursor_start: 3u32, cursor_end: 3u32 }, { s, mut v => note_draw(s, mut v) }, { mut s, move m, move c => note_on(mut s, move m); c })
+    assert s.composing == "하" && s.text == "ab"
+    w.input_with(mut s, .Commit { text: "한" }, { s, mut v => note_draw(s, mut v) }, { mut s, move m, move c => note_on(mut s, move m); c })
+    assert s.composing.is_empty() && s.text == "a한b" && s.caret == 4
+}

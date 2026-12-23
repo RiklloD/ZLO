@@ -53,7 +53,7 @@ fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
                     let t = o.threads[i]
                     let title = t.display_title()
                     let mine = at is .Some(on) && on == i
-                    zlo.pages.cover.draw(mut v, "t-${t.thread_id}", title, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, tell_view(.PickThread { id: t.thread_id.clone() })) { mut v =>
+                    zlo.pages.cover.draw(mut v, "t-${t.thread_id}", title, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, tell_view(.PickThread { id: t.thread_id.clone() }), l.press_card()) { mut v =>
                         v.row("f", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                             zlo.kit.line_fill(mut v, l, "t", title, if mine { l.sm().medium() } else { l.sm() })
                             if t.updated_at is .Some(when) { zlo.kit.line(mut v, l, "w", zlo.words.ago(when.ms, s.wall_ms, s.zone_ms), l.xs()) }
@@ -145,7 +145,7 @@ fn inspected(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.inspector.Diag
 fn tool(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, t: zlo.client.inspector.ToolExecutionDiagnostic, open: Option<Tool>, w: f32) {
     let shown = open is .Some(o) && o.id == t.activity_id
     v.col("tool-$ix", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        zlo.pages.cover.draw(mut v, "head", t.capability_name.content, .Fill, 0.0, .None, tell_view(.ToggleTool { id: t.activity_id.clone() })) { mut v =>
+        zlo.pages.cover.draw(mut v, "head", t.capability_name.content, .Fill, 0.0, .None, tell_view(.ToggleTool { id: t.activity_id.clone() }), 1.0) { mut v =>
             v.row("f", row_box()) { mut v =>
                 zlo.kit.icon(mut v, "c", if shown { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 12.0, l.p.text)
                 zlo.kit.line_fill(mut v, l, "name", t.capability_name.content, l.sm())

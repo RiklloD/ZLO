@@ -52,6 +52,8 @@ const ABREAST: f32 = 900.0
 const WIDTH: f32 = 960.0
 const NARROW: f32 = 420.0
 const CAP: f32 = 24.0
+/// The line over the groups, which stays where they scroll.
+const HEAD: f32 = 58.0
 
 /// A key as it looks under a finger.
 fn cap(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, on: ui.Color) {
@@ -96,15 +98,17 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         v.stack("pane", ui.Box { style: v.style(s.l.travel(zlo.mission.optics.glass(p), 24.0)), w: .Fixed { pt: width }, h: .Hug, max_h: h - zlo.frame.BAND - 48.0 }) { mut v =>
             v.rect("edge", ui.Box { style: v.style(zlo.mission.optics.edge(p)), w: .Fill, h: .Fill })
             v.col("on", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 26.0, top: 16.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, align: .Center, pad: ui.Insets { left: 26.0, top: 16.0, right: 14.0, bottom: 14.0 } }) { mut v =>
                     zlo.kit.line_fill(mut v, s.l, "t", "Keys", zlo.mission.optics.lead(p))
                     zlo.kit.button(mut v, s.l, "mc-keys-close", zlo.kit.Button.glyph("Close  Esc", zlo.kit.glyphs.CLOSE), .Mission(.Keys))
                 }
                 let all = groups()
                 let each = if abreast { (width - 52.0 - 56.0) / 3.0 } else { width - 52.0 }
                 let pad = ui.Insets { left: 26.0, right: 26.0, bottom: 26.0 }
-                if abreast { v.row("groups", ui.Box { w: .Fill, h: .Hug, gap: 28.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
-                else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+                v.scroll("mc-keys-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Hug, max_h: h - zlo.frame.BAND - 48.0 - HEAD }) { mut v =>
+                    if abreast { v.row("groups", ui.Box { w: .Fill, h: .Hug, gap: 28.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+                    else { v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 26.0, pad }) { mut v => for i in 0..all.len() { group(s, mut v, "g$i", all[i], each, on) } } }
+                }
             }
         }
     }

@@ -61,10 +61,10 @@ fn head_of(text: str, n: u64) -> str { if zlo.client.words.char_start(text, n) i
 
 /// A row pressed as a whole; `radius` 0 leaves out what the pointer lays over it.
 @inline
-priv fn pressable(mut v: ui.View<zlo.Msg>, key: str, name: str, radius: f32, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> (), hover: Option<ui.Color> = .None) {
+priv fn pressable(mut v: ui.View<zlo.Msg>, key: str, name: str, radius: f32, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> (), hover: Option<ui.Color> = .None, held: f32 = 1.0) {
     let id = v.scope_id().child(key).child("hit")
     let clear = ui.Color.clear()
-    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: held }), w: .Fill, h: .Hug }) { mut v =>
         v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
             bg: .Some(clear), hover_bg: .Some(hover ?? clear), pressed_bg: .Some(hover ?? clear), radius, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
         }), move msg)
@@ -100,7 +100,7 @@ priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                         zlo.kit.line_fill(mut v, l, "t", name, l.sm())
                         zlo.kit.line(mut v, l, "k", kinds[i], l.xs())
                     }
-                }, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) })
+                }, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, l.press_card())
             }
         }
     }

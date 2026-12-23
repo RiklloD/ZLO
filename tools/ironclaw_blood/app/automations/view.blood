@@ -87,13 +87,13 @@ fn facts(s: zlo.State, x: zlo.client.schedules.ScheduleInfo, now: i64) -> Vec<st
 /// A card's name, pressed as a whole.
 @inline
 fn name_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, says: str, name: str, move msg: Msg) {
-    zlo.pages.cover.draw(mut v, key, says, .Fill, 0.0, .None, .Automations(move msg)) { mut v => zlo.kit.line_fill(mut v, l, "t", name, l.sm().sized(16.0).semibold()) }
+    zlo.pages.cover.draw(mut v, key, says, .Fill, 0.0, .None, .Automations(move msg), 1.0) { mut v => zlo.kit.line_fill(mut v, l, "t", name, l.sm().sized(16.0).semibold()) }
 }
 
 fn fact_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, all: [str], thread: str) {
     let words = std.text.join([f.clone() for f in all], "  ·  ")
     if thread.is_empty() { zlo.kit.para(mut v, l, "facts", words, l.xs()); return }
-    zlo.pages.cover.draw(mut v, "facts", "Open the last run", .Fill, 0.0, .None, .Automations(.OpenThread { id: thread.clone() })) { mut v => zlo.kit.para(mut v, l, "t", words, l.xs()) }
+    zlo.pages.cover.draw(mut v, "facts", "Open the last run", .Fill, 0.0, .None, .Automations(.OpenThread { id: thread.clone() }), 1.0) { mut v => zlo.kit.para(mut v, l, "t", words, l.xs()) }
 }
 
 fn schedule(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo) {
@@ -320,7 +320,7 @@ fn runs(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornAutomat
         let thread = r.thread_id ?? ""
         if thread.is_empty() { run_face(mut v, l, keys[i], r.status.known(), when[i]) }
         else {
-            zlo.pages.cover.draw(mut v, keys[i], "Run ${when[i]}", .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(plate(l))), .Automations(.OpenThread { id: thread.clone() })) { mut v => run_face(mut v, l, "f", r.status.known(), when[i]) }
+            zlo.pages.cover.draw(mut v, keys[i], "Run ${when[i]}", .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(plate(l))), .Automations(.OpenThread { id: thread.clone() }), l.press_card()) { mut v => run_face(mut v, l, "f", r.status.known(), when[i]) }
         }
     }
 }

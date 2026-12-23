@@ -33,11 +33,12 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
     v.stack("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let r = reader(s, v, i, v.scope_id().child(holder(no)))
         v.col(holder(no), ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            zlo.kit.feed(mut v, "feed", c.feed) { mut v, k =>
+            zlo.kit.soft_feed(mut v, "feed", c.feed, FADE) { mut v, k =>
                 if k < c.items.len() {
                     let last = k + 1 == c.items.len()
                     let top = zlo.chat.flow.top_gap(c.list.rows, c.items, k)
-                    v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
+                    let comes = if c.feed.fresh(k) { v.style(s.l.rise(ui.Style {}, rise(c, k))) } else { ui.StyleId.none() }
+                    v.col("row", ui.Box { style: comes, w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
                         r.start(k, if c.find is .Some(f) { f.lit(c.items[k].key()) } else { [] })
                         item(s, mut v, i, k, read, on, look, mut r)
                     }
@@ -45,7 +46,6 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
             }
         }
         v.on_input { move e => hear(s, i, e, r.touch, look) }
-        fade(mut v, on)
         zlo.chat.pins.jump(s, mut v, i, on)
         if look is .Full {
             zlo.chat.pins.prompt(s, mut v, i)
@@ -120,15 +120,10 @@ priv fn over(c: Talk, e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
 /// How far `y` is past the ends of a list `h` high.
 priv fn past(y: f32, h: f32) -> f32 { if y < 0.0 { y } else if y > h { y - h } else { 0.0 } }
 
-/// The surface's own colour over the list's ends, so rows leave softly.
-priv fn fade(mut v: ui.View<zlo.Msg>, on: ui.Color) {
-    let none = on.with_alpha(0.0)
-    v.col("fade", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.rect("top", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: none, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-        v.space()
-        v.rect("end", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-    }
-    v.decorative()
+/// How far a new row comes up from. The message just sent only fades in: the list carries it.
+priv fn rise(c: Talk, k: u64) -> f32 {
+    let .Some(ix) = c.row_of(k) else { return 4.0 }
+    match c.list.rows[ix] { .User { .. } => if c.reserve { 0.0 } else { 6.0 }, .Gate { .. } | .Question { .. } => 8.0, _ => 4.0 }
 }
 
 /// The keys that work wherever the keyboard is while the conversation fills its pane.

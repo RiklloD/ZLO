@@ -175,7 +175,7 @@ priv fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
             for (value, caption, sign) in SCHEMES {
                 let on = s.prefs.scheme == value
                 let ink = if on { p.accent } else { p.muted }
-                v.stack("scheme-$value", ui.Box { w: .Fixed { pt: each }, h: .Hug }) { mut v =>
+                v.stack("scheme-$value", ui.Box { style: zlo.kit.sinks(mut v, l, true), w: .Fixed { pt: each }, h: .Hug }) { mut v =>
                     v.col("look", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         let st = v.style(ui.Style { radius: 6.0, corners: .Squircle, clip_children: true })
                         v.row("card", ui.Box { style: st, w: .Fixed { pt: each }, h: .Fixed { pt: CARD_H } }) { mut v =>
@@ -260,7 +260,7 @@ priv fn accents(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.stack("accents", ui.Box { w: .Fixed { pt: all.len().to_f32() * (SWATCH + SWATCH_GAP) - SWATCH_GAP }, h: .Fixed { pt: SWATCH } }) { mut v =>
         v.row("swatches", ui.Box { w: .Fill, h: .Fill, gap: SWATCH_GAP }) { mut v =>
             for (id, name, ink) in all {
-                v.stack("accent-${if id.is_empty() { "theme" } else { id }}", ui.Box.fixed(SWATCH, SWATCH)) { mut v =>
+                v.stack("accent-${if id.is_empty() { "theme" } else { id }}", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(SWATCH, SWATCH) }) { mut v =>
                     let st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(zlo.kit.tint(sheet, p.text, 0.06)), pressed_bg: .Some(zlo.kit.tint(sheet, p.text, 0.12)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
                     v.button_box("hit", name, .Fill, .Fill, st, .General(.Set(.Accent(id.clone()))))
                     zlo.kit.tip(mut v, name)

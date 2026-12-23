@@ -184,7 +184,7 @@ fn head(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("head", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let near = v.is_hovered(v.scope_id().child("back").child("hit"))
         let ink = if near { l.p.text } else { l.p.muted }
-        zlo.pages.cover.draw(mut v, "back", "Back to profiles", .Hug, 6.0, .None, .Profiles(.Back)) { mut v =>
+        zlo.pages.cover.draw(mut v, "back", "Back to profiles", .Hug, 6.0, .None, .Profiles(.Back), 1.0) { mut v =>
             v.row("face", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
                 zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHEVRON_LEFT, 12.0, ink)
                 zlo.kit.line(mut v, l, "t", "Profiles", l.xs().tint(ink))
@@ -222,7 +222,7 @@ fn section(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, p: Part) {
         zlo.kit.plain.flow(mut v, "chips", widths, CONTROL_W, 4.0, 4.0) { mut v, i =>
             let wash = l.p.hover.on(under)
             v.col("chip-$i", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(wash), radius: 6.0, corners: .Squircle }) }) { mut v =>
-                zlo.pages.cover.draw(mut v, "press", "Use section ${chips[i]}", .Hug, 6.0, .Some(l.p.hover.on(wash)), .Profiles(.PickSection { name: chips[i].clone() })) { mut v =>
+                zlo.pages.cover.draw(mut v, "press", "Use section ${chips[i]}", .Hug, 6.0, .Some(l.p.hover.on(wash)), .Profiles(.PickSection { name: chips[i].clone() }), l.press_card()) { mut v =>
                     v.row("face", ui.Box { w: .Hug, h: .Fixed { pt: std.num.max<f32>(22.0, l.line_h(l.xs()) + 4.0) }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", chips[i], l.xs()) }
                 }
             }
@@ -249,7 +249,7 @@ fn copy_from(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let under = if open { l.p.hover.on(l.p.bg) } else { l.p.bg }
     v.col("copy", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         v.col("plate", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(under), radius: 6.0, corners: .Squircle }) }) { mut v =>
-            zlo.pages.cover.draw(mut v, "from", "Copy SOUL.md from another profile", .Hug, 6.0, .Some(l.p.hover.on(l.p.bg)), .Profiles(.Menu { pop: zlo.pop.Pop { from: v.scope_id().child("from").child("hit"), ..pop_of(s, .Soul) } })) { mut v =>
+            zlo.pages.cover.draw(mut v, "from", "Copy SOUL.md from another profile", .Hug, 6.0, .Some(l.p.hover.on(l.p.bg)), .Profiles(.Menu { pop: zlo.pop.Pop { from: v.scope_id().child("from").child("hit"), ..pop_of(s, .Soul) } }), l.press_card()) { mut v =>
                 v.row("face", ui.Box { w: .Hug, h: .Fixed { pt: std.num.max<f32>(24.0, l.line_h(l.xs()) + 6.0) }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                     zlo.kit.icon(mut v, "g", zlo.kit.glyphs.COPY, 12.0, l.p.muted)
                     zlo.kit.line(mut v, l, "t", "Copy from…", l.xs())

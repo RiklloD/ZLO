@@ -84,6 +84,9 @@ pub fn Look.travel(l: Look, s: ui.Style, from: f32) -> ui.Style {
     ui.Style { fade_enter: true, fade_exit: true, enter_always: true, enter_dy: from, exit_dy: from, transition: .Curve(t.enter), exit: .Curve(t.exit), ..s }
 }
 
+/// `s` as a row that arrives at a list's end: it rises `from` points while it fades in.
+pub fn Look.rise(l: Look, s: ui.Style, from: f32) -> ui.Style { ui.Style { fade_enter: true, enter_always: true, enter_dy: from, transition: l.sliding(), ..s } }
+
 /// `s` as content that takes a placeholder's room, or gives it back: a quiet fade in place.
 pub fn Look.fade(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, transition: l.sliding(), exit: .Curve(moving(l.tune.slide * 0.6, 0.0).enter), ..s } }
 

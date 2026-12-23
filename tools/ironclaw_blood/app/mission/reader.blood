@@ -209,7 +209,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Reading, w: f32, tall: f32
         match r.page {
             .Change { diff, cut } => if r.subject is .Change(c) { zlo.mission.changes.view(s, mut v, c, diff, cut, w, on) }
             .Read { doc, more } => {
-                v.scroll("mc-read-scroll", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
+                v.scroll("mc-read-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
                     if doc.blocks.is_empty() { note(s, mut v, "empty", "Nothing is written in it.", room) }
                     else { zlo.kit.document(mut v, s.l, "page", doc, setting(s, room, on), { move say => .Mission(.Reader(.Doc(move say))) }) }
                     if more { note(s, mut v, "more", "It goes on. Open it in its app to read the rest.", room) }

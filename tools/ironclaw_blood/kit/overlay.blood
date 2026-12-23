@@ -193,7 +193,7 @@ pub fn menu_items<M>(mut v: ui.View<M>, l: Look, items: [Item], lit: Option<u64>
     let on = under ?? p.overlay
     let marks = false
     for i in items { if i.checked { marks = true } }
-    v.scroll("lines", ui.Box { w: .Fill, h: .Hug, max_h: if room > 0.0 { room } else { 100000.0 }, pad: ui.Insets.all(pad) }) { mut v =>
+    v.scroll("lines", ui.Box { style: soft(mut v, 16.0), w: .Fill, h: .Hug, max_h: if room > 0.0 { room } else { 100000.0 }, pad: ui.Insets.all(pad) }) { mut v =>
         for ix in 0..items.len() {
             let i = items[ix]
             match i.kind {

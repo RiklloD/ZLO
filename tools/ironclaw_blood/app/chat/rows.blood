@@ -205,7 +205,7 @@ pub fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, mine: bo
 
 priv fn glyph(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, tip: str, sign: str, on: ui.Color, move msg: zlo.Msg) {
     let p = s.l.p
-    v.stack(key, ui.Box.fixed(24.0, 22.0)) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(24.0, 22.0) }) { mut v =>
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
         v.button_box("hit", name, .Fill, .Fill, clear, move msg)
         zlo.kit.tip(mut v, tip)

@@ -54,3 +54,20 @@ test "what the clipboard offers decides" {
     assert zlo.compose.files.garbled("\u{FFFD}PNG")
     assert !zlo.compose.files.garbled("two\n\twords, größer")
 }
+
+test "files let go together are staged together, in their order, on the conversation they fell on" {
+    let s = zlo.compose.steer_tests.state(false)
+    s.fixture = false
+    s.jobs.clear()
+    for path in ["/tmp/one.png", "/tmp/two.txt"] { zlo.compose.on(mut s, .Files(.Dropped { thread: ID, path: path.clone() })) }
+    // Nothing is read until the last of them is told.
+    assert s.jobs.is_empty()
+    zlo.compose.on(mut s, .Files(.DroppedAll))
+    assert s.jobs.len() == 1
+    let .Compose(.Files(.Stage { thread, paths, .. })) = s.jobs[0].job else { assert false; return }
+    assert thread == ID && paths == ["/tmp/one.png", "/tmp/two.txt"]
+    // What another conversation is given is its own.
+    zlo.compose.on(mut s, .Files(.Dropped { thread: ID, path: "/tmp/three.txt" }))
+    zlo.compose.on(mut s, .Files(.Dropped { thread: "t2", path: "/tmp/four.txt" }))
+    assert s.compose.dropped_on == "t2" && s.compose.dropped == ["/tmp/four.txt"]
+}

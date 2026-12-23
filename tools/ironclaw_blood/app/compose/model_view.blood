@@ -96,7 +96,7 @@ priv fn rail(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker)
     let tabs = p.tabs(s.prefs.provider_order)
     let at = tabs.find_index({ t => t == p.rail }) ?? 1
     let y = v.spring("rail-at", at.to_f32() * RAIL_STEP, ui.motion.GLIDE)
-    v.scroll("rail", ui.Box { w: .Fixed { pt: RAIL_ITEM + 2.0 * RAIL_PAD }, h: .Fill, pad: ui.Insets.all(RAIL_PAD) }) { mut v =>
+    v.scroll("rail", ui.Box { style: zlo.kit.soft(mut v, 16.0), w: .Fixed { pt: RAIL_ITEM + 2.0 * RAIL_PAD }, h: .Fill, pad: ui.Insets.all(RAIL_PAD) }) { mut v =>
         v.stack("tabs", ui.Box { w: .Fill, h: .Fixed { pt: tabs.len().to_f32() * RAIL_STEP } }) { mut v =>
             v.col("plate", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y } }) { mut v =>
                 v.rect("p", ui.Box { style: v.style(ui.Style { bg: .Some(c.active.on(c.card)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }), w: .Fixed { pt: RAIL_ITEM }, h: .Fixed { pt: RAIL_ITEM } })
@@ -131,7 +131,7 @@ priv fn tab(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, 
 priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker) {
     let l = s.l
     let c = l.p
-    v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+    v.scroll("list", ui.Box { style: zlo.kit.soft(mut v, 16.0), w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
         let n: u64 = 0
         for g in p.groups(s.prefs.provider_order, s.prefs.recent_models) {
             if g.rows.is_empty() { continue }

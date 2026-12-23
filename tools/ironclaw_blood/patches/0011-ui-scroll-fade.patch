@@ -1,0 +1,608 @@
+ui: the ends of a scroll view fade on Linux
+
+Style.scroll_fade on a Scroll or a List lets its content fade out over that many points at the top and the
+foot, as strongly as more is hidden there: fully from 15 points on, not at all at an end that is reached.
+Nothing is painted over the ends, so it reads on any ground: a picture, a gradient, frosted glass.
+
+After a row is encoded, motion/ends.blood gives what it drew a clip that carries the fade too. Both share
+the four lanes of ClipRect.radii: the first is below zero then, -(1 + the corners in whole points, six bits
+each), then the view's top and foot, then the width and how strong either end is, a byte each. The shader's
+clip_coverage, which every pipeline already asks, multiplies its answer by the fade, and ui_clips.h keeps
+it where the text host cuts a run's clip. The pass that scales what is drawn (0005) and this one are now
+one step, `retouch`. A view that fades out as a whole keeps the fade its ghosts had.
+
+Cost: nothing without one; with one, a slot in the clip table for each different clip in the view, and a
+few operations a pixel inside it. No pass, no copy.
+
+macOS and Windows: slab.blood notes no fade there, so the ends stay hard as they were. For the same as
+here clip_coverage in mac/shaders.metal.inc takes the dozen lines clip_coverage got in shaders.wgsl.inc,
+metal_mac.m's own copy of the clip cut keeps the lanes as ui_clips.h does, and the check on Linux in
+slab.blood goes.
+
+diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
+new file mode 100644
+index 0000000..9319160
+--- /dev/null
++++ b/pkg/ui/ends_tests.blood
+@@ -0,0 +1,94 @@
++/// What the ends of a scroll view that fades there do to what is in it (`Style.scroll_fade`).
++namespace ui.ends_tests
++
++@derive(Copy)
++struct App { fade: f32 = 20.0 }
++
++priv const RED: ui.Color = ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
++
++/// Ten red rows of 30 in a black view of 100.
++priv fn draw(s: App, mut v: ui.View<u8>) {
++    let view = v.style(ui.Style { scroll_fade: s.fade, bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) })
++    let row = v.style(ui.Style { bg: .Some(RED) })
++    v.scroll("rows", ui.Box { style: view, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 100.0 } }) { mut v =>
++        for i in 0u64..10u64 { v.col_at("row", i, ui.Box { style: row, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v => v.text("t", "HHHH", v.style(ui.Style {})) } }
++    }
++}
++
++priv fn on(mut s: App, move m: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { let _ = (s, m); cmds }
++
++/// The frame with the view scrolled `by` points.
++priv fn encoded(s: App, by: f32) -> ui.engine.FrameBuffers {
++    let w = ui.Scene.open<u8>(64, 200.0, 100.0)
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
++    let app = s
++    if by > 0.0 {
++        w.input_with(mut app, .Wheel { x: 50.0, y: 20.0, dy: by }, draw, on)
++        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
++    }
++    let fb = ui.engine.FrameBuffers.new()
++    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
++    fb
++}
++
++/// The fade of quad `i`'s clip: how strong it is at the top and the foot, in 255ths; none is `(0, 0)`.
++priv fn ends(fb: ui.engine.FrameBuffers, i: u64) -> (u32, u32) {
++    let q = fb.quads[i]
++    if (q.flags & ui.engine.QUAD_CLIP_INDEX) == 0u32 { return (0u32, 0u32) }
++    let r = std.simd.f32x4.to_array(fb.clips[(q.flags >> 16u32).to_u64()].radii)
++    if !(r[0u64] < 0.0) { return (0u32, 0u32) }
++    assert r[1u64] == 0.0 && r[2u64] == 100.0 && (r[3u64].to_u32() & 255u32) == 20u32
++    ((r[3u64].to_u32() >> 8u32) & 255u32, (r[3u64].to_u32() >> 16u32) & 255u32)
++}
++
++test "an end fades only as far as something is hidden past it" {
++    if std.os.target() is .Linux {
++        let top = encoded(App {}, 0.0)
++        // The view's own ground stays whole.
++        assert ends(top, 0u64) == (0u32, 0u32)
++        assert ends(top, 1u64) == (0u32, 255u32)
++        assert ends(encoded(App {}, 6.0), 1u64) == (102u32, 255u32)
++        assert ends(encoded(App {}, 100.0), 1u64) == (255u32, 255u32)
++        assert ends(encoded(App {}, 197.0), 1u64) == (255u32, 51u32)
++        assert ends(encoded(App {}, 900.0), 1u64) == (255u32, 0u32)
++        assert ends(encoded(App { fade: 0.0 }, 100.0), 1u64) == (0u32, 0u32)
++        // Text goes with its row.
++        let r = encoded(App {}, 100.0).runs[0u64]
++        assert (r.align & ui.engine.RUN_CLIP_INDEX) != 0u8
++    }
++}
++
++test "corners and fade share the lanes of a clip" {
++    let e = ui.engine.FadedEnds { id: ui.NO_KEY, first: 0u32, end: 1u32, y0: 12.5, y1: 300.25, width: 28.0, top: 1.0, foot: 0.4 }
++    let r = ui.engine.faded_radii(e, [6.0, 0.0, 14.0, 90.0])
++    let corners = (-r[0u64]).to_u32() - 1u32
++    assert (corners & 63u32) == 6u32 && ((corners >> 6u32) & 63u32) == 0u32 && ((corners >> 12u32) & 63u32) == 14u32 && ((corners >> 18u32) & 63u32) == 63u32
++    assert r[1u64] == 12.5 && r[2u64] == 300.25
++    let soft = r[3u64].to_u32()
++    assert (soft & 255u32) == 28u32 && ((soft >> 8u32) & 255u32) == 255u32 && ((soft >> 16u32) & 255u32) == 102u32
++}
++
++priv fn red(b: buf<u8>, y: u64) -> u8 { b[(y * 200u64 + 150u64) * 4u64 + 2u64] }
++
++test "on Linux the rows thin out towards the ends" {
++    if std.os.target() is .Linux {
++        provide { ui.WindowHost } {
++            let w = ui.Window.open(200.0, 100.0, "Ends", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
++            defer w.close()
++            if !w.is_open() { return }
++            let from = encoded(App {}, 100.0)
++            w.core.fb.clear()
++            for q in from.quads { w.core.fb.quads.push(q) }
++            for r in from.runs { w.core.fb.runs.push(r) }
++            for c in from.clips { w.core.fb.clips.push(c) }
++            let _ = w.flush_offscreen("HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH", ui.engine.FrameKind.Paint, false)
++            let b: buf<u8> = std.buf.filled<u8>(200 * 100 * 4, 0u8)
++            let got = { let dst: [u8] = std.buf.slice_mut<u8>(mut b, 0u64, 80000u64); w.read_pixels(mut dst) }
++            assert got == 80000u64
++            assert red(b, 50u64) == 255u8 && red(b, 24u64) == 255u8 && red(b, 75u64) == 255u8
++            assert red(b, 0u64) < 40u8 && red(b, 99u64) < 40u8
++            for y in 0u64..20u64 { assert red(b, y) <= red(b, y + 1u64) && red(b, 99u64 - y) <= red(b, 98u64 - y) }
++        }
++    }
++}
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 55337cd..584dfb7 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -323,7 +323,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+         }
+     }
+     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
+-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
++    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound + (if shown.ends.len() > 0u64 { shown.id.len() } else { 0u64 }), ui.engine.MAX_CLIPS))
+     fb.clip_index.ensure()
+ }
+ 
+@@ -837,7 +837,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+         bands.tri_cur += 1u64
+         let was = drawn(fb)
+         push_banded_tri(t, node, shown, mut bands, mut fb)
+-        if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++        if retouched(shown) { retouch(shown, node, was, mut fb) }
+     }
+     while bands.ov_tri_cur < shown.tris.len() {
+         let node = tri_node_at(shown, bands.ov_tri_cur)
+@@ -846,7 +846,7 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+         bands.ov_tri_cur += 1u64
+         let was = drawn(fb)
+         push_banded_tri(t, node, shown, mut bands, mut fb)
+-        if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++        if retouched(shown) { retouch(shown, node, was, mut fb) }
+     }
+ }
+ 
+@@ -875,7 +875,7 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
+                 let was = drawn(fb)
+                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+-                if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++                if retouched(shown) { retouch(shown, node, was, mut fb) }
+             }
+         }
+     }
+@@ -890,7 +890,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+         bands.stroke_cur += 1u64
+         let was = drawn(fb)
+         push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
+-        if shown.scales.len() > 0u64 { rescale(shown, rec.node.to_u64(), was, mut fb) }
++        if retouched(shown) { retouch(shown, rec.node.to_u64(), was, mut fb) }
+     }
+     while bands.ov_stroke_cur < shown.lives.len() {
+         let rec = shown.lives[bands.ov_stroke_cur]
+@@ -898,7 +898,7 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+         bands.ov_stroke_cur += 1u64
+         let was = drawn(fb)
+         push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
+-        if shown.scales.len() > 0u64 { rescale(shown, rec.node.to_u64(), was, mut fb) }
++        if retouched(shown) { retouch(shown, rec.node.to_u64(), was, mut fb) }
+     }
+ }
+ 
+@@ -1125,7 +1125,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+             let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
+-            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++            if retouched(shown) { retouch(shown, node, was, mut fb) }
+         }
+     }
+     let gi_from = shown.ghost_icons_from.to_u64()
+@@ -1149,7 +1149,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+             let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
+-            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++            if retouched(shown) { retouch(shown, node, was, mut fb) }
+         }
+     } else {
+         while bands.ghost_icon_cur < shown.fade_icons.len() {
+@@ -1167,7 +1167,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+             let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
+-            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
++            if retouched(shown) { retouch(shown, node, was, mut fb) }
+         }
+     }
+ }
+@@ -1274,7 +1274,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+         let was = drawn(fb)
+         if has_surface {
+             let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
+-            if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb); was = drawn(fb) }
++            if retouched(shown) { retouch(shown, i, was, mut fb); was = drawn(fb) }
+         }
+         if is_run {
+             let f = if live { decl.font[i] } else { ghost_ft.font }
+@@ -1381,7 +1381,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 }
+             }
+             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb))
+-            if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb) }
++            if retouched(shown) { retouch(shown, i, was, mut fb) }
+         }
+     }
+ }
+@@ -1511,7 +1511,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+         if ti < decl.paint_texts.len() && decl.paint_texts[ti].node.to_u64() == target {
+             ti = emit_paint_texts_at(decl, shown, theme, target, ti, mut bands, mut fb)
+         }
+-        if shown.scales.len() > 0u64 { rescale(shown, target, was, mut fb) }
++        if retouched(shown) { retouch(shown, target, was, mut fb) }
+     }
+     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb)
+     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb)
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index e30af00..1538120 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -99,7 +99,7 @@ fn clipped(c: vec4<f32>, pt: vec2<f32>) -> bool {
+ // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
+ // Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
+ // and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
+-fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
++fn clip_shape(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
+     let c = cr.rect;
+     if (all(c == vec4<f32>(0.0))) { return 1.0; }
+     let x0 = c.x;
+@@ -125,6 +125,19 @@ fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
+     return clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
+ }
+ 
++// The coverage of a clip, thinned towards the ends of a scroll view that fades there. Such a clip
++// packs both into its radii (pkg/ui/motion/ends.blood, faded_radii).
++fn clip_coverage(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
++    if (!(cr.radii.x < 0.0)) { return clip_shape(cr, pt, aa); }
++    let corners = u32(-cr.radii.x) - 1u;
++    let soft = u32(cr.radii.w);
++    let radii = vec4<f32>((vec4<u32>(corners) >> vec4<u32>(0u, 6u, 12u, 18u)) & vec4<u32>(63u));
++    let gone = vec2<f32>(f32((soft >> 8u) & 255u), f32((soft >> 16u) & 255u)) / 255.0;
++    let into = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), vec2<f32>(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(f32(soft & 255u), 1.0));
++    let left = vec2<f32>(1.0) - gone * (vec2<f32>(1.0) - into);
++    return clip_shape(ClipRect(cr.rect, radii), pt, aa) * left.x * left.y;
++}
++
+ // Abramowitz & Stegun 7.1.26 polynomial erf (max error < 1.5e-7) for Wallace analytical box shadows.
+ fn poly_erf(x: f32) -> f32 {
+     let s = sign(x);
+diff --git a/pkg/ui/motion/ends.blood b/pkg/ui/motion/ends.blood
+new file mode 100644
+index 0000000..92238d3
+--- /dev/null
++++ b/pkg/ui/motion/ends.blood
+@@ -0,0 +1,163 @@
++/// A scroll view whose content fades out at the ends where more of it is hidden (`Style.scroll_fade`).
++///
++/// Nothing is painted over the ends, so it reads on any ground, a frosted one too. The encoder gives
++/// what the rows draw a clip that also carries the fade, and the host's `clip_coverage` thins it:
++/// one more slot in the clip table for each clip in the view, and no pass and no copy.
++namespace ui.engine
++
++/// Rows inside `first..end` of `Shown` fade towards `y0` and `y1`, the view's own top and foot, over
++/// `width` points: wholly when `top` and `foot` are 1, not at all when they are 0.
++@derive(Copy)
++pub struct FadedEnds { id: ui.Id, first: u32, end: u32, y0: f32, y1: f32, width: f32, top: f32, foot: f32 }
++
++/// How much has to be hidden at an end for the whole of its fade, in points.
++const FADE_IN: f32 = 15.0
++/// `clip_coverage` keeps the width in a byte.
++const WIDEST: f32 = 255.0
++
++/// How strongly an end fades with `hidden` points of the content past it.
++@budget(max_heap_allocs: 0)
++fn end_strength(hidden: f32) -> f32 { if std.f32.is_finite(hidden) { ui.clamp01(hidden / FADE_IN) } else { 0.0 } }
++
++/// Lists the views whose ends fade in this frame.
++@budget(max_heap_allocs: 0)
++fn pose_ends(decl: ui.engine.Decl, mut shown: ui.engine.Shown) {
++    if !decl.has_ends { return }
++    for i in 0u64..decl.len() {
++        let st = decl.style[i].to_u64()
++        let width = std.num.min<f32>(decl.styles[st].scroll_fade, WIDEST)
++        if !(width >= 1.0) { continue }
++        let at = shown.presented[i]
++        let end = decl.end[i].to_u64()
++        // Its padding scrolls with the content, so there is nothing hidden until that is gone too.
++        let pad = decl.pad_of(i)
++        let top: f32 = 1.0e9
++        let foot: f32 = -1.0e9
++        loop (c: u64 = i + 1u64) {
++            if c >= end { break }
++            let r = shown.presented[c]
++            top = std.num.min<f32>(top, r.y)
++            foot = std.num.max<f32>(foot, r.y + r.h)
++            continue(decl.end[c].to_u64())
++        }
++        if foot < top { continue }
++        let row = FadedEnds { id: decl.id[i], first: i.to_u32(), end: decl.end[i], y0: at.y, y1: at.y + at.h, width, top: end_strength(at.y + pad.top - top), foot: end_strength(foot - (at.y + at.h - pad.bottom)) }
++        if row.top > 0.0 || row.foot > 0.0 { shown.ends.push(row) }
++    }
++}
++
++/// The ghosts of a view that is gone keep the fade it had.
++@budget(max_heap_allocs: 0)
++fn carry_ends(decl: ui.engine.Decl, prev: ui.engine.Shown, t: ui.engine.Tracks, mut shown: ui.engine.Shown) {
++    let live = shown.exiting_from.to_u64()
++    if prev.ends.len() == 0u64 || shown.id.len() == live { return }
++    for old in prev.ends {
++        if t.now.find(decl.id, old.id) is .Some(_) { continue }
++        if ghost_rows(prev, shown, old.first, old.end) is .Some(at) {
++            let (first, end) = at
++            shown.ends.push(FadedEnds { first, end, ..old })
++        }
++    }
++}
++
++/// What fades row `node`: the innermost view it is in, for a clip carries one fade.
++@inline
++@budget(max_heap_allocs: 0)
++priv fn ends_of(shown: ui.engine.Shown, node: u64) -> Option<FadedEnds> {
++    let i = shown.ends.len()
++    while i > 0u64 {
++        i -= 1u64
++        let e = shown.ends[i]
++        // Its own ground stays, and what a row opens above the window is not in the view.
++        if node > e.first.to_u64() && node < e.end.to_u64() {
++            return if shown.style[node].overlay == shown.style[e.first.to_u64()].overlay { .Some(e) } else { .None }
++        }
++    }
++    .None
++}
++
++/// The corners and the fade of a clip in the four lanes that hold its radii: below zero the first is
++/// `-(1 + radii)`, six bits each in whole points, then the view's top and foot, then the width and
++/// how strong either end is, a byte each.
++@budget(max_heap_allocs: 0)
++fn faded_radii(e: FadedEnds, r: [f32; 4]) -> [f32; 4] {
++    let corners: u32 = 0
++    for i in 0u64..4u64 { corners = corners | ((std.num.min<f32>(ui.nonneg_f32(r[i]), 63.0) + 0.5).to_u32() << (i.to_u32() * 6u32)) }
++    let soft = (e.width + 0.5).to_u32() | ((e.top * 255.0 + 0.5).to_u32() << 8u32) | ((e.foot * 255.0 + 0.5).to_u32() << 16u32)
++    [-(1.0 + corners.to_f32()), e.y0, e.y1, soft.to_f32()]
++}
++
++/// The slot of the clip `c` with the fade; `.None` when the table is full.
++@budget(max_heap_allocs: 0)
++priv fn faded_slot(mut fb: FrameBuffers, e: FadedEnds, rect: simd<f32, 4>, radii: [f32; 4]) -> Option<u32> {
++    let ix = fb.clip_index.intern(mut fb.clips, ui.engine.ClipRect { rect, radii: std.simd.f32x4.from_array(faded_radii(e, radii)) })
++    if ix.to_u64() < ui.engine.MAX_CLIPS { .Some(ix) } else { .None }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn fade_slot(mut fb: FrameBuffers, e: FadedEnds, ix: u32) -> Option<u32> {
++    if ix.to_u64() >= fb.clips.len() { return .None }
++    let c = fb.clips[ix.to_u64()]
++    let r = std.simd.f32x4.to_array(c.radii)
++    if r[0u64] < 0.0 { return .None }
++    faded_slot(mut fb, e, c.rect, r)
++}
++
++/// Fades what node `node` has drawn since `from`, where it is drawn now.
++@budget(max_heap_allocs: 0)
++priv fn fade_ends(shown: ui.engine.Shown, node: u64, from: Drawn, mut fb: FrameBuffers) {
++    let .Some(e) = ends_of(shown, node) else { return }
++    if scale_of(shown, node) is .Some(s) {
++        e.y0 = e.y0 * s.k + s.oy
++        e.y1 = e.y1 * s.k + s.oy
++    }
++    let square: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
++    for i in from.quads..fb.quads.len() {
++        let q = fb.quads[i]
++        let ix = if (q.flags & ui.engine.QUAD_CLIP_INDEX) != 0u32 { fade_slot(mut fb, e, q.flags >> 16u32) } else { faded_slot(mut fb, e, q.clip, square) }
++        if ix is .Some(at) { fb.quads[i] = q.with_clip_ix(at) }
++    }
++    for i in from.images..fb.images.len() {
++        let im = fb.images[i]
++        let ix = if (im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 { fade_slot(mut fb, e, im.flags >> 16u32) } else { faded_slot(mut fb, e, im.clip, square) }
++        if ix is .Some(at) { fb.images[i] = im.with_clip_ix(at) }
++    }
++    for i in from.runs..fb.runs.len() {
++        let r = fb.runs[i]
++        let c = std.simd.f32x4.to_array(r.clip)
++        let named = (r.align & ui.engine.RUN_CLIP_INDEX) != 0u8
++        let ix = if named { fade_slot(mut fb, e, c[0u64].to_bits()) } else { faded_slot(mut fb, e, r.clip, square) }
++        if ix is .Some(at) {
++            let clip = std.simd.f32x4.from_array([std.f32.from_bits(at), if named { c[1u64] } else { 0.0 }, 0.0, 0.0])
++            fb.runs[i] = ui.engine.TextRun { align: r.align | ui.engine.RUN_CLIP_INDEX, clip, ..r }
++        }
++    }
++    for i in from.icons..fb.icons.len() {
++        let ic = fb.icons[i]
++        let c = std.simd.f32x4.to_array(ic.clip)
++        let ix = if (ic.kind & ui.engine.ICON_CLIP_INDEX) != 0u8 { fade_slot(mut fb, e, c[0u64].to_bits()) } else { faded_slot(mut fb, e, ic.clip, square) }
++        if ix is .Some(at) { fb.icons[i] = ui.engine.IconRun { kind: ic.kind | ui.engine.ICON_CLIP_INDEX, clip: std.simd.f32x4.from_array([std.f32.from_bits(at), 0.0, 0.0, 0.0]), ..ic } }
++    }
++    for i in from.strokes..fb.strokes.len() {
++        let st = fb.strokes[i]
++        let m = std.simd.u32x4.to_array(st.meta)
++        if fade_slot(mut fb, e, m[0u64]) is .Some(at) { m[0u64] = at; fb.strokes[i] = ui.engine.StrokeInst { meta: std.simd.u32x4.from_array(m), ..st } }
++    }
++    for i in from.tris..fb.tris.len() {
++        let tr = fb.tris[i]
++        let m = std.simd.u32x4.to_array(tr.meta)
++        if fade_slot(mut fb, e, m[0u64]) is .Some(at) { m[0u64] = at; fb.tris[i] = ui.engine.TriInst { meta: std.simd.u32x4.from_array(m), ..tr } }
++    }
++}
++
++/// Whether what is drawn is moved or faded after it is written.
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn retouched(shown: ui.engine.Shown) -> bool { shown.scales.len() > 0u64 || shown.ends.len() > 0u64 }
++
++/// Scales, then fades, what node `node` has drawn since `from`.
++@budget(max_heap_allocs: 0)
++fn retouch(shown: ui.engine.Shown, node: u64, from: Drawn, mut fb: FrameBuffers) {
++    if shown.scales.len() > 0u64 { rescale(shown, node, from, mut fb) }
++    if shown.ends.len() > 0u64 { fade_ends(shown, node, from, mut fb) }
++}
+diff --git a/pkg/ui/motion/scale.blood b/pkg/ui/motion/scale.blood
+index 4493494..7c30c3c 100644
+--- a/pkg/ui/motion/scale.blood
++++ b/pkg/ui/motion/scale.blood
+@@ -135,6 +135,21 @@ fn Leaving.pose(l: Leaving, t: ui.engine.Tracks, t_ns: u64) -> LeavePose {
+ /// The last of its way out, where one with `exit_solid` goes at last.
+ const SOLID_TO: f32 = 0.01
+ 
++/// Where the ghosts of rows `first..last` of `prev` are among the rows just kept.
++@budget(max_heap_allocs: 0)
++fn ghost_rows(prev: ui.engine.Shown, shown: ui.engine.Shown, first: u32, last: u32) -> Option<(u32, u32)> {
++    let live = shown.exiting_from.to_u64()
++    let from = shown.id.len()
++    let end = live
++    for j in first.to_u64()..last.to_u64() {
++        if j >= prev.id.len() { break }
++        for k in live..shown.id.len() {
++            if shown.id[k] == prev.id[j] { from = std.num.min<u64>(from, k); end = std.num.max<u64>(end, k + 1u64); break }
++        }
++    }
++    if from < end { .Some((from.to_u32(), end.to_u32())) } else { .None }
++}
++
+ /// Finds the ghosts of what is leaving among the rows just kept, and scales them.
+ @budget(max_heap_allocs: 0)
+ fn carry_leaves(decl: ui.engine.Decl, prev: ui.engine.Shown, t: ui.engine.Tracks, t_ns: u64, mut shown: ui.engine.Shown) {
+@@ -143,20 +158,13 @@ fn carry_leaves(decl: ui.engine.Decl, prev: ui.engine.Shown, t: ui.engine.Tracks
+     let was_live = prev.exiting_from.to_u64()
+     for old in prev.leaves {
+         if t.now.find(decl.id, old.id) is .Some(_) { continue }
+-        let first = shown.id.len()
+-        let end = live
+-        for j in old.first.to_u64()..old.end.to_u64() {
+-            if j >= prev.id.len() { break }
+-            for k in live..shown.id.len() {
+-                if shown.id[k] == prev.id[j] { first = std.num.min<u64>(first, k); end = std.num.max<u64>(end, k + 1u64); break }
+-            }
+-        }
+-        if first >= end { continue }
+-        let l = Leaving { first: first.to_u32(), end: end.to_u32(), ..old }
++        let .Some(rows) = ghost_rows(prev, shown, old.first, old.end) else { continue }
++        let (first, end) = rows
++        let l = Leaving { first, end, ..old }
+         if old.first.to_u64() < was_live { l.from = t.at(old.id, .Alpha, t_ns).x }
+         let p = l.pose(t, t_ns)
+         // All of it fades on the one curve, so what it had is what it has over how much is left.
+-        if l.solid && p.here > SOLID_TO { for k in first..end { shown.alpha[k] = ui.clamp01(shown.alpha[k] / p.here) } }
++        if l.solid && p.here > SOLID_TO { for k in l.first.to_u64()..l.end.to_u64() { shown.alpha[k] = ui.clamp01(shown.alpha[k] / p.here) } }
+         shown.leaves.push(l)
+         push_scale(mut shown, l.first, l.end, l.at, l.clip, p.k, l.sx, l.sy, p.dx, p.dy, p.open)
+     }
+diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+index 3218b1d..9d180d7 100644
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -501,6 +501,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     for s in decl.shares { shown.tags.push(s) }
+     ui.engine.hand_off(decl, motion, t_ns, mut shown)
+     ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
++    ui.engine.pose_ends(decl, mut shown)
+     ui.engine.keep_ghosts(decl, prev, mut motion, animate, t_ns, mut shown)
+     motion.morph.pending = false
+     paint_live(decl, t_ns, mut shown)
+diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
+index a606514..6e13ce1 100644
+--- a/pkg/ui/slab/motion.blood
++++ b/pkg/ui/slab/motion.blood
+@@ -1161,6 +1161,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+         }
+     }
+     carry_leaves(decl, prev, t, t_ns, mut shown)
++    carry_ends(decl, prev, t, mut shown)
+     prune_dead_tracks(decl, shown, live_now, mut t)
+ }
+ 
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 9f4949a..4b59461 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -452,6 +452,9 @@ pub struct Style {
+     /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
+     /// has an `enter_scale` or `enter_wipe`.
+     exit: ui.Transition = ui.Transition.Inherit
++    /// On a `Kind.Scroll` or `Kind.List`, how many points of it its content fades out over at the top
++    /// and the foot, as far as more is hidden there. On hosts without it the ends stay hard.
++    scroll_fade: f32 = 0.0
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     focus_for: ui.Id = ui.NO_KEY
+     /// This box is the caret of the control with that id, one that takes text through `on_input`: while it
+@@ -818,6 +821,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
+     if s.scales() { d.has_scale = true }
++    if s.scroll_fade > 0.0 && std.os.target() is .Linux { d.has_ends = true }
+     if !s.caret_for.is_none() { d.has_caret = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+@@ -956,6 +960,8 @@ pub struct Decl {
+     has_overlay: bool = false
+     /// The same latch for `press_scale` and `enter_scale`.
+     has_scale: bool = false
++    /// The same latch for `scroll_fade`.
++    has_ends: bool = false
+     /// Whether a style says where an `on_input` control writes (`Style.caret_for`).
+     has_caret: bool = false
+     /// Nodes whose fixed axes participate in placement springs, in declaration order.
+@@ -1132,6 +1138,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.has_routes = false
+     d.has_overlay = false
+     d.has_scale = false
++    d.has_ends = false
+     d.has_caret = false
+     d.sprung.clear()
+     d.owner_gen.clear()
+@@ -1263,6 +1270,8 @@ pub struct Shown {
+     scales: Vec<ui.engine.ScaledRows> = []
+     /// What will shrink away when it goes, and what is doing so.
+     leaves: Vec<ui.engine.Leaving> = []
++    /// The scroll views whose ends fade, in tree order.
++    ends: Vec<ui.engine.FadedEnds> = []
+     /// Deduplicated projection-time window-space active clip rectangles indexed by both
+     /// `StrokeInst.meta[0]` and `TriInst.meta[0]`. Post-projection mutations to `shown.presented`
+     /// or `shown.clip` do not automatically shift interned `shown.clips` slots, revive primitives
+@@ -1342,6 +1351,7 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
+         tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
+         scales: Vec.with_capacity<ui.engine.ScaledRows>(sub_cap(cap, 16u64, cap))
+         leaves: Vec.with_capacity<ui.engine.Leaving>(sub_cap(cap, 16u64, cap))
++        ends: Vec.with_capacity<ui.engine.FadedEnds>(sub_cap(cap, 16u64, cap))
+         clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
+         clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
+         live: Vec.new<ui.engine.StrokeInst>()
+@@ -1371,6 +1381,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+     s.tags.clear()
+     s.scales.clear()
+     s.leaves.clear()
++    s.ends.clear()
+     s.clips.clear()
+     s.clip_slot_radii.clear()
+     s.live.clear()
+diff --git a/pkg/ui/ui_clips.h b/pkg/ui/ui_clips.h
+index 5e728e7..2c8d459 100644
+--- a/pkg/ui/ui_clips.h
++++ b/pkg/ui/ui_clips.h
+@@ -360,7 +360,7 @@ static inline float ui_clip_corner_eff(float r, float dx, float dy) {
+ // computed against the clamped intersection and are intentionally NOT shrunk to its (w, h) so
+ // clip_coverage and rect_holds evaluate the exact parent corner arc (e.g. a 16 pt text line inside
+ // a 24 pt rounded card) and never expand past the parent arc.
+-static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y, float w, float h) {
++static inline ClipRect ui_clip_intersect_plain(ClipRect parent, float x, float y, float w, float h) {
+     ClipRect out;
+     out.rect = (blood_f32x4){ -1.0f, -1.0f, 0.0f, 0.0f };
+     out.radii = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
+@@ -412,6 +412,20 @@ static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y,
+     return out;
+ }
+ 
++// A clip inside a scroll view whose ends fade keeps its corners packed in radii[0], below zero, and
++// the fade in the others (pkg/ui/motion/ends.blood): the corners follow the cut, the fade stays.
++static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y, float w, float h) {
++    if (!(parent.radii[0] < 0.0f && parent.radii[0] >= -16777216.0f)) return ui_clip_intersect_plain(parent, x, y, w, h);
++    blood_f32x4 fade = parent.radii;
++    uint32_t packed = (uint32_t)(-fade[0]) - 1u;
++    parent.radii = (blood_f32x4){ (float)(packed & 63u), (float)((packed >> 6u) & 63u), (float)((packed >> 12u) & 63u), (float)((packed >> 18u) & 63u) };
++    ClipRect out = ui_clip_intersect_plain(parent, x, y, w, h);
++    packed = 0u;
++    for (uint32_t i = 0u; i < 4u; i++) packed |= (uint32_t)(fminf(out.radii[i], 63.0f) + 0.5f) << (6u * i);
++    out.radii = (blood_f32x4){ -(1.0f + (float)packed), fade[1], fade[2], fade[3] };
++    return out;
++}
++
+ // Whether strokes[0..sn] upload as they are: base strokes before overlay strokes, no overlay
+ // stroke cut off past cap, and every clip index in 0..fb_cn. When so, *base_n is the base count.
+ static inline bool strokes_direct(

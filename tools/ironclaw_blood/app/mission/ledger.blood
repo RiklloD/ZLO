@@ -387,20 +387,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Ledger, w: f32, tall: f32)
             v.stack("mc-ledger-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("mc-ledger-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     zlo.kit.named(mut v, LIST)
-                    zlo.kit.feed(mut v, "rows", x.feed) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
+                    zlo.kit.soft_feed(mut v, "rows", x.feed, FADE) { mut v, i => if i < x.lines.len() { line(s, mut v, x, x.lines[i], w, on) } }
                 }
                 v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
-                // The rows fade where the list goes on.
-                if x.feed.thumb().0 > 0.0 {
-                    v.rect("over", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-                    v.decorative()
-                }
-                if x.feed.below() > 1.0 {
-                    v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
-                    }
-                    v.decorative()
-                }
             }
         }
     }

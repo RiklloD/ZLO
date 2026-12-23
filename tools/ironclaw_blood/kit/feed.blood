@@ -14,6 +14,9 @@ pub struct Feed {
     priv list: ui.VList
     priv known: Map<str, f32> = Map.new()
     priv view: f32 = 600.0
+    /// The rows that came after its last one since the person last scrolled: they may play an entrance,
+    /// which one that only scrolled into view must not.
+    pub came: Vec<str> = []
     /// False for a list read from its top: at its end it stays put as more is added below.
     pub follows: bool = true
 }
@@ -33,6 +36,7 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
         for i in 0..keys.len() { if keys[i] != f.keys[i] { same = false; break } }
         if same { return }
     }
+    f.note_new(keys)
     // The row at the top of the window, to put back where it was.
     let held: Option<(str, i64)> = if !f.stick && f.list.anchor.row < f.keys.len() { .Some((f.keys[f.list.anchor.row].clone(), f.list.anchor.within)) } else { .None }
     let heights: Vec<i64> = []
@@ -50,6 +54,24 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
     f.list = move l
     f.settled = false
     if f.stick { f.to_end() }
+}
+
+/// Notes which of `keys` stand after all that were there; of a list that was empty none is new.
+priv fn Feed.note_new(mut f: Feed, keys: [str]) {
+    if f.keys.is_empty() { f.came = []; return }
+    let was: Map<str, bool> = Map.new()
+    for k in f.keys { was.insert(k.clone(), true) }
+    let i = keys.len()
+    while i > 0 && !was.contains(keys[i - 1]) { i -= 1 }
+    if i == 0 { f.came = []; return }
+    for k in keys[i..] { f.came.push(k.clone()) }
+}
+
+/// Whether row `i` came just now, at the end.
+pub fn Feed.fresh(f: Feed, i: u64) -> bool {
+    if f.came.is_empty() || i >= f.keys.len() { return false }
+    for k in f.came { if k == f.keys[i] { return true } }
+    false
 }
 
 /// Sets a row's height before it was ever drawn, for lists that know some of their heights.
@@ -71,6 +93,7 @@ pub fn Feed.is_at_end(f: Feed) -> bool {
 pub fn Feed.scroll(mut f: Feed, dy: f32) {
     let _ = f.list.scroll_by(dy)
     f.stick = f.follows && f.is_at_end()
+    f.came = []
 }
 
 /// Points all rows take together, as far as they were measured.
@@ -153,11 +176,23 @@ pub fn Feed.measure<M>(mut f: Feed, scene: ui.Scene<M>, id: ui.Id) -> bool {
 
 pub fn Feed.shown(f: Feed) -> ui.ListAt { f.list.shown() }
 
+/// The style of a scrolling part whose words leave softly at an end with more behind it, over `pt` points.
+pub fn soft<M>(mut v: ui.View<M>, pt: f32) -> ui.StyleId { v.style(ui.Style { scroll_fade: pt }) }
+
 /// Draws the rows near the window. `row` draws row `i` as one node, whatever it holds.
 @inline
 pub fn feed<M>(mut v: ui.View<M>, key: str, f: Feed, row: |mut ui.View<M>, u64| -> ()) {
     let at = f.shown()
     v.list(key, ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+        for i in at.first..at.end { v.col_at("r", i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i) } }
+    }
+}
+
+/// The same, its rows fading over `ends` points where the list goes on.
+@inline
+pub fn soft_feed<M>(mut v: ui.View<M>, key: str, f: Feed, ends: f32, row: |mut ui.View<M>, u64| -> ()) {
+    let at = f.shown()
+    v.list(key, ui.Box { style: soft(mut v, ends), w: .Fill, h: .Fill }, at) { mut v =>
         for i in at.first..at.end { v.col_at("r", i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i) } }
     }
 }

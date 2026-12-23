@@ -102,6 +102,16 @@ test "one pull is one level however long it is" {
     }
 }
 
+test "two fingers opening go in as a pull does, and closing go back out" {
+    let s = calm()
+    for _ in 0u64..20 { on(mut s, .Pinch { by: 1.06 }); let _ = frames(mut s, 1) }
+    land(mut s)
+    assert focus(s) != ""
+    for _ in 0u64..20 { on(mut s, .Pinch { by: 0.94 }); let _ = frames(mut s, 1) }
+    land(mut s)
+    assert focus(s) == ""
+}
+
 test "a pull too small to mean it goes back and closes nothing" {
     let s = calm()
     let before = at_planet(s, "zlo")

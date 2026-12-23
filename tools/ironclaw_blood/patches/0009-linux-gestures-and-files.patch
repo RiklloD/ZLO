@@ -1937,6 +1937,56 @@ index 0000000..b2ff3f0
 +    }
 +}
 +#endif
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 7776954..3016a01 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -179,7 +179,7 @@ priv fn run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails {
+ 
+ /// The compile flags of the Linux host's libraries, or none when pkg-config cannot name them all.
+ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
+-    let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fontconfig", "wayland-client", "xkbcommon", "xcb"])?
++    let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fontconfig", "wayland-client", "wayland-cursor", "xkbcommon", "xcb"])?
+     if out.status is std.sys.Exit.Code { code: 0 } {
+         let flags = std.text.split_whitespace(out.stdout)
+         let xr = run(["pkg-config", what.clone(), "xcb-randr"])?
+@@ -196,7 +196,7 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
+ priv fn linux_c() -> Vec<str> {
+     [
+         "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c", "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/smoke_linux.c",
+-        "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
++        "pkg/ui/linux/protocols_linux.c",
+     ]
+ }
+ 
+@@ -697,7 +697,7 @@ int main(void) {
+         let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I."]
+         for f in cflags { argv.push(f.clone()) }
+         for a in [
+-            cpath, "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
++            cpath, "pkg/ui/linux/protocols_linux.c",
+             "-ffunction-sections", "-Wl,--gc-sections",
+         ] { argv.push(a.clone()) }
+         for f in libs { argv.push(f.clone()) }
+@@ -1278,8 +1278,7 @@ int main(void) {
+         for f in cflags { argv.push(f.clone()) }
+         for file in [
+             "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c",
+-            "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/third_party/xdg-shell-protocol.c",
+-            "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
++            "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/protocols_linux.c",
+         ] { argv.push(file.clone()) }
+         argv.push(cpath)
+         for a in ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib", "-lwgpu_native"] { argv.push(a.clone()) }
+@@ -2101,7 +2100,7 @@ int main(void) {
+         let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
+         for f in cflags { argv.push(f.clone()) }
+         for a in [
+-            cpath, "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
++            cpath, "pkg/ui/linux/protocols_linux.c",
+             "-ffunction-sections", "-Wl,--gc-sections",
+         ] { argv.push(a.clone()) }
+         for f in libs { argv.push(f.clone()) }
 diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
 new file mode 100644
 index 0000000..e20ddd0

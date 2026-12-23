@@ -33,13 +33,13 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
         // because of it.
         let silent = zlo.link.silent_sentence(s)
         if silent is .Some(line) {
-            v.row("silent", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.row("silent", ui.Box { style: v.style(s.l.wipe(ui.Style {})), w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 zlo.kit.status_dot(mut v, "dot", s.l.p.muted, false)
                 zlo.kit.para(mut v, s.l, "t", line, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.muted) })
             }
         }
         let wrong = if b.error.is_empty() && talk is .Some(n) { shown_error(s.chat.talks[n], silent.is_some()) } else { b.error.clone() }
-        if !wrong.is_empty() { zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
+        if !wrong.is_empty() { v.col("wrong", ui.Box { style: v.style(s.l.wipe(ui.Style {})), w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) } }
         zlo.compose.goals.editor(s, mut v, b)
         zlo.compose.panel.queued(s, mut v, b, read)
         if talk is .Some(n) && zlo.chat.delegates.has_strip(s.chat.talks[n].work) { zlo.kit.gap_h(mut v, "strip-gap", 8.0); zlo.chat.delegates.strip(s, mut v, n, read) }
@@ -109,7 +109,7 @@ priv fn thumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
     let p = s.l.p
     v.row("thumbs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
         for f in shown {
-            v.stack("t-${f.key}", ui.Box.fixed(TILE, TILE)) { mut v =>
+            v.stack("t-${f.key}", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(TILE, TILE) }) { mut v =>
                 let st = v.style(ui.Style { bg: .Some(p.hover.on(p.card)), border_w: 1.0, border: .Some(p.border_strong.on(p.card)), radius: 10.0, clip_children: true })
                 v.col("tile", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
                     if zlo.images.get(s, zlo.compose.files.thumb_key(f.key)) is .Some(got) { picture(mut v, got.0, got.1, got.2) }

@@ -572,15 +572,9 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32, tall: f32) {
     v.stack("mc-talk", ui.Box { w: .Fixed { pt: width + 2.0 * hang }, h: .Fixed { pt: h } }) { mut v =>
         v.col("mc-talk-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             zlo.kit.named(mut v, LIST)
-            zlo.kit.feed(mut v, "rows", s.mission.talk.feed) { mut v, i => if i < all.len() { line(s, mut v, all, i, width, hang) } }
+            zlo.kit.soft_feed(mut v, "rows", s.mission.talk.feed, TOP_FADE) { mut v, i => if i < all.len() { line(s, mut v, all, i, width, hang) } }
         }
         v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
-        // The words fade out at the top, where there are more above them.
-        if s.mission.talk.feed.thumb().0 > 0.0 {
-            let bg = s.l.p.bg
-            v.rect("fade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bg.with_alpha(0.96), to: bg.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: TOP_FADE } })
-            v.decorative()
-        }
     }
 }
 
@@ -589,7 +583,7 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
     let reading = zlo.mission.optics.reading(p)
     // The first words start under the fade.
     let above: f32 = if ix == 0 { TOP_FADE * 0.6 } else if all[ix] is .Said { .. } { 34.0 } else { 10.0 }
-    v.col("in", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Fill, h: .Hug, pad: ui.Insets { left: hang, top: above, right: hang } }) { mut v =>
+    v.col("in", ui.Box { style: if s.mission.talk.feed.fresh(ix) { v.style(s.l.rise(ui.Style {}, 8.0)) } else { ui.StyleId.none() }, w: .Fill, h: .Hug, pad: ui.Insets { left: hang, top: above, right: hang } }) { mut v =>
         match all[ix] {
             .Said { words, by, .. } => { let _ = zlo.kit.told(mut v, s.l, "said", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width) }
             .Told { key, .. } => if s.mission.talk.docs.get_view(key) is .Some(d) {

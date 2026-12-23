@@ -217,7 +217,7 @@ priv fn capsule(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, room: f32, f: F
     let over = if bare { p.wash(p.surface, 0.10, 0.08) } else { p.wash(rest, 0.05, 0.04) }
     let words = fit(s, mut v, f.words, TEXT, room - 43.0)
     let id = v.scope_id().child(key).child("hit")
-    v.stack(key, ui.Box { w: .Fixed { pt: if bare { H } else { words + 43.0 } }, h: .Fixed { pt: H } }) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: if bare { H } else { words + 43.0 } }, h: .Fixed { pt: H } }) { mut v =>
         v.button_box("hit", f.tip, .Fill, .Fill, v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), pressed_bg: .Some(over), radius: H * 0.5, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id }), move msg)
         follow(s, mut v, false)
         if !f.rests { zlo.kit.tip(mut v, f.tip) }

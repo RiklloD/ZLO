@@ -1,0 +1,45 @@
+/// The figures ZLO moves by, which are the Rune app's (`design/tune.rs`, `design/motion.rs`), and which rows
+/// of a list may play an entrance.
+namespace zlo.kit
+
+priv fn look() -> Look { Look { p: Palette.from_seed(theme_for("", false)) } }
+
+priv fn seconds(t: ui.Transition) -> f32 { if t is .Curve(s) { s.duration } else { 0.0 } }
+
+test "a press shrinks a control by three hundredths and a row by half of that" {
+    let l = look()
+    assert l.press() == 0.97 && l.press_card() == 0.985
+}
+
+test "surfaces come on their own spring and leave faster" {
+    let l = look()
+    let menu = l.pop(ui.Style { radius: 9.0 }, -6.0)
+    assert menu.enter_scale == 0.97 && menu.enter_dy == -6.0 && menu.radius == 9.0 && menu.enter_always
+    assert (seconds(menu.transition) - 0.22).abs() < 0.0001 && (seconds(menu.exit) - 0.132).abs() < 0.0001
+    let line = l.wipe(ui.Style {})
+    assert line.enter_wipe && line.fade_enter && line.fade_exit
+    assert (seconds(line.transition) - 0.24).abs() < 0.0001 && (seconds(line.exit) - 0.168).abs() < 0.0001
+    let sheet = l.travel(ui.Style {}, 24.0)
+    assert sheet.enter_dy == 24.0 && sheet.exit_dy == 24.0 && seconds(sheet.exit) < seconds(sheet.transition)
+    // A row keeps its place in the list by gliding, and is wiped open like a line.
+    let row = l.listed(ui.Style {})
+    assert row.animate && row.enter_wipe && (seconds(row.transition) - 0.26).abs() < 0.0001
+}
+
+test "only rows that came after the last one arrive" {
+    let f = Feed.new()
+    f.sync(["a", "b"])
+    // A list read for the first time is simply there.
+    assert !f.fresh(0) && !f.fresh(1)
+    f.sync(["a", "b", "c", "d"])
+    assert !f.fresh(1) && f.fresh(2) && f.fresh(3)
+    // Older rows put before them were there all along.
+    f.sync(["y", "z", "a", "b", "c", "d"])
+    assert !f.fresh(0) && !f.fresh(1) && !f.fresh(3) && f.fresh(4)
+    // Nor does what is scrolled back to play it again.
+    f.scroll(-40.0)
+    assert !f.fresh(4) && !f.fresh(5)
+    // Another list altogether is new as a whole, and plays nothing.
+    f.sync(["q", "r"])
+    assert !f.fresh(0) && !f.fresh(1)
+}

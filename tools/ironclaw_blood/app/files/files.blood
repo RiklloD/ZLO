@@ -241,7 +241,7 @@ fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
             let face = ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }
             if i + 1 == all.len() { v.row("here", face) { mut v => zlo.kit.line(mut v, l, "t", all[i].0, l.xs().semibold().tint(l.p.text)) } }
             else {
-                zlo.pages.cover.draw(mut v, "go", all[i].0, .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(l.p.bg)), .Files(.Go { mount: f.mount, path: all[i].1.clone() })) { mut v =>
+                zlo.pages.cover.draw(mut v, "go", all[i].0, .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(l.p.bg)), .Files(.Go { mount: f.mount, path: all[i].1.clone() }), l.press_card()) { mut v =>
                     v.row("f", face) { mut v => zlo.kit.line(mut v, l, "t", all[i].0, l.xs()) }
                 }
             }
@@ -272,7 +272,7 @@ fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                         let e = f.entries[i]
                         let name = display_name(s, f.mount, e.path, e.name)
                         let mine = at is .Some(on) && on == i
-                        zlo.pages.cover.draw(mut v, "entry-${e.path}", name, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, .Files(.Pick { ix: i })) { mut v =>
+                        zlo.pages.cover.draw(mut v, "entry-${e.path}", name, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, .Files(.Pick { ix: i }), l.press_card()) { mut v =>
                             v.row("f", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                                 zlo.kit.icon(mut v, "g", if is_dir(e) { zlo.kit.glyphs.FOLDER } else { zlo.kit.glyphs.FILE }, 16.0, l.p.muted)
                                 zlo.kit.line_fill(mut v, l, "t", name, l.sm())

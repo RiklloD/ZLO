@@ -472,7 +472,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(more, 0.0) }) { mut v => zlo.chat.transcript(s, mut v, x.thread, w - 2.0 * more, on, if x.full { .Full } else { .Work }) }
         } else {
             let room = tall - head_h - foot_h
-            v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
+            v.scroll("mc-sheet-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
                 brief(s, mut v, x, f, col, on)
             }
         }

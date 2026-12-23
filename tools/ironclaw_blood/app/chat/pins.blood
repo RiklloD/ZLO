@@ -11,11 +11,11 @@ priv const BAR: f32 = 300.0
 
 fn small(ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 12.0, ink, line: 16.0 } }
 
-/// A pill to press, `inside` over it.
+/// A pill to press, `inside` over it, drawn `held` as large while it is held. It pops in from `from`.
 @inline
-priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, w: f32, move msg: zlo.Msg, inside: |mut ui.View<zlo.Msg>| -> ()) {
+priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, w: f32, held: f32, from: f32, move msg: zlo.Msg, inside: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
-    v.stack("pill", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PIN } }) { mut v =>
+    v.stack("pill", ui.Box { style: v.style(s.l.pop(ui.Style { press_scale: held }, from)), w: .Fixed { pt: w }, h: .Fixed { pt: PIN } }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(p.overlay), hover_bg: .Some(p.hover.on(p.overlay)), pressed_bg: .Some(p.active.on(p.overlay)), border_w: 1.0, border: .Some(p.border_strong.on(p.overlay))
             radius: PIN * 0.5, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.2, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
@@ -36,7 +36,7 @@ pub fn jump(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
     let words = zlo.chat.work.summary(c.work)
     let w = 10.0 + 13.0 + 10.0 + if words.is_empty() { 0.0 } else { 6.0 + std.f32.ceil(v.measure_text(words, l.font(small(p.muted)))) }
     v.col("jump", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-        pill(s, mut v, "Jump to latest", w + 2.0, .Chat(.At { no: c.no, say: .Read(.ToEnd) })) { mut v =>
+        pill(s, mut v, "Jump to latest", w + 2.0, 0.96, 8.0, .Chat(.At { no: c.no, say: .Read(.ToEnd) })) { mut v =>
             v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                 zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CHEVRON_DOWN, 13.0, p.muted)
                 if !words.is_empty() { zlo.kit.line(mut v, l, "t", words, small(p.muted)) }
@@ -89,7 +89,7 @@ pub fn prompt(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64) {
     if words.is_empty() { return }
     let w = std.num.min<f32>(12.0 + 12.0 + 8.0 + std.f32.ceil(v.measure_text(words, l.font(small(p.muted)))) + 14.0, PIN_MOST)
     v.col("pin", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 48.0, top: 8.0, right: 48.0 } }) { mut v =>
-        pill(s, mut v, "Your message: $words", w, .Chat(.At { no: c.no, say: .Read(.Goto { key: c.items[k].key().to_owned() }) })) { mut v =>
+        pill(s, mut v, "Your message: $words", w, s.l.press(), -6.0, .Chat(.At { no: c.no, say: .Read(.Goto { key: c.items[k].key().to_owned() }) })) { mut v =>
             v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 12.0, p.faint)
                 zlo.kit.line_fill(mut v, l, "t", words, small(p.muted))

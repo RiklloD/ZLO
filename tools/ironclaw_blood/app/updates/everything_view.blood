@@ -57,7 +57,7 @@ priv fn chip_width(s: zlo.State, mut v: ui.View<zlo.Msg>, a: Act) -> f32 {
 priv fn chip(s: zlo.State, mut v: ui.View<zlo.Msg>, a: Act, on: ui.Color) {
     let l = s.l
     let w = chip_width(s, mut v, a)
-    v.stack("act-${act_label(a)}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: CHIP } }) { mut v =>
+    v.stack("act-${act_label(a)}", ui.Box { style: zlo.kit.sinks(mut v, l), w: .Fixed { pt: w }, h: .Fixed { pt: CHIP } }) { mut v =>
         let wash = l.p.wash(on, 0.10, 0.08)
         v.button_box("hit", act_label(a), .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: CHIP * 0.5, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .General(.Updates(.All(.Do { act: a }))))
         zlo.kit.tip(mut v, act_label(a))

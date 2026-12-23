@@ -62,7 +62,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                     zlo.kit.line_fill(mut v, s.l, "t", "More in $name", zlo.mission.optics.word(p).tint(p.muted))
                     zlo.mission.pane.sign_button(s, mut v, "mc-drawer-close", zlo.kit.glyphs.CLOSE, "Close  Esc", on, .Mission(.CloseDrawer))
                 }
-                v.scroll("mc-drawer-scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+                v.scroll("mc-drawer-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 10.0 } }) { mut v =>
                     for i in ids { line(s, mut v, i, width - 16.0, on) }
                 }
             }

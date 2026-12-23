@@ -294,7 +294,7 @@ fn nearby(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, id: str) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let fleet = zlo.mission.desk.fleet.all(s)
     let crews = zlo.mission.desk.crew.all(s)
-    zlo.mission.desk.parts.scroll(s, mut v, "mc-computers-scroll", APART) { mut v =>
+    zlo.mission.desk.parts.scroll(mut v, "mc-computers-scroll", APART) { mut v =>
         if fleet.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", "No computer yet. Add one and how it is doing shows up here.") }
         // The one in use first; the rest keep their order.
         for first in [true, false] {

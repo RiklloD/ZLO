@@ -177,7 +177,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     head(s, mut v, "Notifications") { mut v =>
         if s.link.unread > 0 { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-bell-all", label: "Mark all read", send: msg(.AllRead) }, zlo.mission.desk.parts.ground(s)) }
     }
-    zlo.mission.desk.parts.scroll(s, mut v, "mc-bell-scroll", 3.0) { mut v =>
+    zlo.mission.desk.parts.scroll(mut v, "mc-bell-scroll", 3.0) { mut v =>
         if !b.error.is_empty() { zlo.mission.desk.parts.note(s, mut v, "why", zlo.mission.phrase.plain(b.error)) }
         else if all.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", if b.loaded { "Nothing has happened yet that you should know of." } else { "Reading what happened" }) }
         zlo.mission.desk.parts.rows(mut v) { mut v => for e in all { line(s, mut v, e) } }
