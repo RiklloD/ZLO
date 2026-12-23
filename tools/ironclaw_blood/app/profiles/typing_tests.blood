@@ -27,11 +27,9 @@ test "a page that gets shorter is brought back into view" {
         let scroll = place([])
         zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 5000.0 }, .Tick { now_ns: 100_000_000 }])
         assert w.scroll_of(scroll) > 500.0
-        zlo.hand.act(mut s, mut w, [.Activate { id: place(["foot", "done", "hit"]) }, .Tick { now_ns: 200_000_000 }, .Tick { now_ns: 300_000_000 }])
+        zlo.hand.act(mut s, mut w, [.Activate { id: place(["foot", "done", "hit"]) }])
         assert !s.profiles.open
-        assert zlo.pages.fit.all(mut w)
         assert w.scroll_of(scroll) == 0.0
-        assert !zlo.pages.fit.all(mut w)
     }
 }
 
@@ -39,13 +37,15 @@ test "a page that gets shorter is brought back into view" {
 test "the page follows the caret in SOUL.md" {
     provide { std.sys.Random.Fixed } {
         let s = editing()
+        s.profiles.soul = zlo.kit.Editor.of("One rule.")
         let w = zlo.hand.window(mut s)
-        zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 700.0 }, .Tick { now_ns: 50_000_000 }, .Down { x: 860.0, y: 700.0 }, .Up { x: 860.0, y: 700.0 }])
-        zlo.hand.types(mut s, mut w, "One more rule.")
-        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 100_000_000 }])
-        assert s.profiles.soul.text.contains("One more rule.")
-        let .Some(r) = s.reveal else { assert false; return }
-        assert w.rect_of(r.within).is_some()
-        assert w.rect_of(r.id).is_some()
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 5000.0 }, .Down { x: 860.0, y: 660.0 }, .Up { x: 860.0, y: 660.0 }])
+        assert s.profiles.soul.focused
+        for i in 0..3 {
+            zlo.hand.act(mut s, mut w, [.Key { key: .Enter }])
+            let (page, caret) = (w.rect_of(place([])) ?? ui.Rect.zero(), w.rect_of(place(["soul", "text", "text", "at", "caret"])) ?? ui.Rect.zero())
+            assert caret.h > 0.0 && caret.y >= page.y && caret.y + caret.h <= page.y + page.h
+        }
+        assert w.scroll_of(place([])) > 300.0
     }
 }

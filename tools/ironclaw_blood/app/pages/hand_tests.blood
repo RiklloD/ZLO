@@ -10,8 +10,22 @@ pub fn window(mut s: zlo.State) -> ui.Scene<zlo.Msg> {
 
 /// Hands `steps` to the window, one frame each, as the loop does.
 pub fn act(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, steps: Vec<ui.Input>) {
+    for step in steps {
+        frame(mut s, mut w, step.clone())
+        // What moves by itself gets the frames it needs, 16 thousandths of a second apart.
+        for _ in 0..60 {
+            if !zlo.app.laid_out(mut s, mut w) { break }
+            s.now_ns += 16_000_000
+            w.invalidate()
+            frame(mut s, mut w, .Tick { now_ns: s.now_ns })
+        }
+    }
+}
+
+fn frame(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, step: ui.Input) {
+    if step is .Tick { now_ns } && now_ns > s.now_ns { s.now_ns = now_ns }
     let sh = ui.FakeShell {}
-    let _ = ui.Tape { steps: steps.clone() }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c =>
+    let _ = ui.Tape { steps: [step.clone()] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c =>
         zlo.on(mut s, move msg)
         if s.focus is .Some(id) { c.focus(id); s.focus = .None }
         c
