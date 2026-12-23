@@ -37,7 +37,7 @@ priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, step: zlo.welcome.Step, name
     let p = s.l.p
     let (is_here, done) = (i == here, i < here)
     let said = "$name, step ${i + 1}"
-    v.stack("onboarding-step-$i", ui.Box { w: .Fixed { pt: slot }, h: .Fixed { pt: HIGH } }) { mut v =>
+    v.stack("onboarding-step-$i", ui.Box { style: v.style(ui.Style { press_scale: if done && !busy { s.l.press() } else { 1.0 } }), w: .Fixed { pt: slot }, h: .Fixed { pt: HIGH } }) { mut v =>
         if done && !busy { zlo.welcome.parts.hit(s, mut v, said, 8.0, on, .Welcome(.Go { step })) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             let full = if s.l.reduced { if is_here { 1.0 } else { 0.0 } } else { v.spring("badge", if is_here { 1.0 } else { 0.0 }, s.l.slide()) }

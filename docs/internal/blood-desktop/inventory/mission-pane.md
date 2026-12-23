@@ -47,7 +47,7 @@ nothing in it is Linux only, and macOS was not tried.
 | PANE-32 | The introduction of a garden where nothing was asked yet | `mission/rest.rs` | - | rest.blood (`introduce`) | IMPLEMENTED | none | live | Linux; macOS untried |  |
 | PANE-33 | Read next (R) | `mission/rest.rs` | - | rest.blood (`read_next`) | TESTED | keys_tests | live | Linux; macOS untried |  |
 | PANE-34 | The conversation with Nova over the garden: her answers as pages, the person's words above them | `mission/talk.rs` | zlo.chat | talk.blood | PARITY_VERIFIED | nova_flow_tests | pictures talk, talk-light, nova, talk-first; live | Linux; macOS untried |  |
-| PANE-35 | Her answer streams in; it is followed until its question is at the top, then read from its beginning | `mission/talk.rs` | zlo.chat pace | talk.blood (`settle`) | IMPLEMENTED | none | live | Linux; macOS untried | New words do not fade in one by one |
+| PANE-35 | Her answer streams in; it is followed until its question is at the top, then read from its beginning | `mission/talk.rs` | zlo.chat pace | talk.blood (`settle`) | IMPLEMENTED | none | live | Linux; macOS untried | New words fade in ([feel.md](feel.md), FEEL-12) |
 | PANE-36 | A chart, a note or steps in her answer are drawn as the conversation draws them | `mission/talk.rs (`told`)` | zlo.chat (`answer`) | talk.blood (`Read.drawn`) | TESTED | nova_flow_tests | none | Linux; macOS untried | The conversation itself still draws those blocks as code (`zlo.chat.rich_block`) |
 | PANE-37 | Names in an answer lead into the garden, and the talk folds to the line that named it | `mission/talk.rs` | - | talk.blood (`names`, `linked`, `go`, `fold`) | PARITY_VERIFIED | nova_flow_tests | picture talk-fold; live | Linux; macOS untried |  |
 | PANE-38 | Words said before her thread is there wait, go once, and wait again when refused; Try again | `mission/talk.rs` | live | talk.blood (`say`, `deliver`, `unsaid`) | TESTED | nova_flow_tests | picture error | Linux; macOS untried |  |
@@ -73,10 +73,7 @@ nothing in it is Linux only, and macOS was not tried.
 
 ## Gaps
 
-- **Blur.** Neither the pane nor the viewer can blur what is behind it on Linux. The pane is opaque in
-  the colour Rune's glass comes to; the viewer's shade is darker.
-- **Motion.** No entrances one after another, no picture flying from its place into the viewer, no
-  fade of each new word in a streamed answer.
+- **Motion.** No picture flies from its place into the viewer. What moves otherwise: [feel.md](feel.md).
 - **Letter spacing.** The two large sizes use cuts of the face with closer letters
   (`assets/make_faces.py`); 15 point text is about 0.3 % wider than Rune's.
 - **`mission-file`**, Rune's scene that reads a map from a file named in the environment, is not here: it

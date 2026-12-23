@@ -7,14 +7,15 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 - Voice's engine for macOS (`speech/speech_mac.m`) is written and has never been compiled. What to try on a Mac is in
   [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
-- Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
-  panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
 
 ## Blood and its toolkit
 
 - **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
 - **Screen readers:** Blood's Linux host exposes little to them. macOS has more, untested so far.
 - **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
+- **What fades out loses its pictures and drawn lines at once;** its boxes and words fade as they should.
+- **Letters of scripts that join** (Arabic, the Indic ones) stand apart when they come from a fallback font, and
+  colour emoji are not drawn on Linux.
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
@@ -25,7 +26,6 @@ What is missing or different and known to be, for the whole app. A feature's own
   yet.
 - **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
   place and lets it glide.
-- **Behind an open picture** the window is darkened, not blurred.
 - **Formulas** Blood's `math.tex` does not know stay as they were written: `\underbrace`, `\dot`, an `array` with columns
   of its own, colours.
 - A chart or a diagram inside a block quote stays code.

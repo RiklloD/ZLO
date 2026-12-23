@@ -12,7 +12,7 @@ priv const LABEL_W: f32 = 136.0
 pub fn plate(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, strong: bool, pad_y: f32, gap: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = l.p
     let rim = if strong { p.border_strong.on(p.bg) } else { p.wash(p.bg, 0.151, 0.07) }
-    let st = v.style(ui.Style { bg: .Some(zlo.pages.card_fill(p, p.bg)), border_w: 1.0, border: .Some(rim), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+    let st = v.style(l.listed(ui.Style { bg: .Some(zlo.pages.card_fill(p, p.bg)), border_w: 1.0, border: .Some(rim), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle }))
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap, pad: ui.Insets.xy(1.0, pad_y) }) { mut v => body(mut v) }
 }
 
