@@ -188,7 +188,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         .Install => ("Not installed", (.Quiet, false), .Down, .Down)
     }
     zlo.computers.cards.plate(mut v, l, "map", false, 16.0, 0.0) { mut v =>
-        v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, min_h: 104.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             node(mut v, l, "hub", zlo.computers.roles.os_icon(zlo.computers.roles.own_os(), false), zlo.computers.here_label(s), hub_caption, tone_of(hub), !c.app_only && !zlo.computers.focus.remote(s), on)
             wire(mut v, l, "left", left, on)
             node(mut v, l, "tailscale", zlo.kit.glyphs.NETWORK, "Tailscale", caption, tone, false, on)

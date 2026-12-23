@@ -2,6 +2,8 @@
 /// thread that was not sent. They stay until answered or closed, over any page.
 namespace zlo.computers.notice
 
+pub fn any(s: zlo.State) -> bool { zlo.computers.offer.current(s) is .Some(_) || s.computers.moving.failed is .Some(_) }
+
 /// In the stack of toasts (`zlo.pop`), above them.
 pub fn cards(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.computers.offer.draw(s, mut v)

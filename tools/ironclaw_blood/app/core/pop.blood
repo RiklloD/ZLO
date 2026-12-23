@@ -223,7 +223,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
     if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
-    if !s.over.toasts.is_empty() { toasts(s, mut v) }
+    if !s.over.toasts.is_empty() || zlo.computers.notice.any(s) { toasts(s, mut v) }
 }
 
 priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {

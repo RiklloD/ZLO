@@ -107,7 +107,7 @@ fn switch_row(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, wo
     inset(mut v, key, 0.0) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Hug, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
+                zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 17.0, ..l.sm().medium() })
                 zlo.kit.para(mut v, l, "d", words, l.xs())
             }
             zlo.pages.toggle(mut v, l, "on", title, is_on, move msg, off, .Some(on(l)))
@@ -278,7 +278,7 @@ fn agents(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, legend: bo
     let fix: Option<zlo.computers.roles.AgentFix> = if both is .Some(d) { zlo.computers.roles.agent_fix(d.0, d.1) } else if summary is .Some(x) && x.can_link { .Some(.LinkBoth) } else { .None }
     let opens = zlo.computers.agents.access_here(s, id)
     rule(mut v, l, "r2")
-    section(mut v, l, "agents", "Agents", label, true) { mut v =>
+    section(mut v, l, "agents", "Agents", label, true) { mut v => v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                 if both is .Some(d) {
@@ -301,16 +301,27 @@ fn agents(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, legend: bo
             zlo.computers.links_view.tasks(s, mut v, id, on(l))
         }
         if legend && both is .Some(_) { levels(mut v, l) }
-    }
+    } }
 }
 
 fn direction(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, title: str, d: zlo.computers.roles.DirStatus) {
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         zlo.kit.line_fill(mut v, l, "t", title, l.xs().tint(l.p.text))
-        zlo.pages.tag(mut v, l, "pill", d.pill(), d.tone(), .Some(on(l)))
+        linked_tag(mut v, l, d.pill(), d.tone())
     }
     let why = d.reason()
     if !why.is_empty() { zlo.kit.para(mut v, l, "$key-why", why, l.xs().tint(l.p.danger)) }
+}
+
+/// A direction's tag; the check before a live link is drawn, as the text font has none.
+fn linked_tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, tone: zlo.pages.Tone) {
+    if !words.starts_with("✓ ") { zlo.pages.tag(mut v, l, "pill", words, tone, .Some(on(l))); return }
+    let ink = tone.ink(l.p)
+    let st = v.style(ui.Style { bg: .Some(zlo.kit.tint(on(l), ink, if tone is .Quiet { 0.12 } else { 0.15 })), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
+    v.row("pill", ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs()) + 4.0) }, gap: 3.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CHECK, 11.0, ink)
+        zlo.kit.line(mut v, l, "t", words["✓ ".len()..], l.xs().medium().tint(ink))
+    }
 }
 
 /// How often agents here hand work to it, and forgetting the link.
@@ -349,7 +360,7 @@ fn synced(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, label: str, line: zlo.
     v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         if line.notes.is_empty() { zlo.kit.para(mut v, l, "t", line.text, l.xs().tint(ink)) } else {
             let n = line.notes.len()
-            v.stack("notes", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+            v.stack("notes", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
                 v.button_box("hit", "Settings synced with $label, $n notes", .Fill, .Fill, v.style(zlo.computers.cards.bare_hit()), .Computers(.Pair(.ToggleNotes { key: id.clone() })))
                 v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
                     zlo.kit.line(mut v, l, "t", "Settings synced, with $n notes", l.xs().tint(ink))
