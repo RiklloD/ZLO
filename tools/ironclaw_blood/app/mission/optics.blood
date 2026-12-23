@@ -7,7 +7,8 @@ namespace zlo.mission.optics
 pub const PANEL_RADIUS: f32 = 18.0
 pub const CONTROL_RADIUS: f32 = 9.0
 
-fn set(ink: ui.Color, pt: f32, face: u8, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt, face, ink, line } }
+/// The garden's type keeps its size whatever the UI font size is.
+fn set(ink: ui.Color, pt: f32, face: u8, line: f32) -> zlo.kit.Type { zlo.kit.Type { pt, face, ink, line, scales: false } }
 
 /// The one name a pane is about.
 pub fn title(p: zlo.kit.Palette) -> zlo.kit.Type { set(p.text, 25.0, zlo.kit.SANS_SEMIBOLD, 30.0) }

@@ -1,87 +1,616 @@
-/// The conversation with Nova.
+/// Talking with Nova. The lower half of the page becomes a place to read: one column on the bare
+/// floor, the newest words at its foot, over the writing line that never moves (`listen`). The
+/// garden stays above it and shows what is said: a profile, project or task an answer names is a
+/// way there, and Nova turns to the one being read.
+///
+/// The words are Nova's own thread, hosted as the page's conversation like any other thread's:
+/// nothing is stored or sent here in a way of its own.
 namespace zlo.mission.talk
 
-pub struct Part {}
+/// What a name in an answer links to, as its address.
+priv const PLACE: str = "garden:"
+/// A name shorter than this is a word like any other.
+priv const NAME_MIN: u64 = 3
+/// How far the words fade out at the column's top.
+priv const TOP_FADE: f32 = 56.0
+/// The newest messages that are read for an answer given while another conversation is open.
+priv const LATEST: u64 = 12
 
-pub enum Msg { None }
-
-pub enum Job { None }
-
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    let _ = s.page
-    match move msg { .None => {} }
+/// The last remark the camera left the conversation for, kept as a caption.
+pub struct Fold {
+    /// The planet it is about: it shows while the camera is there. Over the whole garden, beside
+    /// the page it opened.
+    pub at: Option<str> = .None
+    /// Empty while Nova is still saying it: then its newest words.
+    pub words: str = ""
+    /// The answer goes on after them.
+    pub more: bool = false
 }
 
-/// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
+/// An answer, its names made ways there, and what it was read from.
+struct Read { len: u64, streaming: bool, print: u64, doc: zlo.kit.Doc }
+
+pub struct Part {
+    pub open: bool = false
+    /// Words on their way to Nova before its conversation shows them.
+    pub waiting: str = ""
+    /// The connection Nova's thread is being asked for on.
+    finding: Option<u64> = .None
+    /// Why the last words did not reach Nova; empty when they did.
+    pub failed: str = ""
+    pub fold: Option<Fold> = .None
+    /// The person closed the conversation before the answer came.
+    pub owed: bool = false
+    /// When the person last said something to Nova.
+    pub asked_at: Option<i64> = .None
+    /// The newest turn has filled the view: that stays with the question from there on.
+    held: bool = false
+    feed: zlo.kit.Feed = zlo.kit.Feed.new()
+    docs: Map<str, Read> = Map.new()
+    /// The last name each answer said, by its key.
+    names: Map<str, zlo.mission.model.NodeId> = Map.new()
+}
+
+pub enum Msg {
+    Open
+    Close
+    Stop
+    Scroll { dy: f32 }
+    /// "Try again" under words that got no answer.
+    Again { retry: Retry }
+    /// A name or a link in the answer `key`.
+    Doc { key: str, say: zlo.kit.DocSay }
+    /// Nova's newest messages, read while another conversation is open.
+    Overheard { page: Option<zlo.client.wire.TimelinePage> }
+}
+
+pub enum Job { Overhear { thread: str } }
+
+/// What "Try again" does.
+@derive(Eq)
+pub enum Retry {
+    /// They never left: hand them over again.
+    Send
+    /// The run stopped where it can go on.
+    Run { id: str }
+    /// The run is over: ask the same once more.
+    Ask { words: str }
+}
+
+priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Talk(move m)) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Open => open(mut s)
+        .Close => zlo.mission.bar.dismiss(mut s)
+        .Stop => stop(mut s)
+        .Scroll { dy } => s.mission.talk.feed.scroll(dy)
+        .Again { retry } => again(mut s, retry)
+        .Doc { key, say } => match move say {
+            .Link { href } => if node(href) is .Some(id) {
+                let words = line_naming(s, answer(s, key), id)
+                go(mut s, id, words)
+            } else { s.acts.push(.OpenUrl { url: href }) }
+            .Copy { text } => s.acts.push(.Copy { text })
+            // The garden lights what the pointer reads.
+            .Over { href } => s.mission.hover = node(href)
+        }
+        .Overheard { page } => if move page is .Some(p) { overheard(mut s, answer_in(p.messages)) }
+    }
+}
+
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Overhear { thread } = move job
+    let .Some(on) = c else { return }
+    let page: Option<zlo.client.wire.TimelinePage> = try { .Some(zlo.client.threads.timeline(on, thread, LATEST)?) } catch { zlo.client.Failure { .. } => .None }
+    let _ = zlo.crew.tell(msgs, wake, msg(.Overheard { page }))
 }
 
-/// The conversation is open.
-pub fn showing(s: zlo.State) -> bool {
-    let _ = s.page
-    false
+/// Nova's thread; empty until it is known.
+pub fn thread(s: zlo.State) -> str { (s.mission.store.map.nova_thread_id ?? "").clone() }
+
+/// Whether the page holds Nova's conversation.
+fn held(s: zlo.State) -> bool { zlo.mission.thread.held(s, thread(s)) }
+
+/// The conversation is what the page's lower half shows.
+pub fn showing(s: zlo.State) -> bool { s.mission.talk.open && s.mission.focus is .None && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s) }
+
+/// Whether there is anything to read back: words said, on their way, or still being fetched.
+pub fn has_words(s: zlo.State) -> bool {
+    if !s.mission.talk.waiting.is_empty() || !s.mission.talk.failed.is_empty() { return true }
+    let id = thread(s)
+    if zlo.mission.thread.rows(s, id) is .Some(rows) { !rows.is_empty() || !zlo.mission.thread.trouble(s, id).is_empty() } else { false }
 }
 
-/// Opens it, making Nova's thread first if need be.
+/// Opens it (the lantern, `/`, "Ask Nova"). The camera comes back out, for Nova speaks about the
+/// whole garden. A long answer is read from the question down, not from its end.
 pub fn open(mut s: zlo.State) {
-    let _ = s.page
+    zlo.mission.bar.put_answer_away(mut s)
+    zlo.mission.overview(mut s)
+    s.mission.talk.open = true
+    s.mission.talk.owed = false
+    s.mission.talk.held = false
+    s.mission.talk.feed.to_end()
+    s.mission.bar.picked = .None
+    zlo.mission.bar.focus(mut s, "")
+    let id = thread(s)
+    if id.is_empty() { find(mut s) } else { zlo.mission.thread.open(mut s, id) }
 }
 
-/// A press on the lantern.
-pub fn toggle(mut s: zlo.State) {
-    if showing(s) { let _ = close(mut s) } else { open(mut s) }
+/// Asks for Nova's thread, once at a time: asked for twice at once it could be made twice.
+priv fn find(mut s: zlo.State) {
+    let on = s.link.turn
+    if s.mission.talk.finding == .Some(on) { return }
+    s.mission.talk.finding = .Some(on)
+    zlo.mission.live.send(mut s, .NovaThread)
 }
 
-/// False when it was not open.
+/// A press on the lantern: there and back.
+pub fn toggle(mut s: zlo.State) { if showing(s) { zlo.mission.bar.dismiss(mut s) } else { open(mut s) } }
+
+/// Closes it. Nova goes on with whatever it was asked. False when it was not open.
 pub fn close(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
+    let was = showing(s)
+    if was && zlo.mission.nova.thinking(s) { s.mission.talk.owed = true }
+    s.mission.talk.open = false
+    was
 }
 
-/// Sends `words` to Nova and shows the conversation.
-pub fn say(mut s: zlo.State, words: str) {
-    zlo.mission.live.send(mut s, .NovaMessage(words.clone()))
-}
-
-/// Nova's thread is there.
+/// Nova's thread is known (or was just made): show it, and pass on any words that were waiting
+/// for it.
 pub fn arrived(mut s: zlo.State, thread_id: str) {
-    let _ = s.page
-    let _ = thread_id
+    s.mission.store.map.nova_thread_id = .Some(thread_id.clone())
+    s.mission.talk.finding = .None
+    if !showing(s) && s.mission.talk.waiting.is_empty() { return }
+    // A task the person opened meanwhile keeps the page's conversation, and the words go without one.
+    if !zlo.mission.sheet.shown(s) {
+        zlo.mission.thread.open(mut s, thread_id)
+        deliver(mut s)
+    } else if !s.mission.talk.waiting.is_empty() {
+        let words = std.mem.take(mut s.mission.talk.waiting)
+        zlo.mission.live.send(mut s, .NovaMessage(words))
+    }
 }
 
-/// Nova's thread could not be made: `why`, in plain words.
-pub fn unreachable(mut s: zlo.State, why: str) {
-    zlo.mission.notice(mut s, why)
-}
-
-/// `words` did not reach Nova: `why`, in plain words.
+/// `words` sent without the conversation did not reach Nova: they wait again, ahead of any said
+/// since.
 pub fn unsaid(mut s: zlo.State, words: str, why: str) {
-    let _ = words
-    zlo.mission.notice(mut s, why)
+    let since = s.mission.talk.waiting.clone()
+    s.mission.talk.waiting = if since.is_empty() { words.clone() } else { "$words\n\n$since" }
+    unreachable(mut s, why)
 }
 
-/// Nova answers what the person just said: where it leads them is part of the answer.
-pub fn answers(s: zlo.State) -> bool {
-    let _ = s.page
-    false
+/// Nova could not be reached. The words stay, with the way to send them.
+pub fn unreachable(mut s: zlo.State, why: str) {
+    s.mission.talk.finding = .None
+    if !s.mission.talk.waiting.is_empty() || showing(s) { s.mission.talk.failed = why.clone() } else { zlo.mission.notice(mut s, why) }
 }
 
-/// Nova led the person to `at` (a planet) while it answered: the conversation folds to one line.
+/// Says `words` to Nova.
+pub fn say(mut s: zlo.State, words: str) {
+    s.mission.talk.asked_at = .Some(s.wall_ms)
+    s.mission.talk.held = false
+    s.mission.talk.feed.to_end()
+    s.mission.talk.open = true
+    s.mission.talk.owed = false
+    s.mission.talk.failed = ""
+    // Words that did not get through go with the new ones.
+    let before = s.mission.talk.waiting.clone()
+    s.mission.talk.waiting = if before.is_empty() { words.clone() } else { "$before\n\n$words" }
+    pass_on(mut s)
+}
+
+/// Stops Nova in the middle of an answer.
+pub fn stop(mut s: zlo.State) {
+    let id = thread(s)
+    zlo.compose.stop(mut s, id)
+}
+
+priv fn pass_on(mut s: zlo.State) {
+    if s.mission.talk.waiting.is_empty() { return }
+    let id = thread(s)
+    if id.is_empty() { find(mut s) }
+    else if s.fixture { zlo.mission.live.send(mut s, .NovaMessage(s.mission.talk.waiting.clone())) }
+    else { zlo.mission.thread.open(mut s, id); deliver(mut s) }
+}
+
+/// Hands the waiting words to the hosted conversation: its own path steers a running turn,
+/// queues, or starts one.
+priv fn deliver(mut s: zlo.State) {
+    let words = std.mem.take(mut s.mission.talk.waiting)
+    if words.is_empty() { return }
+    let id = thread(s)
+    if s.fixture { s.mission.live.sent.push(.NovaMessage(words)); return }
+    // A send the engine refused left its words in the conversation's composer.
+    let left = if zlo.mission.thread.trouble(s, id).is_empty() { "" } else { zlo.compose.draft_of(s, id).trim() }
+    zlo.compose.send_text(mut s, id, if left.is_empty() { words } else { "$left\n\n$words" })
+}
+
+priv fn again(mut s: zlo.State, retry: Retry) {
+    if !s.mission.talk.failed.is_empty() {
+        s.mission.talk.failed = ""
+        if s.mission.talk.waiting.is_empty() { find(mut s) } else { pass_on(mut s) }
+        return
+    }
+    let id = thread(s)
+    if id.is_empty() { return }
+    match retry {
+        .Run { id: run } => zlo.mission.live.send(mut s, .Continue { thread_id: id, run_id: .Some(run.clone()) })
+        .Ask { words } => say(mut s, words)
+        .Send => { let words = zlo.compose.draft_of(s, id).trim(); if !words.is_empty() { zlo.compose.send_text(mut s, id, words) } }
+    }
+}
+
+// ── what it folds to ─────────────────────────────────────────────────────
+
+/// Flies to something Nova named. The conversation folds to the line that named it, and is one
+/// press away.
+pub fn go(mut s: zlo.State, id: zlo.mission.model.NodeId, words: str) {
+    let .Some(at) = zlo.mission.home(s, id) else { return }
+    let _ = close(mut s)
+    zlo.mission.bar.dismiss(mut s)
+    if id is .Profile(profile_id) { zlo.mission.focus_profile(mut s, profile_id) } else { zlo.mission.open_node(mut s, id) }
+    s.mission.talk.fold = if words.is_empty() { .None } else { .Some(Fold { at: .Some(at), words: words.clone() }) }
+}
+
+/// Whether what Nova shows now is part of an answer the person waits for.
+pub fn answers(s: zlo.State) -> bool { showing(s) || s.mission.talk.owed }
+
+/// Nova shows something itself, mid-answer: on the planet `at`, or a page over the whole garden.
+/// The conversation folds to what it is saying.
 pub fn led(mut s: zlo.State, at: Option<str>) {
-    let _ = s.page
-    let _ = at
+    zlo.mission.bar.dismiss(mut s)
+    s.mission.talk.owed = false
+    s.mission.talk.fold = .Some(Fold { at: at.clone() })
 }
 
-/// A hint of this computer's stream, before the map takes it.
+/// Something of Nova's changed. While a page she opened has another thread's conversation, hers
+/// is not followed: her answer is read once it is there.
 pub fn overhear(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) {
-    let _ = s.page
-    let _ = hint.revision
+    let id = thread(s)
+    if id.is_empty() || held(s) { return }
+    let waits = if fold(s) is .Some(f) { f.words.is_empty() } else { false }
+    let hers = hint.thread_ids.is_empty() || hint.thread_ids.any({ t => t == id })
+    if waits && hers && !(hint.kind.known() is .Some(.Activity)) { s.run("mission-overhear", .Mission(.Talk(.Overhear { thread: id }))) }
 }
 
-/// Back at the whole garden: what it folded to goes.
-pub fn unfold(mut s: zlo.State) {
-    let _ = s.page
+/// The answer to the last words said, if it is there.
+fn answer_in(messages: [zlo.client.wire.TimelineMessage]) -> str {
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let m = messages[i]
+        if m.kind is .Known(.User) { return "" }
+        if m.kind is .Known(.Assistant) && !m.commentary { return (m.content ?? "").trim() }
+    }
+    ""
+}
+
+fn overheard(mut s: zlo.State, said: str) {
+    if said.is_empty() { return }
+    let waits = if s.mission.talk.fold is .Some(f) { f.words.is_empty() } else { false }
+    if !waits { return }
+    let words = zlo.mission.words.brief(said)
+    let more = zlo.client.words.char_count(zlo.mission.words.gist(said)) > zlo.client.words.char_count(words)
+    let at: Option<str> = if s.mission.talk.fold is .Some(f) { f.at.clone() } else { .None }
+    s.mission.talk.fold = .Some(Fold { at, words, more })
+}
+
+/// The caption the conversation folded to, while what it points at is there.
+pub fn fold(s: zlo.State) -> Option<view Fold> from { s } {
+    let .Some(f) = s.mission.talk.fold else { return .None }
+    if s.mission.focus == f.at && (f.at is .Some(_) || zlo.mission.queue.folded(s)) { .Some(f) } else { .None }
+}
+
+/// What it folded to goes.
+pub fn unfold(mut s: zlo.State) { s.mission.talk.fold = .None }
+
+// ── names ────────────────────────────────────────────────────────────────
+
+/// A thing in the garden an answer could name.
+struct Name { name: str, id: zlo.mission.model.NodeId }
+
+/// Everything an answer could name, the longest name first so a project wins over a profile
+/// whose name starts it.
+fn names(map: zlo.client.mission.MissionMap) -> Vec<Name> {
+    let out: Vec<Name> = []
+    for f in map.profiles {
+        out.push(Name { name: f.display_name.clone(), id: .Profile(f.profile_id.clone()) })
+        for p in f.projects {
+            out.push(Name { name: p.title.clone(), id: .Project(p.project_id.clone()) })
+            for t in p.tasks { out.push(Name { name: t.title.clone(), id: .Task(t.thread_id.clone()) }) }
+        }
+    }
+    out.retain { x => zlo.client.words.char_count(x.name) >= NAME_MIN }
+    out.sort_by { a, b => b.name.len().cmp(a.name.len()) }
+    out
+}
+
+/// Where in the words something is named.
+struct Hit { from: u64, to: u64, id: zlo.mission.model.NodeId }
+
+/// Where `words` names something, as whole words, first to last.
+fn found(all: [Name], words: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for x in all {
+        let from: u64 = 0
+        while from + x.name.len() <= words.len() {
+            let at = from + (words[from..].find(x.name) catch { std.NotFound => break })
+            let end = at + x.name.len()
+            from = end
+            if at > 0 && is_letter(std.text.scalar_at(words, std.text.char_start_before(words, at))) { continue }
+            if end < words.len() && is_letter(std.text.scalar_at(words, end)) { continue }
+            if out.any({ h => h.from < end && at < h.to }) { continue }
+            out.push(Hit { from: at, to: end, id: x.id.clone() })
+        }
+    }
+    out.sort_by { a, b => a.from.cmp(b.from) }
+    out
+}
+
+/// A letter or a digit of any script.
+priv fn is_letter(c: u32) -> bool { if c < 0x80 { std.text.is_ascii_alnum(c.to_u8()) } else { c >= 0xC0 && c != 0xD7 && c != 0xF7 && !(c >= 0x2000 && c < 0x2C00) && !(c >= 0x3000 && c < 0x3040) } }
+
+fn address(id: zlo.mission.model.NodeId) -> str {
+    match id { .Profile(x) => "${PLACE}profile/$x", .Project(x) => "${PLACE}project/$x", .Task(x) => "${PLACE}task/$x", .More(x) => "${PLACE}more/$x" }
+}
+
+fn node(href: str) -> Option<zlo.mission.model.NodeId> {
+    for (kind, make) in [("profile/", 0u64), ("project/", 1u64), ("task/", 2u64)] {
+        let lead = "$PLACE$kind"
+        if !href.starts_with(lead) { continue }
+        let id = href[lead.len()..].clone()
+        return .Some(if make == 0 { .Profile(id) } else if make == 1 { .Project(id) } else { .Task(id) })
+    }
+    .None
+}
+
+/// `d` with every name in it made the way there.
+fn linked(move d: zlo.kit.Doc, all: [Name]) -> zlo.kit.Doc {
+    let zlo.kit.Doc { blocks, links } = move d
+    let out: Vec<zlo.kit.DocBlock> = []
+    for b in move blocks {
+        let zlo.kit.DocBlock { kind, .. } = b
+        let next: zlo.kit.Kind = match kind {
+            .Text { runs } => .Text { runs: linked_runs(runs, all, mut links) }
+            .Heading { level, runs } => .Heading { level, runs: linked_runs(runs, all, mut links) }
+            .Table { columns, rows } => .Table { columns: columns.clone(), rows: [[linked_runs(cell, all, mut links) for cell in row] for row in rows] }
+            other => other.clone()
+        }
+        let done = move b
+        done.kind = move next
+        out.push(move done)
+    }
+    zlo.kit.Doc { blocks: move out, links: move links }
+}
+
+priv fn linked_runs(runs: [zlo.kit.Inline], all: [Name], mut links: Vec<str>) -> Vec<zlo.kit.Inline> {
+    let out: Vec<zlo.kit.Inline> = []
+    for r in runs {
+        if r.code || r.link > 0 { out.push(r.clone()); continue }
+        let at: u64 = 0
+        for h in found(all, r.text) {
+            if h.from > at { out.push(piece(r, at, h.from, 0)) }
+            links.push(address(h.id))
+            out.push(piece(r, h.from, h.to, links.len().to_u32()))
+            at = h.to
+        }
+        if at == 0 { out.push(r.clone()) } else if at < r.text.len() { out.push(piece(r, at, r.text.len(), 0)) }
+    }
+    out
+}
+
+priv fn piece(r: zlo.kit.Inline, from: u64, to: u64, link: u32) -> zlo.kit.Inline {
+    zlo.kit.Inline { text: r.text[from..to].clone(), strong: r.strong, em: r.em, strike: r.strike, link }
+}
+
+/// The words of the answer `key`.
+priv fn answer(s: zlo.State, key: str) -> str {
+    if zlo.mission.thread.rows(s, thread(s)) is .Some(rows) { for i in 0..rows.len() { if rows[i] is .Assistant { key: k, text, .. } && k == key { return text.clone() } } }
+    ""
+}
+
+/// The line of `answer` that names `id`, as plain words.
+fn line_naming(s: zlo.State, answer: str, id: zlo.mission.model.NodeId) -> str {
+    let all = names(s.mission.store.map)
+    for line in answer.lines() { if found(all, line).any({ h => h.id == id }) { return zlo.mission.words.brief(line) } }
+    ""
+}
+
+/// The newest answer: its key and words.
+priv fn newest(s: zlo.State) -> Option<(str, str)> {
+    let .Some(rows) = zlo.mission.thread.rows(s, thread(s)) else { return .None }
+    let i = rows.len()
+    while i > 0 { i -= 1; if rows[i] is .Assistant { key, text, .. } { return .Some((key.clone(), text.clone())) } }
+    .None
+}
+
+/// The planet the newest answer is about: the last thing it named so far.
+pub fn reading(s: zlo.State) -> Option<str> {
+    let .Some((key, _)) = newest(s) else { return .None }
+    if s.mission.talk.names.get_view(key) is .Some(id) { zlo.mission.home(s, id) } else { .None }
+}
+
+/// The newest answer in one line, for the person who left before it came.
+pub fn last_answer(s: zlo.State) -> str { if newest(s) is .Some(x) { zlo.mission.words.brief(x.1) } else { "" } }
+
+/// Whether Nova's newest answer goes on after `words`.
+pub fn says_more(s: zlo.State, words: str) -> bool {
+    let .Some(x) = newest(s) else { return false }
+    !words.is_empty() && zlo.client.words.char_count(zlo.mission.words.gist(x.1)) > zlo.client.words.char_count(words)
+}
+
+// ── the column ───────────────────────────────────────────────────────────
+
+/// One stretch of the conversation.
+enum Line {
+    /// The person's words; those of an automation are said by its name, its prompt is in the thread.
+    Said { key: str, words: str, by: Option<str> }
+    /// Nova's, row `ix` of the conversation.
+    Told { key: str, ix: u64 }
+    /// A form, a card or a command's output: the conversation draws those.
+    Card { key: str, ix: u64 }
+    /// At work, nothing to read yet.
+    Busy(str)
+    /// Did not get through, or stopped. `retry`: how to go on; none once the conversation did.
+    /// `accounts`: no AI account could answer, and this is the way to them.
+    Failed { key: str, words: str, retry: Option<Retry>, accounts: bool }
+}
+
+fn Line.key(x: Line) -> str {
+    match x { .Said { key, .. } => key.clone(), .Failed { key, .. } => key.clone(), .Told { key, .. } => key.clone(), .Card { key, .. } => key.clone(), .Busy(_) => "busy" }
+}
+
+/// The whole conversation, first to last. What Nova did on the way (its steps, its reasoning)
+/// stays in the thread: here it only speaks.
+fn lines(s: zlo.State) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let id = thread(s)
+    let busy = false
+    let steps = false
+    if zlo.mission.thread.rows(s, id) is .Some(rows) {
+        for i in 0..rows.len() {
+            match rows[i] {
+                .User { key, text, attachments, scheduled, .. } => { steps = false; out.push(.Said { key: key.clone(), words: zlo.client.transcript.readable(text, attachments), by: scheduled.clone() }) }
+                .Assistant { key, text, .. } => if !text.trim().is_empty() { out.push(.Told { key: key.clone(), ix: i }) }
+                .RunNotice { run_id, text, failed, retryable, .. } => if failed {
+                    let asked: Option<Retry> = .None
+                    for line in out { if line is .Said { words, .. } { asked = .Some(.Ask { words: words.clone() }) } }
+                    let accounts = zlo.client.transcript.needs_account(text)
+                    // A run goes on with the account it had: with that one signed out, only asking anew finds another.
+                    out.push(.Failed { key: "failed-$run_id", words: zlo.mission.measure.stopped(text), retry: if retryable && !accounts { .Some(.Run { id: run_id.clone() }) } else { asked }, accounts })
+                }
+                .Gate { key, .. } => out.push(.Card { key: key.clone(), ix: i })
+                .Question { key, .. } => out.push(.Card { key: key.clone(), ix: i })
+                .FixIt { key, .. } => out.push(.Card { key: key.clone(), ix: i })
+                .Command { key, .. } => out.push(.Card { key: key.clone(), ix: i })
+                .Tool { status, .. } => if status is .Running { steps = true }
+                _ => {}
+            }
+        }
+        busy = zlo.mission.thread.running(s, id) is .Some(_)
+        let why = zlo.mission.thread.trouble(s, id)
+        if !why.is_empty() { out.push(.Failed { key: "failed-send", words: why, retry: .Some(.Send), accounts: false }) }
+    }
+    let t = s.mission.talk
+    if !t.waiting.is_empty() { out.push(.Said { key: "waiting", words: t.waiting.clone(), by: .None }); busy = t.failed.is_empty() }
+    if !t.failed.is_empty() { out.push(.Failed { key: "failed-nova", words: t.failed.clone(), retry: .Some(.Send), accounts: false }) }
+    // What the conversation went on from is over: only the last can be tried again.
+    for i in 0..out.len() {
+        if i + 1 == out.len() && !busy { break }
+        if out[i] is .Failed { key, words, .. } { out[i] = .Failed { key: key.clone(), words: words.clone(), retry: .None, accounts: false } }
+    }
+    // Quiet once the answer itself is coming.
+    let coming = if out.is_empty() { false } else { out[out.len() - 1] is .Told { .. } | .Card { .. } }
+    if busy && !coming { out.push(.Busy(if steps { "Looking into it" } else { "Thinking" })) }
+    out
+}
+
+/// What the garden's names are, as a number: an answer is read again when they change.
+priv fn print_of(all: [Name]) -> u64 {
+    let h = std.hash.Xxh64.new(0)
+    for x in all { h.update(x.name); h.update(x.id.key()) }
+    h.finish()
+}
+
+/// How its list is found on screen, to read its heights back.
+pub const LIST: str = "mission:talk"
+
+/// After a turn, while it shows: new words are read, their names made ways, and the view follows
+/// them. An answer is followed as it is written until its question is at the top: from there it
+/// is read from its beginning, and the view does not run on to its end. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !held(s) && s.mission.talk.waiting.is_empty() && s.mission.talk.failed.is_empty() { return false }
+    let changed = read(mut s)
+    if !showing(s) { return changed }
+    let all = lines(s)
+    let keys = [x.key() for x in all]
+    s.mission.talk.feed.sync(keys)
+    if zlo.kit.find_described(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
+    if s.mission.talk.held { return changed }
+    let asked: Option<u64> = .None
+    for i in 0..all.len() { if all[i] is .Said { .. } { asked = .Some(i) } }
+    let .Some(first) = asked else { return changed }
+    let turn: f32 = 0.0
+    for i in first..all.len() { turn += s.mission.talk.feed.height(i) }
+    if turn > zlo.mission.nova.column(s) - TOP_FADE {
+        s.mission.talk.held = true
+        // Whoever is reading further up is left there.
+        if s.mission.talk.feed.stick { s.mission.talk.feed.show(keys[first], TOP_FADE); changed = true }
+    }
+    changed
+}
+
+/// Reads the answers that are new or longer than they were. True when one was.
+fn read(mut s: zlo.State) -> bool {
+    let all = names(s.mission.store.map)
+    let print = print_of(all)
+    let due: Vec<(str, str, bool)> = []
+    if zlo.mission.thread.rows(s, thread(s)) is .Some(rows) {
+        for i in 0..rows.len() {
+            if rows[i] is .Assistant { key, text, streaming } {
+                let known = s.mission.talk.docs.get_view(key) is .Some(d) && d.len == text.len() && d.streaming == streaming && d.print == print
+                if !known { due.push((key.clone(), text.clone(), streaming)) }
+            }
+        }
+    }
+    for (key, text, streaming) in due {
+        let hits = found(all, text)
+        if hits.is_empty() { let _ = s.mission.talk.names.remove(key) } else { s.mission.talk.names.insert(key.clone(), hits[hits.len() - 1].id.clone()) }
+        s.mission.talk.docs.insert(key.clone(), Read { len: text.len(), streaming, print, doc: linked(zlo.kit.Doc.read(text), all) })
+    }
+    !due.is_empty()
+}
+
+/// The conversation's column, at most `tall`, its foot on the writing line.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32, tall: f32) {
+    let all = lines(s)
+    let h = std.num.clamp<f32>(s.mission.talk.feed.total(), 24.0, tall)
+    let hang = zlo.mission.nova.ACTION_PAD
+    v.stack("mc-talk", ui.Box { w: .Fixed { pt: width + 2.0 * hang }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("mc-talk-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.feed(mut v, "rows", s.mission.talk.feed) { mut v, i => if i < all.len() { line(s, mut v, all, i, width, hang) } }
+        }
+        v.describe(0, LIST)
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(msg(.Scroll { dy })) } else { .Pass } }
+        // The words fade out at the top, where there are more above them.
+        if s.mission.talk.feed.thumb().0 > 0.0 {
+            let bg = s.l.p.bg
+            v.rect("fade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bg.with_alpha(0.96), to: bg.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: TOP_FADE } })
+            v.decorative()
+        }
+    }
+}
+
+priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width: f32, hang: f32) {
+    let p = s.l.p
+    let reading = zlo.mission.optics.reading(p)
+    // The first words start under the fade.
+    let above: f32 = if ix == 0 { TOP_FADE * 0.6 } else if all[ix] is .Said { .. } { 34.0 } else { 10.0 }
+    v.col("in", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Fill, h: .Hug, pad: ui.Insets { left: hang, top: above, right: hang } }) { mut v =>
+        match all[ix] {
+            .Said { words, by, .. } => { let _ = zlo.kit.told(mut v, s.l, "said", by ?? words, zlo.mission.optics.name(p).tint(p.muted), width) }
+            .Told { key, .. } => if s.mission.talk.docs.get_view(key) is .Some(d) {
+                let lead = zlo.mission.optics.lead(p)
+                let look = zlo.kit.DocLook { width, ink: p.text, on: p.bg, pt: reading.pt, line_h: reading.line, link: .Some(p.text), h1: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h2: zlo.kit.Measure { pt: lead.pt, line: lead.line }, h3: zlo.kit.Measure { pt: reading.pt, line: reading.line }, live: d.streaming }
+                zlo.kit.document(mut v, s.l, "told", d.doc, look, { move say => msg(.Doc { key: key.clone(), say }) })
+            }
+            .Card { ix: i, .. } => zlo.mission.thread.card(s, mut v, thread(s), i, width)
+            .Busy(words) => zlo.kit.line(mut v, s.l, "busy", words, reading.tint(p.faint))
+            .Failed { words, retry, accounts, .. } => {
+                let ways = retry is .Some(_) || accounts
+                let _ = zlo.kit.told(mut v, s.l, "why", words, reading.tint(if ways { p.text } else { p.muted }), width)
+            }
+        }
+    }
+    // What can be done about it, on the words' margin.
+    if all[ix] is .Failed { retry, accounts, .. } {
+        if retry is .Some(_) || accounts {
+            v.row("ways", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                if accounts { zlo.mission.nova.action(s, mut v, "mc-talk-accounts", "Open Providers", "", .Frame(.Show { page: .Providers })) }
+                if retry is .Some(how) { zlo.mission.nova.action(s, mut v, "mc-talk-again", "Try again", "", msg(.Again { retry: how.clone() })) }
+            }
+        }
+    }
 }

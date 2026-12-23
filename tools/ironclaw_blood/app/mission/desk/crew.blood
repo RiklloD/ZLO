@@ -1,0 +1,227 @@
+/// Who is at work, computer by computer. Two sources, put together by thread: each computer's own
+/// list of threads (which knows every subagent, its engine and how long it has run) and the garden's
+/// map (which knows what a thread is doing this second, and what it asks).
+namespace zlo.mission.desk.crew
+
+/// How far back "finished" looks, and how much of it is listed.
+const LATELY_MS: i64 = 86_400_000
+const LATELY: u64 = 4
+/// Nova's own talk is nobody's work.
+const NOVA: str = "nova"
+
+/// One agent.
+@derive(std.Eq)
+pub struct Agent {
+    pub id: str
+    pub title: str
+    pub profile_id: str
+    /// Who sent it, when that one is known.
+    pub parent: Option<str> = .None
+    /// How deep under the agent that sent it: 0 is one the person started.
+    pub depth: u64 = 0
+    /// What its logo is looked up by.
+    pub engine: Vec<str> = []
+    /// What it is doing, or what it asks.
+    pub doing: Option<str> = .None
+    /// When it began, or when it ended.
+    pub since: Option<i64> = .None
+    pub sign: zlo.mission.sky.Sign
+}
+
+/// One computer and who is on it.
+pub struct Crew {
+    pub key: str
+    pub label: str
+    pub conn: zlo.mission.desk.fleet.Conn
+    /// Its threads are known: with none at work, it is calm.
+    pub known: bool
+    pub at_work: Vec<Agent> = []
+    pub finished: Vec<Agent> = []
+}
+
+/// It answers: who is listed on it is at work now, not when it was last heard of.
+pub fn Crew.answers(c: Crew) -> bool { c.conn is .Connected }
+
+fn engine(e: zlo.client.inbox.InboxEngine) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.provider is .Some(x) && !x.is_empty() { out.push(x.clone()) }
+    if !e.runtime_id.is_empty() { out.push(e.runtime_id.clone()) }
+    if e.model is .Some(x) && !x.is_empty() { out.push(x.clone()) }
+    out
+}
+
+/// Whether a thread is somebody's work: not Nova's own talk, and not one that went on elsewhere.
+fn counts(r: zlo.client.inbox.InboxRow) -> bool { r.profile_id != NOVA && r.moved_to is .None }
+
+fn is_running(st: Option<zlo.client.inbox.InboxStatus>) -> bool { st is .Some(.Working | .Background | .NeedsInput) }
+
+fn doing_now(s: zlo.State, thread_id: str) -> Option<str> {
+    let store = s.mission.store
+    if store.task(thread_id) is .Some(t) { return if t.live_verb is .Some(x) { .Some(zlo.mission.words.doing(x)) } else { .None } }
+    if store.project_of(thread_id) is .Some(p) { return if p.live_verb is .Some(x) { .Some(zlo.mission.words.doing(x)) } else { .None } }
+    .None
+}
+
+fn asked(s: zlo.State, thread_id: str) -> Option<view zlo.client.mission.AttentionItem> from { s } {
+    for i in 0..s.mission.store.map.attention.len() { if s.mission.store.map.attention[i].thread_id == thread_id { return .Some(s.mission.store.map.attention[i]) } }
+    .None
+}
+
+fn filled(words: str) -> Option<str> { if words.is_empty() { .None } else { .Some(words.clone()) } }
+
+fn of_row(s: zlo.State, r: zlo.client.inbox.InboxRow, depth: u64, sign: zlo.mission.sky.Sign) -> Agent {
+    let doing: str = match sign {
+        .Asks => if asked(s, r.thread_id) is .Some(a) { zlo.mission.words.brief(a.question) } else { "Waiting on you" }
+        .Working => if zlo.inbox.status_of(r) is .Some(.Background) { "Waiting for its helpers" } else { doing_now(s, r.thread_id) ?? "" }
+        _ => ""
+    }
+    Agent {
+        id: r.thread_id.clone(), title: zlo.inbox.title_of(r), profile_id: r.profile_id.clone(), parent: r.parent_thread_id.clone()
+        depth: std.num.min<u64>(depth, 2), engine: if r.engines.is_empty() { [] } else { engine(r.engines[0]) }
+        doing: filled(doing), since: if sign is .Asks | .Working { r.working_since } else { .Some(r.last_activity_at) }, sign
+    }
+}
+
+/// `running` (places in `all`) as a tree: each main thread, then the subagents it delegated that run
+/// too, so a subagent sits right under its main thread. One whose parent does not run stays at the
+/// top. The order within each level is kept.
+pub fn nested(all: Vec<zlo.client.inbox.InboxRow>, running: [u64]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let seen: Vec<u64> = []
+    for i in running {
+        let under = if all[i].parent_thread_id is .Some(p) { p != all[i].thread_id && running.any({ k => all[k].thread_id == p }) } else { false }
+        if !under { walk(all, running, i, 0, mut out, mut seen) }
+    }
+    // A circle of parents has no top: what is left is shown there.
+    for i in running { if !seen.contains(i) { out.push((i, 0)) } }
+    out
+}
+
+fn walk(all: Vec<zlo.client.inbox.InboxRow>, running: [u64], at: u64, depth: u64, mut out: Vec<(u64, u64)>, mut seen: Vec<u64>) {
+    if seen.contains(at) { return }
+    seen.push(at)
+    out.push((at, depth))
+    for k in running { if k != at && all[k].parent_thread_id is .Some(p) && p == all[at].thread_id { walk(all, running, k, depth + 1, mut out, mut seen) } }
+}
+
+fn of_machine(s: zlo.State, m: zlo.mission.desk.fleet.Machine) -> Crew {
+    let rows = zlo.mission.desk.fleet.rows(s, m.key)
+    let running: Vec<u64> = []
+    let rest: Vec<u64> = []
+    if m.answers() {
+        for i in 0..rows.len() {
+            if !counts(rows[i]) { continue }
+            if is_running(zlo.inbox.status_of(rows[i])) { running.push(i) } else if s.wall_ms - rows[i].last_activity_at < LATELY_MS { rest.push(i) }
+        }
+    }
+    // The longest at it first.
+    running.sort_by { a, b =>
+        let by = (rows[a].working_since ?? std.i64.MAX).cmp(rows[b].working_since ?? std.i64.MAX)
+        if by is .Equal { std.text.cmp(rows[a].thread_id, rows[b].thread_id) } else { by }
+    }
+    rest.sort_by { a, b =>
+        let by = rows[b].last_activity_at.cmp(rows[a].last_activity_at)
+        if by is .Equal { std.text.cmp(rows[a].thread_id, rows[b].thread_id) } else { by }
+    }
+    let at_work: Vec<Agent> = []
+    for (i, depth) in nested(rows, running) { at_work.push(of_row(s, rows[i], depth, if zlo.inbox.status_of(rows[i]) is .Some(.NeedsInput) { .Asks } else { .Working })) }
+    let finished: Vec<Agent> = []
+    for i in rest {
+        if finished.len() == LATELY { break }
+        let sign: zlo.mission.sky.Sign = match zlo.inbox.status_of(rows[i]) {
+            .Some(.Done) => .News
+            .Some(.Failed | .Interrupted) => .Broken
+            .Some(.Limited | .Woke | .Stopped) => continue
+            _ => .Still
+        }
+        finished.push(of_row(s, rows[i], 0, sign))
+    }
+    Crew { key: m.key.clone(), label: m.label.clone(), conn: m.conn.clone(), known: m.known, at_work, finished }
+}
+
+/// One the map says is at work, with the computer it is on; none is the one in use.
+struct Mapped { env: Option<zlo.client.mission.MapEnvironment>, agent: Agent }
+
+fn on_the_map(s: zlo.State) -> Vec<Mapped> {
+    let out: Vec<Mapped> = []
+    for f in s.mission.store.map.profiles {
+        for p in f.projects {
+            let leads = p.working_since is .Some(_) || p.state is .Known(.Planning)
+            if leads {
+                let doing: Option<str> = if p.live_verb is .Some(x) { .Some(zlo.mission.words.doing(x)) } else { .None }
+                out.push(Mapped { env: p.runs_on.clone(), agent: Agent { id: p.lead_thread_id.clone(), title: p.title.clone(), profile_id: f.profile_id.clone(), engine: engine(p.engine), doing, since: p.working_since, sign: .Working } })
+            }
+            for t in p.tasks {
+                let asks = t.state is .Known(.NeedsYou)
+                if !asks && !(t.state is .Known(.Working)) { continue }
+                let doing: Option<str> = .None
+                let since = t.working_since
+                if asks { since = .None; if asked(s, t.thread_id) is .Some(a) { doing = .Some(zlo.mission.words.brief(a.question)); since = .Some(a.raised_at) } }
+                else if t.live_verb is .Some(x) { doing = .Some(zlo.mission.words.doing(x)) }
+                out.push(Mapped { env: t.runs_on.clone(), agent: Agent {
+                    id: t.thread_id.clone(), title: t.title.clone(), profile_id: f.profile_id.clone(), parent: .Some(p.lead_thread_id.clone())
+                    depth: if leads { 1 } else { 0 }, engine: engine(t.engine), doing, since, sign: if asks { .Asks } else { .Working }
+                } })
+            }
+        }
+    }
+    out
+}
+
+/// Every computer, the one in use first, each with who is on it.
+pub fn all(s: zlo.State) -> Vec<Crew> {
+    let fleet = zlo.mission.desk.fleet.all(s)
+    let out: Vec<Crew> = [of_machine(s, m) for m in fleet]
+    let here = fleet.find_index({ m => m.in_use }) ?? 0
+    let known: Vec<str> = []
+    for c in out { for a in c.at_work { known.push(a.id.clone()) } }
+    for x in move on_the_map(s) {
+        let Mapped { env, agent } = move x
+        if agent.id.starts_with("starting:") || known.contains(agent.id) { continue }
+        known.push(agent.id.clone())
+        let at = here
+        if env is .Some(e) {
+            match out.find_index({ c => c.key == e.environment_id }) {
+                .Some(i) => at = i
+                // Linked to that computer, but not added in this app.
+                .None => {
+                    out.push(Crew { key: e.environment_id.clone(), label: e.label.clone(), conn: if e.reachable { .Connected } else { .Asleep }, known: true })
+                    at = out.len() - 1
+                }
+            }
+        }
+        place(mut out[at].at_work, move agent)
+    }
+    if here > 0 { if out.try_remove(here) is .Some(c) { out.insert(0, move c) catch { std.NotFound { .. } => {} } } }
+    out
+}
+
+/// Under the one that sent it, when that one is listed.
+fn place(mut list: Vec<Agent>, move a: Agent) {
+    let under: Option<u64> = if a.parent is .Some(p) { list.find_index({ x => x.id == p }) } else { .None }
+    let .Some(i) = under else { a.depth = 0; list.push(move a); return }
+    let depth = list[i].depth + 1
+    let at = i + 1
+    while at < list.len() && list[at].depth >= depth { at += 1 }
+    a.depth = std.num.min<u64>(depth, 2)
+    list.insert(at, move a) catch { std.NotFound { .. } => {} }
+}
+
+/// How many are at it, and how many of them only the person can help on: "Five agents at work",
+/// "Five agents, two need you". Nothing for nobody.
+pub fn told(n: u64, waiting: u64) -> Option<str> {
+    if n == 0 { return .None }
+    if n == 1 { return .Some(if waiting == 0 { "One agent at work" } else { "One agent needs you" }) }
+    let many = zlo.mission.phrase.capital(zlo.mission.phrase.count(n))
+    .Some(if waiting == 0 { "$many agents at work" }
+        else if waiting == n { "$many agents need you" }
+        else if waiting == 1 { "$many agents, one needs you" }
+        else { "$many agents, ${zlo.mission.phrase.count(waiting)} need you" })
+}
+
+/// How many of `agents` wait on the person.
+pub fn waiting(agents: [Agent]) -> u64 {
+    let n: u64 = 0
+    for a in agents { if a.sign is .Asks { n += 1 } }
+    n
+}

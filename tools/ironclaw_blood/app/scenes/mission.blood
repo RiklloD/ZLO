@@ -16,7 +16,7 @@ pub fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
 /// The left bar docked beside the garden, on what is going on.
 pub fn dock(mut s: zlo.State) {
     s.frame.sidebar_open = true
-    s.mission.desk.place = .Activity
+    s.prefs.mission_place = "activity"
     s.mission.size.w = s.window.w - s.frame.sidebar_w
 }
 

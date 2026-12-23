@@ -134,7 +134,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
     if !still.id.is_none() && !still.shown { sh.at("tip", still.since_ns + TIP_AFTER_NS, .ShowTip) }
 }
 
-fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
+fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
     s.now_ns = now_ns
     if !(s.fixture && s.wall_ms != 0) {
         let before = s.wall_ms
@@ -142,6 +142,7 @@ fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
         // The zone changes with the seasons and on a journey: asked for once a quarter of an hour.
         if before == 0 || s.wall_ms / 900_000 != before / 900_000 {
             s.zone_ms = (std.sys.Clock.zone_offset(std.time.Timestamp { ns: s.wall_ms * 1_000_000 }) ?? 0) * 1_000
+            if s.zone_ms != s.zone.offset(s.wall_ms) * 1_000 { s.zone = zlo.local.Zone.read(s.wall_ms) }
         }
     }
 }
@@ -209,6 +210,8 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
+    // The bar folded away is drawn only while the pointer holds it out.
+    if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
     let again = zlo.pages.settle(mut s, lw.session.scene)
     if again { lw.session.invalidate() }
 }
@@ -226,7 +229,8 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste { to } => {
-            if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
+            zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
+            r.invalidate(0)
         }
         .OpenUrl { url } => open(url)
         .Reveal { path } => open(path)

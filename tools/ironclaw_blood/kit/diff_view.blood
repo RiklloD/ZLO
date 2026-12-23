@@ -1,0 +1,363 @@
+/// Draws a parsed patch: file headers, folded ranges and coloured, wrapped lines with their
+/// numbers. A person can pick lines and ask about them. Measures are rune-kit's (`diff/view`).
+namespace zlo.kit.diff
+
+pub const LINE_H: f32 = 20.0
+pub const HEADER_H: f32 = 44.0
+priv const GAP_H: f32 = 32.0
+priv const EMPTY_H: f32 = 40.0
+/// The coloured bar at a changed line's start.
+priv const BAR: f32 = 3.0
+/// Between the numbers and the code, and after it.
+priv const LEAD: f32 = 12.0
+priv const TRAIL: f32 = 24.0
+priv const PT: f32 = 13.0
+
+/// One line of one file, by the number it has on `side`.
+@derive(Copy, Eq, Show) pub struct Place { pub side: Side, pub line: u32 }
+
+/// Lines of file `file`, both ends in it.
+@derive(Copy, Eq, Show) pub struct Range { pub file: u64, pub start: Place, pub end: Place }
+
+@derive(Copy, Eq, Show)
+pub enum Row {
+    File { f: u32 }
+    /// A file with no lines to show.
+    Empty { f: u32 }
+    /// Unchanged lines left out before hunk `h`.
+    Gap { f: u32, h: u32, hidden: u32 }
+    Line { f: u32, h: u32, i: u32 }
+}
+
+pub fn Row.file(r: Row) -> u64 { (match r { .File { f } => f, .Empty { f } => f, .Gap { f, .. } => f, .Line { f, .. } => f }).to_u64() }
+
+/// A patch being looked at. Built where it was parsed (a worker), kept in the app's state.
+pub struct Viewer {
+    pub files: Vec<FileDiff> = []
+    pub picked: Option<Range> = .None
+    pub feed: zlo.kit.Feed
+    shut: Vec<bool> = []
+    rows: Vec<Row> = []
+    /// The rows of `picked`, first and last.
+    first: u64 = 0
+    last: u64 = 0
+}
+
+/// What a press or a scroll in a diff asks for; `Viewer.on` does what it can by itself.
+@derive(Copy, Eq, Show)
+pub enum Say {
+    Toggle { file: u64 }
+    /// The numbers of row `row` were pressed, and the pointer is `by` rows from there.
+    Pick { row: u64, side: Side, by: i64 }
+    Scroll { by: f32 }
+    /// A comment on row `row`, or on the picked lines it is in.
+    Comment { row: u64, side: Side }
+}
+
+pub fn Viewer.new(move files: Vec<FileDiff>) -> Viewer {
+    let feed = zlo.kit.Feed.new()
+    feed.stick = false
+    feed.guess = LINE_H
+    let shut = [false for _ in files]
+    let d = Viewer { feed, files: move files, shut }
+    d.lay_rows()
+    d
+}
+
+/// Puts file `file` at the top.
+pub fn Viewer.show(mut d: Viewer, file: u64) { d.feed.show("f$file") }
+
+priv fn Viewer.lay_rows(mut d: Viewer) {
+    let rows: Vec<Row> = []
+    for fi in 0..d.files.len() {
+        let f = fi.to_u32()
+        rows.push(.File { f })
+        if d.shut[fi] { continue }
+        let file = d.files[fi]
+        if file.hunks.is_empty() { rows.push(.Empty { f }) }
+        let seen: u32 = 1
+        for hi in 0..file.hunks.len() {
+            let h = hi.to_u32()
+            let hunk = file.hunks[hi]
+            if hunk.old_start > seen { rows.push(.Gap { f, h, hidden: hunk.old_start - seen }) }
+            seen = hunk.old_start + hunk.old_count
+            for i in 0..hunk.lines.len() { rows.push(.Line { f, h, i: i.to_u32() }) }
+        }
+    }
+    d.rows = move rows
+    d.relay()
+}
+
+priv fn Viewer.key(d: Viewer, r: Row) -> str {
+    match r {
+        .File { f } => "f$f"
+        .Empty { f } => "e$f"
+        .Gap { f, h, .. } => "g$f-$h"
+        .Line { f, h, i } => "l$f-$h-$i"
+    }
+}
+
+/// Tells the list its rows and the heights that are known without drawing.
+priv fn Viewer.relay(mut d: Viewer) {
+    let keys: Vec<str> = []
+    for r in d.rows {
+        let key = d.key(r)
+        match r { .File { .. } => d.feed.expect(key, HEADER_H), .Gap { .. } => d.feed.expect(key, GAP_H), .Empty { .. } => d.feed.expect(key, EMPTY_H), _ => {} }
+        keys.push(move key)
+    }
+    d.feed.sync(keys)
+}
+
+/// The numbers a row stands for, old and new; 0 where it has none.
+priv fn Viewer.numbers(d: Viewer, r: Row) -> (u32, u32) {
+    match r {
+        .Line { f, h, i } => { let l = d.files[f.to_u64()].hunks[h.to_u64()].lines[i.to_u64()]; (l.old, l.new) }
+        _ => (0, 0)
+    }
+}
+
+/// Where row `row` is on `side`, or on the other one when it has no number there.
+priv fn Viewer.place(d: Viewer, row: u64, side: Side) -> Option<Place> {
+    let (old, new) = d.numbers(d.rows[row])
+    if side is .Old && old != 0 { .Some(Place { side: .Old, line: old }) } else if new != 0 { .Some(Place { side: .New, line: new }) }
+        else if old != 0 { .Some(Place { side: .Old, line: old }) } else { .None }
+}
+
+priv fn Viewer.pick(mut d: Viewer, from: u64, side: Side, by: i64) {
+    if from >= d.rows.len() { return }
+    let file = d.rows[from].file()
+    let step: i64 = if by < 0 { -1 } else { 1 }
+    let to = from
+    // Only lines of the same file join the selection.
+    for _ in 0..by.abs().to_u64() {
+        let next = to.to_i64() + step
+        if next < 0 || next >= d.rows.len().to_i64() || d.rows[next.to_u64()].file() != file { break }
+        to = next.to_u64()
+    }
+    while to != from && d.place(to, side) is .None { to = if to > from { to - 1 } else { to + 1 } }
+    let (a, b) = if to < from { (to, from) } else { (from, to) }
+    if d.place(a, side) is .Some(start) && d.place(b, side) is .Some(end) {
+        d.picked = .Some(Range { file, start, end })
+        d.first = a
+        d.last = b
+    }
+}
+
+/// The lines a comment from row `row` is about: the picked ones when it is among them.
+pub fn Viewer.lines_at(d: Viewer, row: u64, side: Side) -> Option<Range> {
+    if d.picked is .Some(r) && row >= d.first && row <= d.last { return .Some(r) }
+    if d.place(row, side) is .Some(p) { .Some(Range { file: d.rows[row].file(), start: p, end: p }) } else { .None }
+}
+
+/// The words of one line of file `file`; empty for a line the patch does not have.
+pub fn Viewer.text_at(d: Viewer, file: u64, at: Place) -> str {
+    for h in d.files[file].hunks {
+        for l in h.lines { if (if at.side is .Old { l.old } else { l.new }) == at.line { return l.text.clone() } }
+    }
+    ""
+}
+
+/// Handles what the view itself can; `Comment` is the caller's.
+pub fn Viewer.on(mut d: Viewer, s: Say) {
+    match s {
+        .Toggle { file } => if file < d.shut.len() { d.shut[file] = !d.shut[file]; d.picked = .None; d.lay_rows() }
+        .Pick { row, side, by } => d.pick(row, side, by)
+        .Scroll { by } => { d.feed.scroll(by); d.feed.stick = false }
+        .Comment { .. } => {}
+    }
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+/// What picked lines and the button beside a line wear; `ink` on `paper` is that button.
+@derive(Copy)
+pub struct Pick { pub line: ui.Color, pub gutter: ui.Color, pub ink: ui.Color, pub paper: ui.Color }
+
+/// The colours of a diff on `p.bg`.
+@derive(Copy)
+struct Inks { added: ui.Color, removed: ui.Color, info: ui.Color, header: ui.Color, rule: ui.Color, bg: ui.Color, dark: bool }
+
+priv fn inks(p: zlo.kit.Palette) -> Inks {
+    let (g, r): (u32, u32) = if p.light { (0x1a7f37, 0xcf222e) } else { (0x5dc879, 0xff847d) }
+    Inks { added: zlo.kit.rgb(g), removed: zlo.kit.rgb(r), info: p.info(), header: p.layer(1), rule: p.border.on(p.bg), bg: p.bg, dark: !p.light }
+}
+
+priv fn Inks.of(k: Inks, kind: LineKind) -> Option<ui.Color> { match kind { .Added => .Some(k.added), .Removed => .Some(k.removed), .Context => .None } }
+
+priv fn digits(f: FileDiff) -> u64 { std.num.max<u64>(std.text.decimal_len(f.last_line().to_u64()), 3) }
+
+/// `syntax`'s name for the language of a file.
+pub fn lang(path: str) -> str {
+    let name = path[(path.rfind("/") ?? 0)..]
+    let ext = std.text.ascii_lower_str(name[(name.rfind(".") ?? name.len())..].clone()).trim_matches(".")
+    match ext {
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "py" | "sh" | "bash" | "zsh" | "fish" | "json" | "sql" | "blood" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" => ext
+        // Close enough for comments, text and numbers.
+        "go" | "java" | "kt" | "swift" | "cs" | "scala" | "php" | "dart" | "zig" | "proto" => "c"
+        "toml" | "yaml" | "yml" | "rb" | "ini" | "cfg" => "python"
+        "jsonc" | "json5" | "patch" | "diff" => ext
+        _ => ""
+    }
+}
+
+/// The path cut at its start to fit `room`.
+priv fn headless<M>(mut v: ui.View<M>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.next_grapheme(text, at)
+        let cut = "…${text[at..]}"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    "…"
+}
+
+/// A small filled triangle: a file's fold.
+priv fn triangle<M>(mut v: ui.View<M>, open: bool, ink: ui.Color) {
+    v.canvas_static("tri", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        // Five shrinking strokes fill it; the canvas has no polygons.
+        for i in 0u64..9 {
+            let t = i.to_f32() * 0.5
+            let half = 4.0 - t
+            let (a, b) = if open { (ui.canvas.Pt { x: 8.0 - half, y: 6.0 + t }, ui.canvas.Pt { x: 8.0 + half, y: 6.0 + t }) } else { (ui.canvas.Pt { x: 6.0 + t, y: 8.0 - half }, ui.canvas.Pt { x: 6.0 + t, y: 8.0 + half }) }
+            c.line(a, b, ui.canvas.StrokeStyle { width: 0.8, ink })
+        }
+    }
+    v.decorative()
+}
+
+priv fn file_header<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, f: u64, w: f32, pinned: bool, say: |Say| -> M) {
+    let p = l.p
+    let k = inks(p)
+    let file = d.files[f]
+    let (adds, dels) = (file.count(.Added), file.count(.Removed))
+    let small = l.mono().sized(12.0)
+    let label = l.sm().sized(13.0).medium()
+    let status = match file.status { .Added => "Added", .Deleted => "Deleted", .Renamed => "Renamed", .Copied => "Copied", .Modified => "" }
+    let tone = match file.status { .Added => k.added, .Deleted => k.removed, _ => p.muted }
+    v.col("header", ui.Box { style: v.style(ui.Style { bg: .Some(k.header) }), w: .Fill, h: .Fixed { pt: HEADER_H } }) { mut v =>
+        zlo.kit.hairline(mut v, "top", if f > 0 && !pinned { k.rule } else { k.header })
+        v.row("inner", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            let id = v.scope_id().child("fold").child("hit")
+            v.stack("fold", ui.Box.fixed(24.0, 24.0)) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(k.header)), pressed_bg: .Some(p.active.on(k.header)), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id })
+                v.button_box("hit", if d.shut[f] { "Expand file" } else { "Collapse file" }, .Fill, .Fill, st, say(.Toggle { file: f }))
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => triangle(mut v, !d.shut[f], p.muted) }
+                v.decorative()
+            }
+            let counts = v.measure_text("+$adds −$dels", l.font(small)) + if status.is_empty() { 0.0 } else { v.measure_text(status, l.font(small)) + 8.0 }
+            let room = std.num.max<f32>(w - 20.0 - 24.0 - 30.0 - 40.0 - counts, 40.0)
+            if (file.status is .Renamed | .Copied) && file.old_path is .Some(old) {
+                zlo.kit.line(mut v, l, "old", headless(mut v, old, l.font(label), room * 0.5), label.tint(p.muted))
+                zlo.kit.line(mut v, l, "to", "→", label.tint(p.faint))
+                zlo.kit.line(mut v, l, "name", headless(mut v, file.path(), l.font(label), room * 0.5), label)
+            } else { zlo.kit.line(mut v, l, "name", headless(mut v, file.path(), l.font(label), room), label) }
+            if !status.is_empty() { zlo.kit.line(mut v, l, "status", status, small.tint(tone)) }
+            if !file.old_mode.is_empty() && !file.new_mode.is_empty() && file.old_mode != file.new_mode {
+                zlo.kit.line(mut v, l, "mode", "${file.old_mode} → ${file.new_mode}", small.tint(p.faint))
+            }
+            zlo.kit.push(mut v, "room")
+            if adds > 0 { zlo.kit.line(mut v, l, "adds", "+$adds", small.tint(k.added)) }
+            if dels > 0 { zlo.kit.line(mut v, l, "dels", "−$dels", small.tint(k.removed)) }
+        }
+        zlo.kit.hairline(mut v, "bottom", k.rule)
+    }
+}
+
+/// One line: its fill, bar, both numbers and code, and the button to ask about it.
+priv fn cell<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, f: u64, ln: Line, row: u64, w: f32, pick: Pick, say: |Say| -> M) {
+    let p = l.p
+    let k = inks(p)
+    let hue = k.of(ln.kind)
+    let lit = d.picked is .Some(_) && row >= d.first && row <= d.last
+    let (line_a, gutter_a, word_a): (f32, f32, f32) = if k.dark { (0.13, 0.2, 0.32) } else { (0.1, 0.17, 0.27) }
+    let fill = if lit { pick.line } else if hue is .Some(c) { zlo.kit.mix(k.bg, c, line_a) } else { k.bg }
+    let gutter_fill = if lit { pick.gutter } else if hue is .Some(c) { zlo.kit.mix(k.bg, c, gutter_a) } else { k.bg }
+    let mono = ui.Font.sized(PT, zlo.kit.MONO)
+    let adv = v.measure_text("0", mono)
+    let num_w = std.f32.ceil(digits(d.files[f]).to_f32() * adv + 16.0)
+    let gutter = BAR + num_w * 2.0
+    let spans = l.code_spans(ln.text, lang(d.files[f].path()), PT)
+    let laid = zlo.kit.lay(mut v, l, spans, std.num.max<f32>(w - gutter - LEAD - TRAIL, 40.0), LINE_H)
+    let h = laid.height() + if ln.no_newline { 18.0 } else { 0.0 }
+    let over = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(zlo.kit.tint(fill, p.text, if k.dark { 0.06 } else { 0.035 })) })
+    let side: Side = if ln.kind is .Removed { .Old } else { .New }
+    v.stack("line", ui.Box { style: over, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.row("ink", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("gutter", ui.Box { style: v.style(ui.Style { bg: .Some(gutter_fill) }), w: .Fixed { pt: gutter }, h: .Fill }) { mut v =>
+                if hue is .Some(c) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, BAR, h), fill: c }) }
+                let ink = if lit { p.text } else if hue is .Some(c) { zlo.kit.tint(p.muted, c, 0.7) } else { p.faint }
+                for c in 0u64..2 {
+                    let n = if c == 0 { ln.old } else { ln.new }
+                    if n == 0 { continue }
+                    let text = "$n"
+                    let tw = text.len().to_f32() * adv
+                    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(BAR + num_w * (c + 1).to_f32() - 8.0 - tw, 0.0, tw + 2.0, LINE_H), color: ink, font: mono })
+                }
+            }
+            v.on_drag { ev =>
+                let by = std.f32.floor((ev.y - ev.rect.y) / LINE_H).to_i64()
+                let from: Side = if ev.start_x - ev.rect.x < BAR + num_w { .Old } else { .New }
+                if ev.kind is .Start | .Move { .Some(say(.Pick { row, side: from, by })) } else { .None }
+            }
+            v.col("code", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+                let tints: Vec<zlo.kit.Tinted> = if ln.to > ln.from && hue is .Some(c) { [zlo.kit.Tinted { from: ln.from, to: ln.to, fill: zlo.kit.mix(k.bg, c, word_a) }] } else { [] }
+                laid.paint(mut v, spans, k.bg, tints, LEAD, 0.0)
+                if ln.no_newline {
+                    let _ = v.paint_text("No newline at end of file", ui.PaintText { at: ui.Rect.new(LEAD, h - 18.0, 240.0, 16.0), color: zlo.kit.tint(fill, p.muted, 0.6), font: ui.Font.sized(12.0, zlo.kit.MONO) })
+                }
+            }
+        }
+        v.row("lead", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: gutter - 10.0, top: 2.0 } }) { mut v =>
+            let quiet = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
+            v.stack("plus", ui.Box { style: quiet, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(pick.ink), radius: 4.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+                v.button_box("hit", "Comment on this line", .Fill, .Fill, st, say(.Comment { row, side }))
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.PLUS, 12.0, pick.paper) }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// The diff in `w` by the height it is given.
+pub fn view<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, d: Viewer, w: f32, pick: Pick, say: |Say| -> M) {
+    v.stack(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.p.bg), clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.feed(mut v, "rows", d.feed) { mut v, i => draw_row(mut v, l, d, i, w, pick, say) }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(say(.Scroll { by: dy })) } else { .Pass } }
+        pinned(mut v, l, d, w, say)
+    }
+}
+
+/// The file being read keeps its header in sight.
+priv fn pinned<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, w: f32, say: |Say| -> M) {
+    let (top, past) = d.feed.top()
+    if top >= d.rows.len() || past <= 0.0 && d.rows[top] is .File { .. } { return }
+    v.col("pinned", ui.Box { w: .Fill, h: .Hug }) { mut v => file_header(mut v, l, d, d.rows[top].file(), w, true, say) }
+}
+
+priv fn draw_row<M>(mut v: ui.View<M>, l: zlo.kit.Look, d: Viewer, i: u64, w: f32, pick: Pick, say: |Say| -> M) {
+    let p = l.p
+    let k = inks(p)
+    let r = d.rows[i]
+    let f = r.file()
+    let small = l.mono().sized(12.0)
+    match r {
+        .File { .. } => file_header(mut v, l, d, f, w, false, say)
+        .Empty { .. } => {
+            let file = d.files[f]
+            let words = if file.binary { "Binary file not shown" } else if file.status is .Renamed | .Copied { "File moved without changes" } else if file.status is .Added | .Deleted { "Empty file" }
+                else if file.old_mode != file.new_mode { "File mode changed" } else { "No changes" }
+            v.row("empty", ui.Box { h: .Fixed { pt: EMPTY_H }, align: .Center, pad: ui.Insets { left: BAR + 80.0 + LEAD } }) { mut v => zlo.kit.line(mut v, l, "t", words, small.tint(p.muted)) }
+        }
+        .Gap { h, hidden, .. } => {
+            v.row("gap", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.tint(k.bg, k.info, if k.dark { 0.1 } else { 0.06 })) }), h: .Fixed { pt: GAP_H }, gap: 12.0, align: .Center, pad: ui.Insets { left: BAR + 80.0 + LEAD + 6.0 } }) { mut v =>
+                zlo.kit.line(mut v, l, "n", if hidden == 1 { "1 unchanged line" } else { "$hidden unchanged lines" }, small.tint(p.muted))
+                zlo.kit.line_fill(mut v, l, "h", d.files[f].hunks[h.to_u64()].header(), small.tint(p.faint))
+            }
+        }
+        .Line { h, i: at, .. } => cell(mut v, l, d, f, d.files[f].hunks[h.to_u64()].lines[at.to_u64()], i, w, pick, say)
+    }
+}

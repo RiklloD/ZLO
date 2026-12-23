@@ -1,0 +1,23 @@
+namespace zlo.mission.desk.servers_tests
+
+test "listening sockets read one server per port" {
+    let out = zlo.mission.desk.servers.listening("p501\nf20\ncnode\nf21\nn*:5173\nf22\nn[::1]:5173\np77\ncpython3\nf3\nn127.0.0.1:8000\np9\nccupsd\nf5\nnlocalhost:631\n")
+    let ports = [x.port.to_u64() for x in out]
+    let pids = [x.pid for x in out]
+    let names = [x.process.clone() for x in out]
+    assert ports == [631, 5173, 8000]
+    assert pids == [9, 501, 77]
+    assert names == ["cupsd", "node", "python3"]
+}
+
+test "working folders read by process" {
+    let out = zlo.mission.desk.servers.folders_of("p501\nfcwd\nn/Users/you/code/app\np77\nfcwd\nn/tmp\n")
+    assert out.len() == 2
+    assert out[0].pid == 501 && out[0].path == "/Users/you/code/app"
+    assert out[1].pid == 77 && out[1].path == "/tmp"
+}
+
+test "lines that are not ASCII do no harm" {
+    assert zlo.mission.desk.servers.listening("p501\ncnodé\néweird\nn*:3000\n")[0].process == "nodé"
+    assert zlo.mission.desk.servers.folders_of("éx\np7\nn/a\n")[0].pid == 7
+}

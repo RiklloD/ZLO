@@ -72,3 +72,22 @@ pub fn card_plate(p: Palette, on: ui.Color, radius: f32) -> ui.Style {
 
 /// What lies under the content of a plate made by `neutral`.
 pub fn Palette.under_card(p: Palette, on: ui.Color) -> ui.Color { if p.light { p.card } else { tint(on, WHITE, 0.061) } }
+
+/// A dashed outline `w` by `h`: `on` points of line, `off` of nothing. What it outlines lies in
+/// the same `stack`.
+pub fn dashed<M>(mut v: ui.View<M>, key: str, w: f32, h: f32, radius: f32, on: f32, off: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.0, ink, dash_period: on + off, dash_duty: on / (on + off), caps: ui.CAP_DASH }
+    let (l, t, r, b): (f32, f32, f32, f32) = (0.5, 0.5, w - 0.5, h - 0.5)
+    let c = radius - 0.5
+    v.canvas_static(key, ui.Size { w, h }) { mut x =>
+        x.line(ui.canvas.Pt { x: l + c, y: t }, ui.canvas.Pt { x: r - c, y: t }, st)
+        x.line(ui.canvas.Pt { x: r, y: t + c }, ui.canvas.Pt { x: r, y: b - c }, st)
+        x.line(ui.canvas.Pt { x: r - c, y: b }, ui.canvas.Pt { x: l + c, y: b }, st)
+        x.line(ui.canvas.Pt { x: l, y: b - c }, ui.canvas.Pt { x: l, y: t + c }, st)
+        x.arc(ui.canvas.Pt { x: r - c, y: t + c }, c, -1.5707964, 0.0, st)
+        x.arc(ui.canvas.Pt { x: r - c, y: b - c }, c, 0.0, 1.5707964, st)
+        x.arc(ui.canvas.Pt { x: l + c, y: b - c }, c, 1.5707964, 3.1415927, st)
+        x.arc(ui.canvas.Pt { x: l + c, y: t + c }, c, 3.1415927, 4.712389, st)
+    }
+    v.decorative()
+}

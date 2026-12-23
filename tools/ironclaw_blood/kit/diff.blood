@@ -1,0 +1,420 @@
+/// Unified patches (`git diff`, `git show`) as files of hunks, with removed and added lines
+/// paired and the words that changed between them: what `diff_view.blood` draws. A port of
+/// rune-headless' `diff` module, so both apps cut a patch the same way.
+namespace zlo.kit.diff
+
+@derive(Copy, Eq, Show) pub enum LineKind { Context, Added, Removed }
+
+@derive(Copy, Eq, Show) pub enum Status { Modified, Added, Deleted, Renamed, Copied }
+
+/// The file as it was, or as it is.
+@derive(Copy, Eq, Show) pub enum Side { Old, New }
+
+pub struct Line {
+    pub kind: LineKind
+    /// Its number in the old and the new file, 0 where it is not in it.
+    pub old: u32 = 0
+    pub new: u32 = 0
+    pub text: str
+    /// Bytes `from..to` hold what changed against the line it is paired with; empty for none.
+    pub from: u32 = 0
+    pub to: u32 = 0
+    /// The line of the same hunk it replaced, or was replaced by.
+    pub pair: Option<u32> = .None
+    /// The file ends here without a line break.
+    pub no_newline: bool = false
+}
+
+pub struct Hunk {
+    pub old_start: u32
+    pub old_count: u32
+    pub new_start: u32
+    pub new_count: u32
+    /// The function or heading git names after the range.
+    pub section: str = ""
+    pub lines: Vec<Line> = []
+}
+
+/// `@@ -1,3 +1,4 @@ fn main()`.
+pub fn Hunk.header(h: Hunk) -> str {
+    let range = "@@ -${h.old_start},${h.old_count} +${h.new_start},${h.new_count} @@"
+    if h.section.is_empty() { range } else { "$range ${h.section}" }
+}
+
+pub struct FileDiff {
+    pub old_path: Option<str> = .None
+    pub new_path: Option<str> = .None
+    pub status: Status = .Modified
+    pub binary: bool = false
+    pub old_mode: str = ""
+    pub new_mode: str = ""
+    pub hunks: Vec<Hunk> = []
+}
+
+/// Its path now, or the one it had.
+pub fn FileDiff.path(f: FileDiff) -> str { f.new_path.clone() ?? f.old_path.clone() ?? "" }
+
+pub fn FileDiff.count(f: FileDiff, kind: LineKind) -> u64 {
+    let n: u64 = 0
+    for h in f.hunks { for l in h.lines { if l.kind == kind { n += 1 } } }
+    n
+}
+
+/// The last line number any of its hunks reaches.
+pub fn FileDiff.last_line(f: FileDiff) -> u32 {
+    let n: u32 = 0
+    for h in f.hunks { for l in h.lines { n = std.num.max<u32>(n, std.num.max<u32>(l.old, l.new)) } }
+    n
+}
+
+pub fn parse(patch: str) -> Vec<FileDiff> {
+    let files = read(patch)
+    for f in mut files { for h in mut f.hunks { pair_lines(mut h) } }
+    files
+}
+
+priv fn read(patch: str) -> Vec<FileDiff> {
+    let files: Vec<FileDiff> = []
+    let lines: Vec<str> = [bare(l) for l in patch.split("\n")]
+    let i: u64 = 0
+    // In a `diff --git` section, before its first hunk.
+    let in_header = false
+    while i < lines.len() {
+        let l = lines[i].clone()
+        if l.starts_with("diff --git ") {
+            let (a, b) = git_paths(l[11..].clone())
+            files.push(FileDiff { old_path: a, new_path: b })
+            in_header = true
+            i += 1
+            continue
+        }
+        if l.starts_with("--- ") && i + 2 < lines.len() && lines[i + 1].starts_with("+++ ") && lines[i + 2].starts_with("@@ ") {
+            let (a, b) = (path_of(l[4..].clone()), path_of(lines[i + 1][4..].clone()))
+            if in_header && !files.is_empty() {
+                // These name the paths unambiguously, and `/dev/null` for none.
+                let last = files.len() - 1
+                files[last].old_path = a
+                files[last].new_path = b
+            } else { files.push(FileDiff { old_path: a, new_path: b }) }
+            in_header = false
+            i += 2
+            continue
+        }
+        if !files.is_empty() {
+            let last = files.len() - 1
+            if l.starts_with("@@ ") {
+                in_header = false
+                if hunk_header(l) is .Some(h) {
+                    let (hunk, next) = hunk_body(h.clone(), lines, i + 1)
+                    files[last].hunks.push(move hunk)
+                    i = next
+                    continue
+                }
+            } else if in_header { header_line(mut files[last], l) }
+        }
+        i += 1
+    }
+    for f in mut files {
+        if f.status is .Modified {
+            f.status = if f.old_path is .None && f.new_path is .Some(_) { .Added } else if f.new_path is .None && f.old_path is .Some(_) { .Deleted }
+                else if f.old_path is .Some(a) && f.new_path is .Some(b) && a != b { .Renamed } else { .Modified }
+        }
+    }
+    files
+}
+
+priv fn bare(l: str) -> str { if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() } }
+
+priv fn after(l: str, prefix: str) -> Option<str> { if l.starts_with(prefix) { .Some(l[prefix.len()..].trim().clone()) } else { .None } }
+
+/// The lines between `diff --git` and the first hunk.
+priv fn header_line(mut f: FileDiff, l: str) {
+    if after(l, "old mode ") is .Some(m) { f.old_mode = m.clone() }
+    else if after(l, "new mode ") is .Some(m) { f.new_mode = m.clone() }
+    else if after(l, "new file mode ") is .Some(m) { f.new_mode = m.clone(); f.status = .Added; f.old_path = .None }
+    else if after(l, "deleted file mode ") is .Some(m) { f.old_mode = m.clone(); f.status = .Deleted; f.new_path = .None }
+    else if after(l, "rename from ") is .Some(p) { f.old_path = .Some(unquote(p)); f.status = .Renamed }
+    else if after(l, "rename to ") is .Some(p) { f.new_path = .Some(unquote(p)); f.status = .Renamed }
+    else if after(l, "copy from ") is .Some(p) { f.old_path = .Some(unquote(p)); f.status = .Copied }
+    else if after(l, "copy to ") is .Some(p) { f.new_path = .Some(unquote(p)); f.status = .Copied }
+    else if l.starts_with("Binary files ") || l == "GIT binary patch" { f.binary = true }
+}
+
+/// The two paths of `diff --git a/x b/x`.
+priv fn git_paths(rest: str) -> (Option<str>, Option<str>) {
+    if rest.starts_with("\"") {
+        if quoted_end(rest) is .Some(end) { return (.Some(strip_ab(unquote(rest[0..end].clone()))), .Some(strip_ab(unquote(rest[end..].trim_start())))) }
+    }
+    // Equal paths split in the middle; otherwise at the first " b/".
+    let half = rest.len() / 2
+    if rest.len() % 2 == 1 && rest.byte(half) == ' ' {
+        let (a, b) = (strip_ab(unquote(rest[0..half].clone())), strip_ab(unquote(rest[half + 1..].clone())))
+        if a == b { return (.Some(a), .Some(b)) }
+    }
+    let plain = rest.find(" b/") ?? rest.len()
+    let quoted = rest.find(" \"b/") ?? rest.len()
+    let at = std.num.min<u64>(plain, quoted)
+    if at == rest.len() { return (.None, .None) }
+    (.Some(strip_ab(unquote(rest[0..at].clone()))), .Some(strip_ab(unquote(rest[at + 1..].clone()))))
+}
+
+/// The byte after the closing quote of text that starts with one.
+priv fn quoted_end(s: str) -> Option<u64> {
+    let escaped = false
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { return .Some(i + 1) }
+    }
+    .None
+}
+
+/// Git writes unusual names in quotes with C escapes, bytes as octal.
+priv fn unquote(p: str) -> str {
+    if p.len() < 2 || !p.starts_with("\"") || !p.ends_with("\"") { return p.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    let end = p.len() - 1
+    while i < end {
+        let c = p.byte(i)
+        i += 1
+        if c != '\\' { out.push(c); continue }
+        if i >= end { out.push(c); break }
+        let e = p.byte(i)
+        i += 1
+        if e == 'n' { out.push(10) } else if e == 't' { out.push(9) } else if e == 'r' { out.push(13) } else if e >= '0' && e <= '7' {
+            let v: u64 = (e - '0').to_u64()
+            for _ in 0..2 {
+                if i < end && p.byte(i) >= '0' && p.byte(i) <= '7' { v = v * 8 + (p.byte(i) - '0').to_u64(); i += 1 }
+            }
+            out.push((v % 256).to_u8())
+        } else { out.push(e) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn strip_ab(p: str) -> str { if p.starts_with("a/") || p.starts_with("b/") { p[2..].clone() } else { p.clone() } }
+
+/// The path of a `---` or `+++` line, none for `/dev/null`.
+priv fn path_of(s: str) -> Option<str> {
+    let name = if s.starts_with("\"") { s[0..quoted_end(s) ?? s.len()].clone() } else { s[0..s.find("\t") ?? s.len()].clone() }
+    let bare = name.trim_end()
+    if bare == "/dev/null" { .None } else { .Some(strip_ab(unquote(bare))) }
+}
+
+priv fn hunk_header(l: str) -> Option<Hunk> {
+    let .Some(rest) = after(l, "@@ -") else { return .None }
+    let end = rest.find(" @@") ?? return .None
+    let mid = rest.find(" +") ?? return .None
+    if mid >= end { return .None }
+    let .Some(old) = range(rest[0..mid]) else { return .None }
+    let .Some(new) = range(rest[mid + 2..end]) else { return .None }
+    .Some(Hunk { old_start: old.0, old_count: old.1, new_start: new.0, new_count: new.1, section: rest[end + 3..].trim().clone() })
+}
+
+/// `3,7`, or `3` for one line.
+priv fn range(r: str) -> Option<(u32, u32)> {
+    let cut = r.find(",") ?? r.len()
+    let start = std.num.parse_u64(r[0..cut]) ?? return .None
+    let count: u64 = if cut < r.len() { std.num.parse_u64(r[cut + 1..]) ?? return .None } else { 1 }
+    .Some((start.to_u32(), count.to_u32()))
+}
+
+priv fn hunk_body(h: Hunk, lines: [str], from: u64) -> (Hunk, u64) {
+    let out = h.clone()
+    let (old, new) = (h.old_start, h.new_start)
+    let (old_left, new_left) = (h.old_count, h.new_count)
+    let i = from
+    while i < lines.len() {
+        let l = lines[i]
+        if l.starts_with("\\") {
+            if !out.lines.is_empty() { let last = out.lines.len() - 1; out.lines[last].no_newline = true }
+            i += 1
+            continue
+        }
+        if old_left == 0 && new_left == 0 { break }
+        let lead: u8 = if l.is_empty() { 0 } else { l.byte(0) }
+        // A context line whose space an editor trimmed is empty.
+        if lead == ' ' || lead == 0 && i + 1 < lines.len() {
+            if old_left == 0 || new_left == 0 { break }
+            out.lines.push(Line { kind: .Context, old, new, text: if lead == 0 { "" } else { l[1..].clone() } })
+            old_left -= 1; new_left -= 1; old += 1; new += 1
+        } else if lead == '-' && old_left > 0 {
+            out.lines.push(Line { kind: .Removed, old, text: l[1..].clone() })
+            old_left -= 1; old += 1
+        } else if lead == '+' && new_left > 0 {
+            out.lines.push(Line { kind: .Added, new, text: l[1..].clone() })
+            new_left -= 1; new += 1
+        } else { break }
+        i += 1
+    }
+    out.old_count -= old_left
+    out.new_count -= new_left
+    (out, i)
+}
+
+// ── which removed line stands beside which added one ─────────────────────
+
+/// Runs whose lines would need more comparisons than this pair by position.
+priv const MAX_COMPARISONS: u64 = 4096
+/// A shifted match must gain this much a line over pairing by position.
+priv const MIN_GAIN: f64 = 0.5
+
+priv fn pair_lines(mut h: Hunk) {
+    let from: u64 = 0
+    while from < h.lines.len() {
+        if h.lines[from].kind is .Context { from += 1; continue }
+        let end = from
+        while end < h.lines.len() && !(h.lines[end].kind is .Context) { end += 1 }
+        run(mut h.lines, from, end)
+        from = end
+    }
+}
+
+/// Pairs the changed lines `from..end`, removed ones first in each block.
+priv fn run(mut lines: Vec<Line>, from: u64, end: u64) {
+    let removed = [i for i in from..end if lines[i].kind is .Removed]
+    let added = [i for i in from..end if lines[i].kind is .Added]
+    let blocks = blocks_of(lines, removed, added)
+    let sorted: Vec<Line> = []
+    let (d0, a0): (u64, u64) = (0, 0)
+    for b in blocks {
+        let (d, a) = b
+        let start = from + sorted.len()
+        for k in 0..d { sorted.push(lines[removed[d0 + k]].clone()) }
+        for k in 0..a { sorted.push(lines[added[a0 + k]].clone()) }
+        for k in 0..std.num.min<u64>(d, a) {
+            let (i, j) = (start + k, start + d + k)
+            let (old, new) = words(sorted[i - from].text, sorted[j - from].text)
+            sorted[i - from].pair = .Some(j.to_u32())
+            sorted[i - from].from = old.0
+            sorted[i - from].to = old.1
+            sorted[j - from].pair = .Some(i.to_u32())
+            sorted[j - from].from = new.0
+            sorted[j - from].to = new.1
+        }
+        d0 += d
+        a0 += a
+    }
+    for k in 0..sorted.len() { lines[from + k] = sorted[k].clone() }
+}
+
+/// Up to three blocks of (removed, added) lines: unpaired ones before and after the pairs.
+priv fn blocks_of(lines: [Line], removed: [u64], added: [u64]) -> Vec<(u64, u64)> {
+    let (d, a) = (removed.len(), added.len())
+    let pairs = std.num.min<u64>(d, a)
+    let surplus = std.num.max<u64>(d, a) - pairs
+    if pairs == 0 || surplus == 0 || pairs * (surplus + 1) > MAX_COMPARISONS { return [(d, a)] }
+    let old: Vec<str> = [stripped(lines[i].text) for i in removed]
+    let new: Vec<str> = [stripped(lines[i].text) for i in added]
+    let (best, best_score): (u64, f64) = (0, 0.0)
+    for offset in 0..=surplus {
+        let score: f64 = 0.0
+        for k in 0..pairs { score += if a > d { similarity(old[k], new[k + offset]) } else { similarity(old[k + offset], new[k]) } }
+        if offset == 0 { best_score = score + pairs.to_f64() * MIN_GAIN } else if score > best_score { best = offset; best_score = score }
+    }
+    if best == 0 { return [(d, a)] }
+    if a > d { [(0, best), (pairs, pairs), (0, a - pairs - best)] } else { [(best, 0), (pairs, pairs), (d - pairs - best, 0)] }
+}
+
+priv fn stripped(s: str) -> str { std.text.join([w.clone() for w in s.split_whitespace()], "") }
+
+/// How much of two lines is the same at their start and end, 0 to 1.
+priv fn similarity(a: str, b: str) -> f64 {
+    if a == b { return 1.0 }
+    let (most, least) = (std.num.max<u64>(a.len(), b.len()), std.num.min<u64>(a.len(), b.len()))
+    if least == 0 { return 0.0 }
+    let head: u64 = 0
+    while head < least && a.byte(head) == b.byte(head) { head += 1 }
+    let tail: u64 = 0
+    while tail < least - head && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    (head + tail).to_f64() / most.to_f64()
+}
+
+// ── the words that changed ───────────────────────────────────────────────
+
+/// Longer lines get no word changes.
+priv const MAX_WORDS_LINE: u64 = 1000
+
+/// The bytes of each line from its first changed word to its last; `(0, 0)` where nothing changed.
+pub fn words(old: str, new: str) -> ((u32, u32), (u32, u32)) {
+    let none: (u32, u32) = (0, 0)
+    if old.len() > MAX_WORDS_LINE || new.len() > MAX_WORDS_LINE { return (none, none) }
+    let (ta, tb) = (tokens(old), tokens(new))
+    let (ra, rb) = (none, none)
+    let kept = common(old, ta, new, tb)
+    let (a, b): (u64, u64) = (0, 0)
+    for k in kept {
+        if a < k.0 { ra = grown(ra, ta, a, k.0) }
+        if b < k.1 { rb = grown(rb, tb, b, k.1) }
+        a = k.0 + 1
+        b = k.1 + 1
+    }
+    if a < ta.len() { ra = grown(ra, ta, a, ta.len()) }
+    if b < tb.len() { rb = grown(rb, tb, b, tb.len()) }
+    (ra, rb)
+}
+
+priv fn grown(r: (u32, u32), toks: [(u64, u64)], from: u64, to: u64) -> (u32, u32) {
+    let end = toks[to - 1].1.to_u32()
+    if r.1 == 0 { (toks[from].0.to_u32(), end) } else { (r.0, end) }
+}
+
+/// Runs of word characters, runs of blanks, and every other character alone.
+priv fn tokens(s: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    let prev: u8 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let next = if b < 0x80 { i + 1 } else { std.text.next_grapheme(s, i) }
+        let kind: u8 = if std.text.is_ascii_alnum(b) || b == '_' || b >= 0xC3 && b <= 0xCB { 1 } else if b == ' ' || b == '\t' { 2 } else { 0 }
+        if kind != 0 && kind == prev { let last = out.len() - 1; out[last] = (out[last].0, next) } else { out.push((i, next)) }
+        prev = kind
+        i = next
+    }
+    out
+}
+
+/// The tokens both lines keep, in order: Myers' greedy search, a removal before an addition.
+priv fn common(old: str, a: [(u64, u64)], new: str, b: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let (n, m) = (a.len().to_i64(), b.len().to_i64())
+    let off = n + m + 1
+    let v: Vec<i64> = [-1 for _ in 0..(2 * off + 1).to_u64()]
+    v[(off + 1).to_u64()] = 0
+    let trail: Vec<Vec<i64>> = []
+    let found: i64 = -1
+    let d: i64 = 0
+    while d <= n + m && found < 0 {
+        trail.push(v.clone())
+        let k = -d
+        while k <= d {
+            let down = k == -d || k != d && v[(off + k - 1).to_u64()] < v[(off + k + 1).to_u64()]
+            let x = if down { v[(off + k + 1).to_u64()] } else { v[(off + k - 1).to_u64()] + 1 }
+            let y = x - k
+            while x < n && y < m && y >= 0 && same_token(old, a[x.to_u64()], new, b[y.to_u64()]) { x += 1; y += 1 }
+            v[(off + k).to_u64()] = x
+            if x >= n && y >= m { found = d; break }
+            k += 2
+        }
+        d += 1
+    }
+    let out: Vec<(u64, u64)> = []
+    let (x, y) = (n, m)
+    let e = found
+    while e >= 0 && (x > 0 || y > 0) {
+        let was = trail[e.to_u64()]
+        let k = x - y
+        let down = k == -e || k != e && was[(off + k - 1).to_u64()] < was[(off + k + 1).to_u64()]
+        let pk = if down { k + 1 } else { k - 1 }
+        let px = if e == 0 { 0 } else { was[(off + pk).to_u64()] }
+        let py = if e == 0 { 0 } else { px - pk }
+        while x > px && y > py && x > 0 && y > 0 { x -= 1; y -= 1; out.push((x.to_u64(), y.to_u64())) }
+        x = px
+        y = py
+        e -= 1
+    }
+    out.reverse()
+    out
+}
+
+priv fn same_token(old: str, a: (u64, u64), new: str, b: (u64, u64)) -> bool { old[a.0..a.1] == new[b.0..b.1] }

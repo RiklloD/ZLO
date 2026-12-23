@@ -21,7 +21,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Chat(.Scroll { dy })) } else { .Pass } }
 }
 
-priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.transcript.Row, w: f32) {
+fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.transcript.Row, w: f32) {
     let l = s.l
     let p = l.p
     match r {

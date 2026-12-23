@@ -1,27 +1,136 @@
-/// The left bar: activity, agents, browser, routines, computers, and what its foot opens.
+/// The desk: Mission Control's left column. Five places, picked by a quiet row of glyphs, and a foot
+/// that is always there. Docked it is the window's own left column; peeking it lies over the garden.
+///
+/// | File | Job |
+/// |---|---|
+/// | `tabs`, `foot` | picking a place; update, bell, usage, settings |
+/// | `parts` | the few pieces every place is made of |
+/// | `fleet` | every computer and how it stands |
+/// | `going`, `activity` | what is going on everywhere, how to be reached |
+/// | `lately` | what came of the last things done |
+/// | `crew`, `agents` | who is at work on which computer, and stopping one |
+/// | `browser`, `links`, `servers` | an address, the links of recent work, what is served here |
+/// | `routines`, `timetable` | what is scheduled, when, and how it went |
+/// | `computers`, `load` | each computer in one glance |
+/// | `bell`, `limits` | what the foot opens in the column |
+///
+/// It reads every connected computer, never only the one in use. What it asks for is asked when a
+/// place comes into view (`poll`), and nothing is asked while it is out of sight.
 namespace zlo.mission.desk
 
-pub struct Part {
-    /// The place that shows.
-    pub place: Place = .Activity
+/// How far a peeking pane stands off the window's edges.
+const OFF: f32 = 8.0
+
+/// What the column can be on, in the order of the number keys.
+@derive(Copy, Eq, Show)
+pub enum Place { Activity, Agents, Browser, Routines, Computers }
+
+pub const PLACES: [Place; 5] = [.Activity, .Agents, .Browser, .Routines, .Computers]
+
+/// The one Nova asks for.
+pub fn Place.named(p: zlo.client.mission.MissionPlace) -> Place {
+    match p { .Activity => .Activity, .Agents => .Agents, .Browser => .Browser, .Routines => .Routines, .Computers => .Computers }
 }
 
-pub enum Msg { None }
+/// What prefs keep, and the end of its button's key.
+pub fn Place.id(p: Place) -> str { match p { .Activity => "activity", .Agents => "agents", .Browser => "browser", .Routines => "routines", .Computers => "computers" } }
 
-pub enum Job { None }
+pub fn Place.name(p: Place) -> str { match p { .Activity => "Activity", .Agents => "Agents", .Browser => "Browser", .Routines => "Routines", .Computers => "Computers" } }
+
+pub fn Place.glyph(p: Place) -> str {
+    match p { .Activity => zlo.kit.glyphs.ACTIVITY.clone(), .Agents => zlo.kit.glyphs.BOT.clone(), .Browser => zlo.kit.glyphs.GLOBE.clone(), .Routines => zlo.kit.glyphs.CALENDAR.clone(), .Computers => zlo.kit.glyphs.MONITOR.clone() }
+}
+
+/// What the foot opens in place of the place.
+@derive(Copy, Eq, Show)
+pub enum Over { Bell, Usage }
+
+/// What the column has in view: read when it changes.
+@derive(std.Eq)
+struct Seen { place: Place, over: Option<Over>, computer: str }
+
+/// The computers whose routines are known: the one in use, and how many are linked and there.
+@derive(std.Eq)
+struct Known { computer: str, there: u64 }
+
+pub struct Part {
+    pub over: Option<Over> = .None
+    pub browser: zlo.mission.desk.browser.Part = zlo.mission.desk.browser.Part {}
+    pub routines: zlo.mission.desk.routines.Part = zlo.mission.desk.routines.Part {}
+    pub lately: zlo.mission.desk.lately.Part = zlo.mission.desk.lately.Part {}
+    pub stops: zlo.mission.desk.agents.Stops = zlo.mission.desk.agents.Stops {}
+    pub loads: zlo.mission.desk.load.Loads = zlo.mission.desk.load.Loads {}
+    pub bell: zlo.mission.desk.bell.Part = zlo.mission.desk.bell.Part {}
+    pub limits: zlo.mission.desk.limits.Part = zlo.mission.desk.limits.Part {}
+    /// The computer whose address and version are shown.
+    pub opened: Option<str> = .None
+    /// What a computer that does not answer lists.
+    pub nobody: Vec<zlo.client.inbox.InboxRow> = []
+    seen: Option<Seen> = .None
+    known: Option<Known> = .None
+}
+
+pub enum Msg {
+    Pick { place: Place }
+    /// The same from a key, with the bar brought back when it is folded away.
+    Show { place: Place }
+    Over { over: Over }
+    /// What the foot opened goes.
+    Close
+    /// Go to a thread on the computer `computer`.
+    Visit { computer: str, thread: str, title: str }
+    Activity(zlo.mission.desk.activity.Msg)
+    Agents(zlo.mission.desk.agents.Msg)
+    Browser(zlo.mission.desk.browser.Msg)
+    Routines(zlo.mission.desk.routines.Msg)
+    Computers(zlo.mission.desk.computers.Msg)
+    Lately(zlo.mission.desk.lately.Msg)
+    Bell(zlo.mission.desk.bell.Msg)
+    Limits(zlo.mission.desk.limits.Msg)
+}
+
+pub enum Job {
+    Agents(zlo.mission.desk.agents.Job)
+    Browser(zlo.mission.desk.browser.Job)
+    Routines(zlo.mission.desk.routines.Job)
+    Computers(zlo.mission.desk.computers.Job)
+    Lately(zlo.mission.desk.lately.Job)
+    Bell(zlo.mission.desk.bell.Job)
+    Limits(zlo.mission.desk.limits.Job)
+}
 
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    let _ = s.page
-    match move msg { .None => {} }
+    match move msg {
+        .Pick { place } => pick(mut s, place)
+        .Show { place } => show(mut s, place)
+        .Over { over } => s.mission.desk.over = if s.mission.desk.over == .Some(over) { .None } else { .Some(over) }
+        .Close => s.mission.desk.over = .None
+        .Visit { computer, thread, title } => visit(mut s, computer, thread, title)
+        .Activity(m) => zlo.mission.desk.activity.on(mut s, move m)
+        .Agents(m) => zlo.mission.desk.agents.on(mut s, move m)
+        .Browser(m) => zlo.mission.desk.browser.on(mut s, move m)
+        .Routines(m) => zlo.mission.desk.routines.on(mut s, move m)
+        .Computers(m) => zlo.mission.desk.computers.on(mut s, move m)
+        .Lately(m) => zlo.mission.desk.lately.on(mut s, move m)
+        .Bell(m) => zlo.mission.desk.bell.on(mut s, move m)
+        .Limits(m) => zlo.mission.desk.limits.on(mut s, move m)
+    }
 }
 
 /// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job {
+        .Agents(j) => zlo.mission.desk.agents.run(move j, c, msgs, wake)
+        .Browser(j) => zlo.mission.desk.browser.run(move j, msgs, wake)
+        .Routines(j) => zlo.mission.desk.routines.run(move j, c, msgs, wake)
+        .Computers(j) => zlo.mission.desk.computers.run(move j, c, msgs, wake)
+        .Lately(j) => zlo.mission.desk.lately.run(move j, c, msgs, wake)
+        .Bell(j) => zlo.mission.desk.bell.run(move j, c, msgs, wake)
+        .Limits(j) => zlo.mission.desk.limits.run(move j, c, msgs, wake)
+    }
 }
 
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
@@ -41,63 +150,198 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     match m { .None => {} }
 }
 
-/// Its places, in the order of the number keys.
-@derive(Copy, Eq, Show)
-pub enum Place { Activity, Agents, Browser, Routines, Computers }
-
-pub const PLACES: [Place; 5] = [.Activity, .Agents, .Browser, .Routines, .Computers]
-
-pub fn Place.named(p: zlo.client.mission.MissionPlace) -> Place {
-    match p { .Activity => .Activity, .Agents => .Agents, .Browser => .Browser, .Routines => .Routines, .Computers => .Computers }
+/// Where the column was left.
+pub fn place(s: zlo.State) -> Place {
+    for p in PLACES { if p.id() == s.prefs.mission_place { return p } }
+    .Activity
 }
 
-/// Brings the bar out on `place` (a number key, Nova, the command menu).
-pub fn show(mut s: zlo.State, place: Place) {
-    s.mission.desk.place = place
+/// The column is on screen, docked or peeking.
+pub fn appears(s: zlo.State) -> bool { s.page is .Mission && (s.frame.sidebar_open || s.frame.peeking) }
+
+/// Whether `place` is what the column shows now.
+pub fn is_on(s: zlo.State, p: Place) -> bool { appears(s) && s.mission.desk.over is .None && place(s) == p }
+
+/// Turns the column to `p`, docked or peeking as it is.
+fn pick(mut s: zlo.State, p: Place) {
+    s.mission.desk.over = .None
+    if place(s) == p { return }
+    let before = s.prefs.keys()
+    s.prefs.mission_place = p.id()
+    s.save_prefs(before)
+}
+
+/// Brings the column out on `p` (a number key, Nova, the command menu).
+pub fn show(mut s: zlo.State, p: Place) {
+    pick(mut s, p)
     if !s.frame.sidebar_open { zlo.frame.on(mut s, .ToggleSidebar) }
 }
 
-/// Something happened on the map: what it lists may have moved.
-pub fn went_on(mut s: zlo.State) {
-    let _ = s.page
-}
-
-/// A minute turned over, while `appears`: the times it says are redrawn.
-pub fn minute(mut s: zlo.State) {
-    let _ = s.page
-}
-
-/// Its times can be read now.
-pub fn appears(s: zlo.State) -> bool {
-    s.frame.sidebar_open
-}
-
-/// Looks after what waits in it, after every turn. True when something must be drawn again.
-pub fn poll(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
-
-/// A field of it has the keys.
-pub fn typing(s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
-
-/// Hands the keys back. False when it had none.
-pub fn rest(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
+/// The right panel's old key: what is going on comes out, or the column that shows it goes.
+pub fn toggle_activity(mut s: zlo.State) {
+    if s.frame.sidebar_open && is_on(s, .Activity) { zlo.frame.on(mut s, .ToggleSidebar) } else { show(mut s, .Activity) }
 }
 
 /// One step back inside it (what its foot opened). False when there was none.
 pub fn back(mut s: zlo.State) -> bool {
-    let _ = s.page
+    if !appears(s) || s.mission.desk.over is .None { return false }
+    s.mission.desk.over = .None
+    true
+}
+
+/// Its address line has the keys.
+pub fn typing(s: zlo.State) -> bool { s.mission.desk.browser.typing && is_on(s, .Browser) }
+
+/// Hands the keys back. False when it had none.
+pub fn rest(mut s: zlo.State) -> bool {
+    let had = s.mission.desk.browser.typing
+    s.mission.desk.browser.typing = false
+    if had { s.focus = .Some(ui.Id.none()) }
+    had
+}
+
+/// The app moved to another computer: what was asked of the last one never answers.
+pub fn computer_switched(mut s: zlo.State) {
+    s.mission.desk.routines.busy.clear()
+    s.mission.desk.stops = zlo.mission.desk.agents.Stops {}
+    s.mission.desk.seen = .None
+    for l in mut s.mission.desk.loads.all { l.asked_ns = 0 }
+}
+
+/// Reads what a place shows when it comes into view. Runs after every turn; true when something must
+/// be drawn again.
+pub fn poll(mut s: zlo.State) -> bool {
+    if s.fixture { return false }
+    let ready = s.conn is .Ready
+    if ready && s.page is .Mission {
+        // A quiet garden says what runs next, whatever the column shows.
+        let there: u64 = 0
+        for p in s.inbox.peers { if p.conn is .Ready { there += 1 } }
+        let known = Known { computer: s.link.computer.clone(), there }
+        if s.mission.desk.known != .Some(known.clone()) {
+            s.mission.desk.known = .Some(known)
+            zlo.mission.desk.routines.load(mut s)
+        }
+    }
+    let seen: Option<Seen> = if ready && appears(s) { .Some(Seen { place: place(s), over: s.mission.desk.over, computer: s.link.computer.clone() }) } else { .None }
+    if seen != s.mission.desk.seen {
+        s.mission.desk.seen = seen
+        load(mut s)
+    } else { zlo.mission.desk.bell.follow(mut s) }
+    zlo.mission.desk.computers.ensure_poll(mut s)
     false
+}
+
+fn load(mut s: zlo.State) {
+    let .Some(seen) = s.mission.desk.seen.clone() else { return }
+    match seen.over {
+        .Some(.Bell) => zlo.mission.desk.bell.load(mut s)
+        .Some(.Usage) => zlo.mission.desk.limits.load(mut s, false)
+        .None => match seen.place {
+            .Activity => zlo.mission.desk.lately.load(mut s)
+            .Agents => zlo.inbox.on(mut s, .Refresh)
+            .Browser => zlo.mission.desk.browser.load(mut s)
+            .Routines => zlo.mission.desk.routines.load(mut s)
+            .Computers => {}
+        }
+    }
+}
+
+/// A minute turned over: times are said anew by themselves, and a routine that was due has run.
+pub fn minute(mut s: zlo.State) { if is_on(s, .Routines) && zlo.mission.desk.routines.due(s) { zlo.mission.desk.routines.load(mut s) } }
+
+/// The map was read: what was due has begun, and has a next time; what was put away is told as that.
+pub fn went_on(mut s: zlo.State) {
+    if s.fixture { return }
+    if zlo.mission.desk.routines.due(s) { zlo.mission.desk.routines.load(mut s) }
+    if is_on(s, .Activity) && zlo.mission.desk.lately.is_old(s) { zlo.mission.desk.lately.load(mut s) }
+}
+
+/// What runs by itself next, and when, in the week to come: for a quiet garden.
+pub struct Coming { pub name: str, pub when: str }
+
+pub fn coming(s: zlo.State) -> Option<Coming> {
+    let .Some((name, next)) = zlo.mission.desk.routines.next(s) else { return .None }
+    let .Some(when) = zlo.mission.desk.timetable.on_the_clock(s.zone, next, s.wall_ms) else { return .None }
+    .Some(Coming { name, when })
+}
+
+/// Goes to a thread on the computer `key`: where it is in the garden, else its sheet over it,
+/// whichever computer holds it.
+fn visit(mut s: zlo.State, key: str, thread: str, title: str) {
+    if s.mission.store.task(thread) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread.clone())); return }
+    if s.mission.store.locate(thread) is .Some(_) { zlo.mission.open_node(mut s, .Project(thread.clone())); return }
+    let who = if key == s.link.computer { "" } else { key.clone() }
+    if zlo.mission.live.answering(s).contains(who) {
+        zlo.mission.live.remember(mut s, who, [thread.clone()])
+        zlo.mission.sheet.open(mut s, thread, title)
+        return
+    }
+    // The garden does not hear that computer: its own page says how it stands.
+    zlo.frame.show(mut s, .Computers)
+}
+
+/// How wide the column is.
+pub fn width(s: zlo.State) -> f32 { if s.frame.sidebar_open { s.frame.sidebar_w } else { s.frame.sidebar_w - OFF } }
+
+/// The bar folded away, brought out over the garden: a pane of glass off the window's edges, `open`
+/// of the way in, in a window `h` high. `body` draws the bar.
+@inline
+pub fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, open: f32, h: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    let ink = zlo.mission.optics.glass_ink(p)
+    let edge = if p.light { zlo.kit.tint(ink, zlo.kit.rgb(0x4a4238), 0.16) } else { zlo.kit.tint(ink, zlo.kit.rgb(0xffe9cc), 0.10) }
+    let glass = v.style(ui.Style {
+        bg: .Some(ink), border_w: 1.0, border: .Some(edge), radius: zlo.mission.optics.PANEL_RADIUS, corners: .Squircle
+        shadow_blur: 70.0, shadow_dy: 28.0, shadow_alpha: if p.light { 0.20 } else { 0.55 }
+    })
+    // Not an overlay: the window's own buttons stand on it.
+    let sheet = v.style(ui.Style { opacity: open, blocks_input: true })
+    let w = s.frame.sidebar_w
+    v.stack("peek", ui.Box { style: sheet, w: .Fixed { pt: std.f32.round(w * open) }, h: .Fixed { pt: h } }) { mut v =>
+        v.row("at", ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .End, pad: ui.Insets { left: OFF, top: OFF, bottom: OFF } }) { mut v =>
+            v.rect("glass", ui.Box { style: glass, w: .Fill, h: .Fill })
+            // What the pointer meets where the bar is bare, so it stays out there.
+            v.on_click(.Wake)
+            v.decorative()
+        }
+        v.col("in", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { bottom: OFF } }) { mut v => body(mut v) }
+    }
 }
 
 /// Draws it, inside the window frame's sidebar.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let _ = s.page
-    let _ = v.vp()
+    v.row("mc-desk-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if s.frame.sidebar_open { 0.0 } else { OFF } } }) { mut v => column(s, mut v) }
+}
+
+fn column(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    v.col("mc-desk", ui.Box { w: .Fixed { pt: width(s) }, h: .Fill }) { mut v =>
+        zlo.mission.desk.tabs.draw(s, mut v)
+        let at = place(s)
+        let key: str = if s.mission.desk.over is .Some(o) { if o is .Bell { "bell" } else { "usage" } } else { at.id() }
+        // Another place fades up a few points; what it takes the place of is gone at once.
+        v.col("mc-desk-in-$key", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { 6.0 } }), w: .Fill, h: .Fill }) { mut v =>
+            match s.mission.desk.over {
+                .Some(.Bell) => zlo.mission.desk.bell.draw(s, mut v)
+                .Some(.Usage) => zlo.mission.desk.limits.draw(s, mut v)
+                .None => match at {
+                    .Activity => zlo.mission.desk.activity.draw(s, mut v)
+                    .Agents => zlo.mission.desk.agents.draw(s, mut v)
+                    .Browser => zlo.mission.desk.browser.draw(s, mut v)
+                    .Routines => zlo.mission.desk.routines.draw(s, mut v)
+                    .Computers => zlo.mission.desk.computers.draw(s, mut v)
+                }
+            }
+        }
+        zlo.mission.desk.foot.draw(s, mut v)
+    }
+}
+
+/// Opens `url` where pages are read.
+pub fn open_page(mut s: zlo.State, url: str) { zlo.mission.desk.browser.open_page(mut s, url) }
+
+/// Its keys, while the garden is in front: a place each under ⌘1 to ⌘5, and Escape for what the foot opened.
+pub fn keys(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    for n in 0..PLACES.len() { v.key(.Char { ch: '1' + n.to_u32() }, ui.Mods { cmd: true }, .Mission(.Desk(.Show { place: PLACES[n] }))) }
+    if appears(s) && s.mission.desk.over is .Some(_) { v.key(.Escape, ui.Mods {}, .Mission(.Desk(.Close))) }
 }

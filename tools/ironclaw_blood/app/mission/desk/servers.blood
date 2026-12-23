@@ -1,0 +1,82 @@
+/// The dev servers running on this computer: the TCP ports somebody listens on whose program is one
+/// that serves pages while they are built, each with the folder it runs in.
+namespace zlo.mission.desk.servers
+
+@derive(std.Eq, std.Show)
+pub struct Server {
+    pub port: u16
+    /// The folder it runs in, by name.
+    pub folder: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct Listener { pub port: u16, pub pid: u32, pub process: str }
+
+@derive(std.Eq, std.Show)
+pub struct Folder { pub pid: u32, pub path: str }
+
+/// What serves a page while something is being built: the interpreters and tools dev servers run on,
+/// by how their process is named.
+const DEV: [str; 16] = ["node", "bun", "deno", "vite", "next", "python", "ruby", "puma", "php", "java", "uvicorn", "gunicorn", "hugo", "caddy", "http-server", "esbuild"]
+
+/// The dev servers running in `home` or below it, by port. Runs on a worker.
+pub fn in_folder(home: str) -> Vec<Server> needs { std.sys.Process, std.sys.Fs } {
+    let all = listening(lsof(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]))
+    all.retain { x => DEV.any({ dev => std.text.ascii_lower_str(x.process).starts_with(dev) }) }
+    if all.is_empty() { return [] }
+    // Working folders are told with links resolved, so the home folder is compared that way too.
+    let root = std.sys.Fs.resolve(home) ?? home.clone()
+    let pids: Vec<str> = []
+    for x in all { let pid = "${x.pid}"; if !pids.contains(pid) { pids.push(pid) } }
+    let folders = folders_of(lsof(["-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-Fn"]))
+    let out: Vec<Server> = []
+    for x in all {
+        let .Some(at) = folders.find_index({ f => f.pid == x.pid }) else { continue }
+        let path = folders[at].path.clone()
+        if path == root || path.starts_with("$root/") { out.push(Server { port: x.port, folder: if path == "/" { "" } else { std.path.file_name(path) ?? "" } }) }
+    }
+    out
+}
+
+/// What `lsof` says; nothing when there is none. It ends with 1 when nothing matched, and what it
+/// wrote is still the answer.
+fn lsof(args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("lsof")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+/// `lsof -Fpcn` of listening sockets: one server a port, lowest first.
+pub fn listening(out: str) -> Vec<Listener> {
+    let all: Vec<Listener> = []
+    let pid: u32 = 0
+    let process = ""
+    for line in out.split("\n") {
+        if line.is_empty() || line.byte(0) >= 128 { continue }
+        let value = line[1..].clone()
+        match line.byte(0) {
+            'p' => pid = std.num.parse_u32(value) ?? 0
+            'c' => process = value
+            'n' => {
+                let port = std.num.parse_u16(value[(value.rfind(":") ?? 0)..].clone().trim_matches(":").clone()) ?? 0u16
+                if port != 0u16 && pid != 0 && !all.any({ x => x.port == port }) { all.push(Listener { port, pid, process: process.clone() }) }
+            }
+            _ => {}
+        }
+    }
+    all.sort_by { a, b => a.port.cmp(b.port) }
+    all
+}
+
+/// `lsof -d cwd -Fn`: each process's working folder.
+pub fn folders_of(out: str) -> Vec<Folder> {
+    let all: Vec<Folder> = []
+    let pid: u32 = 0
+    for line in out.split("\n") {
+        if line.is_empty() || line.byte(0) >= 128 { continue }
+        if line.byte(0) == 'p' { pid = std.num.parse_u32(line[1..].clone()) ?? 0 }
+        else if line.byte(0) == 'n' && pid != 0 { all.push(Folder { pid, path: line[1..].clone() }) }
+    }
+    all
+}
