@@ -1,0 +1,96 @@
+/// Settings, Voice: push-to-talk, spoken replies, talk mode and the wake word. Everything that costs battery says so,
+/// and all of it is off until turned on here (the composer's mic works without any of it).
+namespace zlo.voice.settings
+
+/// The place in `PACES` nearest `rate`.
+priv fn pace_of(rate: f32) -> u64 {
+    let best: u64 = 0
+    for i in 1..zlo.voice.PACES.len() { if (zlo.voice.PACES[i].0 - rate).abs() < (zlo.voice.PACES[best].0 - rate).abs() { best = i } }
+    best
+}
+
+/// The place in `PAUSES` nearest `ms`.
+priv fn pause_of(ms: u32) -> u64 {
+    let best: u64 = 0
+    for i in 1..zlo.voice.PAUSES.len() { if apart(i, ms) < apart(best, ms) { best = i } }
+    best
+}
+priv fn apart(i: u64, ms: u32) -> i64 { (zlo.voice.PAUSES[i].0.to_i64() - ms.to_i64()).abs() }
+
+priv fn msg(to: zlo.voice.Set) -> zlo.Msg { .Voice(.Set(to)) }
+
+fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let p = s.voice.prefs
+    let mac = zlo.client.os_words.mac_or("On this Mac only", "On this computer only")
+    zlo.pages.page(mut v, "voice", w) { mut v =>
+        if s.voice.preview is .Some(c) { preview(s, mut v, c) }
+        zlo.pages.header(mut v, l, "Voice", "") { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }
+        // What came of a press here; a composer's own pill says the rest.
+        if s.voice.preview is .None { if s.voice.notice is .Some(n) { zlo.pages.notice(mut v, l, n.text, l.p.warning) } }
+        zlo.pages.group(mut v, l, "Dictation", zlo.client.os_words.mac_or("Speak into any composer. Speech is recognized on this Mac by Apple Speech.", "Speak into any composer. Speech is recognized on this computer by Apple Speech."))
+        zlo.pages.rows(mut v, l, "voice-dictation") { mut v =>
+            zlo.pages.setting(mut v, l, "Microphone and speech recognition", "macOS asks once. If you said no, turn ZLO on in System Settings → Privacy & Security → Microphone and Speech Recognition.") { mut v =>
+                if s.voice.authorized { zlo.kit.line(mut v, l, "voice-allowed", "Allowed", l.sm().tint(l.p.success)) } else { zlo.pages.button(mut v, l, "voice-allow", zlo.pages.Press { label: "Allow" }, .Voice(.AskAccess)) }
+            }
+            zlo.pages.rule(mut v, l, "r1")
+            zlo.pages.setting(mut v, l, "Push-to-talk key", "Hold the key in any app to dictate into ZLO; a tap or a shortcut with it does nothing. While on, ZLO checks the key 10 times a second.") { mut v =>
+                zlo.pages.toggle(mut v, l, "sw", "Push-to-talk key", p.hotkey_enabled, msg(.Hotkey(!p.hotkey_enabled)))
+            }
+            zlo.pages.rule(mut v, l, "r2")
+            let names = [k.1.clone() for k in zlo.voice.ptt.KEYS]
+            let at: u64 = 0
+            for i in 0..names.len() { if zlo.voice.ptt.KEYS[i].0 == p.hotkey { at = i } }
+            let keys_w = zlo.pages.segments_width(mut v, l, names)
+            zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, keys_w), "Key", "") { mut v => zlo.pages.segments(mut v, l, "voice-key", names, at, !p.hotkey_enabled, { ix => msg(.Key(ix)) }) }
+            zlo.pages.rule(mut v, l, "r3")
+            zlo.pages.setting(mut v, l, "Send on release", "Releasing the key sends the message instead of leaving it to edit.") { mut v => zlo.pages.toggle(mut v, l, "sw", "Send on release", p.auto_send, msg(.AutoSend(!p.auto_send))) }
+            zlo.pages.rule(mut v, l, "r4")
+            zlo.pages.setting(mut v, l, mac, zlo.client.os_words.mac_or(
+                "Audio never leaves your Mac. Turn off to let Apple's servers recognize speech when your language has no on-device model. Cloud engines (Whisper, OpenAI and ElevenLabs voices) need a gateway voice endpoint that does not exist yet.",
+                "Audio never leaves your computer. Turn off to let Apple's servers recognize speech when your language has no on-device model. Cloud engines (Whisper, OpenAI and ElevenLabs voices) need a gateway voice endpoint that does not exist yet.")) { mut v =>
+                zlo.pages.toggle(mut v, l, "sw", mac, p.on_device_only, msg(.OnDevice(!p.on_device_only)))
+            }
+        }
+        zlo.pages.group(mut v, l, "Spoken replies", "Right-click the mic in a thread to choose for that thread alone.")
+        zlo.pages.rows(mut v, l, "voice-replies") { mut v =>
+            zlo.pages.setting(mut v, l, "Read replies aloud", zlo.client.os_words.mac_or(
+                "In every chat, with the Mac's own voice. Code and tables are not read out; ZLO says to see the screen. Talking or the pill's Stop ends it.",
+                "In every chat, with the computer's own voice. Code and tables are not read out; ZLO says to see the screen. Talking or the pill's Stop ends it.")) { mut v =>
+                zlo.pages.toggle(mut v, l, "sw", "Read replies aloud", p.read_aloud, msg(.ReadAloud(!p.read_aloud)))
+            }
+            zlo.pages.rule(mut v, l, "r1")
+            let paces = [x.1.clone() for x in zlo.voice.PACES]
+            let pace = pace_of(p.speech_rate)
+            let pace_w = zlo.pages.segments_width(mut v, l, paces)
+            zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, pace_w), "Pace", "") { mut v => zlo.pages.segments(mut v, l, "voice-pace", paces, pace, false, { ix => msg(.Pace(ix)) }) }
+        }
+        zlo.pages.group(mut v, l, "Talk mode", "The waveform button next to the mic: speak, ZLO sends after a pause, reads the reply, and listens again. Speak to interrupt. It ends after two quiet minutes.")
+        zlo.pages.rows(mut v, l, "voice-talk") { mut v =>
+            let pauses = [x.1.clone() for x in zlo.voice.PAUSES]
+            let pause = pause_of(p.silence_ms)
+            let pause_w = zlo.pages.segments_width(mut v, l, pauses)
+            zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, pause_w), "Pause before sending", "How long you can stop talking before the message goes.") { mut v => zlo.pages.segments(mut v, l, "voice-pause", pauses, pause, false, { ix => msg(.Pause(ix)) }) }
+        }
+        zlo.pages.group(mut v, l, "Wake word")
+        zlo.pages.rows(mut v, l, "voice-wake") { mut v =>
+            zlo.pages.setting(mut v, l, "Listen for the wake phrase", "Battery cost: keeps the microphone and speech recognition running the whole time ZLO is open, which drains a laptop noticeably. After the phrase and a short pause, ZLO captures what you say (20 seconds at most) and sends it.") { mut v =>
+                zlo.pages.toggle(mut v, l, "sw", "Wake word", p.wake_enabled, msg(.Wake(!p.wake_enabled)))
+            }
+            zlo.pages.rule(mut v, l, "r1")
+            zlo.pages.setting(mut v, l, "Phrase", "Pick words the recognizer spells reliably. Enter saves.") { mut v =>
+                v.col("voice-phrase", ui.Box { w: .Fixed { pt: 180.0 }, h: .Hug }) { mut v =>
+                    v.key(.Enter, ui.Mods {}, .Voice(.SavePhrase))
+                    zlo.pages.input(mut v, l, "phrase", "Wake phrase", s.voice.phrase, { move text => .Voice(.Phrase { text }) })
+                }
+            }
+        }
+    }
+}
+
+/// Pictures only: a composer's voice controls as it would place them, on a card of its own.
+priv fn preview(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer) {
+    let p = s.l.p
+    v.row("fixture-composer", ui.Box { style: v.style(ui.Style { bg: .Some(p.card), radius: 16.0, corners: .Squircle }), w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 10.0) }) { mut v => zlo.voice.controls.draw(s, mut v, c, p.card) }
+    zlo.kit.gap_h(mut v, "under-fixture", 16.0)
+}

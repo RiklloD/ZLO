@@ -1,9 +1,78 @@
-/// Made-up data for the pictures of `voice`, the same as the Rune app's fixtures.
+/// Made-up states for the pictures of `voice`, the same as the Rune app's fixtures.
 namespace zlo.scenes.voice
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    let chat: zlo.voice.live.Composer = .Chat { thread: "t1" }
+    match name {
+        "voice-settings" => page(mut s)
+        // A reply read aloud: the Speaking pill, and a notice with its Settings link.
+        "voice-hud" => {
+            page(mut s)
+            with_status(mut s, [.ReadAloud { text: "Here it is." }], .None)
+            s.voice.notice = .Some(zlo.voice.Notice { text: zlo.voice.engine.DICTATION_OFF.clone(), pane: .Some(.Dictation) })
+            s.voice.preview = .Some(chat)
+        }
+        // Dictating into a thread's composer: the Listening pill, mic on.
+        "voice-dictating" => {
+            page(mut s)
+            with_status(mut s, [.MicClicked, .Heard { words: true }], .Some(chat.clone()))
+            s.voice.preview = .Some(chat)
+        }
+        // Talk mode waiting for the reply: the Thinking pill, talk mode on.
+        "voice-talk" => {
+            page(mut s)
+            with_status(mut s, [.TalkToggled, .Heard { words: true }, .Tick], .Some(chat.clone()))
+            s.voice.preview = .Some(chat)
+        }
+        // What the Rune app has no picture of: the writing line and a sheet's own composer while voice is at them,
+        // the caption for a reply read aloud with neither open, and the whole conversation.
+        "voice-line" => {
+            if !zlo.scenes.pane.set(mut s, "mission-rest") { return false }
+            zlo.mission.bar.focus(mut s, "")
+            with_status(mut s, [.HotkeyDown, .Heard { words: true }], .Some(.Line))
+            s.mission.bar.input.set("How is the")
+            s.mission.bar.input.composing = " garden"
+        }
+        "voice-line-talk" => {
+            if !zlo.scenes.pane.set(mut s, "mission-talk") { return false }
+            with_status(mut s, [.TalkToggled, .Heard { words: true }, .Tick], .Some(.Line))
+        }
+        "voice-line-notice" => {
+            if !zlo.scenes.pane.set(mut s, "mission-rest") { return false }
+            zlo.mission.bar.focus(mut s, "")
+            with_status(mut s, [], .Some(.Line))
+            s.voice.notice = .Some(zlo.voice.Notice { text: zlo.voice.engine.NO_ENGINE.clone() })
+        }
+        "voice-aloud" => {
+            if !zlo.scenes.pane.set(mut s, "mission-rest") { return false }
+            with_status(mut s, [.ReadAloud { text: "Here it is." }], .None)
+        }
+        "voice-sheet" => {
+            if !zlo.scenes.pane.set(mut s, "mission-sheet-result") { return false }
+            if zlo.mission.sheet.thread(s) is .Some(thread) {
+                with_status(mut s, [.HotkeyDown, .Heard { words: true }], .Some(.Chat { thread }))
+                let _ = zlo.mission.sheet.write(mut s, "Use the smaller")
+                s.mission.sheet.reply.composing = " picture"
+            }
+        }
+        "voice-composer" => {
+            if !zlo.scenes.chat.set(mut s, "chat") { return false }
+            with_status(mut s, [.HotkeyDown, .Heard { words: true }], .Some(.Chat { thread: s.chat.stage.clone() }))
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn page(mut s: zlo.State) { s.page = .Voice; s.voice.engine.on = true }
+
+/// Voice with no microphone or speaker, in the mode `inputs` lead to (their effects are not carried out).
+pub fn with_status(mut s: zlo.State, inputs: Vec<zlo.voice.coordinator.Input>, target: Option<zlo.voice.live.Composer>) {
+    s.voice.engine.on = true
+    s.voice.engine.c = zlo.voice.coordinator.Coordinator.new(s.voice.prefs.timing(), 0)
+    // Spaced so ticks pass their timers.
+    let at: u64 = 0
+    for i in inputs { at += 3_000; let _ = s.voice.engine.c.handle(i.clone(), at) }
+    s.voice.engine.target = if target is .Some(c) { .Some(zlo.voice.live.Target.of(c)) } else { .None }
 }

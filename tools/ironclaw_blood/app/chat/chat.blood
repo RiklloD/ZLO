@@ -341,6 +341,10 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                 }
                 if done.run_ended is .Some(_) { zlo.compose.run_ended(mut s, s.chat.talks[i].thread_id.clone()) }
                 if done.reload_timeline { load(mut s, i) }
+                if done.run_ended is .Some(end) && !(end is .Cancelled) {
+                    let (thread, run) = (s.chat.talks[i].thread_id.clone(), s.chat.talks[i].t.last_settled_run())
+                    zlo.voice.run_ended(mut s, thread, run, end is .Completed)
+                }
                 // Stopping a run is the person's own doing: nobody is told of that.
                 if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }

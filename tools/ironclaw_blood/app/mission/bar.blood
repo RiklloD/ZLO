@@ -227,6 +227,7 @@ pub fn put_answer_away(mut s: zlo.State) {
 /// Hands the keys back: the line closes (a draft stays in it), and with it the conversation, or the answer
 /// being written.
 pub fn dismiss(mut s: zlo.State) {
+    let _ = zlo.voice.leave(mut s, .Line)
     let _ = zlo.mission.talk.close(mut s)
     if s.mission.queue.writing is .Some(_) { put_answer_away(mut s); return }
     s.mission.bar.input.focused = false
@@ -263,8 +264,9 @@ pub fn submit(mut s: zlo.State) {
     s.mission.bar.picked = .None
     if to is .Nova {
         // The line stays open under the conversation, ready for more.
+        let claim = zlo.voice.take_submission(mut s, .Line)
         zlo.mission.overview(mut s)
-        zlo.mission.talk.say(mut s, words)
+        zlo.mission.talk.say(mut s, words, claim)
         focus(mut s, "")
         return
     }

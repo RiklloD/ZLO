@@ -75,15 +75,14 @@ pub enum Ask {
     /// Are the microphone and speech recognition allowed? Asks nobody; answers `Msg.Access`.
     Access
     /// Ask the person, through the system; answers `Msg.Allowed`.
-    Allow { from: AskedBy }
-    /// Open the microphone for `session`. One at a time: it replaces a running one.
+    Allow
+    /// Open the microphone for `session`. One at a time: it replaces a running one. Answers
+    /// `Msg.Unauthorized` when it is not allowed (any more).
     Start { session: u64, config: Config }
     /// Stop recording but let the final result arrive.
     EndAudio
     /// Stop now.
     Stop
-    /// How loud the microphone is; answers `Msg.Loud`.
-    Level
     /// `rate` is 0 to 1, 0.5 the voice's normal pace.
     Speak { text: str, rate: f32 }
     Hush
@@ -91,9 +90,6 @@ pub enum Ask {
     Speaking
     /// Watch the push-to-talk key (its saved name), or none for an empty one; answers `Msg.Watching`.
     Watch { key: str }
-    /// Look at the keyboard; answers `Msg.Keys`.
-    Look
+    /// Look at the keyboard for that key; answers `Msg.Keys`.
+    Look { key: str }
 }
-
-/// Who asked for the permissions: a start that waits for them, or the button on the Voice page.
-@derive(Copy, Eq, Show) pub enum AskedBy { Start, Page }

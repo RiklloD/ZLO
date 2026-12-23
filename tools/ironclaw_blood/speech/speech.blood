@@ -19,7 +19,7 @@ pub extern service Native {
     fn hush() = "zlo_speech_hush";
     fn speaking() -> u64 = "zlo_speech_speaking";
     /// Watches a key: 1 right Option, 2 right Command, 3 right Control, 4 fn, 0 none. Answers 1 when it is heard in
-    /// front, plus 2 when it is heard in every app.
+    /// front, plus 2 when it is heard in every app, plus 4 when `look` can look at it.
     fn watch(key: u64) -> u64 = "zlo_speech_watch";
     /// Bit 0: that key is down. Bit 1: another modifier is. From bit 32: the count of key presses.
     fn look(key: u64) -> u64 = "zlo_speech_look";

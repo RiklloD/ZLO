@@ -284,7 +284,7 @@ static id near_monitor, far_monitor;
 
 // Tells (ZLO_KEY) when the key goes down or up: 1 right Option, 2 right Command, 3 right Control, 4 fn, 0 none any
 // more. Answers 1 when it is heard while ZLO is in front, plus 2 when it is heard in every app, which needs
-// Accessibility. Other keys wake nobody.
+// Accessibility, plus 4: `zlo_speech_look` can look at it. Other keys wake nobody.
 uint64_t zlo_speech_watch(uint64_t key) {
     @autoreleasepool {
         if (near_monitor) [NSEvent removeMonitor:near_monitor];
@@ -300,7 +300,7 @@ uint64_t zlo_speech_watch(uint64_t key) {
             far_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^(NSEvent *e) {
                 if (e.keyCode == code) zlo_speech_push(ZLO_KEY, 0, 0, NULL, 0);
             }];
-        return (near_monitor ? 1 : 0) | (far_monitor ? 2 : 0);
+        return (near_monitor ? 1 : 0) | (far_monitor ? 2 : 0) | 4;
     }
 }
 

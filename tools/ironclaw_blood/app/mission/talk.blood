@@ -37,6 +37,8 @@ pub struct Part {
     pub waiting: str = ""
     /// The connection Nova's thread is being asked for on.
     finding: Option<u64> = .None
+    /// Talk mode's claim on those words.
+    claim: Option<zlo.voice.turn.Submission> = .None
     /// Why the last words did not reach Nova; empty when they did.
     pub failed: str = ""
     pub fold: Option<Fold> = .None
@@ -170,6 +172,9 @@ pub fn arrived(mut s: zlo.State, thread_id: str) {
         deliver(mut s)
     } else if !s.mission.talk.waiting.is_empty() {
         let words = std.mem.take(mut s.mission.talk.waiting)
+        // Nobody here will see the answer come in.
+        let claim = std.mem.replace(mut s.mission.talk.claim, .None)
+        zlo.voice.submission_silent(mut s, claim)
         zlo.mission.live.send(mut s, .NovaMessage(words))
     }
 }
@@ -185,11 +190,14 @@ pub fn unsaid(mut s: zlo.State, words: str, why: str) {
 /// Nova could not be reached. The words stay, with the way to send them.
 pub fn unreachable(mut s: zlo.State, why: str) {
     s.mission.talk.finding = .None
+    let claim = std.mem.replace(mut s.mission.talk.claim, .None)
+    zlo.voice.submission_refused(mut s, claim, why)
     if !s.mission.talk.waiting.is_empty() || showing(s) { s.mission.talk.failed = why.clone() } else { zlo.mission.notice(mut s, why) }
 }
 
-/// Says `words` to Nova.
-pub fn say(mut s: zlo.State, words: str) {
+/// Says `words` to Nova. `claim`: talk mode said them, and waits for the answer.
+pub fn say(mut s: zlo.State, words: str, claim: Option<zlo.voice.turn.Submission> = .None) {
+    if claim is .Some(_) { s.mission.talk.claim = claim }
     s.mission.talk.asked_at = .Some(s.wall_ms)
     s.mission.talk.held = false
     s.mission.talk.feed.to_end()
@@ -225,6 +233,8 @@ priv fn deliver(mut s: zlo.State) {
     if s.fixture { s.mission.live.sent.push(.NovaMessage(words)); return }
     // A send the engine refused left its words in the conversation's composer.
     let left = if zlo.mission.thread.trouble(s, id).is_empty() { "" } else { zlo.compose.draft_of(s, id).trim() }
+    let claim = std.mem.replace(mut s.mission.talk.claim, .None)
+    zlo.voice.hand_on(mut s, claim, id)
     zlo.compose.send_text(mut s, id, if left.is_empty() { words } else { "$left\n\n$words" })
 }
 

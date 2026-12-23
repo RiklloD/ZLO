@@ -1,6 +1,7 @@
 /// `zlo [--page NAME] [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
 /// app, or with a scene a picture of one screen made without touching anything outside it.
-/// `--thread` fills the window with one conversation, to work on the chat by itself.
+/// `--thread` fills the window with one conversation, to work on the chat by itself. `--voice` offers voice where
+/// there is no engine for it, to work on its controls.
 namespace zlo
 
 /// The settings pages `--page` can open on.
@@ -9,7 +10,7 @@ priv const ALL: [Page; 20] = [
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
 ]
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -17,6 +18,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let thread = ""
     let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
+    let mac_parts = std.os.target() is .MacOs
     let i: u64 = 0
     while i < args.len() {
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
@@ -32,6 +34,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
                 i += 1
             }
             "--thread" => { thread = next; i += 1 }
+            "--voice" => mac_parts = true
             _ => {}
         }
         i += 1
@@ -47,6 +50,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.here = zlo.startup.here(std.path.parent(dir) ?? "")
     s.assets = assets.clone()
+    s.mac_parts = mac_parts
     s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
     s.zone_ms = s.zone.offset(std.sys.Clock.wall().ns / 1_000_000) * 1_000
     // As it was left, or as asked for.
@@ -73,6 +77,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
+    zlo.voice.start(mut s, dir, if dir.is_empty() { zlo.voice.prefs.Prefs {} } else { zlo.voice.prefs.load(dir) })
     let code = zlo.app.run(mut s, assets, shot)?
     // The crew is gone: whatever was typed last is written here.
     let lost = s.compose.store.flush()
@@ -81,7 +86,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

@@ -1,0 +1,194 @@
+/// The composer's voice controls: one mic, and a pill that says what voice is doing (listening, thinking,
+/// speaking) with a one-press exit. A press dictates; the other button on the mic offers talk mode and, where
+/// there is a thread, reading its replies aloud. Every place to write in draws the same: the whole
+/// conversation's composer, the small one under a sheet, and Mission Control's writing line. Where none of them
+/// is on screen, `hud` says what still goes on.
+namespace zlo.voice.controls
+
+pub const PILL_H: f32 = 26.0
+/// The waveform's bars: 1.5 points wide, 1 apart, 2 to 12 tall.
+priv const BAR_W: f32 = 1.5
+priv const BAR_GAP: f32 = 1.0
+priv const BAR_MIN: f32 = 2.0
+const BAR_MAX: f32 = 12.0
+/// Still poses, in height steps: what each state shows when nothing moves, and the shapes the thinking and
+/// speaking loops brighten.
+const LISTENING_STILL: [u8; 5] = [2, 5, 8, 5, 2]
+const THINKING: [u8; 5] = [2, 3, 4, 3, 2]
+const SPEAKING: [u8; 5] = [3, 6, 9, 6, 3]
+
+priv fn msg(what: zlo.voice.Press, c: zlo.voice.live.Composer) -> zlo.Msg { .Voice(.Press { press: what, composer: c.clone() }) }
+
+/// What the pill of `c`'s controls says, if it has one. Speaking shows everywhere (a reply read aloud has no
+/// composer); the rest only on the composer voice is typing into.
+fn pill_of(s: zlo.State, c: zlo.voice.live.Composer) -> Option<zlo.voice.Status> {
+    let now = zlo.voice.status(s)
+    match now { .Speaking => .Some(now), .Off | .Waiting => .None, _ => if zlo.voice.targets(s, c) { .Some(now) } else { .None } }
+}
+
+/// What the mic says when the pointer rests on it.
+fn tip_of(s: zlo.State, c: zlo.voice.live.Composer) -> str {
+    let ours = zlo.voice.targets(s, c)
+    if ours && zlo.voice.status(s) is .Dictating { return "Stop dictating" }
+    if ours && zlo.voice.talk_mode(s) { return "Leave talk mode" }
+    if !s.voice.prefs.hotkey_enabled { return "Dictate · right-click for talk mode" }
+    let key = "the key"
+    for k in zlo.voice.ptt.KEYS { if k.0 == s.voice.prefs.hotkey { key = k.1.clone() } }
+    "Dictate (or hold $key) · right-click for talk mode"
+}
+
+/// The controls of `c`, lying on `on`. Nothing where voice is not offered. `room`: the most the words of a notice
+/// may take.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer, on: ui.Color, room: f32 = 280.0) {
+    if !zlo.voice.offered(s) { return }
+    v.row("voice-controls", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        said(s, mut v, c, on, room)
+        mic(s, mut v, c, on)
+    }
+}
+
+/// How wide `draw` comes out at most, for a row that leaves the rest to something else.
+pub fn width(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer) -> f32 {
+    if !zlo.voice.offered(s) { return 0.0 }
+    28.0 + if pill_of(s, c) is .Some(now) { pill_width(s, mut v, now) + 6.0 } else { 0.0 }
+}
+
+/// Whether the controls of `c` have more to say than the mic itself.
+pub fn speaks_up(s: zlo.State, c: zlo.voice.live.Composer) -> bool { zlo.voice.offered(s) && (s.voice.notice is .Some(_) || pill_of(s, c) is .Some(_)) }
+
+/// The notice and the pill, without the mic.
+pub fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer, on: ui.Color, room: f32 = 280.0) {
+    if s.voice.notice is .Some(n) { notice(s, mut v, n, c, on, room) }
+    if pill_of(s, c) is .Some(now) { pill(s, mut v, now, c, on) }
+}
+
+/// Voice goes on, or has something to say, and nothing on the garden's page shows it: Nova's caption does.
+pub fn homeless(s: zlo.State) -> bool {
+    if !zlo.voice.offered(s) || !(s.page is .Mission) || zlo.mission.nova.writing(s) { return false }
+    if zlo.mission.sheet.shown(s) && zlo.mission.sheet.hears(s) && !zlo.mission.reader.shown(s) { return false }
+    s.voice.notice is .Some(_) || !(zlo.voice.status(s) is .Off | .Waiting)
+}
+
+/// What `homeless` found, by itself. Its composer is the writing line, where voice is spoken to from here.
+pub fn hud(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let c: zlo.voice.live.Composer = if s.voice.engine.target is .Some(t) { t.composer.clone() } else { .Line }
+    v.row("voice-hud", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, gap: 6.0, align: .Center }) { mut v => said(s, mut v, c, on) }
+}
+
+/// The composer's round icon button: a 28 point tile with 7 point corners, filled with the ink while on.
+pub fn mic(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.voice.live.Composer, on: ui.Color) {
+    let p = s.l.p
+    let ours = zlo.voice.targets(s, c)
+    let talking = ours && zlo.voice.talk_mode(s)
+    let lit = talking || ours && zlo.voice.status(s) is .Dictating
+    let label = if lit && !talking { "Stop dictating" } else if talking { "Leave talk mode" } else { "Dictate" }
+    let fill = if lit { p.text } else { ui.Color.clear() }
+    let ink = if lit { p.bg } else { p.muted }
+    v.stack("voice-mic", ui.Box.fixed(28.0, 28.0)) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(fill), hover_bg: .Some(if lit { zlo.kit.tint(p.text, p.bg, 0.15) } else { p.wash(on, 0.10, 0.08) }), pressed_bg: .Some(if lit { zlo.kit.tint(p.text, p.bg, 0.22) } else { p.wash(on, 0.14, 0.11) })
+            radius: 7.0, animate: !s.l.reduced, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()
+        })
+        // In talk mode the one mic is talk mode's: a press leaves it.
+        v.button_box("hit", label, .Fill, .Fill, st, msg(if talking { .Talk } else { .Mic }, c))
+        zlo.kit.tip(mut v, tip_of(s, c))
+        v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.Voice(.Menu { composer: c.clone(), at: zlo.kit.at_point(e.rect.x + e.x, e.rect.y + e.y) })) } else { .Pass } }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            zlo.kit.icon(mut v, "i", if talking { zlo.kit.glyphs.AUDIO_LINES } else { zlo.kit.glyphs.MIC }, 14.0, ink, .Some(if lit { ink } else { p.text }))
+        }
+        v.decorative()
+    }
+}
+
+/// A pill's words are 12 points at every interface size, as its bars are.
+priv fn words(l: zlo.kit.Look) -> zlo.kit.Type { zlo.kit.Type { scales: false, ..l.xs().tint(l.p.text) } }
+
+fn label_of(now: zlo.voice.Status) -> str { match now { .Dictating | .Listening => "Listening", .Thinking => "Thinking…", .Speaking => "Speaking", .Waiting | .Off => "" } }
+
+priv fn label_width(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status) -> f32 { std.f32.ceil(v.measure_text(label_of(now), s.l.font(words(s.l)))) + 1.0 }
+priv fn wave_width() -> f32 { zlo.voice.level.BARS.to_f32() * (BAR_W + BAR_GAP) - BAR_GAP }
+
+/// The room around the pill's words: its ends, the bars, the cross and what is between them.
+priv fn pill_width(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status) -> f32 { 20.0 + wave_width() + 6.0 + label_width(s, mut v, now) + 6.0 + 15.0 }
+
+/// How a pill arrives: it rises into place as it fades in.
+priv fn plate(s: zlo.State, on: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(s.l.p.hover.on(on)), radius: PILL_H * 0.5, fade_enter: !s.l.reduced, fade_exit: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { 6.0 }, transition: s.l.popping() }
+}
+
+priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, c: zlo.voice.live.Composer, on: ui.Color) {
+    let p = s.l.p
+    let ink = match now { .Dictating | .Listening => p.danger, .Thinking => p.warning, .Speaking => p.accent, _ => p.faint }
+    let speaking = now is .Speaking
+    // The words change in place, and the pill's width follows them on a spring.
+    let want = label_width(s, mut v, now)
+    let w = if s.l.reduced { want } else { v.spring("voice-pill-words", want, s.l.roll()) }
+    v.row("voice-pill", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 5.0 } }) { mut v =>
+        wave(s, mut v, now, ink)
+        v.row("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+            v.row("w-${label_of(now)}", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", label_of(now), words(s.l)) }
+        }
+        cross(s, mut v, "voice-exit", if speaking { "Stop speaking" } else { "Stop voice" }, if speaking { zlo.kit.glyphs.SQUARE } else { zlo.kit.glyphs.CLOSE }, msg(.Exit { speaking }, c), on)
+    }
+}
+
+/// A glyph of 11 points in a pill, with the pill's whole end to press.
+priv fn cross(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str, move send: zlo.Msg, on: ui.Color) {
+    let p = s.l.p
+    let under = p.hover.on(on)
+    v.stack(key, ui.Box.fixed(20.0, 20.0)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(under)), pressed_bg: .Some(p.active.on(under)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, st, move send)
+        zlo.kit.tip(mut v, label)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 11.0, p.muted, .Some(p.text)) }
+        v.decorative()
+    }
+}
+
+/// How tall a bar of `steps` stands.
+fn bar_height(steps: u8) -> f32 { BAR_MIN + (BAR_MAX - BAR_MIN) * std.num.min<u8>(steps, zlo.voice.level.STEPS).to_f32() / zlo.voice.level.STEPS.to_f32() }
+
+/// The bars a pill in state `now` shows.
+fn bars_of(s: zlo.State, now: zlo.voice.Status) -> [u8; 5] { match now { .Thinking => THINKING, .Speaking => SPEAKING, _ => s.voice.bars ?? LISTENING_STILL } }
+
+/// The pill's small waveform. Listening: the mic's level, a step at a time as it was looked at, or a still pose.
+/// Thinking: a low form breathing. Speaking: a wave of brightness across the bars.
+priv fn wave(s: zlo.State, mut v: ui.View<zlo.Msg>, now: zlo.voice.Status, ink: ui.Color) {
+    let bars = bars_of(s, now)
+    let still = s.l.reduced
+    v.canvas_static("voice-wave", ui.Size { w: wave_width(), h: BAR_MAX }) { mut c =>
+        for i in 0..zlo.voice.level.BARS {
+            let h = bar_height(bars[i])
+            let x = i.to_f32() * (BAR_W + BAR_GAP) + BAR_W * 0.5
+            let half = std.num.max<f32>((h - BAR_W) * 0.5, 0.01)
+            let drift: ui.canvas.Drift = match now {
+                .Thinking => if still { .Still } else { .Breathe { period_ns: 1_600_000_000, low: 0.45 } }
+                .Speaking => if still { .Still } else { .Breathe { period_ns: 1_000_000_000, low: 0.35, phase_ns: i * 120_000_000 } }
+                _ => .Still
+            }
+            c.line(ui.canvas.Pt { x, y: BAR_MAX * 0.5 - half }, ui.canvas.Pt { x, y: BAR_MAX * 0.5 + half }, ui.canvas.StrokeStyle { width: BAR_W, ink, caps: ui.CAP_ROUND, drift })
+        }
+    }
+    v.decorative()
+}
+
+/// Something to tell the person, cut to one line, with the pane of System Settings that fixes it.
+priv fn notice(s: zlo.State, mut v: ui.View<zlo.Msg>, n: zlo.voice.Notice, c: zlo.voice.live.Composer, on: ui.Color, room: f32) {
+    let p = s.l.p
+    let t = words(s.l)
+    let open = if n.pane is .Some(_) { std.f32.ceil(v.measure_text("Open Settings", s.l.font(t))) + 1.0 } else { 0.0 }
+    let rest = 10.0 + 5.0 + 6.0 + 20.0 + if open > 0.0 { open + 6.0 } else { 0.0 }
+    let want = std.f32.ceil(v.measure_text(n.text, s.l.font(t))) + 1.0
+    let w = std.num.max<f32>(std.num.min<f32>(want, std.num.min<f32>(room, 280.0) - rest), 24.0)
+    v.row("voice-notice", ui.Box { style: v.style(plate(s, on)), w: .Hug, h: .Fixed { pt: PILL_H }, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, right: 5.0 } }) { mut v =>
+        v.row("words", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+            zlo.kit.line_fill(mut v, s.l, "t", n.text, t.tint(p.warning))
+            zlo.kit.tip(mut v, n.text)
+        }
+        if n.pane is .Some(pane) {
+            let clear = ui.Color.clear()
+            v.button_box("voice-notice-open", "Open Settings", .Fixed { pt: open }, .Fixed { pt: s.l.line_h(t) }, v.style(ui.Style { font: s.l.font(t), color: .Some(p.accent), hover_color: .Some(p.text), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero() }), .Voice(.OpenPane { pane }))
+        }
+        cross(s, mut v, "voice-notice-close", "Dismiss", zlo.kit.glyphs.CLOSE, msg(.DismissNotice, c), on)
+    }
+}

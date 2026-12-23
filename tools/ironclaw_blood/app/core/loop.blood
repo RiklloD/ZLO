@@ -6,7 +6,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
@@ -24,6 +24,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
     defer wake.close()
+    zlo.speech.Native.ring(wake.bell())
+    defer { zlo.speech.Native.stop(); zlo.speech.Native.hush(); let _ = zlo.speech.Native.watch(0); zlo.speech.Native.ring(-1) }
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -36,6 +38,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         let out: Vec<u64> = [0 for _ in 0..zlo.crew.LANES]
         let turns: u64 = 0
         let quit = false
+        let posed = shot is .Some(_)
         // The wait for the engine and the timers count from now. The runner's own clock stands at
         // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
@@ -43,7 +46,13 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
-            { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
+            { mut s, move msg, mut c =>
+                // The clock still stands where the wait began, which may be long ago.
+                if !posed { tick(mut s, ui.WindowHost.now_ns()) }
+                zlo.voice.machine.glance(mut s)
+                if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }
+                step(mut s, move msg, mut c)
+            }) {
             wake.drain()
             tick(mut s, r.now_ns())
             while done.try_recv() is .Ok(l) { out[l] = out[l].saturating_sub(1) }
@@ -54,6 +63,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             while !leaving(s) && lanes[lane].try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
             }
+            for m in move zlo.voice.machine.hear() { let _ = r.send(mut s, 0, .Voice(move m), { mut s, move msg, mut c => step(mut s, move msg, mut c) }) }
             // Doing one may ask for another.
             while !quit && !s.acts.is_empty() { for act in move std.mem.take(mut s.acts) {
                 match move act {
@@ -350,7 +360,7 @@ fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.R
     .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, zlo.speech.Native, std.sys.Process } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
@@ -372,6 +382,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             zlo.on(mut s, .Images(.Uploaded { key, id, w: picture.w, h: picture.h }))
             r.invalidate(0)
         }
+        .Voice(ask) => if zlo.voice.machine.do(ask) is .Some(m) { zlo.on(mut s, .Voice(move m)); r.invalidate(0) }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
         .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Quit => {}
     }
