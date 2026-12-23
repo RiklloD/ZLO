@@ -145,11 +145,10 @@ fn note(id: str, kind: zlo.client.pages.ProductNotificationKind, thread: str, ag
 /// The bell, open over Activity.
 fn bell(mut s: zlo.State) {
     day(mut s, .Activity)
-    s.mission.desk.bell.told = [
-        zlo.mission.desk.bell.Told { key: zlo.peers.THIS, items: [note("n1", .RunCompleted, "thesis-ch3", 5, false), note("n2", .AuthenticationRequired, "mob-push", 31, false), note("n3", .RunCompleted, "club-page", 48, true), note("n4", .RunCompleted, "zlo-build", 1560, true)] }
-        zlo.mission.desk.bell.Told { key: FEDORA, items: [note("f1", .ApprovalRequired, "res-backtest", 3, false), note("f2", .RunFailed, "fed-fuzz", 190, false)] }
-    ]
-    s.mission.desk.bell.loaded = true
+    s.notices.items = [note("n1", .RunCompleted, "thesis-ch3", 5, false), note("n2", .AuthenticationRequired, "mob-push", 31, false), note("n3", .RunCompleted, "club-page", 48, true), note("n4", .RunCompleted, "zlo-build", 1560, true)]
+    s.notices.loaded = true
+    zlo.titles.learn_rows(mut s)
+    for i in 0..s.inbox.peers.len() { if s.inbox.peers[i].key == FEDORA { s.inbox.peers[i].notices = [note("f1", .ApprovalRequired, "res-backtest", 3, false), note("f2", .RunFailed, "fed-fuzz", 190, false)] } }
     s.link.unread = 4
     s.mission.desk.over = .Some(.Bell)
 }
@@ -161,7 +160,7 @@ fn window(id: str, label: str, used: f64, resets: Option<i64>, minutes: Option<u
 /// The plans' limits, open over Activity.
 fn limits(mut s: zlo.State) {
     day(mut s, .Activity)
-    s.mission.desk.limits.report = .Some(zlo.client.usage.UsageReport { providers: [
+    s.usage.report = .Some(zlo.client.usage.UsageReport { providers: [
         zlo.client.usage.ProviderUsage { provider: "claude_cli", label: "Claude (work)", status: .Known(.Ok), plan: .Some("max"), windows: [
             window("5h", "5-hour", 72.0, .Some(2 * HOUR + 14 * MINUTE), .Some(300)), window("7d", "Weekly", 31.0, .Some(4 * 24 * HOUR), .Some(10080)), window("7d_fable", "Weekly Fable", 48.0, .Some(4 * 24 * HOUR), .Some(10080))
         ] }

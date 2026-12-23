@@ -18,7 +18,7 @@ pub enum Msg {
     Read { key: str, got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> }
 }
 
-pub enum Job { Read { on: Option<zlo.client.Client>, key: str } }
+pub enum Job { Read { on: zlo.mission.desk.fleet.Way, key: str } }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Computers(move m))) }
 
@@ -52,7 +52,7 @@ pub fn ensure_poll(mut s: zlo.State) {
         let i = s.mission.desk.loads.of(m.key)
         if !s.mission.desk.loads.all[i].due(s.now_ns) { continue }
         s.mission.desk.loads.all[i].asked_ns = std.num.max<u64>(s.now_ns, 1)
-        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.computers.peers.client(s, m.key), key: m.key.clone() }))))
+        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.mission.desk.fleet.way(s, m.key), key: m.key.clone() }))))
     }
     s.later("desk-load", zlo.mission.desk.load.POLL_MS, msg(.Due))
 }
@@ -72,8 +72,7 @@ fn take(mut s: zlo.State, key: str, step: zlo.mission.desk.fleet.Step) {
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
         .Read { on, key } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.resources(to)?) } catch { f => .Err(f) }
+            let got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.resources(on.client(c)?)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
         }
     }

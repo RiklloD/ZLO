@@ -56,19 +56,19 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 ## D: the desk, computers, updates, settings pages
 
-- [ ] D1 Switching computers wipes the desk (bell, usage, the Browser's page and recents, routines, loads). R mission/mod.rs:595-599, mission/desk/mod.rs:237-241. B mission/mission.blood:167-196, computers/focus.blood:372.
-- [ ] D2 Routine buttons and Stop for a computer that went away act on the one in use. Must refuse. R mission/desk/routines.rs:197-246, remote/peers.rs:568-594. B mission/desk/routines.blood:51-99, mission/desk/fleet.blood:49, mission/desk/agents.blood:68,74.
+- [x] D1 Switching computers wipes the desk (bell, usage, the Browser's page and recents, routines, loads). R mission/mod.rs:595-599, mission/desk/mod.rs:237-241. B mission/mission.blood:167-196, computers/focus.blood:372.
+- [x] D2 Routine buttons and Stop for a computer that went away act on the one in use. Must refuse. R mission/desk/routines.rs:197-246, remote/peers.rs:568-594. B mission/desk/routines.blood:51-99, mission/desk/fleet.blood:49, mission/desk/agents.blood:68,74.
 - [ ] D3 An agent can be installed, signed in or the engine restarted on the wrong computer over an SSH tunnel. R cli_install.rs:157-167. B providers/install.blood:127,184,227,277, providers/agy.blood:74, pages/engine_host.blood:12 (guard as plugins/computer.blood:129).
 - [ ] D4 Pages name the wrong computer after a switch. R cli_install.rs:358-368, pages/extensions/view.rs:662,749. B general/general.blood:197-201, pages/engine_host.blood:18, providers/cli.blood:179, plugins/computer.blood:264,289, welcome/agents.blood:260.
 - [ ] D5 macOS: the desk's web page covers dialogs, toasts and the update card. R workspace/shell.rs:141-173, native_view.rs:193-205. B mac/page.blood:57.
 - [ ] D6 Started with another computer in use, the tailnet is never looked at. R workspace/connection.rs:43-44, remote/tailnet_offer.rs:99-115. B computers/focus.blood:351-357, computers/offer.blood:40-42.
-- [ ] D7 The bell: a thread outside the inbox list by its title; "N new" gone after reading another computer's notice. R pages/notifications.rs:189-196,287,516-521. B mission/desk/bell.blood:59,131-135,151.
+- [x] D7 The bell: a thread outside the inbox list by its title; "N new" gone after reading another computer's notice. R pages/notifications.rs:189-196,287,516-521. B mission/desk/bell.blood:59,131-135,151.
 - [ ] D8 macOS: no "Computer use on this Mac" card for this Mac's own engine. R chat/computer/remote.rs:74-80. B share/share.blood:228, share/readiness.blood:51-58.
 - [ ] D9 The tailnet card floats over first-run setup. R remote/tailnet_offer.rs:253. B computers/offer.blood:65-69.
-- [ ] D10 A desk row on a computer the garden does not hear goes there and opens the thread. R mission/desk/mod.rs:362-368. B mission/desk/desk.blood:279-280.
+- [x] D10 A desk row on a computer the garden does not hear goes there and opens the thread. R mission/desk/mod.rs:362-368. B mission/desk/desk.blood:279-280.
 - [ ] D11 "Use a code" puts the cursor in the field. R remote/pairing.rs:432,537. B computers/pairing.blood:259,386-391.
 - [ ] D12 Polling slows after 30 s without a touch. R chat/side/computer.rs:208-213, remote/peers.rs:399-427, workspace/polling.rs:100-107. B mission/desk/computers.blood:45, computers/peers.blood:342-347, updates/updates.blood:512-516.
-- [ ] D13 Opening Agents or stopping one reads all computers, or that one, again. R mission/desk/mod.rs:292-295, mission/desk/agents.rs:113-115. B mission/desk/desk.blood:240, mission/desk/agents.blood:42.
+- [x] D13 Opening Agents or stopping one reads all computers, or that one, again. R mission/desk/mod.rs:292-295, mission/desk/agents.rs:113-115. B mission/desk/desk.blood:240, mission/desk/agents.blood:42.
 - [ ] D14 A prompt just sent counts as Working at once. R workspace/inbox.rs:217-224, chat/side/machines.rs:115-122. B inbox/inbox.blood:155.
 - [ ] D15 Several SSH routes are tried in turn. R remote/connect.rs:484-509. B computers/connect.blood:111-117, computers/computers.blood:444-451.
 - [ ] D16 "Update all" lists this computer when its engine is off. R remote/everything.rs:351-366. B updates/updates.blood:297-305.

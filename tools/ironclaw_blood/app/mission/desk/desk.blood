@@ -60,8 +60,6 @@ pub struct Part {
     pub lately: zlo.mission.desk.lately.Part = zlo.mission.desk.lately.Part {}
     pub stops: zlo.mission.desk.agents.Stops = zlo.mission.desk.agents.Stops {}
     pub loads: zlo.mission.desk.load.Loads = zlo.mission.desk.load.Loads {}
-    pub bell: zlo.mission.desk.bell.Part = zlo.mission.desk.bell.Part {}
-    pub limits: zlo.mission.desk.limits.Part = zlo.mission.desk.limits.Part {}
     /// The computer whose address and version are shown.
     pub opened: Option<str> = .None
     /// What a computer that does not answer lists.
@@ -69,7 +67,20 @@ pub struct Part {
     seen: Option<Seen> = .None
     /// When the column came to what it has in view; 0 while it is out of sight.
     since_ns: u64 = 0
+    /// The unread count the open bell was last read at.
+    unread: u64 = 0
     known: Option<Known> = .None
+}
+
+/// Another computer came into use: the column stays as it is (what the foot opened, the page in the
+/// Browser, the calendar, the readings), and what is in view is read again. What was asked of a computer and
+/// not answered yet never is, on the connections of before.
+pub fn Part.carried(move p: Part) -> Part {
+    p.routines.busy = []
+    p.stops = zlo.mission.desk.agents.Stops {}
+    p.loads.forget_asks()
+    p.seen = .None
+    p
 }
 
 pub enum Msg {
@@ -90,7 +101,8 @@ pub enum Msg {
     Computers(zlo.mission.desk.computers.Msg)
     Lately(zlo.mission.desk.lately.Msg)
     Bell(zlo.mission.desk.bell.Msg)
-    Limits(zlo.mission.desk.limits.Msg)
+    /// Reads the plans' limits again.
+    UsageAgain
 }
 
 pub enum Job {
@@ -99,8 +111,6 @@ pub enum Job {
     Routines(zlo.mission.desk.routines.Job)
     Computers(zlo.mission.desk.computers.Job)
     Lately(zlo.mission.desk.lately.Job)
-    Bell(zlo.mission.desk.bell.Job)
-    Limits(zlo.mission.desk.limits.Job)
 }
 
 @derive(Eq, Show) pub enum Menu { None }
@@ -120,7 +130,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Computers(m) => zlo.mission.desk.computers.on(mut s, move m)
         .Lately(m) => zlo.mission.desk.lately.on(mut s, move m)
         .Bell(m) => zlo.mission.desk.bell.on(mut s, move m)
-        .Limits(m) => zlo.mission.desk.limits.on(mut s, move m)
+        .UsageAgain => zlo.usage.refresh(mut s, true)
     }
 }
 
@@ -133,8 +143,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Routines(j) => zlo.mission.desk.routines.run(move j, c, msgs, wake)
         .Computers(j) => zlo.mission.desk.computers.run(move j, c, msgs, wake)
         .Lately(j) => zlo.mission.desk.lately.run(move j, c, msgs, wake)
-        .Bell(j) => zlo.mission.desk.bell.run(move j, c, msgs, wake)
-        .Limits(j) => zlo.mission.desk.limits.run(move j, c, msgs, wake)
     }
 }
 
@@ -234,10 +242,10 @@ fn load(mut s: zlo.State) {
     let .Some(seen) = s.mission.desk.seen.clone() else { return }
     match seen.over {
         .Some(.Bell) => zlo.mission.desk.bell.load(mut s)
-        .Some(.Usage) => zlo.mission.desk.limits.load(mut s, false)
+        .Some(.Usage) => zlo.usage.refresh(mut s, false)
         .None => match seen.place {
             .Activity => zlo.mission.desk.lately.load(mut s)
-            .Agents => zlo.inbox.on(mut s, .Refresh)
+            .Agents => { zlo.inbox.on(mut s, .Refresh); zlo.computers.peers.refresh(mut s) }
             .Browser => zlo.mission.desk.browser.load(mut s)
             .Routines => zlo.mission.desk.routines.load(mut s)
             // Which of them sleep, and what else runs ZLO nearby.
@@ -266,7 +274,7 @@ pub fn coming(s: zlo.State) -> Option<Coming> {
 }
 
 /// Goes to a thread on the computer `key`: where it is in the garden, else its sheet over it,
-/// whichever computer holds it.
+/// whichever computer holds it. Only one on a computer the garden does not hear takes the person there.
 fn visit(mut s: zlo.State, key: str, thread: str, title: str) {
     if s.mission.store.task(thread) is .Some(_) { zlo.mission.open_node(mut s, .Task(thread.clone())); return }
     if s.mission.store.locate(thread) is .Some(_) { zlo.mission.open_node(mut s, .Project(thread.clone())); return }
@@ -276,8 +284,8 @@ fn visit(mut s: zlo.State, key: str, thread: str, title: str) {
         zlo.mission.sheet.open(mut s, thread, title)
         return
     }
-    // The garden does not hear that computer: its own page says how it stands.
-    zlo.frame.show(mut s, .Computers)
+    // The garden does not hear that computer: the way to the thread is to work there.
+    zlo.computers.focus.go_to_thread(mut s, key, thread)
 }
 
 /// How wide the column is.

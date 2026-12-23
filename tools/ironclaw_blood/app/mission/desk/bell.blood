@@ -1,62 +1,27 @@
 /// The bell, opened in the column: what happened, newest first, on every computer. A press marks it
-/// seen and goes to the work it is about.
+/// seen and goes to the work it is about. The notices themselves are the Notifications page's
+/// (`zlo.notices`): what is read or put away in one shows in the other.
 namespace zlo.mission.desk.bell
 
 /// The most of it that is listed here; the page has the rest.
 const MOST: u64 = 30
-const PAGE: u32 = 100
-
-/// What one computer told.
-pub struct Told { pub key: str, pub items: Vec<zlo.client.pages.ProductNotification> = [] }
-
-pub struct Part {
-    pub told: Vec<Told> = []
-    pub loaded: bool = false
-    pub error: str = ""
-    /// The unread count it was last read at.
-    unread: u64 = 0
-}
 
 pub enum Msg {
-    Read { key: str, got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> }
-    /// The person went to one: it is seen.
-    Go { key: str, id: str, unread: bool, thread: Option<str>, title: str }
-    AllRead
-    Marked { ok: bool }
+    /// The person went to one: it is seen. `computer` is empty for the one in use.
+    Go { computer: str, id: str, unread: bool, thread: Option<str>, title: str }
     /// How the person wants to hear of what waits on them.
     Reach { mode: zlo.client.mission.MissionPresenceMode }
-}
-
-pub enum Job {
-    Read { on: Option<zlo.client.Client>, key: str }
-    /// Marks one seen, or all of them (no id).
-    Mark { on: Option<zlo.client.Client>, id: str }
 }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Bell(move m))) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
-        .Read { key, got } => {
-            let own = key == s.link.computer
-            match move got {
-                .Ok(page) => {
-                    if own { s.mission.desk.bell.error = ""; s.mission.desk.bell.loaded = true }
-                    match s.mission.desk.bell.told.find_index({ x => x.key == key }) {
-                        .Some(i) => s.mission.desk.bell.told[i].items = page.notifications.clone()
-                        .None => s.mission.desk.bell.told.push(Told { key, items: page.notifications.clone() })
-                    }
-                }
-                .Err(f) => if own { s.mission.desk.bell.error = f.message.clone(); s.mission.desk.bell.loaded = true }
-            }
+        .Go { computer, id, unread, thread, title } => {
+            if unread { zlo.notices.seen(mut s, computer, id) }
+            let on = if computer.is_empty() { s.computers.focus.key.clone() } else { computer }
+            if thread is .Some(t) { zlo.mission.desk.on(mut s, .Visit { computer: on, thread: t, title }) }
         }
-        .Go { key, id, unread, thread, title } => {
-            if unread { mark(mut s, key, id) }
-            if thread is .Some(t) { zlo.mission.desk.on(mut s, .Visit { computer: key, thread: t, title }) }
-        }
-        .AllRead => for x in [t.key.clone() for t in s.mission.desk.bell.told] { mark(mut s, x, "") }
-        // One that did not arrive is unread again.
-        .Marked { ok } => { zlo.link.refresh_unread(mut s); if !ok { load(mut s) } }
         .Reach { mode } => {
             let before = s.prefs.keys()
             s.prefs.mission_presence = zlo.client.Json { text: std.json.encode(mode) }
@@ -65,42 +30,16 @@ pub fn on(mut s: zlo.State, move m: Msg) {
     }
 }
 
-/// Shows it as seen at once, and tells the computer it is on.
-fn mark(mut s: zlo.State, key: str, id: str) {
-    let now = zlo.client.Stamp { ms: s.wall_ms }
-    for x in mut s.mission.desk.bell.told {
-        if x.key != key { continue }
-        for n in mut x.items { if n.read_at is .None && (id.is_empty() || n.id == id) { n.read_at = .Some(now) } }
-    }
-    s.run("", .Mission(.Desk(.Bell(.Mark { on: zlo.computers.peers.client(s, key), id: id.clone() }))))
-}
-
 /// Reads every connected computer's.
 pub fn load(mut s: zlo.State) {
-    s.mission.desk.bell.unread = s.link.unread
-    let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
-    s.mission.desk.bell.told.retain { x => keys.contains(x.key) }
-    for key in keys { s.run("desk-bell-$key", .Mission(.Desk(.Bell(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() })))) }
+    s.mission.desk.unread = s.link.unread
+    zlo.notices.refresh(mut s)
+    zlo.computers.peers.refresh(mut s)
 }
 
 /// Reads again when the unread count moved while it is open.
 pub fn follow(mut s: zlo.State) {
-    if s.mission.desk.over is .Some(.Bell) && zlo.mission.desk.appears(s) && s.mission.desk.bell.unread != s.link.unread { load(mut s) }
-}
-
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
-    match move job {
-        .Read { on, key } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_notifications(to, PAGE)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
-        }
-        .Mark { on, id } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let ok = try { if id.is_empty() { let _ = zlo.client.pages.mark_all_notifications_read(to)? } else { let _ = zlo.client.pages.mark_notification_read(to, id)? }; true } catch { zlo.client.Failure { .. } => false }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Marked { ok }))
-        }
-    }
+    if s.mission.desk.over is .Some(.Bell) && zlo.mission.desk.appears(s) && s.mission.desk.unread != s.link.unread { load(mut s) }
 }
 
 /// What happened, in a few words, and what that means.
@@ -116,27 +55,9 @@ pub fn words(n: zlo.client.pages.ProductNotification) -> (str, zlo.mission.sky.S
     }
 }
 
-/// The conversation it is about.
-fn thread_of(n: zlo.client.pages.ProductNotification) -> Option<str> { if n.action is .Known(.OpenThread { thread_id }) { .Some(thread_id.clone()) } else { n.thread_id.clone() } }
-
-struct Entry { key: str, on: str, item: zlo.client.pages.ProductNotification, title: str }
-
-fn entries(s: zlo.State) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in zlo.mission.desk.fleet.all(s) {
-        if !m.answers() { continue }
-        for x in s.mission.desk.bell.told {
-            if x.key != m.key { continue }
-            for n in x.items {
-                let title = ""
-                if thread_of(n) is .Some(t) {
-                    let rows = zlo.mission.desk.fleet.rows(s, m.key)
-                    for i in 0..rows.len() { if rows[i].thread_id == t { title = zlo.inbox.title_of(rows[i]) } }
-                }
-                out.push(Entry { key: m.key.clone(), on: if m.in_use { "" } else { m.label.clone() }, item: n.clone(), title })
-            }
-        }
-    }
+/// What is listed, the newest first.
+fn entries(s: zlo.State) -> Vec<zlo.notices.Entry> {
+    let out = zlo.notices.entries(s)
     out.sort_by { a, b => b.item.created_at.ms.cmp(a.item.created_at.ms) }
     out.truncate(std.num.min<u64>(out.len(), MOST))
     out
@@ -144,18 +65,17 @@ fn entries(s: zlo.State) -> Vec<Entry> {
 
 // ── drawing ──────────────────────────────────────────────────────────────
 
-fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, e: Entry) {
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.notices.Entry) {
     let p = s.l.p
     let (said, sign) = words(e.item)
-    let unread = e.item.read_at is .None
-    let title = if !e.title.is_empty() { e.title.clone() } else if sign is .Broken { "Something went wrong" } else { "A conversation" }
-    let thread = thread_of(e.item)
-    let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: said.clone(), ink: if unread && !(sign is .Still) { zlo.mission.words.sign_ink(p, sign) } else { p.muted } }]
-    if !e.on.is_empty() { under.push(zlo.mission.desk.parts.Said { words: "on ${e.on}", ink: p.faint }) }
+    let title = if e.thread is .Some(t) { t.clone() } else if sign is .Broken { "Something went wrong" } else { "A conversation" }
+    let thread = zlo.notices.thread_of(e.item)
+    let under: Vec<zlo.mission.desk.parts.Said> = [zlo.mission.desk.parts.Said { words: said.clone(), ink: if e.unread && !(sign is .Still) { zlo.mission.words.sign_ink(p, sign) } else { p.muted } }]
+    if !e.computer.is_empty() { under.push(zlo.mission.desk.parts.Said { words: "on ${e.label}", ink: p.faint }) }
     let lit = if thread is .Some(t) { zlo.mission.desk.parts.is_open(s, t) } else { false }
-    zlo.mission.desk.parts.pressed(s, mut v, "mc-bell-${e.item.id}", zlo.mission.desk.parts.Press { spoken: "$title, $said", lit, send: msg(.Go { key: e.key.clone(), id: e.item.id.clone(), unread, thread: thread.clone(), title: title.clone() }) }) { mut v =>
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-bell-${e.item.id}", zlo.mission.desk.parts.Press { spoken: "$title, $said", lit, send: msg(.Go { computer: e.computer.clone(), id: e.item.id.clone(), unread: e.unread, thread: thread.clone(), title: title.clone() }) }) { mut v =>
         zlo.mission.desk.parts.said(mut v) { mut v =>
-            zlo.mission.desk.parts.first(s, mut v, title, if unread { p.text } else { p.muted }) { mut v => zlo.mission.desk.parts.time(s, mut v, zlo.mission.words.since(e.item.created_at.ms, s.wall_ms)) }
+            zlo.mission.desk.parts.first(s, mut v, title, if e.unread { p.text } else { p.muted }) { mut v => zlo.mission.desk.parts.time(s, mut v, zlo.mission.words.since(e.item.created_at.ms, s.wall_ms)) }
             zlo.mission.desk.parts.under(s, mut v, under)
         }
     }
@@ -236,13 +156,12 @@ fn presence(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let all = entries(s)
-    let b = s.mission.desk.bell
     head(s, mut v, "Notifications") { mut v =>
-        if s.link.unread > 0 { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-bell-all", label: "Mark all read", send: msg(.AllRead) }, zlo.mission.desk.parts.ground(s)) }
+        if s.link.unread > 0 { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-bell-all", label: "Mark all read", send: .Notices(.MarkAll) }, zlo.mission.desk.parts.ground(s)) }
     }
     zlo.mission.desk.parts.scroll(mut v, "mc-bell-scroll", 3.0) { mut v =>
-        if !b.error.is_empty() { zlo.mission.desk.parts.note(s, mut v, "why", zlo.mission.phrase.plain(b.error)) }
-        else if all.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", if b.loaded { "Nothing has happened yet that you should know of." } else { "Reading what happened" }) }
+        if !s.notices.error.is_empty() { zlo.mission.desk.parts.note(s, mut v, "why", zlo.mission.phrase.plain(s.notices.error)) }
+        else if all.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", if s.notices.loaded { "Nothing has happened yet that you should know of." } else { "Reading what happened" }) }
         zlo.mission.desk.parts.rows(mut v) { mut v => for e in all { line(s, mut v, e) } }
         whole(s, mut v, "mc-bell-page", "All notifications", .Notifications)
     }

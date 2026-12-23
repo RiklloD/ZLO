@@ -45,8 +45,23 @@ pub fn rows(s: zlo.State, key: str) -> view Vec<zlo.client.inbox.InboxRow> from 
     s.mission.desk.nobody
 }
 
-/// The connection a job goes over: another computer's, or that of the one in use.
-pub fn via(on: Option<zlo.client.Client>, c: Option<zlo.client.Client>) -> Option<zlo.client.Client> { if on is .Some(_) { on.clone() } else { c.clone() } }
+/// The way a job of the desk goes to its computer, settled when it is asked for. For a computer that is
+/// away there is none: the one in use never stands in for it.
+pub enum Way { InUse, On(zlo.client.Client), Away(str) }
+
+pub fn way(s: zlo.State, key: str) -> Way {
+    if key == s.computers.focus.key { return .InUse }
+    if zlo.computers.peers.client(s, key) is .Some(c) { .On(c) } else { .Away(zlo.computers.peers.label_of(s, key)) }
+}
+
+/// The connection at the end of the way; `c` is that of the computer in use.
+pub fn Way.client(w: Way, c: Option<zlo.client.Client>) -> zlo.client.Client fails { zlo.client.Failure } {
+    match w {
+        .On(other) => other.clone()
+        .Away(label) => fail zlo.client.Failure { kind: .NotThere, message: "$label isn't answering." }
+        .InUse => { if c is .Some(own) { return own.clone() }; fail zlo.client.Failure.of_kind(.NotThere) }
+    }
+}
 
 /// What a thread of `key` is doing now.
 pub fn status(s: zlo.State, key: str, thread_id: str) -> Option<zlo.client.inbox.InboxStatus> {

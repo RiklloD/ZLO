@@ -1,0 +1,203 @@
+/// The desk and the other computers: what is asked of one goes to that one or is refused, a move to another
+/// leaves the column as it is, and the bell is of all of them.
+namespace zlo.mission.desk.away_tests
+
+const STUDIO: str = "env-studio"
+const MINI: str = "env-mini"
+const NOW: i64 = 1_797_940_800_000
+
+/// This computer in use, Studio connected beside it, and the garden in front with the column out.
+fn two() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.computers.tests.two()
+    s.page = .Mission
+    s.frame.sidebar_open = true
+    let _ = zlo.mission.desk.poll(mut s)
+    s.jobs.clear()
+    s
+}
+
+/// Studio stops answering.
+fn gone(mut s: zlo.State) {
+    let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+    let f = zlo.client.Failure.of_kind(.NotThere)
+    zlo.computers.on(mut s, .Peer(.Read { key: STUDIO.clone(), generation: s.computers.peers[i].generation, got: .Err(f) }))
+    s.jobs.clear()
+}
+
+fn routine() -> zlo.mission.desk.timetable.Item {
+    zlo.mission.desk.timetable.Item { computer: STUDIO.clone(), kind: .Schedule, id: "mail", name: "Sum up my mail", often: "Every day" }
+}
+
+fn agent() -> zlo.mission.desk.crew.Agent {
+    zlo.mission.desk.crew.Agent { id: "there", title: "Check coverage", profile_id: "research", parent: .None, depth: 0, engine: [], doing: .None, since: .None, sign: .Working }
+}
+
+fn asked(s: zlo.State, what: |zlo.Job| -> bool) -> u64 { let n: u64 = 0; for t in s.jobs { if what(t.job) { n += 1 } }; n }
+
+/// Runs what the desk asked for as the crew does, on an engine that would take anything, which is that of the
+/// computer in use; hands the answers back and returns the requests that engine saw.
+fn carry_out(mut s: zlo.State) -> Vec<str> needs { zlo.client.scripted.Live, zlo.host.Pipe } fails { zlo.client.Failure } {
+    let engine = zlo.client.scripted.server([zlo.client.scripted.route("", 200u16, "{}")])
+    defer zlo.client.scripted.close(move engine)
+    let msgs = std.sync.Channel.new<zlo.Msg>(0)
+    defer std.sync.Channel.release(move msgs)
+    let saw: Vec<str> = []
+    scope {
+        let t = fork { zlo.client.scripted.run(engine) }
+        defer zlo.client.scripted.stop(engine, move t)
+        let own = zlo.client.scripted.client(zlo.client.scripted.url(engine))?
+        for task in std.mem.take(mut s.jobs) {
+            if task.job is .Mission(.Desk(.Routines(j))) { zlo.mission.desk.routines.run(j.clone(), .Some(own.clone()), msgs, zlo.host.Wake.none()) }
+            if task.job is .Mission(.Desk(.Agents(j))) { zlo.mission.desk.agents.run(j.clone(), .Some(own.clone()), msgs, zlo.host.Wake.none()) }
+        }
+        saw = [x.line.clone() for x in zlo.client.scripted.seen(engine)]
+    }
+    while msgs.try_recv() is .Ok(m) { zlo.on(mut s, m) }
+    saw
+}
+
+test "Run now, Pause and Stop for a computer that went away are refused, never carried out on the one in use" {
+    provide { zlo.client.scripted.Live, zlo.host.Pipe } {
+        let s = two()
+        gone(mut s)
+        for act in [zlo.mission.desk.routines.Act.Run, .Pause] {
+            zlo.on(mut s, .Mission(.Desk(.Routines(.Act { item: routine(), act }))))
+            assert carry_out(mut s)? == []
+            assert s.mission.toast is .Some(t) && t.text.ends_with("Studio isn't answering.")
+            assert s.mission.desk.routines.busy.is_empty()
+        }
+        for _ in 0..2 { zlo.on(mut s, .Mission(.Desk(.Agents(.Stop { computer: STUDIO.clone(), agent: agent() })))) }
+        assert carry_out(mut s)? == []
+        assert s.mission.toast is .Some(t) && t.text == "“Check coverage” goes on. Studio isn't answering."
+        // On the computer in use the same buttons do what they say.
+        zlo.on(mut s, .Mission(.Desk(.Routines(.Act { item: zlo.mission.desk.timetable.Item { computer: zlo.peers.THIS.clone(), ..routine() }, act: .Run }))))
+        let saw = carry_out(mut s)?
+        assert saw.len() == 1 && saw[0].contains("/schedules/mail/run")
+    }
+}
+
+test "a move to another computer leaves the desk as it is, and reads what is in view again" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.wall_ms = NOW
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Computers })))
+        zlo.on(mut s, .Mission(.Desk(.Over { over: .Bell })))
+        s.mission.desk.browser.page = .Some("https://example.com/a")
+        s.mission.desk.browser.recent = ["https://example.com/a"]
+        s.mission.desk.browser.address.set("https://example.com/a")
+        s.mission.desk.routines.lists = [zlo.mission.desk.routines.List { key: STUDIO.clone(), read: true }]
+        s.mission.desk.opened = .Some(STUDIO.clone())
+        let i = s.mission.desk.loads.of(STUDIO)
+        s.mission.desk.loads.all[i].cpu = [0.25, 0.5]
+        s.mission.desk.loads.all[i].asked_ns = s.now_ns
+        s.mission.desk.loads.polling = true
+        // Asked of a computer on the connections of before: never answered.
+        zlo.on(mut s, .Mission(.Desk(.Routines(.Act { item: routine(), act: .Run }))))
+        zlo.on(mut s, .Mission(.Desk(.Agents(.Stop { computer: STUDIO.clone(), agent: agent() }))))
+        let _ = zlo.mission.desk.poll(mut s)
+        zlo.on(mut s, .Computers(.Focus(.To { key: STUDIO.clone() })))
+        assert s.computers.focus.key == STUDIO
+        let d = s.mission.desk
+        assert d.over == .Some(.Bell) && d.opened == .Some(STUDIO.clone())
+        assert d.browser.page == .Some("https://example.com/a") && d.browser.recent.len() == 1 && d.browser.address.text == "https://example.com/a"
+        assert d.routines.lists.len() == 1 && d.loads.strip(STUDIO).len() == 2
+        assert d.routines.busy.is_empty() && d.stops.armed is .None
+        // The bell of the new one is read, and once it is closed the computers under it are, too.
+        s.jobs.clear()
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Notices(.List { .. }) }) == 1
+        zlo.on(mut s, .Mission(.Desk(.Close)))
+        s.jobs.clear()
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Mission(.Desk(.Computers(_))) }) == 2
+    }
+}
+
+test "the plans' limits of the computer that was left are not shown as those of the new one" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.on(mut s, .Mission(.Desk(.Over { over: .Usage })))
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Usage(.Report) }) == 1
+        zlo.on(mut s, .Usage(.Report { got: .Ok(zlo.client.usage.UsageReport { providers: [] }) }))
+        zlo.on(mut s, .Computers(.Focus(.To { key: STUDIO.clone() })))
+        assert s.mission.desk.over == .Some(.Usage) && s.usage.report is .None
+        s.jobs.clear()
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Usage(.Report) }) == 1
+        // Its own button reads it again however new it is.
+        zlo.on(mut s, .Usage(.Report { got: .Ok(zlo.client.usage.UsageReport { providers: [] }) }))
+        s.jobs.clear()
+        zlo.on(mut s, .Mission(.Desk(.UsageAgain)))
+        assert asked(s, { j => j is .Usage(.Report) }) == 1
+    }
+}
+
+fn notice(id: str, thread: str, ago: i64) -> zlo.client.pages.ProductNotification {
+    let at = zlo.client.Stamp { ms: NOW - ago }
+    zlo.client.pages.ProductNotification { id: id.clone(), kind: .Known(.RunCompleted), severity: .Known(.Info), action: .Known(.OpenThread { thread_id: thread.clone() }), thread_id: .Some(thread.clone()), created_at: at, updated_at: at }
+}
+
+test "the bell names a thread the inbox does not list, and one read on another computer is no longer new" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.link.unread_here = 0
+        zlo.on(mut s, .Mission(.Desk(.Over { over: .Bell })))
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Notices(.List { .. }) }) == 1 && asked(s, { j => j is .Computers(.Peer(.Read { .. })) }) == 1
+        // Older than the inbox's page: its title is asked for.
+        s.jobs.clear()
+        zlo.on(mut s, .Notices(.Listed { turn: s.notices.turn, got: .Ok(zlo.client.pages.ProductListNotificationsResponse { notifications: [notice("n1", "long-ago", 5_000)], unread_count: 0 }) }))
+        assert asked(s, { j => j is .Inbox(.Title(.Get { thread_id })) && thread_id == "long-ago" }) == 1
+        zlo.on(mut s, .Inbox(.Title(.Got { thread_id: "long-ago", title: .Some("Moving house") })))
+        // Studio has one of its own, newer.
+        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+        let generation = s.computers.peers[i].generation
+        let list = s.computers.peers[i].inbox.clone()
+        let fresh = zlo.computers.peers.Fresh { inbox: zlo.computers.tests.need(list.clone()), notices: .Some(([notice("m1", "there", 1_000)], 1)) }
+        zlo.on(mut s, .Computers(.Peer(.Read { key: STUDIO.clone(), generation, got: .Ok(fresh) })))
+        let all = zlo.mission.desk.bell.entries(s)
+        assert [e.item.id.clone() for e in all] == ["m1", "n1"]
+        assert all[0].thread == .Some("Title of there") && all[0].label == "Studio" && all[1].thread == .Some("Moving house")
+        assert s.link.unread == 1
+        // A press: seen at once, told to Studio, and Studio's count is read after that.
+        s.jobs.clear()
+        zlo.on(mut s, .Mission(.Desk(.Bell(.Go { computer: STUDIO.clone(), id: "m1", unread: true, thread: .None, title: "" }))))
+        assert !zlo.mission.desk.bell.entries(s)[0].unread
+        let change: Option<(zlo.notices.Change, u64)> = .None
+        for t in s.jobs { if t.job is .Notices(.Change { change: c, asked: n, on: .On(_) }) { change = .Some((c.clone(), n)) } }
+        let told = zlo.computers.tests.need(change)
+        s.jobs.clear()
+        zlo.on(mut s, .Notices(.Changed { change: told.0.clone(), asked: told.1, why: .None }))
+        assert asked(s, { j => j is .Computers(.Peer(.Read { .. })) }) == 1
+        let read = zlo.client.pages.ProductNotification { read_at: .Some(zlo.client.Stamp { ms: NOW }), ..notice("m1", "there", 1_000) }
+        zlo.on(mut s, .Computers(.Peer(.Read { key: STUDIO.clone(), generation, got: .Ok(zlo.computers.peers.Fresh { inbox: zlo.computers.tests.need(list), notices: .Some(([read], 0)) }) })))
+        assert s.link.unread == 0
+    }
+}
+
+test "opening Agents, and stopping one, reads the computers it is about again" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Agents })))
+        let _ = zlo.mission.desk.poll(mut s)
+        assert asked(s, { j => j is .Inbox(.List { .. }) }) == 1 && asked(s, { j => j is .Computers(.Peer(.Read { .. })) }) == 1
+        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+        s.computers.peers[i].reading = false
+        s.jobs.clear()
+        zlo.on(mut s, .Mission(.Desk(.Agents(.Ended { computer: STUDIO.clone(), id: "there", title: "Check coverage", why: .None }))))
+        assert asked(s, { j => j is .Computers(.Peer(.Read { key, .. })) && key == STUDIO }) == 1
+    }
+}
+
+test "a row on a computer the garden does not hear goes there and opens its thread" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        zlo.on(mut s, .Mission(.Desk(.Visit { computer: MINI.clone(), thread: "far", title: "Far away" })))
+        assert s.page is .Mission && zlo.computers.focus.switching_to(s) == MINI
+        assert s.computers.open_there == .Some((MINI.clone(), "far"))
+        // One that is connected takes over in the same turn.
+        zlo.on(mut s, .Mission(.Desk(.Visit { computer: STUDIO.clone(), thread: "there", title: "There" })))
+        assert s.computers.focus.key == STUDIO && zlo.mission.sheet.thread(s) == .Some("there")
+    }
+}

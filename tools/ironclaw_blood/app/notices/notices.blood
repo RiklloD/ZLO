@@ -55,8 +55,7 @@ pub enum Job {
     List { turn: u64 }
     Channels
     Choose { targets: Vec<str> }
-    /// `on` is the connection of another computer; none for the one in use.
-    Change { change: Change, asked: u64, on: Option<zlo.client.Client> }
+    Change { change: Change, asked: u64, on: zlo.mission.desk.fleet.Way }
     Alerts(zlo.alerts.Job)
 }
 
@@ -152,7 +151,7 @@ fn begin(mut s: zlo.State, change: Change) -> u64 {
 
 /// Shows `change` now and tells its computer.
 fn mutate(mut s: zlo.State, change: Change) {
-    let on: Option<zlo.client.Client> = if change.computer.is_empty() { .None } else { zlo.peers.client(s, change.computer) }
+    let on: zlo.mission.desk.fleet.Way = if change.computer.is_empty() { .InUse } else { zlo.mission.desk.fleet.way(s, change.computer) }
     let asked = begin(mut s, change)
     s.run("", .Notices(.Change { change: change.clone(), asked, on }))
 }
@@ -246,7 +245,7 @@ fn landed(mut s: zlo.State, change: Change, asked: u64, why: Option<str>) {
         s.notices.error = words.clone()
         return
     }
-    if change.computer.is_empty() { refresh(mut s); zlo.link.refresh_unread(mut s) }
+    if change.computer.is_empty() { refresh(mut s); zlo.link.refresh_unread(mut s) } else { zlo.computers.peers.read(mut s, change.computer) }
 }
 
 fn open(mut s: zlo.State, computer: str, id: str) {
@@ -284,8 +283,12 @@ fn tell(c: zlo.client.Client, change: Change) needs { zlo.client.Wire } fails { 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks } {
     if job is .Alerts(j) { zlo.alerts.run(j, c, msgs, wake, cancel); return }
-    let away: Option<zlo.client.Client> = if job is .Change { on: .Some(other), .. } { .Some(other.clone()) } else { c.clone() }
-    let .Some(on_it) = away else { return }
+    if job is .Change { change, asked, on } {
+        let why: Option<str> = try { tell(on.client(c)?, change)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+        let _ = zlo.crew.tell(msgs, wake, .Notices(.Changed { change: change.clone(), asked, why }))
+        return
+    }
+    let .Some(on_it) = c else { return }
     let told: Msg = match move job {
         .List { turn } => { let got: Result<zlo.client.pages.ProductListNotificationsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.list_notifications(on_it, PAGE_LIMIT)?) } catch { f => .Err(f) }; .Listed { turn, got } }
         .Channels => { let got: Result<Vec<Channel>, zlo.client.Failure> = try { .Ok(channels(on_it)?) } catch { f => .Err(f) }; .Channels { got } }
@@ -293,8 +296,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let got: Result<Vec<Channel>, zlo.client.Failure> = try { let _ = zlo.client.pages.set_notification_channels(on_it, targets)?; .Ok(channels(on_it)?) } catch { f => .Err(f) }
             .Channels { got }
         }
-        .Change { change, asked, .. } => { let why: Option<str> = try { tell(on_it, change)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }; .Changed { change, asked, why } }
-        .Alerts(_) => return
+        .Change { .. } | .Alerts(_) => return
     }
     let _ = zlo.crew.tell(msgs, wake, .Notices(move told))
 }

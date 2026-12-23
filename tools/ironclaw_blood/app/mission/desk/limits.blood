@@ -1,53 +1,11 @@
 /// Usage, opened in the column: each plan, how much of each of its limits is used, and when that
-/// resets. A tick on the bar stands where even spending would be by now.
+/// resets. A tick on the bar stands where even spending would be by now. The report is the Usage
+/// page's (`zlo.usage`).
 namespace zlo.mission.desk.limits
 
 /// A limit this far used is worth a look.
 const NEAR: f64 = 80.0
 const BAR: f32 = 3.0
-/// A report younger than this is not read again unless the person asks.
-const FRESH_MS: i64 = 60_000
-
-pub struct Part {
-    pub report: Option<zlo.client.usage.UsageReport> = .None
-    pub error: str = ""
-    read_ms: i64 = 0
-}
-
-pub enum Msg {
-    Again
-    Read { got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> }
-}
-
-pub enum Job { Read }
-
-fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Limits(move m))) }
-
-pub fn on(mut s: zlo.State, move m: Msg) {
-    match move m {
-        .Again => load(mut s, true)
-        .Read { got } => match move got {
-            .Ok(r) => { s.mission.desk.limits.report = .Some(r); s.mission.desk.limits.error = "" }
-            .Err(f) => s.mission.desk.limits.error = f.message.clone()
-        }
-    }
-}
-
-pub fn load(mut s: zlo.State, force: bool) {
-    if !force && s.wall_ms - s.mission.desk.limits.read_ms < FRESH_MS { return }
-    s.mission.desk.limits.read_ms = s.wall_ms
-    s.run("desk-usage", .Mission(.Desk(.Limits(.Read))))
-}
-
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
-    match move job {
-        .Read => {
-            let .Some(to) = c else { return }
-            let got: Result<zlo.client.usage.UsageReport, zlo.client.Failure> = try { .Ok(zlo.client.usage.report(to)?) } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Read { got }))
-        }
-    }
-}
 
 /// The share of a window that has gone by.
 pub fn gone(w: zlo.client.usage.UsageWindow, now: i64) -> Option<f64> {
@@ -114,9 +72,9 @@ pub fn silent(x: zlo.client.usage.ProviderUsage) -> str {
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let u = s.mission.desk.limits
+    let u = s.usage
     let plans: Vec<zlo.client.usage.ProviderUsage> = if u.report is .Some(r) { r.providers.clone() } else { [] }
-    zlo.mission.desk.bell.head(s, mut v, "Usage") { mut v => zlo.mission.pane.sign_button(s, mut v, "mc-usage-again", zlo.kit.glyphs.REFRESH_CW, "Read it again", zlo.mission.desk.parts.ground(s), msg(.Again)) }
+    zlo.mission.desk.bell.head(s, mut v, "Usage") { mut v => zlo.mission.pane.sign_button(s, mut v, "mc-usage-again", zlo.kit.glyphs.REFRESH_CW, "Read it again", zlo.mission.desk.parts.ground(s), .Mission(.Desk(.UsageAgain))) }
     zlo.mission.desk.parts.scroll(mut v, "mc-usage-scroll", 28.0) { mut v =>
         if !plans.any({ x => !x.windows.is_empty() }) {
             zlo.mission.desk.parts.note(s, mut v, "none", if !u.error.is_empty() { zlo.mission.phrase.plain(u.error) } else if u.report is .None { "Reading your plans" } else { "None of your plans says how much of it is used." })
