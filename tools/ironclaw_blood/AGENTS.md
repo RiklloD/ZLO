@@ -227,6 +227,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
   hides the corners from the pointer too. `on_input` Move and Leave reach the topmost control only.
 - Pattern bindings cannot be `mut`: keep state in place with an `Idle` phase instead of an `Option<Run>`.
+- Hover comes from the nearest interactive ancestor: a row whose hit button is a sibling needs an `on_click` itself.
+  `clip_children` with a large radius cuts letters a few points inside the curve. The window blends in linear
+  light: black at `a` over a picture is `1 - (1 - a)^2.2`. Do not edit files while `blood test` loads.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
