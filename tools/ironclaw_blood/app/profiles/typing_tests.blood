@@ -23,3 +23,21 @@ test "what is typed into a field reads as typed" {
         assert s.profiles.section == "Wildlife"
     }
 }
+
+/// Archived from its end, a long editor left an empty page: the list was drawn above the window.
+test "a page that gets shorter is brought back into view" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        let w = ui.Scene.new<zlo.Msg>(1440.0, 900.0)
+        let sh = ui.FakeShell {}
+        let scroll = ui.Id.root().child("window").child("page").child("main").child("panel").child("profiles").child("scroll")
+        let _ = ui.Tape { steps: [.Tick { now_ns: 0 }, .Wheel { x: 860.0, y: 500.0, dy: 5000.0 }, .Tick { now_ns: 100_000_000 }] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
+        assert w.scroll_of(scroll) > 500.0
+        // The way out is taken as a message, as every change of a page is.
+        let _ = ui.Tape { steps: [.Activate { id: scroll.child("foot").child("done").child("hit") }, .Tick { now_ns: 200_000_000 }, .Tick { now_ns: 300_000_000 }] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
+        assert !s.profiles.open
+        assert zlo.pages.fit.all(mut w)
+        assert w.scroll_of(scroll) == 0.0
+        assert !zlo.pages.fit.all(mut w)
+    }
+}
