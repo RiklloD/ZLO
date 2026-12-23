@@ -198,7 +198,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
             zlo.compose.changed(mut s, thread)
             zlo.compose.focus(mut s, thread)
         }
-        .Show { path } => s.acts.push(.OpenUrl { url: path })
+        .Show { path } => s.acts.push(.OpenFile { path })
     }
 }
 

@@ -399,8 +399,11 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         // Whatever opens it may take its time; the window does not wait.
-        .OpenUrl { url } => s.run("", .Link(.Show { what: [url] }))
-        .Reveal { path } => s.run("", .Link(.Show { what: [path] }))
+        .OpenUrl { url } => match zlo.opening.link(url) {
+            .Ok(clean) => s.run("", .Link(.Show { what: [clean] }))
+            .Err(why) => { zlo.opening.refused(mut s, "The link", why); r.invalidate(0) }
+        }
+        .OpenFile { path } => s.run("", .Link(.OpenFile { path }))
         .Raise { token } => { let _ = zlo.host.Window.raise(host, std.bytes.of_str(token)) }
         .Notify { tag, title, body, buttons } => { let _ = zlo.host.Window.note(std.bytes.of_str(tag), std.bytes.of_str(title), std.bytes.of_str(body), std.bytes.of_str(buttons)) }
         .Minimise => { let _ = zlo.host.Window.act(host, zlo.host.MINIMISE) }

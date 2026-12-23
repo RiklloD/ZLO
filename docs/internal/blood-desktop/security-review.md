@@ -31,7 +31,13 @@ type system is no argument here, only the behaviour that was tested is.
 
 - Answers of the gateway are bounded (64 MiB; streams 1 MiB per line).
 - Model output is drawn as text by the app's own Markdown reader; there is no HTML or script engine.
-- Links open through the system's opener as one argument, never through a shell.
+- **Links**: only `http:`, `https:` and `mailto:` ones that are well formed go to the system's opener, as one
+  argument and never through a shell (`app/link/opening.blood`, the same rules and test cases as Rune's own).
+  Until 2026-12-23 this app passed on whatever address an agent had written, `file:` and other apps' schemes
+  included, which can start a program; the review of that day found it.
+- **Files** open by a path only where the person pressed one and the engine is this computer's. A path another
+  computer's engine names is fetched through the gateway and the copy opens. Names and ids from the gateway are
+  never used as a path.
 - Panels and pages that plugins describe are data for a fixed set of controls.
 
 ## Native code
@@ -44,6 +50,21 @@ closed while being read (2026-12-22 on Linux, 2026-12-23 on macOS: no error, no 
 An authority to trust besides the system's exists only in the command-line probe, for `dev/tls-check`: on macOS
 `probe/anchor.c` overrides a weak function that answers "none" in the app.
 
+## Commands the app starts
+
+Looked through one by one on 2026-12-23. All take their arguments as a list. Two go through a shell: the terminal
+for `zlo triage` and a CLI's installer, whose command the person sees and starts with Enter, and the short wait
+around `xdg-open`, which gets the path as an argument of its own. Administrator rights are used only by
+"Sign in automatically", which writes one file: `sudo -n` where that needs no password, else the system's own
+password dialog (`pkexec`); the app never sees a password.
+
+## Known and accepted
+
+- Files fetched from an engine are put into `/tmp/zlo` (`$TMPDIR` where it is set), as the Rune app does. On a
+  computer several people use at once, another account could make that folder first.
+- What a person drafts and the preferences lie in `~/.config/ZLO` with the system's usual rights, as in the Rune
+  app; only tokens are 0600.
+
 ## Still to look at
 
-Recorded in [known-gaps.md](known-gaps.md) until done.
+The first day's installers and sign-ins, voice, and the macOS shims, once they are merged.

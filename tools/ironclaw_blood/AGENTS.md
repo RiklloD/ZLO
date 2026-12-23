@@ -230,6 +230,12 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `dev/parity` works on macOS too (Pillow instead of ImageMagick; the Rune pictures at 2x in
   `~/.cache/zlo-blood-mac/ref/rune`). Run it after a change to the Mac host: it found lines of text that no test missed.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
+- The host thins or thickens letters by the nearest container with a `bg`, not by what is drawn under them. On a
+  plate that is a sibling (`hit` under `face`) of the opposite brightness, give the stack around both the plate's
+  `bg` too, or mid-grey words on it come out too thin to read.
+- Links go out through `.OpenUrl` (`zlo.opening` lets only web pages and mail pass) and files through `.OpenFile`,
+  which says when nothing opened them. A path another computer's engine names is not on this one: have the gateway
+  hand the file over.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
   the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put

@@ -1,0 +1,96 @@
+/// What ZLO hands to the system to open. Links come from agents, pages and engines, so none of them is
+/// trusted: only web pages and mail go out, checked as the Rune app's framework checks them
+/// (`rune::open_url`). A `file:` address or an app's own scheme could start a program, and is refused with
+/// the reason. A file is opened by its path, only one the person pressed.
+namespace zlo.opening
+
+priv const MAX_LEN: u64 = 8192
+
+/// `url` trimmed and with its scheme in small letters, or why it does not open.
+pub fn link(url: str) -> Result<str, str> {
+    let url = url.trim()
+    if url.is_empty() { return .Err("The link is empty") }
+    if url.len() > MAX_LEN || unfit(url) || bad_percent(url) { return .Err(INVALID.clone()) }
+    let at = url.find(":") catch { std.NotFound { .. } => return .Err(INVALID.clone()) }
+    let scheme = std.text.ascii_lower_str(url[..at].clone())
+    let rest = url[at + 1..].clone()
+    if scheme.is_empty() || !std.text.is_ascii_alpha(scheme.byte(0)) { return .Err(INVALID.clone()) }
+    for b in std.bytes.of_str(scheme) { if !(std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.') { return .Err(INVALID.clone()) } }
+    let fine = match scheme {
+        "http" | "https" => web(rest)
+        "mailto" => !rest.is_empty() && !rest.starts_with("//") && !rest.contains("[") && !rest.contains("]")
+        _ => return .Err("Links with the $scheme: scheme can't be opened")
+    }
+    if fine { .Ok("$scheme:$rest") } else { .Err(INVALID.clone()) }
+}
+
+priv const INVALID: str = "It is not a valid link"
+
+/// A space, a control character, or one of those no link holds as they are.
+priv fn unfit(url: str) -> bool {
+    for c in url.chars() {
+        if c <= 0x20 || c >= 0x7f && c <= 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 { return true }
+        if c == '\\' || c == '"' || c == '<' || c == '>' || c == '`' || c == '^' || c == '{' || c == '|' || c == '}' { return true }
+    }
+    false
+}
+
+/// A `%` without two hex digits, or one that spells a NUL.
+priv fn bad_percent(url: str) -> bool {
+    let i: u64 = 0
+    while i < url.len() {
+        if url.byte(i) != '%' { i += 1; continue }
+        if i + 2 >= url.len() { return true }
+        let (a, b) = (url.byte(i + 1), url.byte(i + 2))
+        if !std.text.is_ascii_hexdigit(a) || !std.text.is_ascii_hexdigit(b) || a == '0' && b == '0' { return true }
+        i += 3
+    }
+    false
+}
+
+/// The part after `http:`: two slashes, a host that can be one, and no brackets behind it.
+priv fn web(rest: str) -> bool {
+    if !rest.starts_with("//") { return false }
+    let after = rest[2..].clone()
+    let end = std.text.find_byte_from(after, 0, { b => b == '/' || b == '?' || b == '#' }) ?? after.len()
+    let tail = after[end..].clone()
+    !tail.contains("[") && !tail.contains("]") && host(after[..end].clone())
+}
+
+priv fn host(authority: str) -> bool {
+    let whole = authority.clone()
+    let i = std.text.rfind(authority, "@") catch { std.NotFound { .. } => authority.len() }
+    if i < authority.len() {
+        let user = authority[..i].clone()
+        if user.is_empty() || user.contains("[") || user.contains("]") || user.contains("@") { return false }
+        whole = authority[i + 1..].clone()
+    }
+    if whole.starts_with("[") {
+        let to = whole.find("]") catch { std.NotFound { .. } => return false }
+        let ip = whole[1..to].clone()
+        if ip.len() < 2 || !ip.contains(":") || ip.starts_with(".") || ip.contains("..") { return false }
+        for b in std.bytes.of_str(ip) { if !(std.text.is_ascii_hexdigit(b) || b == ':' || b == '.') { return false } }
+        let after = whole[to + 1..].clone()
+        return after.is_empty() || after.starts_with(":") && port(after[1..].clone())
+    }
+    if whole.contains("[") || whole.contains("]") { return false }
+    let colon = whole.find(":") catch { std.NotFound { .. } => whole.len() }
+    let name = whole[..colon].clone()
+    if name.is_empty() || name.starts_with(".") || name.contains("..") || name.contains("%") { return false }
+    colon == whole.len() || port(whole[colon + 1..].clone())
+}
+
+priv fn port(digits: str) -> bool {
+    if digits.is_empty() || digits.len() > 5 { return false }
+    let n: u32 = 0
+    for b in std.bytes.of_str(digits) {
+        if !std.text.is_ascii_digit(b) { return false }
+        n = n * 10 + (b - '0').to_u32()
+    }
+    n <= 65535
+}
+
+/// The words when a link or a file did not open: nothing that was pressed does nothing.
+pub fn refused(mut s: zlo.State, what: str, why: str) {
+    zlo.pop.tell(mut s, zlo.pop.Toast { name: "not-opened", text: "$what didn't open", detail: "${zlo.mission.phrase.capital(why)}.", tone: .Bad })
+}

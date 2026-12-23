@@ -95,7 +95,8 @@ priv fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, on: ui.Color, b: 
     let meaning: Option<zlo.kit.Laid> = if b.about.is_empty() { .None } else { .Some(zlo.kit.lay(mut v, l, [zlo.kit.Span { text: b.about.clone(), pt: l.rem(12.5), ink: quiet }], w - 26.0, l.rem(18.0))) }
     let h = if tall { l.rem(19.0) + 16.0 + if meaning is .Some(m) { m.height() } else { 0.0 } } else { std.num.max<f32>(PLATE, l.rem(19.0) + 12.0) }
     let id = v.scope_id().child(key).child("hit")
-    let dim = v.style(ui.Style { opacity: if b.dim { 0.4 } else { 1.0 } })
+    // A lit plate says its colour here too: letters take their weight from what their containers lie on.
+    let dim = v.style(ui.Style { opacity: if b.dim { 0.4 } else { 1.0 }, bg: if b.weight is .Lit { .Some(rest) } else { .None }, radius: RADIUS })
     v.stack(key, ui.Box { style: dim, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(rest), hover_bg: .Some(if b.dim { rest } else { over }), pressed_bg: .Some(over), radius: RADIUS

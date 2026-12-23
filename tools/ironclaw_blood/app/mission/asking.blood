@@ -300,9 +300,11 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
             let t = zlo.mission.optics.line(s.l.p).tint(s.l.p.faint).centered()
             // As wide as it gets, so nothing moves while it counts.
             let wide = std.f32.ceil(v.measure_text("$n of $n", s.l.font(t))) + 2.0
-            turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
-            v.row("count", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "${ix + 1} of $n", t) }
-            turn(s, mut v, "mc-ask-on", zlo.kit.glyphs.CHEVRON_RIGHT, "The next one", true)
+            v.row("pager", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                turn(s, mut v, "mc-ask-back", zlo.kit.glyphs.CHEVRON_LEFT, "The one before", false)
+                v.row("count", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "${ix + 1} of $n", t) }
+                turn(s, mut v, "mc-ask-on", zlo.kit.glyphs.CHEVRON_RIGHT, "The next one", true)
+            }
         }
         if beyond(s) is .Some(all) { zlo.mission.nova.action(s, mut v, "mc-ask-round", "Catch up on all ${zlo.mission.phrase.count(all)}", "Space", msg(.CatchUp)) }
     }
@@ -339,7 +341,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
         zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l.p).tint(quiet))], label_w, 18.0, 3)
     } else { zlo.kit.Set { laid: zlo.kit.Laid { line_h: 18.0 } } }
     let h = if about is .Some(_) { 20.0 + 19.0 + said.h } else { PLATE_H }
-    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 } })
+    // The light plate says its colour here too: letters take their weight from what their containers lie on.
+    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 }, bg: if weight is .Primary { .Some(fill) } else { .None }, radius: 11.0, corners: .Squircle })
     v.stack(key, ui.Box { style: faded, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = ui.Style { bg: .Some(fill), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 11.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }
         if send is .Some(m) {
