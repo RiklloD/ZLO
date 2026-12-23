@@ -93,11 +93,14 @@ const LOOSE: str = "loose"
 fn key_of(thread: str, file: zlo.client.mission.MadeFile) -> str { "made:$thread\n${file.path}" }
 priv fn whole_key(thread: str, file: zlo.client.mission.MadeFile) -> str { "whole:$thread\n${file.path}" }
 
-/// Whether ZLO can show a file of this name.
-pub fn shows(name: str) -> bool { zlo.mission.made.kind_of(name) is "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" }
+/// Whether ZLO can show a file of this name. Every Mac reads HEIC; elsewhere few computers do, so there it opens in its app.
+pub fn shows(name: str) -> bool {
+    let kind = zlo.mission.made.kind_of(name)
+    kind is "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" || (std.os.macos() && kind == "heic")
+}
 
 /// The first picture among what a thread made.
-priv fn first(made: [zlo.client.mission.MadeFile]) -> Option<u64> { made.find_index({ f => zlo.mission.made.kind_of(f.name) is "png" | "jpg" | "jpeg" | "webp" | "gif" }) }
+priv fn first(made: [zlo.client.mission.MadeFile]) -> Option<u64> { made.find_index({ f => zlo.mission.made.kind_of(f.name) is "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" }) }
 
 /// Reads what is about to be shown and was not read yet. Called after every turn; most of them
 /// find nothing to do.
@@ -165,6 +168,9 @@ pub fn put(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, svg
     s.mission.pictures.kept.push(key.clone())
     zlo.images.want(mut s, key, .Svg { text: svg.clone(), w, h }, READ_AT, true)
 }
+
+/// For scenes: `file` of `thread` holds these bytes.
+pub fn put_file(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, move data: Vec<u8>) { zlo.images.want(mut s, whole_key(thread, file), .Bytes { data }, WHOLE, true) }
 
 // ── one of them at its full size ─────────────────────────────────────────
 

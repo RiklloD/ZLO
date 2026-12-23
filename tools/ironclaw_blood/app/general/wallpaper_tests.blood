@@ -7,7 +7,7 @@ fn order_of(name: str, effect: str) -> Order {
 }
 
 test "a scene is painted at the size asked for, and no two are alike" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, zlo.host.Pictures } {
         let seen: Vec<Vec<u8>> = []
         for (id, _) in zlo.paint.SCENES {
             let (got, scale) = order_of(id, "dither").paint(0)
@@ -22,7 +22,7 @@ test "a scene is painted at the size asked for, and no two are alike" {
 /// With no effect over it, a finely detailed scene is painted at the screen's density; the soft
 /// cloud scenes stay at the area's size.
 test "a fine scene without an effect paints in device pixels" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, zlo.host.Pictures } {
         for id in ["alpenglow", "galaxy", "nebula"] {
             let (fine, scale) = order_of(id, "none").paint(0)
             assert fine.w == 320 && fine.h == 240 && scale == 2.0

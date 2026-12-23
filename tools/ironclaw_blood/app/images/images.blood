@@ -16,9 +16,11 @@ pub enum Source {
     Attachment { thread_id: str, message_id: str, id: str }
 }
 
-/// Straight RGBA, `w * h * 4` bytes.
-pub struct Picture { pub w: u64, pub h: u64, pub rgba: Vec<u8> }
+/// Straight RGBA, `w * h * 4` bytes. `own` is how large it is in truth where its pixels are more: a drawing is
+/// drawn twice as large as it says it is, so it stays sharp when it is looked at closely.
+pub struct Picture { pub w: u64, pub h: u64, pub rgba: Vec<u8>, pub own: Option<(u64, u64)> = .None }
 
+/// `w` by `h` is how large it is in truth.
 @derive(Copy, Eq) pub enum Slot { Loading, Ready { id: ui.ImageId, w: u64, h: u64 }, Failed }
 
 pub struct Images { slots: Map<str, Slot>, order: Vec<str> }
@@ -88,17 +90,17 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     let .Decode { key, source, most } = move job
     let got: Option<Picture> = match move source {
         .File { path, up_to } => on_disk(path, up_to, most)
-        .Bytes { data } => read(data, most)
+        .Bytes { data } => read_any(data, most)
         .Svg { text, w, h } => draw_svg(text, w, h)
-        .Attachment { thread_id, message_id, id } => if c is .Some(on) { read(zlo.client.threads.attachment_bytes(on, thread_id, message_id, id) ?? [], most) } else { .None }
+        .Attachment { thread_id, message_id, id } => if c is .Some(on) { read_any(zlo.client.threads.attachment_bytes(on, thread_id, message_id, id) ?? [], most) } else { .None }
     }
     let _ = zlo.crew.tell(msgs, wake, .Images(.Decoded { key, got }))
 }
 
 /// The picture at `path`; none when it holds more than `up_to` bytes, where that is not 0.
-fn on_disk(path: str, up_to: u64, most: u64) -> Option<Picture> needs { std.sys.Fs } {
+fn on_disk(path: str, up_to: u64, most: u64) -> Option<Picture> needs { std.sys.Fs, zlo.host.Pictures } {
     let size: u64 = if up_to == 0 { 0 } else { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
-    if size > up_to { .None } else { read(std.sys.Fs.read(path) ?? [], most) }
+    if size > up_to { .None } else { read_any(std.sys.Fs.read(path) ?? [], most) }
 }
 
 /// Whether these are a drawing in SVG: a tag comes first, and one of them is `svg`.
@@ -110,8 +112,22 @@ priv fn is_drawing(bytes: [u8]) -> bool {
     std.bytes.find(bytes, at, bytes.len(), tag) < bytes.len()
 }
 
-/// A drawing at the size it gives itself, or as large as it can be shown.
-priv fn read_drawing(bytes: [u8], most: u64) -> Option<Picture> {
+/// Whether these are AVIF or HEIC: a box that names one of their kinds comes first.
+priv fn is_photo(bytes: [u8]) -> bool {
+    if bytes.len() < 12 || bytes[4..8] != std.bytes.of_str("ftyp") { return false }
+    std.text.from_utf8_lossy(bytes[8..12]) is "avif" | "avis" | "mif1" | "msf1" | "heic" | "heix" | "heim" | "heis" | "hevc" | "hevx"
+}
+
+/// A drawing at twice the size it gives itself, or as large as it can be shown, by the system's library. Where there
+/// is none Blood draws what it knows of one, and of one that is not quite in order.
+priv fn read_drawing(bytes: [u8], most: u64) -> Option<Picture> needs { zlo.host.Pictures } {
+    let got = zlo.host.picture(.Drawing, bytes, most) catch { zlo.host.Unread.TooMuch => return .None, zlo.host.Unread.NoLibrary | zlo.host.Unread.Refused => return drawn_here(bytes, most) }
+    let zlo.host.Read { w, h, own, rgba } = move got
+    let truly: Option<(u64, u64)> = if own is .Some(o) { .Some((std.num.max<f32>(std.f32.round(o.0), 1.0).to_u64(), std.num.max<f32>(std.f32.round(o.1), 1.0).to_u64())) } else { .None }
+    .Some(Picture { w, h, rgba, own: truly })
+}
+
+priv fn drawn_here(bytes: [u8], most: u64) -> Option<Picture> {
     let own = svg.probe_svg_viewport(bytes, 0, 0) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension => return .None }
     let long = std.num.max<u64>(std.num.max<u64>(own.width, own.height), 1)
     let (w, h) = if long <= most { (own.width, own.height) } else { (std.num.max<u64>(own.width * most / long, 1), std.num.max<u64>(own.height * most / long, 1)) }
@@ -119,11 +135,26 @@ priv fn read_drawing(bytes: [u8], most: u64) -> Option<Picture> {
     .Some(Picture { w: made.width, h: made.height, rgba: move made.pixels })
 }
 
-/// PNG, JPEG, GIF, WebP, BMP or SVG, made smaller where it is larger than it can be shown.
+/// Any picture ZLO can show: what `read` knows, a drawing in SVG, AVIF, and HEIC where the system has it.
+pub fn read_any(bytes: [u8], most: u64) -> Option<Picture> needs { zlo.host.Pictures } {
+    if is_drawing(bytes) { return read_drawing(bytes, most) }
+    if move photo(bytes) is .Some(img) { fitted(move img, most) } else { read(bytes, most) }
+}
+
+/// An AVIF or HEIC, whole.
+pub fn photo(bytes: [u8]) -> Option<image.Image> needs { zlo.host.Pictures } {
+    if !is_photo(bytes) { return .None }
+    let got = zlo.host.picture(.Photo, bytes, 16_384) catch { zlo.host.Unread.NoLibrary | zlo.host.Unread.Refused | zlo.host.Unread.TooMuch => return .None }
+    .Some(image.Image { w: got.w.to_u32(), h: got.h.to_u32(), pixels: move got.rgba })
+}
+
+/// PNG, JPEG, GIF, WebP or BMP, made smaller where it is larger than it can be shown.
 pub fn read(bytes: [u8], most: u64) -> Option<Picture> {
     if bytes.is_empty() { return .None }
-    if is_drawing(bytes) { return read_drawing(bytes, most) }
-    let img = image.decode(bytes, image.Caps {}) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
+    fitted(image.decode(bytes, image.Caps {}) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }, most)
+}
+
+priv fn fitted(move img: image.Image, most: u64) -> Option<Picture> {
     let (w, h) = (img.w.to_u64(), img.h.to_u64())
     let long = std.num.max<u64>(w, h)
     if long <= most { return .Some(Picture { w, h, rgba: move img.pixels }) }

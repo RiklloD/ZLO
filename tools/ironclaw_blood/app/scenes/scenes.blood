@@ -30,6 +30,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if zlo.scenes.share.set(mut s, name) { return true }
     if zlo.scenes.mac.set(mut s, name) { return true }
     if zlo.scenes.pane.set(mut s, name) { return true }
+    if zlo.scenes.pictures.set(mut s, name) { return true }
     if zlo.scenes.mission.set(mut s, name) { return true }
     if zlo.scenes.command.set(mut s, name) { return true }
     if zlo.scenes.welcome.set(mut s, name) { return true }
