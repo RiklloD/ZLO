@@ -3,6 +3,7 @@
 // menu bar holds, what a picked line and a right click become, what a double click on the title does.
 // Built and run by `dev/host-check`.
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include "ui_abi.h"
 #include "window.h"
@@ -184,6 +185,17 @@ static void input_method(uint64_t host, NSWindow *win) {
   bool typed = false;
   for (int i = 0; i < 20 && !typed; i++) for (uint64_t k = 0, n = blood_ui_poll(host, 10, ev, 64); k < n; k++) typed |= ev[k].kind == UI_EV_COMMIT && (ev[k].mods & UI_COMMIT_COMPOSED) && ev[k].b == 0x868A;
   CHECK("and the chosen one is typed", typed && !field.hasMarkedText);
+  // ⌥U and then U on an American keyboard, in the words AppKit has for it.
+  [field setMarkedText:@"¨" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  bool waits = heard(host, UI_EV_PREEDIT, 2, 2);
+  [field insertText:@"ü" replacementRange:NSMakeRange(NSNotFound, 0)];
+  int times = 0;
+  for (int i = 0; i < 20; i++) for (uint64_t k = 0, n = blood_ui_poll(host, 10, ev, 64); k < n; k++) times += ev[k].kind == UI_EV_COMMIT && ev[k].b == 0xFC;
+  CHECK("a dead key waits for its letter, and the two are typed once", waits && times == 1 && !field.hasMarkedText);
+  UiImeCursor caret = {.x = 300, .y = 200, .w = 2, .h = 18};
+  blood_ui_set_ime_cursor(host, &caret, 1);
+  NSRect at = [field firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:NULL];
+  CHECK("the list of candidates stands at the caret", NSEqualRects(at, NSMakeRect(win.frame.origin.x + 300, NSMaxY(win.frame) - 200 - 18, 2, 18)));
   [field setMarkedText:@"" selectedRange:NSMakeRange(0, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
   settle(host);
 }
@@ -249,6 +261,79 @@ static void pages(uint64_t host, NSWindow *win) {
   CHECK("closed, it is gone", zlo_mac_page_do(PAGE_CLOSE) == 1 && zlo_mac_page_state(out, sizeof out) == 0 && win.contentView.subviews.count == had);
   shutdown(on, SHUT_RDWR);
   close(on);
+}
+
+// A notification center that only writes down what it is told: macOS's own is never reached.
+@interface Center : NSObject
+@property(nonatomic, weak) id<UNUserNotificationCenterDelegate> delegate;
+@property(nonatomic, strong) NSMutableArray<UNNotificationRequest *> *shown;
+@property(nonatomic, strong) NSSet<UNNotificationCategory *> *categories;
+@property(nonatomic) UNAuthorizationOptions wants;
+@property(nonatomic) int times;
+@end
+@implementation Center
+- (void)requestAuthorizationWithOptions:(UNAuthorizationOptions)o completionHandler:(void (^)(BOOL, NSError *))done { self.wants = o; self.times++; done(YES, nil); }
+- (void)setNotificationCategories:(NSSet *)c { self.categories = c; }
+- (void)addNotificationRequest:(UNNotificationRequest *)r withCompletionHandler:(void (^)(NSError *))done { (void)done; [self.shown addObject:r]; }
+@end
+// A press as the system hands it over: the response, its notification and its request in one.
+@interface Press : NSObject
+@property(nonatomic, copy) NSString *actionIdentifier, *identifier;
+@end
+@implementation Press
+- (id)notification { return self; }
+- (id)request { return self; }
+@end
+
+static void notifications(void) {
+  static Center *center;
+  center = [Center new];
+  center.shown = [NSMutableArray new];
+  Method known = class_getInstanceMethod(NSBundle.class, @selector(bundleIdentifier)), current = class_getClassMethod(UNUserNotificationCenter.class, @selector(currentNotificationCenter));
+  IMP was = method_setImplementation(known, imp_implementationWithBlock(^NSString *(id b) { (void)b; return @"com.numoh.desktop"; }));
+  method_setImplementation(current, imp_implementationWithBlock(^id(id c) { (void)c; return center; }));
+  uint8_t out[256];
+  CHECK("leave is asked for once: badge, sound and banner", zlo_window_notes() == 1 && zlo_window_notes() == 1 && center.times == 1 && center.wants == 7 && center.delegate);
+  const char *title = "Studio wants to run a command", *body = "Look at site", *buttons = "Allow\nDeny";
+  for (int i = 0; i < 2; i++) zlo_window_note((const uint8_t *)"gate:1", 6, (const uint8_t *)title, strlen(title), (const uint8_t *)body, strlen(body), i ? (const uint8_t *)buttons : NULL, i ? strlen(buttons) : 0);
+  UNNotificationRequest *plain = center.shown.firstObject, *asks = center.shown.lastObject;
+  CHECK("one is shown with its words", center.shown.count == 2 && [plain.content.title isEqual:@(title)] && [plain.content.body isEqual:@(body)] && !plain.trigger && !plain.content.categoryIdentifier.length);
+  CHECK("the next of the same tag takes its place", [plain.identifier isEqual:@"gate:1"] && [asks.identifier isEqual:plain.identifier]);
+  UNNotificationCategory *of = center.categories.anyObject;
+  CHECK("its buttons come with it, in order", center.categories.count == 1 && [of.identifier isEqual:asks.content.categoryIdentifier] && [[of.actions valueForKey:@"title"] isEqual:(@[ @"Allow", @"Deny" ])] && [[of.actions valueForKey:@"identifier"] isEqual:(@[ @"0", @"1" ])]);
+  Press *press = [Press new];
+  press.identifier = @"gate:1";
+  __block int done = 0;
+  for (NSString *action in @[ UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier, @"1" ]) {
+    press.actionIdentifier = action;
+    [center.delegate userNotificationCenter:(id)center didReceiveNotificationResponse:(id)press withCompletionHandler:^{ done++; }];
+  }
+  NSString *first = asked(zlo_window_pressed(out, sizeof out), out), *second = asked(zlo_window_pressed(out, sizeof out), out);
+  CHECK("a press on it and on a button come back, putting it away does not", done == 3 && [first isEqual:@"gate:1\ndefault"] && [second isEqual:@"gate:1\n1"] && zlo_window_pressed(out, sizeof out) == 0);
+  __block UNNotificationPresentationOptions over = 0;
+  [center.delegate userNotificationCenter:(id)center willPresentNotification:(id)press withCompletionHandler:^(UNNotificationPresentationOptions o) { over = o; }];
+  CHECK("it comes up while ZLO is in front, too", over == (UNNotificationPresentationOptionList | UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound));
+  method_setImplementation(known, was);
+}
+
+static NSEvent *dragged;
+static void drag_with(id self, SEL op, NSEvent *e) { (void)self; (void)op; dragged = e; }
+
+// The hand on the title bar: the window is handed to macOS with the press it began with.
+static void title_bar(uint64_t host, NSWindow *win) {
+  method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(performWindowDragWithEvent:)), (IMP)drag_with);
+  __block NSUInteger held = 1;
+  IMP was = method_setImplementation(class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)), imp_implementationWithBlock(^NSUInteger(id c) { (void)c; return held; }));
+  for (int let_go = 0; let_go < 2; let_go++) {
+    dragged = nil;
+    held = !let_go;
+    [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(500, 690) modifierFlags:0 timestamp:0 windowNumber:win.windowNumber context:nil eventNumber:7 clickCount:1 pressure:1] atStart:NO];
+    settle(host);
+    uint64_t moved = zlo_window_act(host, ACT_MOVE);
+    if (let_go) CHECK("a press that was let go moves nothing", !moved && !dragged);
+    else CHECK("the window goes with the hand on its title bar, once, and the bar is let go", moved == 1 && dragged.type == NSEventTypeLeftMouseDown && dragged.window == win && heard(host, 5, 0, -1) && !zlo_window_act(host, ACT_MOVE));
+  }
+  method_setImplementation(class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)), was);
 }
 
 static void mac(uint64_t host, NSWindow *win) {
@@ -356,6 +441,8 @@ int main(void) {
     settle(host);
     CHECK("and zooms otherwise", !NSEqualRects(win.frame, before) && lights_stand(win));
     CHECK("moving waits for a press", zlo_window_act(host, ACT_MOVE) == 0);
+    title_bar(host, win);
+    notifications();
 
     uint64_t facts = zlo_window_facts(host);
     CHECK("the system tells its look and draws the frame", (facts & FACT_LOOK) && !(facts & FACT_FRAMED));
