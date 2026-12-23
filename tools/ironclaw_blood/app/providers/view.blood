@@ -395,7 +395,7 @@ priv fn tile(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.
     let fill = if open { p.active.on(p.bg) } else { p.hover.on(p.bg) }
     let key = "tile-${pv.id}"
     let id = v.scope_id().child(key).child("hit")
-    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, l, true), w: .Fill, h: .Hug }) { mut v =>
         v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
             bg: .Some(fill), hover_bg: .Some(p.hover.on(p.bg)), pressed_bg: .Some(p.active.on(p.bg)), border_w: 1.0, border: .Some(if open { p.accent } else { p.border.on(p.bg) })
             radius: 12.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id

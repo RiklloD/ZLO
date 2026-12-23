@@ -66,25 +66,25 @@ pub fn button<M>(mut v: ui.View<M>, l: Look, key: str, b: Button, move msg: M) {
             bg: if b.selected { .Some(p.active.on(on)) } else { .Some(ui.Color.clear()) }
             hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on))
             border_w: 1.0, border: .Some(if b.selected { p.accent } else { p.border_strong.on(on) })
-            radius: CONTROL_RADIUS, corners: .Squircle
+            radius: CONTROL_RADIUS, corners: .Squircle, transition: l.sliding()
         }
         .Ghost => ui.Style {
             bg: if b.selected { .Some(p.active.on(on)) } else { .Some(ui.Color.clear()) }
-            hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: CONTROL_RADIUS, corners: .Squircle
+            hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: CONTROL_RADIUS, corners: .Squircle, transition: l.sliding()
         }
         .Danger => ui.Style {
-            bg: .Some(tint(on, p.danger, 0.10)), hover_bg: .Some(tint(on, p.danger, 0.17)), pressed_bg: .Some(tint(on, p.danger, 0.22))
+            bg: .Some(tint(on, p.danger, 0.10)), hover_wash: .Some(p.danger.with_alpha(0.08)), pressed_wash: .Some(p.line_ink().with_alpha(0.05))
             border_w: 1.0, border: .Some(tint(on, p.danger, 0.30)), radius: CONTROL_RADIUS, corners: .Squircle
         }
     }
     let id = v.scope_id().child(key).child("hit")
     let hint = if b.tip.is_empty() && b.icon_only { b.label } else { b.tip }
     let width: ui.Sizing = if b.wide { .Fill } else if b.icon_only { .Fixed { pt: h } } else { .Hug }
-    let faded = v.style(ui.Style { opacity: if b.disabled { 0.45 } else { 1.0 } })
+    let faded = v.style(ui.Style { opacity: if b.disabled { 0.45 } else { 1.0 }, press_scale: if inert { 1.0 } else { l.press() } })
     v.stack(key, ui.Box { style: faded, w: width, h: .Fixed { pt: h } }) { mut v =>
         if inert {
             let _ = move msg
-            let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })
+            let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, hover_wash: .None, pressed_wash: .None, ..plate })
             v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
             v.describe(ui.DISABLED, b.label)
         } else {
@@ -140,7 +140,8 @@ pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |
     let id = v.scope_id().child(key).child("hit")
     let bg = if r.active { r.lit ?? p.selected(on) } else { r.rest ?? ui.Color.clear() }
     let over = if r.active { bg } else { p.hovered(on) }
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: r.h } }) { mut v =>
+    let sinks = v.style(ui.Style { press_scale: if r.disabled { 1.0 } else { l.press_card() } })
+    v.stack(key, ui.Box { style: sinks, w: .Fill, h: .Fixed { pt: r.h } }) { mut v =>
         if r.disabled {
             let _ = move msg
             let st = v.style(ui.Style { bg: .Some(bg), radius: r.radius, corners: .Squircle })
@@ -148,7 +149,7 @@ pub fn row<M>(mut v: ui.View<M>, l: Look, key: str, r: Row, move msg: M, body: |
             v.describe(ui.DISABLED, r.label)
         } else {
             let st = v.style(ui.Style {
-                bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(p.selected(on)), radius: r.radius, corners: .Squircle
+                bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(p.selected(on)), radius: r.radius, corners: .Squircle, transition: l.sliding()
                 font: ui.Font.sized(0.0, SANS), pad: ui.Insets.zero(), focus_for: id
             })
             v.button_box("hit", r.label, .Fill, .Fill, st, move msg)
@@ -166,7 +167,7 @@ pub fn chip<M>(mut v: ui.View<M>, l: Look, key: str, label: str, on: bool, move 
         font: l.font(t), color: .Some(t.ink), hover_color: .Some(p.text), pressed_color: .Some(p.text)
         bg: .Some(if on { p.accent_wash.on(p.bg) } else { ui.Color.clear() }), hover_bg: .Some(p.hover.on(p.bg)), pressed_bg: .Some(p.active.on(p.bg))
         border_w: 1.0, border: .Some(if on { tint(p.bg, p.accent, 0.8) } else { p.border.on(p.bg) })
-        corners: .Capsule, pad: ui.Insets.xy(8.0, 2.0), focus_for: v.scope_id().child(key)
+        corners: .Capsule, press_scale: l.press(), transition: l.sliding(), pad: ui.Insets.xy(8.0, 2.0), focus_for: v.scope_id().child(key)
     })
     v.button_box(key, label, .Hug, .Fixed { pt: l.line_h(t) + 6.0 }, st, move msg)
     v.describe(if on { ui.SELECTED } else { 0 }, "")

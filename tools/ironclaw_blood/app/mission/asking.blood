@@ -281,7 +281,7 @@ pub fn foot_height(s: zlo.State, at: Option<(u64, u64)>) -> f32 { if footed(s, a
 priv fn turn(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, glyph: str, label: str, forward: bool) {
     let p = s.l.p
     let clear = ui.Color.clear()
-    v.stack(key, ui.Box.fixed(FOOT_H, FOOT_H)) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(FOOT_H, FOOT_H) }) { mut v =>
         let lit = zlo.kit.tint(p.bg, p.text, 0.08)
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(lit), pressed_bg: .Some(lit), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), msg(.Turn { forward }))
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", glyph, 14.0, p.faint, .Some(p.text)) }
@@ -336,7 +336,7 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
         zlo.kit.set(mut v, s.l, [s.l.span(words, zlo.mission.optics.line(s.l.p).tint(quiet))], label_w, 18.0, 3)
     } else { zlo.kit.Set { laid: zlo.kit.Laid { line_h: 18.0 } } }
     let h = if about is .Some(_) { 20.0 + 19.0 + said.h } else { PLATE_H }
-    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 } })
+    let faded = v.style(ui.Style { opacity: if dim { 0.22 } else { 1.0 }, press_scale: s.l.press() })
     v.stack(key, ui.Box { style: faded, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = ui.Style { bg: .Some(fill), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 11.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }
         if send is .Some(m) {

@@ -1,26 +1,32 @@
 /// "Tune motion": the figures behind ZLO's movement as knobs, on a panel that floats over the
 /// running app, so a value is felt while it is turned. What differs from ZLO's own values is
 /// saved in the preferences (`tuning`) under the names the Rune app uses; a name this app has no
-/// knob for stays as it is.
+/// knob for (the composer's dock, which only the older view has) stays as it is.
 namespace zlo.tune
 
 /// One figure. `name` is its key in the preferences, so it never changes.
 pub struct Knob { pub group: u64, pub name: str, pub min: f32, pub max: f32, pub usual: f32, pub step: f32, pub about: str }
 
-pub const GROUPS: [str; 3] = ["Selection", "Panels", "Popovers"]
+pub const GROUPS: [str; 5] = ["Press and hover", "Selection", "Panels", "Popovers", "Frosted menus"]
 
-pub const KNOBS: [Knob; 11] = [
-    Knob { group: 0, name: "Selection slide", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a toggled fill or sliding selection takes" }
-    Knob { group: 0, name: "Selection pill", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds the selection pill takes between tabs or rows" }
-    Knob { group: 0, name: "Selection pill bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much the pill overshoots as it lands" }
-    Knob { group: 0, name: "Segment knob", min: 0.05, max: 0.5, usual: 0.14, step: 0.01, about: "Seconds a segmented control's knob takes to glide" }
-    Knob { group: 0, name: "Row resort", min: 0.05, max: 0.8, usual: 0.26, step: 0.01, about: "Seconds a resorted row takes to settle in its new place" }
-    Knob { group: 0, name: "Rolling figure", min: 0.05, max: 0.8, usual: 0.3, step: 0.01, about: "Seconds a count takes to roll to its new value" }
-    Knob { group: 1, name: "Sidebar slide", min: 0.08, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds the sidebar and the side panes take to open and close" }
-    Knob { group: 1, name: "Sidebar slide bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much a pane overshoots as it opens" }
-    Knob { group: 2, name: "Popover pop", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a menu, popover or card takes to pop in" }
-    Knob { group: 2, name: "Popover bounce", min: 0.0, max: 0.5, usual: 0.06, step: 0.02, about: "How much a popover overshoots as it lands" }
-    Knob { group: 2, name: "Banner reveal", min: 0.05, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds a banner, notice or error line takes to wipe open" }
+pub const KNOBS: [Knob; 17] = [
+    Knob { group: 0, name: "Press scale", min: 0.90, max: 1.0, usual: 0.97, step: 0.005, about: "How far a button shrinks while it is held (1 turns it off)" }
+    Knob { group: 0, name: "Card press scale", min: 0.95, max: 1.0, usual: 0.985, step: 0.005, about: "The same for rows and cards, which read as pressed at less travel" }
+    Knob { group: 0, name: "Hover fade", min: 0.0, max: 0.4, usual: 0.11, step: 0.01, about: "Seconds a hover wash takes to fade in and out" }
+    Knob { group: 1, name: "Selection slide", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a toggled fill or sliding selection takes" }
+    Knob { group: 1, name: "Selection pill", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds the selection pill takes between tabs or rows" }
+    Knob { group: 1, name: "Selection pill bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much the pill overshoots as it lands" }
+    Knob { group: 1, name: "Segment knob", min: 0.05, max: 0.5, usual: 0.14, step: 0.01, about: "Seconds a segmented control's knob takes to glide" }
+    Knob { group: 1, name: "Row resort", min: 0.05, max: 0.8, usual: 0.26, step: 0.01, about: "Seconds a resorted row takes to settle in its new place" }
+    Knob { group: 1, name: "Rolling figure", min: 0.05, max: 0.8, usual: 0.3, step: 0.01, about: "Seconds a count takes to roll to its new value" }
+    Knob { group: 2, name: "Sidebar slide", min: 0.08, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds the sidebar and the side panes take to open and close" }
+    Knob { group: 2, name: "Sidebar slide bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much a pane overshoots as it opens" }
+    Knob { group: 3, name: "Popover pop", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a menu, popover or card takes to pop in" }
+    Knob { group: 3, name: "Popover bounce", min: 0.0, max: 0.5, usual: 0.06, step: 0.02, about: "How much a popover overshoots as it lands" }
+    Knob { group: 3, name: "Popover grow from", min: 0.7, max: 1.0, usual: 0.97, step: 0.01, about: "The size a popover grows from (1 only fades)" }
+    Knob { group: 3, name: "Banner reveal", min: 0.05, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds a banner, notice or error line takes to wipe open" }
+    Knob { group: 4, name: "Frosted fill", min: 0.5, max: 1.0, usual: 0.82, step: 0.01, about: "How solid a frosted menu's fill is (1 hides what is under it)" }
+    Knob { group: 4, name: "Frosted blur", min: 0.0, max: 48.0, usual: 22.0, step: 1.0, about: "How far a frosted menu blurs what is under it, in points" }
 ]
 
 /// `v` on one of the knob's steps, inside its range.
@@ -35,8 +41,10 @@ fn at(values: Map<str, f32>, i: u64) -> f32 { KNOBS[i].snapped(values.lookup(KNO
 pub fn tune_of(values: Map<str, f32>) -> zlo.kit.Tune {
     if values.is_empty() { return zlo.kit.Tune {} }
     zlo.kit.Tune {
-        slide: at(values, 0), pill: at(values, 1), pill_bounce: at(values, 2), tab_slide: at(values, 3), resort: at(values, 4), roll: at(values, 5)
-        reveal: at(values, 6), reveal_bounce: at(values, 7), pop: at(values, 8), pop_bounce: at(values, 9), banner: at(values, 10)
+        press: at(values, 0), press_card: at(values, 1), hover: at(values, 2)
+        slide: at(values, 3), pill: at(values, 4), pill_bounce: at(values, 5), tab_slide: at(values, 6), resort: at(values, 7), roll: at(values, 8)
+        reveal: at(values, 9), reveal_bounce: at(values, 10), pop: at(values, 11), pop_bounce: at(values, 12), pop_scale: at(values, 13), banner: at(values, 14)
+        frost_fill: at(values, 15), frost_blur: at(values, 16)
     }
 }
 
@@ -61,7 +69,7 @@ pub struct Part {
     undo: Vec<Map<str, f32>> = []
     saved: Vec<Preset> = []
     /// The preset each group last took; "" is ZLO's own values.
-    active: Vec<str> = ["", "", ""]
+    active: Vec<str> = ["", "", "", "", ""]
     /// How far the panel was dragged from the window's corner.
     dx: f32 = 0.0
     dy: f32 = 0.0

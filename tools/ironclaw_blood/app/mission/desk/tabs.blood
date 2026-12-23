@@ -43,7 +43,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             for n in 0..zlo.mission.desk.PLACES.len() {
                 let place = zlo.mission.desk.PLACES[n]
                 let here = at is .Some(i) && i == n
-                v.stack("mc-desk-${place.id()}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: H } }) { mut v =>
+                v.stack("mc-desk-${place.id()}", ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: w }, h: .Fixed { pt: H } }) { mut v =>
                     v.button_box("hit", place.name(), .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), corners: .Capsule, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), .Mission(.Desk(.Pick { place })))
                     zlo.kit.tip(mut v, "${place.name()}  ${zlo.client.os_words.mac_or("⌘", "Ctrl+")}${n + 1}")
                     if here { v.describe(ui.SELECTED, "") }

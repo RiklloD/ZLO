@@ -15,6 +15,16 @@ pub struct Tune {
     pub pop: f32 = 0.22
     pub pop_bounce: f32 = 0.06
     pub banner: f32 = 0.24
+    /// How far a control shrinks while it is held, and a row or a card, which reads as pressed at less.
+    pub press: f32 = 0.97
+    pub press_card: f32 = 0.985
+    /// Seconds a hover takes to come and go.
+    pub hover: f32 = 0.11
+    /// The size a popover grows from.
+    pub pop_scale: f32 = 0.97
+    /// How solid a frosted surface's fill is, and how far what is under it blurs, in points.
+    pub frost_fill: f32 = 0.82
+    pub frost_blur: f32 = 22.0
 }
 
 fn moving(duration: f32, bounce: f32) -> ui.motion.Token {
@@ -33,9 +43,42 @@ pub fn Look.roll(l: Look) -> ui.motion.Token { moving(l.tune.roll, 0.0) }
 /// The sidebar and the side panes opening and closing.
 pub fn Look.reveal(l: Look) -> ui.motion.Token { moving(l.tune.reveal, l.tune.reveal_bounce) }
 
+/// `Style.press_scale` of a button, a chip, a toggle.
+pub fn Look.press(l: Look) -> f32 { l.tune.press }
+/// Of a row or a card.
+pub fn Look.press_card(l: Look) -> f32 { l.tune.press_card }
+
+/// The style of a control's own box when it has no other: it shrinks a little while it is held.
+pub fn sinks<M>(mut v: ui.View<M>, l: Look, card: bool = false) -> ui.StyleId { v.style(ui.Style { press_scale: if card { l.press_card() } else { l.press() } }) }
+
+/// `Style.transition` of a fill that marks what is picked: it fades from one to the other.
+pub fn Look.sliding(l: Look) -> ui.Transition { .Curve(l.slide().enter) }
 /// `Style.transition` of a row settling in its new place.
 pub fn Look.resorting(l: Look) -> ui.Transition { .Curve(moving(l.tune.resort, 0.0).enter) }
 /// Of a menu, popover or card arriving.
 pub fn Look.popping(l: Look) -> ui.Transition { .Curve(moving(l.tune.pop, l.tune.pop_bounce).enter) }
+/// And of its leaving, in three fifths of the time.
+pub fn Look.popped(l: Look) -> ui.Transition { .Curve(moving(l.tune.pop * 0.6, l.tune.pop_bounce * 0.5).enter) }
+
+/// `s` as a surface that pops up: it fades in and grows from a hair smaller while it travels `from`
+/// points to its place (negative from above, for a menu that drops from its button), and goes back
+/// the same way, faster. Put it on the floating surface itself.
+pub fn Look.pop(l: Look, s: ui.Style, from: f32) -> ui.Style {
+    ui.Style { fade_enter: true, fade_exit: true, enter_always: true, enter_scale: l.tune.pop_scale, enter_dy: from, transition: l.popping(), exit: l.popped(), ..s }
+}
+
+/// `s` as a line or a card that arrives in a column: wiped open from its top as it fades in, and
+/// shut again faster.
+pub fn Look.wipe(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, enter_wipe: true, transition: l.arriving(), exit: l.leaving(), ..s } }
+
+/// `s` as content that takes a placeholder's room, or gives it back: a quiet fade in place.
+pub fn Look.fade(l: Look, s: ui.Style) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, transition: l.sliding(), exit: .Curve(moving(l.tune.slide * 0.6, 0.0).enter), ..s } }
+
+/// `s` as a small mark that pops in and out: a check, a dot, a key cap.
+pub fn Look.glint(_l: Look, s: ui.Style) -> ui.Style {
+    ui.Style { fade_enter: true, fade_exit: true, enter_scale: 0.8, transition: .Curve(moving(0.14, 0.0).enter), exit: .Curve(moving(0.09, 0.0).enter), ..s }
+}
 /// Of a banner, a notice or an error line arriving.
 pub fn Look.arriving(l: Look) -> ui.Transition { .Curve(moving(l.tune.banner, 0.0).enter) }
+/// Of its leaving.
+pub fn Look.leaving(l: Look) -> ui.Transition { .Curve(moving(l.tune.banner * 0.7, 0.0).enter) }

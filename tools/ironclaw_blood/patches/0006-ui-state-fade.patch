@@ -1,0 +1,507 @@
+ui: hover, press and keyboard focus fade in and out
+
+WindowSpec.state_fade (Scene.fade_states): seconds a node takes from its resting colours to
+Style.hover_* and Style.pressed_* and back; 0, the default, changes at once as before. And
+Style.hover_wash and Style.pressed_wash, a colour laid over the fill or over both ends of the gradient,
+so a control painted with a gradient can answer the pointer without turning flat; and a gradient now
+casts the shadow its style asks for.
+
+`motion/state.blood` remembers only the nodes in such a state or on their way out of one, and writes the
+colour of the moment into Shown.style while the frame is committed. Blending is in encoded sRGB, on the
+curve cubic-bezier(0.4, 0, 0.2, 1). A window where nothing is on its way asks for no frames.
+
+Hosts, macOS too, need nothing: they see an ordinary style.
+
+diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+index 8b74234..264c39e 100644
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -190,6 +190,7 @@ priv fn present_slot<WinId, Msg>(mut lw: ui.app.WindowSlot<WinId, Msg>, kind: ui
+ 
+ priv fn apply_initial_props<WinId, Msg>(mut lw: ui.app.WindowSlot<WinId, Msg>, fonts: ui.app.FontSet) needs { ui.WindowHost } {
+     lw.session.set_motion(lw.spec.motion)
++    lw.session.scene.fade_states(lw.spec.state_fade)
+     lw.sh.core.sidebar_w = kind_sidebar_w(lw.spec.kind)
+     if lw.spec.screen_share_private {
+         let _ = lw.sh.set_screen_share_private(true)
+@@ -243,6 +244,7 @@ priv fn diff_window_props<WinId, Msg>(
+         let _ = lw.sh.set_theme(spec.theme)
+         lw.session.invalidate()
+     }
++    if lw.spec.state_fade != spec.state_fade { lw.session.scene.fade_states(spec.state_fade) }
+     if !(lw.spec.motion == spec.motion) {
+         lw.session.set_motion(spec.motion)
+     }
+diff --git a/pkg/ui/app/spec.blood b/pkg/ui/app/spec.blood
+index c948f27..bd9b848 100644
+--- a/pkg/ui/app/spec.blood
++++ b/pkg/ui/app/spec.blood
+@@ -109,6 +109,9 @@ pub struct WindowSpec {
+     pub kind: ui.app.WindowKind
+     pub theme: ui.tokens.Theme = ui.tokens.Theme.Dark
+     pub motion: ui.MotionPref = ui.MotionPref.Full
++    /// Seconds a control takes to show that it is hovered, pressed or focused, and to stop; 0 for
++    /// at once. Reduced motion keeps it: it is a fade.
++    pub state_fade: f32 = 0.0
+     pub screen_share_private: bool = false
+     pub capacity: u64 = 256u64
+ }
+@@ -127,6 +130,7 @@ impl std.Eq for ui.app.WindowSpec {
+         a.kind == b.kind
+             && ui.app.theme_eq(a.theme, b.theme)
+             && a.motion == b.motion
++            && a.state_fade == b.state_fade
+             && a.capacity == b.capacity
+             && a.screen_share_private == b.screen_share_private
+     }
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 213c744..8974cc6 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -287,6 +287,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+             ax_run_clips += 1
+         }
+         if i < shown.style.len() && has_gradient_border(shown.style[i]) { grad_borders += 1 }
++        if i < shown.style.len() && shown.style[i].gradient is .Some(_) && shown.style[i].shadow_alpha > 0.0 { grad_borders += 1 }
+     }
+     ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + decl.paints.len() + shown.field_paints.len() + 1)
+     ui.engine.grow_vec(mut fb.live_targets, decl.live_boxes.len())
+@@ -926,7 +927,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+     let eff_radius: f32 = eff_radii[0u64]
+     let asym = shown.style[i].radii is .Some(_)
+     let reach = if draw_focus { at.inset(-FOCUS_OUTSET) } else { at }
+-    if has_body && !vibrancy && shown.style[i].gradient is .None && !is_glass {
++    if has_body && !vibrancy && !is_glass {
+         let sblur_raw = shown.style[i].shadow_blur
+         let sblur_q = sblur_raw.to_f16().to_f32()
+         let sa_q = (shadow_alpha * alpha).to_f16().to_f32()
+@@ -979,6 +980,12 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+         let grad_border = gradient_border(shown.style[i], state)
+         let rim_w: f32 = if grad_border is .Some(_) { 0.0 } else { border_w }
+         let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else { g.rim_alpha }
++        if shadow_alpha > 0.0 && !(frost > 0.0) {
++            // A gradient's own lanes hold no shadow: it lies on one.
++            let under = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, 0.0, clear, clear, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
++            let under2 = if asym { under.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { under }
++            fb.quads.push(apply_quad_clip(under2, clip, clip_r, mut fb))
++        }
+         let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
+         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
+         let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost) } else { q2 }
+diff --git a/pkg/ui/motion/state.blood b/pkg/ui/motion/state.blood
+new file mode 100644
+index 0000000..49361c4
+--- /dev/null
++++ b/pkg/ui/motion/state.blood
+@@ -0,0 +1,174 @@
++/// Hover, press and keyboard focus fading in and out (`WindowSpec.state_fade`).
++///
++/// A node that looks different under the pointer (`Style.hover_*`, `Style.pressed_*`) goes from the
++/// one look to the other in that time, on the curve browsers use. The way there is worked out while
++/// the frame is committed and written into `Shown.style`, so what draws, and every host, sees an
++/// ordinary style. Only nodes in such a state, or on their way out of one, are remembered.
++namespace ui.engine
++
++/// Node `id` on its way from `hover` and `press`, how much of each showed at `start_ns`, to the
++/// state `to`.
++@derive(Copy)
++pub struct StateFade { id: ui.Id, hover: f32, press: f32, to: u8, start_ns: u64, seen: bool = true }
++
++/// How many are remembered; one more than that changes at once.
++const MAX_STATE_FADES: u64 = 128u64
++
++/// `cubic-bezier(0.4, 0, 0.2, 1)`: half way after a third of the time.
++@budget(max_heap_allocs: 0)
++pub fn state_curve(t: f32) -> f32 {
++    if !(t > 0.0) { return 0.0 }
++    if t >= 1.0 { return 1.0 }
++    // The point of the curve at time `t`, by halving: x(u) only ever grows.
++    let lo: f32 = 0.0
++    let hi: f32 = 1.0
++    for _ in 0..14 {
++        let u = (lo + hi) * 0.5
++        let v = 1.0 - u
++        if 1.2 * v * v * u + 0.6 * v * u * u + u * u * u < t { lo = u } else { hi = u }
++    }
++    let u = (lo + hi) * 0.5
++    let v = 1.0 - u
++    3.0 * v * u * u + u * u * u
++}
++
++@budget(max_heap_allocs: 0)
++priv fn shows(state: u8, bits: u8) -> f32 { if (state & bits) != 0u8 { 1.0 } else { 0.0 } }
++
++@budget(max_heap_allocs: 0)
++priv fn StateFade.at(f: StateFade, now: u64, fade_ns: u64) -> (f32, f32) {
++    let u = if fade_ns == 0u64 || now >= ui.sat_add_u64(f.start_ns, fade_ns) { 1.0 }
++        else if now <= f.start_ns { 0.0 }
++        else { state_curve((now - f.start_ns).to_f32() / fade_ns.to_f32()) }
++    let h = shows(f.to, ui.engine.HOVER)
++    let p = shows(f.to, ui.engine.PRESS | ui.engine.FOCUS)
++    (f.hover + (h - f.hover) * u, f.press + (p - f.press) * u)
++}
++
++@budget(max_heap_allocs: 0)
++fn Tracks.state_fade_ns(t: Tracks) -> u64 {
++    if t.pref is .Instant || !std.f32.is_finite(t.state_fade) || !(t.state_fade > 0.0) { 0u64 }
++    else { (std.num.min<f32>(t.state_fade, 10.0) * NS_PER_S).to_u64() }
++}
++
++/// Whether anything is between two states at `now`.
++@budget(max_heap_allocs: 0)
++fn Tracks.state_busy(t: Tracks, now: u64) -> bool {
++    let fade_ns = t.state_fade_ns()
++    for f in t.fades { if now < ui.sat_add_u64(f.start_ns, fade_ns) { return true } }
++    false
++}
++
++/// How much of hover and of press node `id` shows at `now`, now that its state is `state`.
++@budget(max_heap_allocs: 0)
++fn Tracks.state_at(mut t: Tracks, id: ui.Id, state: u8, now: u64) -> (f32, f32) {
++    let bits = state & (ui.engine.HOVER | ui.engine.PRESS | ui.engine.FOCUS)
++    let full = (shows(bits, ui.engine.HOVER), shows(bits, ui.engine.PRESS | ui.engine.FOCUS))
++    let fade_ns = t.state_fade_ns()
++    if fade_ns == 0u64 { return full }
++    for i in 0..t.fades.len() {
++        let f = t.fades[i]
++        if f.id != id { continue }
++        if f.to != bits {
++            let (hover, press) = f.at(now, fade_ns)
++            f = StateFade { id, hover, press, to: bits, start_ns: now }
++        }
++        f.seen = true
++        t.fades[i] = f
++        return f.at(now, fade_ns)
++    }
++    if bits == 0u8 || t.fades.len() >= MAX_STATE_FADES { return full }
++    let f = StateFade { id, hover: 0.0, press: 0.0, to: bits, start_ns: now }
++    t.fades.push(f)
++    f.at(now, fade_ns)
++}
++
++/// Forgets the nodes that are back at rest, or gone.
++@budget(max_heap_allocs: 0)
++fn Tracks.sweep_states(mut t: Tracks, now: u64) {
++    if t.fades.len() == 0u64 { return }
++    let fade_ns = t.state_fade_ns()
++    let kept = 0u64
++    for i in 0..t.fades.len() {
++        let f = t.fades[i]
++        if !f.seen || (f.to == 0u8 && now >= ui.sat_add_u64(f.start_ns, fade_ns)) { continue }
++        t.fades[kept] = StateFade { seen: false, ..f }
++        kept += 1u64
++    }
++    t.fades.truncate(kept)
++}
++
++/// `a` to `b` as the eye takes it: in encoded sRGB, and a colour that comes from nothing keeps its hue.
++@budget(max_heap_allocs: 0)
++priv fn between(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
++    if !(t > 0.0) { return a }
++    if t >= 1.0 { return b }
++    if !(a.a > 0.0) { return b.with_alpha(b.a * t) }
++    if !(b.a > 0.0) { return a.with_alpha(a.a * (1.0 - t)) }
++    let alpha = a.a + (b.a - a.a) * t
++    ui.Color.mix_srgb(a, b, b.a * t / alpha).with_alpha(alpha)
++}
++
++/// The colour between rest, hover and press; `.None` where only the theme knows the resting one.
++@budget(max_heap_allocs: 0)
++fn shaded(rest: Option<ui.Color>, hover: Option<ui.Color>, press: Option<ui.Color>, h: f32, p: f32, clear: bool) -> Option<ui.Color> {
++    let first = match rest {
++        .Some(c) => c
++        .None => if clear { ui.Color.clear() } else { return .None }
++    }
++    let over = hover ?? first
++    .Some(between(between(first, over, h), press ?? over, p))
++}
++
++@budget(max_heap_allocs: 0)
++fn washed(c: ui.Color, hover: Option<ui.Color>, press: Option<ui.Color>, h: f32, p: f32) -> ui.Color {
++    let out = c
++    if hover is .Some(w) { out = ui.Color.over_srgb(out, w, w.a * h) }
++    if press is .Some(w) { out = ui.Color.over_srgb(out, w, w.a * p) }
++    out
++}
++
++namespace ui
++
++/// Internal to `pkg/ui`: whether the node looks different under the pointer or a press.
++@budget(max_heap_allocs: 0)
++fn Style.reacts(s: ui.Style) -> bool {
++    s.hover_bg is .Some(_) || s.pressed_bg is .Some(_) || s.hover_color is .Some(_) || s.pressed_color is .Some(_)
++        || s.hover_border is .Some(_) || s.pressed_border is .Some(_) || s.hover_wash is .Some(_) || s.pressed_wash is .Some(_)
++        || s.hover_opacity is .Some(_) || s.pressed_opacity is .Some(_)
++}
++
++/// Internal to `pkg/ui`: `h` of the hover's wash and `p` of the press's laid over the fill and the
++/// ends of the gradient.
++@budget(max_heap_allocs: 0)
++fn Style.wash(mut s: ui.Style, h: f32, p: f32) {
++    if s.hover_wash is .None && s.pressed_wash is .None { return }
++    if s.bg is .Some(c) { s.bg = .Some(ui.engine.washed(c, s.hover_wash, s.pressed_wash, h, p)) }
++    if s.gradient is .Some(g) {
++        s.gradient = .Some(ui.Gradient { from: ui.engine.washed(g.from, s.hover_wash, s.pressed_wash, h, p), to: ui.engine.washed(g.to, s.hover_wash, s.pressed_wash, h, p), ..g })
++    }
++}
++
++/// Internal to `pkg/ui`: `s` with `h` of its hover and `p` of its press in its resting colours.
++/// `is_btn` leaves a fill the theme steps by itself alone.
++@budget(max_heap_allocs: 0)
++fn Style.shade(mut s: ui.Style, h: f32, p: f32, is_btn: bool) {
++    if s.hover_bg is .Some(_) || s.pressed_bg is .Some(_) {
++        if ui.engine.shaded(s.bg, s.hover_bg, s.pressed_bg, h, p, !is_btn) is .Some(c) { s.bg = .Some(c); s.hover_bg = .None; s.pressed_bg = .None }
++    }
++
++    if s.hover_border is .Some(_) || s.pressed_border is .Some(_) {
++        if ui.engine.shaded(s.border, s.hover_border, s.pressed_border, h, p, false) is .Some(c) { s.border = .Some(c); s.hover_border = .None; s.pressed_border = .None }
++    }
++    if s.hover_color is .Some(_) || s.pressed_color is .Some(_) {
++        if ui.engine.shaded(s.color, s.hover_color, s.pressed_color, h, p, false) is .Some(c) { s.color = .Some(c); s.hover_color = .None; s.pressed_color = .None }
++    }
++    if s.hover_opacity is .Some(_) || s.pressed_opacity is .Some(_) {
++        let over = s.hover_opacity ?? s.opacity
++        let held = s.pressed_opacity ?? over
++        let half = s.opacity + (over - s.opacity) * h
++        s.opacity = half + (held - half) * p
++        s.hover_opacity = .None
++        s.pressed_opacity = .None
++    }
++}
+diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+index 4800946..3218b1d 100644
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -357,6 +357,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     let hover_ix: u64 = std.u64.MAX
+     let press_ix: u64 = std.u64.MAX
+     let any_hover_fx = false
++    let fading = motion.state_fade_ns() > 0u64
+     for i in 0..n {
+         let id = decl.id[i]
+         let l = laid.target[i]
+@@ -474,6 +475,16 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+                 eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), op)
+             }
+         }
++        if (node_state != 0u8 || motion.fades.len() > 0u64) && shown.style[i].reacts() {
++            let (h, p) = motion.state_at(id, paint_state(node_state, show_focus), t_ns)
++            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
++            st[0u64].wash(h, p)
++            // Without a fade the encoder picks among the colours itself.
++            if fading {
++                st[0u64].shade(h, p, decl.kind[i] is .Button)
++                eff_op = st[0u64].opacity
++            }
++        }
+         let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
+         shown.alpha.push(alpha)
+         shown.state.push(node_state)
+@@ -486,6 +497,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+         }
+     }
+     shown.has_hover_effects = any_hover_fx
++    motion.sweep_states(t_ns)
+     for s in decl.shares { shown.tags.push(s) }
+     ui.engine.hand_off(decl, motion, t_ns, mut shown)
+     ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
+diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
+index 42e5ffd..d8efded 100644
+--- a/pkg/ui/slab/motion.blood
++++ b/pkg/ui/slab/motion.blood
+@@ -208,6 +208,9 @@ pub struct Tracks {
+     styling: bool = false
+     stretching: bool = false
+     scaling: bool = false
++    /// Seconds a node takes to show that it is hovered, pressed or focused, and to stop (`motion/state.blood`).
++    state_fade: f32 = 0.0
++    fades: Vec<ui.engine.StateFade> = []
+     morph: Morph
+ }
+ 
+@@ -225,6 +228,7 @@ pub fn Tracks.new(cap: u64) -> ui.engine.Tracks {
+         was: ui.engine.IdIndex.new(cap * 2u64)
+         now: ui.engine.IdIndex.new(cap)
+         dups: Vec.with_capacity<ui.Id>(cap)
++        fades: Vec.with_capacity<ui.engine.StateFade>(if cap == 0u64 { 0u64 } else { MAX_STATE_FADES })
+         morph: Morph.new(cap)
+     }
+ }
+@@ -497,6 +501,7 @@ fn Tracks.note(mut t: Tracks, p: ui.Prop) {
+ /// Whether anything is still moving at `t_ns`.
+ @budget(max_heap_allocs: 0)
+ pub fn Tracks.busy(t: ui.engine.Tracks, t_ns: u64) -> bool {
++    if t.fades.len() > 0u64 && t.state_busy(t_ns) { return true }
+     loop (i: u64 = 0) {
+         if i >= t.items.len() { break false } else if t.items[i].s.busy(t_ns) { break true } else { continue(i + 1) }
+     }
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 4c35c8f..f347f58 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -354,6 +354,12 @@ pub struct Style {
+     hover_bg: Option<ui.Color> = Option.None
+     /// Optional explicit fill color used on the Paint-only path while pressed or keyboard-focused.
+     pressed_bg: Option<ui.Color> = Option.None
++    /// Laid over the fill, or over both ends of the gradient, while hovered; its alpha says how
++    /// strongly, blended in encoded sRGB as CSS does. For a surface that is a gradient, which has no
++    /// single `hover_bg`.
++    hover_wash: Option<ui.Color> = Option.None
++    /// The same while pressed or keyboard-focused, over the hover's.
++    pressed_wash: Option<ui.Color> = Option.None
+     /// Optional direct border / glass rim color; falls back to `ui.Theme.border` (when `border_w > 0`) or the glass default.
+     border: Option<ui.Color> = Option.None
+     /// Optional explicit border / glass rim color used on the Paint-only path while hovered (and while pressed/focused when `pressed_border` is `.None`).
+diff --git a/pkg/ui/state_fade_tests.blood b/pkg/ui/state_fade_tests.blood
+new file mode 100644
+index 0000000..231fa9b
+--- /dev/null
++++ b/pkg/ui/state_fade_tests.blood
+@@ -0,0 +1,115 @@
++/// `Scene.fade_states`: hover and press come and go over time, and a gradient keeps its shape.
++namespace ui.state_fade_tests
++
++const MS: u64 = 1_000_000u64
++
++@derive(Eq, Show, Copy)
++enum Msg { Pressed }
++
++@derive(Copy)
++struct App { pressed: u64 = 0u64 }
++
++priv const REST: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
++priv const OVER: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
++priv const WASH: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 }
++
++priv fn draw(_s: App, mut v: ui.View<Msg>) {
++    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
++        let st = v.style(ui.Style { bg: .Some(REST), hover_bg: .Some(OVER) })
++        v.button_box("flat", "Flat", .Fixed(100.0), .Fixed(50.0), st, .Pressed)
++        let lit = v.style(ui.Style { bg: .Some(REST), hover_wash: .Some(WASH), gradient: .Some(ui.Gradient { from: OVER, to: REST, vertical: true }) })
++        v.button_box("lit", "Lit", .Fixed(100.0), .Fixed(50.0), lit, .Pressed)
++    }
++}
++
++priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
++    match msg { .Pressed => s.pressed += 1u64 }
++    cmds
++}
++
++struct Rig { w: ui.Scene<Msg>, app: App, sh: ui.FakeShell, now: u64 }
++
++priv fn rig(fade: f32) -> Rig {
++    let r = Rig { w: ui.Scene.open<Msg>(64, 400.0, 300.0), app: App {}, sh: ui.FakeShell {}, now: 0u64 }
++    r.w.fade_states(fade)
++    r.at(16u64)
++    r
++}
++
++/// The next frame, `ms` later, if the scene asks for one.
++priv fn Rig.at(mut r: Rig, ms: u64) {
++    r.now += ms * MS
++    r.w.input_with(mut r.app, .Tick { now_ns: r.now }, draw, on)
++    let _ = r.w.step_with(r.app, mut r.sh, ui.OutlineText {}, draw)
++}
++
++priv fn Rig.point(mut r: Rig, x: f32, y: f32) { r.w.input_with(mut r.app, .Move { x, y }, draw, on); r.at(0u64) }
++
++priv fn Rig.fill(r: Rig, row: u64) -> f32 {
++    let .Some(c) = r.w.slab.shown.style[row].bg else { return -1.0 }
++    c.r
++}
++
++test "hover fades in, turns round where it is, and rests" {
++    let r = rig(0.1)
++    r.point(50.0, 25.0)
++    assert r.fill(1) == 0.0
++    r.at(50u64)
++    let half = r.fill(1)
++    assert half > 0.2 && half < 0.95
++    r.point(300.0, 200.0)
++    assert (r.fill(1) - half).abs() < 0.02
++    r.at(20u64)
++    assert r.fill(1) < half && r.fill(1) > 0.0
++    r.at(100u64)
++    assert r.fill(1) == 0.0
++    r.at(16u64)
++    assert !r.w.motion.busy(r.now) && r.w.motion.fades.len() == 0u64
++}
++
++test "a hovered control asks for no frames once it shows it" {
++    let r = rig(0.1)
++    r.point(50.0, 25.0)
++    assert r.w.motion.busy(r.now)
++    r.at(150u64)
++    assert r.fill(1) == 1.0
++    assert !r.w.motion.busy(r.now)
++}
++
++test "without a fade the change is there at once" {
++    let r = rig(0.0)
++    r.point(50.0, 25.0)
++    assert r.w.slab.shown.style[1].bg == .Some(OVER)
++}
++
++test "a gradient keeps its two ends under the pointer" {
++    let r = rig(0.1)
++    r.point(50.0, 75.0)
++    r.at(200u64)
++    let .Some(g) = r.w.slab.shown.style[2].gradient else { assert false; return }
++    // White stays white; black is half way to it, as sRGB counts.
++    assert g.from.r == 1.0
++    assert (g.to.r - 0.2140).abs() < 0.01
++}
++
++test "the curve starts and ends still and is past half way in the middle" {
++    assert ui.engine.state_curve(0.0) == 0.0 && ui.engine.state_curve(1.0) == 1.0
++    assert ui.engine.state_curve(0.05) < 0.02
++    assert (ui.engine.state_curve(0.5) - 0.7756).abs() < 0.01
++}
++
++test "a gradient casts the shadow its style asks for" {
++    let w = ui.Scene.open<Msg>(16, 200.0, 100.0)
++    let sh = ui.FakeShell {}
++    let plain = ui.Style { gradient: .Some(ui.Gradient { from: OVER, to: REST, vertical: true }) }
++    let _ = w.step_with(App {}, mut sh, ui.OutlineText {}) { _s, mut v =>
++        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
++            v.col("a", ui.Box { style: v.style(plain), w: .Fixed(50.0), h: .Fixed(20.0) }) { mut _v => }
++            v.col("b", ui.Box { style: v.style(ui.Style { shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.2, ..plain }), w: .Fixed(50.0), h: .Fixed(20.0) }) { mut _v => }
++        }
++    }
++    let fb = ui.engine.FrameBuffers.new()
++    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
++    assert [q.kind for q in fb.quads] == [ui.engine.QUAD_GRADIENT, ui.engine.QUAD_RECT, ui.engine.QUAD_GRADIENT]
++    assert std.simd.f16x4.to_array(fb.quads[1].fill)[3u64].to_f32() == 0.0
++}
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 2ba985d..dde3751 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -276,6 +276,15 @@ pub fn Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref) {
+     w.motion.restrict(pref)
+ }
+ 
++/// Sets how many seconds hover, press and keyboard focus take to show, from the next frame on;
++/// 0 shows them at once.
++@budget(max_heap_allocs: 0)
++pub fn Scene.fade_states<Msg>(mut w: ui.Scene<Msg>, seconds: f32) {
++    w.hover_only_paint = false
++    w.motion.state_fade = seconds
++    if w.motion.fades.len() > 0u64 { w.pending = w.pending.join(.Paint) }
++}
++
+ /// Returns a copy of the scene's motion clock, driven by `Input.Tick` and anchored by
+ /// `Scene.rebase_clock` for app-owned `ui.motion` tracks. Internal `Tracks` (`w.motion`),
+ /// `Cmds.after` timers, and scroll still sample `w.now_ns` until wired in a follow-up.
+@@ -1290,7 +1299,10 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
+                     .None => ui.Id.none()
+                 }
+                 if w.eph.hover_to(next_hover) {
+-                    if w.slab.shown.has_hover_effects {
++                    if w.motion.state_fade_ns() > 0u64 {
++                        // This frame is committed: the fade to and from begins with the next.
++                        w.pending = w.pending.join(ui.engine.FrameKind.Paint)
++                    } else if w.slab.shown.has_hover_effects {
+                         ui.engine.sync_hover_effects(w.slab.v.decl, w.eph, mut w.slab.shown)
+                         sync_scene_hover_sidecars(mut w)
+                         ui.engine.project(w.slab.v.decl, w.slab.shown, projects_paint, mut w.slab.out)

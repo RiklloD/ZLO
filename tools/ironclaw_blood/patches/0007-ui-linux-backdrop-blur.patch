@@ -1,0 +1,753 @@
+ui: a blur under frosted surfaces on Linux
+
+Style.frost was drawn on the Mac only. The wgpu host now blurs what lies under a quad with QUAD_FROST:
+it ends the pass there, copies that part of the picture, halves it a few times, smooths it at the
+smallest size (Gaussian, encoded sRGB) and goes on. Everything drawn before the quad counts, other
+overlays too, so a menu over a pane shows the pane. Style.backdrop sets the blur in points and CSS's
+saturate and brightness.
+
+Cost: nothing for a frame without a frosted quad but the check; with one, a copy and six to eight small
+passes over the quad's own part of the window. The textures are made when first needed and let go 240
+frames after the last use. A swapchain that cannot be copied from gets the solid fill.
+
+macOS: QUAD_FROST draws there already, with a look of its own and from the base layer only. For the same
+as here metal_mac.m would read the blur (border.y, points) and the filters (border.z, backdrop_code),
+composite the fill in encoded sRGB and leave out the shadow under the box, as frost_fs in
+linux/shaders.wgsl.inc does.
+
+diff --git a/pkg/ui/frost_tests.blood b/pkg/ui/frost_tests.blood
+new file mode 100644
+index 0000000..464e22c
+--- /dev/null
++++ b/pkg/ui/frost_tests.blood
+@@ -0,0 +1,52 @@
++/// `Style.frost` and `Style.backdrop` as a host reads them, and what the Linux host makes of them.
++namespace ui.frost_tests
++
++test "the filters of a backdrop fit a half float" {
++    assert ui.engine.backdrop_code(ui.Backdrop {}) == 0.0
++    assert ui.engine.backdrop_code(ui.Backdrop { saturate: 1.5, brightness: 0.62 }) == 12.0 * 64.0 + 20.0
++    let most = ui.engine.backdrop_code(ui.Backdrop { saturate: 9.0, brightness: 9.0 })
++    assert most == 31.0 * 64.0 + 63.0 && most.to_f16().to_f32() == most
++}
++
++test "a frosted quad carries its blur and keeps its border" {
++    let q = ui.engine.quad(ui.Rect.new(0.0, 0.0, 10.0, 10.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 1.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
++    let b = std.simd.f16x4.to_array(ui.engine.frosted(q, 0.5).with_backdrop(ui.Backdrop { blur: 34.0, saturate: 1.5, brightness: 1.0 }).border)
++    assert b[0u64].to_f32() == 1.0 && b[1u64].to_f32() == 34.0 && b[2u64].to_f32() == 800.0 && b[3u64].to_f32() == 0.5
++}
++
++priv fn px(b: buf<u8>, x: u64, y: u64) -> (u8, u8, u8) { let i = (y * 200u64 + x) * 4u64; (b[i + 2u64], b[i + 1u64], b[i]) }
++
++test "on Linux a frosted quad blurs what is under it, and only there" {
++    if std.os.target() is .Linux {
++        provide { ui.WindowHost } {
++            let w = ui.Window.open(200.0, 200.0, "Frost", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
++            defer w.close()
++            // A machine without a graphics driver.
++            if !w.is_open() { return }
++            let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
++            let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
++            let all = ui.Rect.new(0.0, 0.0, 200.0, 200.0)
++
++            w.core.fb.clear()
++            w.core.fb.quads.push(ui.engine.quad(all, ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, black, black, 0.0, 0.0, 0.0, 1.0))
++            // White from the middle on.
++            w.core.fb.quads.push(ui.engine.quad(ui.Rect.new(100.0, 0.0, 100.0, 200.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, white, white, 0.0, 0.0, 0.0, 1.0))
++            let pane = ui.engine.quad(ui.Rect.new(40.0, 50.0, 120.0, 100.0), ui.Rect.zero(), ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
++            w.core.fb.quads.push(ui.engine.frosted(pane, 1.0).with_backdrop(ui.Backdrop { blur: 10.0 }))
++            let none: [u8; 0] = []
++            let _ = w.flush_offscreen(none, ui.engine.FrameKind.Paint, false)
++            let b: buf<u8> = std.buf.filled<u8>(200 * 200 * 4, 0u8)
++            let got = { let dst: [u8] = std.buf.slice_mut<u8>(mut b, 0u64, 160000u64); w.read_pixels(mut dst) }
++            assert got == 160000u64
++            // Outside it the edge is as sharp as it was.
++            assert px(b, 95, 20).0 < 3u8 && px(b, 105, 20).0 > 252u8
++            // Inside, one standard deviation off the edge a Gaussian holds 16 of 100 (41 of 255).
++            let a = px(b, 90, 100).0
++            assert a > 30u8 && a < 55u8
++            let c = px(b, 110, 100).0
++            assert c > 200u8 && c < 226u8
++            assert px(b, 45, 100).0 < 3u8 && px(b, 155, 100).0 > 252u8
++
++        }
++    }
++}
+diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
+index 032df05..f7eb4b0 100644
+--- a/pkg/ui/gpu/abi.blood
++++ b/pkg/ui/gpu/abi.blood
+@@ -209,6 +209,7 @@ pub const MAX_MATERIALS: u32 = 8u32
+ 
+ /// `QuadInst.flags`: continuous squircle corners, the modal overlay layer, and a frosted backdrop.
+ /// An overlay quad flagged `QUAD_FROST` first lays a blur of what the base layer drew under it
++/// (on Linux, of all that was drawn before it: `Style.backdrop`)
+ /// inside its rounded rect, at the opacity in `border.w`; a base-layer quad has nothing under it
+ /// to blur, so the flag does nothing there.
+ pub const QUAD_SQUIRCLE: u32 = 1u32
+@@ -973,6 +974,25 @@ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
+     ui.engine.QuadInst { flags: q.flags | ui.engine.QUAD_FROST, border: std.simd.f16x4.from_array([b[0u64], b[1u64], b[2u64], k.to_f16()]), ..q }
+ }
+ 
++/// `b`'s colour filters as one small whole number, which a half float holds exactly: saturation in
++/// eighths above six bits of brightness in 32nds. 0 leaves the colours alone.
++@budget(max_heap_allocs: 0)
++pub fn backdrop_code(b: ui.Backdrop) -> f32 {
++    if b.saturate == 1.0 && b.brightness == 1.0 { return 0.0 }
++    let sat = std.f32.floor(std.num.clamp<f32>(b.saturate, 0.0, 3.875) * 8.0 + 0.5)
++    let light = std.f32.floor(std.num.clamp<f32>(b.brightness, 0.03125, 1.96875) * 32.0 + 0.5)
++    sat * 64.0 + light
++}
++
++/// A frosted quad with its blur in `border.y` and `backdrop_code` in `border.z`, lanes a rect and a
++/// gradient do not use otherwise.
++@budget(max_heap_allocs: 0)
++pub fn QuadInst.with_backdrop(q: ui.engine.QuadInst, b: ui.Backdrop) -> ui.engine.QuadInst {
++    if q.kind != ui.engine.QUAD_RECT && q.kind != ui.engine.QUAD_GRADIENT { return q }
++    let w = std.simd.f16x4.to_array(q.border)
++    ui.engine.QuadInst { border: std.simd.f16x4.from_array([w[0u64], ui.nonneg_f32(b.blur).to_f16(), backdrop_code(b).to_f16(), w[3u64]]), ..q }
++}
++
+ /// Replaces `q.radii` with per-corner radii `[tl, tr, br, bl]` in points (`QUAD_FROST` blur uses `tl`).
+ @budget(max_heap_allocs: 0)
+ pub fn QuadInst.with_radii(q: ui.engine.QuadInst, tl: f32, tr: f32, br: f32, bl: f32) -> ui.engine.QuadInst {
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 8974cc6..2219424 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -988,7 +988,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+         }
+         let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
+         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
+-        let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost) } else { q2 }
++        let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost).with_backdrop(shown.style[i].backdrop) } else { q2 }
+         fb.quads.push(apply_quad_clip(q3, clip, clip_r, mut fb))
+         if grad_border is .Some(bc) {
+             // `QUAD_GRADIENT` already consumes `second_ink` for its second stop across all backends.
+@@ -1015,7 +1015,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+         }
+         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
+         if frost > 0.0 {
+-            fb.quads.push(apply_quad_clip(ui.engine.frosted(q2, frost), clip, clip_r, mut fb))
++            fb.quads.push(apply_quad_clip(ui.engine.frosted(q2, frost).with_backdrop(shown.style[i].backdrop), clip, clip_r, mut fb))
+         } else {
+             fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
+         }
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 4d57f41..dbddf95 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -852,3 +852,137 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
+     }
+     return in.color * clip_cov;
+ }
++
++// ---- the blur under a frosted quad (QUAD_FROST), wgpu_linux.c's draw_frosted ----
++// The picture so far is halved a few times and smoothed at its smallest, all in encoded sRGB: that is
++// how browsers and compositors blur, and where a design's alphas and filters are chosen. image_tex is
++// what the pass reads; the instance is the frosted quad, whose border.y is the blur in points.
++
++struct FrostPassOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) @interpolate(flat) iid: u32,
++}
++
++@vertex
++fn frost_pass_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> FrostPassOut {
++    let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
++    return FrostPassOut(vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0), iid);
++}
++
++fn encoded(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(txb_srgb_encode(c.x), txb_srgb_encode(c.y), txb_srgb_encode(c.z)); }
++fn decoded(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(txb_srgb_decode(c.x), txb_srgb_decode(c.y), txb_srgb_decode(c.z)); }
++
++// How many times smaller than the window a halved copy is.
++fn frost_ratio(dims: vec2<f32>) -> f32 {
++    return exp2(round(log2(max(u.viewport_pt.x * u.scale, 1.0) / max(dims.x, 1.0))));
++}
++
++// The first halving, from the window's own pixels.
++@fragment
++fn frost_take_fs(in: FrostPassOut) -> @location(0) vec4<f32> {
++    let p = vec2<i32>(in.pos.xy) * 2;
++    let last = vec2<i32>(textureDimensions(image_tex)) - vec2<i32>(1);
++    var sum = vec3<f32>(0.0);
++    for (var i = 0; i < 4; i++) { sum += encoded(textureLoad(image_tex, min(p + vec2<i32>(i & 1, i >> 1), last), 0).rgb); }
++    return vec4<f32>(sum * 0.25, 1.0);
++}
++
++// Each further one, a little wider than its own four texels, so that nothing small flickers in it.
++@fragment
++fn frost_half_fs(in: FrostPassOut) -> @location(0) vec4<f32> {
++    let t = 1.0 / vec2<f32>(textureDimensions(image_tex));
++    let at = in.pos.xy * 2.0 * t;
++    var sum = textureSampleLevel(image_tex, image_samp, at, 0.0).rgb * 4.0;
++    sum += textureSampleLevel(image_tex, image_samp, at + vec2<f32>(-t.x, -t.y), 0.0).rgb;
++    sum += textureSampleLevel(image_tex, image_samp, at + vec2<f32>(t.x, -t.y), 0.0).rgb;
++    sum += textureSampleLevel(image_tex, image_samp, at + vec2<f32>(-t.x, t.y), 0.0).rgb;
++    sum += textureSampleLevel(image_tex, image_samp, at + vec2<f32>(t.x, t.y), 0.0).rgb;
++    return vec4<f32>(sum * 0.125, 1.0);
++}
++
++// A Gaussian along one axis, two texels a reading.
++fn frost_line(in: FrostPassOut, dir: vec2<f32>) -> vec4<f32> {
++    let dims = vec2<f32>(textureDimensions(image_tex));
++    let asked = f16x4(quads[in.iid].border).y;
++    let sigma = max(select(24.0, asked, asked > 0.0) * u.scale / frost_ratio(dims), 0.5);
++    let k = 0.5 / (sigma * sigma);
++    let at = in.pos.xy / dims;
++    let far = min(i32(ceil(sigma * 3.0)), 24);
++    var sum = textureSampleLevel(image_tex, image_samp, at, 0.0).rgb;
++    var all = 1.0;
++    for (var i = 1; i <= far; i += 2) {
++        let a = f32(i);
++        let wa = exp(-k * a * a);
++        let wb = exp(-k * (a + 1.0) * (a + 1.0));
++        let step = dir * (a + wb / (wa + wb)) / dims;
++        sum += (textureSampleLevel(image_tex, image_samp, at + step, 0.0).rgb + textureSampleLevel(image_tex, image_samp, at - step, 0.0).rgb) * (wa + wb);
++        all += 2.0 * (wa + wb);
++    }
++    return vec4<f32>(sum / all, 1.0);
++}
++
++@fragment
++fn frost_across_fs(in: FrostPassOut) -> @location(0) vec4<f32> { return frost_line(in, vec2<f32>(1.0, 0.0)); }
++
++@fragment
++fn frost_down_fs(in: FrostPassOut) -> @location(0) vec4<f32> { return frost_line(in, vec2<f32>(0.0, 1.0)); }
++
++// A frosted rect or gradient, whole: the blur, the fill over it as sRGB counts, the border, and the
++// shadow only where the box is not, for a pane one looks through shows no shadow of its own.
++@fragment
++fn frost_fs(in: QuadVOut) -> @location(0) vec4<f32> {
++    let q = quads[in.iid];
++    let aa = 0.5 / max(u.scale, 1.0);
++    var clip_cov = 1.0;
++    if ((q.flags & 32u) != 0u) {
++        let cslot = q.flags >> 16u;
++        if (cslot >= arrayLength(&clips)) { discard; }
++        clip_cov = clip_coverage(clips[cslot], in.pt, aa);
++        if (clip_cov <= 0.0005) { discard; }
++    } else if (clipped(q.clip, in.pt)) {
++        discard;
++    }
++    let half_sz = q.rect.zw * 0.5;
++    let p = in.pt - (q.rect.xy + half_sz);
++    let r4 = f16x4(q.radii);
++    let max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
++    let d = sdf_rrect(p, half_sz, quad_corner_radius(p, r4), (q.flags & 1u) != 0u);
++    var cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
++    if (max_rad <= 0.01) { cov = select(0.0, 1.0, abs(p.x) <= half_sz.x && abs(p.y) <= half_sz.y); }
++    let b = f16x4(q.border);
++    let sh = f16x4(q.shadow);
++    let there = clamp(b.w, 0.0, 1.0);
++    var fill = f16x4(q.fill);
++    if (q.kind == 5u) {
++        let ends = clamp((in.pt - q.rect.xy) / max(q.rect.zw, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
++        fill = mix(fill, f16x4(q.second_ink), select(ends.x, ends.y, sh.x > 0.5));
++    }
++    var out_col = vec4<f32>(0.0);
++    if (cov > 0.0005) {
++        let dims = vec2<f32>(textureDimensions(image_tex));
++        var c = textureSampleLevel(image_tex, image_samp, in.pos.xy / (frost_ratio(dims) * dims), 0.0).rgb;
++        // Saturation in eighths above 6 bits of brightness in 32nds (ui.engine.backdrop_code).
++        let code = u32(max(b.z, 0.0));
++        if (code != 0u) {
++            let grey = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++            c = clamp(mix(vec3<f32>(grey), c, f32(code >> 6u) / 8.0) * f32(code & 63u) / 32.0, vec3<f32>(0.0), vec3<f32>(1.0));
++        }
++        let over = clamp(fill.a / max(there, 1e-4), 0.0, 1.0);
++        let pane = decoded(mix(c, encoded(fill.rgb / max(fill.a, 1e-5)), over));
++        out_col = vec4<f32>(pane, 1.0) * (there * cov);
++    }
++    if (q.kind == 0u) {
++        if (sh.x > 0.01 && sh.w > 0.001 && cov < 1.0) {
++            let sp = p - vec2<f32>(0.0, sh.y);
++            out_col.a += shadow_rounded_box(sp, half_sz, shadow_corner_radius(sp, r4, sh.x), sh.x, max_rad <= 0.01) * sh.w * (1.0 - cov);
++        }
++        let ink = f16x4(q.second_ink);
++        if (b.x > 0.01 && ink.w > 0.001) {
++            let ring = ink * clamp(cov - clamp(0.5 - (d + b.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
++            out_col = ring + out_col * (1.0 - clamp(ring.a, 0.0, 1.0));
++        }
++    }
++    out_col = out_col * clip_cov;
++    if (out_col.a <= 0.0005) { discard; }
++    return vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), out_col.a);
++}
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 85ee424..997ee2a 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -80,6 +80,20 @@ typedef struct {
+     WGPUBindGroup       group;
+ } AppShader;
+ 
++// The blur under a frosted quad (QUAD_FROST): what is drawn so far, copied, halved a few times and
++// smoothed at the smallest size. Made when the first frosted surface shows, and let go some frames
++// after the last one has gone.
++#define UI_FROST_LEVELS 5u
++#define UI_FROST_MAX    8u
++#define UI_FROST_IDLE   240u
++
++typedef struct {
++    WGPUTexture     tex;
++    WGPUTextureView view;
++    WGPUBindGroup   group;
++    uint32_t        w, h;
++} FrostTex;
++
+ struct UiGpu {
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+@@ -98,6 +112,12 @@ struct UiGpu {
+     WGPURenderPipeline  glyph_pso;
+     WGPURenderPipeline  stroke_pso;
+     WGPURenderPipeline  image_pso;
++    WGPURenderPipeline  frost_pso;
++    WGPURenderPipeline  frost_take_pso, frost_half_pso, frost_across_pso, frost_down_pso;
++    FrostTex            frost_copy, frost_level[UI_FROST_LEVELS], frost_turn[UI_FROST_LEVELS];
++    uint32_t            frost_idle;
++    // The swapchain's textures can be copied from. Where they cannot, a frosted surface is solid.
++    bool                surface_copies;
+     WGPUBuffer          uni_buf;
+     WGPUBuffer          quad_buf;
+     WGPUBuffer          glyph_buf;
+@@ -139,6 +159,10 @@ struct UiGpu {
+     ImageInst          *imgs;
+ };
+ 
++// The halved copies keep encoded sRGB, in which the blur is made and the fill laid over it, with room
++// below eight bits: a dark picture spread thin would show its steps.
++#define FROST_FMT WGPUTextureFormat_RGBA16Float
++
+ static WGPUStringView sv(const char *s) {
+     return (WGPUStringView){ .data = s, .length = s ? strlen(s) : 0 };
+ }
+@@ -252,10 +276,10 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+     map_wait_release(w);
+ }
+ 
+-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++static WGPURenderPipeline make_pso_for(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat fmt, const WGPUBlendState *blend) {
+     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+-    target.format = g->view_fmt;
+-    target.blend = &blend;
++    target.format = fmt;
++    target.blend = blend;
+     target.writeMask = WGPUColorWriteMask_All;
+     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+     frag.module = g->shader;
+@@ -274,6 +298,10 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+     return wgpuDeviceCreateRenderPipeline(g->device, &desc);
+ }
+ 
++static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++    return make_pso_for(g, pl, vs, fs, g->view_fmt, &blend);
++}
++
+ // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
+ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
+     WGPUBlendState blend = {
+@@ -313,6 +341,7 @@ static void choose_surface_format(UiGpu *g) {
+         g->surface_fmt = pick;
+         g->view_fmt = srgb_of(pick);
+     }
++    g->surface_copies = (caps.usages & WGPUTextureUsage_CopySrc) != 0;
+     g->alpha_mode = WGPUCompositeAlphaMode_Auto;
+     for (size_t i = 0; i < caps.alphaModeCount; i++) {
+         if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) { g->alpha_mode = WGPUCompositeAlphaMode_Opaque; break; }
+@@ -350,7 +379,7 @@ static bool configure_targets(UiGpu *g) {
+     WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
+     cfg.device = g->device;
+     cfg.format = g->surface_fmt;
+-    cfg.usage = WGPUTextureUsage_RenderAttachment;
++    cfg.usage = WGPUTextureUsage_RenderAttachment | (g->surface_copies ? WGPUTextureUsage_CopySrc : 0);
+     cfg.width = pw;
+     cfg.height = ph;
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+@@ -417,6 +446,12 @@ static bool make_pipelines(UiGpu *g) {
+     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+     g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
++    g->frost_pso = make_pso(g, g->image_pl, "quad_vs", "frost_fs");
++    g->frost_take_pso = make_pso_for(g, g->image_pl, "frost_pass_vs", "frost_take_fs", FROST_FMT, NULL);
++    g->frost_half_pso = make_pso_for(g, g->image_pl, "frost_pass_vs", "frost_half_fs", FROST_FMT, NULL);
++    g->frost_across_pso = make_pso_for(g, g->image_pl, "frost_pass_vs", "frost_across_fs", FROST_FMT, NULL);
++    g->frost_down_pso = make_pso_for(g, g->image_pl, "frost_pass_vs", "frost_down_fs", FROST_FMT, NULL);
++    if (!g->frost_pso || !g->frost_take_pso || !g->frost_half_pso || !g->frost_across_pso || !g->frost_down_pso) return false;
+     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+ }
+ 
+@@ -861,6 +896,180 @@ static void drop_app_shader(AppShader *a) {
+     free(a->src);
+ }
+ 
++// ---- the blur under a frosted quad (QUAD_FROST) ----
++
++static void drop_frost_tex(FrostTex *t) {
++    if (t->group) wgpuBindGroupRelease(t->group);
++    if (t->view) wgpuTextureViewRelease(t->view);
++    if (t->tex) wgpuTextureRelease(t->tex);
++    memset(t, 0, sizeof(*t));
++}
++
++static void drop_frost(UiGpu *g) {
++    drop_frost_tex(&g->frost_copy);
++    for (uint32_t i = 0; i < UI_FROST_LEVELS; i++) {
++        drop_frost_tex(&g->frost_level[i]);
++        drop_frost_tex(&g->frost_turn[i]);
++    }
++}
++
++static bool frost_tex(UiGpu *g, FrostTex *t, uint32_t w, uint32_t h, WGPUTextureFormat fmt, WGPUTextureUsage usage) {
++    if (t->tex && t->w == w && t->h == h) return true;
++    drop_frost_tex(t);
++    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++    td.usage = WGPUTextureUsage_TextureBinding | usage;
++    td.size = (WGPUExtent3D){ w, h, 1 };
++    td.format = fmt;
++    t->tex = wgpuDeviceCreateTexture(g->device, &td);
++    t->view = t->tex ? wgpuTextureCreateView(t->tex, NULL) : NULL;
++    if (t->view) {
++        WGPUBindGroupEntry be[2];
++        memset(be, 0, sizeof(be));
++        be[0].binding = 0; be[0].textureView = t->view;
++        be[1].binding = 1; be[1].sampler = g->linear;
++        WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++        bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
++        t->group = wgpuDeviceCreateBindGroup(g->device, &bgd);
++    }
++    if (!t->group) { drop_frost_tex(t); return false; }
++    t->w = w; t->h = h;
++    return true;
++}
++
++static bool is_frosted(const QuadInst *q) {
++    return (q->flags & 16u) != 0u && (q->kind == 0u || q->kind == 5u) && q->border[3] > (_Float16)0.002f;
++}
++
++// What the frame draws into, and how its pass goes on after a blur came between.
++typedef struct {
++    WGPUCommandEncoder    enc;
++    WGPUTextureView       view;
++    WGPUTexture           tex;
++    WGPURenderPassEncoder rp;
++    uint32_t              frosts;
++} Drawing;
++
++static void resume_pass(UiGpu *g, Drawing *d) {
++    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    ca.view = d->view;
++    ca.loadOp = WGPULoadOp_Load;
++    ca.storeOp = WGPUStoreOp_Store;
++    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    rpd.colorAttachmentCount = 1;
++    rpd.colorAttachments = &ca;
++    d->rp = wgpuCommandEncoderBeginRenderPass(d->enc, &rpd);
++    if (d->rp) wgpuRenderPassEncoderSetBindGroup(d->rp, 0, g->frame_bg, 0, NULL);
++}
++
++// One pass of the blur, from 'src' into 'dst', over the pixels [x0, x1) by [y0, y1) of 'dst'.
++static void frost_pass(UiGpu *g, WGPUCommandEncoder enc, WGPURenderPipeline pso, const FrostTex *src, const FrostTex *dst, const uint32_t px[4], uint32_t quad) {
++    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    ca.view = dst->view;
++    ca.loadOp = WGPULoadOp_Clear;
++    ca.storeOp = WGPUStoreOp_Store;
++    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    rpd.colorAttachmentCount = 1;
++    rpd.colorAttachments = &ca;
++    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
++    if (!rp) return;
++    wgpuRenderPassEncoderSetPipeline(rp, pso);
++    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
++    wgpuRenderPassEncoderSetBindGroup(rp, 1, src->group, 0, NULL);
++    uint32_t x1 = px[2] < dst->w ? px[2] : dst->w, y1 = px[3] < dst->h ? px[3] : dst->h;
++    if (px[0] < x1 && px[1] < y1) {
++        wgpuRenderPassEncoderSetScissorRect(rp, px[0], px[1], x1 - px[0], y1 - px[1]);
++        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, quad);
++    }
++    wgpuRenderPassEncoderEnd(rp);
++    wgpuRenderPassEncoderRelease(rp);
++}
++
++// The part of the window a frosted quad needs blurred: its own, as far as its clip shows it, and as
++// much around it as the blur reaches. False when none of it shows.
++static bool frost_reach(const UiGpu *g, const QuadInst *q, float sigma, uint32_t out[4]) {
++    float x0 = q->rect[0], y0 = q->rect[1], x1 = x0 + q->rect[2], y1 = y0 + q->rect[3];
++    const float *c = (q->flags & 32u) != 0u ? (const float *)&g->clips[(q->flags >> 16u) % MAX_CLIPS].rect : (const float *)&q->clip;
++    if (c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f || c[3] != 0.0f) {
++        x0 = fmaxf(x0, c[0]); y0 = fmaxf(y0, c[1]);
++        x1 = fminf(x1, c[0] + c[2]); y1 = fminf(y1, c[1] + c[3]);
++    }
++    float s = g->scale, w = (float)g->px_w, h = (float)g->px_h;
++    x0 = fmaxf(x0 * s, 0.0f); y0 = fmaxf(y0 * s, 0.0f); x1 = fminf(x1 * s, w); y1 = fminf(y1 * s, h);
++    if (!(x1 > x0) || !(y1 > y0)) return false;
++    float reach = ceilf(sigma * 3.0f) + 2.0f;
++    out[0] = (uint32_t)fmaxf(floorf(x0 - reach), 0.0f);
++    out[1] = (uint32_t)fmaxf(floorf(y0 - reach), 0.0f);
++    out[2] = (uint32_t)fminf(ceilf(x1 + reach), w);
++    out[3] = (uint32_t)fminf(ceilf(y1 + reach), h);
++    return true;
++}
++
++// Blurs what is drawn so far under quad 'at' and draws the quad over it. False leaves the quad to be
++// drawn as any other.
++static bool draw_frosted(UiGpu *g, Drawing *d, uint32_t at) {
++    if (d->frosts >= UI_FROST_MAX) return false;
++    const QuadInst *q = &g->quads[at];
++    float sigma = fminf((float)q->border[1], 200.0f) * g->scale;
++    if (!(sigma > 0.5f)) sigma = 24.0f * g->scale;
++    uint32_t px[4];
++    if (!frost_reach(g, q, sigma, px)) return true;
++    // Halved until the rest of the blur is a few pixels wide.
++    uint32_t levels = 1u;
++    while (levels < UI_FROST_LEVELS && sigma / (float)(1u << levels) > 4.0f) levels++;
++    uint32_t w = g->px_w, h = g->px_h;
++    if (!frost_tex(g, &g->frost_copy, w, h, g->view_fmt, WGPUTextureUsage_CopyDst)) return false;
++    for (uint32_t i = 0; i < levels; i++) {
++        uint32_t lw = ((w - 1u) >> (i + 1u)) + 1u, lh = ((h - 1u) >> (i + 1u)) + 1u;
++        if (!frost_tex(g, &g->frost_level[i], lw, lh, FROST_FMT, WGPUTextureUsage_RenderAttachment)) return false;
++        if (i + 1u == levels && !frost_tex(g, &g->frost_turn[i], lw, lh, FROST_FMT, WGPUTextureUsage_RenderAttachment)) return false;
++    }
++    d->frosts++;
++    wgpuRenderPassEncoderEnd(d->rp);
++    wgpuRenderPassEncoderRelease(d->rp);
++    d->rp = NULL;
++    WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++    src.texture = d->tex;
++    src.origin = (WGPUOrigin3D){ px[0], px[1], 0 };
++    dst.texture = g->frost_copy.tex;
++    dst.origin = src.origin;
++    WGPUExtent3D ext = { px[2] - px[0], px[3] - px[1], 1 };
++    wgpuCommandEncoderCopyTextureToTexture(d->enc, &src, &dst, &ext);
++    const FrostTex *from = &g->frost_copy;
++    for (uint32_t i = 0; i < levels; i++) {
++        px[0] >>= 1u; px[1] >>= 1u;
++        px[2] = (px[2] + 1u) >> 1u; px[3] = (px[3] + 1u) >> 1u;
++        frost_pass(g, d->enc, i == 0u ? g->frost_take_pso : g->frost_half_pso, from, &g->frost_level[i], px, at);
++        from = &g->frost_level[i];
++    }
++    uint32_t last = levels - 1u;
++    frost_pass(g, d->enc, g->frost_across_pso, &g->frost_level[last], &g->frost_turn[last], px, at);
++    frost_pass(g, d->enc, g->frost_down_pso, &g->frost_turn[last], &g->frost_level[last], px, at);
++    resume_pass(g, d);
++    if (!d->rp) return true;
++    wgpuRenderPassEncoderSetPipeline(d->rp, g->frost_pso);
++    wgpuRenderPassEncoderSetBindGroup(d->rp, 1, g->frost_level[last].group, 0, NULL);
++    wgpuRenderPassEncoderDraw(d->rp, 6, 1, 0, at);
++    return true;
++}
++
++// Whether the frame has a frosted quad. On a surface that cannot be copied from they are made solid here.
++static bool any_frosted(UiGpu *g, uint32_t count) {
++    bool any = false;
++    for (uint32_t i = 0; i < count; i++) {
++        QuadInst *q = &g->quads[i];
++        if (!is_frosted(q)) continue;
++        any = true;
++        if (g->headless || g->surface_copies) continue;
++        float there = (float)q->border[3], a = (float)q->fill[3];
++        if (q->kind == 0u && a > 0.0001f && a < there) {
++            for (int k = 0; k < 4; k++) q->fill[k] = (_Float16)((float)q->fill[k] * there / a);
++        }
++        q->flags &= ~16u;
++        any = false;
++    }
++    return any;
++}
++
+ // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+ // an instance whose image is not uploaded draws nothing.
+ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+@@ -889,15 +1098,16 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+ 
+ // Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+ // preserving exact painter's order.
+-static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
++static void draw_quads(UiGpu *g, Drawing *d, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+     uint32_t i = first, end = first + count;
+-    while (i < end) {
++    while (i < end && d->rp) {
++        if (is_frosted(&g->quads[i]) && draw_frosted(g, d, i)) { i++; continue; }
+         bool is_vib = g->quads[i].kind == 1u;
+         uint32_t j = i + 1;
+-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
+-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
+-        wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
++        while (j < end && (g->quads[j].kind == 1u) == is_vib && !is_frosted(&g->quads[j])) j++;
++        wgpuRenderPassEncoderSetPipeline(d->rp, is_vib ? g->vibrancy_pso : g->quad_pso);
++        wgpuRenderPassEncoderDraw(d->rp, 6, j - i, 0, i);
+         i = j;
+     }
+ }
+@@ -973,7 +1183,7 @@ static uint32_t shape_layer_glyphs(
+ }
+ 
+ static void draw_layer(
+-    UiGpu *g, WGPURenderPassEncoder rp,
++    UiGpu *g, Drawing *d,
+     uint32_t q_start, uint32_t q_count,
+     uint32_t t_start, uint32_t t_count,
+     uint32_t i_start, uint32_t i_count,
+@@ -984,14 +1194,15 @@ static void draw_layer(
+     const uint32_t *g_first, const uint32_t *g_count_by_band
+ ) {
+     if (max_band == 0u) {
+-        draw_quads(g, rp, q_start, q_count);
++        draw_quads(g, d, q_start, q_count);
++        if (!d->rp) return;
+         if (t_count) {
+-            wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+-            wgpuRenderPassEncoderDraw(rp, 3, t_count, 0, t_start);
++            wgpuRenderPassEncoderSetPipeline(d->rp, g->tri_pso);
++            wgpuRenderPassEncoderDraw(d->rp, 3, t_count, 0, t_start);
+         }
+-        draw_images(g, rp, i_start, i_count);
+-        draw(rp, g->stroke_pso, s_start, s_count);
+-        draw(rp, g->glyph_pso, g_start, g_count);
++        draw_images(g, d->rp, i_start, i_count);
++        draw(d->rp, g->stroke_pso, s_start, s_count);
++        draw(d->rp, g->glyph_pso, g_start, g_count);
+         return;
+     }
+     uint32_t qi = q_start, qe = q_start + q_count;
+@@ -1001,29 +1212,30 @@ static void draw_layer(
+     for (uint32_t b = ui_band_mask_next(mask, 0u); b <= UI_MAX_DRAW_BAND; b = ui_band_mask_next(mask, b + 1u)) {
+         if (qi < qe) {
+             uint32_t q_end = ui_quad_band_end(g->quads, qi, qe, b);
+-            draw_quads(g, rp, qi, q_end - qi);
++            draw_quads(g, d, qi, q_end - qi);
++            if (!d->rp) return;
+             qi = q_end;
+         }
+         if (ti < te) {
+             uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
+             if (t_end > ti) {
+-                wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+-                wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
++                wgpuRenderPassEncoderSetPipeline(d->rp, g->tri_pso);
++                wgpuRenderPassEncoderDraw(d->rp, 3, t_end - ti, 0, ti);
+             }
+             ti = t_end;
+         }
+         if (ii < ie) {
+             uint32_t i_end = ui_image_band_end(g->imgs, ii, ie, b);
+-            draw_images(g, rp, ii, i_end - ii);
++            draw_images(g, d->rp, ii, i_end - ii);
+             ii = i_end;
+         }
+         if (si < se) {
+             uint32_t s_end = ui_stroke_band_end(s_src, si, se, b);
+-            draw(rp, g->stroke_pso, si, s_end - si);
++            draw(d->rp, g->stroke_pso, si, s_end - si);
+             si = s_end;
+         }
+         if (ui_band_mask_has(g_mask, b)) {
+-            draw(rp, g->glyph_pso, g_first[b], g_count_by_band[b]);
++            draw(d->rp, g->glyph_pso, g_first[b], g_count_by_band[b]);
+         }
+     }
+ }
+@@ -1229,6 +1441,8 @@ uint64_t ui_gpu_render_scene(
+     }
+     FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
+     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
++    if (any_frosted(g, qn)) g->frost_idle = 0u;
++    else if (g->frost_copy.tex && ++g->frost_idle > UI_FROST_IDLE) drop_frost(g);
+     if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
+     if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
+     if (sn) {
+@@ -1251,22 +1465,25 @@ uint64_t ui_gpu_render_scene(
+     WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+     rpd.colorAttachmentCount = 1;
+     rpd.colorAttachments = &ca;
+-    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+-    if (!rp) {
++    Drawing d = { .enc = enc, .view = view, .tex = g->headless ? g->target_tex : frame_tex };
++    d.rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
++    if (!d.rp) {
+         wgpuCommandEncoderRelease(enc);
+         if (!g->headless) { wgpuTextureViewRelease(view); wgpuTextureRelease(frame_tex); }
+         return 0;
+     }
+-    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
++    wgpuRenderPassEncoderSetBindGroup(d.rp, 0, g->frame_bg, 0, NULL);
+     const StrokeInst *s_src = strokes_sorted ? strokes : g->strokes;
+-    draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s, 0u, base_g,
++    draw_layer(g, &d, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s, 0u, base_g,
+         base_max_band, base_mask, base_g_mask,
+         base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
+-    draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s, base_g, ov_g,
++    if (d.rp) draw_layer(g, &d, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s, base_g, ov_g,
+         ov_max_band, ov_mask, ov_g_mask,
+         ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
+-    wgpuRenderPassEncoderEnd(rp);
+-    wgpuRenderPassEncoderRelease(rp);
++    if (d.rp) {
++        wgpuRenderPassEncoderEnd(d.rp);
++        wgpuRenderPassEncoderRelease(d.rp);
++    }
+     if (g->post_next) {
+         UiLinuxPostPass fn = g->post_next;
+         void *ctx = g->post_ctx;
+@@ -1673,6 +1890,9 @@ void ui_gpu_destroy(UiGpu *g) {
+     free(g->tris);
+     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
+     if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
++    drop_frost(g);
++    WGPURenderPipeline frost[5] = { g->frost_pso, g->frost_take_pso, g->frost_half_pso, g->frost_across_pso, g->frost_down_pso };
++    for (int i = 0; i < 5; i++) if (frost[i]) wgpuRenderPipelineRelease(frost[i]);
+     free(g->quads); free(g->glyphs); free(g->clips); free(g->strokes); free(g->imgs);
+     if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
+     if (g->target_view) wgpuTextureViewRelease(g->target_view);
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index f347f58..53418f3 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -331,6 +331,12 @@ pub enum Transition {
+     Curve(ui.motion.Spring)
+ }
+ 
++/// What a frosted box (`Style.frost`) does to what is under it: `blur` is the Gaussian's standard
++/// deviation in points, `saturate` and `brightness` the filters CSS calls so, over encoded sRGB, in
++/// steps of 1/8 up to 4 and of 1/32 up to just under 2.
++@derive(Eq, Hash, Copy)
++pub struct Backdrop { blur: f32 = 24.0, saturate: f32 = 1.0, brightness: f32 = 1.0 }
++
+ /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
+ @derive(Eq, Hash, Copy)
+ pub struct Style {
+@@ -445,9 +451,14 @@ pub struct Style {
+     overlay: bool = false
+     /// On an `overlay` container, whether it acts as a hit- and focus-blocking modal backdrop.
+     blocks_input: bool = true
+-    /// On an `overlay` box on the Mac, the opacity (0..1) of a blur of what lies under it, laid
+-    /// inside its rounded rect before it draws (`ui.QUAD_FROST`); 0 none, and none off the overlay.
++    /// On an `overlay` box, the opacity (0..1) of a blur of what lies under it, laid inside its
++    /// rounded rect before it draws (`ui.QUAD_FROST`); 0 none, and none off the overlay. On the Mac
++    /// that is the base layer; on Linux everything drawn before it, other overlays too, and the
++    /// fill is laid over it as encoded sRGB blends, with no shadow under it.
+     frost: f32 = 0.0
++    /// How far what lies under a frosted box is blurred, and its colours (Linux; the Mac has a look
++    /// of its own).
++    backdrop: ui.Backdrop = ui.Backdrop {}
+     /// Its surface on the Mac: flat, or lit glass (`ui.QUAD_GLASS`, `ui.QUAD_GLASS_PILL`) whose rim
+     /// is its border, or a faint white one.
+     glass: ui.Glass = ui.Glass.Flat
+diff --git a/pkg/ui/state_fade_tests.blood b/pkg/ui/state_fade_tests.blood
+index 231fa9b..0e8eb40 100644
+--- a/pkg/ui/state_fade_tests.blood
++++ b/pkg/ui/state_fade_tests.blood
+@@ -79,7 +79,9 @@ test "a hovered control asks for no frames once it shows it" {
+ test "without a fade the change is there at once" {
+     let r = rig(0.0)
+     r.point(50.0, 25.0)
+-    assert r.w.slab.shown.style[1].bg == .Some(OVER)
++    // The encoder picks the hover's colour itself.
++    assert (r.w.slab.shown.state[1] & ui.engine.HOVER) != 0u8 && r.w.slab.shown.style[1].hover_bg == .Some(OVER)
++    assert !r.w.motion.busy(r.now)
+ }
+ 
+ test "a gradient keeps its two ends under the pointer" {

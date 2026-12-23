@@ -156,7 +156,7 @@ pub fn action_width(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, hint: str
 pub fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, hint: str, move send: zlo.Msg) {
     let p = s.l.p
     let w = action_width(s, mut v, label, hint)
-    v.stack(key, ui.Box.fixed(w, 28.0)) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(w, 28.0) }) { mut v =>
         let wash = zlo.kit.tint(p.bg, p.text, if p.light { 0.055 } else { 0.075 })
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
             bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle

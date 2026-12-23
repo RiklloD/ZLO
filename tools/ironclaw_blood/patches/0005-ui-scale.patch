@@ -1,0 +1,1170 @@
+ui: press, entrance and exit poses: a node, and all in it, drawn scaled or wiped
+
+Style.press_scale: a control shrinks a little while it is held and springs back. Style.enter_scale: a
+sheet grows as it comes in and, with fade_exit, shrinks away as one, on its own curve Style.exit.
+Style.enter_wipe: a line is wiped open from its top. Style.enter_delay lets one follow the other, and
+Style.enter_always plays the entrance of a node whose parent comes in the same frame (a popover in its
+layer). `ui` could move and fade a node, one by one on the way out, but not scale it.
+
+Only drawing knows about it: `motion/scale.blood` keeps one spring per node (Prop.Scale) and moves the
+instances the encoder wrote for that node's rows. Layout, FLIP, hit testing and accessibility keep the
+resting rects, so a control cannot shrink away from the pointer that holds it. A frame in which nothing
+is scaled pays for one flag.
+
+Hosts: boxes, strokes, triangles, images and icons need nothing. Text carries its scale in
+TextRun.loose above 1 (TextRun.scaled); Linux draws the resting raster stretched (text_linux.c,
+glyph_vs, scaled_coverage).
+
+macOS, to be done: without a change the words of a scaled node move with it but keep their size (loose
+is clamped to 1), a percent or three at most. For the same as here, metal_mac.m where it reads
+`tr->loose`: above 1 it is 1 + k; put each glyph at from + shift + k * (pos - shift - from), from being
+rect's corner in pixels, multiply its size and the run's clip size by k, and read the atlas between its
+texels where the size on screen is not the raster's own.
+
+diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
+index 363ce94..032df05 100644
+--- a/pkg/ui/gpu/abi.blood
++++ b/pkg/ui/gpu/abi.blood
+@@ -589,6 +589,8 @@ pub struct TextRun {
+     shift: simd<f32, 2>
+     /// How much of the rest's pixel rounding a shifted run has let go of, 0..1: 0 keeps it, so
+     /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
++    /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
++    /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
+     loose: f32
+     /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
+     fade_y: f32
+@@ -1094,6 +1096,17 @@ pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui
+     ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: ui.clamp01(loose), ..r }
+ }
+ 
++/// The run drawn at `p * k + (ox, oy)`: the glyphs it rests with, shrunk or grown as a picture, so
++/// text on a scale spring neither wraps anew nor is rasterized again. Its clip is the caller's.
++@budget(max_heap_allocs: 0)
++pub fn TextRun.scaled(r: ui.engine.TextRun, k: f32, ox: f32, oy: f32) -> ui.engine.TextRun {
++    let at = std.simd.f32x4.to_array(r.rect)
++    let was = std.simd.f32x2.to_array(r.shift)
++    let dx = (at[0u64] + was[0u64]) * k + ox - at[0u64]
++    let dy = (at[1u64] + was[1u64]) * k + oy - at[1u64]
++    ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: 1.0 + k, ..r }
++}
++
+ /// One 48-byte native icon run (`ICON_SYMBOL`, `ICON_FILE`, `ICON_EMOJI`, or `ICON_PREWARM`).
+ @budget(max_heap_allocs: 0)
+ pub fn icon_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, kind: u8, weight: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun {
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index f0a0346..213c744 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -828,14 +828,18 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+         if node >= limit_node { break }
+         let t = shown.tris[bands.tri_cur]
+         bands.tri_cur += 1u64
++        let was = drawn(fb)
+         push_banded_tri(t, node, shown, mut bands, mut fb)
++        if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+     }
+     while bands.ov_tri_cur < shown.tris.len() {
+         let node = tri_node_at(shown, bands.ov_tri_cur)
+         if node >= limit_node { break }
+         let t = shown.tris[bands.ov_tri_cur]
+         bands.ov_tri_cur += 1u64
++        let was = drawn(fb)
+         push_banded_tri(t, node, shown, mut bands, mut fb)
++        if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+     }
+ }
+ 
+@@ -862,7 +866,9 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
+                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
++                let was = drawn(fb)
+                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
++                if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+             }
+         }
+     }
+@@ -875,13 +881,17 @@ priv fn emit_strokes_before(shown: ui.engine.Shown, limit_node: u64, mut bands:
+         let rec = shown.lives[bands.stroke_cur]
+         if rec.node.to_u64() >= limit_node { break }
+         bands.stroke_cur += 1u64
++        let was = drawn(fb)
+         push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
++        if shown.scales.len() > 0u64 { rescale(shown, rec.node.to_u64(), was, mut fb) }
+     }
+     while bands.ov_stroke_cur < shown.lives.len() {
+         let rec = shown.lives[bands.ov_stroke_cur]
+         if rec.node.to_u64() >= limit_node { break }
+         bands.ov_stroke_cur += 1u64
++        let was = drawn(fb)
+         push_shifted_strokes(shown.live, rec, shown, mut bands, mut fb.strokes)
++        if shown.scales.len() > 0u64 { rescale(shown, rec.node.to_u64(), was, mut fb) }
+     }
+ }
+ 
+@@ -1099,8 +1109,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+         if node >= limit_node { break }
+         bands.icon_cur += 1u64
+         if node < pn && node < n && decl.text_len[node] > 0u32 {
++            let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], paint_state(shown.state[node], shown.focus_visible), shown.alpha[node], decl.text_at[node], decl.text_len[node], theme, mut bands, mut fb)
++            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+         }
+     }
+     let gi_from = shown.ghost_icons_from.to_u64()
+@@ -1121,8 +1133,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+             if ic.node.to_u64() != node || ic.spec.kind is ui.IconKind.Prewarm { continue }
+             if !ghost_byte_span_ok(gctx, ic.byte_off, ic.byte_len) { continue }
+             let off = gctx.base + (ic.byte_off - gctx.bytes_from)
++            let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
++            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+         }
+     } else {
+         while bands.ghost_icon_cur < shown.fade_icons.len() {
+@@ -1137,8 +1151,10 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
+             if ic.spec.kind is ui.IconKind.Prewarm || node < n || node >= pn { continue }
+             if !ghost_byte_span_ok(gctx, ic.byte_off, ic.byte_len) { continue }
+             let off = gctx.base + (ic.byte_off - gctx.bytes_from)
++            let was = drawn(fb)
+             emit_icon(ic.spec, shown.presented[node], safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+                 shown.style[node], 0u8, shown.alpha[node], off, ic.byte_len, theme, mut bands, mut fb)
++            if shown.scales.len() > 0u64 { rescale(shown, node, was, mut fb) }
+         }
+     }
+ }
+@@ -1242,8 +1258,10 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+         let clip = safe_clip(shown.clip[i])
+         let clip_r = shown.clip_radii_at(i)
+         let alpha = shown.alpha[i]
++        let was = drawn(fb)
+         if has_surface {
+             let _ = emit_surface(shown, theme, i, is_btn, false, at, clip, clip_r, alpha, mut bands, mut fb, state)
++            if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb); was = drawn(fb) }
+         }
+         if is_run {
+             let f = if live { decl.font[i] } else { ghost_ft.font }
+@@ -1342,6 +1360,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 band_current(bands, overlay)
+             }
+             fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb))
++            if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb) }
+         }
+     }
+ }
+@@ -1448,6 +1467,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+         }
+         if cur.row <= target { encode_through(decl, shown, theme, gctx, target + 1, mut cur, mut bands, mut fb) }
+         emit_sidecars_before(decl, shown, theme, gctx, target, mut bands, mut fb)
++        let was = drawn(fb)
+         while pi < decl.paints.len() && decl.paints[pi].node.to_u64() == target {
+             emit_paint_rect(decl.paints[pi].mark, target, shown, false, mut bands, mut fb)
+             pi += 1
+@@ -1470,6 +1490,7 @@ pub fn encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens
+         if ti < decl.paint_texts.len() && decl.paint_texts[ti].node.to_u64() == target {
+             ti = emit_paint_texts_at(decl, shown, theme, target, ti, mut bands, mut fb)
+         }
++        if shown.scales.len() > 0u64 { rescale(shown, target, was, mut fb) }
+     }
+     encode_through(decl, shown, theme, gctx, shown.id.len(), mut cur, mut bands, mut fb)
+     emit_sidecars_before(decl, shown, theme, gctx, std.u64.MAX, mut bands, mut fb)
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 7957acd..4d57f41 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -446,6 +446,22 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+     let sz = unpack2x16float(g.size);
+     let uvs = unpack2x16float(g.uv_size);
+     var out: GlyphVOut;
++    // A scaled run (TextRun.scaled) draws its raster larger or smaller than it is: the quad reaches
++    // a pixel past it, and glyph_fs reads the raster between its texels (frac.x below zero says so).
++    let dim = vec2<f32>(textureDimensions(atlas));
++    let own = round(uvs * dim);
++    if (any(abs(own - sz) > vec2<f32>(0.01))) {
++        let at = g.pos - vec2<f32>(1.0) + o * (sz + vec2<f32>(2.0));
++        out.cell = (at - g.pos) / max(sz, vec2<f32>(0.01)) * own;
++        out.pt = at / max(u.scale, 1e-4);
++        out.pos = to_ndc(out.pt);
++        out.uv = unpack2x16float(g.uv_pos);
++        out.color = f16x4(g.color);
++        out.clip_ix = g.clip_ix;
++        out.frac = vec2<f32>(-1.0);
++        out.size = own;
++        return out;
++    }
+     out.cell = o * sz + o * grow;
+     out.pt = (px0 + out.cell) / max(u.scale, 1e-4);
+     out.pos = to_ndc(out.pt);
+@@ -485,6 +501,21 @@ fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
+     return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
+ }
+ 
++// The raster of a scaled glyph between its texels; nothing outside its own bitmap counts, for the
++// atlas holds other glyphs there.
++fn scaled_coverage(in: GlyphVOut) -> f32 {
++    let at = in.cell - vec2<f32>(0.5);
++    let base = floor(at);
++    let f = at - base;
++    let org = round(in.uv * vec2<f32>(textureDimensions(atlas)));
++    var c = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
++    for (var i = 0; i < 4; i++) {
++        let t = base + vec2<f32>(f32(i & 1), f32(i >> 1));
++        if (all(t >= vec2<f32>(0.0)) && all(t < in.size)) { c[i] = textureLoad(atlas, vec2<i32>(org + t), 0).r; }
++    }
++    return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
++}
++
+ @fragment
+ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+     var coverage_scale = 1.0;
+@@ -502,7 +533,12 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
+         }
+     }
+-    var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
++    var cov = 0.0;
++    if (in.frac.x < 0.0) {
++        cov = scaled_coverage(in);
++    } else {
++        cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
++    }
+     if (in.frac.x > 0.0 || in.frac.y > 0.0) {
+         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
+         // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index e6538d1..8d504de 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -400,6 +400,9 @@ typedef struct {
+     uint32_t    cap;
+     // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
+     float       shift_x, shift_y, loose;
++    // How large the run is drawn (TextRun.scaled), and the corner of its rect it is scaled from,
++    // in pixels; 1 for almost every run.
++    float       k, from_x, from_y;
+ } Emit;
+ 
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+@@ -421,8 +424,15 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+             g->pos[1] + em->shift_y + em->loose * (base_px - dy - snap_y),
+         };
+     }
++    if (em->k != 1.0f) {
++        // The same raster drawn smaller or larger, from where the run rests (glyph_vs stretches it).
++        g->pos = (blood_f32x2){
++            em->from_x + em->shift_x + em->k * (g->pos[0] - em->shift_x - em->from_x),
++            em->from_y + em->shift_y + em->k * (g->pos[1] - em->shift_y - em->from_y),
++        };
++    }
+     g->color = em->color;
+-    g->size = (blood_f16x2){ (_Float16)e->w, (_Float16)e->h };
++    g->size = (blood_f16x2){ (_Float16)((float)e->w * em->k), (_Float16)((float)e->h * em->k) };
+     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
+     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
+     g->clip_ix = em->clip_ix;
+@@ -535,7 +545,7 @@ uint32_t ui_text_shape_band(
+     int32_t want_band
+ ) {
+     if (!t || !runs || !text_bytes || !out || want_band > (int32_t)UI_MAX_DRAW_BAND) return 0;
+-    Emit em = { .out = out, .n = start, .cap = cap };
++    Emit em = { .out = out, .n = start, .cap = cap, .k = 1.0f };
+     for (uint32_t i = 0; i < run_count; i++) {
+         const TextRun *tr = &runs[i];
+         if (((tr->align & UI_RUN_OVERLAY) != 0) != overlay) continue;
+@@ -551,14 +561,18 @@ uint32_t ui_text_shape_band(
+         float shift_y = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
+         em.shift_x = shift_x * t->scale;
+         em.shift_y = shift_y * t->scale;
+-        em.loose = isfinite(tr->loose) ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
++        bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
++        em.loose = isfinite(tr->loose) && !scaled ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
++        em.k = scaled ? fminf(tr->loose - 1.0f, 8.0f) : 1.0f;
++        em.from_x = tr->rect[0] * t->scale;
++        em.from_y = tr->rect[1] * t->scale;
+ 
+         bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
+         bool banded = (tr->align & (UI_RUN_BANDED | UI_RUN_CLIP_INDEX)) == (UI_RUN_BANDED | UI_RUN_CLIP_INDEX);
+         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
+         bool has_ref = false;
+         // Glyphs are clipped to the run's rect, where it is drawn, cut by its clip when it has one.
+-        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2], ch = tr->rect[3];
++        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2] * em.k, ch = tr->rect[3] * em.k;
+         if (clip_indexed) {
+             uint32_t ref_ix = 0u;
+             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 793c05d..85ee424 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -380,7 +380,7 @@ static bool make_pipelines(UiGpu *g) {
+         fe[b].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+         fe[b].buffer.type = b == 0 ? WGPUBufferBindingType_Uniform : WGPUBufferBindingType_ReadOnlyStorage;
+     }
+-    fe[6].binding = 6; fe[6].visibility = WGPUShaderStage_Fragment;
++    fe[6].binding = 6; fe[6].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+     fe[6].texture.sampleType = WGPUTextureSampleType_Float; fe[6].texture.viewDimension = WGPUTextureViewDimension_2D;
+     fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
+     WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+diff --git a/pkg/ui/motion/morph.blood b/pkg/ui/motion/morph.blood
+index b582dc1..a2049f2 100644
+--- a/pkg/ui/motion/morph.blood
++++ b/pkg/ui/motion/morph.blood
+@@ -133,6 +133,7 @@ pub fn Tracks.clear(mut t: Tracks) {
+     t.sizing = false
+     t.styling = false
+     t.stretching = false
++    t.scaling = false
+     t.morph.pending = false
+     t.morph.samples.clear()
+     t.morph.rows.clear()
+diff --git a/pkg/ui/motion/scale.blood b/pkg/ui/motion/scale.blood
+new file mode 100644
+index 0000000..de3178e
+--- /dev/null
++++ b/pkg/ui/motion/scale.blood
+@@ -0,0 +1,313 @@
++/// Drawing a node, and all that is in it, smaller or larger than it is laid out.
++///
++/// Only drawing knows about it. Layout, FLIP, hit testing and accessibility keep the resting rects,
++/// so a control that shrinks under a press cannot shrink away from the pointer that holds it. The
++/// encoder writes each instance as if nothing were scaled and `rescale` then moves the ones a
++/// scaled node owns, so a host needs nothing new for boxes, strokes, triangles, images and icons;
++/// text carries its scale in `TextRun.loose` (`TextRun.scaled`).
++namespace ui.engine
++
++/// Rows `first..end` of `Shown` are drawn at `p * k + (ox, oy)`. `outer` is the clip round the
++/// scaled node itself, which stands still. Nothing below `foot` shows yet of a node being wiped open.
++@derive(Copy)
++pub struct ScaledRows { first: u32, end: u32, k: f32, ox: f32, oy: f32, outer: ui.Rect, foot: f32 = NO_FOOT }
++
++const NO_FOOT: f32 = 1.0e9
++
++/// A node with an `enter_scale` that also fades out: what its ghosts need to shrink back as one.
++/// Rows `first..end` hold it and its subtree, live ones before `Shown.exiting_from` and ghosts
++/// after it. `from` is the opacity it began to leave with.
++@derive(Copy)
++pub struct Leaving { id: ui.Id, first: u32, end: u32, at: ui.Rect, clip: ui.Rect, k: f32, sx: f32, sy: f32, dy: f32, wipe: bool, exit: ui.Transition, from: f32 }
++
++@budget(max_heap_allocs: 0)
++fn usable_scale(k: f32) -> f32 { if std.f32.is_finite(k) && k > 0.0 { k } else { 1.0 } }
++
++namespace ui
++
++/// Internal to `pkg/ui`: whether a press or an entrance draws the node other than it is laid out.
++@budget(max_heap_allocs: 0)
++fn Style.scales(s: ui.Style) -> bool { ui.engine.usable_scale(s.press_scale) != 1.0 || s.grows() }
++
++/// Internal to `pkg/ui`: whether it comes in and leaves as one, by size or by a wipe.
++@budget(max_heap_allocs: 0)
++fn Style.grows(s: ui.Style) -> bool { ui.engine.usable_scale(s.enter_scale) != 1.0 || s.enter_wipe }
++
++namespace ui.engine
++
++/// The scale of rows round the point `sx`, `sy` of `at`, moved down by `dy` and `open` of them wiped
++/// open, inside what already scales row `first`.
++@budget(max_heap_allocs: 0)
++priv fn push_scale(mut shown: ui.engine.Shown, first: u32, end: u32, at: ui.Rect, clip: ui.Rect, k: f32, sx: f32, sy: f32, dy: f32, open: f32) {
++    if k == 1.0 && dy == 0.0 && open >= 1.0 { return }
++    let cx = at.x + at.w * sx
++    let cy = at.y + at.h * sy
++    let row = ScaledRows { first, end, k, ox: cx * (1.0 - k), oy: cy * (1.0 - k) + dy, outer: clip }
++    if open < 1.0 { row.foot = at.y + at.h * ui.clamp01(open) }
++    if !std.f32.is_finite(row.ox) || !std.f32.is_finite(row.oy) || !std.f32.is_finite(k) { return }
++    if scale_of(shown, first.to_u64()) is .Some(p) {
++        row.ox = row.ox * p.k + p.ox
++        row.oy = row.oy * p.k + p.oy
++        row.outer = scaled_clip(p, clip)
++        row.k = k * p.k
++        if row.foot < NO_FOOT { row.foot = row.foot * p.k + p.oy }
++        row.foot = std.num.min<f32>(row.foot, p.foot)
++    }
++    shown.scales.push(row)
++}
++
++/// What scales row `node`, the innermost of them.
++@inline
++@budget(max_heap_allocs: 0)
++fn scale_of(shown: ui.engine.Shown, node: u64) -> Option<ScaledRows> {
++    let i = shown.scales.len()
++    while i > 0u64 {
++        i -= 1u64
++        let s = shown.scales[i]
++        if node >= s.first.to_u64() && node < s.end.to_u64() { return .Some(s) }
++    }
++    .None
++}
++
++/// Retargets every press scale, notes who may leave, and lists what is scaled in this frame.
++@budget(max_heap_allocs: 0)
++fn pose_scales(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut t: ui.engine.Tracks, t_ns: u64, mut shown: ui.engine.Shown) {
++    if !decl.has_scale { return }
++    let n = decl.len()
++    let full = t.pref is .Full
++    let held = if eph.press.is_none() || eph.hover.is_none() { n } else {
++        match (decl.find(eph.press), decl.find(eph.hover)) {
++            (.Some(p), .Some(h)) => if p == h { p.to_u64() } else { n }
++            _ => n
++        }
++    }
++    for i in 0u64..n {
++        let st = decl.style[i].to_u64()
++        if !decl.styles[st].scales() { continue }
++        let end = decl.end[i]
++        let press = usable_scale(decl.styles[st].press_scale)
++        let enter = usable_scale(decl.styles[st].enter_scale)
++        let id = decl.id[i]
++        if press != 1.0 && full {
++            let down = held < n && held >= i && held < end.to_u64()
++            if down || t.scaling {
++                // As a finger on a key: down at once, up with a little spring.
++                let curve = if down { ui.motion.INSTANT.enter } else { ui.motion.POP.enter }
++                t.toward(id, .Scale, 1.0, 0.0, if down { press } else { 1.0 }, t_ns, .Curve(curve))
++            }
++        }
++        let wipe = decl.styles[st].enter_wipe
++        if (enter != 1.0 || wipe) && shown.style[i].fade_exit {
++            shown.leaves.push(Leaving {
++                id, first: i.to_u32(), end, at: shown.presented[i], clip: shown.clip[i], k: enter, wipe, sx: decl.styles[st].scale_x, sy: decl.styles[st].scale_y
++                dy: decl.styles[st].enter_dy, exit: decl.styles[st].exit, from: 1.0
++            })
++        }
++        if full && (t.scaling || wipe) {
++            let rest = ui.clamp01(decl.styles[st].opacity)
++            let open: f32 = if wipe && rest > 0.0 && t.has_track(id, .Alpha) { t.opacity(id, rest, t_ns).x / rest } else { 1.0 }
++            push_scale(mut shown, i.to_u32(), end, shown.presented[i], shown.clip[i], if t.scaling { t.at(id, .Scale, t_ns).x } else { 1.0 }, decl.styles[st].scale_x, decl.styles[st].scale_y, 0.0, open)
++        }
++    }
++}
++
++/// The node with an `enter_scale` that takes row `j` of `prev` out with it, if one does.
++@budget(max_heap_allocs: 0)
++fn leaving_with(prev: ui.engine.Shown, t: ui.engine.Tracks, ids: Vec<ui.Id>, j: u64) -> Option<Leaving> {
++    for l in prev.leaves {
++        if j >= l.first.to_u64() && j < l.end.to_u64() && t.now.find(ids, l.id) is .None { return .Some(l) }
++    }
++    .None
++}
++
++/// How far a leaving node has shrunk and travelled at `t_ns`, and how much of it is still open: it
++/// goes back the way it came, on its fade.
++@budget(max_heap_allocs: 0)
++fn Leaving.pose(l: Leaving, t: ui.engine.Tracks, t_ns: u64) -> (f32, f32, f32) {
++    if !(t.pref is .Full) || !(l.from > 0.0) { return (1.0, 0.0, 1.0) }
++    let here = ui.clamp01(t.at(l.id, .Alpha, t_ns).x / l.from)
++    (l.k + (1.0 - l.k) * here, l.dy * (1.0 - here), if l.wipe { here } else { 1.0 })
++}
++
++/// Finds the ghosts of what is leaving among the rows just kept, and scales them.
++@budget(max_heap_allocs: 0)
++fn carry_leaves(decl: ui.engine.Decl, prev: ui.engine.Shown, t: ui.engine.Tracks, t_ns: u64, mut shown: ui.engine.Shown) {
++    let live = shown.exiting_from.to_u64()
++    if prev.leaves.len() == 0u64 || shown.id.len() == live { return }
++    let was_live = prev.exiting_from.to_u64()
++    for old in prev.leaves {
++        if t.now.find(decl.id, old.id) is .Some(_) { continue }
++        let first = shown.id.len()
++        let end = live
++        for j in old.first.to_u64()..old.end.to_u64() {
++            if j >= prev.id.len() { break }
++            for k in live..shown.id.len() {
++                if shown.id[k] == prev.id[j] { first = std.num.min<u64>(first, k); end = std.num.max<u64>(end, k + 1u64); break }
++            }
++        }
++        if first >= end { continue }
++        let l = Leaving { first: first.to_u32(), end: end.to_u32(), ..old }
++        if old.first.to_u64() < was_live { l.from = t.at(old.id, .Alpha, t_ns).x }
++        let (k, dy, open) = l.pose(t, t_ns)
++        shown.leaves.push(l)
++        push_scale(mut shown, l.first, l.end, l.at, l.clip, k, l.sx, l.sy, dy, open)
++    }
++}
++
++/// Where a node that comes back while its ghost still leaves takes up again.
++@budget(max_heap_allocs: 0)
++fn returning_pose(prev: ui.engine.Shown, id: ui.Id, t: ui.engine.Tracks, t_ns: u64) -> Option<(f32, f32, f32)> {
++    for l in prev.leaves { if l.id == id && l.first >= prev.exiting_from { return .Some(l.pose(t, t_ns)) } }
++    .None
++}
++
++@budget(max_heap_allocs: 0)
++priv fn scaled_rect(s: ScaledRows, r: ui.Rect) -> ui.Rect { ui.Rect { x: r.x * s.k + s.ox, y: r.y * s.k + s.oy, w: r.w * s.k, h: r.h * s.k } }
++
++/// A clip from inside the scaled node scales with it and stays within the one outside, which does
++/// not; neither reaches below the foot of a wipe.
++@budget(max_heap_allocs: 0)
++priv fn scaled_clip(s: ScaledRows, clip: ui.Rect) -> ui.Rect {
++    if !ui.engine.is_no_clip(clip) && (!(clip.w > 0.0) || !(clip.h > 0.0)) { return clip }
++    let at = if ui.engine.is_no_clip(clip) || clip == s.outer { clip } else { ui.engine.clip_to(s.outer, scaled_rect(s, clip)) }
++    if s.foot >= NO_FOOT { return at }
++    let open = ui.Rect.new(-1.0e6, s.foot - 1.0e6, 2.0e6, 1.0e6)
++    if ui.engine.is_no_clip(at) { open } else { ui.engine.clip_to(open, at) }
++}
++
++/// How many instances of each kind there were before a node drew its own.
++@derive(Copy)
++struct Drawn { quads: u64, runs: u64, strokes: u64, tris: u64, images: u64, icons: u64 }
++
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn drawn(fb: FrameBuffers) -> Drawn {
++    Drawn { quads: fb.quads.len(), runs: fb.runs.len(), strokes: fb.strokes.len(), tris: fb.tris.len(), images: fb.images.len(), icons: fb.icons.len() }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn rect_lanes(v: simd<f32, 4>) -> ui.Rect {
++    let a = std.simd.f32x4.to_array(v)
++    ui.Rect { x: a[0u64], y: a[1u64], w: a[2u64], h: a[3u64] }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn lanes(r: ui.Rect) -> simd<f32, 4> { std.simd.f32x4.from_array([r.x, r.y, r.w, r.h]) }
++
++/// The slot of clip `ix` scaled; `ix` itself when the table is full, for a clip a point off is
++/// better than none.
++@budget(max_heap_allocs: 0)
++priv fn rescale_slot(mut fb: FrameBuffers, s: ScaledRows, ix: u32) -> u32 {
++    let bare = ix == ui.engine.NO_CLIP
++    if !bare && ix.to_u64() >= fb.clips.len() { return ix }
++    let c = if bare { ui.engine.clip_rect(ui.Rect.zero()) } else { fb.clips[ix.to_u64()] }
++    let was = rect_lanes(c.rect)
++    let at = scaled_clip(s, was)
++    if at == was { return ix }
++    let r = std.simd.f32x4.to_array(c.radii)
++    let next = fb.clip_index.intern(mut fb.clips, ui.engine.clip_rect_rounded(at, r[0u64] * s.k, r[1u64] * s.k, r[2u64] * s.k, r[3u64] * s.k))
++    if next.to_u64() < ui.engine.MAX_CLIPS { next } else { ix }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn times(v: simd<f16, 4>, a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
++    let x = std.simd.f16x4.to_array(v)
++    std.simd.f16x4.from_array([(x[0u64].to_f32() * a).to_f16(), (x[1u64].to_f32() * b).to_f16(), (x[2u64].to_f32() * c).to_f16(), (x[3u64].to_f32() * d).to_f16()])
++}
++
++/// A hairline keeps its thickness, or it would slip between two rows of pixels.
++@budget(max_heap_allocs: 0)
++priv fn scaled_box(s: ScaledRows, r: ui.Rect) -> ui.Rect {
++    let at = scaled_rect(s, r)
++    if r.w <= 1.5 { at.w = r.w }
++    if r.h <= 1.5 { at.h = r.h }
++    at
++}
++
++@budget(max_heap_allocs: 0)
++priv fn rescale_quad(mut fb: FrameBuffers, s: ScaledRows, q: ui.engine.QuadInst) -> ui.engine.QuadInst {
++    let k = s.k
++    let out = ui.engine.QuadInst { rect: lanes(scaled_box(s, rect_lanes(q.rect))), radii: times(q.radii, k, k, k, k), border: times(q.border, k, 1.0, 1.0, 1.0), ..q }
++    // The other kinds keep flags and light in these lanes.
++    if q.kind == ui.engine.QUAD_RECT { out.shadow = times(q.shadow, k, k, k, 1.0) }
++    out.clip = lanes(scaled_clip(s, rect_lanes(q.clip)))
++    if (q.flags & ui.engine.QUAD_CLIP_INDEX) != 0u32 {
++        let ix = rescale_slot(mut fb, s, q.flags >> 16u32)
++        out.flags = (q.flags & 0xFFFFu32) | (ix << 16u32)
++    }
++    out
++}
++
++@budget(max_heap_allocs: 0)
++priv fn rescale_stroke(mut fb: FrameBuffers, s: ScaledRows, st: ui.engine.StrokeInst) -> ui.engine.StrokeInst {
++    let k = s.k
++    let c = std.simd.f32x4.to_array(st.ctrl)
++    let e = std.simd.f32x4.to_array(st.end_w)
++    let m = std.simd.u32x4.to_array(st.meta)
++    let turn = m[3u64] == ui.engine.STROKE_ARC
++    m[0u64] = rescale_slot(mut fb, s, m[0u64])
++    ui.engine.StrokeInst {
++        // An arc keeps its angles in the last two lanes, and its radius where a line keeps its end.
++        ctrl: std.simd.f32x4.from_array([c[0u64] * k + s.ox, c[1u64] * k + s.oy, if turn { c[2u64] } else { c[2u64] * k + s.ox }, if turn { c[3u64] } else { c[3u64] * k + s.oy }])
++        end_w: std.simd.f32x4.from_array([if turn { e[0u64] * k } else { e[0u64] * k + s.ox }, if turn { e[1u64] } else { e[1u64] * k + s.oy }, e[2u64] * k, e[3u64] * k])
++        arc: times(st.arc, k, k, 1.0, k)
++        meta: std.simd.u32x4.from_array(m)
++        ..st
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn rescale_tri(mut fb: FrameBuffers, s: ScaledRows, t: ui.engine.TriInst) -> ui.engine.TriInst {
++    let a = std.simd.f32x2.to_array(t.a)
++    let b = std.simd.f32x2.to_array(t.b)
++    let c = std.simd.f32x2.to_array(t.c)
++    let m = std.simd.u32x4.to_array(t.meta)
++    m[0u64] = rescale_slot(mut fb, s, m[0u64])
++    ui.engine.TriInst {
++        a: std.simd.f32x2.from_array([a[0u64] * s.k + s.ox, a[1u64] * s.k + s.oy])
++        b: std.simd.f32x2.from_array([b[0u64] * s.k + s.ox, b[1u64] * s.k + s.oy])
++        c: std.simd.f32x2.from_array([c[0u64] * s.k + s.ox, c[1u64] * s.k + s.oy])
++        meta: std.simd.u32x4.from_array(m)
++        ..t
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn rescale_run(mut fb: FrameBuffers, s: ScaledRows, r: ui.engine.TextRun) -> ui.engine.TextRun {
++    let out = r.scaled(s.k, s.ox, s.oy)
++    if (r.align & ui.engine.RUN_CLIP_INDEX) != 0u8 {
++        let c = std.simd.f32x4.to_array(r.clip)
++        let ix = c[0u64].to_bits()
++        c[0u64] = std.f32.from_bits(rescale_slot(mut fb, s, ix))
++        out.clip = std.simd.f32x4.from_array(c)
++    } else { out.clip = lanes(scaled_clip(s, rect_lanes(r.clip))) }
++    out
++}
++
++/// Scales what node `node` has drawn since `from`.
++@budget(max_heap_allocs: 0)
++fn rescale(shown: ui.engine.Shown, node: u64, from: Drawn, mut fb: FrameBuffers) {
++    let .Some(s) = scale_of(shown, node) else { return }
++    for i in from.quads..fb.quads.len() { let q = fb.quads[i]; fb.quads[i] = rescale_quad(mut fb, s, q) }
++    for i in from.runs..fb.runs.len() { let r = fb.runs[i]; fb.runs[i] = rescale_run(mut fb, s, r) }
++    for i in from.strokes..fb.strokes.len() { let x = fb.strokes[i]; fb.strokes[i] = rescale_stroke(mut fb, s, x) }
++    for i in from.tris..fb.tris.len() { let x = fb.tris[i]; fb.tris[i] = rescale_tri(mut fb, s, x) }
++    for i in from.images..fb.images.len() {
++        let im = fb.images[i]
++        let out = ui.engine.ImageInst { rect: lanes(scaled_rect(s, rect_lanes(im.rect))), clip: lanes(scaled_clip(s, rect_lanes(im.clip))), ..im }
++        if (im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 {
++            out.flags = (im.flags & 0xFFFFu32) | (rescale_slot(mut fb, s, im.flags >> 16u32) << 16u32)
++        }
++        fb.images[i] = out
++    }
++    for i in from.icons..fb.icons.len() {
++        let ic = fb.icons[i]
++        let out = ui.engine.IconRun { rect: lanes(scaled_rect(s, rect_lanes(ic.rect))), size_milli: (ic.size_milli.to_f32() * s.k + 0.5).to_u16(), ..ic }
++        if (ic.kind & ui.engine.ICON_CLIP_INDEX) != 0u8 {
++            let c = std.simd.f32x4.to_array(ic.clip)
++            c[0u64] = std.f32.from_bits(rescale_slot(mut fb, s, c[0u64].to_bits()))
++            out.clip = std.simd.f32x4.from_array(c)
++        } else { out.clip = lanes(scaled_clip(s, rect_lanes(ic.clip))) }
++        fb.icons[i] = out
++    }
++}
+diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+index 661be3c..4800946 100644
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -488,6 +488,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     shown.has_hover_effects = any_hover_fx
+     for s in decl.shares { shown.tags.push(s) }
+     ui.engine.hand_off(decl, motion, t_ns, mut shown)
++    ui.engine.pose_scales(decl, eph, mut motion, t_ns, mut shown)
+     ui.engine.keep_ghosts(decl, prev, mut motion, animate, t_ns, mut shown)
+     motion.morph.pending = false
+     paint_live(decl, t_ns, mut shown)
+diff --git a/pkg/ui/scale_tests.blood b/pkg/ui/scale_tests.blood
+new file mode 100644
+index 0000000..efbf3a3
+--- /dev/null
++++ b/pkg/ui/scale_tests.blood
+@@ -0,0 +1,180 @@
++/// `Style.press_scale` and `Style.enter_scale`: what is drawn shrinks and springs back, and nothing
++/// else about the node changes.
++namespace ui.scale_tests
++
++const MS: u64 = 1_000_000u64
++
++@derive(Eq, Show, Copy)
++enum Msg { Pressed, Toggle, Tell }
++
++@derive(Copy)
++struct App { pressed: u64 = 0u64, open: bool = false, told: bool = false }
++
++priv fn draw(s: App, mut v: ui.View<Msg>) {
++    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
++        let st = v.style(ui.Style { press_scale: 0.9 })
++        v.stack("button", ui.Box { style: st, w: .Fixed(200.0), h: .Fixed(100.0) }) { mut v =>
++            v.button_box("hit", "Go", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 30u8, 30u8, 1.0)), radius: 10.0 }), .Pressed)
++        }
++        if s.told {
++            let line = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 20u8, 1.0)), fade_enter: true, fade_exit: true, enter_wipe: true, enter_delay: 0.1, transition: .Curve(ui.motion.Spring { duration: 0.2, bounce: 0.0 }) })
++            v.col("line", ui.Box { style: line, w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v => v.text("words", "Told", ui.StyleId.none()) }
++        }
++        if s.open {
++            v.col("layer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 300.0, top: 100.0 } }) { mut v =>
++                let sheet = v.style(ui.Style {
++                    bg: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)), clip_children: true, fade_enter: true, fade_exit: true, enter_always: true, enter_scale: 0.8, scale_x: 0.0, scale_y: 1.0, enter_dy: -10.0
++                    transition: .Curve(ui.motion.Spring { duration: 0.2, bounce: 0.0 }), exit: .Curve(ui.motion.Spring { duration: 0.1, bounce: 0.0 })
++                })
++                v.col("sheet", ui.Box { style: sheet, w: .Fixed(100.0), h: .Fixed(100.0) }) { mut v =>
++                    v.text("words", "Hello", ui.StyleId.none())
++                }
++            }
++        }
++    }
++}
++
++priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
++    match msg { .Pressed => s.pressed += 1u64, .Toggle => s.open = !s.open, .Tell => s.told = !s.told }
++    cmds
++}
++
++struct Rig { w: ui.Scene<Msg>, app: App, sh: ui.FakeShell, fb: ui.engine.FrameBuffers, now: u64 }
++
++priv fn rig() -> Rig {
++    let r = Rig { w: ui.Scene.open<Msg>(64, 800.0, 600.0), app: App {}, sh: ui.FakeShell {}, fb: ui.engine.FrameBuffers.new(), now: 0u64 }
++    r.at(16u64)
++    r
++}
++
++/// One frame `ms` later.
++priv fn Rig.at(mut r: Rig, ms: u64) {
++    r.now += ms * MS
++    r.input(.Tick { now_ns: r.now })
++    r.w.invalidate()
++    let _ = r.w.step_with(r.app, mut r.sh, ui.OutlineText {}, draw)
++    ui.engine.encode_gpu(r.w.slab.v.decl, r.w.slab.shown, ui.tokens.Theme.Dark, mut r.fb)
++}
++
++priv fn Rig.input(mut r: Rig, ev: ui.Input) { r.w.input_with(mut r.app, ev, draw, on) }
++
++/// Where the clip of the last run ends.
++priv fn Rig.words_foot(r: Rig) -> f32 {
++    let run = r.fb.runs[r.fb.runs.len() - 1]
++    let own = std.simd.f32x4.to_array(run.clip)
++    let c = if (run.align & ui.engine.RUN_CLIP_INDEX) != 0u8 { std.simd.f32x4.to_array(r.fb.clips[own[0u64].to_bits().to_u64()].rect) } else { own }
++    c[1u64] + c[3u64]
++}
++
++priv fn width(q: ui.engine.QuadInst) -> f32 { std.simd.f32x4.to_array(q.rect)[2u64] }
++
++test "a held control is drawn smaller about its middle and springs back" {
++    let r = rig()
++    assert width(r.fb.quads[0]) == 200.0
++    r.input(.Move { x: 100.0, y: 50.0 })
++    r.input(.Down { x: 100.0, y: 50.0 })
++    r.at(0u64)
++    r.at(400u64)
++    let at = std.simd.f32x4.to_array(r.fb.quads[0].rect)
++    assert (at[0u64] - 10.0).abs() < 0.05 && (at[1u64] - 5.0).abs() < 0.05
++    assert (at[2u64] - 180.0).abs() < 0.05 && (at[3u64] - 90.0).abs() < 0.05
++    assert (std.simd.f16x4.to_array(r.fb.quads[0].radii)[0u64].to_f32() - 9.0).abs() < 0.05
++    // It stays down as long as the finger does, and asks for no frames meanwhile.
++    r.at(600u64)
++    assert (width(r.fb.quads[0]) - 180.0).abs() < 0.05 && !r.w.motion.busy(r.now)
++    r.input(.Up { x: 100.0, y: 50.0 })
++    r.at(0u64)
++    r.at(20u64)
++    assert width(r.fb.quads[0]) > 180.0 && width(r.fb.quads[0]) < 200.0
++    r.at(1500u64)
++    assert width(r.fb.quads[0]) == 200.0
++    assert r.app.pressed == 1u64
++}
++
++test "a press at the edge counts though the edge has moved away from under it" {
++    let r = rig()
++    r.input(.Move { x: 1.0, y: 1.0 })
++    r.input(.Down { x: 1.0, y: 1.0 })
++    r.at(0u64)
++    r.at(400u64)
++    assert std.simd.f32x4.to_array(r.fb.quads[0].rect)[0u64] > 9.0
++    r.input(.Up { x: 1.0, y: 1.0 })
++    assert r.app.pressed == 1u64
++}
++
++test "a press that wanders off lets go" {
++    let r = rig()
++    r.input(.Move { x: 100.0, y: 50.0 })
++    r.input(.Down { x: 100.0, y: 50.0 })
++    r.at(0u64)
++    r.at(400u64)
++    r.input(.Move { x: 600.0, y: 500.0 })
++    r.at(0u64)
++    r.at(1500u64)
++    assert width(r.fb.quads[0]) == 200.0
++}
++
++test "reduced motion keeps the size" {
++    let r = rig()
++    r.w.prefer(.Reduced)
++    r.input(.Move { x: 100.0, y: 50.0 })
++    r.input(.Down { x: 100.0, y: 50.0 })
++    r.at(0u64)
++    r.at(400u64)
++    assert width(r.fb.quads[0]) == 200.0
++}
++
++test "a sheet grows in with its layer, text and all, and shrinks away as one" {
++    let r = rig()
++    r.input(.Move { x: 5.0, y: 5.0 })
++    ui.dispatch_with(mut r.w, mut r.app, .Toggle, draw, on)
++    r.at(0u64)
++    // The control behind it, then the sheet.
++    assert (width(r.fb.quads[1]) - 80.0).abs() < 0.05
++    // From its lower left corner, ten points higher than it comes to rest.
++    let at = std.simd.f32x4.to_array(r.fb.quads[1].rect)
++    assert (at[0u64] - 300.0).abs() < 0.05 && (at[1u64] + at[3u64] - 190.0).abs() < 0.05
++    let run = r.fb.runs[r.fb.runs.len() - 1]
++    assert (run.loose - 1.8).abs() < 0.001
++    r.at(1000u64)
++    assert width(r.fb.quads[1]) == 100.0
++    assert r.fb.runs[r.fb.runs.len() - 1].loose <= 1.0
++    ui.dispatch_with(mut r.w, mut r.app, .Toggle, draw, on)
++    r.at(0u64)
++    assert (width(r.fb.quads[1]) - 100.0).abs() < 0.1
++    r.at(30u64)
++    let w = width(r.fb.quads[1])
++    assert w > 80.0 && w < 99.0
++    // Its words go with it.
++    assert (r.fb.runs[r.fb.runs.len() - 1].loose - 1.0 - w / 100.0).abs() < 0.01
++    r.at(1000u64)
++    assert r.fb.quads.len() == 1u64
++}
++
++test "a run is scaled from where it lies, not from its own corner" {
++    let run = ui.engine.text_run(ui.Rect.new(100.0, 40.0, 50.0, 20.0), ui.Rect.zero(), 0u32, 1u32, 13.0, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8)
++    let s = run.scaled(0.5, 50.0, 0.0)
++    let by = std.simd.f32x2.to_array(s.shift)
++    // Its corner was at 100, 40 and is now at 100 * 0.5 + 50, 40 * 0.5.
++    assert by[0u64] == 0.0 && by[1u64] == -20.0 && s.loose == 1.5
++}
++
++test "a line is wiped open from its top after its delay, and shut again" {
++    let r = rig()
++    ui.dispatch_with(mut r.w, mut r.app, .Tell, draw, on)
++    r.at(0u64)
++    r.at(90u64)
++    // Still waiting.
++    assert r.w.slab.shown.alpha[r.w.slab.shown.id.len() - 2] == 0.0 && r.w.motion.busy(r.now)
++    r.at(70u64)
++    let clip = std.simd.f32x4.to_array(r.fb.quads[1].clip)
++    assert clip[1u64] + clip[3u64] > 2.0 && clip[1u64] + clip[3u64] < 38.0
++    assert (r.words_foot() - clip[1u64] - clip[3u64]).abs() < 0.01
++    r.at(1000u64)
++    assert std.simd.f32x4.to_array(r.fb.quads[1].clip)[3u64] == 0.0
++    ui.dispatch_with(mut r.w, mut r.app, .Tell, draw, on)
++    r.at(0u64)
++    r.at(60u64)
++    let shut = std.simd.f32x4.to_array(r.fb.quads[1].clip)
++    assert shut[1u64] + shut[3u64] > 2.0 && shut[1u64] + shut[3u64] < 38.0
++}
+diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
+index dd89d87..42e5ffd 100644
+--- a/pkg/ui/slab/motion.blood
++++ b/pkg/ui/slab/motion.blood
+@@ -17,7 +17,7 @@ pub enum MotionPref {
+ 
+ /// What a track moves. `X` and `Y` are a node's offset from its layout target, `Alpha` its
+ /// opacity, `Shared` how far a handed-over rect has come; `Scroll` is a scroll view's offset,
+-/// which `Ephemera` keeps. Width/Height feed placement. OffsetW/H are
++/// which `Ephemera` keeps; `Scale` is how large a node is drawn (`motion/scale.blood`). Width/Height feed placement. OffsetW/H are
+ /// presentation deltas for intrinsic lengths on an image change.
+ @derive(Eq, Show, Copy)
+ pub enum Prop {
+@@ -36,12 +36,13 @@ pub enum Prop {
+     FillAlpha
+     OffsetW
+     OffsetH
++    Scale
+ }
+ 
+ /// Where `p` rests with no track: on the layout target, opaque, any handoff done.
+ @budget(max_heap_allocs: 0)
+ pub fn Prop.rest(p: ui.Prop) -> f32 {
+-    if p == ui.Prop.Alpha || p == ui.Prop.Shared { 1.0 } else { 0.0 }
++    if p is .Alpha | .Shared | .Scale { 1.0 } else { 0.0 }
+ }
+ 
+ namespace ui.engine
+@@ -49,21 +50,22 @@ namespace ui.engine
+ /// How near its target a settled `p` is: 1/100 pt, or 1/1000 of full opacity or progress.
+ @budget(max_heap_allocs: 0)
+ fn eps_of(p: ui.Prop) -> f32 {
+-    if p is .Alpha | .Shared | .Red | .Green | .Blue | .FillAlpha { 0.001 } else { 0.01 }
++    if p is .Scale { 0.0001 }
++    else if p is .Alpha | .Shared | .Red | .Green | .Blue | .FillAlpha { 0.001 } else { 0.01 }
+ }
+ 
+ pub const NS_PER_S: f32 = 1000000000.0
+ priv const MAX_TABLE_CAP: u64 = 1u64 << 61
+ priv const MAX_TABLE_SIZE: u64 = 1u64 << 62
+-const TRACKS_PER_NODE: u64 = 15u64
++const TRACKS_PER_NODE: u64 = 16u64
+ /// Initial reserved track slot count, decoupled from node capacity.
+ pub const INITIAL_TRACK_CAP: u64 = 64u64
+ /// Props cleared by an explicit `Transition.Snap` (all but `Scroll`, which belongs to `Ephemera`).
+-const SNAP_PROPS: [ui.Prop; 14] = [
++const SNAP_PROPS: [ui.Prop; 15] = [
+     ui.Prop.X, ui.Prop.Y, ui.Prop.Alpha, ui.Prop.Shared,
+     ui.Prop.Width, ui.Prop.Height, ui.Prop.Radius, ui.Prop.Border,
+     ui.Prop.Red, ui.Prop.Green, ui.Prop.Blue, ui.Prop.FillAlpha,
+-    ui.Prop.OffsetW, ui.Prop.OffsetH
++    ui.Prop.OffsetW, ui.Prop.OffsetH, ui.Prop.Scale
+ ]
+ 
+ /// One sprung value: `seg` left at `start_ns` and sits exactly on its target from `end_ns`.
+@@ -205,6 +207,7 @@ pub struct Tracks {
+     sizing: bool = false
+     styling: bool = false
+     stretching: bool = false
++    scaling: bool = false
+     morph: Morph
+ }
+ 
+@@ -231,7 +234,7 @@ priv fn prop_channel(prop: ui.Prop) -> ui.motion.Channel {
+     match prop {
+         .Alpha | .Red | .Green | .Blue | .FillAlpha => .Fade
+         .Scroll => .Scroll
+-        .X | .Y | .Shared | .Width | .Height | .Radius | .Border | .OffsetW | .OffsetH => .Geometry
++        .X | .Y | .Shared | .Width | .Height | .Radius | .Border | .OffsetW | .OffsetH | .Scale => .Geometry
+     }
+ }
+ 
+@@ -271,7 +274,8 @@ priv fn prop_bits(p: ui.Prop) -> u64 {
+         .Blue => 11,
+         .FillAlpha => 12,
+         .OffsetW => 13,
+-        .OffsetH => 14
++        .OffsetH => 14,
++        .Scale => 15
+     }
+ }
+ 
+@@ -487,6 +491,7 @@ fn Tracks.note(mut t: Tracks, p: ui.Prop) {
+     if p is .Width | .Height { t.sizing = true }
+     if p is .Radius | .Border | .Red | .Green | .Blue | .FillAlpha { t.styling = true }
+     if p is .OffsetW | .OffsetH { t.stretching = true }
++    if p is .Scale { t.scaling = true }
+ }
+ 
+ /// Whether anything is still moving at `t_ns`.
+@@ -548,6 +553,12 @@ priv fn has_pinned_alpha(t: ui.engine.Tracks, id: ui.Id) -> bool {
+     ix < t.items.len() && t.items[ix].pin is .Pinned { .. }
+ }
+ 
++/// A press scale at its rest while the press lasts: the only automatic track that ends away from
++/// its node's own value, so it stays until it has been sent back.
++@inline(always)
++@budget(max_heap_allocs: 0)
++priv fn held_down(it: ui.engine.Moving) -> bool { it.prop is .Scale && it.s.seg.target != 1.0 }
++
+ /// Drops every automatic track settled by `t_ns` (retaining settled `Pinned` tracks at rest so
+ /// later rebuilds/paints preserve explicit `Effect.Animate` targets while their nodes stay live,
+ /// symmetrically retaining settled unpinned `FillAlpha` / `.AutoPremul` RGB lanes while a sibling
+@@ -561,6 +572,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
+     t.sizing = false
+     t.styling = false
+     t.stretching = false
++    t.scaling = false
+     if had_styling {
+         // Keep `t.keyed` synchronized with the live indices `0..kept` U `i..n` so sibling
+         // retention checks probe in O(1) without allocating or reading overwritten slots.
+@@ -571,6 +583,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
+                 (it.prop is .FillAlpha && !(it.pin is .Pinned { .. }) && has_busy_premul_rgb(t, it.id, t_ns))
+                 || (it.pin is .AutoPremul && has_busy_unpinned_alpha(t, it.id, t_ns))
+                 || (it.pin is .AutoHold { .. } && has_pinned_alpha(t, it.id))
++                || held_down(it)
+             )
+             if busy || it.pin is .Pinned { .. } || keep_linked {
+                 if !busy {
+@@ -599,7 +612,7 @@ pub fn Tracks.sweep(mut t: ui.engine.Tracks, t_ns: u64) {
+         for i in 0..n {
+             let it = t.items[i]
+             let busy = it.s.busy(t_ns)
+-            if busy || it.pin is .Pinned { .. } {
++            if busy || it.pin is .Pinned { .. } || held_down(it) {
+                 if !busy && it.pin is .Pinned { .. } {
+                     it.pin = .Pinned { settled: true }
+                 }
+@@ -794,11 +807,24 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
+                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: seed_x, v: seed_v }, opacity, t_ns, style.transition)
+                     }
+                 }
++                if returning && style.grows() {
++                    if returning_pose(prev, id, t, t_ns) is .Some(p) {
++                        let (k, dy, _) = p
++                        t.transition(id, .Scale, ui.motion.Pose { x: k, v: 0.0 }, 1.0, t_ns, style.transition)
++                        t.transition(id, .Y, ui.motion.Pose { x: dy, v: 0.0 }, 0.0, t_ns, style.transition)
++                    }
++                }
+                 t.style_change(id, prev.style[value], style, returning, t_ns)
+             }
+             .None => {
+                 let parent_new = p_node != ui.NO_NODE && prev_p is .None
+-                if !hand_from(decl, i, l, style.transition, prev, mut t, t_ns) && !parent_new {
++                let always = style.enter_always && prev.id.len() > 0u64
++                if !hand_from(decl, i, l, style.transition, prev, mut t, t_ns) && (!parent_new || always) {
++                    // A track holds where it starts until its time comes.
++                    let t_ns = if style.enter_delay > 0.0 { ui.sat_add_u64(t_ns, (std.num.min<f32>(style.enter_delay, 60.0) * NS_PER_S).to_u64()) } else { t_ns }
++                    if usable_scale(style.enter_scale) != 1.0 {
++                        t.transition(id, .Scale, ui.motion.Pose { x: style.enter_scale, v: 0.0 }, 1.0, t_ns, style.transition)
++                    }
+                     if style.fade_enter && !t.is_pinned(id, ui.Prop.Alpha) {
+                         t.transition(id, ui.Prop.Alpha, ui.motion.Pose { x: 0.0, v: 0.0 }, opacity, t_ns, style.transition)
+                     }
+@@ -1029,6 +1055,7 @@ priv fn prune_dead_tracks(decl: ui.engine.Decl, shown: ui.engine.Shown, live_now
+     t.sizing = false
+     t.styling = false
+     t.stretching = false
++    t.scaling = false
+     for i in 0..t.items.len() {
+         let it = t.items[i]
+         let live = t.now.find(decl.id, it.id) is .Some(_)
+@@ -1105,7 +1132,9 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+             // Skip empty text leaves (without active preedit) and empty/prewarm icon leaves.
+             if (k is .Text && src_text == ui.NO_NODE && !use_preedit) || (k is .Icon && src_icon == ui.NO_NODE) { continue }
+             if !has_tag(decl.shares, tag_of(prev.tags, j)) {
+-                let exit_transition = prev.style[j].transition
++                // What leaves as one fades as one.
++                let whole = if leaving_with(prev, t, decl.id, j) is .Some(l) { l.exit } else { ui.Transition.Inherit }
++                let exit_transition = if !(whole is .Inherit) { whole } else if !(prev.style[j].exit is .Inherit) { prev.style[j].exit } else { prev.style[j].transition }
+                 if exit_transition is .Snap { continue }
+                 let cur = t.at(id, ui.Prop.Alpha, t_ns)
+                 let (cur_a, cur_v) = prev.style[j].opacity_window.apply_pose(cur.x, cur.v)
+@@ -1123,6 +1152,7 @@ pub fn keep_ghosts(decl: ui.engine.Decl, prev: ui.engine.Shown, mut t: ui.engine
+             }
+         }
+     }
++    carry_leaves(decl, prev, t, t_ns, mut shown)
+     prune_dead_tracks(decl, shown, live_now, mut t)
+ }
+ 
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index dc7d10a..4c35c8f 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -406,6 +406,29 @@ pub struct Style {
+     fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     snap_children: bool = false
++    /// How large the node and all that is in it is drawn while the pointer holds it down and is
++    /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
++    /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
++    /// Reduced motion turns it off.
++    press_scale: f32 = 1.0
++    /// How large the node is drawn as it comes in, growing to its size while it fades in
++    /// (`fade_enter`) and travels (`enter_dy`), all on `transition`. With `fade_exit` it leaves the
++    /// same way, its whole subtree as one, on `exit`.
++    enter_scale: f32 = 1.0
++    /// The point both scales keep in place, as shares of the width and the height: the middle, or the
++    /// corner of a menu that hangs from its button.
++    scale_x: f32 = 0.5
++    scale_y: f32 = 0.5
++    /// With `fade_enter`, it is wiped open from its top as it fades in, and with `fade_exit` shut again.
++    enter_wipe: bool = false
++    /// Seconds the entrance waits, for one after the other in a list.
++    enter_delay: f32 = 0.0
++    /// The entrance plays even when the parent comes in the same frame, as a popover's sheet does
++    /// with the layer it lies in. Otherwise only the topmost new node plays one.
++    enter_always: bool = false
++    /// The curve a `fade_exit` runs on where it is not `transition`'s, for its whole subtree when it
++    /// has an `enter_scale` or `enter_wipe`.
++    exit: ui.Transition = ui.Transition.Inherit
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     focus_for: ui.Id = ui.NO_KEY
+     enter_dy: f32 = 0.0
+@@ -763,6 +786,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     let slot = d.styles.len().to_u32()
+     d.styles.push(s)
+     if s.overlay { d.has_overlay = true }
++    if s.scales() { d.has_scale = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+     d.palette.tail_bucket = b
+@@ -898,6 +922,8 @@ pub struct Decl {
+     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
+     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
+     has_overlay: bool = false
++    /// The same latch for `press_scale` and `enter_scale`.
++    has_scale: bool = false
+     /// Nodes whose fixed axes participate in placement springs, in declaration order.
+     sprung: Vec<u32>
+     /// Owner generation paired with this declaration; zero for unowned decoration.
+@@ -1071,6 +1097,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.keys.clear()
+     d.has_routes = false
+     d.has_overlay = false
++    d.has_scale = false
+     d.sprung.clear()
+     d.owner_gen.clear()
+     d.styles.push(ui.Style.plain())
+@@ -1197,6 +1224,10 @@ pub struct Shown {
+     /// Each row's sampled `Style`, the ghost's copy of the surface it fades.
+     style: Vec<ui.Style>
+     tags: Vec<ui.engine.Share>
++    /// What is drawn larger or smaller than laid out (`motion/scale.blood`), outer before inner.
++    scales: Vec<ui.engine.ScaledRows> = []
++    /// What will shrink away when it goes, and what is doing so.
++    leaves: Vec<ui.engine.Leaving> = []
+     /// Deduplicated projection-time window-space active clip rectangles indexed by both
+     /// `StrokeInst.meta[0]` and `TriInst.meta[0]`. Post-projection mutations to `shown.presented`
+     /// or `shown.clip` do not automatically shift interned `shown.clips` slots, revive primitives
+@@ -1274,6 +1305,8 @@ pub fn Shown.new(cap: u64) -> ui.engine.Shown {
+         state: Vec.with_capacity<u8>(rows_cap)
+         style: Vec.with_capacity<ui.Style>(rows_cap)
+         tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
++        scales: Vec.with_capacity<ui.engine.ScaledRows>(sub_cap(cap, 16u64, cap))
++        leaves: Vec.with_capacity<ui.engine.Leaving>(sub_cap(cap, 16u64, cap))
+         clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
+         clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
+         live: Vec.new<ui.engine.StrokeInst>()
+@@ -1301,6 +1334,8 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+     s.state.clear()
+     s.style.clear()
+     s.tags.clear()
++    s.scales.clear()
++    s.leaves.clear()
+     s.clips.clear()
+     s.clip_slot_radii.clear()
+     s.live.clear()
+diff --git a/pkg/ui/slab_motion_tests.blood b/pkg/ui/slab_motion_tests.blood
+index 2599783..b44f274 100644
+--- a/pkg/ui/slab_motion_tests.blood
++++ b/pkg/ui/slab_motion_tests.blood
+@@ -801,13 +801,14 @@ priv fn prop_slot_index(p: ui.Prop) -> u64 {
+         .FillAlpha => 12u64,
+         .OffsetW => 13u64,
+         .OffsetH => 14u64,
++        .Scale => 15u64,
+     }
+ }
+ 
+ test "TRACKS_PER_NODE matches the exhaustive ui.Prop count and holds all tracks without reallocating" {
+-    let props: [ui.Prop; 15] = [
++    let props: [ui.Prop; 16] = [
+         .X, .Y, .Alpha, .Shared, .Scroll, .Width, .Height, .Radius, .Border,
+-        .Red, .Green, .Blue, .FillAlpha, .OffsetW, .OffsetH,
++        .Red, .Green, .Blue, .FillAlpha, .OffsetW, .OffsetH, .Scale,
+     ]
+     let seen: u64 = 0u64
+     for p in props {
+diff --git a/pkg/ui/window/live_box.blood b/pkg/ui/window/live_box.blood
+index 91c8de3..4540792 100644
+--- a/pkg/ui/window/live_box.blood
++++ b/pkg/ui/window/live_box.blood
+@@ -68,6 +68,8 @@ fn live_bindings_ok(d: ui.engine.Decl, s: ui.engine.Shown) -> bool {
+         if i < next || i >= d.len() || i >= s.id.len() || item.node >= s.exiting_from { return false }
+         if d.id[i] != s.id[i] || d.kind[i] != s.kind[i] || !ui.engine.live_group(s.kind[i]) { return false }
+         let st = s.style[i]
++        // A live surface is written again at its resting rect.
++        if scale_of(s, i) is .Some(_) { return false }
+         if st.vibrancy || st.gradient is .Some(_) || st.glass != .Flat || st.glass_rim is .Some(_) || st.frost != 0.0 {
+             return false
+         }
+diff --git a/pkg/ui/window/reserve.blood b/pkg/ui/window/reserve.blood
+index bd52183..be451b4 100644
+--- a/pkg/ui/window/reserve.blood
++++ b/pkg/ui/window/reserve.blood
+@@ -457,7 +457,7 @@ pub fn ensure_track_capacity(
+             let any_style_motion = false
+             for si in 0u64..d.styles.len() {
+                 let st = d.styles[si]
+-                if !(st.transition is .Snap) && (st.animate || st.transition is .Curve(_) || st.fade_enter || st.enter_dy != 0.0) {
++                if !(st.transition is .Snap) && (st.animate || st.transition is .Curve(_) || st.fade_enter || st.enter_dy != 0.0 || st.scales()) {
+                     any_style_motion = true
+                     break
+                 }
+@@ -467,11 +467,12 @@ pub fn ensure_track_capacity(
+                     let st = d.styles[d.style[i].to_u64()]
+                     if !(st.transition is .Snap) {
+                         if st.animate || st.transition is .Curve(_) {
+-                            // X, Y, Alpha, Radius, Border, Red, Green, Blue, FillAlpha.
+-                            add = ui.sat_add_u64(add, 9u64)
++                            // X, Y, Alpha, Radius, Border, Red, Green, Blue, FillAlpha, Scale.
++                            add = ui.sat_add_u64(add, 10u64)
+                         } else {
+                             if st.fade_enter { add = ui.sat_add_u64(add, 1u64) }
+                             if st.enter_dy != 0.0 { add = ui.sat_add_u64(add, 1u64) }
++                            if st.scales() { add = ui.sat_add_u64(add, 1u64) }
+                         }
+                     }
+                 }

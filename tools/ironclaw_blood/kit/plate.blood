@@ -28,14 +28,15 @@ pub fn Palette.rule_strong(p: Palette, on: ui.Color) -> ui.Color { p.border_stro
 pub fn neutral(p: Palette, on: ui.Color, lit: f32, radius: f32) -> ui.Style {
     if p.light {
         return ui.Style {
-            bg: .Some(p.card), hover_bg: .Some(tint(p.card, p.surface, 0.35)), pressed_bg: .Some(tint(p.card, BLACK, 0.05))
+            bg: .Some(p.card), hover_wash: .Some(tint(p.card, p.surface, 0.35).with_alpha(0.6)), pressed_wash: .Some(BLACK.with_alpha(0.05))
             border_w: 1.0, border: .Some(tint(on, BLACK, 0.07)), radius, corners: .Squircle
             shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.05 * lit
         }
     }
-    let rest = tint(on, WHITE, 0.045 + 0.0325 * lit)
     ui.Style {
-        bg: .Some(rest), hover_bg: .Some(tint(rest, WHITE, 0.03)), pressed_bg: .Some(tint(rest, WHITE, 0.08))
+        // Lit from above; the washes keep it so under the pointer.
+        bg: .Some(tint(on, WHITE, 0.045 + 0.0325 * lit)), gradient: .Some(ui.Gradient { from: tint(on, WHITE, 0.055 + 0.035 * lit), to: tint(on, WHITE, 0.035 + 0.03 * lit), vertical: true })
+        hover_wash: .Some(WHITE.with_alpha(0.03)), pressed_wash: .Some(WHITE.with_alpha(0.05))
         border_w: 1.0, border: .Some(tint(on, WHITE, 0.07 + 0.05 * lit)), radius, corners: .Squircle
         shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 * lit
     }
@@ -45,7 +46,7 @@ pub fn neutral(p: Palette, on: ui.Color, lit: f32, radius: f32) -> ui.Style {
 pub fn primary(p: Palette, radius: f32) -> ui.Style {
     let over = if p.light { WHITE } else { BLACK }
     ui.Style {
-        bg: .Some(p.text), hover_bg: .Some(tint(p.text, over, 0.12)), pressed_bg: .Some(tint(p.text, over, 0.18))
+        bg: .Some(p.text), hover_wash: .Some(over.with_alpha(0.12)), pressed_wash: .Some((if p.light { BLACK } else { WHITE }).with_alpha(0.05))
         radius, corners: .Squircle
     }
 }
@@ -53,21 +54,15 @@ pub fn primary(p: Palette, radius: f32) -> ui.Style {
 /// Popovers, menus and dialogs.
 pub fn floating(p: Palette, radius: f32) -> ui.Style {
     ui.Style {
-        bg: .Some(p.sheet(p.overlay)), frost: if p.frost > 0.0 { 1.0 } else { 0.0 }, border_w: 1.0
+        bg: .Some(p.sheet(p.overlay)), frost: if p.frost > 0.0 { 1.0 } else { 0.0 }, backdrop: ui.Backdrop { blur: p.frost_blur }, border_w: 1.0
         border: .Some(if p.light { tint(p.overlay, BLACK, 0.08) } else { tint(p.overlay, WHITE, 0.09) })
         radius, corners: .Squircle, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: if p.light { 0.12 } else { 0.45 }
     }
 }
 
-/// A card laid on `on`: approval prompts, run notices, settings groups. Lit
-/// from above; a plate that reacts to the pointer stays flat, because a
-/// gradient hides its hover fill.
+/// A card laid on `on`: approval prompts, run notices, settings groups. It does not answer the pointer.
 pub fn card_plate(p: Palette, on: ui.Color, radius: f32) -> ui.Style {
-    let s = neutral(p, on, 0.5, radius)
-    let lit: Option<ui.Gradient> = if p.light { .None } else {
-        .Some(ui.Gradient { from: tint(on, WHITE, 0.0725), to: tint(on, WHITE, 0.05), vertical: true })
-    }
-    ui.Style { hover_bg: .None, pressed_bg: .None, gradient: lit, ..s }
+    ui.Style { hover_wash: .None, pressed_wash: .None, ..neutral(p, on, 0.5, radius) }
 }
 
 /// What lies under the content of a plate made by `neutral`.

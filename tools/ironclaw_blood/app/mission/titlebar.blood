@@ -107,7 +107,7 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let mac = std.os.target() is .MacOs
     v.row("mc-titlebar", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
-        v.stack("mc-keys-toggle", ui.Box.fixed(28.0, 28.0)) { mut v =>
+        v.stack("mc-keys-toggle", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
             press(mut v, "Keys", 7.0, zlo.mission.optics.wash(p).on(p.bg), .Mission(.Keys))
             zlo.kit.tip(mut v, "Every key  ?")
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", "?", zlo.mission.optics.word(p).tint(if s.mission.keys { p.text } else { p.muted }).lit(p.text)) }
@@ -116,7 +116,7 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         if !s.mission.store.map.profiles.is_empty() {
             let open = zlo.mission.pane.history(s)
             let label = "${if open { "Hide" } else { "Show" }} history  ${if mac { "⌘J" } else { "Ctrl+J" }}"
-            v.stack("mc-work-toggle", ui.Box.fixed(28.0, 28.0)) { mut v =>
+            v.stack("mc-work-toggle", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
                 press(mut v, label, 7.0, p.wash(p.bg, 0.09, 0.07), .Mission(.History))
                 zlo.kit.tip(mut v, label)
                 v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => history_glyph(mut v, open, if open { p.text } else { p.muted }, p.text) }

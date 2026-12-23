@@ -6,7 +6,23 @@ namespace zlo.kit
 @derive(Copy, Eq, Show) pub enum Side4 { Below, Above, Right, Left }
 
 /// Where a sheet of `w` by `h` lies in the window.
-@derive(Copy) pub struct Spot { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+@derive(Copy) pub struct Spot {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    /// Points it travels as it pops up: from above under what opened it, from below over it, and
+    /// not at all beside it.
+    pub from: f32 = 0.0
+    /// Where it grows from: the point nearest what opened it, as shares of its width and height.
+    pub ox: f32 = 0.5
+    pub oy: f32 = 0.5
+}
+
+/// `plate` as the sheet at `spot`, growing out of what opened it.
+fn Look.sprung(l: Look, plate: ui.Style, spot: Spot) -> ui.Style {
+    l.pop(ui.Style { overlay: true, blocks_input: true, clip_children: true, scale_x: spot.ox, scale_y: spot.oy, ..plate }, spot.from)
+}
 
 priv const MARGIN: f32 = 8.0
 
@@ -16,7 +32,6 @@ priv const MARGIN: f32 = 8.0
 pub fn beside(anchor: ui.Rect, side: Side4, at_end: bool, gap: f32, w: f32, h: f32, window: ui.Size) -> Spot {
     let (below, above) = (window.h - anchor.bottom() - gap - MARGIN, anchor.y - gap - MARGIN)
     let (right, left) = (window.w - anchor.right() - gap - MARGIN, anchor.x - gap - MARGIN)
-    let across = side is .Right | .Left
     let go: Side4 = match side {
         .Below => if h > below && above > below { .Above } else { .Below }
         .Above => if h > above && below > above { .Below } else { .Above }
@@ -31,12 +46,16 @@ pub fn beside(anchor: ui.Rect, side: Side4, at_end: bool, gap: f32, w: f32, h: f
         .Right => (anchor.right() + gap, if at_end { anchor.bottom() - hh } else { anchor.y })
         .Left => (anchor.x - gap - w, if at_end { anchor.bottom() - hh } else { anchor.y })
     }
-    let _ = across
+    let sx = std.num.clamp<f32>(x, MARGIN, std.num.max<f32>(window.w - w - MARGIN, MARGIN))
+    let sy = std.num.clamp<f32>(y, MARGIN, std.num.max<f32>(window.h - hh - MARGIN, MARGIN))
     Spot {
-        x: std.num.clamp<f32>(x, MARGIN, std.num.max<f32>(window.w - w - MARGIN, MARGIN))
-        y: std.num.clamp<f32>(y, MARGIN, std.num.max<f32>(window.h - hh - MARGIN, MARGIN)), w, h: hh
+        x: sx, y: sy, w, h: hh, from: match go { .Below => -6.0, .Above => 6.0, _ => 0.0 }
+        ox: match go { .Right => 0.0, .Left => 1.0, _ => share(anchor.x + anchor.w * 0.5, sx, w) }
+        oy: match go { .Below => 0.0, .Above => 1.0, _ => share(anchor.y + anchor.h * 0.5, sy, hh) }
     }
 }
+
+priv fn share(at: f32, from: f32, size: f32) -> f32 { std.num.clamp<f32>((at - from) / std.num.max<f32>(size, 1.0), 0.0, 1.0) }
 
 /// A point as an anchor: a menu at the pointer.
 pub fn at_point(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 0.0, 0.0) }
@@ -48,7 +67,7 @@ pub fn list_fill(p: Palette) -> ui.Color { tint(p.surface, p.text, 0.009) }
 /// `edge` strong (0 for none).
 pub fn sheet_plate(p: Palette, radius: f32, edge: f32) -> ui.Style {
     let on = list_fill(p)
-    ui.Style { bg: .Some(on), border_w: if edge > 0.0 { 1.0 } else { 0.0 }, border: .Some(tint(on, p.text, edge)), ..floating(p, radius) }
+    ui.Style { bg: .Some(p.sheet(on)), border_w: if edge > 0.0 { 1.0 } else { 0.0 }, border: .Some(tint(on, p.text, edge)), ..floating(p, radius) }
 }
 
 /// The plate of what a settings page floats over itself: a picker's popover, the bar that asks.
@@ -79,7 +98,7 @@ priv fn hugged<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, p
         v.on_click(move close)
         v.decorative()
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, transition: l.popping(), clip_children: true, ..plate })
+            let st = v.style(l.sprung(plate, spot))
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Hug, max_h: spot.h }) { mut v => body(mut v) }
         }
     }
@@ -95,7 +114,7 @@ pub fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, pla
         v.on_click(move close)
         v.decorative()
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 6.0 }, transition: l.popping(), clip_children: true, ..plate })
+            let st = v.style(l.sprung(plate, spot))
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h } }) { mut v => body(mut v) }
         }
     }
@@ -205,7 +224,7 @@ pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move c
 /// `dialog` with its own plate, and its own room around and between what is in it.
 @inline
 pub fn modal<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, gap: f32, pad: ui.Insets, plate: ui.Style, move close: M, body: |mut ui.View<M>| -> ()) {
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.5 } else { 0.45 })), fade_enter: !l.reduced })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(BLACK.with_alpha(if l.p.light { 0.5 } else { 0.45 })), fade_enter: true, fade_exit: true })
     v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
@@ -214,7 +233,7 @@ pub fn modal<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, gap: f3
         v.decorative()
         v.col("mid", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                let st = v.style(ui.Style { overlay: true, blocks_input: true, ..plate })
+                let st = v.style(l.pop(ui.Style { overlay: true, blocks_input: true, ..plate }, 8.0))
                 v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap, pad }) { mut v => body(mut v) }
             }
         }
@@ -236,7 +255,7 @@ pub fn tooltip<M>(mut v: ui.View<M>, l: Look, id: ui.Id, at: ui.Rect) {
     let spot = beside(mid, .Below, false, 6.0, w, h, window)
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("tooltip", ui.Box { style: layer, w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: !l.reduced, ..floating(l.p, 7.0) })
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, ..floating(l.p, 7.0) })
         v.col("sheet", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
             if one { line_fill(mut v, l, "t", words, t) } else { para(mut v, l, "t", words, t) }
         }

@@ -143,7 +143,7 @@ priv fn picture(mut v: ui.View<zlo.Msg>, id: ui.ImageId, w: u64, h: u64) {
 fn bare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str, move msg: zlo.Msg, tip: str = "") {
     let p = s.l.p
     let wash = p.wash(p.card, 0.10, 0.08)
-    v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
+    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: 1.0 - 2.0 * (1.0 - s.l.press()) }), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(p.wash(p.card, 0.14, 0.11)), radius: 7.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
         v.button_box("hit", label, .Fill, .Fill, st, move msg)
         zlo.kit.tip(mut v, if tip.is_empty() { label } else { tip })
@@ -156,7 +156,7 @@ fn bare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, glyph: str,
 @inline
 fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, tip: str, open: bool, on: ui.Color, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 } }) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Hug, h: .Fixed { pt: 28.0 } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(if open { p.active.on(on) } else { ui.Color.clear() }), hover_bg: .Some(if open { p.active.on(on) } else { p.hover.on(on) }), pressed_bg: .Some(p.active.on(on)), radius: zlo.kit.CONTROL_RADIUS, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
         v.button_box("hit", label, .Fill, .Fill, st, move msg)
         if open { v.describe(ui.EXPANDED, "") } else { zlo.kit.tip(mut v, tip) }
@@ -171,7 +171,7 @@ priv fn solid(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, tip: 
     let idle = p.wash(p.card, 0.10, 0.08)
     let fill = if ready { p.text } else { idle }
     let ink = if ready { p.bg } else { p.faint }
-    v.stack(key, ui.Box.fixed(28.0, 28.0)) { mut v =>
+    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: 1.0 - 2.0 * (1.0 - s.l.press()) }), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(fill), hover_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.15) } else { fill }), pressed_bg: .Some(if ready { zlo.kit.tint(fill, p.bg, 0.22) } else { p.wash(p.card, 0.14, 0.11) })
             radius: 7.0, animate: !s.l.reduced, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero()

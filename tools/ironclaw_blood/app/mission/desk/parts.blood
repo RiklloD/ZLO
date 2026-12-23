@@ -71,7 +71,7 @@ pub struct Press {
 pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
     let wash = zlo.mission.optics.wash(p).on(ground(s))
-    v.stack(key, ui.Box { h: .Hug, style: v.style(ui.Style { fade_enter: !s.l.reduced, animate: !s.l.reduced }) }) { mut v =>
+    v.stack(key, ui.Box { h: .Hug, style: v.style(ui.Style { fade_enter: !s.l.reduced, animate: !s.l.reduced, press_scale: s.l.press_card() }) }) { mut v =>
         // The row owns the hover of all it holds (`on_hover`); the button in it is the one Tab stops at.
         v.on_click(x.send.clone())
         v.button_box("hit", x.spoken, .Fill, .Fill, v.style(ui.Style {

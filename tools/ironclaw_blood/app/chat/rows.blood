@@ -115,7 +115,7 @@ priv fn placed_card(s: zlo.State, mut v: ui.View<zlo.Msg>, sp: zlo.kit.Span, at:
     let p = s.l.p
     let rim = p.border_strong.on(on)
     let tile = std.num.max<f32>(at.h - 4.0, 12.0)
-    v.stack("card", ui.Box.fixed(at.w, at.h)) { mut v =>
+    v.stack("card", ui.Box { style: zlo.kit.sinks(mut v, s.l, true), ..ui.Box.fixed(at.w, at.h) }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(p.hover.on(on)), hover_bg: .Some(p.active.on(on)), pressed_bg: .Some(p.active.on(on))
             border_w: 1.0, border: .Some(rim), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
@@ -169,7 +169,7 @@ priv fn file(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, key: str, chip: zlo
     let fill = p.hover.on(on)
     let rim = p.border_strong.on(on)
     let detail = file_detail(chip)
-    v.stack(key, ui.Box { w: .Fixed { pt: file_width(s, mut v, chip, w) }, h: .Fixed { pt: std.f32.round(l.rem(33.0)) + 12.0 } }) { mut v =>
+    v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l, true), w: .Fixed { pt: file_width(s, mut v, chip, w) }, h: .Fixed { pt: std.f32.round(l.rem(33.0)) + 12.0 } }) { mut v =>
         let st = v.style(ui.Style {
             bg: .Some(fill), hover_bg: .Some(if opens(chip) { p.active.on(on) } else { fill }), pressed_bg: .Some(p.active.on(on)), border_w: 1.0, border: .Some(rim)
             radius: 8.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")

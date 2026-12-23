@@ -83,6 +83,10 @@ pub struct Toast {
     pub also: Option<(str, zlo.Msg)> = .None
 }
 
+/// Its name in the window: one of its own, so the menu that takes another's place comes in as the
+/// other leaves, and does not slide over from it.
+fn Pop.key(p: Pop) -> str { "pop-${p.from.bits}" }
+
 pub struct Over {
     pub pop: Option<Pop> = .None
     pub confirm: Option<Confirm> = .None
@@ -268,17 +272,18 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let full = if menu { zlo.kit.menu_height(lines) } else { p.h }
     let want = if p.max_h > 0.0 { std.num.min<f32>(full, p.max_h) } else { full }
     let spot = zlo.kit.beside(p.at, p.side, p.at_end, p.gap, p.w, want, v.vp())
+    let key = p.key()
     if p.list {
-        zlo.kit.listbox(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
+        zlo.kit.listbox(mut v, s.l, key, spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
         return
     }
-    if p.raised { zlo.kit.raised_popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => body(s, mut v, p.what) }; return }
+    if p.raised { zlo.kit.raised_popover(mut v, s.l, key, spot, .Pop(.Close)) { mut v => body(s, mut v, p.what) }; return }
     if p.own {
         let plate = ui.Style { radius: zlo.kit.PANEL_RADIUS, bg: .Some(s.l.p.sheet(s.l.p.card)), ..zlo.kit.floating(s.l.p, zlo.kit.PANEL_RADIUS) }
-        zlo.kit.sheet(mut v, s.l, "pop", spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
+        zlo.kit.sheet(mut v, s.l, key, spot, plate, .Pop(.Close)) { mut v => body(s, mut v, p.what) }
         return
     }
-    zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
+    zlo.kit.popover(mut v, s.l, key, spot, .Pop(.Close)) { mut v =>
         if menu { chosen(s, mut v, lines, p.lit, .None, 5.0, spot.h - 2.0) } else { body(s, mut v, p.what) }
     }
 }
@@ -300,7 +305,7 @@ pub fn follow(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
     let lines = items(s, p.what)
     if scene.slab.v.decl.id.is_empty() { return false }
     // The window's own box is the first node; the menu hangs in it.
-    let id = scene.slab.v.decl.id[0].child("pop").child("frame").child("sheet").child("lines")
+    let id = scene.slab.v.decl.id[0].child(p.key()).child("frame").child("sheet").child("lines")
     let .Some(view) = scene.rect_of(id) else { return false }
     let pad: f32 = if p.list { 4.0 } else { 5.0 }
     let (top, bottom) = zlo.kit.menu_line(lines, lit, pad)
@@ -352,7 +357,7 @@ priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 12.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
         zlo.computers.notice.cards(s, mut v)
         for t in s.over.toasts {
-            let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.sheet_plate(p, 10.0, 0.04) })
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, ..l.pop(zlo.kit.sheet_plate(p, 10.0, 0.04), 8.0) })
             let mark = if !t.icon.is_empty() { t.icon.clone() } else { match t.tone { .Good => zlo.kit.glyphs.CIRCLE_CHECK.clone(), .Bad => zlo.kit.glyphs.CIRCLE_ALERT.clone(), .Plain => "" } }
             v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets.all(12.0) }) { mut v =>
                 if !mark.is_empty() { v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", mark, 16.0, if t.tone is .Bad { p.danger } else { p.text }) } }

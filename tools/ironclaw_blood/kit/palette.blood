@@ -25,8 +25,10 @@ pub struct Palette {
     pub card: ui.Color
     pub overlay: ui.Color
     /// How much of a floating surface's fill lies over a blur of what is under it (Appearance,
-    /// Frosted menus); 0 for a solid one. Only macOS blurs.
+    /// Frosted menus); 0 for a solid one.
     pub frost: f32 = 0.0
+    /// How far what is under one blurs, in points.
+    pub frost_blur: f32 = 22.0
     pub hover: Wash
     pub active: Wash
     pub border: Wash

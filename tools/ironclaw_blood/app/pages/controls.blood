@@ -54,7 +54,7 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     let words = if b.look is .Quiet { t } else { t.medium() }
     let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
     let id = v.scope_id().child(key).child("hit")
-    let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 } })
+    let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 }, press_scale: if b.disabled || b.loading { 1.0 } else { l.press() } })
     v.stack(key, ui.Box { style: faded, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
         if b.disabled || b.loading {
             let _ = move msg
@@ -84,7 +84,7 @@ pub fn icon_button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: st
     let p = l.p
     let on = under ?? p.bg
     let id = v.scope_id().child(key).child("hit")
-    v.stack(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } }) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 }, press_scale: if busy || disabled { 1.0 } else { l.press() } }) }) { mut v =>
         if busy || disabled {
             let _ = move msg
             v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
