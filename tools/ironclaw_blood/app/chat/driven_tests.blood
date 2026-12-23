@@ -276,6 +276,20 @@ test "the way to the end shows once the end is far, but not over the room kept u
     }
 }
 
+test "staged pictures go on under each other where the card ends" {
+    provide { std.sys.Random.Fixed } {
+        let s = state([said("a1", "Done.")])
+        for i in 0..30 { s.compose.boxes[0].files.push(zlo.client.attachments.StagedFile { key: "p$i", filename: "p$i.png", mime_type: "image/png", size: 3, body: .Bytes { data: std.bytes.of_str("png") } }) }
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        let (card, thumbs) = strip(w, 30)
+        assert thumbs.len() == 30
+        for t in thumbs { assert t.right() <= card.right() + 0.5 && t.bottom() <= card.bottom() + 0.5 }
+        assert thumbs[29].y > thumbs[0].y && thumbs[1].y == thumbs[0].y
+    }
+}
+
 /// The composer's card, and the `n` pictures on it.
 priv fn strip(w: ui.Scene<zlo.Msg>, n: u64) -> (ui.Rect, Vec<ui.Rect>) {
     let card = node(["stage", "composer", "card"])

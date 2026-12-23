@@ -437,4 +437,36 @@ test "a send that gets no answer is one line with the computer's name, and goes 
     }
 }
 
+test "a file added by its path is not sent to another computer" {
+    let s = state(false)
+    let here = zlo.client.attachments.StagedFile { body: .Path { path: "/home/me/shot.png" }, ..file("shot.png") }
+    zlo.compose.inline.place(mut s.compose.boxes[0].edit, mut s.compose.boxes[0].files, [here])
+    zlo.compose.changed(mut s, ID)
+    s.computers.focus.key = "studio"
+    s.computers.focus.label = "Studio"
+    zlo.compose.send.send(mut s, ID, false)
+    assert error(s).starts_with("Attach shot.png again: it was added for ") && error(s).ends_with("'s backend.")
+    // Nothing went, and nothing is lost.
+    assert s.compose.flying.is_empty() && pending(s).is_empty() && s.compose.boxes[0].files.len() == 1 && text(s).contains("also check clippy")
+    // This computer's own engine reads the path.
+    s.computers.focus.key = zlo.peers.THIS
+    zlo.compose.send.send(mut s, ID, false)
+    assert s.compose.flying.len() == 1 && error(s).is_empty()
+}
+
+test "the approval pill stops turning once its save is over, whatever was read meanwhile" {
+    let s = state(false)
+    s.compose.boxes[0].access.profile = .Some(profile())
+    let lines = zlo.compose.access.lines(s.compose.boxes[0].access)
+    let ask = lines.find_index({ x => x.1 == .Mode(.Some(.AskFirst)) }) ?? 0
+    for answered in [true, false] {
+        zlo.compose.access.picked(mut s, ID, ask)
+        assert s.compose.boxes[0].access.busy
+        // Another chat, or the settings page, saved one too: the pill reads again.
+        zlo.compose.access.changed(mut s)
+        zlo.compose.access.on(mut s, .Saved { thread: ID, answer: if answered { .Ok(profile()) } else { .Err(refused("no")) } })
+        assert !s.compose.boxes[0].access.busy
+    }
+}
+
 priv fn profile() -> zlo.client.profile.ProfileInfo { zlo.computers.tests.read("{\"profile_id\":\"work\",\"display_name\":\"Work\",\"is_default\":false,\"effective_folder\":\"/w\",\"thread_count\":0,\"created_at\":0,\"updated_at\":0}") }

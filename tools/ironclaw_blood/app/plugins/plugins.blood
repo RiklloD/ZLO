@@ -331,6 +331,7 @@ fn refresh(mut s: zlo.State) {
 pub fn changed(mut s: zlo.State) {
     refresh(mut s)
     zlo.plugins.slots.refresh(mut s)
+    zlo.compose.offload.refresh(mut s)
 }
 
 /// The pairing of `id` is the one that is open.
