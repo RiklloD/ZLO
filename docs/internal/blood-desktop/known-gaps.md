@@ -26,7 +26,9 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **No AVIF:** Blood's packages decode no AV1, so an AVIF picture opens in its own app and has no preview.
 - **Of an SVG** Blood draws no dashed strokes, clip paths, masks, radial gradients or `<style>` sheets. Words inside one are
   drawn by neither app.
-- **An enlarged picture** is cut off at the edge of its room, where the Rune app's fades out over the last 12 pt.
+- **An enlarged picture** is cut off at the edge of its room, where the Rune app's fades out over the last 12 pt. The
+  pointer over it stays an arrow: an open and a closed hand need a cursor the host does not offer (G10).
+- **Selected text has no "Copy" on a right press** on macOS; the keys copy it.
 
 ## Setup, the engine and what answers hold
 
