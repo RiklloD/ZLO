@@ -28,6 +28,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     let shown = shot is .None
     // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
     if shown { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
+    if shown && !s.fixture { let _ = zlo.host.Window.notes() }
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -238,6 +239,10 @@ fn look_around(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.
     s.window.full_screen = f.full_screen
     zlo.stand.seen(mut s, zlo.host.frame(host))
     if s.follow_system(f) || was_full != f.full_screen { r.invalidate(0) }
+    while zlo.host.pressed() is .Some(p) {
+        zlo.on(mut s, .Notices(.Alerts(.System(.Pressed { tag: p.0, action: p.1 }))))
+        r.invalidate(0)
+    }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
@@ -395,6 +400,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .OpenUrl { url } => s.run("", .Link(.Show { what: [url] }))
         .Reveal { path } => s.run("", .Link(.Show { what: [path] }))
         .Raise { token } => { let _ = zlo.host.Window.raise(host, std.bytes.of_str(token)) }
+        .Notify { tag, title, body, buttons } => { let _ = zlo.host.Window.note(std.bytes.of_str(tag), std.bytes.of_str(title), std.bytes.of_str(body), std.bytes.of_str(buttons)) }
         .Minimise => { let _ = zlo.host.Window.act(host, zlo.host.MINIMISE) }
         .ToggleMaximise => { let _ = zlo.host.Window.act(host, zlo.host.MAXIMISE) }
         .TitleTwice => { let _ = zlo.host.Window.act(host, zlo.host.TITLE_TWICE) }

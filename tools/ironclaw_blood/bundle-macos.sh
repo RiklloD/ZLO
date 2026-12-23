@@ -45,7 +45,7 @@ trap 'rm -rf "$stage"' EXIT
 new="$stage/$name.app"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/assets"
 install -m 0755 build/zlo "$new/Contents/MacOS/zlo-blood"
-cp -R assets/fonts assets/icons assets/logos assets/icon.svg assets/icon.png "$new/Contents/Resources/assets/"
+cp -R assets/fonts assets/icons assets/logos assets/shaders assets/icon.svg assets/icon.png "$new/Contents/Resources/assets/"
 cp vendor/blood/LICENSE "$new/Contents/Resources/LICENSE-blood"
 cp vendor/blood/THIRD-PARTY-NOTICES.md "$new/Contents/Resources/THIRD-PARTY-NOTICES-blood.md"
 

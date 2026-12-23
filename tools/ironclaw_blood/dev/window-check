@@ -13,7 +13,7 @@ idle=$("$tool" --idle)
 ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}; person="$ref/window"; settings="$person/Library/Application Support/ZLO"
 rm -rf "$person"; mkdir -p "$settings" build/live
 echo '{"x":140.0,"y":110.0,"w":1100.0,"h":700.0,"maximized":false}' > "$settings/window-blood.json"
-env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN HOME="$person" ZLO_HOME="$ref/home1" "$app" > build/live/window.log 2>&1 &
+env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN ZLO_NO_NOTIFICATIONS=1 HOME="$person" ZLO_HOME="$ref/home1" "$app" > build/live/window.log 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null' EXIT
 bad=0

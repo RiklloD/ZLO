@@ -13,3 +13,25 @@ test "what is pressed is read from the monitor's lines" {
     assert signal_of("/org/freedesktop/Notifications: org.freedesktop.Notifications.NotificationClosed (uint32 12, uint32 2)") == .Some(.Closed { id: 12 })
     assert signal_of("Monitoring signals on object /org/freedesktop/Notifications owned by org.freedesktop.Notifications") is .None
 }
+
+test "a press on macOS finds its notification by its tag, once" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        let buttons: Vec<Button> = [Button { label: "Yes", msg: .Frame(.ToggleSidebar) }]
+        show(mut s, Post { tag: "a", title: "T", body: "B", press: .Some(.Frame(.ToggleSidebar)), buttons }, .None)
+        let was = s.frame.sidebar_open
+        on(mut s, .Pressed { tag: "a", action: "default" })
+        assert s.frame.sidebar_open != was && s.acts.any({ a => a is .Raise { .. } })
+        s.acts.clear()
+        // Pressed again, or of an earlier launch: only the window comes back.
+        on(mut s, .Pressed { tag: "a", action: "default" })
+        assert s.frame.sidebar_open != was && s.acts.any({ a => a is .Raise { .. } })
+        s.acts.clear()
+        let again: Vec<Button> = [Button { label: "Yes", msg: .Frame(.ToggleSidebar) }]
+        show(mut s, Post { tag: "b", title: "T", body: "B", buttons: again }, .None)
+        on(mut s, .Pressed { tag: "b", action: "0" })
+        assert s.frame.sidebar_open == was && !s.acts.any({ a => a is .Raise { .. } })
+        on(mut s, .Ready { tag: "c", title: "T", body: "B", buttons: ["Yes", "No"] })
+        assert s.acts.any({ a => a is .Notify { buttons, .. } && buttons == "Yes\nNo" })
+    }
+}

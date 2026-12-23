@@ -35,6 +35,7 @@ static NSMutableArray<NSArray *> *extra_items; // menu, title, key, mods
 static void ring(void) {
   if (wake_fd >= 0) (void)!write(wake_fd, "", 1);
 }
+void zlo_window_ring(void) { ring(); }
 
 static NSString *text(const uint8_t *bytes, size_t len) {
   return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] ?: @"";

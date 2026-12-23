@@ -46,7 +46,7 @@ app="$stage/zlo-blood"
 mkdir -p "$app/lib" "$app/assets"
 install -m 0755 build/zlo "$app/zlo"
 install -m 0755 /usr/local/lib/libwgpu_native.so "$app/lib/"
-cp -R assets/fonts assets/icons assets/logos assets/icon.svg assets/icon.png "$app/assets/"
+cp -R assets/fonts assets/icons assets/logos assets/shaders assets/icon.svg assets/icon.png "$app/assets/"
 cp vendor/blood/LICENSE "$app/LICENSE-blood"
 cp vendor/blood/THIRD-PARTY-NOTICES.md "$app/THIRD-PARTY-NOTICES-blood.md"
 
