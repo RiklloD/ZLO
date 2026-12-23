@@ -1,0 +1,120 @@
+/// Made-up data for the pictures of the update button, its card, its dialogs and the runs, the
+/// same as the Rune app's `fixture_update` and `fixture_update_all`.
+namespace zlo.scenes.update
+
+/// The window's clock stands here, so a step can be minutes old.
+priv const START_NS: u64 = 3_600_000_000_000
+priv const SECOND: u64 = 1_000_000_000
+
+fn pending(behind: u32, told: bool) -> zlo.updates.Pending {
+    let lines: [str; 5] = [
+        "feat(rune): update button in the sidebar footer", "fix(webui): pin the storage key for setLang", "test(trace-commons): one mkdtemp dir per call"
+        "chore(deps): pin TypeScript to 6.0.3 for the WebUI frontend", "fix(rune): the Working shelf keeps its fold across switches"
+    ]
+    let subjects: Vec<str> = []
+    if told { for i in 0..std.num.min<u64>(behind.to_u64(), 5) { subjects.push(lines[i].clone()) } }
+    zlo.updates.Pending { behind, from: .Some("68d1df2e7c0ffee0000000000000000000000000"), to: "a4f19b3d2e0000000000000000000000000000000", subjects }
+}
+
+fn cli(id: str, label: str, version: str, latest: str, one_press: bool) -> Option<zlo.client.cli_update.CliAgentStatus> {
+    let .Some(agent) = zlo.client.cli_update.CliAgentId.of(id) else { return .None }
+    .Some(zlo.client.cli_update.CliAgentStatus {
+        agent, label: label.clone(), installed: true, version: .Some(version.clone()), latest: .Some(latest.clone())
+        state: .Known(if version == latest { .Current } else { .Behind }), can_update: one_press
+        manual_reason: if one_press { .None } else { .Some("It came with an app; that app updates it.") }, running_threads: 0
+    })
+}
+
+fn known(clis: [Option<zlo.client.cli_update.CliAgentStatus>]) -> zlo.everything.CliRead {
+    let agents: Vec<zlo.client.cli_update.CliAgentStatus> = []
+    for c in clis { if c is .Some(a) { agents.push(a.clone()) } }
+    .Known(zlo.client.cli_update.CliUpdatesView { agents })
+}
+
+fn set_row(mut s: zlo.State, key: str, name: str, row: zlo.updates.Row) {
+    s.general.updates.names.push((key.clone(), name.clone()))
+    s.general.updates.rows.insert(key.clone(), row.clone())
+}
+
+fn more(mut s: zlo.State, key: str, label: str) { s.inbox.peers.push(zlo.peers.Peer { key: key.clone(), label: label.clone() }) }
+
+/// Fills `s` with scene `name`; false when it is not one of this area's.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    if !name.starts_with("update-") { return false }
+    let which = name[7..name.len()].clone()
+    s.link.label = "fedora"
+    s.general.computer = "fedora"
+    s.wall_ms = zlo.scenes.command.NOW
+    let at_work = zlo.client.inbox.InboxRow { thread_id: "t-run", title: .Some("Fix the flaky tests"), profile_id: "work", state: .Known(.Inbox), status: .Some(.Known(.Working)), last_activity_at: zlo.scenes.command.NOW }
+    s.inbox.rows = [at_work]
+    // Where the button stands, for the card over it.
+    s.general.updates.preview.at = ui.Rect.new(9.0, 860.0, 120.0, 32.0)
+    if which.starts_with("all-") { all(mut s, which[4..which.len()]); return true }
+    let u = zlo.updates.Part {}
+    let here: zlo.updates.Row = match which {
+        "running" => { u.updating = true; .Updating { step: "Building ZLO.app" } }
+        "failed" => { u.failed_run = true; .Failed { why: "The checkout has local changes" } }
+        "downloading" => { u.downloading = true; .Downloading { step: "Building a4f19b3d2" } }
+        "available" | "preview" => .Behind(pending(7, true))
+        "downloaded" | "downloaded-preview" | "toast" | "confirm" | "confirm-many" => .Downloaded(pending(7, true))
+        _ => return false
+    }
+    let at = s.general.updates.preview.at
+    s.general.updates = move u
+    s.general.updates.preview.at = at
+    set_row(mut s, zlo.updates.HERE, "fedora", here)
+    if which == "toast" { zlo.updates_foot.downloaded(mut s) }
+    s.general.updates.preview.open = which.ends_with("preview")
+    if which == "confirm-many" { more(mut s, "studio", "Studio"); set_row(mut s, "studio", "Studio", .Downloaded(pending(3, true))) }
+    if which.starts_with("confirm") { zlo.updates.on(mut s, .AskInstall) }
+    true
+}
+
+fn all(mut s: zlo.State, which: str) {
+    s.link.computer = zlo.updates.HERE
+    set_row(mut s, zlo.updates.HERE, "fedora", .Downloaded(pending(7, false)))
+    for (key, label) in [("studio", "Studio"), ("mini", "Mac mini"), ("old", "Old laptop")] { more(mut s, key, label) }
+    set_row(mut s, "studio", "Studio", .Behind(pending(3, false)))
+    let theirs: Vec<Option<zlo.client.cli_update.CliAgentStatus>> = [cli("codex", "Codex", "0.176.0", "0.177.4", true)]
+    if which == "dialog-skipped" || which == "settings" {
+        set_row(mut s, "mini", "Mac mini", .NotSetUp { can_enable: true })
+        theirs.push(cli("claude_code", "Claude Code", "2.1.300", "2.1.346", false))
+    }
+    let agy = cli("antigravity", "Antigravity", "1.5.28", "1.5.30", true)
+    if which == "settings" && agy is .Some(a) {
+        agy = .Some(zlo.client.cli_update.CliAgentStatus { update: .Some(zlo.client.cli_update.CliUpdateRun {
+            id: "run-1", phase: .Known(.Queued), started_at: zlo.client.Stamp { ms: zlo.scenes.command.NOW }, message: "Waiting for 1 running thread on Antigravity to finish", from_version: .Some("1.5.28")
+        }), ..a.clone() })
+    }
+    let mine = [cli("claude_code", "Claude Code", "2.1.344", "2.1.346", true), cli("codex", "Codex", "0.177.4", "0.177.4", true), agy]
+    s.general.updates.all.clis.insert(zlo.updates.HERE.clone(), known(mine))
+    s.general.updates.all.clis.insert("studio", known(theirs))
+    s.general.updates.all.confirming = which.starts_with("dialog")
+    s.general.updates.all.skipped_open = which == "dialog-skipped"
+    if which == "settings" { s.page = .Settings; return }
+    if which == "outcome" { zlo.everything.tell(mut s, zlo.everything.Outcome { this_mac: true, computers: 1, clis: 3 }); return }
+    if !(which == "capsule" || which == "card" || which == "slow" || which == "countdown" || which == "failed") { return }
+    s.clock_at = START_NS
+    let run = zlo.everything.Run { phase: .Running }
+    for r in zlo.everything.plan_of(s).rows { if r.does_anything() { run.machines.push(zlo.everything.machine_of(r, START_NS)) } }
+    for i in 0..run.machines.len() {
+        let here = run.machines[i].key == zlo.updates.HERE
+        match which {
+            "countdown" => run.machines[i].status = if here { .Waiting } else { .Done }
+            "failed" => if here { run.machines[i].status = .Done } else {
+                run.machines[i].status = .Failed
+                run.machines[i].failures.push("ZLO: the checkout there has local changes")
+            }
+            _ => if here { run.machines[i].since_ns = START_NS - 70 * SECOND } else {
+                run.machines[i].status = if which == "slow" { .Downloading } else { .Done }
+                run.machines[i].clis_updated = 1
+                run.machines[i].zlo_updated = which != "slow"
+                run.machines[i].since_ns = START_NS - (if which == "slow" { 260 } else { 40 }) * SECOND
+            }
+        }
+    }
+    if which == "countdown" { run.phase = .Countdown { at_ns: START_NS + 5 * SECOND } }
+    if which == "failed" { run.phase = .Finished }
+    s.general.updates.all.run = move run
+    s.general.updates.preview.open = which == "card"
+}

@@ -173,19 +173,6 @@ fn limits(mut s: zlo.State) {
     s.mission.desk.over = .Some(.Usage)
 }
 
-fn waits() -> zlo.updates.Pending {
-    zlo.updates.Pending { behind: 7, from: .Some("68d1df2"), to: "a4f19b3", subjects: [
-        "feat(rune): update button in the sidebar footer", "fix(webui): pin the storage key for setLang", "test(trace-commons): one mkdtemp dir per call"
-        "chore(deps): pin TypeScript to 6.0.3 for the WebUI frontend", "fix(rune): the Working shelf keeps its fold across switches"
-    ] }
-}
-
-/// The foot while something is new for ZLO itself.
-fn update(mut s: zlo.State, move row: zlo.updates.Row) {
-    day(mut s, .Activity)
-    zlo.updates.set_row(mut s, zlo.peers.THIS, move row)
-}
-
 /// `place` on a first day: one computer, nothing asked of it yet.
 fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
@@ -226,12 +213,6 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-desk-browser" => day(mut s, .Browser)
         "mission-desk-routines" => day(mut s, .Routines)
         "mission-desk-computers" => day(mut s, .Computers)
-        "update-available" => update(mut s, .Behind(waits()))
-        "update-preview" => { update(mut s, .Behind(waits())); s.mission.desk.news = .Some(ui.Rect.new(9.0, 860.0, 121.0, 32.0)) }
-        "update-downloading" => { update(mut s, .Downloading { step: "Building" }); s.general.updates.downloading = true }
-        "update-downloaded" => update(mut s, .Downloaded(waits()))
-        "update-failed" => { update(mut s, .Failed { why: "the build stopped" }); s.general.updates.failed_run = true }
-        "update-running" => { update(mut s, .Updating { step: "Installing" }); s.general.updates.updating = true }
         "mission-desk-agents-wide" => wide(mut s, .Agents, 460.0)
         "mission-desk-computers-wide" => wide(mut s, .Computers, 460.0)
         "mission-desk-computers-slim" => wide(mut s, .Computers, 220.0)

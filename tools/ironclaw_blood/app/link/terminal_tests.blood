@@ -1,0 +1,14 @@
+namespace zlo.terminal
+
+test "a command is shown as it runs" {
+    let line = script("ZLO_HOME='/a b' zlo triage")
+    assert line.contains("'ZLO_HOME='\\''/a b'\\'' zlo triage'")
+    assert line.ends_with("read _ && ZLO_HOME='/a b' zlo triage")
+}
+
+test "paths are quoted only where a shell needs it" {
+    assert quoted("/usr/bin/zlo") == "/usr/bin/zlo"
+    assert quoted("/my apps/it's") == "'/my apps/it'\\''s'"
+    assert quoted("") == "''"
+    assert applescript("say \"hi\\\"") == "\"say \\\"hi\\\\\\\"\""
+}

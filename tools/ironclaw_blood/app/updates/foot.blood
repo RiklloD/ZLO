@@ -1,0 +1,384 @@
+/// The update button in the desk's foot, the card over it and the restart dialog
+/// (`workspace/shell/update_button.rs`): download first, restart to install later.
+///
+/// Up to date, a press checks again. An update that waits is downloaded on every computer that
+/// is behind while everything keeps running. Downloaded, a press asks before anything is
+/// installed. While an install runs the button names the step. Resting on it while an update
+/// waits or is downloaded shows what changed.
+namespace zlo.updates_foot
+
+pub const H: f32 = 32.0
+priv const TEXT: f32 = 15.0
+/// How long the card stays once the pointer left the button or the card: long enough to cross
+/// the gap between them.
+priv const LINGER_MS: u64 = 180
+priv const TOAST_MS: u64 = 8_000
+
+/// The card over the button: open while the pointer is on either.
+pub struct Preview {
+    pub open: bool = false
+    pub at: ui.Rect = ui.Rect.zero()
+    pub over_button: bool = false
+    pub over_card: bool = false
+    pub turn: u64 = 0
+}
+
+/// What the button shows.
+@derive(std.Eq, std.Show)
+pub enum Foot {
+    /// Nothing waits (or was never read): a press checks.
+    Idle { tip: str }
+    Checking
+    /// `machines` computers have an update to download, of `commits` at most.
+    Available { machines: u64, commits: u32 }
+    Downloading
+    /// Ready to install; `to` is the build where it is one computer's.
+    Downloaded { machines: u64, to: Option<str> }
+    /// `line` names the computer, `step` what it is doing.
+    Updating { line: str, step: str }
+    Failed
+    /// Updates are off on every computer ZLO knows.
+    Off
+}
+
+/// `computers`: how many this app updates; one that never answered has no row.
+pub fn foot(u: zlo.updates.Part, computers: u64) -> Foot {
+    // Only a run started here: a computer that a background read saw updating is Computers' to show.
+    if u.updating {
+        for key in u.rows.keys_view() { if u.rows.lookup(key) is .Some(.Updating { step }) { return .Updating { line: "Updating ${u.name(key)}…", step: step.clone() } } }
+        return .Updating { line: "Updating…", step: "" }
+    }
+    if u.failed_run { return .Failed }
+    if u.checking { return .Checking }
+    if u.downloading { return .Downloading }
+    // What is ready to install comes before what waits.
+    let ready = zlo.updates.installable_keys(u)
+    if !ready.is_empty() {
+        let to: Option<str> = if ready.len() > 1 { .None } else { match u.rows.lookup(ready[0]) { .Some(.Downloaded(p)) => .Some(p.to.clone()), .Some(.Behind(p)) => .Some(p.to.clone()), _ => .None } }
+        return .Downloaded { machines: ready.len(), to }
+    }
+    let waiting = zlo.updates.waiting_keys(u)
+    if !waiting.is_empty() {
+        let most: u32 = 0
+        for key in waiting { if u.rows.lookup(key) is .Some(.Behind(p)) { most = std.num.max<u32>(most, p.behind) } }
+        return .Available { machines: waiting.len(), commits: most }
+    }
+    let rows: u64 = 0
+    let off = true
+    let fresh = false
+    for key in u.rows.keys_view() {
+        rows += 1
+        if u.rows.lookup(key) is .Some(r) { if !(r is .NotSetUp { .. }) { off = false }; if r is .UpToDate { fresh = true } }
+    }
+    if rows > 0 && rows >= computers && off { return .Off }
+    .Idle { tip: if fresh { "Up to date. Check for updates" } else { "Check for updates" } }
+}
+
+/// The button's tooltip, and the heading of the card over it.
+pub fn tip(f: Foot) -> str {
+    match f {
+        .Idle { tip } => tip.clone()
+        .Checking => "Checking for updates…"
+        .Available { .. } => "Update available. Click to download it; nothing restarts yet."
+        .Downloading => "Downloading the update. Keep working."
+        .Downloaded { machines, .. } => if machines > 1 { "Updates downloaded on $machines computers. Click to restart and install." } else { "Update downloaded. Click to restart and install." }
+        .Updating { line, step } => if step.is_empty() { "$line Press to see every computer" } else { "$line $step. Press to see every computer" }
+        .Failed => "The update did not go through (Settings → General says why). Nothing was changed. Press to check again"
+        .Off => "Updates are off (turn them on in Computers)"
+    }
+}
+
+pub fn foot_of(s: zlo.State) -> Foot { foot(s.general.updates, zlo.updates.members(s).len()) }
+
+@derive(Copy, Eq, Show) pub enum Step { Download, Downloading, Install }
+
+/// The update's next step for the person: what a press does, and what General offers as well.
+pub fn next_step(s: zlo.State) -> Option<Step> {
+    match foot_of(s) { .Available { .. } => .Some(.Download), .Downloading => .Some(.Downloading), .Downloaded { .. } => .Some(.Install), _ => .None }
+}
+
+pub fn press(mut s: zlo.State) {
+    s.general.updates.preview.open = false
+    match foot_of(s) {
+        // A failed run checks again: the computer shows as behind once more and can be tried
+        // with the others; Computers keeps why it failed.
+        .Idle { .. } | .Failed => zlo.updates.check(mut s)
+        .Checking | .Downloading => {}
+        .Available { .. } => zlo.updates.download(mut s)
+        .Downloaded { .. } => zlo.updates.on(mut s, .AskInstall)
+        .Updating { .. } | .Off => zlo.frame.show(mut s, .Computers)
+    }
+}
+
+pub fn hover(mut s: zlo.State, card: bool, inside: bool, at: ui.Rect) {
+    if card { s.general.updates.preview.over_card = inside } else {
+        s.general.updates.preview.over_button = inside
+        if inside { s.general.updates.preview.at = at }
+    }
+    s.general.updates.preview.turn += 1
+    let turn = s.general.updates.preview.turn
+    if inside { s.general.updates.preview.open = true } else { s.later("update-preview", LINGER_MS, .General(.Updates(.Unhover { turn }))) }
+}
+
+pub fn unhover(mut s: zlo.State, turn: u64) {
+    let p = s.general.updates.preview
+    if p.turn == turn && !p.over_button && !p.over_card { s.general.updates.preview.open = false }
+}
+
+/// "Update downloaded", for a few seconds after a download ended.
+pub fn downloaded(mut s: zlo.State) {
+    zlo.pop.tell(mut s, zlo.pop.Toast { name: "update-downloaded", text: "Update downloaded", detail: "Restart the app from the update button to install it.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), ms: TOAST_MS })
+}
+
+// --- the button ---
+
+/// Draws the button, no wider than `room`.
+pub fn button(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, room: f32) {
+    if !(s.general.updates.all.run.phase is .Idle) { zlo.everything.capsule_button(s, mut v, key, room, s.general.updates.all.run); return }
+    let f = foot_of(s)
+    // More than this computer's own update waits: the press goes over the whole plan.
+    if f is .Idle { .. } | .Available { .. } | .Downloaded { .. } | .Off {
+        if zlo.everything.offer(s) is .Some(plan) {
+            let line = plan.summary() ?? "Update everything"
+            capsule(s, mut v, key, room, Face { mark: .Download, dot: true, words: "Update all", fill: 0.12, tip: "$line. Click to review." }, .General(.Updates(.All(.Open))))
+            return
+        }
+    }
+    let p = s.l.p
+    let says = tip(f)
+    let rests = preview_for(f, s.general.updates) is .Some(_)
+    let face: Face = match f {
+        .Idle { .. } => Face { mark: .Refresh, ink: .Some(p.muted), tip: says }
+        .Checking => Face { mark: .Turning, ink: .Some(p.muted), tip: says }
+        .Available { .. } => Face { mark: .Download, dot: true, words: "Get update", tip: says }
+        .Downloading => Face { mark: .Breathing, ink: .Some(p.muted), words: "Downloading", tip: says }
+        .Downloaded { .. } => Face { mark: .Refresh, badge: true, words: "Update ready", fill: 0.12, tip: says }
+        .Updating { line, .. } => Face { mark: .Turning, ink: .Some(p.muted), words: line.clone(), tip: says }
+        .Failed => Face { mark: .Alert, ink: .Some(p.danger), words: "Update failed", bad: true, tip: says }
+        .Off => Face { mark: .Refresh, ink: .Some(p.faint), tip: says }
+    }
+    capsule(s, mut v, key, room, Face { rests, ..face }, .General(.Updates(.Press)))
+}
+
+@derive(Copy, Eq, Show) pub enum Mark { Refresh, Turning, Download, Breathing, Alert, Check }
+
+/// How a capsule looks: its mark, its words (none for a bare icon) and what lies on the mark.
+pub struct Face {
+    pub mark: Mark
+    pub ink: Option<ui.Color> = .None
+    pub words: str = ""
+    pub dot: bool = false
+    pub badge: bool = false
+    /// How strongly it is filled: 0.12 for the one state that asks for a decision.
+    pub fill: f32 = 0.06
+    pub bad: bool = false
+    pub tip: str
+    /// Resting on it shows the card, so no tooltip.
+    pub rests: bool = false
+}
+
+/// The fill of a capsule on the bar.
+pub fn plate(p: zlo.kit.Palette, strength: f32, bad: bool) -> ui.Color {
+    if bad { return zlo.kit.tint(p.surface, p.danger, 0.12) }
+    p.wash(p.surface, strength, if strength > 0.1 { 0.09 } else { 0.05 })
+}
+
+/// The glyph 16 points across in a box of 22, so what lies on its corners has room.
+pub fn mark(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Mark, ink: ui.Color, dot: bool, badge: bool) {
+    let p = s.l.p
+    v.stack("mark", ui.Box.fixed(22.0, 22.0)) { mut v =>
+        v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let still = s.l.reduced
+            match m {
+                .Turning => if still { zlo.kit.icon(mut v, "g", zlo.kit.glyphs.REFRESH_CW, 16.0, ink) } else { zlo.kit.turning(mut v, "g", 16.0, ink) }
+                .Breathing => if still { zlo.kit.icon(mut v, "g", zlo.kit.glyphs.DOWNLOAD, 16.0, ink) } else { zlo.kit.downloading(mut v, "g", 16.0, ink) }
+                _ => zlo.kit.icon(mut v, "g", match m { .Download => zlo.kit.glyphs.DOWNLOAD, .Alert => zlo.kit.glyphs.CIRCLE_ALERT, .Check => zlo.kit.glyphs.CIRCLE_CHECK, _ => zlo.kit.glyphs.REFRESH_CW }, 16.0, ink)
+            }
+        }
+        if dot { v.row("dot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 1.0, right: 1.0 } }) { mut v => v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }) } }
+        if badge {
+            v.col("badge", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                v.row("b", ui.Box { style: v.style(ui.Style { bg: .Some(p.text), corners: .Circle }), w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHECK, 7.0, p.bg) }
+            }
+        }
+    }
+}
+
+/// How wide `words` are at `pt`, and no more than `room`.
+pub fn fit(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str, pt: f32, room: f32) -> f32 {
+    std.num.max<f32>(std.num.min<f32>(std.f32.ceil(v.measure_text(words, s.l.font(s.l.sm().sized(pt)))), room), 0.0)
+}
+
+priv fn capsule(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, room: f32, f: Face, move msg: zlo.Msg) {
+    let p = s.l.p
+    let ink = f.ink ?? p.text
+    let bare = f.words.is_empty()
+    let rest = if bare { ui.Color.clear() } else { plate(p, f.fill, f.bad) }
+    let over = if bare { p.wash(p.surface, 0.10, 0.08) } else { p.wash(rest, 0.05, 0.04) }
+    let words = fit(s, mut v, f.words, TEXT, room - 43.0)
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { w: .Fixed { pt: if bare { H } else { words + 43.0 } }, h: .Fixed { pt: H } }) { mut v =>
+        v.button_box("hit", f.tip, .Fill, .Fill, v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), pressed_bg: .Some(over), radius: H * 0.5, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id }), move msg)
+        follow(s, mut v, false)
+        if !f.rests { zlo.kit.tip(mut v, f.tip) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { left: if bare { 5.0 } else { 7.0 } } }) { mut v =>
+            mark(s, mut v, f.mark, ink, f.dot, f.badge)
+            if !bare { v.col("w", ui.Box { w: .Fixed { pt: words }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", f.words, s.l.sm().sized(TEXT).tint(ink.with_alpha(ink.a * 0.9))) } }
+        }
+        v.decorative()
+    }
+}
+
+/// Tells when the pointer comes to and leaves the control just drawn: the control itself, for
+/// what lies around one hears of no moves. In every state of the button, so that leaving is
+/// never missed when the card comes or goes.
+pub fn follow(s: zlo.State, mut v: ui.View<zlo.Msg>, card: bool) {
+    let inside = if card { s.general.updates.preview.over_card } else { s.general.updates.preview.over_button }
+    v.on_input { move e => match e.kind {
+        .Move => if inside { .Pass } else { .Send(.General(.Updates(.Hover { card, inside: true, at: e.rect }))) }
+        .Leave => if inside { .Send(.General(.Updates(.Hover { card, inside: false, at: e.rect }))) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+// --- what floats ---
+
+/// What the card over the button shows.
+@derive(std.Eq, std.Show)
+pub struct Card {
+    pub title: str
+    /// From which build to which, and how many changes that is.
+    pub detail: str
+    /// Newest first, and how many more there are.
+    pub subjects: Vec<str>
+    pub more: u64
+}
+
+/// The changes of the computer furthest behind among those the next press acts on.
+pub fn preview_for(f: Foot, u: zlo.updates.Part) -> Option<Card> {
+    let keys = match f { .Available { .. } => zlo.updates.waiting_keys(u), .Downloaded { .. } => zlo.updates.installable_keys(u), _ => return .None }
+    let most: Option<zlo.updates.Pending> = .None
+    for key in keys {
+        let p: Option<zlo.updates.Pending> = match u.rows.lookup(key) { .Some(.Behind(p)) => .Some(p.clone()), .Some(.Downloaded(p)) => .Some(p.clone()), _ => .None }
+        if p is .Some(x) && (most is .None || most is .Some(m) && x.behind >= m.behind) { most = .Some(x.clone()) }
+    }
+    let .Some(p) = most else { return .None }
+    if p.subjects.is_empty() { return .None }
+    let to = zlo.updates.short(p.to)
+    let detail = if p.behind == 0 { to } else if p.from is .Some(from) { "${zlo.updates.short(from)} → $to · ${zlo.updates.changes(p.behind)}" } else { "$to · ${zlo.updates.changes(p.behind)}" }
+    .Some(Card { title: tip(f), detail, more: p.behind.to_u64().saturating_sub(p.subjects.len()), subjects: p.subjects.clone() })
+}
+
+/// The card, the dialogs: over everything else.
+pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if s.general.updates.confirm is .Some(keys) { confirm(s, mut v, keys) }
+    if s.general.updates.all.confirming { zlo.everything.confirm(s, mut v) }
+    if !s.general.updates.preview.open || s.general.updates.confirm is .Some(_) || s.general.updates.all.confirming { return }
+    if !(s.general.updates.all.run.phase is .Idle) { over_button(s, mut v) { mut v => zlo.everything.run_card(s, mut v, s.general.updates.all.run) }; return }
+    if zlo.everything.offer(s) is .Some(_) { return }
+    if preview_for(foot_of(s), s.general.updates) is .Some(c) { over_button(s, mut v) { mut v => changes(s, mut v, c) } }
+}
+
+/// A sheet 360 points wide over the button, lined up with its start.
+@inline
+priv fn over_button(s: zlo.State, mut v: ui.View<zlo.Msg>, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let at = s.general.updates.preview.at
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("update-preview", ui.Box { style: clear, w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: at.x, bottom: std.num.max<f32>(s.window.h - at.y + 8.0, 0.0) } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { 6.0 }, clip_children: true, ..zlo.kit.sheet_plate(s.l.p, 8.0, 0.085) })
+        v.col("sheet", ui.Box { style: st, w: .Fixed { pt: 360.0 }, h: .Hug, max_h: 448.0 }) { mut v =>
+            v.stack("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.rect("cover", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+                follow(s, mut v, true)
+                v.scroll("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 12.0) }) { mut v => body(mut v) }
+            }
+        }
+    }
+}
+
+priv fn changes(s: zlo.State, mut v: ui.View<zlo.Msg>, c: Card) {
+    let l = s.l
+    v.col("head", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        zlo.kit.para(mut v, l, "t", c.title, l.sm().medium())
+        zlo.kit.line_fill(mut v, l, "d", c.detail, l.xs())
+    }
+    v.col("changes", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "What's changed", l.xs().semibold().tint(l.p.text))
+        v.col("list", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            for i in 0..c.subjects.len() {
+                v.row("s$i", ui.Box { h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                    point(mut v, l.p.muted, 4.0, 7.0)
+                    zlo.kit.para(mut v, l, "t", c.subjects[i], l.xs().tint(l.p.text))
+                }
+            }
+        }
+        if c.more > 0 { zlo.kit.line_fill(mut v, l, "more", if c.more == 1 { "Plus 1 more change." } else { "Plus ${c.more} more changes." }, l.xs().semibold().tint(l.p.text)) }
+    }
+}
+
+/// A dot `d` points across, `top` points down its row.
+pub fn point(mut v: ui.View<zlo.Msg>, ink: ui.Color, d: f32, top: f32) {
+    v.col("dot", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top } }) { mut v => v.rect("d", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: d }, h: .Fixed { pt: d } }) }
+}
+
+/// The computers the dialog lists, as an install runs them: key, name, and what each gets.
+fn listed(u: zlo.updates.Part, keys: [str]) -> Vec<(str, str, zlo.updates.Pending)> {
+    let out: Vec<(str, str, zlo.updates.Pending)> = []
+    for key in keys {
+        if zlo.updates.install_task(u, key) is .None { continue }
+        match u.rows.lookup(key) {
+            .Some(.Downloaded(p)) => out.push((key.clone(), u.name(key), p.clone()))
+            .Some(.Behind(p)) => out.push((key.clone(), u.name(key), p.clone()))
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The restart dialog's title and the line under it.
+pub fn heading(list: [(str, str, zlo.updates.Pending)]) -> (str, str) {
+    if list.len() == 1 {
+        let p = list[0].2
+        let title = if list[0].0 == zlo.updates.HERE { "Install update and restart ZLO?" } else { "Install update and restart ${list[0].1}?" }
+        let to = zlo.updates.short(p.to)
+        let range = if p.from is .Some(from) { "${zlo.updates.short(from)} → $to" } else { "to $to" }
+        return (title, if p.behind > 0 { "$range · ${zlo.updates.changes(p.behind)}" } else { range })
+    }
+    let most: u32 = 0
+    for x in list { most = std.num.max<u32>(most, x.2.behind) }
+    ("Install updates on ${list.len()} computers?", if most > 0 { "Up to ${zlo.updates.changes(most)}" } else { "Each restarts on its new build" })
+}
+
+/// What the install interrupts. `running`: the threads at work on the computer in use, where
+/// it is one of those that update.
+pub fn warning(running: u64, here: bool) -> str {
+    let threads = if running == 0 { "Any running tasks will be interrupted." } else if running == 1 { "1 running thread here will be interrupted." } else { "$running running threads here will be interrupted." }
+    let restart = if here { "ZLO quits and reopens on the new version." } else { "Each computer restarts its backend on the new version." }
+    "$threads $restart"
+}
+
+priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, keys: [str]) {
+    let l = s.l
+    let list = listed(s.general.updates, keys)
+    if list.is_empty() { return }
+    let run = [x.0.clone() for x in list]
+    let running = if run.any({ k => k == s.link.computer }) { s.inbox.running() } else { 0 }
+    let (title, words) = heading(list)
+    zlo.pop.dialog(s, mut v, "confirm-update", 440.0, title, words, .General(.Updates(.CloseInstall))) { mut v =>
+        if list.len() > 1 {
+            v.col("machines", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                for x in list {
+                    v.row("m-${x.0}", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "n", x.1, l.sm())
+                        zlo.kit.line(mut v, l, "w", if x.2.behind > 0 { zlo.updates.changes(x.2.behind) } else { zlo.updates.short(x.2.to) }, l.xs())
+                    }
+                }
+            }
+        }
+        zlo.kit.para(mut v, l, "warning", warning(running, run.any({ k => k == zlo.updates.HERE })), l.xs())
+        zlo.pop.answers(mut v) { mut v =>
+            zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Cancel", on: .Some(zlo.kit.list_fill(l.p)) }, .General(.Updates(.CloseInstall)))
+            zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: "Restart and install", look: .Primary, icon: zlo.kit.glyphs.REFRESH_CW.clone(), on: .Some(zlo.kit.list_fill(l.p)) }, .General(.Updates(.Install { keys: run })))
+        }
+    }
+}

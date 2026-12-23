@@ -74,6 +74,7 @@ test "nova can fly the camera and open a sheet" {
     assert at(s) == "thesis"
     // Work that was put away is read over the history it is in.
     show(mut s, .Known(.OpenHistory), .Some("zlo"), .Some("zlo-settled-1"))
+    // Its engine tells what is settled there.
     zlo.scenes.pane.page(mut s)
     assert zlo.mission.sheet.thread(s) == .Some("zlo-settled-1")
     show(mut s, .Known(.OpenHistory), .None, .None)
@@ -320,4 +321,33 @@ test "a settled projects sheet closes with it" {
     assert !zlo.mission.sheet.shown(s)
     assert s.mission.selected is .None
     assert s.mission.focus == .Some("thesis")
+}
+
+/// The garden with its lines open, as in the running app, and `peer` linked.
+fn linked(conn: zlo.computers.peers.Conn) -> zlo.State {
+    let s = zlo.mission.stage.calm()
+    s.fixture = false
+    s.link.turn = 1
+    s.computers.peers = [zlo.computers.peers.Peer { key: "fedora", label: "Fedora", conn: conn.clone(), generation: 7 }]
+    s.jobs.clear()
+    let _ = sync(mut s)
+    // This computer's own map was read.
+    stand_in(mut s, "", "Mac", false, calm_map())
+    s
+}
+
+test "a computer that sleeps as zlo starts shows what it last did and one unlinked leaves nothing" {
+    let s = linked(.Asleep)
+    assert s.jobs.any({ j => j.job is .Mission(.Recall { who, .. }) && who == "fedora" })
+    assert s.mission.store.task("box-run") is .None
+    zlo.mission.on(mut s, .Recalled { who: "fedora", map: theirs() })
+    let _ = sync(mut s)
+    assert s.mission.store.task("box-run") is .Some(_)
+    assert runs_on(s, "box-run") == "fedora"
+    assert runs(s, "box-bench") == "Fedora, away"
+    // It sleeps: what it did is of then.
+    assert zlo.mission.peers.at(s, "fedora") is .None
+    s.computers.peers.clear()
+    let _ = sync(mut s)
+    assert s.mission.store.task("box-run") is .None
 }

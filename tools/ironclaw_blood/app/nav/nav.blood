@@ -177,7 +177,7 @@ fn heading_of(setting: str) -> str {
 /// Opens a page the search found, at the setting it was found by.
 pub fn open(mut s: zlo.State, page: zlo.Page, setting: Option<str>) {
     zlo.frame.show(mut s, page)
-    s.frame.seek = if setting is .Some(name) { .Some(heading_of(name)) } else { .None }
+    s.frame.seek = if setting is .Some(name) { .Some(zlo.frame.Seek { name: heading_of(name), until_ns: s.now_ns + zlo.frame.SEEK_NS }) } else { .None }
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {

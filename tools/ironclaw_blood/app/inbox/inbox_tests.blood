@@ -1,0 +1,61 @@
+namespace zlo.inbox
+
+test "letters follow t3code's rule" {
+    for (name, two) in [
+        ("Business analytics", "BA"), ("IronClaw Builder", "IB"), ("Luft", "LT"), ("Default", "DT"), ("Web2 auto-battler", "W2"), ("Avallon Case Study", "AS")
+        ("x", "XX"), ("  —  ", "PR"), ("東京 project", "東"), ("ｗｅｂ", "WB")
+    ] { assert zlo.mark.initials(name) == two }
+}
+
+test "colour hashes the trimmed lowercased name" {
+    let want: u64 = 0
+    for c in std.text.chars("luft") { want = (want * 31 + c.to_u64()) % 18 }
+    assert zlo.mark.color_index("  Luft ") == want
+    assert zlo.mark.color_index("LUFT") == want
+    assert zlo.mark.color_index("   ") == zlo.mark.color_index("project")
+}
+
+test "a title loses the model it was run on, and nothing else" {
+    let r = zlo.testing.inbox_row("t", "Fix the build (gpt-5.6-codex)")
+    assert title_of(r) == "Fix the build"
+    r.title = .Some("Plan (draft)")
+    assert title_of(r) == "Plan (draft)"
+    r.title = .Some("  ")
+    assert title_of(r) == "New conversation"
+}
+
+test "the list is asked again only while something in it can change unseen" {
+    let i = Inbox {}
+    assert !needs_poll(i, false, 100)
+    let r = zlo.testing.inbox_row("t", "T")
+    r.status = .Some(.Known(.Working))
+    i.rows = [r.clone()]
+    assert needs_poll(i, false, 100)
+    // The stream tells of it by itself.
+    assert !needs_poll(i, true, 100)
+    i.title_until = 200
+    assert needs_poll(i, true, 100)
+}
+
+test "threads at work are counted on each computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        let busy = zlo.testing.inbox_row("t", "T")
+        busy.status = .Some(.Known(.Working))
+        s.inbox.rows = [busy.clone(), zlo.testing.inbox_row("u", "U")]
+        s.inbox.peers = [zlo.peers.Peer { key: "studio", label: "Studio", list: .Some(zlo.client.inbox.InboxListResponse { rows: [busy.clone(), busy.clone()] }) }]
+        assert running_on(s, zlo.peers.THIS) == 1
+        assert running_on(s, "studio") == 2
+        assert running_on(s, "nobody") == 0
+    }
+}
+
+test "the largest picture inside an icon file is taken" {
+    let one: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 1, 2, 3, 4]
+    let two: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 2, 'I', 'D', 'A', 'T', 9, 9, 1, 2, 3, 4, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 1, 2, 3, 4]
+    let file: Vec<u8> = [7, 7]
+    for b in one { file.push(b) }
+    for b in two { file.push(b) }
+    assert zlo.logos.largest_png(file) == two
+    assert zlo.logos.largest_png([1, 2, 3]).is_empty()
+}

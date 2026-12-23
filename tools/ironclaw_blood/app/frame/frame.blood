@@ -10,6 +10,11 @@ pub const SIDEBAR_MAX: f32 = 520.0
 pub const LIGHTS: f32 = 86.0
 pub const STATUS: f32 = 24.0
 
+/// A setting to bring into view. Its row may wait for the page to be read; after `until_ns` the
+/// person has long begun to look around by themselves.
+pub struct Seek { pub name: str, pub until_ns: u64 }
+pub const SEEK_NS: u64 = 3_000_000_000
+
 pub struct Frame {
     pub sidebar_w: f32
     pub sidebar_open: bool
@@ -22,7 +27,7 @@ pub struct Frame {
     /// What is typed in the settings bar, and the setting a search opened a page for: the loop
     /// scrolls to it once the page is laid out.
     pub search: str = ""
-    pub seek: Option<str> = .None
+    pub seek: Option<Seek> = .None
     pub status: zlo.status.Part = zlo.status.Part {}
 }
 
@@ -57,12 +62,15 @@ pub enum Msg {
     Status(zlo.status.Msg)
 }
 
+/// The title bar never keeps the keyboard a press on it gave it: over the garden the garden has it.
+fn let_go(mut s: zlo.State) { if s.page is .Mission && s.focus is .None { s.focus = .Some(zlo.mission.stage.viewport()) } }
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Close => zlo.on(mut s, .Quit)
         .Minimise => s.acts.push(.Minimise)
-        .ToggleMaximise => s.acts.push(.ToggleMaximise)
-        .Grab { at } => s.frame.grabbed = at
+        .ToggleMaximise => { s.acts.push(.ToggleMaximise); let_go(mut s) }
+        .Grab { at } => { s.frame.grabbed = at; let_go(mut s) }
         .Drag => { s.frame.grabbed = .None; s.acts.push(.MoveWindow) }
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
@@ -97,7 +105,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Back => show(mut s, .Mission)
         .Search { text } => s.frame.search = text
         .Found { page, setting } => zlo.nav.open(mut s, page, setting)
-        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else { show(mut s, .Mission) }
+        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else if !zlo.profiles.stay(mut s) { show(mut s, .Mission) }
         .Front { on } => if on {
             zlo.link.look_now(mut s)
             zlo.inbox.on(mut s, .Refresh)
@@ -111,6 +119,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 
 /// Brings `page` to the front and lets it read itself. Every way to a page leads through here.
 pub fn show(mut s: zlo.State, page: zlo.Page) {
+    // A profile with edits asks about them first, and shows the page itself after the answer.
+    if zlo.profiles.asks_before(mut s, page) { return }
     // Settings open on the whole list, never on an old search.
     if page.is_settings() && !s.page.is_settings() { s.frame.search = "" }
     s.page = page
@@ -128,6 +138,10 @@ pub fn sized(mut s: zlo.State) {
     s.window.saved = now
     s.later("window", zlo.window_state.QUIET_MS, .Frame(.SaveWindow))
 }
+
+/// The window is about to close: what still waits to be written is written now. The workers
+/// finish what they were given before the program ends.
+pub fn leaving(mut s: zlo.State) { if s.waits_for("window") { s.forget("window"); on(mut s, .SaveWindow) } }
 
 pub enum Job { SaveWindow { dir: str, saved: zlo.window_state.Saved }, Status(zlo.status.Job) }
 

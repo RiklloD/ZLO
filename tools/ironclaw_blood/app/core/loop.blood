@@ -37,7 +37,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
         // The wait for the engine and the timers count from now. The runner's own clock stands at
         // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
-        if !s.fixture { zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
@@ -65,6 +65,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                             .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(c.clone()); zlo.on(mut s, .Link(.Found { turn, address, client: .Some(move c), problem: .None })) }
                             .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", client: .None, problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
                         }
+                        r.invalidate(0)
                     }
                     .FindHere { generation } => {
                         let got: Result<zlo.client.Client, zlo.client.Failure> = try { .Ok(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch { f => .Err(f) }
@@ -85,6 +86,9 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             settle(mut r, mut s)
             garden(mut r, mut s)
             place(mut r, mut s)
+            seek(mut r, mut s)
+            // Asked for since the acts were done above: they do not wait for the next event.
+            if !s.acts.is_empty() { r.wake_now() }
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
                 let tied = zlo.crew.tied(task.job)
@@ -100,6 +104,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                     .Err(.Closed { item }) => zlo.crew.Order.drop(move item)
                 }
             }
+            // The window sleeps until something happens; what was asked for just now is something.
+            if !s.acts.is_empty() { r.wake_now() }
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
@@ -185,7 +191,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake)
 }
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
-    s.now_ns = now_ns
+    s.now_ns = if s.clock_at > 0 { s.clock_at } else { now_ns }
     if !(s.fixture && s.wall_ms != 0) {
         let before = s.wall_ms
         s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
@@ -234,8 +240,10 @@ fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
     if zlo.frame.edge_at(id) is .Some(edge) { return 0x200 | edge.to_u64() }
     if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return 2 } }
     let .Some(node) = scene.slab.v.decl.find(id) else { return 0 }
+    // What only listens for the pointer is no button, unless it is one as well.
+    let button = scene.slab.v.decl.kind[node.to_u64()] is .Button
     for m in scene.slab.v.decl.marks {
-        if m.node == node && (m.decorative || m.input_handler || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
+        if m.node == node && (m.decorative || (m.input_handler && !button) || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
     }
     1
 }
@@ -255,20 +263,39 @@ fn place(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     lw.session.invalidate()
 }
 
-/// Long lists learn their rows' heights from the layout just made.
+/// Brings the setting a search opened its page for into view, once it is laid out.
+fn seek(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+    let .Some(want) = s.frame.seek else { return }
+    if s.now_ns > want.until_ns { s.frame.seek = .None; return }
+    let name = want.name.clone()
+    let .Some(ix) = r.find_slot(0) else { return }
+    let .Some(lw) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move lw)
+    let found: Option<ui.Rect> = .None
+    // Its row stands in a card of rows somewhere on the page.
+    for i in 0..lw.session.scene.slab.v.decl.len() {
+        let at = lw.session.scene.slab.v.decl.id[i]
+        for key in ["setting-$name", "group-$name"] { if found is .None { found = lw.session.scene.rect_of(at.child(key)) } }
+    }
+    let .Some(row) = found else { lw.session.invalidate(); return }
+    s.frame.seek = .None
+    let h = lw.session.scene.vp().h
+    if row.y >= zlo.frame.BAND && row.bottom() <= h - 48.0 { return }
+    if lw.session.scene.scroll_range(row.x + 4.0, h * 0.5) is .Some(area) {
+        let now = lw.session.scene.now_ns
+        if lw.session.scene.eph.scroll_by(ui.Id { bits: area.key }, row.y - h * 0.3, area.most, now) { lw.session.scene.scroll_moved = true; lw.session.invalidate() }
+    }
+}
+
+/// What the app makes of the layout just made; it draws again when something moved.
 fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     // The bar folded away is drawn only while the pointer holds it out.
     if !s.fixture { s.frame.peeking = !s.frame.sidebar_open && lw.session.scene.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_) }
-    let again = zlo.pages.settle(mut s, lw.session.scene)
-    if s.reveal is .Some(r) && glide(mut s, r, lw.session.scene.rect_of(r.id), lw.session.scene.rect_of(r.within), lw.session.scene.scroll_of(r.within)) is .Some(dy) {
-        let _ = lw.session.scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
-        again = true
-    }
-    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
-    if again || moved { lw.session.invalidate() }
+    // The runner sleeps after it has drawn: what this step asks for is drawn at once, and the step after it.
+    if laid_out(mut s, mut lw.session.scene) { lw.session.invalidate(); r.wake_now() }
 }
 
 /// Paints Mission Control's garden when it moved (`zlo.mission.stage`).
@@ -276,7 +303,20 @@ fn garden(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.
     let host = r.window_handle(0)
     if host == 0 { return }
     if s.mission.picture.waits() { zlo.mission.stage.prepare(mut s, host) }
-    if zlo.mission.stage.paint(mut s, host) { r.invalidate(0) }
+    if zlo.mission.stage.paint(mut s, host) { r.invalidate(0); r.wake_now() }
+}
+
+/// Long lists learn their rows' heights, and a page goes to what is to be seen in it. True to
+/// draw again.
+pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let again = zlo.pages.settle(mut s, scene)
+    if s.reveal is .Some(r) && glide(mut s, r, scene.rect_of(r.id), scene.rect_of(r.within), scene.scroll_of(r.within)) is .Some(dy) {
+        let _ = scene.eph.scroll_by(r.within, dy, FAR, s.now_ns)
+        again = true
+    }
+    if zlo.pages.fit.all(mut scene) { again = true }
+    if zlo.pop.follow(mut s, mut scene) { again = true }
+    again
 }
 
 /// How long a page takes to a control, and what it keeps clear around it.
@@ -314,8 +354,9 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
             r.invalidate(0)
         }
-        .OpenUrl { url } => open(url)
-        .Reveal { path } => open(path)
+        // Whatever opens it may take its time; the window does not wait.
+        .OpenUrl { url } => s.run("", .Link(.Show { what: [url] }))
+        .Reveal { path } => s.run("", .Link(.Show { what: [path] }))
         .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
@@ -330,14 +371,6 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
         .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Quit => {}
     }
-}
-
-/// Opens an address or a file with whatever the person uses for it.
-fn open(what: str) needs { std.sys.Process } {
-    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
-    let cmd = std.sys.command(opener)
-    std.sys.arg(mut cmd, what)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 
 /// The folder of fonts and pictures: `ZLO_ASSETS`, else beside the program (as installed, or

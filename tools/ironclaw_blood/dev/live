@@ -3,5 +3,5 @@
 # (`~/.cache/zlo-ref/tools/refback start N`), driven by dev/xdrive's steps. Never the person's own data.
 set -u; here=$(cd "$(dirname "$0")/.." && pwd)
 out=$1; shift; n=0; [ "$1" != "--" ] && { n=$1; shift; }
-ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; mkdir -p "$ref/config$n"
-exec "$here/dev/xdrive" "$out" "$here/build/zlo" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --args "--size 1440x900" "$@"
+ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; mkdir -p "$ref/config$n" "$ref/home$n/home"
+exec "$here/dev/xdrive" "$out" "$here/build/zlo" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900" "$@"

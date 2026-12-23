@@ -1,0 +1,34 @@
+/// "Allow reading the screen (computer use)": what a schedule's form and a routine's card say
+/// about it. The switch declares the attached engine's reading tools for the runs, and nothing
+/// can click or type in one. Only the person flips it.
+namespace zlo.automation_screen
+
+pub const LABEL: str = "Allow reading the screen (computer use)"
+
+/// The engine that stored `reads` name when it is not the one attached now.
+pub fn stale_engine(reads: [str], offer: Option<zlo.client.schedules.ComputerUseReads>) -> Option<str> {
+    if reads.len == 0 { return .None }
+    let rest = reads[0].strip_prefix("computer_use.") ?? return .None
+    let dot = rest.find(".") ?? return .None
+    let engine = rest[0..dot].clone()
+    if offer is .Some(o) && o.engine == engine { .None } else { .Some(engine) }
+}
+
+/// Stored reads name an engine that is not attached now.
+pub fn stale_note(stored: str, attached: Option<str>) -> str {
+    let now = if attached is .Some(engine) { "$engine is attached now" } else { "no computer-use engine is attached now" }
+    "Turned on for $stored, but $now, so runs cannot read the screen. Switch this off and on again to let them use the attached engine's reading tools."
+}
+
+/// What runs may do, and that nothing clicks.
+pub fn note(engine: Option<str>, on: bool) -> str {
+    if engine is .Some(e) { return "Each run may look at windows and read their text with $e's reading tools. Nothing can click or type: nobody is watching a scheduled run." }
+    if on { "No computer-use engine is attached now, so runs cannot read the screen. Install one in Settings → Plugins, or turn this off. Nothing can click or type in a scheduled run." }
+    else { "No computer-use engine is attached. Install one in Settings → Plugins to let runs read the screen. Nothing can click or type in a scheduled run." }
+}
+
+/// The words for `on` with these stored reads.
+pub fn words(stale: Option<str>, offer: Option<zlo.client.schedules.ComputerUseReads>, on: bool) -> str {
+    let engine: Option<str> = if offer is .Some(o) { .Some(o.engine.clone()) } else { .None }
+    if stale is .Some(stored) { stale_note(stored, engine) } else { note(engine, on) }
+}

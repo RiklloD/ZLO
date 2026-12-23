@@ -194,7 +194,7 @@ when you have driven it live against an isolated backend. Say what does not matc
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
   A compiler run takes 1 to 3.6 GB. On the shared build machine `~/.local/blood/blood` is a queue in front of the
-  compiler (two at once): wait with a long timeout, never start a second run because the first is slow.
+  compiler (a few at once): wait with a long timeout, never start a second run because the first is slow.
   `blood check` beside `blood test` can also refuse the test run as "superseded".
 - One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
   parentheses: `match (try f(c)) { .. }`. A catch-all `catch` arm takes no guard. Ordinary functions take no
@@ -215,6 +215,18 @@ when you have driven it live against an isolated backend. Say what does not matc
   with `v.describe`. `if move x is .A(j)` moves `x` even when it does not match: use one `match move`.
 - `c.base_url().clone()` stays a view; `.to_owned()`. A `Mutex` or `CancelSource` must be consumed
   (`defer std.sync.Mutex.into_inner(move m)`). A closure that takes a moved value is `{ move x => .. }`.
+- `std.sys.argv_command` throws a program's output away: `zlo.startup.asking` keeps it. A program the app starts
+  outlives it unless it is tied to its stdin (`desktop.follow`); a test that leaves one behind leaves it for good.
+- `push_byte` traps on a byte that is not ASCII. A scroll box needs its own `max_h`.
+- The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
+  the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
+- Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
+- The window sleeps until something happens (`patches/0001` watches the wake pipe): state changed by the loop itself
+  through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
+  The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
+- Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
+  hides the corners from the pointer too. `on_input` Move and Leave reach the topmost control only.
+- Pattern bindings cannot be `mut`: keep state in place with an `Idle` phase instead of an `Option<Run>`.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
