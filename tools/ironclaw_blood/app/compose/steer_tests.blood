@@ -1,0 +1,385 @@
+/// Sends, steers and the queue, driven the way the composer drives them and settled by the answers
+/// the workers bring.
+namespace zlo.compose.steer_tests
+
+const ID: str = "t1"
+
+/// An app with the thread open and "also check clippy" in its composer; `live`: a turn runs.
+fn state(live: bool) -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.fixture = true
+    s.now_ns = 1_000_000_000
+    s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+    zlo.chat.open(mut s, ID)
+    s.chat.talks[0].staged_run = live
+    zlo.compose.open(mut s, ID)
+    zlo.compose.set_draft(mut s, ID, "also check clippy")
+    s
+}
+
+fn queue(mut s: zlo.State, texts: [str]) {
+    let items: Vec<zlo.client.orchestration.QueueItem> = []
+    for i in 0..texts.len() { items.push(zlo.client.orchestration.QueueItem { id: "q$i", text: texts[i].clone(), kind: .Known(.Message) }) }
+    s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc { items }
+}
+
+fn doc(texts: [str]) -> zlo.client.orchestration.QueueDoc {
+    let items: Vec<zlo.client.orchestration.QueueItem> = []
+    for i in 0..texts.len() { items.push(zlo.client.orchestration.QueueItem { id: "q$i", text: texts[i].clone(), kind: .Known(.Message) }) }
+    zlo.client.orchestration.QueueDoc { items }
+}
+
+fn text(s: zlo.State) -> str { s.compose.boxes[0].edit.text.clone() }
+fn error(s: zlo.State) -> str { s.compose.boxes[0].error.clone() }
+fn busy(s: zlo.State) -> bool { s.chat.talks[0].work.busy }
+fn outbox(s: zlo.State) -> Vec<str> { s.compose.store.keys("unsent:$ID:") }
+fn refused(why: str) -> zlo.client.Failure { zlo.client.Failure { kind: .Api, message: why.clone(), status: 409u16 } }
+fn edits(s: zlo.State) -> Vec<str> { s.compose.store.keys("queued-edit:$ID:") }
+fn editing(s: zlo.State) -> str { if s.compose.boxes[0].queue.editing is .Some(e) { e.item.clone() } else { "" } }
+
+/// The reading a picker waits for.
+fn turn_of(s: zlo.State) -> u64 { s.compose.pickers[0].turn }
+
+/// The messages shown before the gateway has them: the words, and whether each is a steer.
+fn pending(s: zlo.State) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for r in s.chat.talks[0].list.rows { if r is .User { key, text: words, steer, .. } && key.starts_with("pending:") { out.push((words.clone(), steer is .Some(_))) } }
+    out
+}
+
+fn file(name: str) -> zlo.client.attachments.StagedFile {
+    zlo.client.attachments.StagedFile { key: "f-$name", filename: name.clone(), mime_type: "image/png", size: 3, body: .Bytes { data: std.bytes.of_str("png") } }
+}
+
+fn attach(mut s: zlo.State, name: str) {
+    zlo.compose.inline.place(mut s.compose.boxes[0].edit, mut s.compose.boxes[0].files, [file(name)])
+    zlo.compose.changed(mut s, ID)
+}
+
+/// The answer to the only message on its way.
+fn answer(mut s: zlo.State, json: str) {
+    let sub = s.compose.flying[0].sub.clone()
+    let got: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = if json.starts_with("{") {
+        try { .Ok(std.json.decode<zlo.client.wire.SubmitAck>(json)?) } catch { std.json.Bad { .. } => .Err(refused("bad test")) }
+    } else { .Err(refused(json)) }
+    zlo.compose.send.on(mut s, .Landed { sub, answer: got })
+}
+
+fn save_answer(mut s: zlo.State, saved: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>, sent: Option<Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>>) {
+    zlo.compose.queue.on(mut s, .Saved { thread: ID, turn: s.compose.boxes[0].turn, saved: saved.clone(), sent: sent.clone() })
+}
+
+test "enter while a turn runs steers it" {
+    let s = state(true)
+    zlo.compose.send.send(mut s, ID, false)
+    assert text(s).is_empty()
+    assert pending(s) == [("also check clippy", true)]
+    assert !busy(s)
+    assert outbox(s).len() == 1
+}
+
+test "the alternate queues and the setting flips both" {
+    let s = state(true)
+    zlo.compose.send.send(mut s, ID, true)
+    assert busy(s)
+    assert pending(s).is_empty()
+
+    let q = state(true)
+    q.prefs.follow_ups = .Known(.Queue)
+    zlo.compose.send.send(mut q, ID, false)
+    assert busy(q)
+
+    let r = state(true)
+    r.prefs.follow_ups = .Known(.Queue)
+    zlo.compose.send.send(mut r, ID, true)
+    assert pending(r).len() == 1
+}
+
+test "files can wait in the queue" {
+    let s = state(true)
+    attach(mut s, "shot.png")
+    zlo.compose.send.send(mut s, ID, true)
+    assert error(s).is_empty()
+    assert busy(s)
+    assert s.compose.boxes[0].files.is_empty() && text(s).is_empty()
+    let kept = s.compose.store.restore(outbox(s)[0])
+    assert kept is .Some(h) && h.files.len() == 1
+}
+
+test "send now never takes the words" {
+    let s = state(true)
+    zlo.compose.queue.send_first(mut s, ID)
+    assert !busy(s)
+    queue(mut s, ["first", "second"])
+    zlo.compose.queue.send_first(mut s, ID)
+    assert busy(s)
+    assert text(s) == "also check clippy"
+    assert pending(s).is_empty()
+    assert s.chat.talks[0].work.queue.items.len() == 2
+
+    // One a delivery holds is not offered.
+    let held = state(true)
+    queue(mut held, ["held"])
+    held.chat.talks[0].work.queue.items[0].status = "sending"
+    zlo.compose.queue.send_first(mut held, ID)
+    zlo.compose.queue.send_now(mut held, ID, "q0")
+    assert !busy(held)
+
+    // Compaction takes no steer.
+    let c = state(true)
+    queue(mut c, ["later"])
+    c.chat.talks[0].work.queue.compacting = true
+    zlo.compose.queue.send_now(mut c, ID, "q0")
+    assert !busy(c)
+}
+
+test "an edit waits for the answer and a refused save keeps it" {
+    let s = state(true)
+    queue(mut s, ["first"])
+    zlo.compose.queue.edit(mut s, ID, "q0")
+    assert text(s) == "first"
+    zlo.compose.set_draft(mut s, ID, "first, reworded")
+    zlo.compose.send.send(mut s, ID, false)
+    assert s.compose.boxes[0].queue.editing is .Some(e) && e.saving
+    assert text(s) == "first, reworded"
+    // A second one does nothing.
+    zlo.compose.send.send(mut s, ID, true)
+    assert text(s) == "first, reworded"
+
+    save_answer(mut s, .Err(refused("server said no")), .None)
+    assert text(s) == "first, reworded"
+    assert s.compose.boxes[0].queue.editing is .Some(e) && !e.saving
+    assert error(s).contains("server said no")
+
+    zlo.compose.send.send(mut s, ID, false)
+    save_answer(mut s, .Ok(doc(["first, reworded"])), .None)
+    assert editing(s).is_empty()
+    assert text(s) == "also check clippy"
+}
+
+test "saved but refused now stays queued" {
+    let s = state(true)
+    queue(mut s, ["first"])
+    zlo.compose.queue.edit(mut s, ID, "q0")
+    zlo.compose.set_draft(mut s, ID, "steer this")
+    zlo.compose.send.send(mut s, ID, true)
+    save_answer(mut s, .Ok(doc(["steer this"])), .Some(.Err(refused("turn_ended"))))
+    assert s.chat.talks[0].work.queue.items[0].text == "steer this"
+    assert error(s).contains("stays queued")
+    assert text(s) == "also check clippy"
+}
+
+test "a closed thread keeps the draft and the edit apart" {
+    let s = state(true)
+    queue(mut s, ["first"])
+    zlo.compose.queue.edit(mut s, ID, "q0")
+    zlo.compose.set_draft(mut s, ID, "half-done edit")
+    zlo.compose.close(mut s, ID)
+    assert s.compose.store.restore(ID) is .Some(d) && d.text == "also check clippy"
+    assert s.compose.store.restore("queued-edit:$ID:q0") is .Some(e) && e.text == "half-done edit"
+    // Opened again before the queue was read: the draft alone, and no word of a lost message.
+    s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc { items: doc(["first"]).items }
+    zlo.compose.open(mut s, ID)
+    assert editing(s) == "q0"
+    assert text(s) == "half-done edit"
+    assert error(s).is_empty()
+    zlo.compose.send.send(mut s, ID, false)
+    save_answer(mut s, .Ok(doc(["half-done edit"])), .None)
+    assert text(s) == "also check clippy"
+    assert edits(s).is_empty()
+}
+
+test "an edit whose message was sent comes back as a draft that says so" {
+    let s = state(true)
+    queue(mut s, ["first"])
+    zlo.compose.queue.edit(mut s, ID, "q0")
+    zlo.compose.set_draft(mut s, ID, "half-done edit")
+    zlo.compose.close(mut s, ID)
+    queue(mut s, [])
+    zlo.compose.open(mut s, ID)
+    zlo.compose.queue_read(mut s, ID)
+    assert editing(s).is_empty()
+    assert text(s).contains("half-done edit")
+    assert error(s).contains("sent before you saved")
+    assert edits(s).is_empty()
+}
+
+test "a sent message or a switch never drops an edit" {
+    let s = state(true)
+    queue(mut s, ["first", "second"])
+    zlo.compose.queue.edit(mut s, ID, "q0")
+    zlo.compose.set_draft(mut s, ID, "changed")
+    zlo.compose.queue.edit(mut s, ID, "q1")
+    assert text(s) == "changed"
+    assert zlo.compose.queue.escape_edit(mut s, ID)
+    assert text(s) == "changed" && editing(s) == "q0"
+    queue(mut s, [])
+    zlo.compose.queue_read(mut s, ID)
+    assert editing(s).is_empty()
+    assert text(s) == "changed\n\nalso check clippy"
+    assert error(s).contains("still here")
+}
+
+test "a refused queue add keeps words and files below a newer draft" {
+    let s = state(true)
+    attach(mut s, "shot.png")
+    zlo.compose.send.send(mut s, ID, true)
+    zlo.compose.set_draft(mut s, ID, "typed since")
+    let sub = s.compose.flying[0].sub.clone()
+    zlo.compose.send.on(mut s, .Queued { sub, answer: .Err(refused("queue full")) })
+    assert text(s).starts_with("typed since\n\nalso check clippy")
+    assert s.compose.boxes[0].files.len() == 1
+    assert s.compose.boxes[0].edit.pills.len() == 1
+    assert error(s).contains("queue full")
+    assert outbox(s).is_empty()
+}
+
+test "a failed steer keeps files below a newer draft" {
+    let s = state(true)
+    attach(mut s, "paste.png")
+    zlo.compose.send.send(mut s, ID, false)
+    zlo.compose.set_draft(mut s, ID, "newer")
+    answer(mut s, "offline")
+    assert text(s).starts_with("newer\n\nalso check clippy")
+    assert s.compose.boxes[0].files.len() == 1 && s.compose.boxes[0].edit.pills.len() == 1
+    assert pending(s).is_empty()
+    assert outbox(s).is_empty()
+}
+
+test "a send that cannot go takes nothing from the composer" {
+    let s = state(true)
+    s.link.session = .None
+    zlo.compose.send.send(mut s, ID, false)
+    assert text(s) == "also check clippy"
+    assert outbox(s).is_empty()
+
+    let b = state(true)
+    b.chat.talks[0].work.busy = true
+    zlo.compose.send.send(mut b, ID, true)
+    assert text(b) == "also check clippy"
+    assert error(b).contains("busy")
+}
+
+test "unsent words survive a closed thread and a quit" {
+    let s = state(true)
+    zlo.compose.send.send(mut s, ID, false)
+    zlo.compose.close(mut s, ID)
+    answer(mut s, "offline")
+    assert s.compose.store.restore(ID) is .Some(d) && d.text == "also check clippy"
+
+    // Still on its way: not brought back.
+    let q = state(true)
+    zlo.compose.send.send(mut q, ID, false)
+    zlo.compose.close(mut q, ID)
+    zlo.compose.open(mut q, ID)
+    assert text(q).is_empty()
+    // After a quit nothing is on its way any more.
+    zlo.compose.close(mut q, ID)
+    q.compose.flying.clear()
+    zlo.compose.open(mut q, ID)
+    assert text(q) == "also check clippy"
+    assert error(q) == "A message that wasn't confirmed sent is back in the composer."
+    assert outbox(q).is_empty()
+}
+
+test "the typed answer settles the row" {
+    let s = state(true)
+    zlo.compose.send.send(mut s, ID, false)
+    answer(mut s, r#"{"outcome":"deferred_busy","delivery":"steered","steer_id":"s1"}"#)
+    assert pending(s) == [("also check clippy", true)]
+    assert outbox(s).is_empty()
+
+    // Shown once, as its queue row.
+    let w = state(true)
+    zlo.compose.send.send(mut w, ID, false)
+    answer(mut w, r#"{"outcome":"deferred_busy","delivery":"steered","waiting_for_turn":true,"queued_id":"q9"}"#)
+    assert pending(w).is_empty()
+
+    // The words of the notice never decide.
+    let q = state(true)
+    zlo.compose.send.send(mut q, ID, false)
+    answer(mut q, r#"{"outcome":"deferred_busy","delivery":"queued","queued_id":"q9","notice":"Sent to the running turn"}"#)
+    assert pending(q).is_empty()
+
+    let t = state(true)
+    zlo.compose.send.send(mut t, ID, false)
+    answer(mut t, r#"{"outcome":"submitted","delivery":"started"}"#)
+    assert pending(t) == [("also check clippy", false)]
+
+    let u = state(true)
+    zlo.compose.send.send(mut u, ID, false)
+    answer(mut u, r#"{"outcome":"deferred_busy"}"#)
+    assert pending(u) == [("also check clippy", false)]
+
+    let r = state(true)
+    zlo.compose.send.send(mut r, ID, false)
+    answer(mut r, r#"{"outcome":"rejected_busy"}"#)
+    assert text(r) == "also check clippy"
+    assert error(r).contains(if std.os.macos() { "⌘↵ to queue" } else { "Ctrl+Enter to queue" })
+    assert pending(r).is_empty()
+}
+
+test "a send to a thread at rest is believed the same" {
+    let s = state(false)
+    zlo.compose.send.send(mut s, ID, false)
+    assert pending(s) == [("also check clippy", false)]
+    answer(mut s, r#"{"outcome":"deferred_busy","delivery":"queued","queued_id":"q1"}"#)
+    assert pending(s).is_empty()
+    assert outbox(s).is_empty()
+}
+
+test "while the turn compacts every send queues" {
+    let s = state(true)
+    s.chat.talks[0].work.queue.compacting = true
+    zlo.compose.send.send(mut s, ID, false)
+    assert busy(s) && pending(s).is_empty()
+}
+
+test "the click after stop is ignored" {
+    let s = state(true)
+    zlo.compose.stop(mut s, ID)
+    zlo.compose.on(mut s, .Press { thread: ID, resume: false, other: false })
+    assert text(s) == "also check clippy"
+    s.now_ns += 501_000_000
+    zlo.compose.on(mut s, .Press { thread: ID, resume: false, other: false })
+    assert text(s).is_empty()
+}
+
+test "a queued row says where it stands and what it is" {
+    let item = zlo.client.orchestration.QueueItem { id: "q0", text: "x", kind: .Known(.Message) }
+    assert zlo.compose.panel.caption(item, 0, 2, false) == "Queued message 1 of 2"
+    assert zlo.compose.panel.caption(item, 1, 2, true) == "Queued message 2 of 2 · on hold"
+    item.kind = .Known(.RecoveredSteer)
+    assert zlo.compose.panel.caption(item, 0, 1, false) == "Queued message 1 of 1 · a steer the agent didn't read"
+    item.kind = .Known(.DeferredSteer)
+    assert zlo.compose.panel.caption(item, 0, 1, false) == "Queued message 1 of 1 · steers in once the turn is ready"
+    item.status = "sending"
+    assert zlo.compose.panel.caption(item, 0, 1, true) == "Queued message 1 of 1 · sending"
+}
+
+test "another computer keeps its own drafts, and a switch loses none" {
+    let s = state(false)
+    zlo.compose.forget_computer(mut s)
+    assert s.compose.boxes.is_empty()
+    assert s.compose.store.restore(ID) is .Some(d) && d.text == "also check clippy"
+    s.computers.focus.key = "studio"
+    zlo.compose.open(mut s, ID)
+    assert text(s).is_empty()
+    zlo.compose.set_draft(mut s, ID, "on the other one")
+    zlo.compose.forget_computer(mut s)
+    s.computers.focus.key = zlo.peers.THIS
+    zlo.compose.open(mut s, ID)
+    assert text(s) == "also check clippy"
+}
+
+test "a goal line is no message" {
+    let s = state(false)
+    zlo.compose.set_draft(mut s, ID, "/goal ship it")
+    zlo.compose.send.send(mut s, ID, false)
+    assert text(s).is_empty() && pending(s).is_empty()
+    // A malformed one stays to be fixed.
+    zlo.compose.set_draft(mut s, ID, "/goal x --check")
+    zlo.compose.send.send(mut s, ID, false)
+    assert text(s) == "/goal x --check"
+    assert error(s).starts_with("--check needs a command")
+}

@@ -1,0 +1,205 @@
+namespace zlo.compose.model_tests
+
+test "hidden and removed stay out of the picker" {
+    let p = zlo.scenes.compose.small()
+    p.prefs.hidden_providers.push("openrouter")
+    let rows: Vec<(str, str)> = []
+    for g in p.groups([], []) { for r in g.rows { rows.push((r.provider.provider.clone(), r.model.clone())) } }
+    assert !rows.any({ r => r.0 == "openrouter" })
+    assert !rows.any({ r => r.0 == "codex" && r.1 == "gpt-6.1-mini" })
+    assert rows.any({ r => r.0 == "codex" && r.1 == "gpt-6.1-sol" })
+    assert !p.tabs([]).any({ t => t is .Provider { id } && id == "openrouter" })
+    // A favourite of a removed provider is not offered either.
+    p.prefs.favorites.push(zlo.client.orchestration.PickerModel { provider: "openrouter", model: "deepseek/deepseek-v4" })
+    p.rail = .Favorites
+    assert p.groups([], [])[0].rows.is_empty()
+}
+
+test "levels read like words" {
+    assert zlo.compose.model.effort_label("xhigh") == "Extra High"
+    assert zlo.compose.model.effort_label("minimal") == "Minimal"
+    assert zlo.compose.model.level_name(.None) == "Auto"
+}
+
+/// A picker of something new, with the small catalog.
+fn fresh() -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.fixture = true
+    s.prefs.recent_models = [["anthropic", "claude-opus-5-5"]]
+    zlo.compose.model.start(mut s, "new", "")
+    let turn = zlo.compose.steer_tests.turn_of(s)
+    let route = zlo.scenes.compose.small().route ?? return s
+    route.effort = .None
+    zlo.compose.model.on(mut s, .Read { slot: "new", turn, route: .Ok(route.clone()) })
+    s
+}
+
+fn effort(s: zlo.State) -> str { (s.compose.pickers[0].effort ?? "auto").clone() }
+fn pick(mut s: zlo.State, provider: str, model: str) { zlo.compose.model.on(mut s, .Pick { slot: "new", choice: zlo.compose.model.Choice { provider: provider.clone(), model: model.clone() } }) }
+
+test "something new starts on medium until a level is picked" {
+    let s = fresh()
+    assert s.compose.pickers[0].current_provider() == "anthropic"
+    assert effort(s) == "medium"
+    // Codex here has no Medium: Auto.
+    pick(mut s, "codex", "gpt-6.1-sol")
+    assert effort(s) == "auto"
+    pick(mut s, "anthropic", "claude-opus-5-5")
+    assert effort(s) == "medium"
+    // Auto picked by hand stays Auto.
+    zlo.compose.model.on(mut s, .Effort { slot: "new", level: .None })
+    pick(mut s, "anthropic", "claude-sonnet-5-5")
+    assert effort(s) == "auto"
+}
+
+/// An open picker of a thread, thinking High.
+fn thread() -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.fixture = true
+    s.compose.pickers.push(zlo.scenes.compose.small())
+    s.compose.pickers[0].slot = "new"
+    s
+}
+
+test "tab steps the thinking level and wraps past auto" {
+    let s = thread()
+    assert effort(s) == "high"
+    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: false })
+    assert effort(s) == "xhigh"
+    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: false })
+    assert effort(s) == "auto"
+    zlo.compose.model.on(mut s, .StepEffort { slot: "new", back: true })
+    assert effort(s) == "xhigh"
+}
+
+test "the thinking knob follows and snaps" {
+    let s = thread()
+    // Stops: Auto, Low, Medium, High, Extra High.
+    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.27, done: false, cancelled: false })
+    assert effort(s) == "high"
+    assert s.compose.pickers[0].drag is .Some(at) && std.f32.abs(at - 0.27) < 0.001
+    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.27, done: true, cancelled: false })
+    assert effort(s) == "low"
+    zlo.compose.model.on(mut s, .Knob { slot: "new", at: 0.9, done: true, cancelled: true })
+    assert effort(s) == "low"
+}
+
+// ── the matrix ───────────────────────────────────────────────────────────
+
+fn find(m: zlo.compose.matrix.Matrix, provider: str, model: str) -> Option<u64> { m.points.find_index({ p => p.of.provider == provider && p.of.model == model }) }
+
+fn score(p: zlo.compose.model.Picker, provider: str, model: str) -> f32 {
+    let m = zlo.compose.matrix.build(p)
+    if find(m, provider, model) is .Some(i) { m.points[i].score } else { 0.0 }
+}
+
+test "only connected models that are not hidden are plotted, and unrated ones are listed" {
+    let m = zlo.compose.matrix.build(zlo.scenes.compose.large())
+    assert !m.points.any({ p => p.of.provider == "openrouter" || p.of.provider == "codex" })
+    assert !m.points.any({ p => p.of.model == "claude-sonnet-5-5" || p.of.model == "gpt-6.1-terra" })
+    assert find(m, "antigravity", "claude-opus-5-5") is .None
+    assert find(m, "claude-cli", "claude-fable-5-2") is .Some(_)
+    assert find(m, "antigravity", "gemini-4-carbon") is .Some(_)
+    // With Codex hidden, ZLO's own copies are the ones shown.
+    assert find(m, "ironclaw", "gpt-6.2-sol") is .Some(_)
+    for model in ["glm-5.4", "glm-5.3-flash", "mercury-3", "gemini-pro-orchestrator-argon"] {
+        assert m.unrated.any({ u => u.of.model == model })
+        assert !m.points.any({ p => p.of.model == model })
+    }
+    assert !m.unrated.any({ u => u.of.model == "claude-haiku-5-5" })
+}
+
+test "the dots follow the thinking slider" {
+    let p = zlo.scenes.compose.large()
+    let last: f32 = 10_000.0
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        p.effort = .Some(level.clone())
+        let m = zlo.compose.matrix.build(p)
+        let (f, o) = (find(m, "claude-cli", "claude-fable-5-2") ?? 99, find(m, "claude-cli", "claude-opus-5-5") ?? 99)
+        assert f != 99 && o != 99
+        assert m.points[f].score > m.points[o].score && m.points[f].y < m.points[o].y
+        assert m.points[f].y <= last
+        last = m.points[f].y
+    }
+    p.effort = .Some("max")
+    assert score(p, "claude-cli", "claude-fable-5-2") == 64.8
+    // Rated up to high: past it, it holds its high score.
+    assert score(p, "antigravity", "gemini-4-carbon") == 60.1
+    p.effort = .Some("low")
+    assert score(p, "claude-cli", "claude-fable-5-2") == 53.9
+}
+
+/// The large catalog after `change` was made to its providers.
+fn changed(change: |mut Vec<zlo.client.orchestration.RouteProvider>| -> ()) -> zlo.compose.model.Picker {
+    let p = zlo.scenes.compose.large()
+    let route = p.route.clone() ?? return p
+    change(mut route.providers)
+    p.route = .Some(route)
+    p
+}
+
+test "a model without a thinking knob holds still" {
+    let p = changed({ mut all => for i in 0..all.len() { if all[i].provider == "ironclaw" { all[i].efforts.clear() } } })
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        p.effort = .Some(level.clone())
+        assert score(p, "ironclaw", "gpt-6.2-sol") == 54.8
+    }
+}
+
+test "each provider's unrated copy is its own row" {
+    let p = changed({ mut all => for i in 0..all.len() { if all[i].provider == "inception" { all[i].models.push("glm-5.4") } } })
+    let n: u64 = 0
+    for u in zlo.compose.matrix.build(p).unrated { if u.of.model == "glm-5.4" { n += 1 } }
+    assert n == 2
+}
+
+test "the profile's default points at the model that runs" {
+    let p = zlo.scenes.compose.large()
+    p.current = .Some(zlo.compose.model.Choice { provider: "ironclaw", model: "default" })
+    assert zlo.compose.matrix.active(p) == .Some(zlo.compose.model.Choice { provider: "ironclaw", model: "gpt-6.2-sol" })
+}
+
+test "one rated model still gets its scale" {
+    let p = changed({ mut all => all.retain { x => x.provider == "kimi" } })
+    p.current = .Some(zlo.compose.model.Choice { provider: "kimi", model: "kimi-k3.1-pro" })
+    let m = zlo.compose.matrix.build(p)
+    assert m.points.len() == 1
+    assert !m.scores().is_empty()
+    assert !m.prices().is_empty() || m.x_hi > m.x_lo
+}
+
+test "copies at one price stay apart and each can be reached" {
+    let p = changed({ mut all =>
+        let i = all.find_index({ x => x.provider == "antigravity" }) ?? 0
+        let one = all[i].clone()
+        all.retain { x => x.provider == "claude-cli" }
+        for n in 0..4 { all.push(zlo.client.orchestration.RouteProvider { provider: "copy$n", models: ["gemini-4-carbon"], ..one.clone() }) }
+    })
+    let m = zlo.compose.matrix.build(p)
+    let at: Vec<u64> = []
+    for i in 0..m.points.len() { if m.points[i].of.model == "gemini-4-carbon" { at.push(i) } }
+    assert at.len() == 4
+    for a in at {
+        for b in at { if a != b { assert std.f32.abs(m.points[a].x - m.points[b].x) + std.f32.abs(m.points[a].y - m.points[b].y) > 1.0 } }
+        assert zlo.compose.matrix.of_points(m.points, m.points[a].x, m.points[a].y) == .Some(m.points[a].of.clone())
+    }
+}
+
+test "the frontier is beaten by none and names never meet" {
+    let m = zlo.compose.matrix.build(zlo.scenes.compose.large())
+    let best: u64 = 0
+    for f in m.points {
+        if !f.best { continue }
+        best += 1
+        for o in m.points { assert !(o.of.model != f.of.model && o.score >= f.score && o.price <= f.price && (o.score > f.score || o.price < f.price)) }
+    }
+    assert best >= 2
+    let names: Vec<(f32, f32, f32)> = []
+    for p in m.points { if p.label is .Some(l) { names.push(l) } }
+    for i in 0..names.len() {
+        for j in 0..i {
+            let (a, b) = (names[i], names[j])
+            assert a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || std.f32.abs(a.1 - b.1) > 8.0
+        }
+    }
+}

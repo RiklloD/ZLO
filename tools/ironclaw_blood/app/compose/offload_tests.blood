@@ -1,0 +1,83 @@
+namespace zlo.compose.offload_tests
+
+/// 12 December 2026.
+const NOW: i64 = 1_797_033_600_000
+
+fn link(label: str, access: str, revoked: bool, expires: str) -> zlo.client.peer.PeerLinkSummary fails { std.json.Bad } {
+    std.json.decode<zlo.client.peer.PeerLinkSummary>("{\"environment_id\":\"id-$label\",\"label\":\"$label\",\"urls\":[\"https://example.test\"],\"access\":\"$access\",\"linked_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"$expires\",\"revoked\":$revoked}")?
+}
+
+test "only links that take work are offered" {
+    let links = [
+        link("Verpin cloud", "operate", false, "2027-01-01T00:00:00Z")?
+        link("Studio", "full", false, "2027-01-01T00:00:00Z")?
+        link("Reader", "read_only", false, "2027-01-01T00:00:00Z")?
+        link("Gone", "operate", true, "2027-01-01T00:00:00Z")?
+        link("Lapsed", "operate", false, "2026-12-01T00:00:00Z")?
+    ]
+    let got = zlo.compose.offload.usable(links, NOW)
+    assert got == [zlo.compose.offload.Target { environment: "id-Verpin cloud", label: "Verpin cloud" }, zlo.compose.offload.Target { environment: "id-Studio", label: "Studio" }]
+    assert zlo.compose.offload.label(got) == "Send to another computer"
+    assert zlo.compose.offload.label(got[..1]) == "Send to Verpin cloud"
+}
+
+test "a plugin's computer is found by its address" {
+    let links = [link("Verpin cloud", "operate", false, "2027-01-01T00:00:00Z")?, link("Studio", "full", false, "2027-01-01T00:00:00Z")?]
+    assert zlo.compose.offload.same_url("https://example.test/", "HTTPS://example.test")
+    assert zlo.compose.offload.linked_to(links, "https://example.test/", NOW) is .Some(t) && t.label == "Verpin cloud"
+    assert zlo.compose.offload.linked_to(links, "https://other.test", NOW) is .None
+    assert zlo.compose.offload.linked_to([link("Verpin cloud", "operate", true, "2027-01-01T00:00:00Z")?], "https://example.test", NOW) is .None
+}
+
+fn state() -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.fixture = true
+    s.conn = .Ready
+    s.wall_ms = NOW
+    zlo.chat.open(mut s, "t1")
+    zlo.compose.open(mut s, "t1")
+    zlo.scenes.compose.cloud(mut s)
+    s
+}
+
+test "the plugin's button takes its computer off the other one" {
+    let s = state()
+    assert zlo.compose.offload.targets(s).len() == 1
+    zlo.scenes.compose.plugin(mut s)
+    assert zlo.compose.offload.targets(s).is_empty()
+}
+
+test "signing in fills the link form" {
+    let s = state()
+    zlo.scenes.compose.plugin(mut s)
+    s.computers.linked.links = .Some(.Ok([]))
+    zlo.compose.offload.on(mut s, .Plugin { thread: "t1", extension_id: "verpin", slot_id: "cloud" })
+    assert s.computers.linked.url == "https://cloud.example"
+    assert s.computers.linked.notice.contains("Verpin cloud")
+    assert s.computers.pair.form_open
+    assert s.page == .Computers
+}
+
+test "a thread that was handed over gives up its words, a refused one keeps them" {
+    let s = state()
+    zlo.compose.set_draft(mut s, "t1", "finish it there")
+    zlo.compose.offload.on(mut s, .Press { thread: "t1", from: ui.Id.none() })
+    assert s.compose.boxes[0].offloading
+    let turn = s.compose.boxes[0].turn
+    zlo.compose.offload.on(mut s, .Sent { thread: "t1", turn, label: "Verpin cloud", got: .Err(zlo.client.Failure { kind: .Api, message: "Not Found", status: 404u16 }) })
+    assert s.compose.boxes[0].error.contains("too old")
+    assert s.compose.boxes[0].edit.text == "finish it there"
+    zlo.compose.offload.on(mut s, .Sent { thread: "t1", turn, label: "Verpin cloud", got: .Ok(zlo.client.orchestration.Offloaded { task_id: "x" }) })
+    assert s.compose.boxes[0].edit.text.is_empty()
+}
+
+test "the access menu offers read only alone with an engine" {
+    let a = zlo.compose.access.Access {}
+    assert !zlo.compose.access.lines(a).any({ x => x.1 is .ReadOnly })
+    a.hands = .Some(zlo.compose.access.Hands { read_only: false, locked: false })
+    let off = zlo.compose.access.lines(a)
+    assert off.any({ x => x.1 is .ReadOnly && !x.0.checked && !x.0.disabled })
+    a.hands = .Some(zlo.compose.access.Hands { read_only: true, locked: false })
+    a.hands_busy = true
+    assert zlo.compose.access.lines(a).any({ x => x.1 is .ReadOnly && x.0.checked && x.0.disabled })
+}

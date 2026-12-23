@@ -1,0 +1,47 @@
+namespace zlo.compose.files_tests
+
+priv const ID: str = "t1"
+
+fn picture(key: str, size: u64) -> zlo.client.attachments.StagedFile { zlo.client.attachments.StagedFile { key: key.clone(), filename: "$key.png", mime_type: "image/png", size, body: .Bytes { data: std.bytes.of_str("png") } } }
+
+test "a file manager's clipboard is told from words" {
+    assert zlo.compose.files.only_paths("/home/me/a.txt\n/home/me/b.txt\n")
+    assert zlo.compose.files.only_paths("file:///home/me/a.txt")
+    assert !zlo.compose.files.only_paths("see\n/home/me/a.txt")
+    assert !zlo.compose.files.only_paths("  \n")
+    assert zlo.compose.files.uri_paths("# comment\r\nfile:///home/me/two%20words.txt\r\nhttps://example.test/x\r\nfile://box/srv/b") == ["/home/me/two words.txt", "/srv/b"]
+}
+
+test "the session's limits hold for what is attached" {
+    let s = zlo.compose.steer_tests.state(false)
+    if s.link.session is .Some(x) {
+        let session = x.clone()
+        session.attachments = zlo.client.wire.AttachmentLimits { accept: ["image/png", ".png"], max_count: 2, max_file_bytes: 100, max_total_bytes: 150 }
+        s.link.session = .Some(session)
+    }
+    zlo.compose.files.stage(mut s, ID, [.File(picture("a", 60)), .File(picture("b", 60))])
+    assert s.compose.boxes[0].files.len() == 2
+    assert s.compose.boxes[0].error.is_empty()
+    // One more is one too many, and it says so without touching the others.
+    zlo.compose.files.stage(mut s, ID, [.File(picture("c", 10))])
+    assert s.compose.boxes[0].files.len() == 2
+    assert s.compose.boxes[0].error == "At most 2 uploaded files per message."
+    // Only uploads count: the engine on this computer copies a file by its path.
+    zlo.compose.files.stage(mut s, ID, [.File(zlo.client.attachments.StagedFile { body: .Path { path: "/tmp/d.png" }, ..picture("d", 5_000) })])
+    assert s.compose.boxes[0].files.len() == 3
+    assert s.compose.boxes[0].error.is_empty()
+}
+
+test "mentions name the folder the engine may read, and the thread keeps it" {
+    let s = zlo.compose.steer_tests.state(false)
+    let uri: zlo.client.mention.MentionUri = .File { path: "/work/app/menu.rs", line_range: .None }
+    let words = "see ${uri.to_link("menu.rs")}"
+    assert zlo.compose.files.roots(mut s, ID, words).is_empty()
+    s.prefs.last_project = .Some("/work/app")
+    assert zlo.compose.files.roots(mut s, ID, words) == ["/work/app"]
+    // Words that mention nothing read nothing.
+    assert zlo.compose.files.roots(mut s, ID, "plain").is_empty()
+    // Another computer has a disk of its own.
+    s.computers.focus.key = "studio"
+    assert zlo.compose.files.roots(mut s, ID, words).is_empty()
+}
