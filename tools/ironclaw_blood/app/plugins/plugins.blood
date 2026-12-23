@@ -47,7 +47,7 @@ pub struct Part {
     pub ask_after_install: str = ""
     /// Tells the openings of plugin pages apart.
     pub turn: u64 = 0
-    /// Where the engine runs, for pages that name the computer.
+    /// Where the engine runs, for what only works on that computer.
     pub host: zlo.pages.engine_host.EngineHost = zlo.pages.engine_host.EngineHost {}
 }
 
@@ -107,7 +107,7 @@ pub enum Job {
     Mint { id: str }
     Unpair { id: str }
     AddMcp { slug: str, name: str, endpoint: str, auth: zlo.client.extension.HostedMcpAuthSelection }
-    ChooseBundle
+    ChooseBundle { at: str }
     Import { path: str }
     Computer(zlo.plugins.computer.Job)
     Slots(zlo.plugins.slots.Job)
@@ -277,7 +277,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Unpaired { id, why } => if why.is_empty() { s.run("plugin-pairing", .Plugins(.ReadPairing { id })) } else { idle_pairing(mut s); s.plugins.error = why }
         .ToggleMcp => if s.plugins.mcp is .Some(_) { s.plugins.mcp = .None } else {
             s.plugins.mcp = .Some(McpForm {})
-            s.focus = .Some(zlo.pages.place.of("plugins", ["mcp", "form", "name", "in"]))
+            s.focus = .Some(zlo.pages.place.of(.Extensions, "plugins", ["mcp", "form", "name", "in"]))
         }
         .McpName { text } => if s.plugins.mcp is .Some(f) { s.plugins.mcp = .Some(McpForm { name: text, endpoint: f.endpoint.clone(), auth: f.auth, submitting: f.submitting }) }
         .McpEndpoint { text } => if s.plugins.mcp is .Some(f) { s.plugins.mcp = .Some(McpForm { name: f.name.clone(), endpoint: text, auth: f.auth, submitting: f.submitting }) }
@@ -296,7 +296,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 s.plugins.error = f.message.clone()
             }
         }
-        .ChooseBundle => s.run("plugin-bundle", .Plugins(.ChooseBundle))
+        .ChooseBundle => s.run("plugin-bundle", .Plugins(.ChooseBundle { at: s.here.home.clone() }))
         .BundleChosen(got) => match move got {
             .Ok(path) => if path is .Some(at) {
                 s.plugins.importing = true
@@ -400,7 +400,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             let installed = zlo.client.settings.extensions(client)?.extensions
             .Ok(Lists { installed, catalog: zlo.client.settings.extension_registry(client)?.entries })
         } catch { f => .Err(f) })
-        .Locate => .Located(zlo.pages.engine_host.read(client))
+        .Locate => .Located(zlo.pages.engine_host.EngineHost { base: client.base_url().to_owned() })
         .Install { id, name, package_ref } => {
             let why = try { let _ = zlo.client.settings.install_extension(client, package_ref)?; "" } catch { zlo.client.Failure { message, .. } => message }
             .Installed { id, name, why }
@@ -427,7 +427,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             .Unpaired { id, why }
         }
         .AddMcp { slug, name, endpoint, auth } => .McpAdded(try { .Ok(zlo.client.settings.register_hosted_mcp(client, slug, name, endpoint, auth)?) } catch { f => .Err(f) })
-        .ChooseBundle => .BundleChosen(zlo.plugins.bundle.choose())
+        .ChooseBundle { at } => .BundleChosen(zlo.picker.file("Import", at, "", []))
         .Import { path } => .Imported(try { .Ok(zlo.client.settings.import_extension(client, zlo.plugins.bundle.read(path)?)?) } catch { f => .Err(f) })
         .Computer(j) => { zlo.plugins.computer.run(move j, client, msgs, wake); return }
         .Slots(j) => { zlo.plugins.slots.run(move j, client, msgs, wake); return }

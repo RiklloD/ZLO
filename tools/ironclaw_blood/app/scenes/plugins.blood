@@ -21,7 +21,8 @@ priv fn read<T: std.Json>(text: str) -> Option<T> { try { .Some(std.json.decode<
 
 priv fn installed(mut s: zlo.State, text: str) {
     s.plugins.loaded = true
-    s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000", name: "fedora" }
+    s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }
+    s.general.computer = "fedora"
     if read<zlo.client.extension.ExtensionList>(text) is .Some(x) { s.plugins.installed = x.extensions.clone() }
 }
 

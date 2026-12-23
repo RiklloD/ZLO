@@ -1,9 +1,17 @@
 /// Where a control of a page is, to give it the keyboard.
 namespace zlo.pages.place
 
-/// The control `path` leads to, in the scrolling column of the page drawn with key `page`.
-pub fn of(page: str, path: [str]) -> ui.Id {
-    let id = ui.Id.root().child("window").child("page").child("main").child("panel").child(page).child("scroll")
+/// The control `path` leads to, in the scrolling column of `page`, which is drawn with key `key`.
+pub fn of(page: zlo.Page, key: str, path: [str]) -> ui.Id {
+    let id = ui.Id.root().child("window").child("page").child("main").child("panel")
+    // A page about one computer lies under the line that names it.
+    if zlo.target.machine_scoped(page) { id = id.child("aimed").child("room") }
+    id = id.child(key).child("scroll")
     for step in path { id = id.child(step) }
     id
+}
+
+/// Scrolls `page` to what `path` leads to.
+pub fn show(mut s: zlo.State, page: zlo.Page, key: str, path: [str]) {
+    s.reveal = .Some(zlo.Reveal { id: of(page, key, path), within: of(page, key, []) })
 }

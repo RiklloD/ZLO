@@ -158,8 +158,11 @@ pub fn KnownCli.owns(known: KnownCli, r: zlo.client.orchestration.RouteProvider)
     r.provider.starts_with(known.runtime) || r.runtime.starts_with(known.runtime)
 }
 
+/// Whether `r` is an older runtime of `known`, which its own program replaces.
+pub fn KnownCli.is_legacy(known: KnownCli, r: zlo.client.orchestration.RouteProvider) -> bool { known.legacy_runtime && r.launch is .Some(.Known(.Legacy)) }
+
 /// Whether `all` lists `known` as an agent its own program runs, not only an older runtime of it.
 pub fn listed(all: [zlo.client.orchestration.RouteProvider], known: KnownCli) -> bool {
-    for r in all { if known.owns(r) && !(known.legacy_runtime && r.launch is .Some(.Known(.Legacy))) { return true } }
+    for r in all { if known.owns(r) && !known.is_legacy(r) { return true } }
     false
 }

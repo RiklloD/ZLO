@@ -1,0 +1,126 @@
+/// Running what a person would run in a terminal: which shell, which PATH, a window of their own
+/// terminal, and the end of a whole process group.
+namespace zlo.providers.shell
+
+/// A shell for one line of script, and what makes a pipe fail when any of its stages does.
+pub struct Script { pub program: str, pub strict: str }
+
+pub fn script_shell() -> Script needs { std.sys.Fs } {
+    if std.os.target() is .MacOs { return Script { program: "/bin/zsh", strict: "setopt pipefail; " } }
+    if zlo.client.is_there("/bin/bash") { Script { program: "/bin/bash", strict: "set -o pipefail; " } } else { Script { program: "/bin/sh", strict: "" } }
+}
+
+/// The person's login shell, as the system's list of people names it.
+fn login_shell(user: str) -> str needs { std.sys.Fs } {
+    let list = std.sys.Fs.read_text("/etc/passwd") ?? ""
+    for line in list.lines() {
+        let parts = line.split(":")
+        if parts.len() == 7 && parts[0] == user && parts[6].starts_with("/") { return parts[6].clone() }
+    }
+    script_shell().program
+}
+
+priv const MARK: str = "__ZLO_LOGIN_PATH__"
+/// A slow profile must not hold anything up for longer.
+priv const PATH_NS: u64 = 3_000_000_000
+
+/// What stands between the first two marks in a shell's output.
+fn marked(out: str) -> str {
+    let from = (out.find(MARK) ?? return "") + MARK.len()
+    let to = out.find_from(MARK, from) ?? return ""
+    out[from..to].clone()
+}
+
+/// Where a terminal of `user` looks for programs: an app opened from the desktop does not inherit
+/// that. The folders installers put theirs in come last.
+pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let ask = "printf '%s%s%s' $MARK \"$${PATH}\" $MARK"
+    let cmd = std.sys.argv_command([login_shell(user), "-ilc", ask])
+    std.sys.timeout(mut cmd, PATH_NS)
+    let said = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => "" }
+    let all: Vec<str> = [marked(said), "$home/.local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    std.text.join([p.clone() for p in all if !p.is_empty()], ":")
+}
+
+pub fn find_on(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let at = std.path.join(dir, name)
+        if zlo.client.is_there(at) { return .Some(at) }
+    }
+    .None
+}
+
+/// `text` as one word of a shell line.
+pub fn quote(text: str) -> str {
+    for b in std.bytes.of_str(text) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '_' || b == '-' || b == '~'
+        if !plain { return "'${text.replace("'", "'\\''")}'" }
+    }
+    text.clone()
+}
+
+/// The line a terminal runs: it shows the command, waits for Enter, then runs it.
+fn asking(command: str) -> str {
+    let shown = command.replace("'", "'\\''")
+    "clear; printf '\\n  %s\\n\\n' '$shown'; printf 'Press Enter to run it, or close this window to cancel. '; read _ && $command"
+}
+
+/// A text as AppleScript writes it.
+fn apple_text(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// A terminal, and the words before the command it should run.
+priv struct Terminal { name: str, lead: Vec<str> }
+
+/// Debian's own link first, then the desktops' terminals, then the ones people add.
+priv fn terminals() -> Vec<Terminal> {
+    [
+        Terminal { name: "x-terminal-emulator", lead: ["-e"] }
+        Terminal { name: "gnome-terminal", lead: ["--"] }
+        Terminal { name: "konsole", lead: ["-e"] }
+        Terminal { name: "xfce4-terminal", lead: ["-x"] }
+        Terminal { name: "kitty", lead: [] }
+        Terminal { name: "alacritty", lead: ["-e"] }
+        Terminal { name: "ghostty", lead: ["-e"] }
+        Terminal { name: "wezterm", lead: ["start", "--"] }
+        Terminal { name: "xterm", lead: ["-e"] }
+    ]
+}
+
+priv const NO_MAC_TERMINAL: str = "Could not open Terminal. Copy the command and run it yourself."
+
+/// Opens a window of the person's terminal on `command`, which runs once they press Enter. Answers
+/// why it could not; nothing when it opened.
+pub fn in_terminal(command: str, user: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let script = "tell application \"Terminal\"\nactivate\ndo script ${apple_text(asking(command))}\nend tell"
+        let out = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/osascript", "-e", script])) catch { std.sys.IoError { .. } => return NO_MAC_TERMINAL.clone() }
+        return if out.status is .Code { code: 0 } { "" } else { NO_MAC_TERMINAL.clone() }
+    }
+    let path = search_path(user, home)
+    // Set after the shell's own startup, which skips the files where version managers put their tools.
+    let line = "export PATH=${quote(path)}; ${asking(command)}"
+    for t in terminals() {
+        let .Some(program) = find_on(t.name, path) else { continue }
+        let argv: Vec<str> = [program]
+        for word in t.lead { argv.push(word.clone()) }
+        for word in [script_shell().program, "-lc", line.clone()] { argv.push(word.clone()) }
+        let apart = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(std.sys.argv_command(argv), apart) catch { std.sys.IoError { .. } => continue }
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => return ""
+            .Err(kept) => { let std.sys.IoDetachError { child: left, .. } = move kept; std.sys.IoChild.abort(move left) }
+        }
+    }
+    "No terminal app found. Copy the command and run it yourself."
+}
+
+/// Sends `signal` ("-TERM") to a whole process group; one that is gone already is fine.
+pub fn signal_group(group: u32, signal: str) needs { std.sys.Process } {
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/kill", signal.clone(), "--", "-$group"])) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn group_lives(group: u32) -> bool needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(std.sys.argv_command(["/bin/kill", "-0", "--", "-$group"])) catch { std.sys.IoError { .. } => return false }
+    out.status is .Code { code: 0 }
+}

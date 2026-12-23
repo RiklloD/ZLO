@@ -49,6 +49,38 @@ pub fn Wake.close(w: Wake) needs { Pipe } {
     let _ = Pipe.close(w.tx) ?? 0
 }
 
+/// A line of text from the window to a worker that already runs: the code a person pastes for a
+/// program's sign-in. It never touches the disk. The window closes it once its worker is done.
+@derive(Copy, Eq)
+pub struct Line { priv rx: i32, priv tx: i32 }
+
+pub fn Line.open() -> Line needs { Pipe } fails { std.os.Errno } {
+    let Wake { rx, tx } = Wake.open()?
+    Line { rx, tx }
+}
+
+/// Hands `text` over whole; false when the other end is full or gone.
+pub fn Line.send(l: Line, text: str) -> bool needs { Pipe } {
+    for b in std.bytes.of_str(text) { if (Pipe.write(l.tx, OneByte { b }, 1) ?? 0) != 1 { return false } }
+    true
+}
+
+/// Takes what has arrived so far, without waiting.
+pub fn Line.take(l: Line, mut into: std.bytes.Bytes) needs { Pipe } {
+    let buf = Drain { b: [0; 64] }
+    loop {
+        let n = Pipe.read(l.rx, mut buf, 64) ?? 0
+        if n <= 0 { return }
+        for i in 0..n.to_u64() { into.push_byte(buf.b[i]) }
+        if n < 64 { return }
+    }
+}
+
+pub fn Line.close(l: Line) needs { Pipe } {
+    let _ = Pipe.close(l.rx) ?? 0
+    let _ = Pipe.close(l.tx) ?? 0
+}
+
 pub extern service LinuxWindow {
     fn window_op(host: u64, op: u64) -> u64 = "blood_linux_window_op";
     fn client_frame(on: u64) -> u64 = "blood_linux_client_frame";

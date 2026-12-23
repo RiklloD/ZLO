@@ -52,7 +52,7 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
     }
     let t = l.xs().sized(if b.small { 11.0 } else { 13.0 }).tint(ink)
     let words = if b.look is .Quiet { t } else { t.medium() }
-    let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words) + 4.0)
+    let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
     let id = v.scope_id().child(key).child("hit")
     let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 } })
     v.stack(key, ui.Box { style: faded, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
@@ -178,7 +178,7 @@ pub fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, tone:
     let ink = tone.ink(l.p)
     let fill = zlo.kit.tint(under ?? l.p.bg, ink, if tone is .Quiet { 0.12 } else { 0.15 })
     let st = v.style(ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs()) + 4.0) }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs())) }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         zlo.kit.line(mut v, l, "t", words, l.xs().medium().tint(ink))
     }
 }

@@ -167,7 +167,36 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     let again = zlo.pages.settle(mut s, lw.session.scene)
+    if s.reveal is .Some(r) && glide(mut s, r, lw.session.scene.rect_of(r.id), lw.session.scene.rect_of(r.within), lw.session.scene.scroll_of(r.within)) is .Some(dy) {
+        let _ = lw.session.scene.eph.scroll_by(r.within, dy, std.f32.INFINITY, s.now_ns)
+        again = true
+    }
     if again { lw.session.invalidate() }
+}
+
+/// How long a page takes to a control, and what it keeps clear around it.
+priv const GLIDE_NS: u64 = 260_000_000
+priv const CLEAR: f32 = 16.0
+
+/// How far to scroll now to bring `r` into sight, from where it, its page and the page's offset are;
+/// nothing once it is there.
+fn glide(mut s: zlo.State, r: zlo.Reveal, it: Option<ui.Rect>, page: Option<ui.Rect>, at: f32) -> Option<f32> {
+    if r.since_ns == 0 {
+        let (.Some(it), .Some(page)) = (it, page) else {
+            s.reveal = if r.missed < 30u32 { .Some(zlo.Reveal { missed: r.missed + 1u32, ..r }) } else { .None }
+            return if r.missed < 30u32 { .Some(0.0) } else { .None }
+        }
+        let (over, under) = (it.y - CLEAR - page.y, it.y + it.h + CLEAR - page.y - page.h)
+        // Its top wins where both ends do not fit.
+        let dy = if over < 0.0 { over } else if under > 0.0 { std.num.min<f32>(under, over) } else { 0.0 }
+        if dy == 0.0 || s.l.reduced { s.reveal = .None; return .Some(dy) }
+        s.reveal = .Some(zlo.Reveal { since_ns: std.num.max<u64>(s.now_ns, 1), from: at, to: std.num.max<f32>(at + dy, 0.0), ..r })
+        return .Some(0.0)
+    }
+    let t = std.num.min<f32>((s.now_ns - r.since_ns).to_f32() / GLIDE_NS.to_f32(), 1.0)
+    if t >= 1.0 { s.reveal = .None }
+    let left = 1.0 - t
+    .Some(r.from + (r.to - r.from) * (1.0 - left * left * left) - at)
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {

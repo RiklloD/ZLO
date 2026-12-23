@@ -1,24 +1,11 @@
-/// The computer the engine in use runs on, as a worker saw it: pages name it, and offer only
-/// there what has to happen on it.
+/// The computer the engine in use runs on: pages name it, and offer only there what has to happen
+/// on it.
 namespace zlo.pages.engine_host
 
 @derive(std.Eq)
 pub struct EngineHost {
-    /// The engine's address.
+    /// The engine's address, as a worker saw it.
     pub base: str = ""
-    /// What people call the computer; empty until it was asked.
-    pub name: str = ""
-}
-
-/// The name the engine reports, else this computer's host name when the engine runs here, else
-/// the address.
-pub fn read(c: zlo.client.Client) -> EngineHost needs { zlo.client.Wire, std.sys.Fs } {
-    let base = c.base_url().to_owned()
-    let label = try { zlo.client.environment_calls.fetch_descriptor(base, 5_000)?.label } catch { zlo.client.Failure { .. } => "" }
-    if !label.trim().is_empty() { return EngineHost { base, name: std.text.trim(label) } }
-    let e = EngineHost { base }
-    let own = if e.is_here() { std.sys.Fs.read_text("/etc/hostname") ?? "" } else { e.host() }
-    EngineHost { name: if own.trim().is_empty() { "This computer" } else { std.text.trim(own) }, ..e }
 }
 
 /// The engine runs on the computer this window is on.
@@ -27,5 +14,5 @@ pub fn EngineHost.is_here(e: EngineHost) -> bool { zlo.client.environments.is_lo
 /// The host of its address.
 pub fn EngineHost.host(e: EngineHost) -> str { zlo.client.environments.host_of(e.base).clone() }
 
-/// Its name for a sentence.
-pub fn EngineHost.words(e: EngineHost) -> str { if e.name.is_empty() { "This computer" } else { e.name.clone() } }
+/// The computer's name, for a sentence.
+pub fn label(s: zlo.State) -> str { if s.general.computer.is_empty() { "This computer" } else { s.general.computer.clone() } }

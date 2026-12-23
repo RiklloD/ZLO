@@ -223,7 +223,7 @@ priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.
                 zlo.pages.muted(mut v, l, "d", summary(st))
                 if c.readiness is .Some(r) { if r.linux_guidance() is .Some(words) { zlo.kit.para(mut v, l, "guidance", words, l.xs().tint(l.p.text)) } }
             }
-            zlo.pages.tag(mut v, l, "where", target_line(st, s.plugins.host.words()), .Quiet, .Some(on))
+            zlo.pages.tag(mut v, l, "where", target_line(st, zlo.pages.engine_host.label(s)), .Quiet, .Some(on))
             match state {
                 .NotInstalled => {
                     zlo.pages.tag(mut v, l, "kind", "plugin", .Quiet, .Some(on))
@@ -244,7 +244,7 @@ priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.
         }
         if (state is .NotInstalled | .Installed) && !st.turned_off { for e in st.engines { offer(s, mut v, st, e, busy, on) } }
         // This app starts no engine, so it cannot restart one either.
-        if st.restart_needed { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { s.plugins.host.words() }} to finish.") }
+        if st.restart_needed { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { zlo.pages.engine_host.label(s) }} to finish.") }
         if st.engines.is_empty() || c.installed() { zlo.kit.line_fill(mut v, l, "source", "${st.source} · ${st.release}", l.xs()) }
         let why = c.failure()
         if !busy && !why.is_empty() { zlo.pages.error(mut v, l, why) }
