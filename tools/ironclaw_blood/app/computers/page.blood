@@ -1,0 +1,50 @@
+/// Settings → Computers, top to bottom: the map, the computers, phones and devices, adding a
+/// computer, clouds and links by code.
+namespace zlo.computers.page
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let c = s.computers
+    zlo.pages.page(mut v, "computers", w) { mut v =>
+        zlo.pages.header_refresh(mut v, l, "Computers", "", c.pair.discovering, .Computers(.Pair(.Refresh)))
+        if !c.pair.error.is_empty() { zlo.pages.error(mut v, l, c.pair.error) }
+        if !c.pair.notice.is_empty() { zlo.pages.notice(mut v, l, c.pair.notice, l.p.success) }
+        zlo.computers.map.draw(s, mut v)
+
+        zlo.pages.group(mut v, l, "Computers")
+        v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if !c.app_only { zlo.computers.cards.here(s, mut v) }
+            // The access levels are explained once, on the first card that shows any.
+            let explained = false
+            for env in c.registry.environments {
+                let first = !explained && zlo.computers.agents.directions(s, env.environment_id, env.label) is .Some(_)
+                if first { explained = true }
+                zlo.computers.cards.saved(s, mut v, env, first)
+            }
+        }
+        zlo.computers.cards.default_row(s, mut v)
+        zlo.computers.cards.main_row(s, mut v)
+
+        let connected = c.focus.client is .Some(_) || s.fixture
+        if connected {
+            zlo.pages.group(mut v, l, "Phones & devices")
+            v.col("devices", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                zlo.computers.pair_view.pair(s, mut v)
+                zlo.computers.pair_view.devices(s, mut v)
+            }
+        }
+        zlo.pages.group(mut v, l, "Add a computer", "Another computer running ZLO. Over Tailscale the connection stays private and encrypted end to end.")
+        zlo.computers.add_view.card(s, mut v, l.p.bg)
+        if connected {
+            zlo.pages.group(mut v, l, zlo.computers.links_view.HEADING, "Clouds, and computers linked by code, that agents on ${zlo.computers.focus.label(s)} hand work to.")
+            zlo.computers.links_view.draw(s, mut v)
+            // What agents of any thread ask the person for: a secret, a computer to link.
+            if !s.chat.asks.requests.is_empty() {
+                v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                    zlo.pages.muted(mut v, l, "title", "Waiting for you")
+                    zlo.chat.ask_cards.cards(s, mut v, "", zlo.pages.column(w), l.p.bg)
+                }
+            }
+        }
+    }
+}

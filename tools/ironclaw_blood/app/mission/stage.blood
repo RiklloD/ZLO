@@ -1,0 +1,437 @@
+/// The page: the garden, the names in it, what lies over it, and the hands on it.
+///
+/// **One axis in, one axis round.** A scroll up pulls the camera into the planet under the pointer (else the
+/// nearest one), a scroll down backs out; sideways, or a drag, circles the garden. Let go, the camera goes on
+/// to the nearest whole place.
+///
+/// The garden is a picture painted by a shader (`zlo.host.Shader`). After every turn `settle` steps the rig
+/// while anything in it moves, `paint` paints the picture when its numbers changed, and the view is drawn
+/// again with the names where the rig put them. At rest, or while nobody can see the window, none of it runs.
+namespace zlo.mission.stage
+
+/// A drag shorter than this is a click.
+pub const SLOP: f32 = 4.0
+/// Points of scroll from the garden to a planet.
+const DIVE: f32 = 250.0
+/// Radians the garden turns for a point of scroll or of drag.
+const TURN: f32 = 0.0046
+/// Between two notches of a mouse wheel that each move one level.
+const NOTCH_REST: f64 = 0.22
+/// A scroll that rested this long is over: what comes next is a new one.
+const SCROLL_REST: f64 = 0.28
+/// How often a window nobody can see asks whether it can be seen again.
+const UNSEEN_MS: u64 = 400
+/// The shader's place among the host's.
+const SLOT: u64 = 0
+
+/// What the hand on the garden is doing.
+pub struct Hand {
+    /// This scroll goes round (true) or in and out, once it is clear.
+    round: Option<bool> = .None
+    /// The pull was let go: what its momentum still brings is spent.
+    pub spent: bool = false
+    /// When this scroll last moved, and when a wheel's notch last did something.
+    scrolled: f64 = -10.0
+    notched: f64 = -10.0
+    /// Where the pointer went down, and what it went down on.
+    down: Option<Down> = .None
+    pub dragging: bool = false
+    /// Where the pointer is over the garden.
+    at: Option<[f32; 2]> = .None
+}
+
+struct Down {
+    x: f32
+    y: f32
+    on: Touch
+    /// How far the drag had come, when, and how fast it goes in points a second.
+    was: f32 = 0.0
+    when: f64
+    speed: f32 = 0.0
+}
+
+/// What is under a point of the garden.
+@derive(Eq)
+pub enum Touch { Sand, Lantern, Body { id: zlo.mission.model.NodeId } }
+
+/// The garden as a picture.
+pub struct Picture {
+    image: ui.ImageId = ui.ImageId.none()
+    /// What the host says of the shader, and whether it was asked for one.
+    state: zlo.host.ShaderState = .None
+    asked: bool = false
+    /// The picture's size in points, and what it was painted from.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    block: Vec<f32> = []
+    px: Vec<u8> = []
+    /// Nobody can see the window: nothing moves.
+    unseen: bool = false
+    /// Paintings so far.
+    pub painted: u64 = 0
+}
+
+/// The picture is there, or on its way: until it is, the floor is bare.
+fn Picture.hopeful(p: Picture) -> bool { !p.asked || p.state is .Compiling | .Ready }
+
+/// Nobody has asked the host for it yet.
+pub fn Picture.waits(p: Picture) -> bool { !p.asked }
+
+pub enum Msg {
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32, w: f32, h: f32 }
+    Up { x: f32, y: f32 }
+    /// The hold was taken away, or the pointer left.
+    Cancel
+    Leave
+    /// `dx` to the right, `dy` down.
+    Wheel { dx: f32, dy: f32, precise: bool }
+    /// A right press, in points of the garden and of the window.
+    Menu { x: f32, y: f32, at_x: f32, at_y: f32 }
+    /// A key and what was typed, while the garden has them.
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Typed { text: str }
+    /// The garden takes the keyboard back.
+    Keys
+    /// Looks again at a window nobody could see.
+    Look
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Down { x, y } => {
+            s.mission.hand.down = .Some(Down { x, y, on: under(s, x, y), when: clock(s) })
+            s.mission.hand.dragging = false
+        }
+        .Move { x, y, w, h } => moved(mut s, x, y, w, h)
+        .Up { x, y } => let_go(mut s, x, y)
+        .Cancel => { s.mission.hand.down = .None; if s.mission.hand.dragging { s.mission.hand.dragging = false; s.mission.rig.coast(0.0) } }
+        .Leave => { s.mission.hand.at = .None; if s.mission.hover is .Some(_) { s.mission.hover = .None } }
+        .Wheel { dx, dy, precise } => wheel(mut s, -dx, -dy, precise)
+        .Menu { x, y, at_x, at_y } => if under(s, x, y) is .Body { id } { zlo.mission.names.menu(mut s, id, at_x, at_y) }
+        .Key { key, mods } => { let _ = zlo.mission.input.key(mut s, key, mods) }
+        .Typed { text } => { let _ = zlo.mission.input.typed(mut s, text) }
+        .Keys => s.focus = .Some(viewport())
+        .Look => s.mission.picture.unseen = false
+    }
+}
+
+/// The garden's own clock, in seconds.
+fn clock(s: zlo.State) -> f64 { s.now_ns.to_f64() / 1_000_000_000.0 }
+
+/// What is under a point of the garden: the topmost body or name the person can reach.
+pub fn under(s: zlo.State, x: f32, y: f32) -> Touch {
+    if zlo.mission.names.at(s, x, y) is .Some(id) { return .Body { id } }
+    let lamp = s.mission.rig.lamp
+    if std.f32.hypot(x - lamp.at[0], y - lamp.at[1]) <= lamp.r { .Lantern } else { .Sand }
+}
+
+/// Turns the pointer into what it is over; bodies that pass under a pointer at rest count.
+fn point(mut s: zlo.State) {
+    let .Some(at) = s.mission.hand.at else { return }
+    if s.mission.hand.dragging { return }
+    let now: Option<zlo.mission.model.NodeId> = if under(s, at[0], at[1]) is .Body { id } { .Some(id) } else { .None }
+    if now != s.mission.hover { s.mission.hover = now }
+}
+
+fn moved(mut s: zlo.State, x: f32, y: f32, w: f32, h: f32) {
+    s.mission.hand.at = .Some([x, y])
+    let held = std.mem.replace(mut s.mission.hand.down, .None)
+    let .Some(d) = move held else {
+        point(mut s)
+        // The pointer leans the camera a hair, so depth is felt at rest.
+        if zlo.mission.lively(s) && !s.fixture { s.mission.rig.lean((x / std.f32.max(w, 1.0) - 0.5) * 2.0, (y / std.f32.max(h, 1.0) - 0.5) * 2.0) }
+        return
+    }
+    let (dx, dy) = (x - d.x, y - d.y)
+    if s.mission.hand.dragging || std.f32.max(std.f32.abs(dx), std.f32.abs(dy)) > SLOP {
+        s.mission.hand.dragging = true
+        s.mission.hover = .None
+        let now = clock(s)
+        let by = dx - d.was
+        let dt = (now - d.when).to_f32()
+        if dt > 0.0005 {
+            let fresh = by / dt
+            let keep = std.f32.exp(-dt / 0.04)
+            d.speed = d.speed * keep + fresh * (1.0 - keep)
+            d.when = now
+        }
+        d.was = dx
+        s.mission.rig.circle(-by * TURN, false)
+        s.mission.rig.tip(dy * 0.0016)
+    }
+    s.mission.hand.down = .Some(move d)
+}
+
+fn let_go(mut s: zlo.State, x: f32, y: f32) {
+    let held = std.mem.replace(mut s.mission.hand.down, .None)
+    let .Some(d) = move held else { return }
+    if s.mission.hand.dragging {
+        s.mission.hand.dragging = false
+        // A hand that rested before it let go throws nothing.
+        let speed = if clock(s) - d.when > 0.08 { 0.0 } else { d.speed }
+        s.mission.rig.coast(-speed * TURN)
+        return
+    }
+    if under(s, x, y) != d.on { return }
+    match d.on {
+        .Body { id } => zlo.mission.names.press(mut s, id)
+        .Lantern => zlo.mission.talk.toggle(mut s)
+        // A press on bare sand steps one place back.
+        .Sand => { let _ = zlo.mission.back(mut s) }
+    }
+}
+
+/// The planet a pull goes into: the one under the pointer or under a moon of it, else the nearest.
+fn towards(s: zlo.State) -> Option<str> {
+    if s.mission.hover is .Some(id) { if zlo.mission.home(s, id) is .Some(p) { return .Some(p) } }
+    s.mission.rig.nearest()
+}
+
+/// The camera was let go between two places: goes on to `level`.
+pub fn arrive(mut s: zlo.State, level: u64) {
+    if level < 2 && zlo.mission.round.going(s) { let _ = zlo.mission.round.end(mut s); return }
+    match level {
+        0 => if s.mission.focus is .Some(_) { zlo.mission.overview(mut s) }
+        1 => if s.mission.focus is .None {
+            if s.mission.rig.at_planet() is .Some(id) { zlo.mission.focus_profile(mut s, id) }
+        } else if s.mission.selected is .Some(_) {
+            // Out of a moon. A pull that began at the planet closes nothing.
+            zlo.mission.close_panels(mut s)
+        }
+        _ => {}
+    }
+}
+
+/// A press or a key sends the camera somewhere: a pull still in the hand lets go, and what is left of that
+/// scroll is spent.
+pub fn hand_over(mut s: zlo.State) { if s.mission.rig.drop_pull() { s.mission.hand.spent = true } }
+
+/// A scroll by `dx` to the left and `dy` up.
+fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
+    let now = clock(s)
+    let (across, along) = (std.f32.abs(dx), std.f32.abs(dy))
+    if !precise {
+        // A mouse wheel: a notch is a whole step in or out.
+        if across > along {
+            s.mission.rig.circle(-std.f32.signum(dx) * 0.22, true)
+            s.mission.rig.let_go()
+        } else if dy != 0.0 && now - s.mission.hand.notched > NOTCH_REST {
+            s.mission.hand.notched = now
+            if dy < 0.0 { let _ = zlo.mission.back(mut s) }
+            else if s.mission.focus is .None { if towards(s) is .Some(id) { zlo.mission.focus_profile(mut s, id) } }
+        }
+        return
+    }
+    let rested = now - s.mission.hand.scrolled > SCROLL_REST
+    s.mission.hand.scrolled = now
+    if rested { s.mission.hand.round = .None; s.mission.hand.spent = false }
+    if s.mission.hand.round is .None {
+        if across + along < 1.0 { return }
+        s.mission.hand.round = .Some(across > along * 1.2)
+    }
+    if s.mission.hand.round == .Some(true) {
+        s.mission.rig.circle(-dx * TURN, false)
+        s.mission.rig.let_go()
+        return
+    }
+    if s.mission.hand.spent { return }
+    let to = towards(s)
+    s.mission.rig.pull(dy / DIVE, to, now)
+}
+
+/// The window's own part of the garden: its hands and its keys.
+pub fn viewport() -> ui.Id { page().child("hands") }
+fn page() -> ui.Id { ui.Id.root().child("window").child("page").child("main").child("panel").child("garden") }
+
+/// What the pointer looks like over the garden: a hand on what can be pressed, a closed one while it turns.
+/// Numbers of `ui.WindowHost.set_cursor`; none anywhere else.
+pub fn cursor(s: zlo.State, id: ui.Id) -> Option<u64> {
+    if !(s.page is .Mission) || id != viewport() { return .None }
+    let .Some(at) = s.mission.hand.at else { return .Some(0) }
+    .Some(if under(s, at[0], at[1]) is .Sand { 0 } else { 1 })
+}
+
+/// After every turn: how large the page is, and one step of the garden while anything in it moves. True when
+/// the view must be drawn again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !(s.page is .Mission) || !(s.conn is .Ready || waking(s)) { return false }
+    if scene.rect_of(page()) is .Some(r) {
+        let size = ui.Size { w: r.w, h: std.f32.max(r.h - zlo.frame.BAND, 0.0) }
+        if size.w != s.mission.size.w || size.h != s.mission.size.h { s.mission.size = size; s.mission.rig.still() }
+    }
+    // With no line to write on the garden has the keys: they never fall to whichever button was pressed last.
+    if s.conn is .Ready && s.focus is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
+        s.focus = .Some(viewport())
+        // It is given with the next message.
+        s.later("mission-hands", 0, .Wake)
+    }
+    if s.mission.size.w < 1.0 || s.mission.picture.unseen { return false }
+    frame(mut s)
+}
+
+/// Whether something else than the garden is right to have the keyboard: a field, or a control that was
+/// walked to with Tab.
+fn keeps_keys(scene: ui.Scene<zlo.Msg>) -> bool {
+    let id = scene.focused()
+    if id.is_none() { return false }
+    if id == viewport() { return true }
+    // The bare ground of what stands over the garden takes a press and hears no keys.
+    if id == page().child("mc-pane-at").child("mc-pane") || id == page().child("mc-drawer").child("pane") { return false }
+    if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return true } }
+    let .Some(node) = scene.slab.v.decl.find(id) else { return false }
+    for m in scene.slab.v.decl.marks { if m.node == node && (m.multiline_field || m.input_handler) { return true } }
+    false
+}
+
+/// What the page tells the rig this frame, and what the rig did. True while it moves.
+fn frame(mut s: zlo.State) -> bool {
+    let now = clock(s)
+    let changed = false
+    if s.mission.rig.released(now, false) is .Some(level) {
+        s.mission.hand.spent = true
+        arrive(mut s, level)
+        changed = true
+    }
+    // A picture is a still, unless it asks to move or shows the opening.
+    if s.l.reduced || (s.fixture && !s.mission.demo_motion && !s.mission.rig.opening()) { s.mission.rig.still() }
+    if s.l.reduced { s.mission.rig.hurry_dawn() }
+    let look = look(s)
+    let sky = std.mem.replace(mut s.mission.sky, zlo.mission.sky.Sky {})
+    let moving = s.mission.rig.frame(sky, look, now)
+    s.mission.sky = move sky
+    let before = s.mission.hover.clone()
+    point(mut s)
+    if s.mission.hover != before { changed = true }
+    changed || moving || s.mission.rig.scene.block != s.mission.picture.block
+}
+
+fn look(s: zlo.State) -> zlo.mission.orrery.Look {
+    let p = s.l.p
+    let (w, h) = (s.mission.size.w, s.mission.size.h + zlo.frame.BAND)
+    let right = zlo.mission.pane.room(s)
+    let hidden: Vec<bool> = if s.mission.section is .None { [] } else { [!zlo.mission.in_section(s, x.index) for x in s.mission.sky.planets] }
+    zlo.mission.orrery.Look {
+        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)]
+        focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
+        hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
+        thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s)
+        light: p.light, ground: [p.bg.r, p.bg.g, p.bg.b]
+    }
+}
+
+/// Hands the host the garden's shader, once the window is there. A host without shader pictures says so, and
+/// the garden is then drawn flat.
+pub fn prepare(mut s: zlo.State, host: u64) needs { zlo.host.Shader, std.sys.Fs } {
+    let dir = std.path.join(s.assets, "shaders")
+    s.mission.picture.asked = true
+    let source = "${std.sys.Fs.read_text(std.path.join(dir, "prelude.wgsl")) ?? ""}${std.sys.Fs.read_text(std.path.join(dir, "orrery.wgsl")) ?? ""}"
+    if source.is_empty() { return }
+    if zlo.host.Shader.compile(host, SLOT, std.bytes.of_str(source)) == 1 { s.mission.picture.state = .Compiling }
+}
+
+/// Paints the garden when what it shows has changed. True when the view must be drawn again.
+pub fn paint(mut s: zlo.State, host: u64) -> bool needs { zlo.host.Shader } {
+    if !(s.page is .Mission) || s.mission.size.w < 1.0 { return false }
+    if zlo.host.Shader.shown(host) == 0 {
+        if !s.mission.picture.unseen { s.mission.picture.unseen = true; s.later("mission-unseen", UNSEEN_MS, .Mission(.Stage(.Look))) }
+        return false
+    }
+    let again = s.mission.picture.unseen
+    s.mission.picture.unseen = false
+    if s.mission.picture.state is .Compiling {
+        s.mission.picture.state = zlo.host.shader_state(host, SLOT)
+        if s.mission.picture.state is .Compiling { s.later("mission-shader", 30, .Mission(.Stage(.Look))); return again }
+    }
+    if !(s.mission.picture.state is .Ready) || s.mission.rig.scene.block.is_empty() { return again }
+    let scale = s.window.scale
+    let (w, h) = (s.mission.size.w, s.mission.size.h + zlo.frame.BAND)
+    s.mission.rig.scene.block[50] = scale
+    if s.mission.rig.scene.block == s.mission.picture.block && s.mission.rig.scene.sheet.px == s.mission.picture.px { return again }
+    let id = zlo.host.Shader.paint(host, SLOT, s.mission.picture.image.raw.to_u64(), std.f32.round(w * scale).to_u64(), std.f32.round(h * scale).to_u64()
+        s.mission.rig.scene.block.view_of(), s.mission.rig.scene.sheet.px.view_of(), zlo.mission.orrery.WIDTH, zlo.mission.orrery.ROWS)
+    if id == 0 { return again }
+    s.mission.picture.image = ui.ImageId { raw: id.to_u32() }
+    s.mission.picture.w = w
+    s.mission.picture.h = h
+    s.mission.picture.block.clear()
+    s.mission.picture.block.append_copy(s.mission.rig.scene.block)
+    s.mission.picture.px.clear()
+    s.mission.picture.px.append_copy(s.mission.rig.scene.sheet.px)
+    s.mission.picture.painted += 1
+    true
+}
+
+/// The garden alone, up under the title bar to the window's edge.
+fn sand(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let p = s.mission.picture
+    if !p.image.is_none() { v.image("sand", ui.Size { w: p.w, h: p.h }, p.image); v.decorative() }
+    else if !p.hopeful() { zlo.mission.flat.draw(s, mut v, w, h) }
+}
+
+/// The window opens on the garden while its engine is still looked for (`first_light`).
+pub fn waking(s: zlo.State) -> bool { s.page is .Mission && s.conn is .Connecting && s.mission.rig.opening() }
+
+/// A start that takes its time is explained, a quick one never is.
+pub const LATE_MS: u64 = 2_600
+
+/// The window while the engine starts: Nova's lantern, lit, where it will hang once there is a garden round
+/// it. `side` is the left column's width, bare for now.
+pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: f32) {
+    let p = s.l.p
+    v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if side > 0.0 {
+            v.row("side", ui.Box { style: v.style(ui.Style { bg: .Some(p.surface) }), w: .Fixed { pt: side }, h: .Fill, justify: .End }) { mut v =>
+                v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.surface)) }), w: .Fixed { pt: 1.0 }, h: .Fill })
+            }
+        }
+        v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.bg) }), w: .Fill, h: .Fill }) { mut v =>
+            v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                sand(s, mut v, w - side, h)
+                let late = s.now_ns.saturating_sub(s.link.since_ns) >= LATE_MS * 1_000_000
+                let come = v.spring("mc-waking", if late { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+                if come > 0.01 {
+                    v.row("mc-waking", ui.Box { style: v.style(ui.Style { opacity: come }), w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: h - 58.0 } }) { mut v =>
+                        zlo.kit.line(mut v, s.l, "t", "Waking ZLO", zlo.mission.optics.line(p).tint(p.faint))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    // What is drawn over the sand (names, the lines to the moons) ends where the garden does.
+    v.stack("garden", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+        zlo.mission.input.bind(s, mut v)
+        sand(s, mut v, w, h)
+        zlo.mission.names.draw(s, mut v, w, h)
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("hands", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_input { move e => hands(s, move e) }
+        zlo.mission.titlebar.ground(s, mut v)
+        zlo.mission.pane.draw(s, mut v, w, h)
+        zlo.mission.drawer.draw(s, mut v, w, h)
+        zlo.mission.nova.draw(s, mut v, w, h)
+        zlo.mission.keys.draw(s, mut v, w, h)
+        zlo.mission.titlebar.draw(s, mut v, w)
+    }
+}
+
+/// What the garden makes of the pointer, the wheel and the keys.
+fn hands(s: zlo.State, move e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
+    let msg: Msg = match move e.kind {
+        .Down { button: .Left, .. } => .Down { x: e.x, y: e.y }
+        .Down { button: .Right, .. } => .Menu { x: e.x, y: e.y, at_x: e.rect.x + e.x, at_y: e.rect.y + e.y }
+        .Down { .. } => return .Take
+        .Move => .Move { x: e.x, y: e.y, w: e.rect.w, h: e.rect.h }
+        .Up { button: .Left } => .Up { x: e.x, y: e.y }
+        .Cancel => .Cancel
+        .Leave => .Leave
+        .Wheel { dx, dy, precise } => .Wheel { dx, dy, precise }
+        .Key { key, .. } => if zlo.mission.input.hears(s, key, e.mods) { .Key { key, mods: e.mods } } else { return .Pass }
+        .Text { text } => .Typed { text: text.clone() }
+        _ => return .Pass
+    }
+    .Send(.Mission(.Stage(move msg)))
+}

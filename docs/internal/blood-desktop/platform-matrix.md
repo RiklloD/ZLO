@@ -2,10 +2,12 @@
 
 | | Linux x86-64, X11 | Linux x86-64, Wayland | Linux arm64 | macOS, Apple silicon |
 |---|---|---|---|---|
-| Builds | yes | yes (same program) | not tried | yes |
-| Runs | yes, in Xvfb with software Vulkan | not tried | not tried | yes, off-screen against a real gateway |
-| Window drawn by the app (move, resize, buttons) | built, being tested | built, being tested | | native title bar, checked in a hidden window |
-| https | yes, 16 cases | same | not tried | yes, 16 cases |
+| Builds | yes | yes (same program) | not tried | yes, the whole app |
+| Runs | yes, in Xvfb and off-screen on an Intel chip | yes, on a headless mutter | not tried | yes, off-screen against a real gateway; the window was opened a few times |
+| Window drawn by the app (move, resize, buttons) | yes, with openbox | yes | | native title bar, checked in a hidden window |
+| https | yes, 16 cases and a stress run | same | not tried | yes, 16 cases and a stress run, by Network.framework |
+| Notifications, file dialogs, browser, terminal | yes, over D-Bus and the desktop's own programs | same | not tried | in work |
+| Voice | controls in work; the engine is macOS's, as in the Rune app | same | same | in work |
 | Installer | `install-linux.sh` | same | not tried | `bundle-macos.sh` |
 
 Windows: Blood has a Windows host for its `ui`, but ZLO's desktop app has no Windows version, and none is

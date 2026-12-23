@@ -1,0 +1,67 @@
+/// The strip under the settings pages: the connection on the left, the busiest usage window on
+/// the right. The garden has none.
+namespace zlo.status
+
+/// Between two looks at the usage limits while the strip shows, and the least time between two
+/// questions.
+priv const POLL_MS: u64 = 60_000
+
+pub struct Part { pub report: Option<zlo.client.usage.UsageReport> = .None }
+
+pub enum Msg { Due, Report { report: Option<zlo.client.usage.UsageReport> } }
+
+pub enum Job { Report }
+
+/// Whether the strip is on screen: under the settings, and where a connection failed.
+pub fn shown(s: zlo.State) -> bool { !s.prefs.status_bar_hidden && (s.conn is .Failed { .. } || s.conn is .Ready && s.page != .Mission) }
+
+/// The strip came on screen, or the engine answers again.
+pub fn refresh(mut s: zlo.State) {
+    if !shown(s) || !s.window.active || !(s.conn is .Ready) { s.forget("status"); return }
+    if s.waits_for("status") { return }
+    s.run("status", .Frame(.Status(.Report)))
+    s.later("status", POLL_MS, .Frame(.Status(.Due)))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Due => refresh(mut s)
+        // Nothing is shown for limits nobody could read.
+        .Report { report } => if report is .Some(_) { s.frame.status.report = move report }
+    }
+}
+
+pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let _ = job
+    let report: Option<zlo.client.usage.UsageReport> = try { .Some(zlo.client.usage.report(c)?) } catch { zlo.client.Failure { .. } => .None }
+    let _ = zlo.crew.tell(msgs, wake, .Frame(.Status(.Report { report })))
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let p = s.l.p
+    // Connected it is one plane with the panel over it; before that there is no panel.
+    let under = if s.conn is .Ready { p.bg } else { p.surface }
+    let silent = zlo.link.silent_words(s)
+    let (dot, words) = match s.conn {
+        .Connecting => (p.warning, "Connecting")
+        .Failed { .. } => (p.danger, "Disconnected")
+        .Ready => if silent is .Some(w) { (p.muted, w.clone()) } else { (p.faint, "Connected · ${s.link.label}") }
+    }
+    let t = s.l.xs().tint(p.faint)
+    v.row("status", ui.Box { style: v.style(ui.Style { bg: .Some(under) }), w: .Fill, h: .Fixed { pt: zlo.frame.STATUS }, gap: 5.0, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
+        zlo.kit.status_dot(mut v, "dot", dot, s.conn is .Connecting || silent is .Some(_))
+        zlo.kit.line(mut v, s.l, "words", words, t)
+        zlo.kit.tip(mut v, s.link.address)
+        zlo.kit.push(mut v, "room")
+        if s.conn is .Ready && s.frame.status.report is .Some(r) && zlo.usage.peak(r) is .Some((who, w)) {
+            let ink = zlo.usage.level_color(p, w.used_percent)
+            let rest = if w.resets_at is .Some(at) && zlo.usage.short_countdown(at, s.wall_ms) is .Some(c) { " · $c" } else { "" }
+            let said = "${who.label} ${std.text.fmt_f64_fixed(w.used_percent, 0)}% ${w.label}$rest"
+            v.row("usage", ui.Box { w: .Hug, h: .Fill, gap: 1.0, align: .Center }) { mut v =>
+                zlo.kit.status_dot(mut v, "level", ink, false)
+                zlo.kit.line(mut v, s.l, "said", said, t.lit(p.text))
+            }
+            v.on_click(.Frame(.Show { page: .Usage }))
+        }
+    }
+}

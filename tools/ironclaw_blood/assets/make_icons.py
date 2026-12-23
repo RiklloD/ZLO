@@ -69,7 +69,9 @@ def main() -> None:
     fb.setupGlyphOrder(order)
     fb.setupCharacterMap(cmap)
     fb.setupGlyf(glyphs)
-    fb.setupHorizontalMetrics({g: (EM, 0) for g in order})
+    # FreeType moves a glyph by the difference of its left bearing and its outline's left edge:
+    # the bearing has to be that edge, or every icon sits too far left.
+    fb.setupHorizontalMetrics({g: (EM, getattr(glyphs[g], "xMin", 0)) for g in order})
     fb.setupHorizontalHeader(ascent=EM, descent=0)
     fb.setupNameTable({"familyName": "ZLO Icons", "styleName": "Regular"})
     fb.setupOS2(sTypoAscender=EM, sTypoDescender=0, sTypoLineGap=0, usWinAscent=EM, usWinDescent=0, sCapHeight=EM)

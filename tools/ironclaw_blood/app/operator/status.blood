@@ -1,0 +1,196 @@
+/// Operator, Status: the readiness checks, the service, and the doctor's findings.
+namespace zlo.operator.status
+
+pub struct Part {
+    pub status: Option<zlo.client.operator.RebornOperatorCommandPlaneResponse> = .None
+    pub findings: Option<zlo.client.operator.RebornOperatorCommandPlaneResponse> = .None
+    pub service: Option<zlo.client.operator.RebornServiceLifecycleResponse> = .None
+    /// Where the engine answers.
+    pub address: str = ""
+    pub examining: bool = false
+    pub confirm_stop: bool = false
+    pub stopping: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+}
+
+pub enum Msg {
+    Read { address: str, got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> }
+    Examine
+    Examined(Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure>)
+    /// Asks the system's service list.
+    Check
+    AskStop
+    KeepRunning
+    Stop
+    Service { stop: bool, got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> }
+}
+
+@derive(Copy) pub enum Job { Read, Examine, Service { stop: bool } }
+
+pub fn refresh(mut s: zlo.State) {
+    s.run("operator-status", .Operator(.Status(.Read)))
+    s.run("", .Operator(.Status(.Service { stop: false })))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read { address, got } => {
+            s.operator.status.address = address
+            match move got {
+                .Ok(r) => { s.operator.status.status = .Some(move r); s.operator.status.error = "" }
+                .Err(f) => s.operator.status.error = f.message.clone()
+            }
+        }
+        .Examine => { s.operator.status.examining = true; s.run("", .Operator(.Status(.Examine))) }
+        .Examined(got) => {
+            s.operator.status.examining = false
+            match move got { .Ok(r) => s.operator.status.findings = .Some(move r), .Err(f) => s.operator.status.error = f.message.clone() }
+        }
+        .Check => s.run("", .Operator(.Status(.Service { stop: false })))
+        .AskStop => s.operator.status.confirm_stop = true
+        .KeepRunning => s.operator.status.confirm_stop = false
+        .Stop => {
+            s.operator.status.confirm_stop = false
+            s.operator.status.stopping = true
+            s.run("", .Operator(.Status(.Service { stop: true })))
+        }
+        .Service { stop, got } => {
+            if stop { s.operator.status.stopping = false }
+            match move got {
+                .Ok(r) => {
+                    if stop { s.operator.status.notice = r.message.clone() }
+                    s.operator.status.service = r.service_lifecycle.clone()
+                }
+                // The engine may go before it answers a stop.
+                .Err(f) => if stop && f.status == 0u16 { s.operator.status.notice = "Stop sent. The gateway closed the connection while shutting down." } else { s.operator.status.error = f.message.clone() }
+            }
+        }
+    }
+}
+
+pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match job {
+        .Read => {
+            let got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.status(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Status(.Read { address: c.base_url().to_owned(), got })))
+        }
+        .Examine => {
+            let got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.diagnostics(c)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Status(.Examined(move got))))
+        }
+        .Service { stop } => {
+            let got: Result<zlo.client.operator.RebornOperatorCommandPlaneResponse, zlo.client.Failure> = try { .Ok(zlo.client.operator.service(c, if stop { .Stop } else { .Status })?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Operator(.Status(.Service { stop, got })))
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let o = s.operator.status
+    zlo.pages.error(mut v, l, o.error)
+    zlo.pages.notice(mut v, l, o.notice, l.p.success)
+    zlo.operator.section(mut v, l, "Readiness")
+    readiness(s, mut v)
+    zlo.operator.section(mut v, l, "Service")
+    service(mut v, l, o)
+    zlo.operator.section(mut v, l, "Diagnostics")
+    doctor(mut v, l, o)
+}
+
+fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, state: zlo.client.operator.RebornOperatorStatusState) {
+    let (words, tone): (str, zlo.pages.Tone) = match state {
+        .Ready => ("Ready", .Success)
+        .Degraded => ("Degraded", .Warning)
+        .Blocked => ("Blocked", .Danger)
+        .NotConfigured => ("Not configured", .Warning)
+        .Unsupported => ("No probe", .Quiet)
+    }
+    zlo.pages.tag(mut v, l, "state", words, tone, .Some(zlo.operator.plate(l)))
+}
+
+fn readiness(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let .Some(answer) = s.operator.status.status else { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted); return }
+    let .Some(report) = answer.operator_status else { zlo.pages.muted(mut v, l, "said", answer.message); return }
+    let (overall, lines) = zlo.operator.words.lines(report.checks)
+    zlo.pages.card(mut v, l, "readiness", l.p.bg) { mut v =>
+        v.row("overall", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", "Overall", l.sm().semibold())
+            tag(mut v, l, overall)
+            zlo.kit.line(mut v, l, "when", "checked ${zlo.words.ago(report.generated_at.ms, s.wall_ms, s.zone_ms)}", l.xs())
+        }
+        for line in lines {
+            v.col("check-${line.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.hairline(mut v, "rule", l.p.border.on(zlo.operator.plate(l)))
+                v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", line.name, l.sm().medium())
+                        zlo.pages.muted(mut v, l, "d", line.says)
+                        if !line.fix.is_empty() { zlo.pages.muted(mut v, l, "f", line.fix) }
+                    }
+                    tag(mut v, l, line.state)
+                }
+            }
+        }
+    }
+}
+
+fn press(label: str, look: zlo.pages.Btn, l: zlo.kit.Look) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look, on: .Some(zlo.operator.plate(l)) } }
+
+fn service(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part) {
+    zlo.pages.card(mut v, l, "service", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "Backend service", l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", "Answers at ${if o.address.is_empty() { "(not connected)" } else { o.address }}")
+            }
+            zlo.pages.tag(mut v, l, "state", "Running", .Success, .Some(zlo.operator.plate(l)))
+            zlo.pages.button(mut v, l, "check", press("Check", .Ghost, l), .Operator(.Status(.Check)))
+            zlo.pages.button(mut v, l, "stop", zlo.pages.Press { icon: zlo.kit.glyphs.SQUARE.clone(), loading: o.stopping, ..press("Stop service", .Outline, l) }, .Operator(.Status(.AskStop)))
+        }
+        if o.service is .Some(r) {
+            v.col("reported", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                zlo.pages.muted(mut v, l, "t", reported(r))
+                if r.remediation is .Some(fix) { zlo.pages.muted(mut v, l, "f", fix) }
+            }
+        }
+        if o.confirm_stop {
+            zlo.operator.confirm(mut v, l, "Stop ZLO's backend? Chats and automations stop, and this app loses its connection. \"Try again\" on the connect screen starts it back up.",
+                "Stop", zlo.operator.plate(l), .Status(.Stop), .Status(.KeepRunning))
+        }
+    }
+}
+
+/// It answers, so it runs; "stopped" is only what the system's own list says of an engine that ZLO
+/// or a terminal started.
+fn reported(r: zlo.client.operator.RebornServiceLifecycleResponse) -> str {
+    let state = match r.state.known() {
+        .Some(.Installed) => "installed"
+        .Some(.Running) => "running"
+        .Some(.Unsupported) => "unsupported on this system"
+        .Some(.Failed) => "failed"
+        .Some(.Stopped) | .Some(.Unknown) | .None => return "Started by ZLO or from a terminal, not by the system."
+    }
+    "The system's service list says: $state (${r.message})"
+}
+
+fn doctor(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part) {
+    zlo.pages.card(mut v, l, "doctor", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "Doctor", l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", "Checks setup and readiness and explains what to fix.")
+            }
+            zlo.pages.button(mut v, l, "run", zlo.pages.Press { loading: o.examining, ..press(if o.findings.is_some() { "Run again" } else { "Run diagnostics" }, .Outline, l) }, .Operator(.Status(.Examine)))
+        }
+        if o.findings is .Some(r) {
+            v.col("result", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                zlo.pages.muted(mut v, l, "said", r.message)
+                if r.diagnostics.is_empty() { zlo.pages.muted(mut v, l, "none", "No findings.") }
+                for i in 0..r.diagnostics.len() { zlo.operator.finding(mut v, l, "f$i", r.diagnostics[i]) }
+            }
+        }
+    }
+}

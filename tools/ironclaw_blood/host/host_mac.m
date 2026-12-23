@@ -254,6 +254,20 @@ uint64_t zlo_window_act(uint64_t host, uint64_t op) {
   }
 }
 
+// To the front, from the Dock, from behind or from where the red button put it.
+uint64_t zlo_window_raise(uint64_t host, const uint8_t *token, size_t token_len) {
+  (void)token; (void)token_len;
+  NSWindow *win = window_of(host);
+  if (!win) return 0;
+  @autoreleasepool {
+    if (win.miniaturized) [win deminiaturize:nil];
+    blood_ui_set_visible(host, 1);
+    [NSApp activateIgnoringOtherApps:YES];
+    [win makeKeyAndOrderFront:nil];
+  }
+  return 1;
+}
+
 uint64_t zlo_window_facts(uint64_t host) {
   @autoreleasepool {
     // Of the system, so it can be asked before there is a window.

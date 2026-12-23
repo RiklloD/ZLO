@@ -66,3 +66,31 @@ pub fn status_dot<M>(mut v: ui.View<M>, key: str, ink: ui.Color, live: bool) {
     }
     v.decorative()
 }
+
+/// The refresh arrows turning round, in place of `glyphs.REFRESH_CW` while something is at work.
+pub fn turning<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color) {
+    let u = size / 24.0
+    let mid = ui.canvas.Pt { x: size * 0.5, y: size * 0.5 }
+    let spin: ui.canvas.Drift = .Spin { rad_per_s: 5.712 }
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        for i in 0u64..2 {
+            let from = 3.1415927 * i.to_f32()
+            c.arc(mid, 9.0 * u, from, from + 2.25, ui.canvas.StrokeStyle { width: 2.0 * u, ink, caps: ui.CAP_ROUND, drift: spin })
+            // The head of the arrow: a short, broad piece where the arc ends.
+            c.arc(mid, 9.0 * u, from + 2.05, from + 2.4, ui.canvas.StrokeStyle { width: 6.5 * u, ink, drift: spin })
+        }
+    }
+    v.decorative()
+}
+
+/// `glyphs.DOWNLOAD` breathing while something downloads.
+pub fn downloading<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color) {
+    let u = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 2.0 * u, ink, caps: ui.CAP_ROUND, drift: .Breathe { period_ns: 1_200_000_000, low: 0.35 } }
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        for (a, b, x, y) in DOWNLOAD { c.line(ui.canvas.Pt { x: a * u, y: b * u }, ui.canvas.Pt { x: x * u, y: y * u }, st) }
+    }
+    v.decorative()
+}
+
+priv const DOWNLOAD: [(f32, f32, f32, f32); 6] = [(12.0, 3.0, 12.0, 15.0), (7.0, 10.0, 12.0, 15.0), (12.0, 15.0, 17.0, 10.0), (3.0, 15.0, 3.0, 21.0), (3.0, 21.0, 21.0, 21.0), (21.0, 21.0, 21.0, 15.0)]

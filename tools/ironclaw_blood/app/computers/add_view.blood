@@ -1,0 +1,102 @@
+/// "Add a computer": the ones found on the tailnet first, then a link, a code or SSH, folded
+/// under them. The welcome's Connect step and the first window of an app without an engine of
+/// its own show the same.
+namespace zlo.computers.add_view
+
+pub const NOTHING_FOUND: str = "Nothing found yet: on the other computer, install ZLO, sign in to Tailscale with this same account, and turn on Tailscale access (setup offers it, or Settings → Computers)."
+
+priv const WAYS: [str; 2] = ["Link or code", "SSH"]
+
+/// `under`: what the card lies on.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, under: ui.Color) {
+    let l = s.l
+    let x = s.computers.pair
+    let on = l.p.wash(under, 0.045, 0.045)
+    let ready = zlo.computers.map.next_step(s).usable()
+    v.col("add-computer", ui.Box { style: v.style(ui.Style { bg: .Some(on), radius: 12.0, corners: .Squircle, clip_children: true }), w: .Fill, h: .Hug }) { mut v =>
+        v.col("found", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 6.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "On your tailnet", l.xs().semibold()) }
+            let found = zlo.computers.pairing.found_unsaved(s)
+            if !ready && x.tailscale is .Some(state) && !state.is_running() { words(mut v, l, "Tailscale isn't ready on ${zlo.client.os_words.THIS_COMPUTER}. Fix it above ↑") }
+            else if x.discovering && found.is_empty() {
+                v.row("looking", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+                    zlo.kit.spinner(mut v, "s", 14.0, l.p.muted)
+                    zlo.kit.line(mut v, l, "t", "Looking on your tailnet…", l.xs())
+                }
+            } else if found.is_empty() { words(mut v, l, NOTHING_FOUND) }
+            else { for i in 0..found.len() { if i > 0 { zlo.pages.rule(mut v, l, "r$i") }; one(s, mut v, found[i], on) } }
+        }
+        zlo.pages.rule(mut v, l, "r")
+        let open = x.manual_open || !ready || x.target is .Some(_)
+        zlo.computers.links_view.fold(mut v, l, "other-ways", "Other ways: a pairing link, a code, or SSH", open, .Computers(.Pair(.ToggleManual)))
+        if open { by_hand(s, mut v, on) }
+    }
+}
+
+fn words(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, t: str) {
+    v.row("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v => zlo.pages.muted(mut v, l, "t", t) }
+}
+
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.client.tailnet.Found, on: ui.Color) {
+    let l = s.l
+    let name = f.descriptor.label
+    let own = f.descriptor.pairing.list.contains(.TailnetIdentity)
+    v.row("found-${f.peer.dns_name}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+        zlo.computers.cards.badge(mut v, l, zlo.computers.roles.os_icon(f.peer.os, false), 28.0, 14.0, on)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", name, l.sm().medium())
+                zlo.pages.tag(mut v, l, "whose", if own { "Yours" } else { "Shared" }, .Quiet, .Some(on))
+            }
+            zlo.kit.line_fill(mut v, l, "a", f.peer.dns_name, zlo.computers.map.mono(l).tint(l.p.muted))
+        }
+        if own { zlo.pages.button(mut v, l, "connect", zlo.pages.Press { label: "Connect", loading: s.computers.pair.busy == name, on: .Some(on) }, .Computers(.Pair(.OneClick { origin: f.origin.clone(), label: name.clone() }))) }
+        else { zlo.pages.button(mut v, l, "code", zlo.pages.Press { label: "Use a code", look: .Ghost, on: .Some(on) }, .Computers(.Pair(.UseCode { origin: f.origin.clone(), label: name.clone() }))) }
+    }
+}
+
+fn by_hand(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let x = s.computers.pair
+    let busy = !x.busy.is_empty()
+    v.col("by-hand", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+        zlo.kit.plain.segments(mut v, l, "via", WAYS, .Some(if x.via is .Link { 0 } else { 1 }), zlo.kit.plain.tabs_width(l, WAYS), { ix => .Computers(.Pair(.Tab { via: if ix == 0 { .Link } else { .Ssh } })) })
+        if x.via is .Link {
+            let name = if x.target is .Some(t) { "Pairing code for ${t.1}" } else { "Pairing link or code" }
+            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "link", zlo.kit.plain.Input { hint: "https://….ts.net/pair#code=…  or  7KQ2-M9XD-4TRA", name, on: .Some(on) }, x.input, .Some(.Computers(.Pair(.Submit)))) { move text => .Computers(.Pair(.Input { text })) }
+                zlo.pages.button(mut v, l, "pair", zlo.pages.Press { label: if busy { "Pairing…" } else { "Pair" }, loading: busy, disabled: x.input.trim().is_empty(), on: .Some(on) }, .Computers(.Pair(.Submit)))
+            }
+            zlo.pages.muted(mut v, l, "help", "Make the code on the other computer: Settings → Computers → Pair a phone or computer, or `zlo pair` in its terminal.")
+        } else {
+            let target = try zlo.client.ssh.parse_target(x.ssh_input)
+            let there = if target is .Ok(t) { t.destination() } else { "" }
+            let this = busy && x.busy == there
+            v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "ssh", zlo.kit.plain.Input { hint: "user@host  or  user@host:2222", name: "Over SSH", on: .Some(on) }, x.ssh_input, .Some(.Computers(.Pair(.SubmitSsh)))) { move text => .Computers(.Pair(.SshInput { text })) }
+                zlo.pages.button(mut v, l, "go", zlo.pages.Press { label: if this { "Connecting…" } else { "Connect" }, loading: this, disabled: busy || x.ssh_input.trim().is_empty(), on: .Some(on) }, .Computers(.Pair(.SubmitSsh)))
+            }
+            zlo.pages.muted(mut v, l, "help", "ZLO stays private on that computer; your SSH key does the pairing.")
+        }
+    }
+}
+
+/// The whole window of an app without an engine of its own while it knows no computer.
+pub fn first(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    v.col("first-computer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.col("c", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 16.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", "Add a computer", l.sm().sized(20.0).semibold())
+            zlo.pages.muted(mut v, l, "d", "This ZLO has no backend of its own. Pair the computer that runs it: found on your tailnet, with a pairing link or code, or over SSH.")
+            with_error(s, mut v)
+        }
+    }
+}
+
+/// The card and why the last pairing did not work: what the welcome shows too.
+pub fn with_error(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    v.col("add", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        card(s, mut v, s.l.p.surface)
+        if !s.computers.pair.error.is_empty() { zlo.kit.para(mut v, s.l, "why", s.computers.pair.error, s.l.xs().tint(s.l.p.danger)) }
+    }
+}

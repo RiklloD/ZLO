@@ -1,42 +1,566 @@
-/// The Providers page: accounts, command-line agents and the model catalog.
+/// The Providers page: what ZLO can run on, in two kinds. Accounts and API keys are ZLO's own model
+/// providers (a ChatGPT plan, API keys, local servers); command-line agents run a thread in their
+/// own harness.
+///
+/// Connected ones sit on top; "Add a provider" is a searchable grid. Each connected provider and
+/// each ready agent lists its models with a switch: this is where the chat's model picker is
+/// trimmed. "Background tasks" picks one model per background job. The state and the calls are
+/// here, the drawing in `view.blood` and `cli.blood`.
 namespace zlo.providers
+
+priv const CODEX: str = "openai_codex"
+/// The agents a background task can run on, by runtime id.
+priv const TASK_CLIS: [str; 2] = ["claude-cli", "codex"]
+/// Device codes and browser sign-ins live up to 15 minutes; asked for until then.
+priv const CODEX_EVERY_MS: u64 = 2_000
+priv const CODEX_FOR_NS: u64 = 900_000_000_000
+/// How long a copy button shows its check.
+priv const COPIED_MS: u64 = 1_400
+
+/// One provider's open list of models.
+pub enum Models { Loading, Loaded { all: Vec<str> }, Failed { why: str } }
+
+pub struct Listing { pub provider: str, pub models: Models = .Loading }
+
+/// A connection test; nothing said while it runs.
+pub struct Probe { pub provider: str, pub said: Option<(bool, str)> = .None }
+
+/// A running ChatGPT sign-in: the code to type at `uri`.
+pub struct CodexLogin { pub provider: str, pub code: str, pub uri: str, pub until_ns: u64 }
+
+@derive(Copy, Eq, Show) pub enum Tab { Accounts, Cli }
+
+/// A job ZLO does in the background, on a model of its own.
+@derive(Copy, Eq, Show) pub enum Chore { Titles, Outcomes }
+
+/// A change of what the chat's model picker shows. Applying one twice gives the same result.
+pub enum PickerEdit { Models { provider: str, models: Vec<str>, hidden: bool }, Provider { provider: str, hidden: bool } }
 
 /// What this area remembers. Lives in `State.providers`.
 pub struct Part {
-    pub opened: bool = false
+    pub llm: Option<zlo.client.operator_llm.LlmConfigSnapshot> = .None
+    pub models: Vec<Listing> = []
+    /// The models the chat's quick switcher offers.
+    pub catalog: Option<zlo.client.operator_llm.UserModelCatalog> = .None
+    /// Every provider the model picker lists, agents with their sign-in included; nothing until read.
+    pub runtimes: Option<Vec<zlo.client.orchestration.RouteProvider>> = .None
+    /// What the picker hides, read with the runtimes.
+    pub picker: Option<zlo.client.orchestration.PickerPrefs> = .None
+    /// Providers whose list of picker models is open.
+    pub picker_open: Vec<str> = []
+    /// Goes up with every read and edit: only the latest one's answer may replace `picker`.
+    pub picker_turn: u64 = 0
+    /// Edits still to be stored: one call at a time, each on what the engine has by then.
+    pub picker_edits: Vec<PickerEdit> = []
+    pub picker_busy: bool = false
+    /// The conversation the picker's preferences are stored through.
+    pub thread: str = ""
+    /// The quick switcher's "Add model" field is open.
+    pub pin_open: bool = false
+    pub pin: str = ""
+    /// The provider whose API-key field is open, and the field.
+    pub key_editor: str = ""
+    pub key_input: zlo.kit.secret.Secret = zlo.kit.secret.Secret.new()
+    pub probes: Vec<Probe> = []
+    pub confirm_delete: str = ""
+    /// The open address field of a server of the person's own.
+    pub server: Option<zlo.providers.server.Editor> = .None
+    pub codex: Option<CodexLogin> = .None
+    pub tab: Tab = .Accounts
+    pub search: str = ""
+    /// The tile opened from "Add a provider".
+    pub adding: str = ""
+    /// Nothing until read, or from an older engine.
+    pub tasks: Option<zlo.client.inbox.TaskModels> = .None
+    /// The background job whose list of models is open.
+    pub task_open: Option<Chore> = .None
+    pub installs: zlo.providers.install.Installs = zlo.providers.install.Installs {}
+    pub agy: zlo.providers.agy.Agy = zlo.providers.agy.Agy {}
+    pub error: str = ""
+    pub notice: str = ""
+    /// The agent's row whose command was copied last, while its check shows.
+    pub copied: str = ""
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Refresh
+    Config(Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure>)
+    Catalog(Option<zlo.client.operator_llm.UserModelCatalog>)
+    Tasks(Option<zlo.client.inbox.TaskModels>)
+    Runtimes { turn: u64, got: Option<zlo.client.orchestration.ProviderCatalog> }
+    Edit(PickerEdit)
+    Edited { turn: u64, got: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure> }
+    /// Opens or folds the picker models of a provider.
+    Unfold { provider: str }
+    Chore { it: Chore }
+    Give { it: Chore, choice: Option<zlo.client.inbox.TaskModelChoice> }
+    Given(Result<zlo.client.inbox.TaskModels, zlo.client.Failure>)
+    /// Opens or closes a provider's models.
+    List { provider: str }
+    Listed { provider: str, models: Models }
+    Test { provider: str }
+    Tested { provider: str, ok: bool, words: str }
+    /// Runs new threads on a provider's model.
+    Use { provider: str, model: str }
+    Using(Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure>)
+    /// Adds a model to the quick switcher, or takes it out.
+    Pin { model: str }
+    Pinned(Result<zlo.client.operator_llm.UserModelCatalog, zlo.client.Failure>)
+    OpenPin
+    TypePin { text: str }
+    AddPin
+    AskRemove { provider: str }
+    Keep
+    Remove { provider: str }
+    Removed { provider: str, got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> }
+    EditKey { provider: str }
+    TypeKey(ui.FieldChange)
+    SaveKey
+    KeySaved(Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure>)
+    CloseKey
+    SignIn { provider: str }
+    SignInStarted { provider: str, got: Result<zlo.client.operator_llm.CodexLoginStart, zlo.client.Failure> }
+    /// Has the ChatGPT sign-in arrived?
+    SignInLook
+    SignInSeen { provider: str, got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure> }
+    SignInPage
+    CopyCode
+    SignInCancel
+    Show { tab: Tab }
+    Search { text: str }
+    Tile { provider: str }
+    CopyCommand { row: str, command: str }
+    CopyShown
+    Server(zlo.providers.server.Msg)
+    Install(zlo.providers.install.Msg)
+    Agy(zlo.providers.agy.Msg)
+}
 
-pub enum Job { None }
+pub enum Job {
+    Config
+    Catalog
+    Tasks
+    Runtimes { turn: u64 }
+    Edit { turn: u64, thread: str, edits: Vec<PickerEdit> }
+    Give(zlo.client.inbox.TaskModels)
+    List { provider: zlo.client.operator_llm.LlmProviderView }
+    Test { provider: zlo.client.operator_llm.LlmProviderView }
+    /// `switcher` are the quick switcher's models, where there is one.
+    Use { provider: str, model: str, switcher: Option<Vec<str>> }
+    Pin { first: str, all: Vec<str> }
+    Remove { provider: str }
+    SaveKey { provider: zlo.client.operator_llm.LlmProviderView, key: str }
+    SignIn { provider: str }
+    SignInLook { provider: str }
+    Server(zlo.providers.server.Job)
+    Install(zlo.providers.install.Job)
+    Agy(zlo.providers.agy.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+/// The provider called `id`, as the engine describes it.
+pub fn provider(s: zlo.State, id: str) -> Option<zlo.client.operator_llm.LlmProviderView> {
+    if s.providers.llm is .Some(llm) { for p in llm.providers { if p.id == id { return .Some(p.clone()) } } }
+    .None
+}
+
+/// In use, or with a key stored.
+pub fn is_connected(p: zlo.client.operator_llm.LlmProviderView) -> bool { p.active || p.api_key_set }
+
+/// Where the card of provider `id` is on the page.
+pub fn card_path(s: zlo.State, id: str) -> Vec<str> {
+    let up = provider(s, id) is .Some(p) && is_connected(p)
+    if up { ["connected", "provider-$id"] } else { ["add", "accounts", "provider-$id"] }
+}
+
+pub fn Part.listing(p: Part, id: str) -> Option<u64> {
+    for i in 0..p.models.len() { if p.models[i].provider == id { return .Some(i) } }
+    .None
+}
+
+pub fn Part.probe(p: Part, id: str) -> Option<u64> {
+    for i in 0..p.probes.len() { if p.probes[i].provider == id { return .Some(i) } }
+    .None
+}
+
+fn PickerEdit.apply(e: PickerEdit, mut prefs: zlo.client.orchestration.PickerPrefs) {
+    match e {
+        .Models { provider, models, hidden } => for m in models { prefs.set_model_hidden(provider, m, hidden) }
+        .Provider { provider, hidden } => prefs.set_provider_hidden(provider, hidden)
+    }
+}
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.providers.opened = true }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Config(got) => match move got { .Ok(llm) => s.providers.llm = .Some(move llm), .Err(f) => s.providers.error = f.message.clone() }
+        .Catalog(got) => s.providers.catalog = move got
+        .Tasks(got) => s.providers.tasks = move got
+        .Runtimes { turn, got } => runtimes(mut s, turn, move got)
+        .Edit(e) => edit(mut s, move e)
+        .Edited { turn, got } => edited(mut s, turn, move got)
+        .Unfold { provider } => if s.providers.picker_open.contains(provider) { s.providers.picker_open.retain { p => p != provider } } else { s.providers.picker_open.push(provider) }
+        .Chore { it } => s.providers.task_open = if s.providers.task_open == .Some(it) { .None } else { .Some(it) }
+        .Give { it, choice } => give(mut s, it, move choice)
+        .Given(got) => match move got { .Ok(saved) => s.providers.tasks = .Some(move saved), .Err(f) => s.providers.error = f.message.clone() }
+        .List { provider: id } => {
+            if s.providers.listing(id) is .Some(_) { s.providers.models.retain { m => m.provider != id }; return }
+            let .Some(p) = provider(s, id) else { return }
+            s.providers.models.push(Listing { provider: id.clone() })
+            s.run("models-$id", .Providers(.List { provider: p }))
+        }
+        // Only fills a list that is still open.
+        .Listed { provider: id, models } => if s.providers.listing(id) is .Some(i) { s.providers.models[i] = Listing { provider: id, models: move models } }
+        .Test { provider: id } => {
+            let .Some(p) = provider(s, id) else { return }
+            put_probe(mut s, Probe { provider: id.clone() })
+            s.run("test-$id", .Providers(.Test { provider: p }))
+        }
+        .Tested { provider: id, ok, words } => put_probe(mut s, Probe { provider: id, said: .Some((ok, words)) })
+        .Use { provider: id, model } => {
+            s.providers.notice = ""
+            // With a quick-switch list saved, chats run on that list's default (or the person's pick),
+            // not on the active model: the chosen model becomes the default and the pick is cleared.
+            let switcher: Option<Vec<str>> = if s.providers.catalog is .Some(c) && c.selection_enabled { .Some(c.models.clone()) } else { .None }
+            s.run("use-model", .Providers(.Use { provider: id, model, switcher }))
+        }
+        .Using(got) => match move got {
+            .Ok(llm) => {
+                s.providers.notice = if llm.active is .Some(a) { if a.model is .Some(m) { "Now using ${a.provider_id} / $m" } else { "Now using ${a.provider_id}" } } else { "" }
+                s.providers.llm = .Some(move llm)
+                s.providers.error = ""
+                refresh(mut s)
+            }
+            .Err(f) => s.providers.error = f.message.clone()
+        }
+        .Pin { model } => pin(mut s, model)
+        .Pinned(got) => match move got {
+            .Ok(c) => { s.providers.catalog = .Some(move c); s.providers.error = "" }
+            .Err(f) => s.providers.error = f.message.clone()
+        }
+        .OpenPin => {
+            s.providers.pin = ""
+            s.providers.pin_open = true
+            if s.providers.llm is .Some(llm) && llm.active is .Some(a) { focus(mut s, a.provider_id, ["switch", "editor", "model", "in"]) }
+        }
+        .TypePin { text } => s.providers.pin = text
+        .AddPin => {
+            let model = s.providers.pin.trim()
+            if model.is_empty() { return }
+            s.providers.pin = ""
+            pin(mut s, model)
+        }
+        .AskRemove { provider } => s.providers.confirm_delete = provider
+        .Keep => s.providers.confirm_delete = ""
+        .Remove { provider } => { s.providers.confirm_delete = ""; s.run("", .Providers(.Remove { provider })) }
+        .Removed { provider, got } => match move got {
+            .Ok(llm) => {
+                s.providers.llm = .Some(move llm)
+                s.providers.error = ""
+                s.providers.notice = "Removed ${zlo.providers.catalog.display_name(provider)} and its stored key."
+            }
+            .Err(f) => s.providers.error = f.message.clone()
+        }
+        .EditKey { provider } => edit_key(mut s, provider)
+        .TypeKey(change) => s.providers.key_input.apply(change)
+        .SaveKey => {
+            let .Some(p) = provider(s, s.providers.key_editor) else { return }
+            if s.providers.key_input.is_empty() { return }
+            // The request owns the key from here on; the field forgets it.
+            s.run("", .Providers(.SaveKey { provider: p, key: s.providers.key_input.take() }))
+        }
+        .KeySaved(got) => match move got {
+            .Ok(llm) => {
+                s.providers.llm = .Some(move llm)
+                s.providers.key_editor = ""
+                s.providers.error = ""
+                s.providers.notice = "API key saved to the encrypted secret store."
+            }
+            .Err(f) => s.providers.error = f.message.clone()
+        }
+        .CloseKey => { s.providers.key_editor = ""; s.providers.key_input.clear() }
+        .SignIn { provider } => { s.providers.notice = ""; s.run("codex-login", .Providers(.SignIn { provider })) }
+        .SignInStarted { provider, got } => match move got {
+            .Ok(start) => {
+                s.acts.push(.OpenUrl { url: start.verification_uri.clone() })
+                s.providers.codex = .Some(CodexLogin { provider, code: start.user_code.clone(), uri: start.verification_uri.clone(), until_ns: s.now_ns + CODEX_FOR_NS })
+                s.providers.error = ""
+                s.later("codex-look", CODEX_EVERY_MS, .Providers(.SignInLook))
+            }
+            .Err(f) => s.providers.error = f.message.clone()
+        }
+        .SignInLook => if s.providers.codex is .Some(login) { s.run("codex-look", .Providers(.SignInLook { provider: login.provider.clone() })) }
+        .SignInSeen { provider, got } => signed_in(mut s, provider, move got)
+        .SignInPage => if s.providers.codex is .Some(login) { s.acts.push(.OpenUrl { url: login.uri.clone() }) }
+        .CopyCode => if s.providers.codex is .Some(login) { s.acts.push(.Copy { text: login.code.clone() }) }
+        .SignInCancel => { s.providers.codex = .None; s.forget("codex-look") }
+        .Show { tab } => { s.providers.tab = tab; s.providers.adding = "" }
+        .Search { text } => s.providers.search = text
+        .Tile { provider } => tile(mut s, provider)
+        .CopyCommand { row, command } => {
+            s.acts.push(.Copy { text: command })
+            s.providers.copied = row
+            s.later("cli-copied", COPIED_MS, .Providers(.CopyShown))
+        }
+        .CopyShown => s.providers.copied = ""
+        .Server(m) => zlo.providers.server.on(mut s, move m)
+        .Install(m) => zlo.providers.install.on(mut s, move m)
+        .Agy(m) => zlo.providers.agy.on(mut s, move m)
+    }
+}
+
+fn refresh(mut s: zlo.State) {
+    s.run("llm-config", .Providers(.Config))
+    s.run("llm-catalog", .Providers(.Catalog))
+    s.run("task-models", .Providers(.Tasks))
+    s.providers.picker_turn += 1
+    s.run("cli-runtimes", .Providers(.Runtimes { turn: s.providers.picker_turn }))
+}
+
+fn runtimes(mut s: zlo.State, turn: u64, move got: Option<zlo.client.orchestration.ProviderCatalog>) {
+    // Without the catalog the agents' tab says it cannot tell. An edit since owns the preferences.
+    let mine = s.providers.picker_turn == turn
+    match move got {
+        .Some(c) => {
+            if mine { s.providers.picker = .Some(c.picker.clone()) }
+            s.providers.runtimes = .Some(c.providers.clone())
+        }
+        .None => if mine { s.providers.picker = .None; s.providers.runtimes = .None }
+    }
+}
+
+/// Stores one change of the picker: applied here at once, then on what the engine has, read again
+/// first, so that a model starred in a chat meanwhile is kept.
+fn edit(mut s: zlo.State, move e: PickerEdit) {
+    let .Some(now) = s.providers.picker else { return no_thread(mut s) }
+    if s.providers.thread.is_empty() { return no_thread(mut s) }
+    let prefs = now.clone()
+    e.apply(mut prefs)
+    s.providers.picker = .Some(prefs)
+    s.providers.picker_turn += 1
+    s.providers.picker_edits.push(move e)
+    send_edits(mut s)
+}
+
+fn no_thread(mut s: zlo.State) { s.providers.error = "Start one thread first, then choose the picker's models here." }
+
+fn send_edits(mut s: zlo.State) {
+    if s.providers.picker_busy || s.providers.picker_edits.is_empty() { return }
+    s.providers.picker_busy = !s.fixture
+    s.run("", .Providers(.Edit { turn: s.providers.picker_turn, thread: s.providers.thread.clone(), edits: std.mem.take(mut s.providers.picker_edits) }))
+}
+
+fn edited(mut s: zlo.State, turn: u64, move got: Result<zlo.client.orchestration.PickerPrefs, zlo.client.Failure>) {
+    s.providers.picker_busy = false
+    match move got {
+        // A later edit or read owns the preferences; this is older.
+        .Ok(prefs) => if s.providers.picker_turn == turn { s.providers.picker = .Some(move prefs) }
+        .Err(f) => { s.providers.picker_edits.clear(); s.providers.error = f.message.clone(); refresh(mut s) }
+    }
+    send_edits(mut s)
+}
+
+/// Picks (or turns off) one background job's model. The other's choice goes back as it is: the
+/// engine replaces the whole record. An agent's pick stays open: its effort is picked next.
+fn give(mut s: zlo.State, it: Chore, move choice: Option<zlo.client.inbox.TaskModelChoice>) {
+    let cli = choice is .Some(c) && is_task_cli(c.provider_id)
+    let models = if s.providers.tasks is .Some(t) { t.clone() } else { zlo.client.inbox.TaskModels {} }
+    match it { .Titles => models.thread_titles = move choice, .Outcomes => models.outcomes = move choice }
+    s.providers.task_open = if cli { .Some(it) } else { .None }
+    s.run("", .Providers(.Give(models)))
+}
+
+fn is_task_cli(runtime: str) -> bool { for r in TASK_CLIS { if r == runtime { return true } }; false }
+
+/// A provider a background job can run on, and its models.
+pub struct TaskChoice {
+    pub provider: str
+    pub name: str
+    pub models: Vec<str>
+    /// An agent's row of the catalog: its models' efforts.
+    pub cli: Option<zlo.client.orchestration.RouteProvider> = .None
+}
+
+/// The efforts `model` takes on this agent; none on a provider of ZLO's own.
+pub fn TaskChoice.efforts(c: TaskChoice, model: str) -> Vec<str> { if c.cli is .Some(r) { r.efforts_for(model) } else { [] } }
+
+/// Providers a job can run on: those of the engine's catalog and the signed-in agents, or the
+/// connected providers with their default model while there is no catalog.
+pub fn task_choices(p: Part) -> Vec<TaskChoice> {
+    let active = if p.llm is .Some(llm) && llm.active is .Some(a) { a.provider_id.clone() } else { "" }
+    let out: Vec<TaskChoice> = []
+    if p.runtimes is .Some(all) {
+        for r in all {
+            let cli: Option<zlo.client.orchestration.RouteProvider> = .None
+            // ZLO's own row runs on the active provider.
+            let id = if r.provider == zlo.providers.catalog.NATIVE { active.clone() }
+                else if r.runtime == zlo.providers.catalog.NATIVE { r.provider.clone() }
+                else if is_task_cli(r.runtime) && r.authenticated { cli = .Some(r.clone()); r.runtime.clone() }
+                else { "" }
+            if id.is_empty() || r.models.is_empty() { continue }
+            let have = false
+            for c in out { if c.provider == id { have = true } }
+            if !have { out.push(TaskChoice { name: zlo.providers.catalog.display_name(id), provider: id, models: r.models.clone(), cli }) }
+        }
+    }
+    if out.is_empty() && p.llm is .Some(llm) {
+        for i in connected(llm) {
+            let pv = llm.providers[i]
+            out.push(TaskChoice { provider: pv.id.clone(), name: zlo.providers.catalog.display_name(pv.id), models: [(pv.active_model ?? pv.default_model).clone()] })
+        }
+    }
+    out
+}
+
+/// Connected providers, the active one first.
+pub fn connected(llm: zlo.client.operator_llm.LlmConfigSnapshot) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..llm.providers.len() if llm.providers[i].active]
+    for i in 0..llm.providers.len() { if llm.providers[i].api_key_set && !llm.providers[i].active { out.push(i) } }
+    out
+}
+
+/// Adds `model` to the quick switcher or takes it out. The default stays the active model when that
+/// is in the list, else the first of it.
+fn pin(mut s: zlo.State, model: str) {
+    let active = if s.providers.llm is .Some(llm) && llm.active is .Some(a) { (a.model ?? "").clone() } else { "" }
+    let all: Vec<str> = if s.providers.catalog is .Some(c) { c.models.clone() } else { [] }
+    if all.contains(model) { all.retain { m => m != model } } else { all.push(model.clone()) }
+    if all.is_empty() { s.providers.error = "Keep at least one model in the quick switcher."; return }
+    let first = if all.contains(active) { active } else { all[0].clone() }
+    s.run("pin-model", .Providers(.Pin { first, all }))
+}
+
+fn put_probe(mut s: zlo.State, move p: Probe) {
+    if s.providers.probe(p.provider) is .Some(i) { s.providers.probes[i] = move p } else { s.providers.probes.push(move p) }
+}
+
+fn edit_key(mut s: zlo.State, id: str) {
+    s.providers.key_input.clear()
+    s.providers.key_editor = id.clone()
+    focus(mut s, id, ["key", "field", "in"])
+}
+
+/// Gives the keyboard to a control of a provider's card.
+fn focus(mut s: zlo.State, id: str, steps: [str]) {
+    let path = card_path(s, id)
+    for step in steps { path.push(step.clone()) }
+    s.focus = .Some(zlo.pages.place.of(.Providers, "providers", path))
+}
+
+fn signed_in(mut s: zlo.State, id: str, move got: Result<zlo.client.operator_llm.LlmConfigSnapshot, zlo.client.Failure>) {
+    // Cancelled or replaced while waiting.
+    let .Some(login) = s.providers.codex else { return }
+    if login.provider != id { return }
+    let late = s.now_ns >= login.until_ns
+    match move got {
+        .Ok(llm) => {
+            if llm.active is .Some(a) && a.provider_id == id {
+                s.providers.codex = .None
+                s.providers.llm = .Some(move llm)
+                s.providers.notice = "Signed in with ChatGPT. Your plan is now the active provider."
+                refresh(mut s)
+            } else if late { s.providers.codex = .None; s.providers.error = "The sign-in expired. Start again." }
+            else { s.later("codex-look", CODEX_EVERY_MS, .Providers(.SignInLook)) }
+        }
+        .Err(f) => { s.providers.codex = .None; s.providers.error = f.message.clone() }
+    }
+}
+
+/// A tile was pressed: its card opens over all the tiles with its first step ready, a server's
+/// address or an API key, or closes again.
+fn tile(mut s: zlo.State, id: str) {
+    s.providers.server = .None
+    s.providers.key_editor = ""
+    s.providers.key_input.clear()
+    if s.providers.adding == id { s.providers.adding = ""; return }
+    s.providers.adding = id.clone()
+    let .Some(p) = provider(s, id) else { return }
+    match zlo.providers.catalog.kind_of(id) {
+        .Local => zlo.providers.server.open(mut s, p)
+        .ApiKey => if p.accepts_api_key { edit_key(mut s, id) }
+        .Account => {}
+    }
+    zlo.pages.place.show(mut s, .Providers, "providers", card_path(s, id))
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    match move job {
+        // A sign-in on this computer needs no engine to run.
+        .Agy(j) => zlo.providers.agy.run(move j, msgs, wake, cancel)
+        .Install(j) => if c is .Some(client) { zlo.providers.install.run(move j, client, msgs, wake, cancel) }
+        other => if c is .Some(client) { let _ = zlo.crew.tell(msgs, wake, .Providers(answer(move other, client, pickers))) }
+    }
 }
 
-/// One of its pages came to the front.
+fn answer(move job: Job, c: zlo.client.Client, pickers: std.sync.Mutex<()>) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Config => .Config(try { .Ok(zlo.client.settings.llm_config(c)?) } catch { f => .Err(f) })
+        // An older engine without the route just has no switcher, no background jobs, no agents.
+        .Catalog => .Catalog(try { .Some(zlo.client.settings.model_catalog(c)?) } catch { zlo.client.Failure { .. } => .None })
+        .Tasks => .Tasks(try { .Some(zlo.client.inbox.task_models(c)?) } catch { zlo.client.Failure { .. } => .None })
+        .Runtimes { turn } => .Runtimes { turn, got: try { .Some(zlo.client.orchestration.providers(c)?) } catch { zlo.client.Failure { .. } => .None } }
+        .Edit { turn, thread, edits } => .Edited { turn, got: try { .Ok(zlo.client.orchestration.edit_model_picker(c, pickers, thread, { mut prefs => for e in edits { e.apply(mut prefs) } })?) } catch { f => .Err(f) } }
+        .Give(models) => .Given(try { .Ok(zlo.client.inbox.set_task_models(c, models)?) } catch { f => .Err(f) })
+        .List { provider } => {
+            let models: Models = try {
+                let r = zlo.client.settings.list_models(c, provider)?
+                if r.ok { .Loaded { all: r.models.clone() } } else { .Failed { why: r.message.clone() } }
+            } catch { zlo.client.Failure { message, .. } => .Failed { why: message } }
+            .Listed { provider: provider.id.clone(), models: move models }
+        }
+        .Test { provider } => {
+            let (ok, words): (bool, str) = try {
+                let r = zlo.client.settings.test_llm_connection(c, provider)?
+                (r.ok, r.message.clone())
+            } catch { zlo.client.Failure { message, .. } => (false, message) }
+            .Tested { provider: provider.id.clone(), ok, words }
+        }
+        .Use { provider, model, switcher } => .Using(try { .Ok(use_model(c, provider, model, switcher)?) } catch { f => .Err(f) })
+        .Pin { first, all } => .Pinned(try { .Ok(zlo.client.settings.set_model_policy(c, first, all)?) } catch { f => .Err(f) })
+        .Remove { provider } => .Removed { provider: provider.clone(), got: try { .Ok(zlo.client.settings.delete_llm_provider(c, provider)?) } catch { f => .Err(f) } }
+        .SaveKey { provider, key } => .KeySaved(try { .Ok(zlo.client.settings.set_provider_key(c, provider, key)?) } catch { f => .Err(f) })
+        .SignIn { provider } => .SignInStarted { provider, got: try { .Ok(zlo.client.settings.start_codex_login(c)?) } catch { f => .Err(f) } }
+        .SignInLook { provider } => .SignInSeen { provider, got: try { .Ok(zlo.client.settings.llm_config(c)?) } catch { f => .Err(f) } }
+        .Server(j) => .Server(zlo.providers.server.run(move j, c))
+        .Install(_) | .Agy(_) => .Refresh
+    }
+}
+
+fn use_model(c: zlo.client.Client, provider: str, model: str, switcher: Option<Vec<str>>) -> zlo.client.operator_llm.LlmConfigSnapshot needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let llm = zlo.client.settings.set_active_llm(c, provider, .Some(model.clone()))?
+    let same = llm.active is .Some(a) && a.provider_id == provider
+    if switcher is .Some(pinned) && same {
+        let allowed = pinned.clone()
+        if !allowed.contains(model) { allowed.push(model.clone()) }
+        let _ = zlo.client.settings.set_model_policy(c, model, allowed)?
+        let _ = zlo.client.settings.set_model_preference(c, .None)?
+    }
+    llm
+}
+
+/// The page came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    // The picker's preferences are stored through any conversation.
+    if !s.inbox.rows.is_empty() { s.providers.thread = s.inbox.rows[0].thread_id.clone() }
+    zlo.brands.ready(mut s)
+    // Which computer the engine runs on: an agent installs from here only on this one.
+    s.run("engine-host", .Plugins(.Locate))
+    refresh(mut s)
+    // An agent installed anywhere while the page is open turns up here.
+    zlo.providers.install.watch(mut s)
 }
 
-/// Draws the page that is open, in a main area `w` by `h`.
+/// Draws the page, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "providers", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    zlo.providers.view.page(s, mut v, w)
 }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
+/// The lines of menu `m`; this area has none.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page
     match m { .None => [] }

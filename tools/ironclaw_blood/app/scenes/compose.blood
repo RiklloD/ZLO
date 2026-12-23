@@ -1,9 +1,249 @@
-/// Made-up data for the pictures of `compose`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of the composer, the same as the Rune app's fixtures. The
+/// composer stands alone where the Rune app's picture has it, so the two can be laid side by side;
+/// a name ending in `-slim` is the same in the width of Mission Control's pane.
 namespace zlo.scenes.compose
+
+/// The thread of every scene.
+const THREAD: str = "t1"
+
+/// Where a scene draws the dock: the pane's left edge and width, and what is kept free under it;
+/// `talk` puts the conversation above it.
+@derive(Copy) pub struct Stage { pub x: f32 = 296.0, pub w: f32 = 1144.0, pub under: f32 = 0.0, pub talk: bool = false }
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    let slim = name.ends_with("-slim")
+    let base = if slim { name[..name.len() - 5].clone() } else { name.clone() }
+    if !fill(mut s, base) { return false }
+    if slim {
+        s.compose.stage = .Some(Stage { x: 0.0, w: 440.0, ..s.compose.stage ?? Stage {} })
+        // What hangs from the wide card (468 to 1268) hangs from the same side of the narrow one.
+        let pop = s.over.pop ?? return true
+        let at = if pop.at.x < 868.0 { pop.at.x - 452.0 } else { pop.at.x - 844.0 }
+        s.over.pop = .Some(zlo.pop.Pop { at: ui.Rect.new(at, pop.at.y, pop.at.w, pop.at.h), ..pop.clone() })
+    }
+    true
+}
+
+priv fn fill(mut s: zlo.State, name: str) -> bool {
+    match name {
+        "chat-steering-queue-default" => { open(mut s); write(mut s, "then commit"); queued(mut s); s.prefs.follow_ups = .Known(.Queue) }
+        "chat-long-draft" => {
+            open(mut s)
+            write(mut s, "Before we merge, walk the whole sidebar animation again at the narrow window widths: open and close it with an empty composer and with this long message in it, and check that the transcript, the composer and the sidebar all move on the same curve, with nothing drifting up or down after the slide has ended.")
+        }
+        "chat-menu" => {
+            open(mut s)
+            s.compose.lists.sources = zlo.client.commands.MenuSources { commands: [command("new", "Start a new conversation"), command("status", "Show the thread's run and model"), command("compact", "Summarize the history to save context")] }
+            write(mut s, "/")
+        }
+        "chat-context-banner" => { full(mut s); s.compose.boxes[0].context.report = .None }
+        "context-meter" => { full(mut s); s.compose.boxes[0].edit.focused = false; zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.Context { thread: THREAD }), at: ui.Rect.new(941.0, 879.0, 312.0, 16.0), placed: true, side: .Above, w: 312.0, h: 270.0 }) }
+        "chat-offload" => { open(mut s); cloud(mut s) }
+        "chat-plugin-offload" => { open(mut s); cloud(mut s); plugin(mut s) }
+        "chat-moved" => { open(mut s); moved(mut s) }
+        "continue-on-menu" => runs_on(mut s, "")
+        "continue-on-menu-blocked" => runs_on(mut s, "working")
+        "continue-on-menu-failed" => runs_on(mut s, "failed")
+        "continue-on-moved" => runs_on(mut s, "moved")
+        "goals" => goal(mut s, .None)
+        "goals-editor" => goal(mut s, .Some(false))
+        "composer-access" => access(mut s)
+        "model-picker" => picker(mut s, false)
+        "model-picker-effort" => picker(mut s, true)
+        "model-picker-large-type" => {
+            s.prefs.ui_font_size = 20.0
+            s.l = s.prefs.look(true, false)
+            picker(mut s, false)
+        }
+        "model-picker-matrix" => matrix(mut s)
+        "model-picker-matrix-light" => {
+            s.prefs.scheme = "light"
+            s.l = s.prefs.look(false, false)
+            matrix(mut s)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// The composer of the scenes' thread, focused as an opened chat is.
+fn open(mut s: zlo.State) {
+    s.compose.stage = .Some(Stage {})
+    zlo.chat.open(mut s, THREAD)
+    zlo.compose.open(mut s, THREAD)
+    s.compose.boxes[0].edit.focused = true
+}
+
+/// The approval pill with its menu open, and computer use in the hands of the agent.
+priv fn access(mut s: zlo.State) {
+    open(mut s)
+    s.compose.boxes[0].access.profile = .Some(zlo.client.profile.ProfileInfo {
+        profile_id: "default", settings: zlo.client.profile.ProfileSettings { display_name: "Default" }, is_default: true, effective_folder: "/home/me/project", thread_count: 1, created_at: 0, updated_at: 0
+    })
+    s.compose.boxes[0].access.hands = .Some(zlo.compose.access.Hands { read_only: true, locked: false })
+    s.compose.boxes[0].edit.focused = false
+    s.compose.boxes[0].spot = ui.Rect.new(468.0, 802.0, 800.0, 82.0)
+    zlo.compose.access.on(mut s, .Toggle { thread: THREAD })
+}
+
+priv fn part(c: zlo.client.usage.ContextCategory, tokens: u64) -> zlo.client.usage.ContextCategoryUsage { zlo.client.usage.ContextCategoryUsage { category: .Known(c), tokens } }
+
+/// One linked computer that takes work: a cloud.
+fn cloud(mut s: zlo.State) {
+    let link = std.json.decode<zlo.client.peer.PeerLinkSummary>(r#"{"environment_id":"9b7c1f6e-1a2b-4c3d-8e9f-001122334455","label":"Verpin cloud","urls":["https://cloud.example"],"access":"operate","linked_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"}"#) catch { std.json.Bad { .. } => return }
+    s.computers.linked.links = .Some(.Ok([link]))
+}
+
+/// The plugin of that cloud, with a button of its own.
+fn plugin(mut s: zlo.State) {
+    let slot = std.json.decode<zlo.client.plugins.Slot>(r#"{"extension_id":"verpin","slot_id":"cloud","slot":"composer.action","title":"Send to Verpin cloud","environment":{"label":"Verpin cloud","url":"https://cloud.example","access":"operate","sign_in_url":"https://verpin.example/connect#zlo"}}"#) catch { std.json.Bad { .. } => return }
+    s.compose.actions = [slot]
+}
+
+/// The thread went on to another computer, Studio.
+priv fn moved(mut s: zlo.State) {
+    s.inbox.rows = [zlo.client.inbox.InboxRow {
+        thread_id: THREAD, title: .Some("Port the frontend to Rune"), profile_id: "default", state: .Known(.Inbox), last_activity_at: 0
+        moved_to: .Some(zlo.client.inbox.InboxMovedTo { environment_id: "studio", label: "Studio", thread_id: "t9", moved_at: 0 })
+    }]
+}
+
+/// The "Run on" menu beside another connected computer: a thread that can go, one that works, one
+/// whose last try failed, one that went already.
+priv fn runs_on(mut s: zlo.State, how: str) {
+    open(mut s)
+    let token = zlo.client.Token.new("scene") catch { zlo.client.Failure { .. } => return }
+    let there = zlo.client.Client.new(zlo.client.Connection { base_url: "http://studio.example:3000", token: move token, token_source: "scene" })
+    s.computers.peers.push(zlo.computers.peers.Peer { key: "studio", label: "Studio", conn: .Ready, client: .Some(there) })
+    match how {
+        "moved" => moved(mut s)
+        "working" => s.inbox.rows = [zlo.client.inbox.InboxRow { thread_id: THREAD, profile_id: "default", state: .Known(.Inbox), status: .Some(.Known(.Working)), last_activity_at: 0 }]
+        "failed" => zlo.computers.moving.fail_with(mut s, zlo.peers.THIS, THREAD, "studio", "Studio stopped answering half way. Nothing was lost: send it again.")
+        _ => {}
+    }
+    zlo.pop.open(mut s, zlo.pop.Pop { what: .Compose(.RunsOn { thread: THREAD }), at: ui.Rect.new(1095.0, 52.0, 0.0, 0.0), placed: true, w: if how == "failed" { 440.0 } else { 264.0 } })
+}
+
+/// A window that is nearly full, with what fills it.
+priv fn full(mut s: zlo.State) {
+    open(mut s)
+    s.compose.boxes[0].context.telemetry = .Some(zlo.client.usage.ThreadTelemetry { thread_id: THREAD, context_used: .Some(171_000), context_max: .Some(200_000), context_pct: .Some(85.5), tps: .Some(62.0), cache_hit_rate: .Some(0.74) })
+    s.compose.boxes[0].context.report = .Some(zlo.client.usage.ThreadContextReport {
+        thread_id: THREAD, runtime_id: "claude-cli", used: 171_000, max: .Some(200_000), level: .Known(.Warning), source: .Known(.Provider)
+        categories: [part(.SystemPrompt, 9_000), part(.ToolDefinitions, 22_000), part(.UserMessages, 18_000), part(.AssistantMessages, 41_000), part(.ToolResults, 80_000), part(.Attachments, 1_000)]
+        tool_owners: [
+            zlo.client.usage.ContextToolOwnerUsage { owner: .Known(.Builtin), tokens: 15_000, tools: 24u32 }
+            zlo.client.usage.ContextToolOwnerUsage { owner: .Known(.Mcp { name: "notion" }), tokens: 7_000, tools: 9u32 }
+        ]
+        compact_prompt: .Some("/compact"), auto_compacts: true
+    })
+    s.compose.stage = .Some(Stage { talk: true })
+}
+
+/// A goal with a failed check, at the end of a conversation with no words yet; `check` opens the
+/// editor on the objective or on the check.
+priv fn goal(mut s: zlo.State, check: Option<bool>) {
+    open(mut s)
+    s.compose.boxes[0].edit.focused = false
+    let record = zlo.client.inbox.GoalRecord {
+        objective: "Port the chat extras to Rune with full parity", status: .Known(.Active), updated_at: 0
+        check: .Some(zlo.client.inbox.GoalCheckRecord {
+            revision: 3, command: "cargo test -p ironclaw_rune", max_attempts: 5u32, timeout_secs: 300, status: .Known(.Failed), attempts: 2u32, exit_code: .Some(101)
+            output_tail: .Some("running 12 tests\ntest result: FAILED. 11 passed; 1 failed\n")
+        })
+    }
+    s.compose.boxes[0].goals.goal = .Some(record)
+    if check is .Some(c) { zlo.compose.goals.on(mut s, .Edit { thread: THREAD, check: c }) }
+    zlo.chat.refold(mut s, 0)
+    s.compose.stage = .Some(Stage { talk: true })
+}
+
+fn write(mut s: zlo.State, words: str) { s.compose.boxes[0].edit.fill(words, []) }
+
+priv fn command(n: str, about: str) -> zlo.client.commands.RebornProductCommandInfo { zlo.client.commands.RebornProductCommandInfo { name: n.clone(), title: n.clone(), description: about.clone(), usage: "/$n" } }
+
+priv fn item(id: str, text: str, kind: zlo.client.orchestration.QueueItemKind) -> zlo.client.orchestration.QueueItem { zlo.client.orchestration.QueueItem { id: id.clone(), text: text.clone(), kind: .Known(kind) } }
+
+/// Four messages wait behind a running turn.
+fn queued(mut s: zlo.State) {
+    s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc {
+        runtime: .Some("codex"), running: true
+        items: [item("q1", "Then run the headless scenes.", .RecoveredSteer), item("q2", "Compare the PNGs with main.", .Message), item("q3", "Commit on the branch.", .Message), item("q4", "Write the report.", .Message)]
+    }
+}
+
+/// Draws the dock on the panel's colour, alone or under its conversation.
+pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Stage) {
+    let st = v.style(ui.Style { bg: .Some(s.l.p.bg), overlay: true, blocks_input: true })
+    v.col("stage", ui.Box { style: st, w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: at.x, top: 48.0, bottom: at.under } }) { mut v =>
+        if at.talk { v.col("talk", ui.Box { w: .Fixed { pt: at.w }, h: .Fill }) { mut v => zlo.chat.transcript(s, mut v, THREAD, at.w, s.l.p.bg, .Full) } }
+        v.col("pane", ui.Box { w: .Fixed { pt: at.w }, h: .Hug }) { mut v => zlo.compose.dock(s, mut v, THREAD, at.w) }
+    }
+}
+
+// ── the model picker ─────────────────────────────────────────────────────
+
+fn strs(all: [str]) -> Vec<str> { [x.clone() for x in all] }
+
+priv fn provider(id: str, name: str, runtime: str, on: bool, models: [str], efforts: [str]) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider { provider: id.clone(), name: name.clone(), runtime: runtime.clone(), authenticated: on, models: strs(models), efforts: strs(efforts), worktrees: .Some(runtime == "claude-cli") }
+}
+
+priv fn hidden(id: str, model: str) -> zlo.client.orchestration.PickerModel { zlo.client.orchestration.PickerModel { provider: id.clone(), model: model.clone() } }
+
+/// A picker with a small catalog.
+pub fn small() -> zlo.compose.model.Picker {
+    let picker = zlo.client.orchestration.PickerPrefs { hidden_models: [hidden("codex", "gpt-6.1-mini")] }
+    let route = zlo.client.orchestration.ThreadRoute {
+        thread_id: THREAD.clone(), runtime: "claude-cli", provider: .Some("anthropic"), model: .Some("claude-opus-5-5"), effort: .Some("high")
+        providers: [
+            provider("ironclaw", "IronClaw", "ironclaw", true, ["claude-sonnet-5-5"], [])
+            provider("anthropic", "Claude", "claude-cli", true, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], ["low", "medium", "high", "xhigh"])
+            provider("codex", "Codex", "codex", true, ["gpt-6.1-sol", "gpt-6.1-mini"], ["minimal", "high"])
+            provider("openrouter", "OpenRouter", "ironclaw", false, ["deepseek/deepseek-v4"], [])
+        ]
+        picker: picker.clone()
+    }
+    zlo.compose.model.Picker { thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "anthropic", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+}
+
+/// Several providers, as a real catalog has them: some hidden, one signed out, and models with no
+/// published score.
+pub fn large() -> zlo.compose.model.Picker {
+    let picker = zlo.client.orchestration.PickerPrefs {
+        hidden_providers: ["codex"]
+        hidden_models: [hidden("claude-cli", "claude-sonnet-5-5"), hidden("claude-cli", "claude-haiku-5-5"), hidden("antigravity", "gemini-4-argon"), hidden("antigravity", "claude-opus-5-5"), hidden("ironclaw", "gpt-6.1-terra")]
+    }
+    let four: [str; 4] = ["low", "medium", "high", "xhigh"]
+    let route = zlo.client.orchestration.ThreadRoute {
+        thread_id: THREAD.clone(), runtime: "claude-cli", provider: .Some("claude-cli"), model: .Some("claude-opus-5-5"), effort: .Some("high")
+        providers: [
+            provider("claude-cli", "Claude CLI", "claude-cli", true, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"], ["low", "medium", "high", "xhigh", "max"])
+            provider("antigravity", "Antigravity", "antigravity", true, ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5"], four)
+            provider("codex", "Codex", "codex", true, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-mini"], four)
+            provider("ironclaw", "IronClaw", "ironclaw", true, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"], four)
+            provider("glm", "GLM (Z.ai coding plan)", "ironclaw", true, ["glm-5.3-flash", "glm-5.4"], ["low", "medium", "high", "max"])
+            provider("inception", "Inception", "ironclaw", true, ["mercury-3", "mercury-decide"], ["instant", "low", "medium", "high"])
+            provider("kimi", "Kimi", "ironclaw", true, ["kimi-k3.1-pro"], [])
+            provider("openrouter", "OpenRouter", "ironclaw", false, ["deepseek/deepseek-v4"], [])
+        ]
+        picker: picker.clone()
+    }
+    zlo.compose.model.Picker { thread: THREAD.clone(), prefs: picker, current: .Some(zlo.compose.model.Choice { provider: "claude-cli", model: "claude-opus-5-5" }), effort: .Some("high"), route: .Some(route) }
+}
+
+priv fn picker(mut s: zlo.State, effort: bool) {
+    s.prefs.recent_models = [["anthropic", "claude-opus-5-5"], ["codex", "gpt-6.1-sol"]]
+    open(mut s)
+    s.compose.pickers[0] = small()
+    if !effort { s.compose.pickers[0].effort = .None }
+    s.compose.pickers[0].wanted = true
+}
+
+priv fn matrix(mut s: zlo.State) {
+    s.prefs.signal_matrix_picker = true
+    open(mut s)
+    s.compose.pickers[0] = large()
+    s.compose.pickers[0].wanted = true
 }

@@ -1,0 +1,414 @@
+/// How the Providers page looks: the connected cards, the background jobs, and the tiles to add one.
+namespace zlo.providers.view
+
+/// The logo of a card, and of a tile.
+pub const LOGO: f32 = 22.0
+priv const TILE_LOGO: f32 = 20.0
+/// The narrowest a card's name gets before its status and buttons go under it, at the 16 point font.
+priv const NAME_LEAST: f32 = 200.0
+/// The narrowest a tile gets before the grid loses a column, at the 16 point font.
+priv const TILE_LEAST: f32 = 200.0
+priv const TILE_GAP: f32 = 8.0
+priv const SEARCH_W: f32 = 220.0
+
+/// What a card has beside its rim and its room: how wide things in it are.
+pub fn inside(w: f32) -> f32 { w - 26.0 }
+
+pub fn page(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
+    let l = s.l
+    let k = s.providers
+    let w = zlo.pages.column(main)
+    zlo.pages.page(mut v, "providers", main) { mut v =>
+        zlo.pages.header(mut v, l, "Providers", "", { mut v => zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Providers(.Refresh)) })
+        zlo.pages.error(mut v, l, k.error)
+        zlo.pages.notice(mut v, l, k.notice, l.p.success)
+        zlo.kit.plain.section(mut v, l, "Connected", 24.0)
+        if k.llm is .Some(llm) {
+            let up = zlo.providers.connected(llm)
+            if up.is_empty() { zlo.pages.empty(mut v, l, "Nothing connected yet. Add a provider below.") }
+            else { v.col("connected", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for i in up { card(s, mut v, llm.providers[i], w) } } }
+        } else { zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted) }
+        if k.tasks is .Some(tasks) {
+            zlo.kit.plain.section(mut v, l, "Background tasks", 24.0)
+            zlo.pages.card(mut v, l, "chores", l.p.bg) { mut v =>
+                v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    chore(s, mut v, .Titles, tasks.thread_titles, inside(w))
+                    chore(s, mut v, .Outcomes, tasks.outcomes, inside(w))
+                }
+            }
+        }
+        zlo.kit.plain.section(mut v, l, "Add a provider", 24.0)
+        tabs(s, mut v, main)
+        v.col("add", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v =>
+            let fresh = v.style(ui.Style { fade_enter: !l.reduced })
+            match k.tab {
+                .Accounts => v.col("accounts", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: fresh }) { mut v => accounts(s, mut v, w) }
+                .Cli => v.col("cli", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: fresh }) { mut v => zlo.providers.cli.draw(s, mut v, w) }
+            }
+        }
+    }
+}
+
+// --- a provider's card ---
+
+/// A button of a card's head, and what it does.
+priv struct Does { face: zlo.pages.Press, msg: zlo.Msg }
+
+/// A provider: what it is, its state, and what there is to do with it, in a column `w` wide.
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.LlmProviderView, w: f32) {
+    let l = s.l
+    let k = s.providers
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    let room = inside(w)
+    zlo.pages.card(mut v, l, "provider-${pv.id}", l.p.bg) { mut v =>
+        head(s, mut v, pv, room, on)
+        if k.listing(pv.id) is .Some(i) {
+            v.col("models", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                match k.models[i].models {
+                    .Loading => zlo.pages.spinner_line(mut v, l, "loading", "Loading models")
+                    .Failed { why } => zlo.pages.error(mut v, l, why)
+                    .Loaded { all } => {
+                        let now = if pv.active { pv.active_model ?? "" } else { "" }
+                        let presses: Vec<zlo.pages.Press> = [zlo.pages.press.choice(m, m == now, on) for m in all]
+                        zlo.pages.press.line(mut v, l, "list", presses, room, 4.0, { i => .Providers(.Use { provider: pv.id.clone(), model: all[i].clone() }) })
+                    }
+                }
+            }
+        }
+        if k.probe(pv.id) is .Some(i) && k.probes[i].said is .Some((ok, words)) {
+            v.row("probe", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.pages.tag(mut v, l, "how", if ok { "Connected" } else { "Failed" }, if ok { .Success } else { .Danger }, .Some(on))
+                zlo.kit.para(mut v, l, "words", words, l.xs().tint(l.p.text))
+            }
+        }
+        if k.confirm_delete == pv.id {
+            v.row("sure", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.para(mut v, l, "ask", "Remove ${zlo.providers.catalog.display_name(pv.id)} and its stored API key?", l.sm())
+                zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: "Remove", look: .Danger, on: .Some(on) }, .Providers(.Remove { provider: pv.id.clone() }))
+                zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Providers(.Keep))
+            }
+        }
+        if k.codex is .Some(login) && login.provider == pv.id { device(s, mut v, login, on) }
+        if pv.active { quick_switch(s, mut v, pv, room, on) }
+        if picker_row(k, pv) is .Some(i) && k.runtimes is .Some(all) { picker_models(s, mut v, all[i], on) }
+        zlo.providers.server.draw(s, mut v, pv.id, room, on)
+        if k.key_editor == pv.id {
+            v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.secret.field(mut v, l, "field", zlo.kit.plain.Input { hint: "Paste the new API key", name: "API key", on: .Some(on) }, k.key_input, .Some(.Providers(.SaveKey)), { move change => .Providers(.TypeKey(move change)) })
+                zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, on: .Some(on) }, .Providers(.SaveKey))
+                zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Providers(.CloseKey))
+            }
+        }
+    }
+}
+
+/// The logo, the name and what it is about; beside them, or under them where that is too narrow,
+/// its state and its buttons.
+priv fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.LlmProviderView, room: f32, on: ui.Color) {
+    let l = s.l
+    let k = s.providers
+    let id = pv.id
+    let usable = pv.api_key_set || !pv.api_key_required
+    let codex = pv.adapter == "openai_codex"
+    let (state, tone): (str, zlo.pages.Tone) = if pv.active { ("Active · ${pv.active_model ?? pv.default_model}", .Success) }
+        else if pv.api_key_set { ("Key saved", .Quiet) }
+        else if pv.api_key_required { ("Needs key", .Warning) }
+        else { ("No key needed", .Quiet) }
+    let all: Vec<Does> = []
+    if pv.can_list_models && usable { all.push(Does { face: ghost("Models", on), msg: .Providers(.List { provider: id.clone() }) }) }
+    if usable && !codex {
+        let running = k.probe(id) is .Some(i) && k.probes[i].said is .None
+        all.push(Does { face: zlo.pages.Press { loading: running, ..ghost("Test", on) }, msg: .Providers(.Test { provider: id.clone() }) })
+    }
+    if codex && !pv.active { all.push(Does { face: zlo.pages.Press { look: .Outline, disabled: k.codex is .Some(_), ..ghost("Sign in with ChatGPT", on) }, msg: .Providers(.SignIn { provider: id.clone() }) }) }
+    if zlo.providers.catalog.kind_of(id) is .Local { all.push(Does { face: ghost("Address", on), msg: .Providers(.Server(.Open { provider: id.clone() })) }) }
+    if pv.accepts_api_key { all.push(Does { face: ghost(if pv.api_key_set { "Replace key" } else { "Add key" }, on), msg: .Providers(.EditKey { provider: id.clone() }) }) }
+    // A built-in one stays in the catalog: removing it drops its stored key and settings.
+    let removable = pv.active || pv.api_key_set || !pv.builtin
+    let widths: Vec<f32> = []
+    for d in all { widths.push(zlo.pages.press.width(mut v, l, d.face)) }
+    if removable { widths.push(20.0) }
+    let buttons: f32 = 4.0 * widths.len().saturating_sub(1).to_f32()
+    for x in widths { buttons += x }
+    let state_w = zlo.pages.press.tag_width(mut v, l, state)
+    let one = state_w + 8.0 + buttons
+    let beside = NAME_LEAST * l.scale + 12.0 + one <= room
+    v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("who", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            zlo.brands.logo(s, mut v, "logo", [id.clone(), pv.adapter.clone()], LOGO, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "name", zlo.providers.catalog.display_name(id), l.sm().semibold())
+                zlo.kit.line_fill(mut v, l, "about", pv.description, l.xs())
+            }
+            if beside {
+                v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    zlo.pages.tag(mut v, l, "state", state, tone, .Some(on))
+                    zlo.kit.gap_w(mut v, "apart", 0.0)
+                    for i in 0..widths.len() { does(s, mut v, pv, all, i, on) }
+                }
+            }
+        }
+        if !beside {
+            if one <= room {
+                v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    zlo.pages.tag(mut v, l, "state", state, tone, .Some(on))
+                    zlo.kit.gap_w(mut v, "apart", 0.0)
+                    for i in 0..widths.len() { does(s, mut v, pv, all, i, on) }
+                }
+            } else {
+                v.col("does", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    zlo.pages.tag(mut v, l, "state", state, tone, .Some(on))
+                    zlo.kit.plain.flow(mut v, "all", widths, room, 4.0, 4.0, { mut v, i => does(s, mut v, pv, all, i, on) })
+                }
+            }
+        }
+    }
+}
+
+fn ghost(label: str, on: ui.Color) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look: .Ghost, on: .Some(on) } }
+
+/// The `i`th button of a card's head; the one after them all removes the provider.
+priv fn does(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.LlmProviderView, all: [Does], i: u64, on: ui.Color) {
+    if i < all.len() { zlo.pages.button(mut v, s.l, "do$i", all[i].face, all[i].msg.clone()); return }
+    let tip = if pv.active { "Switch to another provider before removing this one" } else { "Remove provider" }
+    zlo.pages.icon_button(mut v, s.l, "remove", zlo.kit.glyphs.CLOSE, tip, .Providers(.AskRemove { provider: pv.id.clone() }), false, pv.active, .Some(on))
+}
+
+/// The code to type on ChatGPT's page while a sign-in waits for it.
+priv fn device(s: zlo.State, mut v: ui.View<zlo.Msg>, login: zlo.providers.CodexLogin, on: ui.Color) {
+    let l = s.l
+    v.col("device", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        v.col("how", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            zlo.pages.muted(mut v, l, "words", if login.code.is_empty() { "Finish signing in on the ChatGPT page that just opened. Allow it to use your plan." } else { "Enter this code on the ChatGPT page that just opened:" })
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if !login.code.is_empty() {
+                    let clear = ui.Color.clear()
+                    let t = zlo.kit.Type { scales: true, ..l.mono().sized(18.0).semibold() }
+                    let st = v.style(ui.Style { font: l.font(t), color: .Some(l.p.text), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), radius: 4.0 })
+                    v.button_box("code", login.code, .Hug, .Fixed { pt: l.line_h(t) }, st, .Providers(.CopyCode))
+                    zlo.kit.tip(mut v, "Copy the code")
+                }
+                zlo.kit.spinner(mut v, "wait", 12.0, l.p.muted)
+                zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open page", look: .Ghost, on: .Some(on) }, .Providers(.SignInPage))
+                zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Providers(.SignInCancel))
+            }
+        }
+    }
+}
+
+/// The models the chat's switcher offers. The engine ties the list to the active provider, so it is
+/// on that provider's card.
+priv fn quick_switch(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.LlmProviderView, room: f32, on: ui.Color) {
+    let l = s.l
+    let k = s.providers
+    let _ = pv
+    let pinned: Vec<str> = if k.catalog is .Some(c) { c.models.clone() } else { [] }
+    v.col("switch", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        zlo.kit.line_fill(mut v, l, "t", "Quick switch in chat", l.xs().medium().tint(l.p.text))
+        zlo.pages.muted(mut v, l, "d", if pinned.is_empty() { "Add models here to switch between them from the chat composer." } else { "Click a model to remove it." })
+        if !pinned.is_empty() {
+            let presses: Vec<zlo.pages.Press> = [zlo.pages.Press { label: m.clone(), look: .Outline, small: true, icon: zlo.kit.glyphs.CLOSE.clone(), on: .Some(on) } for m in pinned]
+            zlo.pages.press.line(mut v, l, "pinned", presses, room, 4.0, { i => .Providers(.Pin { model: pinned[i].clone() }) })
+        }
+        if k.pin_open {
+            v.row("editor", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "model", zlo.kit.plain.Input { hint: "Model id, e.g. glm-5.3", on: .Some(on) }, k.pin, .Some(.Providers(.AddPin)), { move text => .Providers(.TypePin { text }) })
+                zlo.pages.button(mut v, l, "add", zlo.pages.Press { label: "Add", look: .Outline, on: .Some(on) }, .Providers(.AddPin))
+            }
+        } else { zlo.pages.button(mut v, l, "add", zlo.pages.Press { label: "Add model", look: .Ghost, small: true, icon: zlo.kit.glyphs.PLUS.clone(), on: .Some(on) }, .Providers(.OpenPin)) }
+    }
+}
+
+/// A connected provider's row in the picker's catalog: the active one runs as ZLO's own loop, the
+/// others under their own id.
+priv fn picker_row(k: zlo.providers.Part, pv: zlo.client.operator_llm.LlmProviderView) -> Option<u64> {
+    let id = if pv.active { zlo.providers.catalog.NATIVE } else { pv.id }
+    let .Some(all) = k.runtimes else { return .None }
+    for i in 0..all.len() { if all[i].provider == id && !all[i].models.is_empty() { return .Some(i) } }
+    .None
+}
+
+/// Which of a provider's models the chat's picker offers: one folded line, open a switch for each.
+pub fn picker_models(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.orchestration.RouteProvider, on: ui.Color) {
+    let l = s.l
+    let .Some(prefs) = s.providers.picker else { return }
+    let id = r.provider
+    let shown: u64 = 0
+    for m in r.models { if !prefs.model_hidden(id, m) { shown += 1 } }
+    let total = r.models.len()
+    let open = s.providers.picker_open.contains(id)
+    v.col("picker", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+        let hit = v.scope_id().child("fold").child("hit")
+        v.stack("fold", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("hit", "Models in the picker", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), radius: 4.0, focus_for: hit }), .Providers(.Unfold { provider: id.clone() }))
+            v.describe(if open { ui.EXPANDED } else { 0 }, "$shown of $total")
+            v.row("face", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Models in the picker", l.xs().medium().tint(l.p.text))
+                zlo.kit.line_fill(mut v, l, "n", "$shown of $total", l.xs())
+                zlo.kit.icon(mut v, "turn", if open { zlo.kit.glyphs.CHEVRON_UP } else { zlo.kit.glyphs.CHEVRON_DOWN }, 12.0, l.p.muted)
+            }
+            v.decorative()
+        }
+        if open {
+            v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                v.row("all", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    zlo.pages.button(mut v, l, "show", zlo.pages.Press { label: "Show all", look: .Ghost, small: true, disabled: shown == total, on: .Some(on) }, .Providers(.Edit(.Models { provider: id.clone(), models: r.models.clone(), hidden: false })))
+                    zlo.pages.button(mut v, l, "hide", zlo.pages.Press { label: "Hide all", look: .Ghost, small: true, disabled: shown == 0, on: .Some(on) }, .Providers(.Edit(.Models { provider: id.clone(), models: r.models.clone(), hidden: true })))
+                }
+                v.col("models", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for m in r.models {
+                        let there = !prefs.model_hidden(id, m)
+                        let name = zlo.providers.catalog.pretty_model(m)
+                        v.row("m-$m", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                zlo.kit.line_fill(mut v, l, "t", name, l.sm().tint(if there { l.p.text } else { l.p.muted }))
+                                zlo.kit.line_fill(mut v, l, "id", m, l.mono().sized(12.0).tint(l.p.faint))
+                            }
+                            zlo.pages.toggle(mut v, l, "on", "Show $name in the model picker", there, .Providers(.Edit(.Models { provider: id.clone(), models: [m.clone()], hidden: there })), false, .Some(on))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- the background jobs ---
+
+/// One background job: its name, what it does, its model, and the list of models while open.
+priv fn chore(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, now: Option<zlo.client.inbox.TaskModelChoice>, room: f32) {
+    let l = s.l
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    let (name, about): (str, str) = match it {
+        .Titles => ("Thread titles", "Names a thread after its first reply. One model for every profile.")
+        .Outcomes => ("Outcomes", "Writes two sentences on what each finished turn produced, for mission control.")
+    }
+    let label = if now is .Some(c) { "${zlo.providers.catalog.display_name(c.provider_id)} · ${c.model}${if c.effort is .Some(e) { " · $e" } else { "" }}" } else { "Off" }
+    let open = s.providers.task_open == .Some(it)
+    v.col("chore-$name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", name, l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", about)
+            }
+            zlo.pages.button(mut v, l, "model", zlo.pages.Press { label, look: .Outline, icon: if open { zlo.kit.glyphs.CHEVRON_UP.clone() } else { zlo.kit.glyphs.CHEVRON_DOWN.clone() }, on: .Some(on) }, .Providers(.Chore { it }))
+        }
+        if open {
+            v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                zlo.pages.button(mut v, l, "off", zlo.pages.press.choice("Off", now is .None, on), .Providers(.Give { it, choice: .None }))
+                for c in zlo.providers.task_choices(s.providers) { choices(s, mut v, it, c, now, room, on) }
+            }
+        }
+    }
+}
+
+/// One provider's models for a background job, and for an agent's picked model its efforts.
+priv fn choices(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, c: zlo.providers.TaskChoice, now: Option<zlo.client.inbox.TaskModelChoice>, room: f32, on: ui.Color) {
+    let l = s.l
+    let here = now is .Some(n) && n.provider_id == c.provider
+    let (model, effort): (str, Option<str>) = if now is .Some(n) && here { (n.model.clone(), n.effort.clone()) } else { ("", .None) }
+    v.col("on-${c.provider}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", c.name, l.xs())
+        let presses: Vec<zlo.pages.Press> = [zlo.pages.press.choice(m, here && m == model, on) for m in c.models]
+        zlo.pages.press.line(mut v, l, "models", presses, room, 4.0, { i =>
+            // Moving to another model keeps the effort when it has it.
+            let kept: Option<str> = if effort is .Some(e) && c.efforts(c.models[i]).contains(e) { .Some(e.clone()) } else { .None }
+            .Providers(.Give { it, choice: .Some(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: c.models[i].clone(), effort: kept }) })
+        })
+        let efforts = c.efforts(model)
+        if here && !efforts.is_empty() {
+            zlo.kit.line_fill(mut v, l, "effort", "Effort", l.xs())
+            // The agent's own default first.
+            let levels: Vec<zlo.pages.Press> = [zlo.pages.press.choice("Default", effort is .None, on)]
+            for e in efforts { levels.push(zlo.pages.press.choice(e, effort == .Some(e.clone()), on)) }
+            zlo.pages.press.line(mut v, l, "efforts", levels, room, 4.0, { i =>
+                .Providers(.Give { it, choice: .Some(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: model.clone(), effort: if i == 0 { .None } else { .Some(efforts[i - 1].clone()) } }) })
+            })
+        }
+    }
+}
+
+// --- adding one ---
+
+/// The two kinds and the search, which goes under the tabs where the page is too narrow for both.
+priv fn tabs(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
+    let l = s.l
+    let labels = ["Accounts & API keys", "CLI agents"]
+    let (w, full) = (zlo.pages.column(main), 2.0 * (std.text.char_count(labels[0]).to_f32() * 7.4 + 28.0) * l.scale + 2.0)
+    let stacked = full + 16.0 + SEARCH_W > w
+    let b = ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: if stacked { .Start } else { .Center } }
+    let g = if stacked { v.open_col("find", b) } else { v.open_row("find", b) }
+    zlo.pages.tabs(mut v, l, "tabs", main, labels, if s.providers.tab is .Accounts { 0 } else { 1 }, { i => .Providers(.Show { tab: if i == 0 { .Accounts } else { .Cli } }) })
+    if !stacked { v.spacer("between", .Fill, .Fixed { pt: 0.0 }) }
+    zlo.kit.plain.input(mut v, l, "search", zlo.kit.plain.Input { hint: "Search providers", icon: zlo.kit.glyphs.SEARCH.clone(), w: .Fixed { pt: SEARCH_W } }, s.providers.search, .None, { move text => .Providers(.Search { text }) })
+    v.end(move g)
+}
+
+/// The tile's card while it is open and not connected, then every other provider by its kind.
+priv fn accounts(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let k = s.providers
+    let .Some(llm) = k.llm else { zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted); return }
+    for pv in llm.providers { if pv.id == k.adding && !zlo.providers.is_connected(pv) { card(s, mut v, pv, w) } }
+    let wanted = k.search.trim()
+    let shown = false
+    for kind in [zlo.providers.catalog.Kind.Account, zlo.providers.catalog.Kind.ApiKey, zlo.providers.catalog.Kind.Local] {
+        let some: Vec<u64> = [i for i in 0..llm.providers.len() if !zlo.providers.is_connected(llm.providers[i]) && zlo.providers.catalog.kind_of(llm.providers[i].id) == kind && matches(llm.providers[i], wanted)]
+        if some.is_empty() { continue }
+        shown = true
+        v.col("kind-${kind.label()}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", match kind {
+                .Account => "Use a subscription or an existing login"
+                .ApiKey => "Paste an API key"
+                .Local => zlo.client.os_words.mac_or("Run on this Mac", "Run on this computer")
+            }, l.xs().medium())
+            // Equal columns, as many as fit.
+            let least = TILE_LEAST * l.scale
+            let n = std.num.clamp<f32>(std.f32.floor((w + TILE_GAP) / (least + TILE_GAP)), 1.0, 3.0).to_u64()
+            v.col("tiles", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v =>
+                let at: u64 = 0
+                while at < some.len() {
+                    v.row("r$at", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v =>
+                        for j in 0..n { if at + j < some.len() { tile(s, mut v, llm.providers[some[at + j]]) } else { v.spacer("none$j", .Fill, .Fixed { pt: 0.0 }) } }
+                    }
+                    at += n
+                }
+            }
+        }
+    }
+    if !shown { zlo.pages.empty(mut v, l, "No provider matches.") }
+}
+
+fn matches(pv: zlo.client.operator_llm.LlmProviderView, wanted: str) -> bool {
+    zlo.kit.has_fold(pv.id, wanted) || zlo.kit.has_fold(zlo.providers.catalog.display_name(pv.id), wanted) || zlo.kit.has_fold(pv.description, wanted)
+}
+
+priv fn tile(s: zlo.State, mut v: ui.View<zlo.Msg>, pv: zlo.client.operator_llm.LlmProviderView) {
+    let l = s.l
+    let p = l.p
+    let open = s.providers.adding == pv.id
+    let name = zlo.providers.catalog.display_name(pv.id)
+    let fill = if open { p.active.on(p.bg) } else { p.hover.on(p.bg) }
+    let key = "tile-${pv.id}"
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(fill), hover_bg: .Some(p.hover.on(p.bg)), pressed_bg: .Some(p.active.on(p.bg)), border_w: 1.0, border: .Some(if open { p.accent } else { p.border.on(p.bg) })
+            radius: 12.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        }), .Providers(.Tile { provider: pv.id.clone() }))
+        v.describe(if open { ui.EXPANDED } else { 0 }, pv.description)
+        v.col("face", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(13.0) }) { mut v =>
+            v.row("t", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.brands.logo(s, mut v, "logo", [pv.id.clone(), pv.adapter.clone()], TILE_LOGO, fill)
+                zlo.kit.line_fill(mut v, l, "name", name, l.sm().medium())
+                zlo.kit.line(mut v, l, "kind", zlo.providers.catalog.kind_of(pv.id).label(), l.xs())
+            }
+            zlo.kit.line_fill(mut v, l, "about", pv.description, l.xs())
+        }
+        v.decorative()
+    }
+}

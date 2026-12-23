@@ -1,0 +1,41 @@
+/// Updates and the list of computers together; the rows and runs are tested in `app/updates/`.
+namespace zlo.computers.updates_tests
+
+fn waits(n: u32) -> zlo.updates.Row { .Behind(zlo.updates.Pending { behind: n, to: "bbbbbbbbbb" }) }
+
+/// The way each update job in line would ask its computer.
+fn asked(s: zlo.State, key: str) -> Vec<zlo.computers.fleet.Machine> {
+    let out: Vec<zlo.computers.fleet.Machine> = []
+    for t in s.jobs { match t.job { .General(.Updates(.Begin { key: k, on, .. })) => if k == key { out.push(on.clone()) }, .General(.Updates(.Ask { key: k, on, .. })) => if k == key { out.push(on.clone()) }, _ => {} } }
+    out
+}
+
+test "a computer removed meanwhile gets no row" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.updates.set_row(mut s, "env-studio", waits(1))
+        zlo.computers.on(mut s, .Pair(.Remove { id: "env-studio" }))
+        assert !s.general.updates.rows.contains("env-studio")
+        zlo.updates.on(mut s, .Shows { key: "env-studio", row: waits(1) })
+        assert !s.general.updates.rows.contains("env-studio")
+    }
+}
+
+test "a computer that restarts is asked over its own addresses, never on another's connection" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        zlo.updates.set_row(mut s, "env-studio", .Downloaded(zlo.updates.Pending { behind: 1, to: "bbbbbbbbbb" }))
+        s.jobs.clear()
+        zlo.updates.install(mut s, ["env-studio"])
+        let first = asked(s, "env-studio")
+        assert first.len() == 1 && first[0].client is .Some(_) && first[0].ask is .Some(_)
+        zlo.updates.on(mut s, .Began { key: "env-studio", job: .Install, got: .Going(zlo.updates.Since { id: .Some("j") }) })
+        // Its engine goes down for the new build, and with it the connection.
+        for i in 0..s.computers.peers.len() { if s.computers.peers[i].key == "env-studio" { s.computers.peers[i].conn = .Connecting } }
+        s.jobs.clear()
+        zlo.updates.on(mut s, .FollowDue { key: "env-studio" })
+        let next = asked(s, "env-studio")
+        assert next.len() == 1 && next[0].client is .None
+        assert next[0].ask is .Some(a) && a.env.environment_id == "env-studio"
+    }
+}

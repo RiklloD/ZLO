@@ -1,0 +1,265 @@
+/// The model pill and the sheet it opens: a rail of providers, a search, the models by provider,
+/// and the thinking level as a slider under them.
+namespace zlo.compose.model_view
+
+priv const WIDTH: f32 = 380.0
+/// The same on every tab, so changing tabs never resizes the sheet; a longer list scrolls.
+priv const HEIGHT: f32 = 344.0
+priv const RAIL_ITEM: f32 = 30.0
+priv const RAIL_PAD: f32 = 4.0
+/// One place on the rail: how far an icon is dragged to pass another.
+pub const RAIL_STEP: f32 = 34.0
+
+/// The names a provider's logo is looked up by: its vendor, itself, its runtime.
+fn ids(x: zlo.client.orchestration.RouteProvider) -> Vec<str> { [id.clone() for id in [(x.brand ?? "").clone(), x.provider.clone(), x.runtime.clone()] if !id.is_empty()] }
+
+fn current_ids(p: zlo.compose.model.Picker) -> Vec<str> {
+    let now = p.current_provider()
+    for x in p.providers() { if x.provider == now { return ids(x) } }
+    [now]
+}
+
+fn size(s: zlo.State, p: zlo.compose.model.Picker) -> (f32, f32) {
+    if !s.prefs.signal_matrix_picker { return (WIDTH, HEIGHT) }
+    (zlo.compose.matrix.WIDTH, zlo.compose.matrix.height(zlo.compose.matrix.build(p)) + if p.levels().len() < 2 { 0.0 } else { THINKING + 1.0 })
+}
+
+/// The pill of `thread`; `narrow` shows its icon alone, with the name in a tooltip.
+pub fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, narrow: bool, on: ui.Color) {
+    let .Some(i) = zlo.compose.model.at(s, thread) else { return }
+    let p = s.compose.pickers[i]
+    if !p.shows() { return }
+    let l = s.l
+    let c = l.p
+    let open = zlo.compose.model.is_open(s, thread)
+    let name = p.label()
+    let level = p.thinking()
+    let full = if level is .Some(t) { "$name · $t" } else { name }
+    zlo.compose.card.pill(s, mut v, "model", "Model: $full", if narrow && !open { full } else { "" }, open, on, .Compose(.Model(.Toggle { thread: thread.clone() }))) { mut v =>
+        zlo.brands.logo(s, mut v, "logo", current_ids(p), 14.0, on)
+        if !narrow {
+            zlo.kit.line(mut v, l, "name", name, l.sm())
+            if level is .Some(t) { zlo.kit.line(mut v, l, "level", "· $t", l.sm().tint(c.faint)) }
+        }
+        if p.busy { zlo.kit.spinner(mut v, "busy", 12.0, c.muted) }
+        else if !narrow { zlo.kit.icon(mut v, "turn", if open { zlo.kit.glyphs.CHEVRON_UP } else { zlo.kit.glyphs.CHEVRON_DOWN }, 12.0, if open { c.text } else { c.muted }) }
+    }
+}
+
+/// How the open sheet's search is found again on screen, and its field in it.
+fn search_name(thread: str) -> str { "models:$thread" }
+fn search_id(row: ui.Id) -> ui.Id { row.child("search").child("in") }
+
+/// The sheet of `thread`, as large as `size` says.
+fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
+    let .Some(i) = zlo.compose.model.at(s, thread) else { return }
+    let p = s.compose.pickers[i]
+    keys(mut v, thread)
+    if s.prefs.signal_matrix_picker {
+        v.col("matrix", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            zlo.compose.matrix.draw(s, mut v, p, zlo.compose.matrix.build(p))
+            thinking(s, mut v, p, zlo.compose.matrix.WIDTH)
+        }
+        return
+    }
+    let c = s.l.p
+    v.row("models", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        rail(s, mut v, p)
+        zlo.kit.upright(mut v, "side", c.border.on(c.card))
+        v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("find", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
+                zlo.kit.gap_w(mut v, "lead", 8.0)
+                v.describe(0, search_name(thread))
+                zlo.kit.icon(mut v, "glass", zlo.kit.glyphs.SEARCH, 14.0, c.muted)
+                zlo.kit.field(mut v, s.l, "search", zlo.kit.Field { label: "Search models", bare: true, h: 28.0, pt: 13.0, pad: 6.0 }, p.search, { move text => .Compose(.Model(.Search { thread: thread.clone(), text })) })
+            }
+            zlo.kit.hairline(mut v, "under", c.border.on(c.card))
+            list(s, mut v, p)
+            thinking(s, mut v, p, WIDTH - RAIL_ITEM - 2.0 * RAIL_PAD - 1.0)
+        }
+    }
+}
+
+/// Tab steps the thinking level, Ctrl+Tab the rail, Ctrl+1 to Ctrl+9 pick a row.
+priv fn keys(mut v: ui.View<zlo.Msg>, thread: str) {
+    v.key(.Tab, ui.Mods {}, .Compose(.Model(.StepEffort { thread: thread.clone(), back: false })))
+    v.key(.Tab, ui.Mods { shift: true }, .Compose(.Model(.StepEffort { thread: thread.clone(), back: true })))
+    v.key(.Tab, ui.Mods { cmd: true }, .Compose(.Model(.NextTab { thread: thread.clone(), back: false })))
+    v.key(.Tab, ui.Mods { cmd: true, shift: true }, .Compose(.Model(.NextTab { thread: thread.clone(), back: true })))
+    for n in 0..9u64 { v.key(.Char { ch: '1' + n.to_u32() }, ui.Mods { cmd: true }, .Compose(.Model(.PickNth { thread: thread.clone(), ix: n }))) }
+}
+
+/// The tabs: starred, all, then each provider. The selection is one plate that glides behind them.
+priv fn rail(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker) {
+    let c = s.l.p
+    let all = p.offered(s.prefs.provider_order)
+    let tabs = p.tabs(s.prefs.provider_order)
+    let at = tabs.find_index({ t => t == p.rail }) ?? 1
+    let y = v.spring("rail-at", at.to_f32() * RAIL_STEP, ui.motion.GLIDE)
+    v.scroll("rail", ui.Box { w: .Fixed { pt: RAIL_ITEM + 2.0 * RAIL_PAD }, h: .Fill, pad: ui.Insets.all(RAIL_PAD) }) { mut v =>
+        v.stack("tabs", ui.Box { w: .Fill, h: .Fixed { pt: tabs.len().to_f32() * RAIL_STEP } }) { mut v =>
+            v.col("plate", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: y } }) { mut v =>
+                v.rect("p", ui.Box { style: v.style(ui.Style { bg: .Some(c.active.on(c.card)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }), w: .Fixed { pt: RAIL_ITEM }, h: .Fixed { pt: RAIL_ITEM } })
+            }
+            v.decorative()
+            v.col("items", ui.Box { w: .Fill, h: .Fill, gap: RAIL_STEP - RAIL_ITEM }) { mut v =>
+                tab(s, mut v, p, "favorites", "Favorites", .Favorites) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.STAR, 14.0, c.text) }
+                tab(s, mut v, p, "all", "All providers", .All) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.LAYOUT_GRID, 14.0, c.text) }
+                for x in all { tab(s, mut v, p, x.provider, "${x.name} (drag to reorder)", .Provider { id: x.provider.clone() }) { mut v => zlo.brands.logo(s, mut v, "logo", ids(x), 18.0, c.card) } }
+            }
+        }
+    }
+}
+
+@inline
+priv fn tab(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, key: str, label: str, to: zlo.compose.model.Rail, face: |mut ui.View<zlo.Msg>| -> ()) {
+    let c = s.l.p
+    let dy: f32 = if p.moving is .Some(m) && m.0 == key { m.1 } else { 0.0 }
+    let thread = p.thread
+    v.stack("t-$key", ui.Box.fixed(RAIL_ITEM, RAIL_ITEM)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if dy != 0.0 { c.active.on(c.card) } else { ui.Color.clear() }), hover_bg: .Some(c.hover.on(c.card)), pressed_bg: .Some(c.active.on(c.card)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, st, .Compose(.Model(.Tab { thread: thread.clone(), rail: to.clone() })))
+        zlo.kit.tip(mut v, label)
+        if to is .Provider { id } {
+            v.on_drag { e => if e.kind is .Start { .None } else { .Some(.Compose(.Model(.Move { thread: thread.clone(), provider: id.clone(), dy: e.dy, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) } }
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: std.num.max<f32>(dy * 2.0, 0.0), bottom: std.num.max<f32>(0.0 - dy * 2.0, 0.0) } }) { mut v => face(mut v) }
+        v.decorative()
+    }
+}
+
+priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker) {
+    let l = s.l
+    let c = l.p
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+        let n: u64 = 0
+        for g in p.groups(s.prefs.provider_order, s.prefs.recent_models) {
+            if g.rows.is_empty() { continue }
+            v.row("g-${g.key}", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", g.title, l.xs().medium().tint(c.faint)) }
+            for o in g.rows {
+                row(s, mut v, p, "m-${g.key}-${o.provider.provider}-${o.model}", o)
+                n += 1
+            }
+        }
+        if n == 0 {
+            let words = if p.route.is_none() { "Loading models…" } else if p.rail is .Favorites { "No favorites yet. Star a model to pin it here." } else { "No model matches." }
+            v.col("none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(c.faint)) }
+        }
+    }
+}
+
+/// A model, its provider under it, and a star that shows under the pointer.
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, key: str, o: zlo.compose.model.Offer) {
+    let l = s.l
+    let c = l.p
+    let of = zlo.compose.model.Choice { provider: o.provider.provider.clone(), model: o.model.clone() }
+    let on = p.current_provider() == of.provider && p.current_model() == .Some(of.model.clone())
+    let starred = p.prefs.favorite(of.provider, of.model)
+    let name = zlo.providers.catalog.pretty_model(o.model)
+    // In a provider's own tab its name is the heading already; only a warning earns the line.
+    let under = if !o.provider.authenticated { "${o.provider.name} · not signed in" } else if p.rail is .Provider { .. } { "" } else { o.provider.name.clone() }
+    let h = l.rem(17.5) + (if under.is_empty() { 0.0 } else { l.rem(15.0) }) + 8.0
+    let lit = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if on { c.hover.on(c.card) } else { ui.Color.clear() }), hover_bg: .Some(c.active.on(c.card)), pressed_bg: .Some(c.active.on(c.card)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+        v.button_box("hit", name, .Fill, .Fill, st, .Compose(.Model(.Pick { thread: p.thread.clone(), choice: of.clone() })))
+        if on { v.describe(ui.SELECTED, "") }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            zlo.brands.logo(s, mut v, "logo", ids(o.provider), 16.0, c.card)
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "name", name, l.sm())
+                if !under.is_empty() { zlo.kit.line_fill(mut v, l, "under", under, l.xs().tint(c.faint)) }
+            }
+            if starred || lit {
+                zlo.kit.plain.button(mut v, l, "star", zlo.kit.plain.Push { on: .Some(c.card), ..zlo.kit.plain.Push.glyph(if starred { "Unstar" } else { "Star" }, if starred { zlo.kit.glyphs.STAR_FILL } else { zlo.kit.glyphs.STAR }, true) }, .Compose(.Model(.Star { thread: p.thread.clone(), choice: of.clone(), on: !starred })))
+            } else { zlo.kit.gap_w(mut v, "star", 20.0) }
+            v.row("tick", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, align: .Center }) { mut v => if on { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHECK, 14.0, c.accent) } }
+        }
+    }
+}
+
+// ── the thinking slider ──────────────────────────────────────────────────
+
+/// How tall the slider's part of the sheet is.
+priv const THINKING: f32 = 77.0
+priv const WELL_H: f32 = 36.0
+/// The first and last stops sit this far in from the well's edges.
+priv const INSET: f32 = 11.0
+priv const COLS: u64 = 48
+priv const ROWS: u64 = 5
+priv const DOT: f32 = 2.0
+priv const PITCH: f32 = 4.5
+priv const FIELD_TOP: f32 = 6.0
+/// A dot lights once the level passes its cell's threshold (a 4 by 4 Bayer matrix), so Low is a
+/// sparse speckle and the top level a solid block.
+priv const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// Auto and the model's levels as stops over a field of dots. A press or a drag anywhere moves the
+/// line; letting go snaps to the nearest stop. Nothing for a model without levels.
+priv fn thinking(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, w: f32) {
+    let all = p.levels()
+    if all.len() < 2 { return }
+    let l = s.l
+    let c = l.p
+    let last = (all.len() - 1).to_f32()
+    let at = all.find_index({ e => e == p.effort }) ?? 0
+    let to = p.drag ?? at.to_f32() / last
+    let part = v.spring("knob", to, if p.drag.is_some() { ui.motion.LEAD } else { ui.motion.GLIDE })
+    let shown = if p.drag.is_some() { std.f32.round(to * last).to_u64() } else { at }
+    let thread = p.thread
+    zlo.kit.hairline(mut v, "over-thinking", c.border.on(c.card))
+    v.col("thinking", ui.Box { w: .Fill, h: .Fixed { pt: THINKING }, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 10.0 } }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 15.0 }, align: .Center }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", "Thinking", zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.faint) })
+            zlo.kit.line(mut v, l, "level", zlo.compose.model.level_name(all[shown]), zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.text) })
+        }
+        let wide = w - 24.0
+        let st = v.style(ui.Style { bg: .Some(c.bg), border_w: 1.0, border: .Some(c.border.on(c.bg)), radius: 8.0, corners: .Squircle })
+        v.stack("well", ui.Box { style: st, w: .Fixed { pt: wide }, h: .Fixed { pt: WELL_H } }) { mut v =>
+            dots(mut v, c, wide, part)
+            marks(mut v, c, wide, part, all.len(), shown, p.drag.is_some())
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0 })
+            v.rect("pad", ui.Box { style: clear, w: .Fill, h: .Fill })
+            v.describe(0, "Thinking")
+            v.on_drag { e => .Some(.Compose(.Model(.Knob { thread: thread.clone(), at: (e.x - e.rect.x - INSET) / (wide - 2.0 * INSET), done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) }
+        }
+    }
+}
+
+/// The field: resting dots, and lit ones left of the line with a pulse through them, quicker the
+/// more the model thinks. The column or two at the line read brightest and hold still.
+priv fn dots(mut v: ui.View<zlo.Msg>, c: zlo.kit.Palette, wide: f32, part: f32) {
+    let step = (wide - 2.0 * INSET - DOT) / (COLS - 1).to_f32()
+    let reach = part * (COLS - 1).to_f32()
+    let period = ((2.0 - 1.3 * part) * 1_000_000_000.0).to_u64()
+    let quiet = zlo.kit.tint(c.bg, c.faint, 0.28)
+    v.canvas_static("dots", ui.Size { w: wide, h: WELL_H }) { mut x =>
+        for col in 0..COLS {
+            for row in 0..ROWS {
+                let threshold = (BAYER[row % 4 * 4 + col % 4].to_f32() + 0.5) / 16.0
+                let lit = col.to_f32() <= reach + 0.01 && threshold < part
+                let edge = lit && reach - col.to_f32() <= 1.5
+                let ink = if edge { c.text } else if lit { c.accent } else { quiet }
+                let drift: ui.canvas.Drift = if lit && !edge { .Breathe { period_ns: period, low: 0.5, phase_ns: period * col / COLS * 9 / 10 } } else { .Still }
+                // On whole points, so every dot is as sharp as the next.
+                let (px, py) = (std.f32.floor(INSET + col.to_f32() * step) + DOT * 0.5, std.f32.floor(FIELD_TOP + row.to_f32() * PITCH))
+                x.line(ui.canvas.Pt { x: px, y: py }, ui.canvas.Pt { x: px, y: py + DOT }, ui.canvas.StrokeStyle { width: DOT, ink, drift })
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The stops under the field, and the line at the level.
+priv fn marks(mut v: ui.View<zlo.Msg>, c: zlo.kit.Palette, wide: f32, part: f32, n: u64, shown: u64, held: bool) {
+    let span = wide - 2.0 * INSET
+    v.canvas_static("marks", ui.Size { w: wide, h: WELL_H }) { mut x =>
+        for i in 0..n {
+            let px = INSET + span * i.to_f32() / (n - 1).to_f32()
+            x.line(ui.canvas.Pt { x: px, y: WELL_H - 9.0 }, ui.canvas.Pt { x: px, y: WELL_H - 5.0 }, ui.canvas.StrokeStyle { width: 1.0, ink: if i == shown { c.text } else { zlo.kit.tint(c.bg, c.faint, 0.5) } })
+        }
+        let px = INSET + span * part
+        x.line(ui.canvas.Pt { x: px, y: 3.0 }, ui.canvas.Pt { x: px, y: WELL_H - 11.0 }, ui.canvas.StrokeStyle { width: 1.0, ink: zlo.kit.tint(c.bg, c.text, if held { 0.7 } else { 0.3 }) })
+    }
+    v.decorative()
+}

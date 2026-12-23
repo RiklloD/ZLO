@@ -1,0 +1,391 @@
+/// The other computers, each with a connection of its own kept warm in the background
+/// (`remote/peers.rs`, `peers_io.rs`, `inbox_stream.rs`): every saved computer that is not the
+/// one in use, and this one while another is.
+///
+/// Nothing here runs on a standing timer. A computer's conversations and notices are read when
+/// it connects, when its stream says something changed, when the window comes to the front, and
+/// while one of its rows works and no stream tells, every five seconds. Tries for one that does
+/// not answer stop while the window is in the back and go on when it returns.
+///
+/// The rest of the app reads them as `State.inbox.peers` (`zlo.peers`): `publish` fills that.
+namespace zlo.computers.peers
+
+/// Seconds before the next try: one that wakes is back within half a minute of use.
+priv const BACKOFF: [u64; 6] = [1, 2, 5, 10, 20, 30]
+priv const POLL_MS: u64 = 5_000
+/// The same while its stream is open: only for a hint the stream missed.
+priv const STREAMED_POLL_MS: u64 = 60_000
+
+@derive(Eq, Show) pub enum Conn { Connecting, Ready, Asleep, Failed(str) }
+
+pub struct Peer {
+    /// Its environment id, or `zlo.peers.THIS`.
+    pub key: str
+    pub label: str
+    pub conn: Conn = .Connecting
+    pub client: Option<zlo.client.Client> = .None
+    pub session: Option<zlo.client.wire.SessionInfo> = .None
+    pub inbox: Option<zlo.client.inbox.InboxListResponse> = .None
+    pub notices: Vec<zlo.client.pages.ProductNotification> = []
+    /// All unread notices there, also those older than the page in `notices`.
+    pub unread: u64 = 0
+    /// What it last said about itself.
+    pub descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> = .None
+    pub tunnel: str = ""
+    pub rank: u64 = 0
+    /// Names the connection: an answer to an older one is dropped.
+    pub generation: u64 = 0
+    /// Looked for so often in vain.
+    pub attempts: u64 = 0
+    pub readiness: Option<zlo.client.computer_use.ComputerUseReadiness> = .None
+    /// Its stream is open; or it has no such route and is not asked again.
+    pub streaming: bool = false
+    /// Waiting for its next try.
+    waiting: bool = false
+    reading: bool = false
+    again: bool = false
+}
+
+/// Looked for more than once in vain: not a computer that is only connecting.
+pub fn Peer.silent(p: Peer) -> bool { p.conn is .Connecting && p.attempts >= 2 }
+
+pub enum Msg {
+    Landed { key: str, generation: u64, outcome: zlo.computers.connect.Outcome }
+    /// Time for the next try, or for the next read of one that works.
+    Retry { key: str }
+    Poll { key: str }
+    Read { key: str, generation: u64, got: Result<Fresh, zlo.client.Failure> }
+    Hint { key: str, generation: u64 }
+    Stream { key: str, generation: u64, live: bool }
+    Ready { key: str, generation: u64, readiness: zlo.client.computer_use.ComputerUseReadiness }
+}
+
+/// What a read brought; `notices` is none when only those could not be read.
+pub struct Fresh { pub inbox: zlo.client.inbox.InboxListResponse, pub notices: Option<(Vec<zlo.client.pages.ProductNotification>, u64)> }
+
+pub enum Job {
+    Connect { key: str, generation: u64, ask: zlo.computers.connect.Ask }
+    Here { generation: u64, client: zlo.client.Client }
+    Read { key: str, generation: u64, client: zlo.client.Client }
+    Follow { key: str, generation: u64, client: zlo.client.Client }
+    Readiness { key: str, generation: u64, client: zlo.client.Client }
+}
+
+pub fn at(s: zlo.State, key: str) -> Option<u64> { s.computers.peers.find_index({ p => p.key == key }) }
+
+pub fn get(s: zlo.State, key: str) -> Option<view Peer> from { s } {
+    let .Some(i) = at(s, key) else { return .None }
+    .Some(s.computers.peers[i])
+}
+
+/// The connection to `key`, the computer in use included; none while it is away.
+pub fn client(s: zlo.State, key: str) -> Option<zlo.client.Client> {
+    if key == s.computers.focus.key { return if s.conn is .Ready { s.computers.focus.client.clone() } else { .None } }
+    for p in s.computers.peers { if p.key == key && p.conn is .Ready { return p.client.clone() } }
+    .None
+}
+
+/// What the computer `key` is called, connected or not.
+pub fn label_of(s: zlo.State, key: str) -> str {
+    if key == s.computers.focus.key { return zlo.computers.focus.label(s) }
+    if key == zlo.peers.THIS { return zlo.computers.here_label(s) }
+    if at(s, key) is .Some(i) { return s.computers.peers[i].label.clone() }
+    if s.computers.registry.get(key) is .Some(e) { e.label.clone() } else { "That computer" }
+}
+
+/// Every connected computer with the number that names its connection: the one in use first.
+pub struct Line { pub key: str, pub generation: u64, pub client: zlo.client.Client }
+
+pub fn lines(s: zlo.State) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let f = s.computers.focus
+    if s.conn is .Ready && f.client is .Some(c) { out.push(Line { key: f.key.clone(), generation: f.generation, client: c.clone() }) }
+    for p in s.computers.peers { if p.conn is .Ready && p.client is .Some(c) { out.push(Line { key: p.key.clone(), generation: p.generation, client: c.clone() }) } }
+    out
+}
+
+// --- which ones there are ---
+
+/// The computers that should have a connection beside the one in use, in the order they are
+/// saved, this one first: key and name.
+fn desired(s: zlo.State) -> Vec<(str, str)> {
+    let c = s.computers
+    let out: Vec<(str, str)> = []
+    if !c.registry_error.is_empty() || c.legacy_active || s.places.elsewhere { return out }
+    if c.focus.key != zlo.peers.THIS && zlo.computers.runs_here(s) { out.push((zlo.peers.THIS.clone(), zlo.computers.here_label(s))) }
+    for e in c.registry.environments { if e.environment_id != c.focus.key { out.push((e.environment_id.clone(), e.label.clone())) } }
+    out
+}
+
+/// Brings the peers in line with the saved computers and the one in use: connects what is
+/// missing, lets go of what is gone, notes who sleeps.
+pub fn sync(mut s: zlo.State) {
+    let old = std.mem.take(mut s.computers.peers)
+    let next: Vec<Peer> = []
+    let start: Vec<str> = []
+    for (key, label) in desired(s) {
+        let asleep = zlo.computers.asleep(s, key)
+        let was = old.find_index({ p => p.key == key })
+        if was is .Some(i) {
+            let p = old.remove(i) ?? continue
+            p.label = label.clone()
+            if asleep && !(p.conn is .Ready) {
+                if !(p.conn is .Asleep) { p.conn = .Asleep; p.waiting = false; p.generation = next_generation(mut s) }
+            } else if !asleep && p.conn is .Asleep {
+                p.conn = .Connecting
+                p.attempts = 0
+                start.push(key.clone())
+            }
+            next.push(p)
+        } else {
+            next.push(Peer { key: key.clone(), label: label.clone(), conn: if asleep { .Asleep } else { .Connecting }, generation: next_generation(mut s) })
+            if !asleep { start.push(key.clone()) }
+        }
+    }
+    for p in old { hang_up(mut s, p.key) }
+    s.computers.peers = move next
+    for key in start { connect(mut s, key) }
+    zlo.computers.tunnels(mut s)
+    publish(mut s)
+}
+
+pub fn next_generation(mut s: zlo.State) -> u64 { s.computers.generations += 1; s.computers.generations }
+
+/// Ends what runs for `key`: its stream, a try under way, its timers.
+pub fn hang_up(mut s: zlo.State, key: str) {
+    s.stop("peer-$key")
+    s.stop("peer-stream-$key")
+    s.forget("peer-$key")
+    s.forget("peer-poll-$key")
+}
+
+/// Hands the peers to the rest of the app.
+pub fn publish(mut s: zlo.State) {
+    s.inbox.peers = [zlo.peers.Peer {
+        key: p.key.clone(), label: p.label.clone(), list: p.inbox.clone(), unread: p.unread, notices: p.notices.clone(), client: p.client.clone()
+        conn: match p.conn { .Ready => .Ready, .Connecting => .Connecting, .Asleep => .Asleep, .Failed(_) => .Failed }
+    } for p in s.computers.peers]
+    zlo.peers.changed(mut s)
+}
+
+/// Its new notices are told on the desktop, once each.
+fn tell_news(mut s: zlo.State, key: str) {
+    let .Some(i) = at(s, key) else { return }
+    let page = s.computers.peers[i].notices.clone()
+    zlo.alerts.landed(mut s, key, page)
+}
+
+// --- connecting ---
+
+pub fn connect(mut s: zlo.State, key: str) {
+    let .Some(i) = at(s, key) else { return }
+    let generation = next_generation(mut s)
+    s.computers.peers[i].generation = generation
+    s.computers.peers[i].conn = .Connecting
+    s.computers.peers[i].waiting = false
+    s.computers.peers[i].readiness = .None
+    s.forget("peer-$key")
+    if key == zlo.peers.THIS { s.acts.push(.FindHere { generation }); return }
+    let .Some(ask) = zlo.computers.focus.ask_for(s, key, .None) else { return }
+    s.run("peer-$key", .Computers(.Peer(.Connect { key: key.clone(), generation, ask })))
+}
+
+/// The loop looked for this computer's own engine (`Act.FindHere`).
+pub fn found_here(mut s: zlo.State, generation: u64, move got: Result<zlo.client.Client, zlo.client.Failure>) {
+    if !current(s, zlo.peers.THIS, generation) { return }
+    match move got {
+        .Ok(c) => s.run("peer-${zlo.peers.THIS}", .Computers(.Peer(.Here { generation, client: move c })))
+        .Err(f) => failed(mut s, zlo.peers.THIS, if f.kind is .NoToken { .Unreachable(f.message.clone()) } else { .Blocked(f.message.clone()) })
+    }
+}
+
+fn current(s: zlo.State, key: str, generation: u64) -> bool {
+    let .Some(i) = at(s, key) else { return false }
+    s.computers.peers[i].generation == generation
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Landed { key, generation, outcome } => {
+            if !current(s, key, generation) { return }
+            match move outcome {
+                .Reached(r) => reached(mut s, key, move r)
+                .Failed { problem, repaired } => {
+                    if repaired { s.computers.repaired.push(key.clone()) }
+                    failed(mut s, key, problem)
+                }
+                .Tunnel { rank, target, port } => zlo.computers.want_tunnel(mut s, zlo.computers.Waiting { key, generation, rank, target, port, focus: false })
+            }
+            zlo.computers.tunnels(mut s)
+        }
+        .Retry { key } => {
+            let .Some(i) = at(s, key) else { return }
+            // In the back nobody waits for it; the front starts it again (`front`).
+            if s.computers.peers[i].waiting && s.window.active { connect(mut s, key) }
+        }
+        .Poll { key } => { read(mut s, key); poll(mut s, key) }
+        .Read { key, generation, got } => {
+            if !current(s, key, generation) { return }
+            let .Some(i) = at(s, key) else { return }
+            s.computers.peers[i].reading = false
+            let again = s.computers.peers[i].again
+            s.computers.peers[i].again = false
+            match move got {
+                .Ok(fresh) => {
+                    let Fresh { inbox, notices } = move fresh
+                    s.computers.peers[i].inbox = .Some(move inbox)
+                    if move notices is .Some(n) { s.computers.peers[i].notices = n.0.clone(); s.computers.peers[i].unread = n.1 }
+                    publish(mut s)
+                    tell_news(mut s, key)
+                    poll(mut s, key)
+                }
+                .Err(f) => if zlo.computers.connect.no_answer(f) || f.status == 401u16 {
+                    let problem = zlo.computers.connect.problem_of(s.computers.peers[i].label, f)
+                    failed(mut s, key, problem)
+                    zlo.computers.tunnels(mut s)
+                    return
+                }
+            }
+            if again { read(mut s, key) }
+        }
+        .Hint { key, generation } => if current(s, key, generation) { read(mut s, key) }
+        .Stream { key, generation, live } => if current(s, key, generation) {
+            let .Some(i) = at(s, key) else { return }
+            s.computers.peers[i].streaming = live
+            // What changed while it was down is read when it is back; cut off, it is asked whether it is there.
+            read(mut s, key)
+            poll(mut s, key)
+        }
+        .Ready { key, generation, readiness } => if current(s, key, generation) {
+            let .Some(i) = at(s, key) else { return }
+            s.computers.peers[i].readiness = .Some(readiness)
+        }
+    }
+}
+
+fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
+    let .Some(i) = at(s, key) else { return }
+    if r.repaired { s.computers.repaired.push(key.clone()) }
+    zlo.computers.learn(mut s, key, r.descriptor)
+    // This computer goes by the name its own engine reports.
+    if key == zlo.peers.THIS && r.descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
+    let label = if key == zlo.peers.THIS { zlo.computers.here_label(s) } else if r.descriptor is .Some(d) { d.label.clone() } else { s.computers.peers[i].label.clone() }
+    let generation = s.computers.peers[i].generation
+    let _ = s.computers.problems.shift_remove(key)
+    s.computers.peers[i] = Peer {
+        key: key.clone(), label, conn: .Ready, client: .Some(r.client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
+        notices: r.notices.clone(), unread: r.unread, descriptor: r.descriptor.clone(), tunnel: r.tunnel.clone(), rank: r.rank, generation
+    }
+    follow(mut s, key)
+    publish(mut s)
+    tell_news(mut s, key)
+    zlo.computers.connections_changed(mut s)
+}
+
+/// Opens the stream and the slower questions of a connection that works.
+pub fn follow(mut s: zlo.State, key: str) {
+    let .Some(i) = at(s, key) else { return }
+    let .Some(client) = s.computers.peers[i].client.clone() else { return }
+    let generation = s.computers.peers[i].generation
+    s.run("peer-stream-$key", .Computers(.Peer(.Follow { key: key.clone(), generation, client: client.clone() })))
+    s.run("", .Computers(.Peer(.Readiness { key: key.clone(), generation, client })))
+    poll(mut s, key)
+}
+
+fn failed(mut s: zlo.State, key: str, problem: zlo.computers.connect.Problem) {
+    let .Some(i) = at(s, key) else { return }
+    s.stop("peer-stream-$key")
+    s.forget("peer-poll-$key")
+    let was_ready = s.computers.peers[i].conn is .Ready
+    s.computers.peers[i].client = .None
+    s.computers.peers[i].tunnel = ""
+    s.computers.peers[i].streaming = false
+    s.computers.peers[i].reading = false
+    s.computers.peers[i].again = false
+    s.computers.peers[i].generation = next_generation(mut s)
+    match problem {
+        .Blocked(why) => s.computers.peers[i].conn = .Failed(why.clone())
+        .Unreachable(_) => if zlo.computers.asleep(s, key) { s.computers.peers[i].conn = .Asleep } else {
+            let wait = BACKOFF[std.num.min<u64>(s.computers.peers[i].attempts, BACKOFF.len() - 1)]
+            s.computers.peers[i].conn = .Connecting
+            s.computers.peers[i].attempts += 1
+            s.computers.peers[i].waiting = true
+            s.later("peer-$key", wait * 1_000, .Computers(.Peer(.Retry { key: key.clone() })))
+        }
+    }
+    publish(mut s)
+    if was_ready { zlo.computers.connections_changed(mut s) }
+}
+
+// --- reading ---
+
+/// Reads one computer again; a read asked for while one is out follows it.
+pub fn read(mut s: zlo.State, key: str) {
+    if s.fixture { return }
+    let .Some(i) = at(s, key) else { return }
+    let .Some(client) = s.computers.peers[i].client.clone() else { return }
+    if s.computers.peers[i].reading { s.computers.peers[i].again = true; return }
+    s.computers.peers[i].reading = true
+    s.run("", .Computers(.Peer(.Read { key: key.clone(), generation: s.computers.peers[i].generation, client })))
+}
+
+pub fn refresh(mut s: zlo.State) { for key in [p.key.clone() for p in s.computers.peers if p.conn is .Ready] { read(mut s, key) } }
+
+/// Whether one of its rows is about to change without a word.
+fn works(list: Option<zlo.client.inbox.InboxListResponse>) -> bool {
+    let .Some(l) = list else { return false }
+    for r in l.rows { if r.title_pending || zlo.inbox.status_of(r) is .Some(.Working) | .Some(.Background) | .Some(.NeedsInput) { return true } }
+    false
+}
+
+fn poll(mut s: zlo.State, key: str) {
+    let .Some(i) = at(s, key) else { return }
+    let p = s.computers.peers[i]
+    if s.window.active && p.conn is .Ready && works(p.inbox) { s.later("peer-poll-$key", if p.streaming { STREAMED_POLL_MS } else { POLL_MS }, .Computers(.Peer(.Poll { key: key.clone() }))) }
+    else { s.forget("peer-poll-$key") }
+}
+
+/// The window came to the front, or the person asked: what sleeps or waits is tried now, the
+/// rest is read again.
+pub fn front(mut s: zlo.State) {
+    if s.fixture { return }
+    let start: Vec<str> = []
+    for i in 0..s.computers.peers.len() {
+        if s.computers.peers[i].conn is .Asleep || s.computers.peers[i].waiting {
+            s.computers.peers[i].attempts = 0
+            start.push(s.computers.peers[i].key.clone())
+        }
+    }
+    for key in start { connect(mut s, key) }
+    refresh(mut s)
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
+    match move job {
+        .Connect { key, generation, ask } => { let _ = tell(msgs, wake, .Landed { key, generation, outcome: zlo.computers.connect.environment(ask) }) }
+        .Here { generation, client } => { let _ = tell(msgs, wake, .Landed { key: zlo.peers.THIS.clone(), generation, outcome: zlo.computers.connect.here(client) }) }
+        .Read { key, generation, client } => {
+            let got: Result<Fresh, zlo.client.Failure> = try {
+                let inbox = zlo.client.inbox.list(client)?
+                // Only a listing that landed says what is unread there.
+                let page = try zlo.client.pages.list_notifications(client, zlo.computers.connect.ALERT_PAGE)
+                .Ok(Fresh { inbox, notices: if page is .Ok(p) { .Some((p.notifications.clone(), p.unread_count)) } else { .None } })
+            } catch { f => .Err(f) }
+            let _ = tell(msgs, wake, .Read { key, generation, got })
+        }
+        // An engine without the route says so and the follower ends: its polls go on.
+        .Follow { key, generation, client } => {
+            let _ = zlo.client.inbox_stream.follow(client, cancel,
+                { status => if status is .Connecting { true } else { tell(msgs, wake, .Stream { key: key.clone(), generation, live: status is .Live }) } },
+                { ev => let _ = ev; tell(msgs, wake, .Hint { key: key.clone(), generation }) })
+        }
+        .Readiness { key, generation, client } => {
+            let readiness = zlo.client.computer_use.computer_readiness(client) catch { zlo.client.Failure { .. } => return }
+            let _ = tell(msgs, wake, .Ready { key, generation, readiness })
+        }
+    }
+}
+
+fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move m: Msg) -> bool needs { zlo.host.Pipe } { zlo.crew.tell(msgs, wake, .Computers(.Peer(move m))) }

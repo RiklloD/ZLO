@@ -1,39 +1,435 @@
-/// The Skills page.
+/// Skills: the installed ones with whether they start by themselves, how each is listed to the
+/// models (`listing.blood`), their instructions to read and edit, removal, and a search to
+/// install more.
 namespace zlo.skills
+
+/// A skill found by the search.
+@derive(std.Eq)
+pub struct Hit { pub name: str, pub description: str }
+
+/// An open skill and its SKILL.md, once it is there.
+pub struct Reading { pub name: str, pub content: Option<str> = .None, pub read: zlo.kit.Doc = zlo.kit.Doc {} }
+
+pub fn Reading.of(name: str, content: str) -> Reading { Reading { name: name.clone(), content: .Some(content.clone()), read: zlo.kit.Doc.read(content) } }
 
 /// What this area remembers. Lives in `State.skills`.
 pub struct Part {
-    pub opened: bool = false
+    pub skills: Vec<zlo.client.settings.RebornSkillInfo> = []
+    pub open: Vec<Reading> = []
+    /// The skill whose SKILL.md is being edited, and the text.
+    pub editing: str = ""
+    pub editor: Option<zlo.kit.Editor> = .None
+    /// The switch over all: skills start by themselves when they fit.
+    pub auto_learned: Option<bool> = .None
+    pub query: str = ""
+    pub results: Option<Result<Vec<Hit>, str>> = .None
+    pub searching: bool = false
+    pub busy: str = ""
+    pub confirm_remove: str = ""
+    pub loaded: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+    /// How each skill is listed to the models; nothing until read, or from an engine without it.
+    pub listing: Option<zlo.client.skill_listing.RebornSkillListingResponse> = .None
+    /// The skill whose pin is being written.
+    pub pinning: str = ""
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    Refresh
+    Listed(Result<zlo.client.settings.RebornSkillListResponse, zlo.client.Failure>)
+    Listing(zlo.client.skill_listing.RebornSkillListingResponse)
+    /// Shows or hides a skill's instructions.
+    Toggle { name: str }
+    Content { name: str, got: Result<zlo.client.settings.RebornSkillContentResponse, zlo.client.Failure> }
+    Auto { name: str, on: bool }
+    AutoLearned { on: bool }
+    /// A switch was stored, or not.
+    Switched { why: str }
+    Edit { name: str }
+    Write(zlo.kit.EditorSay)
+    Paste { text: str }
+    CancelEdit
+    Save
+    Saved(Result<zlo.client.settings.RebornSkillContentResponse, zlo.client.Failure>)
+    AskRemove { name: str }
+    Remove { name: str }
+    Removed(Result<zlo.client.settings.RebornSkillActionResponse, zlo.client.Failure>)
+    Query { text: str }
+    Search
+    Found(Result<zlo.client.settings.RebornSkillSearchResponse, zlo.client.Failure>)
+    Install { name: str }
+    Installed(Result<zlo.client.settings.RebornSkillActionResponse, zlo.client.Failure>)
+    Pin { name: str, pin: Option<zlo.client.skill_listing.RebornSkillListingState> }
+    Pinned(Result<zlo.client.skill_listing.RebornSkillListingResponse, zlo.client.Failure>)
+    Doc(zlo.kit.DocSay)
+}
 
-pub enum Job { None }
+pub enum Job {
+    List
+    Listing
+    Content { name: str }
+    Auto { name: str, on: bool }
+    AutoLearned { on: bool }
+    Save { name: str, content: str }
+    Remove { name: str }
+    Search { query: str }
+    Install { name: str }
+    Pin { name: str, pin: Option<zlo.client.skill_listing.RebornSkillListingState> }
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
-pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.skills.opened = true }
+pub fn Part.reading(p: Part, name: str) -> Option<u64> {
+    for i in 0..p.open.len() { if p.open[i].name == name { return .Some(i) } }
+    .None
 }
+
+/// Puts what was read of an open skill in its place.
+fn Part.put(mut p: Part, move r: Reading) {
+    let at = p.reading(r.name)
+    if at is .Some(i) { p.open[i] = move r } else { p.open.push(move r) }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Listed(got) => {
+            s.skills.loaded = true
+            match move got {
+                .Ok(r) => {
+                    s.skills.auto_learned = .Some(r.auto_activate_learned)
+                    s.skills.skills = move r.skills
+                    s.skills.error = ""
+                }
+                .Err(f) => s.skills.error = f.message.clone()
+            }
+        }
+        .Listing(r) => s.skills.listing = .Some(move r)
+        .Toggle { name } => {
+            if s.skills.reading(name) is .Some(_) { s.skills.open.retain { r => r.name != name }; return }
+            s.skills.open.push(Reading { name: name.clone() })
+            s.run("skill-$name", .Skills(.Content { name }))
+        }
+        .Content { name, got } => {
+            if s.skills.reading(name) is .None { return }
+            match move got {
+                .Ok(r) => s.skills.put(Reading.of(name, r.content))
+                .Err(f) => { s.skills.open.retain { r => r.name != name }; s.skills.error = f.message.clone() }
+            }
+        }
+        .Auto { name, on } => s.run("", .Skills(.Auto { name, on }))
+        .AutoLearned { on } => s.run("", .Skills(.AutoLearned { on }))
+        // Read again, so the switch shows what was stored.
+        .Switched { why } => if why.is_empty() { refresh(mut s) } else { s.skills.error = why }
+        .Edit { name } => {
+            let .Some(at) = s.skills.reading(name) else { return }
+            let .Some(content) = s.skills.open[at].content else { return }
+            let e = zlo.kit.Editor.of(content)
+            e.focused = true
+            s.skills.editor = .Some(move e)
+            s.focus = .Some(zlo.pages.place.of(.Skills, "skills", ["list", "skill-$name", "open", "editor", "text"]))
+            s.skills.editing = name
+        }
+        .Write(say) => write(mut s, move say)
+        .Paste { text } => write(mut s, .Edit(.Insert { text }))
+        .CancelEdit => { s.skills.editing = ""; s.skills.editor = .None }
+        .Save => {
+            let name = s.skills.editing.clone()
+            if name.is_empty() || s.skills.busy == name { return }
+            let .Some(e) = s.skills.editor else { return }
+            let content = e.text.clone()
+            s.skills.busy = name.clone()
+            s.run("", .Skills(.Save { name, content }))
+        }
+        .Saved(got) => {
+            s.skills.busy = ""
+            match move got {
+                .Ok(r) => {
+                    s.skills.notice = "Saved /${r.name}."
+                    s.skills.error = ""
+                    s.skills.editing = ""
+                    s.skills.editor = .None
+                    s.skills.put(Reading.of(r.name, r.content))
+                    refresh(mut s)
+                }
+                .Err(f) => s.skills.error = f.message.clone()
+            }
+        }
+        .AskRemove { name } => s.skills.confirm_remove = name
+        .Remove { name } => {
+            s.skills.confirm_remove = ""
+            s.skills.busy = name.clone()
+            s.run("", .Skills(.Remove { name }))
+        }
+        .Removed(got) => {
+            s.skills.busy = ""
+            match move got {
+                .Ok(r) => { s.skills.notice = r.message.clone(); refresh(mut s) }
+                .Err(f) => s.skills.error = f.message.clone()
+            }
+        }
+        .Query { text } => s.skills.query = text
+        .Search => {
+            let query = s.skills.query.trim()
+            if query.is_empty() || s.skills.searching { return }
+            s.skills.searching = true
+            s.skills.error = ""
+            s.run("skills-search", .Skills(.Search { query }))
+        }
+        .Found(got) => {
+            s.skills.searching = false
+            s.skills.results = .Some(match move got { .Ok(r) => hits_of(r), .Err(f) => .Err(f.message.clone()) })
+        }
+        .Install { name } => { s.skills.busy = name.clone(); s.run("", .Skills(.Install { name })) }
+        .Installed(got) => {
+            s.skills.busy = ""
+            match move got {
+                .Ok(r) => if r.success { s.skills.notice = r.message.clone(); refresh(mut s) } else { s.skills.error = r.message.clone() }
+                .Err(f) => s.skills.error = f.message.clone()
+            }
+        }
+        .Pin { name, pin } => { s.skills.pinning = name.clone(); s.run("", .Skills(.Pin { name, pin })) }
+        .Pinned(got) => {
+            s.skills.pinning = ""
+            match move got {
+                .Ok(r) => s.skills.listing = .Some(move r)
+                .Err(f) => s.skills.error = f.message.clone()
+            }
+        }
+        .Doc(say) => match move say {
+            .Link { href } => s.acts.push(.OpenUrl { url: href })
+            .Copy { text } => s.acts.push(.Copy { text })
+            .Over { .. } => {}
+        }
+    }
+}
+
+fn refresh(mut s: zlo.State) {
+    s.run("skills-listing", .Skills(.Listing))
+    s.run("skills", .Skills(.List))
+}
+
+fn write(mut s: zlo.State, move say: zlo.kit.EditorSay) {
+    let taken = std.mem.replace(mut s.skills.editor, .None)
+    if move taken is .Some(e) {
+        let e = move e
+        let next = zlo.pages.place.of(.Skills, "skills", ["list", "skill-${s.skills.editing}", "open", "does", "cancel", "hit"])
+        zlo.pages.note.apply(mut e, mut s.acts, mut s.focus, next, move say)
+        s.skills.editor = .Some(move e)
+    }
+}
+
+/// The catalog's hits first, then installed skills that match: the engine looks through those even
+/// without a catalog.
+fn hits_of(r: zlo.client.settings.RebornSkillSearchResponse) -> Result<Vec<Hit>, str> {
+    let hits: Vec<Hit> = []
+    for raw in r.catalog {
+        let row = raw.read<Found>() ?? Found {}
+        if row.name is .Some(name) { hits.push(Hit { name: name.clone(), description: row.description.read<str>() ?? "" }) }
+    }
+    for x in r.installed {
+        let have = false
+        for h in hits { if h.name == x.name { have = true } }
+        if !have { hits.push(Hit { name: x.name.clone(), description: x.description.clone() }) }
+    }
+    if hits.is_empty() {
+        if r.catalog_error is .Some(why) { return .Err(why.clone()) }
+        // Without an address there is no online catalog.
+        if r.registry_url.is_empty() { return .Err("No installed skill matches. No online skill catalog is connected.") }
+    }
+    .Ok(move hits)
+}
+
+/// A catalog's entry, as far as this page reads it.
+@derive(std.Json)
+priv struct Found { name: Option<str> = .None, description: zlo.client.Json = zlo.client.Json {} }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .List => {
+            let got: Result<zlo.client.settings.RebornSkillListResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.skills(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Listed(move got)))
+        }
+        .Listing => {
+            // An older engine has no listing; the page then shows none.
+            let got = zlo.client.skill_listing.read(client) catch { zlo.client.Failure { .. } => return }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Listing(move got)))
+        }
+        .Content { name } => {
+            let got: Result<zlo.client.settings.RebornSkillContentResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.skill_content(client, name)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Content { name, got: move got }))
+        }
+        .Auto { name, on } => {
+            let why: str = try { let _ = zlo.client.settings.set_skill_auto_activate(client, name, on)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Switched { why }))
+        }
+        .AutoLearned { on } => {
+            let why: str = try { let _ = zlo.client.settings.set_auto_activate_learned(client, on)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Switched { why }))
+        }
+        .Save { name, content } => {
+            // Read back what was stored.
+            let got: Result<zlo.client.settings.RebornSkillContentResponse, zlo.client.Failure> = try {
+                let _ = zlo.client.settings.update_skill(client, name, content)?
+                .Ok(zlo.client.settings.skill_content(client, name)?)
+            } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Saved(move got)))
+        }
+        .Remove { name } => {
+            let got: Result<zlo.client.settings.RebornSkillActionResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.remove_skill(client, name)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Removed(move got)))
+        }
+        .Search { query } => {
+            let got: Result<zlo.client.settings.RebornSkillSearchResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.search_skills(client, query)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Found(move got)))
+        }
+        .Install { name } => {
+            let got: Result<zlo.client.settings.RebornSkillActionResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.install_skill(client, name)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Installed(move got)))
+        }
+        .Pin { name, pin } => {
+            let got: Result<zlo.client.skill_listing.RebornSkillListingResponse, zlo.client.Failure> = try { .Ok(zlo.client.skill_listing.set_pin(client, name, pin)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Skills(.Pinned(move got)))
+        }
+    }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    refresh(mut s)
+}
+
+/// The person's own skills, theirs and those they installed, apart from the ones every ZLO comes
+/// with: the first are what they come here for.
+fn own_first(skills: [zlo.client.settings.RebornSkillInfo]) -> (Vec<u64>, Vec<u64>) {
+    let (own, built_in): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..skills.len() { if skills[i].source_kind.known() is .Some(.System) { built_in.push(i) } else { own.push(i) } }
+    (own, built_in)
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "skills", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let k = s.skills
+    zlo.pages.page(mut v, "skills", w) { mut v =>
+        zlo.pages.header(mut v, l, "Skills", "", { mut v => zlo.kit.plain.glyph(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", .Skills(.Refresh)) })
+        zlo.pages.error(mut v, l, k.error)
+        zlo.pages.notice(mut v, l, k.notice, l.p.muted)
+        if k.auto_learned is .Some(on) {
+            v.row("auto", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", "Auto-activate skills", l.sm().medium())
+                    zlo.pages.muted(mut v, l, "d", if on { "Skills turn on by themselves when a message matches them." } else { "Skills only run when you type /name in a message." })
+                }
+                zlo.kit.plain.mini(mut v, l, "switch", "Auto-activate skills", on, .Skills(.AutoLearned { on: !on }))
+            }
+        }
+        v.row("search", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "Search skills" }, k.query, .Some(.Skills(.Search)), { move text => .Skills(.Query { text }) })
+            zlo.pages.button(mut v, l, "go", zlo.pages.Press { label: "Search", look: .Outline, icon: zlo.kit.glyphs.SEARCH.clone(), loading: k.searching, on: .Some(l.p.bg) }, .Skills(.Search))
+        }
+        if k.results is .Some(results) {
+            v.col("results", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 24.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => found(s, mut v, results) }
+        }
+        if k.loaded && k.skills.is_empty() { zlo.pages.empty(mut v, l, "No skills installed.") }
+        let (own, built_in) = own_first(k.skills)
+        v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            if !own.is_empty() { zlo.kit.plain.section(mut v, l, "Yours", 0.0) }
+            for i in own { skill(s, mut v, k.skills[i], zlo.pages.column(w)) }
+            if !built_in.is_empty() { zlo.kit.plain.section(mut v, l, "Built in", if own.is_empty() { 0.0 } else { 16.0 }) }
+            for i in built_in { skill(s, mut v, k.skills[i], zlo.pages.column(w)) }
+        }
+        zlo.skills.listing.others(s, mut v, zlo.pages.column(w))
+    }
+}
+
+/// What the search found, installed or to install.
+priv fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, results: Result<Vec<Hit>, str>) {
+    let l = s.l
+    match results {
+        .Err(why) => zlo.pages.error(mut v, l, why)
+        .Ok(hits) => {
+            if hits.is_empty() { zlo.pages.empty(mut v, l, "No matching skills."); return }
+            for hit in hits {
+                let have = false
+                for x in s.skills.skills { if x.name == hit.name { have = true } }
+                v.row("hit-${hit.name}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                    v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", hit.name, l.sm().medium())
+                        zlo.pages.muted(mut v, l, "d", hit.description)
+                    }
+                    if have { zlo.pages.tag(mut v, l, "have", "Installed", .Success) }
+                    else { zlo.pages.button(mut v, l, "install", zlo.pages.Press { label: "Install", look: .Outline, loading: s.skills.busy == hit.name, on: .Some(l.p.bg) }, .Skills(.Install { name: hit.name.clone() })) }
+                }
+                zlo.kit.hairline(mut v, "rule-${hit.name}", l.p.rule(l.p.bg))
+            }
+        }
+    }
+}
+
+/// One installed skill, in a column `w` wide.
+priv fn skill(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.settings.RebornSkillInfo, w: f32) {
+    let l = s.l
+    let k = s.skills
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    let open = k.reading(x.name)
+    let sure = k.confirm_remove == x.name
+    let busy = k.busy == x.name
+    let editing = k.editing == x.name && k.editor is .Some(_)
+    zlo.pages.card(mut v, l, "skill-${x.name}", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "/${x.name}", l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", x.description)
+            }
+            // What the heading above does not say.
+            match x.source_kind.known() {
+                .Some(.Installed) => zlo.pages.tag(mut v, l, "source", "Installed", .Quiet, .Some(on))
+                .Some(.Workspace) => zlo.pages.tag(mut v, l, "source", "Workspace", .Quiet, .Some(on))
+                _ => {}
+            }
+            // Built-in skills are read-only: the engine refuses the switch and gives out no text.
+            if x.can_edit {
+                zlo.kit.plain.mini(mut v, l, "auto", "Auto-activate ${x.name}", x.auto_activate, .Skills(.Auto { name: x.name.clone(), on: !x.auto_activate }), "Activate automatically when relevant")
+                zlo.pages.button(mut v, l, "view", zlo.pages.Press { label: if open is .Some(_) { "Hide" } else { "View" }, look: .Ghost, on: .Some(on) }, .Skills(.Toggle { name: x.name.clone() }))
+                if open is .Some(i) && k.open[i].content is .Some(_) && !editing {
+                    zlo.pages.button(mut v, l, "edit", zlo.pages.Press { label: "Edit", look: .Ghost, on: .Some(on) }, .Skills(.Edit { name: x.name.clone() }))
+                }
+            }
+            if x.can_delete {
+                if sure { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Remove?", look: .Danger, disabled: busy, on: .Some(on) }, .Skills(.Remove { name: x.name.clone() })) }
+                else { zlo.kit.plain.glyph(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove skill", .Skills(.AskRemove { name: x.name.clone() }), 24.0, false, .Some(on), "Remove ${x.name}") }
+            }
+        }
+        if sure { zlo.computers.syncing.removed_line(s, mut v) }
+        zlo.skills.listing.control(s, mut v, x.name, w - 26.0, on)
+        if open is .Some(_) {
+            v.col("open", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                if editing {
+                    zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+                    if k.editor is .Some(e) {
+                        zlo.pages.note.draw(mut v, l, "editor", e, zlo.pages.note.Note { label: "/${x.name} instructions", w: w - 26.0, min: 8, max: 30, on: .Some(on) }, { move say => .Skills(.Write(move say)) })
+                    }
+                    v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                        zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Skills(.CancelEdit))
+                        zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, loading: busy, on: .Some(on) }, .Skills(.Save))
+                    }
+                } else if open is .Some(i) {
+                    if k.open[i].content is .Some(_) {
+                        zlo.kit.hairline(mut v, "rule", l.p.rule(on))
+                        zlo.kit.document(mut v, l, "read", k.open[i].read, zlo.kit.DocLook { on, ..l.reading(w - 26.0) }, { move say => .Skills(.Doc(move say)) })
+                    } else { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
+                }
+            }
+        }
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.

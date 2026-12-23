@@ -1,0 +1,384 @@
+/// How full a thread's context window is: a line under its composer with the fill, the speed and
+/// the cache of its last turn, coloured from 80 % on. A press on it opens what fills the window:
+/// a stacked bar, every category with its tokens and share, and the largest tool owners. From
+/// 80 % a line over the whole conversation offers "Compact now" (the runtime's own command, sent
+/// as a turn) and "New thread from summary" (a fork that starts from a digest).
+namespace zlo.compose.context
+
+/// How often the figures are read while the window is in front.
+priv const POLL_MS: u64 = 10_000
+/// The width of the popover's bar.
+priv const BAR: f32 = 288.0
+const WIDTH: f32 = BAR + 24.0
+/// Tool owners listed under the categories.
+priv const OWNERS: u64 = 4
+priv const LINE: f32 = 15.0
+/// The line over the conversation, with its rule.
+const BANNER_H: f32 = 29.0
+
+pub struct Context {
+    pub telemetry: Option<zlo.client.usage.ThreadTelemetry> = .None
+    /// The engine answered once: from then on the line stands, with "—" for what is not known.
+    pub known: bool = false
+    pub report: Option<zlo.client.usage.ThreadContextReport> = .None
+    pub loading: bool = false
+    /// Compacting or making the summary is under way.
+    pub busy: bool = false
+    pub error: str = ""
+    /// Only the newest reading's answer lands.
+    asked: u64 = 0
+}
+
+pub enum Msg {
+    Tick { thread: str, turn: u64 }
+    Figures { thread: str, turn: u64, got: Option<zlo.client.usage.ThreadTelemetry> }
+    Report { thread: str, turn: u64, asked: u64, got: Result<Option<zlo.client.usage.ThreadContextReport>, zlo.client.Failure> }
+    Toggle { thread: str, from: ui.Id }
+    Compact { thread: str }
+    Compacted { thread: str, turn: u64, why: str }
+    Summarize { thread: str }
+    Summarized { thread: str, turn: u64, got: Result<zlo.client.orchestration.Forked, zlo.client.Failure> }
+    /// The line over the conversation goes until the window fills further.
+    Hide { thread: str, level: zlo.client.usage.ContextLevel }
+}
+
+pub enum Job {
+    Figures { thread: str, turn: u64 }
+    Report { thread: str, turn: u64, asked: u64 }
+    Compact { thread: str, turn: u64, channel: str, prompt: str }
+    Summarize { thread: str, turn: u64 }
+}
+
+// ── the figures ──────────────────────────────────────────────────────────
+
+/// `Normal` while the window's size is unknown.
+fn level(t: Option<zlo.client.usage.ThreadTelemetry>) -> zlo.client.usage.ContextLevel {
+    let .Some(x) = t else { return .Normal }
+    if x.context_used is .Some(used) { zlo.client.usage.ContextLevel.of(used, x.context_max) } else { .Normal }
+}
+
+priv fn ink(l: zlo.client.usage.ContextLevel, p: zlo.kit.Palette) -> ui.Color { match l { .Normal => p.faint, .Warning => p.warning, .Exceeded => p.danger } }
+
+/// 51200 as "51.2k", 1000000 as "1M".
+fn tokens(n: u64) -> str {
+    if n >= 1_000_000 { "${tenths((n + 50_000) / 100_000)}M" } else if n >= 1_000 { "${tenths((n + 50) / 100)}k" } else { "$n" }
+}
+
+priv fn tenths(n: u64) -> str { if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" } }
+
+priv fn whole(x: f64) -> u64 { (std.num.max<f64>(x, 0.0) + 0.5).to_u64() }
+
+fn percent(part: u64, all: u64) -> u64 { if all == 0 { 0 } else { whole(part.to_f64() * 100.0 / all.to_f64()) } }
+
+fn category(c: zlo.client.usage.ContextCategory) -> str {
+    match c {
+        .SystemPrompt => "System prompt"
+        .Instructions => "Instructions & skills"
+        .ToolDefinitions => "Tool definitions"
+        .UserMessages => "Your messages"
+        .AssistantMessages => "Replies"
+        .ToolResults => "Tool results"
+        .CompactionSummaries => "Compaction summaries"
+        .Attachments => "Attachments"
+        .Unattributed => "Agent built-ins (unmeasured)"
+    }
+}
+
+/// One fixed colour for each, so a category keeps its own across threads and themes.
+priv fn hue(c: zlo.client.usage.ContextCategory) -> ui.Color {
+    zlo.kit.rgb(match c {
+        .SystemPrompt => 0x95b1e7, .Instructions => 0xbf95e7, .ToolDefinitions => 0xe7c295, .UserMessages => 0x95dfe7, .AssistantMessages => 0x95e7b1
+        .ToolResults => 0xe7d895, .CompactionSummaries => 0xe795dc, .Attachments => 0xe795ae, .Unattributed => 0xc4c4c4
+    })
+}
+
+/// A category this version does not know is shown as what nothing accounts for.
+priv fn known(c: zlo.client.usage.ContextCategoryUsage) -> zlo.client.usage.ContextCategory { c.category.known() ?? .Unattributed }
+
+fn owner(o: zlo.client.usage.ContextToolOwner) -> str { match o { .Builtin => "ZLO built-ins", .Mcp { name } => "MCP · $name", .Extension { name } => name.clone() } }
+
+fn source(x: zlo.client.usage.ContextSource) -> str { match x { .Provider => "Total exact from provider usage · split estimated", .Estimated => "Estimated (no provider count yet)" } }
+
+/// The bar's parts: each category's share of `w`, and none so small it cannot be seen.
+fn segments(r: zlo.client.usage.ThreadContextReport, w: f32) -> Vec<(zlo.client.usage.ContextCategory, f32)> {
+    let all = std.num.max<u64>(r.used, 1).to_f32()
+    [(known(c), std.num.max<f32>(c.tokens.to_f32() / all * w, 2.0)) for c in r.categories if c.tokens > 0]
+}
+
+// ── reading them ─────────────────────────────────────────────────────────
+
+priv fn timer(thread: str) -> str { "context-$thread" }
+
+/// Reads the figures of an opened thread, and goes on reading them.
+fn start(mut s: zlo.State, thread: str) {
+    refresh(mut s, thread)
+    if zlo.compose.at(s, thread) is .Some(i) { later(mut s, thread, s.compose.boxes[i].turn) }
+}
+
+/// Reads them now: a run ended.
+fn refresh(mut s: zlo.State, thread: str) { if zlo.compose.at(s, thread) is .Some(i) { s.run("", .Compose(.Context(.Figures { thread: thread.clone(), turn: s.compose.boxes[i].turn }))) } }
+
+priv fn later(mut s: zlo.State, thread: str, turn: u64) { s.later(timer(thread), POLL_MS, .Compose(.Context(.Tick { thread: thread.clone(), turn }))) }
+
+fn stop(mut s: zlo.State, thread: str) { s.forget(timer(thread)) }
+
+priv fn tick(mut s: zlo.State, thread: str, turn: u64) {
+    if s.fixture || zlo.compose.at_turn(s, thread, turn).is_none() { return }
+    // Nobody reads them in a window at the back.
+    if s.window.active { refresh(mut s, thread) }
+    later(mut s, thread, turn)
+}
+
+priv fn read(mut s: zlo.State, thread: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.fixture { return }
+    s.compose.boxes[i].context.asked += 1
+    s.compose.boxes[i].context.loading = true
+    s.run("", .Compose(.Context(.Report { thread: thread.clone(), turn: s.compose.boxes[i].turn, asked: s.compose.boxes[i].context.asked })))
+}
+
+priv fn is_open(s: zlo.State, thread: str) -> bool { s.over.pop is .Some(p) && p.what is .Compose(.Context { thread: t }) && t == thread }
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Tick { thread, turn } => tick(mut s, thread, turn)
+        .Figures { thread, turn, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].context.known = true
+            if s.compose.boxes[i].context.telemetry == got { return }
+            s.compose.boxes[i].context.telemetry = got.clone()
+            // An open popover stays current, and the banner's actions are ready once it shows.
+            let seen: Option<i64> = if s.compose.boxes[i].context.report is .Some(r) { r.updated_at } else { .None }
+            let fresh = s.compose.boxes[i].context.report.is_some() && got is .Some(t) && t.updated_at == seen
+            if !fresh && (is_open(s, thread) || level(got) != .Normal) { read(mut s, thread) }
+        }
+        .Report { thread, turn, asked, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            if s.compose.boxes[i].context.asked != asked { return }
+            s.compose.boxes[i].context.loading = false
+            match move got {
+                .Ok(r) => { s.compose.boxes[i].context.report = move r; s.compose.boxes[i].context.error = "" }
+                .Err(f) => s.compose.boxes[i].context.error = f.message.clone()
+            }
+            let h = height(s, thread)
+            if !is_open(s, thread) { return }
+            let taken = std.mem.replace(mut s.over.pop, .None)
+            if move taken is .Some(p) { s.over.pop = .Some(zlo.pop.Pop { h, ..move p }) }
+        }
+        .Toggle { thread, from } => {
+            let what: zlo.pop.What = .Compose(.Context { thread: thread.clone() })
+            zlo.pop.on(mut s, .Toggle { pop: zlo.pop.Pop { what, from, side: .Above, at_end: true, w: WIDTH, h: height(s, thread) } })
+            if is_open(s, thread) { read(mut s, thread) }
+        }
+        .Compact { thread } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            let prompt = if s.compose.boxes[i].context.report is .Some(r) { (r.compact_prompt ?? "").clone() } else { "" }
+            let .Some(channel) = zlo.compose.send.channel(s) else { return }
+            if prompt.is_empty() { return }
+            s.compose.boxes[i].context.busy = true
+            s.run("", .Compose(.Context(.Compact { thread: thread.clone(), turn: s.compose.boxes[i].turn, channel, prompt })))
+        }
+        .Compacted { thread, turn, why } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].context.busy = false
+            if !why.is_empty() { s.compose.boxes[i].context.error = why }
+        }
+        .Summarize { thread } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            s.compose.boxes[i].context.busy = true
+            s.run("", .Compose(.Context(.Summarize { thread: thread.clone(), turn: s.compose.boxes[i].turn })))
+        }
+        .Summarized { thread, turn, got } => {
+            let .Some(i) = zlo.compose.at_turn(s, thread, turn) else { return }
+            s.compose.boxes[i].context.busy = false
+            match move got {
+                .Ok(f) => { zlo.inbox.on(mut s, .Refresh); zlo.chat.go_to(mut s, f.fork_thread_id) }
+                .Err(f) => s.compose.boxes[i].context.error = f.message.clone()
+            }
+        }
+        .Hide { thread, level: l } => s.compose.hidden.push((thread, l))
+    }
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        // What cannot be read shows as "—".
+        .Figures { thread, turn } => { let got = zlo.client.usage.thread_telemetry(c, thread) ?? .None; .Figures { thread, turn, got } }
+        .Report { thread, turn, asked } => {
+            let got: Result<Option<zlo.client.usage.ThreadContextReport>, zlo.client.Failure> = try { .Ok(zlo.client.usage.thread_context(c, thread)?) } catch { f => .Err(f) }
+            .Report { thread, turn, asked, got }
+        }
+        .Compact { thread, turn, channel, prompt } => {
+            let why = try { let _ = zlo.client.threads.send_message(c, channel, thread, prompt, [])?; "" } catch { zlo.client.Failure { message, .. } => message }
+            .Compacted { thread, turn, why }
+        }
+        .Summarize { thread, turn } => {
+            let got: Result<zlo.client.orchestration.Forked, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.fork_thread(c, thread, zlo.client.orchestration.ForkOptions { summary: .Some(true) })?) } catch { f => .Err(f) }
+            .Summarized { thread, turn, got }
+        }
+    }
+}
+
+// ── the line under the composer ──────────────────────────────────────────
+
+priv fn say(move m: Msg) -> zlo.Msg { .Compose(.Context(move m)) }
+
+priv fn small(l: zlo.kit.Look) -> zlo.kit.Type { zlo.kit.Type { line: 16.0, ..l.xs() } }
+
+/// Whether the line is there.
+fn Context.stands(c: Context) -> bool { c.known || c.telemetry.is_some() }
+
+/// The fill, the speed and the cache of the last turn.
+fn meter(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
+    if !b.context.stands() { return }
+    let t = b.context.telemetry ?? zlo.client.usage.ThreadTelemetry { thread_id: b.thread.clone() }
+    let l = s.l
+    let p = l.p
+    let how = level(b.context.telemetry)
+    let open = is_open(s, b.thread)
+    let shown = if open { p.text } else { ink(how, p) }
+    // ZLO's own loop tells no window size: the fill alone then.
+    let fill = "—"
+    if t.context_used is .Some(used) {
+        fill = if t.context_max is .Some(max) {
+            let pct = if t.context_pct is .Some(x) { whole(x) } else { percent(used, max) }
+            "${tokens(used)} / ${tokens(max)} · $pct%"
+        } else { tokens(used) }
+    }
+    let speed = if t.tps is .Some(x) { "${whole(x)} tok/s" } else { "—" }
+    let cache = if t.cache_hit_rate is .Some(x) { "${whole(x * 100.0)}%" } else { "—" }
+    v.row("meter", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 12.0, align: .Center, justify: .End, pad: ui.Insets { top: 6.0, right: 2.0 } }) { mut v =>
+        let hit = v.scope_id().child("context")
+        v.stack("context", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 } }) { mut v =>
+            let clear = ui.Color.clear()
+            let st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 4.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
+            v.button_box("hit", "What fills the context window", .Fill, .Fill, st, say(.Toggle { thread: b.thread.clone(), from: hit }))
+            if open { v.describe(ui.EXPANDED, "") }
+            v.row("face", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink(how, p)), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                zlo.kit.line(mut v, l, "t", "Context $fill", small(l).tint(shown).lit(p.text))
+            }
+            v.decorative()
+        }
+        zlo.kit.line(mut v, l, "speed", "Speed $speed", small(l).tint(p.faint))
+        zlo.kit.line(mut v, l, "cache", "Cache $cache", small(l).tint(p.faint))
+    }
+}
+
+// ── what fills it ────────────────────────────────────────────────────────
+
+priv fn report(s: zlo.State, thread: str) -> Option<zlo.client.usage.ThreadContextReport> { if zlo.compose.at(s, thread) is .Some(i) { s.compose.boxes[i].context.report.clone() } else { .None } }
+
+/// How tall the popover is.
+priv fn height(s: zlo.State, thread: str) -> f32 {
+    let .Some(r) = report(s, thread) else { return 8.0 + 23.0 + 4.0 * LINE }
+    let n = r.categories.len().to_f32()
+    let owners = std.num.min<u64>(r.tool_owners.len(), OWNERS).to_f32()
+    let h = 8.0 + 23.0 + 14.0 + n * (LINE + 6.0) + 10.0 + 1.0 + 6.0 + LINE
+    if owners > 0.0 { h += LINE + 10.0 + owners * (LINE + 6.0) }
+    if r.compact_prompt is .None && r.auto_compacts { h += LINE + 6.0 }
+    h + 2.0
+}
+
+fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
+    let l = s.l
+    let p = l.p
+    let on = p.overlay
+    let line = zlo.kit.Type { line: LINE, ..l.xs() }
+    v.col("context", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        let .Some(r) = report(s, thread) else {
+            let c = if zlo.compose.at(s, thread) is .Some(i) { (s.compose.boxes[i].context.error.clone(), s.compose.boxes[i].context.loading) } else { ("", false) }
+            let note = if !c.0.is_empty() { c.0 } else if c.1 { "Measuring…" } else { "Nothing measured for this thread yet." }
+            v.col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => zlo.kit.line(mut v, l, "t", "Context window", line.medium().tint(p.faint)) }
+            v.col("note", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.para(mut v, l, "t", note, line) }
+            return
+        }
+        let of_all = if r.max is .Some(max) { "${tokens(r.used)} / ${tokens(max)} · ${percent(r.used, max)}%" } else { tokens(r.used) }
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 23.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "Context window", line.medium().tint(p.faint)) }
+            zlo.kit.line(mut v, l, "all", of_all, line.tint(ink(r.level.known() ?? .Normal, p)))
+        }
+        v.row("bar-row", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("bar", ui.Box { style: v.style(ui.Style { bg: .Some(p.hover.on(on)), radius: 4.0, clip_children: true }), w: .Fixed { pt: BAR }, h: .Fill }) { mut v =>
+                for (c, w) in segments(r, BAR) {
+                    // A new reading slides each part to its width.
+                    let at = v.spring("w-${category(c)}", w, ui.motion.GLIDE)
+                    v.rect("s-${category(c)}", ui.Box { style: v.style(ui.Style { bg: .Some(hue(c)) }), w: .Fixed { pt: at }, h: .Fill })
+                }
+            }
+        }
+        for i in 0..r.categories.len() {
+            let c = r.categories[i]
+            v.row("c$i", ui.Box { w: .Fill, h: .Fixed { pt: LINE }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.rect("key", ui.Box { style: v.style(ui.Style { bg: .Some(hue(known(c))), radius: 2.0 }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                zlo.kit.line_fill(mut v, l, "name", category(known(c)), line)
+                zlo.kit.line(mut v, l, "n", tokens(c.tokens), line.tint(p.text))
+                v.row("part", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fill, justify: .End }) { mut v => zlo.kit.line(mut v, l, "t", "${percent(c.tokens, r.used)}%", line.tint(p.faint)) }
+            }
+        }
+        if !r.tool_owners.is_empty() {
+            v.col("owners", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 4.0 } }) { mut v => zlo.kit.line(mut v, l, "t", "Largest tool owners", line.medium().tint(p.faint)) }
+            for i in 0..std.num.min<u64>(r.tool_owners.len(), OWNERS) {
+                let o = r.tool_owners[i]
+                let name = if o.owner.known() is .Some(who) { owner(who) } else { "Other" }
+                v.row("o$i", ui.Box { w: .Fill, h: .Fixed { pt: LINE }, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "name", name, line)
+                    zlo.kit.line(mut v, l, "tools", "${o.tools} tools", line.tint(p.faint))
+                    v.row("n", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, justify: .End }) { mut v => zlo.kit.line(mut v, l, "t", tokens(o.tokens), line.tint(p.text)) }
+                }
+            }
+        }
+        v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            zlo.kit.hairline(mut v, "rule", p.border.on(on))
+            v.col("source", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", source(r.source.known() ?? .Estimated), line.tint(p.faint)) }
+        }
+        if r.compact_prompt is .None && r.auto_compacts {
+            v.col("auto", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "This thread compacts by itself near the limit.", line.tint(p.faint)) }
+        }
+    }
+}
+
+// ── the line over the conversation ───────────────────────────────────────
+
+/// What the line over `thread`'s conversation says; nothing below 80 %, or once it was hidden at
+/// this level.
+priv fn warning(s: zlo.State, thread: str) -> Option<(zlo.client.usage.ContextLevel, str)> {
+    let i = zlo.compose.at(s, thread) ?? return .None
+    let t = s.compose.boxes[i].context.telemetry
+    let how = level(t)
+    if how is .Normal || s.compose.hidden.any({ x => x.0 == thread && x.1 == how }) { return .None }
+    let pct = if t is .Some(x) { percent(x.context_used ?? 0, x.context_max ?? 0) } else { 0 }
+    .Some((how, if how is .Exceeded { "Context window full ($pct%)." } else { "Context window $pct% full." }))
+}
+
+/// One line over the whole conversation, `w` wide: how full it is, and what can be done.
+pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color) {
+    let .Some((how, words)) = warning(s, thread) else { return }
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    let l = s.l
+    let p = l.p
+    let c = s.compose.boxes[i].context
+    let mark = ink(how, p)
+    let fill = zlo.kit.tint(on, mark, 0.10)
+    // In a narrow pane the buttons go under the words.
+    let slim = w < 520.0
+    let compact = c.report is .Some(r) && r.compact_prompt.is_some()
+    v.col("context-banner", ui.Box { style: v.style(ui.Style { bg: .Some(fill), fade_enter: !l.reduced }), w: .Fill, h: .Hug }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: BANNER_H - 1.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(mark), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+            zlo.kit.line(mut v, l, "words", words, small(l).tint(p.text))
+            zlo.kit.line_fill(mut v, l, "error", c.error, small(l).tint(p.danger))
+            if !slim { offers(mut v, l, thread, compact, c.busy, fill) }
+            zlo.kit.plain.button(mut v, l, "hide", zlo.kit.plain.Push { on: .Some(fill), ..zlo.kit.plain.Push.glyph("Hide until it fills further", zlo.kit.glyphs.CLOSE, true) }, say(.Hide { thread: thread.clone(), level: how }))
+        }
+        if slim { v.row("under", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 26.0, bottom: 6.0 } }) { mut v => offers(mut v, l, thread, compact, c.busy, fill) } }
+        zlo.kit.hairline(mut v, "rule", zlo.kit.tint(on, mark, 0.35))
+    }
+}
+
+priv fn offers(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, thread: str, compact: bool, busy: bool, on: ui.Color) {
+    if busy { zlo.kit.spinner(mut v, "busy", 12.0, l.p.muted) }
+    let b = zlo.kit.plain.Push { small: true, disabled: busy, on: .Some(on), ..zlo.kit.plain.Push.new("Compact now", .Outline) }
+    if compact { zlo.kit.plain.button(mut v, l, "compact", b, say(.Compact { thread: thread.clone() })) }
+    zlo.kit.plain.button(mut v, l, "summary", zlo.kit.plain.Push { label: "New thread from summary", ..b.clone() }, say(.Summarize { thread: thread.clone() }))
+}

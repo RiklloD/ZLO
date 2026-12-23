@@ -1,0 +1,110 @@
+/// When something runs next and how its last run went, in plain words and in the person's own
+/// time: "in 1 h 35 min", "tomorrow at 08:00", "on Friday at 09:00".
+namespace zlo.timetable
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// How far local time is ahead of UTC, now and past the next changes of the clocks. Read by a
+/// worker: a view has no clock to ask.
+@derive(std.Eq, std.Show)
+pub struct Zone {
+    /// Its name ("Europe/Zurich"), empty when the computer does not say.
+    pub name: str = ""
+    pub base: i64 = 0
+    /// From which moment on it is something else.
+    pub turns: Vec<(i64, i64)> = []
+}
+
+pub fn Zone.at(z: Zone, ms: i64) -> i64 {
+    let out = z.base
+    for (from, offset) in z.turns { if ms >= from { out = offset } }
+    out
+}
+
+/// This computer's zone, exact from last month until a year from `now`.
+pub fn read_zone(now: i64) -> Zone needs { std.sys.Clock, std.sys.Fs } {
+    let from = now - 31 * DAY_MS
+    let z = Zone { name: zone_name(), base: offset(from) }
+    let last = z.base
+    for day in 1i64..400i64 {
+        let at = from + day * DAY_MS
+        let o = offset(at)
+        if o == last { continue }
+        let (low, high) = (at - DAY_MS, at)
+        while high - low > 1_000 {
+            let mid = (low + high) / 2
+            if offset(mid) == last { low = mid } else { high = mid }
+        }
+        z.turns.push((high, o))
+        last = o
+    }
+    z
+}
+
+priv fn offset(ms: i64) -> i64 needs { std.sys.Clock } { (std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 }) ?? 0) * 1_000 }
+
+/// Both Linux and macOS link /etc/localtime to the zone's file.
+priv fn zone_name() -> str needs { std.sys.Fs } {
+    let file = std.sys.Fs.resolve("/etc/localtime") ?? ""
+    let mark = "zoneinfo/"
+    let at = file.find(mark) ?? return (std.sys.Fs.read_text("/etc/timezone") ?? "").trim()
+    file[at + mark.len()..].clone()
+}
+
+fn local(ms: i64, z: Zone) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, z.at(ms) / 1_000) }
+
+fn day_of(ms: i64, z: Zone) -> i64 { std.time.days_from_civil(local(ms, z).date) }
+
+/// "14 min", "2 h 5 min", "5 h", "a day", "3 days".
+pub fn span(since: i64, now: i64) -> str {
+    let m = std.num.max<i64>((now - since) / 60_000, 0)
+    let (days, hours, rest) = (m / 1440, m / 60, m % 60)
+    if m == 0 { "under a minute" }
+    else if hours == 0 { "$rest min" }
+    else if days == 0 { if rest == 0 || hours >= 6 { "$hours h" } else { "$hours h $rest min" } }
+    else if days == 1 { "a day" }
+    else { "$days days" }
+}
+
+/// "in 1 h 35 min", "tomorrow at 08:00", "on Friday at 09:00", "on 3 April".
+pub fn until(next: i64, now: i64, z: Zone) -> str {
+    if next <= now { return "any moment" }
+    if next - now < 12 * 3_600_000 { return "in ${span(now, next)}" }
+    let then = local(next, z)
+    let time = std.time.format_civil(then, "%H:%M")
+    match day_of(next, z) - day_of(now, z) {
+        0 => "today at $time"
+        1 => "tomorrow at $time"
+        d => if d < 7 { "on ${std.time.weekday_long(std.time.weekday(then.date))} at $time" }
+            else if then.date.year == local(now, z).date.year { "on ${then.date.day.to_u64()} ${std.time.month_long(then.date.month)}" }
+            else { "on ${then.date.day.to_u64()} ${std.time.month_long(then.date.month)} ${then.date.year}" }
+    }
+}
+
+/// "1 h ago": past the hour, the minutes say nothing any more.
+pub fn ago(ms: i64, now: i64) -> str {
+    let past = now - ms
+    if past < 60_000 { return "just now" }
+    "${span(now - if past > 3_600_000 { past - past % 3_600_000 } else { past }, now)} ago"
+}
+
+/// How a schedule's last run went; nothing when it never ran. `status` is what the thread of its
+/// last run is doing now.
+pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.inbox.InboxStatus>, now: i64) -> Option<str> {
+    match x.last_outcome() {
+        .Never => .None
+        .Failed { .. } => .Some(if x.last_run_at is .Some(at) { "Could not start ${ago(at.ms, now)}" } else { "Could not start" })
+        .Queued { at } => .Some(match status {
+            .Some(.Working) | .Some(.Background) => "Running now"
+            .Some(.NeedsInput) => "Waiting on you"
+            .Some(.Failed) | .Some(.Interrupted) => "Failed ${ago(at.ms, now)}"
+            _ => "Ran ${ago(at.ms, now)}"
+        })
+    }
+}
+
+/// "Mon 3 Nov, 09:00".
+pub fn moment(ms: i64, z: Zone) -> str {
+    let t = local(ms, z)
+    "${std.time.weekday_short(std.time.weekday(t.date))} ${t.date.day.to_u64()} ${std.time.month_short(t.date.month)}, ${std.time.format_civil(t, "%H:%M")}"
+}

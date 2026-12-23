@@ -1,0 +1,183 @@
+/// What is scheduled, as one list in the order it happens: every connected computer's schedules and
+/// routines, each with when it runs in plain words and how its last run went.
+namespace zlo.mission.desk.timetable
+
+/// Which of the two kinds of routine a computer keeps.
+@derive(Copy, Eq, Show) pub enum Kind { Schedule, Automation }
+
+/// How the last run went.
+@derive(std.Eq)
+pub struct Last { pub said: str, pub sign: zlo.mission.sky.Sign, pub thread: Option<str> = .None }
+
+/// One routine, whatever keeps it.
+@derive(std.Eq)
+pub struct Item {
+    /// The computer that runs it.
+    pub computer: str
+    pub kind: Kind
+    pub id: str
+    pub name: str
+    /// "Weekdays", "Every 2 hours": how often, without the time.
+    pub often: str
+    pub next: Option<i64> = .None
+    pub paused: bool = false
+    pub last: Option<Last> = .None
+}
+
+/// The part of the list a routine stands in.
+@derive(Copy, Eq, Show)
+pub enum Part {
+    /// So many days from today, up to a week.
+    Day(i64)
+    Later
+    /// It runs when something calls it, or says no time.
+    Called
+    Paused
+}
+
+/// Parts in the order they are read.
+pub fn Part.order(p: Part) -> i64 { match p { .Day(n) => n, .Later => 7, .Called => 8, .Paused => 9 } }
+
+/// Which part `x` belongs to at `now`.
+pub fn part(z: zlo.local.Zone, x: Item, now: i64) -> Part {
+    if x.paused { return .Paused }
+    let .Some(next) = x.next else { return .Called }
+    let days = z.day(next) - z.day(now)
+    if days <= 0 { .Day(0) } else if days < 7 { .Day(days) } else { .Later }
+}
+
+fn weekday(z: zlo.local.Zone, ms: i64) -> str { std.time.weekday_long(std.time.weekday(z.date(ms))) }
+
+/// What a part is headed with.
+pub fn title(z: zlo.local.Zone, p: Part, now: i64) -> str {
+    match p {
+        .Day(n) => if n == 0 { "Today" } else if n == 1 { "Tomorrow" } else { weekday(z, now + n * zlo.local.DAY) }
+        .Later => "Later"
+        .Called => "When called"
+        .Paused => "Paused"
+    }
+}
+
+/// What stands before a routine's name: its time, or its day when that is further off.
+pub fn at(z: zlo.local.Zone, x: Item, now: i64) -> str {
+    let .Some(next) = x.next else { return "" }
+    match part(z, x, now) {
+        .Day(_) => z.say(next, "%H:%M")
+        .Later => { let d = z.date(next); "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+        .Called | .Paused => ""
+    }
+}
+
+/// "in 1 h 35 min", "tomorrow at 08:00", "on Friday at 09:00".
+pub fn until(z: zlo.local.Zone, next: i64, now: i64) -> str {
+    if next <= now { return "any moment" }
+    if next - now < 12 * zlo.local.HOUR { return "in ${zlo.mission.words.span(now, next)}" }
+    let time = z.say(next, "%H:%M")
+    let days = z.day(next) - z.day(now)
+    if days == 0 { return "today at $time" }
+    if days == 1 { return "tomorrow at $time" }
+    if days < 7 { return "on ${weekday(z, next)} at $time" }
+    let (d, today) = (z.date(next), z.date(now))
+    let day = "on ${d.day.to_u64()} ${std.time.month_long(d.month)}"
+    if d.year == today.year { day } else { "$day ${d.year}" }
+}
+
+/// "at 07:00", "tomorrow at 07:00", "on Friday at 07:00": a time that stays true while the minutes
+/// pass. Nothing a week off and later.
+pub fn on_the_clock(z: zlo.local.Zone, next: i64, now: i64) -> Option<str> {
+    let time = z.say(next, "%H:%M")
+    let days = z.day(next) - z.day(now)
+    if days == 0 { .Some("at $time") }
+    else if days == 1 { .Some("tomorrow at $time") }
+    else if days >= 2 && days < 7 { .Some("on ${weekday(z, next)} at $time") }
+    else { .None }
+}
+
+/// "1 h ago": past the hour, the minutes say nothing any more.
+pub fn ago(ms: i64, now: i64) -> str {
+    let past = now - ms
+    if past < zlo.local.MINUTE { return "just now" }
+    let round = if past > zlo.local.HOUR { past - past % zlo.local.HOUR } else { past }
+    "${zlo.mission.words.span(now - round, now)} ago"
+}
+
+/// How a schedule's last run went. `status` is what the thread of that run is doing now.
+pub fn last_run(x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.inbox.InboxStatus>, now: i64) -> Option<Last> {
+    let (said, sign): (str, zlo.mission.sky.Sign) = match x.last_outcome() {
+        .Never => return .None
+        .Failed { .. } => (if x.last_run_at is .Some(at) { "Could not start ${ago(at.ms, now)}" } else { "Could not start" }, .Broken)
+        .Queued { at } => match status {
+            .Some(.Working | .Background) => ("Running now", .Working)
+            .Some(.NeedsInput) => ("Waiting on you", .Asks)
+            .Some(.Failed | .Interrupted) => ("Failed ${ago(at.ms, now)}", .Broken)
+            _ => ("Ran ${ago(at.ms, now)}", .Still)
+        }
+    }
+    .Some(Last { said, sign, thread: last_thread(x) })
+}
+
+/// The thread of a schedule's last run.
+pub fn last_thread(x: zlo.client.schedules.ScheduleInfo) -> Option<str> {
+    if x.last_run_thread_id is .Some(id) { .Some(id.clone()) } else if x.last_run_at is .Some(_) { .Some(x.thread_id.clone()) } else { .None }
+}
+
+/// A schedule as its computer lists it.
+pub fn schedule(computer: str, x: zlo.client.schedules.ScheduleInfo, status: Option<zlo.client.inbox.InboxStatus>, now: i64) -> Item {
+    let known: Option<str> = if x.spec() is .Some(spec) { zlo.schedule_words.of_spec(spec) } else { .None }
+    let often = known ?? if x.describe.is_empty() { "On its own times" } else { x.describe.clone() }
+    let next: Option<i64> = if x.enabled && x.next_run_at is .Some(at) { .Some(at.ms) } else { .None }
+    Item { computer: computer.clone(), kind: .Schedule, id: x.id.clone(), name: x.title.clone(), often, next, paused: !x.enabled, last: last_run(x, status, now) }
+}
+
+/// A routine as its computer lists it; nothing for one that is over.
+pub fn automation(computer: str, x: zlo.client.pages.RebornAutomationInfo, now: i64) -> Option<Item> {
+    if x.state is .Known(.Completed) { return .None }
+    let paused = x.state is .Known(.Paused | .Disabled | .Inactive)
+    let last: Option<Last> = if x.recent_runs.is_empty() { .None } else {
+        let run = x.recent_runs[0]
+        let ended = run.completed_at ?? run.submitted_at
+        let when = ago(ended.ms, now)
+        let (said, sign): (str, zlo.mission.sky.Sign) = match run.status.known() {
+            .Some(.Running) => ("Running now", .Working)
+            .Some(.Ok) => ("Went well $when", .Still)
+            .Some(.Error) => ("Failed $when", .Broken)
+            _ => ("Ran $when", .Still)
+        }
+        .Some(Last { said, sign, thread: run.thread_id.clone() })
+    }
+    let often = match x.source.known() {
+        .Some(.Schedule { cron, .. }) => zlo.schedule_words.often(cron) ?? "On its own times"
+        .Some(.Once { .. }) => "Once"
+        .None => "On its own times"
+    }
+    let next: Option<i64> = if !paused && x.next_run_at is .Some(at) { .Some(at.ms) } else { .None }
+    .Some(Item { computer: computer.clone(), kind: .Automation, id: x.automation_id.clone(), name: x.name.clone(), often, next, paused, last })
+}
+
+/// Computers keep each other's schedules, switched off where they do not run. Such a copy is no
+/// routine of its own: only the one that runs stands for it, and one paused everywhere stands once,
+/// where it last ran.
+pub fn without_copies(items: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = [x.clone() for x in items if !x.paused]
+    let paused: Vec<Item> = []
+    for x in items {
+        if !x.paused || out.any({ o => o.kind == x.kind && o.id == x.id }) { continue }
+        match paused.find_index({ k => k.kind == x.kind && k.id == x.id }) {
+            .Some(i) => if paused[i].last is .None && x.last is .Some(_) { paused[i] = x.clone() }
+            .None => paused.push(x.clone())
+        }
+    }
+    out.append_move(move paused)
+    out
+}
+
+/// The list in the order it is read: by part, then by when, then by name.
+pub fn in_order(z: zlo.local.Zone, move items: Vec<Item>, now: i64) -> Vec<Item> {
+    items.sort_by { a, b =>
+        let by_part = part(z, a, now).order().cmp(part(z, b, now).order())
+        if !(by_part is .Equal) { return by_part }
+        let by_time = (a.next ?? std.i64.MAX).cmp(b.next ?? std.i64.MAX)
+        if by_time is .Equal { std.text.cmp(a.name, b.name) } else { by_time }
+    }
+    items
+}

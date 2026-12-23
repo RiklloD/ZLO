@@ -1,0 +1,458 @@
+/// The model picker's other face: the connected providers' models by Artificial Analysis
+/// Intelligence Index (up) and list price (right), with the line through the best value picks.
+/// Each model stands at the score it reaches at the level the Thinking slider under the plot
+/// shows, so dragging that moves the marks; one without levels stays put. A press or a drag
+/// anywhere on the plot goes to the nearest model, letting go picks it. Models with no published
+/// score are listed under the plot rather than placed on a guess. Settings, Threads turns it on.
+namespace zlo.compose.matrix
+
+pub const WIDTH: f32 = 408.0
+pub const PLOT_W: f32 = 384.0
+pub const PLOT_H: f32 = 236.0
+/// The data's part of the plot: room at the left for the scores, on top for the captions, below
+/// for the prices.
+priv const AREA_L: f32 = 26.0
+priv const AREA_R: f32 = 362.0
+priv const AREA_T: f32 = 16.0
+priv const AREA_B: f32 = 210.0
+/// How large a mark is, and the picked one.
+priv const MARK: f32 = 20.0
+priv const ACTIVE: f32 = 26.0
+/// The level a model without a knob, or on Auto, is rated at.
+priv const DEFAULT_LEVEL: str = "high"
+priv const LABEL_H: f32 = 15.0
+
+/// Artificial Analysis Intelligence Index v5.0.1 scores by level and list price (USD for a million
+/// tokens), as published on 2026-11-24 (benchleader.com/benchmarks/aa_intelligence_index_v5).
+/// Patterns match the model id in small letters with `-` for `.` and `_`; the more specific first.
+/// `at` holds the scores at low, medium, high, xhigh and max; 0 where none is published.
+struct Bench { pattern: str, price: f32, at: [f32; 5] }
+
+priv const LEVELS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
+
+priv const BENCH: [Bench; 17] = [
+    Bench { pattern: "fable-5-2", price: 16.0, at: [53.9, 56.3, 61.9, 62.2, 64.8] },
+    Bench { pattern: "fable-5-1", price: 20.0, at: [38.7, 43.2, 47.2, 50.0, 49.3] },
+    Bench { pattern: "opus-5-5", price: 8.0, at: [0.0, 48.3, 51.8, 57.5, 59.1] },
+    Bench { pattern: "opus-5", price: 10.0, at: [0.0, 0.0, 0.0, 0.0, 44.2] },
+    Bench { pattern: "sonnet-5-5", price: 4.0, at: [0.0, 0.0, 41.5, 49.9, 54.7] },
+    Bench { pattern: "gpt-6-2-astra", price: 16.0, at: [45.6, 57.0, 60.3, 61.8, 62.2] },
+    Bench { pattern: "gpt-6-2-sol", price: 4.0, at: [40.5, 52.4, 54.8, 55.6, 57.3] },
+    Bench { pattern: "gpt-6-1-sol", price: 4.0, at: [0.0, 46.4, 50.3, 52.4, 54.7] },
+    Bench { pattern: "gpt-6-1-terra", price: 2.0, at: [0.0, 38.1, 42.5, 45.3, 51.4] },
+    Bench { pattern: "gpt-6-astra", price: 20.0, at: [43.5, 51.7, 54.9, 55.4, 56.9] },
+    Bench { pattern: "gpt-6-sol", price: 4.0, at: [0.0, 0.0, 0.0, 0.0, 44.1] },
+    Bench { pattern: "gemini-4-neon", price: 6.0, at: [44.1, 54.9, 59.8, 61.5, 0.0] },
+    Bench { pattern: "gemini-4-carbon", price: 4.0, at: [54.2, 58.4, 60.1, 0.0, 0.0] },
+    Bench { pattern: "gemini-4-hydrogen", price: 3.0, at: [0.0, 41.1, 51.0, 54.1, 0.0] },
+    Bench { pattern: "gemini-4-argon", price: 4.0, at: [0.0, 47.7, 50.5, 0.0, 0.0] },
+    Bench { pattern: "kimi-k3-1-pro", price: 4.0, at: [0.0, 0.0, 46.5, 0.0, 0.0] },
+    Bench { pattern: "qwen4-max", price: 2.25, at: [0.0, 0.0, 42.8, 0.0, 0.0] },
+]
+
+priv fn normalize(id: str) -> str {
+    let parts = id.split("/")
+    std.text.ascii_lower_str(parts[parts.len() - 1]).replace(".", "-").replace("_", "-").replace(" ", "-")
+}
+
+priv fn bench_for(model: str) -> Option<Bench> {
+    let id = normalize(model)
+    for b in BENCH { if id.contains(b.pattern) { return .Some(b.clone()) } }
+    .None
+}
+
+/// Where a level stands on one ladder, so one a model does not take maps to its nearest.
+fn rank(level: str) -> i64 {
+    match level { "off" | "none" => 0, "minimal" | "instant" => 1, "low" => 2, "medium" => 3, "xhigh" => 5, "max" => 6, _ => 4 }
+}
+
+/// The level of `all` nearest to `want`, the lower one of two.
+priv fn nearest_level(all: Vec<str>, want: i64) -> Option<str> {
+    let best: Option<str> = .None
+    for l in all {
+        if best is .Some(b) {
+            let (d, was) = ((rank(l) - want).abs(), (rank(b) - want).abs())
+            if d > was || (d == was && rank(l) >= rank(b)) { continue }
+        }
+        best = .Some(l.clone())
+    }
+    best
+}
+
+priv fn Bench.score(b: Bench, level: str) -> f32 {
+    let rated = [LEVELS[i].clone() for i in 0..5u64 if b.at[i] > 0.0]
+    let near = nearest_level(rated, rank(level)) ?? return 0.0
+    for i in 0..5u64 { if LEVELS[i] == near { return b.at[i] } }
+    0.0
+}
+
+/// One model on the plot.
+pub struct Point {
+    pub of: zlo.compose.model.Choice
+    pub ids: Vec<str>
+    pub short: str
+    pub score: f32
+    pub price: f32
+    /// Its lowest and highest score over its levels.
+    lo: f32
+    hi: f32
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// No other scores as well for no more.
+    pub best: bool = false
+    /// Where its name goes: left, top and width; none when there is no room.
+    pub label: Option<(f32, f32, f32)> = .None
+}
+
+/// A connected model without a published score.
+pub struct Unrated { pub of: zlo.compose.model.Choice, pub name: str, pub ids: Vec<str> }
+
+pub struct Matrix { pub points: Vec<Point>, pub unrated: Vec<Unrated>, pub y_lo: f32, pub y_hi: f32, pub y_step: f32, pub x_lo: f32, pub x_hi: f32 }
+
+/// The pick, with the profile's "default" as the model that runs.
+priv fn resolved(p: zlo.compose.model.Picker) -> Option<zlo.compose.model.Choice> {
+    let .Some(c) = p.current else { return .None }
+    if c.model != "default" { return .Some(c.clone()) }
+    for x in p.providers() { if x.provider == c.provider && !x.models.is_empty() { return .Some(zlo.compose.model.Choice { provider: c.provider.clone(), model: x.models[0].clone() }) } }
+    .None
+}
+
+/// What the plot points out: the model under a drag, else the pick.
+pub fn active(p: zlo.compose.model.Picker) -> Option<zlo.compose.model.Choice> { if p.aim is .Some(c) { .Some(c.clone()) } else { resolved(p) } }
+
+/// The level the plot shows: the slider's, or the one it would pick while it is dragged.
+pub fn level(p: zlo.compose.model.Picker) -> Option<str> {
+    if p.drag is .Some(at) {
+        let all = p.levels()
+        if all.len() >= 2 { return all[std.f32.round(at * (all.len() - 1).to_f32()).to_u64()].clone() }
+    }
+    p.effort.clone()
+}
+
+/// The level `c` would run at if it were picked now; none keeps Auto.
+pub fn level_for(p: zlo.compose.model.Picker, c: zlo.compose.model.Choice) -> Option<str> {
+    let .Some(l) = level(p) else { return .None }
+    nearest_level(p.efforts_of(c.provider, c.model), rank(l))
+}
+
+/// "claude-opus-5-5" as "Opus 5.5".
+pub fn short_model(id: str) -> str {
+    let name = zlo.providers.catalog.pretty_model(id)
+    for prefix in ["Claude ", "Gemini "] { if name.starts_with(prefix) && name.len() > prefix.len() { return name[prefix.len()..].clone() } }
+    name
+}
+
+/// The plot of the connected providers' models that are not hidden.
+pub fn build(p: zlo.compose.model.Picker) -> Matrix {
+    let want = rank(level(p) ?? DEFAULT_LEVEL)
+    // The rule about copies goes by the pick, not by a drag, so the plot holds still under the pointer.
+    let current = resolved(p)
+    let connected = [x.clone() for x in p.providers() if x.authenticated && !p.prefs.provider_hidden(x.provider)]
+    // A model another provider offers is not drawn again for ZLO's own copy, unless that one runs.
+    let dedicated: Set<str> = Set.new()
+    for x in connected { if x.provider != zlo.compose.model.NATIVE { for m in x.models { if !p.prefs.model_hidden(x.provider, m) { let _ = dedicated.insert(m.clone()) } } } }
+    let points: Vec<Point> = []
+    let unrated: Vec<Unrated> = []
+    for x in connected {
+        for m in x.models {
+            if p.prefs.model_hidden(x.provider, m) { continue }
+            let of = zlo.compose.model.Choice { provider: x.provider.clone(), model: m.clone() }
+            let runs = current is .Some(c) && c == of
+            if x.provider == zlo.compose.model.NATIVE && !runs && dedicated.contains(m) { continue }
+            let ids = zlo.compose.model_view.ids(x)
+            let .Some(b) = bench_for(m) else { unrated.push(Unrated { of, name: x.name.clone(), ids }); continue }
+            let knob = x.efforts_for(m)
+            let score = if knob.is_empty() { b.score(DEFAULT_LEVEL) } else { b.score(nearest_level(knob, want) ?? DEFAULT_LEVEL) }
+            let (lo, hi) = (score, score)
+            if !knob.is_empty() { for s in b.at { if s > 0.0 { lo = std.num.min<f32>(lo, s); hi = std.num.max<f32>(hi, s) } } }
+            points.push(Point { of, ids, short: short_model(m), score, price: b.price, lo, hi })
+        }
+    }
+    let mx = axes(points, move unrated)
+    let (left, wide, tall) = (mx.x_lo, mx.x_hi - mx.x_lo, mx.y_hi - mx.y_lo)
+    for i in 0..points.len() {
+        points[i].x = AREA_L + (std.f32.log10(points[i].price) - left) / wide * (AREA_R - AREA_L)
+        points[i].y = AREA_B - (points[i].score - mx.y_lo) / tall * (AREA_B - AREA_T)
+    }
+    spread(mut points)
+    for i in 0..points.len() { points[i].best = is_best(points, i) }
+    place(mut points, active(p))
+    Matrix { points: move points, ..move mx }
+}
+
+/// Axes that fit every level of every model, so they hold still while the slider moves the marks.
+priv fn axes(points: Vec<Point>, move unrated: Vec<Unrated>) -> Matrix {
+    let (lo, hi): (f32, f32) = (40.0, 60.0)
+    let (left, right): (f32, f32) = (0.6, 0.6)
+    for i in 0..points.len() {
+        let q = points[i]
+        let cost = std.f32.log10(q.price)
+        lo = if i == 0 { q.lo } else { std.num.min<f32>(lo, q.lo) }
+        hi = if i == 0 { q.hi } else { std.num.max<f32>(hi, q.hi) }
+        left = if i == 0 { cost } else { std.num.min<f32>(left, cost) }
+        right = if i == 0 { cost } else { std.num.max<f32>(right, cost) }
+    }
+    let range = hi - lo
+    let step: f32 = if range > 30.0 { 10.0 } else if range > 8.0 { 5.0 } else if range > 3.0 { 2.0 } else { 1.0 }
+    if right - left < 0.2 { let mid = (left + right) * 0.5; left = mid - 0.3; right = mid + 0.3 }
+    let pad = (right - left) * 0.05
+    Matrix {
+        points: [], unrated: move unrated, y_step: step, x_lo: left - pad, x_hi: right + pad
+        // At least one line always falls inside.
+        y_lo: std.num.min<f32>(lo - 1.0, std.f32.floor(lo / step) * step), y_hi: std.num.max<f32>(hi + 1.0, std.f32.ceil(hi / step) * step)
+    }
+}
+
+/// No other model scores at least as well for no more.
+priv fn is_best(all: Vec<Point>, i: u64) -> bool {
+    let e: f32 = 0.0001
+    let b = all[i]
+    for j in 0..all.len() {
+        let a = all[j]
+        if j != i && a.score >= b.score - e && a.price <= b.price + e && (a.score > b.score + e || a.price < b.price - e) { return false }
+    }
+    true
+}
+
+/// Two at the same price and nearly the same score would lie on top of each other: they are pushed
+/// apart sideways, just enough to show both, the better one to the right.
+priv fn spread(mut all: Vec<Point>) {
+    let least = MARK + 3.0
+    let (left, right) = (AREA_L + MARK * 0.5, PLOT_W - MARK * 0.5 - 2.0)
+    for _ in 0..16u64 {
+        let moved = false
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                let (dx, dy) = (all[j].x - all[i].x, all[j].y - all[i].y)
+                if dy.abs() >= least || dx.abs() >= least { continue }
+                let need = std.f32.sqrt(std.num.max<f32>(least * least - dy * dy, 0.0))
+                if dx.abs() >= need { continue }
+                let push = (need - dx.abs()) * 0.5
+                let dir: f32 = if dx.abs() > 0.01 { if dx > 0.0 { 1.0 } else { -1.0 } } else if all[j].score >= all[i].score { 1.0 } else { -1.0 }
+                // One held by the plot's edge leaves the whole push to the other.
+                let (xi, xj) = (all[i].x - push * dir, all[j].x + push * dir)
+                let (ci, cj) = (std.num.clamp<f32>(xi, left, right), std.num.clamp<f32>(xj, left, right))
+                all[i].x = std.num.clamp<f32>(ci - (xj - cj), left, right)
+                all[j].x = std.num.clamp<f32>(cj - (xi - ci), left, right)
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+}
+
+priv fn overlaps(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// Puts each name beside its mark where it covers no other: the active model first, then the best
+/// ones, then by score. One without a free spot is left off.
+priv fn place(mut all: Vec<Point>, on: Option<zlo.compose.model.Choice>) {
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    let worth: Vec<f32> = [all[i].score + (if all[i].best { 1000.0 } else { 0.0 }) + (if is_on(all[i], on) { 10000.0 } else { 0.0 }) for i in 0..all.len()]
+    order.sort_by({ a, b => if worth[a] > worth[b] { .Less } else if worth[a] < worth[b] { .Greater } else { a.cmp(b) } })
+    let marks: Vec<ui.Rect> = []
+    for q in all { let r = (if is_on(q, on) { ACTIVE } else { MARK }) * 0.5 + 1.0; marks.push(ui.Rect.new(q.x - r, q.y - r, r * 2.0, r * 2.0)) }
+    let placed: Vec<ui.Rect> = []
+    for i in order {
+        let (x, y) = (all[i].x, all[i].y)
+        let act = is_on(all[i], on)
+        let w = all[i].short.char_count().to_f32() * 6.3 + (if act { 10.0 } else { 6.0 })
+        let gap = (if act { ACTIVE } else { MARK }) * 0.5 + 4.0
+        let h = LABEL_H
+        let spots: [(f32, f32); 8] = [
+            (x + gap, y - h * 0.5), (x - gap - w, y - h * 0.5), (x - w * 0.5, y - gap - h + 2.0), (x - w * 0.5, y + gap - 2.0),
+            (x + gap - 4.0, y - h - 4.0), (x + gap - 4.0, y + 4.0), (x - gap - w + 4.0, y - h - 4.0), (x - gap - w + 4.0, y + 4.0),
+        ]
+        for spot in spots {
+            let r = ui.Rect.new(spot.0, spot.1, w, h)
+            let clear = r.x >= AREA_L && r.x + w <= PLOT_W - 4.0 && r.y >= 4.0 && r.y + h <= AREA_B
+            if !clear || placed.any({ o => overlaps(r, o) }) { continue }
+            let covers = false
+            for j in 0..marks.len() { if j != i && overlaps(r, marks[j]) { covers = true } }
+            if covers { continue }
+            placed.push(r)
+            all[i].label = .Some((spot.0, spot.1, w))
+            break
+        }
+    }
+}
+
+priv fn is_on(q: Point, on: Option<zlo.compose.model.Choice>) -> bool { on is .Some(c) && c == q.of }
+
+/// The model nearest a point of the plot.
+fn nearest(p: zlo.compose.model.Picker, x: f32, y: f32) -> Option<zlo.compose.model.Choice> { of_points(build(p).points, x, y) }
+
+fn of_points(all: Vec<Point>, x: f32, y: f32) -> Option<zlo.compose.model.Choice> {
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in 0..all.len() {
+        let d = (all[i].x - x) * (all[i].x - x) + (all[i].y - y) * (all[i].y - y)
+        if best is .None || d < least { best = .Some(i); least = d }
+    }
+    if best is .Some(i) { .Some(all[i].of.clone()) } else { .None }
+}
+
+fn Matrix.y_of(m: Matrix, score: f32) -> f32 { AREA_B - (score - m.y_lo) / (m.y_hi - m.y_lo) * (AREA_B - AREA_T) }
+priv fn Matrix.x_of(m: Matrix, price: f32) -> f32 { AREA_L + (std.f32.log10(price) - m.x_lo) / (m.x_hi - m.x_lo) * (AREA_R - AREA_L) }
+
+fn Matrix.scores(m: Matrix) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let t = std.f32.ceil(m.y_lo / m.y_step) * m.y_step
+    while t <= m.y_hi { out.push(t); t += m.y_step }
+    out
+}
+
+fn Matrix.prices(m: Matrix) -> Vec<f32> {
+    let all: [f32; 9] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
+    [d for d in all if std.f32.log10(d) >= m.x_lo && std.f32.log10(d) <= m.x_hi]
+}
+
+/// "16", "2.25", "0.5".
+pub fn price_text(price: f32) -> str {
+    let cents = std.f32.round(price * 100.0).to_u64()
+    if cents % 100 == 0 { "${cents / 100}" } else if cents % 10 == 0 { "${cents / 100}.${cents % 100 / 10}" } else { "${cents / 100}.${if cents % 100 < 10 { "0" } else { "" }}${cents % 100}" }
+}
+
+fn score_text(score: f32) -> str {
+    let t = std.f32.round(score * 10.0).to_u64()
+    "${t / 10}.${t % 10}"
+}
+
+// ── its look ─────────────────────────────────────────────────────────────
+
+/// How tall the sheet is, without the slider.
+fn height(m: Matrix) -> f32 {
+    let plot: f32 = if m.points.is_empty() { 64.0 } else { PLOT_H }
+    38.0 + plot + unrated_height(m)
+}
+
+/// Three rows show; more scroll, so the slider under them stays.
+priv fn unrated_height(m: Matrix) -> f32 {
+    if m.unrated.is_empty() { return 0.0 }
+    let rows = std.num.min<u64>((m.unrated.len() + 1) / 2, 3).to_f32()
+    1.0 + 8.0 + 16.0 + 2.0 + rows * 28.0 + (rows - 1.0) * 4.0 + 8.0
+}
+
+fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, m: Matrix) {
+    let l = s.l
+    let c = l.p
+    let on = active(p)
+    let shown = m.points.find_index({ q => is_on(q, on) })
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0, top: 2.0 } }) { mut v =>
+        if shown is .Some(i) {
+            let q = m.points[i]
+            zlo.brands.logo(s, mut v, "logo", q.ids, 14.0, c.card)
+            zlo.kit.line_fill(mut v, l, "name", zlo.providers.catalog.pretty_model(q.of.model), l.sm().sized(13.0).medium())
+            // Auto runs at the provider's own level, which the plot can only take to be High.
+            let about = if level(p).is_none() { "≈" } else { "" }
+            zlo.kit.line(mut v, l, "stats", "Index $about${score_text(q.score)} · ${r"$"}${price_text(q.price)}/M", l.sm().sized(11.5).tint(c.muted))
+        } else {
+            zlo.brands.logo(s, mut v, "logo", zlo.compose.model_view.current_ids(p), 14.0, c.card)
+            zlo.kit.line_fill(mut v, l, "name", p.label(), l.sm().sized(13.0).medium())
+        }
+    }
+    v.row("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if m.points.is_empty() {
+            v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", if p.route.is_none() { "Loading connected models…" } else { "No benchmarked models connected." }, l.sm().sized(11.5).tint(c.faint))
+            }
+        } else { plot(s, mut v, p, m, on) }
+    }
+    if !m.unrated.is_empty() { unrated(s, mut v, p, m, on) }
+}
+
+/// Something at a place of the plot.
+@inline
+priv fn spot(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, body: |mut ui.View<zlo.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v => body(mut v) }
+}
+
+priv fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, m: Matrix, on: Option<zlo.compose.model.Choice>) {
+    let l = s.l
+    let c = l.p
+    let held = p.aim.is_some() || p.drag.is_some()
+    let pace = if held { ui.motion.LEAD } else { ui.motion.GLIDE }
+    let axis = zlo.kit.Type { pt: 10.0, ink: c.faint }
+    // Marks glide to where the slider puts them.
+    let at: Vec<(f32, f32)> = []
+    for q in m.points { at.push((v.spring("x-${q.of.provider}-${q.of.model}", q.x, pace), v.spring("y-${q.of.provider}-${q.of.model}", q.y, pace))) }
+    v.stack("plot", ui.Box.fixed(PLOT_W, PLOT_H)) { mut v =>
+        let rule = zlo.kit.tint(c.card, if c.light { zlo.kit.BLACK } else { zlo.kit.WHITE }, if c.light { 0.5 } else { 0.1 })
+        v.canvas_static("lines", ui.Size { w: PLOT_W, h: PLOT_H }) { mut x =>
+            for t in m.scores() {
+                let y = std.f32.round(m.y_of(t)) + 0.5
+                x.line(ui.canvas.Pt { x: AREA_L, y }, ui.canvas.Pt { x: AREA_R + 6.0, y }, ui.canvas.StrokeStyle { width: 1.0, ink: rule })
+            }
+            let best = [i for i in 0..m.points.len() if m.points[i].best]
+            best.sort_by({ a, b => if m.points[a].price < m.points[b].price { .Less } else if m.points[a].price > m.points[b].price { .Greater } else if m.points[a].score < m.points[b].score { .Less } else { .Greater } })
+            for n in 1..best.len() {
+                let (a, b) = (at[best[n - 1]], at[best[n]])
+                x.line(ui.canvas.Pt { x: a.0, y: a.1 }, ui.canvas.Pt { x: b.0, y: b.1 }, ui.canvas.StrokeStyle { width: 1.5, ink: zlo.kit.tint(c.card, c.accent, 0.55), caps: ui.CAP_ROUND })
+            }
+        }
+        for t in m.scores() {
+            spot(mut v, "s$t", 0.0, m.y_of(t) - 7.0) { mut v => v.row("r", ui.Box { w: .Fixed { pt: AREA_L - 8.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .End }) { mut v => zlo.kit.line(mut v, l, "t", "${t.to_u64()}", axis) } }
+        }
+        let costs = m.prices()
+        for i in 0..costs.len() {
+            let words = "${r"$"}${price_text(costs[i])}${if i + 1 == costs.len() { "/M" } else { "" }}"
+            spot(mut v, "p$i", std.num.min<f32>(m.x_of(costs[i]) - 24.0, PLOT_W - 48.0), AREA_B + 8.0) { mut v => v.row("r", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, l, "t", words, axis) } }
+        }
+        for i in 0..m.points.len() { if is_on(m.points[i], on) {
+            let d = ACTIVE + 10.0
+            let ring = v.style(ui.Style { border_w: 1.5, border: .Some(zlo.kit.tint(c.card, c.accent, 0.35)), corners: .Circle })
+            spot(mut v, "halo", v.spring("halo-x", m.points[i].x, pace) - d * 0.5, v.spring("halo-y", m.points[i].y, pace) - d * 0.5) { mut v => v.rect("r", ui.Box { style: ring, w: .Fixed { pt: d }, h: .Fixed { pt: d } }) }
+        } }
+        for i in 0..m.points.len() {
+            let q = m.points[i]
+            let act = is_on(q, on)
+            let size = if act { ACTIVE } else { MARK }
+            let ring = if act { c.accent } else if q.best { zlo.kit.tint(c.card, c.accent, 0.6) } else { c.border.on(c.card) }
+            let disc = v.style(ui.Style { bg: .Some(c.card), border_w: if act { 2.0 } else { 1.0 }, border: .Some(ring), corners: .Circle })
+            spot(mut v, "m$i", at[i].0 - size * 0.5, at[i].1 - size * 0.5) { mut v =>
+                v.row("d", ui.Box { style: disc, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v => zlo.brands.logo(s, mut v, "logo", q.ids, if act { 14.0 } else { 11.0 }, c.card) }
+            }
+            if q.label is .Some(b) {
+                let t = zlo.kit.Type { pt: 11.0, face: if act { zlo.kit.SANS_SEMIBOLD } else if q.best { zlo.kit.SANS_MEDIUM } else { zlo.kit.SANS }, ink: if act || q.best { c.text } else { c.muted } }
+                spot(mut v, "l$i", b.0 + at[i].0 - q.x, b.1 + at[i].1 - q.y) { mut v =>
+                    v.row("b", ui.Box { style: v.style(ui.Style { bg: .Some(c.card), radius: 3.0 }), w: .Fixed { pt: b.2 }, h: .Fixed { pt: LABEL_H }, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, l, "t", q.short, t) }
+                }
+            }
+        }
+        v.decorative()
+        // The plot itself takes presses, so a drag can start on a mark.
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("pad", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.describe(0, "Models by intelligence and price: drag to pick")
+        let thread = p.thread
+        v.on_drag { e => .Some(.Compose(.Model(.Aim { thread: thread.clone(), x: e.x - e.rect.x, y: e.y - e.rect.y, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) }
+    }
+}
+
+/// Models without a score, two to a row, picked with a press.
+priv fn unrated(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker, m: Matrix, on: Option<zlo.compose.model.Choice>) {
+    let l = s.l
+    let c = l.p
+    let cell = (WIDTH - 20.0) / 2.0
+    zlo.kit.hairline(mut v, "rule", c.border.on(c.card))
+    v.col("unrated", ui.Box { w: .Fill, h: .Fixed { pt: unrated_height(m) - 1.0 }, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "No published score", zlo.kit.Type { pt: 11.0, ink: c.faint }) }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            for r in 0..(m.unrated.len() + 1) / 2 {
+                v.row("r$r", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
+                    for i in r * 2..std.num.min<u64>(r * 2 + 2, m.unrated.len()) {
+                        let u = m.unrated[i]
+                        let picked = on is .Some(x) && x == u.of
+                        let name = zlo.providers.catalog.pretty_model(u.of.model)
+                        v.stack("c$i", ui.Box.fixed(cell, 28.0)) { mut v =>
+                            let b = zlo.kit.Row { label: "$name (${u.name})", tip: "${u.name} · no published score", active: picked, h: 28.0, radius: 6.0, on: .Some(c.card) }
+                            zlo.kit.row(mut v, l, "b", b, .Compose(.Model(.Pick { thread: p.thread.clone(), choice: u.of.clone() }))) { mut v =>
+                                zlo.brands.logo(s, mut v, "logo", u.ids, 13.0, c.card)
+                                zlo.kit.line_fill(mut v, l, "t", name, if picked { l.xs().medium().tint(c.text) } else { l.xs() })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

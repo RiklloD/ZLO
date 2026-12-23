@@ -4,15 +4,21 @@
 
 uint64_t blood_linux_window_op(uint64_t host, uint64_t op);
 uint64_t blood_linux_app_id(const uint8_t *id, uint64_t len);
+uint64_t blood_linux_client_frame(uint64_t on);
+uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t len);
 
 uint64_t zlo_window_begin(const uint8_t *id, size_t id_len, const uint8_t *icon, size_t icon_len, int32_t wake) {
   (void)icon; (void)icon_len; (void)wake; // the icon is the app menu entry's
+  (void)blood_linux_client_frame(1); // the app draws its own title bar and edges
   return blood_linux_app_id(id, id_len);
 }
 
 uint64_t zlo_window_dress(uint64_t host) { (void)host; return 0; }
 
 uint64_t zlo_window_act(uint64_t host, uint64_t op) { return blood_linux_window_op(host, op == ACT_TITLE_TWICE ? ACT_MAXIMISE : op); }
+
+// `patches/0003-ui-linux-activate.patch`.
+uint64_t zlo_window_raise(uint64_t host, const uint8_t *token, size_t token_len) { return blood_linux_activate(host, token, token_len); }
 
 uint64_t zlo_window_facts(uint64_t host) {
   enum { IS_MAXIMISED = 4 };

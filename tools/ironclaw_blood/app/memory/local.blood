@@ -1,0 +1,156 @@
+/// Draws the Memory page's documents on the computer in use: the wiki, the search, the list and
+/// the one that is open.
+namespace zlo.memory.local
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let m = s.memory
+    if m.loaded && !m.available {
+        zlo.pages.empty(mut v, l, "The bound memory provider has no documents to show (memory is off or served by a third-party provider).")
+        return
+    }
+    if m.wiki is .Some(wiki) { if wiki.available { card(s, mut v, wiki) } }
+    v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "Search local memory" }, m.search, .Some(.Memory(.Find)), { move text => .Memory(.Search { text }) })
+        zlo.pages.icon_button(mut v, l, "go", zlo.kit.glyphs.SEARCH, "Search local memory", .Memory(.Find))
+    }
+    if m.hits is .Some(hits) { found(s, mut v, hits) }
+    v.row("new", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "New document, e.g. notes/work.md", name: "New document path" }, m.new_path, .Some(.Memory(.Create)), { move text => .Memory(.NewPath { text }) })
+        zlo.pages.button(mut v, l, "go", zlo.pages.Press { label: "New", look: .Outline, icon: zlo.kit.glyphs.PLUS.clone(), on: .Some(l.p.bg) }, .Memory(.Create))
+    }
+    if m.loaded && m.documents.is_empty() { zlo.pages.empty(mut v, l, "No memory documents yet.") }
+    if !m.documents.is_empty() { list(s, mut v) }
+    if m.open is .Some(o) { document(s, mut v, o, w) }
+}
+
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, wiki: zlo.client.key.MemoryWikiStatus) {
+    let l = s.l
+    v.row("wiki", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(zlo.pages.block_fill(l.p)), radius: 12.0, corners: .Squircle }) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", if wiki.initialized { "Knowledge wiki" } else { "Knowledge wiki (not built yet)" }, l.sm().medium())
+            let pages = "${wiki.pages} page${if wiki.pages == 1 { "" } else { "s" }}"
+            let words = if wiki.initialized { "$pages under wiki/. Agents keep it current (Karpathy's LLM wiki): they file sources, update entity and concept pages, and log every change." }
+                else { "Build a wiki in local memory that your agents maintain: sources, people, projects and ideas as linked pages, with an index and a log." }
+            zlo.pages.muted(mut v, l, "d", words)
+        }
+        if !wiki.initialized { zlo.pages.button(mut v, l, "build", zlo.pages.Press { label: "Build the wiki", look: .Primary, loading: s.memory.busy }, .Memory(.BuildWiki)) }
+    }
+}
+
+priv fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, hits: [zlo.client.memory.MemorySearchHit]) {
+    let l = s.l
+    if hits.is_empty() { zlo.pages.empty(mut v, l, "Nothing matches."); return }
+    v.col("hits", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 16.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        for i in 0..hits.len() {
+            let hit = hits[i]
+            let name = zlo.memory.name_of(s, hit.path)
+            pressable(mut v, "hit-${hit.path}-$i", name, 0.0, .Memory(.Open { path: hit.path.clone() })) { mut v =>
+                v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", name, l.sm().medium())
+                    zlo.pages.muted(mut v, l, "d", head_of(hit.snippet, 240))
+                }
+            }
+            zlo.kit.hairline(mut v, "rule-$i", l.p.rule(l.p.bg))
+        }
+    }
+}
+
+/// The first `n` characters.
+fn head_of(text: str, n: u64) -> str { if zlo.client.words.char_start(text, n) is .Some(at) { text[0..at].clone() } else { text.clone() } }
+
+/// A row pressed as a whole; `radius` 0 leaves out what the pointer lays over it.
+@inline
+priv fn pressable(mut v: ui.View<zlo.Msg>, key: str, name: str, radius: f32, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> (), hover: Option<ui.Color> = .None) {
+    let id = v.scope_id().child(key).child("hit")
+    let clear = ui.Color.clear()
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(clear), hover_bg: .Some(hover ?? clear), pressed_bg: .Some(hover ?? clear), radius, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        }), move msg)
+        v.col("face", ui.Box { w: .Fill, h: .Hug }) { mut v => face(mut v) }
+        v.decorative()
+    }
+}
+
+/// The documents. The open one lies on a pill that glides from row to row.
+priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let m = s.memory
+    let kinds = zlo.memory.kinds(m.documents)
+    let row_h = l.rem(14.0) * 1.25 + 12.0
+    let at: Option<u64> = .None
+    if m.open is .Some(o) { for i in 0..m.documents.len() { if m.documents[i].path == o.document.path { at = .Some(i) } } }
+    let top = v.spring("doc-pill", (at ?? 0).to_f32() * row_h, ui.motion.SNAP)
+    v.stack("docs", ui.Box { w: .Fill, h: .Fixed { pt: row_h * m.documents.len().to_f32() } }) { mut v =>
+        if at is .Some(_) {
+            v.col("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                zlo.kit.gap_h(mut v, "lead", top)
+                v.rect("pill", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: v.style(ui.Style { bg: .Some(l.p.active.on(l.p.bg)), radius: 6.0, corners: .Squircle }) })
+            }
+            v.decorative()
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..m.documents.len() {
+                let path = m.documents[i].path.clone()
+                let name = zlo.memory.name_of(s, path)
+                let mine = at is .Some(on) && on == i
+                pressable(mut v, "doc-$path", name, 6.0, .Memory(.Open { path }), { mut v =>
+                    v.row("words", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", name, l.sm())
+                        zlo.kit.line(mut v, l, "k", kinds[i], l.xs())
+                    }
+                }, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) })
+            }
+        }
+    }
+}
+
+/// The open document: what is known of it, what can be done with it, and its text to read or edit.
+priv fn document(s: zlo.State, mut v: ui.View<zlo.Msg>, o: zlo.memory.draft.Open, w: f32) {
+    let l = s.l
+    let m = s.memory
+    let doc = o.document
+    let archived = doc.kind.known() is .Some(.Archived)
+    let editing = o.editor is .Some(_)
+    let fill = zlo.pages.block_fill(l.p)
+    let plate = v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle, fade_enter: !l.reduced })
+    zlo.kit.gap_h(mut v, "above", 4.0)
+    v.col("open", ui.Box { style: plate, w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.para(mut v, l, "t", zlo.memory.name_of(s, doc.path), l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", known(doc))
+            }
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if editing {
+                    zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost }, .Memory(.CancelEdit))
+                    zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: if o.conflict { "Save anyway" } else { "Save" }, look: .Primary, loading: m.busy }, .Memory(.Save))
+                } else if !archived {
+                    zlo.pages.button(mut v, l, "edit", zlo.pages.Press { label: "Edit", look: .Outline }, .Memory(.Edit))
+                    if m.confirm_archive { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Remove (keeps a copy in archive/)", look: .Danger, loading: m.busy }, .Memory(.Archive)) }
+                    else { zlo.pages.icon_button(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove", .Memory(.AskArchive), false, false, .Some(fill)) }
+                }
+            }
+        }
+        if m.confirm_archive && !editing && !archived { zlo.computers.syncing.removed_line(s, mut v) }
+        if o.conflict {
+            zlo.kit.para(mut v, l, "conflict", "This document changed since you opened it (the agent may have written to it). Your text is kept; Save anyway replaces the newer version, which stays in the history.", l.sm().tint(l.p.danger))
+        }
+        if o.editor is .Some(e) {
+            zlo.pages.note.draw(mut v, l, "editor", e, zlo.pages.note.Note { label: "Edit ${doc.path}", w: w - 32.0 }, { move say => .Memory(.Write(move say)) })
+        } else {
+            zlo.kit.document(mut v, l, "read", o.read, zlo.kit.DocLook { on: fill, ..l.reading(w - 32.0) }, { move say => .Memory(.Doc(move say)) })
+        }
+    }
+}
+
+/// The line under an open document's name.
+fn known(doc: zlo.client.memory.MemoryDocument) -> str {
+    if doc.content_hash.is_empty() { return "New document" }
+    let n = doc.provenance.version_count
+    let out = "${zlo.memory.kind_label(doc.kind)} · ${doc.word_count} words · $n earlier version${if n == 1 { "" } else { "s" }}"
+    if doc.provenance.last_changed_by is .Some(by) { out.push(" · last saved by $by") }
+    out.push(" · which thread wrote it is not recorded")
+    out
+}

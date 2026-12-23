@@ -1,0 +1,96 @@
+/// What the desk asks for and when, on a whole state whose jobs are looked at instead of run.
+namespace zlo.mission.desk.tests
+
+fn state() -> zlo.State {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+    s.conn = .Ready
+    s.page = .Mission
+    s.wall_ms = zlo.scenes.data.NOW
+    s.now_ns = 10_000_000_000
+    s.frame.sidebar_open = true
+    s
+}
+
+fn asked(mut s: zlo.State, what: |zlo.mission.desk.Job| -> bool) -> u64 {
+    let n: u64 = 0
+    for t in s.jobs { if t.job is .Mission(.Desk(j)) && what(j) { n += 1 } }
+    s.jobs.clear()
+    n
+}
+
+fn agent() -> zlo.mission.desk.crew.Agent {
+    zlo.mission.desk.crew.Agent { id: "t1", title: "Check coverage", profile_id: "research", parent: .None, depth: 0, engine: [], doing: .None, since: .None, sign: .Working }
+}
+
+test "one press asks nothing, a second stops it, and a refusal is said" {
+    let s = state()
+    zlo.mission.desk.agents.on(mut s, .Stop { computer: s.link.computer.clone(), agent: agent() })
+    assert asked(mut s, { j => j is .Agents(_) }) == 0 && s.mission.desk.stops.armed == .Some("t1")
+    zlo.mission.desk.agents.on(mut s, .Stop { computer: s.link.computer.clone(), agent: agent() })
+    assert asked(mut s, { j => j is .Agents(_) }) == 1
+    assert s.mission.desk.stops.armed is .None && s.mission.desk.stops.told.contains("t1")
+    zlo.mission.desk.agents.on(mut s, .Ended { id: "t1", title: "Check coverage", why: .Some(zlo.client.Failure { kind: .Api, message: "no", status: 500u16 }) })
+    assert s.mission.toast is .Some(t) && t.text.contains("Check coverage") && t.text.contains("goes on")
+    assert s.mission.desk.stops.told.is_empty()
+    // The second press never came.
+    zlo.mission.desk.agents.on(mut s, .Stop { computer: s.link.computer.clone(), agent: agent() })
+    zlo.mission.desk.agents.on(mut s, .Disarm { id: "t1" })
+    assert s.mission.desk.stops.armed is .None
+}
+
+test "routines are read once for the quiet garden, and anew in view" {
+    let s = state()
+    for _ in 0..3 { let _ = zlo.mission.desk.poll(mut s) }
+    assert asked(mut s, { j => j is .Routines(_) }) == 1
+    zlo.mission.desk.on(mut s, .Show { place: .Routines })
+    for _ in 0..3 { let _ = zlo.mission.desk.poll(mut s) }
+    assert asked(mut s, { j => j is .Routines(_) }) == 1
+    // Another page, and back.
+    s.page = .Settings
+    let _ = zlo.mission.desk.poll(mut s)
+    s.page = .Mission
+    let _ = zlo.mission.desk.poll(mut s)
+    assert asked(mut s, { j => j is .Routines(_) }) == 1
+}
+
+test "settled work is read with Activity, and after the next is put away" {
+    let s = state()
+    for _ in 0..3 { let _ = zlo.mission.desk.poll(mut s) }
+    assert asked(mut s, { j => j is .Lately(_) }) == 1
+    zlo.mission.desk.went_on(mut s)
+    assert asked(mut s, { j => j is .Lately(_) }) == 0
+    s.mission.store.map.profiles.push(zlo.client.mission.MapProfile { profile_id: "a", display_name: "A", settled_count: 1 })
+    zlo.mission.desk.went_on(mut s)
+    assert asked(mut s, { j => j is .Lately(_) }) == 1
+}
+
+test "what the foot opened goes with a key, and a place from a key brings the bar back" {
+    let s = state()
+    zlo.mission.desk.on(mut s, .Over { over: .Bell })
+    assert s.mission.desk.over == .Some(.Bell)
+    assert zlo.mission.desk.back(mut s) && s.mission.desk.over is .None && !zlo.mission.desk.back(mut s)
+    s.frame.sidebar_open = false
+    zlo.mission.desk.on(mut s, .Show { place: .Browser })
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) == .Browser
+}
+
+test "the old key of the right panel brings out what is going on and folds it away again" {
+    let s = state()
+    zlo.mission.desk.on(mut s, .Pick { place: .Computers })
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert !s.frame.sidebar_open
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+}
+
+test "an address opens in the person's own browser and is kept" {
+    let s = state()
+    zlo.mission.desk.on(mut s, .Show { place: .Browser })
+    for c in ["example", ".com", "/a"] { zlo.mission.desk.browser.on(mut s, .Say(.Edit(.Insert { text: c.clone() }))) }
+    s.acts.clear()
+    zlo.mission.desk.browser.on(mut s, .Say(.Enter { shift: false, cmd: false }))
+    assert s.acts.any({ a => a is .OpenUrl { url } && url == "https://example.com/a" })
+    assert s.mission.desk.browser.recent == ["https://example.com/a"] && s.mission.desk.browser.address.text.is_empty()
+}

@@ -1,0 +1,173 @@
+/// The cards: one per window the agent used, each reading its own pictures (live, now and then, or
+/// not at all), and the presses that fan the stack anew or enlarge one.
+namespace zlo.share.cards
+
+/// How often the cards behind the front one are read.
+const STILL_EVERY_MS: u64 = 3_000
+const BACKOFF_MS: u64 = 1_000
+const BACKOFF_MOST_MS: u64 = 10_000
+
+@derive(Copy, Eq, Show) pub enum Mode { Live, Still, Off }
+
+pub struct Card {
+    pub window: u32
+    /// The picture on it, by its key among the app's pictures; the newest may still be on its way.
+    pub shown: str = ""
+    pub next: str = ""
+    /// The window's own size, in pixels.
+    pub wide: u32 = 0u32
+    pub high: u32 = 0u32
+    seq: Option<u64> = .None
+    pub mode: Mode = .Off
+    width: u32 = 0u32
+    fps: f64 = 0.0
+    fetching: bool = false
+    backoff_ms: u64 = 1_000
+    /// Why there is no picture.
+    pub refusal: str = ""
+    pub glide: Option<zlo.share.pointer.Glide> = .None
+    pub pointer_seq: u64 = 0
+    pub ripples: Vec<zlo.share.pointer.Ripple> = []
+    pub trail: Option<zlo.share.pointer.Trail> = .None
+}
+
+/// What the gateway answered for a picture, read into pixels by the worker.
+pub enum Seen {
+    Picture { seq: u64, w: u32, h: u32, picture: Option<zlo.images.Picture> }
+    Unchanged
+    Refused { code: str, detail: Option<str> }
+}
+
+pub fn seen(move a: zlo.client.computer_use.FrameAnswer) -> Seen {
+    match move a {
+        .Frame(f) => .Picture { seq: f.seq, w: f.width, h: f.height, picture: zlo.images.read(f.jpeg, 1_600) }
+        .Unchanged => .Unchanged
+        .Refused { code, detail } => .Refused { code, detail }
+    }
+}
+
+/// How the card at `ix` is read: only the front one moves, and nothing while the person has the
+/// computer.
+fn reading(paused: bool, big: bool, ix: u64) -> (Mode, u32, f64) {
+    if paused { (.Off, 0u32, 0.0) } else if big { (.Live, 1_280u32, 10.0) } else if ix == 0 { (.Live, 720u32, 8.0) } else { (.Still, 400u32, 0.3) }
+}
+
+/// The cards follow the windows, and each reads what it should.
+pub fn sync(mut s: zlo.State, i: u64) {
+    let apps: Vec<zlo.client.computer_use.ComputerApp> = if s.share.all[i].hidden { [] } else { s.share.all[i].apps() }
+    let turn = s.share.all[i].turn
+    let k: u64 = 0
+    while k < s.share.all[i].cards.len() {
+        let window = s.share.all[i].cards[k].window
+        if apps.any({ a => a.window_id == window }) { k += 1; continue }
+        let gone = s.share.all[i].cards.remove(k) catch { std.NotFound { .. } => return }
+        drop(mut s, turn, gone)
+    }
+    if s.share.all[i].big is .Some(w) && !apps.any({ a => a.window_id == w }) { s.share.all[i].big = .None }
+    let paused = s.share.all[i].paused()
+    for ix in 0..apps.len() {
+        let window = apps[ix].window_id
+        let (mode, width, fps) = reading(paused, s.share.all[i].big == .Some(window), ix)
+        let k = s.share.all[i].cards.find_index({ c => c.window == window }) ?? std.u64.MAX
+        if k == std.u64.MAX { k = s.share.all[i].cards.len(); s.share.all[i].cards.push(Card { window }) }
+        s.share.all[i].cards[k].mode = mode
+        s.share.all[i].cards[k].width = width
+        s.share.all[i].cards[k].fps = fps
+        if s.share.all[i].session.clone() is .Some(session) {
+            let gateway_ms = s.share.all[i].now(s.wall_ms)
+            zlo.share.pointer.follow(mut s.share.all[i].cards[k], session, gateway_ms, s.now_ns)
+        }
+        if mode != .Off && !s.share.all[i].cards[k].fetching { fetch(mut s, i, window) }
+    }
+    zlo.share.pointer.arm(mut s)
+}
+
+/// Goes on with the cards that stopped reading while nobody looked.
+pub fn resume(mut s: zlo.State, i: u64) {
+    if s.share.all[i].paused() { return }
+    for k in 0..s.share.all[i].cards.len() {
+        if s.share.all[i].cards[k].mode != .Off && !s.share.all[i].cards[k].fetching { fetch(mut s, i, s.share.all[i].cards[k].window) }
+    }
+}
+
+/// One loop a card: it follows how the card is read now, and ends when it is not read any more or
+/// nobody looks (`resume`).
+pub fn fetch(mut s: zlo.State, i: u64, window: u32) {
+    let .Some(k) = s.share.all[i].cards.find_index({ c => c.window == window }) else { return }
+    s.share.all[i].cards[k].fetching = s.share.all[i].cards[k].mode != .Off && s.window.active && !s.fixture
+    if !s.share.all[i].cards[k].fetching { return }
+    let still = s.share.all[i].cards[k].mode is .Still
+    let (width, fps) = (s.share.all[i].cards[k].width, s.share.all[i].cards[k].fps)
+    let after: Option<u64> = if still { .None } else { s.share.all[i].cards[k].seq }
+    let (on, turn, thread) = (s.share.all[i].on.clone(), s.share.all[i].turn, s.share.all[i].thread.clone())
+    s.run("", .Share(.See { on, turn, thread, window, width, fps, after, still }))
+}
+
+pub fn land(mut s: zlo.State, i: u64, window: u32, still: bool, move got: Result<Seen, zlo.client.Failure>) {
+    let .Some(k) = s.share.all[i].cards.find_index({ c => c.window == window }) else { return }
+    let turn = s.share.all[i].turn
+    let pause: u64 = match move got {
+        .Ok(.Picture { seq, w, h, picture }) => {
+            s.share.all[i].cards[k].backoff_ms = BACKOFF_MS
+            if move picture is .Some(p) {
+                s.share.all[i].cards[k].wide = w
+                s.share.all[i].cards[k].high = h
+                s.share.all[i].cards[k].seq = .Some(seq)
+                s.share.all[i].cards[k].refusal = ""
+                put(mut s, i, k, "share-$turn-$window-$seq", move p)
+            }
+            if still { STILL_EVERY_MS } else { 0 }
+        }
+        .Ok(.Unchanged) => if still { STILL_EVERY_MS } else { 0 }
+        .Ok(.Refused { code, detail }) => {
+            s.share.all[i].cards[k].refusal = refused(code, detail)
+            longer(mut s, i, k)
+        }
+        .Err(_) => longer(mut s, i, k)
+    }
+    if pause == 0 { fetch(mut s, i, window) } else { s.later("share-$turn-$window", pause, .Share(.Next { turn, window })) }
+}
+
+/// Why there is no picture, in words.
+pub fn refused(code: str, detail: Option<str>) -> str {
+    if code == "human_has_control" { return "Paused while you have control" }
+    if detail is .Some(d) { return "No picture: $d" }
+    if code == "ended" { "The session ended" } else { "No picture yet" }
+}
+
+/// Waits a second after a refusal, then twice as long each time, up to ten.
+fn longer(mut s: zlo.State, i: u64, k: u64) -> u64 {
+    let wait = s.share.all[i].cards[k].backoff_ms
+    s.share.all[i].cards[k].backoff_ms = std.num.min<u64>(wait * 2, BACKOFF_MOST_MS)
+    wait
+}
+
+/// A new picture: the one before it stays until this one is on the graphics card.
+pub fn put(mut s: zlo.State, i: u64, k: u64, key: str, move picture: zlo.images.Picture) {
+    let (shown, next) = (s.share.all[i].cards[k].shown.clone(), s.share.all[i].cards[k].next.clone())
+    if zlo.images.get(s, next) is .Some(_) {
+        if !shown.is_empty() { zlo.images.forget(mut s, shown) }
+        s.share.all[i].cards[k].shown = next
+    } else if !next.is_empty() { zlo.images.forget(mut s, next) }
+    s.share.all[i].cards[k].next = key.clone()
+    zlo.images.keep(mut s, key, move picture)
+}
+
+/// The picture a card shows now.
+pub fn Card.picture(c: Card, s: zlo.State) -> Option<ui.ImageId> {
+    if zlo.images.get(s, c.next) is .Some((id, _, _)) { return .Some(id) }
+    if zlo.images.get(s, c.shown) is .Some((id, _, _)) { .Some(id) } else { .None }
+}
+
+/// A card's window is gone, or its share.
+pub fn drop(mut s: zlo.State, turn: u64, c: Card) {
+    s.forget("share-$turn-${c.window}")
+    for key in [c.shown.clone(), c.next.clone()] { if !key.is_empty() { zlo.images.forget(mut s, key) } }
+}
+
+pub fn click(mut s: zlo.State, i: u64, window: u32, front: bool) {
+    if front { s.share.all[i].big = .Some(window); s.share.all[i].last_big = window }
+    // It stays forward until the agent goes to another window than it is at now.
+    else if s.share.all[i].session is .Some(v) && !v.apps.is_empty() { s.share.all[i].pinned = .Some((window, v.apps[0].window_id)) }
+    sync(mut s, i)
+}

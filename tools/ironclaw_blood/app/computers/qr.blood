@@ -1,0 +1,320 @@
+/// QR codes (ISO/IEC 18004) of a pairing link, byte mode at error correction level M, drawn as
+/// charcoal modules on pure white with the standard's four-module quiet zone, so a phone's
+/// camera reads them in the light and in the dark theme (`pages/computers/qr.rs`).
+namespace zlo.computers.qr
+
+/// Modules of white around the code: the standard asks for four or more.
+pub const QUIET: u64 = 4
+/// Pixels per module, whole so every edge stays sharp.
+pub const MODULE_PX: u64 = 8
+
+/// Error correction codewords per block, and blocks, at level M for versions 1 to 40.
+priv const ECC: [u64; 40] = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
+priv const BLOCKS: [u64; 40] = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49]
+
+/// A square of modules, dark or light, without its quiet zone.
+pub struct Code {
+    pub size: u64
+    pub mask: u64
+    dark: Vec<bool>
+    /// Modules that carry the pattern, not the data.
+    fixed: Vec<bool>
+}
+
+pub fn Code.at(c: Code, x: u64, y: u64) -> bool { c.dark[y * c.size + x] }
+
+fn Code.put(mut c: Code, x: u64, y: u64, dark: bool) {
+    c.dark[y * c.size + x] = dark
+    c.fixed[y * c.size + x] = true
+}
+
+/// The code of `text`; none for no text, or for one too long for any version. `mask` is chosen
+/// by the standard's rules unless one is asked for.
+pub fn encode(text: str, mask: Option<u64> = .None) -> Option<Code> {
+    let bytes = std.bytes.of_str(text)
+    if text.trim().is_empty() { return .None }
+    let v = version_for(bytes.len())?
+    let words = interleave(v, data_words(v, bytes))
+    let size = v * 4 + 17
+    let c = Code { size, mask: 0, dark: Vec.filled(size * size, false), fixed: Vec.filled(size * size, false) }
+    patterns(mut c, v)
+    fill(mut c, words)
+    let best = mask ?? cheapest(c)
+    turn(mut c, best)
+    format(mut c, best)
+    c.mask = best
+    .Some(c)
+}
+
+/// The modules of version `v` that hold data and error correction, in codewords.
+fn raw_words(v: u64) -> u64 {
+    let bits = (16 * v + 128) * v + 64
+    if v >= 2 {
+        let n = v / 7 + 2
+        bits -= (25 * n - 10) * n - 55
+        if v >= 7 { bits -= 36 }
+    }
+    bits / 8
+}
+
+fn data_capacity(v: u64) -> u64 { raw_words(v) - ECC[v - 1] * BLOCKS[v - 1] }
+
+/// The smallest version that holds `n` bytes.
+fn version_for(n: u64) -> Option<u64> {
+    for v in 1..41 { if 4 + count_bits(v) + n * 8 <= data_capacity(v) * 8 { return .Some(v) } }
+    .None
+}
+
+fn count_bits(v: u64) -> u64 { if v < 10 { 8 } else { 16 } }
+
+/// Mode, length and the bytes, closed and padded to the version's capacity.
+fn data_words(v: u64, bytes: [u8]) -> Vec<u8> {
+    let bits: Vec<bool> = []
+    push_bits(mut bits, 4, 4)
+    push_bits(mut bits, bytes.len(), count_bits(v))
+    for b in bytes { push_bits(mut bits, b.to_u64(), 8) }
+    let room = data_capacity(v) * 8
+    push_bits(mut bits, 0, std.num.min<u64>(4, room - bits.len()))
+    while bits.len() % 8 != 0 { bits.push(false) }
+    let out: Vec<u8> = []
+    for i in 0..bits.len() / 8 {
+        let w: u64 = 0
+        for k in 0..8 { w = w * 2 + (if bits[i * 8 + k] { 1 } else { 0 }) }
+        out.push(w.to_u8())
+    }
+    let pad = true
+    while out.len() < room / 8 { out.push(if pad { 0xECu8 } else { 0x11u8 }); pad = !pad }
+    out
+}
+
+fn push_bits(mut bits: Vec<bool>, value: u64, n: u64) { for i in 0..n { bits.push((value >> (n - 1 - i)) & 1 == 1) } }
+
+/// Multiplies in the field QR's error correction works in.
+fn times(a: u64, b: u64) -> u64 {
+    let z: u64 = 0
+    for i in 0..8 {
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z = z ^ (((b >> (7 - i)) & 1) * a)
+    }
+    z
+}
+
+fn divisor(degree: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(degree, 0)
+    out[degree - 1] = 1
+    let root: u64 = 1
+    for _ in 0..degree {
+        for j in 0..degree {
+            out[j] = times(out[j], root)
+            if j + 1 < degree { out[j] = out[j] ^ out[j + 1] }
+        }
+        root = times(root, 2)
+    }
+    out
+}
+
+fn remainder(data: [u8], div: [u64]) -> Vec<u8> {
+    let n = div.len()
+    let out: Vec<u64> = Vec.filled(n, 0)
+    for b in data {
+        let factor = b.to_u64() ^ out[0]
+        for i in 0..n { out[i] = (if i + 1 < n { out[i + 1] } else { 0 }) ^ times(div[i], factor) }
+    }
+    [x.to_u8() for x in out]
+}
+
+/// Splits the data into blocks, adds each one's error correction, and deals them out in turn.
+fn interleave(v: u64, data: Vec<u8>) -> Vec<u8> {
+    let blocks = BLOCKS[v - 1]
+    let ecc = ECC[v - 1]
+    let raw = raw_words(v)
+    let short = blocks - raw % blocks
+    let short_len = raw / blocks - ecc
+    let div = divisor(ecc)
+    let parts: Vec<Vec<u8>> = []
+    let checks: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..blocks {
+        let len = short_len + (if i < short { 0 } else { 1 })
+        let part = data[from..from + len].to_vec()
+        from += len
+        checks.push(remainder(part, div))
+        parts.push(part)
+    }
+    let out: Vec<u8> = []
+    for i in 0..short_len + 1 { for p in parts { if i < p.len() { out.push(p[i]) } } }
+    for i in 0..ecc { for c in checks { out.push(c[i]) } }
+    out
+}
+
+/// Where the centres of the alignment patterns are, along one side.
+fn align_at(v: u64) -> Vec<u64> {
+    if v == 1 { return [] }
+    let n = v / 7 + 2
+    let step = if v == 32 { 26 } else { (v * 4 + n * 2 + 1) / (n * 2 - 2) * 2 }
+    let out: Vec<u64> = [6]
+    for i in 0..n - 1 { out.push(v * 4 + 10 - (n - 2 - i) * step) }
+    out
+}
+
+fn patterns(mut c: Code, v: u64) {
+    let size = c.size
+    for i in 0..size { c.put(6, i, i % 2 == 0); c.put(i, 6, i % 2 == 0) }
+    let finders: [(u64, u64); 3] = [(3, 3), (size - 4, 3), (3, size - 4)]
+    for (cx, cy) in finders {
+        for y in 0..9 {
+            for x in 0..9 {
+                // The ninth ring is the white gap beside the finder.
+                if cx + x < 4 || cy + y < 4 || cx + x - 4 >= size || cy + y - 4 >= size { continue }
+                let far = std.num.max<u64>(gap(x, 4), gap(y, 4))
+                c.put(cx + x - 4, cy + y - 4, far != 2 && far != 4)
+            }
+        }
+    }
+    let at = align_at(v)
+    let last = at.len()
+    for i in 0..last {
+        for j in 0..last {
+            if i == 0 && j == 0 || i == 0 && j == last - 1 || i == last - 1 && j == 0 { continue }
+            for y in 0..5 { for x in 0..5 { c.put(at[i] + x - 2, at[j] + y - 2, std.num.max<u64>(gap(x, 2), gap(y, 2)) != 1) } }
+        }
+    }
+    // Holds the format's place until the mask is known.
+    format(mut c, 0)
+    if v >= 7 {
+        let rem = v
+        for _ in 0..12 { rem = (rem << 1) ^ ((rem >> 11) * 0x1F25) }
+        let bits = (v << 12) | rem
+        for i in 0..18 {
+            let on = (bits >> i) & 1 == 1
+            c.put(size - 11 + i % 3, i / 3, on)
+            c.put(i / 3, size - 11 + i % 3, on)
+        }
+    }
+}
+
+fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Level M and the mask, twice, beside the finders.
+fn format(mut c: Code, mask: u64) {
+    let rem = mask
+    for _ in 0..10 { rem = (rem << 1) ^ ((rem >> 9) * 0x537) }
+    let bits = ((mask << 10) | rem) ^ 0x5412
+    let size = c.size
+    for i in 0..15 {
+        let on = (bits >> i) & 1 == 1
+        let (x, y): (u64, u64) = if i < 6 { (8, i) } else if i == 6 { (8, 7) } else if i == 7 { (8, 8) } else if i == 8 { (7, 8) } else { (14 - i, 8) }
+        c.put(x, y, on)
+        if i < 8 { c.put(size - 1 - i, 8, on) } else { c.put(8, size - 15 + i, on) }
+    }
+    c.put(8, size - 8, true)
+}
+
+/// Lays the codewords in the zigzag of two-module columns, from the lower right.
+fn fill(mut c: Code, words: [u8]) {
+    let size = c.size
+    let i: u64 = 0
+    let right = size - 1
+    loop {
+        let up = ((right + 1) / 2) % 2 == 0
+        for step in 0..size {
+            for j in 0..2 {
+                let at = (if up { size - 1 - step } else { step }) * size + right - j
+                if !c.fixed[at] && i < words.len() * 8 {
+                    c.dark[at] = (words[i / 8].to_u64() >> (7 - i % 8)) & 1 == 1
+                    i += 1
+                }
+            }
+        }
+        if right <= 1 { return }
+        // Column 6 is the timing pattern: the pairs step over it.
+        right = if right == 8 { 5 } else { right - 2 }
+    }
+}
+
+fn masks(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0 => (x + y) % 2 == 0
+        1 => y % 2 == 0
+        2 => x % 3 == 0
+        3 => (x + y) % 3 == 0
+        4 => (x / 3 + y / 2) % 2 == 0
+        5 => x * y % 2 + x * y % 3 == 0
+        6 => (x * y % 2 + x * y % 3) % 2 == 0
+        _ => ((x + y) % 2 + x * y % 3) % 2 == 0
+    }
+}
+
+/// Turns the data modules `mask` names over; a second time turns them back.
+fn turn(mut c: Code, mask: u64) {
+    for y in 0..c.size { for x in 0..c.size { if !c.fixed[y * c.size + x] && masks(mask, x, y) { c.dark[y * c.size + x] = !c.dark[y * c.size + x] } } }
+}
+
+fn cheapest(c: Code) -> u64 {
+    let best: u64 = 0
+    let least: Option<u64> = .None
+    for mask in 0..8 {
+        let trial = Code { size: c.size, mask, dark: c.dark.clone(), fixed: c.fixed.clone() }
+        turn(mut trial, mask)
+        format(mut trial, mask)
+        let cost = penalty(trial)
+        if !(least is .Some(l) && l <= cost) { least = .Some(cost); best = mask }
+    }
+    best
+}
+
+/// How hard a code is to read, by the standard's four rules.
+fn penalty(c: Code) -> u64 {
+    let size = c.size
+    let cost: u64 = 0
+    let dark: u64 = 0
+    for turned in [false, true] {
+        for a in 0..size {
+            let line = [if turned { c.at(a, b) } else { c.at(b, a) } for b in 0..size]
+            let run: u64 = 1
+            for b in 1..size {
+                if line[b] == line[b - 1] { run += 1 } else { cost += long(run); run = 1 }
+            }
+            cost += long(run)
+            // Something that looks like a finder, with four light modules on one side.
+            for b in 0..size - 6 {
+                if !(line[b] && !line[b + 1] && line[b + 2] && line[b + 3] && line[b + 4] && !line[b + 5] && line[b + 6]) { continue }
+                let before = b >= 4 && !line[b - 1] && !line[b - 2] && !line[b - 3] && !line[b - 4]
+                let after = b + 10 < size && !line[b + 7] && !line[b + 8] && !line[b + 9] && !line[b + 10]
+                if before || after { cost += 40 }
+            }
+        }
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let on = c.at(x, y)
+            if on { dark += 1 }
+            if x + 1 < size && y + 1 < size && on == c.at(x + 1, y) && on == c.at(x, y + 1) && on == c.at(x + 1, y + 1) { cost += 3 }
+        }
+    }
+    let share = dark * 100 / (size * size)
+    cost + gap(share, 50) / 5 * 10
+}
+
+fn long(run: u64) -> u64 { if run >= 5 { run - 2 } else { 0 } }
+
+/// The code as RGBA pixels with its quiet zone; none when `text` has none.
+pub fn picture(text: str) -> Option<zlo.images.Picture> {
+    let c = encode(text)?
+    let side = (c.size + QUIET * 2) * MODULE_PX
+    let rgba: Vec<u8> = Vec.filled(side * side * 4, 0xFFu8)
+    for y in 0..c.size {
+        for x in 0..c.size {
+            if !c.at(x, y) { continue }
+            for dy in 0..MODULE_PX {
+                for dx in 0..MODULE_PX {
+                    let at = (((y + QUIET) * MODULE_PX + dy) * side + (x + QUIET) * MODULE_PX + dx) * 4
+                    rgba[at] = 0x11u8
+                    rgba[at + 1] = 0x11u8
+                    rgba[at + 2] = 0x11u8
+                }
+            }
+        }
+    }
+    .Some(zlo.images.Picture { w: side, h: side, rgba })
+}

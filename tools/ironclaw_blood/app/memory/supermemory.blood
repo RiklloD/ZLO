@@ -1,0 +1,328 @@
+/// The Memory page's Supermemory tab: the chosen profile's container on the person's own account.
+/// What was captured there, a search by meaning, and taking out a wrong document or memory.
+namespace zlo.memory.supermemory
+
+/// A profile to choose: its id and name.
+pub struct Choice { pub id: str, pub name: str }
+
+/// What this tab remembers. Lives in `State.memory.remote`.
+pub struct Remote {
+    pub profiles: Vec<Choice> = []
+    /// Nothing is the deployment's default.
+    pub profile: Option<str> = .None
+    pub status: Option<zlo.client.memory.SupermemoryStatus> = .None
+    pub container: Option<str> = .None
+    pub page: Option<zlo.client.memory.SupermemoryDocumentPage> = .None
+    pub search: str = ""
+    pub hits: Option<Vec<zlo.client.memory.SupermemoryMemoryHit>> = .None
+    /// What the next press takes out: `memory:<id>` or `document:<id>`.
+    pub confirm: str = ""
+    /// Where a key was found (Hermes) when none is stored here.
+    pub import_from: Option<str> = .None
+}
+
+/// Everything the tab opens with.
+pub struct Opening {
+    pub profiles: Vec<Choice>
+    pub status: zlo.client.memory.SupermemoryStatus
+    pub page: Option<zlo.client.memory.SupermemoryDocumentPage>
+    pub import_from: Option<str>
+}
+
+/// The profile and container an answer belongs to.
+@derive(std.Eq)
+pub struct Asked { pub profile: Option<str>, pub container: Option<str> }
+
+pub enum Msg {
+    Loaded { profile: Option<str>, got: Result<Opening, zlo.client.Failure> }
+    Paged { asked: Asked, got: Result<zlo.client.memory.SupermemoryDocumentPage, zlo.client.Failure> }
+    ToPage { page: u32 }
+    Search { text: str }
+    Find
+    Found(Result<zlo.client.memory.SupermemorySearchResponse, zlo.client.Failure>)
+    Pick { profile: Option<str> }
+    PickContainer { tag: str }
+    Ask { what: str }
+    Delete { id: str }
+    Deleted(Result<zlo.client.memory.SupermemoryDeleteDocumentResponse, zlo.client.Failure>)
+    Forget { container: str, id: str }
+    Forgot(Result<zlo.client.memory.SupermemoryForgetResponse, zlo.client.Failure>)
+    ImportKey
+    Imported(Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure>)
+}
+
+pub enum Job {
+    Load(Asked)
+    Page { asked: Asked, page: u32 }
+    Find { asked: Asked, query: str }
+    Delete { profile: Option<str>, id: str }
+    Forget { profile: Option<str>, container: str, id: str }
+    ImportKey
+}
+
+/// The Supermemory key's id on the Keys page.
+priv const KEY_ID: str = "supermemory_api_key"
+
+priv fn asked(s: zlo.State) -> Asked { Asked { profile: s.memory.remote.profile.clone(), container: s.memory.remote.container.clone() } }
+
+/// Profiles, the status and the first page of documents of the chosen profile.
+pub fn load(mut s: zlo.State) { s.run("memory-remote", .Memory(.Remote(.Load(asked(s))))) }
+
+fn load_page(mut s: zlo.State, page: u32) { s.run("memory-page", .Memory(.Remote(.Page { asked: asked(s), page }))) }
+
+/// A failure ends whatever was under way.
+fn fail_with(mut s: zlo.State, words: str) {
+    s.memory.busy = false
+    s.memory.error = words.clone()
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Loaded { profile, got } => {
+            // Another profile was picked meanwhile: its own answer comes.
+            if s.memory.remote.profile != profile { return }
+            match move got {
+                .Ok(o) => {
+                    let Opening { profiles, status, page, import_from } = move o
+                    s.memory.remote.profiles = move profiles
+                    s.memory.remote.status = .Some(move status)
+                    s.memory.remote.page = move page
+                    s.memory.remote.import_from = move import_from
+                    s.memory.error = ""
+                }
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .Paged { asked: of, got } => {
+            if asked(s) != of { return }
+            match move got {
+                .Ok(page) => s.memory.remote.page = .Some(move page)
+                .Err(f) => s.memory.error = f.message.clone()
+            }
+        }
+        .ToPage { page } => load_page(mut s, page)
+        .Search { text } => s.memory.remote.search = text
+        .Find => {
+            let query = s.memory.remote.search.trim()
+            if query.is_empty() { s.memory.remote.hits = .None; return }
+            s.run("memory-remote-find", .Memory(.Remote(.Find { asked: asked(s), query })))
+        }
+        .Found(got) => match move got {
+            .Ok(found) => s.memory.remote.hits = .Some(found.hits.clone())
+            .Err(f) => s.memory.error = f.message.clone()
+        }
+        .Pick { profile } => {
+            s.memory.remote.profile = profile
+            s.memory.remote.container = .None
+            s.memory.remote.hits = .None
+            load(mut s)
+        }
+        .PickContainer { tag } => {
+            s.memory.remote.container = .Some(tag)
+            load_page(mut s, 1u32)
+        }
+        .Ask { what } => s.memory.remote.confirm = what
+        .Delete { id } => {
+            s.memory.remote.confirm = ""
+            s.memory.busy = true
+            s.run("", .Memory(.Remote(.Delete { profile: s.memory.remote.profile.clone(), id })))
+        }
+        .Deleted(got) => match move got {
+            .Ok(r) => {
+                s.memory.busy = false
+                s.memory.notice = if r.verified { "Deleted from Supermemory." } else { "Supermemory accepted the delete; it may take a moment to disappear." }
+                let page: u32 = if s.memory.remote.page is .Some(p) { p.page } else { 1u32 }
+                load_page(mut s, page)
+            }
+            .Err(f) => fail_with(mut s, f.message)
+        }
+        .Forget { container, id } => {
+            s.memory.remote.confirm = ""
+            s.memory.busy = true
+            s.run("", .Memory(.Remote(.Forget { profile: s.memory.remote.profile.clone(), container, id })))
+        }
+        .Forgot(got) => match move got {
+            .Ok(r) => {
+                if !r.forgotten { fail_with(mut s, "Supermemory did not confirm the forget."); return }
+                s.memory.busy = false
+                s.memory.notice = "Supermemory will no longer recall that."
+                if s.memory.remote.hits is .Some(hits) { s.memory.remote.hits = .Some([h.clone() for h in hits if h.id != r.id]) }
+            }
+            .Err(f) => fail_with(mut s, f.message)
+        }
+        .ImportKey => { s.memory.busy = true; s.run("", .Memory(.Remote(.ImportKey))) }
+        .Imported(got) => {
+            s.memory.busy = false
+            match move got {
+                .Ok(r) => {
+                    s.memory.notice = zlo.keyring.describe_set("Supermemory", r)
+                    s.memory.error = ""
+                    load(mut s)
+                    s.run("keys", .Keyring(.Read))
+                }
+                .Err(f) => fail_with(mut s, zlo.keyring.describe_error(f, "Supermemory"))
+            }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    match move job {
+        .Load(of) => {
+            let got: Result<Opening, zlo.client.Failure> = try { .Ok(opening(c, of)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Loaded { profile: of.profile.clone(), got: move got })))
+        }
+        .Page { asked: of, page } => {
+            let got: Result<zlo.client.memory.SupermemoryDocumentPage, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_documents(c, of.profile, of.container, page)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Paged { asked: of, got: move got })))
+        }
+        .Find { asked: of, query } => {
+            let got: Result<zlo.client.memory.SupermemorySearchResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_search(c, of.profile, query, of.container)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Found(move got))))
+        }
+        .Delete { profile, id } => {
+            let got: Result<zlo.client.memory.SupermemoryDeleteDocumentResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_delete_document(c, profile, id)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Deleted(move got))))
+        }
+        .Forget { profile, container, id } => {
+            let got: Result<zlo.client.memory.SupermemoryForgetResponse, zlo.client.Failure> = try { .Ok(zlo.client.memory.supermemory_forget(c, profile, container, id)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Forgot(move got))))
+        }
+        .ImportKey => {
+            let got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.import(c, KEY_ID)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Memory(.Remote(.Imported(move got))))
+        }
+    }
+}
+
+priv fn opening(c: zlo.client.Client, of: Asked) -> Opening needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    // Without the orchestrator there are no profiles, only the default.
+    let profiles: Vec<Choice> = try { chooseable(zlo.client.profile.list(c)?.profiles) } catch { zlo.client.Failure { .. } => [] }
+    let status = zlo.client.memory.supermemory_status(c, of.profile)?
+    let import_from: Option<str> = .None
+    if !status.key_configured {
+        // Keys are the operator's: anyone else sees only the way to the Keys page.
+        let keys = zlo.client.key.list(c) catch { zlo.client.Failure { .. } => zlo.client.key.ServiceKeysListResponse { keys: [] } }
+        for k in keys.keys { if k.id == KEY_ID { import_from = k.import_from.clone() } }
+    }
+    let page: Option<zlo.client.memory.SupermemoryDocumentPage> = if status.active { .Some(zlo.client.memory.supermemory_documents(c, of.profile, of.container, 1u32)?) } else { .None }
+    Opening { profiles, status, page, import_from }
+}
+
+/// The `default` profile without a container of its own is the "Default" choice itself: one chip, not two.
+fn chooseable(all: [zlo.client.profile.ProfileInfo]) -> Vec<Choice> {
+    [Choice { id: p.profile_id.clone(), name: p.settings.display_name.clone() } for p in all if p.profile_id != "default" || p.settings.supermemory is .Some(_)]
+}
+
+/// Where this profile's memory goes, in a sentence.
+fn binding_line(st: zlo.client.memory.SupermemoryStatus) -> str {
+    if !st.key_configured { return "No Supermemory API key is stored, so local memory is used." }
+    let .Some(b) = st.binding else { return "This profile has no Supermemory container; local memory is used." }
+    let origin = if b.origin.known() is .Some(.Profile) { "from this profile" } else { "deployment default" }
+    let also = if b.read_containers.is_empty() { "" } else { "; also reads ${std.text.join(b.read_containers, ", ")}" }
+    "Container ${b.primary_container} ($origin)$also. Recall ${if st.auto_recall { "on" } else { "off" }}, capture ${if st.auto_capture { "on" } else { "off" }}."
+}
+
+// --- drawing ---
+
+/// Draws the tab in a column `w` wide.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let m = s.memory.remote
+    let .Some(st) = m.status else {
+        v.row("loading", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v => zlo.kit.spinner(mut v, "s", 16.0, l.p.muted) }
+        return
+    }
+    if !st.available { zlo.pages.empty(mut v, l, "Supermemory is not part of this build."); return }
+    // A `default` profile with a container of its own is listed too: the choice of no profile then says which it is.
+    let named = false
+    for p in m.profiles { if p.id == "default" { named = true } }
+    let chips: Vec<zlo.pages.Press> = [zlo.pages.press.choice(if named { "Deployment default" } else { "Default" }, m.profile is .None, l.p.bg)]
+    for p in m.profiles { chips.push(zlo.pages.press.choice(p.name, m.profile is .Some(id) && id == p.id, l.p.bg)) }
+    zlo.pages.press.line(mut v, l, "profiles", chips, w, 8.0, { i => .Memory(.Remote(.Pick { profile: if i == 0 { .None } else { .Some(m.profiles[i - 1].id.clone()) } })) })
+    zlo.kit.para(mut v, l, "binding", binding_line(st), l.sm().tint(l.p.muted))
+    if !st.key_configured {
+        v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if m.import_from is .Some(source) {
+                zlo.pages.button(mut v, l, "import", zlo.pages.Press { label: "Use the key from $source", look: .Primary, loading: s.memory.busy, on: .Some(l.p.bg) }, .Memory(.Remote(.ImportKey)))
+            }
+            zlo.pages.button(mut v, l, "keys", zlo.pages.Press { label: "Add a key in Settings → Keys", look: if m.import_from is .Some(_) { .Ghost } else { .Primary }, on: .Some(l.p.bg) }, .Frame(.Show { page: .Keys }))
+        }
+    }
+    if !st.active { return }
+    let containers: Vec<str> = []
+    let primary = ""
+    if st.binding is .Some(b) {
+        primary = b.primary_container.clone()
+        containers.push(primary.clone())
+        for c in b.read_containers { containers.push(c.clone()) }
+    }
+    let current = m.container ?? primary
+    let tags: Vec<zlo.pages.Press> = [zlo.pages.Press { label: c.clone(), look: if c == current { .Outline } else { .Ghost }, on: .Some(l.p.bg) } for c in containers]
+    zlo.pages.press.line(mut v, l, "containers", tags, w, 8.0, { i => .Memory(.Remote(.PickContainer { tag: containers[i].clone() })) })
+    v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "Search Supermemory" }, m.search, .Some(.Memory(.Remote(.Find))), { move text => .Memory(.Remote(.Search { text })) })
+        zlo.pages.icon_button(mut v, l, "go", zlo.kit.glyphs.SEARCH, "Search Supermemory", .Memory(.Remote(.Find)))
+    }
+    if m.hits is .Some(hits) { found(s, mut v, hits, primary) }
+    if m.page is .Some(page) { documents(s, mut v, page, !current.is_empty() && current == primary) }
+}
+
+priv fn found(s: zlo.State, mut v: ui.View<zlo.Msg>, hits: [zlo.client.memory.SupermemoryMemoryHit], primary: str) {
+    let l = s.l
+    if hits.is_empty() { zlo.pages.empty(mut v, l, "Nothing matches."); return }
+    v.col("hits", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        for hit in hits {
+            v.row("hit-${hit.id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", hit.content, l.sm())
+                    let meta = hit.container.clone()
+                    if hit.similarity is .Some(x) { meta.push(" · ${std.f64.round(x * 100.0).to_i64()}%") }
+                    if hit.updated_at is .Some(t) { meta.push(" · $t") }
+                    zlo.kit.line_fill(mut v, l, "d", meta, l.xs())
+                }
+                // Only the profile's own container can be written.
+                if hit.container == primary {
+                    take_out(mut v, l, s.memory.remote.confirm == "memory:${hit.id}", s.memory.busy, "Forget", "Forget this memory",
+                        .Forget { container: hit.container.clone(), id: hit.id.clone() }, .Ask { what: "memory:${hit.id}" })
+                }
+            }
+            zlo.kit.hairline(mut v, "rule-${hit.id}", l.p.rule(l.p.bg))
+        }
+    }
+}
+
+/// The bin that asks once and then takes out.
+priv fn take_out(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, sure: bool, busy: bool, yes: str, tip: str, move go: Msg, move ask: Msg) {
+    if sure { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: yes.clone(), look: .Danger, loading: busy, on: .Some(l.p.bg) }, .Memory(.Remote(move go))) }
+    else { zlo.pages.icon_button(mut v, l, "bin", zlo.kit.glyphs.TRASH_2, tip, .Memory(.Remote(move ask))) }
+}
+
+priv fn documents(s: zlo.State, mut v: ui.View<zlo.Msg>, page: zlo.client.memory.SupermemoryDocumentPage, writable: bool) {
+    let l = s.l
+    v.col("documents", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 16.0, bottom: 4.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", "Captured documents in ${page.container}", l.sm().semibold()) }
+        if page.documents.is_empty() { zlo.pages.empty(mut v, l, "Nothing captured here yet.") }
+        for d in page.documents {
+            v.row("doc-${d.id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", d.title ?? d.custom_id ?? d.id, l.sm().medium())
+                    if d.preview is .Some(p) { zlo.pages.muted(mut v, l, "p", p) }
+                    let meta = (d.status ?? "").clone()
+                    if d.updated_at is .Some(t) { meta.push(" · $t") }
+                    zlo.kit.line_fill(mut v, l, "d", meta, l.xs())
+                }
+                if writable {
+                    take_out(mut v, l, s.memory.remote.confirm == "document:${d.id}", s.memory.busy, "Delete from Supermemory", "Delete document", .Delete { id: d.id.clone() }, .Ask { what: "document:${d.id}" })
+                }
+            }
+            zlo.kit.hairline(mut v, "rule-${d.id}", l.p.rule(l.p.bg))
+        }
+        let total = page.total_pages ?? page.page
+        v.row("pager", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            zlo.pages.icon_button(mut v, l, "prev", zlo.kit.glyphs.CHEVRON_LEFT, "Previous page", .Memory(.Remote(.ToPage { page: std.num.max<u32>(page.page.saturating_sub(1u32), 1u32) })), false, page.page <= 1u32)
+            zlo.kit.line(mut v, l, "at", "${page.page} / $total", l.xs())
+            zlo.pages.icon_button(mut v, l, "next", zlo.kit.glyphs.CHEVRON_RIGHT, "Next page", .Memory(.Remote(.ToPage { page: page.page + 1u32 })), false, page.page >= total)
+        }
+    }
+}

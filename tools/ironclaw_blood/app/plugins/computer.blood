@@ -1,0 +1,273 @@
+/// Computer Use on the Plugins page: the engines that can be installed on the engine's computer,
+/// which one is in use, and Install, Switch, Update and Remove. The gateway does the work in the
+/// background; the card reads the status again every second until it is over. An answer lost to a
+/// timeout is never asked for again: the card only reads where things stand.
+namespace zlo.plugins.computer
+
+priv const JOB_POLL_MS: u64 = 1_000
+/// Failed status reads in a row before the card gives up.
+priv const TRIES: u32 = 10
+
+/// An action, and the engine it is for.
+pub struct Doing { pub action: zlo.client.computer_use.ComputerUsePluginAction, pub engine: Option<str> = .None }
+
+pub struct Computer {
+    /// Nothing until the gateway answered, and for anyone who is not its operator: no card then.
+    pub status: Option<zlo.client.computer_use.ComputerUsePluginStatus> = .None
+    /// What the desktop there still needs.
+    pub readiness: Option<zlo.client.computer_use.ComputerUseReadiness> = .None
+    /// Just asked for and not answered yet.
+    pub busy: Option<Doing> = .None
+    /// Asked for, with an outcome this card has not seen yet.
+    pub pending: Option<Doing> = .None
+    /// Goes up with every new look at the status, which ends an older one.
+    pub generation: u64 = 0
+    pub confirm_remove: bool = false
+    pub error: str = ""
+}
+
+pub enum Msg {
+    Read(Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure>)
+    Ready(zlo.client.computer_use.ComputerUseReadiness)
+    /// An engine by its id; nothing for a gateway that lists none.
+    Install { engine: Option<str> }
+    AskRemove
+    Remove
+    Acted { doing: Doing, got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> }
+    Look { generation: u64, tries: u32 }
+    Looked { generation: u64, tries: u32, got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Read
+    Ready
+    Act { doing: Doing }
+    Look { generation: u64, tries: u32 }
+}
+
+/// The action under way: asked for here, or running at the gateway.
+pub fn Computer.running(c: Computer) -> Option<zlo.client.computer_use.ComputerUsePluginAction> {
+    if c.busy is .Some(d) { return .Some(d.action) }
+    if c.status is .Some(st) { if st.busy is .Some(b) { return b.known() } }
+    .None
+}
+
+/// The engine an install under way is for.
+fn Computer.running_engine(c: Computer) -> str {
+    if c.busy is .Some(d) { return (d.engine ?? "").clone() }
+    if c.status is .Some(st) { (st.busy_engine ?? "").clone() } else { "" }
+}
+
+/// What went wrong: this card's own failure, else the gateway's last one.
+fn Computer.failure(c: Computer) -> str {
+    if !c.error.is_empty() { return c.error.clone() }
+    if c.status is .Some(st) { (st.last_error ?? "").clone() } else { "" }
+}
+
+/// It stands with the installed plugins, not with those to install.
+pub fn Computer.installed(c: Computer) -> bool {
+    if c.status is .Some(st) { st.state is .Known(.Installed) || st.state is .Known(.BuiltIn) } else { false }
+}
+
+pub fn refresh(mut s: zlo.State) {
+    s.run("computer-ready", .Plugins(.Computer(.Ready)))
+    s.run("computer-plugin", .Plugins(.Computer(.Read)))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Read(got) => match move got {
+            .Ok(answer) => {
+                let running = answer.status.busy is .Some(_)
+                if s.plugins.computer.pending is .None && s.plugins.computer.busy is .None { s.plugins.computer.error = "" }
+                s.plugins.computer.status = .Some(answer.status.clone())
+                if running { look_again(mut s, JOB_POLL_MS) }
+            }
+            .Err(_) => s.plugins.computer.status = .None
+        }
+        .Ready(r) => s.plugins.computer.readiness = .Some(move r)
+        .Install { engine } => act(mut s, Doing { action: .Install, engine })
+        .AskRemove => s.plugins.computer.confirm_remove = true
+        .Remove => { s.plugins.computer.confirm_remove = false; act(mut s, Doing { action: .Remove }) }
+        .Acted { doing, got } => {
+            s.plugins.computer.busy = .None
+            match move got {
+                .Ok(answer) => {
+                    let running = answer.status.busy is .Some(_)
+                    s.plugins.computer.error = (answer.error ?? "").clone()
+                    s.plugins.computer.status = .Some(answer.status.clone())
+                    if running { s.plugins.computer.pending = .Some(doing); look_again(mut s, JOB_POLL_MS) }
+                }
+                // It may have started anyway: read where it stands, never ask again.
+                .Err(f) => {
+                    s.plugins.computer.error = f.message.clone()
+                    s.plugins.computer.pending = .Some(doing)
+                    look_again(mut s, 0)
+                }
+            }
+        }
+        .Look { generation, tries } => if s.plugins.computer.generation == generation { s.run("computer-look", .Plugins(.Computer(.Look { generation, tries }))) }
+        .Looked { generation, tries, got } => if s.plugins.computer.generation == generation { looked(mut s, generation, tries, move got) }
+    }
+}
+
+fn act(mut s: zlo.State, doing: Doing) {
+    if s.plugins.computer.running() is .Some(_) { return }
+    s.plugins.computer.busy = .Some(doing.clone())
+    s.plugins.computer.error = ""
+    s.run("", .Plugins(.Computer(.Act { doing: doing.clone() })))
+}
+
+/// Reads the status after `after_ms`, and again each second while something runs.
+fn look_again(mut s: zlo.State, after_ms: u64) {
+    s.plugins.computer.generation += 1
+    s.later("computer-look", after_ms, .Plugins(.Computer(.Look { generation: s.plugins.computer.generation, tries: TRIES })))
+}
+
+fn looked(mut s: zlo.State, generation: u64, tries: u32, move got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure>) {
+    match move got {
+        .Ok(answer) => {
+            s.plugins.computer.status = .Some(answer.status.clone())
+            if answer.status.busy is .Some(_) {
+                s.later("computer-look", JOB_POLL_MS, .Plugins(.Computer(.Look { generation, tries: TRIES })))
+                return
+            }
+            // It is over: the gateway's result speaks for what was asked.
+            let shown = if s.plugins.computer.pending is .Some(d) { outcome_shown(d, answer.status) || answer.status.last_error is .Some(_) } else { false }
+            if shown { s.plugins.computer.error = "" }
+            s.plugins.computer.pending = .None
+        }
+        .Err(_) => {
+            if tries > 0 { s.later("computer-look", JOB_POLL_MS, .Plugins(.Computer(.Look { generation, tries: tries - 1u32 }))); return }
+            s.plugins.computer.pending = .None
+            // Not known to run any more: the person may act again, and sees why.
+            let taken = std.mem.replace(mut s.plugins.computer.status, .None)
+            if move taken is .Some(st) { s.plugins.computer.status = .Some(zlo.client.computer_use.ComputerUsePluginStatus { busy: .None, ..move st }) }
+            s.plugins.computer.error = "Lost touch with ZLO's backend. Reopen Plugins to see where Computer Use stands."
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let told: Msg = match move job {
+        .Read => .Read(try { .Ok(zlo.client.computer_use.computer_plugin(c)?) } catch { f => .Err(f) })
+        // An older gateway, or one this app is no operator of: no guidance.
+        .Ready => .Ready(zlo.client.computer_use.computer_readiness(c) catch { zlo.client.Failure { .. } => return })
+        .Act { doing } => {
+            let got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_plugin_action(c, doing.action, doing.engine)?) } catch { f => .Err(f) }
+            .Acted { doing, got: move got }
+        }
+        .Look { generation, tries } => {
+            let got: Result<zlo.client.computer_use.ComputerUsePluginAnswer, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_plugin(c)?) } catch { f => .Err(f) }
+            .Looked { generation, tries, got: move got }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Plugins(.Computer(move told)))
+}
+
+/// The status shows that `d` took effect.
+fn outcome_shown(d: Doing, st: zlo.client.computer_use.ComputerUsePluginStatus) -> bool {
+    match d.action {
+        .Install => st.state is .Known(.Installed) && if d.engine is .Some(e) { (st.engine ?? "") == e } else { true }
+        .Remove => st.state is .Known(.NotInstalled)
+    }
+}
+
+/// Which computer the card acts on: "Installs on fedora", "Running on fedora".
+fn target_line(st: zlo.client.computer_use.ComputerUsePluginStatus, computer: str) -> str {
+    match st.state.known() {
+        .Some(.Installed) | .Some(.BuiltIn) => if st.active { "Running on $computer" } else { "Installed on $computer" }
+        .Some(.NotInstalled) => "Installs on $computer"
+        _ => "Not available on $computer"
+    }
+}
+
+/// The card's state in one line.
+fn summary(st: zlo.client.computer_use.ComputerUsePluginStatus) -> str {
+    let state = st.state.known() ?? .Unsupported
+    if state is .Unsupported { return "No computer-use engine runs on this computer yet." }
+    if st.turned_off { return "Turned off on this backend (COMPUTER_USE_ENABLED=false)." }
+    match state {
+        .BuiltIn => if st.engine_name is .Some(name) { "Built into this ZLO: $name." } else { "Built into this ZLO." }
+        .Installed => if st.restart_needed { "Installed. Restart ZLO's backend to turn it on." }
+            else if !st.active { "Installed, not running." }
+            else if st.engine_name is .Some(name) { "On, with $name." } else { "Installed and on." }
+        _ => if st.restart_needed { "Removed. Restart ZLO's backend to turn it off." }
+            else { "Lets agents see and use this computer's apps: clicks, typing and screenshots, with your approval. Pick an engine." }
+    }
+}
+
+/// The card, on the page or in a card of its own; nothing while there is nothing to say.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let .Some(st) = s.plugins.computer.status else { return }
+    let state = st.state.known() ?? .Unsupported
+    if state is .Unsupported { return }
+    let l = s.l
+    if s.plugins.computer.installed() {
+        zlo.pages.card(mut v, l, "computer-use", l.p.bg) { mut v => body(s, mut v, st, state, zlo.pages.card_fill(l.p, l.p.bg)) }
+    } else {
+        v.col("computer-use", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => body(s, mut v, st, state, l.p.bg) }
+        zlo.kit.hairline(mut v, "computer-rule", l.p.rule(l.p.bg))
+    }
+}
+
+priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.ComputerUsePluginStatus, state: zlo.client.computer_use.ComputerUsePluginState, on: ui.Color) {
+    let l = s.l
+    let c = s.plugins.computer
+    let running = c.running()
+    let busy = running is .Some(_)
+    v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, l, "t", "Computer Use", if c.installed() { l.sm().semibold() } else { l.sm().medium() })
+                zlo.pages.muted(mut v, l, "d", summary(st))
+                if c.readiness is .Some(r) { if r.linux_guidance() is .Some(words) { zlo.kit.para(mut v, l, "guidance", words, l.xs().tint(l.p.text)) } }
+            }
+            zlo.pages.tag(mut v, l, "where", target_line(st, zlo.pages.engine_host.label(s)), .Quiet, .Some(on))
+            match state {
+                .NotInstalled => {
+                    zlo.pages.tag(mut v, l, "kind", "plugin", .Quiet, .Some(on))
+                    // A gateway from before there was a choice of engines.
+                    if st.engines.is_empty() {
+                        zlo.pages.button(mut v, l, "install", zlo.pages.Press { label: "Install", look: .Outline, disabled: busy, loading: running is .Some(.Install), tip: "Download the computer-use engine from its git repository", on: .Some(on) }, .Plugins(.Computer(.Install { engine: .None })))
+                    }
+                }
+                .Installed => {
+                    if st.restart_needed { zlo.pages.tag(mut v, l, "state", "Restart needed", .Warning, .Some(on)) }
+                    else if st.active { zlo.pages.tag(mut v, l, "state", "Active", .Success, .Some(on)) }
+                    else { zlo.pages.tag(mut v, l, "state", "Disabled", .Quiet, .Some(on)) }
+                    if c.confirm_remove { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Remove?", look: .Danger, disabled: busy, loading: running is .Some(.Remove), on: .Some(on) }, .Plugins(.Computer(.Remove))) }
+                    else { zlo.kit.plain.glyph(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove", .Plugins(.Computer(.AskRemove)), 24.0, busy, .Some(on)) }
+                }
+                _ => zlo.pages.tag(mut v, l, "state", "Built in", .Success, .Some(on))
+            }
+        }
+        if (state is .NotInstalled | .Installed) && !st.turned_off { for e in st.engines { offer(s, mut v, st, e, busy, on) } }
+        // This app starts no engine, so it cannot restart one either.
+        if st.restart_needed { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { zlo.pages.engine_host.label(s) }} to finish.") }
+        if st.engines.is_empty() || c.installed() { zlo.kit.line_fill(mut v, l, "source", "${st.source} · ${st.release}", l.xs()) }
+        let why = c.failure()
+        if !busy && !why.is_empty() { zlo.pages.error(mut v, l, why) }
+    }
+}
+
+/// One engine on offer, and what can be done with it here.
+priv fn offer(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.ComputerUsePluginStatus, e: zlo.client.computer_use.ComputerUseEngineOffer, busy: bool, on: ui.Color) {
+    let l = s.l
+    let c = s.plugins.computer
+    let in_use = (st.engine ?? "") == e.engine
+    let installing = c.running() is .Some(.Install) && c.running_engine() == e.engine
+    v.row("engine-${e.engine}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", if in_use && e.version is .Some(_) { "${e.name} ${e.version ?? ""}" } else { e.name }, l.sm().medium())
+            zlo.pages.muted(mut v, l, "d", e.summary)
+        }
+        let (label, tip): (str, str) = if in_use && e.update_available { ("Update", "Install ${e.release}, this engine's newest release") }
+            else if in_use || !e.available { ("", "") }
+            else if st.engine is .Some(_) { ("Switch", "Install this engine instead of the one in use") }
+            else { ("Install", "Download this engine from its git repository") }
+        if !label.is_empty() { zlo.pages.button(mut v, l, "do", zlo.pages.Press { label, look: .Outline, disabled: busy, loading: installing, tip, on: .Some(on) }, .Plugins(.Computer(.Install { engine: .Some(e.engine.clone()) }))) }
+        else if in_use { zlo.pages.tag(mut v, l, "state", "In use", .Success, .Some(on)) }
+        else { zlo.kit.line(mut v, l, "state", "Not for this computer", l.xs()) }
+    }
+}

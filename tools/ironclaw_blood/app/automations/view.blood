@@ -1,0 +1,338 @@
+/// Draws the Automations page: its header, the form, the schedules and the routines.
+namespace zlo.automations
+
+/// Draws the page that is open, in a main area `w` by `h`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let _ = h
+    let l = s.l
+    let a = s.automations
+    zlo.pages.page(mut v, "automations", w) { mut v =>
+        zlo.pages.header(mut v, l, "Automations", "") { mut v =>
+            zlo.pages.button(mut v, l, "new", zlo.pages.Press { label: "New automation", icon: zlo.kit.glyphs.PLUS.clone(), disabled: a.form.is_some(), on: .Some(l.p.bg) }, .Automations(.Form(.Open { editing: .None })))
+            zlo.pages.refresh(mut v, l, false, .Automations(.Refresh))
+        }
+        zlo.pages.error(mut v, l, a.error)
+        if !a.scheduler_enabled { zlo.pages.notice(mut v, l, "Schedules are off on this computer, so nothing starts by itself. Run now still works.", l.p.warning) }
+        if a.form is .Some(f) {
+            zlo.automation_form.draw(s, mut v, f, zlo.pages.column(w))
+            zlo.kit.gap_h(mut v, "under-form", 12.0)
+        }
+        if a.loaded && a.items.is_empty() && a.schedules.is_empty() {
+            zlo.pages.empty(mut v, l, "No automations yet. Make one with New automation, or ask for one in a conversation, for example: \"Every weekday at 9:00, summarize my inbox.\"")
+        }
+        if !a.schedules.is_empty() {
+            zlo.kit.plain.section(mut v, l, "Schedules and webhooks", 16.0)
+            v.col("schedules", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for x in a.schedules { schedule(s, mut v, x) } }
+        }
+        if !a.items.is_empty() {
+            zlo.kit.plain.section(mut v, l, "Routines (made in a chat)", 16.0)
+            v.col("routines", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for x in a.items { routine(s, mut v, x, zlo.pages.column(w) - 24.0) } }
+        }
+    }
+}
+
+/// What a card lies on and what its controls lie on.
+fn plate(l: zlo.kit.Look) -> ui.Color { zlo.pages.card_fill(l.p, l.p.bg) }
+
+/// A card's button.
+fn does(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, look: zlo.pages.Btn, busy: bool, move msg: Msg) {
+    zlo.pages.button(mut v, l, key, zlo.pages.Press { label: label.clone(), look, disabled: busy, on: .Some(plate(l)) }, .Automations(move msg))
+}
+
+fn sign(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, tip: str, busy: bool, move msg: Msg) {
+    zlo.pages.icon_button(mut v, l, key, glyph, tip, .Automations(move msg), false, busy, .Some(plate(l)))
+}
+
+/// A line with a warning's sign before it.
+fn told(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, words: str, ink: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        zlo.kit.icon(mut v, "g", glyph, 12.0, ink)
+        zlo.kit.line_fill(mut v, l, "t", words, l.xs().tint(ink))
+    }
+}
+
+/// The name a profile goes by, or its id while the list of them is not here.
+fn profile_name(s: zlo.State, id: str) -> str {
+    for p in s.inbox.profiles { if p.profile_id == id { return p.display_name.clone() } }
+    id.clone()
+}
+
+/// What the engine says the thread `id` is doing.
+fn thread_status(s: zlo.State, id: str) -> Option<zlo.client.inbox.InboxStatus> {
+    if s.inbox.find(id) is .Some(at) { zlo.inbox.status_of(s.inbox.rows[at]) } else { .None }
+}
+
+/// The other computers the schedule `id`, kept here, runs on.
+fn runs_on(s: zlo.State, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (label, ids) in s.automations.elsewhere { if ids.contains(id) { out.push(label.clone()) } }
+    out
+}
+
+/// What a schedule's card says under its name: when it runs, how its last run went, and who does it.
+fn facts(s: zlo.State, x: zlo.client.schedules.ScheduleInfo, now: i64) -> Vec<str> {
+    let zone = s.automations.zone
+    let out: Vec<str> = [zlo.schedule_words.schedule(x, zone.name)]
+    if x.enabled { if x.next_run_at is .Some(next) { out.push("Next run ${zlo.timetable.until(next.ms, now, zone)}") } }
+    // One another computer runs is kept here switched off.
+    let there: Vec<str> = if x.enabled { [] } else { runs_on(s, x.id) }
+    if !there.is_empty() { out.push("Runs on ${std.text.join(there, " and ")}") }
+    else { out.push(zlo.timetable.last_run(x, thread_status(s, x.last_run_thread_id ?? x.thread_id), now) ?? "Never run") }
+    let who = profile_name(s, x.profile_id ?? "default")
+    out.push(if x.model is .Some(m) { "$who · ${zlo.providers.catalog.pretty_model(m)}" } else { who })
+    if !x.bind_to_current_thread { out.push("New thread each run") }
+    out
+}
+
+/// A card's name, pressed as a whole.
+@inline
+fn name_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, says: str, name: str, move msg: Msg) {
+    zlo.pages.cover.draw(mut v, key, says, .Fill, 0.0, .None, .Automations(move msg)) { mut v => zlo.kit.line_fill(mut v, l, "t", name, l.sm().sized(16.0).semibold()) }
+}
+
+fn fact_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, all: [str], thread: str) {
+    let words = std.text.join([f.clone() for f in all], "  ·  ")
+    if thread.is_empty() { zlo.kit.para(mut v, l, "facts", words, l.xs()); return }
+    zlo.pages.cover.draw(mut v, "facts", "Open the last run", .Fill, 0.0, .None, .Automations(.OpenThread { id: thread.clone() })) { mut v => zlo.kit.para(mut v, l, "t", words, l.xs()) }
+}
+
+fn schedule(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo) {
+    let l = s.l
+    let id = x.id.clone()
+    let busy = schedule_busy(s, id)
+    // The thread of the last run, else the schedule's own.
+    let thread = (x.last_run_thread_id ?? x.thread_id).clone()
+    zlo.pages.card(mut v, l, "schedule-$id", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            name_line(mut v, l, "open", "Open the last run of ${x.title}", x.title, .OpenThread { id: thread.clone() })
+            if x.is_webhook() { zlo.pages.tag(mut v, l, "webhook", "Webhook", .Quiet, .Some(plate(l))) }
+            if !x.enabled { zlo.pages.tag(mut v, l, "paused", "Paused", .Quiet, .Some(plate(l))) }
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                sign(mut v, l, "run-now", zlo.kit.glyphs.PLAY, "Run now", busy, .Schedule { id: id.clone(), what: .RunNow })
+                if x.enabled { sign(mut v, l, "pause", zlo.kit.glyphs.PAUSE, "Pause", busy, .Schedule { id: id.clone(), what: .Pause }) }
+                else { does(mut v, l, "resume", "Resume", .Outline, busy, .Schedule { id: id.clone(), what: .Resume }) }
+                does(mut v, l, "edit", "Edit", .Ghost, busy, .Form(.Open { editing: .Some(x.clone()) }))
+                if s.automations.confirm_delete_schedule == id { does(mut v, l, "sure", "Delete?", .Danger, busy, .Schedule { id: id.clone(), what: .Delete }) }
+                else { sign(mut v, l, "delete", zlo.kit.glyphs.TRASH_2, "Delete automation", busy, .AskDeleteSchedule { id: id.clone() }) }
+            }
+        }
+        fact_line(mut v, l, facts(s, x, s.wall_ms), thread)
+        if x.last_error is .Some(why) { told(mut v, l, "last-error", zlo.kit.glyphs.CIRCLE_ALERT, why, l.p.danger) }
+        if x.is_webhook() { webhook(s, mut v, x) }
+    }
+}
+
+priv const MASK: str = "••••••••••••••••"
+
+/// A webhook's address and secret, masked until the person asks, how its last request went and
+/// a request to copy.
+fn webhook(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo) {
+    let l = s.l
+    let a = s.automations
+    let id = x.id.clone()
+    let seen = a.revealed.get_view(id)
+    let shown = seen.is_some()
+    let signed = is_signed(x)
+    let url = (x.webhook_url_masked ?? "The address shows once ZLO's engine is running").clone()
+    let secret = MASK.clone()
+    if seen is .Some(r) {
+        if r.webhook_url is .Some(u) { url = u.clone() }
+        if r.signature is .Some(g) { secret = g.secret.clone() }
+    }
+    v.col("webhook", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        hook_line(mut v, l, "URL", url) { mut v => reveal(mut v, l, id, shown); copy(s, mut v, id, .Url) }
+        if signed {
+            hook_line(mut v, l, "Secret", secret) { mut v =>
+                reveal(mut v, l, id, shown)
+                copy(s, mut v, id, .Secret)
+                if a.confirm_rotate == id {
+                    zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Rotate? Old secret stops working", look: .Danger, small: true, disabled: schedule_busy(s, id), on: .Some(plate(l)) }, .Automations(.Schedule { id: id.clone(), what: .RotateSecret }))
+                } else { sign(mut v, l, "rotate", zlo.kit.glyphs.REFRESH_CW, "Rotate secret", schedule_busy(s, id), .AskRotate { id: id.clone() }) }
+            }
+        } else { zlo.kit.para(mut v, l, "unsigned", "Unsigned: anyone with the URL can run it. Edit to require a signature.", l.xs().tint(l.p.warning)) }
+        if x.last_delivery is .Some(d) {
+            v.row("last", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Last request", l.xs())
+                zlo.kit.line(mut v, l, "how", d.label(), l.xs().tint(if d.ok() { l.p.success } else { l.p.danger }))
+                if d.at is .Some(at) { zlo.kit.line(mut v, l, "when", zlo.words.ago(at.ms, s.wall_ms, a.zone.at(at.ms)), l.xs()) }
+            }
+        }
+        let open = a.show_curl.contains_str(id)
+        v.row("curl-row", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            zlo.pages.button(mut v, l, "curl-toggle", zlo.pages.Press { label: if open { "Hide curl example" } else { "curl example" }, look: .Ghost, small: true, on: .Some(plate(l)) }, .Automations(.Curl { id: id.clone() }))
+            if open { copy(s, mut v, id, .Curl) }
+        }
+        if open {
+            let example = if seen is .Some(r) { zlo.client.schedules.curl_example(r.webhook_url.clone(), r.signature.clone(), signed) } else { zlo.client.schedules.curl_example(.None, .None, signed) }
+            v.col("curl", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(l.p.wash(plate(l), 0.045, 0.045)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle, fade_enter: !l.reduced }) }) { mut v =>
+                zlo.kit.para(mut v, l, "t", example, zlo.kit.Type { pt: 12.0, ..l.mono() })
+            }
+            if !shown && signed { zlo.kit.para(mut v, l, "curl-hint", "Reveal to fill in the URL and secret, or export ZLO_WEBHOOK_URL and ZLO_WEBHOOK_SECRET.", l.xs()) }
+        }
+    }
+}
+
+@inline
+fn hook_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, value: str, controls: |mut ui.View<zlo.Msg>| -> ()) {
+    v.row("hook-$title", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.row("title", ui.Box { w: .Fixed { pt: 64.0 }, h: .Hug }) { mut v => zlo.kit.line(mut v, l, "t", title, l.xs()) }
+        zlo.kit.line_fill(mut v, l, "value", value, zlo.kit.Type { pt: 12.0, ..l.mono() })
+        v.row("does", ui.Box { w: .Hug, h: .Hug }) { mut v => controls(mut v) }
+    }
+}
+
+fn reveal(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, id: str, shown: bool) {
+    sign(mut v, l, "reveal", if shown { zlo.kit.glyphs.EYE_OFF } else { zlo.kit.glyphs.EYE }, if shown { "Hide" } else { "Reveal" }, false, .Reveal { id: id.clone() })
+}
+
+/// Its sign turns into a tick once the copy is made, and back.
+fn copy(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, what: What) {
+    let done = s.automations.copied == copy_key(id, what)
+    sign(mut v, s.l, "copy-$what", if done { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, "Copy", false, .Copy { id: id.clone(), what })
+}
+
+fn source_words(s: zlo.State, x: zlo.client.Maybe<zlo.client.pages.RebornAutomationSource>) -> str {
+    let zone = s.automations.zone
+    match x {
+        .Known(.Schedule { cron, timezone }) => zlo.schedule_words.cron(cron, timezone, zone.name)
+        .Known(.Once { at, timezone }) => {
+            let t = std.time.parse_rfc3339(at) catch { std.Malformed { .. } => return "Once, $at ($timezone)" }
+            let ms = t.ns / 1_000_000
+            "Once, ${zlo.words.when(ms, zone.at(ms))}"
+        }
+        .Unknown { .. } => "On its own times"
+    }
+}
+
+/// What keeps a routine from running; one that runs says when instead.
+fn state_words(x: Option<zlo.client.pages.RebornAutomationState>) -> str {
+    match x {
+        .Some(.Active) | .Some(.Scheduled) => ""
+        .Some(.Paused) => "Paused"
+        .Some(.Completed) => "Done"
+        .Some(.Disabled) => "Disabled"
+        .Some(.Inactive) => "Inactive"
+        .Some(.Unknown) | .None => "Unknown"
+    }
+}
+
+fn hold_words(x: Option<zlo.client.pages.RebornAutomationHoldReason>) -> str {
+    match x {
+        .Some(.Approval) => "Waiting for your approval in its conversation"
+        .Some(.Auth) => "Waiting for a sign-in"
+        .Some(.InProgress) => "Previous run still in progress"
+        .Some(.Other) | .None => "Held"
+    }
+}
+
+fn routine_facts(s: zlo.State, x: zlo.client.pages.RebornAutomationInfo, now: i64) -> Vec<str> {
+    let zone = s.automations.zone
+    let out: Vec<str> = [source_words(s, x.source)]
+    if !(x.state.known() is .Some(.Paused)) { if x.next_run_at is .Some(next) { out.push("Next run ${zlo.timetable.until(next.ms, now, zone)}") } }
+    if x.last_run_at is .Some(last) {
+        let how = if x.last_status is .Some(st) { match st.known() { .Some(.Ok) => "Went well", .Some(.Error) => "Failed", .None => "Ran" } } else { "Ran" }
+        out.push("$how ${zlo.words.ago(last.ms, now, zone.at(last.ms))}")
+    }
+    out
+}
+
+fn routine(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornAutomationInfo, room: f32) {
+    let l = s.l
+    let a = s.automations
+    let id = x.automation_id.clone()
+    let busy = is_busy(s, id)
+    let state = x.state.known()
+    let sure = a.confirm_delete == id
+    zlo.pages.card(mut v, l, "automation-$id", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if a.renaming == id {
+                v.row("rename", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    zlo.kit.plain.input(mut v, l, "name", zlo.kit.plain.Input { hint: "Name", on: .Some(plate(l)) }, a.rename, .Some(.Automations(.SaveName)), { move text => .Automations(.Renamed { text }) })
+                    zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, small: true }, .Automations(.SaveName))
+                    zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, small: true, on: .Some(plate(l)) }, .Automations(.CloseName))
+                }
+            } else { name_line(mut v, l, "name", "Rename ${x.name}", x.name, .Rename { id: id.clone(), name: x.name.clone() }) }
+            let tag = state_words(state)
+            if !tag.is_empty() { zlo.pages.tag(mut v, l, "state", tag, .Quiet, .Some(plate(l))) }
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                sign(mut v, l, "run-now", zlo.kit.glyphs.PLAY, "Run now", busy, .Routine { id: id.clone(), what: .RunNow })
+                // Resume is spelled out, so it never reads as a second "Run now".
+                if state is .Some(.Paused) { does(mut v, l, "resume", "Resume", .Outline, busy, .Routine { id: id.clone(), what: .Resume }) }
+                else if !(state is .Some(.Completed)) { sign(mut v, l, "pause", zlo.kit.glyphs.PAUSE, "Pause schedule", busy, .Routine { id: id.clone(), what: .Pause }) }
+                if sure { does(mut v, l, "sure", "Delete?", .Danger, busy, .Routine { id: id.clone(), what: .Delete }) }
+                else { sign(mut v, l, "delete", zlo.kit.glyphs.TRASH_2, "Delete automation", busy, .AskDelete { id: id.clone() }) }
+            }
+        }
+        let last = ""
+        for r in x.recent_runs { if last.is_empty() { if r.thread_id is .Some(t) { last = t.clone() } } }
+        fact_line(mut v, l, routine_facts(s, x, s.wall_ms), last)
+        if sure { zlo.computers.syncing.removed_line(s, mut v) }
+        if x.active_hold is .Some(held) { told(mut v, l, "hold", zlo.kit.glyphs.TRIANGLE_ALERT, hold_words(held.reason.known()), l.p.warning) }
+        screen(s, mut v, x, busy)
+        if !x.recent_runs.is_empty() { runs(s, mut v, x, room) }
+    }
+}
+
+/// A routine's switch for reading the screen; nothing while no engine is attached and it reads nothing.
+fn screen(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornAutomationInfo, busy: bool) {
+    let offer = s.automations.computer_use
+    let on = !x.computer_use_reads.is_empty()
+    if offer.is_none() && !on { return }
+    let words = zlo.automation_screen.words(zlo.automation_screen.stale_engine(x.computer_use_reads, offer), offer, on)
+    screen_line(mut v, s.l, on, busy, words, .Automations(.Screen { id: x.automation_id.clone(), on: !on }))
+}
+
+/// The switch for reading the screen with what it means beside it.
+pub fn screen_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, on: bool, disabled: bool, words: str, move msg: zlo.Msg) {
+    v.row("screen", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        zlo.pages.toggle(mut v, l, "toggle", zlo.automation_screen.LABEL, on, move msg, disabled, .Some(plate(l)))
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", zlo.automation_screen.LABEL, l.sm())
+            zlo.kit.para(mut v, l, "d", words, l.sm().tint(l.p.muted))
+        }
+    }
+}
+
+/// One key per run in the list, in order: its run id once the gateway accepted it; before that
+/// when it was asked and the slot it is for, plus how many before it share both.
+fn run_keys(runs: [zlo.client.pages.RebornAutomationRecentRunInfo]) -> Vec<str> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<str> = []
+    for r in runs {
+        if r.run_id is .Some(id) { out.push("run-$id"); continue }
+        let base = "at-${r.submitted_at.ms}-${if r.fire_slot is .Some(f) { "${f.ms}" } else { "" }}"
+        let n = (seen.lookup(base) ?? 0) + 1
+        seen.insert(base.clone(), n)
+        out.push("$base-$n")
+    }
+    out
+}
+
+/// The latest runs, each opening its thread.
+fn runs(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornAutomationInfo, room: f32) {
+    let l = s.l
+    let keys = run_keys(x.recent_runs)
+    let when = [zlo.words.ago(r.submitted_at.ms, s.wall_ms, s.automations.zone.at(r.submitted_at.ms)) for r in x.recent_runs]
+    let widths: Vec<f32> = []
+    for t in when { widths.push(std.f32.ceil(v.measure_text(t, l.font(l.xs()))) + 28.0) }
+    zlo.kit.plain.flow(mut v, "runs", widths, room, 4.0, 4.0) { mut v, i =>
+        let r = x.recent_runs[i]
+        let thread = r.thread_id ?? ""
+        if thread.is_empty() { run_face(mut v, l, keys[i], r.status.known(), when[i]) }
+        else {
+            zlo.pages.cover.draw(mut v, keys[i], "Run ${when[i]}", .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(plate(l))), .Automations(.OpenThread { id: thread.clone() })) { mut v => run_face(mut v, l, "f", r.status.known(), when[i]) }
+        }
+    }
+}
+
+fn run_face(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, status: Option<zlo.client.pages.RebornAutomationRecentRunStatus>, when: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+        match status {
+            .Some(.Ok) => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CIRCLE_CHECK, 12.0, l.p.success)
+            .Some(.Error) => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CIRCLE_X, 12.0, l.p.danger)
+            .Some(.Running) => zlo.kit.spinner(mut v, "g", 12.0, l.p.muted)
+            .Some(.Unknown) | .None => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.MINUS, 12.0, l.p.muted)
+        }
+        zlo.kit.line(mut v, l, "t", when, l.xs())
+    }
+}

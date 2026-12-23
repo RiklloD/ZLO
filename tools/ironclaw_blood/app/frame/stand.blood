@@ -1,5 +1,5 @@
-/// Where the window stands, remembered between launches in the Rune app's `window.json` and in its
-/// form: from the top left of the first screen, y growing down. A first launch fills the screen
+/// Where the window stands, remembered between launches in the form of the Rune app's `window.json`
+/// but in this app's own file: from the top left of the first screen, y growing down. A first launch fills the screen
 /// but for the menu bar and the Dock. Full screen is not a frame to go back to. Only on a system
 /// that says where a window stands (macOS); elsewhere that is the window manager's.
 namespace zlo.stand
@@ -10,7 +10,7 @@ priv const QUIET_MS: u64 = 500
 @derive(std.Json, Copy, Eq, Show)
 pub struct Kept { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub maximized: bool = false }
 
-fn file(dir: str) -> str { std.path.join(dir, "window.json") }
+fn file(dir: str) -> str { std.path.join(dir, "window-blood.json") }
 
 /// The frame it was left at; a file that is missing or broken is a first launch.
 pub fn load(dir: str) -> Option<zlo.host.Frame> needs { std.sys.Fs } {

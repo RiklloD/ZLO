@@ -1,0 +1,51 @@
+/// What each linked computer last showed, kept on this one: a laptop that sleeps while ZLO starts here
+/// still has its work in the garden, drawn as any computer's that is away. One small file for each, in the
+/// cache.
+namespace zlo.mission.kept
+
+/// How often a computer that is there has its map put down.
+pub const EVERY: u64 = 60_000_000_000
+/// A computer not heard of for longer says nothing about now.
+pub const TOO_OLD_S: i64 = 1_209_600
+
+/// `<cache>/ZLO/maps`, or nothing where there is no home.
+pub fn folder() -> Option<str> needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let home = zlo.client.home_dir()
+    let mac = std.os.target() is .MacOs
+    if home.is_empty() && (mac || !base.starts_with("/")) { return .None }
+    let root = if mac { std.path.join(home, "Library/Caches") } else if base.starts_with("/") { base } else { std.path.join(home, ".cache") }
+    .Some(std.path.join(root, "ZLO/maps"))
+}
+
+/// The file of `computer`: only letters, digits and dashes of its name, so it stays in its folder.
+pub fn file(dir: str, computer: str) -> str {
+    let safe = ""
+    for c in computer.chars() { safe.push(if c < 0x80 && std.text.is_ascii_alnum(c.to_u8()) { std.text.from_scalar(c) } else { "-" }) }
+    std.path.join(dir, "$safe.json")
+}
+
+/// Puts `map` down as the last of `computer`.
+pub fn keep(dir: str, computer: str, map: zlo.client.mission.MissionMap) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.is_empty() { return }
+    zlo.prefs.make_folders(dir)?
+    std.sys.Fs.write_atomic(file(dir, computer), std.json.encode(map))?
+}
+
+/// `computer` is linked no more: nothing of it stays.
+pub fn forget(dir: str, computer: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.is_empty() { return }
+    std.sys.Fs.remove(file(dir, computer)) catch { e => if !(e.kind is .NotFound) { fail e } }
+}
+
+/// What `computer` last showed, if that is not longer than `too_old_s` ago. One written by another version
+/// does not read: the computer tells it anew.
+pub fn last(dir: str, computer: str, too_old_s: i64) -> Option<zlo.client.mission.MissionMap> needs { std.sys.Fs, std.sys.Clock } {
+    if dir.is_empty() { return .None }
+    try {
+        let path = file(dir, computer)
+        let age = std.sys.Clock.wall().ns / 1_000_000_000 - std.sys.Fs.stat(path)?.modified.ns / 1_000_000_000
+        if age >= too_old_s { return .None }
+        .Some(std.json.decode<zlo.client.mission.MissionMap>(std.sys.Fs.read_text(path)?)?)
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None }
+}

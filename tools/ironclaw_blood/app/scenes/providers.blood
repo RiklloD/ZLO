@@ -3,7 +3,100 @@ namespace zlo.scenes.providers
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "providers" | "providers-large-type" => {
+            base(mut s)
+            connected(mut s)
+            if name == "providers-large-type" { s.prefs.ui_font_size = 20.0; s.l = s.look_now() }
+        }
+        "providers-catalog" => {
+            base(mut s)
+            s.providers.adding = "openrouter"
+            s.providers.key_editor = "openrouter"
+            s.providers.confirm_delete = "zai"
+        }
+        "providers-cli" => {
+            base(mut s)
+            s.providers.tab = .Cli
+            if s.providers.picker is .Some(now) {
+                let prefs = now.clone()
+                prefs.set_provider_hidden("codex", true)
+                s.providers.picker = .Some(prefs)
+            }
+            s.providers.picker_open.push("claude-cli")
+        }
+        "providers-cli-install" => {
+            base(mut s)
+            s.providers.tab = .Cli
+            s.providers.runtimes = .Some([])
+            let _ = s.providers.installs.put("antigravity", .Running, [
+                "Downloading Antigravity CLI 1.6.2 for darwin-arm64"
+                "######################################## 100.0%"
+                "Installing to /Users/you/.local/bin/agy"
+            ])
+            let _ = s.providers.installs.put("codex", .Failed { why: "The installer stopped with exit code 6. curl: (6) Could not resolve host: chatgpt.com" }, [])
+        }
+        _ => return false
+    }
+    true
+}
+
+fn provider(id: str, adapter: str, description: str, key_required: bool) -> zlo.client.operator_llm.LlmProviderView {
+    zlo.client.operator_llm.LlmProviderView {
+        id: id.clone(), description: description.clone(), adapter: adapter.clone(), default_model: "default", builtin: true, active: false
+        api_key_required: key_required, accepts_api_key: key_required, api_key_set: false, can_list_models: true
+    }
+}
+
+fn base(mut s: zlo.State) {
+    s.page = .Providers
+    s.conn = .Ready
+    s.general.computer = "fedora"
+    s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }
+    let anthropic = provider("anthropic", "anthropic", "Claude models on your Anthropic API key", true)
+    anthropic.active = true
+    anthropic.active_model = .Some("claude-opus-5-5")
+    anthropic.api_key_set = true
+    let zai = provider("zai", "open_ai_completions", "GLM models from Z.AI", true)
+    zai.api_key_set = true
+    s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot {
+        providers: [
+            anthropic, zai
+            provider("openai_codex", "openai_codex", "Use your ChatGPT Plus or Pro plan", false)
+            provider("github_copilot", "github_copilot", "Copilot models on your GitHub login", false)
+            provider("openai", "open_ai_completions", "GPT models on your OpenAI API key", true)
+            provider("openrouter", "open_ai_completions", "Hundreds of models behind one key", true)
+            provider("mistral", "open_ai_completions", "Mistral and Codestral", true)
+            provider("groq", "open_ai_completions", "Fast inference on LPUs", true)
+            provider("deepseek", "open_ai_completions", "DeepSeek V4 and R2", true)
+            provider("some_new-host", "open_ai_completions", "A provider with no logo yet", true)
+            provider("ollama", "open_ai_completions", "Models served by Ollama on this Mac", false)
+            provider("lmstudio", "open_ai_completions", "Models served by LM Studio", false)
+        ]
+        active: .Some(zlo.client.operator_llm.LlmActiveSelection { provider_id: "anthropic", model: .Some("claude-opus-5-5") })
+    })
+    s.providers.catalog = .Some(zlo.client.operator_llm.UserModelCatalog { selection_enabled: true, workspace_default: .Some("claude-opus-5-5"), models: ["claude-opus-5-5", "claude-sonnet-5-5"] })
+    let haiku = zlo.client.inbox.TaskModelChoice { provider_id: "anthropic", model: "claude-haiku-5-5" }
+    s.providers.tasks = .Some(zlo.client.inbox.TaskModels { thread_titles: .Some(haiku.clone()), outcomes: .Some(haiku) })
+    s.providers.thread = "t1"
+    s.providers.picker = .Some(zlo.client.orchestration.PickerPrefs {})
+    s.providers.runtimes = .Some([
+        zlo.client.orchestration.RouteProvider { provider: "claude-cli", name: "Claude Code", runtime: "claude-cli", authenticated: true, models: ["opus", "sonnet", "haiku"] }
+        zlo.client.orchestration.RouteProvider { provider: "codex", name: "Codex CLI", runtime: "codex" }
+        zlo.client.orchestration.RouteProvider { provider: "ironclaw", name: "IronClaw", runtime: "ironclaw", authenticated: true, models: ["claude-opus-5-5", "claude-haiku-5-5"] }
+    ])
+}
+
+/// Connected providers with a list of models open, a connection tested, one model out of the picker.
+fn connected(mut s: zlo.State) {
+    s.providers.notice = "Now using anthropic / claude-opus-5-5"
+    s.providers.models.push(zlo.providers.Listing { provider: "anthropic", models: .Loaded { all: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] } })
+    s.providers.probes.push(zlo.providers.Probe { provider: "zai", said: .Some((true, "Reached the provider and listed 12 models.")) })
+    s.providers.task_open = .Some(.Titles)
+    s.providers.picker_open.push("ironclaw")
+    if s.providers.picker is .Some(now) {
+        let prefs = now.clone()
+        prefs.set_model_hidden("ironclaw", "claude-haiku-5-5", true)
+        s.providers.picker = .Some(prefs)
+    }
 }

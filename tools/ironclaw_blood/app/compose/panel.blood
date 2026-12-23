@@ -1,0 +1,90 @@
+/// The queued messages on the composer.
+namespace zlo.compose.panel
+
+/// What a queued row says under its bubble.
+fn caption(item: zlo.client.orchestration.QueueItem, ix: u64, n: u64, held: bool) -> str {
+    let line = "Queued message ${ix + 1} of $n"
+    if item.is_sending() { return "$line · sending" }
+    match item.kind.known() {
+        .Some(.RecoveredSteer) => line.push(" · a steer the agent didn't read")
+        .Some(.DeferredSteer) => line.push(" · steers in once the turn is ready")
+        .Some(.Message) | .None => {}
+    }
+    if held { line.push(" · on hold") }
+    line
+}
+
+/// Dashed bubbles on the sender's side, not sent yet. A queue longer than three shows its first
+/// two and a way to the rest.
+fn queued(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) {
+    let q = zlo.compose.queue.doc(s, b.thread)
+    let n = q.items.len()
+    if n == 0 { return }
+    let (shown, more) = zlo.compose.dispatch.queue_rows(n, b.queue.expanded)
+    v.col("queued", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        for ix in 0..shown { row(s, mut v, b, q, ix, w) }
+        if !more.is_empty() {
+            v.row("more", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => zlo.kit.plain.button(mut v, s.l, "b", ghost(more), .Compose(.Queue(.More { thread: b.thread.clone() }))) }
+        }
+    }
+}
+
+priv fn ghost(label: str) -> zlo.kit.plain.Push { zlo.kit.plain.Push { small: true, ..zlo.kit.plain.Push.new(label, .Ghost) } }
+priv fn sign(label: str, icon: str) -> zlo.kit.plain.Push { zlo.kit.plain.Push.glyph(label, icon, true) }
+
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, q: zlo.client.orchestration.QueueDoc, ix: u64, w: f32) {
+    let key = "q-${q.items[ix].id}"
+    // What can be done with it shows while the pointer is over the row.
+    let lit = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.rect("under", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_input { move _ => .Pass }
+        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v => row_face(s, mut v, b, q, ix, w, lit) }
+    }
+}
+
+priv fn row_face(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, q: zlo.client.orchestration.QueueDoc, ix: u64, w: f32, lit: bool) {
+    let n = q.items.len()
+    let l = s.l
+    let p = l.p
+    let item = q.items[ix]
+    let editing = b.queue.editing is .Some(e) && e.item == item.id
+    v.row("line", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+        let words = if item.text.trim().is_empty() { "Queued message" } else { item.text.clone() }
+        let pt = l.rem(14.0)
+        let spans = [zlo.kit.Span { text: words, pt, ink: p.muted }]
+        let laid = zlo.kit.lay(mut v, l, spans, w * 0.8 - 32.0, l.rem(17.5))
+        let tall = std.num.min<f32>(laid.height(), l.rem(17.5) * 4.0)
+        let (bw, bh) = (std.f32.ceil(laid.w) + 32.0, tall + 20.0)
+        v.stack("bubble", ui.Box.fixed(bw, bh)) { mut v =>
+            zlo.kit.dashed(mut v, "edge", bw, bh, zlo.compose.card.RADIUS, 4.0, 3.0, (if editing { p.muted } else { p.border_strong.on(p.bg) }))
+            v.col("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: tall + 10.0 } }) { mut v => laid.paint(mut v, spans, p.layer(2), [], 16.0, 10.0) }
+        }
+    }
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+        if item.is_sending() { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) }
+        else if editing {
+            zlo.kit.line(mut v, l, "note", "Editing in the composer", zlo.kit.Type { line: 16.0, ..l.xs() })
+            zlo.kit.plain.button(mut v, l, "cancel", ghost("Cancel"), .Compose(.Queue(.CancelEdit { thread: b.thread.clone() })))
+        } else if !zlo.compose.queue.busy(s, b.thread) && lit { acts(s, mut v, b, q, ix) }
+        zlo.kit.line(mut v, l, "caption", caption(item, ix, n, q.held), zlo.kit.Type { line: 16.0, ..l.xs().tint(p.faint) })
+    }
+}
+
+/// Send now, edit and remove.
+priv fn acts(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, q: zlo.client.orchestration.QueueDoc, ix: u64) {
+    let n = q.items.len()
+    let mac = std.os.macos()
+    let running = zlo.compose.running(s, b.thread).is_some()
+    let id = q.items[ix].id
+    v.row("acts", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .Center }) { mut v =>
+        // Compaction takes no steer: the message waits for it.
+        if !q.compacting {
+            let tip = if !running { "Start a turn with this message" } else if ix > 0 { "Send into the current turn" } else if mac { "Send into the current turn (⇧⌘↩)" } else { "Send into the current turn (Ctrl+Shift+Enter)" }
+            zlo.kit.plain.button(mut v, s.l, "send", sign(tip, zlo.kit.glyphs.ARROW_UP), .Compose(.Queue(.SendNow { thread: b.thread.clone(), item: id.clone() })))
+        }
+        let tip = if ix + 1 < n { "Edit in the composer" } else if mac { "Edit in the composer (⌥↑)" } else { "Edit in the composer (Alt+↑)" }
+        zlo.kit.plain.button(mut v, s.l, "edit", sign(tip, zlo.kit.glyphs.PENCIL), .Compose(.Queue(.Edit { thread: b.thread.clone(), item: id.clone() })))
+        zlo.kit.plain.button(mut v, s.l, "remove", sign("Remove from queue", zlo.kit.glyphs.CLOSE), .Compose(.Queue(.Remove { thread: b.thread.clone(), item: id.clone() })))
+    }
+}

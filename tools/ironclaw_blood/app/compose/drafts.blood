@@ -1,0 +1,230 @@
+/// Unsent drafts, one for each thread, kept until the message is sent or the box is emptied.
+/// They live on this computer only, one JSON file each under `<config>/ZLO/drafts/`, the files
+/// the Rune app reads and writes; one that is not a thread's of ours (the Rune app's
+/// new-thread screen keeps `new`) is never written or removed here. Memory follows every
+/// edit; the disk write waits 300 ms after the last one, one write at a time so that a draft
+/// that was sent cannot come back, and quitting writes whatever is still waiting. File chips
+/// come back with their files: a path is read again on send, a pasted picture is kept inline.
+namespace zlo.compose.drafts
+
+priv const SAVE_AFTER_MS: u64 = 300
+
+pub struct Store {
+    /// Where the files are; empty in pictures, which keep nothing.
+    pub dir: str = ""
+    priv all: Map<str, zlo.compose.inline.Held> = Map.new()
+    /// Changed since they were last handed to the writer.
+    priv dirty: Vec<str> = []
+    /// With the writer now.
+    priv out: Vec<str> = []
+    priv next: u64 = 0
+}
+
+/// One file to write, or to remove when there is no draft.
+pub struct Change { pub key: str, pub path: str, pub draft: Option<zlo.compose.inline.Held> }
+
+// ── on disk ──────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct Saved { key: str, text: str, tokens: Vec<SavedToken> = [], files: Vec<SavedFile> = [] }
+
+@derive(std.Json)
+priv struct SavedToken { start: u64, end: u64, id: str, text: str = "", label: str = "" }
+
+@derive(std.Json)
+priv struct SavedFile { key: u64, filename: str, mime_type: str, size: u64, path: Option<str> = .None, data: Option<str> = .None }
+
+/// The name of a draft's file: the key, with anything unusual as `_`.
+pub fn file_name(key: str) -> str {
+    let out = ""
+    for c in key.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
+        if plain { out.push_char(c) } else { out.push("_") }
+    }
+    "$out.json"
+}
+
+/// A draft as its file says it. The Rune app numbers its files, so ours are numbered here.
+pub fn encode(key: str, h: zlo.compose.inline.Held) -> str {
+    let tokens: Vec<SavedToken> = []
+    for p in h.pills {
+        let id = p.id.clone()
+        for i in 0..h.files.len() { if h.files[i].key == p.id { id = "${i + 1}" } }
+        let shown = h.text[p.from.to_u64()..p.to.to_u64()].clone()
+        tokens.push(SavedToken { start: p.from.to_u64(), end: p.to.to_u64(), id, text: shown.clone(), label: shown })
+    }
+    let files: Vec<SavedFile> = []
+    for i in 0..h.files.len() {
+        let f = h.files[i]
+        let (path, data): (Option<str>, Option<str>) = match f.body {
+            .Path { path } => (.Some(path.clone()), .None)
+            .Bytes { data } => (.None, .Some(std.enc.base64_str(data, .Standard)))
+        }
+        files.push(SavedFile { key: i + 1, filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, path, data })
+    }
+    std.json.encode(Saved { key: key.clone(), text: h.text.clone(), tokens, files })
+}
+
+/// The key and draft of a file; nothing for one that cannot be read. A chip past the text, or
+/// off a character, is dropped.
+pub fn decode(text: str) -> Option<(str, zlo.compose.inline.Held)> {
+    let saved = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .None }
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    for f in saved.files {
+        let body: zlo.client.attachments.Body = if f.path is .Some(path) { .Path { path: path.clone() } }
+            else if f.data is .Some(b64) { .Bytes { data: std.enc.base64_decode_vec(b64, .Standard) catch { std.Malformed { .. } => continue } } }
+            else { continue }
+        files.push(zlo.client.attachments.StagedFile { key: "${f.key}", filename: f.filename.clone(), mime_type: f.mime_type.clone(), size: f.size, body })
+    }
+    let n = saved.text.len()
+    let pills = [zlo.kit.Pill { from: t.start.to_u32(), to: t.end.to_u32(), id: t.id.clone() } for t in saved.tokens
+        if t.start < t.end && t.end <= n && saved.text.is_char_boundary(t.start) && saved.text.is_char_boundary(t.end)]
+    pills.sort_by({ a, b => a.from.cmp(b.from) })
+    .Some((saved.key.clone(), zlo.compose.inline.Held { text: saved.text.clone(), pills, files }))
+}
+
+/// Reads the saved drafts of `<config>/ZLO`; once, before the first frame. A file that cannot
+/// be read is skipped and stays where it is.
+pub fn load(config: str) -> Store needs { std.sys.Fs } {
+    let store = Store { dir: std.path.join(config, "drafts") }
+    let entries = std.sys.Fs.list(store.dir) catch { std.sys.IoError { .. } => return store }
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(store.dir, e.name)) ?? continue
+        if move decode(text) is .Some(pair) { let (key, d) = move pair; store.all.insert(key, move d) }
+    }
+    store
+}
+
+/// Writes one change. The folder is made when it is missing.
+pub fn write(c: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if c.draft is .Some(d) {
+        zlo.prefs.make_folders(std.path.parent(c.path) ?? "/")?
+        std.sys.Fs.write_atomic(c.path, std.bytes.of_str(encode(c.key, d)))?
+        return
+    }
+    std.sys.Fs.remove(c.path) catch { e => if !(e.kind is .NotFound) { fail e } }
+}
+
+// ── in memory ────────────────────────────────────────────────────────────
+
+/// Drafts belong to one computer: this one's keys stay as they are, another's carry its id.
+pub fn scoped(scope: str, key: str) -> str { if scope == zlo.client.environments.THIS_MAC { key.clone() } else { "$scope~$key" } }
+
+/// A key for a file staged now, unlike any other in this run.
+pub fn Store.fresh(mut s: Store) -> str { s.next += 1; "file-${s.next}" }
+
+/// An empty store over a folder.
+pub fn Store.at(dir: str) -> Store { Store { dir: dir.clone() } }
+
+/// The keys of drafts that begin with `prefix`, in order.
+pub fn Store.keys(s: Store, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in s.all.keys_view() { if k.starts_with(prefix) { out.push(k.clone()) } }
+    out.sort()
+    out
+}
+
+/// The saved draft, ready for a composer: its files get fresh keys and its chips point at
+/// them. A chip that stands for nothing goes, with its words.
+pub fn Store.restore(mut s: Store, key: str) -> Option<zlo.compose.inline.Held> {
+    let .Some(d) = s.all.lookup(key) else { return .None }
+    let keys: Map<str, str> = Map.new()
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    for f in d.files {
+        let fresh = s.fresh()
+        keys.insert(f.key.clone(), fresh.clone())
+        files.push(zlo.client.attachments.StagedFile { key: fresh, ..f.clone() })
+    }
+    let old = d.text
+    let text = ""
+    let pills: Vec<zlo.kit.Pill> = []
+    let last: u64 = 0
+    for p in d.pills {
+        let (from, to) = (p.from.to_u64(), p.to.to_u64())
+        if from < last { continue }
+        text.push(old[last..from])
+        last = to
+        // A mention names its target, not a staged file: it keeps its id.
+        let id = keys.lookup(p.id) ?? if zlo.client.mentions.token_mention(p.id).is_some() { p.id.clone() } else { continue }
+        let at = text.len().to_u32()
+        text.push(old[from..to])
+        pills.push(zlo.kit.Pill { from: at, to: text.len().to_u32(), id })
+    }
+    text.push(old[last..])
+    .Some(zlo.compose.inline.Held { text, pills, files })
+}
+
+priv fn same_file(x: zlo.client.attachments.StagedFile, y: zlo.client.attachments.StagedFile) -> bool { x.key == y.key && x.size == y.size && x.is_upload() == y.is_upload() }
+
+priv fn same(a: zlo.compose.inline.Held, b: zlo.compose.inline.Held) -> bool {
+    if a.text != b.text || a.pills.len() != b.pills.len() || a.files.len() != b.files.len() { return false }
+    for i in 0..a.pills.len() {
+        if a.pills[i] != b.pills[i] { return false }
+    }
+    // Files count too: one read for another computer keeps its key and is bytes now.
+    for i in 0..a.files.len() {
+        if !same_file(a.files[i], b.files[i]) { return false }
+    }
+    true
+}
+
+/// Notes a draft; an empty one deletes it. True when there is something to save.
+pub fn Store.record(mut s: Store, key: str, move d: zlo.compose.inline.Held) -> bool {
+    if d.is_empty() {
+        if s.all.remove(key) is .None { return false }
+    } else {
+        if s.all.get_view(key) is .Some(old) && same(old, d) { return false }
+        s.all.insert(key.clone(), move d)
+    }
+    if !s.dirty.any({ k => k == key }) { s.dirty.push(key.clone()) }
+    true
+}
+
+/// What to write now; nothing while the writer is busy.
+pub fn Store.due(mut s: Store) -> Vec<Change> {
+    if !s.out.is_empty() || s.dir.is_empty() { return [] }
+    s.out = std.mem.take(mut s.dirty)
+    s.changes(s.out)
+}
+
+priv fn Store.changes(s: Store, keys: Vec<str>) -> Vec<Change> {
+    [Change { key: k.clone(), path: std.path.join(s.dir, file_name(k)), draft: s.all.lookup(k) } for k in keys]
+}
+
+/// The writer is done; what it could not write waits for the next time.
+pub fn Store.written(mut s: Store, failed: Vec<str>) {
+    s.out.clear()
+    for k in failed { if !s.dirty.any({ d => d == k }) { s.dirty.push(k.clone()) } }
+}
+
+pub fn Store.is_dirty(s: Store) -> bool { !s.dirty.is_empty() }
+
+/// Writes everything that may not be on disk yet: the app is quitting and its writer is gone.
+/// Answers how many drafts could not be written.
+pub fn Store.flush(mut s: Store) -> u64 needs { std.sys.Fs } {
+    if s.dir.is_empty() { return 0 }
+    let keys = std.mem.take(mut s.dirty)
+    for k in s.out { if !keys.any({ d => d == k }) { keys.push(k.clone()) } }
+    let lost: u64 = 0
+    for c in s.changes(keys) { write(c) catch { std.sys.IoError { .. } => lost += 1 } }
+    lost
+}
+
+// ── for the rest of the area ─────────────────────────────────────────────
+
+fn key_of(s: zlo.State, key: str) -> str { scoped(zlo.compose.scope(s), key) }
+
+/// Notes `key`'s draft on the computer in use; it is saved once typing pauses.
+fn record(mut s: zlo.State, key: str, move d: zlo.compose.inline.Held) {
+    let k = key_of(s, key)
+    if s.compose.store.record(k, move d) { s.later("drafts", SAVE_AFTER_MS, .Compose(.SaveDrafts)) }
+}
+
+fn remove(mut s: zlo.State, key: str) { record(mut s, key, zlo.compose.inline.Held {}) }
+
+/// Hands the changed drafts to the writer.
+fn save(mut s: zlo.State) {
+    let changes = s.compose.store.due()
+    if !changes.is_empty() { s.run("", .Compose(.WriteDrafts { changes })) }
+}

@@ -46,7 +46,7 @@ repository root, then the Rust file you are porting, whole.
 ./bootstrap.sh                         # vendor/ for the pinned compiler (--install installs that too)
 export PATH="$HOME/.local/blood:$PATH"
 blood test client -k "words in names"  # a package's tests, or a file's
-blood check && blood lint              # before a commit
+./check.sh app kit                    # before a commit: check, lint, tests (all parts without names)
 blood build zlo.main -o build/zlo      # about five seconds
 ```
 
@@ -147,7 +147,8 @@ Fill it; you rarely need to touch a shared file. An area has:
 
 - **Systems.** What differs between Linux and macOS goes behind `zlo.host` or an `if std.os.macos()` in one place,
   never into an area. `s.window.framed` says whether the app draws the window's frame. A new shortcut that the
-  Rune app lists in its View menu gets a line in `app/frame/menubar.blood`: that is both its key and its menu line.
+  Rune app lists in its View menu also gets a line in `app/frame/menubar.blood`, which is its place in the macOS
+  menu bar: picking the line presses the key.
 - **Tokens.** `zlo.client.keychain` needs `zlo.client.keychain.Login`; jobs have it through `zlo.crew.Hands`, a test
   gives it with `provide { .., zlo.client.keychain.Login }` and uses `Keychain.file(dir)`, never `Keychain.at`.
 
@@ -157,6 +158,7 @@ Fill it; you rarely need to touch a shared file. An area has:
 blood build zlo.main -o build/zlo          # 8 s
 dev/snap memory                            # a picture of scene `memory`, beside the Rune app's
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
+build/zlo --thread ID                      # one conversation fills the window, to work on the chat by itself
 ```
 
 On macOS both work without a window: `dev/snap` compares at two pixels a point with pictures in
@@ -203,6 +205,8 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
+  A compiler run takes 1 to 7 GB; `/tmp` may live in memory, so keep stores (`--db`) out of it. On the shared build machine `~/.local/blood/blood` is a queue in front of the
+  compiler (a few at once): wait with a long timeout, never start a second run because the first is slow.
   `blood check` beside `blood test` can also refuse the test run as "superseded".
 - One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
   parentheses: `match (try f(c)) { .. }`. A catch-all `catch` arm takes no guard. Ordinary functions take no
@@ -219,6 +223,61 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `if x is .Some(mut y)` does not exist; a field's default must be a constant (`const A: bool = if std.os.macos() ..` is).
 - Blood keeps packages under `XDG_CACHE_HOME` and objects under `BLOOD_CACHE_DIR`; set both to move its cache.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
+- `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
+  a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
+  the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
+  opaque tints (`zlo.kit.tint`, `Wash.on`) under text. `with_value_mut` cannot forward a block parameter.
+- `fail` is a keyword. `f(x) { ..` in the head of an `if` or `match` is read as a trailing closure: `let` first.
+- A `fork` body is a call of a named function; it may borrow a bare `Mutex`, not a struct that holds one, nor an
+  `Fd`. A linear value needs its `defer` before the first `?`. `priv fn T.method` is visible in its file only.
+- `find`, `strip_prefix`, `split_once`, `pop`, `insert` and `remove` fail instead of answering an `Option`.
+- `scroll_by` reads an infinite limit as 0: pass a large finite number. Name a text field through its label, never
+  with `v.describe`. `if move x is .A(j)` moves `x` even when it does not match: use one `match move`.
+- `c.base_url().clone()` stays a view; `.to_owned()`. A `Mutex` or `CancelSource` must be consumed
+  (`defer std.sync.Mutex.into_inner(move m)`). A closure that takes a moved value is `{ move x => .. }`.
+- `std.sys.argv_command` throws a program's output away: `zlo.startup.asking` keeps it. A program the app starts
+  outlives it unless it is tied to its stdin (`desktop.follow`); a test that leaves one behind leaves it for good.
+- `push_byte` traps on a byte that is not ASCII. A scroll box needs its own `max_h`.
+- The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
+  the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
+- Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
+- The window sleeps until something happens (`patches/0004` watches the wake pipe): state changed by the loop itself
+  through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
+  The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
+- Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
+  hides the corners from the pointer too. `on_input` Move and Leave reach the topmost control only.
+- Pattern bindings cannot be `mut`: keep state in place with an `Idle` phase instead of an `Option<Run>`.
+- Hover comes from the nearest interactive ancestor: a row whose hit button is a sibling needs an `on_click` itself.
+  `clip_children` with a large radius cuts letters a few points inside the curve. The window blends in linear
+  light: black at `a` over a picture is `1 - (1 - a)^2.2`. Do not edit files while `blood test` loads.
+- Asking for a frame in `settle` also needs `r.wake_now()`: the runner sleeps after drawing. A press gives the
+  keyboard to any `on_input` area, even one that hears no keys. A local variable hides a function of its name.
+- Tests with a `TempDir` need a named helper inside `provide { std.sys.Host }`. `std.path.parent` fails instead of
+  answering an `Option`. `--dev` builds are good enough for looking at screens. `dev/live` needs `XD_WM=1` for a
+  clean quit.
+- `inherit_hover` follows the nearest container that takes input: a row without its own lights up the whole list. A
+  nested `on_input` that answers `.Pass` does not hand the event to the outer one: forward the wheel, and never
+  wrap selectable text this way. `describe` marks the innermost node: name a container from inside.
+- Space arrives as `KeyIn.Space`, never as text. Keyboard focus moves one turn late: fast typing can reach the old
+  control.
+- The engine records what a result changed only if the profile's folder is a git repository with an identity.
+- A `describe`d control shows its description as a tooltip: put press areas on their own undescribed layer. Give
+  text in a row of even height an even `line`, or its descenders are cut at 1x. `x ?? y` on a borrowed field is a
+  view: clone it. `xclip` answers any type asked for: ask for `TARGETS` first.
+- A job about another computer must carry its own way to reach it (`zlo.computers.fleet.Machine`), never fall back
+  to the client in use. The garden calls the computer in use by an empty key: a test of it needs
+  `live.stand_in(s, "", ..)`.
+- Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
+  `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
+- `blood check FILE_tests.blood --all-errors` names every mistake in a test file in one go; `blood test` stops at the
+  first of each test. There is no `panic` and `assert` takes no words: a helper that must have a value can end in
+  `assert false; need(Option<T>.None)`.
+- Defaults of parameters and fields are closed values: no tuples, no calls, no arithmetic with a constant.
+- `T.method` cannot be added to a type of another package. A `type` alias needs a rule: write the type out.
+- `std.sys.Command` has no stdin; `std.sys.spawn_stdin(cmd)` with `write_all` and `PipeChild.close` does.
+- Every area's jobs and messages of the computer in use end when another one takes over (`zlo.crew.tied`, `tied` in
+  `app/computers/focus.blood`). One that belongs to this machine (a desktop notification, a file of drafts) has to be
+  named there, or a switch ends it without a word.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
@@ -229,7 +288,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
-your own, and `refback stop 3` when done), or with
+your own, and `refback stop 3` when done; 2 to 13 are taken), or with
 `../ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh

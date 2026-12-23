@@ -24,6 +24,9 @@ pub struct Palette {
     pub raised: ui.Color
     pub card: ui.Color
     pub overlay: ui.Color
+    /// How much of a floating surface's fill lies over a blur of what is under it (Appearance,
+    /// Frosted menus); 0 for a solid one. Only macOS blurs.
+    pub frost: f32 = 0.0
     pub hover: Wash
     pub active: Wash
     pub border: Wash
@@ -251,3 +254,6 @@ pub fn Palette.code(p: Palette, tone: CodeTone) -> ui.Color {
         .Deleted => p.danger
     }
 }
+
+/// `fill` as a floating surface wears it: see-through where what is under it is blurred.
+pub fn Palette.sheet(p: Palette, fill: ui.Color) -> ui.Color { if p.frost > 0.0 { fill.with_alpha(p.frost) } else { fill } }

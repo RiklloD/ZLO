@@ -1,0 +1,99 @@
+/// Draws a plugin's node tree with the app's own pieces. A plugin picks a text `style`, a button
+/// `style` and a `tone`; fonts, colours, corners and spacing are the app's. A node this version
+/// does not know draws as nothing.
+namespace zlo.plugins.tree
+
+/// How far rows that act dim while the plugin answers a press.
+priv const BUSY_DIM: f32 = 0.55
+
+priv struct At { extension_id: str, slot_id: str, busy: bool, on: ui.Color }
+
+/// A mount: its tree, the plugin's reason, or a spinner while the first one is on its way. `room` is
+/// the width it has, `on` what it lies on.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, extension_id: str, slot_id: str, room: f32, on: ui.Color) {
+    let l = s.l
+    let at = s.plugins.slots.find(extension_id, slot_id)
+    let view: Option<zlo.client.plugins.UiReply> = if at is .Some(i) { s.plugins.slots.mounts[i].view.clone() } else { .None }
+    match view {
+        .None => v.row("loading", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v => zlo.kit.spinner(mut v, "s", 16.0, l.p.muted) }
+        // Quiet: the rest of the app is fine.
+        .Some(.Error(why)) => v.row("error", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CIRCLE_ALERT, 14.0, l.p.faint)
+            zlo.kit.para(mut v, l, "t", why, l.xs())
+        }
+        .Some(.Tree(node)) => {
+            let busy = if at is .Some(i) { s.plugins.slots.mounts[i].busy } else { false }
+            v.col("tree", ui.Box { w: .Fill, h: .Hug }) { mut v => one(mut v, l, "n", node, At { extension_id: extension_id.clone(), slot_id: slot_id.clone(), busy, on }, room, false) }
+        }
+    }
+}
+
+/// The ink of a tone.
+fn ink(p: zlo.kit.Palette, tone: Option<zlo.client.plugin_ui.Tone>, otherwise: ui.Color) -> ui.Color {
+    match tone { .None => otherwise, .Some(.Neutral) => p.muted, .Some(.Success) => p.success, .Some(.Warning) => p.warning, .Some(.Danger) => p.danger, .Some(.Accent) => p.accent }
+}
+
+fn font(l: zlo.kit.Look, style: zlo.client.plugin_ui.TextStyle) -> zlo.kit.Type {
+    match style { .Title => l.sm().semibold(), .Body => l.sm(), .Caption => l.xs(), .Mono => zlo.kit.Type { pt: 12.0, ..l.mono() } }
+}
+
+priv fn press(at: At, action: str, payload: zlo.client.Json) -> zlo.Msg {
+    .Plugins(.Slots(.Press { extension_id: at.extension_id.clone(), slot_id: at.slot_id.clone(), press: zlo.plugins.slots.Press { action: action.clone(), payload: payload.clone() } }))
+}
+
+priv fn one(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, node: zlo.client.plugin_ui.Node, at: At, room: f32, in_row: bool) {
+    let p = l.p
+    match node {
+        .Col { gap, children } => v.col(key, ui.Box { w: if in_row { .Hug } else { .Fill }, h: .Hug, gap: gap ?? 8.0 }) { mut v => many(mut v, l, children, at, room, false) }
+        .Row { gap, children } => v.row(key, ui.Box { w: .Fill, h: .Hug, gap: gap ?? 8.0, align: .Center }) { mut v => many(mut v, l, children, at, room, true) }
+        .Text { text, style, tone } => {
+            let t = font(l, style).tint(ink(p, tone, if style is .Caption { p.muted } else { p.text }))
+            // In a row it is as wide as itself, and wraps only where the row ends.
+            if in_row && !text.contains("\n") && v.measure_text(text, l.font(t)) <= room { zlo.kit.line(mut v, l, key, text, t) } else { zlo.kit.para(mut v, l, key, text, t) }
+        }
+        .Badge { text, tone } => v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            zlo.kit.plain.chip(mut v, l, "c", text, ink(p, .Some(tone), p.muted), if tone is .Neutral { 0.12 } else { 0.15 }, 12.0, at.on)
+        }
+        .Button { label, action, payload, style } => v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            let look: zlo.pages.Btn = match style { .Primary => .Primary, .Secondary => .Outline, .Ghost => .Ghost }
+            zlo.pages.button(mut v, l, "b", zlo.pages.Press { label: label.clone(), look, disabled: at.busy, on: .Some(at.on) }, press(at, action, payload))
+        }
+        .List { items } => list(mut v, l, key, items, at, room)
+        .Markdown { source } => zlo.kit.document(mut v, l, key, zlo.kit.Doc.read(source), zlo.kit.DocLook { on: at.on, ..l.reading(room) }, { move say => match move say { .Link { href } => .Plugins(.OpenUrl { url: href }), .Copy { text } => .Plugins(.Copy { text }), .Over { .. } => .Wake } })
+        .Divider => v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => zlo.kit.hairline(mut v, "r", p.rule(at.on)) }
+        .Unknown => {}
+    }
+}
+
+priv fn many(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, children: [zlo.client.plugin_ui.Node], at: At, room: f32, in_row: bool) {
+    for i in 0..children.len() { if !(children[i] is .Unknown) { one(mut v, l, "$i", children[i], at, room, in_row) } }
+}
+
+/// The pages' block: hairlines between rows, and the ones with an action to press.
+priv fn list(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, items: [zlo.client.plugin_ui.ListItem], at: At, room: f32) {
+    let p = l.p
+    let fill = p.wash(at.on, 0.045, 0.045)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle, clip_children: true }) }) { mut v =>
+        for i in 0..items.len() {
+            if i > 0 { v.row("rule-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => zlo.kit.hairline(mut v, "r", p.rule(fill)) } }
+            let it = items[i]
+            let acts = it.action is .Some(_)
+            v.stack("i$i", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { opacity: if acts && at.busy { BUSY_DIM } else { 1.0 }, animate: true }) }) { mut v =>
+                if it.action is .Some(action) && !at.busy {
+                    let over = p.hovered(fill)
+                    let id = v.scope_id().child("hit")
+                    v.button_box("hit", it.title, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(over), pressed_bg: .Some(over), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id }), press(at, action, it.payload))
+                }
+                v.row("face", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+                    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        zlo.kit.line_fill(mut v, l, "t", it.title, l.sm().medium())
+                        if it.subtitle is .Some(sub) { zlo.kit.line_fill(mut v, l, "d", sub, l.xs()) }
+                    }
+                    if !it.trailing.is_empty() { one(mut v, l, "end", it.trailing[0], At { extension_id: at.extension_id.clone(), slot_id: at.slot_id.clone(), busy: at.busy, on: fill }, room * 0.5, true) }
+                    if acts { zlo.kit.icon(mut v, "go", zlo.kit.glyphs.CHEVRON_RIGHT, 14.0, p.faint) }
+                }
+                if acts { v.decorative() }
+            }
+        }
+    }
+}

@@ -1,0 +1,436 @@
+/// Where everything in the garden belongs: `place(map, kept) -> Sky`.
+///
+/// Pure: the same map gives the same sky, so it is checked with plain asserts. World points;
+/// Nova's lantern is over the middle.
+///
+/// - **A profile is a planet.** Its bearing is its own: profiles stand round the lantern in the
+///   order of their stored seats, a section's side by side, so a person learns where to look.
+///   How near it is to Nova says how much it wants the person: what asks or broke is on the
+///   innermost orbit, what runs or has news on the next, the rest farther out.
+/// - **A project is a moon** on its planet's ring, in the order of its stored slot. Idle ones
+///   keep to the outer ring until they are settled.
+/// - **A task is a pebble** round its project's moon.
+namespace zlo.mission.sky
+
+/// The four orbits, nearest Nova first.
+pub const ORBITS: [f32; 4] = [206.0, 284.0, 360.0, 436.0]
+/// Clear floor kept between two planets: room for the nearer one's name.
+priv const APART: f32 = 62.0
+/// The most the second orbit takes before what only works moves out.
+priv const CROWD: u64 = 6
+/// A profile's moons past this many fold into one "more".
+pub const MAX_MOONS: u64 = 14
+/// The most that share a ring.
+priv const INNER_RING: u64 = 7
+pub const MAX_PEBBLES: u64 = 10
+
+/// What a body has to say, strongest last.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Sign {
+    /// Nothing: read, idle, queued or waiting on a provider.
+    Still
+    Working
+    /// An answer nobody has read.
+    News
+    Broken
+    /// It waits on the person.
+    Asks
+}
+
+pub fn Sign.of_task(state: zlo.client.mission.MapTaskState) -> Sign {
+    match state {
+        .NeedsYou => .Asks
+        .Broken => .Broken
+        .NewResult => .News
+        .Working => .Working
+        .Queued | .Limited | .Done => .Still
+    }
+}
+
+/// Whose turn is first: what asks, broke, works now, came in, and what is still.
+pub fn Sign.calls(s: Sign) -> u64 { match s { .Asks => 0, .Broken => 1, .Working => 2, .News => 3, .Still => 4 } }
+
+/// How many of a profile's projects and tasks say each thing.
+@derive(Copy, Eq, Show)
+pub struct Tally { pub asks: u64 = 0, pub broken: u64 = 0, pub working: u64 = 0, pub news: u64 = 0, pub idle: u64 = 0 }
+
+pub fn Tally.sign(t: Tally) -> Sign {
+    if t.asks > 0 { .Asks } else if t.broken > 0 { .Broken } else if t.news > 0 { .News } else if t.working > 0 { .Working } else { .Still }
+}
+
+@derive(std.Eq)
+pub struct Sky {
+    /// In the map's order.
+    pub planets: Vec<Planet> = []
+    /// The orbits somebody is on, and how far out the garden goes.
+    pub orbits: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub garden: f32 = 0.0
+    /// What the caller stores, so the next sky finds it taken.
+    pub seats: Map<str, u64> = Map.new()
+    pub slots: Map<str, u64> = Map.new()
+    pub dials: Map<str, u64> = Map.new()
+}
+
+@derive(std.Eq)
+pub struct Planet {
+    pub profile_id: str
+    /// Its place in the map's profiles.
+    pub index: u64
+    /// Which of the ten glazes it wears.
+    pub dial: u64
+    pub angle: f32
+    pub orbit: f32
+    pub r: f32
+    /// How long its name is, in characters: what the names' room is judged by before any is
+    /// drawn.
+    pub letters: u64
+    pub tally: Tally
+    pub moons: Vec<Moon>
+    /// Projects past `MAX_MOONS`: read and idle ones, then old results.
+    pub more: Vec<str>
+}
+
+@derive(std.Eq)
+pub struct Moon {
+    pub project_id: str
+    pub sign: Sign
+    /// 0 the inner ring, 1 the outer.
+    pub ring: u64
+    /// Round its planet, 0 towards the person once the planet is entered.
+    pub angle: f32
+    pub parked: bool
+    /// On a computer that is away.
+    pub away: bool
+    pub letters: u64
+    pub pebbles: Vec<Pebble>
+}
+
+@derive(std.Eq)
+pub struct Pebble { pub thread_id: str, pub sign: Sign, pub angle: f32 }
+
+/// What `place` reads besides the map: the stored seats, slots and glazes.
+pub struct Kept {
+    pub seats: Map<str, u64> = Map.new()
+    pub slots: Map<str, u64> = Map.new()
+    pub dials: Map<str, u64> = Map.new()
+    /// Projects the person just brought back from the history.
+    pub back: Set<str> = Set.new()
+    /// The project whose sheet is open: it never folds away under the person's eyes, though
+    /// being read made it one of the quiet ones.
+    pub open: Option<str> = .None
+}
+
+/// What a task says on the map. A helper that failed went back to the agent that sent it,
+/// which tries again or says so; it is red only while the engine lists it among what waits for
+/// a person.
+pub fn sign_of_task(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTask) -> Sign {
+    let sign = Sign.of_task(zlo.mission.model.task_state(t))
+    if sign is .Broken && !map.attention.any({ a => zlo.mission.model.is_broken(a) && a.thread_id == t.thread_id }) { .Still } else { sign }
+}
+
+fn stronger(a: Sign, b: Sign) -> Sign { if b > a { b } else { a } }
+
+/// The strongest thing a project says, its tasks and its open questions included.
+pub fn sign_of(map: zlo.client.mission.MissionMap, p: zlo.client.mission.MapProject) -> Sign {
+    let best: Sign = match zlo.mission.model.project_state(p) {
+        .CompleteUnread => .News
+        .Planning => .Working
+        _ => if p.working_since is .Some(_) { .Working } else { .Still }
+    }
+    for a in map.attention {
+        if a.root_thread_id == p.project_id || a.thread_id == p.lead_thread_id { best = stronger(best, if zlo.mission.model.is_broken(a) { .Broken } else { .Asks }) }
+    }
+    for t in p.tasks { best = stronger(best, sign_of_task(map, t)) }
+    best
+}
+
+fn tally(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile) -> Tally {
+    let t = Tally {}
+    let asked: u64 = 0
+    for a in map.attention {
+        if a.profile_id != f.profile_id { continue }
+        if zlo.mission.model.is_broken(a) { t.broken += 1 } else { asked += 1 }
+    }
+    let needs: u64 = 0
+    for p in f.projects {
+        let state = zlo.mission.model.project_state(p)
+        let fresh = state is .CompleteUnread
+        for x in p.tasks {
+            match zlo.mission.model.task_state(x) {
+                .NeedsYou => needs += 1
+                .Working => t.working += 1
+                .NewResult => fresh = true
+                _ => {}
+            }
+        }
+        // A lead at work with tasks of its own is one thing at work, not two; and one that waits
+        // for a word still runs, but works on nothing.
+        if p.tasks.is_empty() && (p.working_since is .Some(_) || state is .Planning)
+            && !map.attention.any({ a => a.profile_id == f.profile_id && !zlo.mission.model.is_broken(a) && a.thread_id == p.lead_thread_id }) { t.working += 1 }
+        if fresh { t.news += 1 }
+        if state is .Parked { t.idle += 1 }
+    }
+    t.asks = std.num.max<u64>(asked, needs)
+    t.idle += f.parked_projects.len()
+    t
+}
+
+/// The lowest numbers nobody holds, for everyone in `ids` without one; the stored ones stay.
+/// Served in the order given.
+fn numbered(ids: Vec<str>, stored: Map<str, u64>) -> Map<str, u64> {
+    let taken: Set<u64> = Set.new()
+    let out: Map<str, u64> = Map.new()
+    for id in ids { if stored.lookup(id) is .Some(n) { if taken.insert(n) { out.insert(id.clone(), n) } } }
+    for id in ids {
+        if out.contains(id) { continue }
+        let n: u64 = 0
+        while taken.contains(n) { n += 1 }
+        let _ = taken.insert(n)
+        out.insert(id.clone(), n)
+    }
+    out
+}
+
+/// Each profile's glaze: the stored one, else the one its id leans to, or the next one no
+/// present profile wears yet.
+fn glazes(map: zlo.client.mission.MissionMap, stored: Map<str, u64>) -> Map<str, u64> {
+    let count = zlo.mission.glaze.NAMES.len()
+    let ids: Vec<str> = [f.profile_id.clone() for f in map.profiles]
+    ids.sort_by { a, b => std.text.cmp(a, b) }
+    let out: Map<str, u64> = Map.new()
+    let worn = Vec.filled<u64>(count, 0)
+    for id in ids { if stored.lookup(id) is .Some(d) { if d < count { worn[d] += 1; out.insert(id.clone(), d) } } }
+    for id in ids {
+        if out.contains(id) { continue }
+        let least = worn[0]
+        for w in worn { if w < least { least = w } }
+        let start = zlo.mission.glaze.preferred(id)
+        let pick = start
+        for o in 0..count { if worn[(start + o) % count] == least { pick = (start + o) % count; break } }
+        worn[pick] += 1
+        out.insert(id.clone(), pick)
+    }
+    out
+}
+
+/// `n` bearings round a ring, half on either side: nothing right in front of what they go
+/// round, nor hidden right behind it, and a clear side for every name.
+pub fn round(n: u64, i: u64) -> f32 {
+    let right = (n + 1) / 2
+    let (side, of, at): (f32, u64, u64) = if i < right { (std.f32.TAU / 4.0, right, i) } else { (std.f32.TAU * 0.75, n - right, i - right) }
+    // Evenly up the page, not along the ring: each name gets the same room.
+    let up = (at.to_f32() + 0.5) / of.to_f32() * 2.0 - 1.0
+    side + std.f32.asin(0.9 * up)
+}
+
+/// The `j`th of a profile's projects, its parked ones after the open ones.
+fn nth(f: zlo.client.mission.MapProfile, j: u64) -> view zlo.client.mission.MapProject from { f } {
+    if j < f.projects.len() { f.projects[j] } else { f.parked_projects[j - f.projects.len()] }
+}
+
+/// Whether the `j`th rests with the idle ones.
+fn is_parked(f: zlo.client.mission.MapProfile, j: u64) -> bool { j >= f.projects.len() || zlo.mission.model.project_state(f.projects[j]) is .Parked }
+
+@derive(Copy) priv struct Candidate { at: u64, sign: Sign, resting: bool, kept: bool }
+
+fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, slots: Map<str, u64>, kept: Kept) -> (Vec<Moon>, Vec<str>) {
+    let order: Vec<Candidate> = []
+    for i in 0..f.projects.len() + f.parked_projects.len() {
+        let p = nth(f, i)
+        let sign = sign_of(map, p)
+        order.push(Candidate { at: i, sign, resting: is_parked(f, i) && sign is .Still, kept: p.keep || kept.back.contains(p.project_id) })
+    }
+    // Past the most a planet carries, the quietest and oldest fold: never one the person keeps,
+    // or just asked back. What is being worked on now comes before the results of before.
+    order.sort_by { a, b =>
+        let p = nth(f, a.at)
+        let q = nth(f, b.at)
+        a.resting.cmp(b.resting).then(a.sign.calls().cmp(b.sign.calls())).then(b.kept.cmp(a.kept))
+            .then(q.last_activity_at.cmp(p.last_activity_at)).then(std.text.cmp(p.project_id, q.project_id))
+    }
+    // The open one takes the last place, so no other moon changes its ring.
+    if kept.open is .Some(open) { if order.find_index({ c => nth(f, c.at).project_id == open }) is .Some(at) { if at >= MAX_MOONS { order.swap(at, MAX_MOONS - 1) } } }
+    let more: Vec<str> = []
+    for i in MAX_MOONS..std.num.max<u64>(order.len(), MAX_MOONS) { more.push(nth(f, order[i].at).project_id.clone()) }
+    order.truncate(std.num.min<u64>(order.len(), MAX_MOONS))
+    let live = order.count({ c => !c.resting })
+    // The inner ring is what is live; idle work joins it only when it has it to itself. In a
+    // crowd what matters most stands on the outer one: its name has clear room there, while one
+    // further in has a neighbour where its name would go.
+    let n = order.len()
+    let front = std.num.max<u64>(std.num.min<u64>(live, INNER_RING), n.saturating_sub(INNER_RING))
+    let on: Vec<(u64, u64)> = []
+    for i in 0..n { on.push((i, if (if n > INNER_RING { i < front } else { live > 0 && order[i].resting }) { 1 } else { 0 })) }
+    // Every moon has a bearing of its own, whichever ring it is on, so no line and no name lies
+    // on another.
+    on.sort_by { a, b =>
+        let p = nth(f, order[a.0].at)
+        let q = nth(f, order[b.0].at)
+        (slots.lookup(p.project_id) ?? std.u64.MAX).cmp(slots.lookup(q.project_id) ?? std.u64.MAX).then(std.text.cmp(p.project_id, q.project_id))
+    }
+    let out: Vec<Moon> = []
+    for i in 0..n {
+        let c = order[on[i].0]
+        let p = nth(f, c.at)
+        let away = if p.runs_on is .Some(e) { !e.reachable } else { false }
+        out.push(Moon {
+            project_id: p.project_id.clone(), sign: c.sign, ring: on[i].1, angle: round(n, i), parked: is_parked(f, c.at)
+            away, letters: zlo.client.words.char_count(p.title), pebbles: pebbles(map, p)
+        })
+    }
+    (out, more)
+}
+
+fn pebbles(map: zlo.client.mission.MissionMap, p: zlo.client.mission.MapProject) -> Vec<Pebble> {
+    let all: Vec<Pebble> = [Pebble { thread_id: t.thread_id.clone(), sign: sign_of_task(map, t), angle: 0.0 } for t in p.tasks]
+    all.sort_by { a, b => b.sign.cmp(a.sign).then(std.text.cmp(a.thread_id, b.thread_id)) }
+    all.truncate(std.num.min<u64>(all.len(), MAX_PEBBLES))
+    all.sort_by { a, b => std.text.cmp(a.thread_id, b.thread_id) }
+    let n = all.len()
+    for i in 0..n { all[i].angle = round(n, i) }
+    all
+}
+
+/// The bearing of the `rank`th of `n`: round from the person's side, with a gap on the far one,
+/// where the lantern would hide whoever stood there.
+fn bearing(rank: u64, n: u64) -> f32 {
+    let half: f32 = if n % 2 == 0 { 0.5 } else { 0.0 }
+    let turn = (rank.to_f32() + half) / n.to_f32()
+    if turn > 0.5 { turn -= 1.0 }
+    std.f32.HALF_PI + std.f32.TAU * turn * 0.87
+}
+
+/// `x` brought into a full turn round `mid`.
+pub fn around(x: f32, mid: f32) -> f32 { std.f32.rem_euclid(x - mid + std.f32.PI, std.f32.TAU) - std.f32.PI + mid }
+
+/// Lets planets that stand too close step aside, along their orbits only: how near one is to
+/// Nova means something, its exact bearing does not.
+fn step_aside(mut planets: Vec<Planet>) {
+    for round in 0u64..160 {
+        // A crowd cannot all have what one or two would: every round asks for a little less, down
+        // to what keeps them from touching.
+        let gives = round.to_f32() / 160.0
+        let (apart_by, aslant) = (APART + (18.0 - APART) * gives, 0.66 + 0.34 * gives)
+        let moved = false
+        for i in 0..planets.len() {
+            for j in i + 1..planets.len() {
+                let (oa, ob, aa, ab) = (planets[i].orbit, planets[j].orbit, planets[i].angle, planets[j].angle)
+                // Seen aslant, depth counts for less: what stands behind another needs more floor
+                // between them.
+                let d = std.f32.hypot(oa * std.f32.cos(aa) - ob * std.f32.cos(ab), (oa * std.f32.sin(aa) - ob * std.f32.sin(ab)) * aslant)
+                let want = planets[i].r + planets[j].r + apart_by
+                if d >= want { continue }
+                let side: f32 = if around(ab - aa, 0.0) >= 0.0 { 1.0 } else { -1.0 }
+                let push = (want - d) * 0.3 + 0.5
+                planets[i].angle -= side * push / oa
+                planets[j].angle += side * push / ob
+                moved = true
+            }
+        }
+        if !moved { return }
+    }
+}
+
+pub fn place(map: zlo.client.mission.MissionMap, kept: Kept) -> Sky {
+    let dials = glazes(map, kept.dials)
+    let ids: Vec<str> = [f.profile_id.clone() for f in map.profiles]
+    let seats = numbered(ids, kept.seats)
+    // Bearings: by section, then by seat.
+    let order: Vec<u64> = [i for i in 0..map.profiles.len()]
+    order.sort_by { a, b => section_order(map, a, b).then((seats.lookup(map.profiles[a].profile_id) ?? 0).cmp(seats.lookup(map.profiles[b].profile_id) ?? 0)) }
+    let n = std.num.max<u64>(map.profiles.len(), 1)
+    let second: u64 = 0
+    let planets: Vec<Planet> = []
+    let slots: Map<str, u64> = Map.new()
+    for rank in 0..order.len() {
+        let index = order[rank]
+        let f = map.profiles[index]
+        let names: Vec<str> = [p.project_id.clone() for p in f.projects]
+        for p in f.parked_projects { names.push(p.project_id.clone()) }
+        let mine = numbered(names, kept.slots)
+        let says = tally(map, f)
+        let orbit: u64 = match says.sign() {
+            .Asks | .Broken => 0
+            .News => { second += 1; 1 }
+            .Working => if second >= CROWD { 2 } else { second += 1; 1 }
+            // Quiet ones take the two outer orbits in turn: room for names. With few profiles the
+            // garden is a smaller one.
+            .Still => if n <= 5 { 2 } else { 2 + rank % 2 }
+        }
+        let open = f.projects.len().to_f32()
+        let r = std.num.min<f32>(19.0 + 4.6 * std.f32.sqrt(open) + std.f32.ln(1.0 + f.settled_count.to_f32()), 36.0)
+        let (all_moons, more) = moons(map, f, mine, kept)
+        for k in mine.keys_view() { slots.insert(k.clone(), mine.lookup(k) ?? 0) }
+        planets.push(Planet {
+            profile_id: f.profile_id.clone(), index, dial: dials.lookup(f.profile_id) ?? 0, angle: bearing(rank, n), orbit: ORBITS[orbit], r
+            letters: zlo.client.words.char_count(f.display_name), tally: says, moons: all_moons, more
+        })
+    }
+    step_aside(mut planets)
+    let orbits: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let garden = ORBITS[1]
+    for i in 0u64..4 {
+        if planets.any({ p => (p.orbit - ORBITS[i]).abs() < 0.5 }) { orbits[i] = ORBITS[i]; garden = std.num.max<f32>(garden, ORBITS[i]) }
+    }
+    planets.sort_by { a, b => a.index.cmp(b.index) }
+    Sky { planets, orbits, garden, seats, slots, dials }
+}
+
+/// By section, the ones without one first.
+pub fn section_order(map: zlo.client.mission.MissionMap, a: u64, b: u64) -> Ordering {
+    match (map.profiles[a].section, map.profiles[b].section) {
+        (.None, .None) => .Equal
+        (.None, .Some(_)) => .Less
+        (.Some(_), .None) => .Greater
+        (.Some(x), .Some(y)) => std.text.cmp(x, y)
+    }
+}
+
+pub fn Sky.planet(k: Sky, profile_id: str) -> Option<view Planet> from { k } {
+    for i in 0..k.planets.len() { if k.planets[i].profile_id == profile_id { return .Some(k.planets[i]) } }
+    .None
+}
+
+/// Places in `planets`, its `moons` and its `pebbles`.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub planet: u64, pub moon: u64 = 0, pub pebble: u64 = 0 }
+
+/// The planet and moon of a project.
+pub fn Sky.moon(k: Sky, project_id: str) -> Option<Spot> {
+    for i in 0..k.planets.len() {
+        for j in 0..k.planets[i].moons.len() { if k.planets[i].moons[j].project_id == project_id { return .Some(Spot { planet: i, moon: j }) } }
+    }
+    .None
+}
+
+/// The planet and moon a task goes round.
+pub fn Sky.pebble(k: Sky, thread_id: str) -> Option<Spot> {
+    for i in 0..k.planets.len() {
+        for j in 0..k.planets[i].moons.len() {
+            for t in 0..k.planets[i].moons[j].pebbles.len() { if k.planets[i].moons[j].pebbles[t].thread_id == thread_id { return .Some(Spot { planet: i, moon: j, pebble: t }) } }
+        }
+    }
+    .None
+}
+
+/// Everything that stands in the garden.
+pub fn Sky.nodes(k: Sky) -> Vec<zlo.mission.model.NodeId> {
+    let out: Vec<zlo.mission.model.NodeId> = []
+    for p in k.planets {
+        out.push(.Profile(p.profile_id.clone()))
+        for m in p.moons {
+            out.push(.Project(m.project_id.clone()))
+            for t in m.pebbles { out.push(.Task(t.thread_id.clone())) }
+        }
+    }
+    out
+}
+
+pub fn Sky.has(k: Sky, id: zlo.mission.model.NodeId) -> bool {
+    match id {
+        .Profile(x) => k.planet(x) is .Some(_)
+        .Project(x) => k.moon(x) is .Some(_)
+        .Task(x) => k.pebble(x) is .Some(_)
+        .More(_) => false
+    }
+}

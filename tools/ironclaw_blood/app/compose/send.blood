@@ -1,0 +1,284 @@
+/// Sends and follow-ups. While a turn runs Enter does Settings, Follow-ups: the message joins the
+/// running turn, or waits for it to end; Ctrl+Enter does the other for one message.
+///
+/// One way to settle: every send goes through `deliver` and lands in `landed`, from the typed
+/// answer of the gateway, never from its words.
+///
+/// No words are lost: a message leaving the composer is first written to an outbox draft
+/// (`unsent:<thread>:<submission>`, on disk with the others) and removed only once the gateway has
+/// it. A failure puts the words, chips and files back below whatever the composer holds now, or
+/// into the thread's saved draft when it is closed; one left over by a quit comes back when the
+/// thread opens.
+namespace zlo.compose.send
+
+/// A message on its way out, with what the composer held.
+pub struct Outbound {
+    pub thread: str
+    /// Names its outbox draft.
+    pub sub: str
+    pub text: str
+    pub files: Vec<zlo.client.attachments.StagedFile> = []
+    pub held: zlo.compose.inline.Held = zlo.compose.inline.Held {}
+    /// The row that shows it meanwhile.
+    pub row: u64 = 0
+}
+
+pub enum Msg {
+    Landed { sub: str, answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> }
+    Queued { sub: str, answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> }
+    Ran { thread: str, line: str, answer: Result<zlo.client.wire.CommandOutcome, zlo.client.Failure> }
+}
+
+pub enum Job {
+    Send { sub: str, thread: str, channel: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str> }
+    Queue { sub: str, thread: str, text: str, files: Vec<zlo.client.attachments.StagedFile>, roots: Vec<str> }
+    Run { thread: str, line: str }
+}
+
+priv const NOT_SET_UP: str = "ZLO's engine is not set up to take messages from this app."
+
+// ── the outbox ───────────────────────────────────────────────────────────
+
+priv fn outbox_prefix(thread: str) -> str { "unsent:$thread:" }
+priv fn outbox_key(thread: str, sub: str) -> str { "${outbox_prefix(thread)}$sub" }
+
+/// The unsaved edit of queued message `item`, apart from the thread's draft. The item is in the
+/// key, so a thread opened again goes on editing it.
+fn edit_key(thread: str, item: str) -> str { "${edit_prefix(thread)}$item" }
+fn edit_prefix(thread: str) -> str { "queued-edit:$thread:" }
+
+/// The drafts of the computer in use that begin with `prefix`, as `record` names them.
+fn keys(s: zlo.State, prefix: str) -> Vec<str> {
+    let whole = zlo.compose.drafts.key_of(s, prefix)
+    let cut = whole.len() - prefix.len()
+    [k[cut..].clone() for k in s.compose.store.keys(whole)]
+}
+
+fn clear_edit(mut s: zlo.State, thread: str) { for k in keys(s, edit_prefix(thread)) { zlo.compose.drafts.remove(mut s, k) } }
+
+/// The send of `sub` is settled: it went, or its words are back.
+priv fn outbox_done(mut s: zlo.State, thread: str, sub: str) { zlo.compose.drafts.remove(mut s, outbox_key(thread, sub)) }
+
+/// Unsent words that a quit left in the outbox come back below the draft, with a note. Those
+/// still on their way are left alone.
+fn recover(mut s: zlo.State, thread: str) {
+    let found = false
+    for k in keys(s, outbox_prefix(thread)) {
+        if s.compose.flying.any({ o => outbox_key(o.thread, o.sub) == k }) { continue }
+        let saved = s.compose.store.restore(zlo.compose.drafts.key_of(s, k))
+        let .Some(i) = zlo.compose.at(s, thread) else { return }
+        if move saved is .Some(h) {
+            let _ = zlo.compose.inline.put_back(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, h)
+            found = true
+        }
+        zlo.compose.drafts.remove(mut s, k)
+    }
+    if !found { return }
+    zlo.compose.note(mut s, thread)
+    zlo.compose.set_error(mut s, thread, "A message that wasn't confirmed sent is back in the composer.")
+}
+
+// ── sending ──────────────────────────────────────────────────────────────
+
+/// The channel this app's messages go through.
+fn channel(s: zlo.State) -> Option<str> { if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None } }
+
+/// Why `thread` cannot send now, checked before anything leaves the composer. Empty words are a
+/// silent no: the moment after Stop.
+priv fn blocked(s: zlo.State, i: u64) -> Option<str> {
+    if channel(s).is_none() { return .Some(NOT_SET_UP.clone()) }
+    if s.compose.boxes[i].queue.just_stopped(s.now_ns) { return .Some("") }
+    .None
+}
+
+/// A send from the composer of `thread`: a command runs, a message steers, queues or starts a
+/// turn. Editing a queued message, it saves the edit instead. `other` is Ctrl+Enter.
+fn send(mut s: zlo.State, thread: str, other: bool) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    if s.compose.boxes[i].queue.editing.is_some() { zlo.compose.queue.submit_edit(mut s, thread, other); return }
+    let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
+    if out.text.is_empty() && out.files.is_empty() { return }
+    let gone = zlo.computers.moving.moved_away(s, thread)
+    if !gone.is_empty() { zlo.compose.set_error(mut s, thread, gone); return }
+    if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.compose.goals.obey(mut s, thread, what); return }
+    if out.files.is_empty() && zlo.client.commands.match_command(out.text, s.compose.lists.sources.commands).is_some() { run_command(mut s, thread, out.text); return }
+    let running = zlo.compose.running(s, thread).is_some()
+    let mode = zlo.compose.dispatch.resolve(running, other, s.prefs.follow(), !zlo.compose.queue.doc(s, thread).compacting)
+    if blocked(s, i) is .Some(why) {
+        if !why.is_empty() { zlo.compose.set_error(mut s, thread, why) }
+        return
+    }
+    if mode is .Queue && zlo.compose.queue.busy(s, thread) {
+        zlo.compose.set_error(mut s, thread, "The queue is busy with another change; try again.")
+        return
+    }
+    let sub = take(mut s, thread, i, move out)
+    if mode is .Queue { queue(mut s, thread, i, sub) } else { deliver(mut s, thread, sub, running) }
+}
+
+/// What went wrong before is over once the person sends.
+priv fn forgive(mut s: zlo.State, thread: str) {
+    zlo.compose.set_error(mut s, thread, "")
+    if zlo.chat.find(s, thread) is .Some(n) { zlo.chat.fail_with(mut s, n, "") }
+}
+
+/// Takes the message out of the composer; the outbox keeps a copy until it is confirmed.
+priv fn take(mut s: zlo.State, thread: str, i: u64, move out: zlo.compose.inline.Outgoing) -> str {
+    let sub = "${s.wall_ms}-${zlo.compose.count(mut s)}"
+    let held = zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files)
+    s.compose.boxes[i].edit.clear()
+    s.compose.boxes[i].files.clear()
+    forgive(mut s, thread)
+    zlo.compose.drafts.record(mut s, outbox_key(thread, sub), held.clone())
+    let zlo.compose.inline.Outgoing { text, files } = move out
+    s.compose.flying.push(Outbound { thread: thread.clone(), sub: sub.clone(), text, files, held })
+    zlo.compose.note(mut s, thread)
+    sub
+}
+
+priv fn flight(s: zlo.State, sub: str) -> Option<u64> { s.compose.flying.find_index({ o => o.sub == sub }) }
+
+priv fn deliver(mut s: zlo.State, thread: str, sub: str, running: bool) {
+    let .Some(n) = flight(s, sub) else { return }
+    let text = s.compose.flying[n].text.clone()
+    let files = s.compose.flying[n].files.clone()
+    let row = zlo.chat.show_sent(mut s, thread, text, [f.filename.clone() for f in files], running)
+    s.compose.flying[n].row = row
+    let roots = zlo.compose.files.roots(mut s, thread, text)
+    s.run("", .Compose(.Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s) ?? "", text, files, roots })))
+}
+
+priv fn queue(mut s: zlo.State, thread: str, i: u64, sub: str) {
+    let .Some(n) = flight(s, sub) else { return }
+    zlo.compose.queue.hold(mut s, thread, true)
+    let text = s.compose.flying[n].text.clone()
+    let roots = zlo.compose.files.roots(mut s, thread, text)
+    s.run("", .Compose(.Send(.Queue { sub: sub.clone(), thread: thread.clone(), text, files: s.compose.flying[n].files.clone(), roots })))
+}
+
+priv fn run_command(mut s: zlo.State, thread: str, line: str) {
+    let .Some(i) = zlo.compose.at(s, thread) else { return }
+    s.compose.boxes[i].edit.clear()
+    forgive(mut s, thread)
+    zlo.compose.note(mut s, thread)
+    s.run("", .Compose(.Send(.Run { thread: thread.clone(), line: line.clone() })))
+}
+
+// ── what came of it ──────────────────────────────────────────────────────
+
+fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Landed { sub, answer } => landed(mut s, sub, move answer)
+        .Queued { sub, answer } => queued(mut s, sub, move answer)
+        .Ran { thread, line, answer } => {
+            let opens: Option<str> = if answer is .Ok(done) && done.effect is .Some(.Known(.OpenThread { thread_id })) { .Some(thread_id.clone()) } else { .None }
+            zlo.chat.show_command(mut s, thread, line, answer)
+            // `/new`: the gateway made the thread.
+            if opens is .Some(id) { zlo.chat.go_to(mut s, id) }
+        }
+    }
+}
+
+/// What a failed send says. A thread sent to another computer since this window last looked says
+/// where it continues.
+priv fn failure(mut s: zlo.State, thread: str, f: zlo.client.Failure) -> str {
+    if f.status == 409u16 && f.message.contains("(thread_moved)") {
+        zlo.inbox.on(mut s, .Refresh)
+        let gone = zlo.computers.moving.moved_away(s, thread)
+        return if gone.is_empty() { zlo.computers.moving.continues_on("another computer") } else { gone }
+    }
+    if f.never_arrived() { return "${f.message}. Your message was not sent." }
+    if f.kind is .TooLate | .CutOff { return "${f.message}. It may still have got your message: look here before you send it again." }
+    f.message.clone()
+}
+
+priv const REFUSED: str = if std.os.macos() { "The running turn didn't take this message. Press Stop to end it, or ⌘↵ to queue it for after the turn." } else { "The running turn didn't take this message. Press Stop to end it, or Ctrl+Enter to queue it for after the turn." }
+
+/// The gateway answered a send: its row says where it went, and the words stay with the person
+/// wherever it did not take them.
+priv fn landed(mut s: zlo.State, sub: str, move answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure>) {
+    let .Some(n) = flight(s, sub) else { return }
+    let out = s.compose.flying.remove(n) catch { std.NotFound { .. } => return }
+    let thread = out.thread.clone()
+    let why: Option<str> = match answer {
+        .Ok(ack) => if ack.landed() is .Refused { .Some(REFUSED.clone()) } else { .None }
+        .Err(f) => .Some(failure(mut s, thread, f))
+    }
+    if why is .Some(words) {
+        zlo.chat.settle_sent(mut s, thread, out.row, .Gone, .None)
+        rescue(mut s, out, words)
+        zlo.chat.reload(mut s, thread)
+        return
+    }
+    outbox_done(mut s, thread, sub)
+    if move answer is .Ok(ack) {
+        let how: zlo.chat.Settled = match ack.landed() {
+            // It waits in the queue above the composer, never as a second bubble.
+            .Queued => .Gone
+            .Steered { waiting } => if waiting && ack.queued_id.is_some() { .Gone } else { .Steered }
+            .Started | .Unconfirmed | .Refused => .Started
+        }
+        zlo.chat.settle_sent(mut s, thread, out.row, how, ack.steer_id)
+        let outcome = ack.outcome ?? ""
+        let said = ack.notice ?? ""
+        if outcome == "submitted" && !said.trim().is_empty() { zlo.compose.set_error(mut s, thread, said) }
+    }
+    zlo.chat.reload(mut s, thread)
+    zlo.compose.queue.refresh(mut s, thread)
+}
+
+priv fn queued(mut s: zlo.State, sub: str, move answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>) {
+    let .Some(n) = flight(s, sub) else { return }
+    let out = s.compose.flying.remove(n) catch { std.NotFound { .. } => return }
+    let thread = out.thread.clone()
+    zlo.compose.queue.hold(mut s, thread, false)
+    match move answer {
+        .Ok(doc) => {
+            outbox_done(mut s, thread, sub)
+            zlo.compose.queue.take(mut s, thread, move doc)
+        }
+        .Err(f) => rescue(mut s, out, "Could not queue the message: ${f.message}")
+    }
+}
+
+/// Unsent words go back where the person finds them: into the composer, below anything typed
+/// since, or, with the thread closed, into its saved draft.
+priv fn rescue(mut s: zlo.State, out: Outbound, why: str) {
+    let thread = out.thread.clone()
+    if zlo.compose.at(s, thread) is .Some(i) {
+        let below = zlo.compose.inline.put_back(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, out.held)
+        zlo.compose.note(mut s, thread)
+        zlo.compose.set_error(mut s, thread, if below { "$why The unsent message is back in the composer, below what you typed." } else { why })
+    } else if !out.held.is_empty() {
+        let old = s.compose.store.restore(zlo.compose.drafts.key_of(s, thread)) ?? zlo.compose.inline.Held {}
+        zlo.compose.drafts.record(mut s, thread, zlo.compose.inline.join(old, out.held))
+    }
+    outbox_done(mut s, thread, out.sub)
+}
+
+fn wire(files: Vec<zlo.client.attachments.StagedFile>) -> Vec<zlo.client.threads.InboundAttachment> {
+    let out: Vec<zlo.client.threads.InboundAttachment> = []
+    for f in files {
+        let a = f.to_wire()
+        out.push(zlo.client.threads.InboundAttachment { mime_type: a.mime_type.clone(), filename: a.filename.clone(), data_base64: a.data_base64.clone(), path: a.path.clone() })
+    }
+    out
+}
+
+fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Send { sub, thread, channel, text, files, roots } => {
+            let answer: Result<zlo.client.wire.SubmitAck, zlo.client.Failure> = try { .Ok(zlo.client.threads.send_message_with_roots(c, channel, thread, text, wire(files), move roots)?) } catch { f => .Err(f) }
+            .Landed { sub, answer }
+        }
+        .Queue { sub, thread, text, files, roots } => {
+            let attachments = [zlo.client.Json { text: std.json.encode(f.to_wire()) } for f in files]
+            let answer: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.mutate_queue(c, thread, .Add { text, attachments, mention_roots: roots })?) } catch { f => .Err(f) }
+            .Queued { sub, answer }
+        }
+        .Run { thread, line } => {
+            let answer: Result<zlo.client.wire.CommandOutcome, zlo.client.Failure> = try { .Ok(zlo.client.threads.execute_command(c, thread, line)?) } catch { f => .Err(f) }
+            .Ran { thread, line, answer }
+        }
+    }
+}

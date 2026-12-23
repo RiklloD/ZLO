@@ -1,0 +1,70 @@
+/// Which computer a settings page is about. Plugins, providers, keys, automations, skills, hooks,
+/// permissions and the operator's page belong to one computer's engine; a line above each says
+/// which, with its operating system, and where there are several, switches between them.
+namespace zlo.target
+
+/// How much of the page's top the line takes.
+pub const H: f32 = 32.0
+
+/// Pages whose settings live on the engine this app is connected to.
+pub fn machine_scoped(page: zlo.Page) -> bool {
+    page is .Extensions | .Providers | .Keys | .Automations | .Skills | .Hooks | .Permissions | .Operator
+}
+
+/// This computer's own operating system, for the badge.
+pub fn os_name(os: std.os.Os) -> str { match os { .MacOs => "macOS", .Linux => "Linux", _ => "" } }
+
+/// What a computer says it runs on; empty when it is not known.
+pub fn platform_name(p: zlo.client.Maybe<zlo.client.computer_use.ComputerUsePlatform>) -> str {
+    match p { .Known(.Macos) => "macOS", .Known(.Linux) => "Linux", .Known(.Windows) => "Windows", _ => "" }
+}
+
+/// A computer the line offers.
+@derive(Eq, Show) pub struct Target { pub key: str, pub label: str, pub os: str = "", pub used: bool = false, pub ready: bool = false }
+
+/// This one first and the others as they were added: the order stays when another is picked, so
+/// nothing moves under the pointer.
+pub fn targets(s: zlo.State) -> Vec<Target> {
+    let out: Vec<Target> = []
+    let f = s.computers.focus
+    for (key, _) in zlo.computers.fleet.members(s) {
+        let used = f.key == key
+        let at = zlo.computers.peers.at(s, key)
+        if !used && at is .None { continue }
+        let os = if used { system_of(f.readiness) } else if at is .Some(i) { system_of(s.computers.peers[i].readiness) } else { "" }
+        if os.is_empty() && key == zlo.peers.THIS { os = os_name(std.os.target()) }
+        out.push(Target { key: key.clone(), label: zlo.computers.peers.label_of(s, key), os, used, ready: if used { s.conn is .Ready } else if at is .Some(i) { s.computers.peers[i].conn is .Ready } else { false } })
+    }
+    out
+}
+
+priv fn system_of(r: Option<zlo.client.computer_use.ComputerUseReadiness>) -> str {
+    if r is .Some(known) { platform_name(known.platform) } else { "" }
+}
+
+/// "Settings for Fedora".
+pub fn heading(s: zlo.State) -> str { "Settings for ${zlo.computers.focus.label(s)}" }
+
+/// The line, over the page's column.
+pub fn banner(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let all = targets(s)
+    v.row("target", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: zlo.frame.BAND + 12.0 } }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: zlo.pages.column(w) }, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", heading(s), l.xs().semibold().tint(l.p.text))
+            for t in all { if t.used && !t.os.is_empty() { zlo.pages.tag(mut v, l, "os", t.os, .Quiet) } }
+            // Switching is a press here, not a side effect of opening a thread there.
+            if all.len() > 1 {
+                zlo.kit.push(mut v, "p")
+                v.row("pick", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                    for t in all {
+                        zlo.pages.button(mut v, l, "target-${t.key}", zlo.pages.Press {
+                            label: if t.os.is_empty() { t.label.clone() } else { "${t.label} · ${t.os}" }
+                            look: if t.used { .Secondary } else { .Quiet }, disabled: !t.used && !t.ready, on: .Some(l.p.bg)
+                        }, .Computers(.Focus(.To { key: t.key.clone() })))
+                    }
+                }
+            }
+        }
+    }
+}

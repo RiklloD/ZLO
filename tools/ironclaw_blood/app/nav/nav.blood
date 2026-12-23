@@ -1,48 +1,233 @@
-/// The settings sidebar: its groups and pages.
+/// The settings pages: their groups, what can be found on each, and the bar that lists them
+/// with a search over every single setting ("worktree" finds Threads, "wallpaper" Appearance).
+///
+/// The groups answer one question each. App: this window on this computer. Agent: who answers,
+/// on which model, how threads run, what it remembers. Capabilities: what the agent can use.
+/// Security: what it may do without asking, and the keys it holds. Work: what it works on.
+/// System: where ZLO runs and how it is doing.
+///
+/// When a setting moves or a page gains one, its `finds` here changes with it.
 namespace zlo.nav
 
-pub struct Entry { pub page: zlo.Page, pub icon: str, pub label: str }
+pub struct Entry {
+    pub page: zlo.Page
+    pub icon: str
+    pub label: str
+    /// The settings and sections on the page, as people name them.
+    pub finds: Vec<str>
+}
 
 pub struct Group { pub name: str, pub pages: Vec<Entry> }
 
-pub fn label(p: zlo.Page) -> str {
-    match p {
-        .Settings => "General", .Appearance => "Appearance", .Voice => "Voice", .Notifications => "Notifications", .Providers => "Providers"
-        .Profiles => "Profiles", .Threads => "Threads", .Memory => "Memory", .Skills => "Skills", .Extensions => "Plugins", .Hooks => "Hooks"
-        .Permissions => "Permissions", .Keys => "Keys", .Automations => "Automations", .Files => "Files", .Computers => "Computers"
-        .Usage => "Usage", .Operator => "Operator", .Traces => "Traces", .Projects => "Projects", .Mission => "Mission control"
+pub fn groups() -> Vec<Group> {
+    [
+        Group { name: "App", pages: [
+            Entry { page: .Settings, icon: zlo.kit.glyphs.SETTINGS.clone(), label: "General"
+                finds: ["Open at login", "Sign in automatically", "Check for updates", "Update all machines", "SnapShots", "Include app text", "SnapShot shortcut", "Screen Recording"] },
+            Entry { page: .Appearance, icon: zlo.kit.glyphs.PALETTE.clone(), label: "Appearance"
+                finds: ["Color scheme", "Dark mode", "Light theme", "Dark theme", "Accent color", "Wallpaper", "Wallpaper effect", "Show wallpaper on", "Wallpaper opacity", "Wallpaper size", "Next picture", "Paper texture", "Translucent window", "Frosted menus", "Reduce motion", "Interface size", "Font size", "Conversation width", "Status bar"] },
+            Entry { page: .Voice, icon: zlo.kit.glyphs.MIC.clone(), label: "Voice"
+                finds: ["Dictation", "Microphone", "Speech recognition", "Dictation key", "Send on release", zlo.client.os_words.mac_or("On this Mac only", "On this computer only"), "Read replies aloud", "Spoken replies", "Reading pace", "Talk mode", "Pause before sending", "Wake word", "Hey ZLO", "Wake phrase"] },
+            Entry { page: .Notifications, icon: zlo.kit.glyphs.BELL.clone(), label: "Notifications"
+                finds: ["Notification inbox", "Approvals waiting", "Failed runs", "Delivery channels"] },
+        ] },
+        Group { name: "Agent", pages: [
+            Entry { page: .Providers, icon: zlo.kit.glyphs.BOT.clone(), label: "Providers"
+                finds: ["Add a provider", "Models in the picker", "Hide a model", "API key", "ChatGPT sign-in", "Local models", "CLI agents", "Claude Code", "Codex", "Antigravity", "Background tasks", "Thread title model"] },
+            Entry { page: .Profiles, icon: zlo.kit.glyphs.USER.clone(), label: "Profiles"
+                finds: ["New profile", "SOUL.md", "Copy SOUL.md from another profile", "Display name", "Profile section", "Default model", "Working folder", "Profile approvals", "Supermemory container", "Profile tools", "Profile skills", "Profile MCP servers", "Import from Hermes"] },
+            Entry { page: .Threads, icon: zlo.kit.glyphs.MESSAGES_SQUARE.clone(), label: "Threads"
+                finds: ["Follow-ups", "Steer or queue", "Signal Matrix model picker", "Model picker", "Thread details card", "Titlebar details", "Check spelling", "Mission Control", "Settle read work after", "Park idle work after", "Worktrees", "New threads in their own worktree", "Clean up worktrees", "Compact idle Claude threads", "Import terminal sessions", "Keep imports up to date", "Import now", "Rescan for new terminal sessions", "Claude Code sessions", "Codex sessions"] },
+            Entry { page: .Memory, icon: zlo.kit.glyphs.FILE_TEXT.clone(), label: "Memory"
+                finds: ["Local memory", "MEMORY.md", "USER.md", "Daily log", "Knowledge wiki", "Supermemory", "Search memory", "Forget a memory"] },
+        ] },
+        Group { name: "Capabilities", pages: [
+            Entry { page: .Skills, icon: zlo.kit.glyphs.BOOK_OPEN.clone(), label: "Skills"
+                finds: ["Install a skill", "Skill catalog", "Auto-activation", "Edit a skill"] },
+            Entry { page: .Extensions, icon: zlo.kit.glyphs.PUZZLE.clone(), label: "Plugins"
+                finds: ["Install a plugin", "Plugin catalog", "MCP servers", "Custom MCP server", "Channels", "Slack", "Telegram", "Computer Use"] },
+            Entry { page: .Hooks, icon: zlo.kit.glyphs.REPLACE.clone(), label: "Hooks"
+                finds: ["Memory curation", "PR guard", "Audit log"] },
+        ] },
+        Group { name: "Security", pages: [
+            Entry { page: .Permissions, icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), label: "Permissions"
+                finds: ["Approve tools automatically", "Auto-approve", "Tool permissions", "Per tool", zlo.client.os_words.mac_or("Folders on this Mac", "Folders on this computer"), "Folder access", "Add a folder", "Allow all my files", "Full Disk Access"] },
+            Entry { page: .Keys, icon: zlo.kit.glyphs.KEY_ROUND.clone(), label: "Keys"
+                finds: ["Supermemory key", "Plugin tokens", "Provider keys", "Secrets"] },
+        ] },
+        Group { name: "Work", pages: [
+            Entry { page: .Automations, icon: zlo.kit.glyphs.CALENDAR.clone(), label: "Automations"
+                finds: ["New schedule", "Routines", "Webhook", "Cron", "Run now"] },
+            Entry { page: .Projects, icon: zlo.kit.glyphs.LAYOUT_DASHBOARD.clone(), label: "Projects"
+                finds: [] },
+            Entry { page: .Files, icon: zlo.kit.glyphs.FOLDER.clone(), label: "Files"
+                finds: ["Workspace files", "Memory files", "Skill files"] },
+        ] },
+        Group { name: "System", pages: [
+            Entry { page: .Computers, icon: zlo.kit.glyphs.MONITOR.clone(), label: "Computers"
+                finds: [zlo.client.os_words.mac_or("This Mac", "This computer"), zlo.client.os_words.mac_or("Run ZLO on this Mac", "Run ZLO on this computer"), zlo.client.os_words.mac_or("Let my other devices use this Mac", "Let my other devices use this computer"), "Add a computer", "Tailscale", "Default computer", "Pair a device", "Linked environments", "Paired devices"] },
+            Entry { page: .Usage, icon: zlo.kit.glyphs.CHART_PIE.clone(), label: "Usage"
+                finds: ["Limits", "Cost", "Tokens", "Compactions", "Rate limits"] },
+            Entry { page: .Traces, icon: zlo.kit.glyphs.NETWORK.clone(), label: "Trace Commons"
+                finds: ["Contributions", "Credits", "Traces"] },
+            Entry { page: .Operator, icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), label: "Operator"
+                finds: ["Backend status", "Diagnostics", "Setup", "Config", "Logs", "Run inspector", "Extension credentials"] },
+        ] },
+    ]
+}
+
+/// Settings on pages every computer has, that only macOS has a row for.
+fn mac_only(setting: str) -> bool {
+    match setting {
+        "SnapShots" | "Include app text" | "SnapShot shortcut" | "Screen Recording" | "Translucent window" | "Folders on this Mac" | "Folders on this computer" | "Add a folder" | "Allow all my files" | "Full Disk Access" => true
+        _ => false
     }
 }
 
-priv fn entry(page: zlo.Page, icon: str) -> Entry { Entry { page, icon: icon.clone(), label: label(page) } }
+/// Whether the engine says it has `feature`.
+fn switched_on(features: zlo.client.Json, feature: str) -> bool {
+    let all = std.json.decode<Map<str, zlo.client.Json>>(features.text) ?? Map.new()
+    all.get_view(feature) is .Some(f) && f.text == "true"
+}
 
-pub fn groups() -> Vec<Group> {
-    [
-        Group { name: "App", pages: [entry(.Settings, zlo.kit.glyphs.SETTINGS), entry(.Appearance, zlo.kit.glyphs.PALETTE), entry(.Voice, zlo.kit.glyphs.MIC), entry(.Notifications, zlo.kit.glyphs.BELL)] },
-        Group { name: "Agent", pages: [entry(.Providers, zlo.kit.glyphs.BOT), entry(.Profiles, zlo.kit.glyphs.USER), entry(.Threads, zlo.kit.glyphs.MESSAGES_SQUARE), entry(.Memory, zlo.kit.glyphs.FILE_TEXT)] },
-        Group { name: "Capabilities", pages: [entry(.Skills, zlo.kit.glyphs.BOOK_OPEN), entry(.Extensions, zlo.kit.glyphs.PUZZLE), entry(.Hooks, zlo.kit.glyphs.REPLACE)] },
-        Group { name: "Security", pages: [entry(.Permissions, zlo.kit.glyphs.CIRCLE_CHECK), entry(.Keys, zlo.kit.glyphs.KEY_ROUND)] },
-        Group { name: "Work", pages: [entry(.Automations, zlo.kit.glyphs.CALENDAR), entry(.Files, zlo.kit.glyphs.FOLDER)] },
-        Group { name: "System", pages: [entry(.Computers, zlo.kit.glyphs.MONITOR)] },
-    ]
+/// The pages this session shows: Projects only where the engine offers them, Voice only where
+/// the system has a part of it. Pictures show what a Mac shows.
+pub fn shown(s: zlo.State) -> Vec<Group> {
+    let mac = s.fixture || std.os.target() is .MacOs
+    let projects = s.link.session is .Some(i) && switched_on(i.features, "reborn_projects")
+    let out: Vec<Group> = []
+    for g in move groups() {
+        let Group { name, pages } = move g
+        let kept: Vec<Entry> = []
+        for e in move pages {
+            if e.page == .Projects && !projects || e.page == .Voice && !mac { continue }
+            if !mac { e.finds.retain { f => !mac_only(f) } }
+            kept.push(move e)
+        }
+        if !kept.is_empty() { out.push(Group { name, pages: move kept }) }
+    }
+    out
+}
+
+/// A page's name, also for one the bar leaves out.
+pub fn label(p: zlo.Page) -> str {
+    for g in groups() { for e in g.pages { if e.page == p { return e.label.clone() } } }
+    "Mission control"
+}
+
+/// Every setting with its page, for the command menu.
+pub fn all_settings(s: zlo.State) -> Vec<(str, Entry)> {
+    let out: Vec<(str, Entry)> = []
+    for g in shown(s) { for e in g.pages { for f in e.finds { out.push((f.clone(), e.clone())) } } }
+    out
+}
+
+/// A page the search found, and the setting on it that matched when its name did not.
+pub struct Hit { pub entry: Entry, pub setting: Option<str> = .None }
+
+/// The pages matching `query` under their groups. Every word must appear in the page's name,
+/// its summary or one of its settings; a match on the name comes first in its group.
+pub fn search(s: zlo.State, query: str) -> Vec<(str, Vec<Hit>)> {
+    let words = std.text.lower(query).split_whitespace()
+    let out: Vec<(str, Vec<Hit>)> = []
+    for g in shown(s) {
+        let named: Vec<Hit> = []
+        let within: Vec<Hit> = []
+        for e in g.pages {
+            if holds(e.label, words) { named.push(Hit { entry: e.clone() }); continue }
+            let setting: Option<str> = .None
+            for f in e.finds { if setting.is_none() && holds(f, words) { setting = .Some(f.clone()) } }
+            if setting.is_some() || holds(zlo.pages.blurb_of(e.label), words) { within.push(Hit { entry: e.clone(), setting }) }
+        }
+        named.append_move(move within)
+        if !named.is_empty() { out.push((g.name.clone(), move named)) }
+    }
+    out
+}
+
+priv fn holds(text: str, words: [str]) -> bool {
+    let hay = std.text.lower(text)
+    for w in words { if !hay.contains(w) { return false } }
+    true
+}
+
+/// The words a page itself puts over what is found as `setting`.
+fn heading_of(setting: str) -> str {
+    match setting {
+        "Check for updates" | "Update all machines" => "Updates"
+        "SnapShot shortcut" => "Shortcut"
+        "Screen Recording" => "SnapShots"
+        "Dark mode" => "Color scheme"
+        "Wallpaper effect" => "Effect"
+        "Show wallpaper on" => "Show on"
+        "Wallpaper opacity" => "Opacity"
+        "Wallpaper size" => "Size"
+        "Font size" => "Interface size"
+        "Steer or queue" => "Follow-ups"
+        "Model picker" => "Signal Matrix model picker"
+        "Clean up worktrees" => "Clean up"
+        "Keep imports up to date" | "Import now" | "Rescan for new terminal sessions" | "Claude Code sessions" | "Codex sessions" => "Import terminal sessions"
+        "Auto-approve" => "Approve tools automatically"
+        "Tool permissions" => "Per tool"
+        "Folder access" | "Allow all my files" | "Full Disk Access" => zlo.client.os_words.mac_or("Folders on this Mac", "Folders on this computer")
+        _ => setting.clone()
+    }
+}
+
+/// Opens a page the search found, at the setting it was found by.
+pub fn open(mut s: zlo.State, page: zlo.Page, setting: Option<str>) {
+    zlo.frame.show(mut s, page)
+    s.frame.seek = if setting is .Some(name) { .Some(zlo.frame.Seek { name: heading_of(name), until_ns: s.now_ns + zlo.frame.SEEK_NS }) } else { .None }
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
-    v.scroll("nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.frame.INSET, top: 36.0, right: zlo.frame.INSET + 1.0, bottom: 8.0 } }) { mut v =>
-        for g in groups() {
-            v.row("h-${g.name}", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", g.name, s.l.xs()) }
-            for e in g.pages {
-                let on = e.page == s.page
-                zlo.kit.row(mut v, s.l, e.label, zlo.kit.Row { label: e.label.clone(), active: on }, .Frame(.Show { page: e.page })) { mut v =>
-                    zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.accent } else { p.muted })
-                    zlo.kit.line_fill(mut v, s.l, "t", e.label, s.l.sm().tint(if on { p.text } else { p.muted }).lit(p.text))
-                }
-                zlo.kit.gap_h(mut v, "g-${e.label}", 2.0)
-            }
+    let query = s.frame.search.trim()
+    let found = search(s, query)
+    v.row("search", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        zlo.kit.field(mut v, s.l, "in", zlo.kit.Field { label: "Search settings", icon: zlo.kit.glyphs.SEARCH.clone(), bare: true, pt: 15.0, h: 28.0, pad: 8.0 }, s.frame.search, { move text => .Frame(.Search { text }) })
+        if !query.is_empty() && !found.is_empty() {
+            let first = found[0].1[0].clone()
+            v.on_key(.Enter, ui.Mods {}, .Frame(.Found { page: first.entry.page, setting: first.setting }))
         }
     }
-    v.row("foot", ui.Box { h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
-        zlo.kit.button(mut v, s.l, "back", zlo.kit.Button { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), variant: .Ghost, size: .XSmall }, .Frame(.Back))
+    v.scroll("nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.frame.INSET, top: 10.0, right: zlo.frame.INSET + 1.0, bottom: 8.0 } }) { mut v =>
+        if found.is_empty() {
+            v.col("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", "No setting matches \u{201c}$query\u{201d}.", s.l.sm().tint(p.muted)) }
+        }
+        for (name, hits) in found {
+            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs().medium()) }
+            for hit in hits { page_row(s, mut v, hit) }
+        }
+    }
+    v.row("foot", ui.Box { h: .Hug, pad: ui.Insets { left: 11.0, top: 9.0, bottom: 7.0 } }) { mut v =>
+        zlo.kit.button(mut v, s.l, "back", zlo.kit.Button { label: "Back", icon: zlo.kit.glyphs.ARROW_LEFT.clone(), variant: .Ghost, size: .XSmall, on: .Some(p.surface) }, .Frame(.Back))
+    }
+}
+
+priv fn page_row(s: zlo.State, mut v: ui.View<zlo.Msg>, hit: Hit) {
+    let p = s.l.p
+    let e = hit.entry
+    let on = e.page == s.page
+    let ink = if on { p.text } else { p.muted }
+    let h: f32 = if hit.setting.is_some() { 44.0 } else { 34.0 }
+    v.col("p-${e.label}", ui.Box { h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
+        zlo.kit.row(mut v, s.l, "row", zlo.kit.Row { label: e.label.clone(), active: on, h, gap: 6.0 }, .Frame(.Found { page: e.page, setting: hit.setting.clone() })) { mut v =>
+            zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.accent } else { p.muted })
+            v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "t", e.label, s.l.sm().tint(ink).lit(p.text))
+                if hit.setting is .Some(found) { zlo.kit.line_fill(mut v, s.l, "found", found, s.l.xs()) }
+            }
+            if e.page == .Notifications && s.link.unread > 0 { count(s, mut v, s.link.unread) }
+        }
+    }
+}
+
+/// How many notices are unread, on the accent.
+priv fn count(s: zlo.State, mut v: ui.View<zlo.Msg>, n: u64) {
+    let p = s.l.p
+    let st = v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule })
+    v.row("unread", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        zlo.kit.line(mut v, s.l, "n", "$n", s.l.sm().sized(11.0).semibold().tint(p.on_accent()))
     }
 }

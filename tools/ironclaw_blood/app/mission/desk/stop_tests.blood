@@ -1,0 +1,56 @@
+/// A stop as the gateway hears it: by the running turn, as a helper's task, or of those it waits for.
+namespace zlo.mission.desk.stop_tests
+
+fn lines(s: std.sync.Mutex<zlo.client.scripted.Script>) -> Vec<str> { [x.line.clone() for x in zlo.client.scripted.seen(s)] }
+fn asked(all: [str], what: str) -> bool { all.any({ l => l.contains(what) }) }
+
+test "a thread at work is stopped by its running turn" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/threads/t1/queue", 200u16, "{\"running\":true,\"activeRunId\":\"run-7\"}")
+            zlo.client.scripted.route("", 200u16, "{}")
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            zlo.mission.desk.agents.end(zlo.client.scripted.client(zlo.client.scripted.url(s))?, "t1", .None)?
+            assert asked(lines(s), "/threads/t1/runs/run-7/cancel")
+        }
+    }
+}
+
+test "a helper is stopped as the task it is, with all it sent" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/threads/lead/tasks", 200u16, "{\"tasks\":[{\"taskId\":\"old\",\"status\":\"completed\",\"childThreadId\":\"kid\"},{\"taskId\":\"other\",\"status\":\"running\",\"childThreadId\":\"elsewhere\"},{\"taskId\":\"mine\",\"status\":\"running\",\"childThreadId\":\"kid\"}]}")
+            zlo.client.scripted.route("", 200u16, "{\"task\":{\"taskId\":\"mine\",\"status\":\"cancelled\"}}")
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let _ = try zlo.mission.desk.agents.end(zlo.client.scripted.client(zlo.client.scripted.url(s))?, "kid", .Some("lead"))
+            let all = lines(s)
+            assert asked(all, "/tasks/mine/cancel") && !asked(all, "/tasks/other/cancel") && !asked(all, "/tasks/old/cancel")
+        }
+    }
+}
+
+test "one that only waits for its helpers stops them" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("/threads/t1/queue", 200u16, "{\"running\":false}")
+            zlo.client.scripted.route("/threads/t1/tasks", 200u16, "{\"tasks\":[{\"taskId\":\"a\",\"status\":\"running\"},{\"taskId\":\"b\",\"status\":\"failed\"}]}")
+            zlo.client.scripted.route("", 200u16, "{\"task\":{\"taskId\":\"a\",\"status\":\"cancelled\"}}")
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let _ = try zlo.mission.desk.agents.end(zlo.client.scripted.client(zlo.client.scripted.url(s))?, "t1", .None)
+            let all = lines(s)
+            assert asked(all, "/tasks/a/cancel") && !asked(all, "/tasks/b/cancel")
+        }
+    }
+}

@@ -1,39 +1,317 @@
-/// The Files page.
+/// Files: a read-only look into the places the agent keeps things in (memory, workspace, skills),
+/// one folder at a time, with a preview of the file that is picked.
 namespace zlo.files
 
 /// What this area remembers. Lives in `State.files`.
 pub struct Part {
-    pub opened: bool = false
+    pub mounts: Vec<zlo.client.pages.RebornFsMountInfo> = []
+    pub mount: zlo.client.pages.FsMount = .Memory
+    pub path: str = ""
+    pub entries: Vec<zlo.client.pages.ProjectFsEntry> = []
+    /// The picked file's path.
+    pub selected: str = ""
+    pub preview: Option<Shown> = .None
+    /// What of a rendered preview is selected.
+    pub held: zlo.pages.passage.Held = zlo.pages.passage.Held {}
+    pub error: str = ""
+    pub loaded: bool = false
+    /// The mounts were asked for (once).
+    pub started: bool = false
 }
 
-pub enum Msg { Opened }
+/// A file as its preview shows it.
+pub enum Shown {
+    Failed { why: str }
+    /// Nothing to show, and why.
+    Not { why: str }
+    Doc { doc: zlo.kit.Doc, cut: bool }
+    Plain { text: zlo.kit.Editor, cut: bool }
+}
 
-pub enum Job { None }
+pub enum Msg {
+    Refresh
+    Mounts(Result<zlo.client.pages.RebornFsMountsResponse, zlo.client.Failure>)
+    Listed { mount: zlo.client.pages.FsMount, path: str, got: Result<Vec<zlo.client.pages.ProjectFsEntry>, zlo.client.Failure> }
+    Go { mount: zlo.client.pages.FsMount, path: str }
+    Pick { ix: u64 }
+    Read { mount: zlo.client.pages.FsMount, path: str, got: Shown }
+    Text(zlo.kit.EditorSay)
+    Doc(zlo.pages.passage.Say)
+}
+
+pub enum Job {
+    Mounts
+    List { mount: zlo.client.pages.FsMount, path: str }
+    Read { mount: zlo.client.pages.FsMount, path: str }
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+/// A preview shows this many characters; the rest of a longer file is left out.
+priv const MOST_CHARS: u64 = 200_000
+priv const LIST_W: f32 = 300.0
+
+fn load(mut s: zlo.State) { s.run("files", .Files(.List { mount: s.files.mount, path: s.files.path.clone() })) }
+
+fn is_dir(e: zlo.client.pages.ProjectFsEntry) -> bool { e.kind.known() is .Some(.Directory) }
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.files.opened = true }
+    match move msg {
+        .Refresh => if s.files.started { load(mut s) } else { opened(mut s, .Files) }
+        .Mounts(got) => match move got {
+            .Ok(r) => {
+                s.files.mounts = r.mounts.clone()
+                if !r.mounts.is_empty() { s.files.mount = r.mounts[0].mount.known() ?? .Memory }
+                load(mut s)
+            }
+            .Err(f) => {
+                s.files.error = f.message.clone()
+                s.files.loaded = true
+                // Asked again on the next visit.
+                s.files.started = false
+            }
+        }
+        .Listed { mount, path, got } => {
+            // An answer for a folder the person already left is dropped.
+            if mount != s.files.mount || path != s.files.path { return }
+            match move got {
+                .Ok(entries) => {
+                    let threads: Vec<str> = [e.path["threads/".len()..].clone() for e in entries if is_thread_folder(mount, e.path)]
+                    zlo.titles.ensure(mut s, threads)
+                    s.files.entries = move entries
+                    s.files.error = ""
+                }
+                .Err(f) => { s.files.entries = []; s.files.error = f.message.clone() }
+            }
+            s.files.loaded = true
+        }
+        .Go { mount, path } => go(mut s, mount, path)
+        .Pick { ix } => {
+            if ix >= s.files.entries.len() { return }
+            let path = s.files.entries[ix].path.clone()
+            let mount = s.files.mount
+            if is_dir(s.files.entries[ix]) { go(mut s, mount, path); return }
+            s.files.selected = path.clone()
+            s.files.preview = .None
+            s.run("files-read", .Files(.Read { mount: s.files.mount, path }))
+        }
+        .Read { mount, path, got } => if mount == s.files.mount && path == s.files.selected {
+            s.files.preview = .Some(move got)
+            s.files.held = zlo.pages.passage.Held {}
+        }
+        .Text(say) => {
+            let taken = std.mem.replace(mut s.files.preview, .None)
+            if move taken is .Some(p) {
+                match move p {
+                    .Plain { text, cut } => {
+                        let e = move text
+                        zlo.pages.reading.apply(mut e, mut s.acts, move say)
+                        s.files.preview = .Some(.Plain { text: move e, cut })
+                    }
+                    other => s.files.preview = .Some(move other)
+                }
+            }
+        }
+        .Doc(say) => if s.files.preview is .Some(.Doc { doc, .. }) { zlo.pages.passage.apply(mut s.files.held, doc, mut s.acts, move say) }
+    }
+}
+
+fn go(mut s: zlo.State, mount: zlo.client.pages.FsMount, path: str) {
+    s.files.mount = mount
+    s.files.path = path.clone()
+    s.files.selected = ""
+    s.files.preview = .None
+    load(mut s)
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    match move job {
+        .Mounts => {
+            let got: Result<zlo.client.pages.RebornFsMountsResponse, zlo.client.Failure> = try { .Ok(zlo.client.pages.fs_mounts(client)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Files(.Mounts(move got)))
+        }
+        .List { mount, path } => {
+            let got: Result<Vec<zlo.client.pages.ProjectFsEntry>, zlo.client.Failure> = try { .Ok(in_order(zlo.client.pages.fs_list(client, mount, path)?.entries)) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, .Files(.Listed { mount, path, got }))
+        }
+        .Read { mount, path } => {
+            let got: Shown = try { shown(zlo.client.pages.fs_preview(client, mount, path)?) } catch { zlo.client.Failure { message, .. } => .Failed { why: message } }
+            let _ = zlo.crew.tell(msgs, wake, .Files(.Read { mount, path, got }))
+        }
+    }
+}
+
+/// Folders first, each kind by name whatever its case.
+fn in_order(entries: [zlo.client.pages.ProjectFsEntry]) -> Vec<zlo.client.pages.ProjectFsEntry> {
+    let out: Vec<zlo.client.pages.ProjectFsEntry> = [e.clone() for e in entries]
+    out.sort_by { a, b => if is_dir(a) != is_dir(b) { if is_dir(a) { .Less } else { .Greater } } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } }
+    out
+}
+
+/// What to show of a file. Markdown is read here, off the main thread.
+pub fn shown(p: zlo.client.pages.FilePreview) -> Shown {
+    match p {
+        .TooLarge { size_bytes } => .Not { why: "${zlo.words.size(size_bytes)} is too large to preview here." }
+        .Binary { mime_type, size_bytes } => .Not { why: "Binary file ($mime_type, ${zlo.words.size(size_bytes)}). No preview." }
+        .Text { text, markdown } => {
+            let (words, cut) = clip(text)
+            if markdown { .Doc { doc: zlo.kit.Doc.read(words), cut } } else { .Plain { text: zlo.pages.reading.of(words), cut } }
+        }
+    }
+}
+
+/// The start of a long text, and whether something was left out.
+fn clip(text: str) -> (str, bool) {
+    if zlo.client.words.char_start(text, MOST_CHARS) is .Some(at) { (text[0..at].clone(), true) } else { (text.clone(), false) }
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    if s.files.started { load(mut s); return }
+    s.files.started = true
+    s.run("files", .Files(.Mounts))
+}
+
+/// Memory keeps one folder per thread under `threads/`, named by the thread's id.
+fn is_thread_folder(mount: zlo.client.pages.FsMount, path: str) -> bool {
+    let rest = path.strip_prefix("threads/") ?? return false
+    mount is .Memory && !rest.is_empty() && !rest.contains("/")
+}
+
+/// A thread's folder goes by its conversation's title, anything else by its name.
+fn display_name(s: zlo.State, mount: zlo.client.pages.FsMount, path: str, name: str) -> str {
+    if is_thread_folder(mount, path) { zlo.titles.get(s, path["threads/".len()..]) ?? name.clone() } else { name.clone() }
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "files", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let f = s.files
+    v.col("files", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v =>
+        v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", "Files", l.sm().sized(20.0).semibold())
+                    zlo.kit.para(mut v, l, "d", zlo.pages.blurb_of("Files"), l.sm().tint(l.p.muted))
+                }
+                v.row("mounts", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    for m in f.mounts { if m.mount.known() is .Some(mount) { zlo.pages.choice(mut v, l, "m-$mount", m.label, mount == f.mount, .Files(.Go { mount, path: "" })) } }
+                }
+                zlo.pages.refresh(mut v, l, false, .Files(.Refresh))
+            }
+            crumbs(s, mut v, w - 32.0)
+            zlo.pages.error(mut v, l, f.error)
+        }
+        zlo.kit.hairline(mut v, "rule", l.p.border.on(l.p.bg))
+        v.row("both", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            list(s, mut v)
+            zlo.kit.upright(mut v, "between", l.p.border.on(l.p.bg))
+            preview(s, mut v, std.num.max<f32>(w - LIST_W - 1.0, 120.0), h)
+        }
+    }
+}
+
+/// Where the open folder is, each part leading there.
+fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
+    let l = s.l
+    let f = s.files
+    let first = f.mount.label()
+    for m in f.mounts { if m.mount.known() == .Some(f.mount) { first = m.label.clone() } }
+    let all: Vec<(str, str)> = [(first, "")]
+    let at = ""
+    for part in f.path.split("/") {
+        if part.is_empty() { continue }
+        if !at.is_empty() { at.push("/") }
+        at.push(part)
+        all.push((display_name(s, f.mount, at, part), at.clone()))
+    }
+    let widths: Vec<f32> = []
+    for i in 0..all.len() {
+        let t = if i + 1 == all.len() { l.xs().semibold() } else { l.xs() }
+        widths.push(std.num.min<f32>(std.f32.ceil(v.measure_text(all[i].0, l.font(t))) + 9.0, room) + if i > 0 { 14.0 } else { 0.0 })
+    }
+    zlo.kit.plain.flow(mut v, "crumbs", widths, room, 2.0, 2.0) { mut v, i =>
+        v.row("crumb-$i", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            if i > 0 { zlo.kit.icon(mut v, "c", zlo.kit.glyphs.CHEVRON_RIGHT, 12.0, l.p.muted) }
+            let face = ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }
+            if i + 1 == all.len() { v.row("here", face) { mut v => zlo.kit.line(mut v, l, "t", all[i].0, l.xs().semibold().tint(l.p.text)) } }
+            else {
+                zlo.pages.cover.draw(mut v, "go", all[i].0, .Hug, zlo.kit.CONTROL_RADIUS, .Some(l.p.hover.on(l.p.bg)), .Files(.Go { mount: f.mount, path: all[i].1.clone() })) { mut v =>
+                    v.row("f", face) { mut v => zlo.kit.line(mut v, l, "t", all[i].0, l.xs()) }
+                }
+            }
+        }
+    }
+}
+
+/// The folder. The picked file lies on a pill that glides from row to row.
+fn list(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let f = s.files
+    let row_h = std.num.max<f32>(l.line_h(l.sm()), 16.0) + 8.0
+    let at: Option<u64> = .None
+    if !f.selected.is_empty() { for i in 0..f.entries.len() { if f.entries[i].path == f.selected { at = .Some(i) } } }
+    let top = v.spring("file-pill", (at ?? 0).to_f32() * (row_h + 2.0), ui.motion.SNAP)
+    v.col("side", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill }) { mut v =>
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+            if f.loaded && f.entries.is_empty() && f.error.is_empty() { zlo.pages.empty(mut v, l, "This folder is empty.") }
+            v.stack("entries", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                if at is .Some(_) {
+                    v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top } }) { mut v =>
+                        v.rect("pill", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: v.style(ui.Style { bg: .Some(l.p.active.on(l.p.bg)), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }) })
+                    }
+                    v.decorative()
+                }
+                v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    for i in 0..f.entries.len() {
+                        let e = f.entries[i]
+                        let name = display_name(s, f.mount, e.path, e.name)
+                        let mine = at is .Some(on) && on == i
+                        zlo.pages.cover.draw(mut v, "entry-${e.path}", name, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, .Files(.Pick { ix: i })) { mut v =>
+                            v.row("f", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                zlo.kit.icon(mut v, "g", if is_dir(e) { zlo.kit.glyphs.FOLDER } else { zlo.kit.glyphs.FILE }, 16.0, l.p.muted)
+                                zlo.kit.line_fill(mut v, l, "t", name, l.sm())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn preview(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    let l = s.l
+    let f = s.files
+    v.col("preview", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if f.selected.is_empty() { zlo.pages.empty(mut v, l, "Select a file to preview it."); return }
+        v.scroll("p-${f.selected}", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "path", f.selected, l.sm().semibold())
+            match f.preview {
+                .None => v.row("loading", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    zlo.kit.spinner(mut v, "s", 16.0, l.p.muted)
+                    zlo.kit.line(mut v, l, "t", "Loading", l.sm().tint(l.p.muted))
+                }
+                .Some(.Failed { why }) => zlo.pages.error(mut v, l, why)
+                .Some(.Not { why }) => zlo.pages.empty(mut v, l, why)
+                .Some(.Doc { doc, cut }) => {
+                    zlo.pages.passage.draw(mut v, l, "doc", doc, l.reading(w - 32.0), f.held, { move say => .Files(.Doc(move say)) })
+                    if cut { zlo.kit.line(mut v, l, "cut", "Preview truncated.", l.xs()) }
+                }
+                .Some(.Plain { text, cut }) => {
+                    // What is left under the page's top, the path and the note.
+                    let lines = std.num.max<f32>((h - 260.0) / zlo.pages.reading.LINE, 8.0).to_u32()
+                    zlo.pages.reading.draw(mut v, l, "text", text, f.selected, w - 32.0, lines, l.p.bg, { move say => .Files(.Text(move say)) })
+                    if cut { zlo.kit.line(mut v, l, "cut", "Preview truncated.", l.xs()) }
+                }
+            }
+        }
+    }
 }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
@@ -54,9 +332,8 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     match m { .None => {} }
 }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
+/// After a layout: the preview learns where its text lies. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
+    if s.page is .Files && s.files.preview is .Some(.Doc { .. }) { zlo.pages.passage.laid(mut s.files.held, scene) }
     false
 }

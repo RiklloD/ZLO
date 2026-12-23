@@ -1,9 +1,136 @@
-/// Made-up data for the pictures of `mission`, the same as the Rune app's fixtures.
+/// The pictures of Mission Control's garden, under the Rune app's scene names. The scenes of the left bar and
+/// of what the right pane and Nova show are in files of their own beside this one.
 namespace zlo.scenes.mission
 
-/// Fills `s` with scene `name`; false when it is not one of this area's.
+/// The garden with `map` in it, the left bar folded so it has the window. The clock stands still.
+pub fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
+    s.fixture = true
+    s.conn = .Ready
+    s.page = .Mission
+    s.wall_ms = zlo.scenes.data.NOW
+    // The Rune app's pictures were made an hour east of Greenwich.
+    s.zone_ms = 3_600_000
+    s.frame.sidebar_open = false
+    s.mission.size = ui.Size { w: s.window.w, h: s.window.h - zlo.frame.BAND }
+    zlo.mission.set_map(mut s, move map)
+}
+
+/// The left bar docked beside the garden, on what is going on.
+pub fn dock(mut s: zlo.State) {
+    s.frame.sidebar_open = true
+    s.prefs.mission_place = "activity"
+    s.mission.size.w = s.window.w - s.frame.sidebar_w
+}
+
+/// The working day with `profile_id` filling the garden.
+pub fn focused_on(mut s: zlo.State, profile_id: str) {
+    scene(mut s, zlo.scenes.data.day())
+    zlo.mission.focus_profile(mut s, profile_id)
+    // Rest where the flight lands: a picture has no frames to fly through.
+    s.mission.rig.still()
+}
+
+/// One planet of each glaze.
+fn planets(mut s: zlo.State) {
+    scene(mut s, zlo.client.mission.MissionMap { revision: 0 })
+    let profiles: Vec<zlo.client.mission.MapProfile> = []
+    for i in 0u64..10 {
+        let projects: Vec<zlo.client.mission.MapProject> = [zlo.scenes.data.project("glaze-$i-p$j", "Project", .Open, [zlo.scenes.data.task("glaze-$i-p$j-t", "Task", .Working)]) for j in 0..i % 4]
+        profiles.push(zlo.scenes.data.profile("glaze-$i", zlo.mission.glaze.NAMES[i], 3, projects))
+        s.prefs.mission_dials.insert("glaze-$i", i)
+    }
+    zlo.mission.set_map(mut s, zlo.scenes.data.map(move profiles, []))
+}
+
+/// Sixty projects in one profile with a long name, and the drawer of those past its moons.
+fn drawer(mut s: zlo.State) {
+    let map = zlo.scenes.data.day()
+    let projects: Vec<zlo.client.mission.MapProject> = []
+    for n in 0u64..60 {
+        projects.push(zlo.client.mission.MapProject { last_activity_at: zlo.scenes.data.NOW - n.to_i64() * 47 * zlo.scenes.data.MINUTE, ..zlo.scenes.data.project("many-$n", "Errand number $n for the spring move", if n % 3 == 0 { .Open } else { .Parked }, []) })
+    }
+    map.profiles.push(zlo.scenes.data.profile("sixty", "Everything about the house and the move in April", 412, move projects))
+    scene(mut s, move map)
+    zlo.mission.focus_profile(mut s, "sixty")
+    s.mission.drawer = .Some(.More("sixty"))
+    s.mission.rig.still()
+}
+
+/// A project whose name runs on, stopped on an error.
+fn broken(mut s: zlo.State) {
+    let map = zlo.scenes.data.day()
+    let failed = zlo.client.mission.MapTask { last_activity_at: zlo.scenes.data.NOW - 40 * zlo.scenes.data.MINUTE, ..zlo.scenes.data.task("ops-restore", "Restore the photo library", .Broken) }
+    let title = "Move the family photo library from the old disk to the server and check every album against it"
+    let at = map.profiles[0].profile_id.clone()
+    map.attention.push(zlo.scenes.data.stop(at, "ops", title, failed))
+    map.profiles[0].projects.push(zlo.client.mission.MapProject {
+        last_activity_at: zlo.scenes.data.NOW - 40 * zlo.scenes.data.MINUTE
+        outcome: .Some("The old disk stopped answering after 181 GB. Nothing on it was changed; the copy can go on from where it stopped once the disk is back.")
+        ..zlo.scenes.data.project("ops", title, .Open, [failed, zlo.scenes.data.task("ops-copy", "Copy 214 GB to the server", .Done)])
+    })
+    scene(mut s, move map)
+    zlo.scenes.pane.sheet_on(mut s, .Project("ops"), [zlo.scenes.pane.asked("Move the photo library over and compare every album.")])
+}
+
+/// Nothing goes on, and something is to run later.
+fn next(mut s: zlo.State) {
+    zlo.scenes.pane.with(mut s, zlo.scenes.pane.still())
+    zlo.scenes.desk.routines(mut s)
+}
+
+/// Nothing goes on: what came of the last days' work, and what runs next.
+fn morning(mut s: zlo.State) {
+    next(mut s)
+    let page = zlo.scenes.data.ledger_page(.None, "")
+    let rows = move page.rows
+    rows.truncate(12)
+    zlo.mission.desk.lately.on(mut s, .Read { key: zlo.peers.THIS, rows: move rows })
+    zlo.scenes.desk.dock(mut s, .Activity)
+}
+
+/// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    if name.ends_with("-light") || name.starts_with("mission-light") {
+        s.prefs.scheme = "light"
+        s.l = s.prefs.look(false, s.system_reduced)
+        let dark = if name == "mission-light" { "mission-overview" } else if name.starts_with("mission-light-") { "mission-${name[14..name.len()]}" } else { name[0..name.len() - 6].clone() }
+        return set(mut s, dark)
+    }
+    match name {
+        "mission-overview" => scene(mut s, zlo.scenes.data.day_busy())
+        "mission-live" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.demo_motion = true }
+        "mission-live-profile" => { focused_on(mut s, "zlo"); s.mission.demo_motion = true }
+        "mission-profile" => focused_on(mut s, "zlo")
+        "mission-research" => focused_on(mut s, "research")
+        "mission-hover" => { focused_on(mut s, "zlo"); s.mission.hover = .Some(.Project("zlo-map")) }
+        "mission-afar" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.hover = .Some(.Project("thesis-ch3")) }
+        "mission-empty" => { scene(mut s, zlo.scenes.data.empty()); zlo.mission.bar.focus(mut s, ""); s.mission.rig.still() }
+        "mission-many" => scene(mut s, zlo.scenes.data.crowd())
+        "mission-planets" => planets(mut s)
+        "mission-drawer" => drawer(mut s)
+        "mission-broken" => broken(mut s)
+        "mission-plain" => { let _ = zlo.scenes.pane.set(mut s, "mission-sheet-decision"); s.prefs.frosted_menus = false }
+        "mission-rest-next" => next(mut s)
+        "mission-morning" => morning(mut s)
+        "mission-keys" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.keys = true }
+        "mission-dawn" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.rig.first_light() }
+        "mission-dawn-alone" => { scene(mut s, zlo.client.mission.MissionMap { revision: 0 }); s.conn = .Connecting; s.mission.rig.first_light() }
+        "mission-dense" => { scene(mut s, zlo.scenes.dense.map()); zlo.mission.focus_profile(mut s, "default"); s.mission.rig.still() }
+        "mission-dense-overview" => scene(mut s, zlo.scenes.dense.map())
+        "mission-one" => {
+            let map = zlo.scenes.data.day()
+            map.profiles.truncate(1)
+            map.attention.retain { a => a.profile_id == "zlo" }
+            scene(mut s, move map)
+            dock(mut s)
+        }
+        "mission-none" => { scene(mut s, zlo.client.mission.MissionMap { revision: 1 }); dock(mut s) }
+        "mission-sidebar" => { scene(mut s, zlo.scenes.data.day_busy()); dock(mut s); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
+        "bench-mission" => scene(mut s, zlo.scenes.data.many(20))
+        "bench-mission-8" => scene(mut s, zlo.scenes.data.many(8))
+        "bench-mission-18" => scene(mut s, zlo.scenes.data.many(18))
+        "bench-mission-60" => scene(mut s, zlo.scenes.data.many(60))
+        _ => return false
+    }
+    true
 }

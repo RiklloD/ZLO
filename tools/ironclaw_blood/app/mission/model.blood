@@ -1,0 +1,541 @@
+/// The mission store: the last map, the changes the person makes here before the engine
+/// confirms them, and the rules that need no model (escalation, stacking). A local change
+/// answers with the request that tells the engine; the next map replaces it either way.
+namespace zlo.mission.model
+
+/// An approval, sign-in, secret or link request left unseen this long is escalated;
+/// anything else (a question, a failed check) waits longer.
+pub const BLOCKING_NUDGE_MS: i64 = 120_000
+pub const QUESTION_NUDGE_MS: i64 = 600_000
+/// Settles kept for undo.
+priv const UNDO_DEPTH: u64 = 20
+
+/// What a node is, with its stable id.
+@derive(Eq, Hash, Show)
+pub enum NodeId {
+    Profile(str)
+    Project(str)
+    Task(str)
+    /// The projects past what a profile's planet carries (by profile id).
+    More(str)
+}
+
+/// The key of the node's control in the view.
+pub fn NodeId.key(id: NodeId) -> str {
+    match id { .Profile(x) => "mc-core-$x", .Project(x) => "mc-p-$x", .Task(x) => "mc-t-$x", .More(x) => "mc-more-$x" }
+}
+
+/// A state this version does not know counts as one that says nothing.
+pub fn task_state(t: zlo.client.mission.MapTask) -> zlo.client.mission.MapTaskState { t.state.known() ?? .Queued }
+pub fn project_state(p: zlo.client.mission.MapProject) -> zlo.client.mission.MapProjectState { p.state.known() ?? .Open }
+/// Whether an attention item is a turn that stopped on an error.
+pub fn is_broken(a: zlo.client.mission.AttentionItem) -> bool { a.kind is .Known(.Broken) }
+
+/// One settle, kept so it can be put back.
+pub struct Settled {
+    pub profile_id: str
+    pub index: u64
+    pub project: zlo.client.mission.MapProject
+    /// Settled with others in one go: they come back together.
+    pub batch: u64
+}
+
+/// Decisions that can be answered together: the same kind of gate on the same tool within
+/// one project. `items` are places in the attention list, oldest first.
+@derive(std.Eq)
+pub struct Stack {
+    pub kind: zlo.client.Maybe<zlo.client.mission.AttentionKind>
+    pub tool_name: Option<str>
+    pub root_thread_id: str
+    pub items: Vec<u64>
+}
+
+/// Where a project is: places in `profiles` and in its `projects`.
+@derive(Copy, Eq, Show)
+pub struct At { pub profile: u64, pub project: u64 }
+
+pub struct Store {
+    pub map: zlo.client.mission.MissionMap = zlo.client.mission.MissionMap { revision: 0 }
+    pub undo: Vec<Settled> = []
+    pub batch: u64 = 0
+}
+
+/// The person read `p`: it and its new results dim. False when nothing in it was new.
+fn read(mut p: zlo.client.mission.MapProject, now_ms: i64) -> bool {
+    let unread = p.state is .Known(.CompleteUnread)
+    for t in p.tasks { if t.state is .Known(.NewResult) { unread = true } }
+    if !unread { return false }
+    if p.state is .Known(.CompleteUnread) { p.state = .Known(.CompleteRead) }
+    for t in mut p.tasks { if t.state is .Known(.NewResult) { t.state = .Known(.Done) } }
+    p.visited_at = .Some(now_ms)
+    true
+}
+
+/// The same on one computer's own map, by the project's lead thread: its engine was not
+/// told yet.
+pub fn read_there(mut map: zlo.client.mission.MissionMap, lead_thread_id: str, now_ms: i64) {
+    for f in mut map.profiles {
+        for p in mut f.projects { if p.lead_thread_id == lead_thread_id { let _ = read(mut p, now_ms) } }
+        for p in mut f.parked_projects { if p.lead_thread_id == lead_thread_id { let _ = read(mut p, now_ms) } }
+    }
+}
+
+/// Takes a map from the engine. Its revision says nothing of its age: a restarted engine
+/// counts from the start, and a linked computer's news comes with this one's old count.
+/// A slow reply overtaken by a newer one is dropped before it gets here (`live`).
+pub fn Store.replace(mut st: Store, move map: zlo.client.mission.MissionMap) {
+    // The engine's word on what is settled wins over a local undo list that names projects
+    // it no longer lists.
+    st.undo.retain { u => map.profiles.any({ f => f.profile_id == u.profile_id && !has_project(f, u.project.project_id) }) }
+    st.map = move map
+    // The engine has a service's id ("Github"); people have its name.
+    for a in mut st.map.attention {
+        if a.kind is .Known(.SignIn) && a.tool_name is .Some(service) {
+            let named = zlo.client.transcript.service_name(service)
+            a.question = "Sign in to $named"
+        }
+    }
+    // Idle work stays on the map. The engine lists apart ("parked") a project nobody
+    // prompted for two days, or one that was stopped. To the person it is still open: it is
+    // tracked until they settle it, drawn with the open ones, at rest, after them.
+    for f in mut st.map.profiles {
+        let idle = std.mem.take(mut f.parked_projects)
+        f.projects.append_move(move idle)
+    }
+}
+
+/// Applies a stream hint. True: the map must be read again, because the hint changed
+/// structure, attention or outcomes, or a revision was skipped. An activity hint lands here
+/// and needs no read.
+pub fn Store.apply_hint(mut st: Store, hint: zlo.client.mission.MissionHintEvent) -> bool {
+    let gap = hint.revision > st.map.revision.saturating_add(1)
+    match hint.kind.known() {
+        .Some(.Activity) => {
+            if hint.live_verb is .Some(verb) { let _ = st.set_live_verb(verb) }
+            if !gap && hint.revision > st.map.revision { st.map.revision = hint.revision }
+            gap
+        }
+        .Some(.Present) => gap
+        .Some(.Structure | .Attention | .Outcome) | .None => true
+    }
+}
+
+/// What a working thread is doing right now. Held in memory only.
+pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVerb) -> bool {
+    for f in mut st.map.profiles {
+        for p in mut f.projects {
+            if p.lead_thread_id == verb.thread_id {
+                if verb.activity_seq < p.activity_seq { return false }
+                p.live_verb = .Some(verb.verb.clone())
+                p.activity_seq = verb.activity_seq
+                return true
+            }
+            for t in mut p.tasks {
+                if t.thread_id == verb.thread_id {
+                    if verb.activity_seq < t.activity_seq { return false }
+                    t.live_verb = .Some(verb.verb.clone())
+                    t.activity_seq = verb.activity_seq
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The person looked at an attention item: its ping stops. A kind this version does not
+/// know cannot be named to the engine, so nothing is sent for it.
+pub fn Store.mark_seen(mut st: Store, source_ref: str, now_ms: i64) -> Option<zlo.client.mission.MissionAttentionMarkRequest> {
+    for a in mut st.map.attention {
+        if a.source_ref == source_ref && a.seen_at.is_none() {
+            a.seen_at = .Some(now_ms)
+            let .Some(kind) = a.kind.known() else { return .None }
+            return .Some(zlo.client.mission.MissionAttentionMarkRequest { kind, source_ref: a.source_ref.clone(), action: .Seen })
+        }
+    }
+    .None
+}
+
+/// The person read a project's outcome: it and its new results dim.
+pub fn Store.mark_read(mut st: Store, project_id: str, now_ms: i64) -> Option<zlo.client.mission.MissionMarkReadRequest> {
+    let .Some(at) = st.find(project_id) else { return .None }
+    if !read(mut st.map.profiles[at.profile].projects[at.project], now_ms) { return .None }
+    .Some(zlo.client.mission.MissionMarkReadRequest { thread_id: st.map.profiles[at.profile].projects[at.project].lead_thread_id.clone() })
+}
+
+/// Pins a project to the map (or lets it go), and says which.
+pub fn Store.toggle_keep(mut st: Store, project_id: str) -> Option<bool> {
+    let .Some(at) = st.find(project_id) else { return .None }
+    let keep = !st.map.profiles[at.profile].projects[at.project].keep
+    st.map.profiles[at.profile].projects[at.project].keep = keep
+    .Some(keep)
+}
+
+/// Whether settling is allowed: unread work never settles, nor does a project with a task
+/// still open.
+pub fn Store.can_settle(st: Store, project_id: str) -> bool {
+    let .Some(p) = st.project(project_id) else { return false }
+    settles(p)
+}
+
+fn settles(p: zlo.client.mission.MapProject) -> bool {
+    (p.state is .Known(.CompleteRead) || p.state is .Known(.Parked)) && p.tasks.all({ t => t.state is .Known(.Done) || t.state is .Known(.Broken) })
+}
+
+/// What settles from here on is undone apart from what settled before.
+pub fn Store.next_batch(mut st: Store) { st.batch += 1 }
+
+/// Folds a project into its profile's core. Kept for `undo_settle`.
+pub fn Store.settle(mut st: Store, project_id: str, now_ms: i64) -> Option<zlo.client.mission.MissionSettleRequest> {
+    if !st.can_settle(project_id) { return .None }
+    let .Some(at) = st.find(project_id) else { return .None }
+    let project = st.map.profiles[at.profile].projects.remove(at.project) catch { std.NotFound { .. } => return .None }
+    st.map.profiles[at.profile].settled_count += 1
+    st.map.profiles[at.profile].last_settled_at = .Some(now_ms)
+    st.map.profiles[at.profile].recent_settled_notches.push(now_ms)
+    let request = settle_request(project, true)
+    st.undo.push(Settled { profile_id: st.map.profiles[at.profile].profile_id.clone(), index: at.project, project, batch: st.batch })
+    if st.undo.len() > UNDO_DEPTH { let _ = st.undo.try_remove(0) }
+    .Some(request)
+}
+
+/// The title of the settle `undo_settle` would put back.
+pub fn Store.last_settled(st: Store) -> Option<str> {
+    if st.undo.is_empty() { .None } else { .Some(st.undo[st.undo.len() - 1].project.title.clone()) }
+}
+
+/// An answered item leaves the list at once; the next map confirms it.
+pub fn Store.drop_attention(mut st: Store, source_ref: str) -> Option<zlo.client.mission.AttentionItem> {
+    let .Some(at) = st.attention_at(source_ref) else { return .None }
+    st.map.attention.try_remove(at)
+}
+
+/// A project just asked for: a planning node until the engine lists it.
+pub fn Store.add_planning(mut st: Store, profile_id: str, title: str, now_ms: i64) -> Option<str> {
+    let .Some(ix) = st.profile_at(profile_id) else { return .None }
+    let id = "starting:$profile_id:$now_ms"
+    let engine = if st.map.profiles[ix].projects.is_empty() { zlo.client.inbox.InboxEngine { runtime_id: "" } } else { st.map.profiles[ix].projects[0].engine.clone() }
+    st.map.profiles[ix].last_activity_at = .Some(now_ms)
+    st.map.profiles[ix].projects.push(zlo.client.mission.MapProject {
+        project_id: id.clone(), lead_thread_id: id.clone(), title: title.clone(), state: .Known(.Planning)
+        live_verb: .Some("Starting"), working_since: .Some(now_ms), last_activity_at: now_ms, engine
+    })
+    .Some(id)
+}
+
+/// The read, finished project whose settle time comes first, and when: `hours` after it was
+/// read. Kept projects never settle by themselves.
+pub fn Store.next_auto_settle(st: Store, hours: u32) -> Option<(str, i64)> {
+    let wait = hours.to_i64() * 3_600_000
+    let best: Option<(str, i64)> = .None
+    for f in st.map.profiles {
+        for p in f.projects {
+            if !(p.state is .Known(.CompleteRead)) || p.keep || !settles(p) { continue }
+            let .Some(read_at) = p.visited_at else { continue }
+            let at = read_at.saturating_add(wait)
+            let sooner = match best { .Some(b) => at < b.1 || (at == b.1 && std.text.cmp(p.project_id, b.0) is .Less), .None => true }
+            if sooner { best = .Some((p.project_id.clone(), at)) }
+        }
+    }
+    best
+}
+
+/// Every read, finished project of a profile ("Settle all read").
+pub fn Store.settleable(st: Store, profile_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(ix) = st.profile_at(profile_id) else { return out }
+    for p in st.map.profiles[ix].projects { if p.state is .Known(.CompleteRead) && !p.keep && settles(p) { out.push(p.project_id.clone()) } }
+    out
+}
+
+/// Puts what settled last back where it was, with whatever settled in the same go: a request
+/// for each, as each may be on another computer. Empty: nothing was left to undo.
+pub fn Store.undo_settle(mut st: Store) -> Vec<zlo.client.mission.MissionSettleRequest> {
+    let back: Vec<zlo.client.mission.MissionSettleRequest> = []
+    if st.undo.is_empty() { return back }
+    let batch = st.undo[st.undo.len() - 1].batch
+    while !st.undo.is_empty() && st.undo[st.undo.len() - 1].batch == batch {
+        let last = st.undo.pop() catch { std.NotFound { .. } => return back }
+        let .Some(ix) = st.profile_at(last.profile_id) else { continue }
+        st.map.profiles[ix].settled_count = st.map.profiles[ix].settled_count.saturating_sub(1)
+        let _ = st.map.profiles[ix].recent_settled_notches.try_pop()
+        back.push(settle_request(last.project, false))
+        let Settled { index, project, .. } = move last
+        let n = st.map.profiles[ix].projects.len()
+        // To the end, then forward to its place.
+        st.map.profiles[ix].projects.push(move project)
+        for i in 0..n.saturating_sub(index) { st.map.profiles[ix].projects.swap(n - i, n - i - 1) }
+    }
+    back
+}
+
+// --- looking things up ---
+
+/// Where a profile is in the map.
+pub fn Store.profile_at(st: Store, profile_id: str) -> Option<u64> { st.map.profiles.find_index({ f => f.profile_id == profile_id }) }
+
+pub fn Store.profile(st: Store, profile_id: str) -> Option<view zlo.client.mission.MapProfile> from { st } {
+    for i in 0..st.map.profiles.len() { if st.map.profiles[i].profile_id == profile_id { return .Some(st.map.profiles[i]) } }
+    .None
+}
+
+pub fn Store.find(st: Store, project_id: str) -> Option<At> {
+    for i in 0..st.map.profiles.len() {
+        for j in 0..st.map.profiles[i].projects.len() { if st.map.profiles[i].projects[j].project_id == project_id { return .Some(At { profile: i, project: j }) } }
+    }
+    .None
+}
+
+pub fn Store.at(st: Store, at: At) -> view zlo.client.mission.MapProject from { st } { project_in(st.map.profiles[at.profile], at.project) }
+
+fn project_in(f: zlo.client.mission.MapProfile, j: u64) -> view zlo.client.mission.MapProject from { f } { f.projects[j] }
+fn task_in(p: zlo.client.mission.MapProject, k: u64) -> view zlo.client.mission.MapTask from { p } { p.tasks[k] }
+
+fn Store.task_there(st: Store, i: u64, j: u64, k: u64) -> view zlo.client.mission.MapTask from { st } { task_in(project_in(st.map.profiles[i], j), k) }
+
+pub fn Store.project(st: Store, project_id: str) -> Option<view zlo.client.mission.MapProject> from { st } {
+    let .Some(at) = st.find(project_id) else { return .None }
+    .Some(st.at(at))
+}
+
+/// The profile and project a thread belongs to (a lead or one of its tasks).
+pub fn Store.locate(st: Store, thread_id: str) -> Option<At> {
+    for i in 0..st.map.profiles.len() {
+        for j in 0..st.map.profiles[i].projects.len() {
+            if st.map.profiles[i].projects[j].lead_thread_id == thread_id { return .Some(At { profile: i, project: j }) }
+            if st.map.profiles[i].projects[j].tasks.any({ t => t.thread_id == thread_id }) { return .Some(At { profile: i, project: j }) }
+        }
+    }
+    .None
+}
+
+/// The project a thread belongs to, by its lead or one of its tasks.
+pub fn Store.project_of(st: Store, thread_id: str) -> Option<view zlo.client.mission.MapProject> from { st } {
+    let .Some(at) = st.locate(thread_id) else { return .None }
+    .Some(st.at(at))
+}
+
+/// The id of the profile a thread belongs to.
+pub fn Store.home_of(st: Store, thread_id: str) -> Option<str> {
+    let .Some(at) = st.locate(thread_id) else { return .None }
+    .Some(st.map.profiles[at.profile].profile_id.clone())
+}
+
+pub fn Store.task(st: Store, thread_id: str) -> Option<view zlo.client.mission.MapTask> from { st } {
+    for i in 0..st.map.profiles.len() {
+        for j in 0..st.map.profiles[i].projects.len() {
+            for k in 0..st.map.profiles[i].projects[j].tasks.len() {
+                if st.map.profiles[i].projects[j].tasks[k].thread_id == thread_id { return .Some(st.task_there(i, j, k)) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn Store.attention_at(st: Store, source_ref: str) -> Option<u64> { st.map.attention.find_index({ a => a.source_ref == source_ref }) }
+
+pub fn Store.attention(st: Store, source_ref: str) -> Option<view zlo.client.mission.AttentionItem> from { st } {
+    let .Some(ix) = st.attention_at(source_ref) else { return .None }
+    .Some(st.map.attention[ix])
+}
+
+// --- escalation ---
+
+/// Items whose escalation time has passed and that were not nudged yet are marked nudged;
+/// answers the marks to send.
+pub fn Store.escalate(mut st: Store, now_ms: i64, mode: zlo.client.mission.MissionPresenceMode) -> Vec<zlo.client.mission.MissionAttentionMarkRequest> {
+    let out: Vec<zlo.client.mission.MissionAttentionMarkRequest> = []
+    for a in mut st.map.attention {
+        if a.nudged_at is .Some(_) { continue }
+        let due = nudge_at(a, mode) is .Some(at) && at <= now_ms
+        if !due { continue }
+        a.nudged_at = .Some(now_ms)
+        if a.kind.known() is .Some(kind) { out.push(zlo.client.mission.MissionAttentionMarkRequest { kind, source_ref: a.source_ref.clone(), action: .Nudged }) }
+    }
+    out
+}
+
+/// When the next item escalates, if any is still to.
+pub fn Store.next_escalation(st: Store, mode: zlo.client.mission.MissionPresenceMode) -> Option<i64> {
+    let best: Option<i64> = .None
+    for a in st.map.attention {
+        if a.nudged_at is .Some(_) { continue }
+        if nudge_at(a, mode) is .Some(at) { best = .Some(std.num.min<i64>(best ?? at, at)) }
+    }
+    best
+}
+
+/// When an unseen item is escalated: never in Quiet mode, at once in Away mode, else after
+/// its kind's wait.
+pub fn nudge_at(a: zlo.client.mission.AttentionItem, mode: zlo.client.mission.MissionPresenceMode) -> Option<i64> {
+    if a.seen_at is .Some(_) { return .None }
+    match mode {
+        .Quiet => .None
+        .Away => .Some(a.raised_at)
+        .Here => .Some(a.raised_at.saturating_add(if a.forbids_preselect() { BLOCKING_NUDGE_MS } else { QUESTION_NUDGE_MS }))
+    }
+}
+
+fn has_project(f: zlo.client.mission.MapProfile, project_id: str) -> bool { f.projects.any({ p => p.project_id == project_id }) }
+
+fn has_any(f: zlo.client.mission.MapProfile, project_id: str) -> bool { has_project(f, project_id) || f.parked_projects.any({ p => p.project_id == project_id }) }
+
+fn settle_request(p: zlo.client.mission.MapProject, settle: bool) -> zlo.client.mission.MissionSettleRequest {
+    let thread_ids: Vec<str> = [p.lead_thread_id.clone()]
+    for t in p.tasks { thread_ids.push(t.thread_id.clone()) }
+    zlo.client.mission.MissionSettleRequest { thread_ids, settle }
+}
+
+/// The attention list as stacks. Only approvals that name their tool stack (three read-only
+/// shell approvals in one project); every other item is a stack of one, because two
+/// questions are never the same question.
+pub fn stacks(items: Vec<zlo.client.mission.AttentionItem>) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    for i in 0..items.len() {
+        let a = items[i]
+        let stackable = (a.kind is .Known(.Approval) || a.kind is .Known(.CliApproval)) && a.tool_name is .Some(_)
+        let found: Option<u64> = if stackable { out.find_index({ s => s.kind == a.kind && s.tool_name == a.tool_name && s.root_thread_id == a.root_thread_id }) } else { .None }
+        match found {
+            .Some(ix) => out[ix].items.push(i)
+            .None => out.push(Stack { kind: a.kind.clone(), tool_name: a.tool_name.clone(), root_thread_id: a.root_thread_id.clone(), items: [i] })
+        }
+    }
+    out
+}
+
+// --- several computers ---
+
+/// A linked computer's map, and which computer that is.
+pub struct Peer { pub on: zlo.client.mission.MapEnvironment, pub map: zlo.client.mission.MissionMap }
+
+fn stand_on(mut runs_on: Option<zlo.client.mission.MapEnvironment>, on: zlo.client.mission.MapEnvironment) {
+    // Already somewhere else again (moved on from there).
+    if runs_on is .Some(e) { if e.environment_id != on.environment_id { return } }
+    runs_on = .Some(on.clone())
+}
+
+/// One map out of this computer's and every linked computer's. The same profile id is one
+/// profile; a linked computer's projects and tasks carry where they run (and whether that
+/// computer can be reached now); what needs the person is one list, oldest first within the
+/// engine's order.
+pub fn merge(local: zlo.client.mission.MissionMap, peers: Vec<Peer>) -> zlo.client.mission.MissionMap {
+    let out = local.clone()
+    for peer in peers {
+        for f in peer.map.profiles {
+            let theirs = f.clone()
+            for p in mut theirs.projects { settle_in(mut p, peer.on) }
+            for p in mut theirs.parked_projects { settle_in(mut p, peer.on) }
+            match out.profiles.find_index({ o => o.profile_id == theirs.profile_id }) {
+                .Some(ix) => join(mut out.profiles[ix], move theirs)
+                .None => out.profiles.push(move theirs)
+            }
+        }
+        // An unreachable computer's questions cannot be answered now.
+        if !peer.on.reachable { continue }
+        for a in peer.map.attention {
+            if !out.attention.any({ o => o.kind == a.kind && o.source_ref == a.source_ref }) { out.attention.push(a.clone()) }
+        }
+    }
+    fold_handed_over(mut out)
+    out
+}
+
+fn settle_in(mut p: zlo.client.mission.MapProject, on: zlo.client.mission.MapEnvironment) {
+    stand_on(mut p.runs_on, on)
+    for t in mut p.tasks { stand_on(mut t.runs_on, on) }
+    if !on.reachable { quieten(mut p) }
+}
+
+fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) { (.Some(x), .Some(y)) => .Some(std.num.max<i64>(x, y)), (.Some(x), .None) => .Some(x), (.None, y) => y }
+}
+
+fn join(mut ours: zlo.client.mission.MapProfile, move theirs: zlo.client.mission.MapProfile) {
+    // A thread moved between computers is listed once.
+    theirs.projects.retain { p => !has_any(ours, p.project_id) }
+    theirs.parked_projects.retain { p => !has_any(ours, p.project_id) }
+    ours.settled_count += theirs.settled_count
+    ours.last_settled_at = later(ours.last_settled_at, theirs.last_settled_at)
+    ours.last_activity_at = later(ours.last_activity_at, theirs.last_activity_at)
+    ours.recent_settled_notches.append_copy(theirs.recent_settled_notches)
+    ours.recent_settled_notches.sort()
+    let over = ours.recent_settled_notches.len().saturating_sub(zlo.client.mission.MAX_RECENT_SETTLED_NOTCHES)
+    ours.recent_settled_notches.drop_front(over)
+    let zlo.client.mission.MapProfile { projects, parked_projects, .. } = move theirs
+    ours.projects.append_move(move projects)
+    ours.parked_projects.append_move(move parked_projects)
+}
+
+/// A computer that is away tells nothing of now: what was at work or waited when it was last
+/// heard of is neither here.
+fn quieten(mut p: zlo.client.mission.MapProject) {
+    p.working_since = .None
+    p.live_verb = .None
+    if p.state is .Known(.Planning) { p.state = .Known(.Open) }
+    for t in mut p.tasks {
+        t.live_verb = .None
+        if t.state is .Known(.Working) || t.state is .Known(.NeedsYou) { t.state = .Known(.Queued) }
+    }
+}
+
+priv struct Asker { task: str, project_id: str, title: str }
+
+/// Work one computer's agent handed to another is that agent's task, not a project of its own
+/// beside it: it stands once, under who asked for it, with what its own computer knows of it.
+/// While the asking computer is away it stands by itself, where it can be answered.
+fn fold_handed_over(mut map: zlo.client.mission.MissionMap) {
+    // Task thread, and the project that asked for it.
+    let askers: Vec<Asker> = []
+    for f in map.profiles {
+        for p in f.projects {
+            if p.runs_on is .Some(e) { if !e.reachable { continue } }
+            for t in p.tasks { if t.runs_on is .Some(_) && t.thread_id != p.project_id { askers.push(Asker { task: t.thread_id.clone(), project_id: p.project_id.clone(), title: p.title.clone() }) } }
+        }
+    }
+    if askers.is_empty() { return }
+    let there: Vec<zlo.client.mission.MapProject> = []
+    for f in mut map.profiles {
+        take_handed(mut f.projects, askers, mut there)
+        take_handed(mut f.parked_projects, askers, mut there)
+    }
+    let asks: Vec<str> = []
+    for a in mut map.attention {
+        if !there.any({ p => p.lead_thread_id == a.root_thread_id }) { continue }
+        for k in askers {
+            if k.task == a.root_thread_id {
+                asks.push(a.root_thread_id.clone())
+                a.root_thread_id = k.project_id.clone()
+                a.project_title = k.title.clone()
+                break
+            }
+        }
+    }
+    for f in mut map.profiles {
+        for p in mut f.projects {
+            for t in mut p.tasks {
+                for own in there {
+                    if own.lead_thread_id != t.thread_id { continue }
+                    if asks.contains(t.thread_id) { t.state = .Known(.NeedsYou) }
+                    t.engine = own.engine.clone()
+                    t.live_verb = own.live_verb.clone()
+                    t.heat = own.heat.clone()
+                    t.activity_seq = own.activity_seq
+                    t.live_subagents = own.live_subagents
+                    t.total_subagents = own.total_subagents
+                    t.last_activity_at = std.num.max<i64>(t.last_activity_at, own.last_activity_at)
+                    if own.outcome is .Some(_) { t.outcome = own.outcome.clone() }
+                }
+            }
+        }
+    }
+}
+
+fn take_handed(mut from: Vec<zlo.client.mission.MapProject>, askers: Vec<Asker>, mut there: Vec<zlo.client.mission.MapProject>) {
+    let i: u64 = 0
+    while i < from.len() {
+        if askers.any({ k => k.task == from[i].lead_thread_id }) {
+            let p = from.remove(i) catch { std.NotFound { .. } => return }
+            there.push(move p)
+        } else { i += 1 }
+    }
+}

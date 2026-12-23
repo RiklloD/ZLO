@@ -82,6 +82,8 @@ pub fn Keychain.delete(k: Keychain, environment_id: str) needs { std.sys.Fs, Log
     if n < 0 && n != NOT_FOUND { fail refused(n) }
 }
 
+// ── the file ─────────────────────────────────────────────────────────────
+
 priv fn read(path: str) -> Map<str, str> needs { std.sys.Fs } fails { zlo.client.Failure } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return Map.new()

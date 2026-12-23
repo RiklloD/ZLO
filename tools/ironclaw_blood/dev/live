@@ -5,7 +5,6 @@
 #   macOS: the app draws into a picture and takes the steps itself; dev/mac-backend start N.
 set -u; here=$(cd "$(dirname "$0")/.." && pwd)
 out=$1; shift; n=0; [ "$1" != "--" ] && { n=$1; shift; }
-ref=${ZLO_REF:-$HOME/.cache/zlo-ref}
 if [ "$(uname)" = Darwin ]; then
   ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}; shift
   [ -d "$ref/home$n" ] || { echo "no backend $n: dev/mac-backend start $n" >&2; exit 1; }
@@ -14,5 +13,5 @@ if [ "$(uname)" = Darwin ]; then
   exec env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN HOME="$ref/person$n" ZLO_HOME="$ref/home$n" \
     perl -e 'alarm shift; exec @ARGV' 120 "$here/build/zlo" --drive "$out" --size 1440x900 -- "$@"
 fi
-mkdir -p "$ref/config$n"
-exec "$here/dev/xdrive" "$out" "$here/build/zlo" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --args "--size 1440x900" "$@"
+ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; mkdir -p "$ref/config$n" "$ref/home$n/home"
+exec "$here/dev/xdrive" "$out" "$here/build/zlo" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900" "$@"

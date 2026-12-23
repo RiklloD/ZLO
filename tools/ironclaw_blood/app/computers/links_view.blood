@@ -1,0 +1,155 @@
+/// "Cloud & agent-only links" (`agent_requests::linked_section`, `pages/link_tasks.rs`): links
+/// that reach no saved computer, what a linked one runs for this one and may cost, and linking
+/// another by code.
+namespace zlo.computers.links_view
+
+pub const HEADING: str = "Cloud & agent-only links"
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let x = s.computers.linked
+    let on = zlo.pages.block_fill(p)
+    zlo.pages.rows(mut v, l, "links") { mut v =>
+        v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if !x.error.is_empty() { zlo.pages.error(mut v, l, x.error) }
+            if !x.notice.is_empty() { zlo.pages.notice(mut v, l, x.notice, p.success) }
+            match x.links {
+                .None => zlo.pages.muted(mut v, l, "none", if x.loading { "Loading…" } else { "Not loaded." })
+                .Some(.Err(why)) => zlo.kit.para(mut v, l, "why", why, l.xs().tint(p.danger))
+                .Some(.Ok(_)) => {
+                    let all = zlo.computers.linked.listed(s)
+                    if all.is_empty() { zlo.pages.muted(mut v, l, "none", "No cloud or agent-only links. A computer above is linked on its own card.") }
+                    for link in all { one(s, mut v, link, on); tasks(s, mut v, link.environment_id, on) }
+                }
+            }
+        }
+        zlo.pages.rule(mut v, l, "r")
+        let open = s.computers.pair.form_open || x.made is .Some(_)
+        fold(mut v, l, "toggle", "Link another computer by code", open, .Computers(.Linked(.ToggleForm)))
+        if open { form(s, mut v, on) }
+    }
+}
+
+/// A line that opens what is under it.
+pub fn fold(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, open: bool, move msg: zlo.Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } }) { mut v =>
+        v.button_box("hit", words, .Fill, .Fill, v.style(zlo.computers.cards.bare_hit()), move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            zlo.kit.icon(mut v, "g", if open { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 14.0, l.p.muted)
+            zlo.kit.line(mut v, l, "t", words, l.xs().medium())
+        }
+        v.decorative()
+    }
+}
+
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, link: zlo.client.peer.PeerLinkSummary, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let id = link.environment_id
+    let access = zlo.computers.roles.access_of(link.access)
+    let day = std.time.utc(std.time.Timestamp { ns: link.expires_at.ms * 1_000_000 })
+    let caption = "until ${day.date.year}-${two(day.date.month.to_u64())}-${two(day.date.day.to_u64())}"
+    if !link.urls.is_empty() { let url = link.urls[0]; caption = "$caption · ${if url.starts_with("https://") { url[8..].clone() } else { url.clone() }}" }
+    v.row("link-$id", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        zlo.computers.cards.badge(mut v, l, if zlo.computers.roles.is_cloud_link(link.urls) { zlo.kit.glyphs.CLOUD } else { zlo.kit.glyphs.BOT }, 28.0, 14.0, on)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", link.label, l.sm().medium())
+                zlo.pages.tag(mut v, l, "access", zlo.computers.roles.access_label(access), if access is .Full { .Warning } else { .Quiet }, .Some(on))
+                if link.revoked { zlo.pages.tag(mut v, l, "revoked", "Revoked", .Danger, .Some(on)) }
+            }
+            zlo.kit.line_fill(mut v, l, "c", caption, zlo.computers.map.mono(l).tint(p.muted))
+            let note = zlo.computers.linked.expiry_note(link, s.wall_ms)
+            if !note.is_empty() { zlo.kit.para(mut v, l, "e", note, l.xs().tint(p.warning)) }
+        }
+        let now = zlo.computers.linked.preference_of(link)
+        zlo.pages.button(mut v, l, "pref", zlo.pages.Press { label: "Balance: ${zlo.computers.linked.preference_label(now)}", on: .Some(on) }, .Computers(.Linked(.NextPreference { id: id.clone(), now })))
+        if s.computers.linked.confirm_forget == id { zlo.pages.button(mut v, l, "forget-yes", zlo.pages.Press { label: "Forget here", look: .Danger, on: .Some(on) }, .Computers(.Linked(.Forget { id: id.clone() }))) }
+        else { zlo.pages.button(mut v, l, "forget", zlo.pages.Press { label: "Forget", look: .Ghost, on: .Some(on) }, .Computers(.Linked(.AskForget { id: id.clone() }))) }
+    }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "Kept", "Running" or "Done", and its colour.
+pub fn task_state(kind: str, live: bool) -> (str, zlo.pages.Tone) {
+    if kind == "session" { ("Kept", if live { .Success } else { .Warning }) } else if live { ("Running", .Success) } else { ("Done", .Quiet) }
+}
+
+/// What the linked computer `id` runs for this one, with its limits. Nothing when it keeps no list.
+pub fn tasks(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let x = s.computers.linked
+    let small = zlo.computers.map.mono(l).tint(p.muted)
+    let list = match x.tasks.lookup(id) {
+        .None => return
+        .Some(.Err(why)) => { v.row("tasks-error-$id", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 38.0 } }) { mut v => zlo.kit.para(mut v, l, "t", "Could not read what runs there: $why", small.tint(p.danger)) }; return }
+        .Some(.Ok(found)) => found
+    }
+    limits(s, mut v, id, on)
+    for t in list.items {
+        let (state, tone) = task_state(t.kind, t.live)
+        let bits: Vec<str> = [t.label.clone()]
+        if t.machine_label is .Some(m) { bits.push(if t.machine_why is .Some(why) { "$m ($why)" } else { m.clone() }) }
+        if t.branch is .Some(b) { bits.push(b.clone()) }
+        bits.push(zlo.computers.linked.cost_line(t.cost_usd, t.usd_per_minute))
+        bits.retain { b => !b.is_empty() }
+        v.row("task-${t.task_id}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 38.0 } }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    zlo.kit.line(mut v, l, "t", if t.title.is_empty() { t.task_id } else { t.title }, l.sm())
+                    zlo.pages.tag(mut v, l, "state", state, tone, .Some(on))
+                }
+                zlo.kit.line_fill(mut v, l, "c", std.text.join(bits, " · "), small)
+            }
+            let end = zlo.computers.linked.end_label(t.kind, t.live)
+            if !end.is_empty() {
+                let busy = x.ending.id == id && x.ending.task == t.task_id
+                zlo.pages.button(mut v, l, "end", zlo.pages.Press { label: end, look: .Ghost, loading: busy, on: .Some(on) }, .Computers(.Linked(.End { id: id.clone(), task: t.task_id.clone() })))
+            }
+        }
+    }
+    if list.spent_usd is .Some(spent) && !list.items.is_empty() {
+        v.row("spent-$id", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 38.0 } }) { mut v => zlo.kit.para(mut v, l, "t", "$$${zlo.computers.linked.dollars(spent)} spent there in the last 30 days", small) }
+    }
+}
+
+/// The largest machine its tasks may get, and the most they may cost.
+fn limits(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, on: ui.Color) {
+    let l = s.l
+    let .Some(x) = s.computers.linked.limits.lookup(id) else { return }
+    let most = x.max_machine_label ?? x.max_machine ?? "any"
+    v.row("limits-$id", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 38.0 } }) { mut v =>
+        zlo.pages.button(mut v, l, "most", zlo.pages.Press { label: "Largest machine: $most", tip: "The agent picks each task's size; a bigger ask runs on this one.", on: .Some(on) }, .Computers(.Linked(.NextMachine { id: id.clone() })))
+        zlo.kit.line(mut v, l, "t", "Spend cap $$ / 30 days", zlo.computers.map.mono(l).tint(l.p.muted))
+        zlo.kit.plain.input(mut v, l, "cap", zlo.kit.plain.Input { hint: "no cap", name: "Spend cap ($$ per 30 days)", w: .Fixed { pt: 160.0 }, on: .Some(on) }, s.computers.linked.caps.lookup(id) ?? "", .Some(.Computers(.Linked(.SaveCap { id: id.clone() })))) { move text => .Computers(.Linked(.Cap { id: id.clone(), text })) }
+        zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Ghost, on: .Some(on) }, .Computers(.Linked(.SaveCap { id: id.clone() })))
+    }
+}
+
+fn form(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let x = s.computers.linked
+    v.col("form", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+        v.row("other", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.plain.input(mut v, l, "url", zlo.kit.plain.Input { hint: "https://vps.tailnet.ts.net", name: "Its address", on: .Some(on) }, x.url, .None) { move text => .Computers(.Linked(.Url { text })) }
+            zlo.kit.plain.input(mut v, l, "code", zlo.kit.plain.Input { hint: "Link code", w: .Fixed { pt: 150.0 }, on: .Some(on) }, x.code, .Some(.Computers(.Linked(.Link)))) { move text => .Computers(.Linked(.CodeText { text })) }
+            zlo.pages.button(mut v, l, "access", zlo.pages.Press { label: zlo.computers.roles.access_label(x.access), on: .Some(on) }, .Computers(.Linked(.NextAccess)))
+            zlo.pages.button(mut v, l, "link", zlo.pages.Press { label: "Link", loading: x.linking, on: .Some(on) }, .Computers(.Linked(.Link)))
+        }
+        v.row("own", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            zlo.pages.muted(mut v, l, "t", "Let another computer's agents work here: make a one-time link code with the access picked above.")
+            zlo.pages.button(mut v, l, "make", zlo.pages.Press { label: "Make a link code", loading: x.issuing, on: .Some(on) }, .Computers(.Linked(.MakeCode)))
+        }
+        if x.made is .Some(c) {
+            let copied = s.computers.copied == "link-code"
+            v.row("made", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "code", c.code, zlo.computers.pair_view.code_type(l, 20.0))
+                zlo.kit.line(mut v, l, "t", "${zlo.computers.roles.access_label(c.access)} · expires ${zlo.words.when(c.expires_ms, s.zone_ms)}", l.xs())
+                zlo.pages.button(mut v, l, "copy", zlo.pages.Press { label: if copied { "Copied" } else { "Copy" }, look: .Ghost, icon: if copied { zlo.kit.glyphs.CHECK.clone() } else { zlo.kit.glyphs.COPY.clone() }, on: .Some(on) }, .Computers(.CopyText { what: "link-code", text: c.code.clone() }))
+            }
+        }
+    }
+}

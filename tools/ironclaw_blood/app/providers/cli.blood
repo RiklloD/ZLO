@@ -1,0 +1,179 @@
+/// Providers → CLI agents: a row for each coding agent ZLO knows, with its install or sign-in
+/// command to copy, its installer, its sign-in, and the way out of ZLO and back.
+namespace zlo.providers.cli
+
+/// One agent's row: known, and found by the engine when there is a `route`.
+priv struct Row { known: zlo.providers.catalog.KnownCli, route: Option<zlo.client.orchestration.RouteProvider> = .None }
+
+/// What a row says and offers beside its name.
+priv enum Mode {
+    /// Not found, or its installer owns the row: `at` is its place in the installs.
+    Missing { at: Option<u64> }
+    /// Found; it signs in right here.
+    SignIn
+    /// Found; the vendor's program replaces an older one from here.
+    Replace
+    Found
+}
+
+/// The row's name in keys: the engine's id for a found agent.
+fn Row.id(r: Row) -> str { if r.route is .Some(x) { x.provider.clone() } else { r.known.runtime.clone() } }
+
+fn rows(s: zlo.State) -> Vec<Row> {
+    let k = s.providers
+    let wanted = k.search.trim()
+    let out: Vec<Row> = []
+    for known in zlo.providers.catalog.known_clis() {
+        if !zlo.kit.has_fold(known.name, wanted) { continue }
+        let found: Vec<zlo.client.orchestration.RouteProvider> = if k.runtimes is .Some(all) { [r.clone() for r in all if known.owns(r)] } else { [] }
+        // While its installer runs the row stays the installer's, with its Cancel, even once the
+        // engine lists the new agent.
+        let busy = k.installs.find(known.runtime) is .Some(i) && k.installs.all[i].phase.is_busy()
+        if found.is_empty() || busy { out.push(Row { known: known.clone() }) }
+        else { for r in found { out.push(Row { known: known.clone(), route: .Some(r.clone()) }) } }
+    }
+    out
+}
+
+fn mode(s: zlo.State, r: Row, hidden: bool) -> Mode {
+    let at = s.providers.installs.find(r.known.runtime)
+    let .Some(x) = r.route else { return .Missing { at } }
+    // Found only through an older runtime: the program installs from this row, as from one not found.
+    let legacy = r.known.is_legacy(x)
+    if legacy && at is .Some(_) { return .Missing { at } }
+    if r.known.runtime == "antigravity" && !x.authenticated && !hidden && !x.needs_native_cli() && zlo.providers.agy.available(s) { return .SignIn }
+    if legacy && x.needs_native_cli() && zlo.providers.install.can_here(s, r.known) { .Replace } else { .Found }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    if s.providers.runtimes is .None { zlo.pages.muted(mut v, s.l, "unknown", "Start one thread to let ZLO report which CLI agents it found.") }
+    for r in rows(s) { row(s, mut v, r, w) }
+}
+
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, w: f32) {
+    let l = s.l
+    let k = s.providers
+    let id = r.id()
+    let on = zlo.pages.card_fill(l.p, l.p.bg)
+    let hidden = r.route is .Some(x) && k.picker is .Some(prefs) && prefs.provider_hidden(x.provider)
+    let how = mode(s, r, hidden)
+    let name = if r.route is .Some(x) { x.name.clone() } else { r.known.name.clone() }
+    let logos: Vec<str> = if r.route is .Some(x) { [x.provider.clone(), x.runtime.clone()] } else { [r.known.runtime.clone()] }
+    let steps: Vec<(str, str)> = if r.route is .Some(x) { zlo.providers.catalog.next_steps(r.known, x) } else if r.known.install.is_empty() { [] } else { [("Install", r.known.install.clone())] }
+    // An agent taken out of ZLO is dimmed.
+    v.col("cli-$id", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { opacity: if hidden { 0.6 } else { 1.0 } }) }) { mut v =>
+        zlo.pages.card(mut v, l, "card", l.p.bg) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                zlo.brands.logo(s, mut v, "logo", logos, zlo.providers.view.LOGO, on)
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "name", name, l.sm().semibold())
+                    zlo.pages.muted(mut v, l, "about", r.known.blurb)
+                    for i in 0..steps.len() {
+                        let (label, command) = steps[i]
+                        let mine = if i == 0 { id.clone() } else { "$id-$i" }
+                        v.row("step$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                            zlo.kit.line(mut v, l, "l", label, l.xs())
+                            zlo.kit.line(mut v, l, "c", command, l.mono().sized(12.0))
+                            zlo.pages.icon_button(mut v, l, "copy", if k.copied == mine { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, "Copy command", .Providers(.CopyCommand { row: mine.clone(), command: command.clone() }), false, false, .Some(on))
+                        }
+                    }
+                }
+                let (words, tone) = status(s, r, how, hidden)
+                zlo.pages.tag(mut v, l, "status", words, tone, .Some(on))
+                action(s, mut v, r, how, on)
+                if r.route is .Some(x) && k.picker is .Some(_) {
+                    if hidden { zlo.pages.button(mut v, l, "back", zlo.pages.Press { label: "Add back", look: .Outline, small: true, on: .Some(on) }, .Providers(.Edit(.Provider { provider: x.provider.clone(), hidden: false }))) }
+                    else { zlo.pages.icon_button(mut v, l, "remove", zlo.kit.glyphs.CLOSE, "Remove from ZLO and its model picker (the CLI stays installed)", .Providers(.Edit(.Provider { provider: x.provider.clone(), hidden: true })), false, false, .Some(on)) }
+                }
+            }
+            below(s, mut v, r, how, on)
+            if r.route is .Some(x) && !hidden && x.authenticated && !x.models.is_empty() { zlo.providers.view.picker_models(s, mut v, x, on) }
+        }
+    }
+    let _ = w
+}
+
+/// The words of the row's tag.
+fn status(s: zlo.State, r: Row, how: Mode, hidden: bool) -> (str, zlo.pages.Tone) {
+    if how is .Missing { at } {
+        if at is .Some(i) {
+            return match s.providers.installs.all[i].phase {
+                .Running => ("Installing…", .Quiet)
+                .Stopping => ("Stopping…", .Quiet)
+                .Finding => ("Finding it…", .Quiet)
+                .Failed { .. } => ("Install failed", .Warning)
+                .NeedsRestart { .. } => ("Installed", .Quiet)
+            }
+        }
+        return if s.providers.runtimes is .None { ("Unknown", .Quiet) } else { ("Not detected", .Warning) }
+    }
+    let .Some(x) = r.route else { return ("Unknown", .Quiet) }
+    if hidden { ("Removed", .Quiet) }
+    else if x.authenticated { ("Ready · ${x.models.len()} models", .Success) }
+    else if x.needs_native_cli() { ("Needs the CLI to sign in", .Warning) }
+    else { ("Not signed in", .Warning) }
+}
+
+/// Install, Cancel, Retry or Sign in, beside the status.
+priv fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, how: Mode, on: ui.Color) {
+    let l = s.l
+    let runtime = r.known.runtime
+    match how {
+        .SignIn => zlo.pages.button(mut v, l, "sign-in", zlo.pages.Press { disabled: s.providers.agy.current is .Some(_), ..small("Sign in", .Outline, on) }, .Providers(.Agy(.Start)))
+        .Replace => zlo.pages.button(mut v, l, "install", small("Install", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() })))
+        .Found => {}
+        .Missing { at } => if at is .Some(i) {
+            match s.providers.installs.all[i].phase {
+                .Running => zlo.pages.button(mut v, l, "cancel", small("Cancel", .Ghost, on), .Providers(.Install(.Cancel { runtime: runtime.clone() })))
+                .Stopping | .Finding => {}
+                .Failed { .. } => v.row("again", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    zlo.pages.button(mut v, l, "retry", small("Retry", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() })))
+                    zlo.pages.button(mut v, l, "terminal", small(zlo.client.os_words.mac_or("Open in Terminal", "Open in a terminal"), .Ghost, on), .Providers(.Install(.InTerminal { runtime: runtime.clone() })))
+                }
+                .NeedsRestart { .. } => zlo.pages.button(mut v, l, "restart", zlo.pages.Press { disabled: !s.plugins.host.is_here(), ..small("Restart ZLO's backend", .Outline, on) }, .Providers(.Install(.Restart)))
+            }
+        } else if zlo.providers.install.can_here(s, r.known) { zlo.pages.button(mut v, l, "install", small("Install", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() }))) }
+    }
+}
+
+fn small(label: str, look: zlo.pages.Btn, on: ui.Color) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look, small: true, on: .Some(on) } }
+
+/// Where what is under a row's name starts.
+fn under() -> ui.Insets { ui.Insets { top: 8.0, left: zlo.providers.view.LOGO + 12.0 } }
+
+/// What went wrong or is left to do, with a way to wave it away.
+priv fn why(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, runtime: str, words: str, ink: ui.Color, on: ui.Color) {
+    v.row("why", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: under() }) { mut v =>
+        zlo.kit.para(mut v, l, "t", words, l.xs().tint(ink))
+        zlo.pages.icon_button(mut v, l, "dismiss", zlo.kit.glyphs.CLOSE, "Dismiss", .Providers(.Install(.Dismiss { runtime: runtime.clone() })), false, false, .Some(on))
+    }
+}
+
+/// Under the row: the installer's last lines, why it failed, where to run the command, or the sign-in.
+priv fn below(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, how: Mode, on: ui.Color) {
+    let l = s.l
+    match how {
+        .SignIn => zlo.providers.agy.draw(s, mut v, on)
+        .Replace | .Found => {}
+        .Missing { at } => if at is .Some(i) {
+            let it = s.providers.installs.all[i]
+            match it.phase {
+                .Running => v.col("tail", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: under() }) { mut v =>
+                    let t = l.mono().sized(12.0).tint(l.p.muted)
+                    if it.tail.is_empty() { zlo.kit.line_fill(mut v, l, "start", "Starting the installer…", t) }
+                    for n in 0..it.tail.len() { zlo.kit.line_fill(mut v, l, "l$n", it.tail[n], t) }
+                }
+                .Stopping | .Finding => {}
+                .Failed { why: words } => why(mut v, l, r.known.runtime, words, l.p.warning, on)
+                .NeedsRestart { why: words } => why(mut v, l, r.known.runtime, words, l.p.muted, on)
+            }
+        } else if !r.known.install.is_empty() && !zlo.providers.install.can_here(s, r.known) {
+            v.col("elsewhere", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                zlo.pages.muted(mut v, l, "t", "Run this on ${place(s)}. It shows up here once it is installed.")
+            }
+        }
+    }
+}
+
+/// The computer the engine runs on, for "Run this on …".
+fn place(s: zlo.State) -> str { if s.general.computer.is_empty() { s.plugins.host.host() } else { s.general.computer.clone() } }

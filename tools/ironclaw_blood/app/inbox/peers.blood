@@ -1,0 +1,41 @@
+/// The other computers this app works with beside the one in use, as the rest of the app reads
+/// them. The computers area fills `State.inbox.peers` and calls `changed` after; the unread
+/// count, the profile logos and the screen for a lost connection read it.
+namespace zlo.peers
+
+/// The key of this computer; every other one goes by its environment id.
+pub const THIS: str = "this-mac"
+
+@derive(Copy, Eq, Show) pub enum Conn { Ready, Connecting, Asleep, Failed }
+
+pub struct Peer {
+    /// Its environment id, or `THIS` while another computer is the one in use.
+    pub key: str
+    pub label: str
+    pub conn: Conn = .Connecting
+    pub list: Option<zlo.client.inbox.InboxListResponse> = .None
+    /// Unread notices there.
+    pub unread: u64 = 0
+    /// The newest of them, and read ones among them.
+    pub notices: Vec<zlo.client.pages.ProductNotification> = []
+    pub client: Option<zlo.client.Client> = .None
+}
+
+pub fn changed(mut s: zlo.State) {
+    zlo.link.sync_unread(mut s)
+    zlo.logos.sync(mut s)
+    zlo.notices.peers_changed(mut s)
+}
+
+/// Shows `thread` of `computer` (empty for the one in use) in Mission Control. One on another
+/// computer opens there: that one comes into use first.
+pub fn open(mut s: zlo.State, computer: str, thread: str) {
+    if computer.is_empty() || computer == s.computers.focus.key { zlo.mission.open_thread(mut s, thread, .None) }
+    else { zlo.computers.focus.go_to_thread(mut s, computer, thread) }
+}
+
+/// The connection to `computer`, unless it is the one in use.
+pub fn client(s: zlo.State, computer: str) -> Option<zlo.client.Client> {
+    for p in s.inbox.peers { if p.key == computer { return p.client.clone() } }
+    .None
+}

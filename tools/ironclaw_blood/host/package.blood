@@ -7,7 +7,7 @@ Package {
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["read", "write", "close", "zlo_wake_pipe", "zlo_window_*"]
+        symbols: ["read", "write", "close", "zlo_wake_pipe", "zlo_window_*", "blood_ui_shader_compile", "blood_ui_shader_state", "blood_ui_shader_paint", "blood_ui_window_shown"]
         linux: Link {
             c_sources: ["host_common.c", "host_linux.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]

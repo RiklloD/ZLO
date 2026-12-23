@@ -48,6 +48,9 @@ pub extern service Window {
     /// Once the window is there; again is fine.
     fn dress(host: u64) -> u64 = "zlo_window_dress";
     fn act(host: u64, op: u64) -> u64 = "zlo_window_act";
+    /// To the front, from the Dock or from behind; `token` is the desktop's leave, which Wayland
+    /// insists on and no other system asks for.
+    fn raise(host: u64, token: [u8]) -> u64 = "zlo_window_raise";
     fn facts(host: u64) -> u64 = "zlo_window_facts";
     /// Left, top, width and height, from the top left of the first screen; 0 in full screen.
     fn frame(host: u64, mut out: [f32]) -> u64 = "zlo_window_frame";
@@ -55,13 +58,15 @@ pub extern service Window {
     fn opening(saved: [f32], mut out: [f32]) -> u64 = "zlo_window_opening";
 }
 
-/// What `Window.act` does. An edge to resize by is `RESIZE` with 1 top, 2 bottom, 4 left, 8 right.
+/// What `Window.act` does. An edge to resize by is `RESIZE` with 1 top, 2 bottom, 4 left, 8 right;
+/// `CURSOR` with the same shows the arrows for it.
 pub const MOVE: u64 = 1
 pub const MINIMISE: u64 = 2
 pub const MAXIMISE: u64 = 3
 /// A double click on the title bar: what the person chose for it in the system's settings.
 pub const TITLE_TWICE: u64 = 5
 pub const RESIZE: u64 = 0x100
+pub const CURSOR: u64 = 0x200
 
 /// What the system says about the window and its own look.
 @derive(Copy, Eq, Show)
@@ -97,4 +102,54 @@ pub fn opening(saved: Option<Frame>) -> Option<Frame> needs { Window } {
     let found = if saved is .Some(f) { let was: [f32; 4] = [f.x, f.y, f.w, f.h]; Window.opening(was, mut out) } else { let none: Vec<f32> = []; Window.opening(none, mut out) }
     if found == 0 { return .None }
     .Some(Frame { x: out[0], y: out[1], w: out[2], h: out[3] })
+}
+
+/// A line of text from the window to a worker that already runs: the code a person pastes for a
+/// program's sign-in. It never touches the disk. The window closes it once its worker is done.
+@derive(Copy, Eq)
+pub struct Line { priv rx: i32, priv tx: i32 }
+
+pub fn Line.open() -> Line needs { Pipe } fails { std.os.Errno } {
+    let Wake { rx, tx } = Wake.open()?
+    Line { rx, tx }
+}
+
+/// Hands `text` over whole; false when the other end is full or gone.
+pub fn Line.send(l: Line, text: str) -> bool needs { Pipe } {
+    for b in std.bytes.of_str(text) { if (Pipe.write(l.tx, OneByte { b }, 1) ?? 0) != 1 { return false } }
+    true
+}
+
+/// Takes what has arrived so far, without waiting.
+pub fn Line.take(l: Line, mut into: std.bytes.Bytes) needs { Pipe } {
+    let buf = Drain { b: [0; 64] }
+    loop {
+        let n = Pipe.read(l.rx, mut buf, 64) ?? 0
+        if n <= 0 { return }
+        for i in 0..n.to_u64() { into.push_byte(buf.b[i]) }
+        if n < 64 { return }
+    }
+}
+
+pub fn Line.close(l: Line) needs { Pipe } {
+    let _ = Pipe.close(l.rx) ?? 0
+    let _ = Pipe.close(l.tx) ?? 0
+}
+
+/// Pictures the window's host paints with a fragment shader of ZLO's own (`patches/0003-ui-shader-element.patch`;
+/// `pkg/ui/ui_shader.h` there says what each call does and what a host needs to have them). A host without
+/// them answers 0.
+pub extern service Shader {
+    fn compile(host: u64, slot: u64, src: [u8]) -> u64 = "blood_ui_shader_compile";
+    fn state(host: u64, slot: u64) -> u64 = "blood_ui_shader_state";
+    fn paint(host: u64, slot: u64, image: u64, w: u64, h: u64, block: [f32], data: [u8], data_w: u64, data_h: u64) -> u64 = "blood_ui_shader_paint";
+    fn shown(host: u64) -> u64 = "blood_ui_window_shown";
+}
+
+/// What has become of a shader.
+@derive(Copy, Eq, Show)
+pub enum ShaderState { None, Compiling, Ready, Refused }
+
+pub fn shader_state(host: u64, slot: u64) -> ShaderState needs { Shader } {
+    match Shader.state(host, slot) { 1 => .Compiling, 2 => .Ready, 3 => .Refused, _ => .None }
 }
