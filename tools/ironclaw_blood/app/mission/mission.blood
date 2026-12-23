@@ -378,7 +378,7 @@ pub fn toggle_keep(mut s: zlo.State, project_id: str) {
 }
 
 /// How far an item left unseen goes to reach the person.
-pub fn presence(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here }
+pub fn presence(s: zlo.State) -> zlo.client.mission.MissionPresenceMode { if zlo.mission.quiet.is_on(s) { .Quiet } else { s.prefs.mission_presence.read<zlo.client.mission.MissionPresenceMode>() ?? .Here } }
 
 /// The app shows the garden: from the dark, Nova's lantern first.
 pub fn start(mut s: zlo.State) {
@@ -405,6 +405,7 @@ pub fn returned(mut s: zlo.State) {
 /// something must be drawn again.
 pub fn poll(mut s: zlo.State) -> bool {
     let changed = zlo.mission.live.sync(mut s)
+    zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)
     if s.fixture || !(s.page is .Mission) { return changed }
     let now = s.wall_ms

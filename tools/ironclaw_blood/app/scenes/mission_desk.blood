@@ -240,7 +240,7 @@ fn wide(mut s: zlo.State, place: zlo.mission.desk.Place, width: f32) {
 
 /// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    if name == "mission-light-sidebar-peek" || name.starts_with("mission-day") && name.ends_with("-light") || name.starts_with("mission-desk-") && name.ends_with("-light") {
+    if name == "mission-light-sidebar-peek" || (name.starts_with("mission-day") || name.starts_with("mission-quiet")) && name.ends_with("-light") || name.starts_with("mission-desk-") && name.ends_with("-light") {
         s.prefs.scheme = "light"
         s.l = s.prefs.look(false, s.system_reduced)
         return set(mut s, if name.ends_with("-light") { name[0..name.len() - 6].clone() } else { "mission-sidebar-peek" })
@@ -253,6 +253,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-day-open" => { filled(mut s); let _ = zlo.mission.day.toggle(mut s) }
         "mission-day-ahead" => { filled(mut s); let _ = zlo.mission.day.toggle(mut s); for _ in 0..9 { let _ = zlo.mission.day.step(mut s, true) } }
         "mission-day-planet" => { filled(mut s); zlo.mission.focus_profile(mut s, "zlo"); let _ = zlo.mission.day.toggle(mut s); s.mission.rig.still() }
+        "mission-quiet-choosing" => { filled(mut s); let _ = zlo.mission.quiet.toggle(mut s); for _ in 0..3 { let _ = zlo.mission.quiet.step(mut s, true) } }
+        "mission-quiet-now" => { filled(mut s); let _ = zlo.mission.day.toggle(mut s); zlo.mission.day.hold(mut s); s.mission.day.now = true }
+        "mission-quiet" => { filled(mut s); zlo.mission.quiet.begin(mut s, s.wall_ms + 2 * HOUR + 7 * MINUTE); s.mission.toast = .None; s.mission.rig.still() }
+        "mission-quiet-bell" => { filled(mut s); zlo.mission.quiet.begin(mut s, s.wall_ms + 13 * HOUR); s.mission.toast = .None; s.mission.desk.over = .Some(.Bell); s.frame.sidebar_open = true; s.mission.rig.still() }
         "mission-ahead-quiet" => { zlo.scenes.mission.morning(mut s); ahead(mut s) }
         "mission-ahead-calendar" => { day(mut s, .Routines); ahead(mut s) }
         "mission-ahead-planet" => { zlo.scenes.mission.focused_on(mut s, "zlo"); ahead(mut s) }

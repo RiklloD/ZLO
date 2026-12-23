@@ -36,6 +36,7 @@ thread", which left for Classic, widens the right pane to the whole conversation
 | [performance.md](performance.md) | Measurements |
 | [testing.md](testing.md) | How to check a change |
 | [known-gaps.md](known-gaps.md) | Everything known to be missing or different |
+| [beyond-rune.md](beyond-rune.md) | What is new here and never was in the Rune app |
 
 Working rules for the code are in `tools/ironclaw_blood/AGENTS.md`.
 

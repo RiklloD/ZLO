@@ -92,6 +92,9 @@ pub struct Prefs {
     pub mission_declined: Vec<str> = []
     /// The days ahead ("date id: day") the person was reminded of, the last ones.
     pub mission_reminded: Vec<str> = []
+    /// Quiet from when to when (`mission.quiet`); 0 when it is not.
+    pub mission_quiet_from: i64 = 0
+    pub mission_quiet_until: i64 = 0
 }
 
 pub fn Prefs.follow(p: Prefs) -> FollowUps { p.follow_ups.known() ?? .Steer }

@@ -20,6 +20,7 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
     if !r.woken { r.woken = true; r.wake = Glide { x: 0.0, v: 0.0, to: 1.0 } }
     let moving = r.pulled is .Some(_)
     if r.wake.step(dt, WAKE, 0.002) { moving = true }
+    if go(mut r.dusk, snap, dt, WAKE, 0.002) { moving = true }
     if r.dawn is .Some(d) {
         let e = d
         if e.step(dt, !sky.planets.is_empty()) { moving = true }

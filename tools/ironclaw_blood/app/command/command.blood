@@ -39,6 +39,9 @@ pub enum Cmd {
     Browser
     /// A coding agent in a terminal that looks into what went wrong.
     Triage
+    /// Nothing interrupts until then, or no longer nothing.
+    Quiet { until: i64 }
+    QuietOver
 }
 
 /// The entry's identity: the same entry keeps its row as the list filters and reorders.
@@ -51,6 +54,7 @@ pub fn Cmd.key(c: Cmd) -> str {
         .Setting { page, name } => "setting:$page:$name"
         .Scheme { value } => "scheme:$value"
         .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser", .Triage => "triage"
+        .Quiet { until } => "quiet:$until", .QuietOver => "quiet-over"
     }
 }
 
@@ -154,6 +158,8 @@ priv fn pick(mut s: zlo.State, move cmd: Cmd) {
         .Keys => zlo.mission.show_keys(mut s)
         .Browser => if !s.link.url.is_empty() { s.acts.push(.OpenUrl { url: s.link.url.clone() }) }
         .Triage => zlo.link.on(mut s, .Triage)
+        .Quiet { until } => zlo.mission.quiet.begin(mut s, until)
+        .QuietOver => zlo.mission.quiet.end(mut s)
     }
 }
 
@@ -184,6 +190,8 @@ fn entries(s: zlo.State) -> Vec<Entry> {
     for (value, icon, label) in [("system", zlo.kit.glyphs.SETTINGS_2, "Theme: System"), ("light", zlo.kit.glyphs.SUN, "Theme: Light"), ("dark", zlo.kit.glyphs.MOON, "Theme: Dark")] {
         if s.prefs.scheme != value { out.push(entry(.Scheme { value: value.clone() }, icon, label, "Appearance")) }
     }
+    if zlo.mission.quiet.until(s) is .Some(at) { out.push(entry(.QuietOver, zlo.kit.glyphs.MOON, "End the quiet", "Until ${zlo.mission.quiet.told(s, at)}")) }
+    for (label, at) in zlo.mission.quiet.offers(s) { out.push(entry(.Quiet { until: at }, zlo.kit.glyphs.MOON, label, "Nothing interrupts until ${zlo.mission.quiet.told(s, at)}")) }
     out.push(entry(.StatusBar, zlo.kit.glyphs.PANEL_BOTTOM, "Toggle status bar", zlo.client.os_words.mac_or("⇧⌘S", "Ctrl+Shift+S")))
     out.push(entry(.ToggleScheme, zlo.kit.glyphs.PALETTE, "Toggle light and dark", zlo.client.os_words.mac_or("⇧⌘Y", "Ctrl+Shift+Y")))
     out.push(entry(.Tune, zlo.kit.glyphs.SLIDERS_HORIZONTAL, "Tune motion", zlo.client.os_words.mac_or("⌃⌥⌘K", "Ctrl+Alt+Shift+K")))

@@ -377,7 +377,22 @@ fn tell(mut s: zlo.State, move news: Vec<News>) {
     for one in news { post(mut s, one.title, one.body, .One(one.clone())) }
 }
 
+/// The quiet that began at `from` (`quiet`) is over: what came in and what waits since then, in one piece. Of
+/// nothing nothing is said.
+pub fn quiet_over(mut s: zlo.State, from: i64, nova: Option<str>) {
+    if in_front(s) { return }
+    let news: Vec<News> = []
+    for item in s.mission.store.map.attention { if item.raised_at >= from { news.push(ask("", zlo.mission.profile_name(s, item.profile_id) ?? "ZLO", item)) } }
+    for f in s.mission.store.map.profiles { for p in f.projects {
+        if zlo.mission.model.project_state(p) is .CompleteUnread && std.num.max<i64>(p.last_ended_at ?? 0, p.last_activity_at) >= from { let r = result("", f.display_name, p); news.push(r.news.clone()) }
+    } }
+    if news.is_empty() { if nova is .Some(said) { post(mut s, "Nova answered", said, .Nova) }; return }
+    let also = if nova is .Some(_) { ". Nova answered too." } else { "" }
+    post(mut s, "It is no longer quiet", "${count(news)}\n${places(news)}$also", .Walk)
+}
+
 fn post(mut s: zlo.State, title: str, body: str, move target: Target) {
+    if zlo.mission.quiet.is_on(s) { return }
     s.mission.herald.count += 1
     let n = s.mission.herald.count
     let buttons: Vec<zlo.notify.Button> = []
@@ -408,6 +423,7 @@ pub fn run_ended(mut s: zlo.State, thread: str, failed: bool) {
 /// Nova's thread.
 pub fn nova_answered(mut s: zlo.State, thread: str, failed: bool, said: str) -> bool {
     if s.mission.store.map.nova_thread_id != .Some(thread.clone()) { return false }
+    if zlo.mission.quiet.is_on(s) { zlo.mission.quiet.hold_nova(mut s, zlo.mission.words.gist(said)) }
     post(mut s, if failed { "Nova could not finish the answer" } else { "Nova answered" }, zlo.mission.words.gist(said), .Nova)
     true
 }

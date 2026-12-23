@@ -147,11 +147,13 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 /// left bare moves the window.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let left = std.f32.max(12.0, zlo.frame.PAST_CLUSTER - 4.0 - (s.window.w - w))
+    let quiet = zlo.mission.quiet.sign_w(s, mut v)
     v.row("mc-band", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND }, gap: 16.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
         // What the signs at the right end and the gaps leave.
-        crumbs(s, mut v, w - left - 12.0 - 2.0 * 16.0 - ACTIONS)
+        crumbs(s, mut v, w - left - 12.0 - 2.0 * 16.0 - ACTIONS - quiet)
         sections(s, mut v)
         zlo.kit.push(mut v, "bare")
+        zlo.mission.quiet.sign(s, mut v)
         actions(s, mut v)
     }
     zlo.frame.grab(s, mut v)

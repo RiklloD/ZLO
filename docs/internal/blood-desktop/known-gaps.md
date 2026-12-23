@@ -71,8 +71,7 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
 - **The garden's menu on a moon** also has "Continue on …": Classic had that line, and without it nothing here sends work to another computer.
-- **The day**, the hairline with lights along the foot of the garden (`app/mission/day.blood`), is new here. It stands in every
-  picture of the garden at rest, so their numbers in [visual-parity.md](visual-parity.md) are a little above what differs otherwise.
+- **The day and the quiet** are new here: [beyond-rune.md](beyond-rune.md).
 - **On X11** a window set against an edge keeps its round corners, since nothing says so there, and what lies outside
   the corners is filled dark. On Wayland the desktop shows there (`patches/0027-ui-linux-see-through-corners.patch`).
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).

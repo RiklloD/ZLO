@@ -86,6 +86,14 @@ test "every key on the sheet does what the sheet says" {
             "The talk with Nova" => { zlo.mission.on(mut s, .Speak); s.mission.bar.input.focused }
             "The left column's places" => { zlo.mission.desk.show(mut s, .Agents); zlo.mission.desk.place(s) is .Agents }
             "The left column" => { let was = s.frame.sidebar_open; zlo.frame.on(mut s, .ToggleSidebar); s.frame.sidebar_open != was }
+            "Quiet, until a time you choose" => {
+                types(mut s, "q")
+                let first = s.mission.quiet.pick ?? 0
+                press(mut s, .Right)
+                let later = s.mission.quiet.pick ?? 0
+                press(mut s, .Enter)
+                first > s.wall_ms && later > first && zlo.mission.quiet.until(s) == .Some(later)
+            }
             "The day, from light to light" => {
                 types(mut s, "t")
                 let first = (s.mission.day.at ?? "").clone()

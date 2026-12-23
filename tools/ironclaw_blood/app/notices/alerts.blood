@@ -88,6 +88,8 @@ pub fn tell(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotifica
 
 /// Tells of the notice `n` of `computer`; `thread` is its thread's title.
 pub fn post(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotification, thread: Option<str>) {
+    // It stays in the bell.
+    if zlo.mission.quiet.is_on(s) { return }
     let tag = tag_of(computer, n.id)
     let head = title(label_for(s, computer), describe(n.kind))
     let id = zlo.notices.thread_of(n)
@@ -99,6 +101,7 @@ pub fn post(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotifica
 
 /// Tells of a run that was seen to end: the conversation, and what was `said` last in it.
 pub fn post_run(mut s: zlo.State, computer: str, thread_id: str, failed: bool, thread: Option<str>, said: Option<str>) {
+    if zlo.mission.quiet.is_on(s) { return }
     let tag = "run:$computer:$thread_id"
     let words = std.text.trim(said ?? "")
     let body = if failed { "It stopped on an error." } else if words.is_empty() { "It is done." } else { words }

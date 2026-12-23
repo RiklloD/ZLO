@@ -35,6 +35,7 @@ pub fn groups() -> Vec<Group> {
             line(["O"], "Open the page it points at")
             line(["E"], "Put it away")
             line([back], "Bring it back")
+            line(["Q"], "Quiet, until a time you choose")
         ] }
         Group { name: "Open", keys_w: 90.0, lines: [
             line([any], "Anything, by its name")

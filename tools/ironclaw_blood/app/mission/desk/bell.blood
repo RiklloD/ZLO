@@ -211,7 +211,11 @@ fn presence(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let grown = v.spring("reach-w", w, ui.motion.GLIDE)
     let ground = zlo.mission.desk.parts.ground(s)
     v.col("mc-reach", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets { top: 10.0, bottom: 6.0 } }) { mut v =>
-        v.row("when", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", "When something waits on you", zlo.mission.optics.small(p).tint(p.faint)) }
+        v.row("when", ui.Box { h: .Hug, pad: ui.Insets { left: gutter, right: gutter - hang }, align: .Center }) { mut v =>
+            let quiet = zlo.mission.quiet.until(s)
+            zlo.kit.line_fill(mut v, s.l, "t", if quiet is .Some(at) { "Quiet until ${zlo.mission.quiet.told(s, at)}, then" } else { "When something waits on you" }, zlo.mission.optics.small(p).tint(p.faint))
+            if quiet is .Some(_) { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-quiet-end", label: "End it now", send: zlo.mission.quiet.msg(.End) }, ground) }
+        }
         v.row("ways", ui.Box { h: .Hug, pad: ui.Insets.xy(gutter - hang, 0.0) }) { mut v =>
             v.stack("in", ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
                 v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: slid } }) { mut v => v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(ground)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fixed { pt: grown }, h: .Fill }) }

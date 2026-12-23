@@ -194,6 +194,8 @@ pub struct Rig {
     /// How far the lantern is lit and the garden has come: 1 but for the first moment after `light_up`.
     wake: Glide = Glide { x: 1.0, v: 0.0, to: 1.0 }
     woken: bool = true
+    /// How far the lantern is turned low: it is quiet.
+    dusk: Glide = Glide {}
     yaw: Glide = Glide {}
     /// The hand has just left it: seconds since, until it has settled.
     loose: Option<f32> = .None
@@ -248,6 +250,9 @@ fn same(a: Option<str>, b: str) -> bool { if a is .Some(x) { x == b } else { fal
 
 /// Lands everything on the next frame.
 pub fn Rig.still(mut r: Rig) { r.snap = true }
+
+/// The lantern is turned low, or up again.
+pub fn Rig.dim(mut r: Rig, low: bool) { r.dusk.to = if low { 1.0 } else { 0.0 } }
 
 /// The page opens: everything stands in its place, and the lantern is lit.
 pub fn Rig.light_up(mut r: Rig) {

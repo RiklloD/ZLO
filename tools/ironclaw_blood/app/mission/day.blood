@@ -26,6 +26,8 @@ const LOW: f32 = 9.0
 const HIGH: f32 = 34.0
 const FELT_LOW: f32 = 17.0
 const FELT_HIGH: f32 = 62.0
+/// How wide now is to the hand.
+const GRIP: f32 = 16.0
 /// The pointer rests on it for this long before it rises, and may be off it for that long.
 const REST_MS: u64 = 110
 const GRACE_MS: u64 = 260
@@ -73,6 +75,8 @@ pub struct Part {
     held: bool = false
     /// It was pressed: the pointer that still rests there does not bring it up again before it was elsewhere.
     pressed: bool = false
+    /// The pointer is on now itself, which can be pulled ahead (`quiet`).
+    now: bool = false
     /// The light that is told of.
     pub at: Option<str> = .None
 }
@@ -91,15 +95,15 @@ fn msg(move m: Msg) -> zlo.Msg { .Mission(.Day(move m)) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
     match move m {
-        .Over { x } => if s.mission.day.pressed {} else if s.mission.day.open { s.forget("day-shut"); s.mission.day.held = false; point(mut s, nearest(s, x)) } else if !s.waits_for("day-rise") { s.later("day-rise", REST_MS, msg(.Rise { x })) }
+        .Over { x } => if s.mission.day.pressed || zlo.mission.quiet.choosing(s) {} else if s.mission.day.open { s.forget("day-shut"); s.mission.day.held = false; reach(mut s, x) } else if !s.waits_for("day-rise") { s.later("day-rise", REST_MS, msg(.Rise { x })) }
         .Off => {
             s.mission.day.pressed = false
             s.forget("day-rise")
             if s.mission.day.open && !s.mission.day.held { s.later("day-shut", GRACE_MS, msg(.Shut)) }
         }
-        .Rise { x } => if shows(s) { s.mission.day.open = true; point(mut s, nearest(s, x)) }
+        .Rise { x } => if shows(s) { s.mission.day.open = true; reach(mut s, x) }
         // Nothing waits under a finger that is quicker than the line.
-        .Press { x } => { let to = nearest(s, x); shut(mut s); s.mission.day.pressed = true; if to is .Some(l) { go(mut s, l) } }
+        .Press { x } => if zlo.mission.quiet.choosing(s) { zlo.mission.quiet.on(mut s, .Pull { x, done: true, cancelled: false }) } else { let to = nearest(s, x); shut(mut s); s.mission.day.pressed = true; if to is .Some(l) { go(mut s, l) } }
         .Toggle => { let _ = toggle(mut s) }
         .Shut => shut(mut s)
     }
@@ -124,8 +128,20 @@ pub fn shut(mut s: zlo.State) {
     s.forget("day-rise")
     s.forget("day-shut")
     if !s.mission.day.open { return }
+    zlo.mission.quiet.dropped(mut s)
     s.mission.day = Part {}
     s.mission.hover = .None
+}
+
+/// The pointer is on now, which is pulled sideways.
+pub fn on_now(s: zlo.State) -> bool { s.page is .Mission && s.mission.day.now && told_of(s) }
+
+/// It stays up, with no light told of: an end for the quiet is being chosen.
+pub fn hold(mut s: zlo.State) {
+    s.forget("day-rise")
+    s.forget("day-shut")
+    point(mut s, .None)
+    s.mission.day = Part { open: true, held: true }
 }
 
 /// To the next light, or the one before.
@@ -155,6 +171,12 @@ pub fn back(mut s: zlo.State) -> bool {
     if !s.mission.day.open { return false }
     shut(mut s)
     true
+}
+
+/// What the pointer means at `x`: now, close to it, else the nearest light.
+fn reach(mut s: zlo.State, x: f32) {
+    s.mission.day.now = std.f32.abs(x - length(s) * NOW) <= GRIP * 0.5
+    point(mut s, if s.mission.day.now { .None } else { nearest(s, x) })
 }
 
 /// A light is told of; its planet answers in the garden.
@@ -298,7 +320,7 @@ pub fn places(at: [i64], w: f32) -> Vec<f32> {
 }
 
 /// How long the line is: the garden beside the pane.
-fn length(s: zlo.State) -> f32 { std.f32.max(s.mission.size.w - zlo.mission.pane.room(s), 0.0) }
+pub fn length(s: zlo.State) -> f32 { std.f32.max(s.mission.size.w - zlo.mission.pane.room(s), 0.0) }
 
 fn laid(s: zlo.State, all: [Light]) -> Vec<f32> {
     let from_now: Vec<i64> = [l.at - s.wall_ms for l in all]
@@ -330,7 +352,10 @@ pub fn when(s: zlo.State, l: Light) -> str {
 /// What stands in Nova's place while a light is told of: whose it is and when, what it is, what it came to.
 pub fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     let p = s.l.p
+    let end = s.mission.quiet.pick
     v.col("mc-day", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width }, h: .Fixed { pt: WORDS }, align: .Center }) { mut v =>
+        if end is .Some(at) { zlo.mission.quiet.words(s, mut v, at, width); return }
+        if s.mission.day.now { zlo.mission.quiet.offer(s, mut v, width); return }
         let .Some(l) = lit(s) else {
             zlo.kit.gap_h(mut v, "over-none", 26.0)
             zlo.kit.line(mut v, s.l, "none", "Nothing came in this week.", zlo.mission.optics.lead(p).tint(p.muted))
@@ -362,6 +387,8 @@ struct Mark { at: i64, says: str }
 fn marks(s: zlo.State) -> Vec<Mark> {
     let now = s.wall_ms
     let out: Vec<Mark> = [Mark { at: now, says: "Now" }]
+    // Where the quiet ends goes before the hours round it.
+    if zlo.mission.quiet.end_shown(s) is .Some(at) { out.push(Mark { at, says: s.zone.say(at, "%H:%M") }) }
     let midnight = s.zone.midnight(now)
     for h in [1i64, 3, 6] {
         let past = now - h * zlo.local.HOUR
@@ -411,6 +438,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, h: f32) {
                 if s.mission.rest.gone is .Some(g) {
                     c.line(pt(along(g.0 - s.wall_ms, w), y), pt(along(g.1 - s.wall_ms, w), y), ui.canvas.StrokeStyle { width: 1.75, ink: lamplight(p, 0.62), caps: ui.CAP_ROUND })
                 }
+                if zlo.mission.quiet.end_shown(s) is .Some(at) { zlo.mission.quiet.band(mut c, s, mid, along(at - s.wall_ms, w), y, open) }
                 c.line(pt(mid, y - 4.5 - 2.0 * open), pt(mid, y + 4.5 + 2.0 * open), ui.canvas.StrokeStyle { width: 1.5, ink: lamplight(p, 0.85), caps: ui.CAP_ROUND })
                 // Every glow lies under every light: where many came at once none takes from its neighbour.
                 for i in 0..all.len() { glow(mut c, s, all[i], xs[i], y, open) }
@@ -428,6 +456,17 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, h: f32) {
                     .Leave => .Send(msg(.Off))
                     .Down { button: .Left, .. } => .Send(msg(.Press { x: e.x }))
                     .Wheel { dx, dy, precise, gliding } => .Send(.Mission(.Stage(.Wheel { dx, dy, precise, gliding })))
+                    _ => .Pass
+                } }
+            }
+            // Now is taken hold of and pulled ahead.
+            v.col("now", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: w * NOW - GRIP * 0.5, top: FELT_HIGH - felt } }) { mut v =>
+                v.rect("grip", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: GRIP }, h: .Fill })
+                let left = w * NOW - GRIP * 0.5
+                v.on_drag { e => .Some(zlo.mission.quiet.msg(.Pull { x: left + e.x - e.rect.x, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel })) }
+                v.on_input { move e => match e.kind {
+                    .Move => .Send(msg(.Over { x: left + e.x }))
+                    .Leave => .Send(msg(.Off))
                     _ => .Pass
                 } }
             }
