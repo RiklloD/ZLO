@@ -1,0 +1,85 @@
+/// Many results of one profile at once, a line for each: after a week away an area is one look. A
+/// line opens its result whole, and closing it comes back here (`round.blood`).
+namespace zlo.mission.together
+
+/// How many lines stand in the garden's foot, and in a low window.
+priv const LINES: u64 = 6
+priv const LINES_LOW: u64 = 3
+/// How much of a line its name may take before it gives way to what came of it.
+priv const NAME: f32 = 0.44
+/// The room a number has, and what stands between two parts of a line.
+priv const NUMBER: f32 = 9.0
+priv const GAP: f32 = 9.0
+
+/// One of them.
+pub struct One {
+    title: str
+    /// What came of it, in a sentence.
+    said: str
+    read: bool
+    pub at: i64
+}
+
+pub fn one(s: zlo.State, id: zlo.mission.model.NodeId) -> Option<One> {
+    match id {
+        .Project(x) => {
+            let .Some(p) = s.mission.store.project(x) else { return .None }
+            .Some(One { title: p.title.clone(), said: zlo.mission.words.told(p.outcome ?? "").0.clone(), read: zlo.mission.model.project_state(p) is .CompleteRead, at: p.last_activity_at })
+        }
+        .Task(x) => {
+            let .Some(t) = s.mission.store.task(x) else { return .None }
+            .Some(One { title: t.title.clone(), said: zlo.mission.words.told(t.outcome ?? "").0.clone(), read: !(zlo.mission.model.task_state(t) is .NewResult), at: t.last_activity_at })
+        }
+        _ => .None
+    }
+}
+
+/// How many of `n` have a line of their own. One alone is not worth a line that says there is one
+/// more.
+pub fn rows(s: zlo.State, n: u64) -> u64 {
+    let most = if s.mission.size.h < zlo.mission.nova.LOW { LINES_LOW } else { LINES }
+    if n <= most + 1 { n } else { most }
+}
+
+pub fn height(s: zlo.State, n: u64) -> f32 {
+    let some = rows(s, n)
+    (some + if some < n { 1 } else { 0 }).to_f32() * zlo.mission.nova.STEP_H
+}
+
+/// Under one another from the same edge, numbered.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, ids: [zlo.mission.model.NodeId], width: f32) {
+    let p = s.l.p
+    let some = rows(s, ids.len())
+    v.col("mc-together", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        for i in 0..some { if one(s, ids[i]) is .Some(x) { line(s, mut v, i + 1, ids[i], x, width) } }
+        if some < ids.len() {
+            let words = "and ${zlo.mission.phrase.count(ids.len() - some)} more"
+            let t = zlo.mission.optics.line(p).tint(p.faint).lit(p.text)
+            zlo.mission.nova.step(s, mut v, "mc-together-more", "Go through them one by one", NUMBER + GAP + zlo.mission.nova.wide(s, mut v, words, t) + 2.0 * zlo.mission.nova.STEP_PAD, p.bg, .Mission(.Round(.OneByOne))) { mut v =>
+                number(s, mut v, "")
+                zlo.kit.line_fill(mut v, s.l, "t", words, t)
+            }
+        }
+    }
+    v.describe(0, "What came in")
+}
+
+priv fn number(s: zlo.State, mut v: ui.View<zlo.Msg>, n: str) {
+    v.row("n", ui.Box { w: .Fixed { pt: NUMBER }, h: .Hug }) { mut v => if !n.is_empty() { zlo.kit.line(mut v, s.l, "t", n, zlo.mission.optics.small(s.l.p).tint(s.l.p.faint)) } }
+}
+
+priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, n: u64, id: zlo.mission.model.NodeId, x: One, width: f32) {
+    let p = s.l.p
+    let key = match id { .Project(k) => k.clone(), .Task(k) => k.clone(), _ => id.key() }
+    let name = zlo.mission.optics.word(p).tint(if x.read { p.muted } else { p.text })
+    let what = zlo.mission.optics.line(p).tint(p.muted).lit(p.text)
+    let name_w = std.num.min<f32>(zlo.mission.nova.wide(s, mut v, x.title, name), width * NAME)
+    let around = 2.0 * zlo.mission.nova.STEP_PAD + NUMBER + 2.0 * GAP + name_w
+    let said_w = std.num.min<f32>(zlo.mission.nova.wide(s, mut v, x.said, what), width - around)
+    // Its moon answers as if the pointer were over it.
+    zlo.mission.nova.step(s, mut v, "mc-together-$key", "${x.title}: ${x.said}", around + said_w, p.bg, .Mission(.Open { id: id.clone() }), .Some(id.clone())) { mut v =>
+        number(s, mut v, "$n")
+        v.row("name", ui.Box { w: .Fixed { pt: name_w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", x.title, name) }
+        zlo.kit.line_fill(mut v, s.l, "said", x.said, what)
+    }
+}

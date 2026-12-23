@@ -34,11 +34,11 @@ A row is only as good as the check behind it, so a status never rises because so
 | [macos](inventory/macos.md) | 28 | 2 | 19 | 7 |
 | [mission-desk](inventory/mission-desk.md) | 48 | 28 | 17 | 3 |
 | [mission-garden](inventory/mission-garden.md) | 34 | 8 | 23 | 3 |
-| [mission-pane](inventory/mission-pane.md) | 58 | 29 | 24 | 5 |
+| [mission-pane](inventory/mission-pane.md) | 65 | 35 | 25 | 5 |
 | [settings](inventory/settings.md) | 46 | 19 | 25 | 2 |
 | [voice](inventory/voice.md) | 23 | 5 | 18 |  |
 | [work-pages](inventory/work-pages.md) | 45 | 14 | 26 | 5 |
-| **All** | **557** | **213** | **279** | **65** |
+| **All** | **564** | **219** | **280** | **65** |
 <!-- end of sums -->
 
 What concerns the whole app, instead of one feature, is in [known-gaps.md](known-gaps.md); pictures side by

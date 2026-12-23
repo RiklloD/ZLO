@@ -9,7 +9,9 @@
 #   ./check.sh app kit      only these parts: lint client app kit speech tls shim
 set -uo pipefail
 cd "$(dirname "$0")"
-export PATH="$HOME/.local/blood-0.0.19:$HOME/.local/blood:$PATH"
+# `~/.local/blood` may be a wrapper that lets only so many runs at once; the pinned folder is for a
+# computer that has nothing there.
+export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.19:$PATH"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 

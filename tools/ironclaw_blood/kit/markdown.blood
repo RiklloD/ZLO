@@ -17,6 +17,8 @@ pub struct DocLook {
     pub live: bool = false
     /// The ink of links; the information colour unless given.
     pub link: Option<ui.Color> = .None
+    /// How strong the line under a link is, of its ink.
+    pub under: f32 = 0.4
     /// The size and line of a first, a second and any lower heading.
     pub h1: Measure = Measure { pt: 17.0, line: 24.0 }
     pub h2: Measure = Measure { pt: 15.0, line: 24.0 }
@@ -61,8 +63,11 @@ priv fn block_gap(prev: DocBlock, next: DocBlock, after: f32) -> f32 {
     std.num.max<f32>(std.num.max<f32>(down, up), edge)
 }
 
+/// The line under a link: fainter than its words.
+pub fn DocLook.rule(k: DocLook, p: Palette) -> Option<ui.Color> { .Some(tint(k.on, k.link ?? p.info(), k.under)) }
+
 /// The spans of a run of inline text at `pt`.
-pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool = false, link: Option<ui.Color> = .None) -> Vec<Span> {
+pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool = false, link: Option<ui.Color> = .None, rule: Option<ui.Color> = .None) -> Vec<Span> {
     let p = l.p
     [Span {
         text: r.text.clone()
@@ -70,6 +75,7 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
         pt: if r.code { pt * 0.9 } else { pt }
         ink: if r.link > 0 { link ?? p.info() } else { ink }
         deco: if r.formula is .Some(_) { .Formula } else if r.code { .Code } else if r.strike { .Strike } else if r.link > 0 { .Underline } else { .None }
+        rule: if r.link > 0 { rule } else { .None }
         link: r.link
         formula: r.formula.clone()
     } for r in runs]
@@ -227,8 +233,8 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
             let st = v.style(ui.Style { bg: if head { .Some(p.layer(1)) } else { .None } })
             v.row("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
                 for ci in 0..columns.len() {
-                    let spans = if head { l.spans(columns[ci].head, pt, p.text, true, k.link) }
-                        else if ci < rows[ri - 1].len() { l.spans(rows[ri - 1][ci], pt, p.text, false, k.link) } else { [] }
+                    let spans = if head { l.spans(columns[ci].head, pt, p.text, true, k.link, k.rule(p)) }
+                        else if ci < rows[ri - 1].len() { l.spans(rows[ri - 1][ci], pt, p.text, false, k.link, k.rule(p)) } else { [] }
                     let inner = widths[ci] - 20.0
                     let w = lay(mut v, l, spans, inner, line_h).w
                     let room = std.num.max<f32>(inner - w, 0.0)
@@ -299,18 +305,18 @@ priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str]
     let p = l.p
     match b.kind {
         .Text { runs } => {
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(k.pt), k.ink, false, k.link), links, width, l.rem(k.line_h), k.on, mut r, say, k.live)
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(k.pt), k.ink, false, k.link, k.rule(p)), links, width, l.rem(k.line_h), k.on, mut r, say, k.live)
         }
         .Heading { level, runs } => {
             let at = if level <= 1 { k.h1 } else if level == 2 { k.h2 } else { k.h3 }
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link), links, width, l.rem(at.line), k.on, mut r, say, k.live)
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link, k.rule(p)), links, width, l.rem(at.line), k.on, mut r, say, k.live)
         }
         .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say)
         .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, mut r, say)
         .Image { src, alt } => {
             // Pictures are fetched by the app; here one is a link to itself.
             let words = if alt.is_empty() { src.clone() } else { alt.clone() }
-            let _ = rich(mut v, l, key, [Span { text: words, pt: l.rem(k.pt), ink: p.info(), deco: .Underline, link: 1 }], [src.clone()], width, l.rem(k.line_h), k.on, mut r, say)
+            let _ = rich(mut v, l, key, [Span { text: words, pt: l.rem(k.pt), ink: k.link ?? p.info(), deco: .Underline, rule: k.rule(p), link: 1 }], [src.clone()], width, l.rem(k.line_h), k.on, mut r, say)
         }
         .Rule => hairline(mut v, key, p.border.on(k.on))
     }

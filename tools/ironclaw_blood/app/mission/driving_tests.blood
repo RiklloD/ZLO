@@ -103,3 +103,21 @@ pub fn done(mut map: zlo.client.mission.MissionMap, id: str, line: Option<str>) 
     map.profiles[f].projects[p].last_ended_at = .Some(zlo.scenes.data.NOW)
     map.profiles[f].projects[p].outcome = line.clone()
 }
+
+/// What Nova says at the garden's foot, in a drawn window: the node at `path` under her caption.
+pub fn caption(path: [str]) -> ui.Id {
+    let id = ui.Id.root().child("window").child("page").child("main").child("panel").child("garden").child("mc-caption")
+    for step in path { id = id.child(step) }
+    id
+}
+
+/// Whether that is on the page.
+pub fn drawn(w: ui.Scene<zlo.Msg>, path: [str]) -> bool { w.rect_of(caption(path)) is .Some(_) }
+
+/// Presses it where it lies, as a hand does. False when it is not there.
+pub fn press(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, path: [str]) -> bool {
+    let .Some(at) = w.rect_of(caption(path)) else { return false }
+    let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+    zlo.hand.act(mut s, mut w, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    true
+}

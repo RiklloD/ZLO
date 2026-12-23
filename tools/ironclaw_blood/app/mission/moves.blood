@@ -1,0 +1,67 @@
+/// What could follow a result: the words the person would most likely say to it now, a press or a
+/// number key away. They are written on the thread's own line, where they can be said better before
+/// `Enter` sends them.
+namespace zlo.mission.moves
+
+pub enum Msg { Take { id: zlo.mission.model.NodeId, nth: u64 } }
+
+pub fn on(mut s: zlo.State, move m: Msg) { match move m { .Take { id, nth } => { let _ = take(mut s, id, nth) } } }
+
+/// What could follow what came of `id`, while it rests and asks nothing.
+pub fn of(s: zlo.State, id: zlo.mission.model.NodeId) -> Vec<str> {
+    let .Project(project) = id else { return [] }
+    let .Some(p) = s.mission.store.project(project) else { return [] }
+    if !(zlo.mission.model.project_state(p) is .CompleteUnread | .CompleteRead) { return [] }
+    if s.mission.store.map.attention.any({ a => a.root_thread_id == p.project_id }) { return [] }
+    p.next.clone()
+}
+
+/// How tall `view` stands.
+pub fn height(s: zlo.State, id: zlo.mission.model.NodeId) -> f32 { of(s, id).len().to_f32() * zlo.mission.nova.STEP_H }
+
+/// One under the other, numbered like the answers to a question, on `on` and no wider than `width`.
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, width: f32, on: ui.Color) {
+    let p = s.l.p
+    let next = of(s, id)
+    if next.is_empty() { return }
+    let word = zlo.mission.optics.word(p).tint(p.muted).lit(p.text)
+    let small = zlo.mission.optics.small(p).tint(p.faint)
+    v.col("mc-moves-${id.key()}", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        for i in 0..next.len() {
+            let words = next[i]
+            let n = "${i + 1}"
+            let before = zlo.mission.nova.wide(s, mut v, n, small) + 9.0
+            let w = std.num.min<f32>(zlo.mission.nova.wide(s, mut v, words, word), width - 2.0 * zlo.mission.nova.STEP_PAD - before)
+            zlo.mission.nova.step(s, mut v, "mc-move-${id.key()}-$n", "Tell it: $words", before + w + 2.0 * zlo.mission.nova.STEP_PAD, on, .Mission(.Moves(.Take { id: id.clone(), nth: i }))) { mut v =>
+                zlo.kit.line(mut v, s.l, "n", n, small)
+                zlo.kit.line_fill(mut v, s.l, "t", words, word)
+            }
+        }
+    }
+    v.describe(0, "What could follow")
+}
+
+/// Writes the `nth` on the line of what it is about.
+pub fn take(mut s: zlo.State, id: zlo.mission.model.NodeId, nth: u64) -> bool {
+    let all = of(s, id)
+    if nth >= all.len() { return false }
+    let words = all[nth].clone()
+    if zlo.mission.sheet.node(s) != .Some(id.clone()) { zlo.mission.open_node(mut s, id) }
+    if s.mission.sheet.reply.text.trim().is_empty() {
+        s.mission.sheet.reply.set(words)
+        return zlo.mission.sheet.write(mut s, "")
+    }
+    // What is being written stays, with this after it.
+    zlo.mission.sheet.write(mut s, "\n$words")
+}
+
+/// A number key: the move with that number, of the open sheet or of what is being told on the way.
+pub fn take_number(mut s: zlo.State, n: u64) -> bool {
+    // The whole conversation has a composer of its own, and no moves over it.
+    if zlo.mission.sheet.full(s) { return false }
+    let about = zlo.mission.sheet.node(s) ?? (zlo.mission.round.telling(s) ?? return false)
+    if of(s, about).is_empty() { return false }
+    // The key is taken whether or not there are so many.
+    if n >= 1 { let _ = take(mut s, about, n - 1) }
+    true
+}

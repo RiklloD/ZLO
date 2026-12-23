@@ -122,6 +122,8 @@ pub fn day() -> zlo.client.mission.MissionMap {
     ])
     let chapter = zlo.client.mission.MapProject {
         outcome: .Some("Chapter 3 is drafted at 4,100 words with three figures."), made: [file("Chapter 3.docx"), file("Figures 3.1 to 3.3.pdf")]
+        decided: [zlo.client.mission.SettledQuestion { question: "Which style for the references?", answer: "APA 7", at: NOW - 40 * MINUTE }]
+        next: ["Add the page numbers to the two citations", "Write a mail to the supervisor with the draft"]
         ..project("thesis-ch3", "Chapter 3 draft", .CompleteUnread, [
             task("thesis-outline", "Outline", .Done)
             outcome("thesis-related", "Related work", .NewResult, "22 papers summarised, 9 worth citing. The draft is 1,400 words.")

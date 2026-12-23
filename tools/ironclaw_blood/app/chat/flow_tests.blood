@@ -210,6 +210,8 @@ test "person requests read as what they ask" {
     assert line.verb() == "Asking for a secret"
     let done = zlo.chat.steps.leaf(tool("t", "cli.t3_environment_link")) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }
     assert done.verb() == "Asked to link a computer"
+    let asks = zlo.chat.steps.leaf(tool("t", "mcp__zlo__ask_user", .Running)) ?? zlo.chat.steps.Leaf { glyph: "", label: "" }
+    assert asks.verb() == "Asking you" && asks.glyph == zlo.kit.glyphs.MESSAGES_SQUARE
 }
 
 test "the task list's line counts and names the current step" {

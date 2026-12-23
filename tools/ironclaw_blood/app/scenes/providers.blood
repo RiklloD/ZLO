@@ -82,7 +82,7 @@ pub fn fill(mut s: zlo.State) {
     })
     s.providers.catalog = .Some(zlo.client.operator_llm.UserModelCatalog { selection_enabled: true, workspace_default: .Some("claude-opus-5-5"), models: ["claude-opus-5-5", "claude-sonnet-5-5"] })
     let haiku = zlo.client.inbox.TaskModelChoice { provider_id: "anthropic", model: "claude-haiku-5-5" }
-    s.providers.tasks = .Some(zlo.client.inbox.TaskModels { thread_titles: .Some(haiku.clone()), outcomes: .Some(haiku) })
+    s.providers.tasks = .Some(zlo.client.inbox.TaskModels { thread_titles: .Some(haiku) })
     s.providers.thread = "t1"
     s.providers.picker = .Some(zlo.client.orchestration.PickerPrefs {})
     s.providers.runtimes = .Some([
