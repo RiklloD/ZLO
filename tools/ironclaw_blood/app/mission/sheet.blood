@@ -27,6 +27,9 @@ pub struct Part {
     pub open: Option<Sheet> = .None
     /// The field to answer or go on in.
     pub reply: zlo.kit.Editor = zlo.kit.Editor.of("")
+    /// The brief runs on over and under what is in view.
+    over: bool = false
+    under: bool = false
 }
 
 pub enum Msg {
@@ -235,6 +238,9 @@ priv fn about(s: zlo.State, x: Sheet) -> Option<zlo.mission.model.NodeId> {
     if s.mission.store.project_of(x.thread) is .Some(p) { .Some(.Project(p.project_id.clone())) } else { .None }
 }
 
+/// What the open sheet shows of what is on the map.
+pub fn node(s: zlo.State) -> Option<zlo.mission.model.NodeId> { if s.mission.sheet.open is .Some(x) { about(s, x) } else { .None } }
+
 /// What the open sheet's result hands over, and the thread that made it.
 pub fn handed(s: zlo.State, x: Sheet) -> Option<zlo.mission.made.By> {
     if about(s, x) is .Some(id) { return zlo.mission.made.of(s, id) }
@@ -327,7 +333,10 @@ priv fn say_it(mut s: zlo.State) {
     if words.is_empty() || !hears(s) { return }
     s.mission.sheet.reply.clear()
     leave_draft(mut s)
+    // Told on the way through what is new, there is nothing left to do here: the person goes on.
+    let on_the_way = if node(s) is .Some(id) { zlo.mission.round.telling(s) == .Some(id) } else { false }
     tell(mut s, words)
+    if on_the_way { let _ = zlo.mission.round.next(mut s) }
 }
 
 /// Says `words` to the open sheet's thread for the person.
@@ -344,6 +353,26 @@ pub fn tell(mut s: zlo.State, words: str) {
     // What else is being written stays a draft.
     if !kept.is_empty() && zlo.compose.draft_of(s, id).is_empty() { zlo.compose.set_draft(mut s, id, kept) }
 }
+
+/// After a layout: whether the brief runs on past its edges. True to draw them again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let now = (false, false)
+    if s.mission.sheet.open is .Some(_) && zlo.kit.find_described(scene, BRIEF) is .Some(at) {
+        let list = at.child("mc-sheet-scroll")
+        for r in scene.routing.displayed.scrolls {
+            if r.key == list.bits { let y = scene.scroll_of(list); now = (y > 1.0, y < r.most - 1.0) }
+        }
+    }
+    let changed = now != (s.mission.sheet.over, s.mission.sheet.under)
+    s.mission.sheet.over = now.0
+    s.mission.sheet.under = now.1
+    changed
+}
+
+/// What the brief is found by on screen.
+priv const BRIEF: str = "mission:brief"
+/// How far its edges are soft, where words run on.
+priv const FADE: f32 = 28.0
 
 /// What the field is found by on screen, to give it the keys.
 pub const FIELD: str = "mission:reply"
@@ -376,6 +405,10 @@ struct Facts {
     /// Why a long run may want a look.
     heat: str = ""
     outcome: str = ""
+    /// The same as somebody put it in words: said first where the answer itself is long.
+    short: str = ""
+    /// What the person answered when it asked them, the latest first.
+    decided: Vec<zlo.client.mission.SettledQuestion> = []
     goal: str = ""
     keep: bool = false
     unread: bool = false
@@ -390,11 +423,11 @@ priv fn past_facts(s: zlo.State, past: zlo.client.mission.MissionLedgerRow) -> F
     Facts {
         profile_id: past.profile_id.clone(), said: "Put away ${zlo.mission.words.span(past.settled_at, s.wall_ms)} ago"
         also: if computer.is_empty() { [] } else { ["on $computer"] }, computer
-        outcome: zlo.mission.words.gist(past.outcome ?? ""), goal: (past.goal_objective ?? "").clone()
+        outcome: zlo.mission.words.gist(past.outcome ?? ""), short: zlo.mission.story.in_words(past.outcome, past.outcome_source), goal: (past.goal_objective ?? "").clone()
     }
 }
 
-priv fn facts(s: zlo.State, x: Sheet) -> Facts {
+fn facts(s: zlo.State, x: Sheet) -> Facts {
     let .Some(at) = s.mission.store.locate(x.thread) else { return if x.past is .Some(past) { past_facts(s, past) } else { Facts {} } }
     let project = s.mission.store.at(at)
     let now = s.wall_ms
@@ -426,6 +459,7 @@ priv fn facts(s: zlo.State, x: Sheet) -> Facts {
         doing = (t.live_verb ?? "").clone()
         heat = if t.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (t.outcome ?? "").clone()
+        out.short = zlo.mission.story.in_words(t.outcome, t.outcome_source)
     } else {
         let standing = zlo.mission.words.project_standing(project, sign, raised, now)
         out.said = standing.said.clone()
@@ -437,13 +471,16 @@ priv fn facts(s: zlo.State, x: Sheet) -> Facts {
         doing = (project.live_verb ?? "").clone()
         heat = if project.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (project.outcome ?? "").clone()
+        out.short = zlo.mission.story.in_words(project.outcome, project.outcome_source)
+        // A task's own is told with its project.
+        out.decided = project.decided.clone()
     }
     if runs_on is .Some(env) {
         out.also.push(if env.reachable { "on ${env.label}" } else { "on ${env.label}, away now" })
         out.computer = env.label.clone()
     }
     if branch is .Some(b) { out.also.push(b.clone()) }
-    if out.sign is .Working { out.doing = doing.clone(); out.heat = heat.clone() }
+    if out.sign is .Working { out.doing = doing.clone(); out.heat = heat.clone(); out.short = "" }
     out.outcome = zlo.mission.words.gist(outcome)
     out
 }
@@ -464,8 +501,11 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     let name = zlo.kit.set(mut v, s.l, [s.l.span(called(s, x), zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
     let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
     let line = if whole { 0.0 } else { field_height(s, mut v, col) }
+    // "What next?" with the likeliest answers over it.
+    let next: Option<zlo.mission.model.NodeId> = if work || whole || !s.mission.sheet.reply.text.trim().is_empty() { .None } else { about(s, x) }
+    let moves: f32 = if next is .Some(id) { zlo.mission.moves.height(s, id) } else { 0.0 }
     let hears_voice = line > 0.0 && zlo.voice.controls.speaks_up(s, .Chat { thread: x.thread.clone() })
-    let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if hears_voice { zlo.voice.controls.PILL_H + 8.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
+    let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if hears_voice { zlo.voice.controls.PILL_H + 8.0 } else { 0.0 } + if moves > 0.0 { moves + 8.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
     let filled = work || zlo.mission.pane.covers(s)
     v.col("mc-sheet", ui.Box { style: v.style(ui.Style { bg: zlo.mac.hands.ground(s, on) }), w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
         header(s, mut v, x, f, name, w, left, col, on)
@@ -476,25 +516,44 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             v.col("mc-sheet-chat", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(more, 0.0) }) { mut v => zlo.chat.transcript(s, mut v, x.thread, w - 2.0 * more, on, if x.full { .Full } else { .Work }) }
         } else {
             let room = tall - head_h - foot_h
-            v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
-                brief(s, mut v, x, f, col, on)
+            v.stack("mc-sheet-read", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug } }) { mut v =>
+                zlo.kit.named(mut v, BRIEF)
+                v.scroll("mc-sheet-scroll", ui.Box { w: .Fill, h: if filled { .Fill } else { .Hug }, max_h: if filled { 0.0 } else { std.num.max<f32>(room, 80.0) }, gap: 28.0, pad: ui.Insets { left: g - zlo.mission.pane.WORD_PAD, top: 24.0, right: g - zlo.mission.pane.WORD_PAD, bottom: 20.0 } }) { mut v =>
+                    brief(s, mut v, x, f, col, on)
+                }
+                // The shades leave the pane's rim, a point wide, as it is.
+                if s.mission.sheet.over {
+                    v.col("over", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: on.with_alpha(0.0), vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+                    }
+                    v.decorative()
+                }
+                if s.mission.sheet.under {
+                    v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+                        v.rect("shade", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on.with_alpha(0.0), to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+                    }
+                    v.decorative()
+                }
             }
         }
         if whole {
             zlo.compose.dock(s, mut v, x.thread, w)
         }
-        v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - zlo.mission.pane.WORD_PAD, top: if whole { 0.0 } else { 4.0 }, right: left - zlo.mission.pane.WORD_PAD, bottom: 12.0 } }) { mut v =>
+        let hang = zlo.mission.nova.STEP_PAD
+        v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - hang, top: if whole { 0.0 } else { 4.0 }, right: left - hang, bottom: 12.0 } }) { mut v =>
             if !whole {
-                v.col("says", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(zlo.mission.pane.WORD_PAD, 0.0) }) { mut v =>
+                if f.idle || hears_voice || !trouble(s, x).is_empty() { v.col("says", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(hang, 0.0) }) { mut v =>
                     // An idle one goes on when the person says so: it was never put away.
                     if f.idle { zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-sheet-resume", label: "Resume", send: msg(.Resume { thread: x.thread.clone() }) }, on, true) }
                     let why = trouble(s, x)
                     if !why.is_empty() { zlo.kit.line(mut v, s.l, "mc-sheet-trouble", why, zlo.mission.optics.line(s.l.p).tint(zlo.mission.optics.crimson(s.l.p))) }
                     if hears_voice { v.row("mc-sheet-voice", ui.Box { w: .Fill, h: .Fixed { pt: zlo.voice.controls.PILL_H }, gap: 6.0, align: .Center, justify: .End }) { mut v => zlo.voice.controls.said(s, mut v, .Chat { thread: x.thread.clone() }, on, col - 118.0) } }
-                    if line > 0.0 { field(s, mut v, hint(s, f), col, on) }
-                }
+                } }
+                // Their words stand on the column; the wash of one under the pointer hangs past it.
+                if next is .Some(id) && moves > 0.0 { zlo.mission.moves.view(s, mut v, id, col + 2.0 * hang, on) }
+                if line > 0.0 { v.col("tells", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(hang, 0.0) }) { mut v => field(s, mut v, hint(s, f), col, on) } }
             }
-            acts(s, mut v, x, f, col, on)
+            v.col("does", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(hang - zlo.mission.pane.WORD_PAD, 0.0) }) { mut v => acts(s, mut v, x, f, col, on) }
         }
     }
     v.describe(0, "Sheet: ${called(s, x)}")
@@ -577,28 +636,19 @@ priv fn hands(s: zlo.State, x: Sheet) -> (str, Vec<Hand>) {
     ("Subagents", out)
 }
 
-/// The last thing asked and what was answered since, as far as the conversation is here: the
-/// words of the first, and the key of the second.
-priv fn story(rows: [zlo.client.transcript.Row]) -> (Option<str>, Option<str>) {
-    let i = rows.len()
-    let answer: Option<str> = .None
-    while i > 0 {
-        i -= 1
-        match rows[i] {
-            .User { text, attachments, .. } => return (.Some(zlo.client.transcript.readable(text, attachments)), answer)
-            .Assistant { key, text, .. } => if answer is .None && !text.trim().is_empty() { answer = .Some(key.clone()) }
-            _ => {}
-        }
-    }
-    (.None, answer)
+/// The story of the sheet's thread: here, or on the computer it runs on.
+fn read(s: zlo.State, x: Sheet, f: Facts) -> zlo.mission.story.Story {
+    let out = if zlo.mission.thread.rows(s, x.thread) is .Some(rows) { zlo.mission.story.of(rows[..], f.decided) } else if zlo.mission.afar.rows(s) is .Some(rows) { zlo.mission.story.of(rows[..], f.decided) } else { zlo.mission.story.Story {} }
+    if out.asked is .None && !f.goal.is_empty() { out.asked = .Some(f.goal.clone()) }
+    if out.long { out.first = f.short.clone() }
+    out
 }
 
 /// What needs the person, what it is doing, then what was asked and what came of it.
 priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32, on: ui.Color) {
     let p = s.l.p
     let here = zlo.mission.thread.held(s, x.thread)
-    let (asked, answer): (Option<str>, Option<str>) = if zlo.mission.thread.rows(s, x.thread) is .Some(rows) { story(rows[..]) } else if zlo.mission.afar.rows(s) is .Some(rows) { story(rows[..]) } else { (.None, .None) }
-    if asked is .None && !f.goal.is_empty() { asked = .Some(f.goal.clone()) }
+    let zlo.mission.story.Story { asked, answer, first, .. } = read(s, x, f)
     let pad = zlo.mission.pane.WORD_PAD
     // Rows to press hang past the words' edge by their pad; everything else stands on it.
     let hung = ui.Box { w: .Fixed { pt: w + pad }, h: .Hug, gap: 28.0, pad: ui.Insets { left: pad } }
@@ -616,13 +666,15 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
     let files = handed(s, x)
     let change = changed(s, x)
     let gives = f.doing.is_empty() && (files is .Some(_) || change is .Some(_))
-    let nothing = asked is .None && answer is .None && !outcome && waiting.is_empty() && f.doing.is_empty()
-    if asked is .Some(_) || answer is .Some(_) || outcome || nothing {
+    let nothing = asked is .None && f.decided.is_empty() && answer is .None && !outcome && waiting.is_empty() && f.doing.is_empty()
+    if asked is .Some(_) || !f.decided.is_empty() || answer is .Some(_) || outcome || nothing {
         v.col("mc-sheet-story", ui.Box { gap: 14.0, ..hung }) { mut v =>
             if asked is .Some(words) { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-asked", "“${words.trim()}”", zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w, 3) }
+            if !f.decided.is_empty() { v.col("mc-sheet-decided", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 3.0 }) { mut v => for i in 0..f.decided.len() { zlo.mission.story.settled(s, mut v, "d$i", f.decided[f.decided.len() - 1 - i], w) } } }
+            if !first.is_empty() { v.col("mc-sheet-short", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { bottom: 6.0 } }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", first, zlo.mission.optics.lead(p), w) } }
             if answer is .Some(key) {
                 if here { v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => let _ = zlo.chat.answer(s, mut v, x.thread, key, w, on) } }
-                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, zlo.kit.DocLook { on, ..s.l.reading(w) }, { move say => msg(.Doc(move say)) }) }
+                else if zlo.mission.afar.doc(s, key) is .Some(d) { zlo.kit.document(mut v, s.l, "mc-sheet-answer", d, zlo.chat.rows.garden_links(s, zlo.kit.DocLook { on, ..s.l.reading(w) }), { move say => msg(.Doc(move say)) }) }
             } else if outcome { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-outcome", f.outcome, zlo.mission.optics.reading(p), w) }
             if nothing {
                 let line = if !f.computer.is_empty() && zlo.mission.afar.reading(s) { "Reading it on ${f.computer}." }

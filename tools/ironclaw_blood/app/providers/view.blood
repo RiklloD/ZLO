@@ -32,8 +32,7 @@ pub fn page(s: zlo.State, mut v: ui.View<zlo.Msg>, main: f32) {
             zlo.kit.plain.section(mut v, l, "Background tasks", 24.0)
             zlo.pages.card(mut v, l, "chores", l.p.bg) { mut v =>
                 v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-                    chore(s, mut v, .Titles, tasks.thread_titles, inside(w))
-                    chore(s, mut v, .Outcomes, tasks.outcomes, inside(w))
+                    for it in [zlo.providers.Chore.Titles, zlo.providers.Chore.Outcomes] { chore(s, mut v, it, tasks, inside(w)) }
                 }
             }
         }
@@ -279,15 +278,23 @@ pub fn picker_models(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.orches
 
 // --- the background jobs ---
 
+priv const SAME: str = "Same as titles"
+
 /// One background job: its name, what it does, its model, and the list of models while open.
-priv fn chore(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, now: Option<zlo.client.inbox.TaskModelChoice>, room: f32) {
+priv fn chore(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, tasks: zlo.client.inbox.TaskModels, room: f32) {
     let l = s.l
     let on = zlo.pages.card_fill(l.p, l.p.bg)
     let (name, about): (str, str) = match it {
         .Titles => ("Thread titles", "Names a thread after its first reply. One model for every profile.")
-        .Outcomes => ("Outcomes", "Writes two sentences on what each finished turn produced, for mission control.")
+        .Outcomes => ("Results", "Says in two sentences what each finished piece of work came to, for Mission control.")
     }
-    let label = if now is .Some(c) { "${zlo.providers.catalog.display_name(c.provider_id)} · ${c.model}${if c.effort is .Some(e) { " · $e" } else { "" }}" } else { "Off" }
+    let pick = zlo.providers.task_pick(tasks, it)
+    let now: Option<zlo.client.inbox.TaskModelChoice> = if pick is .Model(c) { .Some(c.clone()) } else { .None }
+    let label = match pick {
+        .Off => "Off"
+        .SameAsTitles => SAME.clone()
+        .Model(c) => "${zlo.providers.catalog.display_name(c.provider_id)} · ${c.model}${if c.effort is .Some(e) { " · $e" } else { "" }}"
+    }
     let open = s.providers.task_open == .Some(it)
     v.col("chore-$name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
@@ -299,7 +306,10 @@ priv fn chore(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, no
         }
         if open {
             v.col("choices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
-                zlo.pages.button(mut v, l, "off", zlo.pages.press.choice("Off", now is .None, on), .Providers(.Give { it, choice: .None }))
+                v.row("plain", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    if it is .Outcomes && tasks.thread_titles is .Some(_) { zlo.pages.button(mut v, l, "same", zlo.pages.press.choice(SAME, pick is .SameAsTitles, on), .Providers(.Give { it, pick: .SameAsTitles })) }
+                    zlo.pages.button(mut v, l, "off", zlo.pages.press.choice("Off", pick is .Off, on), .Providers(.Give { it, pick: .Off }))
+                }
                 for c in zlo.providers.task_choices(s.providers) { choices(s, mut v, it, c, now, room, on) }
             }
         }
@@ -317,7 +327,7 @@ priv fn choices(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, 
         zlo.pages.press.line(mut v, l, "models", presses, room, 4.0, { i =>
             // Moving to another model keeps the effort when it has it.
             let kept: Option<str> = if effort is .Some(e) && c.efforts(c.models[i]).contains(e) { .Some(e.clone()) } else { .None }
-            .Providers(.Give { it, choice: .Some(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: c.models[i].clone(), effort: kept }) })
+            .Providers(.Give { it, pick: .Model(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: c.models[i].clone(), effort: kept }) })
         })
         let efforts = c.efforts(model)
         if here && !efforts.is_empty() {
@@ -326,7 +336,7 @@ priv fn choices(s: zlo.State, mut v: ui.View<zlo.Msg>, it: zlo.providers.Chore, 
             let levels: Vec<zlo.pages.Press> = [zlo.pages.press.choice("Default", effort is .None, on)]
             for e in efforts { levels.push(zlo.pages.press.choice(e, effort == .Some(e.clone()), on)) }
             zlo.pages.press.line(mut v, l, "efforts", levels, room, 4.0, { i =>
-                .Providers(.Give { it, choice: .Some(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: model.clone(), effort: if i == 0 { .None } else { .Some(efforts[i - 1].clone()) } }) })
+                .Providers(.Give { it, pick: .Model(zlo.client.inbox.TaskModelChoice { provider_id: c.provider.clone(), model: model.clone(), effort: if i == 0 { .None } else { .Some(efforts[i - 1].clone()) } }) })
             })
         }
     }

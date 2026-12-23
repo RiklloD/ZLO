@@ -7,10 +7,11 @@
 ///   out on one of its places.
 /// - `Space` catches up: it goes to the next thing that waits, stopped or came in (`round`; there `Left` and
 ///   `Right` step, `Enter` opens it whole, `o` the page it points at, `/` replies, `e` puts it away). `1`-`9`
-///   take the answer with that number while Nova asks, and go to a planet when it does not. `Enter` takes the
+///   take the answer with that number while Nova asks, the result with that number while many are told as one,
+///   and what could follow a result with that number; else they go to a planet. `Enter` takes the
 ///   recommended answer of a decision the person walked to, where the rules allow one (`queue.enter`).
 /// - `r` reads the next result, `e` settles the open (or selected) read project, `l` opens the planet's
-///   history, `mod+z` puts the last settled project back, `mod+n` opens Nova.
+///   history, `mod+z` takes back what was done last, `mod+n` opens Nova.
 /// - `?` lays all of these over the garden (`keys`).
 ///
 /// Keys reach the garden in two ways: what is typed and the named keys while it has the keyboard (`stage`
@@ -156,7 +157,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
     }
     if t.len() == 1 && t.byte(0) >= '1' && t.byte(0) <= '9' {
         let n = (t.byte(0) - '0').to_u64()
-        if zlo.mission.ask.take_number(mut s, n) || zlo.mission.queue.take_number(mut s, n) { return true }
+        if zlo.mission.round.take_number(mut s, n) || zlo.mission.ask.take_number(mut s, n) || zlo.mission.queue.take_number(mut s, n) || zlo.mission.moves.take_number(mut s, n) { return true }
         let order = zlo.mission.index.order(s)
         if n > order.len() { return false }
         zlo.mission.close_panels(mut s)

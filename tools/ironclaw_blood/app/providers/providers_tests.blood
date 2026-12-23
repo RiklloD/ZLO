@@ -41,6 +41,33 @@ test "signed-in coding agents can name threads, with an effort" {
     assert all[0].efforts("claude-haiku-5-5").is_empty()
 }
 
+/// Results had a switch of their own that stood on "Off" without a word: they go by the model of the
+/// titles until the person says otherwise.
+test "results are told by the model of the titles until one is chosen" {
+    provide { std.sys.Random.Fixed } {
+        let haiku = zlo.client.inbox.TaskModelChoice { provider_id: "claude-cli", model: "claude-haiku-5-5" }
+        let m = zlo.client.inbox.TaskModels {}
+        assert zlo.providers.task_pick(m, .Outcomes) is .Off
+        m.thread_titles = .Some(haiku.clone())
+        assert zlo.providers.task_pick(m, .Outcomes) is .SameAsTitles
+        m.outcomes = .Some(haiku.clone())
+        assert zlo.providers.task_pick(m, .Outcomes) == .Model(haiku.clone())
+        m.outcomes_off = true
+        assert zlo.providers.task_pick(m, .Outcomes) is .Off
+        m.thread_titles = .None
+        assert zlo.providers.task_pick(m, .Titles) is .Off
+
+        // What is picked is what the engine is given, and the other job keeps its own.
+        let s = state()
+        s.providers.tasks = .Some(zlo.client.inbox.TaskModels { thread_titles: .Some(haiku.clone()) })
+        for (pick, off) in [(zlo.providers.TaskPick.Off, true), (.SameAsTitles, false), (.Model(haiku.clone()), false)] {
+            zlo.providers.on(mut s, .Give { it: .Outcomes, pick: pick.clone() })
+            let got = zlo.providers.with_pick(s, .Outcomes, pick)
+            assert got.outcomes_off == off && got.thread_titles == .Some(haiku.clone())
+        }
+    }
+}
+
 test "an address is taken as people type it" {
     assert zlo.providers.server.tidy("  ") == ""
     assert zlo.providers.server.tidy("localhost:1234/v1/") == "http://localhost:1234/v1"

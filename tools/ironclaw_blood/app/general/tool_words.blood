@@ -5,7 +5,7 @@ namespace zlo.tool_words
 pub struct Word { pub tool: str, pub name: str, pub line: str }
 
 /// By a tool's id without `builtin.` or `ironclaw.`.
-pub const WORDS: [Word; 65] = [
+pub const WORDS: [Word; 66] = [
     Word { tool: "read_file", name: "Read files", line: "Open a file, a document or a spreadsheet." },
     Word { tool: "write_file", name: "Write files", line: "Make a file, or replace what is in one." },
     Word { tool: "list_dir", name: "List folders", line: "See what a folder holds." },
@@ -22,6 +22,7 @@ pub const WORDS: [Word; 65] = [
     Word { tool: "time", name: "Time and dates", line: "Tell the time, and reckon with dates." },
     Word { tool: "json", name: "Work with data", line: "Look things up and count in structured data." },
     Word { tool: "plan_update", name: "Show its plan", line: "Keep a checklist you can watch." },
+    Word { tool: "ask_user", name: "Ask you", line: "Put a question before you, with its options, and wait for your answer." },
     Word { tool: "spawn_subagent", name: "Start a helper", line: "Have a helper do part of the work." },
     Word { tool: "t3_capabilities", name: "See who can help", line: "See which agents, models and computers can take over work." },
     Word { tool: "t3_delegate", name: "Hand over a task", line: "Hand a task to a helper, here or on another computer." },

@@ -20,6 +20,8 @@ pub struct Span {
     pub pt: f32 = SM
     pub ink: ui.Color
     pub deco: Deco = .None
+    /// The ink of an `Underline`; the words' own unless given.
+    pub rule: Option<ui.Color> = .None
     /// The link this belongs to, counted from 1 by the caller; 0 for none.
     pub link: u32 = 0
     /// A chip's glyph.
@@ -354,7 +356,7 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         })
         if sp.deco is .Strike | .Underline {
             let y = if sp.deco is .Strike { o.line_h * 0.5 } else { o.line_h * 0.5 + sp.pt * 0.52 }
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x, top + y, f.w, 1.0), fill: sp.ink })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x, top + y, f.w, 1.0), fill: sp.rule ?? sp.ink })
         }
     }
 }

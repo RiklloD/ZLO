@@ -130,6 +130,45 @@ test "an answer on the open sheet is read when the person moves" {
 
 // ── what was made ──
 
+/// What the open sheet says was asked, and what it says before a long answer.
+fn story(s: zlo.State) -> (str, str) {
+    let .Some(x) = s.mission.sheet.open else { return ("", "") }
+    let read = zlo.mission.sheet.read(s, x, zlo.mission.sheet.facts(s, x))
+    let asked = if read.asked is .Some(words) { words.clone() } else { "" }
+    (asked, read.first.clone())
+}
+
+/// What was settled on the way stands under what was asked, once, also when the answer began the last turn.
+test "what the person decided is told apart from what they asked" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-result")
+        let .Some(x) = s.mission.sheet.open else { assert false; return }
+        let facts = zlo.mission.sheet.facts(s, x)
+        assert facts.decided.len() == 1 && facts.decided[0].question == "Which style for the references?" && facts.decided[0].answer == "APA 7"
+        assert story(s).0.starts_with("Draft chapter 3 from the outline")
+        zlo.scenes.pane.fill(mut s, "thesis-ch3", [zlo.scenes.pane.asked("Draft chapter 3 from the outline"), zlo.scenes.pane.told("Done."), zlo.scenes.pane.asked("Which style for the references?\nAPA 7")], false)
+        assert story(s).0 == "Draft chapter 3 from the outline"
+        // Another question about the same thing is a question.
+        zlo.scenes.pane.fill(mut s, "thesis-ch3", [zlo.scenes.pane.asked("Draft chapter 3 from the outline"), zlo.scenes.pane.told("Done."), zlo.scenes.pane.asked("Which style for the references? Tell me the options.")], false)
+        assert story(s).0.starts_with("Which style")
+    }
+}
+
+/// A long report begins with what it comes to; a short one says it itself, and an excerpt of the answer would
+/// only say it twice.
+test "a long report begins with what it comes to" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-long")
+        assert story(s).1.starts_with("Chapter 3 is drafted at 4,100 words. Two citations")
+        zlo.mission.driving.remap(mut s, { mut map =>
+            let (f, p) = zlo.mission.driving.at(map, "thesis-ch3")
+            map.profiles[f].projects[p].outcome_source = .Some(.Known(.Excerpt))
+        })
+        assert story(s).1.is_empty()
+        assert story(scene("mission-sheet-result")).1.is_empty()
+    }
+}
+
 test "a file on a computer that is away says where it is" {
     provide { std.sys.Random.Fixed } {
         let s = quiet()
@@ -282,6 +321,57 @@ test "what is opened whole closes back to the round" {
         // Going somewhere by hand ends it.
         zlo.mission.focus_profile(mut s, "thesis")
         assert !zlo.mission.round.going(s)
+    }
+}
+
+/// A result brings what the person would most likely say to it: a number writes it on its line, `Enter`
+/// sends it, and they are at the next one.
+test "a result is answered with a number and the way goes on" {
+    provide { std.sys.Random.Fixed } {
+        let map = busy()
+        for f in 0..map.profiles.len() { for p in 0..map.profiles[f].projects.len() { map.profiles[f].projects[p].next = ["Write to them", "Look for two more"] } }
+        let s = zlo.mission.driving.garden(move map)
+        on(mut s)
+        zlo.mission.driving.key(mut s, .Right)
+        let here = stop(s)
+        assert zlo.mission.moves.of(s, .Project(here.clone())).len() == 2
+        zlo.mission.driving.typed(mut s, "2")
+        assert zlo.mission.sheet.thread(s) == .Some(here.clone())
+        assert s.mission.sheet.reply.text == "Look for two more"
+        // It can be said better first, and nothing is said by itself.
+        assert s.mission.sheet.reply.focused
+        let said = s.mission.live.sent.any({ r => r is .Message { .. } })
+        assert !said
+        zlo.mission.sheet.on(mut s, .Say(.Enter { shift: false, cmd: false }))
+        zlo.mission.driving.land(mut s)
+        assert s.mission.sheet.reply.text.is_empty()
+        let told = s.mission.live.sent.any({ r => r is .Message { text, .. } && text == "Look for two more" })
+        assert told
+        assert zlo.mission.round.going(s) && !zlo.mission.sheet.shown(s)
+        // On to the next.
+        assert stop(s) != here && !stop(s).is_empty()
+        assert state_of(s, here) == "read"
+    }
+}
+
+test "what could follow is asked of a result at rest, and a word on the line stays" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-sheet-result")
+        let id: zlo.mission.model.NodeId = .Project("thesis-ch3")
+        assert zlo.mission.moves.of(s, id) == ["Add the page numbers to the two citations", "Write a mail to the supervisor with the draft"]
+        assert zlo.mission.moves.of(s, .Task("thesis-related")).is_empty()
+        // A number without a move is taken all the same: it goes nowhere else.
+        zlo.mission.driving.typed(mut s, "7")
+        assert zlo.mission.sheet.thread(s) == .Some("thesis-ch3") && s.mission.sheet.reply.text.is_empty()
+        s.mission.sheet.reply.set("First this.")
+        assert zlo.mission.moves.take(mut s, id, 0)
+        assert s.mission.sheet.reply.text == "First this.\nAdd the page numbers to the two citations"
+        // It asks something now, or works again: what could follow is no longer what matters.
+        zlo.mission.driving.remap(mut s, { mut map =>
+            let (f, p) = zlo.mission.driving.at(map, "thesis-ch3")
+            map.profiles[f].projects[p].state = .Known(.Open)
+        })
+        assert zlo.mission.moves.of(s, id).is_empty()
     }
 }
 

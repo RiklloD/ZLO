@@ -125,6 +125,7 @@ pub enum Msg {
     Setup(zlo.mission.setup.Msg)
     Pane(zlo.mission.pane.Msg)
     Ahead(zlo.mission.ahead.Msg)
+    Moves(zlo.mission.moves.Msg)
 }
 
 pub enum Job {
@@ -193,6 +194,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Setup(m) => zlo.mission.setup.on(mut s, move m)
         .Pane(m) => zlo.mission.pane.on(mut s, move m)
         .Ahead(m) => zlo.mission.ahead.on(mut s, move m)
+        .Moves(m) => zlo.mission.moves.on(mut s, move m)
     }
 }
 

@@ -1,0 +1,193 @@
+/// Many results of one profile are told as one on the way of catching up: a week away is a few presses,
+/// and each of them is still there to open. `tests/together.rs` of the Rune app.
+namespace zlo.mission.together_tests
+
+const MANY: [str; 7] = ["m0", "m1", "m2", "m3", "m4", "m5", "m6"]
+
+fn result(id: str, ago: i64) -> zlo.client.mission.MapProject {
+    zlo.client.mission.MapProject {
+        outcome: .Some("Came out as $id. There is more to it."), last_activity_at: zlo.scenes.data.NOW - ago * 60_000
+        ..zlo.scenes.data.project(id, "Piece $id", .CompleteUnread, [])
+    }
+}
+
+fn at(map: zlo.client.mission.MissionMap, id: str) -> u64 { map.profiles.find_index({ f => f.profile_id == id }) ?? 0 }
+
+/// A week away: seven results in ZLO, one in Tech Club, and nothing asked.
+fn week() -> zlo.client.mission.MissionMap {
+    let map = zlo.scenes.data.day()
+    map.attention.clear()
+    for i in 0..map.profiles.len() { map.profiles[i].projects.clear() }
+    let own = at(map, "zlo")
+    for i in 0..MANY.len() { map.profiles[own].projects.push(result(MANY[i], 10 + i.to_i64())) }
+    let club = at(map, "club")
+    map.profiles[club].projects.push(result("room", 5))
+    map
+}
+
+fn garden() -> zlo.State needs { std.sys.Random } { zlo.mission.driving.garden(week()) }
+
+fn on(mut s: zlo.State, key: str) { zlo.mission.driving.typed(mut s, key); zlo.mission.driving.land(mut s) }
+
+/// Many are being told as one, with nothing over them.
+fn together(s: zlo.State) -> bool { zlo.mission.round.gathered(s) is .Some(_) && !zlo.mission.sheet.shown(s) }
+
+/// Goes on until ZLO's many are being told.
+fn until_together(mut s: zlo.State) {
+    for _ in 0..3 { if together(s) { return }; on(mut s, " ") }
+    assert together(s)
+}
+
+/// The ids that have a line of their own.
+fn lines(s: zlo.State) -> str {
+    let .Some(all) = zlo.mission.round.gathered(s) else { return "" }
+    std.text.join([if all.ids[i] is .Project(id) { id.clone() } else { "?" } for i in 0..zlo.mission.together.rows(s, all.ids.len())], " ")
+}
+
+fn state_of(s: zlo.State, id: str) -> str {
+    let .Some(p) = s.mission.store.project(id) else { return "gone" }
+    match zlo.mission.model.project_state(p) { .CompleteUnread => "new", .CompleteRead => "read", _ => "other" }
+}
+fn all_are(s: zlo.State, state: str) -> bool { MANY.all({ id => state_of(s, id) == state }) }
+fn left(s: zlo.State) -> u64 { let n: u64 = 0; for id in MANY { if state_of(s, id) != "gone" { n += 1 } }; n }
+fn selected(s: zlo.State) -> str { if s.mission.selected is .Some(.Project(id)) { id.clone() } else { "" } }
+fn sheet(s: zlo.State) -> str { zlo.mission.sheet.thread(s) ?? "" }
+
+test "a week of results is read an area at a time" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        // Things, not presses.
+        assert zlo.mission.round.waiting(s) == 8
+        on(mut s, " ")
+        assert zlo.mission.round.place(s) == .Some((0u64, 2u64))
+        until_together(mut s)
+        assert s.mission.focus == .Some("zlo")
+        // One over the six lines gets a line too, not "and one more".
+        assert lines(s) == "m0 m1 m2 m3 m4 m5 m6"
+        // Not before the person moves on.
+        assert all_are(s, "new")
+        on(mut s, " ")
+        assert all_are(s, "read")
+        for _ in 0..3 { if s.mission.focus is .Some(_) { on(mut s, " ") } }
+        assert zlo.mission.round.going(s) && zlo.mission.round.place(s) is .None
+        // At the end they all go away together.
+        zlo.mission.driving.typed(mut s, "e")
+        assert left(s) == 0
+        zlo.mission.on(mut s, .Undo)
+        assert left(s) == 7
+    }
+}
+
+fn said(written: i64) -> str needs { std.sys.Random } {
+    let map = week()
+    let own = at(map, "zlo")
+    map.profiles[own].standing = .Some(zlo.client.mission.ProfileStanding { text: "The map is done; the Mac build is next.", written_at: zlo.scenes.data.NOW - written * 60_000 })
+    let s = zlo.mission.driving.garden(move map)
+    until_together(mut s)
+    if zlo.mission.round.say(s) is .Some(t) { t.lead.clone() } else { "" }
+}
+
+test "where the area stands is said only when it knows of them" {
+    provide { std.sys.Random.Fixed } {
+        assert said(2) == "The map is done; the Mac build is next."
+        assert said(60 * 24) == "Seven things are done."
+    }
+}
+
+test "one of many opens by its number and closes back to them" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        until_together(mut s)
+        on(mut s, "2")
+        assert sheet(s) == "m1"
+        zlo.mission.driving.key(mut s, .Escape)
+        assert together(s)
+        // On from one of them is back to the others, not past them.
+        on(mut s, "1")
+        assert sheet(s) == "m0"
+        on(mut s, " ")
+        assert together(s)
+        assert state_of(s, "m0") == "read" && state_of(s, "m3") == "new"
+    }
+}
+
+test "they can be gone through one by one" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        until_together(mut s)
+        let (at, of) = zlo.mission.round.place(s) ?? (9, 9)
+        zlo.mission.driving.key(mut s, .Enter)
+        assert !together(s) && zlo.mission.round.telling(s) is .Some(_)
+        assert selected(s) == "m0"
+        assert zlo.mission.round.place(s) == .Some((at, of + 6))
+        on(mut s, " ")
+        assert selected(s) == "m1"
+        assert state_of(s, "m0") == "read" && state_of(s, "m1") == "new"
+        assert zlo.mission.round.place(s) == .Some((at + 1, of + 6))
+    }
+}
+
+test "a low window shows a few and leads to the rest" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        s.window.h = 560.0
+        s.mission.size.h = 560.0 - zlo.frame.BAND
+        until_together(mut s)
+        assert lines(s) == "m0 m1 m2"
+        // A number without a line opens nothing, and goes nowhere else either.
+        on(mut s, "5")
+        assert together(s) && s.mission.focus == .Some("zlo")
+        zlo.mission.on(mut s, .Round(.OneByOne))
+        assert selected(s) == "m0"
+    }
+}
+
+test "many are put away in one press but not what goes on" {
+    provide { std.sys.Random.Fixed } {
+        let map = week()
+        let own = at(map, "zlo")
+        map.profiles[own].projects[3].keep = true
+        let s = zlo.mission.driving.garden(move map)
+        until_together(mut s)
+        on(mut s, "e")
+        assert state_of(s, "m0") == "gone" && state_of(s, "m6") == "gone"
+        // Kept on the map.
+        assert state_of(s, "m3") == "read"
+        assert !together(s)
+        zlo.mission.on(mut s, .Undo)
+        assert state_of(s, "m0") != "gone" && state_of(s, "m6") != "gone"
+    }
+}
+
+test "what comes in joins those still ahead" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        // Begin at the single one, wherever the garden faces.
+        zlo.mission.focus_profile(mut s, "club")
+        on(mut s, " ")
+        assert !together(s) && selected(s) == "room"
+        zlo.mission.driving.remap(mut s, { mut map => let own = at(map, "zlo"); map.profiles[own].projects.push(result("late", 0)) })
+        assert zlo.mission.round.place(s) == .Some((0u64, 2u64))
+        until_together(mut s)
+        assert lines(s).starts_with("late m0 ")
+        on(mut s, " ")
+        assert state_of(s, "late") == "read"
+        // All of it seen.
+        assert zlo.mission.round.going(s) && s.mission.focus is .None
+    }
+}
+
+/// The lines are there to press, each opening its own result.
+test "a line of the many is pressed where it stands" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        s.window.w = 1440.0
+        s.window.h = 900.0
+        until_together(mut s)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let each = ["mc-round-each-many-zlo", "mc-together", "mc-together-m2"]
+        assert zlo.mission.driving.press(mut s, mut w, each)
+        assert sheet(s) == "m2"
+    }
+}

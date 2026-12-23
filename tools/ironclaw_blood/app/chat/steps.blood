@@ -133,6 +133,7 @@ pub fn Leaf.verb(l: Leaf) -> str {
     match l.label {
         "Asked for a secret" => "Asking for a secret"
         "Asked to link a computer" => "Asking to link a computer"
+        "Asked you" => "Asking you"
         "Looked for a tool" => "Looking for a tool"
         "Looked up a tool" => "Looking up a tool"
         "Handed over a task" => "Handing over a task"
@@ -153,6 +154,7 @@ priv fn known_step(title: str) -> Option<(str, str, bool)> {
     for (tool, glyph, words, person) in [
         ("request_secret", zlo.kit.glyphs.KEY_ROUND, "Asked for a secret", true)
         ("environment_link", zlo.kit.glyphs.NETWORK, "Asked to link a computer", true)
+        ("ask_user", zlo.kit.glyphs.MESSAGES_SQUARE, "Asked you", true)
         ("tool_search", zlo.kit.glyphs.SEARCH, "Looked for a tool", false)
         ("tool_describe", zlo.kit.glyphs.SEARCH, "Looked up a tool", false)
         ("capability_info", zlo.kit.glyphs.SEARCH, "Looked up a tool", false)
