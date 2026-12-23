@@ -123,6 +123,6 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 - [x] K1 A change of theme crosses over instead of jumping.
 - [x] K2 A list pulled past its end gives like rubber.
-- [ ] K3 A changed model name rolls over.
+- [x] K3 A changed model name rolls over.
 - [x] K4 Colour emoji on Linux: `patches/0024-ui-linux-emoji.patch`, scene `rich-emoji`.
-- [ ] K5 A desktop scaled by a fraction (125 %) is sharp.
+- [x] K5 A desktop scaled by a fraction (125 %) is sharp: `patches/0026-ui-linux-fractional-scale.patch`, `dev/waydesk`.

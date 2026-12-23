@@ -47,3 +47,15 @@ priv fn face<M>(mut v: ui.View<M>, key: str, digit: f32, dy: f32, h: f32, st: ui
     v.text_box(key, "$d", .Fill, .Fill, st)
     let _ = v.slide_text(0.0, dy, h * 0.12)
 }
+
+/// A name that rolls over to the next one where it changes: the new comes up into the line as the old leaves it
+/// over the top. `key` must stay the same while the name changes.
+pub fn rolled<M>(mut v: ui.View<M>, l: Look, key: str, text: str, t: Type) {
+    let h = l.line_h(t)
+    let turn = l.roll()
+    let line_of = v.style(ui.Style { clip_children: true })
+    let one = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: h * 0.8, exit_dy: -h * 0.8, transition: .Curve(turn.enter), exit: .Curve(turn.exit) })
+    v.stack(key, ui.Box { style: line_of, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
+        v.col("is-$text", ui.Box { style: one, w: .Hug, h: .Hug }) { mut v => line(mut v, l, "name", text, t) }
+    }
+}

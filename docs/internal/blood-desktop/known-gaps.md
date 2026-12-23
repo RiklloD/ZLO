@@ -16,9 +16,9 @@ What is missing or different and known to be, for the whole app. A feature's own
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
 
-- **Of the motion:** a changed model name appears instead of rolling over.
-- **A desktop scaled by a fraction** (125 %) gets the window drawn at 200 % and makes it smaller itself on Wayland, a little
-  soft; on X11 the window stays at 100 %. The Rune app draws at the fraction. Whole steps (200 %) are right on Wayland.
+- **Of the motion:** a changed model name rolls over as a whole; in the Rune app only the letters that changed do.
+- **A desktop scaled by a fraction on X11** gets the window at 100 %. On Wayland it is drawn at the very scale
+  (`patches/0026-ui-linux-fractional-scale.patch`, checked with `dev/waydesk`).
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **Two of the toolkit's own tests fail** on Linux with our patches and without them.
@@ -71,7 +71,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
 - **The garden's menu on a moon** also has "Continue on …": Classic had that line, and without it nothing here sends work to another computer.
-- **A window set against an edge** keeps its round corners on X11, where nothing says so.
+- **On X11** a window set against an edge keeps its round corners, since nothing says so there, and what lies outside
+  the corners is filled dark. On Wayland the desktop shows there (`patches/0027-ui-linux-see-through-corners.patch`).
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 

@@ -38,8 +38,8 @@ pub fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, narrow: bool, on
     zlo.compose.card.pill(s, mut v, "model", "Model: $full", if narrow && !open { full } else { "" }, open, on, .Compose(.Model(.Toggle { thread: thread.clone() }))) { mut v =>
         zlo.brands.logo(s, mut v, "logo", current_ids(p), 14.0, on)
         if !narrow {
-            zlo.kit.line(mut v, l, "name", name, l.sm())
-            if level is .Some(t) { zlo.kit.line(mut v, l, "level", "· $t", l.sm().tint(c.faint)) }
+            zlo.kit.rolled(mut v, l, "name", name, l.sm())
+            if level is .Some(t) { zlo.kit.rolled(mut v, l, "level", "· $t", l.sm().tint(c.faint)) }
         }
         if p.busy { zlo.kit.spinner(mut v, "busy", 12.0, c.muted) }
         else if !narrow { zlo.kit.icon(mut v, "turn", if open { zlo.kit.glyphs.CHEVRON_UP } else { zlo.kit.glyphs.CHEVRON_DOWN }, 12.0, if open { c.text } else { c.muted }) }

@@ -122,9 +122,11 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     let stray = v.scope_id().child("peek-stray").child("hit")
     if v.hover_within(edge) || v.hover_within(pane) || v.hover_within(stray) { v.rect("peek-over", ui.Box.fixed(0.0, 0.0)); v.decorative() }
     let open = v.spring("peek", if s.frame.peek.out || s.fixture && s.frame.peeking { 1.0 } else { 0.0 }, s.l.reveal())
-    // Past the grip the window is resized by, and under the title.
-    v.col("peek-edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: BAND, bottom: foot } }) { mut v =>
-        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: 12.0 }, h: .Fill })
+    // Past the grip the window is resized by, and under the title. A window that fills the screen has no grip: there
+    // the pointer is thrown against the very edge.
+    let grip: f32 = if s.window.framed && !s.window.maximised && !s.window.full_screen { 4.0 } else { 0.0 }
+    v.col("peek-edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: grip, top: BAND, bottom: foot } }) { mut v =>
+        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: 16.0 - grip }, h: .Fill })
         v.on_click(.Wake)
         v.decorative()
     }

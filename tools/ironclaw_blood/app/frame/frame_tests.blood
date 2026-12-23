@@ -113,6 +113,22 @@ test "the folded bar waits for the pointer to rest, and forgives a slip" {
     }
 }
 
+test "the bar is brought out from the very edge of a window that fills the screen" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.window.framed = true
+        s.frame.sidebar_open = false
+        let w = zlo.hand.window(mut s)
+        let edge = ui.Id.root().child("window").child("peek-edge").child("hit")
+        // The window's own edge resizes it.
+        assert w.rect_of(edge) is .Some(r) && r.x == 4.0 && r.w == 12.0
+        s.window.maximised = true
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 2_000_000 }])
+        assert w.rect_of(edge) is .Some(r) && r.x == 0.0 && r.w == 16.0
+    }
+}
+
 test "in full screen there are no window buttons and no size to keep" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
