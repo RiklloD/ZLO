@@ -406,7 +406,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("hands", ui.Box { style: clear, w: .Fill, h: .Fill })
         v.on_input { move e => hands(s, move e) }
-        zlo.mission.pane.draw(s, mut v, w, h)
+        // It stands under the title bar, as the page beside the bar does.
+        v.col("beside", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.frame.BAND } }) { mut v => zlo.mission.pane.draw(s, mut v, w, h - zlo.frame.BAND) }
         zlo.mission.drawer.draw(s, mut v, w, h)
         zlo.mission.nova.draw(s, mut v, w, h)
         zlo.mission.keys.draw(s, mut v, w, h)

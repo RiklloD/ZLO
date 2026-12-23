@@ -67,8 +67,23 @@ fn broken(mut s: zlo.State) {
         ..zlo.scenes.data.project("ops", title, .Open, [failed, zlo.scenes.data.task("ops-copy", "Copy 214 GB to the server", .Done)])
     })
     scene(mut s, move map)
-    zlo.mission.open_node(mut s, .Project("ops"))
-    s.mission.rig.still()
+    zlo.scenes.pane.sheet_on(mut s, .Project("ops"), [zlo.scenes.pane.asked("Move the photo library over and compare every album.")])
+}
+
+/// Nothing goes on, and something is to run later.
+fn next(mut s: zlo.State) {
+    zlo.scenes.pane.with(mut s, zlo.scenes.pane.still())
+    zlo.scenes.desk.routines(mut s)
+}
+
+/// Nothing goes on: what came of the last days' work, and what runs next.
+fn morning(mut s: zlo.State) {
+    next(mut s)
+    let page = zlo.scenes.data.ledger_page(.None, "")
+    let rows = move page.rows
+    rows.truncate(12)
+    zlo.mission.desk.lately.on(mut s, .Read { key: zlo.peers.THIS, rows: move rows })
+    zlo.scenes.desk.dock(mut s, .Activity)
 }
 
 /// Fills `s` with scene `name`; false when it is not one of these. `-light` at the end is the same by day.
@@ -87,11 +102,14 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-research" => focused_on(mut s, "research")
         "mission-hover" => { focused_on(mut s, "zlo"); s.mission.hover = .Some(.Project("zlo-map")) }
         "mission-afar" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.hover = .Some(.Project("thesis-ch3")) }
-        "mission-empty" => scene(mut s, zlo.scenes.data.empty())
+        "mission-empty" => { scene(mut s, zlo.scenes.data.empty()); zlo.mission.bar.focus(mut s, ""); s.mission.rig.still() }
         "mission-many" => scene(mut s, zlo.scenes.data.crowd())
         "mission-planets" => planets(mut s)
         "mission-drawer" => drawer(mut s)
         "mission-broken" => broken(mut s)
+        "mission-plain" => { let _ = zlo.scenes.pane.set(mut s, "mission-sheet-decision"); s.prefs.frosted_menus = false }
+        "mission-rest-next" => next(mut s)
+        "mission-morning" => morning(mut s)
         "mission-keys" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.keys = true }
         "mission-dawn" => { scene(mut s, zlo.scenes.data.day_busy()); s.mission.rig.first_light() }
         "mission-dawn-alone" => { scene(mut s, zlo.client.mission.MissionMap { revision: 0 }); s.conn = .Connecting; s.mission.rig.first_light() }

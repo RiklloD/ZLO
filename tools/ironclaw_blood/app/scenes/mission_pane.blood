@@ -97,8 +97,8 @@ fn chart() -> str {
 }
 
 /// Words said to and by an agent.
-struct Said { mine: bool, text: str }
-fn asked(text: str) -> Said { Said { mine: true, text: text.clone() } }
+pub struct Said { mine: bool, text: str }
+pub fn asked(text: str) -> Said { Said { mine: true, text: text.clone() } }
 fn told(text: str) -> Said { Said { mine: false, text: text.clone() } }
 
 /// Fills the open conversation of `thread` with `all`, the last of it still at work when `live`.
@@ -127,7 +127,7 @@ fn status(mut s: zlo.State, i: u64, run: str, how: str, more: str = "") {
 fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { zlo.scenes.mission.scene(mut s, move map) }
 
 /// Opens `id`'s sheet with `all` as its thread's conversation.
-fn sheet_on(mut s: zlo.State, id: zlo.mission.model.NodeId, all: [Said]) {
+pub fn sheet_on(mut s: zlo.State, id: zlo.mission.model.NodeId, all: [Said]) {
     zlo.mission.open_node(mut s, id)
     let thread = zlo.mission.sheet.thread(s) ?? ""
     fill(mut s, thread, all, false)
@@ -218,7 +218,7 @@ fn ledger(mut s: zlo.State) {
 }
 
 /// The open history gets the page it asked for.
-fn page(mut s: zlo.State) {
+pub fn page(mut s: zlo.State) {
     let (asked, whose, query): (u64, Option<str>, str) = if s.mission.ledger.open is .Some(x) { (x.asked, x.profile_id.clone(), x.query.text.clone()) } else { return }
     zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(zlo.scenes.data.ledger_page(whose, query)))
 }
@@ -253,7 +253,7 @@ fn calm() -> zlo.client.mission.MissionMap {
 }
 
 /// Nothing at work, everything read.
-fn still() -> zlo.client.mission.MissionMap {
+pub fn still() -> zlo.client.mission.MissionMap {
     let map = calm()
     for i in 0..map.profiles.len() {
         let done: Vec<zlo.client.mission.MapProject> = []
@@ -267,7 +267,7 @@ fn still() -> zlo.client.mission.MissionMap {
     map
 }
 
-fn with(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { scene(mut s, move map); s.mission.rig.still() }
+pub fn with(mut s: zlo.State, move map: zlo.client.mission.MissionMap) { scene(mut s, move map); s.mission.rig.still() }
 
 /// Ten tasks of the calm day stopped, and there are results as well.
 fn stopped() -> zlo.client.mission.MissionMap {

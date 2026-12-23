@@ -39,11 +39,16 @@ pub fn at(s: zlo.State, x: f32, y: f32) -> Option<zlo.mission.model.NodeId> {
     .None
 }
 
-/// A name's ink, `much` of it: composed over the floor where it is faint, for alphas are blended in linear
-/// light here and come out too light.
+/// How light `c` is, in linear light.
+fn light(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// An ink, `much` of it. Alphas are blended in linear light here and by eye in the Rune app: this is the alpha
+/// that comes out the same over the floor, so what else lies under it still shows through.
 fn faded(floor: ui.Color, ink: ui.Color, much: f32) -> ui.Color {
     if much >= 0.995 { return ink }
-    zlo.kit.tint(floor, ink, much).with_alpha(std.f32.min(much * 3.0, 1.0))
+    let (lo, hi) = (light(floor), light(ink))
+    if std.f32.abs(hi - lo) < 0.01 { return ink.with_alpha(much) }
+    ink.with_alpha(std.num.clamp<f32>((light(zlo.kit.tint(floor, ink, much)) - lo) / (hi - lo), 0.0, 1.0))
 }
 
 /// Sizes go in quarter points: a name that grows as the camera comes near is not set anew at every step.

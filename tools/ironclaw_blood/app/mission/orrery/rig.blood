@@ -183,6 +183,8 @@ pub struct Link { pub a: [f32; 2], pub b: [f32; 2], pub ink: f32, pub sign: zlo.
 pub struct Rig {
     pub scene: Scene = Scene {}
     clock: Option<f64> = .None
+    /// The last frame left something in motion.
+    moves: bool = false
     /// The next frame lands everything: the first one, a resize, a still.
     snap: bool = true
     /// The opening, while it plays.

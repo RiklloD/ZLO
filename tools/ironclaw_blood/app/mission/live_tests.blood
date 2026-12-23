@@ -74,6 +74,7 @@ test "nova can fly the camera and open a sheet" {
     assert at(s) == "thesis"
     // Work that was put away is read over the history it is in.
     show(mut s, .Known(.OpenHistory), .Some("zlo"), .Some("zlo-settled-1"))
+    zlo.scenes.pane.page(mut s)
     assert zlo.mission.sheet.thread(s) == .Some("zlo-settled-1")
     show(mut s, .Known(.OpenHistory), .None, .None)
     assert zlo.mission.sheet.thread(s) is .None

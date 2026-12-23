@@ -427,3 +427,21 @@ test "a pull comes to rest one level from where it began at most" {
         }
     }
 }
+
+/// A computer that draws five frames a second sees the opening end in its time, not sixty times later; the
+/// first frame after a rest stays a short one.
+test "a slow computers garden opens in its time" {
+    let sky = placed(zlo.scenes.data.day())
+    let look = page(.None, W, H)
+    let r = Rig {}
+    r.first_light()
+    let clock = 0.0f64
+    let n: u64 = 0
+    while r.frame(sky, look, clock) && n < 1_000 { clock += 0.2; n += 1 }
+    assert !r.opening() && n < 200
+    // A minute later something changes: it sets out from where it stood.
+    r.depth.to = 1.0
+    let entered = page(.Some("zlo"), W, H)
+    let _ = r.frame(sky, entered, clock + 60.0)
+    assert r.depth.x < 0.01
+}
