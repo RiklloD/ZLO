@@ -66,7 +66,7 @@ Done, without a person:
 
 - It builds with `-fobjc-arc` and links; neither Speech nor AVFoundation is in `otool -L build/zlo`. AppKit maps
   AVFoundation itself on macOS 27.
-- The bundle's Info.plist has both strings. `bundle-macos.sh` signs without the hardened runtime, so
+- The bundle's Info.plist has both strings. `bundle.sh` signs without the hardened runtime, so
   `com.apple.security.device.audio-input` is not needed. **Whoever signs with the hardened runtime has to add it.**
 - Answers that come on the main dispatch queue arrive while the window idles (`dev/host-check`, `dev/speech-check`).
 - An audio engine that throws (`installTap`, `start`) is a notice and not the end of the app.

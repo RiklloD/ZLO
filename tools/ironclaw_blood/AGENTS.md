@@ -1,15 +1,17 @@
 # ZLO desktop in Blood
 
-This folder is ZLO's native desktop app written in Blood. It is a second
-implementation of the Rune app in `../ironclaw_rune`, which stays in place as
-the reference: behaviour, wording and look come from there. When the two
-differ, the Rune app is right unless `docs/internal/blood-desktop/known-gaps.md`
-says otherwise.
+This folder is ZLO's desktop app, written in Blood: what `bundle.sh` (macOS),
+`install-linux.sh` and `zlo update` build and install. It took over from the
+app in Rust with Rune, which lies in `archive/ironclaw_rune` and which these
+documents call "the Rune app". Everything that app did in Mission Control was
+carried over, wording and look included; where the two differ on purpose,
+`docs/internal/blood-desktop/known-gaps.md` and `beyond-rune.md` say so. From
+here on this app is its own measure, and new work goes only here.
 
 ## What this app is
 
 **Only the new ZLO: Mission Control and everything reached from it** (the user's decision of
-2026-12-22). The Rune app still has a second, older view called Classic. Nothing of it is here:
+2026-12-22). The Rune app also had a second, older view called Classic. Nothing of it is here:
 
 - no sidebar with a list of conversations, no chat page, no panes beside a chat (git, console, project,
   history, outputs, side chats), no new-thread screen, no switch between two views (`mission::classic`,
@@ -25,7 +27,7 @@ with `rg` that `mission/`, `onboarding/`, `pages/` or `remote/` reach it. A sett
 Classic uses is left out; a value of the shared `prefs.json` that is left out stays in the file untouched.
 
 Read first: this file, then `docs/internal/blood-desktop/README.md` at the
-repository root, then the Rust file you are porting, whole.
+repository root.
 
 ## Packages
 
@@ -57,9 +59,10 @@ for the whole workspace, so keep the tree loading at all times. Never run
 
 ## Rules
 
-1. Port what the Rust does, not what its file name suggests. Read the module,
-   its callers and its tests. Port the tests that pin behaviour, with their names.
-2. Keep the words a person reads identical, to the letter.
+1. Preferences, tokens, drafts and the other files under `~/.config/ZLO` keep their
+   form: people have them from the app before, and a save keeps every key it does not know.
+2. The app's names are fixed: bundle id `com.numoh.desktop`, `zlo.desktop`, the Keychain
+   service `ZLO`. macOS ties permissions and saved tokens to them.
 3. No stubs. A function that does nothing yet does not get a button.
 4. No mock data outside `*_tests.blood` and `app/scenes/` (fixtures for headless pictures).
 5. A failure a person can act on is a `zlo.client.Failure` with its words; never

@@ -4,9 +4,10 @@
 [Blood](https://github.com/anomalyco/blood) language with Blood's own native UI. It talks to the existing
 Rust gateway over HTTP and server-sent events; the backend is unchanged and stays the only authority.
 
-**State: handed over on 2026-12-23, not cut over.** Start with [handover.md](handover.md);
-[migration-status.md](migration-status.md) says what works and [known-gaps.md](known-gaps.md) what does not. The Rune app (`tools/ironclaw_rune/`) remains the shipped
-app, the reference for behaviour and look, and the way back. It is neither changed nor removed by this work.
+**State: this is ZLO's desktop app since 2026-12-24.** `bundle.sh`, `install-linux.sh` and `zlo update` build it. The app
+before it, in Rust with Rune, lies in `archive/ironclaw_rune/`; these documents call it "the Rune app" and compare with it
+as it was at `7c5f9287b`. Start with [handover.md](handover.md); [migration-status.md](migration-status.md) says what
+was checked and [known-gaps.md](known-gaps.md) what is missing or different.
 
 ## Scope
 
@@ -44,9 +45,11 @@ Working rules for the code are in `tools/ironclaw_blood/AGENTS.md`.
 
 ```sh
 cd tools/ironclaw_blood
-./bootstrap.sh --install     # once: the pinned Blood compiler, and wgpu-native on Linux (asks for sudo)
-export PATH="$HOME/.local/blood:$PATH"
-blood build zlo.main -o build/zlo && ./build/zlo
+./bootstrap.sh --install     # once: the pinned Blood compiler, and wgpu-native on Linux
+export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.19:$PATH"
+blood build zlo.main -o build/zlo
+./build/zlo --scene mission-now              # one screen with made-up data
+ZLO_HOME=/some/empty/folder ./build/zlo      # the app on data of its own; it refuses yours unless you say --mine
 ./check.sh                   # everything that must hold before a change is handed on
-./install-linux.sh           # installs beside the Rune app, never over it; --remove takes it away again
+./install-linux.sh           # builds and installs ZLO (on a Mac: ./bundle.sh)
 ```
