@@ -278,6 +278,19 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
     }
 }
 
+/// What a screen reader calls it. The toolkit draws this in the empty field too, so a field whose
+/// name is not its hint inks it clear and lays the hint over it (`ghost`). `describe` cannot name a
+/// field: the toolkit takes what it is given for the field's text, and holds the caret inside it.
+fn Input.called(f: Input) -> str { if f.name.is_empty() { f.hint.clone() } else { f.name.clone() } }
+
+fn Input.ink(f: Input, p: zlo.kit.Palette, empty: bool) -> ui.Color { if !empty { p.text } else if f.name.is_empty() { p.faint } else { ui.Color.clear() } }
+
+fn Input.ghost<M>(f: Input, mut v: ui.View<M>, l: zlo.kit.Look, left: f32, empty: bool) {
+    if !empty || f.name.is_empty() { return }
+    v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", f.hint, l.sm().sized(13.0).tint(l.p.faint)) }
+    v.decorative()
+}
+
 /// How tall a field is at the person's text size.
 pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(28.0, l.line_h(l.sm().sized(13.0)) + 11.0) }
 
@@ -287,12 +300,13 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     let h = std.num.max<f32>(input_height(l), f.h)
     let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
     let top = std.num.max<f32>((h - l.line_h(l.sm().sized(13.0))) * 0.5 - 1.0, 0.0)
-    let st = v.style(f.style(p, if value.is_empty() { p.faint } else { p.text }, font, if f.icon.is_empty() { 8.0 } else { 30.0 }, top))
+    let left: f32 = if f.icon.is_empty() { 8.0 } else { 30.0 }
+    let st = v.style(f.style(p, f.ink(p, value.is_empty()), font, left, top))
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h } }) { mut v =>
-        v.field("in", f.hint, value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
+        v.field("in", f.called(), value, ui.FieldSpec { h: .Fill, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
         if move escape is .Some(m) { v.on_key(.Escape, ui.Mods {}, move m) }
-        if !f.name.is_empty() { v.describe(0, f.name) }
+        f.ghost(mut v, l, left, value.is_empty())
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
