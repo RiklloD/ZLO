@@ -191,15 +191,16 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
 }
 
 /// Column widths for a table in `width`, as a browser lays them out: what each needs, or, when that
-/// does not fit, between its longest word and that, all by the same share.
-priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32, widest_first: bool) -> Vec<f32> {
+/// does not fit, between its longest word and that, all by the same share. Where even the longest words
+/// do not fit beside each other they break, or, if it `slides`, the table is wider than `width`.
+priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32, widest_first: bool, slides: bool) -> Vec<f32> {
     let (want, least): (Vec<f32>, Vec<f32>) = ([], [])
     for c in columns { let (w, n) = natural(mut v, l, c.head, pt, true); want.push(w + 20.0); least.push(n + 20.0) }
     for r in rows { for i in 0..want.len() { if i < r.len() { let (w, n) = natural(mut v, l, r[i], pt, false); want[i] = std.num.max<f32>(want[i], w + 20.0); least[i] = std.num.max<f32>(least[i], n + 20.0) } } }
     let (widest, narrowest): (f32, f32) = (0.0, 0.0)
     for i in 0..want.len() { widest += want[i]; narrowest += least[i] }
     if widest <= width || widest <= 0.0 { return [std.f32.ceil(w) for w in want] }
-    // Even the longest words do not fit beside each other: they break.
+    if slides && (narrowest >= width || widest <= narrowest) { return [std.f32.ceil(w) for w in least] }
     if narrowest >= width || widest <= narrowest { return [w * width / narrowest for w in least] }
     if widest_first {
         // The one width no column passes, high enough that all of them fill the room.
@@ -225,29 +226,62 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
     let widths = table_widths(mut v, l, columns, rows, pt, width - 2.0 * l.hair, k.widest_first)
     let total: f32 = 0.0
     for w in widths { total += w }
+    let most = if r.slid is .Some(_) { std.num.max<f32>(total - room, 0.0) } else { 0.0 }
+    let id = v.scope_id().child(key).bits
+    let off = if most > 0.0 && r.slid is .Some(all) { std.num.clamp<f32>(all.lookup(id) ?? 0.0, 0.0, most) } else { 0.0 }
+    let from = r.block
     let rule = tint(k.on, p.text, 0.08)
     let frame = v.style(ui.Style { border_w: l.hair, border: .Some(rule), radius: 6.0, corners: .Squircle, clip_children: true, pad: ui.Insets.all(l.hair) })
-    v.col(key, ui.Box { style: frame, w: .Fixed { pt: total + 2.0 * l.hair }, h: .Hug }) { mut v =>
+    v.col(key, ui.Box { style: frame, w: .Fixed { pt: (if most > 0.0 { room } else { total }) + 2.0 * l.hair }, h: .Hug }) { mut v =>
         for ri in 0..rows.len() + 1 {
             let head = ri == 0
             // Half a point: one pixel, whatever the screen has to a point.
             if !head { v.rect("rule$ri", ui.Box { style: v.style(ui.Style { bg: .Some(rule) }), w: .Fill, h: .Fixed { pt: 0.5 } }) }
-            let st = v.style(ui.Style { bg: if head { .Some(p.layer(1)) } else { .None } })
-            v.row("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
-                for ci in 0..columns.len() {
-                    let spans = if head { l.spans(columns[ci].head, pt, p.text, true, k.link, k.rule(p)) }
-                        else if ci < rows[ri - 1].len() { l.spans(rows[ri - 1][ci], pt, p.text, false, k.link, k.rule(p)) } else { [] }
-                    let inner = widths[ci] - 20.0
-                    let w = lay(mut v, l, spans, inner, line_h).w
-                    let room = std.num.max<f32>(inner - w, 0.0)
-                    let left: f32 = match columns[ci].side { .Left => 0.0, .Center => room * 0.5, .Right => room }
-                    v.col("c$ci", ui.Box { w: .Fixed { pt: widths[ci] }, h: .Hug, pad: ui.Insets { left: 10.0 + left, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
-                        let _ = rich(mut v, l, "t", spans, links, inner, line_h, k.on, mut r, say)
+            let st = v.style(ui.Style { bg: if head { .Some(p.layer(1)) } else { .None }, clip_children: most > 0.0 })
+            let cells = if head { [c.head.clone() for c in columns] } else { rows[ri - 1].clone() }
+            if most <= 0.0 { v.row("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => table_row(mut v, l, columns, cells, widths, head, links, k, pt, line_h, mut r, say) } }
+            else {
+                v.stack("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+                    // What is wider than its box and in the middle of it hangs over at both sides; room before
+                    // or after it moves it to `off`.
+                    let lead = most - 2.0 * off
+                    v.row("slide", ui.Box { w: .Fixed { pt: room }, h: .Hug, justify: .Center }) { mut v =>
+                        if lead > 0.0 { v.spacer("before", .Fixed { pt: lead }, .Fixed { pt: 0.0 }) }
+                        v.row("in", ui.Box { w: .Fixed { pt: total }, h: .Hug }) { mut v => table_row(mut v, l, columns, cells, widths, head, links, k, pt, line_h, mut r, say) }
+                        if lead < 0.0 { v.spacer("after", .Fixed { pt: 0.0 - lead }, .Fixed { pt: 0.0 }) }
                     }
+                    // Over glass a colour laid on the ends would be a patch.
+                    if !p.glass { table_ends(mut v, if head { p.layer(1) } else { k.on }, off > 0.5, off < most - 0.5) }
                 }
             }
         }
     }
+    if most > 0.0 { r.beside(from, Wide { id, at: off, most }) }
+}
+
+priv fn table_row<M>(mut v: ui.View<M>, l: Look, columns: [Column], cells: [Vec<Inline>], widths: [f32], head: bool, links: [str], k: DocLook, pt: f32, line_h: f32, mut r: Reader, say: |move DocSay| -> M) {
+    let p = l.p
+    for ci in 0..columns.len() {
+        let spans = if ci < cells.len() { l.spans(cells[ci], pt, p.text, head, k.link, k.rule(p)) } else { [] }
+        let inner = widths[ci] - 20.0
+        let w = lay(mut v, l, spans, inner, line_h).w
+        let room = std.num.max<f32>(inner - w, 0.0)
+        let left: f32 = match columns[ci].side { .Left => 0.0, .Center => room * 0.5, .Right => room }
+        v.col("c$ci", ui.Box { w: .Fixed { pt: widths[ci] }, h: .Hug, pad: ui.Insets { left: 10.0 + left, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            let _ = rich(mut v, l, "t", spans, links, inner, line_h, k.on, mut r, say)
+        }
+    }
+}
+
+/// A row that goes on past its box thins out there.
+priv fn table_ends<M>(mut v: ui.View<M>, on: ui.Color, before: bool, after: bool) {
+    let none = on.with_alpha(0.0)
+    v.row("ends", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if before { v.rect("from", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: none, vertical: false }), overlay: true }), w: .Fixed { pt: 24.0 }, h: .Fill }) }
+        v.space()
+        if after { v.rect("to", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: on, vertical: false }), overlay: true }), w: .Fixed { pt: 24.0 }, h: .Fill }) }
+    }
+    v.decorative()
 }
 
 /// Draws the whole document in a column `k.width` points wide.

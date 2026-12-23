@@ -100,7 +100,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] C12 Closing Find gives the caret back to the composer. R chat/find.rs:181. B chat/reading.blood:130.
 - [ ] C13 A path named before its file exists becomes a link later. R chat/file_links.rs:25,108. B chat/chat.blood:193,314, chat/links.blood:123.
 - [ ] C14 Files staged by path are refused for another computer. R chat/actions.rs:416, remote.rs:510. B client/attachments.blood:175, compose/send.blood:101.
-- [ ] C15 Wide tables scroll sideways. R chat/visual.rs:256. B kit/markdown.blood:195.
+- [x] C15 Wide tables scroll sideways. R chat/visual.rs:256. B kit/markdown.blood:195. (In conversations; Nova's talk and the garden's reader still break the words: their handlers have to set `Reader.slid` and answer `Reader.wide` as chat/transcript.blood does.)
 - [ ] C16 A delegated task on a linked computer opens there. R chat/orchestration/view.rs:523-537. B chat/delegates.blood:40, computers/focus.blood:97.
 - [ ] C17 Open `loop`/`alt` frames in a streaming sequence diagram. R rune-mermaid sequence/mod.rs:123. B rich/sequence.blood:116,395.
 - [ ] C18 "Forked from…" by its title. R chat/orchestration.rs:306. B chat/delegates.blood:98.

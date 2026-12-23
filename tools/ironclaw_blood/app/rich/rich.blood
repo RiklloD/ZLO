@@ -7,16 +7,21 @@ namespace zlo.rich
 
 pub struct Part {
     pub over: Option<Over> = .None
+    /// How far each table that is wider than its column is moved (`zlo.kit.Reader.slid`).
+    pub slid: Map<u64, f32> = Map.new()
 }
 
 pub enum Msg {
     Over { id: ui.Id, ix: u64 }
     Left { id: ui.Id }
+    /// A table wider than its column was moved.
+    Slide { id: u64, to: f32 }
 }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match msg {
         .Over { id, ix } => s.rich.over = .Some(Over { id, ix })
+        .Slide { id, to } => { if to > 0.0 { s.rich.slid.insert(id, to) } else { let _ = s.rich.slid.remove(id) } }
         .Left { id } => { if s.rich.over is .Some(o) && o.id == id { s.rich.over = .None } }
     }
 }

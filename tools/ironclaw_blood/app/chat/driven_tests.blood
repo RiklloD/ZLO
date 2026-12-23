@@ -136,6 +136,34 @@ test "the arrows never leave the picked line of the menu out of sight, and the p
     }
 }
 
+test "a table wider than the column goes to the side under the wheel, and the list stays" {
+    provide { std.sys.Random.Fixed } {
+        let names: Vec<str> = ["Internationalization", "Containerization", "Telecommunications", "Characteristically", "Misunderstandings", "Oversimplification", "Counterproductive", "Interdependencies"]
+        let row = std.text.join(names, " | ")
+        let under = std.text.repeat("---|", names.len())
+        let table = "| $row |\n|$under\n| $row |"
+        let s = state([said("a1", table)])
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        // Where its first cell lies.
+        let x = leftmost(s)
+        let .Some(cell) = s.chat.places.lookup(s.chat.places.keys()[0]) else { assert false; return }
+        let (px, py) = (400.0f32, cell.y + 4.0)
+        give(mut s, mut w, .Wheel { x: px, y: py, dy: 1.0, dx: 60.0, precise: true })
+        rest(mut s, mut w)
+        assert (x - 60.0 - leftmost(s)).abs() < 1.0
+        // Never past its end, and back.
+        for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: 90.0, precise: true }); rest(mut s, mut w) }
+        let end = leftmost(s)
+        give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: 90.0, precise: true })
+        rest(mut s, mut w)
+        assert leftmost(s) == end && end < x - 100.0
+        for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: -90.0, precise: true }); rest(mut s, mut w) }
+        assert (leftmost(s) - x).abs() < 0.6
+    }
+}
+
 /// Where the text that begins farthest to the left does.
 priv fn leftmost(s: zlo.State) -> f32 {
     let least: f32 = 10_000.0
