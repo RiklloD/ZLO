@@ -146,7 +146,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let links = links(s)
     let servers: Vec<zlo.mission.desk.servers.Server> = b.servers.clone() ?? []
     field(s, mut v)
-    zlo.mission.desk.parts.scroll(mut v, "mc-browser-scroll", zlo.mission.desk.parts.APART) { mut v =>
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-browser-scroll", zlo.mission.desk.parts.APART) { mut v =>
         if links.is_empty() && servers.is_empty() && b.recent.is_empty() {
             zlo.mission.desk.parts.note(s, mut v, "none", "Type an address above. Links your agents find, and what they serve on this computer, show up here.")
         }

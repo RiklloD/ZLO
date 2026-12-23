@@ -106,7 +106,10 @@ fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.d
     let send = msg(.Stop { computer: computer.clone(), agent: a.clone() })
     if s.mission.desk.stops.armed == .Some(a.id.clone()) {
         v.row("armed", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: .End, pad: ui.Insets { right: -zlo.mission.desk.parts.HANG } }) { mut v =>
-            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v => zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send: send.clone() }, zlo.mission.optics.wash_hover(s.l.p).on(on)) }
+            zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v =>
+                v.rect("plate", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash_hover(s.l.p).on(on)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fill, h: .Fill })
+                zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send: send.clone() }, zlo.mission.optics.wash_hover(s.l.p).on(on))
+            }
         }
         return
     }
@@ -213,7 +216,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let crews = zlo.mission.desk.crew.all(s)
     let alone = crews.len() < 2
     let idle = crews.all({ c => c.at_work.is_empty() && c.finished.is_empty() })
-    zlo.mission.desk.parts.scroll(mut v, "mc-agents-scroll", zlo.mission.desk.parts.APART) { mut v =>
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-agents-scroll", zlo.mission.desk.parts.APART) { mut v =>
         if idle && alone { zlo.mission.desk.parts.empty(s, mut v, "Nobody is at work", "Whoever you send off shows up here, with what they are doing.") }
         else { zlo.mission.desk.parts.lead(s, mut v, lead(crews)) }
         for c in crews { section(s, mut v, c, alone) }
