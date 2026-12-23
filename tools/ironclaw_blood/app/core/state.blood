@@ -92,6 +92,8 @@ pub struct State {
     pub places: zlo.places.Places = zlo.places.Places {}
     /// The window's clock and the wall clock, as of this turn.
     pub now_ns: u64 = 0
+    /// Where the window's clock stands in a made-up scene that shows how long something took.
+    pub clock_at: u64 = 0
     pub wall_ms: i64 = 0
     /// How far local time is ahead of UTC (`zlo.words.when`).
     pub zone_ms: i64 = 0
@@ -302,6 +304,6 @@ pub fn on(mut s: State, move msg: Msg) {
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
-        .Quit => s.acts.push(.Quit)
+        .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

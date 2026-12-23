@@ -138,9 +138,18 @@ priv fn poll(mut s: zlo.State) {
 pub fn status_of(r: zlo.client.inbox.InboxRow) -> Option<zlo.client.inbox.InboxStatus> { if r.status is .Some(m) { m.known() } else { .None } }
 
 /// Conversations at work on the computer in use: what restarting it would interrupt.
-pub fn Inbox.running(i: Inbox) -> u64 {
+pub fn Inbox.running(i: Inbox) -> u64 { at_work(i.rows) }
+
+/// The same on any of the computers.
+pub fn running_on(s: zlo.State, computer: str) -> u64 {
+    if computer == s.link.computer { return s.inbox.running() }
+    for p in s.inbox.peers { if p.key == computer && p.list is .Some(l) { return at_work(l.rows) } }
+    0
+}
+
+priv fn at_work(rows: [zlo.client.inbox.InboxRow]) -> u64 {
     let n: u64 = 0
-    for r in i.rows { if status_of(r) is .Some(.Working) | .Some(.Background) { n += 1 } }
+    for r in rows { if status_of(r) is .Some(.Working) | .Some(.Background) { n += 1 } }
     n
 }
 

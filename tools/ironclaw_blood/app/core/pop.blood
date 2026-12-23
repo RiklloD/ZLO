@@ -63,8 +63,22 @@ pub struct Confirm {
 
 @derive(Copy, Eq, Show) pub enum Tone { Plain, Good, Bad }
 
-/// A notice in the corner. It leaves by itself unless `stays`.
-pub struct Toast { pub id: u64 = 0, pub text: str, pub detail: str = "", pub tone: Tone = .Plain, pub stays: bool = false, pub act: Option<(str, zlo.Msg)> = .None }
+/// A notice in the corner. It leaves by itself after `ms` unless `stays`. Telling one with the
+/// `name` of one that shows puts it in its place.
+pub struct Toast {
+    pub id: u64 = 0
+    pub name: str = ""
+    pub text: str
+    pub detail: str = ""
+    pub tone: Tone = .Plain
+    pub icon: str = ""
+    pub stays: bool = false
+    pub ms: u64 = TOAST_MS
+    /// It can be put away with the cross.
+    pub closes: bool = true
+    pub act: Option<(str, zlo.Msg)> = .None
+    pub also: Option<(str, zlo.Msg)> = .None
+}
 
 pub struct Over {
     pub pop: Option<Pop> = .None
@@ -83,7 +97,8 @@ pub enum Msg {
     Toggle { pop: Pop }
     Confirmed
     Refused
-    ToastAct { id: u64 }
+    /// `also`: the second of its two buttons.
+    ToastAct { id: u64, also: bool }
     ToastGone { id: u64 }
 }
 
@@ -98,12 +113,22 @@ pub fn ask(mut s: zlo.State, move q: Confirm) { s.over.confirm = .Some(move q) }
 
 /// Shows a notice, newest at the bottom.
 pub fn tell(mut s: zlo.State, move t: Toast) {
-    s.over.toast_id += 1
-    let id = s.over.toast_id
-    let stays = t.stays
-    s.over.toasts.push(Toast { id, ..move t })
-    if !stays { s.later("toast-$id", TOAST_MS, .Pop(.ToastGone { id })) }
+    let id: u64 = 0
+    if !t.name.is_empty() { for x in s.over.toasts { if x.name == t.name { id = x.id } } }
+    let (stays, ms) = (t.stays, t.ms)
+    if id > 0 {
+        for i in 0..s.over.toasts.len() { if s.over.toasts[i].id == id { s.over.toasts[i] = Toast { id, ..move t }; break } }
+    } else {
+        s.over.toast_id += 1
+        id = s.over.toast_id
+        s.over.toasts.push(Toast { id, ..move t })
+    }
+    if s.fixture { return }
+    if stays { s.forget("toast-$id") } else { s.later("toast-$id", ms, .Pop(.ToastGone { id })) }
 }
+
+/// Takes the notice called `name` away.
+pub fn untell(mut s: zlo.State, name: str) { s.over.toasts.retain { t => t.name != name } }
 
 /// The lines of a menu, or nothing for a popover that draws itself.
 fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
@@ -210,9 +235,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             }
         }
         .Refused => s.over.confirm = .None
-        .ToastAct { id } => {
+        .ToastAct { id, also } => {
             let act: Option<zlo.Msg> = .None
-            for t in s.over.toasts { if t.id == id && t.act is .Some(a) { act = .Some(a.1.clone()) } }
+            for t in s.over.toasts { if t.id == id { if (if also { t.also } else { t.act }) is .Some(a) { act = .Some(a.1.clone()) } } }
             on(mut s, .ToastGone { id })
             if move act is .Some(m) { zlo.on(mut s, move m) }
         }
@@ -249,31 +274,60 @@ priv fn chosen(s: zlo.State, mut v: ui.View<zlo.Msg>, lines: [zlo.kit.Item], lit
     zlo.kit.menu_items(mut v, s.l, lines, lit, { ix => .Pop(.Pick { ix }) }, under, pad)
 }
 
+/// A dialog: its title, a line under it, the cross, and `body`, 16 points in and 12 apart.
+@inline
+pub fn dialog(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: f32, title: str, words: str, move close: zlo.Msg, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let l = s.l
+    let shut = close.clone()
+    let room = ui.Insets { left: 16.0, top: 15.0, right: 14.0, bottom: 16.0 }
+    zlo.kit.modal(mut v, s.l, key, w, 16.0, room, zlo.kit.sheet_plate(s.l.p, 10.0, 0.0), move close) { mut v =>
+        v.row("title", ui.Box { h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+            v.col("words", ui.Box { h: .Hug, gap: 7.0, pad: ui.Insets { top: 1.0 } }) { mut v =>
+                zlo.kit.para(mut v, l, "t", title, l.sm().sized(15.0).semibold())
+                if !words.is_empty() { zlo.kit.para(mut v, l, "d", words, l.sm().sized(13.0).tint(l.p.muted)) }
+            }
+            zlo.pages.icon_button(mut v, l, "close", zlo.kit.glyphs.CLOSE, "Close", shut.clone(), false, false, .Some(zlo.kit.list_fill(l.p)))
+        }
+        v.col("body", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { right: 2.0 } }) { mut v => body(mut v) }
+    }
+}
+
+/// A dialog's buttons, at its end.
+@inline
+pub fn answers(mut v: ui.View<zlo.Msg>, body: |mut ui.View<zlo.Msg>| -> ()) { v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v => body(mut v) } }
+
 priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
-    zlo.kit.dialog(mut v, s.l, "confirm", 400.0, .Pop(.Refused)) { mut v =>
+    let l = s.l
+    dialog(s, mut v, "confirm", 440.0, q.title, q.words, .Pop(.Refused)) { mut v =>
         v.key(.Enter, ui.Mods {}, .Pop(.Confirmed))
-        zlo.kit.para(mut v, s.l, "title", q.title, s.l.sm().semibold())
-        if !q.words.is_empty() { zlo.kit.para(mut v, s.l, "words", q.words, s.l.sm().sized(13.0).tint(s.l.p.muted)) }
-        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(s.l.p.overlay) }, .Pop(.Refused))
-            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(s.l.p.overlay) }, .Pop(.Confirmed))
+        answers(mut v) { mut v =>
+            zlo.pages.button(mut v, l, "no", zlo.pages.Press { label: q.no.clone(), on: .Some(zlo.kit.list_fill(l.p)) }, .Pop(.Refused))
+            zlo.pages.button(mut v, l, "yes", zlo.pages.Press { label: q.yes.clone(), look: if q.danger { .Danger } else { .Primary }, on: .Some(zlo.kit.list_fill(l.p)) }, .Pop(.Confirmed))
         }
     }
 }
 
 priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let l = s.l
+    let p = l.p
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 40.0 } }) { mut v =>
+    v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 12.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
         for t in s.over.toasts {
-            let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.floating(l.p, 12.0) })
-            v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
-                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                    zlo.kit.para(mut v, l, "t", t.text, l.sm().sized(13.0).medium().tint(if t.tone is .Bad { l.p.danger } else { l.p.text }))
-                    if !t.detail.is_empty() { zlo.kit.para(mut v, l, "d", t.detail, l.xs()) }
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.sheet_plate(p, 10.0, 0.04) })
+            let mark = if !t.icon.is_empty() { t.icon.clone() } else { match t.tone { .Good => zlo.kit.glyphs.CIRCLE_CHECK.clone(), .Bad => zlo.kit.glyphs.CIRCLE_ALERT.clone(), .Plain => "" } }
+            v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets.all(12.0) }) { mut v =>
+                if !mark.is_empty() { v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", mark, 16.0, if t.tone is .Bad { p.danger } else { p.text }) } }
+                v.col("words", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                    zlo.kit.para(mut v, l, "t", t.text, zlo.kit.Type { line: 20.0, ..l.sm().sized(13.0).medium() })
+                    if !t.detail.is_empty() { zlo.kit.para(mut v, l, "d", t.detail, l.sm().sized(13.0).loose().tint(p.muted)) }
+                    if t.act is .Some(_) || t.also is .Some(_) {
+                        v.row("acts", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                            if t.act is .Some(a) { zlo.pages.button(mut v, l, "act", zlo.pages.Press { label: a.0.clone(), look: if t.also is .Some(_) { .Primary } else { .Secondary }, on: .Some(zlo.kit.list_fill(p)) }, .Pop(.ToastAct { id: t.id, also: false })) }
+                            if t.also is .Some(b) { zlo.pages.button(mut v, l, "also", zlo.pages.Press { label: b.0.clone(), on: .Some(zlo.kit.list_fill(p)) }, .Pop(.ToastAct { id: t.id, also: true })) }
+                        }
+                    }
                 }
-                if t.act is .Some(a) { zlo.kit.button(mut v, l, "act", zlo.kit.Button { label: a.0.clone(), size: .XSmall, on: .Some(l.p.overlay) }, .Pop(.ToastAct { id: t.id })) }
-                zlo.kit.button(mut v, l, "close", zlo.kit.Button { on: .Some(l.p.overlay), ..zlo.kit.Button.glyph("Dismiss", zlo.kit.glyphs.CLOSE, .XSmall) }, .Pop(.ToastGone { id: t.id }))
+                if t.closes { zlo.pages.icon_button(mut v, l, "close", zlo.kit.glyphs.CLOSE, "Close", .Pop(.ToastGone { id: t.id }), false, false, .Some(zlo.kit.list_fill(p)), .Some(p.muted)) }
             }
         }
     }

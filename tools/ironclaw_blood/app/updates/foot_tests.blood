@@ -1,0 +1,84 @@
+namespace zlo.updates_foot
+
+fn pending(behind: u32, subjects: Vec<str>) -> zlo.updates.Pending { zlo.updates.Pending { behind, from: .Some("aaaaaaaaaa"), to: "bbbbbbbbbb", subjects: subjects.clone() } }
+
+fn part(rows: [(str, zlo.updates.Row)]) -> zlo.updates.Part {
+    let u = zlo.updates.Part { names: [("this-mac", "fedora"), ("studio", "STUDIO")] }
+    for r in rows { u.rows.insert(r.0.clone(), r.1.clone()) }
+    u
+}
+
+test "the button says what is going on" {
+    assert foot(part([]), 2) == .Idle { tip: "Check for updates" }
+    let u = part([("this-mac", .UpToDate)])
+    assert foot(u, 2) == .Idle { tip: "Up to date. Check for updates" }
+    u.checking = true
+    assert foot(u, 2) == .Checking
+    let both = part([("this-mac", .Behind(pending(7, []))), ("studio", .Behind(pending(2, [])))])
+    let there = foot(both, 2)
+    assert there == .Available { machines: 2, commits: 7 }
+    assert tip(there).starts_with("Update available. Click to download")
+    both.downloading = true
+    assert foot(both, 2) == .Downloading
+    both.downloading = false
+    // One computer downloaded: install comes first, naming the build.
+    both.rows.insert("this-mac", .Downloaded(pending(7, [])))
+    let ready = foot(both, 2)
+    assert ready == .Downloaded { machines: 1, to: .Some("bbbbbbbbbb") }
+    assert tip(ready) == "Update downloaded. Click to restart and install."
+    // An engine too old to download is installed in one go with it.
+    both.no_download.push("studio")
+    assert foot(both, 2) == .Downloaded { machines: 2, to: .None }
+    // A row a background read saw updating is not a run of ours.
+    both.rows.insert("studio", .Updating { step: "building" })
+    assert foot(both, 2) is .Downloaded { machines: 1, .. }
+    both.updating = true
+    assert foot(both, 2) == .Updating { line: "Updating STUDIO…", step: "building" }
+    both.updating = false
+    both.failed_run = true
+    assert foot(both, 2) == .Failed
+    let off = part([("this-mac", .NotSetUp { can_enable: true })])
+    assert foot(off, 1) == .Off
+    // A computer that never answered may have updates on: still a check.
+    assert foot(off, 2) is .Idle { .. }
+}
+
+test "the hover card lists what changed for the next press" {
+    let u = part([("this-mac", .Behind(pending(5, ["Three", "Two"]))), ("studio", .Behind(pending(1, ["One"])))])
+    let .Some(card) = preview_for(foot(u, 2), u) else { assert false; return }
+    assert card.title.starts_with("Update available")
+    assert card.detail == "aaaaaaa → bbbbbbb · 5 changes"
+    assert card.subjects == ["Three", "Two"] && card.more == 3
+    // Nothing to list: the plain tooltip instead.
+    let bare = part([("this-mac", .Behind(pending(2, [])))])
+    assert preview_for(foot(bare, 1), bare) is .None
+    assert preview_for(.Checking, u) is .None
+}
+
+test "the dialog names the range and what it interrupts" {
+    let here = ("this-mac", "fedora", pending(7, []))
+    let studio = ("studio", "Studio", pending(1, []))
+    assert heading([here.clone()]) == ("Install update and restart ZLO?", "aaaaaaa → bbbbbbb · 7 changes")
+    assert heading([studio.clone()]) == ("Install update and restart Studio?", "aaaaaaa → bbbbbbb · 1 change")
+    assert heading([("studio", "Studio", pending(0, []))]).1 == "aaaaaaa → bbbbbbb"
+    assert heading([studio, here]) == ("Install updates on 2 computers?", "Up to 7 changes")
+    assert warning(0, true) == "Any running tasks will be interrupted. ZLO quits and reopens on the new version."
+    assert warning(2, true) == "2 running threads here will be interrupted. ZLO quits and reopens on the new version."
+    assert warning(1, false).starts_with("1 running thread here will")
+}
+
+test "the card stays while the pointer crosses to it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        hover(mut s, false, true, ui.Rect.new(9.0, 860.0, 120.0, 32.0))
+        assert s.general.updates.preview.open
+        hover(mut s, false, false, ui.Rect.zero())
+        let left = s.general.updates.preview.turn
+        hover(mut s, true, true, ui.Rect.zero())
+        unhover(mut s, left)
+        assert s.general.updates.preview.open && s.general.updates.preview.at.y == 860.0
+        hover(mut s, true, false, ui.Rect.zero())
+        unhover(mut s, s.general.updates.preview.turn)
+        assert !s.general.updates.preview.open
+    }
+}

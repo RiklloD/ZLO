@@ -1,0 +1,140 @@
+/// Linux: opens the new ZLO after an install (`relaunch.rs`).
+///
+/// An install replaces the program's file and restarts the engine, while this window goes on
+/// running the old program; on macOS the installer quits and opens the app itself. So once the
+/// file was replaced, something that outlives this process waits for it to end and opens what
+/// is installed, and the window quits. After its own update that happens at once; an install
+/// from elsewhere (another computer, `zlo update`) is announced first, with "Later".
+namespace zlo.relaunch
+
+priv const REOPEN_IN_MS: u64 = 5_000
+/// After "Later", how long before the notice comes back.
+pub const ASK_AGAIN_NS: u64 = 1_800_000_000_000
+/// How often the program's file is looked at: rarely again once it was seen replaced, for the
+/// notice is in charge by then.
+priv const EVERY_MS: u64 = 5_000
+priv const RARELY_MS: u64 = 30_000
+priv const NAME: str = "reopen-updated"
+
+pub struct Notice {
+    /// The notice shows, and the window opens anew at this moment.
+    pub at_ns: Option<u64> = .None
+    pub later_until_ns: Option<u64> = .None
+    /// Goes up with every notice and every "Later", so an older one's timer does nothing.
+    pub turn: u64 = 0
+}
+
+/// Whether to announce it: the file was replaced, nothing is announced yet, no update of this
+/// window's own goes (that one opens it anew by itself), and "Later" has run out.
+pub fn Notice.due(n: Notice, replaced: bool, own_run: bool, now_ns: u64) -> bool {
+    replaced && !own_run && n.at_ns is .None && !(n.later_until_ns is .Some(t) && now_ns < t)
+}
+
+pub fn Notice.show(mut n: Notice, now_ns: u64) -> u64 {
+    n.turn += 1
+    n.at_ns = .Some(now_ns + REOPEN_IN_MS * 1_000_000)
+    n.later_until_ns = .None
+    n.turn
+}
+
+pub fn Notice.later(mut n: Notice, now_ns: u64) {
+    n.turn += 1
+    n.at_ns = .None
+    n.later_until_ns = .Some(now_ns + ASK_AGAIN_NS)
+}
+
+pub fn Notice.fires(n: Notice, turn: u64) -> bool { n.at_ns is .Some(_) && n.turn == turn }
+
+pub enum Msg {
+    LookDue
+    Looked { replaced: bool }
+    Tick { turn: u64 }
+    Now
+    Later
+    /// Something waits for this window to end, or nothing could be started.
+    Armed { ok: bool, own: bool }
+}
+
+pub enum Job { Look { here: zlo.startup.Here }, Arm { here: zlo.startup.Here, own: bool } }
+
+pub fn start(mut s: zlo.State) { if std.os.target() is .Linux { look(mut s, EVERY_MS) } }
+
+priv fn look(mut s: zlo.State, after_ms: u64) { s.later("relaunch", after_ms, .General(.Updates(.Reopen(.LookDue)))) }
+
+/// Has the installed program opened once this window is gone. `own`: after this window's own
+/// update.
+pub fn arm(mut s: zlo.State, own: bool) { s.run("relaunch", .General(.Updates(.Reopen(.Arm { here: s.here.clone(), own })))) }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .LookDue => s.run("relaunch", .General(.Updates(.Reopen(.Look { here: s.here.clone() }))))
+        .Looked { replaced } => {
+            look(mut s, if replaced { RARELY_MS } else { EVERY_MS })
+            let u = s.general.updates
+            if !u.reopen.due(replaced, u.updating || u.downloading || u.fleet, s.now_ns) { return }
+            let turn = s.general.updates.reopen.show(s.now_ns)
+            say(mut s)
+            s.later("reopen", 1_000, .General(.Updates(.Reopen(.Tick { turn }))))
+        }
+        .Tick { turn } => {
+            if !s.general.updates.reopen.fires(turn) { return }
+            if s.general.updates.reopen.at_ns is .Some(at) && s.now_ns >= at { on(mut s, .Now); return }
+            say(mut s)
+            s.later("reopen", 1_000, .General(.Updates(.Reopen(.Tick { turn }))))
+        }
+        .Now => { s.general.updates.reopen.at_ns = .None; zlo.pop.untell(mut s, NAME); arm(mut s, false) }
+        .Later => { s.general.updates.reopen.later(s.now_ns); zlo.pop.untell(mut s, NAME) }
+        .Armed { ok, own } => {
+            if ok { zlo.on(mut s, .Quit); return }
+            // Not every look starts the notice again when nothing can be opened.
+            if own { zlo.everything.here_ended(mut s) } else { s.general.updates.reopen.later(s.now_ns) }
+            look(mut s, RARELY_MS)
+        }
+    }
+}
+
+/// The notice with the seconds that are left.
+priv fn say(mut s: zlo.State) {
+    let .Some(at) = s.general.updates.reopen.at_ns else { return }
+    let left = (at.saturating_sub(s.now_ns) + 999_999_999) / 1_000_000_000
+    zlo.pop.tell(mut s, zlo.pop.Toast {
+        name: NAME, text: "ZLO was updated", detail: "Reopening on the new version in ${left}s.", icon: zlo.kit.glyphs.REFRESH_CW.clone(), stays: true, closes: false
+        act: .Some(("Reopen now", .General(.Updates(.Reopen(.Now))))), also: .Some(("Later", .General(.Updates(.Reopen(.Later)))))
+    })
+}
+
+// --- on a worker ---
+
+/// The installed program to open instead of this one: where this process's file was replaced
+/// (Linux then names it with ` (deleted)`) and there is one in its place again. Nothing for a
+/// program that runs from a build folder.
+priv fn replacement(here: zlo.startup.Here) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Linux) { return .None }
+    let exe = std.sys.Process.self_path() ?? ""
+    let now = zlo.startup.installed_path(exe)
+    if now == exe || !zlo.startup.is_file(now) { return .None }
+    zlo.startup.bundle(zlo.startup.Here { exe: now, ..here.clone() })
+}
+
+/// What waits for process `pid` to end and then opens `exe`: a unit of its own where the
+/// session has systemd (so it is not part of this window's, which ends with it), else a shell
+/// in a session of its own. The path is an argument, never part of the script.
+pub fn waiter(pid: u64, exe: str, systemd: bool, unit: str) -> Vec<str> {
+    let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#
+    let head: Vec<str> = if systemd { ["systemd-run", "--user", "--collect", "--quiet", "--unit=$unit"] } else { ["setsid", "--fork"] }
+    for a in ["/bin/sh", "-c", script, "zlo-relaunch", "$pid", exe.clone()] { head.push(a.clone()) }
+    head
+}
+
+pub fn run(move job: Job) -> Msg needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match move job {
+        .Look { here } => .Looked { replaced: replacement(here) is .Some(_) }
+        .Arm { here, own } => {
+            let .Some(exe) = replacement(here) else { return .Armed { ok: false, own } }
+            let systemd = std.sys.Fs.exists("/run/systemd/system") ?? false
+            let argv = waiter(std.os.current_pid().to_u64(), exe, systemd, "zlo-relaunch-${std.sys.Clock.wall().ns / 1_000_000_000}")
+            let done = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => return .Armed { ok: false, own } }
+            .Armed { ok: zlo.startup.well(done), own }
+        }
+    }
+}

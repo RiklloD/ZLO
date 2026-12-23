@@ -1,0 +1,111 @@
+namespace zlo.link
+
+fn away(kind: zlo.client.FailureKind) -> zlo.client.Failure { zlo.client.Failure { message: "ZLO's engine isn't answering", ..zlo.client.Failure.of_kind(kind) } }
+
+test "while the engine starts it is knocked at often, then not at all" {
+    assert knock_after(0) == .Some(30)
+    assert knock_after(600) == .Some(60)
+    assert knock_after(5_000) == .Some(150)
+    assert knock_after(GRACE_MS) is .None
+    assert [retry_after(i) for i in 0..7] == [1, 2, 5, 10, 30, 30, 30]
+}
+
+test "a launch without an engine loads through the grace, then says why and counts down" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        on(mut s, .Try)
+        assert s.conn is .Connecting
+        let turn = s.link.turn
+        on(mut s, .Answered { turn, got: .Err(problem(away(.NotThere), true)) })
+        assert s.conn is .Connecting
+        s.now_ns += GRACE_MS * 1_000_000
+        on(mut s, .Answered { turn, got: .Err(problem(away(.NotThere), true)) })
+        let .Failed { message, retry_in } = s.conn else { assert false; return }
+        assert message.starts_with("ZLO's engine isn't answering\n\nZLO starts its engine when the app opens; the first start can take a minute.")
+        assert retry_in == .Some(1)
+        on(mut s, .Count)
+        assert s.conn is .Connecting
+        // An answer to an older try changes nothing.
+        on(mut s, .Answered { turn, got: .Err(Problem { network: false, message: "old" }) })
+        assert s.conn is .Connecting
+    }
+}
+
+test "what waiting cannot mend is not tried again" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        on(mut s, .Try)
+        on(mut s, .Answered { turn: s.link.turn, got: .Err(problem(away(.Config), true)) })
+        assert s.conn is .Failed { retry_in: .None, .. }
+        // No key yet: worth waiting for only where this app starts the engine.
+        assert problem(away(.NoToken), true).network
+        assert !problem(away(.NoToken), false).network
+    }
+}
+
+test "an engine this app does not start says how to start it" {
+    let words = friendly("ZLO's engine isn't answering", false)
+    assert words.contains("is off in Settings → Computers, so ZLO does not start it. Start `zlo serve` yourself, turn the switch on, or pick another computer.")
+}
+
+test "a silent engine is looked for, said, and caught up with" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        listen(mut s, away(.Api))
+        assert s.link.silence is .None
+        listen(mut s, away(.CutOff))
+        // One miss is a doubt, not a sentence.
+        assert s.link.silence is .Some(_) && silent_words(s) is .None
+        on(mut s, .Looked { heard: false })
+        assert silent_words(s) == .Some("ZLO's engine isn't answering, trying again")
+        assert silent_sentence(s) == .Some("ZLO's engine isn't answering. This goes on as soon as it is back.")
+        s.jobs.clear()
+        on(mut s, .Looked { heard: true })
+        assert silent_words(s) is .None
+        assert s.jobs.any({ j => j.job is .Inbox(_) })
+        s.link.computer = "studio"
+        s.link.label = "Studio"
+        doubt(mut s)
+        on(mut s, .Looked { heard: false })
+        assert silent_words(s) == .Some("Studio isn't answering, trying again")
+    }
+}
+
+test "a doubt that was wrong reads nothing again" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        doubt(mut s)
+        s.jobs.clear()
+        on(mut s, .Looked { heard: true })
+        assert s.jobs.is_empty()
+    }
+}
+
+test "the unread count is polled only without a stream" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        poll_unread(mut s)
+        assert s.waits_for("unread")
+        stream_changed(mut s, true)
+        assert !s.waits_for("unread")
+    }
+}
+
+test "triage names the engine by its path and this app's data folder" {
+    assert triage_command("/opt/zlo/zlo-backend", "") == "/opt/zlo/zlo-backend triage"
+    assert triage_command("/opt/my apps/zlo", "/home/me/.zlo") == "ZLO_HOME=/home/me/.zlo '/opt/my apps/zlo' triage"
+}
+
+test "a terminal that did not open says what to run, once" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.conn = .Failed { message: "Away", retry_in: .None }
+        for _ in 0..2 { on(mut s, .TriageFailed { command: "zlo triage" }) }
+        let .Failed { message, .. } = s.conn else { assert false; return }
+        assert message == "Away\n\n${zlo.client.os_words.mac_or("Terminal", "The terminal")} did not open. In a terminal, run:\nzlo triage"
+    }
+}
