@@ -214,7 +214,7 @@ priv fn glyph(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, tip: s
     }
 }
 
-/// A reply's parts under each other: its prose, and the blocks only `rich_block` draws.
+/// A reply's parts under each other: its prose, and the blocks `zlo.rich` draws.
 pub fn reply(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, w: f32, on: ui.Color, mut r: zlo.kit.Reader, quiet: bool = false) {
     let no = s.chat.talks[i].no
     if s.chat.talks[i].read.get_view(key) is .Some(read) {
@@ -228,7 +228,7 @@ pub fn parts(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.chat.reply.Part], 
         for k in 0..all.len() {
             match all[k] {
                 .Prose(d) => zlo.kit.document_in(mut v, s.l, "p$k", d, look, mut r, say)
-                .Rich { lang, source } => zlo.chat.rich_block(s, mut v, "p$k", lang, source, look.width, look.on, mut r, say)
+                .Rich(b) => zlo.rich.block(s, mut v, "p$k", b, look.width, look.on, mut r, say)
             }
         }
     }

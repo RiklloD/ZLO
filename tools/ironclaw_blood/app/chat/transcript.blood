@@ -211,13 +211,6 @@ pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32
     false
 }
 
-/// A block of a reply that is more than prose: a chart, a note, a diagram, a formula. For now
-/// its source, as a code block.
-pub fn rich_block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, lang: str, source: str, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
-    let _ = on
-    zlo.kit.code_block(mut v, s.l, key, source, lang, w, mut r, say)
-}
-
 /// After a layout: the drawn lists learn their rows' heights, the places of the text on screen are
 /// kept for the pointer, and a search's current match is brought into the window. True when
 /// something must be drawn again.

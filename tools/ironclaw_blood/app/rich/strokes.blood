@@ -1,0 +1,46 @@
+/// Figures drawn with lines and triangles. One canvas of the toolkit holds 256 strokes and 128
+/// triangles; a figure takes as many canvases over each other as it needs.
+namespace zlo.rich.strokes
+
+@derive(Copy) pub struct Pt { pub x: f32, pub y: f32 }
+
+/// A straight piece of a figure.
+@derive(Copy) pub struct Line { pub a: Pt, pub b: Pt, pub width: f32 = 1.0, pub ink: ui.Color, pub round: bool = false }
+
+/// A filled triangle; the bits of `inner` name edges that lie inside a larger shape, which are not
+/// softened (`ui.engine.TRI_SHARP_*`).
+@derive(Copy) pub struct Tri { pub a: Pt, pub b: Pt, pub c: Pt, pub ink: ui.Color, pub inner: u32 = 0u32 }
+
+const LINES: u64 = 250
+const TRIS: u64 = 126
+
+fn at(p: Pt) -> ui.canvas.Pt { ui.canvas.Pt { x: p.x, y: p.y } }
+
+/// Draws `tris`, then `lines` over them, in a room `w` by `h` of the open stack.
+pub fn draw(mut v: ui.View<zlo.Msg>, key: str, w: f32, h: f32, tris: [Tri], lines: [Line]) {
+    let from: u64 = 0
+    while from < tris.len() {
+        let to = std.num.min<u64>(from + TRIS, tris.len())
+        v.canvas_static("$key-t$from", ui.Size { w, h }) { mut c => for i in from..to { let t = tris[i]; c.tri_solid(at(t.a), at(t.b), at(t.c), t.ink, t.inner) } }
+        v.decorative()
+        from = to
+    }
+    from = 0
+    while from < lines.len() {
+        let to = std.num.min<u64>(from + LINES, lines.len())
+        v.canvas_static("$key-l$from", ui.Size { w, h }) { mut c =>
+            for i in from..to { let l = lines[i]; c.line(at(l.a), at(l.b), ui.canvas.StrokeStyle { width: l.width, ink: l.ink, caps: if l.round { ui.CAP_ROUND } else { 0u32 } }) }
+        }
+        v.decorative()
+        from = to
+    }
+}
+
+/// The two triangles of a four-sided piece whose corners go round; the edges between its triangles
+/// and, with `shared`, its two sides are inside of a larger shape.
+pub fn quad(mut out: Vec<Tri>, a: Pt, b: Pt, c: Pt, d: Pt, ink: ui.Color, shared: bool) {
+    let side: u32 = if shared { ui.engine.TRI_SHARP_BC } else { 0u32 }
+    let other: u32 = if shared { ui.engine.TRI_SHARP_CA } else { 0u32 }
+    out.push(Tri { a, b, c, ink, inner: ui.engine.TRI_SHARP_CA | side })
+    out.push(Tri { a, b: c, c: d, ink, inner: ui.engine.TRI_SHARP_AB | other })
+}

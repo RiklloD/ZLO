@@ -1,0 +1,74 @@
+/// The blocks of a reply that are drawn and not written: charts, notes, diagrams and formulas. They
+/// are read once, when a reply's text changes (`zlo.chat.reply`), and drawn from what was read.
+namespace zlo.rich
+
+/// The band of a chart the pointer is over.
+@derive(Copy, Eq) pub struct Over { pub id: ui.Id, pub ix: u64 }
+
+pub struct Part {
+    pub over: Option<Over> = .None
+}
+
+pub enum Msg {
+    Over { id: ui.Id, ix: u64 }
+    Left { id: ui.Id }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match msg {
+        .Over { id, ix } => s.rich.over = .Some(Over { id, ix })
+        .Left { id } => { if s.rich.over is .Some(o) && o.id == id { s.rich.over = .None } }
+    }
+}
+
+pub enum Block {
+    /// A visual that is still arriving.
+    Pending
+    Visual(zlo.client.visual.Visual)
+    /// Why a visual cannot be drawn; its source follows as code.
+    Broken { why: str }
+    Note(zlo.rich.notes.Note)
+}
+
+/// A stretch of a reply: Markdown, or a drawn block.
+pub enum Piece { Prose { text: str }, Drawn(Block) }
+
+/// Whether a reply may hold blocks only the chat can draw.
+pub fn holds(text: str) -> bool { text.contains("```visual") || zlo.rich.notes.holds(text) }
+
+/// Cuts a reply at its drawn blocks.
+pub fn cut(text: str, streaming: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for part in zlo.client.visual.split(text, streaming) {
+        match part {
+            .Pending => out.push(.Drawn(.Pending))
+            .Drawn { visual } => out.push(.Drawn(.Visual(visual.clone())))
+            .Invalid { error, source } => {
+                out.push(.Drawn(.Broken { why: error.clone() }))
+                out.push(.Prose { text: "```json\n$source\n```" })
+            }
+            .Text { text: prose } => {
+                for piece in move zlo.rich.notes.split(prose) {
+                    match move piece {
+                        .Prose { text: t } => out.push(.Prose { text: t })
+                        .Block(n) => out.push(.Drawn(.Note(move n)))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Draws a block in a column `w` wide, on the surface `on`.
+pub fn block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, b: Block, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
+    match b {
+        .Pending => zlo.rich.visual.pending(s, mut v, key, w, on)
+        .Visual(x) => zlo.rich.visual.card(s, mut v, key, x, w, on)
+        .Broken { why } => v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "why", "Couldn't draw this visual: $why", zlo.kit.Type { pt: 12.0, ink: s.l.p.warning, line: 16.0 }) }
+        .Note(n) => zlo.rich.notes.draw(s, mut v, key, n, w, on, mut r, say)
+    }
+}
+
+/// What the reader counts for a block: a callout's text, nothing for a drawing.
+pub fn passages(b: Block) -> Vec<zlo.kit.Passage> { if b is .Note(.Callout { body, .. }) { body.pieces() } else { [] } }

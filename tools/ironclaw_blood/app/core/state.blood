@@ -154,6 +154,7 @@ pub struct State {
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
     pub engine: zlo.engine.Part = zlo.engine.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
+    pub rich: zlo.rich.Part = zlo.rich.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -246,6 +247,7 @@ pub enum Msg {
     Welcome(zlo.welcome.Msg)
     Engine(zlo.engine.Msg)
     Voice(zlo.voice.Msg)
+    Rich(zlo.rich.Msg)
     Quit
 }
 
@@ -344,6 +346,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Welcome(m) => zlo.welcome.on(mut s, move m)
         .Engine(m) => zlo.engine.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
+        .Rich(m) => zlo.rich.on(mut s, move m)
         .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

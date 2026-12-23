@@ -1,0 +1,329 @@
+/// A reply's `visual` blocks, drawn: bar, line, area and pie charts, a table and stat tiles, coloured
+/// from the theme's accent. What a block may hold, and its checks, are in `zlo.client.visual`.
+namespace zlo.rich.visual
+
+const CHART_H: f32 = 220.0
+const PIE_H: f32 = 180.0
+/// Between the hues of two series, in turns: six series stay apart.
+const HUE: f32 = 0.13
+/// The value axis of an area chart takes this much on the left.
+const AXIS_W: f32 = 44.0
+const PAD: f32 = 12.0
+
+/// The kinds of words in a chart: its ticks and names, its card's text, and the small print.
+fn tick(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 11.0, ink: s.l.p.muted, line: 16.0 } }
+fn small(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 12.0, ink: s.l.p.muted, line: 16.0 } }
+
+/// The colour of series `i`: the accent, its hue turned.
+pub fn colour(p: zlo.kit.Palette, i: u64) -> ui.Color {
+    let o = zlo.kit.to_oklab(p.accent)
+    let turn = i.to_f32() * HUE * 6.2831855
+    let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+    zlo.kit.from_oklab(zlo.kit.Oklab { l: o.l, a: o.a * cos - o.b * sin, b: o.a * sin + o.b * cos }, 1.0)
+}
+
+/// The surface of a drawn block, `w` wide; what is in it gets `w - 2 * PAD`.
+@inline
+pub fn frame(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: f32, on: ui.Color, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(on)), radius: 12.0 }), w: .Fixed { pt: w }, h: .Hug, gap: 8.0, pad: ui.Insets.all(PAD) }) { mut v => body(mut v) }
+}
+
+/// A block that is still arriving.
+pub fn pending(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, w: f32, on: ui.Color) {
+    frame(s, mut v, key, w, on) { mut v =>
+        v.row("wait", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.spinner(mut v, "spin", 12.0, s.l.p.muted)
+            zlo.kit.line(mut v, s.l, "t", "Drawing visual…", small(s))
+        }
+    }
+}
+
+/// A chart, a table or tiles in its card.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: zlo.client.visual.Visual, w: f32, on: ui.Color) {
+    let id = v.scope_id().child(key)
+    frame(s, mut v, key, w, on) { mut v =>
+        if x.title is .Some(t) { zlo.kit.para(mut v, s.l, "title", t, zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_SEMIBOLD, ink: s.l.p.text, line: 18.0 }) }
+        if x.subtitle is .Some(t) { zlo.kit.para(mut v, s.l, "subtitle", t, small(s)) }
+        let room = w - 2.0 * PAD
+        match x.body {
+            .Bar { x: names, series } => bars(s, mut v, id, names, series, x.unit, room)
+            .Line { x: names, series } => lines(s, mut v, id, names, series, x.unit, room)
+            .Area { x: names, series } => area(s, mut v, names, series, x.unit, room)
+            .Pie { x: names, series } => pie(s, mut v, names, series, x.unit, room)
+            .Table { columns, rows } => table(s, mut v, columns, rows, room)
+            .Stats { stats } => tiles(s, mut v, stats, room)
+        }
+    }
+}
+
+// --- the frame of a bar or a line chart ---
+
+/// How wide words are, in the type of the ticks.
+fn wide(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str) -> f32 { if words.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(words, s.l.font(tick(s)))) } }
+
+/// Which band of chart `id` the pointer is over.
+fn over(s: zlo.State, id: ui.Id) -> Option<u64> { if s.rich.over is .Some(o) && o.id == id { .Some(o.ix) } else { .None } }
+
+/// The value axis with its lines, the names under the bands, and `marks` in the plot, whose size it is
+/// given. The band under the pointer is told to `s.rich`.
+@inline
+fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, scale: zlo.rich.scale.Scale, says: Vec<str>, names: [str], fit: bool, room: f32, marks: |mut ui.View<zlo.Msg>, f32, f32| -> ()) {
+    let p = s.l.p
+    let t = tick(s)
+    let lh = s.l.line_h(t)
+    let axis: f32 = 0.0
+    for x in says { axis = std.num.max<f32>(axis, wide(s, mut v, x)) }
+    let left = axis + 6.0
+    let w = std.num.max<f32>(room - left, 40.0)
+    let n = names.len()
+    let widths: Vec<f32> = [wide(s, mut v, x) for x in names]
+    // A bar's names stand under it; a line's are dates, of which as many show as fit.
+    let shown: Vec<zlo.rich.scale.Label> = if fit { zlo.rich.scale.labels(widths, n, w) } else {
+        let each = std.num.max<u64>((n + 11) / 12, 1)
+        [zlo.rich.scale.Label { ix: i, stand: .Middle } for i in 0..n if i % each == 0]
+    }
+    v.stack("frame", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: CHART_H + 4.0 + lh } }) { mut v =>
+        v.col("figures", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..scale.ticks.len() {
+                let y = (1.0 - scale.at(scale.ticks[i])) * CHART_H
+                let ink = if scale.ticks[i] == 0.0 && scale.lo < 0.0 { p.border_strong.on(p.card) } else { p.border.on(p.card) }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, std.f32.round(y - 0.5), w, 1.0), fill: ink })
+                let _ = v.paint_text(says[i], ui.PaintText { at: ui.Rect.new(axis - wide(s, mut v, says[i]), y - lh * 0.5, axis + 4.0, lh), color: t.ink, font: s.l.font(t) })
+            }
+            for x in shown {
+                let (_, from, _) = zlo.rich.scale.span(x.ix, n, widths[x.ix], w)
+                let _ = v.paint_text(names[x.ix], ui.PaintText { at: ui.Rect.new(left + from, CHART_H + 4.0, widths[x.ix] + 4.0, lh), color: t.ink, font: s.l.font(t) })
+            }
+        }
+        v.decorative()
+        v.col("plot", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: CHART_H }, pad: ui.Insets { left } }) { mut v =>
+            v.stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: CHART_H } }) { mut v =>
+                marks(mut v, w, CHART_H)
+                v.rect("feel", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+                v.on_input { move e => match e.kind {
+                    .Move => .Send(.Rich(.Over { id, ix: std.num.min<u64>((std.num.max<f32>(e.x, 0.0) / w * n.to_f32()).to_u64(), n.saturating_sub(1)) }))
+                    .Leave => .Send(.Rich(.Left { id }))
+                    _ => .Pass
+                } }
+            }
+        }
+    }
+    v.describe(0, said(names, says))
+}
+
+fn said(names: [str], says: [str]) -> str { "Chart of ${std.text.join([n.clone() for n in names], ", ")}, from ${if says.is_empty() { "0" } else { says[0].clone() }} to ${if says.is_empty() { "0" } else { says[says.len() - 1].clone() }}" }
+
+fn spelled(scale: zlo.rich.scale.Scale, unit: Option<str>, exactly: bool) -> Vec<str> { [if exactly { zlo.client.visual.exact(t, unit) } else { zlo.client.visual.compact(t, unit) } for t in scale.ticks] }
+
+fn bars(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: zlo.client.visual.Series, unit: Option<str>, room: f32) {
+    let p = s.l.p
+    let scale = zlo.rich.scale.Scale.of(series.values)
+    let n = names.len()
+    let ink = colour(p, 0)
+    let here = over(s, id)
+    v.col("bars", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("readout", ui.Box { w: .Fill, h: .Fixed { pt: s.l.line_h(tick(s)) }, gap: 6.0, align: .Center }) { mut v =>
+            if here is .Some(i) && i < n {
+                zlo.kit.line(mut v, s.l, "name", names[i], tick(s))
+                zlo.kit.line(mut v, s.l, "value", zlo.client.visual.exact(series.values[i], unit), tick(s).tint(p.text))
+            }
+        }
+        plot(s, mut v, id, scale, spelled(scale, unit, true), names, false, room) { mut v, w, h =>
+            v.col("marks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let zero = (1.0 - scale.at(0.0)) * h
+                let band = w / n.to_f32()
+                for i in 0..n {
+                    let y = (1.0 - scale.at(series.values[i])) * h
+                    let dim = here is .Some(j) && j != i
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((i.to_f32() + 0.15) * band, std.num.min<f32>(y, zero), band * 0.7, (zero - y).abs()), fill: if dim { zlo.kit.mix(p.card, ink, 0.45) } else { ink } })
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// A coloured mark and its words.
+fn legend(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ink: ui.Color, words: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.rect("mark", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: 2.0 }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        zlo.kit.line(mut v, s.l, "t", words, tick(s).tint(s.l.p.text))
+    }
+}
+
+fn lines(s: zlo.State, mut v: ui.View<zlo.Msg>, id: ui.Id, names: [str], series: [zlo.client.visual.Series], unit: Option<str>, room: f32) {
+    let p = s.l.p
+    let all: Vec<f64> = []
+    for x in series { for y in x.values { all.push(y) } }
+    let scale = zlo.rich.scale.Scale.of(all)
+    let n = names.len()
+    let here = over(s, id)
+    v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        // What stands at the pointer takes the legend's place, so the plot does not move.
+        v.row("readout", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: s.l.line_h(tick(s)) }, gap: 12.0, align: .Center }) { mut v =>
+            if here is .Some(i) && i < n { zlo.kit.line(mut v, s.l, "name", names[i], tick(s)) }
+            for k in 0..series.len() {
+                if here is .Some(i) && i < n { legend(s, mut v, "s$k", colour(p, k), "${series[k].name} ${zlo.client.visual.compact(series[k].values[i], unit)}") }
+                else if series.len() > 1 { legend(s, mut v, "s$k", colour(p, k), series[k].name) }
+            }
+        }
+        plot(s, mut v, id, scale, spelled(scale, unit, false), names, true, room) { mut v, w, h =>
+            let out: Vec<zlo.rich.strokes.Line> = []
+            let band = w / n.to_f32()
+            if here is .Some(i) { let x = (i.to_f32() + 0.5) * band; out.push(zlo.rich.strokes.Line { a: zlo.rich.strokes.Pt { x, y: 0.0 }, b: zlo.rich.strokes.Pt { x, y: h }, ink: p.border_strong.on(p.card) }) }
+            for k in 0..series.len() {
+                let ink = colour(p, k)
+                for (a, b) in zlo.rich.scale.runs(series[k].values) {
+                    let prev: Option<zlo.rich.strokes.Pt> = .None
+                    for i in a..b {
+                        let at = zlo.rich.strokes.Pt { x: (i.to_f32() + 0.5) * band, y: (1.0 - scale.at(series[k].values[i])) * h }
+                        if prev is .Some(q) { out.push(zlo.rich.strokes.Line { a: q, b: at, width: 2.0, ink, round: true }) }
+                        else if b == a + 1 { out.push(dot(at, 4.0, ink)) }
+                        prev = .Some(at)
+                    }
+                }
+                if here is .Some(i) && i < n && std.f64.is_finite(series[k].values[i]) { out.push(dot(zlo.rich.strokes.Pt { x: (i.to_f32() + 0.5) * band, y: (1.0 - scale.at(series[k].values[i])) * h }, 7.0, ink)) }
+            }
+            zlo.rich.strokes.draw(mut v, "marks", w, h, [], out)
+        }
+    }
+}
+
+/// A dot `d` across.
+fn dot(at: zlo.rich.strokes.Pt, d: f32, ink: ui.Color) -> zlo.rich.strokes.Line { zlo.rich.strokes.Line { a: zlo.rich.strokes.Pt { x: at.x - 0.01, y: at.y }, b: zlo.rich.strokes.Pt { x: at.x + 0.01, y: at.y }, width: d, ink, round: true } }
+
+/// A name beside its colour, with what it comes to.
+fn swatch(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, ink: ui.Color, words: str, note: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.rect("mark", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        zlo.kit.line(mut v, s.l, "t", words, small(s).tint(s.l.p.text))
+        if !note.is_empty() { zlo.kit.line(mut v, s.l, "note", note, small(s)) }
+    }
+}
+
+fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, names: [str], series: [zlo.client.visual.Series], unit: Option<str>, room: f32) {
+    let p = s.l.p
+    let (lo, hi): (f64, f64) = (0.0, 0.0)
+    for x in series { for y in x.values { if std.f64.is_finite(y) { lo = std.num.min<f64>(lo, y); hi = std.num.max<f64>(hi, y) } } }
+    if hi - lo < 0.000000000001 { hi = lo + 1.0 }
+    let h = CHART_H - 20.0
+    let w = std.num.max<f32>(room - AXIS_W, 40.0)
+    let n = std.num.max<u64>(names.len(), 1)
+    let t = zlo.kit.Type { pt: 10.0, ink: p.faint, line: 12.0 }
+    let f = s.l.font(t)
+    v.stack("area", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: CHART_H } }) { mut v =>
+        v.col("plot", ui.Box { w: .Fill, h: .Fixed { pt: h }, pad: ui.Insets { left: AXIS_W } }) { mut v =>
+            v.stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+                let tris: Vec<zlo.rich.strokes.Tri> = []
+                let out: Vec<zlo.rich.strokes.Line> = []
+                for k in 0..series.len() {
+                    let ink = colour(p, k)
+                    let prev: Option<zlo.rich.strokes.Pt> = .None
+                    for i in 0..series[k].values.len() {
+                        let at = zlo.rich.strokes.Pt { x: if n == 1 { w * 0.5 } else { i.to_f32() / (n - 1).to_f32() * w }, y: h - ((series[k].values[i] - lo) / (hi - lo)).to_f32() * h }
+                        if prev is .Some(q) {
+                            zlo.rich.strokes.quad(mut tris, q, at, zlo.rich.strokes.Pt { x: at.x, y: h }, zlo.rich.strokes.Pt { x: q.x, y: h }, ink.with_alpha(0.18), true)
+                            out.push(zlo.rich.strokes.Line { a: q, b: at, width: 2.0, ink, round: true })
+                        }
+                        prev = .Some(at)
+                    }
+                }
+                zlo.rich.strokes.draw(mut v, "marks", w, h, tris, out)
+            }
+        }
+        v.col("figures", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for (y, value) in [(0.0f32, hi), (h * 0.5 - 6.0, (lo + hi) * 0.5), (h - 12.0, lo)] {
+                let words = zlo.client.visual.compact(value, unit)
+                let ww = std.f32.ceil(v.measure_text(words, f))
+                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(AXIS_W - 6.0 - ww, y, ww + 4.0, 12.0), color: t.ink, font: f })
+            }
+            // The first, the middle and the last name.
+            let pick: Vec<u64> = if names.len() <= 2 { [i for i in 0..names.len()] } else { [0, names.len() / 2, names.len() - 1] }
+            for j in 0..pick.len() {
+                let words = names[pick[j]]
+                let ww = std.num.min<f32>(std.f32.ceil(v.measure_text(words, f)), 140.0)
+                let x = if pick.len() == 1 || j == 0 { AXIS_W } else if j + 1 == pick.len() { room - ww } else { AXIS_W + (w - ww) * 0.5 }
+                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, h, ww + 4.0, 12.0), color: t.ink, font: f })
+            }
+        }
+        v.decorative()
+    }
+    let last: Vec<str> = [if x.values.is_empty() { x.name.clone() } else { "${x.name}: ${zlo.client.visual.exact(x.values[x.values.len() - 1], unit)}" } for x in series]
+    zlo.kit.tip(mut v, std.text.join(last, " · "))
+    if series.len() > 1 { v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for k in 0..series.len() { swatch(s, mut v, "s$k", colour(p, k), series[k].name, "") } } }
+}
+
+fn pie(s: zlo.State, mut v: ui.View<zlo.Msg>, names: [str], series: zlo.client.visual.Series, unit: Option<str>, room: f32) {
+    let p = s.l.p
+    let total: f64 = 0.0
+    for x in series.values { if x > 0.0 { total += x } }
+    v.row("pie", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.canvas_static("ring", ui.Size { w: PIE_H, h: PIE_H }) { mut c =>
+            let mid = ui.canvas.Pt { x: PIE_H * 0.5, y: PIE_H * 0.5 }
+            // The ring from a quarter of its size out, as one broad arc a part, with a small gap between two.
+            let (inner, outer) = (PIE_H * 0.25, PIE_H * 0.5)
+            let start: f32 = -1.5707964
+            for i in 0..series.values.len() {
+                let share = if total > 0.0 { std.num.max<f64>(series.values[i], 0.0) / total } else { 0.0 }
+                let sweep = share.to_f32() * 6.2831855
+                let gap: f32 = if sweep > 0.04 { 0.01 } else { 0.0 }
+                if sweep - 2.0 * gap > 0.0 { c.arc(mid, (inner + outer) * 0.5, start + gap, start + sweep - gap, ui.canvas.StrokeStyle { width: outer - inner, ink: colour(p, i) }) }
+                start += sweep
+            }
+        }
+        v.decorative()
+        v.col("parts", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..names.len() {
+                let note = if total > 0.0 { "${zlo.client.visual.exact(std.num.max<f64>(series.values[i], 0.0) / total * 100.0, .None)}%" } else { "" }
+                v.row("part$i", ui.Box { style: v.style(ui.Style { hover_bg: .Some(p.hover.on(p.card)), radius: 4.0 }), w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => swatch(s, mut v, "s", colour(p, i), names[i], note) }
+                zlo.kit.tip(mut v, "${names[i]}: ${zlo.client.visual.exact(series.values[i], unit)}")
+            }
+        }
+    }
+}
+
+fn table(s: zlo.State, mut v: ui.View<zlo.Msg>, columns: [str], rows: [Vec<str>], room: f32) {
+    let p = s.l.p
+    let each = room / columns.len().to_f32()
+    v.col("table", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+        for r in 0..rows.len() + 1 {
+            v.row("r$r", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                for c in 0..columns.len() {
+                    let words = if r == 0 { columns[c].clone() } else { rows[r - 1][c].clone() }
+                    v.col("c$c", ui.Box { w: .Fixed { pt: each }, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", words, if r == 0 { small(s).medium() } else { small(s).tint(p.text) }) }
+                }
+            }
+            zlo.kit.hairline(mut v, "rule$r", p.border.on(p.card))
+        }
+    }
+}
+
+fn tiles(s: zlo.State, mut v: ui.View<zlo.Msg>, stats: [zlo.client.visual.Stat], room: f32) {
+    let p = s.l.p
+    let figure = zlo.kit.Type { pt: 20.0, face: zlo.kit.SANS_SEMIBOLD, ink: p.text, line: 28.0 }
+    let wants: Vec<f32> = []
+    for x in stats {
+        let w = std.num.max<f32>(v.measure_text(x.label, s.l.font(small(s))), v.measure_text(x.value, s.l.font(figure)))
+        if x.delta is .Some(d) { w = std.num.max<f32>(w, v.measure_text(d, s.l.font(small(s)))) }
+        wants.push(std.num.clamp<f32>(std.f32.ceil(w) + 25.0, 120.0, room))
+    }
+    v.col("tiles", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 8.0 }) { mut v =>
+        for (from, to) in zlo.kit.plain.wrap(wants, room, 8.0) {
+            // The tiles of a line share what it leaves.
+            let used: f32 = 8.0 * (to - from - 1).to_f32()
+            for i in from..to { used += wants[i] }
+            let more = std.num.max<f32>(room - used, 0.0) / (to - from).to_f32()
+            v.row("line$from", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for i in from..to {
+                    let x = stats[i]
+                    v.col("stat$i", ui.Box { style: v.style(ui.Style { bg: .Some(p.hover.on(p.card)), radius: 8.0 }), w: .Fixed { pt: wants[i] + more }, h: .Hug, gap: 2.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                        zlo.kit.line_fill(mut v, s.l, "label", x.label, small(s))
+                        zlo.kit.line_fill(mut v, s.l, "value", x.value, figure)
+                        if x.delta is .Some(d) { zlo.kit.line_fill(mut v, s.l, "delta", d, small(s).tint(if x.delta_good() is .Some(good) { if good { p.success } else { p.danger } } else { p.muted })) }
+                    }
+                }
+            }
+        }
+    }
+}

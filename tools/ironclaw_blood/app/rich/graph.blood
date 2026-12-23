@@ -1,0 +1,710 @@
+/// Diagrams of things joined by lines: flowcharts, states, classes and entities. Blood's `mermaid`
+/// package puts them in ranks; this file reads what the package does not, and draws all of them.
+namespace zlo.rich.graph
+
+/// The end of a line.
+@derive(Copy, Eq) enum End { None, Arrow, Triangle, Diamond, Hollow, Ring, Cross, One, NoneOrOne, Some, Any }
+
+/// A line between two things.
+struct Wire { from: u64, to: u64, label: str = "", start: End = .None, end: End = .None, dotted: bool = false, thick: bool = false, near: str = "", far: str = "", hidden: bool = false }
+
+/// A thing: how big it is, and the group it belongs to.
+struct Node { w: f32, h: f32, group: Option<u64> = .None }
+struct Group { title: str, parent: Option<u64> = .None }
+
+/// The type nodes are "measured" in: their size stands in their label (`Rule.measure_line`), and
+/// each line of it stands for this many points of height.
+const NODE_PT: f32 = 6.5
+const UNIT: f32 = 8.0
+const MARK: str = "\u{1}"
+
+/// Measures the interface's typeface for the package's layout.
+struct Rule {}
+
+impl mermaid.TextMeasure for Rule {
+    fn measure_line(m: Self, text: str, font: mermaid.FontSpec) -> mermaid.TextBox {
+        let _ = m
+        if text.starts_with(MARK) { return mermaid.TextBox { w: (std.num.parse_i64(text[MARK.len()..]) ?? 0).to_f32(), h: UNIT } }
+        if font.size_pt < 8.0 { return mermaid.TextBox { w: 0.0, h: UNIT } }
+        mermaid.TextBox { w: zlo.rich.widths.of(text, font.size_pt, font.weight >= 600), h: std.f32.round(font.size_pt * 1.385) }
+    }
+    fn measure_wrap(m: Self, text: str, font: mermaid.FontSpec, max_w: f32) -> mermaid.TextBox {
+        let _ = m
+        let (lines, w) = zlo.rich.mermaid.wrapped(text, font.size_pt, max_w, font.weight >= 600)
+        mermaid.TextBox { w, h: lines.len().to_f32() * std.f32.round(font.size_pt * 1.385), wrapped: lines.len() > 1 }
+    }
+}
+
+// --- laid out ---
+
+/// The colours the package paints with name what they are for (`ink`), so that a figure can change
+/// its theme: only a colour the diagram itself asks for is one.
+const TEXT: color.Rgba = color.Rgba { r: 0.001, g: 0.0, b: 0.0, a: 1.0 }
+const MUTED: color.Rgba = color.Rgba { r: 0.002, g: 0.0, b: 0.0, a: 1.0 }
+const FILL: color.Rgba = color.Rgba { r: 0.003, g: 0.0, b: 0.0, a: 1.0 }
+const EDGE: color.Rgba = color.Rgba { r: 0.004, g: 0.0, b: 0.0, a: 1.0 }
+const LINE: color.Rgba = color.Rgba { r: 0.005, g: 0.0, b: 0.0, a: 1.0 }
+const WASH: color.Rgba = color.Rgba { r: 0.006, g: 0.0, b: 0.0, a: 1.0 }
+const RIM: color.Rgba = color.Rgba { r: 0.007, g: 0.0, b: 0.0, a: 1.0 }
+const CHIP: color.Rgba = color.Rgba { r: 0.008, g: 0.0, b: 0.0, a: 1.0 }
+
+fn ink(c: color.Rgba) -> zlo.rich.figure.Ink {
+    if c.g == 0.0 && c.b == 0.0 && c.a == 1.0 && c.r > 0.0 && c.r < 0.009 {
+        return match std.f32.round(c.r * 1000.0).to_u64() { 1 => .Text, 2 => .Muted, 3 => .Node, 4 => .NodeEdge, 5 => .Line, 6 => .Cluster, 7 => .ClusterEdge, _ => .Chip }
+    }
+    .Own { ink: ui.Color { r: c.r, g: c.g, b: c.b, a: c.a } }
+}
+
+fn style(room: f32) -> mermaid.Style {
+    mermaid.Style {
+        text: TEXT, muted: MUTED, surface: CHIP, surface_border: RIM, node_fill: FILL, node_border: EDGE, line: LINE, cluster_fill: WASH, cluster_border: RIM, label_bg: CHIP
+        font_pt: 13.0, edge_font_pt: 12.0, title_font_pt: 14.0, max_width: room, padding: 1.0, node_pad_x: 14.0, node_pad_y: 9.0, min_node_w: 60.0, min_node_h: 36.0, stroke_width: 1.0
+        limits: mermaid.Limits { max_nodes: 400, max_edges: 1500 }
+    }
+}
+
+fn point(p: mermaid.Pt) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x: p.x, y: p.y } }
+fn rect(r: mermaid.Rect) -> ui.Rect { ui.Rect.new(r.x, r.y, r.w, r.h) }
+
+/// A flowchart, read and laid out by the package; its shapes are the package's, its lines ours.
+pub fn flowchart(source: str, room: f32) -> Option<zlo.rich.figure.Figure> {
+    let chart = mermaid.parse_flowchart(source, mermaid.Limits { max_nodes: 400, max_edges: 1500 }) catch { _ => return .None }
+    if chart.nodes.is_empty() { return .None }
+    let scene = mermaid.layout_flowchart(chart, style(room), Rule {}) catch { _ => return .None }
+    let f = zlo.rich.figure.Figure {}
+    for x in scene.fills {
+        match x {
+            .Rect { x: left, y, w, h, radius, corners, color: c, layer } => {
+                if layer == 1 || layer == 3 { continue }
+                let r = if corners is .Capsule || corners is .Circle { std.num.min<f32>(w, h) * 0.5 } else if layer == 0 { 6.0 } else if corners is .Sharp || radius < 4.5 { 3.0 } else { radius }
+                f.plates.push(zlo.rich.figure.Plate { x: left, y, w, h, radius: r, fill: ink(c) })
+            }
+            .Tris { from, len, color: c, layer } => {
+                if layer == 1 { continue }
+                for i in from.to_u64()..(from + len).to_u64() { let t = scene.tris[i]; f.tris.push(zlo.rich.figure.Tri { a: point(t.a), b: point(t.b), c: point(t.c), ink: ink(c), inner: t.sharp_bits }) }
+            }
+        }
+    }
+    for l in scene.strokes {
+        if l.layer == 1 { continue }
+        let shape: zlo.rich.figure.Shape = match l.kind {
+            .Line => .Line { a: point(l.p0), b: point(l.p1) }
+            .QuadBezier => .Bend { a: point(l.p0), c: point(l.ctrl), b: point(l.p1) }
+            .Arc => .Arc { mid: point(l.p0), r: l.p1.x, from: l.ctrl.x, to: l.ctrl.y }
+        }
+        f.strokes.push(zlo.rich.figure.Stroke { shape, width: l.width, ink: ink(l.color), dash: l.dash_period })
+    }
+    for i in 0..scene.labels.len() {
+        let t = scene.labels[i]
+        if t.is_edge_label { continue }
+        // Words on a colour of the diagram's own are dark or light, whichever reads on it.
+        let own = ink(t.color)
+        for n in scene.nodes { if own is .Text && n.style.fill is .Some(c) && t.x >= n.rect.x - 0.5 && t.y >= n.rect.y - 0.5 && t.y <= n.rect.bottom() && t.x <= n.rect.right() { own = .Own { ink: zlo.kit.on_fill(ui.Color { r: c.r, g: c.g, b: c.b, a: 1.0 }) } } }
+        f.words.push(zlo.rich.figure.Word { text: t.text.clone(), x: t.x, y: t.y, w: t.w, h: t.h, pt: t.font.size_pt, ink: own, side: match t.align { .Left => .Left, .Center => .Center, .Right => .Right }, bold: t.font.weight >= 600 })
+    }
+    let wires: Vec<Wire> = [Wire { from: 0, to: 0, start: head_of(e.head_from), end: head_of(e.head_to), dotted: e.line is .Dotted, thick: e.line is .Thick, hidden: e.line is .Invisible } for e in scene.edges]
+    draw_wires(mut f, scene, wires)
+    f.fit()
+    .Some(move f)
+}
+
+fn head_of(h: mermaid.ArrowHead) -> End { match h { .None => .None, .Normal => .Arrow, .Circle => .Ring, .Cross => .Cross } }
+
+/// The way a line takes: level or upright where it leaves, bent through the points between.
+fn way(e: mermaid.LayoutEdge, down: bool) -> Vec<zlo.rich.figure.Pt> {
+    let out: Vec<zlo.rich.figure.Pt> = []
+    let at = e.waypoints
+    if at.is_empty() { return out }
+    if e.self_loop { for p in at { out.push(point(p)) } return out }
+    for i in 1..at.len() {
+        let part = zlo.rich.figure.curve(point(at[i - 1]), point(at[i]), down)
+        for k in (if out.is_empty() { 0u64 } else { 1u64 })..part.len() { out.push(part[k]) }
+    }
+    out
+}
+
+/// How much of a line its head covers.
+fn covered(h: End) -> f32 { match h { .None => 0.0, .Arrow => 7.0, .Triangle => 10.0, .Diamond | .Hollow => 12.0, .Ring | .Cross => 8.0, _ => 0.0 } }
+
+/// `pts` without the last `by` of its length.
+fn shorter(pts: [zlo.rich.figure.Pt], by: f32) -> Vec<zlo.rich.figure.Pt> {
+    let out: Vec<zlo.rich.figure.Pt> = [p for p in pts]
+    let left = by
+    while out.len() >= 2 && left > 0.0 {
+        let (a, b) = (out[out.len() - 2], out[out.len() - 1])
+        let len = std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
+        let n = out.len() - 1
+        if len > left { out[n] = zlo.rich.figure.between(b, a, left / len); return out }
+        left -= len
+        let _ = out.pop()
+    }
+    out
+}
+
+fn reversed(pts: [zlo.rich.figure.Pt]) -> Vec<zlo.rich.figure.Pt> { [pts[pts.len() - 1 - i] for i in 0..pts.len()] }
+
+fn draw_wires(mut f: zlo.rich.figure.Figure, scene: mermaid.Scene, wires: [Wire]) {
+    let holes: Vec<ui.Rect> = []
+    for e in scene.edges { if e.label_rect is .Some(r) { holes.push(rect(r)) } }
+    let down = scene.dir is .Down || scene.dir is .Up
+    for i in 0..scene.edges.len() {
+        let e = scene.edges[i]
+        let k = if wires.len() == scene.edges.len() { i } else { e.id.index() }
+        if k >= wires.len() || wires[k].hidden { continue }
+        let w = wires[k]
+        let all = way(e, down)
+        if all.len() < 2 { continue }
+        let width: f32 = if w.thick { 2.5 } else { 1.25 }
+        // The heads point the way the line arrives.
+        let n = all.len()
+        let cut = shorter(all, covered(w.end))
+        let back = shorter(reversed(cut), covered(w.start))
+        f.path(back, width, .Line, holes, if w.dotted { 3.0 } else { 0.0 }, 3.0)
+        head(mut f, w.end, all[n - 1], cut, width)
+        head(mut f, w.start, all[0], back, width)
+        if e.label_rect is .Some(r) {
+            f.plates.push(zlo.rich.figure.Plate { x: r.x, y: r.y, w: r.w, h: r.h, radius: 3.0, fill: .Chip })
+            zlo.rich.mermaid.set(mut f, e.label_lines, r.x, r.y + (r.h - e.label_lines.len().to_f32() * 17.0) * 0.5, r.w, 12.0, 17.0)
+        }
+        // What stands beside the ends (`"1" --> "*"`).
+        beside(mut f, w.near, all)
+        beside(mut f, w.far, reversed(all))
+    }
+}
+
+fn beside(mut f: zlo.rich.figure.Figure, text: str, pts: [zlo.rich.figure.Pt]) {
+    if text.is_empty() || pts.len() < 2 { return }
+    let at = pts[0]
+    let to = pts[std.num.min<u64>(3, pts.len() - 1)]
+    let upright = (to.y - at.y).abs() >= (to.x - at.x).abs()
+    let w = zlo.rich.widths.of(text, 11.0) + 2.0
+    let (x, y) = if upright { (at.x + 7.0, if to.y > at.y { at.y + 5.0 } else { at.y - 19.0 }) } else { (if to.x > at.x { at.x + 7.0 } else { at.x - 7.0 - w }, at.y - 17.0) }
+    f.word(text, x, y, w, 11.0, .Muted, .Left, false, 14.0)
+}
+
+/// The head of a line at `tip`; `line` ends where the head begins, or runs into it.
+fn head(mut f: zlo.rich.figure.Figure, h: End, tip: zlo.rich.figure.Pt, line: [zlo.rich.figure.Pt], width: f32) {
+    if h is .None || line.is_empty() { return }
+    let from = line[line.len() - 1]
+    if (from.x - tip.x).abs() + (from.y - tip.y).abs() < 0.1 && line.len() > 1 { from = line[line.len() - 2] }
+    let len = std.num.max<f32>(std.f32.sqrt((tip.x - from.x) * (tip.x - from.x) + (tip.y - from.y) * (tip.y - from.y)), 0.001)
+    let (dx, dy) = ((tip.x - from.x) / len, (tip.y - from.y) / len)
+    let at = [aside(tip, dx, dy, 0.0, 0.0)]
+    let _ = at
+    match h {
+        .None => {}
+        .Arrow => f.shape([tip, aside(tip, dx, dy, 8.0, 3.6), aside(tip, dx, dy, 8.0, -3.6)], .Line, .Clear)
+        .Triangle => f.shape([tip, aside(tip, dx, dy, 10.0, 5.0), aside(tip, dx, dy, 10.0, -5.0)], .Node, .Line, width)
+        .Diamond => f.shape([tip, aside(tip, dx, dy, 6.0, 4.0), aside(tip, dx, dy, 12.0, 0.0), aside(tip, dx, dy, 6.0, -4.0)], .Line, .Clear)
+        .Hollow => f.shape([tip, aside(tip, dx, dy, 6.0, 4.0), aside(tip, dx, dy, 12.0, 0.0), aside(tip, dx, dy, 6.0, -4.0)], .Node, .Line, width)
+        .Ring => f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid: aside(tip, dx, dy, 4.0, 0.0), r: 4.0, from: 0.0, to: 6.2831855 }, width, ink: .Line })
+        .Cross => { f.line(aside(tip, dx, dy, 7.0, 3.5), aside(tip, dx, dy, 0.5, -3.5), .Line, width); f.line(aside(tip, dx, dy, 7.0, -3.5), aside(tip, dx, dy, 0.5, 3.5), .Line, width) }
+        .One | .NoneOrOne | .Some | .Any => {
+            let many = h is .Some || h is .Any
+            if many { for side in [6.5f32, -6.5f32] { f.line(aside(tip, dx, dy, 12.0, 0.0), aside(tip, dx, dy, 0.0, side), .Line, width) } }
+            else { f.line(aside(tip, dx, dy, 5.0, 6.0), aside(tip, dx, dy, 5.0, -6.0), .Line, width) }
+            let inner: f32 = if many { 16.0 } else { 10.0 }
+            if h is .One || h is .Some { f.line(aside(tip, dx, dy, inner, 6.0), aside(tip, dx, dy, inner, -6.0), .Line, width) }
+            else { f.strokes.push(zlo.rich.figure.Stroke { shape: .Arc { mid: aside(tip, dx, dy, inner + 4.0, 0.0), r: 4.0, from: 0.0, to: 6.2831855 }, width, ink: .Line }) }
+        }
+    }
+}
+
+/// `by` back from `tip` along the way it was reached, and `side` beside it.
+fn aside(tip: zlo.rich.figure.Pt, dx: f32, dy: f32, by: f32, side: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x: tip.x - dx * by - dy * side, y: tip.y - dy * by + dx * side } }
+
+/// Puts `nodes` in ranks. The package only learns how big each is; it answers where they go.
+fn ranked(nodes: [Node], wires: [Wire], groups: [Group], dir: mermaid.Dir, room: f32, apart: f32, ranks: f32) -> Option<mermaid.Scene> {
+    let all: Vec<mermaid.FlowNode> = []
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let lines: Vec<str> = ["$MARK${std.f32.ceil(n.w).to_u64()}"]
+        for _ in 1u64..std.num.clamp<u64>(std.f32.ceil(n.h / UNIT).to_u64(), 1, 60) { lines.push("") }
+        all.push(mermaid.FlowNode { id: mermaid.NodeId.of(i), key: "n$i", label: std.text.join(lines, "\n"), declared: true, subgraph: if n.group is .Some(g) { .Some(mermaid.SubgraphId.of(g)) } else { .None } })
+    }
+    let edges: Vec<mermaid.FlowEdge> = []
+    for i in 0..wires.len() {
+        let w = wires[i]
+        edges.push(mermaid.FlowEdge { id: mermaid.EdgeId.of(i), from: mermaid.NodeId.of(w.from), to: mermaid.NodeId.of(w.to), line: if w.hidden { .Invisible } else { .Solid }, head_to: .None, label: if w.label.is_empty() { .None } else { .Some(w.label.clone()) } })
+    }
+    let subs: Vec<mermaid.Subgraph> = []
+    for i in 0..groups.len() { subs.push(mermaid.Subgraph { id: mermaid.SubgraphId.of(i), key: "g$i", title: groups[i].title.clone(), parent: if groups[i].parent is .Some(p) { .Some(mermaid.SubgraphId.of(p)) } else { .None } }) }
+    let classes: Vec<mermaid.ClassDef> = []
+    let chart = mermaid.Flowchart { dir, nodes: std.arena.Arena.from_vec(move all), edges: std.arena.Arena.from_vec(move edges), subgraphs: std.arena.Arena.from_vec(move subs), classes: std.arena.Arena.from_vec(move classes) }
+    let look = mermaid.Style { font_pt: NODE_PT, node_pad_x: 0.0, node_pad_y: 0.0, min_node_w: 8.0, min_node_h: 8.0, wrap_width: 4000.0, node_spacing: apart, rank_spacing: ranks, ..style(room) }
+    .Some(mermaid.layout_flowchart(chart, look, Rule {}) catch { _ => return .None })
+}
+
+/// The frames behind groups, with their titles.
+fn frames(mut f: zlo.rich.figure.Figure, scene: mermaid.Scene) {
+    for g in scene.subgraphs {
+        f.plates.push(zlo.rich.figure.Plate { x: g.rect.x, y: g.rect.y, w: g.rect.w, h: g.rect.h, radius: 6.0, fill: .Cluster, edge: .ClusterEdge })
+        zlo.rich.mermaid.set(mut f, g.title_lines, g.title_rect.x, g.title_rect.y, g.title_rect.w, 12.0, 17.0, .Muted, .Left, true)
+    }
+}
+
+fn direction(word: str) -> mermaid.Dir { match word.trim() { "LR" => .Right, "RL" => .Left, "BT" => .Up, _ => .Down } }
+
+/// A name a thing may have.
+fn named(id: str) -> bool {
+    if id.is_empty() { return false }
+    for b in std.bytes.of_str(id) { if !(b.is_ascii_alphanumeric() || b == '_' || b == '-' || b == '.' || b >= 128) { return false } }
+    true
+}
+
+/// A name without its `:::class`.
+fn plain(id: str) -> str { let t = id.trim(); let at = t.find(":::") ?? t.len(); t[..at].trim().clone() }
+
+// --- states ---
+
+enum Look { State, Start, Done, Choice, Bar, Note }
+struct Place { id: str, label: str, more: Vec<str> = [], look: Look = .State, group: Option<u64> = .None }
+
+struct States { places: Vec<Place> = [], wires: Vec<Wire> = [], groups: Vec<Group> = [], names: Map<str, u64> = Map.new(), stack: Vec<u64> = [], regions: Vec<bool> = [], dir: mermaid.Dir = .Down }
+
+fn States.here(d: States) -> Option<u64> { if d.stack.is_empty() { .None } else { .Some(d.stack[d.stack.len() - 1]) } }
+
+fn States.at(mut d: States, id: str) -> u64 {
+    let here = d.here()
+    if d.names.get_view(id) is .Some(i) { let k = i; if d.places[k].group is .None { d.places[k].group = here } return k }
+    d.places.push(Place { id: id.clone(), label: id.clone(), group: here })
+    d.names.insert(id.clone(), d.places.len() - 1)
+    d.places.len() - 1
+}
+
+fn States.end(mut d: States, raw: str, start: bool, groups: Map<str, u64>) -> Option<u64> {
+    let id = plain(raw)
+    if id == "[*]" { let here = d.here(); d.places.push(Place { id: "", label: "", look: if start { .Start } else { .Done }, group: here }); return .Some(d.places.len() - 1) }
+    if !named(id) { return .None }
+    // A line to a group goes to its first state, one from it leaves its last.
+    if groups.get_view(id) is .Some(g) {
+        let k = g
+        let hit: Option<u64> = .None
+        for i in 0..d.places.len() { if d.places[i].group == .Some(k) && !(d.places[i].look is .Note) { if start || hit is .None { hit = .Some(i) } } }
+        if hit is .Some(_) { return hit }
+    }
+    .Some(d.at(id))
+}
+
+pub fn states(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let d = States {}
+    let groups: Map<str, u64> = Map.new()
+    let title: Option<str> = .None
+    // The note being written: whose it is, which side, and its lines.
+    let note: Option<(str, bool)> = .None
+    let written: Vec<str> = []
+    for s in lines {
+        if note is .Some((who, left)) {
+            if std.text.eq_ignore_ascii_case(s, "end note") { jot(mut d, who, left, std.text.join(written, "\n")); written.clear(); note = .None } else { written.push(s.clone()) }
+            continue
+        }
+        if s == "}" { if !d.stack.is_empty() { let was = d.regions.pop() ?? false; let _ = d.stack.pop(); if was { let _ = d.stack.pop(); let _ = d.regions.pop() } } continue }
+        if s == "--" { divide(mut d); continue }
+        if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(s, "direction") is .Some(t) { if d.stack.is_empty() { d.dir = direction(t) } continue }
+        if zlo.rich.mermaid.after(s, "hide") is .Some(_) || s.starts_with("acc") || s.starts_with("classDef ") || s.starts_with("class ") || s.starts_with("style ") { continue }
+        let said = zlo.rich.mermaid.after(s, "note") ?? (zlo.rich.mermaid.after(s, "Note") ?? "")
+        if !said.is_empty() {
+            let left = said.starts_with("left of ")
+            if !left && !said.starts_with("right of ") { continue }
+            let rest = said[if left { 8 } else { 9 }..].clone()
+            if rest.find(":") is .Some(at) { jot(mut d, rest[..at].trim().clone(), left, zlo.rich.mermaid.clean(rest[at + 1..])) } else { note = .Some((rest.trim().clone(), left)) }
+            continue
+        }
+        if zlo.rich.mermaid.after(s, "state") is .Some(rest) { declare(mut d, mut groups, rest); continue }
+        if s.find("-->") is .Some(at) {
+            let right = s[at + 3..].trim().clone()
+            let colon = right.find(":")
+            let label = if colon is .Some(c) { zlo.rich.mermaid.clean(right[c + 1..]) } else { "" }
+            if colon is .Some(c) && !right[c..].starts_with(":::") { right = right[..c].trim().clone() }
+            let .Some(a) = d.end(s[..at], true, groups) else { continue }
+            let .Some(b) = d.end(right, false, groups) else { continue }
+            d.wires.push(Wire { from: a, to: b, label, end: .Arrow })
+            continue
+        }
+        if s.find(":") is .Some(at) { let id = plain(s[..at]); if named(id) { let k = d.at(id); let t = zlo.rich.mermaid.clean(s[at + 1..]); if !t.is_empty() { d.places[k].more.push(t) } } continue }
+        if named(plain(s)) { let _ = d.at(plain(s)) }
+    }
+    if note is .Some((who, left)) { jot(mut d, who, left, std.text.join(written, "\n")) }
+    if d.places.is_empty() || d.places.len() + d.wires.len() > zlo.rich.mermaid.MOST { return .None }
+    let texts: Vec<Vec<str>> = []
+    let nodes: Vec<Node> = []
+    for p in d.places {
+        let all: Vec<str> = if p.label.is_empty() { [] } else { [p.label.clone()] }
+        for m in p.more { all.push(m.clone()) }
+        let (set, w) = zlo.rich.mermaid.wrapped(std.text.join(all, "\n"), 13.0, 200.0)
+        let h = set.len().to_f32() * 18.0
+        nodes.push(match p.look {
+            .Start => Node { w: 16.0, h: 16.0, group: p.group }
+            .Done => Node { w: 18.0, h: 16.0, group: p.group }
+            .Choice => Node { w: 28.0, h: 24.0, group: p.group }
+            .Bar => Node { w: 64.0, h: 8.0, group: p.group }
+            _ => Node { w: std.num.max<f32>(w + 28.0, 60.0), h: std.num.max<f32>(h + 16.0, 36.0), group: p.group }
+        })
+        texts.push(set)
+    }
+    let .Some(scene) = ranked(nodes, d.wires, d.groups, d.dir, room, 34.0, 42.0) else { return .None }
+    let f = zlo.rich.figure.Figure {}
+    frames(mut f, scene)
+    for i in 0..scene.nodes.len() {
+        let r = scene.nodes[i].rect
+        let mid = zlo.rich.figure.Pt { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }
+        match d.places[i].look {
+            .Start => f.disc(mid, 7.0, .Line)
+            .Done => { f.disc(mid, 8.5, .Ground, .Line, 1.5); f.disc(mid, 5.0, .Line) }
+            .Choice => f.shape([zlo.rich.figure.Pt { x: mid.x, y: mid.y - 14.0 }, zlo.rich.figure.Pt { x: mid.x + 14.0, y: mid.y }, zlo.rich.figure.Pt { x: mid.x, y: mid.y + 14.0 }, zlo.rich.figure.Pt { x: mid.x - 14.0, y: mid.y }], .Node, .NodeEdge)
+            .Bar => f.plates.push(zlo.rich.figure.Plate { x: mid.x - 32.0, y: mid.y - 3.0, w: 64.0, h: 6.0, radius: 3.0, fill: .Line })
+            .Note => { f.plates.push(zlo.rich.figure.Plate { x: r.x, y: r.y, w: r.w, h: r.h, radius: 2.0, fill: .Note, edge: .NoteEdge }); zlo.rich.mermaid.set(mut f, texts[i], r.x, mid.y - texts[i].len().to_f32() * 9.0, r.w) }
+            .State => { f.plates.push(zlo.rich.figure.Plate { x: r.x, y: r.y, w: r.w, h: r.h, radius: 8.0, fill: .Node, edge: .NodeEdge }); zlo.rich.mermaid.set(mut f, texts[i], r.x, mid.y - texts[i].len().to_f32() * 9.0, r.w) }
+        }
+    }
+    draw_wires(mut f, scene, d.wires)
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+fn jot(mut d: States, who: str, left: bool, text: str) {
+    if !named(who) { return }
+    let k = d.at(who)
+    let group = d.places[k].group
+    d.places.push(Place { id: "", label: text.clone(), look: .Note, group })
+    let n = d.places.len() - 1
+    d.wires.push(if left { Wire { from: n, to: k, dotted: true } } else { Wire { from: k, to: n, dotted: true } })
+}
+
+/// `--` splits a group into regions side by side.
+fn divide(mut d: States) {
+    if d.stack.is_empty() { return }
+    let top = d.stack.len() - 1
+    let owner = d.stack[top]
+    if d.regions[top] { let _ = d.stack.pop(); let _ = d.regions.pop(); owner = d.stack[top - 1] }
+    else {
+        // What stood in the group so far becomes its first region.
+        d.groups.push(Group { title: "", parent: .Some(owner) })
+        let first = d.groups.len() - 1
+        for i in 0..d.places.len() { if d.places[i].group == .Some(owner) { d.places[i].group = .Some(first) } }
+    }
+    d.groups.push(Group { title: "", parent: .Some(owner) })
+    d.stack.push(d.groups.len() - 1)
+    d.regions.push(true)
+}
+
+fn declare(mut d: States, mut groups: Map<str, u64>, rest: str) {
+    let opens = rest.ends_with("{")
+    let core = if opens { rest[..rest.len() - 1].trim().clone() } else { rest.clone() }
+    if core.find("<<") is .Some(at) {
+        let id = core[..at].trim().clone()
+        if !named(id) { return }
+        let k = d.at(id)
+        let what = core[at + 2..].replace(">>", "").trim().clone()
+        if what == "choice" { d.places[k].look = .Choice } else if what == "fork" || what == "join" { d.places[k].look = .Bar }
+        return
+    }
+    let (id, label) = if core.find(" as ") is .Some(at) { (plain(core[at + 4..]), zlo.rich.mermaid.clean(core[..at])) } else { (plain(core), zlo.rich.mermaid.clean(core)) }
+    if opens {
+        let here = d.here()
+        d.groups.push(Group { title: label, parent: here })
+        groups.insert(id, d.groups.len() - 1)
+        d.stack.push(d.groups.len() - 1)
+        d.regions.push(false)
+    } else if named(id) { let k = d.at(id); d.places[k].label = label }
+}
+
+// --- classes ---
+
+struct Class { label: str, stereo: str = "", fields: Vec<str> = [], methods: Vec<str> = [], group: Option<u64> = .None }
+
+/// How two classes are joined, longest marks first.
+const RELATIONS: [(str, End, End, bool); 16] = [
+    ("<|..", .Triangle, .None, true), ("..|>", .None, .Triangle, true), ("<|--", .Triangle, .None, false), ("--|>", .None, .Triangle, false),
+    ("*--", .Diamond, .None, false), ("--*", .None, .Diamond, false), ("o--", .Hollow, .None, false), ("--o", .None, .Hollow, false),
+    ("<-->", .Arrow, .Arrow, false), ("<..>", .Arrow, .Arrow, true), ("-->", .None, .Arrow, false), ("<--", .Arrow, .None, false),
+    ("..>", .None, .Arrow, true), ("<..", .Arrow, .None, true), ("--", .None, .None, false), ("..", .None, .None, true),
+]
+
+struct Classes { all: Vec<Class> = [], names: Map<str, u64> = Map.new(), wires: Vec<Wire> = [], groups: Vec<Group> = [], open: Option<u64> = .None, space: Option<u64> = .None }
+
+fn generics(text: str) -> str {
+    let out = ""
+    let open = false
+    let from: u64 = 0
+    while text.find_from("~", from) is .Some(at) { out.push(text[from..at]); out.push(if open { ">" } else { "<" }); open = !open; from = at + 1 }
+    out.push(text[from..])
+    out
+}
+
+fn Classes.at(mut d: Classes, raw: str) -> Option<u64> {
+    let t = plain(raw).replace("`", "")
+    let id = if t.find("~") is .Some(at) { t[..at].clone() } else { t.clone() }
+    if !named(id) { return .None }
+    let space = d.space
+    if d.names.get_view(id) is .Some(i) { let k = i; if d.all[k].group is .None { d.all[k].group = space } if t.len() > id.len() { d.all[k].label = generics(t) } return .Some(k) }
+    d.all.push(Class { label: generics(t), group: space })
+    d.names.insert(id, d.all.len() - 1)
+    .Some(d.all.len() - 1)
+}
+
+fn Classes.member(mut d: Classes, k: u64, raw: str) {
+    let t = raw.trim()
+    if t.is_empty() { return }
+    if t.starts_with("<<") && t.ends_with(">>") { d.all[k].stereo = t[2..t.len() - 2].trim().clone(); return }
+    let words = zlo.rich.mermaid.clean(generics(t))
+    if words.contains("(") && words.contains(")") { d.all[k].methods.push(words) } else { d.all[k].fields.push(words) }
+}
+
+/// The place of `mark` outside quotes, not doubled.
+fn colon(s: str) -> Option<u64> {
+    let quoted = false
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        if bytes[i] == '"' { quoted = !quoted }
+        else if bytes[i] == ':' && !quoted && !(i + 1 < bytes.len() && bytes[i + 1] == ':') && !(i > 0 && bytes[i - 1] == ':') { return .Some(i) }
+    }
+    .None
+}
+
+fn relation(s: str) -> Option<(u64, u64)> {
+    let quoted = false
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        if bytes[i] == '"' { quoted = !quoted; continue }
+        if quoted || bytes[i] >= 128 { continue }
+        for k in 0..RELATIONS.len() {
+            let mark = RELATIONS[k].0
+            if i + mark.len() > bytes.len() || !s[i..].starts_with(mark) { continue }
+            let before = i > 0 && bytes[i - 1].is_ascii_alphanumeric()
+            let next = i + mark.len() < bytes.len() && bytes[i + mark.len()].is_ascii_alphanumeric()
+            if mark == "--" && before && next { continue }
+            if mark == "o--" && before { continue }
+            return .Some((i, k))
+        }
+    }
+    .None
+}
+
+/// A side of a relation: the class, and what stands in quotes beside it.
+fn side(text: str) -> (str, str) {
+    let t = text.trim()
+    let .Some(a) = t.find("\"") else { return (t.clone(), "") }
+    let b = t.find_from("\"", a + 1) ?? t.len()
+    let words = zlo.rich.mermaid.clean(t[a + 1..std.num.min<u64>(b, t.len())])
+    (if a == 0 { t[std.num.min<u64>(b + 1, t.len())..].trim().clone() } else { t[..a].trim().clone() }, words)
+}
+
+pub fn classes(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let d = Classes {}
+    let title: Option<str> = .None
+    let dir: mermaid.Dir = .Down
+    for s in lines {
+        if d.open is .Some(k) { if s == "}" { d.open = .None } else { d.member(k, if s.ends_with("}") { s[..s.len() - 1].clone() } else { s.clone() }); if s.ends_with("}") { d.open = .None } } continue }
+        if s == "}" { d.space = .None; continue }
+        if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(s, "direction") is .Some(t) { dir = direction(t); continue }
+        if zlo.rich.mermaid.after(s, "namespace") is .Some(t) { d.groups.push(Group { title: zlo.rich.mermaid.clean(t.replace("{", "")) }); d.space = .Some(d.groups.len() - 1); continue }
+        if s.starts_with("note ") || s.starts_with("link ") || s.starts_with("click ") || s.starts_with("callback ") || s.starts_with("acc") || s.starts_with("classDef ") || s.starts_with("cssClass ") || s.starts_with("style ") { continue }
+        if zlo.rich.mermaid.after(s, "class") is .Some(rest) {
+            let brace = rest.find("{")
+            let core = if brace is .Some(at) { rest[..at].trim().clone() } else { rest.clone() }
+            let stereo = ""
+            if core.find("<<") is .Some(at) { stereo = core[at + 2..].replace(">>", "").trim().clone(); core = core[..at].trim().clone() }
+            let label = ""
+            if core.find("[") is .Some(at) { label = zlo.rich.mermaid.clean(core[at + 1..].replace("]", "")); core = core[..at].trim().clone() }
+            for one in core.split(",") {
+                let .Some(k) = d.at(one) else { continue }
+                if !label.is_empty() { d.all[k].label = label.clone() }
+                if !stereo.is_empty() { d.all[k].stereo = stereo.clone() }
+                if brace is .Some(at) {
+                    let inner = rest[at + 1..].trim().clone()
+                    if inner.is_empty() { d.open = .Some(k) } else if inner.ends_with("}") { d.member(k, inner[..inner.len() - 1]) } else { d.member(k, inner); d.open = .Some(k) }
+                }
+            }
+            continue
+        }
+        if s.starts_with("<<") && s.find(">>") is .Some(at) { if d.at(s[at + 2..]) is .Some(k) { d.all[k].stereo = s[2..at].trim().clone() } continue }
+        let at = colon(s)
+        let left = if at is .Some(c) { s[..c].clone() } else { s.clone() }
+        if relation(left) is .Some((pos, k)) {
+            let (mark, start, end, dotted) = RELATIONS[k]
+            let (a, near) = side(left[..pos])
+            let (b, far) = side(left[pos + mark.len()..])
+            let .Some(from) = d.at(a) else { continue }
+            let .Some(to) = d.at(b) else { continue }
+            let label = if at is .Some(c) { zlo.rich.mermaid.clean(s[c + 1..]) } else { "" }
+            // The class others come from stands above them.
+            d.wires.push(if end is .Triangle && start is .None { Wire { from: to, to: from, label, start: .Triangle, dotted, near: far, far: near } } else { Wire { from, to, label, start, end, dotted, near, far } })
+            continue
+        }
+        if at is .Some(c) { if d.at(s[..c]) is .Some(k) { d.member(k, s[c + 1..]) } }
+    }
+    if d.all.is_empty() || d.all.len() + d.wires.len() > zlo.rich.mermaid.MOST { return .None }
+    let nodes: Vec<Node> = []
+    for c in d.all {
+        let w = std.num.max<f32>(zlo.rich.widths.of(c.label, 13.0, true) + 28.0, 90.0)
+        if !c.stereo.is_empty() { w = std.num.max<f32>(w, zlo.rich.widths.of("«${c.stereo}»", 12.0) + 24.0) }
+        for m in c.fields { w = std.num.max<f32>(w, zlo.rich.widths.of(m, 12.0) + 22.0) }
+        for m in c.methods { w = std.num.max<f32>(w, zlo.rich.widths.of(m, 12.0) + 22.0) }
+        nodes.push(Node { w: std.num.min<f32>(w, 420.0), h: class_h(c), group: c.group })
+    }
+    let .Some(scene) = ranked(nodes, d.wires, d.groups, dir, room, 38.0, 48.0) else { return .None }
+    let f = zlo.rich.figure.Figure {}
+    frames(mut f, scene)
+    for i in 0..scene.nodes.len() {
+        let r = scene.nodes[i].rect
+        let c = d.all[i]
+        f.plates.push(zlo.rich.figure.Plate { x: r.x, y: r.y, w: r.w, h: r.h, radius: 3.0, fill: .Node, edge: .NodeEdge })
+        let y = r.y + 7.0
+        if !c.stereo.is_empty() { f.word("«${c.stereo}»", r.x, y, r.w, 12.0, .Muted, .Center, false, 16.0); y += 16.0 }
+        f.word(c.label, r.x, y, r.w, 13.0, .Text, .Center, true)
+        y += 25.0
+        for part in 0u64..2 {
+            let all = if part == 0 { c.fields } else { c.methods }
+            if all.is_empty() { continue }
+            f.rule(zlo.rich.figure.Pt { x: r.x + 1.0, y }, zlo.rich.figure.Pt { x: r.right() - 1.0, y }, .NodeEdge)
+            y += 5.0
+            for m in all { f.word(m, r.x + 11.0, y, r.w - 16.0, 12.0, .Text, .Left, false, 17.0); y += 17.0 }
+            y += 5.0
+        }
+    }
+    draw_wires(mut f, scene, d.wires)
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+fn class_h(c: Class) -> f32 {
+    let h: f32 = 32.0 + if c.stereo.is_empty() { 0.0 } else { 16.0 }
+    if !c.fields.is_empty() { h += 10.0 + c.fields.len().to_f32() * 17.0 }
+    if !c.methods.is_empty() { h += 10.0 + c.methods.len().to_f32() * 17.0 }
+    std.num.max<f32>(h, 36.0)
+}
+
+// --- entities ---
+
+struct Entity { label: str, rows: Vec<Vec<str>> = [] }
+
+/// `A ||--o{ B`: what stands on either side of the line.
+fn crow(s: str) -> Option<(str, End, bool, End, str)> {
+    for i in 2..s.len().saturating_sub(3) {
+        if !s.is_char_boundary(i - 2) || !s.is_char_boundary(i) || !s.is_char_boundary(i + 2) || !s.is_char_boundary(i + 4) { continue }
+        let mid = s[i..i + 2]
+        if mid != "--" && mid != ".." { continue }
+        let l: End = match s[i - 2..i] { "||" => .One, "|o" => .NoneOrOne, "}|" => .Some, "}o" => .Any, _ => .None }
+        let r: End = match s[i + 2..i + 4] { "||" => .One, "o|" => .NoneOrOne, "|{" => .Some, "o{" => .Any, _ => .None }
+        if l is .None || r is .None { continue }
+        let (a, b) = (s[..i - 2].trim().clone(), s[i + 4..].trim().clone())
+        return if a.is_empty() || b.is_empty() { .None } else { .Some((a, l, mid == "..", r, b)) }
+    }
+    .None
+}
+
+/// The same in words: `CAR only one to zero or more DRIVER`.
+fn worded(s: str) -> Option<(str, End, bool, End, str)> {
+    let t = s.trim()
+    let (a, b) = (t.find(" ") ?? return .None, t.rfind(" ") ?? return .None)
+    if b <= a { return .None }
+    let mid = t[a..b].trim().clone()
+    let dotted = mid.contains(" optionally to ")
+    let halves = mid.split(if dotted { " optionally to " } else { " to " })
+    if halves.len() != 2 { return .None }
+    let (l, r) = (card(halves[0]), card(halves[1]))
+    if l is .None || r is .None { .None } else { .Some((t[..a].clone(), l, dotted, r, t[b + 1..].clone())) }
+}
+
+fn card(words: str) -> End {
+    match std.text.lower(words.trim()) {
+        "only one" | "1" | "one" | "exactly one" => .One
+        "zero or one" | "one or zero" => .NoneOrOne
+        "one or more" | "one or many" | "many(1)" | "1+" => .Some
+        "zero or more" | "zero or many" | "many(0)" | "0+" | "many" => .Any
+        _ => .None
+    }
+}
+
+struct Entities { all: Vec<Entity> = [], names: Map<str, u64> = Map.new(), wires: Vec<Wire> = [] }
+
+fn Entities.at(mut d: Entities, raw: str) -> Option<u64> {
+    let t = plain(raw)
+    let alias = ""
+    if t.ends_with("]") && t.find("[") is .Some(at) && at > 0 { alias = zlo.rich.mermaid.clean(t[at + 1..t.len() - 1]); t = t[..at].trim().clone() }
+    let quoted = t.len() > 2 && t.starts_with("\"") && t.ends_with("\"")
+    if quoted { t = t[1..t.len() - 1].clone() }
+    if !quoted && !named(t.replace("*", "")) { return .None }
+    if d.names.get_view(t) is .Some(i) { let k = i; if !alias.is_empty() { d.all[k].label = alias } return .Some(k) }
+    d.all.push(Entity { label: if alias.is_empty() { t.clone() } else { alias } })
+    d.names.insert(t, d.all.len() - 1)
+    .Some(d.all.len() - 1)
+}
+
+/// `type name [PK|FK|UK] ["comment"]`.
+fn attribute(s: str) -> Option<Vec<str>> {
+    let q = s.find("\"")
+    let said = if q is .Some(at) { zlo.rich.mermaid.clean(s[at..]) } else { "" }
+    let head = if q is .Some(at) { s[..at].clone() } else { s.clone() }
+    let words: Vec<str> = [w.clone() for w in head.replace(",", " ").split(" ") if !w.is_empty()]
+    if words.len() < 2 { return .None }
+    let keys: Vec<str> = [w.clone() for w in words[2..]]
+    for k in keys { if k != "PK" && k != "FK" && k != "UK" { return .None } }
+    .Some([generics(words[0]), words[1].clone(), std.text.join(keys, ", "), said])
+}
+
+pub fn entities(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let d = Entities {}
+    let title: Option<str> = .None
+    let dir: mermaid.Dir = .Down
+    let open: Option<u64> = .None
+    for s in lines {
+        if open is .Some(k) { if s == "}" { open = .None } else if attribute(s) is .Some(row) { d.all[k].rows.push(row) } continue }
+        if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(s, "direction") is .Some(t) { dir = direction(t); continue }
+        if s.starts_with("acc") || s.starts_with("classDef ") || s.starts_with("class ") || s.starts_with("style ") { continue }
+        let at = colon(s)
+        let left = if at is .Some(c) { s[..c].trim().clone() } else { s.trim().clone() }
+        let found = crow(left)
+        if found is .None && !left.contains("{") { found = worded(left) }
+        if found is .Some((a, start, dotted, end, b)) {
+            let .Some(from) = d.at(a) else { continue }
+            let .Some(to) = d.at(b) else { continue }
+            d.wires.push(Wire { from, to, start, end, dotted, label: if at is .Some(c) { zlo.rich.mermaid.clean(s[c + 1..]) } else { "" } })
+            continue
+        }
+        let brace = s.find("{")
+        let .Some(k) = d.at(if brace is .Some(b) { s[..b].clone() } else { s.clone() }) else { continue }
+        if brace is .Some(b) { let inner = s[b + 1..].trim().clone(); if inner.is_empty() { open = .Some(k) } else if attribute(inner.replace("}", "")) is .Some(row) { d.all[k].rows.push(row) } }
+    }
+    if d.all.is_empty() || d.all.len() + d.wires.len() > zlo.rich.mermaid.MOST { return .None }
+    let cols: Vec<Vec<f32>> = []
+    let nodes: Vec<Node> = []
+    for e in d.all {
+        // A column nobody fills takes no room; the last one takes up any slack.
+        let wide: Vec<f32> = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        for r in e.rows { for i in 0..4u64 { if !r[i].is_empty() { wide[i] = std.num.max<f32>(wide[i], std.f32.ceil(zlo.rich.widths.of(r[i], 12.0)) + 20.0) } } }
+        let sum = wide[0] + wide[1] + wide[2] + wide[3]
+        let w = std.num.max<f32>(std.num.max<f32>(sum, zlo.rich.widths.of(e.label, 13.0, true) + 28.0), 90.0)
+        nodes.push(Node { w: std.f32.ceil(w), h: std.num.max<f32>(28.0 + e.rows.len().to_f32() * 26.0, 36.0) })
+        cols.push(wide)
+    }
+    let .Some(scene) = ranked(nodes, d.wires, [], dir, room, 40.0, 52.0) else { return .None }
+    let f = zlo.rich.figure.Figure {}
+    for i in 0..scene.nodes.len() {
+        let r = scene.nodes[i].rect
+        let e = d.all[i]
+        f.plates.push(zlo.rich.figure.Plate { x: r.x, y: r.y, w: r.w, h: r.h, radius: 3.0, fill: .Node, edge: .NodeEdge })
+        f.word(e.label, r.x, r.y + if e.rows.is_empty() { (r.h - 18.0) * 0.5 } else { 5.0 }, r.w, 13.0, .Text, .Center, true)
+        for k in 0..e.rows.len() {
+            let y = r.y + 28.0 + k.to_f32() * 26.0
+            f.rule(zlo.rich.figure.Pt { x: r.x + 1.0, y }, zlo.rich.figure.Pt { x: r.right() - 1.0, y }, .NodeEdge)
+            let x = r.x
+            for c in 0..4u64 {
+                if cols[i][c] <= 0.0 { continue }
+                if c > 0 && x > r.x { f.rule(zlo.rich.figure.Pt { x, y }, zlo.rich.figure.Pt { x, y: std.num.min<f32>(y + 26.0, r.bottom() - 1.0) }, .NodeEdge) }
+                if !e.rows[k][c].is_empty() { f.word(e.rows[k][c], x + 10.0, y + 5.0, cols[i][c] - 12.0, 12.0, if c == 1 { .Text } else { .Muted }, .Left, false, 16.0) }
+                x += cols[i][c]
+            }
+        }
+    }
+    draw_wires(mut f, scene, d.wires)
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}

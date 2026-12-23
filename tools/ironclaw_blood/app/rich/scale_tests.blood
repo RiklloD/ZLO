@@ -13,7 +13,8 @@ test "the axis rounds out and takes in zero" {
 test "the axis stands with flat, empty and broken data" {
     assert Scale.of([]).hi == 1.0
     assert Scale.of([0.0, 0.0]).hi == 1.0
-    let s = Scale.of([std.f64.NAN, 5.0, std.f64.INF])
+    let broken: Vec<f64> = [std.f64.NAN, 5.0f64, 1.0 / 0.0]
+    let s = Scale.of(broken)
     assert s.lo == 0.0 && s.hi >= 5.0 && s.ticks.len() >= 2
 }
 
@@ -28,8 +29,7 @@ test "labels never touch, and the ends stay inside the plot" {
     // Five short days all stand.
     assert labels([24.0, 24.0, 24.0, 24.0, 24.0], 5, 600.0).len() == 5
     // Thirty dates in a narrow plot: some, none over another, the last one there.
-    let many: Vec<f32> = [48.0; 30]
-    let all: Vec<f32> = [w for w in many]
+    let all: Vec<f32> = [48.0f32 for _ in 0u64..30]
     let shown = labels(all, 30, 400.0)
     assert shown.len() >= 2 && shown.len() <= 12
     let end: f32 = -100.0
