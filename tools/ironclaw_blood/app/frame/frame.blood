@@ -34,6 +34,7 @@ pub enum Msg {
     ToggleSidebar
     SidebarDrag { ev: ui.DragEvent }
     ToggleStatusBar
+    ToggleScheme
     Show { page: zlo.Page }
     Back
 }
@@ -67,6 +68,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .ToggleStatusBar => {
             let before = s.prefs.keys()
             s.prefs.status_bar_hidden = !s.prefs.status_bar_hidden
+            s.save_prefs(before)
+        }
+        .ToggleScheme => {
+            let before = s.prefs.keys()
+            s.prefs.scheme = if s.prefs.dark(s.system_dark) { "light" } else { "dark" }
             s.save_prefs(before)
         }
         .Show { page } => {

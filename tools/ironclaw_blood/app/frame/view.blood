@@ -42,6 +42,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.decorative()
             edges(mut v)
         }
+        zlo.menubar.keys(mut v)
         layers(s, mut v)
     }
 }

@@ -239,6 +239,8 @@ pub enum Job {
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
     Voice(zlo.voice.Job)
+    /// Opens an address or a file in its app, or shows it in the file manager.
+    Open { what: str, reveal: bool }
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 

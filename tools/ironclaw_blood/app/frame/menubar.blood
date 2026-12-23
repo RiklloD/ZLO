@@ -1,0 +1,29 @@
+/// The window's shortcuts that stand in the menu bar's View menu on macOS, and are plain keys
+/// everywhere: one table for both, so a line there is always a key the app answers. The menu
+/// presses the key (`host_mac.m`); Undo, Copy, Minimise, Quit and their like are the system's.
+/// Titles and chords are the Rune app's (`workspace/keys.rs`), whose order this keeps.
+namespace zlo.menubar
+
+/// `key` with the shortcut key held (Command, Ctrl on Linux), and Shift or Option as named.
+pub struct Line { pub title: str, pub key: u32, pub shift: bool = false, pub alt: bool = false, pub msg: zlo.frame.Msg }
+
+pub fn lines() -> Vec<Line> {
+    [
+        Line { title: "Toggle Sidebar", key: 'b', msg: .ToggleSidebar }
+        Line { title: "Toggle Status Bar", key: 's', shift: true, msg: .ToggleStatusBar }
+        Line { title: "Toggle Light and Dark", key: 'y', shift: true, msg: .ToggleScheme }
+    ]
+}
+
+/// The keys, for the whole window.
+pub fn keys(mut v: ui.View<zlo.Msg>) {
+    for l in lines() { v.key(.Char { ch: l.key }, ui.Mods { cmd: true, shift: l.shift, opt: l.alt }, .Frame(l.msg)) }
+}
+
+/// The lines, for a system with a menu bar; before the window opens.
+pub fn fill() needs { zlo.host.Window } {
+    for l in lines() {
+        let mods = 1u32 | (if l.shift { 2u32 } else { 0u32 }) | (if l.alt { 4u32 } else { 0u32 })
+        let _ = zlo.host.Window.menu(std.bytes.of_str("View"), std.bytes.of_str(l.title), l.key, mods)
+    }
+}

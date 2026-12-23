@@ -19,7 +19,7 @@ pub fn run(mut s: zlo.State, client: Option<zlo.client.Client>, assets: str, sho
     // A picture has a window of its own that no system knows.
     let live = shot is .None
     // A name of its own, so a Linux desktop never mistakes it for the Rune app beside it.
-    if live { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx) }
+    if live { let _ = zlo.host.Window.begin(std.bytes.of_str("zlo-blood"), std.bytes.of_str(std.path.join(assets, "icon.png")), wake.tx); zlo.menubar.fill() }
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -194,15 +194,15 @@ fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     if again { lw.session.invalidate() }
 }
 
-fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window, std.sys.Process } {
+fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.Window } {
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste { to } => {
             if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
         }
-        .OpenUrl { url } => open(url)
-        .Reveal { path } => open(path)
+        .OpenUrl { url } => s.run("", .Open { what: url, reveal: false })
+        .Reveal { path } => s.run("", .Open { what: path, reveal: true })
         .Minimise => { let _ = zlo.host.Window.act(host, zlo.host.MINIMISE) }
         .ToggleMaximise => { let _ = zlo.host.Window.act(host, zlo.host.MAXIMISE) }
         .TitleTwice => { let _ = zlo.host.Window.act(host, zlo.host.TITLE_TWICE) }
@@ -219,11 +219,16 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     }
 }
 
-/// Opens an address or a file with whatever the person uses for it.
-fn open(what: str) needs { std.sys.Process } {
-    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
-    let cmd = std.sys.command(opener)
-    std.sys.arg(mut cmd, what)
+/// Opens an address, a file or a folder in the app the system picks for it; `reveal` shows it in the
+/// file manager instead: selected in Finder, and on Linux, whose file managers share no such call,
+/// the folder it is in. Runs on a worker, for the opener takes its time.
+pub fn open(what: str, reveal: bool) needs { std.sys.Process, std.sys.Fs } {
+    let mac = std.os.macos()
+    let cmd = std.sys.command(if mac { "/usr/bin/open" } else { "xdg-open" })
+    if mac && reveal { std.sys.arg(mut cmd, "-R") }
+    let found = try std.sys.Fs.stat(what)
+    let is_file = !(found is .Ok(st) && st.kind is .Dir)
+    std.sys.arg(mut cmd, if reveal && !mac && is_file { std.path.parent(what) ?? what.clone() } else { what.clone() })
     let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 

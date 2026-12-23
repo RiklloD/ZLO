@@ -1,0 +1,8 @@
+namespace zlo.menubar
+
+test "every line has a key of its own" {
+    let all = lines()
+    for i in 0..all.len() {
+        for j in 0..i { assert (all[i].key, all[i].shift, all[i].alt) != (all[j].key, all[j].shift, all[j].alt) }
+    }
+}
