@@ -14,7 +14,7 @@ const STOPS: [(f32, f32); 6] = [(0.0, 0.86), (0.42, 0.68), (0.56, 0.516), (0.70,
 
 fn ground(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
-    let ink = if p.light { p.bg } else { zlo.kit.mix(p.bg, zlo.kit.BLACK, 0.4) }
+    let ink = if p.light { p.bg } else { ui.Color { r: p.bg.r * 0.6, g: p.bg.g * 0.6, b: p.bg.b * 0.6, a: 1.0 } }
     let tall = zlo.frame.BAND + 34.0
     v.col("ground", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         for i in 1u64..6 {

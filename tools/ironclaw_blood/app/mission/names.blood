@@ -51,7 +51,7 @@ fn pt(size: f32) -> f32 { std.f32.round(size * 4.0) / 4.0 }
 
 /// One line of a name, with a little of the plain floor round each letter: raked sand and brass run under it.
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, size: f32, face: u8, ink: ui.Color, much: f32) {
-    let t = zlo.kit.Type { pt: pt(size * s.l.scale), face, ink: faded(s.l.p.bg, ink, much), scales: false }
+    let t = zlo.kit.Type { pt: pt(size * s.l.scale), face, ink: faded(s.l.p.bg, ink, much), line: std.f32.floor(size * s.l.scale * zlo.kit.LINE), scales: false }
     zlo.kit.line(mut v, s.l, key, words, t)
 }
 
@@ -145,12 +145,12 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let p = s.l.p
     let rig = s.mission.rig
     if !rig.links.is_empty() {
-        let plain = if p.light { zlo.kit.tint(p.bg, zlo.kit.rgb(0x4a4238), 0.42) } else { zlo.kit.tint(p.bg, zlo.kit.rgb(0xe9ddcb), 0.30) }
-        let (asks, broken) = (zlo.kit.tint(p.bg, zlo.mission.optics.orange(p), 0.7), zlo.kit.tint(p.bg, zlo.mission.optics.crimson(p), 0.75))
+        let (plain, much) = if p.light { (zlo.kit.rgb(0x4a4238), 0.42f32) } else { (zlo.kit.rgb(0xe9ddcb), 0.30f32) }
+        let (asks, broken) = (zlo.mission.optics.orange(p), zlo.mission.optics.crimson(p))
         v.canvas_static("links", ui.Size { w, h }) { mut c =>
             for k in rig.links {
-                let ink = match k.sign { .Asks => asks, .Broken => broken, _ => plain }
-                c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: ink.with_alpha(k.ink), caps: ui.CAP_ROUND })
+                let (ink, a) = match k.sign { .Asks => (asks, 0.7), .Broken => (broken, 0.75), _ => (plain, much) }
+                c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: faded(p.bg, ink, a * k.ink), caps: ui.CAP_ROUND })
             }
         }
         v.decorative()
