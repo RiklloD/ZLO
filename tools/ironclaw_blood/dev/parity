@@ -2,7 +2,7 @@
 """Draws every scene and measures it against the Rune app's picture of the same name.
 
     blood build zlo.main -o build/zlo
-    dev/parity                 all scenes of the new interface, eight at a time
+    dev/parity                 all scenes of the new interface, four at a time (PARITY_JOBS)
     dev/parity mission- chat   those whose names begin so
     dev/parity --write         also puts the table into docs/internal/blood-desktop/visual-parity.md
 
@@ -67,7 +67,7 @@ def main():
         scope = [n for n in scope if any(n.startswith(w) for w in wanted)]
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("PARITY_JOBS", "4"))) as pool:
         got = list(pool.map(draw, scope))
     done = sorted((g for g in got if g[1] is not None), key=lambda g: -g[1])
     missing = [g for g in got if g[1] is None]
