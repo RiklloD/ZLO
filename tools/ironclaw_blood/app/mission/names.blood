@@ -149,7 +149,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         let (asks, broken) = (zlo.mission.optics.orange(p), zlo.mission.optics.crimson(p))
         v.canvas_static("links", ui.Size { w, h }) { mut c =>
             for k in rig.links {
-                let (ink, a) = match k.sign { .Asks => (asks, 0.7), .Broken => (broken, 0.75), _ => (plain, much) }
+                let (ink, a) = match k.sign { .Asks => (asks, 0.7f32), .Broken => (broken, 0.75f32), _ => (plain, much) }
                 c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: faded(p.bg, ink, a * k.ink), caps: ui.CAP_ROUND })
             }
         }
