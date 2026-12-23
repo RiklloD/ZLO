@@ -59,3 +59,48 @@ test "the largest picture inside an icon file is taken" {
     assert zlo.logos.largest_png(file) == two
     assert zlo.logos.largest_png([1, 2, 3]).is_empty()
 }
+
+fn said(s: zlo.State) -> Option<zlo.client.inbox.InboxStatus> { status_of(s.inbox.rows[0]) }
+
+fn listed(mut s: zlo.State, status: Option<zlo.client.inbox.InboxStatus>) {
+    let r = zlo.testing.inbox_row("t1", "T")
+    if status is .Some(x) { r.status = .Some(.Known(x)) }
+    zlo.on(mut s, .Inbox(.Listed { epoch: s.inbox.epoch, got: .Ok(zlo.client.inbox.InboxListResponse { rows: [r] }) }))
+}
+
+/// Its first seconds the engine lists nothing of the run: the conversation says so by itself.
+test "a conversation is at work from the moment its prompt is sent" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        s.fixture = false
+        s.window.active = true
+        listed(mut s, .Some(.Done))
+        zlo.compose.send.send(mut s, "t1", false)
+        assert said(s) == .Some(.Working) && running_on(s, zlo.peers.THIS) == 1
+        // The list is read again within a second, and one from before the run changes nothing.
+        assert s.timers.any({ t => t.name == "inbox-poll" && t.at_ns - s.now_ns == 1_000_000_000 })
+        listed(mut s, .Some(.Done))
+        assert said(s) == .Some(.Working)
+        // From here on the engine knows.
+        listed(mut s, .Some(.Working))
+        listed(mut s, .Some(.Failed))
+        assert said(s) == .Some(.Failed)
+    }
+}
+
+test "a prompt that never went, or never began a run, stops being work" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        s.fixture = false
+        listed(mut s, .Some(.Done))
+        zlo.compose.send.send(mut s, "t1", false)
+        zlo.compose.steer_tests.answer(mut s, "no such model")
+        assert said(s) == .Some(.Done)
+        zlo.compose.set_draft(mut s, "t1", "again")
+        zlo.compose.send.send(mut s, "t1", false)
+        assert said(s) == .Some(.Working)
+        s.now_ns += 31_000_000_000
+        listed(mut s, .Some(.Done))
+        assert said(s) == .Some(.Done) && running_on(s, zlo.peers.THIS) == 0
+    }
+}

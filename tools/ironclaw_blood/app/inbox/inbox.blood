@@ -11,6 +11,20 @@ namespace zlo.inbox
 priv const POLL_MS: u64 = 5_000
 /// How long the list is read on after a run ends: its title is written a few seconds later.
 priv const TITLE_SETTLE_MS: i64 = 20_000
+/// How soon the list is read after a message was sent, and how long its conversation counts as at work
+/// without the engine saying so: a send that never started a run stops claiming it.
+priv const SENT_POLL_MS: u64 = 1_000
+priv const SENT_NS: u64 = 30_000_000_000
+
+/// A message sent from this window, whose run the engine does not list yet.
+struct Sent {
+    thread: str
+    at_ns: u64
+    /// What the engine said of the conversation before: a read that still says so is from before the run.
+    before: Option<zlo.client.Maybe<zlo.client.inbox.InboxStatus>>
+    /// What it said last.
+    said: Option<zlo.client.Maybe<zlo.client.inbox.InboxStatus>>
+}
 
 pub struct Inbox {
     pub rows: Vec<zlo.client.inbox.InboxRow> = []
@@ -27,6 +41,8 @@ pub struct Inbox {
     /// not bring the old profiles back.
     pub epoch: u64 = 0
     title_until: i64 = 0
+    /// Their rows say that they work (`note_sent`).
+    sent: Vec<Sent> = []
     /// A read is under way, and another was asked for meanwhile.
     reading: bool = false
     again: bool = false
@@ -74,6 +90,7 @@ pub fn Inbox.clear(mut i: Inbox) {
     i.error = ""
     i.epoch += 1
     i.title_until = 0
+    i.sent = []
     i.reading = false
     i.again = false
 }
@@ -120,6 +137,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch: u64) {
     let zlo.client.inbox.InboxListResponse { rows, profiles, last_used_profile_id } = move list
     s.inbox.rows = move rows
+    show_sent(mut s)
     if epoch == s.inbox.epoch {
         s.inbox.profiles = move profiles
         s.inbox.last_used = last_used_profile_id
@@ -132,8 +150,41 @@ fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch:
     poll(mut s)
 }
 
+/// A message went out to `thread`, which was idle: it is at work from now on, wherever that is said, and the
+/// list is read quickly until the engine says so too.
+pub fn note_sent(mut s: zlo.State, thread: str) {
+    let .Some(ix) = s.inbox.find(thread) else { return }
+    forget_sent(mut s, thread)
+    let said = s.inbox.rows[ix].status.clone()
+    s.inbox.sent.push(Sent { thread: thread.clone(), at_ns: s.now_ns, before: said.clone(), said })
+    s.inbox.rows[ix].status = .Some(.Known(.Working))
+    poll(mut s)
+}
+
+/// It never went, or its run is over: the conversation says again what the engine last said of it.
+pub fn forget_sent(mut s: zlo.State, thread: str) {
+    for x in s.inbox.sent.clone() { if x.thread == thread && s.inbox.find(thread) is .Some(ix) { s.inbox.rows[ix].status = x.said.clone() } }
+    s.inbox.sent.retain { x => x.thread != thread }
+}
+
+/// Lays what was sent over the rows the engine just gave. What it lists by now, or never will, goes.
+fn show_sent(mut s: zlo.State) {
+    let kept: Vec<Sent> = []
+    for x in std.mem.take(mut s.inbox.sent) {
+        let .Some(ix) = s.inbox.find(x.thread) else { continue }
+        let said = status_of(s.inbox.rows[ix])
+        let old: Option<zlo.client.inbox.InboxStatus> = if x.before is .Some(m) { m.known() } else { .None }
+        if said is .Some(.Working) | .Some(.Background) || said is .Some(.NeedsInput) && old != said { continue }
+        if s.now_ns.saturating_sub(x.at_ns) >= SENT_NS { continue }
+        kept.push(Sent { said: s.inbox.rows[ix].status.clone(), ..x.clone() })
+        s.inbox.rows[ix].status = .Some(.Known(.Working))
+    }
+    s.inbox.sent = move kept
+}
+
 /// A run of `thread_id` ended. One that was watched to its end is seen, so it is not news.
 pub fn run_ended(mut s: zlo.State, thread_id: str, failed: bool, watched: bool) {
+    forget_sent(mut s, thread_id)
     if !failed { s.inbox.title_until = s.wall_ms + TITLE_SETTLE_MS }
     if s.window.active && watched { on(mut s, .Mark { thread_id: thread_id.clone(), action: .Visit }) } else { on(mut s, .Refresh) }
     poll(mut s)
@@ -148,7 +199,8 @@ fn needs_poll(i: Inbox, streaming: bool, now: i64) -> bool {
 
 priv fn poll(mut s: zlo.State) {
     // In the back nobody watches; coming to the front reads the list, which starts this again.
-    if s.window.active && needs_poll(s.inbox, s.link.streaming, s.wall_ms) { s.later("inbox-poll", POLL_MS, .Inbox(.PollDue)) } else { s.forget("inbox-poll") }
+    if s.window.active && !s.inbox.sent.is_empty() { s.later("inbox-poll", SENT_POLL_MS, .Inbox(.PollDue)) }
+    else if s.window.active && needs_poll(s.inbox, s.link.streaming, s.wall_ms) { s.later("inbox-poll", POLL_MS, .Inbox(.PollDue)) } else { s.forget("inbox-poll") }
 }
 
 /// What the engine says a row does.

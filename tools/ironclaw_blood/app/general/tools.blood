@@ -51,6 +51,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             .Ok(r) => {
                 s.general.tools.auto_approve = r.entry.value.read<bool>()
                 s.general.error = ""
+                // An open conversation says how its own calls go.
+                zlo.compose.access.changed(mut s)
                 // Tools without their own setting follow the switch.
                 s.run("tools", .General(.Tools(.List)))
             }

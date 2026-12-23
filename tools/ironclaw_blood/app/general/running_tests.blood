@@ -12,3 +12,15 @@ test "the hours of mission control read as days from a day on" {
     assert nearest(SETTLE_HOURS, 5) == 1
     assert nearest(PARK_HOURS, 500) == 3
 }
+
+test "the list is read again once empty worktrees are gone" {
+    provide { std.sys.Random.Fixed } {
+        for told in [Msg.Cleaned { removed: 2, kept: 1 }, .CleanFailed { why: "no answer" }] {
+            let s = zlo.testing.live()
+            zlo.on(mut s, .General(.Running(.Clean)))
+            s.jobs.clear()
+            zlo.on(mut s, .General(.Running(told.clone())))
+            assert !s.general.running.cleaning && s.jobs.any({ t => t.job is .Inbox(_) })
+        }
+    }
+}
