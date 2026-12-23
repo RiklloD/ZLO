@@ -1,0 +1,123 @@
+/// `?`: the sheet of keys. What it lists is what the garden hears. `tests/keys.rs` of the Rune app.
+namespace zlo.mission.keys
+
+fn on_planet(id: str) -> zlo.State {
+    let s = zlo.mission.stage.garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0)
+    zlo.mission.focus_profile(mut s, id)
+    s
+}
+fn overview() -> zlo.State { zlo.mission.stage.garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0) }
+fn press(mut s: zlo.State, k: ui.KeyIn) { let _ = zlo.mission.input.key(mut s, k, ui.Mods {}) }
+fn types(mut s: zlo.State, t: str) { let _ = zlo.mission.input.typed(mut s, t) }
+fn focus(s: zlo.State) -> str { if s.mission.focus is .Some(id) { id.clone() } else { "" } }
+
+test "a question mark lays every key over the garden and takes them away again" {
+    let s = overview()
+    types(mut s, "?")
+    assert s.mission.keys
+    types(mut s, "?")
+    assert !s.mission.keys
+    zlo.mission.on(mut s, .Keys)
+    assert s.mission.keys
+    press(mut s, .Escape)
+    assert !s.mission.keys
+    // Up close, one step back is still the sheet and not the planet.
+    let t = on_planet("zlo")
+    types(mut t, "?")
+    press(mut t, .Escape)
+    assert focus(t) == "zlo"
+}
+
+test "a key tried from the sheet does what it says unless it acts on what is hidden" {
+    let s = overview()
+    types(mut s, "?")
+    press(mut s, .Right)
+    assert !s.mission.keys
+    // The garden turned.
+    assert s.mission.cursor is .Some(_)
+
+    // An answer under the sheet is not given by a key that was being read.
+    let t = overview()
+    let before = t.mission.live.sent.len()
+    types(mut t, "?")
+    press(mut t, .Enter)
+    for x in ["1", "e"] { types(mut t, "?"); types(mut t, x) }
+    let after = t.mission.live.sent.len()
+    assert after == before
+    assert !t.mission.keys
+}
+
+/// Read work under the cursor, and `E`.
+fn put_away() -> zlo.State {
+    let s = zlo.mission.stage.calm()
+    zlo.mission.focus_profile(mut s, "thesis")
+    zlo.mission.mark_read(mut s, "thesis-ch3")
+    s.mission.cursor = .Some(.Project("thesis-ch3"))
+    types(mut s, "e")
+    s
+}
+
+/// Each line of the sheet, pressed where it says it works. A line nobody presses here fails, so the sheet cannot
+/// promise what the app does not do.
+test "every key on the sheet does what the sheet says" {
+    for g in groups() { for l in g.lines {
+        let s = overview()
+        let went = match l.does {
+            "Catch up, one thing at a time" => { types(mut s, " "); s.mission.walked is .Some(_) || s.mission.focus is .Some(_) }
+            "From planet to planet" => {
+                let t = on_planet("zlo")
+                press(mut t, .Left)
+                let left = focus(t)
+                press(mut t, .Right)
+                left != "zlo" && focus(t) == "zlo"
+            }
+            "Through planets and projects" => { press(mut s, .Tab); s.mission.cursor is .Some(_) }
+            "Go in, or take the answer advised" => { press(mut s, .Tab); press(mut s, .Enter); s.mission.focus is .Some(_) }
+            "Pick an answer, or a planet" => { let t = zlo.mission.stage.calm(); types(mut t, "2"); t.mission.focus is .Some(_) }
+            "One step back" => { let t = on_planet("zlo"); press(mut t, .Escape); t.mission.focus is .None }
+            "Talk to Nova, or to who you are at" => { types(mut s, "/"); s.mission.bar.input.focused }
+            "Choose who to talk to" => { types(mut s, "@"); s.mission.bar.input.text == "@" }
+            "Read the next result" => { types(mut s, "r"); zlo.mission.sheet.shown(s) || s.mission.selected is .Some(_) }
+            // Pressed in the round's own tests, on a result that points at a page.
+            "Open the page it points at" => true
+            "Put it away" => put_away().mission.settling is .Some(_)
+            "Bring it back" => { let t = put_away(); zlo.mission.on(mut t, .Undo); t.mission.settling is .None }
+            "Anything, by its name" => { zlo.command.on(mut s, .Toggle); s.command.open }
+            "The talk with Nova" => { zlo.mission.on(mut s, .Speak); s.mission.bar.input.focused }
+            "The left column's places" => { zlo.mission.desk.show(mut s, .Agents); zlo.mission.desk.place(s) is .Agents }
+            "The left column" => { let was = s.frame.sidebar_open; zlo.frame.on(mut s, .ToggleSidebar); s.frame.sidebar_open != was }
+            "What was done before" => { zlo.mission.on(mut s, .History); zlo.mission.ledger.shown(s) }
+            "These keys" => { types(mut s, "?"); s.mission.keys }
+            _ => false
+        }
+        assert went
+    } }
+}
+
+/// Narrowed to a section, the arrows and the keyboard's walk stay in it, and going to a planet outside opens the
+/// garden again.
+test "a section narrows a crowded garden and going outside it opens it again" {
+    let s = zlo.mission.stage.garden_of(zlo.scenes.data.many(20), 1280.0, 820.0)
+    let name = ""
+    for f in s.mission.store.map.profiles { if f.section is .Some(x) { name = x.clone() } }
+    assert !name.is_empty()
+    zlo.mission.show_section(mut s, .Some(name.clone()))
+    zlo.mission.stage.land(mut s)
+    let shown: u64 = 0
+    let outside = ""
+    for p in s.mission.sky.planets {
+        let there = zlo.mission.in_section(s, p.index)
+        let t = s.mission.rig.planet_tag(0, p.profile_id) ?? zlo.mission.orrery.Tag {}
+        if there { shown += 1; assert t.r > 0.0 } else { outside = p.profile_id.clone(); assert t.r == 0.0 }
+    }
+    assert shown > 0 && !outside.is_empty()
+    for _ in 0..shown + 1 {
+        press(mut s, .Right)
+        let at = if s.mission.cursor is .Some(.Profile(x)) { x.clone() } else { "" }
+        let .Some(p) = s.mission.sky.planet(at) else { assert false; return }
+        let ix = p.index
+        assert zlo.mission.in_section(s, ix)
+    }
+    zlo.mission.focus_profile(mut s, outside)
+    assert s.mission.section is .None
+}

@@ -1,0 +1,81 @@
+namespace zlo.mission.desk.timetable_tests
+
+/// Tuesday, 22 December 2026, 09:00 in Zurich.
+const NOW: i64 = 1_797_926_400_000
+const HOUR: i64 = 3_600_000
+
+fn zurich() -> zlo.local.Zone { zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 3_600 }], name: "Europe/Zurich" } }
+
+test "what is next is said by how far off it is" {
+    let z = zurich()
+    assert z.say(NOW, "%H:%M") == "09:00"
+    assert zlo.mission.desk.timetable.until(z, NOW - 1, NOW) == "any moment"
+    assert zlo.mission.desk.timetable.until(z, NOW + HOUR + 35 * 60_000, NOW) == "in 1 h 35 min"
+    assert zlo.mission.desk.timetable.until(z, NOW + 13 * HOUR, NOW) == "today at 22:00"
+    assert zlo.mission.desk.timetable.until(z, NOW + 23 * HOUR, NOW) == "tomorrow at 08:00"
+    assert zlo.mission.desk.timetable.until(z, NOW + 72 * HOUR, NOW) == "on Friday at 09:00"
+    assert zlo.mission.desk.timetable.until(z, NOW + 240 * HOUR, NOW) == "on 1 January 2027"
+    assert zlo.mission.desk.timetable.on_the_clock(z, NOW + 240 * HOUR, NOW) is .None
+    assert zlo.mission.desk.timetable.on_the_clock(z, NOW + 23 * HOUR, NOW) == .Some("tomorrow at 08:00")
+}
+
+test "a clock that changes in spring is ahead from that hour on" {
+    let z = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 3_600 }, zlo.local.Shift { from_ms: 1_806_195_600_000, offset_s: 7_200 }] }
+    assert z.say(1_806_195_599_000, "%H:%M") == "01:59"
+    assert z.say(1_806_195_600_000, "%H:%M") == "03:00"
+}
+
+fn item(computer: str, id: str, paused: bool, ran: bool) -> zlo.mission.desk.timetable.Item {
+    let last: Option<zlo.mission.desk.timetable.Last> = if ran { .Some(zlo.mission.desk.timetable.Last { said: "Ran just now", sign: .Still }) } else { .None }
+    zlo.mission.desk.timetable.Item { computer: computer.clone(), kind: .Schedule, id: id.clone(), name: id.clone(), often: "Every day", paused, last }
+}
+
+test "a copy kept on another computer is no second routine" {
+    let shown = zlo.mission.desk.timetable.without_copies([
+        item("mac", "mail", true, false), item("fedora", "mail", false, true)
+        // Paused everywhere: where it last ran.
+        item("mac", "water", true, false), item("fedora", "water", true, true)
+        // On both, by the person's own switch.
+        item("mac", "backup", false, false), item("fedora", "backup", false, false)
+    ])
+    let said: Vec<str> = ["${x.id} on ${x.computer}" for x in shown]
+    said.sort()
+    assert said == ["backup on fedora", "backup on mac", "mail on fedora", "water on fedora"]
+}
+
+fn schedule(more: str) -> zlo.client.schedules.ScheduleInfo fails { std.json.Bad } {
+    std.json.decode<zlo.client.schedules.ScheduleInfo>("{\"id\":\"s\",\"title\":\"Mail\",\"prompt\":\"\",\"enabled\":true,\"threadId\":\"t\",\"schedule\":{\"type\":\"fixed_time\",\"timeOfDay\":\"08:00\"}$more}")?
+}
+
+test "a run is told by how it went" {
+    let ran = schedule(",\"lastRunAt\":1797919200000,\"lastRunThreadId\":\"x\"")?
+    let read = zlo.mission.desk.timetable.schedule("mac", ran, .None, NOW)
+    assert read.often == "Every day"
+    let .Some(last) = read.last else { assert false; return }
+    assert last.said == "Ran 2 h ago" && last.sign == .Still && last.thread == .Some("x")
+    let .Some(asks) = zlo.mission.desk.timetable.last_run(ran, .Some(.NeedsInput), NOW) else { assert false; return }
+    assert asks.said == "Waiting on you" && asks.sign == .Asks
+    let .Some(broke) = zlo.mission.desk.timetable.last_run(ran, .Some(.Failed), NOW) else { assert false; return }
+    assert broke.said == "Failed 2 h ago" && broke.sign == .Broken
+    let .Some(never) = zlo.mission.desk.timetable.last_run(schedule(",\"lastError\":\"no such thread\"")?, .None, NOW) else { assert false; return }
+    assert never.said == "Could not start" && never.sign == .Broken
+    assert zlo.mission.desk.timetable.last_run(schedule("")?, .None, NOW) is .None
+}
+
+test "routines are read in the order they run, the paused ones last" {
+    let z = zurich()
+    let all: Vec<zlo.mission.desk.timetable.Item> = [
+        zlo.mission.desk.timetable.Item { next: .None, ..item("mac", "called", false, false) }
+        zlo.mission.desk.timetable.Item { next: .Some(NOW + 20 * 24 * HOUR), ..item("mac", "later", false, false) }
+        zlo.mission.desk.timetable.Item { next: .Some(NOW + 26 * HOUR), ..item("mac", "tomorrow", false, false) }
+        item("mac", "paused", true, false)
+        zlo.mission.desk.timetable.Item { next: .Some(NOW + HOUR), ..item("mac", "soon", false, false) }
+    ]
+    let read = zlo.mission.desk.timetable.in_order(z, all, NOW)
+    let names = [x.id.clone() for x in read]
+    assert names == ["soon", "tomorrow", "later", "called", "paused"]
+    let titles = [zlo.mission.desk.timetable.title(z, zlo.mission.desk.timetable.part(z, x, NOW), NOW) for x in read]
+    assert titles == ["Today", "Tomorrow", "Later", "When called", "Paused"]
+    assert zlo.mission.desk.timetable.at(z, read[0], NOW) == "10:00"
+    assert zlo.mission.desk.timetable.at(z, read[2], NOW) == "11 Jan"
+}

@@ -26,6 +26,9 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     if zlo.scenes.projects.set(mut s, name) { return true }
     if zlo.scenes.operator.set(mut s, name) { return true }
     if zlo.scenes.computers.set(mut s, name) { return true }
+    if zlo.scenes.desk.set(mut s, name) { return true }
+    if zlo.scenes.share.set(mut s, name) { return true }
+    if zlo.scenes.pane.set(mut s, name) { return true }
     if zlo.scenes.mission.set(mut s, name) { return true }
     if zlo.scenes.command.set(mut s, name) { return true }
     if zlo.scenes.welcome.set(mut s, name) { return true }

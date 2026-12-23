@@ -64,7 +64,7 @@ priv fn tool(key: str, title: str, detail: str, status: zlo.client.transcript.To
 priv fn show(mut s: zlo.State, move rows: Vec<zlo.client.transcript.Row>, live: bool) {
     s.wall_ms = NOW
     s.chat.stage = THREAD.clone()
-    zlo.chat.open(mut s, THREAD)
+    zlo.mission.thread.open(mut s, THREAD)
     s.chat.talks[0].stage(move rows, live, NOW)
     zlo.compose.open(mut s, THREAD)
     zlo.chat.refold(mut s, 0)

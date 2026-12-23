@@ -1,0 +1,490 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 3f4067e..65c408b 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -7,6 +7,7 @@
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
+ #include "../ui_inbox.h"
++#include "../ui_shader.h"
+ 
+ #if UI_LINUX_HAS_SHELL
+ UI_LINUX_DEP_LIB("wayland-client");
+@@ -1039,6 +1040,35 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     return 1;
+ }
+ 
++uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *src, uint64_t src_len) {
++    BORROW_SHELL(s, host);
++    return s && s->gpu && slot < UI_MAX_SHADERS && ui_gpu_shader_compile(s->gpu, (uint32_t)slot, src, src_len);
++}
++
++uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
++    BORROW_SHELL(s, host);
++    return s && s->gpu && slot < UI_MAX_SHADERS ? ui_gpu_shader_state(s->gpu, (uint32_t)slot) : UI_SHADER_NONE;
++}
++
++uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || slot >= UI_MAX_SHADERS || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX ||
++        data_w > UINT32_MAX || data_h > UINT32_MAX) return 0;
++    return ui_gpu_shader_paint(s->gpu, (uint32_t)slot, (uint32_t)image, (uint32_t)w, (uint32_t)h, block, block_n,
++                               data, data_len, (uint32_t)data_w, (uint32_t)data_h);
++}
++
++uint64_t blood_ui_window_shown(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return 0;
++    if (s->kind == UI_SURFACE_HEADLESS) return 1;
++    // The compositor stopped asking for frames: another window covers this one, or it is put away.
++    if (s->kind == UI_SURFACE_WAYLAND && s->frame_skipped) return 0;
++    return ui_shell_core_is_visible(&s->core) ? 1u : 0u;
++}
++
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu || !path || path_len == 0 || path_len >= 4096u) return 0;
+@@ -1756,6 +1786,22 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     return 0;
+ }
+ 
++uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *src, uint64_t src_len) {
++    (void)host; (void)slot; (void)src; (void)src_len;
++    errno = ENOSYS;
++    return 0;
++}
++uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) { (void)host; (void)slot; return UI_SHADER_NONE; }
++uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++    (void)host; (void)slot; (void)image; (void)w; (void)h; (void)block; (void)block_n;
++    (void)data; (void)data_len; (void)data_w; (void)data_h;
++    errno = ENOSYS;
++    return 0;
++}
++uint64_t blood_ui_window_shown(uint64_t host) { (void)host; return 0; }
++
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     (void)host; (void)path; (void)path_len;
+     errno = ENOSYS;
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 993273f..c4532eb 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -227,6 +227,12 @@ uint64_t ui_gpu_render_scene(
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
++// The app's own fragment shaders and the images they paint (ui_shader.h).
++bool     ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint64_t len);
++uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot);
++uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
++                             const float *block, uint64_t block_n,
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h);
+ // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
+ UiText  *ui_gpu_text(UiGpu *g);
+ bool     ui_gpu_save_png(UiGpu *g, const char *path);
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 962a617..793c05d 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -6,6 +6,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
++#include "../ui_shader.h"
+ 
+ // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
+ // include path (every real desktop Linux build). When -DUI_LINUX_HAS_TEXT=1 is forced without
+@@ -28,6 +29,7 @@ static void ui_measure_forget_text(const UiText *t);
+ #if UI_LINUX_HAS_WGPU
+ UI_LINUX_DEP_LIB("wgpu_native");
+ #include <math.h>
++#include <pthread.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -57,8 +59,27 @@ typedef struct {
+     WGPUTexture     tex;
+     WGPUTextureView view;
+     WGPUBindGroup   group;
++    // A shader image's size: its texture is painted into again as long as that stays.
++    uint32_t        w, h;
+ } Image;
+ 
++// One of the app's own fragment shaders (ui_shader.h) and what it reads.
++typedef struct {
++    atomic_uint         state;
++    pthread_t           thread;
++    bool                threaded;
++    WGPUDevice          device;
++    char               *src;
++    WGPUBindGroupLayout bgl;
++    WGPUPipelineLayout  layout;
++    WGPURenderPipeline  pso;
++    WGPUBuffer          block;
++    WGPUTexture         data;
++    WGPUTextureView     data_view;
++    uint32_t            data_w, data_h;
++    WGPUBindGroup       group;
++} AppShader;
++
+ struct UiGpu {
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+@@ -92,6 +113,7 @@ struct UiGpu {
+     WGPUSampler         linear;
+     WGPUBindGroup       frame_bg;
+     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
++    AppShader           shaders[UI_MAX_SHADERS];
+     // Headless: the offscreen target every frame draws into and save_png reads.
+     WGPUTexture         target_tex;
+     WGPUTextureView     target_view;
+@@ -633,6 +655,212 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+ }
+ 
++// ---- shader images (ui_shader.h) ----
++
++static const char app_shader_vs[] =
++    "struct UiShaderOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };\n"
++    "@vertex fn ui_shader_vs(@builtin(vertex_index) i: u32) -> UiShaderOut {\n"
++    "    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n"
++    "    return UiShaderOut(vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0), p);\n"
++    "}\n";
++
++typedef struct { atomic_bool failed; } ShaderScope;
++
++static void on_shader_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
++    (void)st; (void)u2;
++    if (type == WGPUErrorType_NoError) return;
++    fprintf(stderr, "ui wgpu: shader refused: %.*s\n", (int)msg.length, msg.data ? msg.data : "");
++    atomic_store(&((ShaderScope *)u1)->failed, true);
++}
++
++static bool build_app_shader(AppShader *a) {
++    size_t vn = sizeof(app_shader_vs) - 1, n = strlen(a->src);
++    char *text = malloc(vn + n + 1);
++    if (!text) return false;
++    memcpy(text, app_shader_vs, vn);
++    memcpy(text + vn, a->src, n + 1);
++    ShaderScope scope;
++    atomic_init(&scope.failed, false);
++    wgpuDevicePushErrorScope(a->device, WGPUErrorFilter_Validation);
++    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
++    wgsl.code = (WGPUStringView){ .data = text, .length = vn + n };
++    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
++    smd.nextInChain = &wgsl.chain;
++    WGPUShaderModule module = wgpuDeviceCreateShaderModule(a->device, &smd);
++    free(text);
++    if (module) {
++        WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
++        target.format = WGPUTextureFormat_RGBA8UnormSrgb;
++        target.writeMask = WGPUColorWriteMask_All;
++        WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
++        frag.module = module;
++        frag.entryPoint = sv("fs_main");
++        frag.targetCount = 1;
++        frag.targets = &target;
++        WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
++        desc.layout = a->layout;
++        desc.vertex.module = module;
++        desc.vertex.entryPoint = sv("ui_shader_vs");
++        desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
++        desc.primitive.cullMode = WGPUCullMode_None;
++        desc.multisample.count = 1;
++        desc.multisample.mask = 0xFFFFFFFFu;
++        desc.fragment = &frag;
++        a->pso = wgpuDeviceCreateRenderPipeline(a->device, &desc);
++        wgpuShaderModuleRelease(module);
++    }
++    WGPUPopErrorScopeCallbackInfo pop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
++    pop.mode = WGPUCallbackMode_AllowSpontaneous;
++    pop.callback = on_shader_scope;
++    pop.userdata1 = &scope;
++    wgpuDevicePopErrorScope(a->device, pop);
++    return a->pso && !atomic_load(&scope.failed);
++}
++
++static void *compile_app_shader(void *p) {
++    AppShader *a = p;
++    bool ok = build_app_shader(a);
++    atomic_store_explicit(&a->state, ok ? UI_SHADER_READY : UI_SHADER_REFUSED, memory_order_release);
++    return NULL;
++}
++
++bool ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint64_t len) {
++    if (!g || !g->device || slot >= UI_MAX_SHADERS || !src || len == 0 || len > (1u << 20)) return false;
++    AppShader *a = &g->shaders[slot];
++    if (atomic_load_explicit(&a->state, memory_order_acquire) != UI_SHADER_NONE) return true;
++    WGPUBindGroupLayoutEntry e[2];
++    memset(e, 0, sizeof(e));
++    e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
++    e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment;
++    e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
++    WGPUBindGroupLayoutDescriptor bd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
++    bd.entryCount = 2; bd.entries = e;
++    a->bgl = wgpuDeviceCreateBindGroupLayout(g->device, &bd);
++    if (!a->bgl) return false;
++    WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
++    pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &a->bgl;
++    a->layout = wgpuDeviceCreatePipelineLayout(g->device, &pld);
++    a->block = make_buffer(g, WGPUBufferUsage_Uniform, UI_SHADER_BLOCK_MAX);
++    a->src = malloc((size_t)len + 1);
++    if (!a->layout || !a->block || !a->src) return false;
++    memcpy(a->src, src, (size_t)len);
++    a->src[len] = 0;
++    a->device = g->device;
++    atomic_store_explicit(&a->state, UI_SHADER_COMPILING, memory_order_release);
++    // A picture made off-screen waits for its shader; a window goes on without it.
++    a->threaded = !g->headless && pthread_create(&a->thread, NULL, compile_app_shader, a) == 0;
++    if (!a->threaded) (void)compile_app_shader(a);
++    return true;
++}
++
++uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot) {
++    return g && slot < UI_MAX_SHADERS ? atomic_load_explicit(&g->shaders[slot].state, memory_order_acquire) : (uint32_t)UI_SHADER_NONE;
++}
++
++// The picture a shader paints into: the one there is, while its size stays.
++static bool shader_target(UiGpu *g, Image *im, uint32_t w, uint32_t h) {
++    if (im->tex && im->w == w && im->h == h) return true;
++    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++    td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
++    td.size = (WGPUExtent3D){ w, h, 1 };
++    td.format = WGPUTextureFormat_RGBA8UnormSrgb;
++    Image next = { .tex = wgpuDeviceCreateTexture(g->device, &td), .w = w, .h = h };
++    if (!next.tex) return false;
++    next.view = wgpuTextureCreateView(next.tex, NULL);
++    WGPUBindGroupEntry be[2];
++    memset(be, 0, sizeof(be));
++    be[0].binding = 0; be[0].textureView = next.view;
++    be[1].binding = 1; be[1].sampler = g->linear;
++    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
++    next.group = next.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
++    if (!next.group) { drop_image(&next); return false; }
++    drop_image(im);
++    *im = next;
++    return true;
++}
++
++static bool shader_data(UiGpu *g, AppShader *a, const uint8_t *rgba, uint32_t w, uint32_t h) {
++    if (!a->data || a->data_w != w || a->data_h != h) {
++        if (a->group) wgpuBindGroupRelease(a->group);
++        if (a->data_view) wgpuTextureViewRelease(a->data_view);
++        if (a->data) wgpuTextureRelease(a->data);
++        a->group = NULL; a->data_view = NULL;
++        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++        td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
++        td.size = (WGPUExtent3D){ w, h, 1 };
++        td.format = WGPUTextureFormat_RGBA8UnormSrgb;
++        a->data = wgpuDeviceCreateTexture(g->device, &td);
++        a->data_view = a->data ? wgpuTextureCreateView(a->data, NULL) : NULL;
++        if (!a->data_view) return false;
++        a->data_w = w; a->data_h = h;
++        WGPUBindGroupEntry be[2];
++        memset(be, 0, sizeof(be));
++        be[0].binding = 0; be[0].buffer = a->block; be[0].size = UI_SHADER_BLOCK_MAX;
++        be[1].binding = 1; be[1].textureView = a->data_view;
++        WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++        bgd.layout = a->bgl; bgd.entryCount = 2; bgd.entries = be;
++        a->group = wgpuDeviceCreateBindGroup(g->device, &bgd);
++        if (!a->group) return false;
++    }
++    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++    dst.texture = a->data;
++    WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
++    lay.bytesPerRow = w * 4u;
++    lay.rowsPerImage = h;
++    WGPUExtent3D ext = { w, h, 1 };
++    wgpuQueueWriteTexture(g->queue, &dst, rgba, (size_t)w * h * 4u, &lay, &ext);
++    return true;
++}
++
++uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
++                             const float *block, uint64_t block_n,
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++    if (ui_gpu_shader_state(g, slot) != UI_SHADER_READY) return 0;
++    if (w == 0 || h == 0 || w > MAX_IMAGE_DIM / 2u || h > MAX_IMAGE_DIM / 2u) return 0;
++    if (!block || block_n == 0 || block_n % 4u != 0 || block_n * sizeof(float) > UI_SHADER_BLOCK_MAX) return 0;
++    if (!data || data_w == 0 || data_h == 0 || data_w > MAX_IMAGE_DIM / 2u || data_h > MAX_IMAGE_DIM / 2u) return 0;
++    if ((uint64_t)data_w * data_h * 4u > data_len) return 0;
++    uint32_t at = image ? image_index(image) : 0;
++    if (image == 0) while (at < MAX_IMAGES && g->images[at].tex) at++;
++    if (at == UINT32_MAX || (image == 0 && at == MAX_IMAGES)) return 0;
++    AppShader *a = &g->shaders[slot];
++    if (!shader_data(g, a, data, data_w, data_h) || !shader_target(g, &g->images[at], w, h)) return 0;
++    wgpuQueueWriteBuffer(g->queue, a->block, 0, block, (size_t)block_n * sizeof(float));
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g->device, NULL);
++    if (!enc) return 0;
++    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    ca.view = g->images[at].view;
++    ca.loadOp = WGPULoadOp_Clear;
++    ca.storeOp = WGPUStoreOp_Store;
++    WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;
++    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
++    wgpuRenderPassEncoderSetPipeline(rp, a->pso);
++    wgpuRenderPassEncoderSetBindGroup(rp, 0, a->group, 0, NULL);
++    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++    wgpuRenderPassEncoderEnd(rp);
++    wgpuRenderPassEncoderRelease(rp);
++    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
++    wgpuCommandEncoderRelease(enc);
++    if (!cmd) return 0;
++    wgpuQueueSubmit(g->queue, 1, &cmd);
++    wgpuCommandBufferRelease(cmd);
++    return image ? image : at + 1;
++}
++
++static void drop_app_shader(AppShader *a) {
++    if (a->threaded) pthread_join(a->thread, NULL);
++    if (a->group) wgpuBindGroupRelease(a->group);
++    if (a->data_view) wgpuTextureViewRelease(a->data_view);
++    if (a->data) wgpuTextureRelease(a->data);
++    if (a->block) wgpuBufferRelease(a->block);
++    if (a->pso) wgpuRenderPipelineRelease(a->pso);
++    if (a->layout) wgpuPipelineLayoutRelease(a->layout);
++    if (a->bgl) wgpuBindGroupLayoutRelease(a->bgl);
++    free(a->src);
++}
++
+ // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+ // an instance whose image is not uploaded draws nothing.
+ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+@@ -1431,6 +1659,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+ 
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
++    for (uint32_t i = 0; i < UI_MAX_SHADERS; i++) drop_app_shader(&g->shaders[i]);
+     // Let every submitted frame finish before its buffers and textures go away.
+     if (g->device) wgpuDevicePoll(g->device, true, NULL);
+     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
+@@ -1520,6 +1749,23 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     (void)g; (void)image;
+ }
+ 
++bool ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint64_t len) {
++    (void)g; (void)slot; (void)src; (void)len;
++    errno = ENOSYS;
++    return false;
++}
++
++uint32_t ui_gpu_shader_state(UiGpu *g, uint32_t slot) { (void)g; (void)slot; return UI_SHADER_NONE; }
++
++uint32_t ui_gpu_shader_paint(UiGpu *g, uint32_t slot, uint32_t image, uint32_t w, uint32_t h,
++                             const float *block, uint64_t block_n,
++                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
++    (void)g; (void)slot; (void)image; (void)w; (void)h; (void)block; (void)block_n;
++    (void)data; (void)data_len; (void)data_w; (void)data_h;
++    errno = ENOSYS;
++    return 0;
++}
++
+ UiText *ui_gpu_text(UiGpu *g) {
+     (void)g;
+     return NULL;
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index 7a07159..d4ba1ee 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -18,7 +18,7 @@ Package {
+         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"]
+         common: Link { include_dirs: ["."] }
+         macos: Link {
+-            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
++            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
+             include_dirs: ["mac"]
+             c_flags: ["-std=c23", "-fobjc-arc"]
+             frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
+@@ -47,7 +47,7 @@ Package {
+         }
+         // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
+         windows: Link {
+-            c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
++            c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c", "ui_shader_none.c"]
+             include_dirs: ["win", "mac"]
+             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+             libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
+diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
+new file mode 100644
+index 0000000..d98bd6e
+--- /dev/null
++++ b/pkg/ui/ui_shader.h
+@@ -0,0 +1,45 @@
++// Shader images: a picture the app paints with a fragment shader of its own, for a scene no
++// boxes can draw. The host runs the shader into the texture of an ordinary uploaded image, so
++// the view shows it with `v.image` and it is clipped, rounded, faded and layered like any other
++// picture. The host never runs a shader by itself: a picture that is not painted again costs
++// what a still image costs.
++//
++// Linux has it (wgpu_linux.c). macOS and Windows answer 0 everywhere (ui_shader_none.c) and the
++// app then draws something calmer of its own. What a host needs to add it:
++//
++//   source   The app hands over the text in its host's own language: WGSL for wgpu. A Metal host
++//            wants the same text as MSL (`naga scene.wgsl scene.metal`, or by hand). The fragment
++//            entry point is `fs_main`, returning one colour, linear light and premultiplied.
++//   vertex   The host's own, one triangle over the whole target, no buffers. It hands the
++//            fragment stage its position and `uv` at location 0 (Metal: [[user(loc0)]]), 0..1
++//            from the top left corner to the bottom right one.
++//   block    Group 0, binding 0 (Metal: fragment buffer 0): `block_n` floats, always a multiple
++//            of four, laid out as an `array<vec4<f32>>`. The host neither knows nor cares what
++//            they mean. Under 4096 bytes `setFragmentBytes` will do.
++//   data     Group 0, binding 1 (Metal: fragment texture 0): a picture of `data_w` by `data_h`
++//            pixels, RGBA8 **sRGB** (MTLPixelFormatRGBA8Unorm_sRGB), read by whole texels only
++//            (`textureLoad` / `.read`), so without a sampler.
++//   target   RGBA8 sRGB (MTLPixelFormatRGBA8Unorm_sRGB), `w` by `h` device pixels, no blending,
++//            every pixel written. Usage: render target and shader read. It is the texture the
++//            image id shows; a new one when the size changes, the same one otherwise. The frame
++//            that shows it is encoded later on the same queue, which orders the two.
++#pragma once
++#include <stdint.h>
++
++#define UI_MAX_SHADERS      4u
++#define UI_SHADER_BLOCK_MAX 4096u
++
++enum { UI_SHADER_NONE = 0, UI_SHADER_COMPILING = 1, UI_SHADER_READY = 2, UI_SHADER_REFUSED = 3 };
++
++// Takes the source for `slot` (0 to 3) and compiles it beside the window's own work. Answers 1,
++// or 0 on a host without shader images. A slot is compiled once.
++uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *src, uint64_t src_len);
++// One of the four states above.
++uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot);
++// Runs `slot` into `image` (0 makes a new one) and answers the image's id, or 0: not ready.
++uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h);
++// 1 while what the window draws can be seen, 0 while it is hidden, minimised or covered, when
++// drawing on would be work for nobody. (Metal: `window.occlusionState`.)
++uint64_t blood_ui_window_shown(uint64_t host);
+diff --git a/pkg/ui/ui_shader_none.c b/pkg/ui/ui_shader_none.c
+new file mode 100644
+index 0000000..322ce34
+--- /dev/null
++++ b/pkg/ui/ui_shader_none.c
+@@ -0,0 +1,22 @@
++// The host has no shader images yet (ui_shader.h says what one needs): every call answers "no".
++#include "ui_shader.h"
++
++uint64_t blood_ui_shader_compile(uint64_t host, uint64_t slot, const uint8_t *src, uint64_t src_len) {
++    (void)host; (void)slot; (void)src; (void)src_len;
++    return 0u;
++}
++
++uint64_t blood_ui_shader_state(uint64_t host, uint64_t slot) {
++    (void)host; (void)slot;
++    return UI_SHADER_NONE;
++}
++
++uint64_t blood_ui_shader_paint(uint64_t host, uint64_t slot, uint64_t image, uint64_t w, uint64_t h,
++                               const float *block, uint64_t block_n,
++                               const uint8_t *data, uint64_t data_len, uint64_t data_w, uint64_t data_h) {
++    (void)host; (void)slot; (void)image; (void)w; (void)h;
++    (void)block; (void)block_n; (void)data; (void)data_len; (void)data_w; (void)data_h;
++    return 0u;
++}
++
++uint64_t blood_ui_window_shown(uint64_t host) { (void)host; return 1u; }

@@ -1,0 +1,287 @@
+/// Reaching a computer, on a worker (`remote/connect.rs`): its token, its descriptor over every
+/// route it has (the id must match, the protocol must be ours), then its session, conversations
+/// and notices. Only then does anything on screen change.
+///
+/// Failures split in two: unreachable ones are tried again on a schedule, blocked ones (another
+/// machine, protocol, token) wait for the person. One exception: a computer of the owner's own
+/// tailnet that turns its token down is paired again quietly by tailnet identity, once per
+/// launch, before "Pair again" is ever shown.
+///
+/// Tailnet and direct routes are asked at once and the first to answer wins; an SSH tunnel is
+/// opened only when none does. Tunnels belong to `zlo.computers.tunnel`, so a computer that needs one
+/// answers `.Tunnel` and is asked again through it (`Ask.via`).
+namespace zlo.computers.connect
+
+/// How long a computer gets to answer with its descriptor.
+pub const DESCRIPTOR_MS: u64 = 8_000
+/// Unread notices read with a connection.
+pub const ALERT_PAGE: u32 = 20
+/// A server started over SSH gets this many looks, two seconds apart.
+priv const START_LOOKS: u64 = 10
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// Not reachable now: tried again on a schedule.
+    Unreachable(str)
+    /// Needs the person: no automatic retry.
+    Blocked(str)
+}
+
+pub fn Problem.words(p: Problem) -> str { match p { .Unreachable(w) => w.clone(), .Blocked(w) => w.clone() } }
+
+/// A connection that works.
+pub struct Reached {
+    pub client: zlo.client.Client
+    pub descriptor: Option<zlo.client.environment_access.EnvironmentDescriptor> = .None
+    /// Which of its routes answered, in `preferred_routes` order; a later one starts the check for
+    /// an earlier one (`zlo.computers.focus`).
+    pub rank: u64 = 0
+    /// The SSH tunnel it goes through (`zlo.computers.tunnel.key`), empty for none.
+    pub tunnel: str = ""
+    pub session: zlo.client.wire.SessionInfo
+    pub inbox: zlo.client.inbox.InboxListResponse
+    pub notices: Vec<zlo.client.pages.ProductNotification> = []
+    pub unread: u64 = 0
+    /// Its token was turned down and quietly replaced on the way.
+    pub repaired: bool = false
+}
+
+pub enum Outcome {
+    Reached(Reached)
+    /// `repaired`: the quiet re-pair was used up.
+    Failed { problem: Problem, repaired: bool }
+    /// Only an SSH route is left: open the tunnel, then ask again with `via`.
+    Tunnel { rank: u64, target: zlo.client.ssh.SshTarget, port: u16 }
+}
+
+/// An open tunnel to ask through.
+@derive(Copy)
+pub struct Via { pub rank: u64, pub local_port: u16 }
+
+pub struct Ask {
+    pub env: zlo.client.environments.SavedEnvironment
+    pub tokens: zlo.client.keychain.Keychain
+    /// The programs of this session, for finding Tailscale.
+    pub path: str
+    pub via: Option<Via> = .None
+    /// Who this app is, when a refused token may be replaced by tailnet identity.
+    pub repair: Option<zlo.client.environment_access.PairClient> = .None
+}
+
+/// Whether nothing answered at all, as against an answer nobody likes.
+pub fn no_answer(f: zlo.client.Failure) -> bool { f.kind is .NotThere | .TooLate | .CutOff }
+
+fn give_up(move problem: Problem) -> Outcome { .Failed { problem, repaired: false } }
+
+pub fn environment(a: Ask) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
+    let label = a.env.label
+    let kept = a.tokens.get(a.env.environment_id) catch { zlo.client.Failure { message, .. } => return give_up(.Blocked("$message. Try again.")) }
+    let .Some(token) = kept else { return give_up(.Blocked("ZLO has no saved token for $label. Pair it again in Settings → Computers.")) }
+    let routes = zlo.client.environments.preferred_routes(a.env.routes)
+    if a.via is .Some(via) { return through(a, token, routes[via.rank], via) }
+    let last: Problem = .Blocked("$label has no address ZLO can use. Pair it again in Settings → Computers.")
+    let doors: Vec<Door> = []
+    let peers: Option<Vec<std.sys.IpAddr>> = .None
+    for i in 0..routes.len() {
+        let r = routes[i]
+        if r.kind is .Ssh { continue }
+        if !r.learned {
+            match (try zlo.client.environments.check_transport(r.url)) {
+                .Ok(origin) => doors.push(Door { rank: i, origin: origin.clone() })
+                .Err(e) => last = .Blocked("$label (${r.url}): ${e.message()}")
+            }
+            continue
+        }
+        // Learned addresses go only to machines the tailnet lists right now.
+        if peers is .None { peers = .Some(zlo.client.tailnet.peer_addresses(a.path)) }
+        let known = peers ?? []
+        match (try zlo.client.environments.check_learned_transport(r.url, known)) {
+            .Ok(origin) => doors.push(Door { rank: i, origin: origin.clone() })
+            // Tailscale may only be off, or not up yet after a sleep: tried again, never a new pairing.
+            .Err(_) => last = .Unreachable(if known.is_empty() {
+                "$label is reached over Tailscale, and Tailscale is off on ${zlo.client.os_words.THIS_COMPUTER}."
+            } else { "$label is not on your tailnet right now. Check that it is awake and that Tailscale is on there." })
+        }
+    }
+    let knock = race(doors, .Some(a.env.clone()))
+    if knock.won is .Some(w) { return enter(a, token, w.origin, w.descriptor, w.rank, "") }
+    // The least preferred failure speaks, as when they were tried in order.
+    let worst: Option<u64> = .None
+    for f in knock.failures { if !(worst is .Some(rank) && rank > f.rank) { worst = .Some(f.rank); last = descriptor_problem(label, f.origin, f.why) } }
+    for i in 0..routes.len() {
+        if !(routes[i].kind is .Ssh) { continue }
+        match (try zlo.client.ssh.SshTarget.from_url(routes[i].url)) {
+            .Ok(target) => return .Tunnel { rank: i, target: target.clone(), port: routes[i].remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT }
+            .Err(_) => last = .Blocked("$label's SSH address (${routes[i].url}) is not valid. Pair it again in Settings → Computers.")
+        }
+    }
+    give_up(last)
+}
+
+/// Asks through the SSH tunnel on this computer's `via.local_port`. Nothing there: starts
+/// `zlo serve` over SSH (ZLO then owns that server) and looks again.
+fn through(a: Ask, token: zlo.client.Token, route: zlo.client.environments.Route, via: Via) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
+    let label = a.env.label
+    let origin = zlo.client.ssh.tunnel_origin(via.local_port)
+    let target = zlo.client.ssh.SshTarget.from_url(route.url) catch { e => return give_up(ssh_problem(e)) }
+    let key = zlo.computers.tunnel.key(target, route.remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT)
+    let first = try zlo.client.environment_calls.fetch_descriptor(origin, DESCRIPTOR_MS)
+    match first {
+        .Ok(d) => return entering(a, token, origin, d, via.rank, key)
+        .Err(f) => if !no_answer(f) { return give_up(descriptor_problem(label, origin, f)) }
+    }
+    if (try zlo.client.ssh.start_backend(target)) is .Ok(_) {
+        for _ in 0..START_LOOKS {
+            std.time.sleep(std.time.millis(2_000))
+            if (try zlo.client.environment_calls.fetch_descriptor(origin, DESCRIPTOR_MS)) is .Ok(d) { return entering(a, token, origin, d, via.rank, key) }
+        }
+    }
+    give_up(.Unreachable("The SSH tunnel to $label is open, but ZLO isn't answering there. Check that `zlo serve` runs on $label."))
+}
+
+fn entering(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, rank: u64, tunnel: str) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
+    zlo.client.environments.check_descriptor(d, .Some(a.env.clone())) catch { e => return give_up(.Blocked(e.message())) }
+    enter(a, token, origin, d, rank, tunnel)
+}
+
+/// The key ways a person is told about: named after where it is kept.
+pub fn client_at(origin: str, token: zlo.client.Token) -> zlo.client.Client {
+    zlo.client.Client.new(zlo.client.Connection { base_url: origin.clone(), token: token.clone(), token_source: zlo.client.os_words.mac_or("Keychain", "token file") })
+}
+
+fn enter(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, rank: u64, tunnel: str) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
+    let first = read(client_at(origin, token), .Some(d.clone()))
+    let refused: zlo.client.Failure = match move first { .Ok(r) => return .Reached(Reached { rank, tunnel: tunnel.clone(), ..move r }), .Err(f) => f }
+    let one_click = d.pairing.list.contains(.TailnetIdentity)
+    if refused.status == 401u16 && one_click && a.repair is .Some(me) {
+        // The answer must come from the same computer.
+        let again = try zlo.client.pairing.by_tailnet(origin, me)
+        if move again is .Ok(p) && p.environment.environment_id == a.env.environment_id && (try a.tokens.set(a.env.environment_id, p.token)) is .Ok(_) {
+            match (move read(client_at(origin, p.token), .Some(d.clone()))) {
+                .Ok(r) => return .Reached(Reached { rank, tunnel: tunnel.clone(), repaired: true, ..move r })
+                .Err(f) => return .Failed { problem: problem_of(a.env.label, f), repaired: true }
+            }
+        }
+        return .Failed { problem: problem_of(a.env.label, refused), repaired: true }
+    }
+    give_up(problem_of(a.env.label, refused))
+}
+
+/// The session, the conversations and the unread notices, on a connection just opened.
+fn read(c: zlo.client.Client, d: Option<zlo.client.environment_access.EnvironmentDescriptor>) -> Result<Reached, zlo.client.Failure> needs { zlo.client.Wire } {
+    try {
+        let session = c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?
+        let inbox = zlo.client.inbox.list(c)?
+        let page = notices(c)
+        .Ok(Reached { client: c.clone(), descriptor: d.clone(), session, inbox, notices: move page.0, unread: page.1 })
+    } catch { f => .Err(f) }
+}
+
+/// Notices are an extra: a computer that cannot list them is still connected.
+pub fn notices(c: zlo.client.Client) -> (Vec<zlo.client.pages.ProductNotification>, u64) needs { zlo.client.Wire } {
+    let page = zlo.client.pages.list_notifications(c, ALERT_PAGE) catch { zlo.client.Failure { .. } => return ([], 0) }
+    (page.notifications.clone(), page.unread_count)
+}
+
+/// This computer's own engine, found by the loop (`Act.FindHere`). It may predate the
+/// descriptor: a 404 is no reason to stop, a wrong protocol is.
+pub fn here(c: zlo.client.Client) -> Outcome needs { zlo.client.Wire } {
+    let d: Option<zlo.client.environment_access.EnvironmentDescriptor> = .None
+    match (try zlo.client.environment_calls.fetch_descriptor(c.base_url(), DESCRIPTOR_MS)) {
+        .Ok(found) => {
+            zlo.client.environments.check_descriptor(found, .None) catch { e => return give_up(.Blocked(e.message())) }
+            d = .Some(found.clone())
+        }
+        .Err(f) => if no_answer(f) { return give_up(.Unreachable(f.message.clone())) }
+    }
+    match (move read(c, d)) { .Ok(r) => .Reached(move r), .Err(f) => give_up(problem_here(f)) }
+}
+
+pub fn problem_here(f: zlo.client.Failure) -> Problem {
+    if no_answer(f) { return .Unreachable(f.message.clone()) }
+    if f.status != 401u16 { return .Blocked(f.message.clone()) }
+    let here = zlo.client.os_words.THIS_COMPUTER
+    .Blocked("${f.message}\n\nThe program answering on $here's ZLO address turned ZLO's key down. Another app may be using that address, or ZLO's engine was set up by hand. Triage looks into it for you.")
+}
+
+/// Why the saved computer `label` did not let this app in.
+pub fn problem_of(label: str, f: zlo.client.Failure) -> Problem {
+    if no_answer(f) { .Unreachable(f.message.clone()) }
+    else if f.status == 401u16 { .Blocked("$label turned ${zlo.client.os_words.THIS_COMPUTER}'s token down (it may have been revoked). Pair it again in Settings → Computers.") }
+    else { .Blocked(f.message.clone()) }
+}
+
+/// Why a descriptor read at `origin` failed.
+pub fn descriptor_problem(label: str, origin: str, f: zlo.client.Failure) -> Problem {
+    if no_answer(f) { return .Unreachable("Could not reach $label at ${zlo.client.environments.host_of(origin)}. Check that it is awake, that ZLO runs there, and that Tailscale is on.") }
+    if f.status == 404u16 || f.kind is .Decode { return .Blocked("ZLO on $label is older than this one. Update ZLO on $label.") }
+    if f.kind is .Config { .Blocked(f.message.clone()) } else { .Unreachable("$label: ${f.message}") }
+}
+
+/// Key and host-key problems need the person; the rest may pass.
+pub fn ssh_problem(e: zlo.client.ssh.SshError) -> Problem {
+    match e {
+        .AuthFailed(_) | .UnknownHostKey { .. } | .BadTarget | .NoSsh(_) => .Blocked(e.message())
+        _ => .Unreachable(e.message())
+    }
+}
+
+// --- the race ---
+
+/// An address to ask, and its place among the computer's routes.
+pub struct Door { pub rank: u64, pub origin: str }
+
+pub struct Won { pub rank: u64, pub origin: str, pub descriptor: zlo.client.environment_access.EnvironmentDescriptor }
+
+pub struct Lost { pub rank: u64, pub origin: str, pub why: zlo.client.Failure }
+
+pub struct Knock { pub won: Option<Won> = .None, pub failures: Vec<Lost> = [] }
+
+/// Asks every door at once: the first descriptor of the right computer wins and the rest are
+/// given up, so a stale address never holds up the one that answers.
+pub fn race(doors: [Door], expected: Option<zlo.client.environments.SavedEnvironment>) -> Knock needs { zlo.client.Wire } {
+    let ended: std.sync.Mutex<Knock> = std.sync.Mutex.new(Knock {})
+    let stop = std.tasks.CancelSource.new()
+    let token = stop.token()
+    let asked = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    scope {
+        for i in 0..doors.len() { asked.push_linear(fork { ask(doors[i], expected, token, ended) }) }
+        Vec.drain_with(move asked, { move t => std.tasks.Task.join_ok(move t) })
+    }
+    std.tasks.CancelSource.close(move stop)
+    std.sync.Mutex.into_inner(move ended)
+}
+
+priv fn ask(d: Door, expected: Option<zlo.client.environments.SavedEnvironment>, stop: std.tasks.CancelToken, ended: std.sync.Mutex<Knock>) needs { zlo.client.Wire } {
+    let got = try zlo.client.environment_calls.descriptor_of(d.origin, DESCRIPTOR_MS, .Some(stop))
+    let why: zlo.client.Failure = match got {
+        .Err(f) => f.clone()
+        .Ok(found) => match (try zlo.client.environments.check_descriptor(found, expected)) {
+            .Err(e) => zlo.client.Failure.config(e.message())
+            .Ok(_) => {
+                ended.with { mut k => if k.won is .None { k.won = .Some(Won { rank: d.rank, origin: d.origin.clone(), descriptor: found.clone() }) } }
+                stop.cancel()
+                return
+            }
+        }
+    }
+    ended.with { mut k => k.failures.push(Lost { rank: d.rank, origin: d.origin.clone(), why: why.clone() }) }
+}
+
+/// Whether an earlier route than `rank` answers as `env` and takes this app's token: a route
+/// that refuses it is no better (`remote/failback.rs`).
+pub fn better(env: zlo.client.environments.SavedEnvironment, tokens: zlo.client.keychain.Keychain, path: str, rank: u64) -> bool needs { zlo.crew.Hands, std.sys.Fs } {
+    let kept = tokens.get(env.environment_id) catch { zlo.client.Failure { .. } => return false }
+    let .Some(token) = kept else { return false }
+    let peers = zlo.client.tailnet.peer_addresses(path)
+    let routes = zlo.client.environments.preferred_routes(env.routes)
+    for i in 0..std.num.min<u64>(rank, routes.len()) {
+        let r = routes[i]
+        if r.kind is .Ssh { continue }
+        let origin: str = try { if r.learned { zlo.client.environments.check_learned_transport(r.url, peers)? } else { zlo.client.environments.check_transport(r.url)? } } catch { _ => continue }
+        let knock = race([Door { rank: i, origin: origin.clone() }], .Some(env.clone()))
+        if knock.won is .None { continue }
+        if (try client_at(origin, token).get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")) is .Ok(_) { return true }
+    }
+    false
+}

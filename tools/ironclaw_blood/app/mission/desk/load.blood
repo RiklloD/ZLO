@@ -1,0 +1,169 @@
+/// How loaded each computer is: what it last said, its processor over the last two minutes, and how
+/// hard each part of it is pressed. Read only while the Computers tab is in view.
+namespace zlo.mission.desk.load
+
+/// How often a computer in view is read.
+pub const POLL_MS: u64 = 2_000
+/// Readings the line of the processor keeps: two minutes of them.
+pub const STRIP: u64 = 60
+/// A reading older than this is not shown as how the computer is now.
+const FRESH_NS: u64 = 10_000_000_000
+/// A read asked for longer ago than this is taken as lost.
+const LOST_NS: u64 = 6_000_000_000
+/// Readings the processor's pressure is taken over, so one spike does not flash.
+const SMOOTH: u64 = 5
+
+pub const GIB: f64 = 1073741824.0
+pub const GB: f64 = 1000000000.0
+
+/// One computer's readings.
+pub struct Load {
+    /// The computer's key.
+    pub key: str
+    pub latest: Option<zlo.client.peer.EnvironmentResources> = .None
+    /// When `latest` came.
+    pub at_ns: u64 = 0
+    /// The processor in use (0 to 1) at each reading, oldest first.
+    pub cpu: Vec<f32> = []
+    /// When the read in flight was asked for; 0 when none is.
+    pub asked_ns: u64 = 0
+    /// A picture's: it never ages.
+    pub still: bool = false
+    /// It refused the last read.
+    pub failed: bool = false
+}
+
+/// What each computer last said.
+pub struct Loads { pub all: Vec<Load> = [], pub polling: bool = false, none: Vec<f32> = [] }
+
+/// Where `key`'s readings are, made when there are none.
+pub fn Loads.of(mut a: Loads, key: str) -> u64 {
+    if a.at(key) is .Some(i) { return i }
+    a.all.push(Load { key: key.clone() })
+    a.all.len() - 1
+}
+
+fn Loads.at(a: Loads, key: str) -> Option<u64> { a.all.find_index({ l => l.key == key }) }
+
+/// How hard one part is pressed.
+@derive(Copy, Eq, Ord, Show)
+pub enum Pressure { Calm, High, Critical }
+
+/// What a computer said last, while that is recent.
+pub struct Reading {
+    pub now: zlo.client.peer.EnvironmentResources
+    /// The processor now, and how pressed it has been over its last few readings.
+    pub cpu: f64
+    pub busy: Pressure
+}
+
+/// The processor in use, 0 to 1: the measured share, or the load over the cores from a computer that
+/// reports none.
+pub fn cpu_share(r: zlo.client.peer.EnvironmentResources) -> f64 {
+    let raw = if r.cpu_usage is .Some(x) { x } else if r.cpu_count == 0 { 0.0 } else { r.load_1m / r.cpu_count.to_f64() }
+    std.num.clamp<f64>(raw, 0.0, 1.0)
+}
+
+pub fn cpu_pressure(share: f64) -> Pressure { if share >= 0.95 { .Critical } else if share >= 0.8 { .High } else { .Calm } }
+
+fn used(total: u64, free: u64) -> Option<f64> {
+    if total == 0 { .None } else { .Some(1.0 - std.num.min<u64>(free, total).to_f64() / total.to_f64()) }
+}
+
+/// Memory in use, 0 to 1; nothing when the computer told no size.
+pub fn memory_share(r: zlo.client.peer.EnvironmentResources) -> Option<f64> { used(r.memory_total_bytes, r.memory_available_bytes) }
+pub fn memory_pressure(share: f64) -> Pressure { if share >= 0.93 { .Critical } else if share >= 0.85 { .High } else { .Calm } }
+
+/// Disk in use, 0 to 1; nothing when the computer told of no disk.
+pub fn disk_share(r: zlo.client.peer.EnvironmentResources) -> Option<f64> { used(r.disk_total_bytes, r.disk_available_bytes) }
+
+/// A disk is pressed by how little is left, as a share and in bytes: 5% of a large disk is still room
+/// to work in, and a small one (20 GB in a cloud) is not full at half used.
+pub fn disk_pressure(r: zlo.client.peer.EnvironmentResources) -> Pressure {
+    let .Some(used) = disk_share(r) else { return .Calm }
+    let free = r.disk_available_bytes.to_f64()
+    if used >= 0.95 && free < 20.0 * GB || used >= 0.8 && free < 5.0 * GB { .Critical }
+    else if used >= 0.9 && free < 50.0 * GB || used >= 0.75 && free < 15.0 * GB { .High }
+    else { .Calm }
+}
+
+/// Hot, and near where a processor slows itself: Intel and AMD parts stop at about 100 °C, Apple's
+/// at about 105 °C.
+pub fn heat_pressure(celsius: f64) -> Pressure { if celsius >= 95.0 { .Critical } else if celsius >= 85.0 { .High } else { .Calm } }
+
+/// "14.7 GB": memory in binary units and disks in decimal ones, as the systems count them.
+pub fn amount(bytes: u64, unit: f64) -> str {
+    let gb = bytes.to_f64() / unit
+    let step: f64 = if unit == GIB { 1024.0 } else { 1000.0 }
+    if gb >= step { "${std.text.fmt_f64_fixed_ties_even(gb / step, 2)} TB" }
+    else if gb >= 100.0 { "${std.text.fmt_f64_fixed_ties_even(gb, 0)} GB" }
+    else if gb >= 1.0 { "${std.text.fmt_f64_fixed_ties_even(gb, 1)} GB" }
+    else { "${std.text.fmt_f64_fixed_ties_even(gb * step, 0)} MB" }
+}
+
+pub fn percent(share: f64) -> str { "${std.text.fmt_f64_fixed_ties_even(share * 100.0, 0)}%" }
+
+/// Whether to ask a computer (again): not while a read is on its way.
+pub fn Load.due(l: Load, now_ns: u64) -> bool { l.asked_ns == 0 || now_ns.saturating_sub(l.asked_ns) >= LOST_NS }
+
+fn Load.fresh(l: Load, now_ns: u64) -> bool { l.latest is .Some(_) && (l.still || now_ns.saturating_sub(l.at_ns) < FRESH_NS) }
+
+/// A computer answered.
+pub fn Load.land(mut l: Load, move r: zlo.client.peer.EnvironmentResources, now_ns: u64) {
+    l.asked_ns = 0
+    l.failed = false
+    // A gap (the tab was out of sight) would read as two minutes that were not: the line starts over.
+    if l.latest is .None || now_ns.saturating_sub(l.at_ns) > 3 * POLL_MS * 1_000_000 { l.cpu.clear() }
+    l.cpu.push(cpu_share(r).to_f32())
+    l.cpu.drop_front(l.cpu.len().saturating_sub(STRIP))
+    l.latest = .Some(r)
+    l.at_ns = now_ns
+}
+
+/// It refused, or did not answer at all, which says nothing about its version.
+pub fn Load.refused(mut l: Load, f: zlo.client.Failure) {
+    l.asked_ns = 0
+    l.failed = !(f.kind is .NotThere | .TooLate | .CutOff | .Cancelled)
+}
+
+/// Takes what aged out off the screen: its computer went away. True when something did.
+pub fn Loads.age(mut a: Loads, now_ns: u64) -> bool {
+    let gone = false
+    for l in mut a.all { if l.latest is .Some(_) && !l.fresh(now_ns) { l.latest = .None; gone = true } }
+    gone
+}
+
+pub fn Loads.reading(a: Loads, key: str, now_ns: u64) -> Option<Reading> {
+    let .Some(at) = a.at(key) else { return .None }
+    let l = a.all[at]
+    if !l.fresh(now_ns) { return .None }
+    let .Some(r) = l.latest else { return .None }
+    let share = cpu_share(r)
+    let from = l.cpu.len().saturating_sub(SMOOTH)
+    let sum: f32 = 0.0
+    for i in from..l.cpu.len() { sum += l.cpu[i] }
+    let smooth = if l.cpu.is_empty() { share } else { (sum / (l.cpu.len() - from).to_f32()).to_f64() }
+    .Some(Reading { now: r.clone(), cpu: share, busy: cpu_pressure(smooth) })
+}
+
+/// The last read of `key` failed: it may be too old to say how loaded it is.
+pub fn Loads.unread(a: Loads, key: str) -> bool { if a.at(key) is .Some(i) { a.all[i].failed && a.all[i].latest is .None } else { false } }
+
+/// What presses it now, the worst first, each in words.
+pub fn Reading.pressed(r: Reading) -> Vec<str> {
+    let all: Vec<(Pressure, str)> = []
+    all.push((r.busy, "busy: CPU ${percent(r.cpu)}"))
+    if memory_share(r.now) is .Some(share) { all.push((memory_pressure(share), "only ${amount(r.now.memory_available_bytes, GIB)} of memory left")) }
+    all.push((disk_pressure(r.now), "only ${amount(r.now.disk_available_bytes, GB)} of disk left"))
+    if r.now.cpu_temperature_c is .Some(c) { all.push((heat_pressure(c), "running hot at ${std.text.fmt_f64_fixed_ties_even(c, 0)} °C")) }
+    let out: Vec<str> = []
+    for x in all { if x.0 is .Critical { out.push(x.1.clone()) } }
+    for x in all { if x.0 is .High { out.push(x.1.clone()) } }
+    out
+}
+
+/// The processor of `key` over the last two minutes, oldest first.
+pub fn Loads.strip(a: Loads, key: str) -> view Vec<f32> from { a } {
+    if a.at(key) is .Some(i) { return a.all[i].cpu }
+    a.none
+}

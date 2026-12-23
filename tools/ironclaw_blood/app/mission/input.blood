@@ -1,0 +1,189 @@
+/// The garden's keys.
+///
+/// - Typing goes to the open sheet's field, else to Nova (up close, to the profile there); `/` opens the
+///   conversation and `@` picks who the words are for.
+/// - `Left` and `Right` go round the planets, `Enter` goes in, `Esc` and `0` back out one place. `Tab` and the
+///   arrows walk the planets, and the moons of the one the person is at. `mod+1`-`mod+5` bring the left column
+///   out on one of its places.
+/// - `Space` catches up: it goes to the next thing that waits, stopped or came in (`round`; there `Left` and
+///   `Right` step, `Enter` opens it whole, `o` the page it points at, `/` replies, `e` puts it away). `1`-`9`
+///   take the answer with that number while Nova asks, and go to a planet when it does not. `Enter` takes the
+///   recommended answer of a decision the person walked to, where the rules allow one (`queue.enter`).
+/// - `r` reads the next result, `e` settles the open (or selected) read project, `l` opens the planet's
+///   history, `mod+z` puts the last settled project back, `mod+n` opens Nova.
+/// - `?` lays all of these over the garden (`keys`).
+///
+/// Keys reach the garden in two ways: what is typed and the named keys while it has the keyboard (`stage`
+/// gives it back after every press elsewhere), and the ones with `mod`, which work wherever the person is on
+/// the page.
+namespace zlo.mission.input
+
+/// The project `e` settles: the open one, else the one under the cursor.
+fn settle_target(s: zlo.State) -> Option<str> {
+    let id = if s.mission.selected is .Some(_) { s.mission.selected.clone() } else { s.mission.cursor.clone() }
+    let project: Option<str> = match id {
+        .Some(.Project(x)) => .Some(x.clone())
+        .Some(.Task(x)) => if s.mission.store.project_of(x) is .Some(p) { .Some(p.project_id.clone()) } else { .None }
+        _ => .None
+    }
+    if project is .Some(x) { if s.mission.store.can_settle(x) { return .Some(x.clone()) } }
+    .None
+}
+
+/// The planet `forward` of the one the person faces (or is at), as they stand round Nova.
+fn turn(mut s: zlo.State, forward: bool) -> bool {
+    let ring: Vec<(str, f32)> = []
+    for p in s.mission.sky.planets { if zlo.mission.in_section(s, p.index) { ring.push((p.profile_id.clone(), p.angle)) } }
+    ring.sort_by { a, b => a.1.cmp(b.1) }
+    let here = s.mission.focus.clone()
+    if here is .None && s.mission.cursor is .Some(.Profile(x)) { here = .Some(x.clone()) }
+    let at: Option<u64> = .None
+    if here is .Some(id) { at = ring.find_index({ p => p.0 == id }) }
+    // The cursor's planet may be gone, or out of the section shown.
+    if at is .None && s.mission.rig.nearest() is .Some(id) { at = ring.find_index({ p => p.0 == id }) }
+    let .Some(i) = at else { return false }
+    let n = ring.len()
+    // The next one to the right as the person sees it: bearings grow to the left.
+    let next = if forward { (i + n - 1) % n } else { (i + 1) % n }
+    let id = ring[next].0.clone()
+    if s.mission.focus is .Some(_) {
+        zlo.mission.close_panels(mut s)
+        zlo.mission.focus_profile(mut s, id)
+    } else {
+        s.mission.rig.face(ring[next].1)
+        s.mission.cursor = .Some(.Profile(id))
+    }
+    true
+}
+
+/// Setup's fields and buttons have their own keys.
+fn elsewhere(s: zlo.State) -> bool { zlo.mission.setup.in_front(s) && !s.mission.bar.input.focused }
+
+/// Whether a named key is the garden's; what it is not goes on to the window's own.
+pub fn hears(s: zlo.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.cmd || mods.ctrl || mods.opt || elsewhere(s) { return false }
+    // The space bar comes as a key of its own, never as what was typed.
+    key is .Escape | .Enter | .Tab | .Down | .Up | .Left | .Right | .Space
+}
+
+/// What only puts the sheet of keys down: its own two keys, and those that answer or put away, for what they
+/// would act on lies hidden under it.
+fn only_closes(typed: str) -> bool {
+    if typed == "?" || typed == "e" { return true }
+    for c in typed.chars() { if c < '0' || c > '9' { return false } }
+    !typed.is_empty()
+}
+
+/// A field gets the keyboard a moment after the letter that opened it. What is pressed in between is that
+/// field's: fast typing must not settle a project with its second letter. False when no field waits for it.
+fn on_its_way(mut s: zlo.State, move say: zlo.kit.EditorSay) -> bool {
+    if s.mission.bar.input.focused { zlo.mission.bar.on(mut s, .Say(move say)) }
+    else if zlo.mission.sheet.writing(s) { zlo.mission.sheet.on(mut s, .Say(move say)) }
+    else if zlo.mission.ledger.typing(s) { zlo.mission.ledger.on(mut s, .Say(move say)) }
+    else { return false }
+    true
+}
+
+/// A named key, while the garden has the keyboard. False when there was nothing for it to do.
+pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
+    if k is .Space { return typed(mut s, " ") }
+    if k is .Enter && on_its_way(mut s, .Enter { shift: mods.shift, cmd: false }) { return true }
+    zlo.mission.sheet.beheld(mut s)
+    // Over the garden lies the sheet of keys: whatever is pressed puts it down, and does what it says there.
+    if s.mission.keys {
+        s.mission.keys = false
+        if k is .Escape | .Enter { return true }
+    }
+    if zlo.mission.round.hears(s) {
+        let took = match k {
+            .Left => zlo.mission.round.step(mut s, false)
+            .Right => zlo.mission.round.step(mut s, true)
+            .Enter => zlo.mission.round.open(mut s)
+            _ => false
+        }
+        if took { return true }
+    }
+    match k {
+        // What the column's foot opened, then the garden, a step at a time.
+        .Escape => zlo.mission.desk.back(mut s) || zlo.mission.back(mut s)
+        .Enter => zlo.mission.queue.enter(mut s) || zlo.mission.index.activate(mut s)
+        .Tab => zlo.mission.index.walk(mut s, !mods.shift)
+        .Down => zlo.mission.index.walk(mut s, true)
+        .Up => zlo.mission.index.walk(mut s, false)
+        .Left => turn(mut s, false)
+        .Right => turn(mut s, true)
+        _ => false
+    }
+}
+
+/// What was typed while the garden has the keyboard. False when there was nothing for it to do.
+pub fn typed(mut s: zlo.State, t: str) -> bool {
+    if t.is_empty() || elsewhere(s) { return false }
+    for c in t.chars() { if c < 32 || c == 127 { return false } }
+    if on_its_way(mut s, .Edit(.Insert { text: t.clone() })) { return true }
+    zlo.mission.sheet.beheld(mut s)
+    if s.mission.keys {
+        s.mission.keys = false
+        if only_closes(t) { return true }
+    }
+    // Under the conversation there is one thing to type into.
+    if zlo.mission.talk.showing(s) { zlo.mission.bar.focus(mut s, t); return true }
+    if zlo.mission.round.hears(s) {
+        let took = match t {
+            "/" => zlo.mission.round.reply(mut s)
+            "e" => zlo.mission.round.put_away(mut s)
+            "o" => zlo.mission.round.look(mut s)
+            _ => false
+        }
+        if took { return true }
+    }
+    match t {
+        " " => return zlo.mission.round.next(mut s)
+        "?" => { s.mission.keys = true; return true }
+        "0" => return zlo.mission.back(mut s)
+        "@" => { zlo.mission.bar.focus(mut s, "@"); return true }
+        // `/` puts the caret in the open sheet, else opens the conversation, or up close the line to the
+        // profile there.
+        "/" => {
+            if zlo.mission.sheet.write(mut s, "") { return true }
+            if zlo.mission.bar.address(s) is .Nova { zlo.mission.talk.open(mut s) } else { zlo.mission.bar.focus(mut s, "") }
+            return true
+        }
+        "r" => return zlo.mission.rest.read_next(mut s)
+        "e" => if settle_target(s) is .Some(id) { zlo.mission.settling.settle(mut s, id); return true }
+        "l" => if s.mission.focus is .Some(_) && !zlo.mission.sheet.shown(s) { let at = s.mission.focus.clone(); zlo.mission.ledger.open(mut s, at); return true }
+        _ => {}
+    }
+    if t.len() == 1 && t.byte(0) >= '1' && t.byte(0) <= '9' {
+        let n = (t.byte(0) - '0').to_u64()
+        if zlo.mission.ask.take_number(mut s, n) || zlo.mission.queue.take_number(mut s, n) { return true }
+        let order = zlo.mission.index.order(s)
+        if n > order.len() { return false }
+        zlo.mission.close_panels(mut s)
+        zlo.mission.focus_profile(mut s, order[n - 1])
+        return true
+    }
+    // Anything else printable starts a message.
+    if !zlo.mission.sheet.write(mut s, t) { zlo.mission.bar.focus(mut s, t) }
+    true
+}
+
+/// `Escape` while a field has the keyboard (the bar, the sheet's own, the history's search): the field rests,
+/// and even a draft in it does not keep the person from the garden.
+pub fn field(mut s: zlo.State, k: ui.KeyIn) -> bool {
+    if !(k is .Escape) { return false }
+    if s.mission.bar.input.focused { zlo.mission.bar.dismiss(mut s); return true }
+    if zlo.mission.sheet.writing(s) { zlo.mission.sheet.rest(mut s); return true }
+    if zlo.mission.desk.typing(s) || zlo.mission.ledger.typing(s) { return zlo.mission.desk.rest(mut s) || zlo.mission.back(mut s) }
+    // Focus went to a button of the page.
+    key(mut s, k, ui.Mods {})
+}
+
+/// The shortcuts of the page that work whatever has the keyboard there.
+pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'z' }, cmd, .Mission(.Undo))
+    v.key(.Char { ch: 'n' }, cmd, .Mission(.Speak))
+    v.key(.Char { ch: 'j' }, cmd, .Mission(.History))
+    if s.over.pop is .None && !s.command.open { v.key(.Escape, ui.Mods {}, .Mission(.Field { key: .Escape })) }
+}

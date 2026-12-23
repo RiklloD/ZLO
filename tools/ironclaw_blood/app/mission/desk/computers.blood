@@ -1,0 +1,312 @@
+/// Computers: each one as something grasped in a second. Its name, one sentence for how it is, four
+/// numbers, the last two minutes of its processor as one line, and who is on it. Where it is and what
+/// it runs are a press away, under its name.
+namespace zlo.mission.desk.computers
+
+/// Between two computers: only room keeps them apart.
+const APART: f32 = 34.0
+/// How high the line of the last two minutes stands.
+const LINE_H: f32 = 34.0
+
+pub enum Msg {
+    /// Its address and version come out, or go.
+    Open { key: str }
+    Copy { text: str }
+    Step { key: str, step: zlo.mission.desk.fleet.Step }
+    /// Time to read them again.
+    Due
+    Read { key: str, got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> }
+}
+
+pub enum Job { Read { on: Option<zlo.client.Client>, key: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Computers(move m))) }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Open { key } => s.mission.desk.opened = if s.mission.desk.opened == .Some(key.clone()) { .None } else { .Some(key) }
+        .Copy { text } => { s.acts.push(.Copy { text: text.clone() }); zlo.mission.notice(mut s, "Copied $text.") }
+        .Step { key, step } => take(mut s, key, step)
+        .Due => {
+            s.mission.desk.loads.polling = false
+            // A reading that aged out with no newer one comes off the screen now.
+            let _ = s.mission.desk.loads.age(s.now_ns)
+            ensure_poll(mut s)
+        }
+        .Read { key, got } => {
+            let i = s.mission.desk.loads.of(key)
+            match move got { .Ok(r) => s.mission.desk.loads.all[i].land(move r, s.now_ns), .Err(f) => s.mission.desk.loads.all[i].refused(f) }
+        }
+    }
+}
+
+/// Keeps reading while the tab is in view and the window in front; it stops by itself after.
+pub fn ensure_poll(mut s: zlo.State) {
+    if s.mission.desk.loads.polling || s.fixture || !(s.conn is .Ready) || !s.window.active || !zlo.mission.desk.is_on(s, .Computers) { return }
+    s.mission.desk.loads.polling = true
+    let fleet = zlo.mission.desk.fleet.all(s)
+    // A computer taken off the list takes its readings with it.
+    s.mission.desk.loads.all.retain { l => fleet.any({ m => m.key == l.key }) }
+    for m in fleet {
+        if !m.answers() { continue }
+        let i = s.mission.desk.loads.of(m.key)
+        if !s.mission.desk.loads.all[i].due(s.now_ns) { continue }
+        s.mission.desk.loads.all[i].asked_ns = std.num.max<u64>(s.now_ns, 1)
+        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.computers.peers.client(s, m.key), key: m.key.clone() }))))
+    }
+    s.later("desk-load", zlo.mission.desk.load.POLL_MS, msg(.Due))
+}
+
+fn take(mut s: zlo.State, key: str, step: zlo.mission.desk.fleet.Step) {
+    match step {
+        .Switch | .Connect => zlo.computers.focus.go(mut s, key)
+        .Wake => {
+            zlo.computers.pairing.discover(mut s)
+            zlo.computers.peers.front(mut s)
+            zlo.link.look_now(mut s)
+        }
+        .Fix => zlo.frame.show(mut s, .Computers)
+    }
+}
+
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    match move job {
+        .Read { on, key } => {
+            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.resources(to)?) } catch { f => .Err(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
+        }
+    }
+}
+
+// ── what is said ─────────────────────────────────────────────────────────
+
+/// What waits for a computer: the person's words, and what is to start there.
+pub fn held(words: u64, starts: u64) -> str {
+    let a = if words == 0 { "" } else if words == 1 { "your message goes out" } else { "your ${zlo.mission.phrase.count(words)} messages go out" }
+    let b = if starts == 0 { "" } else if starts == 1 { "one project starts" } else { "${zlo.mission.phrase.count(starts)} projects start" }
+    zlo.mission.phrase.capital(if !a.is_empty() && !b.is_empty() { "$a and $b" } else { "$a$b" })
+}
+
+/// The one sentence for how it is.
+fn sentence(s: zlo.State, m: zlo.mission.desk.fleet.Machine, r: Option<zlo.mission.desk.load.Reading>) -> str {
+    if r is .Some(now) {
+        let all = now.pressed()
+        return if all.is_empty() { "Calm" } else if all.len() == 1 { zlo.mission.phrase.capital(all[0]) } else { zlo.mission.phrase.capital("${all[0]}, ${all[1]}") }
+    }
+    match m.conn {
+        .Connected => if s.mission.desk.loads.unread(m.key) { "It does not say how it is. Its ZLO may be older than this one." } else { "Asking how it is" }
+        .Connecting => "Connecting"
+        .Silent => { let what = waits(s, m.key); if what.is_empty() { "It isn't answering. It goes on here as soon as it is back." } else { "It isn't answering. $what as soon as it is back." } }
+        .Asleep => { let what = waits(s, m.key); if what.is_empty() { "Asleep. It is back here as soon as it wakes." } else { "Asleep. $what as soon as it wakes." } }
+        .Saved => "Not connected yet"
+        .Blocked(why) => if why.is_empty() { "Not connected" } else { why.clone() }
+    }
+}
+
+fn waits(s: zlo.State, key: str) -> str {
+    let (words, starts) = zlo.mission.held.count(s, key)
+    held(words, starts)
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────
+
+/// One number and what it is. What presses the computer stands out.
+fn figure(s: zlo.State, mut v: ui.View<zlo.Msg>, number: str, of: str, tip: str, hot: bool) {
+    let p = s.l.p
+    v.col("mc-computer-$of", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, s.l, "n", number, zlo.mission.optics.lead(p).tint(if hot { p.text } else { zlo.kit.mix(p.text, p.muted, 0.4) }))
+        zlo.kit.line_fill(mut v, s.l, "of", of, zlo.mission.optics.small(p).tint(if hot { p.muted } else { p.faint }))
+    }
+    v.on_input { move _e => .Pass }
+    v.describe(0, "$of: $tip")
+}
+
+fn figures(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.mission.desk.load.Reading) {
+    let now = r.now
+    let cores = if now.cpu_count == 0 { "" } else if now.cpu_count == 1 { ", one core" } else { ", ${now.cpu_count} cores" }
+    v.row("figures", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER, 0.0) }) { mut v =>
+        let n: u64 = 1
+        let cpu = zlo.mission.desk.load.percent(r.cpu)
+        figure(s, mut v, cpu, "CPU", "$cpu in use$cores", !(r.busy is .Calm))
+        if zlo.mission.desk.load.memory_share(now) is .Some(share) {
+            n += 1
+            let used = now.memory_total_bytes - std.num.min<u64>(now.memory_available_bytes, now.memory_total_bytes)
+            figure(s, mut v, zlo.mission.desk.load.percent(share), "Memory", "${zlo.mission.desk.load.amount(used, zlo.mission.desk.load.GIB)} of ${zlo.mission.desk.load.amount(now.memory_total_bytes, zlo.mission.desk.load.GIB)} in use", !(zlo.mission.desk.load.memory_pressure(share) is .Calm))
+        }
+        if zlo.mission.desk.load.disk_share(now) is .Some(share) {
+            n += 1
+            figure(s, mut v, zlo.mission.desk.load.percent(share), "Disk", "${zlo.mission.desk.load.amount(now.disk_available_bytes, zlo.mission.desk.load.GB)} free of ${zlo.mission.desk.load.amount(now.disk_total_bytes, zlo.mission.desk.load.GB)}", !(zlo.mission.desk.load.disk_pressure(now) is .Calm))
+        }
+        if now.cpu_temperature_c is .Some(c) {
+            n += 1
+            let deg = std.text.fmt_f64_fixed_ties_even(c, 0)
+            figure(s, mut v, "$deg°", "Heat", "$deg °C at the processor’s hottest core", !(zlo.mission.desk.load.heat_pressure(c) is .Calm))
+        }
+        // Every number keeps a quarter of the row, however many a computer tells.
+        while n < 4 { v.spacer("none-$n", .Fill, .Fixed { pt: 0.0 }); n += 1 }
+    }
+}
+
+/// The processor over the last two minutes, the newest at the right end; what was not read yet is
+/// bare ground.
+fn history(s: zlo.State, mut v: ui.View<zlo.Msg>, cpu: Vec<f32>) {
+    let p = s.l.p
+    let on = zlo.mission.desk.parts.ground(s)
+    let w = zlo.mission.desk.parts.room(s)
+    let ground = LINE_H - 1.0
+    let step = w / (zlo.mission.desk.load.STRIP - 1).to_f32()
+    let n = cpu.len()
+    let from = w - step * n.saturating_sub(1).to_f32()
+    let base = zlo.kit.tint(on, p.text, 0.07)
+    let area = zlo.kit.tint(on, p.text, if p.light { 0.05 } else { 0.06 })
+    let ink = zlo.kit.tint(on, p.text, 0.55)
+    v.row("line", ui.Box { h: .Hug, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER, 0.0) }) { mut v =>
+        v.canvas_static("cpu", ui.Size { w, h: LINE_H }) { mut c =>
+            // A hair of smoothing: the shape of the load, not its jitter.
+            let at: Vec<ui.canvas.Pt> = []
+            for i in 0..n {
+                let sum = cpu[i.saturating_sub(1)] + cpu[i] + cpu[std.num.min<u64>(i + 1, n - 1)]
+                at.push(ui.canvas.Pt { x: from + step * i.to_f32(), y: 3.0 + (ground - 5.0) * (1.0 - ui.clamp01(sum / 3.0)) })
+            }
+            for i in 1..std.num.max<u64>(n, 1) {
+                let (a, b) = (at[i - 1], at[i])
+                let (a0, b0) = (ui.canvas.Pt { x: a.x, y: ground }, ui.canvas.Pt { x: b.x, y: ground })
+                c.tri_solid(a, b, b0, area, 0u32)
+                c.tri_solid(a, b0, a0, area, 0u32)
+            }
+            c.line(ui.canvas.Pt { x: 0.0, y: ground }, ui.canvas.Pt { x: w, y: ground }, ui.canvas.StrokeStyle { width: 1.0, ink: base })
+            for i in 1..std.num.max<u64>(n, 1) { c.line(at[i - 1], at[i], ui.canvas.StrokeStyle { width: 1.5, ink }) }
+        }
+        v.describe(0, "CPU over the last two minutes")
+    }
+}
+
+/// What can be done about it, at the end of its name.
+fn act(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine) {
+    let p = s.l.p
+    let on = zlo.mission.desk.parts.ground(s)
+    let .Some(step) = zlo.mission.desk.fleet.step(m) else {
+        if m.in_use { zlo.kit.line(mut v, s.l, "in-use", "In use", zlo.kit.Type { line: 28.0, ..zlo.mission.optics.line(p) }.tint(p.faint)) }
+        return
+    }
+    let (label, tip) = match step {
+        .Switch => ("Switch", "Work on ${m.label}")
+        .Wake => ("Look again", "Look for ${m.label} again")
+        .Connect => ("Connect", "Connect to ${m.label}")
+        .Fix => ("Fix", "See what it needs")
+    }
+    let w = zlo.mission.pane.word_width(s, mut v, label)
+    v.stack("step", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let wash = zlo.mission.optics.wash_hover(p).on(on)
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(on)), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Step { key: m.key.clone(), step }))
+        zlo.kit.tip(mut v, tip)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", label, zlo.mission.optics.word(p).tint(p.muted).lit(p.text)) }
+        v.decorative()
+    }
+}
+
+/// One thing to know of a computer; what can be copied is pressed.
+fn fact(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, value: str, copied: bool) {
+    let p = s.l.p
+    let wash = zlo.mission.optics.wash(p).on(zlo.mission.desk.parts.ground(s))
+    v.stack("mc-computer-$name", ui.Box { h: .Hug }) { mut v =>
+        if copied {
+            v.button_box("hit", "Copy $value", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Copy { text: value.clone() }))
+        }
+        v.row("body", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(zlo.mission.desk.parts.HANG, 4.0) }) { mut v =>
+            v.row("name", ui.Box { w: .Fixed { pt: 68.0 }, h: .Hug }) { mut v => zlo.kit.line(mut v, s.l, "t", name, zlo.mission.optics.line(p).tint(p.faint)) }
+            if copied {
+                zlo.kit.line_fill(mut v, s.l, "value", value, zlo.mission.optics.line(p).tint(p.muted))
+                v.col("copy", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", zlo.kit.glyphs.COPY, 13.0, p.faint, .Some(p.text)) }
+            } else { zlo.mission.desk.parts.found(s, mut v, value, p.muted, zlo.mission.desk.parts.room(s) - 78.0, 3) }
+        }
+    }
+}
+
+/// What is tucked away under its name.
+fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine) {
+    let sync = if zlo.computers.syncing.line(s, m.key, m.label) is .Some(l) { l.text.clone() } else { "" }
+    v.col("facts", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), h: .Hug }) { mut v =>
+        zlo.mission.desk.parts.rows(mut v) { mut v =>
+            if !m.address.is_empty() { fact(s, mut v, "Address", m.address, true) }
+            if !m.version.is_empty() { fact(s, mut v, "ZLO", m.version, false) }
+            if !sync.is_empty() { fact(s, mut v, "Sync", sync, false) }
+            if m.address.is_empty() && m.version.is_empty() && sync.is_empty() { fact(s, mut v, "Address", "Only this app reaches it", false) }
+        }
+    }
+}
+
+fn head(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine, words: str) {
+    let p = s.l.p
+    let away = !m.answers()
+    let end = if zlo.mission.desk.fleet.step(m) is .Some(step) { zlo.mission.pane.word_width(s, mut v, match step { .Switch => "Switch", .Wake => "Look again", .Connect => "Connect", .Fix => "Fix" }) }
+        else if m.in_use { std.f32.ceil(v.measure_text("In use", s.l.font(zlo.mission.optics.line(p)))) } else { 0.0 }
+    v.row("head", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets { left: zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, right: zlo.mission.desk.parts.GUTTER } }) { mut v =>
+        zlo.mission.desk.parts.pressed(s, mut v, "mc-computer-${m.key}", zlo.mission.desk.parts.Press { spoken: "${m.label}: $words", send: msg(.Open { key: m.key.clone() }), above: 5.0 }) { mut v =>
+            v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v => zlo.kit.icon(mut v, "i", zlo.mission.desk.fleet.glyph(m.label), 17.0, if away { p.faint } else { p.muted }) }
+            v.col("said", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.line_fill(mut v, s.l, "label", m.label, zlo.mission.optics.lead(p).tint(if away { p.muted } else { p.text }))
+                zlo.mission.desk.parts.found(s, mut v, words, p.muted, zlo.mission.desk.parts.room(s) - zlo.mission.desk.parts.HANG - 17.0 - zlo.mission.desk.parts.GAP - 6.0 - end, 3)
+            }
+        }
+        v.col("act", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v => act(s, mut v, m) }
+    }
+}
+
+fn agents(s: zlo.State, mut v: ui.View<zlo.Msg>, at_work: [zlo.mission.desk.crew.Agent]) {
+    let p = s.l.p
+    let .Some(said) = zlo.mission.desk.crew.told(at_work.len(), zlo.mission.desk.crew.waiting(at_work)) else {
+        zlo.mission.desk.parts.aside(s, mut v, "nobody", "Nobody at work")
+        return
+    }
+    v.row("agents", ui.Box { h: .Hug, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, 0.0) }) { mut v =>
+        zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "word", label: said, send: .Mission(.Desk(.Pick { place: .Agents })) }, zlo.mission.desk.parts.ground(s))
+    }
+    let _ = p.light
+}
+
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine, at_work: [zlo.mission.desk.crew.Agent]) {
+    let r: Option<zlo.mission.desk.load.Reading> = if m.answers() { s.mission.desk.loads.reading(m.key, s.now_ns) } else { .None }
+    v.col("mc-computer-of-${m.key}", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        head(s, mut v, m, sentence(s, m, r))
+        if s.mission.desk.opened == .Some(m.key.clone()) { facts(s, mut v, m) }
+        if r is .Some(now) {
+            history(s, mut v, s.mission.desk.loads.strip(m.key))
+            figures(s, mut v, now)
+            agents(s, mut v, at_work)
+        }
+    }
+}
+
+/// One found nearby that runs ZLO too: the page adds it.
+fn nearby(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, id: str) {
+    let p = s.l.p
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-computer-found-$id", zlo.mission.desk.parts.Press { spoken: "Add $label", send: .Frame(.Show { page: .Computers }) }) { mut v =>
+        zlo.mission.desk.parts.sign(s, mut v, zlo.mission.desk.fleet.glyph(label), 17.0, p.faint)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.kit.line_fill(mut v, s.l, "name", label, zlo.mission.optics.name(p).tint(p.muted))
+            zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: "Runs ZLO too. Add it?", ink: p.faint }])
+        }
+    }
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let fleet = zlo.mission.desk.fleet.all(s)
+    let crews = zlo.mission.desk.crew.all(s)
+    zlo.mission.desk.parts.scroll(s, mut v, "mc-computers-scroll", APART) { mut v =>
+        if fleet.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", "No computer yet. Add one and how it is doing shows up here.") }
+        // The one in use first; the rest keep their order.
+        for first in [true, false] {
+            for m in fleet {
+                if m.in_use != first { continue }
+                let i = crews.find_index({ c => c.key == m.key }) ?? 0
+                one(s, mut v, m, crews[i].at_work)
+            }
+        }
+        zlo.mission.desk.parts.rows(mut v) { mut v =>
+            for f in zlo.computers.pairing.found_unsaved(s) { nearby(s, mut v, f.descriptor.label, f.descriptor.environment_id) }
+            zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-computer-add", label: "Add a computer", send: .Frame(.Show { page: .Computers }) }, zlo.mission.desk.parts.ground(s))
+        }
+    }
+}

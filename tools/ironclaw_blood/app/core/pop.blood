@@ -259,7 +259,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     zlo.compose.over(s, mut v)
     if s.over.pop is .Some(p) { if p.placed { popped(s, mut v, p) } }
     if s.over.confirm is .Some(q) { confirm(s, mut v, q) }
-    if !s.over.toasts.is_empty() { toasts(s, mut v) }
+    if !s.over.toasts.is_empty() || zlo.computers.notice.any(s) { toasts(s, mut v) }
 }
 
 priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
@@ -350,6 +350,7 @@ priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = l.p
     let layer = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 12.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
+        zlo.computers.notice.cards(s, mut v)
         for t in s.over.toasts {
             let plate = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, ..zlo.kit.sheet_plate(p, 10.0, 0.04) })
             let mark = if !t.icon.is_empty() { t.icon.clone() } else { match t.tone { .Good => zlo.kit.glyphs.CIRCLE_CHECK.clone(), .Bad => zlo.kit.glyphs.CIRCLE_ALERT.clone(), .Plain => "" } }

@@ -1,0 +1,111 @@
+/// A project leaving the map: its moon is drawn into its planet, which takes it with a short swell; then
+/// the passing line with the way back, "Settle all read", the timer's settle and undo.
+namespace zlo.mission.settling
+
+/// How long the moon takes home (the rig flies it while `Part.settling` holds).
+priv const SETTLE_MS: u64 = 520
+
+/// Settles a read project: it goes home into its planet, then leaves the map.
+pub fn settle(mut s: zlo.State, project_id: str) {
+    if !s.mission.store.can_settle(project_id) { return }
+    // One at a time: a settle already on its way lands first.
+    let _ = finish_settle(mut s)
+    s.mission.settling = .Some(project_id.clone())
+    s.mission.drawer = .None
+    if s.l.reduced { let _ = finish_settle(mut s) } else { s.later("mission-settle", SETTLE_MS, .Mission(.Settled)) }
+}
+
+/// Takes the settling project off the map, tells its engine, and says so with the way back.
+pub fn finish_settle(mut s: zlo.State) -> bool {
+    let taken = std.mem.replace(mut s.mission.settling, .None)
+    let .Some(id) = move taken else { return false }
+    s.forget("mission-settle")
+    let home = zlo.mission.home(s, .Project(id.clone()))
+    s.mission.store.next_batch()
+    let settled = settle_now(mut s, id)
+    if settled && home is .Some(at) { s.mission.rig.hit(at) }
+    settled
+}
+
+/// Where a thread runs.
+priv struct On { thread: str, who: str }
+
+/// Where a project's threads run: those on another computer than the project itself were handed over.
+fn computers(s: zlo.State, project_id: str) -> Vec<On> {
+    let out: Vec<On> = []
+    let .Some(p) = s.mission.store.project(project_id) else { return out }
+    out.push(On { thread: p.lead_thread_id.clone(), who: zlo.mission.live.runs_on(s, p.lead_thread_id) })
+    for t in p.tasks { out.push(On { thread: t.thread_id.clone(), who: zlo.mission.live.runs_on(s, t.thread_id) }) }
+    out
+}
+
+/// Settles without the flight (the timer, "Settle all read").
+fn settle_now(mut s: zlo.State, project_id: str) -> bool {
+    let .Some(at) = s.mission.store.find(project_id) else { return false }
+    let title = s.mission.store.map.profiles[at.profile].projects[at.project].title.clone()
+    let thread = s.mission.store.map.profiles[at.profile].projects[at.project].lead_thread_id.clone()
+    // Off the map it no longer says which computers it and its tasks are on.
+    let on = computers(s, project_id)
+    let now = s.wall_ms
+    let .Some(request) = s.mission.store.settle(project_id, now) else { return false }
+    let undo = s.mission.store.last_settled() == .Some(title.clone())
+    tell(mut s, request, on)
+    // Its sheet goes with it.
+    if s.mission.selected == .Some(.Project(project_id.clone())) || zlo.mission.sheet.thread(s) == .Some(thread) { let _ = zlo.mission.sheet.close(mut s) }
+    s.mission.drawer = .None
+    let _ = s.prefs.mission_slots.remove(project_id)
+    zlo.mission.relayout(mut s)
+    zlo.mission.pass(mut s, zlo.mission.Toast { text: "Settled '$title'", undo })
+    true
+}
+
+/// Sends `request` to every computer that has a part of it.
+fn tell(mut s: zlo.State, request: zlo.client.mission.MissionSettleRequest, on: Vec<On>) {
+    let whos: Vec<str> = []
+    let parts: Vec<Vec<str>> = []
+    for id in request.thread_ids {
+        let who = ""
+        for o in on { if o.thread == id { who = o.who.clone(); break } }
+        match whos.find_index({ w => w == who }) {
+            .Some(ix) => parts[ix].push(id.clone())
+            .None => { whos.push(who); parts.push([id.clone()]) }
+        }
+    }
+    for i in 0..whos.len() {
+        zlo.mission.live.remember(mut s, whos[i], parts[i])
+        zlo.mission.live.send(mut s, .Settle(zlo.client.mission.MissionSettleRequest { thread_ids: parts[i].clone(), settle: request.settle }))
+    }
+}
+
+/// Settles several projects in one go, undone in one go. Those that may not settle stay. How many went.
+pub fn settle_these(mut s: zlo.State, ids: Vec<str>) -> u64 {
+    let _ = finish_settle(mut s)
+    s.mission.store.next_batch()
+    let homes: Vec<str> = []
+    for id in ids {
+        let home = zlo.mission.home(s, .Project(id.clone())) ?? ""
+        if settle_now(mut s, id) { homes.push(home) }
+    }
+    for h in homes { s.mission.rig.hit(h) }
+    if homes.len() > 1 { zlo.mission.pass(mut s, zlo.mission.Toast { text: "Settled ${homes.len()} read projects", undo: true }) }
+    homes.len()
+}
+
+/// The timer's settle: a read, finished project whose hours are up.
+pub fn settle_due(mut s: zlo.State, project_id: str) -> bool {
+    let _ = finish_settle(mut s)
+    s.mission.store.next_batch()
+    settle_now(mut s, project_id)
+}
+
+/// Puts the last settled project back. One still on its way home turns round: nobody was told of it yet.
+pub fn undo_settle(mut s: zlo.State) -> bool {
+    if s.mission.settling is .Some(_) { s.mission.settling = .None; s.forget("mission-settle"); return true }
+    let back = s.mission.store.undo_settle()
+    if back.is_empty() { return false }
+    // Each to the computer it is on, and its tasks to theirs.
+    for r in back { let on = computers(s, if r.thread_ids.is_empty() { "" } else { r.thread_ids[0] }); tell(mut s, r, on) }
+    s.mission.toast = .None
+    zlo.mission.relayout(mut s)
+    true
+}

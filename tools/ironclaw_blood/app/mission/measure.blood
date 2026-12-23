@@ -1,0 +1,89 @@
+/// Measuring Nova's words before anything is drawn: how wide a line of her type comes out,
+/// the width that breaks it well, and what several approvals ask together.
+namespace zlo.mission.measure
+
+/// Host Grotesk's advances in hundredths of an em, from space to `~`. Every weight shares
+/// them (the static instances keep one set of widths).
+priv const ADVANCE: [u8; 95] = [
+    31, 28, 35, 80, 65, 86, 71, 20, 38, 38, 46, 59, 22, 49, 22, 47, 65, 65, 65, 65, 65, 65, 65, 65,
+    65, 65, 22, 22, 59, 59, 59, 50, 89, 67, 60, 70, 68, 54, 52, 73, 68, 23, 40, 63, 52, 86, 69, 76,
+    59, 79, 64, 61, 59, 63, 71, 101, 64, 64, 54, 38, 47, 38, 59, 67, 40, 56, 60, 55, 60, 56, 33,
+    62, 57, 21, 21, 53, 21, 90, 57, 58, 60, 60, 38, 50, 36, 54, 55, 81, 57, 59, 46, 38, 23, 38, 59,
+]
+
+/// How wide `words` come out on one line at `pt` points. Near enough to break lines by where
+/// nothing can be measured: a message handler, or a height worked out before the drawing.
+pub fn width(words: str, pt: f32) -> f32 {
+    let sum: f32 = 0.0
+    // Some sizes are set closer (`optics`).
+    let close: f32 = if pt == 25.0 { 0.55 } else if pt == 18.0 { 0.25 } else if pt == 14.0 { 0.08 } else { 0.0 }
+    for c in words.chars() {
+        // Accents are as wide as their letter, near enough; what is not Latin is about square.
+        let em: f32 = if c >= 32 && c < 127 { ADVANCE[(c - 32).to_u64()].to_f32() } else if c < 0x2000 { 58.0 } else { 100.0 }
+        sum += em * pt / 100.0 - close
+    }
+    sum
+}
+
+/// How many lines `words` take in `measure` points.
+pub fn lines(words: str, pt: f32, measure: f32) -> u64 {
+    let space = width(" ", pt)
+    let total: u64 = 0
+    for line in words.split("\n") {
+        let n: u64 = 1
+        let at: f32 = 0.0
+        for word in line.split(" ") {
+            let w = width(word, pt)
+            let next = if at > 0.0 { at + space + w } else { w }
+            if next > measure && at > 0.0 { n += 1; at = w } else { at = next }
+            // A word longer than the line breaks inside itself.
+            if at > measure {
+                let over = std.f32.floor(at / measure)
+                n += over.to_u64()
+                at -= over * measure
+            }
+        }
+        total += n
+    }
+    total
+}
+
+/// The width that sets `words` in as few lines as `measure` allows with the lines about
+/// equally long, so none ends on a word alone. Lines are filled greedily, so the width does it.
+pub fn balanced(words: str, pt: f32, measure: f32) -> f32 {
+    let n = lines(words, pt, measure)
+    if n == 1 { return measure }
+    let low = measure / n.to_f32() * 0.8
+    let high = measure
+    while high - low > 4.0 {
+        let mid = (low + high) / 2.0
+        if lines(words, pt, mid) <= n { high = mid } else { low = mid }
+    }
+    // A little over: the real widths are a hair off these.
+    std.num.min<f32>(high * 1.025, measure)
+}
+
+/// Why an answer of Nova's stopped. The engine writes these for a thread with a model picker;
+/// Nova has none.
+pub fn stopped(error: str) -> str {
+    if zlo.client.transcript.needs_account(error) {
+        return "I can't answer yet: no AI account that works for me is signed in on this computer."
+    }
+    if error.trim().is_empty() || error == "It stopped before it was done." { return "My answer stopped before it was done." }
+    zlo.mission.phrase.plain(error)
+}
+
+/// What `n` approvals like `first` ask together: "Run these three commands?".
+pub fn all_of(first: zlo.client.mission.AttentionItem, n: u64) -> str {
+    let many = zlo.mission.phrase.count(n)
+    let .Some(ask) = first.approval else {
+        let tool = first.tool_name ?? "this"
+        return "Allow $tool $many times?"
+    }
+    let one = ask.question.clone()
+    while one.ends_with("?") { one = one[0..one.len() - 1].clone() }
+    let at = one.find(" this ") catch { std.NotFound => return "$one $many times?" }
+    let verb = one[0..at].clone()
+    let thing = one[at + 6..].clone()
+    if thing == "address" { "$verb these $many addresses?" } else { "$verb these $many ${thing}s?" }
+}

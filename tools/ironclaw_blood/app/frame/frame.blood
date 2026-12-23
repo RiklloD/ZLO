@@ -18,6 +18,8 @@ pub const SEEK_NS: u64 = 3_000_000_000
 pub struct Frame {
     pub sidebar_w: f32
     pub sidebar_open: bool
+    /// Folded away, it shows itself over the page while the pointer is on it.
+    pub peeking: bool = false
     /// Width when the drag of the sidebar's edge began.
     pub drag_from: Option<f32> = .None
     /// Where the title bar was pressed, until the pointer travels from there or lets go.
@@ -60,12 +62,15 @@ pub enum Msg {
     Status(zlo.status.Msg)
 }
 
+/// The title bar never keeps the keyboard a press on it gave it: over the garden the garden has it.
+fn let_go(mut s: zlo.State) { if s.page is .Mission && s.focus is .None { s.focus = .Some(zlo.mission.stage.viewport()) } }
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Close => zlo.on(mut s, .Quit)
         .Minimise => s.acts.push(.Minimise)
-        .ToggleMaximise => s.acts.push(.ToggleMaximise)
-        .Grab { at } => s.frame.grabbed = at
+        .ToggleMaximise => { s.acts.push(.ToggleMaximise); let_go(mut s) }
+        .Grab { at } => { s.frame.grabbed = at; let_go(mut s) }
         .Drag => { s.frame.grabbed = .None; s.acts.push(.MoveWindow) }
         .Edge { edge } => s.acts.push(.ResizeWindow { edge })
         .ToggleSidebar => {
@@ -106,6 +111,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             zlo.inbox.on(mut s, .Refresh)
             zlo.link.poll_unread(mut s)
             zlo.status.refresh(mut s)
+            zlo.computers.front(mut s)
         }
         .Status(m) => zlo.status.on(mut s, move m)
     }
@@ -122,6 +128,7 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
     s.over.pop = .None
     zlo.pages.opened(mut s, page)
     zlo.status.refresh(mut s)
+    zlo.computers.syncing.page_changed(mut s)
 }
 
 /// The window has a size: it is kept once the window rests.

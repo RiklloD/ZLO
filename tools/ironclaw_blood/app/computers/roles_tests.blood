@@ -1,0 +1,139 @@
+namespace zlo.computers.roles
+
+fn device(id: str, label: str, os: str, link: Option<zlo.client.environment_access.PeerLinkAccess>) -> zlo.client.environment_access.DeviceSummary {
+    zlo.client.environment_access.DeviceSummary {
+        device_id: id.clone(), label: label.clone(), os: os.clone(), paired_by: .Known(.OneTimeCode), created_at: zlo.client.Stamp { ms: 0 }
+        last_seen_at: .None, revoked_at: .None, peer_link: if link is .Some(a) { .Some(.Known(a)) } else { .None }, expires_at: .None, environment_id: .None
+    }
+}
+
+test "two fedora devices say what each one is" {
+    let app = role_of(device("d1", "fedora", "linux", .None))
+    let agent = role_of(device("d2", "fedora", "linux", .Some(.Operate)))
+    let phone = role_of(device("d3", "Xiaomi", "Android", .None))
+    assert app.badge() == "Desktop app"
+    assert agent.badge() == "Agent link · Supervised"
+    assert phone.badge() == "Mobile app"
+    assert role_of(device("d4", "iPhone", "iOS", .None)) == .Mobile
+    assert agent.subtitle("fedora", "this Mac") == "Lets fedora's agents start, message & stop their own threads on this Mac"
+    assert app.subtitle("fedora", "this Mac") == "Lets you open & start threads from fedora's ZLO app"
+    assert phone.subtitle("Xiaomi", "this Mac") == "Lets the ZLO phone app on Xiaomi open & start threads on this Mac"
+    assert agent.revoke_label() == "Revoke agent" && app.revoke_label() == "Revoke app"
+    assert agent.revoke_warning("fedora", "this Mac") == "Agents on fedora will stop working on this Mac. You can link them again later."
+}
+
+test "a read-only app is its own role, and a link of an unknown kind is shown as the widest" {
+    let d = device("d1", "studio", "macOS", .None)
+    d.scopes = zlo.client.Items { list: [zlo.client.environment_access.DeviceScope.OrchestrationRead] }
+    assert role_of(d) == .DesktopReadOnly
+    assert role_of(d).badge() == "Desktop app · Read only"
+    assert role_of(d).subtitle("studio", "this Mac") == "Lets studio view threads on this Mac (read only)"
+    let odd = device("d2", "box", "linux", .None)
+    odd.peer_link = .Some(.Unknown { json: "\"root\"" })
+    assert role_of(odd) == .AgentLink(.Full)
+}
+
+test "direction pills and the one fix" {
+    let ok = dir_status(.Kept, .Some(Record { access: .Operate, revoked: false }), "fedora", "this Mac")
+    assert ok.pill() == "✓ Supervised"
+    assert dir_status(.Kept, .None, "a", "b").pill() == "✓ Linked"
+    assert dir_status(.Kept, .Some(Record { access: .Operate, revoked: true }), "a", "b") == .Revoked
+    // Made on this pass: the old record's end is over.
+    assert dir_status(.Linked, .Some(Record { access: .Operate, revoked: true }), "a", "b").pill() == "✓ Supervised"
+    let none = dir_status(.Blocked(.NotLinked), .None, "a", "b")
+    assert none.pill() == "— Not linked" && none.reason() == ""
+    let blocked = dir_status(.Blocked(.TargetUnreachableAddress), .None, "this Mac", "fedora")
+    assert blocked.pill() == "✗ Blocked" && blocked.reason() == "turn on Tailscale access on this Mac"
+    assert agent_fix(ok, ok) == .None
+    assert agent_fix(ok, .Revoked) == .Some(.Relink)
+    assert agent_fix(none, ok) == .Some(.LinkBoth)
+    assert agent_fix(ok, blocked) == .Some(.LinkBoth)
+    assert AgentFix.Relink.label() == "Re-link agents (Supervised)"
+    assert AgentFix.LinkBoth.label() == "Link both ways (Supervised)"
+}
+
+test "a revoked record never hides a blocker" {
+    let gone: Option<Record> = .Some(Record { access: .Operate, revoked: true })
+    assert dir_status(.Blocked(.TargetNeedsUpdate), gone, "fedora", "this Mac") == .Blocked("update ZLO on fedora")
+    assert dir_status(.Blocked(.HolderNeedsUpdate), gone, "fedora", "this Mac") == .Blocked("update ZLO on this Mac")
+    assert dir_status(.Blocked(.NotLinked), gone, "fedora", "this Mac") == .Revoked
+    assert dir_status(.Blocked(.Failed("no route\nmore")), gone, "fedora", "this Mac") == .Blocked("no route")
+}
+
+test "the inbound direction reads its access from the paired devices" {
+    let named = device("d1", "Fedora ", "linux", .Some(.Operate))
+    assert inbound_link_record([named.clone()], "env-b", "fedora") == .Some(Record { access: .Operate, revoked: false })
+    let other = device("d2", "fedora", "linux", .Some(.Full))
+    other.environment_id = .Some("env-c")
+    assert inbound_link_record([other], "env-b", "fedora") == .None
+    // Live before revoked, a match by id before one by name.
+    let gone = device("d3", "fedora", "linux", .Some(.Full))
+    gone.environment_id = .Some("env-b")
+    gone.revoked_at = .Some(zlo.client.Stamp { ms: 1 })
+    assert inbound_link_record([gone, named.clone()], "env-b", "fedora") == .Some(Record { access: .Operate, revoked: false })
+    let sure = device("d4", "renamed", "linux", .Some(.ReadOnly))
+    sure.environment_id = .Some("env-b")
+    assert inbound_link_record([named, sure], "env-b", "fedora") == .Some(Record { access: .ReadOnly, revoked: false })
+    assert inbound_link_record([device("d5", "fedora", "linux", .None)], "env-b", "fedora") == .None
+}
+
+test "the link mark follows both directions" {
+    let ok: DirStatus = .Linked(.None)
+    assert link_mark(ok, ok) == .Some(.TwoWay)
+    assert link_mark(ok, .NotLinked) == .Some(.Outbound)
+    assert link_mark(.NotLinked, ok) == .Some(.Inbound)
+    assert link_mark(ok, .Blocked("x")) == .Some(.Blocked)
+    assert link_mark(.Revoked, .Blocked("x")) == .Some(.Revoked)
+    assert link_mark(.NotLinked, .NotLinked) == .None
+    assert LinkMark.TwoWay.words() == "agents linked both ways"
+}
+
+test "threads and system badges" {
+    assert threads_row(.Connected, false).pill == "Connected"
+    assert threads_row(.Connected, false).caption == "Open & start threads there"
+    assert threads_row(.Asleep, false).caption == "" && threads_row(.Asleep, false).pill == "Offline"
+    assert threads_row(.Saved, false).pill == "Offline"
+    assert threads_row(.Blocked("Pair it again in Settings"), false).pill == "Needs pairing"
+    assert os_badge("linux") == "Linux" && os_badge("macOS") == "macOS" && os_badge("") == ""
+}
+
+test "the threads row folds its reasons in" {
+    let blocked = threads_row(.Blocked("connection refused"), false)
+    assert blocked.pill == "Can't connect" && blocked.note == "connection refused"
+    let legacy = threads_row(.Connected, true)
+    assert legacy.pill == "Connected" && legacy.tone == .Warning && legacy.note == LEGACY_TOKEN_NOTE
+    assert threads_row(.Blocked("connection refused"), true).note == "connection refused"
+    assert threads_row(.Connected, false).note == "" && threads_row(.Asleep, false).note == ""
+}
+
+test "phones are phones, computers are not" {
+    for os in ["Android", "iOS", "iPadOS", "iPhone OS"] { assert is_mobile(os) }
+    for os in ["macOS", "linux", "Windows", ""] { assert !is_mobile(os) }
+}
+
+/// The bug report: one phone, fedora's app and fedora's agent link once read "1 phone · 2 computers".
+test "only phones are counted" {
+    let gone = device("d9", "Old phone", "iOS", .None)
+    gone.revoked_at = .Some(zlo.client.Stamp { ms: 1 })
+    let app = device("d1", "fedora", "linux", .None)
+    assert phones_label([device("d2", "Xiaomi", "Android", .None), app.clone(), device("d3", "fedora", "linux", .Some(.Operate))]) == "1 phone"
+    assert phones_label([app, device("d4", "tablet-agents", "Android", .Some(.Full)), gone]) == ""
+    assert phones_label([device("d5", "Pixel", "Android", .None), device("d6", "iPhone", "iOS", .None)]) == "2 phones"
+}
+
+test "a cloud is a public address, never one of the person's own" {
+    assert is_cloud_link(["https://x.convex.site/zlo"])
+    for own in ["https://fedora.tail1.ts.net", "http://192.168.1.4:3000", "http://100.101.2.3:3000", "http://10.0.0.2", "https://studio.local", "http://studio:3000", "http://[::1]:3000"] {
+        assert !is_cloud_link([own.clone()])
+    }
+    assert !is_cloud_link([])
+}
+
+test "the Tailscale step is said for the side that needs it" {
+    let inbound = zlo.client.peer_link_pair.BothWays { here_to_there: .Kept, there_to_here: .Blocked(.TargetUnreachableAddress) }
+    assert operator_hints(inbound, "fedora", true, true, "this computer") == ["On this computer, run `sudo tailscale set --operator=$$USER` first."]
+    assert operator_hints(inbound, "fedora", true, false, "this Mac").is_empty()
+    let outbound = zlo.client.peer_link_pair.BothWays { here_to_there: .Blocked(.TargetUnreachableAddress), there_to_here: .Kept }
+    assert operator_hints(outbound, "fedora", true, false, "this Mac") == ["On fedora, run `sudo tailscale set --operator=$$USER` first."]
+    assert operator_hints(outbound, "fedora", false, true, "this computer").is_empty()
+}

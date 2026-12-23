@@ -52,6 +52,8 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
             if c.find is .Some(f) { zlo.chat.pins.find_bar(s, mut v, no, f) }
             page_keys(mut v, c, zlo.chat.pins.field_id(v.scope_id()))
         }
+        // What its agent does on the computer.
+        zlo.share.draw(s, mut v, thread)
     }
 }
 
