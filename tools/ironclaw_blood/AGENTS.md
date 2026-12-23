@@ -221,7 +221,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 - The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
   the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
-- The window sleeps until something happens (`patches/0001` watches the wake pipe): state changed by the loop itself
+- The window sleeps until something happens (`patches/0004` watches the wake pipe): state changed by the loop itself
   through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
   The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
 - Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
@@ -230,6 +230,11 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Hover comes from the nearest interactive ancestor: a row whose hit button is a sibling needs an `on_click` itself.
   `clip_children` with a large radius cuts letters a few points inside the curve. The window blends in linear
   light: black at `a` over a picture is `1 - (1 - a)^2.2`. Do not edit files while `blood test` loads.
+- Asking for a frame in `settle` also needs `r.wake_now()`: the runner sleeps after drawing. A press gives the
+  keyboard to any `on_input` area, even one that hears no keys. A local variable hides a function of its name.
+- Tests with a `TempDir` need a named helper inside `provide { std.sys.Host }`. `std.path.parent` fails instead of
+  answering an `Option`. `--dev` builds are good enough for looking at screens. `dev/live` needs `XD_WM=1` for a
+  clean quit.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
