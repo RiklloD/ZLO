@@ -126,7 +126,7 @@ impl BridgeToolProvider for AskingBridgeTool {
         let claim = bridge.claim_call(&thread, &run);
         let asked = tokio::spawn(async move {
             let gone = async {
-                let _ = gone.await; // silent-ok: only ever ends by being dropped
+                gone.await.ok(); // silent-ok: only ever ends by being dropped
             };
             let (mut outcome, mut receipt) = bridge
                 .ask_until(

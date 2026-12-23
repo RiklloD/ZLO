@@ -19,7 +19,9 @@ use ironclaw_product_contracts::peer::{
     BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PeerCaller, PeerLinkError,
     PeerLinkService, PeerLinkSummary, PeerToolHandler, PeerToolRequest,
 };
-use ironclaw_product_contracts::profiles::{ApprovalMode, NOVA_PROFILE_ID, ProfileSettings};
+use ironclaw_product_contracts::profiles::{
+    ApprovalMode, DEFAULT_PROFILE_ID, NOVA_PROFILE_ID, ProfileSettings,
+};
 use ironclaw_product_contracts::surface::{
     ProductSurfaceError, ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse,
     ProductSurfaceQueryPage, ProductSurfaceQueryRequest, ProductSurfaceStreamRequest,
@@ -30,7 +32,8 @@ use super::*;
 use crate::orchestration::schedules::RoutineSchedulePlanner;
 use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
 use crate::reborn_services::{
-    CANCEL_RUN_COMMAND_ID, CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW,
+    CANCEL_RUN_COMMAND_ID, CREATE_THREAD_COMMAND_ID, RESOLVE_GATE_COMMAND_ID,
+    SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW,
 };
 
 const THESIS: &str = "3f2a9c1e-0000-4000-8000-000000000001";
@@ -61,7 +64,9 @@ impl ProductSurface for Inner {
                 let n = self.made.fetch_add(1, Ordering::SeqCst) + 1;
                 json!({"thread": {"thread_id": format!("created-{n}")}})
             }
-            SUBMIT_TURN_COMMAND_ID | CANCEL_RUN_COMMAND_ID => json!({"accepted": true}),
+            SUBMIT_TURN_COMMAND_ID | CANCEL_RUN_COMMAND_ID | RESOLVE_GATE_COMMAND_ID => {
+                json!({"accepted": true})
+            }
             _ => return Err(ProductSurfaceError::not_found()),
         };
         self.asked.lock().unwrap().push((operation, request.input));
@@ -926,6 +931,102 @@ async fn a_start_runs_where_its_profile_is_at_its_own_access() {
     );
 }
 
+/// Something new in the person's life gets its own profile, with the engine
+/// and the access its work would have had in the default one.
+#[tokio::test]
+async fn something_new_gets_a_profile_of_its_own() {
+    let (here, there, _) = two(PeerLinkAccess::Full, false).await;
+    let default = ProfileId::new(DEFAULT_PROFILE_ID).unwrap();
+    let owner = ProfileOwner::from(&scope());
+    let usual = ProfileSettings {
+        display_name: "Default".into(),
+        soul: "You help with anything.".into(),
+        default_provider: Some("claude-cli".into()),
+        approval_mode: Some(ApprovalMode::FullAccess),
+        ..ProfileSettings::default()
+    };
+    let store = here.engine.store();
+    store.profiles(&owner).await.unwrap();
+    store
+        .update_profile(&owner, &default, &usual)
+        .await
+        .unwrap();
+    let area = |name: &str| {
+        json!({
+            "new_profile": {
+                "name": name,
+                "about": "The club's spring party in April:\nhalls, food and guests",
+                "soul": "You plan the club's spring party. About 60 people come."
+            },
+            "goal": "A hall for 60 is chosen",
+            "prompt": "Compare halls."
+        })
+    };
+    let said = here.said(MISSION_START_TOOL, area("Spring Fête")).await;
+    let thread = here.asked(SUBMIT_TURN_COMMAND_ID)[0]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        said.starts_with("Opened Spring Fête, which is new. Started on ")
+            && said.contains(&format!("[{thread}]")),
+        "{said}"
+    );
+    let map = here.map().await;
+    let new = map
+        .profiles
+        .iter()
+        .find(|p| p.display_name == "Spring Fête");
+    let new = new.expect("on the map");
+    assert_eq!(new.profile_id, "spring-f-te");
+    assert_eq!(new.projects[0].title, "A hall for 60 is chosen");
+    let id = ProfileId::new("spring-f-te").unwrap();
+    let kept = store.profile(&owner, &id, false).await.unwrap().unwrap();
+    assert_eq!(
+        kept.settings,
+        ProfileSettings {
+            display_name: "Spring Fête".into(),
+            about: Some("The club's spring party in April: halls, food and guests".into()),
+            soul: "You plan the club's spring party. About 60 people come.".into(),
+            ..usual
+        }
+    );
+
+    // Not twice, under any spelling.
+    let again = here.refused(MISSION_START_TOOL, area("spring fête")).await;
+    assert!(
+        again.message.contains("start it there (spring-f-te)"),
+        "{again:?}"
+    );
+    // One the person removed keeps its id and its files.
+    store.archive_profile(&owner, &id).await.unwrap();
+    here.said(MISSION_START_TOOL, area("Spring Fête")).await;
+    let map = here.map().await;
+    assert!(map.profiles.iter().any(|p| p.profile_id == "spring-f-te-2"));
+
+    let mut moved = area("Garden");
+    moved["computer"] = json!("Robin’s Mac");
+    here.said(MISSION_START_TOOL, moved).await;
+    let map = there.map().await;
+    assert!(map.profiles.iter().any(|p| p.profile_id == "garden"));
+
+    let mut lost = area("Boat");
+    lost["new_profile"]["folder"] = json!("/no/such/folder");
+    let refusal = here.refused(MISSION_START_TOOL, lost).await;
+    assert!(
+        refusal.message.contains("There is no folder"),
+        "{refusal:?}"
+    );
+    let mut both = area("Boat");
+    both["profile"] = json!("uni");
+    let refusal = here.refused(MISSION_START_TOOL, both).await;
+    assert_eq!(refusal.code, "invalid_arguments");
+    let refusal = here.run(MISSION_START_TOOL, area("Boat"), true).await;
+    assert_eq!(refusal.unwrap_err().code, "not_the_persons_message");
+    let map = here.map().await;
+    assert!(map.profiles.iter().all(|p| p.display_name != "Boat"));
+}
+
 /// Projects an earlier version started for Nova were promised to ask for
 /// everything, and still do.
 #[tokio::test]
@@ -1014,6 +1115,51 @@ async fn no_words_answer_a_gate() {
         .await
         .unwrap();
     assert_eq!(open.len(), 1, "still the person's to answer");
+}
+
+/// A question is no permission: what the person tells Nova is its answer, as
+/// the choice they named or in their words.
+#[tokio::test]
+async fn the_persons_words_answer_what_a_project_asked() {
+    let here = house().await;
+    here.profile("lab", "Lab", |_| {}).await;
+    here.project(FLATS, "lab", "The spring poster").await;
+    here.works(FLATS).await;
+    let form = json!({"question_form": {"fields": [{
+        "id": "q1", "label": "Which photo goes on it?", "required": true,
+        "kind": {"type": "choice", "allow_other": true,
+                 "options": [{"label": "The market at noon"}, {"label": "The seedlings"}]},
+    }]}});
+    let store = here.engine.store();
+    let row = CliApprovalRecord {
+        gate_ref: "gate:question-1".into(),
+        thread_id: tid(FLATS),
+        run_id: "run-1".into(),
+        tool_name: "ask_user".into(),
+        body: Some(form.to_string()),
+        requested_at: now_ms(),
+        decision: None,
+        reason: None,
+        decided_at: None,
+    };
+    store.cli_approval_opened(&row).await.unwrap();
+    let state = here.briefing(false).await;
+    assert!(state.contains("Which photo goes on it?"), "{state}");
+    assert!(state.contains("Choices: The market at noon, The seedlings."));
+
+    for (words, answer) in [
+        ("the seedlings.", "The seedlings"),
+        ("Neither, the greenhouse", "Neither, the greenhouse"),
+    ] {
+        let tell = json!({"project": "97fe1a5b", "message": words});
+        let said = here.said(MISSION_TELL_TOOL, tell).await;
+        assert!(said.starts_with("That was its answer"), "{said}");
+        let sent = here.asked(RESOLVE_GATE_COMMAND_ID).pop().unwrap();
+        assert_eq!(sent["gate_ref"], json!("gate:question-1"));
+        assert_eq!(sent["resolution"], json!("answered"));
+        assert_eq!(sent["answer"]["values"]["q1"], json!([answer]));
+    }
+    assert!(here.asked(SUBMIT_TURN_COMMAND_ID).is_empty());
 }
 
 /// Stop is the person's own Stop; what was not working is said to be so.

@@ -128,27 +128,39 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 7] {
         ),
         (
             MISSION_START_TOOL,
-            "Start a new project in a profile. It begins at once, with that profile's own tools and access; on a computer that is away it waits and begins once that is back.",
+            "Start a new project in a profile, or in a new one it opens for it. It begins at once, with that profile's own tools and access; on a computer that is away it waits and begins once that is back.",
             json!({
                 "type": "object",
                 "properties": {
-                    "profile": {"type": "string", "description": "Profile id."},
+                    "profile": {"type": "string", "description": "Profile id. Leave it out with new_profile."},
+                    "new_profile": {
+                        "type": "object",
+                        "description": "Opens a profile for something none of them is for.",
+                        "properties": {
+                            "name": {"type": "string", "description": "What the person calls it, in a word or three."},
+                            "about": {"type": "string", "description": "What it is for, in one line of their words, under 160 characters."},
+                            "soul": {"type": "string", "description": "Written to the agent there, in 3 to 6 plain sentences: its field, what the person is after and why, and what they said about how they want things done. Nothing they did not say, and no tools or rules."},
+                            "folder": {"type": "string", "description": "Only when the person said where its files are."}
+                        },
+                        "required": ["name", "about", "soul"],
+                        "additionalProperties": false
+                    },
                     "goal": {"type": "string", "description": "The project's name: what will be true when it is done, under 60 characters."},
                     "prompt": {"type": "string", "description": "The brief. The agent sees only this, so it must stand alone."},
                     "computer": {"type": "string", "description": "Leave out unless the person named one, or what it needs is on one alone."}
                 },
-                "required": ["profile", "goal", "prompt"],
+                "required": ["goal", "prompt"],
                 "additionalProperties": false
             }),
         ),
         (
             MISSION_TELL_TOOL,
-            "Send words to a project or task that exists: they steer it while it works and go on with it when it is over, put away or not. When its computer is away they wait and go out once it is back.",
+            "Send words to a project or task that exists: they steer it while it works, go on with it when it is over, put away or not, and answer the question it asked the person. When its computer is away they wait and go out once it is back.",
             json!({
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": reference},
-                    "message": {"type": "string", "description": "What to tell it, complete in itself."},
+                    "message": {"type": "string", "description": "What to tell it, complete in itself. To a question: the person's own answer (the choice they named, or their words), nothing added."},
                     "when": {"type": "string", "enum": ["now", "after"], "description": "now (default), or after: once its current turn is over."}
                 },
                 "required": ["project", "message"],

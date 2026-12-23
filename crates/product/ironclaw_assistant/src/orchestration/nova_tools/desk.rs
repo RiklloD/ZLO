@@ -54,6 +54,8 @@ pub(super) enum NovaOp {
         prompt: String,
         goal: String,
     },
+    /// [`Opened`]: a profile for something none of them is for.
+    Open(NewArea),
     /// [`Told`].
     Tell {
         project: String,
@@ -95,7 +97,11 @@ impl NovaOp {
                     | MissionPresentAction::OpenFile
                     | MissionPresentAction::OpenChange
             ),
-            Self::Tell { .. } | Self::Stop { .. } | Self::Tidy(_) | Self::Routine(_) => false,
+            Self::Open(_)
+            | Self::Tell { .. }
+            | Self::Stop { .. }
+            | Self::Tidy(_)
+            | Self::Routine(_) => false,
         }
     }
 }
@@ -226,9 +232,33 @@ pub(super) struct SearchRow {
     pub never_ran: bool,
 }
 
+/// A profile the person needs for something new in their life.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewArea {
+    pub name: String,
+    /// What it is for, in a line of the person's words.
+    pub about: String,
+    /// Who the agent there is, and what holds for all its work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    /// Where its files are already, when the person said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Opened {
+    pub profile_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Told {
     pub how: Delivered,
+    /// They answered what the project asked the person. Not a way of its own
+    /// in [`Delivered`]: an older ZLO on the other end could not read it.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// What became of the words sent to a project.
@@ -395,6 +425,7 @@ impl<'a> Call<'a> {
                 prompt,
                 goal,
             } => self.start(profile_id, prompt, goal).await,
+            NovaOp::Open(area) => encode(self.open(area).await?),
             NovaOp::Tell {
                 project,
                 message,

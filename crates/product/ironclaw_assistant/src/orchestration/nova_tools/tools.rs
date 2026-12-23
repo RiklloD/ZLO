@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::code::{ChangeView, change_text};
 use super::desk::{
-    Delivered, Found, NovaOp, ProjectView, Search, SearchPage, SearchRow, Stopped, Tidied, Tidy,
-    TidyAction, TidyAll, Told, is_gate,
+    Delivered, Found, NewArea, NovaOp, Opened, ProjectView, Search, SearchPage, SearchRow, Stopped,
+    Tidied, Tidy, TidyAction, TidyAll, Told, is_gate,
 };
 use super::digest::{FULL_BYTES, Page, is_working, name_of, page};
 use super::garden::{AWAY, Computer, Garden, Refusal, View};
@@ -415,7 +415,8 @@ fn since_ms(raw: &str, now: Millis) -> Result<Millis, Refusal> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartArgs {
-    profile: String,
+    profile: Option<String>,
+    new_profile: Option<NewArea>,
     goal: String,
     prompt: String,
     computer: Option<String>,
@@ -449,8 +450,21 @@ impl Garden<'_> {
         let goal = given(Some(args.goal)).ok_or_else(|| missing("a goal"))?;
         let prompt = given(Some(args.prompt)).ok_or_else(|| missing("a prompt"))?;
         let computers = self.recall().await?;
-        let (computer, profile_id) =
-            self.place(&computers, args.computer.as_deref(), &args.profile)?;
+        let (computer, profile_id, opened) = match (args.profile, args.new_profile) {
+            (Some(profile), None) => {
+                let named = args.computer.as_deref();
+                let (computer, id) = self.place(&computers, named, &profile)?;
+                (computer, id, None)
+            }
+            (None, Some(area)) => {
+                let named = args.computer.as_deref().unwrap_or("this");
+                let computer = self.computer(&computers, named)?;
+                let name = area.name.clone();
+                let opened = self.ask::<Opened>(computer, NovaOp::Open(area)).await?;
+                (computer, opened.profile_id, Some(name))
+            }
+            _ => return Err(missing("either a profile or a new_profile")),
+        };
         let op = NovaOp::Start {
             profile_id: profile_id.clone(),
             prompt: prompt.clone(),
@@ -466,14 +480,28 @@ impl Garden<'_> {
                 };
                 return self.hold_start(&computers, computer, start).await;
             }
+            // The place stands, and she would open it again.
+            Err(refusal) if opened.is_some() => {
+                return Err(Refusal::new(
+                    "opened_not_started",
+                    format!(
+                        "{profile_id} is open on {} now, but its work did not start: {}",
+                        computer.label, refusal.message
+                    ),
+                ));
+            }
             started => started?,
         };
         match started.thread_id {
-            Some(id) => Ok(format!(
-                "Started on {}: [{}]. It is working now.",
-                computer.label,
-                computer.reference(&id)
-            )),
+            Some(id) => {
+                let place = opened.map(|name| format!("Opened {name}, which is new. "));
+                Ok(format!(
+                    "{}Started on {}: [{}]. It is working now.",
+                    place.unwrap_or_default(),
+                    computer.label,
+                    computer.reference(&id)
+                ))
+            }
             None => Ok(
                 "Proposed, not started: the person sees a card and starts it with one press."
                     .to_string(),
@@ -501,6 +529,9 @@ impl Garden<'_> {
             }
             sent => sent?,
         };
+        if told.answered {
+            return Ok("That was its answer: it asked, and goes on with this.".into());
+        }
         Ok(match told.how {
             Delivered::Started => "Delivered. It was idle and is working on it now.",
             Delivered::Steered => "Delivered. It is working and reads this at its next step.",
@@ -526,7 +557,9 @@ impl Garden<'_> {
         };
         let found = kept::found(state, project).ok_or_else(|| unknown_there(computer))?;
         let mut waits = state.map.attention.iter();
-        if waits.any(|a| a.thread_id == found.thread_id && is_gate(a.kind)) {
+        // Words that wait answer a question once they get there.
+        let permission = |kind| is_gate(kind) && kind != AttentionKind::Question;
+        if waits.any(|a| a.thread_id == found.thread_id && permission(a.kind)) {
             return Err(Refusal::new(
                 "waits_for_the_person",
                 format!(
