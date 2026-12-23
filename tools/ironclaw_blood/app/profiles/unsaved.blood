@@ -86,7 +86,7 @@ pub fn go(mut s: zlo.State, move to: Leave) {
     match move to {
         .Profile { id } => select(mut s, .Some(id))
         // Its name is what is written first.
-        .New => { select(mut s, .None); s.focus = .Some(name_field()) }
+        .New => { select(mut s, .None); to_name(mut s) }
         .List => shut(mut s)
         .Page { page } => { shut(mut s); zlo.frame.show(mut s, page) }
     }

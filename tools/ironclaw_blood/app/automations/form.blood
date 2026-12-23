@@ -174,7 +174,7 @@ fn open(mut s: zlo.State, editing: Option<zlo.client.schedules.ScheduleInfo>) {
 }
 
 /// Where a text of the open form is, to give it the keyboard.
-fn place(row: str, key: str) -> ui.Id { zlo.pages.place.of("automations", ["form", "form-$row", "control", key.clone(), "text"]) }
+fn place(row: str, key: str) -> ui.Id { zlo.pages.place.of(.Automations, "automations", ["form", "form-$row", "control", key.clone(), "text"]) }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
@@ -230,7 +230,7 @@ fn change(mut s: zlo.State, mut f: Form, move msg: Msg) -> Then {
         .Name(say) => if !(say is .Enter { .. }) { zlo.pages.note.apply(mut f.name, mut s.acts, mut s.focus, place("Prompt", "prompt"), move say) }
         .Prompt(say) => {
             f.error_prompt = ""
-            zlo.pages.note.apply(mut f.prompt, mut s.acts, mut s.focus, zlo.pages.place.of("automations", ["form", "form-Trigger", "control", "kind", "segs", "s0"]), move say)
+            zlo.pages.note.apply(mut f.prompt, mut s.acts, mut s.focus, zlo.pages.place.of(.Automations, "automations", ["form", "form-Trigger", "control", "kind", "segs", "s0"]), move say)
         }
         .Time { text } => { f.time = text; return .Schedule }
         .Hours { text } => { f.hours = text; return .Schedule }

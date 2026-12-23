@@ -203,7 +203,7 @@ fn edit(mut s: zlo.State) {
     }
 }
 
-fn editor_place() -> ui.Id { zlo.pages.place.of("memory", ["local", "open", "editor", "text"]) }
+fn editor_place() -> ui.Id { zlo.pages.place.of(.Memory, "memory", ["local", "open", "editor", "text"]) }
 
 fn write(mut s: zlo.State, move say: zlo.kit.EditorSay) {
     let taken = std.mem.replace(mut s.memory.open, .None)
@@ -212,7 +212,7 @@ fn write(mut s: zlo.State, move say: zlo.kit.EditorSay) {
         let text = std.mem.replace(mut next.editor, .None)
         if move text is .Some(e) {
             let e = move e
-            zlo.pages.note.apply(mut e, mut s.acts, mut s.focus, zlo.pages.place.of("memory", ["local", "open", "head", "does", "cancel", "hit"]), move say)
+            zlo.pages.note.apply(mut e, mut s.acts, mut s.focus, zlo.pages.place.of(.Memory, "memory", ["local", "open", "head", "does", "cancel", "hit"]), move say)
             next.editor = .Some(move e)
         }
         s.memory.open = .Some(move next)

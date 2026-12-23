@@ -103,7 +103,7 @@ fn with(mut s: zlo.State, change: |mut Editor| -> ()) {
     s.operator.config.editor = .Some(move e)
 }
 
-fn place(key: str) -> ui.Id { zlo.pages.place.of("operator", ["panel-Config", "keys", "config-$key", "editor", "field", "in"]) }
+fn place(key: str) -> ui.Id { zlo.pages.place.of(.Operator, "operator", ["panel-Config", "keys", "config-$key", "editor", "field", "in"]) }
 
 pub fn run(job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match job {

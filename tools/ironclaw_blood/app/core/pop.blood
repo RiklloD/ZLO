@@ -8,7 +8,6 @@ namespace zlo.pop
 pub enum What {
     Compose(zlo.compose.Menu)
     General(zlo.general.Menu)
-    Notices(zlo.notices.Menu)
     Providers(zlo.providers.Menu)
     Keyring(zlo.keyring.Menu)
     Hooks(zlo.hooks.Menu)
@@ -72,6 +71,8 @@ pub struct Over {
     pub confirm: Option<Confirm> = .None
     pub toasts: Vec<Toast> = []
     pub toast_id: u64 = 0
+    /// The line last brought into view.
+    followed: Option<u64> = .None
 }
 
 pub enum Msg {
@@ -111,7 +112,6 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
     match what {
         .Compose(m) => zlo.compose.items(s, m)
         .General(m) => zlo.general.items(s, m)
-        .Notices(m) => zlo.notices.items(s, m)
         .Providers(m) => zlo.providers.items(s, m)
         .Keyring(m) => zlo.keyring.items(s, m)
         .Hooks(m) => zlo.hooks.items(s, m)
@@ -135,7 +135,6 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
     match what {
         .Compose(m) => zlo.compose.picked(mut s, m, ix)
         .General(m) => zlo.general.picked(mut s, m, ix)
-        .Notices(m) => zlo.notices.picked(mut s, m, ix)
         .Providers(m) => zlo.providers.picked(mut s, m, ix)
         .Keyring(m) => zlo.keyring.picked(mut s, m, ix)
         .Hooks(m) => zlo.hooks.picked(mut s, m, ix)
@@ -160,7 +159,6 @@ fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
         .Compose(m) => zlo.compose.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
-        .Notices(m) => zlo.notices.body(s, mut v, m)
         .Providers(m) => zlo.providers.body(s, mut v, m)
         .Keyring(m) => zlo.keyring.body(s, mut v, m)
         .Hooks(m) => zlo.hooks.body(s, mut v, m)
@@ -199,6 +197,14 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Toggle { pop } => {
             let same = if s.over.pop is .Some(p) { p.what == pop.what } else { false }
             s.over.pop = if same { .None } else { .Some(move pop) }
+            // A select opens on what is picked.
+            let taken = std.mem.replace(mut s.over.pop, .None)
+            if move taken is .Some(p) {
+                let lit = p.lit
+                let lines = items(s, p.what)
+                if p.list { for i in 0..lines.len() { if lines[i].checked { lit = .Some(i) } } }
+                s.over.pop = .Some(Pop { lit, ..move p })
+            }
         }
         .Confirmed => {
             let taken = std.mem.replace(mut s.over.confirm, .None)
@@ -231,21 +237,42 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let want = if p.max_h > 0.0 { std.num.min<f32>(full, p.max_h) } else { full }
     let spot = zlo.kit.beside(p.at, p.side, p.at_end, p.gap, p.w, want, v.vp())
     if p.list {
-        zlo.kit.listbox(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0) }
+        zlo.kit.listbox(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
         return
     }
     if p.raised { zlo.kit.raised_popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v => body(s, mut v, p.what) }; return }
     zlo.kit.popover(mut v, s.l, "pop", spot, .Pop(.Close)) { mut v =>
-        if menu { chosen(s, mut v, lines, p.lit, .None, 5.0) } else { body(s, mut v, p.what) }
+        if menu { chosen(s, mut v, lines, p.lit, .None, 5.0, spot.h - 2.0) } else { body(s, mut v, p.what) }
     }
 }
 
 /// The lines of an open menu, and the keys that walk them.
-priv fn chosen(s: zlo.State, mut v: ui.View<zlo.Msg>, lines: [zlo.kit.Item], lit: Option<u64>, under: Option<ui.Color>, pad: f32) {
+priv fn chosen(s: zlo.State, mut v: ui.View<zlo.Msg>, lines: [zlo.kit.Item], lit: Option<u64>, under: Option<ui.Color>, pad: f32, room: f32) {
     v.key(.Down, ui.Mods {}, .Pop(.Step { down: true }))
     v.key(.Up, ui.Mods {}, .Pop(.Step { down: false }))
     v.key(.Enter, ui.Mods {}, .Pop(.Enter))
-    zlo.kit.menu_items(mut v, s.l, lines, lit, { ix => .Pop(.Pick { ix }) }, under, pad)
+    zlo.kit.menu_items(mut v, s.l, lines, lit, { ix => .Pop(.Pick { ix }) }, under, pad, room)
+}
+
+/// After a turn: brings the line the keyboard is on into view, in a menu too long for its room.
+/// True when it moved.
+pub fn follow(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let .Some(p) = s.over.pop else { s.over.followed = .None; return false }
+    if !p.placed || p.lit == s.over.followed { return false }
+    let lit = p.lit ?? { s.over.followed = .None; return false }
+    let lines = items(s, p.what)
+    if scene.slab.v.decl.id.is_empty() { return false }
+    // The window's own box is the first node; the menu hangs in it.
+    let id = scene.slab.v.decl.id[0].child("pop").child("frame").child("sheet").child("lines")
+    let .Some(view) = scene.rect_of(id) else { return false }
+    let pad: f32 = if p.list { 4.0 } else { 5.0 }
+    let (top, bottom) = zlo.kit.menu_line(lines, lit, pad)
+    let all = zlo.kit.menu_line(lines, lines.len(), pad).0 + pad
+    let off = scene.scroll_of(id)
+    let dy = if top - pad < off { top - pad - off } else if bottom + pad > off + view.h { bottom + pad - view.h - off } else { 0.0 }
+    s.over.followed = p.lit
+    if dy == 0.0 { return false }
+    scene.eph.scroll_by(id, dy, std.num.max<f32>(all - view.h, 0.0), scene.now_ns)
 }
 
 priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
@@ -254,8 +281,8 @@ priv fn confirm(s: zlo.State, mut v: ui.View<zlo.Msg>, q: Confirm) {
         zlo.kit.para(mut v, s.l, "title", q.title, s.l.sm().semibold())
         if !q.words.is_empty() { zlo.kit.para(mut v, s.l, "words", q.words, s.l.sm().sized(13.0).tint(s.l.p.muted)) }
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(s.l.p.overlay) }, .Pop(.Refused))
-            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(s.l.p.overlay) }, .Pop(.Confirmed))
+            zlo.kit.button(mut v, s.l, "no", zlo.kit.Button { label: q.no.clone(), on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Refused))
+            zlo.kit.button(mut v, s.l, "yes", zlo.kit.Button { label: q.yes.clone(), variant: if q.danger { .Danger } else { .Primary }, on: .Some(zlo.kit.dialog_fill(s.l.p)) }, .Pop(.Confirmed))
         }
     }
 }

@@ -1,0 +1,141 @@
+namespace zlo.providers.tests
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    s.fixture = true
+    s.page = .Providers
+    s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }
+    s
+}
+
+fn route(runtime: str, authenticated: bool, launch: Option<zlo.client.orchestration.CatalogLaunch>) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider {
+        provider: runtime.clone(), name: runtime.clone(), runtime: runtime.clone(), authenticated
+        launch: if launch is .Some(x) { .Some(.Known(x)) } else { .None }
+    }
+}
+
+fn catalog(all: Vec<zlo.client.orchestration.RouteProvider>, restart: Vec<str>) -> zlo.client.orchestration.ProviderCatalog {
+    zlo.client.orchestration.ProviderCatalog { providers: all.clone(), restart_needed: restart.clone() }
+}
+
+fn local(id: str) -> zlo.client.operator_llm.LlmProviderView {
+    zlo.client.operator_llm.LlmProviderView {
+        id: id.clone(), description: "Custom OpenAI-compatible endpoint", adapter: "open_ai_completions", default_model: "", builtin: true, active: false
+        accepts_api_key: true, api_key_required: false, api_key_set: false, can_list_models: true
+    }
+}
+
+fn failure(why: str) -> zlo.client.Failure { zlo.client.Failure { kind: .CutOff, message: why.clone() } }
+
+test "signed-in coding agents can name threads, with an effort" {
+    let sonnet = zlo.client.orchestration.RouteProvider { models: ["claude-sonnet-5-5", "claude-haiku-5-5"], efforts: ["low", "high"], ..route("claude-cli", true, .None) }
+    sonnet.model_efforts.by_model.insert("claude-haiku-5-5", [])
+    let codex = zlo.client.orchestration.RouteProvider { models: ["gpt"], ..route("codex", false, .None) }
+    let agy = zlo.client.orchestration.RouteProvider { models: ["gemini"], ..route("antigravity", true, .None) }
+    let p = zlo.providers.Part { runtimes: .Some([sonnet, codex, agy]) }
+    let all = zlo.providers.task_choices(p)
+    // Signed out, or an agent with no way to run one task: not offered.
+    assert all.len() == 1 && all[0].provider == "claude-cli" && all[0].name == "Claude CLI"
+    assert all[0].efforts("claude-sonnet-5-5") == ["low", "high"]
+    assert all[0].efforts("claude-haiku-5-5").is_empty()
+}
+
+test "an address is taken as people type it" {
+    assert zlo.providers.server.tidy("  ") == ""
+    assert zlo.providers.server.tidy("localhost:1234/v1/") == "http://localhost:1234/v1"
+    assert zlo.providers.server.tidy(" https://box.local/v1 ") == "https://box.local/v1"
+}
+
+test "a server lists its models, says why it does not, and is left once one is taken" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [local("openai_compatible")] })
+        zlo.providers.on(mut s, .Tile { provider: "openai_compatible" })
+        // Its address is asked right away, and the card comes into sight.
+        assert s.providers.server is .Some(e) && e.address.is_empty()
+        assert s.focus is .Some(_) && s.reveal is .Some(_)
+        zlo.providers.on(mut s, .Server(.Ask))
+        assert s.providers.server is .Some(e) && e.asked is .Nowhere
+        zlo.providers.on(mut s, .Server(.Address { text: " box.local:4010/v1/ " }))
+        zlo.providers.on(mut s, .Server(.Ask))
+        assert s.providers.server is .Some(e) && e.address == "http://box.local:4010/v1" && e.asked is .Asking
+        let none = zlo.client.operator_llm.LlmModelsResult { ok: false, message: "could not list models for this provider" }
+        zlo.providers.on(mut s, .Server(.Answered { turn: 1, address: "http://box.local:4010/v1", got: .Ok(none) }))
+        assert s.providers.server is .Some(e) && e.asked is .Failed { why } && why == "No list of models came from http://box.local:4010/v1. Is the server running?"
+        // An answer to an older question changes nothing.
+        zlo.providers.on(mut s, .Server(.Ask))
+        zlo.providers.on(mut s, .Server(.Answered { turn: 1, address: "x", got: .Err(failure("late")) }))
+        assert s.providers.server is .Some(e) && e.asked is .Asking
+        zlo.providers.on(mut s, .Server(.Answered { turn: 2, address: "x", got: .Ok(zlo.client.operator_llm.LlmModelsResult { ok: true, models: ["small", "large"], message: "" }) }))
+        assert s.providers.server is .Some(e) && e.asked is .Models { all } && all.len() == 2
+        zlo.providers.on(mut s, .Server(.Choose { model: "large" }))
+        assert s.providers.server is .Some(e) && e.saving
+        let saved = zlo.client.operator_llm.LlmConfigSnapshot { providers: [], active: .Some(zlo.client.operator_llm.LlmActiveSelection { provider_id: "openai_compatible", model: .Some("large") }) }
+        zlo.providers.on(mut s, .Server(.Saved { provider: "openai_compatible", got: .Ok(saved) }))
+        assert s.providers.server is .None && s.providers.adding.is_empty()
+        assert s.providers.notice == "New threads run on large."
+    }
+}
+
+test "a picker switch shows at once, and an older answer does not undo it" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        zlo.providers.on(mut s, .Edit(.Provider { provider: "codex", hidden: true }))
+        assert s.providers.error == "Start one thread first, then choose the picker's models here."
+        s.providers.picker = .Some(zlo.client.orchestration.PickerPrefs {})
+        s.providers.thread = "t1"
+        zlo.providers.on(mut s, .Edit(.Models { provider: "claude-cli", models: ["opus", "haiku"], hidden: true }))
+        let first = s.providers.picker_turn
+        zlo.providers.on(mut s, .Edit(.Provider { provider: "codex", hidden: true }))
+        zlo.providers.on(mut s, .Edited { turn: first, got: .Ok(zlo.client.orchestration.PickerPrefs {}) })
+        assert s.providers.picker is .Some(p) && p.provider_hidden("codex") && p.model_hidden("claude-cli", "opus")
+        // A read that began before the edit gives its agents, and not its preferences.
+        zlo.providers.on(mut s, .Runtimes { turn: first, got: .Some(catalog([route("codex", true, .None)], [])) })
+        assert s.providers.picker is .Some(p) && p.provider_hidden("codex")
+        assert s.providers.runtimes is .Some(all) && all.len() == 1
+    }
+}
+
+test "the last model stays in the quick switcher" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.providers.catalog = .Some(zlo.client.operator_llm.UserModelCatalog { selection_enabled: true, models: ["one"] })
+        zlo.providers.on(mut s, .Pin { model: "one" })
+        assert s.providers.error == "Keep at least one model in the quick switcher."
+    }
+}
+
+test "a key leaves the page as soon as it is sent" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [local("groq")] })
+        zlo.providers.on(mut s, .Tile { provider: "groq" })
+        assert s.providers.key_editor == "groq" && s.focus is .Some(_)
+        zlo.providers.on(mut s, .TypeKey(ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "sk-secret" }))
+        assert !s.providers.key_input.is_empty()
+        zlo.providers.on(mut s, .SaveKey)
+        assert s.providers.key_input.is_empty()
+    }
+}
+
+test "a ChatGPT sign-in waits, ends, and says when it expired" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.now_ns = 1_000
+        zlo.providers.on(mut s, .SignInStarted { provider: "openai_codex", got: .Ok(zlo.client.operator_llm.CodexLoginStart { user_code: "ABCD-1234", verification_uri: "https://chatgpt.com/device" }) })
+        assert s.providers.codex is .Some(l) && l.code == "ABCD-1234"
+        assert s.acts.len() == 1 && s.timers.len() == 1
+        let other = zlo.client.operator_llm.LlmConfigSnapshot { providers: [] }
+        s.timers.clear()
+        zlo.providers.on(mut s, .SignInSeen { provider: "openai_codex", got: .Ok(other.clone()) })
+        assert s.providers.codex is .Some(_) && s.timers.len() == 1
+        s.now_ns = 1_000_000_000_000
+        zlo.providers.on(mut s, .SignInSeen { provider: "openai_codex", got: .Ok(other.clone()) })
+        assert s.providers.codex is .None && s.providers.error == "The sign-in expired. Start again."
+        // Cancelled meanwhile: a late answer changes nothing.
+        s.providers.error = ""
+        zlo.providers.on(mut s, .SignInSeen { provider: "openai_codex", got: .Err(failure("gone")) })
+        assert s.providers.error.is_empty()
+    }
+}

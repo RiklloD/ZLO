@@ -1,25 +1,20 @@
-/// The page as a person uses it: its own window without a screen, keys and clicks.
 namespace zlo.profiles
-
-/// Types `text` letter by letter into the field `id`.
-fn typed(mut s: zlo.State, id: ui.Id, text: str) {
-    let w = ui.Scene.new<zlo.Msg>(1440.0, 900.0)
-    let sh = ui.FakeShell {}
-    let steps: Vec<ui.Input> = [.Tick { now_ns: 0 }, .Focus { id }, .Tick { now_ns: 100_000_000 }]
-    for c in std.text.chars(text) { steps.push(.Commit { text: std.text.from_scalar(c) }) }
-    let _ = ui.Tape { steps }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
-}
 
 /// The caret used to stop at the length of the field's name, and the rest came out backwards.
 test "what is typed into a field reads as typed" {
     provide { std.sys.Random.Fixed } {
         let s = editing()
         select(mut s, .None)
-        typed(mut s, name_field(), "The quick brown fox")
+        let w = zlo.hand.window(mut s)
+        let _ = asked(mut s)
+        zlo.hand.act(mut s, mut w, [.Focus { id: name_field() }])
+        zlo.hand.types(mut s, mut w, "The quick brown fox")
         assert s.profiles.name == "The quick brown fox"
-        typed(mut s, place(["general", "setting-What it is for", "control", "about", "in"]), "Foxes: how quick, and where to")
+        zlo.hand.act(mut s, mut w, [.Focus { id: place(["general", "setting-What it is for", "control", "about", "in"]) }])
+        zlo.hand.types(mut s, mut w, "Foxes: how quick, and where to")
         assert s.profiles.about == "Foxes: how quick, and where to"
-        typed(mut s, place(["general", "setting-Section", "control", "section", "in", "in"]), "Wildlife")
+        zlo.hand.act(mut s, mut w, [.Focus { id: place(["general", "setting-Section", "control", "section", "in", "in"]) }])
+        zlo.hand.types(mut s, mut w, "Wildlife")
         assert s.profiles.section == "Wildlife"
     }
 }
@@ -28,16 +23,29 @@ test "what is typed into a field reads as typed" {
 test "a page that gets shorter is brought back into view" {
     provide { std.sys.Random.Fixed } {
         let s = editing()
-        let w = ui.Scene.new<zlo.Msg>(1440.0, 900.0)
-        let sh = ui.FakeShell {}
-        let scroll = ui.Id.root().child("window").child("page").child("main").child("panel").child("profiles").child("scroll")
-        let _ = ui.Tape { steps: [.Tick { now_ns: 0 }, .Wheel { x: 860.0, y: 500.0, dy: 5000.0 }, .Tick { now_ns: 100_000_000 }] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
+        let w = zlo.hand.window(mut s)
+        let scroll = place([])
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 5000.0 }, .Tick { now_ns: 100_000_000 }])
         assert w.scroll_of(scroll) > 500.0
-        // The way out is taken as a message, as every change of a page is.
-        let _ = ui.Tape { steps: [.Activate { id: scroll.child("foot").child("done").child("hit") }, .Tick { now_ns: 200_000_000 }, .Tick { now_ns: 300_000_000 }] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
+        zlo.hand.act(mut s, mut w, [.Activate { id: place(["foot", "done", "hit"]) }, .Tick { now_ns: 200_000_000 }, .Tick { now_ns: 300_000_000 }])
         assert !s.profiles.open
         assert zlo.pages.fit.all(mut w)
         assert w.scroll_of(scroll) == 0.0
         assert !zlo.pages.fit.all(mut w)
+    }
+}
+
+/// SOUL.md is as tall as its text and has no scrolling of its own: the page goes where the caret is.
+test "the page follows the caret in SOUL.md" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 700.0 }, .Tick { now_ns: 50_000_000 }, .Down { x: 860.0, y: 700.0 }, .Up { x: 860.0, y: 700.0 }])
+        zlo.hand.types(mut s, mut w, "One more rule.")
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 100_000_000 }])
+        assert s.profiles.soul.text.contains("One more rule.")
+        let .Some(r) = s.reveal else { assert false; return }
+        assert w.rect_of(r.within).is_some()
+        assert w.rect_of(r.id).is_some()
     }
 }

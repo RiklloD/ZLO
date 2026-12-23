@@ -91,10 +91,16 @@ fn default_mark(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, under: ui.Color) {
     v.row("default", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "Default", l.xs().sized(11.0)) }
 }
 
-fn place(path: [str]) -> ui.Id { zlo.pages.place.of("profiles", path) }
+fn place(path: [str]) -> ui.Id { zlo.pages.place.of(.Profiles, "profiles", path) }
 
 /// Where a new profile's name is written.
 fn name_field() -> ui.Id { place(["general", "setting-Name", "control", "name", "in"]) }
+
+/// Gives the name the keyboard, in sight.
+fn to_name(mut s: zlo.State) {
+    s.focus = .Some(name_field())
+    zlo.pages.place.show(mut s, .Profiles, "profiles", ["general", "setting-Name"])
+}
 
 /// What Tab leads to from SOUL.md.
 fn after_soul(there: bool) -> ui.Id { if there { place(["foot", "done", "hit"]) } else { name_field() } }

@@ -33,7 +33,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
 
 priv fn menu(mut s: zlo.State, m: zlo.profiles.Menu, path: [str]) {
     let pop = zlo.profiles.pop_of(s, m)
-    s.over.pop = .Some(zlo.pop.Pop { from: zlo.pages.place.of("profiles", path), ..move pop })
+    s.over.pop = .Some(zlo.pop.Pop { from: zlo.pages.place.of(.Profiles, "profiles", path), ..move pop })
 }
 
 priv fn profile(id: str, name: str, hours_ago: Option<i64>, threads: u64) -> zlo.client.profile.ProfileInfo {

@@ -194,7 +194,7 @@ priv fn shares(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Me
     v.col("whole", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         let dim = v.spring("dim", if loading { 0.55 } else { 1.0 }, ui.motion.TRAIL)
         v.row("dim", ui.Box { style: v.style(ui.Style { opacity: dim }), h: .Hug }) { mut v =>
-            zlo.kit.rolling(mut v, l, "figure", format_value(whole, m), zlo.kit.Type { pt: 34.0, line: 42.5, ..l.sm() }.semibold())
+            zlo.kit.rolling(mut v, l, "figure", format_value(whole, m), l.sm().sized(34.0).exact().semibold())
         }
         zlo.kit.line_fill(mut v, l, "caption", caption, zlo.usage.small(l).tint(p.muted))
     }
@@ -235,8 +235,8 @@ priv fn chart(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Met
             for day in d.calendar {
                 // Keyed by its date: a day keeps its bar from Cost to Tokens and from one period
                 // to the next, and one the new period adds fades in.
-                v.col(day.day, ui.Box { min_w: 2.0, h: .Fill, justify: .End, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
-                    v.col("bar", ui.Box { h: .Hug, style: v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0 }), clip_children: true }) }) { mut v =>
+                v.col(day.day, ui.Box { min_w: 2.0, h: .Fill, justify: .End, style: v.style(ui.Style { fade_enter: !l.reduced, radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0 }), clip_children: true }) }) { mut v =>
+                    v.col("bar", ui.Box { h: .Hug }) { mut v =>
                         let order = ranked(day.parts, m)
                         for k in 0..order.len() {
                             let part = day.parts[order[order.len() - 1 - k]]
@@ -287,7 +287,7 @@ priv fn totals(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, column: f32) {
                     let st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border.on(p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
                     v.col("tile-${tiles[j].0}", ui.Box { style: st, h: .Hug, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
                         zlo.kit.line_fill(mut v, l, "t", tiles[j].1, zlo.usage.small(l).tint(p.muted))
-                        zlo.kit.rolling(mut v, l, "v", tiles[j].2, zlo.kit.Type { pt: 18.0, line: 22.5, ..l.sm() }.semibold())
+                        zlo.kit.rolling(mut v, l, "v", tiles[j].2, l.sm().sized(18.0).exact().semibold())
                     }
                 }
             }

@@ -165,7 +165,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Rename { id, name } => {
             s.automations.renaming = id.clone()
             s.automations.rename = name
-            s.focus = .Some(zlo.pages.place.of("automations", ["routines", "automation-$id", "head", "rename", "name", "in"]))
+            s.focus = .Some(zlo.pages.place.of(.Automations, "automations", ["routines", "automation-$id", "head", "rename", "name", "in"]))
         }
         .Renamed { text } => s.automations.rename = text
         .SaveName => save_name(mut s)

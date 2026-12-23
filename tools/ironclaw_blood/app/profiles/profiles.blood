@@ -270,7 +270,12 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Soul(say) => match move say {
             // As anywhere else on a settings page.
             .Escape => zlo.frame.on(mut s, .Escape)
-            other => zlo.pages.note.apply(mut s.profiles.soul, mut s.acts, mut s.focus, after_soul(s.profiles.selected.is_some()), move other)
+            other => {
+                // The page follows the caret as the text grows; losing the keyboard moves nothing.
+                let follows = !(other is .Edit(.Focus { .. }) || other is .Edit(.Release) || other is .Edit(.Copy))
+                zlo.pages.note.apply(mut s.profiles.soul, mut s.acts, mut s.focus, after_soul(s.profiles.selected.is_some()), move other)
+                if follows { zlo.pages.place.show(mut s, .Profiles, "profiles", ["soul", "text", "text", "at", "caret"]) }
+            }
         }
         .Paste { text } => on(mut s, .Soul(.Edit(.Insert { text })))
         .Private => s.profiles.picks.private = !s.profiles.picks.private
@@ -377,7 +382,7 @@ fn save(mut s: zlo.State) {
     let settings = s.profiles.settings(s.profiles.of_profile())
     if settings.display_name.is_empty() {
         s.profiles.say(.Problem { why: "Give it a name first." })
-        s.focus = .Some(name_field())
+        to_name(mut s)
         return
     }
     s.profiles.changes += 1

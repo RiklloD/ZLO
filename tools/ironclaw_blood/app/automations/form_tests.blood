@@ -126,3 +126,18 @@ test "a late preview is not shown" {
         assert s.automations.form is .Some(f) && f.error_save == "new" && !f.saving
     }
 }
+
+/// The page's line naming the computer moved the fields, and the keyboard went nowhere.
+test "a new form takes the name, Tab leads to the prompt" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.conn = .Ready
+        s.page = .Automations
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Activate { id: zlo.pages.place.of(.Automations, "automations", ["page-header", "actions", "new", "hit"]) }, .Tick { now_ns: 100_000_000 }])
+        zlo.hand.types(mut s, mut w, "Morning digest")
+        zlo.hand.act(mut s, mut w, [.Key { key: .Tab }, .Tick { now_ns: 200_000_000 }])
+        zlo.hand.types(mut s, mut w, "Say hello.")
+        assert s.automations.form is .Some(f) && f.name.text == "Morning digest" && f.prompt.text == "Say hello."
+    }
+}

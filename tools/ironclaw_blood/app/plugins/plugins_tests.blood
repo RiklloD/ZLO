@@ -1,0 +1,168 @@
+namespace zlo.plugins.tests
+
+fn state() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    s.fixture = true
+    s
+}
+
+test "slugs drop punctuation and the mcp prefix" {
+    assert zlo.plugins.mcp_slug("My Server") == "my-server"
+    assert zlo.plugins.mcp_slug("  Linear!! ") == "linear"
+    assert zlo.plugins.mcp_slug("mcp-github") == "github"
+}
+
+test "typed numbers keep integers whole" {
+    assert zlo.plugins.detail.parse_number("25") is .Some(n) && n.text == "25"
+    assert zlo.plugins.detail.parse_number("2.5") is .Some(n) && n.text == "2.5"
+    assert zlo.plugins.detail.parse_number("-3") is .Some(n) && n.text == "-3"
+    assert zlo.plugins.detail.parse_number("lots") is .None
+    assert zlo.plugins.detail.parse_number("inf") is .None
+}
+
+fn slot(id: str, kind: zlo.client.Maybe<zlo.client.plugins.SlotKind>) -> zlo.client.plugins.Slot {
+    zlo.client.plugins.Slot { extension_id: "linear", slot_id: id.clone(), slot: kind.clone(), title: "T" }
+}
+
+test "unknown mount points are dropped and a new list clears the trees" {
+    let x = zlo.plugins.slots.Slots {}
+    x.set([slot("a", .Known(.SettingsPage)), slot("b", .Known(.PanelTab)), slot("c", .Unknown { json: "\"statusbar.item\"" })])
+    assert x.all.len() == 1
+    x.mounts.push(zlo.plugins.slots.Mount { extension_id: "linear", slot_id: "a", view: .Some(.Tree(.Divider)) })
+    x.set([slot("a", .Known(.SettingsPage))])
+    assert x.mounts.is_empty()
+}
+
+test "an answer to an older request changes no tree" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.plugins.slots.set([slot("a", .Known(.SettingsPage))])
+        zlo.plugins.slots.show(mut s, "linear")
+        zlo.plugins.slots.show(mut s, "linear")
+        zlo.plugins.slots.on(mut s, .Drawn { extension_id: "linear", slot_id: "a", asked: 1, reply: .Error("old") })
+        assert s.plugins.slots.mounts[0].view is .None
+        assert s.plugins.slots.mounts[0].busy
+        zlo.plugins.slots.on(mut s, .Drawn { extension_id: "linear", slot_id: "a", asked: 2, reply: .Error("new") })
+        assert s.plugins.slots.mounts[0].view is .Some(.Error(why)) && why == "new"
+    }
+}
+
+fn status(state: zlo.client.computer_use.ComputerUsePluginState, restart_needed: bool) -> zlo.client.computer_use.ComputerUsePluginStatus {
+    zlo.client.computer_use.ComputerUsePluginStatus { state: .Known(state), restart_needed, release: "engine-v0.8.0", source: "https://github.com/RiklloD/better-computer-use-plus" }
+}
+
+/// The card says which computer it installs on or runs on: the engine's, not necessarily the one
+/// the app is open on.
+test "the card names the computer it acts on" {
+    assert zlo.plugins.computer.target_line(status(.NotInstalled, false), "Fedora") == "Installs on Fedora"
+    let on = status(.Installed, false)
+    on.active = true
+    assert zlo.plugins.computer.target_line(on, "This Mac") == "Running on This Mac"
+    on.active = false
+    assert zlo.plugins.computer.target_line(on, "Fedora") == "Installed on Fedora"
+}
+
+test "the card names the engine in use and an older backends restart" {
+    assert zlo.plugins.computer.summary(status(.Installed, true)).contains("Restart")
+    assert zlo.plugins.computer.summary(status(.NotInstalled, true)).contains("turn it off")
+    let on = status(.Installed, false)
+    assert zlo.plugins.computer.summary(on) == "Installed, not running."
+    on.active = true
+    assert zlo.plugins.computer.summary(on) == "Installed and on."
+    on.engine_name = .Some("Cua Driver")
+    assert zlo.plugins.computer.summary(on) == "On, with Cua Driver."
+    let off = status(.Installed, false)
+    off.turned_off = true
+    assert zlo.plugins.computer.summary(off).contains("COMPUTER_USE_ENABLED")
+    assert zlo.plugins.computer.summary(status(.NotInstalled, false)).contains("Pick an engine")
+}
+
+test "a pending install counts as done once its engine is the one in use" {
+    let installed = status(.Installed, false)
+    installed.engine = .Some("open-computer-use")
+    let removed = status(.NotInstalled, false)
+    assert zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Install }, installed)
+    assert zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Install, engine: .Some("open-computer-use") }, installed)
+    // A switch is not done while the old engine is still in use.
+    assert !zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Install, engine: .Some("cua-driver") }, installed)
+    assert !zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Install }, removed)
+    assert zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Remove }, removed)
+    assert !zlo.plugins.computer.outcome_shown(zlo.plugins.computer.Doing { action: .Remove }, installed)
+}
+
+test "installed and built in engines list as installed" {
+    let c = zlo.plugins.computer.Computer {}
+    assert !c.installed()
+    c.status = .Some(status(.NotInstalled, false))
+    assert !c.installed()
+    c.status = .Some(status(.Installed, true))
+    assert c.installed()
+    c.status = .Some(status(.BuiltIn, false))
+    assert c.installed()
+}
+
+/// The status is read again a bounded number of times, then the person may act again.
+test "a lost gateway ends the wait and says so" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let st = status(.NotInstalled, false)
+        st.busy = .Some(.Known(.Install))
+        s.plugins.computer.status = .Some(st)
+        s.plugins.computer.generation = 3
+        let gone = zlo.client.Failure.of_kind(.NotThere)
+        zlo.plugins.computer.on(mut s, .Looked { generation: 2, tries: 0u32, got: .Err(gone.clone()) })
+        assert s.plugins.computer.error.is_empty()
+        zlo.plugins.computer.on(mut s, .Looked { generation: 3, tries: 0u32, got: .Err(gone) })
+        assert s.plugins.computer.error.starts_with("Lost touch")
+        assert s.plugins.computer.running() is .None
+    }
+}
+
+fn switch(on: bool) -> zlo.client.plugins.PluginSetting {
+    zlo.client.plugins.PluginSetting { id: "notify", kind: .Known(.Switch), label: "Notify", value: zlo.client.Json { text: if on { "true" } else { "false" } } }
+}
+
+test "a refused switch flips back and shows the plugins reason" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        zlo.plugins.detail.on(mut s, .Open { id: "linear" })
+        let asked = s.plugins.turn
+        zlo.plugins.detail.on(mut s, .Read { asked, got: .Ok(zlo.client.plugins.PluginSettings { settings: [switch(true)] }) })
+        zlo.plugins.detail.on(mut s, .Set { id: "notify", value: zlo.client.Json { text: "false" } })
+        assert s.plugins.detail is .Some(d) && d.saving == "notify" && d.settings is .Ready(list) && list[0].value.text == "false"
+        let why = zlo.client.Failure { kind: .Api, message: "Not now. (HTTP 409)", status: 409u16 }
+        zlo.plugins.detail.on(mut s, .Stored { asked, id: "notify", before: .Some(zlo.client.Json { text: "true" }), typed: .None, got: .Err(why) })
+        assert s.plugins.detail is .Some(d) && d.saving.is_empty() && d.settings is .Ready(list) && list[0].value.text == "true"
+        assert s.plugins.detail is .Some(d) && d.errors.lookup("notify") == .Some("Not now.")
+    }
+}
+
+/// Allow grants what the person read, whatever the list says by then.
+test "the sheet keeps the consent it showed" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let consent = zlo.client.plugins.Consent { digest: "one" }
+        s.plugins.installed = [zlo.client.extension.InstalledExtension {
+            package_ref: zlo.client.extension.LifecyclePackageRef { kind: .Known(.Extension), id: "linear" }, display_name: "Linear", installation_state: .Known(.ConsentRequired), consent: .Some(consent)
+        }]
+        zlo.plugins.detail.ask(mut s, "linear")
+        s.plugins.installed[0].consent = .Some(zlo.client.plugins.Consent { digest: "two" })
+        assert s.plugins.consent is .Some(x) && x.shown is .Some(c) && c.digest == "one" && !x.tampered
+    }
+}
+
+test "a setups secrets leave their fields as they are sent" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let hidden = zlo.kit.secret.Secret.new()
+        s.plugins.setup = .Some(zlo.plugins.Setup { id: "linear", entries: [zlo.plugins.Entry { name: "key", secret: true, hidden }, zlo.plugins.Entry { name: "team", secret: false, text: " ENG " }] })
+        zlo.plugins.on(mut s, .SubmitSetup)
+        assert s.plugins.setup is .Some(x) && x.submitting && x.entries[0].hidden.is_empty()
+    }
+}
+
+test "prompts name the plugin rather than its credentials id" {
+    assert zlo.plugins.list.prompt_words("github credential", "GitHub") == "GitHub token"
+    assert zlo.plugins.list.prompt_words("google credential", "Gmail") == "google token"
+    assert zlo.plugins.list.prompt_words("Linear API key", "Linear") == "Linear API key"
+}

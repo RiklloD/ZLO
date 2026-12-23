@@ -1,0 +1,22 @@
+/// The app as a person uses it, for tests: its window without a screen, with keys and clicks.
+namespace zlo.hand
+
+/// A window over `s`, drawn once.
+pub fn window(mut s: zlo.State) -> ui.Scene<zlo.Msg> {
+    let w = ui.Scene.new<zlo.Msg>(1440.0, 900.0)
+    act(mut s, mut w, [.Tick { now_ns: 0 }, .Tick { now_ns: 1_000_000 }])
+    w
+}
+
+/// Hands `steps` to the window, one frame each, as the loop does.
+pub fn act(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, steps: Vec<ui.Input>) {
+    let sh = ui.FakeShell {}
+    let _ = ui.Tape { steps: steps.clone() }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c =>
+        zlo.on(mut s, move msg)
+        if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        c
+    })
+}
+
+/// Types `text` letter by letter into whatever has the keyboard.
+pub fn types(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, text: str) { act(mut s, mut w, [.Commit { text: std.text.from_scalar(c) } for c in std.text.chars(text)]) }

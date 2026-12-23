@@ -1,0 +1,296 @@
+/// Antigravity's sign-in inside ZLO: `agy acp --login` on the profile the engine runs Antigravity
+/// with. It prints a Google link, which the app opens (agy opens it itself on macOS); the code that
+/// Google's page shows then goes to agy, and only there. Once agy ends well the engine is asked
+/// again and the row turns Ready, with no restart and no terminal.
+///
+/// Only for an engine on this computer: another computer's agy signs in there.
+namespace zlo.providers.agy
+
+/// How long a sign-in may wait for the code.
+priv const LIMIT_NS: u64 = 300_000_000_000
+/// How often the worker looks whether a code was pasted, and how long a stopped agy gets.
+priv const LOOK_NS: u64 = 150_000_000
+priv const GRACE_NS: u64 = 3_000_000_000
+/// The longest code or pasted address taken.
+priv const MAX_CODE: u64 = 4096
+/// The longest line of agy quoted in a failure.
+priv const LINE_CHARS: u64 = 200
+/// The engine keeps what it knows of sign-ins for five seconds: look again after that.
+priv const SETTLE_MS: u64 = 6_000
+
+@derive(Eq, Show)
+pub enum Phase {
+    Starting
+    /// agy printed its link and waits for the code.
+    Waiting
+    /// The code went to agy; it is finishing the sign-in.
+    Verifying
+    Failed { why: str }
+}
+
+pub struct Login {
+    pub generation: u64
+    pub phase: Phase = .Starting
+    /// The code being pasted; gone from here once it was sent.
+    pub code: str = ""
+    /// Why the last paste was refused.
+    pub hint: str = ""
+    pub url: str = ""
+    /// The way to the worker that runs agy.
+    pub line: Option<zlo.host.Line> = .None
+}
+
+pub struct Agy { pub current: Option<Login> = .None, pub generation: u64 = 0 }
+
+pub enum Msg {
+    Start
+    /// The worker runs, and listens at `line`.
+    Listening { generation: u64, line: zlo.host.Line }
+    Link { generation: u64, url: str }
+    /// agy ended; no words when it signed in.
+    Done { generation: u64, why: str }
+    Code { text: str }
+    Submit
+    /// The code did not reach agy.
+    Refused { generation: u64, why: str }
+    OpenPage
+    /// Stops the sign-in and closes its panel.
+    Cancel
+    /// Nothing writes to this line any more.
+    LineDone { line: zlo.host.Line }
+    /// The engine's own look at sign-ins is old enough to ask again.
+    Settled
+}
+
+pub enum Job {
+    Run { generation: u64, user: str, home: str }
+    Hand { generation: u64, line: zlo.host.Line, code: str }
+    CloseLine { line: zlo.host.Line }
+}
+
+/// Whether Sign in may run here: the engine is this computer's.
+pub fn available(s: zlo.State) -> bool { s.plugins.host.is_here() }
+
+fn Agy.is(a: Agy, generation: u64) -> bool { a.current is .Some(l) && l.generation == generation }
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Start => {
+            if s.providers.agy.current is .Some(l) && !(l.phase is .Failed { .. }) { return }
+            s.providers.agy.generation += 1
+            let generation = s.providers.agy.generation
+            s.providers.agy.current = .Some(Login { generation })
+            s.run("agy-login", .Providers(.Agy(.Run { generation, user: s.here.user.clone(), home: s.here.home.clone() })))
+        }
+        .Listening { generation, line } => {
+            if s.providers.agy.current is .Some(l) && l.generation == generation { s.providers.agy.current = .Some(Login { line: .Some(line), ..l.clone() }) }
+            // Longer than a sign-in takes, however it ends.
+            s.later("agy-line-$generation", (LIMIT_NS + 2 * GRACE_NS) / 1_000_000 + 10_000, .Providers(.Agy(.LineDone { line })))
+        }
+        .Link { generation, url } => {
+            let .Some(l) = s.providers.agy.current else { return }
+            if l.generation != generation || !(l.phase is .Starting) { return }
+            if !(std.os.target() is .MacOs) { s.acts.push(.OpenUrl { url: url.clone() }) }
+            s.providers.agy.current = .Some(Login { phase: .Waiting, url, ..l.clone() })
+            s.focus = .Some(zlo.pages.place.of(.Providers, "providers", ["add", "cli", "cli-${row(s)}", "card", "agy", "paste", "code", "in"]))
+        }
+        .Done { generation, why } => {
+            if !s.providers.agy.is(generation) { return }
+            if !why.is_empty() { gave_up(mut s, why); return }
+            s.providers.agy.current = .None
+            zlo.providers.on(mut s, .Refresh)
+            s.later("agy-settled", SETTLE_MS, .Providers(.Agy(.Settled)))
+        }
+        .Code { text } => if s.providers.agy.current is .Some(l) { s.providers.agy.current = .Some(Login { code: text, ..l.clone() }) }
+        .Submit => {
+            let .Some(l) = s.providers.agy.current else { return }
+            let .Some(line) = l.line else { return }
+            if !(l.phase is .Waiting) { return }
+            let code = answer(l.code)
+            if code.is_empty() { s.providers.agy.current = .Some(Login { hint: "Paste the code from the Antigravity page, or that page's full URL.", ..l.clone() }); return }
+            let generation = l.generation
+            s.providers.agy.current = .Some(Login { code: "", hint: "", phase: .Verifying, ..l.clone() })
+            s.run("", .Providers(.Agy(.Hand { generation, line, code })))
+        }
+        .Refused { generation, why } => if s.providers.agy.current is .Some(l) && l.generation == generation && l.phase is .Verifying { s.providers.agy.current = .Some(Login { phase: .Waiting, hint: why, ..l.clone() }) }
+        .OpenPage => if s.providers.agy.current is .Some(l) && !l.url.is_empty() { s.acts.push(.OpenUrl { url: l.url.clone() }) }
+        .Cancel => { s.stop("agy-login"); s.providers.agy.current = .None }
+        .LineDone { line } => s.run("", .Providers(.Agy(.CloseLine { line })))
+        .Settled => zlo.providers.on(mut s, .Refresh)
+    }
+}
+
+/// The row the panel is in: Antigravity's, as the engine names it.
+fn row(s: zlo.State) -> str {
+    if s.providers.runtimes is .Some(all) && zlo.providers.catalog.known_cli("antigravity") is .Some(k) { for r in all { if k.owns(r) { return r.provider.clone() } } }
+    "antigravity"
+}
+
+fn gave_up(mut s: zlo.State, why: str) {
+    if s.providers.agy.current is .Some(l) { s.providers.agy.current = .Some(Login { phase: .Failed { why: why.clone() }, code: "", ..l.clone() }) }
+}
+
+/// The Google sign-in link in one line of agy's output; nothing in any other.
+fn sign_in_url(line: str) -> str {
+    let it = line.trim()
+    if it.starts_with("https://accounts.google.com/") && !spaced(it) { it } else { "" }
+}
+
+/// What agy reads after its link: the code, or the page's full address, as one line. Nothing for an
+/// empty paste or one of several words.
+fn answer(pasted: str) -> str {
+    let it = pasted.trim()
+    if it.len() <= MAX_CODE && !spaced(it) { it } else { "" }
+}
+
+fn spaced(s: str) -> bool {
+    for c in s.chars() { if c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0xa0 || c == 0x2028 || c == 0x2029 || c == 0x3000 { return true } }
+    false
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    match move job {
+        .Run { generation, user, home } => {
+            let why = try {
+                let line = zlo.host.Line.open()?
+                let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Listening { generation, line })))
+                let path = zlo.providers.shell.search_path(user, home)
+                if zlo.providers.shell.find_on("agy", path) is .Some(agy) {
+                    let profile = profile_dir(home)
+                    let trouble = private_dir(profile)
+                    if trouble.is_empty() {
+                        sign_in(command(agy, profile, path), LIMIT_NS, cancel, line, { url => { let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Link { generation, url: url.clone() }))) } })
+                    } else { "Could not prepare Antigravity's profile: $trouble" }
+                } else { "agy is not installed on this computer. Install it first." }
+            } catch { std.os.Errno { .. } => "Could not start Antigravity sign-in: no way to hand it the code." }
+            let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Done { generation, why })))
+        }
+        .Hand { generation, line, code } => if !line.send("$code\n") {
+            let _ = zlo.crew.tell(msgs, wake, .Providers(.Agy(.Refused { generation, why: "Could not hand Antigravity the code: it stopped listening." })))
+        }
+        .CloseLine { line } => line.close()
+    }
+}
+
+/// The profile the engine runs Antigravity with: Hermes's when it signed one in, else ZLO's own.
+fn profile_dir(home: str) -> str needs { std.sys.Fs } {
+    let hermes = "$home/.hermes/plugin-data/t3code/antigravity/profile"
+    if zlo.client.is_there("$hermes/.") { hermes } else { "$home/.ironclaw/antigravity/profile" }
+}
+
+/// Makes the folder `dir`, for this person alone like the engine makes it; answers why it could not.
+fn private_dir(dir: str) -> str needs { std.sys.Process } {
+    let made = std.sys.Process.run_status(std.sys.argv_command(["/bin/sh", "-c", "umask 077; mkdir -p -- \"$1\" 2>&1", "sh", dir.clone()])) catch { std.sys.IoError { kind, .. } => return kind.message() }
+    if made.status is .Code { code: 0 } { "" } else { made.stdout.trim() }
+}
+
+/// `agy acp --login` on `profile`, with what decides where the sign-in lands as the engine's own
+/// agents have it: the same profile, and off macOS the same `SSH_CONNECTION`, so that the sign-in is
+/// the file in the profile the engine reads. agy then prints its link only, and the app opens it.
+fn command(agy: str, profile: str, path: str) -> Vec<str> {
+    let apart = if std.os.target() is .MacOs { "" } else { "unset DISPLAY WAYLAND_DISPLAY; export SSH_CONNECTION=\"$${SSH_CONNECTION:-127.0.0.1 0 127.0.0.1 0}\"; " }
+    let line = "export PATH=\"$3\" GEMINI_HOME=\"$2\" AGY_ACP_FORCE_FILE_STORAGE=1 AGY_CLI_DISABLE_AUTO_UPDATE=true; ${apart}exec \"$1\" acp --gemini-dir \"$2\" --app-data-dir antigravity-acp --disable-telemetry --login"
+    ["/bin/sh", "-c", line, "agy-login", agy.clone(), profile.clone(), path.clone()]
+}
+
+/// Runs a sign-in to its end: `link` gets the address to open, what arrives at `typed` goes to the
+/// program. Answers why it failed, in words; nothing when it signed in or was stopped.
+fn sign_in(argv: Vec<str>, limit_ns: u64, cancel: std.tasks.CancelToken, typed: zlo.host.Line, link: |str| -> ()) -> str needs { std.sys.Process, zlo.host.Pipe, std.tasks.Tasks, std.sys.Clock } {
+    if cancel.is_cancelled() { return "" }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), opts) catch {
+        std.sys.IoError { kind, .. } => return "Could not start Antigravity sign-in: ${kind.message()}"
+    }
+    let group = child.pid()
+    let started = std.sys.Clock.now()
+    let (held, code) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let last = ""
+    let sent = false
+    let open = true
+    let ended: Option<std.sys.Exit> = .None
+    let stopping: Option<(str, u64)> = .None
+    loop {
+        if open {
+            let n = child.read_stdout_within(mut held, LOOK_NS) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { 1 } else { 0 } }
+            if n == 0 { open = false; held.push_str("\n") }
+            for line in zlo.providers.install.whole_lines(mut held) {
+                let url = sign_in_url(line)
+                if url.is_empty() { if !line.trim().is_empty() { last = line.trim() } } else if !sent { sent = true; link(url) }
+            }
+        } else { std.time.sleep(std.time.millis(50)) }
+        typed.take(mut code)
+        let whole = code.view_of()
+        if whole.len() > 0 && whole[whole.len() - 1] == '\n' {
+            // A program that is gone already says so by ending.
+            child.write_all(code) catch { std.sys.IoError { .. } => {} }
+            code.clear()
+        }
+        if ended is .None { ended = child.try_wait() ?? .None }
+        let now = std.sys.Clock.now()
+        if stopping is .Some((why, at)) {
+            if (ended is .Some(_) && !open) || now - at > GRACE_NS { end(move child, group); return why.clone() }
+        } else if ended is .Some(e) && !open {
+            end(move child, group)
+            return if e is .Code { code: 0 } { "" } else { failure(last) }
+        } else {
+            let why: Option<str> = if cancel.is_cancelled() { .Some("") } else if now - started > limit_ns { .Some("Google sign-in expired. Start sign-in again.") } else { .None }
+            if why is .Some(w) { zlo.providers.shell.signal_group(group, "-TERM"); stopping = .Some((w.clone(), now)) }
+        }
+    }
+}
+
+/// Nothing of the program stays.
+fn end(move child: std.sys.IoChild, group: u32) needs { std.sys.Process } {
+    std.sys.IoChild.abort(move child)
+    zlo.providers.shell.signal_group(group, "-KILL")
+}
+
+fn failure(last: str) -> str {
+    if last.is_empty() { return "Antigravity could not finish Google sign-in. Start sign-in again." }
+    let said = if zlo.client.words.char_start(last, LINE_CHARS) is .Some(cut) { last[0..cut].clone() } else { last.clone() }
+    "Antigravity could not finish Google sign-in: $said"
+}
+
+// --- the panel ---
+
+fn press(label: str, look: zlo.pages.Btn, on: ui.Color) -> zlo.pages.Press { zlo.pages.Press { label: label.clone(), look, on: .Some(on) } }
+
+/// The sign-in's panel while one runs or failed, in a card on `on`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let .Some(it) = s.providers.agy.current else { return }
+    v.col("agy", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                match it.phase {
+                    .Starting => zlo.kit.plain.busy_words(mut v, l, "t", "Starting Google sign-in…")
+                    .Verifying => zlo.kit.plain.busy_words(mut v, l, "t", "Finishing sign-in…")
+                    .Failed { why } => zlo.pages.muted(mut v, l, "t", why)
+                    .Waiting => zlo.pages.muted(mut v, l, "t", "Sign in with Google in your browser, then paste the code the Antigravity page shows.")
+                }
+            }
+            v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                match it.phase {
+                    .Failed { .. } => {
+                        zlo.pages.button(mut v, l, "retry", press("Retry", .Outline, on), .Providers(.Agy(.Start)))
+                        zlo.pages.button(mut v, l, "close", press("Close", .Ghost, on), .Providers(.Agy(.Cancel)))
+                    }
+                    .Waiting => {
+                        zlo.pages.button(mut v, l, "open", press("Open sign-in page", .Outline, on), .Providers(.Agy(.OpenPage)))
+                        zlo.pages.button(mut v, l, "cancel", press("Cancel", .Ghost, on), .Providers(.Agy(.Cancel)))
+                    }
+                    .Starting | .Verifying => zlo.pages.button(mut v, l, "cancel", press("Cancel", .Ghost, on), .Providers(.Agy(.Cancel)))
+                }
+            }
+        }
+        if it.phase is .Waiting {
+            v.row("paste", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "code", zlo.kit.plain.Input { hint: "Paste the code", name: "Code from the Antigravity page", on: .Some(on) }, it.code, .Some(.Providers(.Agy(.Submit))), { move text => .Providers(.Agy(.Code { text })) })
+                zlo.pages.button(mut v, l, "submit", press("Sign in", .Primary, on), .Providers(.Agy(.Submit)))
+            }
+            if !it.hint.is_empty() { zlo.pages.muted(mut v, l, "hint", it.hint) }
+        }
+    }
+}

@@ -50,7 +50,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.projects.loaded = true
         }
         .Name { text } => s.projects.name = text
-        .About(say) => zlo.pages.note.apply(mut s.projects.about, mut s.acts, mut s.focus, zlo.pages.place.of("projects", ["new-project", "foot", "create", "hit"]), move say)
+        .About(say) => zlo.pages.note.apply(mut s.projects.about, mut s.acts, mut s.focus, zlo.pages.place.of(.Projects, "projects", ["new-project", "foot", "create", "hit"]), move say)
         .Paste { text } => on(mut s, .About(.Edit(.Insert { text })))
         .Create => {
             let name = s.projects.name.trim().clone()
