@@ -9,7 +9,7 @@
 #
 #   ./install-linux.sh                    build and install
 #   ./install-linux.sh --tar OUT.tar.gz   build and pack, install nothing
-#   ./install-linux.sh --remove           take away exactly what it installed
+#   ./install-linux.sh --remove           take away exactly what it installed, and its "Open at login"
 #
 # Needs: ./bootstrap.sh --install once (Blood, clang, lld and wgpu-native), and
 # the headers of wayland-client, xkbcommon, xcb, fontconfig, freetype, harfbuzz.
@@ -28,7 +28,7 @@ case "${1:-}" in
   --tar) tar_out=${2:?--tar needs a file name} ;;
   --remove)
     rm -rf "$dest"
-    rm -f "$icon" "$entry"
+    rm -f "$icon" "$entry" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/zlo-blood.desktop"
     [ -L "$link" ] && rm -f "$link"
     echo "Removed ZLO (Blood). The Rune app, the engine and all data are untouched."
     exit 0 ;;
@@ -46,7 +46,9 @@ app="$stage/zlo-blood"
 mkdir -p "$app/lib" "$app/assets"
 install -m 0755 build/zlo "$app/zlo"
 install -m 0755 /usr/local/lib/libwgpu_native.so "$app/lib/"
-cp -R assets/fonts assets/icons assets/logos assets/icon.svg assets/icon.png "$app/assets/"
+cp -R assets/fonts assets/icons assets/logos assets/shaders assets/icon.svg assets/icon.png "$app/assets/"
+# "Open at login" is offered to a copy with this mark (`app/general/startup.blood`): it stays where it is.
+: > "$app/zlo-installed"
 cp vendor/blood/LICENSE "$app/LICENSE-blood"
 cp vendor/blood/THIRD-PARTY-NOTICES.md "$app/THIRD-PARTY-NOTICES-blood.md"
 

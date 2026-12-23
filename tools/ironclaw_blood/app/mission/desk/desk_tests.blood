@@ -74,6 +74,17 @@ test "what the foot opened goes with a key, and a place from a key brings the ba
     assert s.frame.sidebar_open && zlo.mission.desk.place(s) == .Browser
 }
 
+test "the old key of the right panel brings out what is going on and folds it away again" {
+    let s = state()
+    zlo.mission.desk.on(mut s, .Pick { place: .Computers })
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert !s.frame.sidebar_open
+    zlo.mission.desk.on(mut s, .ToggleActivity)
+    assert s.frame.sidebar_open && zlo.mission.desk.place(s) is .Activity
+}
+
 test "an address opens in the person's own browser and is kept" {
     let s = state()
     zlo.mission.desk.on(mut s, .Show { place: .Browser })
@@ -82,4 +93,78 @@ test "an address opens in the person's own browser and is kept" {
     zlo.mission.desk.browser.on(mut s, .Say(.Enter { shift: false, cmd: false }))
     assert s.acts.any({ a => a is .OpenUrl { url } && url == "https://example.com/a" })
     assert s.mission.desk.browser.recent == ["https://example.com/a"] && s.mission.desk.browser.address.text.is_empty()
+}
+
+/// A window that can hold a page, with the column on the Browser for a second.
+fn holding() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.live()
+    s.mac.page.available = true
+    s.prefs.mission_place = "browser"
+    s.frame.sidebar_open = true
+    s.now_ns = 2_000_000_000
+    s.mission.desk.since_ns = 1_000_000_000
+    s
+}
+
+test "a page opens in the window where it can, and stays until it is closed" {
+    provide { std.sys.Random.Fixed } {
+        let s = holding()
+        zlo.mission.desk.browser.on(mut s, .Say(.Edit(.Insert { text: "example.com/a" })))
+        zlo.mission.desk.browser.on(mut s, .Say(.Enter { shift: false, cmd: false }))
+        assert s.acts.len() == 1 && s.acts[0] is .Mac(.Page(.Load { url })) && url == "https://example.com/a"
+        assert zlo.mission.desk.browser.wanted(s) == .Some("https://example.com/a") && s.mission.desk.browser.address.text == "https://example.com/a"
+        // It goes on by itself, and the address goes with it; so does the way out.
+        zlo.mission.desk.browser.stands(mut s, zlo.mac.page.Web { url: "https://example.com/b", title: "B", back: true })
+        assert s.mission.desk.browser.address.text == "https://example.com/b" && zlo.mission.desk.browser.wanted(s) == .Some("https://example.com/b")
+        s.acts.clear()
+        zlo.mission.desk.browser.on(mut s, .Out)
+        assert s.acts[0] is .OpenUrl { url } && url == "https://example.com/b"
+        zlo.mission.desk.browser.on(mut s, .Close)
+        assert s.acts[1] is .Mac(.Page(.Close)) && zlo.mission.desk.browser.wanted(s) is .None && s.mission.desk.browser.address.text.is_empty()
+        // What a page that is gone still says is not heard.
+        zlo.mission.desk.browser.stands(mut s, zlo.mac.page.Web { url: "https://example.com/c" })
+        assert s.mission.desk.browser.address.text.is_empty() && s.mission.desk.browser.recent == ["https://example.com/a"]
+    }
+}
+
+test "the page waits for the column to stand still, and is wanted nowhere else" {
+    provide { std.sys.Random.Fixed } {
+        let s = holding()
+        zlo.mission.desk.browser.on(mut s, .Open { url: "http://localhost:5173" })
+        s.now_ns = 1_300_000_000
+        assert zlo.mission.desk.browser.wanted(s) is .None
+        s.now_ns = 1_380_000_000
+        assert zlo.mission.desk.browser.wanted(s) is .Some(_)
+        s.prefs.mission_place = "agents"
+        assert zlo.mission.desk.browser.wanted(s) is .None
+        s.prefs.mission_place = "browser"
+        s.mission.desk.over = .Some(.Bell)
+        assert zlo.mission.desk.browser.wanted(s) is .None
+    }
+}
+
+test "what is no web page goes outside, where it is refused by name" {
+    provide { std.sys.Random.Fixed } {
+        let s = holding()
+        zlo.mission.desk.browser.on(mut s, .Open { url: "file:///etc/hosts" })
+        assert s.mission.desk.browser.page is .None && s.acts.len() == 1 && s.acts[0] is .OpenUrl { .. }
+    }
+}
+
+test "an address half changed goes back to where the page is" {
+    provide { std.sys.Random.Fixed } {
+        let s = holding()
+        zlo.mission.desk.browser.on(mut s, .Open { url: "https://example.com" })
+        zlo.mission.desk.browser.on(mut s, .Change { field: ui.Id.root() })
+        assert s.mission.desk.browser.editing && s.focus is .None
+        zlo.mission.desk.browser.on(mut s, .Change { field: ui.Id.root() })
+        assert s.focus is .Some(_)
+        zlo.mission.desk.browser.on(mut s, .Say(.Edit(.Focus { on: true })))
+        zlo.mission.desk.browser.on(mut s, .Say(.Edit(.Insert { text: "x" })))
+        // Meanwhile the page moves, and does not type over the person.
+        zlo.mission.desk.browser.stands(mut s, zlo.mac.page.Web { url: "https://example.com/next" })
+        assert s.mission.desk.browser.address.text == "https://example.comx"
+        zlo.mission.desk.browser.on(mut s, .Say(.Edit(.Focus { on: false })))
+        assert !s.mission.desk.browser.editing && s.mission.desk.browser.address.text == "https://example.com/next"
+    }
 }

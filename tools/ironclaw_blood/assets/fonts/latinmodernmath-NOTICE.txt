@@ -1,0 +1,15 @@
+ZLOMath.ttf is derived from Latin Modern Math 1.959 (5 IX 2014).
+
+Copyright 2012--2014 for the Latin Modern math extensions by B. Jackowski,
+P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups).
+
+Latin Modern Math can be freely used and distributed under the GUST Font
+License (see latinmodernmath-GUST-FONT-LICENSE.txt), which is an instance of
+the LaTeX Project Public License (http://www.latex-project.org/lppl.txt).
+The original: http://www.gust.org.pl/projects/e-foundry/lm-math
+
+What was changed, by assets/make_math.py: only the signs the app sets are
+kept, the larger variants and the pieces of growing signs are given code
+points of the private use area, the outlines are converted from cubic to
+quadratic curves, and the face and its file carry another name, as the
+licence asks of derived works.

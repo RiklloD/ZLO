@@ -12,6 +12,7 @@ pub fn open(mut s: zlo.State, thread: str) {
     // The oldest conversations make room; what was being written in them stays as their drafts.
     for b in [x.thread.clone() for x in s.compose.boxes] { if !held(s, b) { zlo.compose.close(mut s, b) } }
     zlo.compose.open(mut s, thread)
+    zlo.mac.snaps.opened(mut s)
 }
 
 /// What it says, as far as it is here.

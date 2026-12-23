@@ -1,0 +1,123 @@
+/// The cases of rune-mermaid's `layout::layered` and `layout::route`.
+namespace zlo.rich.layered
+
+const SP: Spacing = Spacing { node: 30.0, rank: 40.0, group: 10.0 }
+
+fn graph(n: u64, lines: [(u64, u64)]) -> Graph {
+    Graph { sizes: [zlo.rich.figure.Pt { x: 60.0, y: 30.0 } for _ in 0..n], lines: [Line { from: a, to: b } for (a, b) in lines], homes: [.None for _ in 0..n], groups: [], across: false }
+}
+fn placed(g: Graph) -> Placed { place(g, SP) ?? Placed {} }
+fn titled() -> Group { Group { lead: zlo.rich.figure.Pt { x: 0.0, y: 16.0 } } }
+fn apart(a: Box, b: Box) -> bool { a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0 }
+
+test "a chain goes down in a straight line" {
+    let p = placed(graph(3, [(0, 1), (1, 2)]))
+    assert p.centers.len() == 3
+    assert (p.centers[0].x - p.centers[2].x).abs() < 0.5
+    // One rank is a thing and the gap.
+    assert (p.centers[1].y - p.centers[0].y - 70.0).abs() < 0.01 && p.centers[2].y > p.centers[1].y
+}
+
+test "a fork spreads what hangs on it and stands over its middle" {
+    let p = placed(graph(3, [(0, 1), (0, 2)]))
+    let (a, b) = (p.centers[1], p.centers[2])
+    assert a.y == b.y && (a.x - b.x).abs() >= 89.9
+    assert (p.centers[0].x - (a.x + b.x) * 0.5).abs() < 1.0
+}
+
+test "rings and loops lay out" {
+    let p = placed(graph(3, [(0, 1), (1, 2), (2, 0), (1, 1)]))
+    assert p.paths.len() == 4 && p.paths[3].len() == 1
+    // A line that was turned around still runs from where it begins.
+    let back = p.paths[2].clone()
+    let end = back[back.len() - 1]
+    assert back[0].x == p.centers[2].x && back[0].y == p.centers[2].y && end.x == p.centers[0].x && end.y == p.centers[0].y
+}
+
+test "groups beside each other never lie over each other" {
+    let g = graph(7, [(0, 1), (2, 3), (2, 4), (0, 2), (3, 5), (4, 5), (4, 6)])
+    g.groups = [titled(), titled()]
+    g.homes = [.Some(0), .Some(0), .Some(1), .Some(1), .Some(1), .None, .None]
+    let p = placed(g)
+    assert p.groups.len() == 2 && apart(p.groups[0], p.groups[1])
+    for v in [5u64, 6u64] { let c = p.centers[v]; for b in p.groups { assert !(c.x > b.x0 && c.x < b.x1 && c.y > b.y0 && c.y < b.y1) } }
+}
+
+test "groups whose ranks interleave keep one order" {
+    let g = graph(24, [
+        (2, 3), (3, 6), (8, 9), (9, 10), (9, 6), (6, 7), (5, 7), (4, 7), (10, 11), (6, 11), (10, 12), (10, 13),
+        (12, 14), (13, 14), (14, 15), (14, 16), (15, 17), (16, 17), (6, 17), (5, 17), (17, 18), (18, 19),
+    ])
+    g.groups = [titled() for _ in 0u64..5]
+    g.homes = [.Some(if v < 2 { 0u64 } else if v < 8 { 1u64 } else if v < 12 { 2u64 } else if v < 20 { 3u64 } else { 4u64 }) for v in 0u64..24]
+    let p = placed(g)
+    assert p.groups.len() == 5
+    for a in 0u64..5 { for b in a + 1..5 { assert apart(p.groups[a], p.groups[b]) } }
+}
+
+test "a group holds what is in it, and nothing else" {
+    let g = graph(4, [(0, 1), (0, 2), (0, 3)])
+    g.groups = [titled()]
+    g.homes = [.None, .Some(0), .None, .Some(0)]
+    let p = placed(g)
+    let b = p.groups[0]
+    for v in [1u64, 3u64] { let c = p.centers[v]; assert c.x - 30.0 >= b.x0 && c.x + 30.0 <= b.x1 && c.y - 15.0 >= b.y0 + 16.0 }
+    let c = p.centers[2]
+    assert c.x + 30.0 <= b.x0 || c.x - 30.0 >= b.x1
+}
+
+test "places keep apart and are taken where they are free" {
+    assert nearest([0.0, 100.0], [1.0, 1.0], [10.0]) == [0.0, 100.0]
+    assert nearest([50.0, 50.0], [1.0, 1.0], [20.0]) == [40.0, 60.0]
+}
+
+/// The largest turn between two pieces of a line, in degrees.
+fn sharpest(pts: [zlo.rich.figure.Pt]) -> f32 {
+    let last: Option<f32> = .None
+    let out: f32 = 0.0
+    for k in 1..pts.len() {
+        let (dx, dy) = (pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y)
+        if dx.abs() + dy.abs() < 0.001 { continue }
+        let way = std.f32.atan2(dy, dx) * 57.29578
+        if last is .Some(was) { let turn = (way - was).abs(); out = std.num.max<f32>(out, if turn > 180.0 { 360.0 - turn } else { turn }) }
+        last = .Some(way)
+    }
+    out
+}
+
+/// Four things, one of them reached three ways and by a line with a label.
+fn ways(across: bool, flip: bool) -> (zlo.rich.routes.Ways, Placed) {
+    let lines: [(u64, u64); 5] = [(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]
+    let size = zlo.rich.figure.Pt { x: if across { 36.0 } else { 80.0 }, y: if across { 80.0 } else { 36.0 } }
+    let g = Graph { sizes: [size for _ in 0u64..4], lines: [Line { from: if flip { b } else { a }, to: if flip { a } else { b } } for (a, b) in lines], homes: [.None for _ in 0u64..4], groups: [], across }
+    g.lines[3].label = .Some(zlo.rich.figure.Pt { x: 22.0, y: 40.0 })
+    let p = place(g, Spacing { node: 36.0, rank: 44.0, group: 14.0 }) ?? Placed {}
+    let said: Vec<Option<zlo.rich.figure.Pt>> = [l.label for l in g.lines]
+    let sizes: Vec<zlo.rich.figure.Pt> = [zlo.rich.figure.Pt { x: 80.0, y: 36.0 } for _ in 0u64..4]
+    let shapes: Vec<zlo.rich.shapes.Shape> = [.Rect for _ in 0u64..4]
+    let ends: Vec<(u64, u64)> = [l for l in lines]
+    let homes: Vec<Vec<u64>> = [[] for _ in 0u64..4]
+    let stops: Vec<(Option<u64>, Option<u64>)> = [(.None, .None) for _ in 0u64..5]
+    (zlo.rich.routes.ways(p, sizes, shapes, said, across, ends, homes, [], stops, [], flip), p)
+}
+
+test "in every direction lines are smooth and end on what they reach" {
+    for (across, flip) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (w, _) = ways(across, flip)
+        let ends: [(u64, u64); 5] = [(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]
+        for i in 0u64..5 {
+            let r = w.route(i, 0.0, 4.9)
+            assert r.curve.len() >= 2 && sharpest(r.curve) < 12.0
+            for (tip, v) in [(r.tip_a, ends[i].0), (r.tip_b, ends[i].1)] {
+                let c = w.center(v)
+                let (dx, dy) = ((tip.x - c.x).abs(), (tip.y - c.y).abs())
+                // On the edge of its box: 80 by 36.
+                assert ((dx - 40.0).abs() < 1.0 && dy < 19.0) || ((dy - 18.0).abs() < 1.0 && dx < 41.0)
+            }
+        }
+        // Three lines end at the last one, side by side.
+        let (a, b, c) = (w.route(2, 0.0, 0.0).tip_b, w.route(3, 0.0, 0.0).tip_b, w.route(4, 0.0, 0.0).tip_b)
+        let (x, y, z) = if across { (a.y, b.y, c.y) } else { (a.x, b.x, c.x) }
+        assert (x - y).abs() > 4.0 && (y - z).abs() > 4.0 && (x - z).abs() > 4.0
+    }
+}

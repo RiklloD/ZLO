@@ -1,6 +1,7 @@
 /// The pictures of the screen share, under the Rune app's scene names: three windows, a pointer at
 /// rest and a word being typed, over the conversation that drives them. `computer-big`: the front
-/// one enlarged. `computer-lacks`: a computer whose desktop its agents cannot use.
+/// one enlarged. `computer-lacks`: a computer whose desktop its agents cannot use. `computer-permissions`: a
+/// Mac whose ZLO has neither of the two permissions.
 namespace zlo.scenes.share
 
 const THREAD: str = "zlo-build"
@@ -33,10 +34,11 @@ pub fn driving(thread: str, now_ms: i64) -> zlo.share.Share {
 
 /// Fills `s` with scene `name`; false when it is not one of these.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    if name != "computer" && name != "computer-big" && name != "computer-lacks" { return false }
+    if name != "computer" && name != "computer-big" && name != "computer-lacks" && name != "computer-permissions" { return false }
     let _ = zlo.scenes.mission.set(mut s, "mission-sidebar")
     zlo.mission.sheet.widen(mut s, THREAD)
     s.share.all = [driving(THREAD, s.wall_ms)]
+    if name == "computer-permissions" { s.share.all[0].session = .None; s.mac.lacks = zlo.host.LACKS_ACCESS | zlo.host.LACKS_SCREEN; return true }
     if name == "computer-lacks" {
         s.link.label = "Fedora"
         s.share.all[0].session = .None

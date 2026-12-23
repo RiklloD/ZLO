@@ -1,0 +1,18 @@
+namespace zlo.mac.page
+
+test "how a page stands is read whole" {
+    assert read("5\nhttps://a.test/x\nA title") == .Some(Web { url: "https://a.test/x", title: "A title", back: true, loading: true })
+    assert read("0\n\n") == .Some(Web {}) && read("5\nhttps://a.test") is .None && read("x\ny\nz") is .None
+}
+
+test "what lies over the window hides the page, and it comes back once that has faded" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        assert !covered(s)
+        s.command.open = true
+        assert covered(s)
+        s.command.open = false
+        s.over.pop = .Some(zlo.pop.Pop { what: .General(.Size) })
+        assert covered(s)
+    }
+}

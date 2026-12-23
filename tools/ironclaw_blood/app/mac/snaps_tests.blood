@@ -1,0 +1,101 @@
+namespace zlo.mac.snaps
+
+fn snap() -> Snap {
+    Snap { app: "Safari", title: "Rune — README", at: (120.0, 80.4, 1280.0, 800.0), px: (2560u32, 1600u32), jpeg: std.bytes.of_str("jpeg"), tree: "Window \"Rune — README\" @120,80 1280x800\n" }
+}
+
+fn limits(accept: Vec<str>) -> zlo.client.attachments.AttachmentLimits { zlo.client.attachments.AttachmentLimits { accept: accept.clone(), max_count: 10, max_file_bytes: 10_000, max_total_bytes: 20_000 } }
+
+fn both() -> zlo.client.attachments.AttachmentLimits { limits(["image/jpeg", ".jpg", ".jpeg", "text/plain", ".txt"]) }
+
+test "a name says which app and when" {
+    assert stem("Safari", "20261223-091500", 0) == "Safari-20261223-091500-0"
+    assert stem("(Über) Notes 2!", "t", 3) == "Über--Notes-2-t-3"
+    assert stem("…", "t", 1) == "window-t-1"
+}
+
+test "the text half reads as the Rune app writes it" {
+    assert words(snap(), "a.snapshot.jpg", "23.12.2026 09:15") == "SnapShot of a macOS window, taken 23.12.2026 09:15.\nApp: Safari\nWindow title: Rune — README\nWindow frame: 120,80 1280x800 (screen points, origin top-left)\nPicture: a.snapshot.jpg (2560x1600 px)\n\nAccessibility tree of the window, one element per line: Role \"label\" = \"value\" @x,y widthxheight (screen points), indented under its parent.\n\nWindow \"Rune — README\" @120,80 1280x800\n"
+    let bare = Snap { title: "", tree: "", without: "Accessibility permission is off for ZLO.", ..snap() }
+    let said = words(bare, "a", "t")
+    assert said.contains("Window title: (none)\n") && said.ends_with("\nApp text left out: Accessibility permission is off for ZLO.\n")
+}
+
+test "the picture and its text go together or not at all" {
+    let pair = files_of(snap(), "k", "x", "t", both(), [])
+    assert pair is .Ok(f) && f.len() == 2 && f[0].filename == "x.snapshot.jpg" && f[1].filename == "x.snapshot.txt" && f[0].mime_type == "image/jpeg" && f[0].key != f[1].key
+    let one = zlo.client.attachments.AttachmentLimits { max_count: 1, ..both() }
+    assert files_of(snap(), "k", "x", "t", one, []) == .Err("At most 1 uploaded files per message.")
+    assert files_of(snap(), "k", "x", "t", limits(["text/plain", ".txt"]), []) == .Err("ZLO's engine takes no JPEG pictures here.")
+    assert files_of(snap(), "k", "x", "t", limits(["image/jpeg", ".jpg"]), []) == .Err("ZLO's engine takes no text files here.")
+}
+
+test "a part that is switched on asks for the permission it needs" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        on(mut s, .Enable)
+        assert s.mac.snaps.prefs.enabled && s.acts.len() == 2
+        assert s.acts[0] is .Mac(.Snaps(.Ask { which })) && which == 3
+        assert s.acts[1] is .Mac(.Snaps(.Watch))
+        s.acts.clear()
+        on(mut s, .IncludeText)
+        assert !s.mac.snaps.prefs.include_text && s.acts.len() == 1
+        on(mut s, .IncludeText)
+        assert s.acts[1] is .Mac(.Snaps(.Ask { which })) && which == zlo.host.LACKS_ACCESS
+        // The shortcut another app has is said, by its own signs.
+        on(mut s, .Shortcut { ix: 2 })
+        on(mut s, .Watched { taken: true })
+        assert s.mac.snaps.warning == "⇧⌘2 is taken by another app."
+        on(mut s, .Shortcut { ix: 9 })
+        assert s.mac.snaps.prefs.fallback == "cmd-shift-2"
+    }
+}
+
+test "keys pressed while one is taken, or while it is off, take none" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.mac.heard(mut s, "snap-now", "")
+        assert s.acts.is_empty()
+        s.mac.snaps.prefs.enabled = true
+        zlo.mac.heard(mut s, "snap-now", "")
+        zlo.mac.heard(mut s, "snap-now", "")
+        assert s.acts.len() == 1 && s.acts[0] is .Mac(.Snaps(.Take { .. }))
+        zlo.mac.heard(mut s, "snap-failed", "No window of another app is on screen.")
+        assert !s.mac.snaps.busy && s.over.toasts.len() == 1
+    }
+}
+
+test "with no thread open it waits, and goes into the next one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        if s.link.session is .Some(x) {
+            let session = x.clone()
+            session.attachments = zlo.client.wire.AttachmentLimits { accept: both().accept, max_count: 10, max_file_bytes: 10_000, max_total_bytes: 20_000 }
+            s.link.session = .Some(session)
+        }
+        let thread = s.compose.boxes[0].thread.clone()
+        s.chat.stage = ""
+        on(mut s, .Read { got: .Ok(snap()) })
+        assert s.mac.snaps.waits is .Some(_) && s.compose.boxes[0].files.is_empty()
+        s.chat.stage = thread
+        on(mut s, .Place)
+        assert s.mac.snaps.waits is .None && s.compose.boxes[0].files.len() == 2
+        // One chip, by the app's name.
+        assert s.compose.boxes[0].edit.pills.len() == 1 && s.compose.boxes[0].edit.text.contains("Safari ")
+        on(mut s, .Place)
+        assert s.compose.boxes[0].files.len() == 2
+    }
+}
+
+test "what was captured is read once and leaves nothing behind" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("zlo-snap")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (found, picture) = (std.path.join(dir.path(), "1.json"), std.path.join(dir.path(), "1.jpg"))
+        std.sys.write_text(picture, "jpeg")?
+        std.sys.write_text(found, "{\"app\":\"Safari\",\"title\":\"T\",\"picture\":\"$picture\",\"icon\":\"\",\"x\":1.5,\"y\":2,\"w\":3,\"h\":4,\"px_w\":5,\"px_h\":6,\"tree\":\"\",\"without\":\"\"}")?
+        assert read(found) is .Ok(s) && s.app == "Safari" && s.at.0 == 1.5 && s.px.1 == 6 && s.jpeg == std.bytes.of_str("jpeg")
+        assert std.sys.Fs.list(dir.path())?.is_empty()
+        assert read(found) is .Err(_)
+    }
+}

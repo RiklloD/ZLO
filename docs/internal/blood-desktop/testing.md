@@ -14,10 +14,17 @@ beside each other.
 | TLS | `dev/tls-check` | Real servers with good and bad certificates |
 | Client against a real gateway | `build/zlo-probe` | Creates a thread, sends, follows the answer |
 | Pictures | `dev/snap SCENE` | One screen with made-up data beside the Rune app's picture of the same scene |
-| Live | `dev/live OUT.png N -- STEPS` | The real app against an isolated gateway, driven by mouse and keys in its own X server |
+| macOS | `dev/host-check`, `dev/keychain-check`, `dev/window-check`, `dev/garden-cost` | The window code in a hidden window; a throwaway token; the real window and what the garden costs in it, only when nobody is at the Mac |
+| Live | `dev/live OUT.png N -- STEPS` | The real app against an isolated gateway, driven by mouse and keys in its own X server; on macOS off-screen (`zlo --drive`), with `dev/mac-backend start N` |
+| Live, two computers | `dev/two OUT.png -- STEPS` | The same beside a second isolated gateway behind https, saved as "Studio": switching, starting work there, both in one garden |
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
 its own port and a scripted model (see `AGENTS.md`).
 
 No CI job builds the Blood app yet. That is a deliberate omission until the app replaces something; the gate
 is `./check.sh`.
+
+`dev/window-page` drives the bundled app through the accessibility interface: the desk's Browser opens a page, goes on
+and back, hides it under the command menu, closes it. `dev/garden-cost` measures the garden on the screen. Both wait
+for the same ten minutes, and neither sees a window while the screen is locked: on 2026-12-23 it was at every try, so what they
+show is still open.

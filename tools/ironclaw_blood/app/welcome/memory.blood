@@ -1,0 +1,160 @@
+/// Setup's Memory step: where agents remember things. One of two before the person goes on:
+/// Supermemory (cloud), with a key pasted here or the one Hermes holds, which the engine tests before
+/// it stores it; or a local knowledge wiki in ZLO's own memory, which agents then keep. A computer
+/// whose engine offers neither (an older one) does not hold setup up.
+namespace zlo.welcome.memory
+
+const KEY: str = "supermemory_api_key"
+
+pub struct Part {
+    /// The Supermemory key; nothing while it is read, or from an engine without that page.
+    pub key: Option<zlo.client.key.ServiceKeyStatus> = .None
+    pub wiki: Option<zlo.client.key.MemoryWikiStatus> = .None
+    pub loaded: bool = false
+    pub input: zlo.kit.secret.Secret = zlo.kit.secret.Secret.new()
+    pub busy: bool = false
+    pub error: str = ""
+    pub notice: str = ""
+    turn: u64 = 0
+}
+
+pub enum Msg {
+    Read { turn: u64, key: Option<zlo.client.key.ServiceKeyStatus>, wiki: Option<zlo.client.key.MemoryWikiStatus> }
+    Type(ui.FieldChange)
+    Save
+    Import
+    Stored { got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> }
+    Build
+    Built { got: Result<zlo.client.key.MemoryWikiInitResponse, zlo.client.Failure> }
+    GetKey { url: str }
+}
+
+pub enum Job { Read { turn: u64 }, Set { value: str }, Import, Build }
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Memory(move m)) }
+
+/// Supermemory has a key, or the wiki is there.
+fn chosen(m: Part) -> bool { (m.key is .Some(k) && k.stored) || (m.wiki is .Some(w) && w.initialized) }
+
+/// Once a choice is made, or when this engine offers none.
+pub fn can_go_on(m: Part) -> bool { chosen(m) || (m.loaded && m.key is .None && !(m.wiki is .Some(w) && w.available)) }
+
+pub fn entered(mut s: zlo.State) {
+    if s.fixture { return }
+    s.welcome.memory.turn += 1
+    s.run("", .Welcome(.Memory(.Read { turn: s.welcome.memory.turn })))
+}
+
+pub fn reset(mut s: zlo.State) { s.welcome.memory = Part { turn: s.welcome.memory.turn + 1 } }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Read { turn, key, wiki } => if s.welcome.memory.turn == turn {
+            s.welcome.memory.loaded = true
+            s.welcome.memory.key = move key
+            s.welcome.memory.wiki = move wiki
+        }
+        .Type(change) => s.welcome.memory.input.apply(change)
+        .Save => {
+            if s.welcome.memory.input.is_empty() || s.welcome.memory.busy { return }
+            begin(mut s, .Set { value: s.welcome.memory.input.take() })
+        }
+        .Import => begin(mut s, .Import)
+        .Stored { got } => {
+            s.welcome.memory.busy = false
+            match move got {
+                .Ok(r) => {
+                    s.welcome.memory.error = ""
+                    s.welcome.memory.notice = zlo.keyring.describe_set("Supermemory", r)
+                    if s.welcome.memory.key is .Some(k) { s.welcome.memory.key = .Some(zlo.client.key.ServiceKeyStatus { stored: r.stored, import_from: .None, ..k.clone() }) }
+                    zlo.memory.on(mut s, .KeyChanged)
+                }
+                .Err(f) => s.welcome.memory.error = zlo.keyring.describe_error(f, "Supermemory")
+            }
+        }
+        .Build => begin(mut s, .Build)
+        .Built { got } => {
+            s.welcome.memory.busy = false
+            match move got {
+                .Ok(done) => if done.status.initialized {
+                    s.welcome.memory.error = ""
+                    s.welcome.memory.notice = "The wiki is there. Your agents fill it as they learn."
+                    s.welcome.memory.wiki = .Some(done.status)
+                } else { s.welcome.memory.error = "The wiki could not be read back; try again." }
+                .Err(f) => s.welcome.memory.error = f.message.clone()
+            }
+        }
+        .GetKey { url } => s.acts.push(.OpenUrl { url })
+    }
+}
+
+fn begin(mut s: zlo.State, move job: Job) {
+    s.welcome.memory.busy = true
+    s.welcome.memory.notice = ""
+    s.run("", .Welcome(.Memory(move job)))
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Read { turn } => {
+            // An older engine, or a person who may not change keys, has no such page: the row then hides.
+            let key: Option<zlo.client.key.ServiceKeyStatus> = try { zlo.client.key.list(c)?.keys.find({ k => k.id == KEY }) } catch { zlo.client.Failure { .. } => .None }
+            let wiki: Option<zlo.client.key.MemoryWikiStatus> = try { .Some(zlo.client.key.memory_wiki_status(c)?) } catch { zlo.client.Failure { .. } => .None }
+            .Read { turn, key: move key, wiki: move wiki }
+        }
+        .Set { value } => { let got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.set(c, KEY, value)?) } catch { f => .Err(f) }; .Stored { got: move got } }
+        .Import => { let got: Result<zlo.client.key.ServiceKeySetResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.import(c, KEY)?) } catch { f => .Err(f) }; .Stored { got: move got } }
+        .Build => { let got: Result<zlo.client.key.MemoryWikiInitResponse, zlo.client.Failure> = try { .Ok(zlo.client.key.memory_wiki_init(c)?) } catch { f => .Err(f) }; .Built { got: move got } }
+    }
+}
+
+// --- the step ---
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let m = s.welcome.memory
+    let on = zlo.welcome.parts.block(s)
+    zlo.welcome.parts.shell(s, mut v, "Choose your memory", "Where your agents remember what they learn: your Supermemory account in the cloud, or a knowledge wiki they build on this computer. Pick one now; you can add the other later in Settings.")
+    if !m.loaded {
+        v.col("memory-loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 16.0 } }) { mut v => zlo.pages.spinner_line(mut v, s.l, "t", "Checking memory…") }
+        return
+    }
+    let local = m.wiki is .Some(w) && w.available
+    if m.key is .None && !local { zlo.welcome.parts.note(s, mut v, "memory-none", "This computer's ZLO has neither choice yet; update it to pick one.", 16.0) }
+    else {
+        zlo.welcome.parts.section(s, mut v, "memory-choices", "", 20.0) { mut v =>
+            if m.key is .Some(k) { cloud(s, mut v, k, on) }
+            if m.key is .Some(_) && local { zlo.welcome.parts.rule(s, mut v, "rule") }
+            if m.wiki is .Some(w) && w.available { wiki(s, mut v, w, on) }
+        }
+    }
+    if !m.error.is_empty() { zlo.welcome.parts.note(s, mut v, "memory-error", m.error, 10.0, .Some(s.l.p.danger)) }
+    if !m.notice.is_empty() { zlo.welcome.parts.note(s, mut v, "memory-notice", m.notice, 10.0) }
+    if !can_go_on(m) { zlo.welcome.parts.note(s, mut v, "memory-pick-one", "Pick one to continue.", 10.0) }
+}
+
+priv fn cloud(s: zlo.State, mut v: ui.View<zlo.Msg>, k: zlo.client.key.ServiceKeyStatus, on: ui.Color) {
+    let l = s.l
+    let m = s.welcome.memory
+    let words = if k.stored { "Connected. Agents recall from and save to your Supermemory account." }
+        else if k.import_from is .Some(from) { "Found a key in $from. Use it, or paste another one." }
+        else { "Cloud memory shared by every agent and computer. Paste your API key." }
+    zlo.welcome.parts.row(s, mut v, "memory-supermemory", "Supermemory (cloud)", words,
+        { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.CLOUD) }, { mut v => if k.stored { zlo.pages.tag(mut v, l, "tag", "Connected", .Success, .Some(on)) } else { zlo.kit.gap_w(mut v, "none", 0.0) } })
+    if k.stored { return }
+    v.row("memory-key", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+        if k.import_from is .Some(_) { zlo.pages.button(mut v, l, "import", zlo.welcome.parts.press("Use the key from Hermes", .Primary, on, m.busy), msg(.Import)) }
+        zlo.kit.secret.field(mut v, l, "field", zlo.kit.plain.Input { hint: "Paste a key", name: "Supermemory API key", on: .Some(on) }, m.input, .Some(msg(.Save)), { move change => msg(.Type(change)) })
+        zlo.pages.button(mut v, l, "save", zlo.welcome.parts.press("Save key", .Secondary, on, m.busy), msg(.Save))
+        if k.docs_url is .Some(url) { zlo.pages.button(mut v, l, "get", zlo.welcome.parts.press("Get a key", .Ghost, on), msg(.GetKey { url: url.clone() })) }
+    }
+}
+
+priv fn wiki(s: zlo.State, mut v: ui.View<zlo.Msg>, w: zlo.client.key.MemoryWikiStatus, on: ui.Color) {
+    let l = s.l
+    let words = if w.initialized { "${w.pages} page${if w.pages == 1 { "" } else { "s" }} so far, on this computer." }
+        else { "Your agents keep a wiki on this computer: people, projects, sources and ideas, as linked pages you can read too." }
+    zlo.welcome.parts.row(s, mut v, "memory-wiki", "Local knowledge wiki", words, { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.BOOK_OPEN) }, { mut v =>
+        if w.initialized { zlo.pages.tag(mut v, l, "tag", "Built", .Success, .Some(on)) }
+        else { zlo.pages.button(mut v, l, "build", zlo.welcome.parts.press("Build the wiki", .Secondary, on, s.welcome.memory.busy), msg(.Build)) }
+    })
+}

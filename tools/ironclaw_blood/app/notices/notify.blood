@@ -1,6 +1,6 @@
 /// Notifications of the desktop. On Linux they go over D-Bus with `gdbus`, and one `gdbus`
-/// stays to hear what is pressed on them; on macOS `osascript` shows them, and a press there
-/// cannot be heard.
+/// stays to hear what is pressed on them; on macOS the window's own system shows them
+/// (`host/notes_mac.m`), from the app's bundle only.
 ///
 /// They carry no `desktop-entry`: GNOME takes one with that away as soon as the program that
 /// sent it (here `gdbus`) ends.
@@ -37,6 +37,9 @@ pub struct Part {
 pub enum Msg {
     Shown { tag: str, id: u32 }
     Heard(Signal)
+    /// macOS: it is ready to be shown, its thread's title found; and one was pressed.
+    Ready { tag: str, title: str, body: str, buttons: Vec<str> }
+    Pressed { tag: str, action: str }
     /// Nobody tells of presses any more.
     Deaf
 }
@@ -83,18 +86,26 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Heard(.Pressed { id, action }) => {
             // The id 0 is none: nothing the desktop named yet.
             let .Some(i) = s.alerts.system.kept.find_index({ k => k.id == id && id != 0 }) else { return }
-            let k = s.alerts.system.kept.remove(i) catch { std.NotFound { .. } => return }
-            s.alerts.system.token = k.token.clone()
-            if action == "default" {
-                s.acts.push(.Raise { token: k.token.clone() })
-                if k.press is .Some(m) { zlo.on(mut s, m.clone()) }
-                return
-            }
-            // A button is answered with the window left where it is; what it does may raise it.
-            let n = std.num.parse_u64(action) ?? k.buttons.len()
-            if n < k.buttons.len() { zlo.on(mut s, k.buttons[n].msg.clone()) }
+            pressed(mut s, i, action)
         }
+        .Ready { tag, title, body, buttons } => s.acts.push(.Notify { tag, title, body, buttons: std.text.join(buttons, "\n") })
+        // One of an earlier launch only brings the window back.
+        .Pressed { tag, action } => if at(s.alerts.system, tag) is .Some(i) { pressed(mut s, i, action) } else if action == "default" { s.acts.push(.Raise { token: "" }) }
     }
+}
+
+/// Does what a press on the `i`th one is for.
+fn pressed(mut s: zlo.State, i: u64, action: str) {
+    let k = s.alerts.system.kept.remove(i) catch { std.NotFound { .. } => return }
+    s.alerts.system.token = k.token.clone()
+    if action == "default" {
+        s.acts.push(.Raise { token: k.token.clone() })
+        if k.press is .Some(m) { zlo.on(mut s, m.clone()) }
+        return
+    }
+    // A button is answered with the window left where it is; what it does may raise it.
+    let n = std.num.parse_u64(action) ?? k.buttons.len()
+    if n < k.buttons.len() { zlo.on(mut s, k.buttons[n].msg.clone()) }
 }
 
 // --- on a worker ---
@@ -151,8 +162,7 @@ pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Ms
             let words = body.clone()
             if ask is .Some(thread) && c is .Some(on_it) { words = zlo.client.threads.thread_label(on_it, thread) catch { zlo.client.Failure { .. } => body.clone() } }
             if std.os.target() is .MacOs {
-                let argv: Vec<str> = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), words]
-                let _ = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return }
+                let _ = zlo.crew.tell(msgs, wake, told_of(.Ready { tag: tag.clone(), title: title.clone(), body: words, buttons: [b.clone() for b in buttons] }))
                 return
             }
             let marked = call("GetCapabilities", []).contains("'body-markup'")

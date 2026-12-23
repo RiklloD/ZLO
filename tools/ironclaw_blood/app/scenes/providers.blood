@@ -50,6 +50,11 @@ fn provider(id: str, adapter: str, description: str, key_required: bool) -> zlo.
 
 fn base(mut s: zlo.State) {
     s.page = .Providers
+    fill(mut s)
+}
+
+/// The providers alone, for setup's pictures too.
+pub fn fill(mut s: zlo.State) {
     s.conn = .Ready
     s.general.computer = "fedora"
     s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }

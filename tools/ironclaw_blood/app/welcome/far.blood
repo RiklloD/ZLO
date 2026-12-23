@@ -1,0 +1,69 @@
+/// Where setup's Connect step meets the computers (`zlo.computers`): the ones to pick from, how each
+/// is, letting others in over Tailscale, and the form that adds one.
+namespace zlo.welcome.far
+
+/// A computer setup can pick.
+pub struct Choice { pub key: str, pub label: str, pub caption: str = "" }
+
+/// How one of them is, in words; `busy` while it is reached, and why not where that needs someone.
+pub struct State { pub words: str, pub busy: bool = false, pub why: str = "" }
+
+/// This computer is the one in use.
+pub fn here(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) }
+
+/// The key of the one in use, or of the one being moved to.
+pub fn current(s: zlo.State) -> str {
+    let to = zlo.computers.focus.switching_to(s)
+    if to.is_empty() { s.computers.focus.key.clone() } else { to }
+}
+
+/// This app has an engine of its own to offer.
+pub fn has_own(s: zlo.State) -> bool { !s.computers.app_only }
+
+/// A pairing is under way.
+pub fn pairing(s: zlo.State) -> bool { !s.computers.pair.busy.is_empty() }
+
+/// A move to another computer is under way.
+pub fn moving(s: zlo.State) -> bool { !zlo.computers.focus.switching_to(s).is_empty() }
+
+/// This computer, then every saved one.
+pub fn choices(s: zlo.State) -> Vec<Choice> {
+    let out: Vec<Choice> = if has_own(s) { [Choice { key: zlo.peers.THIS.clone(), label: zlo.computers.here_label(s) }] } else { [] }
+    for e in s.computers.registry.environments { out.push(Choice { key: e.environment_id.clone(), label: e.label.clone(), caption: if e.routes.is_empty() { "" } else { e.routes[0].caption() } }) }
+    out
+}
+
+pub fn state(s: zlo.State, key: str) -> State {
+    match zlo.computers.state_of(s, key) {
+        .Connected => State { words: "Connected" }
+        .Connecting => State { words: "Connecting…", busy: true }
+        .Silent => State { words: "Not answering" }
+        .Asleep => State { words: "Asleep" }
+        .Blocked(why) => State { words: "Not connected", why: why.clone() }
+        .Saved => State { words: "Saved" }
+    }
+}
+
+pub fn pick(mut s: zlo.State, key: str) { zlo.computers.focus.go(mut s, key) }
+
+/// The computer was given another name.
+pub fn renamed(mut s: zlo.State, label: str) {
+    s.computers.here_name = label.clone()
+    zlo.computers.focus.name_link(mut s)
+}
+
+/// Looks for more computers of the person's.
+pub fn discover(mut s: zlo.State) { zlo.computers.pairing.discover(mut s) }
+
+/// Letting the person's other computers in: whether it can be offered, and how the switch goes.
+pub struct Access { pub offered: bool = false, pub busy: bool = false, pub error: str = "", pub note: str = "" }
+
+pub fn access(s: zlo.State) -> Access {
+    let a = s.computers.pair.access
+    Access { offered: zlo.computers.offer.access_offer(s), busy: a.busy, error: a.error.clone(), note: a.note.clone() }
+}
+
+pub fn let_in(mut s: zlo.State) { zlo.computers.pairing.set_access(mut s, true) }
+
+/// The form that adds a computer, on `on`.
+pub fn form(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) { let _ = on; zlo.computers.add_view.with_error(s, mut v) }

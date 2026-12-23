@@ -43,10 +43,11 @@ test "blocks the chat draws are cut out of the prose around them" {
     let known = zlo.chat.links.Known {}
     let parts = zlo.chat.reply.read("Done.\n\n```steps\n{built} Schema\n```\n\nNext I'll backfill.\n\n```rust\nfn main() {}\n```", false, mut known)
     assert parts.len() == 3
-    assert parts[1] is .Rich { lang: "steps", .. }
+    assert parts[1] is .Rich(.Note(.Steps(_)))
     // Code in another language stays with its prose.
     let .Prose(d) = parts[2] else { assert false; return }
     assert d.blocks.len() == 2
-    assert zlo.chat.reply.passages(parts).len() == 4
+    // A drawn block is nothing to read or search.
+    assert zlo.chat.reply.passages(parts).len() == 3
     assert zlo.chat.reply.holds_blocks("```visual\n{}") && !zlo.chat.reply.holds_blocks("a plain reply with `code`")
 }

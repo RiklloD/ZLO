@@ -1,0 +1,169 @@
+/// Setup's "Connect your computer": this computer and every saved one, the name this one goes by,
+/// letting the person's other computers in over Tailscale, and adding a computer. ZLO works on one
+/// computer at a time, so picking another switches to it.
+namespace zlo.welcome.connect
+
+pub struct Part {
+    /// "Add a computer" is open.
+    pub adding: bool = false
+    /// This computer's name as the person types it, and what the field was filled with: until they
+    /// type, a newer name of the computer replaces it.
+    pub name: str = ""
+    filled: str = ""
+    pub saving: bool = false
+    /// "Saved.", or why not.
+    pub note: str = ""
+}
+
+pub enum Msg {
+    Pick { key: str }
+    Type { text: str }
+    Save
+    Renamed { got: Result<str, zlo.client.Failure> }
+    Add
+    LetIn
+    Continue
+}
+
+pub enum Job { Rename { label: str } }
+
+fn msg(move m: Msg) -> zlo.Msg { .Welcome(.Connect(move m)) }
+
+/// What the switch of `access` does.
+const WHAT_IT_DOES: str = "Your computers signed in to the same Tailscale account can connect to this one in one click and start threads on it. Nothing outside your tailnet can reach it."
+
+/// This computer is the one that is set up.
+fn here(s: zlo.State) -> bool { zlo.welcome.far.here(s) }
+
+/// Something of this step is under way that must end first.
+pub fn busy(s: zlo.State) -> bool { zlo.welcome.far.pairing(s) }
+
+/// The computer in use answers, so setup can go on with it.
+pub fn ready(s: zlo.State) -> bool { s.conn is .Ready && !zlo.welcome.far.moving(s) && !busy(s) }
+
+/// The name this computer goes by: shown in the field unless another was typed.
+pub fn named(mut s: zlo.State, label: str) {
+    if !here(s) || label.is_empty() { return }
+    if s.welcome.connect.name == s.welcome.connect.filled { s.welcome.connect.name = label.clone(); s.welcome.connect.filled = label.clone() }
+}
+
+/// A name was typed and not saved.
+fn unsaved(s: zlo.State) -> bool { let c = s.welcome.connect; !c.name.trim().is_empty() && c.name.trim() != c.filled }
+
+/// A save asked of the computer left behind answers nobody.
+pub fn reset(mut s: zlo.State) { s.welcome.connect.saving = false }
+
+pub fn on(mut s: zlo.State, move m: Msg) {
+    match move m {
+        .Pick { key } => zlo.welcome.far.pick(mut s, key)
+        .Type { text } => s.welcome.connect.name = text
+        .Save => save(mut s)
+        .Renamed { got } => {
+            s.welcome.connect.saving = false
+            match move got {
+                .Ok(label) => {
+                    s.welcome.connect.name = label.clone()
+                    s.welcome.connect.filled = label.clone()
+                    s.welcome.connect.note = "Saved."
+                    zlo.welcome.far.renamed(mut s, label)
+                }
+                .Err(f) => s.welcome.connect.note = "Not saved: ${f.message}"
+            }
+        }
+        .Add => {
+            if busy(s) { return }
+            s.welcome.connect.adding = !s.welcome.connect.adding
+            if s.welcome.connect.adding && !s.fixture { zlo.welcome.far.discover(mut s) }
+        }
+        .LetIn => zlo.welcome.far.let_in(mut s)
+        .Continue => {
+            // A name typed and not saved is saved on the way on.
+            if unsaved(s) { save(mut s) }
+            zlo.welcome.go_to(mut s, .Agents)
+        }
+    }
+}
+
+/// Saves the name on this computer's own engine, which every other computer reads it from.
+fn save(mut s: zlo.State) {
+    let label = s.welcome.connect.name.trim()
+    if label.is_empty() || s.welcome.connect.saving || !here(s) { return }
+    s.welcome.connect.saving = true
+    s.welcome.connect.note = ""
+    s.run("", .Welcome(.Connect(.Rename { label })))
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    let .Rename { label } = move job
+    let got: Result<str, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.rename_environment(c, label)?.label.clone()) } catch { f => .Err(f) }
+    .Renamed { got: move got }
+}
+
+// --- the step ---
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let on = zlo.welcome.parts.block(s)
+    let c = s.welcome.connect
+    zlo.welcome.parts.shell(s, mut v, "Connect your computer", "Choose the one your agents will work on.")
+    zlo.welcome.parts.section(s, mut v, "computers", "", 20.0) { mut v =>
+        let all = zlo.welcome.far.choices(s)
+        for i in 0..all.len() {
+            if i > 0 { zlo.welcome.parts.rule(s, mut v, "rule-$i") }
+            computer(s, mut v, all[i], on)
+        }
+    }
+    if here(s) && zlo.welcome.far.has_own(s) && s.conn is .Ready { name(s, mut v, on) }
+    access(s, mut v, on)
+    zlo.welcome.parts.section(s, mut v, "pairing", "", 8.0) { mut v =>
+        zlo.welcome.parts.row(s, mut v, "pairing-toggle", "Add a computer", "Pair another computer by its link or code, or find one on your tailnet.",
+            { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.GLOBE) }, { mut v => zlo.kit.chevron(mut v, "chevron", c.adding, 16.0, l.p.muted) }, .Some(msg(.Add)), "Add a computer")
+        if c.adding {
+            zlo.welcome.parts.rule(s, mut v, "rule")
+            v.col("pairing-drawer", ui.Box { style: v.style(ui.Style { fade_enter: !l.reduced }), w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 12.0) }) { mut v => zlo.welcome.far.form(s, mut v, on) }
+        }
+    }
+    if s.conn is .Failed { .. } { zlo.welcome.parts.note(s, mut v, "connect-failed", "Not connected, so setup cannot go on with ${zlo.welcome.computer_label(s)}. Pick another computer, or start ZLO there.", 12.0) }
+    let _ = w
+}
+
+priv fn computer(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.welcome.far.Choice, on: ui.Color) {
+    let l = s.l
+    let how = zlo.welcome.far.state(s, c.key)
+    let mine = c.key == zlo.welcome.far.current(s)
+    zlo.welcome.parts.row(s, mut v, "computer-${c.key}", c.label, c.caption, { mut v =>
+        zlo.welcome.parts.check(s, mut v, "check", c.label, if mine { .On } else { .Off }, on, false, msg(.Pick { key: c.key.clone() }))
+        zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.MONITOR)
+    }, { mut v => if how.busy { zlo.welcome.parts.busy(s, mut v, "status", how.words) } else { zlo.kit.line(mut v, l, "status", how.words, l.xs()) } }, .Some(msg(.Pick { key: c.key.clone() })), "Work on ${c.label}", how.why)
+}
+
+/// This computer's name, which every list of ZLO shows.
+priv fn name(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let l = s.l
+    let c = s.welcome.connect
+    zlo.welcome.parts.section(s, mut v, "computer-name", "Computer name", 20.0) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.plain.input(mut v, l, "field", zlo.kit.plain.Input { hint: "This computer", name: "Computer name", on: .Some(on) }, c.name, .Some(msg(.Save)), { move text => msg(.Type { text }) })
+                zlo.pages.button(mut v, l, "save", zlo.welcome.parts.press("Save", .Secondary, on, c.saving || c.name.trim().is_empty()), msg(.Save))
+            }
+            if !c.note.is_empty() { zlo.kit.para(mut v, l, "note", c.note, l.xs()) }
+        }
+    }
+}
+
+/// "Let your other computers use this one": Tailscale is up and does not let them in yet. Where
+/// Tailscale itself is missing or signed out, Settings → Computers names that step.
+priv fn access(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let a = zlo.welcome.far.access(s)
+    if !a.busy && (!a.note.is_empty() || !a.offered) {
+        // Turned on: what the engine's command said, a restart it still needs included.
+        if !a.note.is_empty() { zlo.welcome.parts.note(s, mut v, "tailnet-access-note", a.note, 8.0) }
+        return
+    }
+    v.col("tailnet-access", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        zlo.welcome.parts.row(s, mut v, "row", "Let your other computers use this one", WHAT_IT_DOES, { mut v => zlo.welcome.parts.mark(s, mut v, zlo.kit.glyphs.GLOBE) }, { mut v =>
+            zlo.pages.button(mut v, s.l, "tailnet-access-on", zlo.pages.Press { loading: a.busy, ..zlo.welcome.parts.press(if a.busy { "Turning on…" } else { "Turn on" }, .Secondary, on) }, msg(.LetIn))
+        }, .None, "", a.error)
+    }
+}

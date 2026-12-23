@@ -1,0 +1,95 @@
+/// The seams between the voice session and the machine that hears and speaks. On macOS that machine is
+/// Apple's (`speech/`); elsewhere there is none, and it says so. The session only ever asks (`Ask`, done
+/// by `zlo.voice.machine` right after the message that asked) and hears back by messages, so a test
+/// puts a scripted machine in its place, and another engine can follow.
+namespace zlo.voice.engine
+
+/// Why the mic is on, which decides how the recognizer is set up.
+@derive(Copy, Eq, Show)
+pub enum Purpose {
+    Dictation
+    Talk
+    /// Listening while a reply is spoken, so speech interrupts it (echo cancellation on).
+    BargeIn
+    Wake
+}
+
+/// What a recognizer said about one listening session. It has no `Show`: what is heard is never logged.
+@derive(Eq)
+pub enum Event {
+    /// The whole utterance so far (recognizers send it again every time).
+    Partial { text: str }
+    Final { text: str }
+    /// The session ended: after `Final`, on silence, or on an error.
+    Ended { error: Option<str>, fatal: bool }
+}
+
+/// How one listening session is set up.
+@derive(Eq)
+pub struct Config {
+    pub purpose: Purpose
+    /// Refuse to send audio off this computer.
+    pub on_device_only: bool = true
+    /// Words to lead recognition towards (the wake phrase, "ZLO").
+    pub hints: Vec<str> = []
+}
+
+/// Why listening could not start.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub message: str
+    /// The pane of System Settings that fixes it, if one does.
+    pub pane: Option<Pane> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pane {
+    Microphone
+    SpeechRecognition
+    /// Keyboard, Dictation: Apple's recognizer refuses to run while it is off, on the device or not.
+    Dictation
+}
+
+/// What the person sees when macOS Dictation is off.
+pub const DICTATION_OFF: str = "Voice needs Dictation: System Settings → Keyboard."
+
+/// What every control answers where there is no engine.
+pub const NO_ENGINE: str = "Voice needs macOS."
+
+pub fn Pane.url(p: Pane) -> str {
+    match p {
+        .Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        .SpeechRecognition => "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+        .Dictation => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+    }
+}
+
+pub fn Pane.label(p: Pane) -> str { match p { .Microphone => "Microphone", .SpeechRecognition => "Speech Recognition", .Dictation => "Dictation" } }
+
+/// The pane that fixes the problem `message` describes, if one does.
+pub fn pane_for(message: str) -> Option<Pane> { if message == DICTATION_OFF { .Some(.Dictation) } else { .None } }
+
+/// What the session asks of the machine.
+@derive(Eq)
+pub enum Ask {
+    /// Are the microphone and speech recognition allowed? Asks nobody; answers `Msg.Access`.
+    Access
+    /// Ask the person, through the system; answers `Msg.Allowed`.
+    Allow
+    /// Open the microphone for `session`. One at a time: it replaces a running one. Answers
+    /// `Msg.Unauthorized` when it is not allowed (any more).
+    Start { session: u64, config: Config }
+    /// Stop recording but let the final result arrive.
+    EndAudio
+    /// Stop now.
+    Stop
+    /// `rate` is 0 to 1, 0.5 the voice's normal pace.
+    Speak { text: str, rate: f32 }
+    Hush
+    /// Is it still speaking; answers `Msg.Speaks`.
+    Speaking
+    /// Watch the push-to-talk key (its saved name), or none for an empty one; answers `Msg.Watching`.
+    Watch { key: str }
+    /// Look at the keyboard for that key; answers `Msg.Keys`.
+    Look { key: str }
+}

@@ -114,7 +114,7 @@ pub fn block_fill(p: zlo.kit.Palette) -> ui.Color { p.wash(p.bg, 0.045, 0.045) }
 /// Setting rows on one sheet. Put `rule` between two of them.
 @inline
 pub fn rows(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
-    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(block_fill(l.p)), radius: 12.0, corners: .Squircle, clip_children: true }), h: .Hug }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.p.veil(block_fill(l.p), l.p.bg)), radius: 12.0, corners: .Squircle, clip_children: true }), h: .Hug }) { mut v => body(mut v) }
 }
 
 pub fn rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) {
@@ -179,7 +179,7 @@ pub fn card(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, on: ui.Color, bo
 
 /// The plate of a `card` on `on`, for one laid out otherwise.
 pub fn card_style(l: zlo.kit.Look, on: ui.Color) -> ui.Style {
-    ui.Style { bg: .Some(card_fill(l.p, on)), border_w: 1.0, border: .Some(l.p.wash(on, 0.151, 0.07)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle }
+    ui.Style { bg: .Some(l.p.veil(card_fill(l.p, on), on)), border_w: 1.0, border: .Some(l.p.wash(on, 0.151, 0.07)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle }
 }
 
 /// The fill of a `card` lying on `on`; what a control in it lies on.
@@ -188,7 +188,7 @@ pub fn card_fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { if p.light { p.
 /// A bordered panel of rows (the Usage page's tables): `body` draws the rows, `panel_rule` between two.
 @inline
 pub fn panel(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(l.p.card), border_w: 1.0, border: .Some(l.p.border.on(l.p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+    let st = v.style(ui.Style { bg: .Some(l.p.veil(l.p.card, l.p.bg)), border_w: 1.0, border: .Some(l.p.border.on(l.p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
     v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
 }
 

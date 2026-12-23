@@ -6,6 +6,8 @@
     dev/parity mission- chat   those whose names begin so
     dev/parity --write         also puts the table into docs/internal/blood-desktop/visual-parity.md
 
+On macOS both apps draw at two pixels a point, and Pillow does what ImageMagick does elsewhere.
+
 The number is the root mean square difference of the two pictures, 0 (same) to 1. It finds what moved or is
 missing; it does not judge: text drawn by another engine alone gives about 0.01 to 0.03. The contact sheets in
 build/parity (Rune left, Blood right, worst first) are for the eye, which decides.
@@ -13,16 +15,17 @@ build/parity (Rune left, Blood right, worst first) are for the eye, which decide
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-REF = pathlib.Path(os.environ.get("ZLO_REF", pathlib.Path.home() / ".cache/zlo-ref")) / "rune"
+REF = pathlib.Path(os.environ.get("ZLO_REF", pathlib.Path.home() / (".cache/zlo-blood-mac/ref" if sys.platform == "darwin" else ".cache/zlo-ref"))) / "rune"
 OUT = ROOT / "build" / "parity"
 DOC = ROOT.parent.parent / "docs/internal/blood-desktop/visual-parity.md"
 MARKS = ("<!-- parity: dev/parity --write -->", "<!-- end of parity -->")
 
+RETINA = ["--retina"] if sys.platform == "darwin" else []
 # Pictures of the Rune app that show nothing but its older view, Classic, or its own tools.
 CLASSIC = re.compile(r"^(inbox|draft|side-|thread-drag|quick-composer|shell$|status-bar|bench-|kit-gallery"
                      r"|chat-(place-local|moved|offload|plugin-offload|wallpaper-)|plugin-panel|profile-(menu|combobox))")
-# Rune has these on macOS only.
-MAC_ONLY = re.compile(r"^(voice-|snapshot-)")
+# Rune has these on macOS only, and so far this app has not.
+MAC_ONLY = re.compile(r"^snapshot-")
 
 
 def draw(scene):
@@ -32,13 +35,20 @@ def draw(scene):
     if soft.exists():
         env["VK_ICD_FILENAMES"] = str(soft)
     try:
-        p = subprocess.run([ROOT / "build/zlo", "--scene", scene, "--snap", out, "--size", "1440x900"], env=env,
+        p = subprocess.run([ROOT / "build/zlo", "--scene", scene, "--snap", out, "--size", "1440x900", *RETINA], env=env,
                            capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return scene, None, "took longer than a minute"
     if p.returncode or not out.exists():
         why = (p.stderr + p.stdout).strip().split("\n")[-1]
         return scene, None, "no such scene yet" if why.startswith("no scene called") else why[:120] or f"ended with {p.returncode}"
+    if not shutil.which("magick"):
+        from PIL import Image, ImageChops, ImageStat
+        a, b = Image.open(REF / f"{scene}.png").convert("RGB"), Image.open(out).convert("RGB")
+        if a.size != b.size:
+            return scene, None, "the pictures differ in size"
+        rms = ImageStat.Stat(ImageChops.difference(a, b)).rms
+        return scene, (sum(x * x for x in rms) / 3) ** 0.5 / 255, ""
     said = subprocess.run(["magick", "compare", "-metric", "RMSE", REF / f"{scene}.png", out, "null:"], capture_output=True, text=True).stderr
     m = re.search(r"\(([\d.e-]+)\)", said)
     return (scene, float(m[1]), "") if m else (scene, None, "the pictures differ in size")
@@ -46,6 +56,17 @@ def draw(scene):
 
 def sheets(done):
     """Pages of eight pairs, the worst first."""
+    if not shutil.which("magick"):
+        from PIL import Image, ImageDraw
+        for n in range(0, len(done), 8):
+            sheet = Image.new("RGB", (2 * 1112, 4 * 372), "#222")
+            for i, (scene, value, _) in enumerate(done[n:n + 8]):
+                x, y = (i % 2) * 1112 + 6, (i // 2) * 372 + 6
+                ImageDraw.Draw(sheet).text((x, y), f"{scene}  {value:.3f}", fill="white")
+                for k, folder in enumerate((REF, OUT)):
+                    sheet.paste(Image.open(folder / f"{scene}.png").convert("RGB").resize((548, 343)), (x + k * 552, y + 16))
+            sheet.save(OUT / f"sheet-{n // 8 + 1:02}.png")
+        return
     for n in range(0, len(done), 8):
         pairs = []
         for scene, value, _ in done[n:n + 8]:

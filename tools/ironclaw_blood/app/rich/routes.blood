@@ -1,0 +1,547 @@
+/// The way each line of a ranked diagram takes: it leaves and enters its things straight across the
+/// ranks, in one curve where that is clear of everything, along one lane past what stands between,
+/// or through the fewest of the points the ranks gave it. Lines that would meet a thing at one
+/// point fan out over its side.
+///
+/// Everything here is in the layout's axes; `Ways.screen` turns a point to the screen's.
+namespace zlo.rich.routes
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+fn most(a: f32, b: f32) -> f32 { std.num.max<f32>(a, b) }
+fn least(a: f32, b: f32) -> f32 { std.num.min<f32>(a, b) }
+fn sign(v: f32) -> f32 { if v < 0.0 { -1.0 } else { 1.0 } }
+fn dist(a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt) -> f32 { std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+
+/// How far a line keeps from things, from groups it is not in, and a moved label from anything.
+const APART: f32 = 5.0
+const BESIDE: f32 = 2.0
+/// The least room between two ends on one side: an arrowhead's width and a little air.
+const PORT: f32 = 14.0
+
+@derive(Copy) struct Said { of: Option<u64>, at: zlo.rich.layered.Box }
+struct Found { pts: Vec<zlo.rich.figure.Pt>, label: Option<zlo.rich.figure.Pt> }
+@derive(Copy) struct Slot { a: Option<f32> = .None, b: Option<f32> = .None }
+
+pub struct Ways {
+    placed: zlo.rich.layered.Placed
+    /// How big each thing is on the screen, and its shape; then the groups lines stop at.
+    sizes: Vec<zlo.rich.figure.Pt>
+    shapes: Vec<zlo.rich.shapes.Shape>
+    labels: Vec<Option<zlo.rich.figure.Pt>>
+    across: bool
+    ends: Vec<(u64, u64)>
+    centers: Vec<zlo.rich.figure.Pt>
+    outlines: Vec<Vec<zlo.rich.figure.Pt>> = []
+    slots: Vec<Slot> = []
+    homes: Vec<Vec<u64>>
+    things: u64
+    twins: Vec<bool> = []
+    said: Vec<Said> = []
+    flip: bool
+    found: Vec<Option<Found>> = []
+}
+
+/// A line drawn, in screen points: its curve, its tips and which way they point.
+pub struct Route { pub curve: Vec<zlo.rich.figure.Pt>, pub tip_a: zlo.rich.figure.Pt, pub tip_b: zlo.rich.figure.Pt, pub dir_a: zlo.rich.figure.Pt, pub dir_b: zlo.rich.figure.Pt, pub label: Option<zlo.rich.figure.Pt> }
+
+/// What lines go between. `stops` says per line which groups its two ends stop at.
+pub fn ways(placed: zlo.rich.layered.Placed, sizes: [zlo.rich.figure.Pt], shapes: [zlo.rich.shapes.Shape], labels: [Option<zlo.rich.figure.Pt>], across: bool, ends: [(u64, u64)], homes: [Vec<u64>], chains: [Vec<u64>], stops: [(Option<u64>, Option<u64>)], titles: [zlo.rich.layered.Box], flip: bool) -> Ways {
+    let w = Ways { placed: placed.clone(), sizes: [s for s in sizes], shapes: [s for s in shapes], labels: [l for l in labels], across, ends: [e for e in ends], centers: placed.centers.clone(), homes: [h.clone() for h in homes], things: sizes.len(), flip }
+    // A group a line stops at is met as a thing is.
+    let boxed: Vec<(u64, u64)> = []
+    for i in 0..stops.len() {
+        let (a, b) = stops[i]
+        for k in 0u64..2 {
+            let g = (if k == 0 { a } else { b }) ?? continue
+            let r = placed.groups[g]
+            if !r.any() { continue }
+            let at: Option<u64> = .None
+            for (c, v) in boxed { if c == g { at = .Some(v) } }
+            if at is .None {
+                w.centers.push(P((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5))
+                let size = w.screen(P(r.x1 - r.x0, r.y1 - r.y0))
+                w.sizes.push(size)
+                w.shapes.push(.Rect)
+                w.homes.push(chains[g].clone())
+                boxed.push((g, w.sizes.len() - 1))
+            }
+            let v = at ?? w.sizes.len() - 1
+            let (from, to) = w.ends[i]
+            w.ends[i] = if k == 0 { (v, to) } else { (from, v) }
+        }
+    }
+    for v in 0..w.sizes.len() {
+        let poly = zlo.rich.shapes.outline(w.shapes[v], w.screen(w.centers[v]), w.sizes[v])
+        w.outlines.push([w.screen(q) for q in poly])
+    }
+    for i in 0..w.ends.len() {
+        let (a, b) = w.ends[i]
+        let n: u64 = 0
+        for (c, d) in w.ends { if (c == a && d == b) || (c == b && d == a) { n += 1 } }
+        w.twins.push(n > 1)
+        if placed.labels[i] is .Some(at) && labels[i] is .Some(s) { w.said.push(Said { of: .Some(i), at: zlo.rich.layered.Box { x0: at.x - s.x * 0.5, y0: at.y - s.y * 0.5, x1: at.x + s.x * 0.5, y1: at.y + s.y * 0.5 } }) }
+    }
+    for t in titles { w.said.push(Said { of: .None, at: if across { zlo.rich.layered.Box { x0: t.y0, y0: t.x0, x1: t.y1, y1: t.x1 } } else { t } }) }
+    w.slots = [Slot {} for _ in 0..w.ends.len()]
+    w.found = [.None for _ in 0..w.ends.len()]
+    fan(mut w)
+    w
+}
+
+/// A point of the layout on the screen, and back.
+pub fn Ways.screen(w: Ways, p: zlo.rich.figure.Pt) -> zlo.rich.figure.Pt { if w.across { P(p.y, p.x) } else { p } }
+pub fn Ways.center(w: Ways, v: u64) -> zlo.rich.figure.Pt { w.screen(w.centers[v]) }
+fn Ways.size(w: Ways, v: u64) -> zlo.rich.figure.Pt { w.screen(w.sizes[v]) }
+
+// --- where a line may meet a thing ---
+
+fn Ways.flat(w: Ways, v: u64) -> bool { match w.shapes[v] { .Cylinder | .LinedCylinder => !w.across, _ => w.shapes[v].flat() } }
+
+fn Ways.usable(w: Ways, v: u64) -> f32 {
+    let s = w.size(v)
+    let half = s.x * 0.5
+    if w.flat(v) { return most(half - 10.0, half * 0.5) }
+    match w.shapes[v] {
+        .Stadium => if w.across { half * 0.45 } else { most(half - s.y * 0.5 - 2.0, half * 0.4) }
+        .Hexagon => if w.across { half * 0.6 } else { most(half - s.y * 0.25 - 6.0, half * 0.4) }
+        .Diamond => half * 0.6
+        _ => half * 0.45
+    }
+}
+/// How far from its middle one line may touch `v`: not at all where the ranks run across the screen,
+/// so that single arrows stay level.
+fn Ways.reach(w: Ways, v: u64) -> f32 { if w.across && v < w.things { 0.0 } else { w.usable(v) } }
+fn Ways.spread(w: Ways, v: u64) -> f32 { let r = w.usable(v); if w.flat(v) { most(r, w.size(v).x * 0.5 - 6.0) } else { r } }
+
+fn Ways.port(w: Ways, v: u64, x: f32, s: f32) -> zlo.rich.figure.Pt { let (c, r) = (w.centers[v].x, w.reach(v)); w.port_at(v, std.num.clamp<f32>(x, c - r, c + r), s) }
+
+/// The point on `v`'s outline straight across the ranks from `x`, on the side `s` points to.
+fn Ways.port_at(w: Ways, v: u64, x: f32, s: f32) -> zlo.rich.figure.Pt {
+    let c = w.centers[v]
+    let r = w.spread(v)
+    let at = std.num.clamp<f32>(x, c.x - r, c.x + r)
+    let best: Option<f32> = .None
+    let n = w.outlines[v].len()
+    for i in 0..n {
+        let (a, b) = (w.outlines[v][i], w.outlines[v][(i + 1) % n])
+        if (a.x - at) * (b.x - at) > 0.0 || (a.x - b.x).abs() < 0.0001 { continue }
+        let y = a.y + (b.y - a.y) * (at - a.x) / (b.x - a.x)
+        if best is .Some(was) && (y - was) * s <= 0.0 { continue }
+        best = .Some(y)
+    }
+    if best is .Some(y) && (y - c.y) * s >= 0.0 { return P(at, y) }
+    zlo.rich.shapes.leaves(w.outlines[v], c, P(at, c.y + s * 10000.0))
+}
+
+/// The rightmost point of `v`'s outline at `y` on the screen.
+pub fn Ways.right(w: Ways, v: u64, y: f32) -> f32 {
+    let best: f32 = -1000000.0
+    let n = w.outlines[v].len()
+    for i in 0..n {
+        let (a, b) = (w.screen(w.outlines[v][i]), w.screen(w.outlines[v][(i + 1) % n]))
+        if (a.y - y) * (b.y - y) > 0.0 || (a.y - b.y).abs() < 0.0001 { continue }
+        best = most(best, a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+    }
+    if best > -999999.0 { best } else { w.center(v).x + w.sizes[v].x * 0.5 }
+}
+
+// --- clear or not ---
+
+fn within(poly: [zlo.rich.figure.Pt], p: zlo.rich.figure.Pt) -> bool {
+    let inside = false
+    let n = poly.len()
+    for i in 0..n { let (a, b) = (poly[i], poly[(i + 1) % n]); if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside } }
+    inside
+}
+
+fn from_line(p: zlo.rich.figure.Pt, a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let l = dx * dx + dy * dy
+    let t = if l < 0.000001 { 0.0 } else { std.num.clamp<f32>(((p.x - a.x) * dx + (p.y - a.y) * dy) / l, 0.0, 1.0) }
+    dist(p, P(a.x + dx * t, a.y + dy * t))
+}
+
+fn Ways.off(w: Ways, v: u64, p: zlo.rich.figure.Pt) -> bool {
+    let (c, s) = (w.centers[v], w.size(v))
+    if (p.x - c.x).abs() > s.x * 0.5 + APART || (p.y - c.y).abs() > s.y * 0.5 + APART { return true }
+    if within(w.outlines[v], p) { return false }
+    let n = w.outlines[v].len()
+    for i in 0..n { if from_line(p, w.outlines[v][i], w.outlines[v][(i + 1) % n]) <= APART { return false } }
+    true
+}
+
+/// The bends of the curve from `a` to `b` that leaves and arrives with the slopes `m0` and `m1`, and
+/// in how many steps to draw it; nothing for a straight line across the ranks.
+fn bends(a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt, m0: f32, m1: f32) -> Option<(zlo.rich.figure.Pt, zlo.rich.figure.Pt, u64)> {
+    let dy = b.y - a.y
+    let straight = m0 == 0.0 && m1 == 0.0
+    if straight && (b.x - a.x).abs() < 0.25 { return .None }
+    let (p, q) = if straight { (P(a.x, a.y + dy * 0.5), P(b.x, b.y - dy * 0.5)) } else { (P(a.x + m0 * dy / 3.0, a.y + dy / 3.0), P(b.x - m1 * dy / 3.0, b.y - dy / 3.0)) }
+    .Some((p, q, std.num.clamp<f32>(std.f32.ceil((dist(a, p) + dist(p, q) + dist(q, b)) / 3.0), 8.0, 96.0).to_u64()))
+}
+
+fn bent(a: zlo.rich.figure.Pt, p: zlo.rich.figure.Pt, q: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt, t: f32) -> zlo.rich.figure.Pt {
+    let u = 1.0 - t
+    P(u * u * u * a.x + 3.0 * u * u * t * p.x + 3.0 * u * t * t * q.x + t * t * t * b.x, u * u * u * a.y + 3.0 * u * u * t * p.y + 3.0 * u * t * t * q.y + t * t * t * b.y)
+}
+
+/// Points on the curve, none further than about three from the next.
+fn samples(a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt, m0: f32, m1: f32) -> Vec<zlo.rich.figure.Pt> {
+    let out: Vec<zlo.rich.figure.Pt> = []
+    if bends(a, b, m0, m1) is .Some((p, q, n)) { for i in 0..n + 1 { out.push(bent(a, p, q, b, i.to_f32() / n.to_f32())) } }
+    else { let n = most(std.f32.ceil(dist(a, b) / 3.0), 1.0).to_u64(); for i in 0..n + 1 { out.push(zlo.rich.figure.between(a, b, i.to_f32() / n.to_f32())) } }
+    out
+}
+
+fn meets(a: zlo.rich.layered.Box, b: zlo.rich.layered.Box) -> bool { a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0 }
+fn holds(b: zlo.rich.layered.Box, p: zlo.rich.figure.Pt) -> bool { p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 }
+
+/// Whether the curve keeps clear of every thing but its own two, of other labels, and of groups
+/// neither of its ends is in.
+fn Ways.clear(w: Ways, i: u64, a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt, m0: f32 = 0.0, m1: f32 = 0.0) -> bool {
+    let q = zlo.rich.layered.Box { x0: least(a.x, b.x) - 0.001, y0: least(a.y, b.y) - 0.001, x1: most(a.x, b.x) + 0.001, y1: most(a.y, b.y) + 0.001 }
+    let (from, to) = w.ends[i]
+    let near: Vec<u64> = []
+    for v in 0..w.sizes.len() {
+        if v == from || v == to { continue }
+        let (c, s) = (w.centers[v], w.size(v))
+        if meets(zlo.rich.layered.Box { x0: c.x - s.x * 0.5 - APART, y0: c.y - s.y * 0.5 - APART, x1: c.x + s.x * 0.5 + APART, y1: c.y + s.y * 0.5 + APART }, q) { near.push(v) }
+    }
+    let walls: Vec<zlo.rich.layered.Box> = []
+    for t in w.said { if t.of != .Some(i) && meets(t.at, q) { walls.push(t.at) } }
+    for g in 0..w.placed.groups.len() {
+        let b = w.placed.groups[g]
+        if !b.any() || w.homes[from].contains(g) || w.homes[to].contains(g) { continue }
+        let r = zlo.rich.layered.Box { x0: b.x0 - BESIDE, y0: b.y0 - BESIDE, x1: b.x1 + BESIDE, y1: b.y1 + BESIDE }
+        if meets(r, q) { walls.push(r) }
+    }
+    if near.is_empty() && walls.is_empty() { return true }
+    for p in samples(a, b, m0, m1) {
+        for v in near { if !w.off(v, p) { return false } }
+        for r in walls { if holds(r, p) { return false } }
+    }
+    true
+}
+
+// --- curves ---
+
+/// The slope at each point: none at the ends and where the line turns back, else such that it goes
+/// through without a shelf.
+fn slopes(pts: [zlo.rich.figure.Pt]) -> Vec<f32> {
+    let out: Vec<f32> = [0.0f32 for _ in 0..pts.len()]
+    for k in 1..pts.len().saturating_sub(1) {
+        let (h0, h1) = (pts[k].y - pts[k - 1].y, pts[k + 1].y - pts[k].y)
+        let (x0, x1) = (pts[k].x - pts[k - 1].x, pts[k + 1].x - pts[k].x)
+        let d0 = if x0.abs() < 0.25 || h0.abs() < 0.0001 { 0.0 } else { x0 / h0 }
+        let d1 = if x1.abs() < 0.25 || h1.abs() < 0.0001 { 0.0 } else { x1 / h1 }
+        if h0 * h1 > 0.0 && d0 * d1 > 0.0 {
+            let (w1, w2) = (2.0 * h1.abs() + h0.abs(), h1.abs() + 2.0 * h0.abs())
+            out[k] = (w1 + w2) / (w1 / d0 + w2 / d1)
+        }
+    }
+    out
+}
+
+fn Ways.curve(w: Ways, i: u64, pts: [zlo.rich.figure.Pt]) -> Vec<zlo.rich.figure.Pt> {
+    let m = slopes(pts)
+    for k in 1..pts.len() { if (m[k - 1] != 0.0 || m[k] != 0.0) && !w.clear(i, pts[k - 1], pts[k], m[k - 1], m[k]) { m[k - 1] = 0.0; m[k] = 0.0 } }
+    let out: Vec<zlo.rich.figure.Pt> = [pts[0]]
+    for k in 1..pts.len() {
+        if bends(pts[k - 1], pts[k], m[k - 1], m[k]) is .Some((p, q, n)) { for j in 1..n + 1 { out.push(bent(pts[k - 1], p, q, pts[k], j.to_f32() / n.to_f32())) } } else { out.push(pts[k]) }
+    }
+    out
+}
+
+/// Where `pts` crosses `y`.
+fn crossing(pts: [zlo.rich.figure.Pt], y: f32) -> Option<f32> {
+    for k in 1..pts.len() {
+        let (a, b) = (pts[k - 1], pts[k])
+        if (a.y - y) * (b.y - y) > 0.0 || (a.y - b.y).abs() < 0.00001 { continue }
+        return .Some(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+    }
+    .None
+}
+
+/// Whether line `i`'s label, `s` big around `p`, lies over no thing, no other label and no group's edge.
+fn Ways.fits(w: Ways, i: u64, p: zlo.rich.figure.Pt, s: zlo.rich.figure.Pt) -> bool {
+    let (hw, hh) = (s.x * 0.5 + BESIDE, s.y * 0.5 + BESIDE)
+    let r = zlo.rich.layered.Box { x0: p.x - hw, y0: p.y - hh, x1: p.x + hw, y1: p.y + hh }
+    let corners = [P(r.x0, r.y0), P(r.x1, r.y0), P(r.x1, r.y1), P(r.x0, r.y1), p]
+    for v in 0..w.sizes.len() {
+        let (c, z) = (w.centers[v], w.size(v))
+        if (p.x - c.x).abs() > hw + z.x * 0.5 || (p.y - c.y).abs() > hh + z.y * 0.5 { continue }
+        for q in corners { if within(w.outlines[v], q) { return false } }
+        for q in w.outlines[v] { if holds(r, q) { return false } }
+    }
+    for b in w.placed.groups {
+        if !b.any() { continue }
+        let over = r.x0 < b.x1 && r.x1 > b.x0 && r.y0 < b.y1 && r.y1 > b.y0
+        if over && !(r.x0 >= b.x0 && r.x1 <= b.x1 && r.y0 >= b.y0 && r.y1 <= b.y1) { return false }
+    }
+    for t in w.said { if t.of != .Some(i) && meets(r, t.at) { return false } }
+    true
+}
+
+// --- ways ---
+
+/// One curve from thing to thing, as straight as the two allow.
+fn Ways.direct(w: Ways, i: u64, path: [zlo.rich.figure.Pt], s0: f32, s1: f32) -> Option<Vec<zlo.rich.figure.Pt>> {
+    let (from, to) = w.ends[i]
+    let (c0, c1, r0, r1) = (w.centers[from].x, w.centers[to].x, w.reach(from), w.reach(to))
+    let xs: Vec<f32> = [path[k].x for k in 1..path.len() - 1]
+    for x in [c0, c1, c0 - r0, c0 + r0, c1 - r1, c1 + r1] { xs.push(x) }
+    let (xa, xb): (Vec<f32>, Vec<f32>) = ([], [])
+    for x in xs {
+        let (a, b) = (std.num.clamp<f32>(x, c0 - r0, c0 + r0), std.num.clamp<f32>(x, c1 - r1, c1 + r1))
+        if !xa.contains(a) { xa.push(a) }
+        if !xb.contains(b) { xb.push(b) }
+    }
+    let slot = w.slots[i]
+    let held = slot.a is .Some(_) || slot.b is .Some(_)
+    let (pa, pb, cost): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    for a in xa { for b in xb { let (x, y) = if held { (slot.a ?? a, slot.b ?? b) } else { (a, b) }; pa.push(x); pb.push(y); cost.push((x - y).abs() * 4.0 + (x - c0).abs() + (y - c1).abs()) } }
+    let used: Vec<bool> = [false for _ in 0..pa.len()]
+    let last: Option<(f32, f32)> = .None
+    let tries: u64 = 0
+    while tries < 16 {
+        let k = pa.len()
+        for j in 0..pa.len() { if !used[j] && (k == pa.len() || cost[j] < cost[k]) { k = j } }
+        if k == pa.len() { break }
+        used[k] = true
+        if last is .Some((x, y)) && (x - pa[k]).abs() < 0.5 && (y - pb[k]).abs() < 0.5 { continue }
+        last = .Some((pa[k], pb[k]))
+        tries += 1
+        let (a, b) = (w.port_at(from, pa[k], s0), w.port_at(to, pb[k], -s1))
+        if w.clear(i, a, b) { return .Some([a, b]) }
+    }
+    .None
+}
+
+/// Whether the curve from `p` to `q` is clear, also when a head takes the first few points of it.
+fn Ways.ramped(w: Ways, i: u64, p: zlo.rich.figure.Pt, dir: f32, q: zlo.rich.figure.Pt) -> bool { w.clear(i, p, q) && w.clear(i, P(p.x, p.y + dir * 6.0), q) }
+
+/// How deep the curve from `p` onto the lane `x` may be drawn out.
+fn Ways.ramp(w: Ways, i: u64, p: zlo.rich.figure.Pt, x: f32, dir: f32, cap: f32) -> Option<f32> {
+    let dx = (x - p.x).abs()
+    let (lo, hi) = (least(most(0.75 * dx, 20.0), cap), least(most(2.8 * dx, 52.0), cap))
+    if hi < lo - 0.001 { return .None }
+    for j in 0u64..12 {
+        let k = 11 - j
+        let d = lo + (hi - lo) * k.to_f32() / 11.0
+        if !w.ramped(i, p, dir, P(x, p.y + dir * d)) { continue }
+        let eased = most(d * 0.92, lo)
+        return .Some(if k < 11 && w.ramped(i, p, dir, P(x, p.y + dir * eased)) { eased } else { d })
+    }
+    .None
+}
+
+/// Along one lane across the ranks: straight out of one port and in one curve into the other, or
+/// onto a lane beside what is in the way and off it again.
+fn Ways.lane(w: Ways, i: u64, path: [zlo.rich.figure.Pt], a: zlo.rich.figure.Pt, b: zlo.rich.figure.Pt, s: f32) -> Option<Vec<zlo.rich.figure.Pt>> {
+    let span = (b.y - a.y) * s
+    if span < 24.0 || path.len() < 3 { return .None }
+    if (b.x - a.x).abs() >= 0.5 {
+        let best: Option<zlo.rich.figure.Pt> = .None
+        let deepest: f32 = -1.0
+        if w.ramp(i, b, a.x, -s, span - 4.0) is .Some(d) { let p = P(a.x, b.y - s * d); if w.clear(i, a, p) { best = .Some(p); deepest = d } }
+        if w.ramp(i, a, b.x, s, span - 4.0) is .Some(d) { let p = P(b.x, a.y + s * d); if d >= deepest && w.clear(i, p, b) { best = .Some(p) } }
+        if best is .Some(p) { return .Some([a, p, b]) }
+    }
+    let lanes: Vec<f32> = [path[k].x for k in 1..path.len() - 1]
+    let far: Vec<f32> = [(x - a.x).abs() + (x - b.x).abs() for x in lanes]
+    let every: Vec<u64> = [k for k in 0..lanes.len()]
+    let last: f32 = -1000000.0
+    for k in zlo.rich.layered.by_key(every, far) {
+        let x = lanes[k]
+        if (x - last).abs() < 1.0 { continue }
+        last = x
+        if (x - a.x).abs() < 0.5 || (x - b.x).abs() < 0.5 { continue }
+        let (lo, hi): (f32, f32) = (1000000.0, -1000000.0)
+        for j in 1..path.len() - 1 { if (path[j].x - x).abs() < 2.0 { let u = std.num.clamp<f32>((path[j].y - a.y) * s, 0.0, span); lo = least(lo, u); hi = most(hi, u) } }
+        let mid = if lo <= hi { (lo + hi) * 0.5 } else { span * 0.5 }
+        let d1 = w.ramp(i, a, x, s, least(most(mid, 24.0), span * 0.8)) ?? continue
+        let d2 = w.ramp(i, b, x, -s, least(most(span - mid, 24.0), span * 0.8)) ?? continue
+        if d1 + d2 > span { let k = span / (d1 + d2); d1 *= k; d2 *= k }
+        let (p, q) = (P(x, a.y + s * d1), P(x, b.y - s * d2))
+        if w.ramped(i, a, s, p) && w.ramped(i, b, -s, q) && w.clear(i, p, q) { return .Some(if (q.y - p.y).abs() < 1.0 { [a, p, b] } else { [a, p, q, b] }) }
+    }
+    .None
+}
+
+/// The points line `i` goes through. `all` keeps every one the ranks gave it, `at` one of them.
+fn Ways.through(w: Ways, i: u64, path: [zlo.rich.figure.Pt], all: bool, at: Option<u64>) -> Vec<zlo.rich.figure.Pt> {
+    let (from, to) = w.ends[i]
+    let n = path.len()
+    let (s0, s1) = (sign(path[1].y - path[0].y), sign(path[n - 1].y - path[n - 2].y))
+    let free = !all && at is .None
+    if free && w.direct(i, path, s0, s1) is .Some(p) { return p.clone() }
+    let slot = w.slots[i]
+    let start = if slot.a is .Some(x) { w.port_at(from, x, s0) } else { w.port(from, path[1].x, s0) }
+    let end = if slot.b is .Some(x) { w.port_at(to, x, -s1) } else { w.port(to, path[n - 2].x, -s1) }
+    if free && s0 == s1 && w.lane(i, path, start, end, s0) is .Some(p) { return p.clone() }
+    let pts: Vec<zlo.rich.figure.Pt> = [p for p in path]
+    pts[0] = start
+    pts[n - 1] = end
+    // From each point kept to the farthest the curve reaches clear.
+    let out: Vec<zlo.rich.figure.Pt> = [pts[0]]
+    let k: u64 = 0
+    while k < n - 1 {
+        let stop = n - 1
+        if all { stop = k + 1 } else if at is .Some(j) && j > k { stop = j }
+        let next = stop
+        while next > k + 1 && !w.clear(i, pts[k], pts[next]) { next -= 1 }
+        out.push(pts[next])
+        k = next
+    }
+    let m = out.len()
+    if w.beside(i, from, out[1], s0, slot.a) is .Some(p) { out[0] = p }
+    if w.beside(i, to, out[m - 2], -s1, slot.b) is .Some(p) { out[m - 1] = p }
+    out
+}
+
+/// The port of `v` closest to `toward` that reaches it clear.
+fn Ways.beside(w: Ways, i: u64, v: u64, toward: zlo.rich.figure.Pt, s: f32, slot: Option<f32>) -> Option<zlo.rich.figure.Pt> {
+    let c = w.centers[v].x
+    let r = w.reach(v)
+    let (span, aim) = if r > 0.0 { (r, toward.x) } else { (w.usable(v), c) }
+    if slot is .Some(x) { let p = w.port_at(v, x, s); if w.clear(i, p, toward) { return .Some(p) } }
+    let xs: Vec<f32> = [c - span + 2.0 * span * k.to_f32() / 8.0 for k in 0u64..9]
+    xs.push(std.num.clamp<f32>(aim, c - span, c + span))
+    let far: Vec<f32> = [(x - aim).abs() for x in xs]
+    let every: Vec<u64> = [k for k in 0..xs.len()]
+    for k in zlo.rich.layered.by_key(every, far) { let p = w.port_at(v, xs[k], s); if w.clear(i, p, toward) { return .Some(p) } }
+    .None
+}
+
+/// The points of line `i` and where its label stands: on the line where that runs straight through
+/// it, else in line with one of its ports, met square.
+fn Ways.find(w: Ways, i: u64) -> Found {
+    let count = w.placed.paths[i].len()
+    let path: Vec<zlo.rich.figure.Pt> = [w.placed.paths[i][if w.flip { count - 1 - k } else { k }] for k in 0..count]
+    let pts = w.through(i, path, w.twins[i], .None)
+    let l = w.placed.labels[i] ?? return Found { pts, label: .None }
+    let size = w.labels[i] ?? return Found { pts, label: .Some(l) }
+    if w.twins[i] { return Found { pts, label: .Some(l) } }
+    let line = w.curve(i, pts)
+    if crossing(line, l.y) is .Some(x) && crossing(line, l.y - size.y * 0.5) is .Some(a) && crossing(line, l.y + size.y * 0.5) is .Some(b) && (a - b).abs() < 1.0 && w.fits(i, P(x, l.y), size) { return Found { pts, label: .Some(P(x, l.y)) } }
+    let at: Option<u64> = .None
+    for k in 0..path.len() { if at is .None && path[k].x == l.x && path[k].y == l.y { at = .Some(k) } }
+    let way = w.through(i, path, false, at)
+    let k = way.len()
+    for j in 0..way.len() { if k == way.len() && way[j].x == l.x && way[j].y == l.y { k = j } }
+    if k == 0 || k + 1 >= way.len() { return Found { pts: way, label: .Some(l) } }
+    let (prev, next) = (way[k - 1], way[k + 1])
+    let s = sign(next.y - prev.y)
+    let h = size.y * 0.5 * s
+    let beyond = l.x < least(prev.x, next.x) - 0.5 || l.x > most(prev.x, next.x) + 0.5
+    let lx = l.x
+    for x in [next.x, prev.x] {
+        if !((l.x - x).abs() <= 8.0 || beyond) { continue }
+        if (l.y - h - prev.y) * s > 4.0 && (next.y - (l.y + h)) * s > 4.0 && w.fits(i, P(x, l.y), size) && w.clear(i, prev, P(x, l.y - h)) && w.clear(i, P(x, l.y + h), next) { lx = x; break }
+    }
+    let out: Vec<zlo.rich.figure.Pt> = [way[j] for j in 0..k]
+    out.push(P(lx, l.y - h))
+    out.push(P(lx, l.y + h))
+    for j in k + 1..way.len() { out.push(way[j]) }
+    Found { pts: move out, label: .Some(P(lx, l.y)) }
+}
+
+/// Line `i`, with what its heads cover taken off the curve.
+pub fn Ways.route(w: Ways, i: u64, cover_a: f32, cover_b: f32) -> Route {
+    let (pts, label) = if w.found[i] is .Some(f) { (f.pts.clone(), f.label) } else { let f = w.find(i); (f.pts.clone(), f.label) }
+    let n = pts.len()
+    let (s0, s1) = (sign(pts[1].y - pts[0].y), sign(pts[n - 1].y - pts[n - 2].y))
+    let (a, b) = (pts[0], pts[n - 1])
+    if (pts[1].y - pts[0].y).abs() > cover_a + 4.0 { pts[0] = P(a.x, a.y + s0 * cover_a) }
+    if (pts[n - 1].y - pts[n - 2].y).abs() > cover_b + 4.0 { pts[n - 1] = P(b.x, b.y - s1 * cover_b) }
+    let line = w.curve(i, pts)
+    Route { curve: [w.screen(p) for p in line], tip_a: w.screen(a), tip_b: w.screen(b), dir_a: w.screen(P(0.0, -s0)), dir_b: w.screen(P(0.0, s1)), label: if label is .Some(p) { .Some(w.screen(p)) } else { .None } }
+}
+
+// --- ends side by side ---
+
+/// One end of a line at a thing: whose, on which side, where it would meet it, where the line goes
+/// from there, and which end of which line it is.
+@derive(Copy) struct Tip { v: u64, side: u64, x: f32, to: zlo.rich.figure.Pt, line: u64, last: bool }
+
+/// The first point sideways of the port, as `x` and how far down.
+fn departs(pts: [zlo.rich.figure.Pt], last: bool) -> zlo.rich.figure.Pt {
+    let n = pts.len()
+    let p = if last { pts[n - 1] } else { pts[0] }
+    let q = if last { pts[0] } else { pts[n - 1] }
+    for k in 1..n { let c = if last { pts[n - 1 - k] } else { pts[k] }; if (c.x - p.x).abs() >= 0.5 { q = c; break } }
+    P(q.x, most((q.y - p.y).abs(), 0.001))
+}
+
+/// Ends on one side of a thing closer than an arrowhead spread apart, in the order of where their
+/// lines go, so that they do not cross. Routes every line once to find where each would meet.
+fn fan(mut w: Ways) {
+    let count = w.ends.len()
+    let natural: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _ in 0..count]
+    let sides: Vec<(u64, u64)> = [(0u64, 0u64) for _ in 0..count]
+    for pass in 0u64..2 {
+        let tips: Vec<Tip> = []
+        for i in 0..count {
+            let (from, to) = w.ends[i]
+            if from == to || w.placed.paths[i].len() < 2 { continue }
+            if w.found[i] is .None { let f = w.find(i); w.found[i] = .Some(move f) }
+            let pts = if w.found[i] is .Some(f) { f.pts.clone() } else { continue }
+            let n = pts.len()
+            if pass == 0 {
+                sides[i] = (if pts[1].y > pts[0].y { 1u64 } else { 0u64 }, if pts[n - 1].y > pts[n - 2].y { 0u64 } else { 1u64 })
+                natural[i] = (pts[0].x, pts[n - 1].x)
+            }
+            let ((na, nb), (sa, sb)) = (natural[i], sides[i])
+            tips.push(Tip { v: from, side: sa, x: na, to: departs(pts, false), line: i, last: false })
+            tips.push(Tip { v: to, side: sb, x: nb, to: departs(pts, true), line: i, last: true })
+        }
+        let changed = false
+        let done: Vec<bool> = [false for _ in 0..tips.len()]
+        for t in 0..tips.len() {
+            if done[t] { continue }
+            let every: Vec<u64> = [k for k in t..tips.len() if tips[k].v == tips[t].v && tips[k].side == tips[t].side]
+            for k in every { done[k] = true }
+            let xs: Vec<f32> = [e.x for e in tips]
+            let row = zlo.rich.layered.by_key(every, xs)
+            let group: Vec<Tip> = [tips[k] for k in row]
+            let v = group[0].v
+            let next = spaced(group, w.centers[v].x, w.spread(v))
+            for k in 0..group.len() {
+                let e = group[k]
+                let slot = w.slots[e.line]
+                let was = (if e.last { slot.b } else { slot.a }) ?? e.x
+                if group.len() > 1 || (next[k] - e.x).abs() > 0.5 { w.slots[e.line] = if e.last { Slot { b: .Some(next[k]), ..slot } } else { Slot { a: .Some(next[k]), ..slot } } }
+                if (next[k] - was).abs() > 0.5 { w.found[e.line] = .None; changed = true }
+            }
+        }
+        if !changed { break }
+    }
+}
+
+/// Where the ends of one side go, in the group's order: runs closer than an arrowhead spread about
+/// their middle by how steeply each leaves, then pushed apart and kept within `reach` of `c`.
+fn spaced(group: [Tip], c: f32, reach: f32) -> Vec<f32> {
+    let n = group.len()
+    let order: Vec<u64> = []
+    let xs: Vec<f32> = []
+    let from: u64 = 0
+    while from < n {
+        let to = from + 1
+        while to < n && group[to].x - group[to - 1].x < PORT { to += 1 }
+        let sum: f32 = 0.0
+        for k in from..to { sum += group[k].x }
+        let mid = sum / (to - from).to_f32()
+        let steep: Vec<f32> = [(e.to.x - mid) / e.to.y for e in group]
+        let run: Vec<u64> = [k for k in from..to]
+        for k in zlo.rich.layered.by_key(run, steep) { order.push(k) }
+        for k in 0..to - from { xs.push(mid + (k.to_f32() - (to - from - 1).to_f32() * 0.5) * PORT) }
+        from = to
+    }
+    for k in 1..n { xs[k] = most(xs[k], xs[k - 1] + PORT) }
+    let (lo, hi) = (c - reach, c + reach)
+    if xs[n - 1] - xs[0] > hi - lo { for k in 0..n { xs[k] = lo + (hi - lo) * k.to_f32() / std.num.max<u64>(n - 1, 1).to_f32() } }
+    else { let by = most(lo - xs[0], 0.0) + least(hi - xs[n - 1], 0.0); for k in 0..n { xs[k] += by } }
+    let out: Vec<f32> = [0.0f32 for _ in 0..n]
+    for k in 0..n { out[order[k]] = xs[k] }
+    out
+}

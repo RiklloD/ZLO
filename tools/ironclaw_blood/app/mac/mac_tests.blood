@@ -1,0 +1,70 @@
+namespace zlo.mac_tests
+
+test "the permissions card asks once for this computer's own engine, and names what is missing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.mac.lacks = zlo.host.LACKS_ACCESS | zlo.host.LACKS_SCREEN
+        let x = zlo.share.Share { turn: 1, thread: "a", viewer: "v", on: .None }
+        assert zlo.share.readiness.wants(s, x) == .Some(3)
+        assert zlo.share.readiness.names(3) == "Accessibility and Screen Recording"
+        assert zlo.share.readiness.names(zlo.host.LACKS_SCREEN) == "Screen Recording"
+        // Later puts it away; a gateway without computer use never asks.
+        x.told = true
+        assert zlo.share.readiness.wants(s, x) is .None
+        x.told = false
+        x.enabled = false
+        assert zlo.share.readiness.wants(s, x) is .None
+        // Another computer's engine is that computer's macOS's business.
+        x.enabled = true
+        s.link.computer = "env-fedora"
+        assert zlo.share.readiness.wants(s, x) is .None
+        s.link.computer = zlo.peers.THIS.clone()
+        s.places.elsewhere = true
+        assert zlo.share.readiness.wants(s, x) is .None
+    }
+}
+
+test "Allow asks macOS, and nothing else does" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.on(mut s, .Share(.Allow { which: 1 }))
+        assert s.acts.len() == 1 && s.acts[0] is .Mac(.Allow { which }) && which == 1
+    }
+}
+
+test "a window that opened solid stays so until ZLO starts again" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.mac.glass = .Some(false)
+        zlo.on(mut s, .General(.Set(.Translucent(true))))
+        assert s.prefs.translucent && !s.l.p.glass
+        assert zlo.appearance.translucent_words(s).ends_with("Takes effect when ZLO next opens.")
+        // One that opened see-through turns solid at once.
+        s.mac.glass = .Some(true)
+        s.l = s.look_now()
+        assert s.l.p.glass && !zlo.appearance.translucent_words(s).contains("next opens")
+        zlo.on(mut s, .General(.Set(.Translucent(false))))
+        assert !s.l.p.glass && s.l.p.shell() == s.l.p.surface
+    }
+}
+
+fn near(a: ui.Color, b: ui.Color) -> bool { std.f32.abs(a.r - b.r) + std.f32.abs(a.g - b.g) + std.f32.abs(a.b - b.b) < 0.002 }
+/// `fill` over `under`, as the window mixes light.
+fn laid(under: ui.Color, fill: ui.Color) -> ui.Color {
+    let left = 1.0 - fill.a
+    ui.Color { r: fill.r * fill.a + under.r * left, g: fill.g * fill.a + under.g * left, b: fill.b * fill.a + under.b * left, a: 1.0 }
+}
+
+test "over a black desktop the fills come out as the design's numbers have them" {
+    for light in [false, true] {
+        let p = zlo.kit.Palette { glass: true, ..zlo.kit.Palette.from_seed(zlo.kit.theme_for("", light)) }
+        let shell = laid(zlo.kit.BLACK, p.shell())
+        assert near(shell, zlo.kit.tint(zlo.kit.BLACK, p.surface, 0.55))
+        assert near(laid(shell, p.over_shell(p.bg)), zlo.kit.tint(zlo.kit.tint(zlo.kit.BLACK, p.surface, 0.55), p.bg, 0.78))
+        // A plate is what it is on its own ground, and lets the desktop through elsewhere.
+        let plate = zlo.pages.block_fill(p)
+        assert near(laid(p.bg, p.veil(plate, p.bg)), plate) && p.veil(plate, p.bg).a < 0.2
+        let solid = zlo.kit.Palette { glass: false, ..p }
+        assert solid.shell() == solid.surface && solid.over_shell(solid.bg) == solid.bg && solid.veil(plate, solid.bg) == plate
+    }
+}

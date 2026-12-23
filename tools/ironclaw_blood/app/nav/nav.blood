@@ -93,7 +93,7 @@ fn switched_on(features: zlo.client.Json, feature: str) -> bool {
 /// The pages this session shows: Projects only where the engine offers them, Voice only where
 /// the system has a part of it. Pictures show what a Mac shows.
 pub fn shown(s: zlo.State) -> Vec<Group> {
-    let mac = s.fixture || std.os.target() is .MacOs
+    let mac = s.has_mac_parts()
     let projects = s.link.session is .Some(i) && switched_on(i.features, "reborn_projects")
     let out: Vec<Group> = []
     for g in move groups() {

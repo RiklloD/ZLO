@@ -8,7 +8,7 @@ pub const WORKERS: u64 = 24
 
 /// What a job may use: the services that are safe on any thread, and the terminal ZLO was started
 /// from for a failure that is no news to the person.
-pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process, std.sys.Stdio }
+pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, zlo.client.keychain.Login, std.sys.Process, std.sys.Stdio }
 
 /// One job on its way to a worker. `cancel` ends it early, from the loop.
 /// `lane` is where its messages go: 0 for work that belongs to no computer in particular.
@@ -21,7 +21,7 @@ pub const LANES: u64 = 9
 /// Whether a job speaks of the computer in use, so ends when another one takes over.
 pub fn tied(job: zlo.Job) -> bool {
     match job {
-        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) => false
+        .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) | .Mac(_) => false
         .Link(j) => !(j is .Triage { .. })
         .Frame(j) => j is .Status(_)
         .General(j) => j is .Tools(_) | .Traces(_)
@@ -86,8 +86,10 @@ fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
         .Mission(j) => zlo.mission.run(move j, client, msgs, wake, cancel)
         .Command(j) => zlo.command.run(move j, client, msgs, wake, cancel)
         .Welcome(j) => zlo.welcome.run(move j, client, msgs, wake, cancel)
+        .Engine(j) => zlo.engine.run(move j, client, msgs, wake, cancel)
         .Voice(j) => zlo.voice.run(move j, client, msgs, wake, cancel)
         .Share(j) => zlo.share.run(move j, client, msgs, wake)
+        .Mac(j) => zlo.mac.run(move j, msgs, wake)
         .SavePrefs { changes, full, path } => {
             zlo.prefs.patch(path, changes, full) catch {
                 std.sys.IoError { .. } => { let _ = tell(msgs, wake, .SaveFailed { what: "preferences", why: "the file could not be written" }) }

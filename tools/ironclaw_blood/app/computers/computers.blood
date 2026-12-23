@@ -351,25 +351,19 @@ fn run_here(mut s: zlo.State, on: bool) {
             "\"Run ZLO on this computer\" is off. Turn it back on here, or start `zlo serve` yourself and try again.") })
     }
     zlo.computers.focus.name_link(mut s)
+    if on { zlo.engine.sync(mut s) }
     zlo.computers.peers.sync(mut s)
     if on && here && !(s.conn is .Ready) { zlo.link.on(mut s, .Again) }
 }
 
 /// Tells the engine's keeper what it may do; true when ours was stopped by it.
-fn engine_allowed(mut s: zlo.State) -> bool {
-    let _ = runs_here(s)
-    let _ = s.page
-    false
-}
+fn engine_allowed(mut s: zlo.State) -> bool { let may = runs_here(s); zlo.engine.allow(mut s, may) }
 
 /// An update replaced this app's own program: on Linux nothing else opens it again.
 pub fn reopen(mut s: zlo.State) { zlo.pop.tell(mut s, zlo.pop.Toast { text: "ZLO was updated", detail: "Quit and open ZLO again to use the new version.", stays: true }) }
 
 /// Restarts the engine this app runs; false when it runs none.
-pub fn engine_restart(mut s: zlo.State) -> bool {
-    let _ = s.page
-    false
-}
+pub fn engine_restart(mut s: zlo.State) -> bool { zlo.engine.restart(mut s) }
 
 fn use_this(mut s: zlo.State) {
     s.computers.navigation += 1

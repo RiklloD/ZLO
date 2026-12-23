@@ -1,0 +1,92 @@
+/// The parts of the shim every computer can run: the level worked out on the audio thread, the queue, and the
+/// stand-in for a missing engine. `speech_mac.m` runs on macOS alone.
+namespace zlo.speech.tests
+
+fn tone(amplitude: f32) -> Vec<f32> { [amplitude * std.f32.sin(i.to_f32() * 0.07) for i in 0u32..1024] }
+fn flat(x: f32, n: u64) -> Vec<f32> { [x for _ in 0..n] }
+
+test "silence and the noise floor read as zero" {
+    provide { zlo.speech.Loudness } {
+        assert zlo.speech.Loudness.of(flat(0.0, 0)) == 0.0
+        assert zlo.speech.Loudness.of(flat(0.0, 1024)) == 0.0
+        // Room hiss around -60 dBFS stays under the gate.
+        assert zlo.speech.Loudness.of(tone(0.0014)) == 0.0
+        assert zlo.speech.Loudness.step(0.0, tone(0.0014)) == 0.0
+        // A broken buffer is silence.
+        assert zlo.speech.Loudness.of(flat(std.f32.from_bits(0x7FC0_0000u32), 64)) == 0.0
+    }
+}
+
+test "full scale reads as one" {
+    provide { zlo.speech.Loudness } {
+        assert zlo.speech.Loudness.of(tone(1.0)) == 1.0
+        assert zlo.speech.Loudness.of(flat(1.0, 256)) == 1.0
+        let level: f32 = 0.0
+        for _ in 0..8 { level = zlo.speech.Loudness.step(level, tone(1.0)) }
+        assert level > 0.99 && level <= 1.0
+    }
+}
+
+test "speech sits in the middle of the scale" {
+    provide { zlo.speech.Loudness } {
+        // Ordinary speech at the mic, about -30 dBFS RMS.
+        let l = zlo.speech.Loudness.of(tone(0.045))
+        assert l >= 0.4 && l < 0.75
+    }
+}
+
+test "the level rises fast and falls smoothly" {
+    provide { zlo.speech.Loudness } {
+        // One buffer of speech shows at once.
+        assert zlo.speech.Loudness.step(0.0, tone(0.5)) >= 0.6
+        let quiet = flat(0.0, 1024)
+        let level: f32 = 1.0
+        let buffers: u64 = 0
+        while level > 0.5 { level = zlo.speech.Loudness.step(level, quiet); buffers += 1 }
+        // Half in 5 or 6 buffers (about 110 ms), not in one.
+        assert buffers >= 4 && buffers <= 7
+        level = 1.0
+        for _ in 0..60 { level = zlo.speech.Loudness.step(level, quiet) }
+        // Silence lands on zero, not an endless tail.
+        assert level == 0.0
+    }
+}
+
+/// `queue.c`'s layout of one piece of news.
+fn laid(kind: u8, code: u64, session: u64, text: str) -> Vec<u8> {
+    let out: Vec<u8> = [kind]
+    for i in 0..8u64 { out.push(((code >> (8 * i)) & 0xff).to_u8()) }
+    for i in 0..8u64 { out.push(((session >> (8 * i)) & 0xff).to_u8()) }
+    for b in std.bytes.of_str(text) { out.push(b) }
+    out
+}
+
+test "news is read as the queue lays it out" {
+    assert zlo.speech.read(laid('P', 0, 300, "hello there")) == .Some(.Partial { session: 300, text: "hello there" })
+    assert zlo.speech.read(laid('F', 0, 2, "përshëndetje")) == .Some(.Final { session: 2, text: "përshëndetje" })
+    assert zlo.speech.read(laid('E', 0, 2, "")) == .Some(.Ended { session: 2 })
+    assert zlo.speech.read(laid('B', 1700, 2, "kLSRErrorDomain\nSiri and Dictation are disabled")) == .Some(.Broke { session: 2, code: 1700, domain: "kLSRErrorDomain", text: "Siri and Dictation are disabled" })
+    // An error's code may be below zero.
+    assert zlo.speech.read(laid('B', 0xFFFF_FFFF_FFFF_FFFFu64, 2, "x")) == .Some(.Broke { session: 2, code: -1, domain: "x", text: "" })
+    assert zlo.speech.read(laid('A', 0, 0, "")) == .Some(.Allowed { why: .None, text: "" })
+    assert zlo.speech.read(laid('A', 5, 0, "")) == .Some(.Allowed { why: .Some(.MicDenied), text: "" })
+    assert zlo.speech.read(laid('X', 14, 9, "busy")) == .Some(.Unopened { session: 9, why: .NotStarted, text: "busy" })
+    assert zlo.speech.read([]) is .None
+}
+
+test "without an engine every call is answered with there is none" {
+    if std.os.target() is .MacOs { return }
+    provide { zlo.speech.Native } {
+        assert zlo.speech.Native.access() == 0
+        assert zlo.speech.next() is .None
+        zlo.speech.Native.allow()
+        zlo.speech.Native.start(7, 1, 1, std.bytes.of_str("ZLO"))
+        zlo.speech.Native.speak(std.bytes.of_str("Hello."), 0.5)
+        assert zlo.speech.next() == .Some(.Allowed { why: .Some(.NoSystem), text: "" })
+        assert zlo.speech.next() == .Some(.Unopened { session: 7, why: .NoSystem, text: "" })
+        assert zlo.speech.next() == .Some(.Mute { why: .NoSystem, text: "" })
+        assert zlo.speech.next() is .None
+        assert zlo.speech.Native.speaking() == 0 && zlo.speech.Native.level() == 0.0
+        assert zlo.speech.Native.watch(1) == 0 && zlo.speech.Native.look(1) == 0
+    }
+}

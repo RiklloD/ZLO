@@ -1,0 +1,29 @@
+#!/bin/bash
+# dev/window-page [--now]: opens the real app from its bundle for about ten seconds, with a home and an engine of
+# its own (dev/mac-backend start 1), and drives it through the accessibility interface: the desk's Browser opens a
+# page served here, goes on and back, hides it under the command menu, and closes it. macOS only. It puts a window
+# on the person's screen, so it does nothing until they have been away for ten minutes; --now is for your own Mac.
+# A locked screen shows no window to anyone.
+set -u; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/window-page is for macOS" >&2; exit 2; }
+app="build/ZLO Blood.app/Contents/MacOS/zlo-blood"; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
+[ -x "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+[ build/window-check -nt dev/window_check.m ] || clang -fobjc-arc -O2 dev/window_check.m -framework AppKit -o build/window-check || exit 1
+[ build/window-drive -nt dev/window_drive.m ] || clang -fobjc-arc -O2 dev/window_drive.m -framework AppKit -framework ApplicationServices -o build/window-drive || exit 1
+idle=$(build/window-check --idle)
+[ "${1:-}" = --now ] || [ "$idle" -ge 600 ] || { echo "the person was here $idle s ago: not now" >&2; exit 3; }
+work=$(mktemp -d); pid=; web=
+trap 'kill $pid $web 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
+mkdir -p "$work/site" "$work/home/Library/Application Support/ZLO"
+echo '<title>First page</title><h1>one</h1><a href="two.html">On to two</a>' > "$work/site/one.html"
+echo '<title>Second page</title><h1>two</h1>' > "$work/site/two.html"
+python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$work/site" > "$work/log" 2>&1 & web=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do port=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$work/log" | head -1); [ -n "$port" ] && break; sleep 0.2; done
+[ -n "$port" ] || { cat "$work/log" >&2; exit 1; }
+env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN ZLO_NO_NOTIFICATIONS=1 HOME="$work/home" ZLO_HOME="$ref/home1" "$app" > "$work/app" 2>&1 & pid=$!
+sleep 3
+build/window-drive $pid press:Browser press:Address wait:200 "type:localhost:$port/one.html" key:return "see:First page" \
+  "press:On to two" "see:Second page" press:Back "see:First page" cmd:k "gone:First page" key:escape "see:First page" "press:Close the page" "gone:Close the page"
+bad=$?
+grep -c 'GET /one.html\|GET /two.html' "$work/log" | sed 's/$/ pages asked for/'
+exit $bad

@@ -1,0 +1,354 @@
+/// The structured blocks of a reply: a callout (`> [!note]`, `> [!warning]`) and the fenced `facts`,
+/// `compare`, `steps` and `size`. `prompts/visuals.md` in `ironclaw_host_api` teaches agents how
+/// they are written.
+namespace zlo.rich.notes
+
+/// A label and what stands beside it.
+@derive(Eq, Show) pub struct Pair { pub label: str, pub value: str }
+/// One `{status} Title · note` line of a `steps` block.
+@derive(Eq, Show) pub struct Step { pub status: str, pub title: str, pub note: Option<str> }
+@derive(Eq, Show) pub struct Share { pub name: str, pub adds: i64, pub dels: i64 }
+/// How big a change is, by its parts.
+@derive(Eq, Show) pub struct Size { pub parts: Vec<Share>, pub files: Option<str> }
+
+pub enum Note {
+    Callout { label: Option<str>, body: zlo.kit.Doc }
+    Facts(Vec<Pair>)
+    Compare(Vec<Pair>)
+    Steps(Vec<Step>)
+    Size(Size)
+}
+
+/// The fences drawn as blocks.
+const TAGS: [str; 4] = ["facts", "compare", "steps", "size"]
+
+/// A cheap test for whether `text` may hold a block: most replies hold none and skip the scan.
+pub fn holds(text: str) -> bool {
+    if text.contains("[!") { return true }
+    for t in TAGS { if text.contains("```$t") { return true } }
+    false
+}
+
+/// A stretch of a reply: prose, or one block.
+pub enum Piece { Prose { text: str }, Block(Note) }
+
+/// `text` cut into prose and blocks, in order. A block inside another code fence stays code, and a
+/// fence that never closes (a reply still arriving) stays prose until it does.
+pub fn split(text: str) -> Vec<Piece> {
+    if !holds(text) { return [.Prose { text: text.clone() }] }
+    let lines = lines_of(text)
+    let out: Vec<Piece> = []
+    let prose: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.trim().starts_with("```") {
+            let tag = line.trim()[3..].trim().clone()
+            let close = i + 1
+            while close < lines.len() && lines[close].trim() != "```" { close += 1 }
+            let block: Option<Note> = if close < lines.len() { fenced(tag, lines, i + 1, close) } else { .None }
+            if block is .Some(_) {
+                flush(mut prose, mut out)
+                if move block is .Some(b) { out.push(.Block(move b)) }
+            } else { for k in i..std.num.min<u64>(close + 1, lines.len()) { prose.push(lines[k].clone()) } }
+            i = close + 1
+            continue
+        }
+        if callout_start(line) {
+            let end = i
+            while end < lines.len() && lines[end].trim_start().starts_with(">") { end += 1 }
+            flush(mut prose, mut out)
+            out.push(.Block(callout(lines, i, end)))
+            i = end
+            continue
+        }
+        prose.push(line.clone())
+        i += 1
+    }
+    flush(mut prose, mut out)
+    out
+}
+
+/// The lines of `text`, without a last empty one.
+pub fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = [if l.ends_with("\r") { l[..l.len() - 1].clone() } else { l.clone() } for l in text.split("\n")]
+    if !out.is_empty() && out[out.len() - 1].is_empty() { zlo.rich.drop_last(mut out) }
+    out
+}
+
+fn flush(mut prose: Vec<str>, mut out: Vec<Piece>) {
+    let joined = std.text.join(prose, "\n")
+    prose.clear()
+    if !joined.trim().is_empty() { out.push(.Prose { text: joined }) }
+}
+
+fn callout_start(line: str) -> bool {
+    let t = line.trim_start()
+    line.len() - t.len() < 4 && t.starts_with(">") && t[1..].trim_start().starts_with("[!")
+}
+
+fn callout(lines: [str], from: u64, end: u64) -> Note {
+    let head = lines[from].trim_start()[1..].trim_start()[2..].clone()
+    let close = head.find("]") ?? head.len()
+    let raw = head[..close].trim().clone()
+    let body: Vec<str> = []
+    let tail = if close < head.len() { head[close + 1..].trim().clone() } else { "" }
+    if !tail.is_empty() { body.push(tail) }
+    for i in from + 1..end {
+        let l = lines[i].trim_start()[1..].clone()
+        body.push(if l.starts_with(" ") { l[1..].clone() } else { l })
+    }
+    .Callout { label: if raw.is_empty() || std.text.eq_ignore_ascii_case(raw, "note") { .None } else { .Some(raw) }, body: zlo.kit.Doc.read(std.text.join(body, "\n")) }
+}
+
+fn fenced(tag: str, lines: [str], from: u64, end: u64) -> Option<Note> {
+    match tag {
+        "facts" => .Some(.Facts(pairs(lines, from, end)))
+        "compare" => .Some(.Compare(pairs(lines, from, end)))
+        "steps" => .Some(.Steps(steps(lines, from, end)))
+        "size" => .Some(.Size(size(lines, from, end)))
+        _ => .None
+    }
+}
+
+/// A line without its list mark.
+fn bare(line: str) -> str {
+    let t = line.trim()
+    while t.starts_with("- ") { t = t[2..].trim() }
+    t.clone()
+}
+
+fn pairs(lines: [str], from: u64, end: u64) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for i in from..end {
+        let line = bare(lines[i])
+        if line.is_empty() { continue }
+        if zlo.rich.at(line, ":") is .Some(at) { out.push(Pair { label: line[..at].trim().clone(), value: line[at + 1..].trim().clone() }) }
+        else if !out.is_empty() { let n = out.len() - 1; out[n].value.push(" "); out[n].value.push(line) }
+    }
+    out
+}
+
+/// The status in braces at the start of `text`, and the rest.
+fn status_of(text: str) -> (Option<str>, str) {
+    let t = text.trim()
+    if t.starts_with("{") && zlo.rich.at(t, "}") is .Some(end) { return (.Some(t[1..end].trim().clone()), t[end + 1..].trim().clone()) }
+    (.None, t.clone())
+}
+
+fn steps(lines: [str], from: u64, end: u64) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for i in from..end {
+        let line = bare(lines[i])
+        if line.is_empty() { continue }
+        let (status, rest) = status_of(line)
+        let at = zlo.rich.at(rest, " · ")
+        out.push(Step { status: status ?? "proposed", title: if at is .Some(a) { rest[..a].trim().clone() } else { rest.clone() }, note: if at is .Some(a) { .Some(rest[a + " · ".len()..].trim().clone()) } else { .None } })
+    }
+    out
+}
+
+/// A whole number with its thousands marks dropped; 0 when it is none.
+fn grouped(text: str) -> i64 { std.num.parse_i64(text.replace(",", "")) ?? 0 }
+
+fn size(lines: [str], from: u64, end: u64) -> Size {
+    let all: Vec<str> = [lines[i].clone() for i in from..end]
+    let parts: Vec<Share> = []
+    let files: Option<str> = .None
+    for chunk in std.text.join(all, " ").split(" · ") {
+        let c = chunk.trim()
+        if c.is_empty() { continue }
+        if c.ends_with("files") || c.ends_with("file") { files = .Some(c.clone()); continue }
+        let words: Vec<str> = [w.clone() for w in c.split(" ") if !w.is_empty()]
+        let (adds, dels): (i64, i64) = (0, 0)
+        for w in words {
+            if w.starts_with("+") { adds = grouped(w[1..]) } else if w.starts_with("−") { dels = grouped(w["−".len()..]) } else if w.starts_with("-") { dels = grouped(w[1..]) }
+        }
+        parts.push(Share { name: words[0].clone(), adds, dels })
+    }
+    Size { parts, files }
+}
+
+// --- drawn ---
+
+fn one_of(word: str, all: [str]) -> bool {
+    for x in all { if std.text.eq_ignore_ascii_case(word, x) { return true } }
+    false
+}
+
+pub fn done(status: str) -> bool { one_of(status, ["built", "done", "shipped", "merged"]) }
+
+/// What went well, what waits and what went wrong in a note: green, amber and red whatever the theme's
+/// accent is.
+fn good(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0x00792F } else { 0x5DC879 }) }
+fn warn(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0x8E5500 } else { 0xDFA11A }) }
+fn bad(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0xA83634 } else { 0xFF847D }) }
+
+fn tone(p: zlo.kit.Palette, status: str) -> ui.Color {
+    if one_of(status, ["built", "done", "shipped", "merged", "verified", "green", "good"]) { good(p) }
+    else if one_of(status, ["risk", "blocked", "failed", "red", "bad", "error"]) { bad(p) }
+    else if one_of(status, ["proposal", "proposed", "warn", "warning", "hold"]) { warn(p) }
+    else if one_of(status, ["working", "on a branch", "in flight"]) { p.info() }
+    else { p.muted }
+}
+
+fn caps(s: zlo.State, ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 11.0, face: zlo.kit.SANS_SEMIBOLD, ink, line: 18.0 } }
+/// Capitals, half a point further apart than the face sets them.
+fn spaced(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, ink: ui.Color) {
+    let t = caps(s, ink)
+    let font = s.l.font(t)
+    let gap = s.l.rem(0.5)
+    let at: Vec<f32> = []
+    let x: f32 = 0.0
+    let i: u64 = 0
+    let cuts: Vec<u64> = [0]
+    while i < words.len() { let next = std.text.next_grapheme(words, i); at.push(x); x += v.measure_text(words[i..next], font) + gap; cuts.push(next); i = next }
+    let h = s.l.rem(t.line)
+    v.col(key, ui.Box { w: .Fixed { pt: std.f32.ceil(x - gap) + 1.0 }, h: .Fixed { pt: h } }) { mut v =>
+        for k in 0..at.len() { let _ = v.paint_text(words[cuts[k]..cuts[k + 1]], ui.PaintText { at: ui.Rect.new(at[k], 0.0, 24.0, h), color: ink, font }) }
+    }
+    v.describe(0, words)
+}
+
+fn cell(s: zlo.State) -> zlo.kit.Type { zlo.kit.Type { pt: 13.5, face: zlo.kit.SANS_MEDIUM, ink: s.l.p.text, line: 20.0 } }
+
+fn dot(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: f32, ink: ui.Color, filled: bool = true) {
+    let r = s.l.rem(d)
+    v.rect(key, ui.Box { style: v.style(if filled { ui.Style { bg: .Some(ink), corners: .Circle } } else { ui.Style { border_w: 1.5, border: .Some(ink), corners: .Circle } }), w: .Fixed { pt: r }, h: .Fixed { pt: r } })
+}
+
+fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(s.l.p.layer(2)), border_w: 1.0, border: .Some(s.l.p.edge()), radius: 8.0, corners: .Squircle })
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Note, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
+    match n {
+        .Facts(rows) => facts(s, mut v, key, rows, w, on)
+        .Compare(sides) => compare(s, mut v, key, sides, w, on)
+        .Steps(rows) => steps_card(s, mut v, key, rows, w, on)
+        .Size(z) => size_card(s, mut v, key, z, w, on)
+        .Callout { label, body } => {
+            let p = s.l.p
+            let ink = p.info()
+            let fill = zlo.kit.tint(on, ink, 0.08)
+            v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 6.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, gap: 10.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: 1.5 }), w: .Fixed { pt: 3.0 }, h: .Fill })
+                v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    if label is .Some(t) { spaced(s, mut v, "label", std.text.upper(t), ink) }
+                    zlo.kit.document_in(mut v, s.l, "text", body, zlo.kit.DocLook { width: w - 33.0, ink: p.text, on: fill, pt: 14.0, line_h: 22.0, after: 12.0 }, mut r, say)
+                }
+            }
+            v.describe(0, label.clone() ?? "Note")
+        }
+    }
+}
+
+fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Pair], w: f32, on: ui.Color) {
+    let p = s.l.p
+    v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
+        for i in 0..rows.len() {
+            if i > 0 { zlo.kit.hairline(mut v, "rule$i", p.edge()) }
+            let (status, rest) = status_of(rows[i].value)
+            v.row("fact$i", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+                spaced(s, mut v, "label", std.text.upper(rows[i].label), p.muted)
+                zlo.kit.push(mut v, "room")
+                // A value too long for its line wraps beside its label.
+                if status is .Some(st) {
+                    v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        dot(s, mut v, "dot", 7.0, tone(p, st))
+                        zlo.kit.line(mut v, s.l, "t", st, zlo.kit.Type { pt: 12.5, face: zlo.kit.SANS_SEMIBOLD, ink: tone(p, st) })
+                        if !rest.is_empty() { zlo.kit.line(mut v, s.l, "value", rest, cell(s)) }
+                    }
+                } else if !rest.is_empty() {
+                    let wide = v.measure_text(rest, s.l.font(cell(s)))
+                    let room = w - 28.0 - 16.0 - v.measure_text(std.text.upper(rows[i].label), s.l.font(caps(s, p.muted)))
+                    if wide <= room - 1.0 { zlo.kit.line(mut v, s.l, "value", rest, cell(s)) }
+                    else { v.col("value", ui.Box { w: .Fixed { pt: std.num.max<f32>(room - 1.0, 60.0) }, h: .Hug }) { mut v => zlo.kit.para(mut v, s.l, "t", rest, cell(s)) } }
+                }
+            }
+            v.describe(0, "${rows[i].label}: ${rows[i].value.replace("{", "").replace("}", "").trim()}")
+        }
+    }
+}
+
+fn compare(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sides: [Pair], w: f32, on: ui.Color) {
+    let p = s.l.p
+    let each = (w - 10.0 * sides.len().saturating_sub(1).to_f32()) / std.num.max<u64>(sides.len(), 1).to_f32()
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { mut v =>
+        for i in 0..sides.len() {
+            let ink = if i == 0 { bad(p) } else { good(p) }
+            v.col("side$i", ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: each }, h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    spaced(s, mut v, "label", std.text.upper(sides[i].label), ink)
+                }
+                zlo.kit.para(mut v, s.l, "text", sides[i].value, cell(s))
+            }
+            v.describe(0, sides[i].label)
+        }
+    }
+}
+
+fn steps_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, rows: [Step], w: f32, on: ui.Color) {
+    let p = s.l.p
+    let built: u64 = 0
+    for x in rows { if done(x.status) { built += 1 } }
+    let words = "$built of ${rows.len()} built"
+    v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        spaced(s, mut v, "summary", words, p.muted)
+        for i in 0..rows.len() {
+            let x = rows[i]
+            v.row("step$i", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                dot(s, mut v, "dot", 9.0, tone(p, x.status), done(x.status))
+                zlo.kit.line(mut v, s.l, "title", x.title, zlo.kit.Type { pt: 13.5, face: zlo.kit.SANS_MEDIUM, ink: p.text })
+                if x.note is .Some(n) {
+                    zlo.kit.push(mut v, "room")
+                    zlo.kit.line(mut v, s.l, "note", n, zlo.kit.Type { pt: 13.0, ink: p.muted })
+                }
+            }
+            v.describe(0, if x.note is .Some(n) { "${x.title}, ${x.status}, $n" } else { "${x.title}, ${x.status}" })
+        }
+    }
+    v.describe(0, words)
+}
+
+/// How many of the bar's ten blocks each part takes: at least one, the last what is left.
+pub fn blocks(parts: [Share]) -> Vec<u64> {
+    let all: Vec<i64> = [std.num.max<i64>(x.adds + x.dels, 1) for x in parts]
+    let grand: i64 = 0
+    for n in all { grand += n }
+    let out: Vec<u64> = []
+    let used: u64 = 0
+    for i in 0..all.len() {
+        let n = if i + 1 == all.len() { std.num.max<u64>((10u64).saturating_sub(used), 1) } else { std.num.max<u64>(std.f64.round(all[i].to_f64() / grand.to_f64() * 10.0).to_u64(), 1) }
+        used += n
+        out.push(std.num.min<u64>(n, 10))
+    }
+    out
+}
+
+fn part_ink(p: zlo.kit.Palette, name: str) -> ui.Color {
+    if one_of(name, ["app", "core", "render"]) { p.info() } else if one_of(name, ["tests", "test"]) { good(p) } else if one_of(name, ["docs", "doc"]) { warn(p) } else { p.muted }
+}
+
+fn size_card(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, z: Size, w: f32, on: ui.Color) {
+    let p = s.l.p
+    v.col(key, ui.Box { style: plate(s, mut v, on), w: .Fixed { pt: w }, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        let counts = blocks(z.parts)
+        v.row("blocks", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, gap: 3.0 }) { mut v =>
+            for i in 0..counts.len() { for k in 0..counts[i] { v.rect("b$i-$k", ui.Box { style: v.style(ui.Style { bg: .Some(part_ink(p, z.parts[i].name)), radius: 2.5 }), w: .Fill, h: .Fill }) } }
+        }
+        v.decorative()
+        v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            for i in 0..z.parts.len() {
+                let x = z.parts[i]
+                v.row("part$i", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.rect("mark", ui.Box { style: v.style(ui.Style { bg: .Some(part_ink(p, x.name)), radius: 2.0 }), w: .Fixed { pt: s.l.rem(7.0) }, h: .Fixed { pt: s.l.rem(7.0) } })
+                    zlo.kit.line(mut v, s.l, "t", "${x.name} +${x.adds} −${x.dels}", zlo.kit.Type { pt: 12.0, ink: p.text })
+                }
+            }
+            if z.files is .Some(f) { zlo.kit.push(mut v, "room"); spaced(s, mut v, "files", f, p.muted) }
+        }
+    }
+    v.describe(0, "Change size")
+}

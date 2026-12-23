@@ -1,62 +1,447 @@
-/// The Voice page, dictation and spoken replies.
+/// Voice: dictation, spoken replies, talk mode and a wake word.
+///
+/// - Push-to-talk: hold a lone modifier (Right Option by default) or press the composer's mic. Words appear in
+///   the composer as they are heard: settled words as text, the still-changing tail as text being composed
+///   (`live`). Release keeps the text; Settings can make release send it.
+/// - Read replies aloud, for every chat or one thread; code blocks and tables are summarized as "see the
+///   screen" (`speakable`).
+/// - Talk mode: listen, send after a pause, speak the reply, listen again; speaking (or the push-to-talk key)
+///   interrupts the reply.
+/// - Wake word (off by default, labelled with its battery cost): an on-device recognizer listens for a phrase,
+///   then captures the command.
+///
+/// One `coordinator.Coordinator` owns the mic, so the four never fight. Speech runs on the Mac (`zlo.speech`);
+/// elsewhere the controls are not offered (`offered`), as in the Rune app. Nothing listens or looks unless the
+/// person turned it on or is talking right now; no sound is written to disk and nothing heard is logged.
+///
+/// `session` runs it, `machine` speaks with the system, `controls` draws the mic and its pill, `settings` the
+/// Voice page.
 namespace zlo.voice
+
+/// Something to tell the person, with the Settings pane that fixes it.
+@derive(Eq, Show)
+pub struct Notice { pub text: str, pub pane: Option<zlo.voice.engine.Pane> = .None }
 
 /// What this area remembers. Lives in `State.voice`.
 pub struct Part {
-    pub opened: bool = false
+    pub prefs: zlo.voice.prefs.Prefs = zlo.voice.prefs.Prefs {}
+    /// The file they are kept in; empty when there is nowhere to keep it.
+    pub path: str = ""
+    /// What the file holds as far as this app knows, and whether a save is on its way: one at a time, so two
+    /// quick changes cannot land the wrong way round.
+    kept: Map<str, zlo.client.Json> = Map.new()
+    saving: bool = false
+    pub engine: zlo.voice.session.Engine = zlo.voice.session.Engine {}
+    pub notice: Option<Notice> = .None
+    /// The Voice page: the wake phrase as it is typed (Enter saves).
+    pub phrase: str = "Hey ZLO"
+    /// Both permissions granted, as last seen.
+    pub authorized: bool = false
+    /// The pill's waveform while the mic is live and motion is allowed; nothing draws the still pose.
+    pub bars: Option<[u8; 5]> = .None
+    /// Pictures only: the Voice page draws this composer's controls over itself.
+    pub preview: Option<zlo.voice.live.Composer> = .None
 }
 
-pub enum Msg { Opened }
+pub enum Msg {
+    /// A press on a composer's voice controls.
+    Press { press: Press, composer: zlo.voice.live.Composer }
+    /// The mic was pressed with the other button.
+    Menu { composer: zlo.voice.live.Composer, at: ui.Rect }
+    OpenPane { pane: zlo.voice.engine.Pane }
+    /// Its timers.
+    Tick
+    SpeechDue
+    WaveDue
+    /// The machine answered an ask, or has something to tell (`zlo.voice.machine`).
+    Access { granted: bool }
+    Allowed { refusal: Option<zlo.voice.engine.Refusal> }
+    Unauthorized { session: u64 }
+    Unopened { session: u64, refusal: zlo.voice.engine.Refusal }
+    Said { session: u64, event: zlo.voice.engine.Event }
+    Speaks { on: bool }
+    Mute { why: str }
+    Watching { local: bool, global: bool, looks: bool }
+    /// The push-to-talk key moved, or it is time to look at it.
+    KeyMoved
+    Keys { down: bool, others: bool, presses: u32 }
+    /// The Voice page.
+    AskAccess
+    Set(Set)
+    Phrase { text: str }
+    SavePhrase
+    Save
+    Saved { ok: bool, full: Map<str, zlo.client.Json> }
+}
 
-pub enum Job { None }
+/// One press on the controls.
+@derive(Copy, Eq, Show)
+pub enum Press {
+    Mic
+    Talk
+    /// The pill's ✕ (or ■ while a reply is spoken).
+    Exit { speaking: bool }
+    DismissNotice
+}
+
+/// One change on the Voice page. `Key`, `Pace` and `Pause` name the choice by its place.
+@derive(Copy, Eq, Show)
+pub enum Set { Hotkey(bool), Key(u64), AutoSend(bool), OnDevice(bool), ReadAloud(bool), Pace(u64), Pause(u64), Wake(bool) }
+
+pub enum Job { Save { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> } }
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+@derive(Eq, Show) pub enum Menu { Mic { composer: zlo.voice.live.Composer } }
+
+// ── the preferences ──────────────────────────────────────────────────────
+
+/// Takes the preferences and arms what they turn on. Called once when the app starts. `hears`: false for a run nobody
+/// sits at, which has no microphone, key watch or speaker.
+pub fn start(mut s: zlo.State, dir: str, move prefs: zlo.voice.prefs.Prefs, hears: bool = true) {
+    s.voice.path = if dir.is_empty() { "" } else { zlo.voice.prefs.path(dir) }
+    s.voice.phrase = prefs.wake_phrase.clone()
+    s.voice.kept = prefs.keys()
+    s.voice.prefs = move prefs
+    if !hears || s.fixture || !s.has_mac_parts() || s.voice.engine.on { return }
+    s.voice.engine.on = true
+    s.voice.engine.c = zlo.voice.coordinator.Coordinator.new(s.voice.prefs.timing(), zlo.voice.session.now(s))
+    // The wake word waits for the answer: listening before it is known would ask for what is granted already.
+    s.acts.push(.Voice(.Access))
+    zlo.voice.session.arm_hotkey(mut s)
+    zlo.voice.session.send(mut s, .SetAutoSend(s.voice.prefs.auto_send))
+}
+
+/// The preferences changed from `old`: they are saved, and what changed is armed again.
+fn changed(mut s: zlo.State, old: zlo.voice.prefs.Prefs) {
+    if s.voice.prefs == old { return }
+    save(mut s)
+    if !s.voice.engine.on { return }
+    let (hotkey, key, poll) = (s.voice.prefs.hotkey_enabled, s.voice.prefs.hotkey.clone(), s.voice.prefs.hotkey_poll_in_background)
+    s.voice.engine.c.timing = s.voice.prefs.timing()
+    if hotkey != old.hotkey_enabled || key != old.hotkey { zlo.voice.session.arm_hotkey(mut s) } else if poll != old.hotkey_poll_in_background { zlo.voice.session.follow_keys(mut s) }
+    zlo.voice.session.send(mut s, .SetAutoSend(s.voice.prefs.auto_send))
+    let wake = s.voice.prefs.wake_on()
+    if wake != old.wake_on() || s.voice.prefs.wake_phrase != old.wake_phrase {
+        zlo.voice.session.send(mut s, .SetWake(false))
+        zlo.voice.session.send(mut s, .SetWake(wake))
+    }
+}
+
+priv fn save(mut s: zlo.State) {
+    if s.fixture || s.voice.saving || s.voice.path.is_empty() { return }
+    let full = s.voice.prefs.keys()
+    let changes = zlo.prefs.changed(s.voice.kept, full)
+    if changes.is_empty() { return }
+    s.voice.saving = true
+    s.run("", .Voice(.Save { path: s.voice.path.clone(), changes, full }))
+}
+
+pub const PACES: [(f32, str); 3] = [(0.42, "Slow"), (0.5, "Normal"), (0.58, "Fast")]
+pub const PAUSES: [(u32, str); 3] = [(1_500, "1.5 s"), (2_000, "2 s"), (3_000, "3 s")]
+
+priv fn set(mut s: zlo.State, to: Set) {
+    let old = s.voice.prefs.clone()
+    match to {
+        .Hotkey(on) => s.voice.prefs.hotkey_enabled = on
+        .Key(ix) => if ix < zlo.voice.ptt.KEYS.len() { s.voice.prefs.hotkey = zlo.voice.ptt.KEYS[ix].0.clone() }
+        .AutoSend(on) => s.voice.prefs.auto_send = on
+        .OnDevice(on) => s.voice.prefs.on_device_only = on
+        .ReadAloud(on) => s.voice.prefs.read_aloud = on
+        .Pace(ix) => if ix < PACES.len() { s.voice.prefs.speech_rate = PACES[ix].0 }
+        .Pause(ix) => if ix < PAUSES.len() { s.voice.prefs.silence_ms = PAUSES[ix].0 }
+        .Wake(on) => s.voice.prefs.wake_enabled = on
+    }
+    changed(mut s, old)
+}
+
+/// Turns reading replies aloud on or off for one thread.
+pub fn toggle_read_aloud(mut s: zlo.State, thread: str) {
+    let old = s.voice.prefs.clone()
+    let on = !old.reads(thread)
+    if on == old.read_aloud { let _ = s.voice.prefs.read_aloud_threads.remove(thread) } else { s.voice.prefs.read_aloud_threads.insert(thread.clone(), on) }
+    changed(mut s, old)
+}
+
+// ── how it stands ────────────────────────────────────────────────────────
+
+/// Whether voice has a place in this session: on macOS, and in pictures, which show what a Mac shows.
+pub fn offered(s: zlo.State) -> bool { s.has_mac_parts() }
+
+/// The voice's state, for the composer's pill.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Off
+    Dictating
+    Listening
+    Thinking
+    Speaking
+    /// Wake word armed, nothing else going on.
+    Waiting
+}
+
+pub fn status(s: zlo.State) -> Status {
+    if !s.voice.engine.on { return .Off }
+    match s.voice.engine.c.mode {
+        .Dictating(_) | .Finishing { .. } => .Dictating
+        .Talk(.Listening) | .WakeCapture | .WakeArmed => .Listening
+        .Talk(.Thinking) => .Thinking
+        .Talk(.Speaking) => .Speaking
+        .Idle => if s.voice.engine.c.speaking { .Speaking } else { .Off }
+        .WakeListening => if s.voice.engine.c.speaking { .Speaking } else { .Waiting }
+    }
+}
+
+pub fn talk_mode(s: zlo.State) -> bool { s.voice.engine.on && s.voice.engine.c.mode is .Talk(_) }
+
+/// Whether `composer` is the one voice is typing into.
+pub fn targets(s: zlo.State, composer: zlo.voice.live.Composer) -> bool { s.voice.engine.on && s.voice.engine.target is .Some(t) && t.composer == composer }
+
+/// Whether voice is at work with `composer` now.
+pub fn busy_in(s: zlo.State, composer: zlo.voice.live.Composer) -> bool { !(status(s) is .Off | .Waiting) && targets(s, composer) && (talk_mode(s) || !(status(s) is .Speaking)) }
+
+/// The composer of `thread`: Nova's is the writing line.
+pub fn composer_of(s: zlo.State, thread: str) -> zlo.voice.live.Composer {
+    if !thread.is_empty() && thread == zlo.mission.talk.thread(s) && zlo.mission.sheet.thread(s) != .Some(thread.clone()) && s.chat.stage != thread { .Line } else { .Chat { thread: thread.clone() } }
+}
+
+/// The thread whose replies `composer` brings.
+pub fn thread_of(s: zlo.State, composer: zlo.voice.live.Composer) -> str { match composer { .Chat { thread } => thread.clone(), .Line => zlo.mission.talk.thread(s) } }
+
+// ── presses ──────────────────────────────────────────────────────────────
+
+/// Carries out `press` on `composer`'s controls.
+pub fn press(mut s: zlo.State, what: Press, composer: zlo.voice.live.Composer) {
+    match what {
+        .Mic => {
+            // A press that starts a dictation (also from wake listening, where the mic is already on) types into the
+            // composer it was on; one that stops a dictation leaves the target alone.
+            if s.voice.engine.c.starts_dictation() { s.voice.engine.target = .Some(zlo.voice.live.Target.of(composer)) }
+            zlo.voice.session.send(mut s, .MicClicked)
+        }
+        .Talk => {
+            if !talk_mode(s) {
+                // In the garden talk mode is the conversation with Nova.
+                if composer is .Line { zlo.mission.talk.open(mut s) }
+                s.voice.engine.target = .Some(zlo.voice.live.Target.of(composer))
+            }
+            zlo.voice.session.send(mut s, .TalkToggled)
+        }
+        .Exit { speaking } => if speaking && !talk_mode(s) { zlo.voice.session.send(mut s, .StopSpeaking) } else { exit(mut s) }
+        .DismissNotice => s.voice.notice = .None
+    }
+}
+
+/// The pill's ✕ and Escape: leave talk mode, end dictation, stop speaking.
+pub fn exit(mut s: zlo.State) { zlo.voice.session.send(mut s, .Exit) }
+
+/// The person leaves `composer` (Escape, or its line closes): voice that was at work with it ends. True when some was.
+pub fn leave(mut s: zlo.State, composer: zlo.voice.live.Composer) -> bool {
+    if !busy_in(s, composer) { return false }
+    exit(mut s)
+    true
+}
+
+/// Escape with nothing else to put away stops a reply being read aloud. False when none was.
+pub fn hush(mut s: zlo.State) -> bool {
+    if !(status(s) is .Speaking) { return false }
+    exit(mut s)
+    true
+}
+
+/// Another computer comes into use: a dictation or a talk with this one ends, its words staying in the draft. The wake
+/// word goes on listening.
+pub fn forget_computer(mut s: zlo.State) {
+    if !(status(s) is .Off | .Waiting) { exit(mut s) }
+    s.voice.engine.target = .None
+}
+
+/// The window came to the front or went to the back: the key is heard in other ways there.
+pub fn window_turned(mut s: zlo.State) { if s.voice.engine.on { zlo.voice.session.follow_keys(mut s) } }
+
+// ── talk mode's message ──────────────────────────────────────────────────
+
+/// The composer that handles an Enter takes talk mode's claim on it, if talk mode pressed it there, and carries it
+/// through the send.
+pub fn take_submission(mut s: zlo.State, composer: zlo.voice.live.Composer) -> Option<zlo.voice.turn.Submission> {
+    let sub = if s.voice.engine.submitting is .Some(x) && x.0 == composer { x.1 } else { return .None }
+    s.voice.engine.submitting = .None
+    .Some(sub)
+}
+
+/// Words said on the writing line go on to `thread`'s own composer: so does the claim on them.
+pub fn hand_on(mut s: zlo.State, sub: Option<zlo.voice.turn.Submission>, thread: str) { if sub is .Some(x) { s.voice.engine.submitting = .Some((.Chat { thread: thread.clone() }, x)) } }
+
+/// The gateway took talk mode's message into `thread` as `run` (when it names it).
+pub fn submission_accepted(mut s: zlo.State, sub: Option<zlo.voice.turn.Submission>, thread: str, run: Option<str>) { bound(mut s, sub, thread, run, .None, false) }
+
+/// Talk mode's message waits in `thread`'s queue behind `behind`.
+pub fn submission_queued(mut s: zlo.State, sub: Option<zlo.voice.turn.Submission>, thread: str, behind: Option<str>) { bound(mut s, sub, thread, .None, behind, true) }
+
+priv fn bound(mut s: zlo.State, claim: Option<zlo.voice.turn.Submission>, thread: str, run: Option<str>, behind: Option<str>, queued: bool) {
+    let .Some(sub) = claim else { return }
+    if !s.voice.engine.turn.waits_for(sub) { return }
+    let early = if queued { s.voice.engine.turn.queued(sub, thread, behind) } else { s.voice.engine.turn.accepted(sub, thread, run) }
+    // Talk mode listens in this thread's composer next.
+    let keep = if s.voice.engine.target is .Some(t) { t.thread is .Some(_) && t.alive(s) } else { false }
+    if !keep { s.voice.engine.target = .Some(zlo.voice.live.Target { composer: composer_of(s, thread), thread: .Some(thread.clone()) }) }
+    if early is .Some(answer) { zlo.voice.session.deliver(mut s, answer) }
+}
+
+/// What the gateway made of talk mode's message to `thread`: refused, queued behind the busy run, or taken (a steer
+/// joins the run it names). `running`: the turn that ran when it was sent.
+pub fn landed(mut s: zlo.State, sub: Option<zlo.voice.turn.Submission>, thread: str, ack: zlo.client.wire.SubmitAck, running: Option<str>) {
+    if sub is .None { return }
+    let busy = if ack.active_run_id is .Some(_) { ack.active_run_id.clone() } else { running.clone() }
+    match ack.landed() {
+        .Refused => submission_refused(mut s, sub, "The running turn didn't take your message; it's back in the composer.")
+        .Queued => submission_queued(mut s, sub, thread, busy)
+        .Steered { .. } | .Unconfirmed => submission_accepted(mut s, sub, thread, busy)
+        .Started => submission_accepted(mut s, sub, thread, ack.run_id)
+    }
+}
+
+/// Talk mode's message was not sent: say why and leave talk mode.
+pub fn submission_refused(mut s: zlo.State, claim: Option<zlo.voice.turn.Submission>, why: str) {
+    let .Some(sub) = claim else { return }
+    if s.voice.engine.turn.refused(sub) { zlo.voice.session.send(mut s, .SendRefused { why: if why.is_empty() { "Not sent." } else { why.clone() } }) }
+}
+
+/// Talk mode's message went where no reply can be heard from here (a profile that starts on it, a thread on another
+/// computer): it listens again.
+pub fn submission_silent(mut s: zlo.State, claim: Option<zlo.voice.turn.Submission>) {
+    let .Some(sub) = claim else { return }
+    if s.voice.engine.turn.refused(sub) { zlo.voice.session.send(mut s, .ReplyFinished { text: "" }) }
+}
+
+/// The run `run` of the open conversation `thread` ended. Talk mode speaks it only when it answers its own message;
+/// otherwise the thread's read-aloud choice decides, for `news` only: a conversation that is opened first hears how its
+/// old runs ended, and nobody asked to have yesterday's answer read out.
+pub fn run_ended(mut s: zlo.State, thread: str, run: Option<str>, completed: bool, news: bool = true) {
+    if !s.voice.engine.on { return }
+    let thinking = s.voice.engine.c.mode == .Talk(.Thinking)
+    let reads = news && completed && s.voice.prefs.reads(thread)
+    if !thinking && !reads { return }
+    let spoken = if completed { zlo.voice.speakable.speakable(if zlo.chat.find(s, thread) is .Some(i) { last_reply(s.chat.talks[i].list.rows) } else { "" }) } else { "That run failed. See the screen." }
+    if thinking { if s.voice.engine.turn.run_ended(thread, run, spoken) is .Some(answer) { zlo.voice.session.deliver(mut s, answer); return } }
+    if reads { zlo.voice.session.send(mut s, .ReadAloud { text: spoken }) }
+}
+
+/// The assistant's words in the last turn (after the last user message). A turn can answer in several messages between
+/// tools; the last one is the answer.
+pub fn last_reply(rows: [zlo.client.transcript.Row]) -> str {
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        match rows[i] {
+            .User { .. } => return ""
+            .Assistant { text, .. } => if !text.trim().is_empty() { return text.clone() }
+            _ => {}
+        }
+    }
+    ""
+}
+
+// ── the area ─────────────────────────────────────────────────────────────
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.voice.opened = true }
+    match move msg {
+        .Press { press: what, composer } => {
+            press(mut s, what, composer)
+            zlo.voice.live.keys(mut s, composer)
+        }
+        .Menu { composer, at } => {
+            zlo.voice.live.keys(mut s, composer)
+            zlo.pop.open(mut s, zlo.pop.Pop { what: .Voice(.Mic { composer }), at, placed: true, side: .Above, w: 344.0 })
+        }
+        .OpenPane { pane } => s.acts.push(.OpenUrl { url: pane.url() })
+        .Tick => zlo.voice.session.send(mut s, .Tick)
+        .SpeechDue => zlo.voice.session.speech_due(mut s)
+        .WaveDue => zlo.voice.session.sample(mut s)
+        .Access { granted } => {
+            s.voice.authorized = granted
+            if !s.voice.engine.begun {
+                s.voice.engine.begun = true
+                if s.voice.prefs.wake_on() { zlo.voice.session.send(mut s, .SetWake(true)) }
+            }
+        }
+        .Allowed { refusal } => zlo.voice.session.allowed(mut s, refusal)
+        .Unauthorized { session } => zlo.voice.session.unauthorized(mut s, session)
+        .Unopened { session, refusal } => zlo.voice.session.unopened(mut s, session, refusal)
+        .Said { session, event } => zlo.voice.session.said(mut s, session, move event)
+        .Speaks { on: speaks } => zlo.voice.session.speaks(mut s, speaks)
+        .Mute { why } => zlo.voice.session.mute(mut s, why)
+        .Watching { local, global, looks } => zlo.voice.session.watching(mut s, local, global, looks)
+        .KeyMoved => zlo.voice.session.look(mut s)
+        .Keys { down, others, presses } => zlo.voice.session.keys(mut s, down, others, presses)
+        .AskAccess => { s.voice.notice = .None; zlo.voice.session.request_access(mut s) }
+        .Set(to) => set(mut s, to)
+        .Phrase { text } => s.voice.phrase = text
+        .SavePhrase => {
+            let phrase = s.voice.phrase.trim()
+            if phrase.is_empty() { return }
+            let old = s.voice.prefs.clone()
+            s.voice.prefs.wake_phrase = phrase
+            changed(mut s, old)
+        }
+        .Save => save(mut s)
+        .Saved { ok, full } => {
+            s.voice.saving = false
+            if ok { s.voice.kept = full; save(mut s) } else { s.later("voice-save", 2_000, .Voice(.Save)) }
+        }
+    }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
     let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job {
+        .Save { path, changes, full } => {
+            let ok = true
+            zlo.prefs.patch(path, changes, full) catch { std.sys.IoError { .. } => ok = false }
+            if !ok { let _ = zlo.crew.tell(msgs, wake, .SaveFailed { what: "voice settings", why: "the file could not be written" }) }
+            let _ = zlo.crew.tell(msgs, wake, .Voice(.Saved { ok, full }))
+        }
+    }
 }
 
-/// One of its pages came to the front.
+/// The Voice page came to the front: the permissions as they stand, and the saved wake phrase.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Opened)
+    if s.voice.engine.on { s.acts.push(.Voice(.Access)) }
+    s.voice.phrase = s.voice.prefs.wake_phrase.clone()
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "voice", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
-}
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) { let _ = h; zlo.voice.settings.draw(s, mut v, w) }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
+/// The lines of menu `m`.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+    let .Mic { composer } = m
+    let talking = targets(s, composer) && talk_mode(s)
+    let out: Vec<zlo.kit.Item> = [zlo.kit.Item.new(if talking { "Leave talk mode" } else { "Talk mode: speak, hear the reply, speak again" }, zlo.kit.glyphs.AUDIO_LINES)]
+    let thread = thread_of(s, composer)
+    if !thread.is_empty() {
+        let reads = s.voice.prefs.reads(thread)
+        out.push(zlo.kit.Item.new(if reads { "Stop reading replies in this thread" } else { "Read replies aloud in this thread" }, if reads { zlo.kit.glyphs.VOLUME_OFF } else { zlo.kit.glyphs.VOLUME_2 }))
+    }
+    out
 }
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+    let .Mic { composer } = m
+    if ix == 0 { press(mut s, .Talk, composer) } else { toggle_read_aloud(mut s, thread_of(s, composer)) }
+    zlo.voice.live.keys(mut s, composer)
 }
 
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     let _ = s.page
     let _ = v.vp()
-    match m { .None => {} }
+    let _ = m
 }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
+/// After every turn. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
     let _ = scene.focused()
-    false
+    s.voice.engine.on && zlo.voice.session.follow_wave(mut s)
 }

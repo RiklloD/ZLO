@@ -21,6 +21,9 @@ pub struct Outbound {
     pub held: zlo.compose.inline.Held = zlo.compose.inline.Held {}
     /// The row that shows it meanwhile.
     pub row: u64 = 0
+    /// Talk mode's claim on it, and the turn that ran when it was sent.
+    pub claim: Option<zlo.voice.turn.Submission> = .None
+    pub busy: Option<str> = .None
 }
 
 pub enum Msg {
@@ -35,6 +38,8 @@ pub enum Job {
     Run { thread: str, line: str }
 }
 
+/// What talk mode says of words that were a command.
+priv const RAN: str = "That ran as a command, not a message."
 priv const NOT_SET_UP: str = "ZLO's engine is not set up to take messages from this app."
 
 // ── the outbox ───────────────────────────────────────────────────────────
@@ -96,23 +101,28 @@ priv fn blocked(s: zlo.State, i: u64) -> Option<str> {
 fn send(mut s: zlo.State, thread: str, other: bool) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     if s.compose.boxes[i].queue.editing.is_some() { zlo.compose.queue.submit_edit(mut s, thread, other); return }
+    // Talk mode's claim on this send, if it pressed this Enter.
+    let claim = zlo.voice.take_submission(mut s, .Chat { thread: thread.clone() })
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
-    if out.text.is_empty() && out.files.is_empty() { return }
+    if out.text.is_empty() && out.files.is_empty() { zlo.voice.submission_refused(mut s, claim, "There was nothing to send."); return }
     let gone = zlo.computers.moving.moved_away(s, thread)
-    if !gone.is_empty() { zlo.compose.set_error(mut s, thread, gone); return }
-    if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.compose.goals.obey(mut s, thread, what); return }
-    if out.files.is_empty() && zlo.client.commands.match_command(out.text, s.compose.lists.sources.commands).is_some() { run_command(mut s, thread, out.text); return }
+    if !gone.is_empty() { zlo.voice.submission_refused(mut s, claim, gone); zlo.compose.set_error(mut s, thread, gone); return }
+    if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.voice.submission_refused(mut s, claim, RAN); zlo.compose.goals.obey(mut s, thread, what); return }
+    if out.files.is_empty() && zlo.client.commands.match_command(out.text, s.compose.lists.sources.commands).is_some() { zlo.voice.submission_refused(mut s, claim, RAN); run_command(mut s, thread, out.text); return }
     let running = zlo.compose.running(s, thread).is_some()
     let mode = zlo.compose.dispatch.resolve(running, other, s.prefs.follow(), !zlo.compose.queue.doc(s, thread).compacting)
     if blocked(s, i) is .Some(why) {
+        zlo.voice.submission_refused(mut s, claim, why)
         if !why.is_empty() { zlo.compose.set_error(mut s, thread, why) }
         return
     }
     if mode is .Queue && zlo.compose.queue.busy(s, thread) {
+        zlo.voice.submission_refused(mut s, claim, "The queue is busy; try again.")
         zlo.compose.set_error(mut s, thread, "The queue is busy with another change; try again.")
         return
     }
     let sub = take(mut s, thread, i, move out)
+    if flight(s, sub) is .Some(n) { s.compose.flying[n].claim = claim; s.compose.flying[n].busy = zlo.compose.running(s, thread) }
     if mode is .Queue { queue(mut s, thread, i, sub) } else { deliver(mut s, thread, sub, running) }
 }
 
@@ -200,6 +210,7 @@ priv fn landed(mut s: zlo.State, sub: str, move answer: Result<zlo.client.wire.S
     let .Some(n) = flight(s, sub) else { return }
     let out = s.compose.flying.remove(n) catch { std.NotFound { .. } => return }
     let thread = out.thread.clone()
+    match answer { .Ok(ack) => zlo.voice.landed(mut s, out.claim, thread, ack, out.busy), .Err(f) => zlo.voice.submission_refused(mut s, out.claim, f.message) }
     let why: Option<str> = match answer {
         .Ok(ack) => if ack.landed() is .Refused { .Some(REFUSED.clone()) } else { .None }
         .Err(f) => .Some(failure(mut s, thread, f))
@@ -235,9 +246,13 @@ priv fn queued(mut s: zlo.State, sub: str, move answer: Result<zlo.client.orches
     match move answer {
         .Ok(doc) => {
             outbox_done(mut s, thread, sub)
+            zlo.voice.submission_queued(mut s, out.claim, thread, out.busy)
             zlo.compose.queue.take(mut s, thread, move doc)
         }
-        .Err(f) => rescue(mut s, out, "Could not queue the message: ${f.message}")
+        .Err(f) => {
+            zlo.voice.submission_refused(mut s, out.claim, f.message)
+            rescue(mut s, out, "Could not queue the message: ${f.message}")
+        }
     }
 }
 

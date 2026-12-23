@@ -1,0 +1,131 @@
+/// The app driven by a script, off-screen: `zlo --drive OUT.png --size WxH -- STEP...`. It is the whole
+/// app with its gateway, only its window is a picture and its mouse and keys come from the steps, so it
+/// can be tried where no window may be opened (`dev/live` on macOS). The steps are `dev/xdrive`'s:
+///
+///   sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:NAME
+///   wheel:N (above 0: down)  shot:FILE
+namespace zlo.drive
+
+@derive(Eq, Show)
+pub enum Step {
+    Sleep { ms: u64 }
+    Event { kind: u64, mods: u64, a: i64, b: i64 }
+    Shot { path: str }
+}
+
+/// Kinds and bits of `ui`'s host events.
+priv const MOVE: u64 = 3
+priv const DOWN: u64 = 4
+priv const UP: u64 = 5
+priv const SCROLL: u64 = 6
+priv const KEY: u64 = 7
+priv const TEXT: u64 = 8
+priv const RIGHT: u64 = 0x10000
+/// Between two steps, as a hand would.
+priv const PAUSE_MS: u64 = 120
+
+priv fn key_code(name: str) -> i64 {
+    match name {
+        "Return" => 13
+        "Tab" => 9
+        "Escape" => 27
+        "BackSpace" => 127
+        "Delete" => 0xF728
+        "space" => 32
+        "Up" => 0xF700
+        "Down" => 0xF701
+        "Left" => 0xF702
+        "Right" => 0xF703
+        "Home" => 0xF729
+        "End" => 0xF72B
+        "Prior" => 0xF72C
+        "Next" => 0xF72D
+        "slash" => 47
+        "comma" => 44
+        "period" => 46
+        _ => if name.len() == 1 { std.bytes.of_str(name)[0].to_i64() } else { 0 }
+    }
+}
+
+/// `ctrl+shift+k` as the event it is; Ctrl is the shortcut key, Command on macOS.
+priv fn key(text: str) -> Option<Step> {
+    let mods: u64 = 0
+    let last = ""
+    for part in text.split("+") {
+        match part {
+            "ctrl" | "cmd" | "mod" => mods |= 1
+            "shift" => mods |= 2
+            "alt" => mods |= 4
+            _ => last = part.clone()
+        }
+    }
+    let code = key_code(last)
+    if code == 0 { .None } else { .Some(.Event { kind: KEY, mods, a: code, b: 0 }) }
+}
+
+priv fn point(text: str) -> Option<(i64, i64)> {
+    let parts = text.split(",")
+    if parts.len() != 2 { return .None }
+    let x = std.num.parse_i64(parts[0]) ?? return .None
+    let y = std.num.parse_i64(parts[1]) ?? return .None
+    .Some((x * 16, y * 16))
+}
+
+/// The steps of `args`, or the first that is none.
+pub fn parse(args: Vec<str>) -> Vec<Step> fails { zlo.client.Failure } {
+    let out: Vec<Step> = []
+    for arg in args {
+        let at = arg.find(":") ?? arg.len()
+        let what = arg[0..at].clone()
+        let rest = if at < arg.len() { arg[at + 1..].clone() } else { "" }
+        let wrong = zlo.client.Failure.config("not a step: $arg")
+        match what {
+            "sleep" => out.push(.Sleep { ms: ((std.num.parse_f32(rest) ?? 0.0) * 1000.0).to_u64() })
+            "shot" => out.push(.Shot { path: rest })
+            "wheel" => {
+                let n = std.num.parse_i64(rest) ?? fail wrong
+                out.push(.Event { kind: SCROLL, mods: 0, a: 0, b: n * -24 * 16 })
+            }
+            "type" => for c in rest.chars() { out.push(.Event { kind: TEXT, mods: 0, a: 0, b: c.to_i64() }) }
+            "key" => out.push(key(rest) ?? fail wrong)
+            "move" | "click" | "rclick" | "dbl" | "down" | "up" => {
+                let (a, b) = point(rest) ?? fail wrong
+                out.push(.Event { kind: MOVE, mods: 0, a, b })
+                let button = if what == "rclick" { RIGHT } else { 0u64 }
+                let times: u64 = if what == "dbl" { 2 } else if what == "click" || what == "rclick" { 1 } else { 0 }
+                for _ in 0..times {
+                    out.push(.Event { kind: DOWN, mods: button, a, b })
+                    out.push(.Event { kind: UP, mods: button, a, b })
+                }
+                if what == "down" { out.push(.Event { kind: DOWN, mods: 0, a, b }) }
+                if what == "up" { out.push(.Event { kind: UP, mods: 0, a, b }) }
+            }
+            _ => fail wrong
+        }
+        out.push(.Sleep { ms: PAUSE_MS })
+    }
+    out
+}
+
+/// Where a script stands.
+pub struct Script { pub steps: Vec<Step>, pub next: u64 = 0, pub not_before_ns: u64 = 0 }
+
+/// Does what is due. Answers a picture to take, once.
+pub fn Script.turn(mut d: Script, host: u64, now_ns: u64) -> Option<str> needs { ui.WindowHost } {
+    while d.next < d.steps.len() && now_ns >= d.not_before_ns {
+        let at = d.next
+        d.next += 1
+        match d.steps[at] {
+            .Sleep { ms } => d.not_before_ns = now_ns + ms * 1_000_000
+            .Event { kind, mods, a, b } => {
+                let _ = ui.WindowHost.post_event(host, kind, mods, a, b)
+                // One at a time: a press and its release in one breath are not a click everywhere.
+                return .None
+            }
+            .Shot { path } => return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+pub fn Script.done(d: Script) -> bool { d.next >= d.steps.len() }

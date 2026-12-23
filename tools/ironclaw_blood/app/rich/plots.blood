@@ -1,0 +1,304 @@
+/// Pies, mind maps and timelines written in Mermaid.
+namespace zlo.rich.plots
+
+fn P(x: f32, y: f32) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x, y } }
+
+// --- pie ---
+
+const R: f32 = 100.0
+
+/// `386`, `12.5`, `0.33`.
+pub fn number(v: f64) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, v, 2)
+    out
+}
+
+pub fn pie(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let title: Option<str> = .None
+    let data = false
+    let parts: Vec<(str, f64)> = []
+    for l in lines {
+        let s = l.clone()
+        if s.starts_with("showData") { data = true; s = s[8..].trim().clone() }
+        if zlo.rich.mermaid.after(s, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if s.is_empty() || s.starts_with("acc") { continue }
+        let at = s.rfind(":") ?? continue
+        let v = std.num.parse_f64(s[at + 1..].trim()) ?? continue
+        if std.f64.is_finite(v) && v > 0.0 { parts.push((zlo.rich.mermaid.clean(s[..at]), v)) }
+    }
+    if parts.is_empty() || parts.len() > zlo.rich.mermaid.MOST { return .None }
+    let total: f64 = 0.0
+    let wide: f32 = 0.0
+    for (name, v) in parts { total += v; wide = std.num.max<f32>(wide, 20.0 + zlo.rich.widths.of(name, 13.0) + if data { zlo.rich.widths.of(number(v), 13.0) + 8.0 } else { 0.0 }) }
+    let tall = parts.len().to_f32() * 24.0 - 6.0
+    let beside = 2.0 * R + 32.0 + wide <= room
+    let h = std.num.max<f32>(tall, 2.0 * R)
+    let (mid, lx, ly) = if beside { (P(R, h * 0.5), 2.0 * R + 32.0, (h - tall) * 0.5) } else { (P(std.num.max<f32>(R, wide * 0.5), R), std.num.max<f32>(R - wide * 0.5, 0.0), 2.0 * R + 20.0) }
+    let f = zlo.rich.figure.Figure {}
+    let a: f32 = -1.5707964
+    for i in 0..parts.len() {
+        let (name, v) = parts[i]
+        let hue = zlo.rich.figure.hue(i)
+        let share = v / total
+        let sweep = share.to_f32() * 6.2831855
+        let n = std.num.max<u64>(std.f32.ceil(sweep / 0.07).to_u64(), 2)
+        let pts: Vec<zlo.rich.figure.Pt> = [mid]
+        for k in 0..n + 1 { let t = a + sweep * k.to_f32() / n.to_f32(); pts.push(P(mid.x + R * std.f32.cos(t), mid.y + R * std.f32.sin(t))) }
+        f.shape(pts, .Solid { h: hue }, .Clear)
+        if parts.len() > 1 { f.line(mid, P(mid.x + R * std.f32.cos(a), mid.y + R * std.f32.sin(a)), .Ground, 2.0) }
+        // Only where the slice is wide enough at that radius to hold it.
+        let words = "${std.f64.round(share * 100.0).to_i64()}%"
+        let w = zlo.rich.widths.of(words, 12.0, true)
+        if parts.len() == 1 || w + 6.0 <= 2.0 * R * 0.66 * std.f32.sin(std.num.min<f32>(sweep * 0.5, 1.5707964)) {
+            let at = if parts.len() == 1 { mid } else { P(mid.x + R * 0.66 * std.f32.cos(a + sweep * 0.5), mid.y + R * 0.66 * std.f32.sin(a + sweep * 0.5)) }
+            f.word(words, at.x - w * 0.5, at.y - 8.0, w, 12.0, .On { h: hue }, .Center, true, 16.0)
+        }
+        let y = ly + i.to_f32() * 24.0
+        f.plates.push(zlo.rich.figure.Plate { x: lx, y: y + 3.0, w: 12.0, h: 12.0, radius: 3.0, fill: .Solid { h: hue } })
+        let nw = zlo.rich.widths.of(name, 13.0)
+        f.word(name, lx + 20.0, y, nw, 13.0, .Text, .Left)
+        if data { f.word(number(v), lx + 28.0 + nw, y, zlo.rich.widths.of(number(v), 13.0), 13.0, .Muted, .Left) }
+        a += sweep
+    }
+    // The first cut again: the last slice lies over it.
+    if parts.len() > 1 { f.line(mid, P(mid.x, mid.y - R), .Ground, 2.0) }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+// --- mind map ---
+
+@derive(Copy, Eq) enum Look { Plain, Square, Rounded, Circle, Hexagon }
+struct Idea { text: Vec<str>, look: Look, depth: u64, kids: Vec<u64> = [], w: f32 = 0.0, h: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, side: f32 = 0.0, branch: u64 = 0, room: f32 = 0.0 }
+
+const GAP_X: f32 = 40.0
+const GAP_Y: f32 = 10.0
+
+fn idea(line: str) -> (str, Look) {
+    let marks: [(str, str, Look); 7] = [("((", "))", .Circle), ("))", "((", .Rounded), ("{{", "}}", .Hexagon), (")", "(", .Rounded), ("(", ")", .Rounded), ("[", "]", .Square), ("{", "}", .Rounded)]
+    let bytes = std.bytes.of_str(line)
+    for i in 0..bytes.len() {
+        if bytes[i] != '(' && bytes[i] != ')' && bytes[i] != '[' && bytes[i] != '{' { continue }
+        for (open, shut, look) in marks {
+            if line[i..].starts_with(open) && line.ends_with(shut) && line.len() > i + open.len() + shut.len() { return (zlo.rich.mermaid.clean(line[i + open.len()..line.len() - shut.len()]), look) }
+        }
+    }
+    (zlo.rich.mermaid.clean(line), .Plain)
+}
+
+/// Reads the raw lines: a mind map nests by how far its lines are set in.
+pub fn mindmap(lines: [str]) -> Option<zlo.rich.figure.Figure> {
+    let all: Vec<Idea> = []
+    let stack: Vec<(u64, u64)> = []
+    let begun = false
+    for l in lines {
+        if l.trim().is_empty() { continue }
+        if !begun { begun = true; continue }
+        let t = l.trim()
+        if t.starts_with("::icon") || t.starts_with(":::") || t.starts_with("acc") { continue }
+        let indent: u64 = 0
+        for b in std.bytes.of_str(l) { if b == ' ' { indent += 1 } else if b == '\t' { indent += 4 } else { break } }
+        while !stack.is_empty() && stack[stack.len() - 1].0 >= indent && stack.len() > 1 { zlo.rich.drop_last(mut stack) }
+        if !all.is_empty() && stack.len() == 1 && stack[0].0 >= indent { indent = stack[0].0 + 1 }
+        let (text, look) = idea(t)
+        let depth = stack.len()
+        if depth > 8 { return .None }
+        let bold = depth == 0
+        let (set, w) = zlo.rich.mermaid.wrapped(text, 13.0, 150.0, bold)
+        let h = set.len().to_f32() * 18.0
+        if bold && look is .Plain { look = .Rounded }
+        let (bw, bh) = match look {
+            .Circle => { let d = std.num.max<f32>(std.f32.sqrt(w * w + h * h) + 16.0, 44.0); (d, d) }
+            .Hexagon => (w + 44.0, std.num.max<f32>(h + 16.0, 34.0))
+            _ => (w + 24.0, std.num.max<f32>(h + 14.0, 32.0))
+        }
+        all.push(Idea { text: move set, look, depth, w: bw, h: bh })
+        let k = all.len() - 1
+        if depth > 0 { let up = stack[stack.len() - 1].1; all[up].kids.push(k) }
+        stack.push((indent, k))
+    }
+    if all.is_empty() || all.len() > zlo.rich.mermaid.MOST { return .None }
+    let n = all.len()
+    for j in 0..n {
+        let i = n - 1 - j
+        let sum = GAP_Y * all[i].kids.len().saturating_sub(1).to_f32()
+        for k in all[i].kids.clone() { sum += all[k].room }
+        all[i].room = std.num.max<f32>(all[i].h, sum)
+    }
+    // The first branches fill the right side, in order, until it holds half the height.
+    let top = all[0].kids.clone()
+    let total: f32 = 0.0
+    for k in top { total += all[k].room }
+    let (held, right, left): (f32, Vec<u64>, Vec<u64>) = (0.0, [], [])
+    for b in 0..top.len() {
+        let k = top[b]
+        let side: f32 = if right.is_empty() || held + all[k].room * 0.5 <= total * 0.5 { held += all[k].room; right.push(k); 1.0 } else { left.push(k); -1.0 }
+        mark(mut all, k, b, side)
+    }
+    for side in [1.0f32, -1.0f32] {
+        let kids = if side > 0.0 { right.clone() } else { left.clone() }
+        // Each depth on each side is a column as wide as its widest idea.
+        let cols: Vec<f32> = [0.0f32 for _ in 0u64..10]
+        for i in 1..n { if all[i].side == side { cols[all[i].depth] = std.num.max<f32>(cols[all[i].depth], all[i].w) } }
+        let y = -GAP_Y * kids.len().saturating_sub(1).to_f32() * 0.5
+        for k in kids { y -= all[k].room * 0.5 }
+        for k in kids { put(mut all, cols, k, y); y += all[k].room + GAP_Y }
+    }
+    let f = zlo.rich.figure.Figure {}
+    for i in 0..n {
+        for k in all[i].kids.clone() {
+            let a = all[i]
+            let b = all[k]
+            let from = P(a.x + b.side * a.w * 0.5, a.y)
+            f.path(zlo.rich.figure.curve(from, P(b.x - b.side * b.w * 0.5, b.y), false), std.num.max<f32>(3.5 - a.depth.to_f32() * 0.75, 1.25), .Solid { h: zlo.rich.figure.hue(b.branch + 1) }, [])
+        }
+    }
+    for i in 0..n {
+        let q = all[i]
+        let hue = zlo.rich.figure.hue(q.branch + 1)
+        let (fill, edge, ink): (zlo.rich.figure.Ink, zlo.rich.figure.Ink, zlo.rich.figure.Ink) = if q.depth == 0 { (.Solid { h: 255.0 }, .Strong { h: 255.0 }, .On { h: 255.0 }) } else { (.Soft { h: hue }, .Strong { h: hue }, .Text) }
+        let (x0, y0) = (q.x - q.w * 0.5, q.y - q.h * 0.5)
+        match q.look {
+            .Plain => { f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: q.w, h: q.h, radius: 4.0, fill }); f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0 + q.h - 1.0, w: q.w, h: 2.0, fill: edge }) }
+            .Square => f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: q.w, h: q.h, fill, edge })
+            .Rounded => f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: q.w, h: q.h, radius: 10.0, fill, edge })
+            .Circle => f.plates.push(zlo.rich.figure.Plate { x: x0, y: y0, w: q.w, h: q.h, radius: q.w * 0.5, fill, edge })
+            .Hexagon => { let d = q.h * 0.4; f.shape([P(x0 + d, y0), P(x0 + q.w - d, y0), P(x0 + q.w, q.y), P(x0 + q.w - d, y0 + q.h), P(x0 + d, y0 + q.h), P(x0, q.y)], fill, edge) }
+        }
+        zlo.rich.mermaid.set(mut f, q.text, x0, q.y - q.text.len().to_f32() * 9.0, q.w, 13.0, 18.0, ink, .Center, q.depth == 0)
+    }
+    f.fit()
+    .Some(move f)
+}
+
+fn mark(mut all: Vec<Idea>, i: u64, branch: u64, side: f32) {
+    all[i].branch = branch
+    all[i].side = side
+    for k in all[i].kids.clone() { mark(mut all, k, branch, side) }
+}
+
+/// Puts an idea and what hangs on it in a band of its height from `top`.
+fn put(mut all: Vec<Idea>, cols: [f32], i: u64, top: f32) {
+    let inner = all[0].w * 0.5 + GAP_X
+    for d in 1..all[i].depth { inner += cols[d] + GAP_X }
+    all[i].x = all[i].side * (inner + all[i].w * 0.5)
+    all[i].y = top + all[i].room * 0.5
+    let sum = GAP_Y * all[i].kids.len().saturating_sub(1).to_f32()
+    for k in all[i].kids.clone() { sum += all[k].room }
+    let y = top + (all[i].room - sum) * 0.5
+    for k in all[i].kids.clone() { put(mut all, cols, k, y); y += all[k].room + GAP_Y }
+}
+
+// --- timeline ---
+
+struct Period { time: str, events: Vec<str>, section: Option<u64> }
+
+const COL: f32 = 136.0
+
+pub fn timeline(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
+    let title: Option<str> = .None
+    let sections: Vec<str> = []
+    let all: Vec<Period> = []
+    let down = false
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if i == 0 && (l == "TD" || l == "TB") { down = true; continue }
+        if i == 0 && l == "LR" { continue }
+        if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
+        if zlo.rich.mermaid.after(l, "section") is .Some(t) { sections.push(zlo.rich.mermaid.clean(t)); continue }
+        if l.starts_with("acc") { continue }
+        let parts: Vec<str> = [zlo.rich.mermaid.clean(x) for x in l.split(":")]
+        let events: Vec<str> = [parts[k].clone() for k in 1..parts.len() if !parts[k].is_empty()]
+        // `: event` on its own line adds to the period above.
+        if parts[0].is_empty() { if !all.is_empty() { let k = all.len() - 1; all[k].events.append_move(move events) }; continue }
+        all.push(Period { time: parts[0].clone(), events: move events, section: if sections.is_empty() { .None } else { .Some(sections.len() - 1) } })
+    }
+    if all.is_empty() || all.len() > zlo.rich.mermaid.MOST { return .None }
+    let n = all.len().to_f32()
+    let f = if down || n * COL + (n - 1.0) * 12.0 > room / 0.75 { stacked(all, sections, room) } else { across(all, sections) }
+    f.fit()
+    zlo.rich.mermaid.titled(mut f, title)
+    .Some(move f)
+}
+
+fn hue_of(all: [Period], i: u64) -> f32 { zlo.rich.figure.hue(all[i].section ?? i) }
+
+fn across(all: [Period], sections: [str]) -> zlo.rich.figure.Figure {
+    let f = zlo.rich.figure.Figure {}
+    let y: f32 = 0.0
+    if !sections.is_empty() {
+        for s in 0..sections.len() {
+            let (first, last): (u64, u64) = (all.len(), 0)
+            for i in 0..all.len() { if all[i].section == .Some(s) { first = std.num.min<u64>(first, i); last = i } }
+            if first == all.len() { continue }
+            let (x0, x1) = (first.to_f32() * (COL + 12.0), last.to_f32() * (COL + 12.0) + COL)
+            f.plates.push(zlo.rich.figure.Plate { x: x0, y: 0.0, w: x1 - x0, h: 32.0, radius: 6.0, fill: .Solid { h: zlo.rich.figure.hue(s) } })
+            f.word(sections[s], x0 + 4.0, 7.0, x1 - x0 - 8.0, 13.0, .On { h: 0.0 }, .Center, true)
+        }
+        y = 42.0
+    }
+    let tall: f32 = 0.0
+    for p in all { let (set, _) = zlo.rich.mermaid.wrapped(p.time, 13.0, COL - 20.0, true); tall = std.num.max<f32>(tall, set.len().to_f32() * 18.0 + 14.0) }
+    let line = y + tall + 18.0
+    f.plates.push(zlo.rich.figure.Plate { x: -6.0, y: line - 1.0, w: all.len().to_f32() * (COL + 12.0) + 6.0, h: 2.0, fill: .Line })
+    let end = all.len().to_f32() * (COL + 12.0) + 6.0
+    f.shape([P(end, line), P(end - 10.0, line - 4.5), P(end - 10.0, line + 4.5)], .Line, .Clear)
+    for i in 0..all.len() {
+        let h = hue_of(all, i)
+        let x = i.to_f32() * (COL + 12.0)
+        let (time, _) = zlo.rich.mermaid.wrapped(all[i].time, 13.0, COL - 20.0, true)
+        let at = line + 18.0
+        let boxes: Vec<(f32, Vec<str>)> = []
+        for e in all[i].events { let (set, _) = zlo.rich.mermaid.wrapped(e, 12.0, COL - 32.0); let eh = set.len().to_f32() * 16.0 + 14.0; boxes.push((at, move set)); at += eh + 8.0 }
+        if !boxes.is_empty() { f.rule(P(x + COL * 0.5, y + tall), P(x + COL * 0.5, boxes[boxes.len() - 1].0 + 4.0), .Strong { h }, 1.0, 7.0) }
+        f.plates.push(zlo.rich.figure.Plate { x, y, w: COL, h: tall, radius: 6.0, fill: .Soft { h }, edge: .Strong { h } })
+        zlo.rich.mermaid.set(mut f, time, x, y + (tall - time.len().to_f32() * 18.0) * 0.5, COL, 13.0, 18.0, .Text, .Center, true)
+        for (by, set) in boxes {
+            f.plates.push(zlo.rich.figure.Plate { x: x + 6.0, y: by, w: COL - 12.0, h: set.len().to_f32() * 16.0 + 14.0, radius: 5.0, fill: .Node, edge: .Strong { h } })
+            zlo.rich.mermaid.set(mut f, set, x + 6.0, by + 7.0, COL - 12.0, 12.0, 16.0)
+        }
+    }
+    f
+}
+
+/// Periods down a line on the left, each with its events flowing to its right.
+fn stacked(all: [Period], sections: [str], room: f32) -> zlo.rich.figure.Figure {
+    let f = zlo.rich.figure.Figure {}
+    let tw: f32 = 0.0
+    for p in all { let (_, w) = zlo.rich.mermaid.wrapped(p.time, 13.0, 140.0, true); tw = std.num.max<f32>(tw, w) }
+    let spine = tw + 18.0
+    let x0 = spine + 18.0
+    let x1 = std.num.max<f32>(room - 2.0, x0 + 160.0)
+    let y: f32 = 0.0
+    let now: Option<u64> = .None
+    for i in 0..all.len() {
+        let p = all[i]
+        if p.section is .Some(s) && now != .Some(s) {
+            now = .Some(s)
+            f.plates.push(zlo.rich.figure.Plate { x: 0.0, y, w: x1, h: 32.0, radius: 6.0, fill: .Solid { h: zlo.rich.figure.hue(s) } })
+            f.word(sections[s], 10.0, y + 7.0, x1 - 20.0, 13.0, .On { h: 0.0 }, .Left, true)
+            y += 42.0
+        }
+        let h = hue_of(all, i)
+        let (time, w) = zlo.rich.mermaid.wrapped(p.time, 13.0, 140.0, true)
+        let th = time.len().to_f32() * 18.0 + 14.0
+        let (cx, cy, row): (f32, f32, f32) = (x0, y, 0.0)
+        for e in p.events {
+            let (set, ew) = zlo.rich.mermaid.wrapped(e, 12.0, x1 - x0 - 20.0)
+            let (bw, bh) = (ew + 20.0, set.len().to_f32() * 16.0 + 14.0)
+            if cx > x0 && cx + bw > x1 { cx = x0; cy += row + 6.0; row = 0.0 }
+            f.plates.push(zlo.rich.figure.Plate { x: cx, y: cy, w: bw, h: bh, radius: 5.0, fill: .Soft { h }, edge: .Strong { h } })
+            zlo.rich.mermaid.set(mut f, set, cx + 10.0, cy + 7.0, ew, 12.0, 16.0, .Text, .Left)
+            cx += bw + 6.0
+            row = std.num.max<f32>(row, bh)
+        }
+        let bottom = std.num.max<f32>(cy + row, y + th)
+        f.plates.push(zlo.rich.figure.Plate { x: spine - 1.0, y: y - 5.0, w: 2.0, h: bottom - y + 10.0, fill: .Line })
+        f.disc(P(spine, y + th * 0.5), 5.0, .Solid { h }, .Ground, 2.0)
+        zlo.rich.mermaid.set(mut f, time, spine - 14.0 - w, y + 7.0, w, 13.0, 18.0, .Text, .Right, true)
+        y = bottom + 10.0
+    }
+    f
+}

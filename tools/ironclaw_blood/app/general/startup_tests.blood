@@ -8,11 +8,17 @@ test "autostart runs the installed app and quotes its path" {
     assert text.contains("Exec=\"/home/a b/.local/share/zlo/app/zlo\"\n")
 }
 
+test "the login item is this app's own, never the Rune app's" {
+    let h = Here { home: "/home/a", config: "/home/a/.config", exe: "/home/a/.local/share/zlo/blood/zlo" }
+    let path = login_file_path(h)
+    assert path.ends_with(if std.os.macos() { "/com.numoh.desktop.blood.plist" } else { "/autostart/zlo-blood.desktop" })
+}
+
 test "plist opens the bundle and escapes its path" {
     let text = plist("/Users/a&b/Applications/ZLO.app")
     assert text.contains("<string>/Users/a&amp;b/Applications/ZLO.app</string>")
     assert text.contains("<key>RunAtLoad</key>\n    <true/>")
-    assert text.contains("<string>com.numoh.desktop</string>")
+    assert text.contains("<string>com.numoh.desktop.blood</string>")
 }
 
 test "an updated binary still names the installed app" {

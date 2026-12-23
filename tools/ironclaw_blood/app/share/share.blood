@@ -83,6 +83,8 @@ pub enum Msg {
     TakeOrGive { thread: str }
     ReadOnly { thread: str }
     HideReady { thread: str }
+    /// macOS is asked for the permissions `which`.
+    Allow { which: u64 }
     Controlled { turn: u64, thread: str, viewer: str, on: Option<zlo.client.Client>, act: zlo.client.computer_use.ComputerControl, why: Option<zlo.client.Failure> }
     ReadOnlySet { turn: u64, got: Result<bool, zlo.client.Failure> }
     Ready { turn: u64, got: Option<zlo.client.computer_use.ComputerUseReadiness> }
@@ -194,6 +196,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         }
         .TakeOrGive { thread } => if find(s, thread) is .Some(i) { zlo.share.control.ask(mut s, thread, if s.share.all[i].mine { .HandBack } else { .TakeOver }) }
         .ReadOnly { thread } => if find(s, thread) is .Some(i) { zlo.share.control.set_read_only(mut s, thread, !s.share.all[i].read_only) }
+        .Allow { which } => s.acts.push(.Mac(.Allow { which }))
         .HideReady { thread } => if find(s, thread) is .Some(i) { s.share.all[i].told = true }
         .Controlled { turn, thread, viewer, on, act, why } => zlo.share.control.landed(mut s, turn, thread, viewer, on, act, why)
         .ReadOnlySet { turn, got } => zlo.share.control.read_only_landed(mut s, turn, move got)
@@ -220,6 +223,8 @@ pub fn apply(mut s: zlo.State, i: u64, state: zlo.client.computer_use.ComputerSt
     if s.share.all[i].mine && session is .Some(x) && !x.human_has_control { s.share.all[i].mine = false }
     s.share.all[i].session = session
     zlo.share.cards.sync(mut s, i)
+    // The engine runs as ZLO's child, so macOS charges what it does to ZLO.
+    if state.enabled && std.os.macos() && zlo.share.readiness.here(s) { s.acts.push(.Mac(.Look)) }
     if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
 }
 

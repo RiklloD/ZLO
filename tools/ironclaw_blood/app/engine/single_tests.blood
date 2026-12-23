@@ -1,0 +1,46 @@
+/// One window for each data folder.
+namespace zlo.single.tests
+
+test "the usual folders share one name, other data has its own" {
+    let usual = zlo.single.socket_path("/run/user/1000", "/home/me/.zlo", "/home/me/.config", "/home/me")
+    assert usual == "/run/user/1000/zlo-blood.sock"
+    let other = zlo.single.socket_path("/run/user/1000", "/home/me/zlo-b", "/home/me/.config", "/home/me")
+    assert other != usual && other.starts_with("/run/user/1000/zlo-blood-")
+    assert other == zlo.single.socket_path("/run/user/1000", "/home/me/zlo-b", "/home/me/.config", "/home/me")
+    assert other != zlo.single.socket_path("/run/user/1000", "/home/me/zlo-c", "/home/me/.config", "/home/me")
+}
+
+/// What the second launch of an app gets, while the first one answers.
+fn second(path: str) -> str needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    match zlo.single.claim(path, "token-7") {
+        .First { listener } => { std.sys.Fs.close_quiet(move listener); "first" }
+        .HandedOver => "handed over"
+        .Alone => "alone"
+    }
+}
+
+test "a second launch hands over to the first, and takes over from one that died" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let path = "/tmp/zlo-single-${std.sys.Process.pid()}.sock"
+        let got = zlo.single.claim(path, "")
+        match move got {
+            .First { listener } => {
+                let answer = ""
+                let heard: Option<str> = .None
+                scope {
+                    let t = fork { second(path) }
+                    let since = std.time.Timer.start()
+                    while heard is .None && since.elapsed_ns() < 2_000_000_000 { heard = zlo.single.knocked(listener) }
+                    answer = t.join_ok()
+                }
+                assert "$answer/${heard ?? "none"}" == "handed over/token-7"
+                std.sys.Fs.close_quiet(move listener)
+            }
+            .HandedOver | .Alone => { assert false }
+        }
+        // Its socket is still there, and nobody answers on it.
+        assert second(path) == "first"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.remove("$path.lock")?
+    }
+}

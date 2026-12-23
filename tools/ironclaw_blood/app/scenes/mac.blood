@@ -1,0 +1,33 @@
+/// The pictures of what only macOS has: folders given one at a time, and a SnapShot in a draft. The Rune app has no
+/// scenes of them.
+namespace zlo.scenes.mac
+
+/// Fills `s` with scene `name`; false when it is not one of these.
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    match name {
+        "permissions-folders" => {
+            let _ = zlo.scenes.general.set(mut s, "permissions")
+            s.here.home = "/Users/me"
+            s.general.notice = "Folder added."
+            s.mac.folders = zlo.mac.folders.Part { applied: .Some(0), revision: 1, all: [
+                zlo.mac.folders.Grant { path: "/Users/me/Documents/site", bookmark: "", handle: .Some(1) }
+                zlo.mac.folders.Grant { path: "/Volumes/Archive/2025", bookmark: "" }
+            ] }
+        }
+        "settings-snapshots" => {
+            let _ = zlo.scenes.general.set(mut s, "settings")
+            s.mac.snaps.prefs.enabled = true
+            s.mac.snaps.warning = "⌃⌥S is taken by another app."
+        }
+        "snapshot-staged" => {
+            let _ = zlo.scenes.share.set(mut s, "computer")
+            s.share.all.clear()
+            s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app"), attachments: zlo.client.wire.AttachmentLimits { accept: ["image/jpeg", ".jpg", ".jpeg", "text/plain", ".txt"], max_count: 10, max_file_bytes: 1_000_000, max_total_bytes: 5_000_000 } })
+            // A picture of one grey dot.
+            let dot = std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNsaGj4DwAFhAKAjM1mJgAAAABJRU5ErkJggg==", .Standard) ?? []
+            zlo.mac.snaps.on(mut s, .Read { got: .Ok(zlo.mac.snaps.Snap { app: "Safari", title: "Rune — README", at: (120.0, 80.0, 1280.0, 800.0), px: (2560u32, 1600u32), jpeg: move dot, tree: "Window \"Rune — README\" @120,80 1280x800\n" }) })
+        }
+        _ => return false
+    }
+    true
+}

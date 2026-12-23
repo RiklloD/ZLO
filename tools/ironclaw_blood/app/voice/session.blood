@@ -1,0 +1,432 @@
+/// The engine behind `zlo.voice.Part`: the coordinator, the gate in front of the microphone, and the code that
+/// carries the coordinator's effects out against the machine and the composers.
+///
+/// Timers run only while something needs them: the coordinator's tick in a mode with a deadline, the look for
+/// the end of a spoken reply, the pill's wave while it shows a live mic, and the push-to-talk key while it is
+/// down (`zlo.voice.ptt.Reach`).
+namespace zlo.voice.session
+
+priv const TICK_MS: u64 = 200
+priv const SPEECH_MS: u64 = 250
+/// The wake recognizer starts over past this much text, keeping it light.
+priv const WAKE_TEXT_LIMIT: u64 = 240
+/// A voice that never starts speaking counts as finished after this.
+priv const SPEECH_GRACE_MS: u64 = 2_000
+
+const TICK: str = "voice-tick"
+const SPEECH: str = "voice-speech"
+const WAVE: str = "voice-wave"
+const KEYS: str = "voice-keys"
+
+/// How the pill's waveform follows the mic.
+@derive(Copy, Eq, Show)
+pub enum Wave {
+    /// Nothing to follow: idle voice, no pill, a still pose (reduced motion, pictures). No samples, no wakes.
+    Off
+    /// The mic is live: its level is looked at.
+    Live
+    /// Push-to-talk was released and the recognizer finalizes: the sound has stopped, so the bars settle to
+    /// rest on their own.
+    Settling
+}
+
+/// A reply being spoken.
+priv struct Spoken { started: u64, seen: bool }
+
+pub struct Engine {
+    /// Voice runs: false until `zlo.voice.start`, and where there is none.
+    pub on: bool = false
+    /// The machine has said once what it is allowed to do.
+    begun: bool = false
+    pub c: zlo.voice.coordinator.Coordinator = zlo.voice.coordinator.Coordinator.new(zlo.voice.coordinator.Timing {}, 0)
+    mic: zlo.voice.mic.Mic = zlo.voice.mic.Mic.new()
+    /// The talk-mode message waiting for its reply.
+    turn: zlo.voice.turn.PendingTurn = zlo.voice.turn.PendingTurn.new()
+    /// The composer talk mode just pressed Enter in, and the claim it must take (`take_submission`).
+    submitting: Option<(zlo.voice.live.Composer, zlo.voice.turn.Submission)> = .None
+    /// The recognizer's latest full transcript.
+    heard: str = ""
+    live: zlo.voice.live.Live = zlo.voice.live.Live {}
+    /// Where dictation goes: set by the mic button or resolved on start.
+    target: Option<zlo.voice.live.Target> = .None
+    speech: Option<Spoken> = .None
+    /// Who asked for the permissions, in order: a start (true) or the Voice page.
+    asking: Vec<bool> = []
+    /// The key that is watched; empty for none.
+    watching: str = ""
+    detector: zlo.voice.ptt.Detector = zlo.voice.ptt.Detector.new()
+    reach: zlo.voice.ptt.Reach = zlo.voice.ptt.Reach {}
+    /// The machine can look at the keyboard.
+    looks: bool = false
+    pub wave: Wave = .Off
+    /// The mic's level, 0 to 1, as last looked at.
+    pub level: f32 = 0.0
+    /// Looks taken, for the bars' variation.
+    samples: u32 = 0
+    /// What came while an input was being carried out, for right after it.
+    waiting: Vec<zlo.voice.coordinator.Input> = []
+    busy: bool = false
+}
+
+fn now(s: zlo.State) -> u64 { s.now_ns / 1_000_000 }
+
+priv fn ask(mut s: zlo.State, move a: zlo.voice.engine.Ask) { s.acts.push(.Voice(move a)) }
+priv fn ask_all(mut s: zlo.State, move all: Vec<zlo.voice.engine.Ask>) { for a in move all { ask(mut s, move a) } }
+
+/// Feeds the coordinator and carries out what it decides. What a composer reports while it handles an Enter
+/// waits until that Enter is done.
+pub fn send(mut s: zlo.State, move input: zlo.voice.coordinator.Input) {
+    if !s.voice.engine.on { return }
+    s.voice.engine.waiting.push(move input)
+    if s.voice.engine.busy { return }
+    s.voice.engine.busy = true
+    while !s.voice.engine.waiting.is_empty() {
+        let next = s.voice.engine.waiting.remove(0) catch { std.NotFound { .. } => break }
+        let at = now(s)
+        for effect in move s.voice.engine.c.handle(move next, at) { run(mut s, move effect) }
+        follow_mode(mut s)
+    }
+    s.voice.engine.busy = false
+    follow_tick(mut s)
+}
+
+/// The tick runs while the mode needs it.
+priv fn follow_tick(mut s: zlo.State) {
+    if !s.voice.engine.c.needs_tick() { s.forget(TICK) } else if !s.waits_for(TICK) { s.later(TICK, TICK_MS, .Voice(.Tick)) }
+}
+
+/// The composer link follows the mode.
+priv fn follow_mode(mut s: zlo.State) {
+    if !(s.voice.engine.c.mode is .Talk(_)) {
+        s.voice.engine.turn.clear()
+        s.voice.engine.submitting = .None
+    }
+    // Words now go to a composer (dictation start, a barge-in, wake capture): link one and type what was heard so
+    // far. A composer that went away is replaced by the one in front.
+    if !s.voice.engine.c.routes_text() || s.voice.engine.live.on { return }
+    if !target_alive(s) {
+        let next = resolve(mut s, false)
+        if next is .None { return }
+        s.voice.engine.target = next
+    }
+    let .Some(target) = s.voice.engine.target.clone() else { return }
+    let text = routed_text(s)
+    s.voice.engine.live = zlo.voice.live.Live.new(target)
+    if !text.is_empty() { type_out(mut s, text, false) }
+}
+
+fn target_alive(s: zlo.State) -> bool { if s.voice.engine.target is .Some(t) { t.alive(s) } else { false } }
+
+/// Types what was heard into the composer it is linked to.
+priv fn type_out(mut s: zlo.State, text: str, last: bool) {
+    let live = std.mem.replace(mut s.voice.engine.live, zlo.voice.live.Live {})
+    if live.on { if last { live.finish(text, mut s) } else { live.partial(text, mut s) } }
+    s.voice.engine.live = move live
+}
+
+priv fn run(mut s: zlo.State, move effect: zlo.voice.coordinator.Effect) {
+    let out: Vec<zlo.voice.engine.Ask> = []
+    match move effect {
+        .StartMic(purpose) => start_mic(mut s, purpose)
+        .StopMic => s.voice.engine.mic.stop(mut out)
+        .EndAudio => s.voice.engine.mic.end_audio(mut out)
+        .Commit => { let live = std.mem.replace(mut s.voice.engine.live, zlo.voice.live.Live {}); live.commit(mut s) }
+        .Discard => { let live = std.mem.replace(mut s.voice.engine.live, zlo.voice.live.Live {}); live.discard(mut s) }
+        .Send => send_message(mut s)
+        .Speak { text } => {
+            out.push(.Speak { text, rate: s.voice.prefs.speech_rate })
+            s.voice.engine.speech = .Some(Spoken { started: now(s), seen: false })
+            s.later(SPEECH, SPEECH_MS, .Voice(.SpeechDue))
+        }
+        .StopSpeaking => { out.push(.Hush); s.voice.engine.speech = .None; s.forget(SPEECH) }
+        .OpenComposer => { let target = resolve(mut s, true); s.voice.engine.target = target }
+        .Notice { text } => { let pane = zlo.voice.engine.pane_for(text); s.voice.notice = .Some(zlo.voice.Notice { text, pane }) }
+    }
+    ask_all(mut s, move out)
+}
+
+/// Presses Enter in the target composer. In talk mode the composer handling this Enter takes the claim and
+/// reports what the gateway made of the message.
+priv fn send_message(mut s: zlo.State) {
+    let target: Option<zlo.voice.live.Target> = if target_alive(s) { s.voice.engine.target.clone() } else { .None }
+    if s.voice.engine.c.mode != .Talk(.Thinking) {
+        if target is .Some(t) { zlo.voice.live.press_enter(mut s, t.composer) }
+        return
+    }
+    let sub = s.voice.engine.turn.submit()
+    let .Some(t) = target else { zlo.voice.submission_refused(mut s, .Some(sub), "The message wasn't sent."); return }
+    s.voice.engine.submitting = .Some((t.composer.clone(), sub))
+    let had = zlo.voice.live.holds_words(s, t.composer)
+    zlo.voice.live.press_enter(mut s, t.composer)
+    let left = std.mem.replace(mut s.voice.engine.submitting, .None)
+    if left is .None { return }
+    // Nobody took it: nothing was sent, or the words went where no send reports back.
+    if !had || zlo.voice.live.holds_words(s, t.composer) { zlo.voice.submission_refused(mut s, .Some(sub), "The message wasn't sent."); return }
+    if t.composer is .Chat { thread } && zlo.chat.find(s, thread) is .Some(_) { zlo.voice.submission_accepted(mut s, .Some(sub), thread, .None) } else { zlo.voice.submission_silent(mut s, .Some(sub)) }
+}
+
+/// The rule `resolve` goes by.
+fn pick(line_open: bool, window_active: bool, front: Option<zlo.voice.live.Composer>, open: bool) -> Pick {
+    if line_open { return .Composer(.Line) }
+    if window_active && front is .Some(c) { return .Composer(c.clone()) }
+    if open { .OpenLine } else { .Nothing }
+}
+
+/// What `resolve` picks.
+@derive(Eq, Show)
+enum Pick { Composer(zlo.voice.live.Composer), OpenLine, Nothing }
+
+/// The composer to type into: the writing line when it is open, else the composer of the thread that is in front
+/// while the window is; for a key press or the wake word (`open`) the line, opened for it.
+pub fn resolve(mut s: zlo.State, open: bool) -> Option<zlo.voice.live.Target> {
+    let front: Option<zlo.voice.live.Composer> = if !(s.page is .Mission) { .None }
+        else if !s.chat.stage.is_empty() { .Some(.Chat { thread: s.chat.stage.clone() }) }
+        else if zlo.mission.sheet.thread(s) is .Some(id) && zlo.mission.sheet.hears(s) && !zlo.mission.reader.shown(s) { .Some(.Chat { thread: id }) }
+        else { .None }
+    let line_open = s.page is .Mission && s.mission.bar.input.focused
+    match pick(line_open, s.window.active, front, open) {
+        .Composer(c) => { let t = zlo.voice.live.Target.of(c); if t.alive(s) { .Some(t) } else { .None } }
+        .OpenLine => { open_line(mut s); .Some(zlo.voice.live.Target.of(.Line)) }
+        .Nothing => .None
+    }
+}
+
+/// Brings up the writing line for words from another app, a settings page or the wake word, with the window in
+/// front of whatever covers it.
+priv fn open_line(mut s: zlo.State) {
+    if !s.window.active { s.acts.push(.Raise { token: "" }) }
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
+    let _ = zlo.mission.sheet.narrow(mut s)
+    // In a narrow window a pane hides the garden whole.
+    if zlo.mission.pane.covers(s) { zlo.mission.close_panels(mut s) }
+    zlo.mission.bar.focus(mut s, "")
+}
+
+/// The heard text that belongs in the composer (after the wake phrase in wake capture).
+priv fn routed_text(s: zlo.State) -> str {
+    if s.voice.engine.c.mode is .WakeArmed | .WakeCapture { zlo.voice.wake.command_after(s.voice.prefs.wake_phrase, s.voice.engine.heard) ?? "" } else { s.voice.engine.heard.clone() }
+}
+
+priv fn mic_config(s: zlo.State, purpose: zlo.voice.engine.Purpose) -> zlo.voice.engine.Config {
+    let hints: Vec<str> = ["ZLO"]
+    if purpose is .Wake { hints.push(s.voice.prefs.wake_phrase.clone()) }
+    zlo.voice.engine.Config { purpose, on_device_only: s.voice.prefs.on_device_only, hints }
+}
+
+priv fn start_mic(mut s: zlo.State, purpose: zlo.voice.engine.Purpose) {
+    s.voice.engine.live = zlo.voice.live.Live {}
+    s.voice.engine.heard = ""
+    if purpose is .Dictation | .Talk && !target_alive(s) { let target = resolve(mut s, false); s.voice.engine.target = target }
+    let out: Vec<zlo.voice.engine.Ask> = []
+    let (config, granted, at) = (mic_config(s, purpose), s.voice.authorized, now(s))
+    if s.voice.engine.mic.start(granted, move config, at, mut out) is .Authorize { s.voice.engine.asking.push(true); out.push(.Allow) }
+    ask_all(mut s, move out)
+}
+
+/// Asks macOS for the microphone and speech recognition now (the Voice page).
+pub fn request_access(mut s: zlo.State) { s.voice.engine.asking.push(false); ask(mut s, .Allow) }
+
+/// The permissions were asked for. For a start the mic opens on a yes only if that start is still current (nothing
+/// stopped or replaced it) and the mode still wants that session.
+pub fn allowed(mut s: zlo.State, refusal: Option<zlo.voice.engine.Refusal>) {
+    let from_start = s.voice.engine.asking.remove(0) catch { std.NotFound { .. } => false }
+    s.voice.authorized = refusal is .None
+    if !from_start {
+        if refusal is .Some(r) {
+            if r.pane is .Some(pane) { s.acts.push(.OpenUrl { url: pane.url() }) }
+            s.voice.notice = .Some(zlo.voice.Notice { text: r.message.clone(), pane: r.pane })
+        }
+        return
+    }
+    let waiting = s.voice.engine.mic.authorized()
+    match (refusal, waiting) {
+        (.None, .Some(purpose)) => if s.voice.engine.c.mic_purpose() == .Some(purpose) {
+            let out: Vec<zlo.voice.engine.Ask> = []
+            let (config, at) = (mic_config(s, purpose), now(s))
+            s.voice.engine.mic.begin(move config, at, mut out)
+            ask_all(mut s, move out)
+        }
+        (.None, .None) => {}
+        (.Some(r), .Some(_)) => fail_with(mut s, r)
+        // Denied for a start nobody waits for any more: only say why.
+        (.Some(r), .None) => s.voice.notice = .Some(zlo.voice.Notice { text: r.message.clone(), pane: r.pane })
+    }
+}
+
+/// The microphone was to open and is not allowed (any more): ask first, as for the first use.
+pub fn unauthorized(mut s: zlo.State, session: u64) {
+    s.voice.authorized = false
+    if session != s.voice.engine.mic.session { return }
+    if s.voice.engine.c.mic_purpose() is .Some(purpose) { start_mic(mut s, purpose) }
+}
+
+/// Listening could not start: everything stops and the person hears why.
+priv fn fail_with(mut s: zlo.State, r: zlo.voice.engine.Refusal) {
+    send(mut s, .RecognizerEnded { error: .Some(r.message.clone()), fatal: true })
+    s.voice.notice = .Some(zlo.voice.Notice { text: r.message.clone(), pane: r.pane })
+}
+
+pub fn unopened(mut s: zlo.State, session: u64, r: zlo.voice.engine.Refusal) { if session == s.voice.engine.mic.session && s.voice.engine.mic.open { fail_with(mut s, r) } }
+
+/// The recognizer said something. What a finished session still says is dropped; an end tears its session down.
+pub fn said(mut s: zlo.State, session: u64, move event: zlo.voice.engine.Event) {
+    let out: Vec<zlo.voice.engine.Ask> = []
+    let at = now(s)
+    let got = s.voice.engine.mic.accept(session, move event, at, mut out)
+    ask_all(mut s, move out)
+    match got {
+        .Some(.Partial { text }) => if !(text.is_empty() && s.voice.engine.heard.is_empty()) { heard(mut s, text, false) }
+        .Some(.Final { text }) => if !(text.is_empty() && s.voice.engine.heard.is_empty()) { heard(mut s, text, true) }
+        .Some(.Ended { error, fatal }) => send(mut s, .RecognizerEnded { error: error.clone(), fatal })
+        .None => {}
+    }
+}
+
+priv fn heard(mut s: zlo.State, text: str, last: bool) {
+    s.voice.engine.heard = text.clone()
+    if s.voice.engine.c.mode is .WakeListening {
+        if zlo.voice.wake.find(s.voice.prefs.wake_phrase, text) is .Some(_) { send(mut s, .WakePhrase) }
+        else if text.len() > WAKE_TEXT_LIMIT { start_mic(mut s, .Wake); return }
+    }
+    let routed = routed_text(s)
+    let words = !routed.trim().is_empty()
+    if s.voice.engine.c.routes_text() { type_out(mut s, routed, last) }
+    send(mut s, .Heard { words })
+}
+
+/// A reply could not be spoken.
+pub fn mute(mut s: zlo.State, why: str) {
+    if s.voice.engine.speech is .None { return }
+    s.voice.engine.speech = .None
+    s.forget(SPEECH)
+    s.voice.notice = .Some(zlo.voice.Notice { text: "Could not speak the reply: $why" })
+    send(mut s, .SpeechFinished)
+}
+
+/// Whether it still speaks: looked at only while a reply is spoken.
+pub fn speaks(mut s: zlo.State, on: bool) {
+    let .Some(x) = s.voice.engine.speech else { return }
+    let (started, seen) = (x.started, x.seen || on)
+    if on || !seen && now(s).saturating_sub(started) <= SPEECH_GRACE_MS {
+        s.voice.engine.speech = .Some(Spoken { started, seen })
+        s.later(SPEECH, SPEECH_MS, .Voice(.SpeechDue))
+        return
+    }
+    s.voice.engine.speech = .None
+    ask(mut s, .Hush)
+    send(mut s, .SpeechFinished)
+}
+
+pub fn speech_due(mut s: zlo.State) { if s.voice.engine.speech is .Some(_) { ask(mut s, .Speaking) } }
+
+/// Speaks a talk-mode answer unless the turn moved on since it was found.
+pub fn deliver(mut s: zlo.State, answer: zlo.voice.turn.Answer) {
+    if !s.voice.engine.turn.current(answer.token) || s.voice.engine.c.mode != .Talk(.Thinking) { return }
+    s.voice.engine.turn.clear()
+    send(mut s, .ReplyFinished { text: answer.spoken.clone() })
+}
+
+// ── the push-to-talk key ─────────────────────────────────────────────────
+
+/// Watches the key the preferences name, or none.
+pub fn arm_hotkey(mut s: zlo.State) {
+    // The key may be held now: no release will come from the old watch, so that take ends first.
+    if !s.voice.engine.watching.is_empty() { send(mut s, .HotkeyLost) }
+    let key = if s.voice.prefs.hotkey_enabled { s.voice.prefs.hotkey.clone() } else { "" }
+    if key.is_empty() && s.voice.engine.watching.is_empty() { return }
+    s.voice.engine.watching = key.clone()
+    s.voice.engine.detector = zlo.voice.ptt.Detector.new()
+    s.voice.engine.looks = false
+    s.forget(KEYS)
+    ask(mut s, .Watch { key })
+}
+
+pub fn watching(mut s: zlo.State, local: bool, global: bool, looks: bool) {
+    s.voice.engine.reach = zlo.voice.ptt.Reach { local, global }
+    s.voice.engine.looks = looks && !s.voice.engine.watching.is_empty()
+    follow_keys(mut s)
+}
+
+/// The next look at the keyboard, when only looking can tell.
+pub fn follow_keys(mut s: zlo.State) {
+    if !s.voice.engine.looks { s.forget(KEYS); return }
+    let reach = zlo.voice.ptt.Reach { foreground: s.window.active, poll_in_background: s.voice.prefs.hotkey_poll_in_background, ..s.voice.engine.reach }
+    match reach.wait(s.voice.engine.detector.held(), zlo.voice.ptt.LOOK_HELD_MS, zlo.voice.ptt.LOOK_IDLE_MS) {
+        .Some(ms) => s.later(KEYS, ms, .Voice(.KeyMoved))
+        .None => s.forget(KEYS)
+    }
+}
+
+pub fn look(mut s: zlo.State) { if s.voice.engine.looks { ask(mut s, .Look { key: s.voice.engine.watching.clone() }) } }
+
+pub fn keys(mut s: zlo.State, down: bool, others: bool, presses: u32) {
+    if !s.voice.engine.looks { return }
+    let at_ms = now(s)
+    let event = s.voice.engine.detector.update(zlo.voice.ptt.Sample { key_down: down, other_modifiers: others, key_presses: presses, at_ms })
+    follow_keys(mut s)
+    match event {
+        .Some(.Start) => {
+            // Aim at whatever is in front now, and give it the keyboard: Enter sends what was said.
+            if s.voice.engine.c.starts_dictation() {
+                s.voice.engine.target = .None
+                let target = resolve(mut s, true)
+                s.voice.engine.target = target.clone()
+                if target is .Some(t) { zlo.voice.live.keys(mut s, t.composer) }
+            }
+            send(mut s, .HotkeyDown)
+        }
+        .Some(.Stop) => send(mut s, .HotkeyUp)
+        .Some(.Cancel) => send(mut s, .HotkeyCancel)
+        .None => {}
+    }
+}
+
+// ── the wave ─────────────────────────────────────────────────────────────
+
+/// Motion is reduced by the person (Appearance, or the system's setting when Appearance follows it): the pill
+/// holds a still pose and nothing looks at the mic. The battery saver does not still it: that begins whenever the
+/// window is in the back, which is exactly when push-to-talk from another app is used.
+priv fn still(s: zlo.State) -> bool { match s.prefs.reduce_motion { "on" => true, "off" => false, _ => s.system_reduced } }
+
+priv fn wave_now(s: zlo.State) -> Wave {
+    let wave: Wave = match s.voice.engine.c.mode {
+        .Dictating(_) | .Talk(.Listening) | .WakeArmed | .WakeCapture => .Live
+        .Finishing { .. } => .Settling
+        _ => return .Off
+    }
+    // The pill shows only on the composer voice types into, and only while that composer is on screen.
+    let shown = if s.voice.engine.target is .Some(t) { t.shown(s) } else { false }
+    if !s.voice.engine.on || !shown || s.fixture || still(s) { .Off } else { wave }
+}
+
+/// After every turn: the wave starts, settles or goes with the mode and with what is on screen. True when the pill
+/// has to be drawn again.
+pub fn follow_wave(mut s: zlo.State) -> bool {
+    let was = s.voice.engine.wave
+    let wave = wave_now(s)
+    s.voice.engine.wave = wave
+    if wave is .Off {
+        if was is .Off && s.voice.bars is .None { return false }
+        s.voice.engine.samples = 0
+        s.forget(WAVE)
+        s.voice.bars = .None
+        return true
+    }
+    if was is .Off { sample(mut s); return true }
+    if wave != was && !s.waits_for(WAVE) { s.later(WAVE, zlo.voice.level.TICK_MS, .Voice(.WaveDue)) }
+    false
+}
+
+/// One look at the level (`zlo.voice.machine.glance` read it), at most every `level.TICK_MS`.
+pub fn sample(mut s: zlo.State) {
+    let wave = s.voice.engine.wave
+    if wave is .Off { return }
+    if wave is .Settling {
+        let settled = s.voice.engine.level * zlo.voice.level.SETTLE
+        s.voice.engine.level = if settled < 0.02 { 0.0 } else { settled }
+    }
+    s.voice.engine.samples = s.voice.engine.samples.wrapping_add(1)
+    s.voice.bars = .Some(zlo.voice.level.bars(s.voice.engine.level, s.voice.engine.samples))
+    // Settled to rest: the flat line stays without another look.
+    if wave is .Live || s.voice.engine.level > 0.0 { s.later(WAVE, zlo.voice.level.TICK_MS, .Voice(.WaveDue)) }
+}

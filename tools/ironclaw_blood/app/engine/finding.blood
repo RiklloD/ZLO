@@ -1,0 +1,93 @@
+/// Which engine this app runs, on which data, and whether it may run one at all. The Rune app
+/// answers the same questions in `service.rs` and `remote.rs`; both apps share one engine and one
+/// data folder, so the answers have to agree.
+namespace zlo.finding
+
+/// What only the main thread may read (the environment), gathered once at startup.
+pub struct Facts {
+    /// This program, as the platform names it.
+    pub exe: str = ""
+    pub engine: Option<Engine> = .None
+    /// The engine's data folder, and why it is not known when it is not.
+    pub home: str = ""
+    pub home_problem: str = ""
+    /// The data still lies in the folder from before ZLO; the engine moves it on its next start.
+    pub unmoved: bool = false
+    /// `HOME`, and the folder of this app's settings (`~/.config`).
+    pub user_home: str = ""
+    pub config: str = ""
+    pub shell: str = ""
+    pub path: str = ""
+    pub zdotdir: str = ""
+    pub xdg_config: str = ""
+    /// `KEY=VALUE` of this process, for a program that needs one of them changed.
+    pub env: Vec<str> = []
+    /// Installed without an engine: this app only looks at other computers.
+    pub light: bool = false
+    /// `IRONCLAW_DESKTOP_URL` points the app at an engine it has no say over.
+    pub elsewhere: bool = false
+}
+
+/// An engine's program. `ours` is one that belongs to a desktop app (`zlo-backend`) and so knows
+/// every flag this app passes; an installed command-line `zlo` may be older.
+@derive(Eq, Show)
+pub struct Engine { pub path: str, pub ours: bool }
+
+/// The file `install-linux.sh --light` puts beside the app's program.
+priv const LIGHT_MARK: str = "zlo-light"
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let st = std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+/// Where an engine may be, the one that matches this app best first: beside this program, beside
+/// the Rune app, the command-line tool, and the tool's name from before ZLO.
+pub fn places(exe: str, user_home: str, data_home: str) -> Vec<Engine> {
+    let out: Vec<Engine> = []
+    let dir = std.path.parent(exe) ?? ""
+    if !dir.is_empty() { out.push(Engine { path: std.path.join(dir, "zlo-backend"), ours: true }) }
+    if user_home.is_empty() { return out }
+    if std.os.target() is .MacOs {
+        for at in ["/Applications", std.path.join(user_home, "Applications")] { out.push(Engine { path: std.path.join(at, "ZLO.app/Contents/MacOS/zlo-backend"), ours: true }) }
+    } else {
+        let data = if data_home.is_empty() { std.path.join(user_home, ".local/share") } else { data_home.clone() }
+        out.push(Engine { path: std.path.join(data, "zlo/app/zlo-backend"), ours: true })
+    }
+    out.push(Engine { path: std.path.join(user_home, ".zlo/bin/zlo"), ours: false })
+    out.push(Engine { path: std.path.join(user_home, ".ironclaw/bin/ironclaw"), ours: false })
+    out
+}
+
+pub fn engine(exe: str, user_home: str, data_home: str) -> Option<Engine> needs { std.sys.Fs } {
+    for e in move places(exe, user_home, data_home) { if is_file(e.path) { return .Some(e) } }
+    .None
+}
+
+/// Whether the program at `exe` is an install without an engine: on macOS an app bundle, on
+/// Linux a folder with the light mark, and no `zlo-backend` beside it.
+pub fn is_light(exe: str) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent(exe) ?? ""
+    if dir.is_empty() { return false }
+    let engine = is_file(std.path.join(dir, "zlo-backend"))
+    if is_file(std.path.join(dir, LIGHT_MARK)) { return !engine }
+    let bundle = std.path.parent(std.path.parent(dir) ?? "") ?? ""
+    dir.ends_with("/Contents/MacOS") && bundle.ends_with(".app") && !engine
+}
+
+pub fn read() -> Facts needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    let user_home = zlo.client.home_dir()
+    let f = Facts {
+        exe: exe.clone(), user_home: user_home.clone(), config: zlo.client.environments.config_dir() ?? ""
+        shell: std.sys.Env.var("SHELL") ?? "", path: std.sys.Env.var("PATH") ?? "", zdotdir: std.sys.Env.var("ZDOTDIR") ?? ""
+        xdg_config: std.sys.Env.var("XDG_CONFIG_HOME") ?? "", light: is_light(exe)
+        elsewhere: !(std.sys.Env.var("IRONCLAW_DESKTOP_URL") ?? "").trim().is_empty()
+        engine: engine(exe, user_home, std.sys.Env.var("XDG_DATA_HOME") ?? "")
+    }
+    f.home = zlo.client.zlo_home() catch { zlo.client.Failure { message, .. } => { f.home_problem = message; "" } }
+    f.unmoved = f.home.ends_with("/.ironclaw/reborn") && (std.sys.Env.var("ZLO_HOME") ?? "").is_empty() && (std.sys.Env.var("IRONCLAW_REBORN_HOME") ?? "").is_empty()
+    for (k, v) in move std.sys.Env.vars() { f.env.push("$k=$v") }
+    f
+}

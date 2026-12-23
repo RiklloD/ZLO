@@ -1,0 +1,130 @@
+/// The pill's waveform: what looks at the mic's level, when, and what it costs. No sound runs here, so a test writes
+/// the level `zlo.voice.machine.glance` would read.
+namespace zlo.voice.wave_tests
+
+const MID: u64 = 2
+
+/// The open conversation of `t1` with voice in the mode `inputs` lead to, and motion allowed whatever the computer
+/// itself says.
+fn posed(inputs: Vec<zlo.voice.coordinator.Input>) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    zlo.chat.open(mut s, "t1")
+    zlo.compose.open(mut s, "t1")
+    s.chat.stage = "t1"
+    s.fixture = false
+    s.mac_parts = true
+    s.prefs.reduce_motion = "off"
+    zlo.scenes.voice.with_status(mut s, inputs.clone(), .Some(.Chat { thread: "t1" }))
+    s
+}
+fn dictating() -> zlo.State needs { std.sys.Random } { posed([.MicClicked, .Heard { words: true }]) }
+
+/// It asks for another look.
+fn looking(s: zlo.State) -> bool { s.waits_for(zlo.voice.session.WAVE) }
+fn mid(s: zlo.State) -> Option<u8> { if s.voice.bars is .Some(b) { .Some(b[MID]) } else { .None } }
+fn follow(mut s: zlo.State) -> bool { zlo.voice.session.follow_wave(mut s) }
+fn due(mut s: zlo.State) { zlo.on(mut s, .Voice(.WaveDue)) }
+
+test "idle voice samples nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = posed([])
+        s.voice.engine.level = 0.8
+        for _ in 0..3 { assert !follow(mut s) && !looking(s) }
+        assert mid(s) is .None
+    }
+}
+
+test "a live mic is sampled on its tick and never while still" {
+    provide { std.sys.Random.Fixed } {
+        let s = dictating()
+        s.voice.engine.level = 0.9
+        assert follow(mut s)
+        let first = mid(s)
+        let tall: u8 = first ?? 0
+        assert tall >= 7
+        assert looking(s)
+        let at = s.now_ns + zlo.voice.level.TICK_MS * 1_000_000
+        assert s.timers.any({ t => t.name == zlo.voice.session.WAVE && t.at_ns == at })
+        // Before the tick nothing is looked at again.
+        s.voice.engine.level = 0.0
+        assert !follow(mut s) && mid(s) == first
+        due(mut s)
+        assert mid(s) != first
+        // The battery saver (a window in the back) does not still a live mic: push-to-talk from another app is when it matters.
+        s.window.active = false
+        s.l.reduced = true
+        assert !follow(mut s) && looking(s)
+        // Reduced motion holds the still pose and stops the looks.
+        s.prefs.reduce_motion = "on"
+        assert follow(mut s) && mid(s) is .None && !looking(s)
+        s.prefs.reduce_motion = "off"
+        // A picture never samples.
+        s.fixture = true
+        assert !follow(mut s) && mid(s) is .None && !looking(s)
+    }
+}
+
+test "the waveform steps at the rate of the looks" {
+    provide { std.sys.Random.Fixed } {
+        let s = dictating()
+        let _ = follow(mut s)
+        let (looks, changes, last): (u64, u64, Option<u8>) = (1, 0, mid(s))
+        let end = s.now_ns + 3_000_000_000
+        let t: f32 = 0.0
+        while looking(s) {
+            let at: u64 = 0
+            for x in s.timers { if x.name == zlo.voice.session.WAVE { at = x.at_ns } }
+            if at >= end { break }
+            t += (at - s.now_ns).to_f32() / 1.0e9
+            s.now_ns = at
+            s.voice.engine.level = std.num.clamp<f32>(0.5 + 0.5 * (t * 9.0).sin(), 0.0, 1.0)
+            s.forget(zlo.voice.session.WAVE)
+            due(mut s)
+            // A turn of the loop in between draws nothing by itself.
+            assert !follow(mut s)
+            looks += 1
+            if mid(s) != last { changes += 1; last = mid(s) }
+        }
+        assert looks >= 44 && looks <= 52
+        assert changes >= 24 && changes <= looks
+    }
+}
+
+test "finishing settles the bars to rest and stops the looks" {
+    provide { std.sys.Random.Fixed } {
+        let s = posed([.HotkeyDown, .Heard { words: true }, .HotkeyUp])
+        assert s.voice.engine.c.mode is .Finishing { .. }
+        s.voice.engine.level = 0.9
+        assert follow(mut s)
+        let heights: Vec<u8> = [mid(s) ?? 0]
+        while looking(s) && heights.len() < 20 { s.forget(zlo.voice.session.WAVE); due(mut s); heights.push(mid(s) ?? 0) }
+        for i in 1..heights.len() { assert heights[i] <= heights[i - 1] }
+        assert heights[heights.len() - 1] == 0 && heights.len() <= 12
+        assert !follow(mut s) && !looking(s)
+    }
+}
+
+test "a composer off screen samples nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = dictating()
+        s.voice.engine.level = 0.7
+        assert follow(mut s) && looking(s)
+        // A settings page over the conversation: the session is kept, but nothing is there to animate.
+        s.page = .Voice
+        assert follow(mut s) && mid(s) is .None && !looking(s)
+        s.page = .Mission
+        assert follow(mut s) && looking(s)
+        // Another thread's conversation in front of it.
+        s.chat.stage = "t2"
+        assert follow(mut s) && !looking(s)
+        // The writing line shows while voice is at it, with the keyboard or without.
+        s.chat.stage = ""
+        s.voice.engine.target = .Some(zlo.voice.live.Target.of(.Line))
+        assert follow(mut s) && looking(s)
+    }
+}
+
+test "the pill keeps its height and the wave its size" {
+    for i in 0..zlo.voice.level.BARS { for step in 0..=zlo.voice.level.STEPS { assert zlo.voice.controls.bar_height(step) <= 12.0 && i < 5 } }
+    assert zlo.voice.controls.PILL_H == 26.0
+}

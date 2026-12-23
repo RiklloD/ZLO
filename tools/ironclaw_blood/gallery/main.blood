@@ -1,4 +1,4 @@
-/// `zlo-gallery [--light] [--theme ID] [--snap OUT.png] [--assets DIR]`
+/// `zlo-gallery [--light] [--theme ID] [--snap OUT.png] [--retina] [--assets DIR]`
 namespace zlo.gallery
 
 @derive(Show) pub enum Msg { Press, Toggle, Pick { ix: u64 }, Doc(zlo.kit.DocSay), Say(zlo.kit.EditorSay), Name { text: str } }
@@ -91,7 +91,7 @@ fn text_page(s: State, mut v: ui.View<Msg>) {
             }
             zlo.kit.progress(mut v, l, "pr", 0.4, 6.0, l.p.accent, l.p.bg)
             zlo.kit.card(mut v, l, "card", ui.Insets.all(12.0), 8.0) { mut v =>
-                zlo.kit.line(mut v, l, "t", "Approve this command?", l.sm().medium())
+                zlo.kit.line(mut v, l, "t", "Approve this command?", l.sm())
                 zlo.kit.activity_line(mut v, l, "a", zlo.kit.glyphs.FILE_CODE, "Ran cargo build", "Compiling ironclaw_rune v0.1.0 (tools/ironclaw_rune/app) Finished dev profile in 5.54 s", l.p.bg)
             }
         }
@@ -154,11 +154,13 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     let assets = "assets"
     let page = ""
     let i: u64 = 0
+    let retina = false
     while i < args.len() {
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match args[i] {
             "--theme" => { theme = next; i += 1 }
             "--light" => light = true
+            "--retina" => retina = true
             "--snap" => { snap = next; i += 1 }
             "--page" => { page = next; i += 1 }
             "--assets" => { assets = next; i += 1 }
@@ -166,7 +168,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
         }
         i += 1
     }
-    let r = if snap.is_empty() { ui.app.Runner.open<u8, Msg>() } else { ui.app.Runner.open_headless<u8, Msg>(.Scale1x) }
+    let r = if snap.is_empty() { ui.app.Runner.open<u8, Msg>() } else { ui.app.Runner.open_headless<u8, Msg>(if retina { .Retina2x } else { .Scale1x }) }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, "$assets/$file") }
     let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) }, page, doc: zlo.kit.Doc.read(SAMPLE) }

@@ -1733,11 +1733,11 @@ index 9e6a44f..92a2ef1 100644
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index d7517f3..9f4949a 100644
+index 05b15b7..4b59461 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -454,6 +454,9 @@ pub struct Style {
-     exit: ui.Transition = ui.Transition.Inherit
+@@ -457,6 +457,9 @@ pub struct Style {
+     scroll_fade: f32 = 0.0
      /// Draw keyboard focus around this shape instead of the larger action box.
      focus_for: ui.Id = ui.NO_KEY
 +    /// This box is the caret of the control with that id, one that takes text through `on_input`: while it
@@ -1746,27 +1746,27 @@ index d7517f3..9f4949a 100644
      enter_dy: f32 = 0.0
      vibrancy: bool = false
      /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
-@@ -815,6 +818,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
-     d.styles.push(s)
+@@ -819,6 +822,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
+     if s.scroll_fade > 0.0 && std.os.target() is .Linux { d.has_ends = true }
 +    if !s.caret_for.is_none() { d.has_caret = true }
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -952,6 +956,8 @@ pub struct Decl {
-     has_overlay: bool = false
-     /// The same latch for `press_scale` and `enter_scale`.
+@@ -958,6 +962,8 @@ pub struct Decl {
      has_scale: bool = false
+     /// The same latch for `scroll_fade`.
+     has_ends: bool = false
 +    /// Whether a style says where an `on_input` control writes (`Style.caret_for`).
 +    has_caret: bool = false
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
      sprung: Vec<u32>
      /// Owner generation paired with this declaration; zero for unowned decoration.
-@@ -1126,6 +1132,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
-     d.has_routes = false
+@@ -1133,6 +1139,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
      d.has_overlay = false
      d.has_scale = false
+     d.has_ends = false
 +    d.has_caret = false
      d.sprung.clear()
      d.owner_gen.clear()

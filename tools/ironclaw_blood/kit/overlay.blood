@@ -50,12 +50,12 @@ pub fn beside(anchor: ui.Rect, side: Side4, at_end: bool, gap: f32, w: f32, h: f
     let sy = std.num.clamp<f32>(y, MARGIN, std.num.max<f32>(window.h - hh - MARGIN, MARGIN))
     Spot {
         x: sx, y: sy, w, h: hh, from: match go { .Below => -6.0, .Above => 6.0, _ => 0.0 }
-        ox: match go { .Right => 0.0, .Left => 1.0, _ => share(anchor.x + anchor.w * 0.5, sx, w) }
-        oy: match go { .Below => 0.0, .Above => 1.0, _ => share(anchor.y + anchor.h * 0.5, sy, hh) }
+        ox: match go { .Right => 0.0, .Left => 1.0, _ => portion(anchor.x + anchor.w * 0.5, sx, w) }
+        oy: match go { .Below => 0.0, .Above => 1.0, _ => portion(anchor.y + anchor.h * 0.5, sy, hh) }
     }
 }
 
-priv fn share(at: f32, from: f32, size: f32) -> f32 { std.num.clamp<f32>((at - from) / std.num.max<f32>(size, 1.0), 0.0, 1.0) }
+priv fn portion(at: f32, from: f32, size: f32) -> f32 { std.num.clamp<f32>((at - from) / std.num.max<f32>(size, 1.0), 0.0, 1.0) }
 
 /// A point as an anchor: a menu at the pointer.
 pub fn at_point(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 0.0, 0.0) }

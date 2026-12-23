@@ -1,0 +1,23 @@
+/// The blocks of an answer hear the pointer, and must not keep what is not theirs.
+namespace zlo.rich.pointer_tests
+
+fn scene(name: str) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
+    s.fixture = true
+    assert zlo.scenes.set(mut s, name)
+    s
+}
+
+/// The wheel over a chart or a diagram used to be lost: the conversation stood still under it.
+test "the conversation scrolls under the pointer on a chart and on a diagram" {
+    provide { std.sys.Random.Fixed } {
+        for (name, y) in [("chat-charts", 250.0f32), ("chat-diagram", 127.0)] {
+            let s = scene(name)
+            let w = zlo.hand.window(mut s)
+            zlo.hand.act(mut s, mut w, [.Tick { now_ns: 100_000_000 }, .Move { x: 900.0, y }])
+            let before = s.chat.talks[0].feed.below()
+            zlo.hand.act(mut s, mut w, [.Wheel { x: 900.0, y, dy: -40.0 }])
+            assert s.chat.talks[0].feed.below() > before + 20.0
+        }
+    }
+}

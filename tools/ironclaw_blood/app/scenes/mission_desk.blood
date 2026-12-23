@@ -211,6 +211,11 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-desk-activity" => day(mut s, .Activity)
         "mission-desk-agents" => day(mut s, .Agents)
         "mission-desk-browser" => day(mut s, .Browser)
+        "mission-desk-browser-page" => {
+            day(mut s, .Browser)
+            s.mission.desk.browser.page = .Some("https://spring.techclub.dev/preview")
+            s.mission.desk.browser.address.set("https://spring.techclub.dev/preview")
+        }
         "mission-desk-routines" => day(mut s, .Routines)
         "mission-desk-computers" => day(mut s, .Computers)
         "mission-desk-agents-wide" => wide(mut s, .Agents, 460.0)

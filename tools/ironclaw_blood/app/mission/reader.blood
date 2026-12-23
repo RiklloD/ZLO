@@ -17,8 +17,8 @@ pub enum Subject {
 
 pub enum Page {
     Loading
-    /// The words, and whether there are more than these.
-    Read { doc: zlo.kit.Doc, more: bool }
+    /// The words, with their charts, notes and diagrams, and whether there are more than these.
+    Read { parts: Vec<zlo.chat.reply.Part>, more: bool }
     /// The change, and whether there is more of it.
     Change { diff: zlo.kit.diff.Viewer, cut: bool }
     Failed(str)
@@ -80,8 +80,8 @@ pub fn Reading.name(r: Reading) -> str { match r.subject { .File(f) => f.name.cl
 
 /// Words as a page: Markdown, or as they are.
 pub fn page_of(name: str, words: str, more: bool) -> Page {
-    let doc = if is_plain(name) { zlo.kit.Doc { blocks: [zlo.kit.DocBlock { kind: .Text { runs: [zlo.kit.Inline { text: words.trim_end() }] } }] } } else { zlo.kit.Doc.read(words) }
-    .Read { doc, more }
+    let parts: Vec<zlo.chat.reply.Part> = if words.trim().is_empty() { [] } else if is_plain(name) { [.Prose(zlo.kit.Doc { blocks: [zlo.kit.DocBlock { kind: .Text { runs: [zlo.kit.Inline { text: words.trim_end() }] } }] })] } else { zlo.chat.reply.page(words) }
+    .Read { parts, more }
 }
 
 /// Puts `subject`, from `thread`, on the pane, over what it shows: `land` brings the words of it.
@@ -186,7 +186,7 @@ pub fn answered(mut s: zlo.State) { s.mission.reader.open = .None }
 
 /// The type of a page: read at length, under headings that can be found again.
 priv fn setting(s: zlo.State, width: f32, on: ui.Color) -> zlo.kit.DocLook {
-    zlo.kit.DocLook { width, ink: s.l.p.text, on, pt: 15.0, line_h: 23.0, link: .Some(s.l.p.text), h1: zlo.kit.Measure { pt: 25.0, line: 30.0 }, h2: zlo.kit.Measure { pt: 18.0, line: 25.0 }, h3: zlo.kit.Measure { pt: 15.0, line: 23.0 } }
+    zlo.kit.DocLook { width, ink: s.l.p.text, on, pt: 15.0, line_h: 23.0, link: .Some(s.l.p.text), widest_first: true, h1: zlo.kit.Measure { pt: 25.0, line: 30.0 }, h2: zlo.kit.Measure { pt: 18.0, line: 25.0 }, h3: zlo.kit.Measure { pt: 15.0, line: 23.0 } }
 }
 
 /// Draws what is read, `w` wide and at most `tall`.
@@ -208,10 +208,13 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Reading, w: f32, tall: f32
         }
         match r.page {
             .Change { diff, cut } => if r.subject is .Change(c) { zlo.mission.changes.view(s, mut v, c, diff, cut, w, on) }
-            .Read { doc, more } => {
+            .Read { parts, more } => {
                 v.scroll("mc-read-scroll", ui.Box { style: zlo.kit.soft(mut v, zlo.mission.pane.SOFT), w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: g, top: 10.0, right: g, bottom: 28.0 } }) { mut v =>
-                    if doc.blocks.is_empty() { note(s, mut v, "empty", "Nothing is written in it.", room) }
-                    else { zlo.kit.document(mut v, s.l, "page", doc, setting(s, room, on), { move say => .Mission(.Reader(.Doc(move say))) }) }
+                    if parts.is_empty() { note(s, mut v, "empty", "Nothing is written in it.", room) }
+                    else {
+                        let none = zlo.kit.Reader.off()
+                        zlo.chat.rows.parts(s, mut v, parts, setting(s, room, on), mut none, { move say => .Mission(.Reader(.Doc(move say))) })
+                    }
                     if more { note(s, mut v, "more", "It goes on. Open it in its app to read the rest.", room) }
                 }
             }

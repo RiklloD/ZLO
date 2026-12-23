@@ -1,0 +1,68 @@
+/// The PATH of the person's shell, with the cases of the Rune app's `login_path.rs`.
+namespace zlo.login_path
+
+/// A shell that is a script, for `ask`: what it prints is `body`'s doing.
+fn shell(dir: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "shell")
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\n$body\n"))?
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/bin/chmod", "755", path.clone()]))?
+    path
+}
+
+/// Asks that shell, and says how long it took.
+fn timed(body: str, within_ns: u64) -> (Option<str>, u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Env } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("zlo-shell")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let path = shell(std.test.TempDir.path(tmp), body)?
+    let timer = std.time.Timer.start()
+    let got = ask(path, within_ns)
+    (got, timer.elapsed_ns())
+}
+
+test "the path is read between the marks" {
+    assert between("motd\n$MARK/a/bin:/usr/bin${MARK}bye") == .Some("/a/bin:/usr/bin")
+    assert between("no marks") is .None && between("$MARK$MARK") is .None && between("$MARK/a/bin") is .None
+}
+
+test "the shell's path comes first and nothing repeats" {
+    assert merge("/a/bin:/usr/bin", "/usr/bin:/bin::/a/bin") == "/a/bin:/usr/bin:/bin"
+    assert merge("", "/usr/bin:/bin") == "/usr/bin:/bin"
+}
+
+test "every shell is asked in its own words" {
+    assert script("/usr/bin/fish").contains("string join : -- $$PATH") && script("/usr/bin/fish").contains(MARK)
+    assert script("/bin/zsh").contains("\"$$PATH\"")
+    assert script("/usr/bin/nu").contains("$$env.PATH")
+}
+
+test "a kept path holds until a start-up file changes, it is a day old, or the shell is another" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.Fs.write("/h/.bashrc", std.bytes.of_str("one"))?
+        let files = watched("/bin/bash", "/h", "", "", "/etc")
+        assert files.contains("/h/.bashrc") && files.contains("/h/.nvm/alias/default") && files.contains("/etc/paths")
+        let now = stamps(files)
+        keep("/c/ZLO/login-path.json", "/bin/bash", "/opt/a/bin", 1_000, now.clone())
+        assert kept("/c/ZLO/login-path.json", "/bin/bash", now, 2_000) == .Some("/opt/a/bin")
+        assert kept("/c/ZLO/login-path.json", "/bin/zsh", now, 2_000) is .None
+        assert kept("/c/ZLO/login-path.json", "/bin/bash", now, 1_001 + CACHE_MAX_AGE_SECS) is .None
+        std.sys.Fs.write("/h/.bashrc", std.bytes.of_str("another"))?
+        assert kept("/c/ZLO/login-path.json", "/bin/bash", stamps(files), 2_000) is .None
+        std.sys.Fs.write("/c/ZLO/login-path.json", std.bytes.of_str("{"))?
+        assert kept("/c/ZLO/login-path.json", "/bin/bash", now, 2_000) is .None
+    }
+}
+
+test "the answer is taken without waiting for what the shell left running" {
+    provide { std.sys.Host } {
+        let (got, took) = timed("echo hello; printf '%s%s%s' '$MARK' '/a/bin' '$MARK'; sleep 20", 3_000_000_000)?
+        assert got == .Some("/a/bin") && took < 2_000_000_000
+    }
+}
+
+test "a silent shell is given up on" {
+    provide { std.sys.Host } {
+        let (got, took) = timed("sleep 20", 200_000_000)?
+        assert got is .None && took < 2_000_000_000
+    }
+}

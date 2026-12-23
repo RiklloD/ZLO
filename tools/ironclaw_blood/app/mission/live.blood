@@ -131,6 +131,27 @@ pub fn Source.renew(mut x: Source, generation: u64) {
     x = Source { who: x.who.clone(), label: x.label.clone(), generation, map: if x.who.is_empty() { .None } else { map } }
 }
 
+/// What stays of the line when the app moves from the computer `was` to `now`: what each last showed, which
+/// threads are where, and the marks still owed. Every stream and read starts over; the computer left is a
+/// linked one from here on, and the one in use says itself what it has.
+pub fn carried(old: Live, was: str, now: str) -> Live {
+    let out = Live {}
+    for x in old.sources {
+        let who = renamed(x.who, was, now)
+        if who.is_empty() { continue }
+        if x.map is .Some(m) { out.sources.push(Source { who, label: x.label.clone(), map: .Some(m.clone()) }) }
+    }
+    for thread in old.elsewhere.keys_view() {
+        let who = old.elsewhere.lookup(thread) ?? ""
+        if who != now { out.elsewhere.insert(thread.clone(), who) }
+    }
+    for o in old.owed { out.owed.push(Owed { who: renamed(o.who, was, now), mark: o.mark.clone() }) }
+    out
+}
+
+/// How a computer is named once the app has moved from `was` to `now`.
+fn renamed(who: str, was: str, now: str) -> str { if who.is_empty() { was.clone() } else if who == now { "" } else { who.clone() } }
+
 /// A mark for a computer that was away.
 pub struct Owed { pub who: str, pub mark: zlo.client.mission.MissionMarkReadRequest }
 

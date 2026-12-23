@@ -1,0 +1,163 @@
+/// The Projects step on the pane: the count, the repositories that fold open, their folders, and the
+/// two ways to end setup.
+namespace zlo.welcome.folders
+
+const SCAN_LIMIT: str = "Scan limit reached. Some projects or conversations may be missing."
+
+fn msg(move m: zlo.welcome.projects.Msg) -> zlo.Msg { .Welcome(.Projects(move m)) }
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let p = s.l.p
+    let x = s.welcome.projects
+    if x.scan is .None | .Some(.Pending) {
+        v.col("projects-loading", ui.Box { w: .Fill, h: .Hug, min_h: 160.0 }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "step-title", "Your projects", zlo.kit.Type { pt: 22.0, face: zlo.kit.SANS_SEMIBOLD, ink: p.text })
+            v.col("wait", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+                zlo.kit.spinner(mut v, "spin", 16.0, p.muted)
+                zlo.kit.line(mut v, l, "t", "Looking for projects from Claude Code and Codex…", l.sm().tint(p.muted))
+            }
+        }
+        return
+    }
+    zlo.welcome.parts.shell(s, mut v, "Import your projects", "What you did with Claude Code and Codex on this computer, with its conversations.")
+    let all = zlo.welcome.projects.listed(x)
+    let pick = zlo.welcome.projects.picked(x)
+    if !all.is_empty() { count(s, mut v, all, pick) }
+    v.col("projects-list", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        match x.scan {
+            .Some(.Failed { why }) => v.row("failed", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                zlo.kit.para(mut v, l, "t", "Could not check projects. $why", l.sm().tint(p.muted))
+                zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Ghost, zlo.welcome.parts.ground(s)), msg(.Scan))
+            }
+            .Some(.Unsupported) => zlo.kit.para(mut v, l, "old", "The ZLO there cannot list projects yet. Skip this step, or update ZLO on that computer.", l.xs())
+            .Some(.Ready(found)) => {
+                if all.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => zlo.kit.para(mut v, l, "t", "Claude Code and Codex have not worked on this computer yet.", l.sm().tint(p.muted)) } }
+                if found.truncated { zlo.kit.para(mut v, l, "limit", SCAN_LIMIT, l.xs()) }
+                folders(s, mut v, all, pick, w)
+            }
+            _ => {}
+        }
+    }
+    if !x.error.is_empty() { v.col("projects-error", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => zlo.kit.para(mut v, l, "t", x.error, l.sm().tint(p.danger)) } }
+}
+
+/// How many are picked, and the two ways to change all of them.
+priv fn count(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: Vec<str>) {
+    let l = s.l
+    let on = zlo.welcome.parts.ground(s)
+    let busy = s.welcome.projects.importing
+    v.row("projects-count", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { top: 20.0 } }) { mut v =>
+        // It rolls as the person picks.
+        zlo.kit.rolling(mut v, l, "n", "${pick.len()} of ${all.len()} selected", l.xs())
+        zlo.kit.push(mut v, "room")
+        zlo.pages.button(mut v, l, "all", zlo.welcome.parts.press("Select all", .Ghost, on, busy || pick.len() == all.len(), "", true), msg(.Pick { paths: [p.path.clone() for p in all], on: true }))
+        zlo.pages.button(mut v, l, "none", zlo.welcome.parts.press("Select none", .Ghost, on, busy || pick.is_empty(), "", true), msg(.PickNone))
+    }
+}
+
+priv fn folders(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: Vec<str>, w: f32) {
+    let (groups, other) = zlo.welcome.projects.group(all)
+    for g in groups {
+        if g.folders.len() == 1 { folder(s, mut v, g.folders[0], g.label, false, pick, w); continue }
+        let open = !s.welcome.projects.flipped.contains(g.key)
+        let from: Vec<str> = []
+        for p in g.folders { for x in p.sources { if !from.contains(x) { from.push(x.clone()) } } }
+        header(s, mut v, g.key, g.label, g.folders, open, pick, .Some(Meta { from: .Some(from), threads: g.threads, last: g.last }))
+        if open { for p in g.folders { folder(s, mut v, p, "", true, pick, w) } }
+    }
+    if other.is_empty() { return }
+    let open = s.welcome.projects.flipped.contains("other")
+    header(s, mut v, "other", "Other folders · ${other.len()} ${if other.len() == 1 { "folder" } else { "folders" }}", other, open, pick, .None)
+    if open { for p in other { folder(s, mut v, p, "", true, pick, w) } }
+}
+
+/// The marks of the agents that worked in it, how many conversations, and how long ago.
+priv struct Meta { from: Option<Vec<str>>, threads: u32, last: Option<i64> }
+
+const META_W: f32 = 116.0
+
+priv fn meta(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Meta) {
+    let l = s.l
+    v.row("meta", ui.Box { w: .Fixed { pt: META_W }, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.row("marks", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            for (source, logo) in [("claude_code", "claude-cli"), ("codex", "codex")] {
+                v.row(source, ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, justify: .Center }) { mut v =>
+                    if m.from is .Some(all) && all.contains(source) { zlo.brands.logo(s, mut v, "logo", [logo.clone()], 12.0, zlo.welcome.parts.ground(s)) }
+                }
+            }
+        }
+        v.col("threads", ui.Box { w: .Fixed { pt: 32.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", "${m.threads}", l.xs().right()) }
+        v.col("age", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", if m.last is .Some(at) { zlo.welcome.projects.short_age(at, s.wall_ms) } else { "" }, l.xs().right()) }
+    }
+}
+
+/// A repository with several checkouts, or the folders outside of git: its check picks them all.
+priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, folders: [zlo.client.inbox.SessionImportProject], open: bool, pick: Vec<str>, m: Option<Meta>) {
+    let l = s.l
+    let p = s.l.p
+    let on = zlo.welcome.parts.ground(s)
+    let paths: Vec<str> = [f.path.clone() for f in folders]
+    let chosen: u64 = 0
+    for x in paths { if pick.contains(x) { chosen += 1 } }
+    let all = chosen == paths.len()
+    v.row("group-$key", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 6.0), style: v.style(ui.Style { hover_bg: .Some(p.hover.on(on)), radius: 6.0 }) }) { mut v =>
+        zlo.welcome.parts.check(s, mut v, "check", label, if all { .On } else if chosen > 0 { .Some } else { .Off }, on, s.welcome.projects.importing, msg(.Pick { paths, on: !all }))
+        v.stack("name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("hit", if open { "Fold $label" } else { "Unfold $label" }, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 6.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Flip { key: key.clone() }))
+            v.row("face", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                zlo.kit.chevron(mut v, "chevron", open, 14.0, p.muted)
+                zlo.kit.line_fill(mut v, l, "t", label, l.sm().medium().tint(if m is .Some(_) { p.text } else { p.muted }))
+            }
+            v.decorative()
+        }
+        if m is .Some(x) { meta(s, mut v, x) }
+    }
+}
+
+/// One folder: with `label` it stands for its whole repository.
+priv fn folder(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.client.inbox.SessionImportProject, label: str, nested: bool, pick: Vec<str>, w: f32) {
+    let l = s.l
+    let p = s.l.p
+    let on = zlo.welcome.parts.ground(s)
+    let picked = pick.contains(f.path)
+    let busy = s.welcome.projects.importing
+    let (name, parent) = zlo.welcome.projects.split_path(f.path)
+    let mono = zlo.kit.Type { pt: zlo.kit.XS, face: zlo.kit.MONO, ink: p.faint }
+    let left: f32 = if nested { 32.0 } else { 8.0 }
+    v.stack("project-${f.path}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if !busy { zlo.welcome.parts.hit(s, mut v, "${f.title}", 6.0, on, msg(.Pick { paths: [f.path.clone()], on: !picked })) }
+        zlo.kit.tip(mut v, f.path)
+        v.row("face", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+            zlo.welcome.parts.check(s, mut v, "check", f.title, if picked { .On } else { .Off }, on, busy, msg(.Pick { paths: [f.path.clone()], on: !picked }))
+            v.row("words", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                // The room its path has: what is left of the row beside the check, the name and the figures.
+                let room = w - left - 8.0 - 26.0 - 10.0 - META_W
+                let used = if label.is_empty() { 0.0 } else { std.num.min<f32>(std.f32.ceil(v.measure_text(label, l.font(l.sm().medium()))) + 1.0, room * 0.6) }
+                if !label.is_empty() { v.row("label", ui.Box { w: .Fixed { pt: used }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", label, l.sm().medium()) } }
+                let rest = room - used - if used > 0.0 { 8.0 } else { 0.0 }
+                let own = std.f32.ceil(v.measure_text(name, l.font(mono))) + 1.0
+                let up = std.num.min<f32>(std.f32.ceil(v.measure_text(parent, l.font(mono))) + 1.0, std.num.max<f32>(rest - own, 0.0))
+                v.row("path", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    v.row("parent", ui.Box { w: .Fixed { pt: up }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", parent, mono) }
+                    zlo.kit.line(mut v, l, "own", name, mono.tint(if label.is_empty() { p.text } else { p.faint }))
+                }
+            }
+            meta(s, mut v, Meta { from: if nested { .None } else { .Some(f.sources.clone()) }, threads: f.thread_count, last: f.last_active_at })
+        }
+    }
+}
+
+/// The step's buttons, the main one last.
+pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let x = s.welcome.projects
+    let on = zlo.welcome.parts.ground(s)
+    let none = zlo.welcome.projects.nothing(s)
+    zlo.pages.button(mut v, l, "projects-skip", zlo.welcome.parts.press(zlo.welcome.projects.skip_label(x.scan), if none { .Primary } else { .Ghost }, on, x.importing), msg(.Skip))
+    // With nothing to bring in, the one button there is ends setup.
+    if none || x.scan is .None | .Some(.Pending) { return }
+    let n = zlo.welcome.projects.picked(x).len()
+    zlo.pages.button(mut v, l, "projects-import", zlo.welcome.parts.press(if x.importing { "Importing…" } else { "Import $n ${if n == 1 { "project" } else { "projects" }}" }, .Primary, on, x.importing || n == 0), msg(.Import))
+}

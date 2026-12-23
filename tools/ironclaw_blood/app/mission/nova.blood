@@ -65,12 +65,16 @@ enum Now {
 
 fn now(s: zlo.State) -> Now {
     if zlo.mission.talk.showing(s) { return .Talking }
-    if s.mission.bar.commanding() { return if zlo.mission.bar.address(s) is .Answer { .. } { .Answering } else { .Listening } }
+    // Voice types on the line whether it has the keyboard or not.
+    if s.mission.bar.commanding() || zlo.voice.busy_in(s, .Line) { return if zlo.mission.bar.address(s) is .Answer { .. } { .Answering } else { .Listening } }
     if zlo.mission.talk.fold(s) is .Some(_) { return .Folded }
     if zlo.mission.queue.folded(s) { return .Still }
     if zlo.mission.round.speaks(s) { return .Telling }
     if zlo.mission.asking.asking(s) { .Asking } else { .Resting }
 }
+
+/// Whether the person's own line stands at the foot of the page.
+pub fn writing(s: zlo.State) -> bool { now(s) is .Talking | .Listening | .Answering }
 
 /// The conversation's height, writing line included.
 priv fn talk_height(s: zlo.State) -> f32 {
@@ -107,6 +111,7 @@ pub fn room(s: zlo.State) -> f32 {
             58.0 + if intro > 0.0 { intro + 8.0 } else { 0.0 }
         }
     }
+    if zlo.voice.controls.homeless(s) { caption += 32.0 }
     // A passing line stands over all of these, except where it is the caption.
     if !resting && s.mission.toast is .Some(toast) {
         let t = zlo.mission.optics.line(s.l.p)
@@ -133,6 +138,7 @@ pub fn pressed(mut s: zlo.State, id: zlo.mission.model.NodeId) -> bool {
 /// writing line, the conversation, the line it folded to, a failure that was read. False when
 /// there was none of it.
 pub fn hush(mut s: zlo.State) -> bool {
+    if zlo.voice.hush(mut s) { return true }
     if zlo.mission.talk.showing(s) || s.mission.bar.commanding() { zlo.mission.bar.dismiss(mut s); return true }
     if zlo.mission.talk.fold(s) is .Some(_) && !zlo.mission.queue.folded(s) { zlo.mission.talk.unfold(mut s); return true }
     let read = if s.mission.toast is .Some(t) { t.retry is .Some(_) } else { false }
@@ -247,7 +253,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
     let at = now(s)
     // The garden comes first.
-    if s.mission.rig.hushed() && at is .Resting | .Asking | .Folded { return }
+    if s.mission.rig.hushed() && at is .Resting | .Asking | .Folded && !zlo.voice.controls.homeless(s) { return }
     let side = garden(s)
     let read = width(s)
     let resting = at is .Resting && s.mission.focus is .None
@@ -255,6 +261,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let talks = at is .Talking && zlo.mission.talk.has_words(s)
     if talks { v.col("mc-floor", ui.Box { w: .Fixed { pt: side }, h: .Fill }) { mut v => dusk(s, mut v, talk_height(s)) } }
     v.col("mc-caption", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: if writing { WRITING_FOOT } else { FOOT } } }) { mut v =>
+        if zlo.voice.controls.homeless(s) { zlo.voice.controls.hud(s, mut v, s.l.p.bg); zlo.kit.gap_h(mut v, "under-hud", 6.0) }
         if s.mission.toast is .Some(toast) && !resting { passing(s, mut v, toast, read, false); if at is .Asking | .Telling { zlo.kit.gap_h(mut v, "under-toast", 6.0) } }
         match at {
             .Talking => {

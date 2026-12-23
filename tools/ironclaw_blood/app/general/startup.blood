@@ -35,8 +35,13 @@ fn plain_name(u: str) -> bool {
 
 fn on_mac() -> bool { std.os.target() is .MacOs }
 
-/// Its bundle id, unchanged since the first release so an existing login item keeps working.
-priv const LABEL: str = "com.numoh.desktop"
+/// This app's own login items: its bundle id on macOS (`bundle-macos.sh`), its menu entry's name on Linux
+/// (`install-linux.sh`). The Rune app's are `com.numoh.desktop` and `zlo.desktop`, and never this app's to write
+/// or remove.
+priv const LABEL: str = "com.numoh.desktop.blood"
+priv const ENTRY: str = "zlo-blood.desktop"
+/// The file the installer leaves beside the program: what lies there stays there.
+priv const INSTALLED: str = "zlo-installed"
 
 /// Linux names a running binary that an update replaced `<path> (deleted)`: the installed app
 /// is the path without that mark.
@@ -45,8 +50,8 @@ pub fn installed_path(exe: str) -> str {
     if exe.ends_with(mark) { exe[0..exe.len() - mark.len()].clone() } else { exe.clone() }
 }
 
-/// The installed app this process runs as, if any: on Linux the binary in a folder that also
-/// holds its `zlo-backend`, or the `zlo-light` mark of a light install; on macOS the `.app`.
+/// The installed app this process runs as, if any: on Linux the binary in the folder the installer
+/// marked, or one that also holds its `zlo-backend` or the `zlo-light` mark; on macOS the `.app`.
 pub fn bundle(h: Here) -> Option<str> needs { std.sys.Fs } {
     let exe = installed_path(h.exe)
     let dir = std.path.parent(exe) ?? ""
@@ -56,7 +61,7 @@ pub fn bundle(h: Here) -> Option<str> needs { std.sys.Fs } {
         let up = std.path.parent(std.path.parent(dir) ?? "") ?? ""
         return if up.ends_with(".app") { .Some(up) } else { .None }
     }
-    if is_file(std.path.join(dir, "zlo-backend")) || is_file(std.path.join(dir, "zlo-light")) { .Some(exe) } else { .None }
+    if is_file(std.path.join(dir, INSTALLED)) || is_file(std.path.join(dir, "zlo-backend")) || is_file(std.path.join(dir, "zlo-light")) { .Some(exe) } else { .None }
 }
 
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
@@ -65,7 +70,7 @@ pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn login_file_path(h: Here) -> str {
-    if on_mac() { std.path.join(h.home, "Library/LaunchAgents/$LABEL.plist") } else { std.path.join(h.config, "autostart/zlo.desktop") }
+    if on_mac() { std.path.join(h.home, "Library/LaunchAgents/$LABEL.plist") } else { std.path.join(h.config, "autostart/$ENTRY") }
 }
 
 pub fn login_enabled(h: Here) -> bool needs { std.sys.Fs } { !h.home.is_empty() && (std.sys.Fs.exists(login_file_path(h)) ?? false) }
@@ -92,7 +97,7 @@ pub fn set_login(h: Here, on: bool) -> Option<str> needs { std.sys.Fs } {
 pub fn login_file(app: str) -> str { if on_mac() { plist(app) } else { autostart(app) } }
 
 pub fn autostart(exe: str) -> str {
-    "[Desktop Entry]\nType=Application\nName=ZLO\nExec=${exec_value(exe)}\nX-GNOME-Autostart-enabled=true\n"
+    "[Desktop Entry]\nType=Application\nName=ZLO (Blood)\nExec=${exec_value(exe)}\nX-GNOME-Autostart-enabled=true\n"
 }
 
 /// `path` as a Desktop Entry `Exec` value running it, in the spec's two layers: a double-quoted

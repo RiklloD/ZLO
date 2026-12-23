@@ -9,8 +9,9 @@ namespace zlo.kit
 
 /// `Chip` is one unbroken piece on a plate with `Span.icon` before it: a file or a mention
 /// placed in the text. `Card` is one too, whose plate the view draws itself: only its room is
-/// kept (`CARD_LEAD` before the words, `CARD_TRAIL` after them).
-@derive(Copy, Eq, Show) pub enum Deco { None, Code, Strike, Underline, Chip, Card }
+/// kept (`CARD_LEAD` before the words, `CARD_TRAIL` after them). `Formula` is one unbroken piece,
+/// painted as `Span.formula` says.
+@derive(Copy, Eq, Show) pub enum Deco { None, Code, Strike, Underline, Chip, Card, Formula }
 
 /// A stretch of text in one style.
 pub struct Span {
@@ -23,6 +24,8 @@ pub struct Span {
     pub link: u32 = 0
     /// A chip's glyph.
     pub icon: str = ""
+    /// What `Deco.Formula` draws in place of the text.
+    pub formula: Option<Formula> = .None
 }
 
 /// A run as painted: bytes `from..to` of span `span`, on line `line`, from `x`. A `tab` is room
@@ -41,7 +44,7 @@ pub struct Laid {
 pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
 
 /// Room either side of inline code.
-priv const CODE_PAD: f32 = 4.0
+priv const CODE_PAD: f32 = 3.5
 
 /// A chip: the space around its plate, inside it, and its icon.
 priv const CHIP_GAP: f32 = 2.5
@@ -54,9 +57,11 @@ fn chip_icon(sp: Span) -> f32 { if sp.icon.is_empty() { 0.0 } else { sp.pt } }
 pub const CARD_LEAD: f32 = 23.0
 pub const CARD_TRAIL: f32 = 7.0
 
-fn is_chip(sp: Span) -> bool { sp.deco is .Chip | .Card }
-fn chip_lead(sp: Span) -> f32 { if sp.deco is .Card { return CARD_LEAD }; CHIP_GAP + CHIP_PAD + chip_icon(sp) + if sp.icon.is_empty() { 0.0 } else { CHIP_ICON_GAP } }
-fn chip_trail(sp: Span) -> f32 { if sp.deco is .Card { CARD_TRAIL } else { CHIP_GAP + CHIP_PAD } }
+fn is_chip(sp: Span) -> bool { sp.deco is .Chip | .Card | .Formula }
+/// Formulas are set a little larger than the words around them, whose small letters are taller.
+const FORMULA: f32 = 1.21
+fn chip_lead(sp: Span) -> f32 { if sp.deco is .Formula { return 0.0 }; if sp.deco is .Card { return CARD_LEAD }; CHIP_GAP + CHIP_PAD + chip_icon(sp) + if sp.icon.is_empty() { 0.0 } else { CHIP_ICON_GAP } }
+fn chip_trail(sp: Span) -> f32 { if sp.deco is .Formula { 0.0 } else if sp.deco is .Card { CARD_TRAIL } else { CHIP_GAP + CHIP_PAD } }
 
 /// The smallest piece that cannot be broken: a word, a run of spaces, a line end.
 @derive(Copy, Eq) priv enum Piece { Word, Space, Break }
@@ -96,7 +101,7 @@ priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
         let font = ui.Font.sized(sp.pt, sp.face)
         if is_chip(sp) {
             if !s.is_empty() {
-                out.push(Token { span: si.to_u32(), from: 0, to: s.len().to_u32(), at: base.to_u32(), piece: .Word, w: v.measure_text(s, font), lead: chip_lead(sp), trail: chip_trail(sp) })
+                out.push(Token { span: si.to_u32(), from: 0, to: s.len().to_u32(), at: base.to_u32(), piece: .Word, w: if sp.formula is .Some(f) { f.w * sp.pt * FORMULA } else { v.measure_text(s, font) }, lead: chip_lead(sp), trail: chip_trail(sp) })
             }
             base += s.len()
             continue
@@ -149,6 +154,13 @@ fn fit<M>(mut v: ui.View<M>, s: str, from: u64, to: u64, font: ui.Font, room: f3
         if mw <= room { lo = at; w = mw } else if at == hi && mid <= lo { break } else { hi = if mid <= lo { lo } else { std.text.char_start_before(s, at) } }
     }
     (lo, w)
+}
+
+/// The widest piece of `spans` that is not broken before there is no other way.
+pub fn longest<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> f32 {
+    let out: f32 = 0.0
+    for t in tokens(mut v, l, spans) { if t.piece is .Word { out = std.num.max<f32>(out, t.w + t.lead + t.trail) } }
+    out + 0.1
 }
 
 /// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps.
@@ -294,8 +306,9 @@ pub fn Laid.link_at(o: Laid, spans: [Span], x: f32, y: f32) -> u32 {
     0
 }
 
-/// A stretch of the block to colour behind its text: a selection, a find match.
-@derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color }
+/// A stretch of the block to colour behind its text: a selection, a find match. With `line` it is that many points
+/// drawn under the text instead: words still being composed.
+@derive(Copy) pub struct Tinted { pub from: u32, pub to: u32, pub fill: ui.Color, pub line: f32 = 0.0 }
 
 /// How many of the newest words of a text being written are pieces of their own, and how long each takes
 /// to come in. Words arrive slower than this many in that time.
@@ -343,21 +356,21 @@ priv fn fresh_words<M>(mut v: ui.View<M>, sp: Span, f: Frag, from: u32, line_h: 
 }
 
 /// Paints laid out text into the open container, from its top left corner moved by `dx`, `dy`. Of a text
-/// being written, what lies past byte `settled` is left for `fresh_words`.
+/// being written, what lies past byte `settled` is left for `fresh_words`, but a formula, which comes whole.
 pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Color, tints: [Tinted], dx: f32 = 0.0, dy: f32 = 0.0, settled: u32 = 0xffff_ffff) {
     for f in o.frags {
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
         if sp.deco is .Code && f.w > 0.0 {
-            let h = std.f32.ceil(sp.pt * 1.45)
+            let h = std.f32.round(sp.pt * 1.35)
             let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(dx + f.x - CODE_PAD, top + (o.line_h - h) * 0.5, f.w + 2.0 * CODE_PAD, h), fill: code_fill, radius: 5.0
+                at: ui.Rect.new(dx + f.x - CODE_PAD, top + (o.line_h - h) * 0.5, f.w + 2.0 * CODE_PAD, h), fill: code_fill, radius: 4.0
             })
         }
         if sp.deco is .Chip {
             let h = std.f32.round(sp.pt * CHIP_LINE)
             let left = dx + f.x - chip_lead(sp) + CHIP_GAP
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail(sp) - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 5.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + (o.line_h - h) * 0.5, f.w + chip_lead(sp) + chip_trail(sp) - 2.0 * CHIP_GAP, h), fill: code_fill, radius: 4.0 })
             if !sp.icon.is_empty() {
                 let d = chip_icon(sp)
                 let _ = v.paint_text(sp.icon, ui.PaintText { at: ui.Rect.new(left + CHIP_PAD, top + (o.line_h - d) * 0.5, d, d), color: sp.ink, font: ui.Font.sized(d, ICONS) })
@@ -369,6 +382,11 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
             let a = if t.from <= f.at { 0.0 } else { advance(mut v, sp, f, f.from + (t.from - f.at)) }
             let b = if t.to >= end { f.w } else { advance(mut v, sp, f, f.from + (t.to - f.at)) }
             let w = if f.w == 0.0 { 4.0 } else { b - a }
+            if t.line > 0.0 {
+                let foot = std.f32.round(top + (o.line_h + sp.pt * 1.3) * 0.5)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, foot - t.line, w, t.line), fill: t.fill })
+                continue
+            }
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, top, w, o.line_h), fill: t.fill, radius: 2.0 })
         }
     }
@@ -376,6 +394,7 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         if f.w <= 0.0 || f.tab { continue }
         let sp = spans[f.span.to_u64()]
         let top = dy + f.line.to_f32() * o.line_h
+        if sp.formula is .Some(x) { x.paint(mut v, dx + f.x, top + o.line_h * 0.5 + BASE * sp.pt, sp.pt * FORMULA, sp.ink); continue }
         let upto = std.num.min<u32>(f.to, f.from + settled.saturating_sub(f.at))
         if upto > f.from { let _ = v.paint_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.PaintText {
             at: ui.Rect.new(dx + f.x, top, f.w + 4.0, o.line_h), color: sp.ink, font: ui.Font.sized(sp.pt, sp.face)

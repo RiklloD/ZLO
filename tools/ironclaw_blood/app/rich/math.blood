@@ -1,0 +1,375 @@
+/// Formulas in a reply: `$…$`, `\(…\)` and `$$…$$` in a line, a display equation of its own, and the
+/// `math` fences. They are read and set once by Blood's `math.tex`, with the measures of the
+/// mathematical face the app brings (`math_table`); one that cannot be read stays as it was written.
+namespace zlo.rich.math
+
+struct Face {}
+
+fn glyph_of(code: u32) -> u16 {
+    let (lo, hi): (u64, u64) = (0, zlo.rich.math_table.RUNS.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (first, last, glyph) = zlo.rich.math_table.RUNS[mid]
+        if code < first { hi = mid } else if code > last { lo = mid + 1 } else { return glyph + (code - first).to_u16() }
+    }
+    0
+}
+
+fn lean(glyph: u16) -> f32 { for (g, v) in zlo.rich.math_table.LEANS { if g == glyph { return v.to_f32() / 1000.0 } }; 0.0 }
+
+fn grows(glyph: u16) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, zlo.rich.math_table.GROWS.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let g = zlo.rich.math_table.GROWS[mid].0
+        if glyph < g { hi = mid } else if glyph > g { lo = mid + 1 } else { return .Some(mid) }
+    }
+    .None
+}
+
+impl math.tex.MathMetrics for Face {
+    fn constants(m: Self) -> math.tex.MathConstants { let _ = m; zlo.rich.math_table.constants() }
+    fn glyph_metrics(m: Self, codepoint: u32) -> math.tex.GlyphMetrics { m.glyph_metrics_by_id(glyph_of(codepoint), codepoint) }
+    fn glyph_metrics_by_id(m: Self, glyph_id: u16, fallback_cp: u32) -> math.tex.GlyphMetrics {
+        let _ = m
+        let _ = fallback_cp
+        let (wide, up, down) = zlo.rich.math_table.SIZES[std.num.min<u64>(glyph_id.to_u64(), zlo.rich.math_table.SIZES.len() - 1)]
+        let advance = wide.to_f32() / 1000.0
+        let top = advance * 0.5
+        for (g, v) in zlo.rich.math_table.TOPS { if g == glyph_id { top = v.to_f32() / 1000.0; break } }
+        math.tex.GlyphMetrics { glyph_id, advance, ascent: up.to_f32() / 1000.0, descent: down.to_f32() / 1000.0, italic_correction: lean(glyph_id), accent_attachment: top, has_exact_extents: true }
+    }
+    fn text_metrics(m: Self, text: str) -> math.tex.TextMetrics {
+        let w: f32 = 0.0
+        for c in text.chars() { w += m.glyph_metrics(c).advance }
+        math.tex.TextMetrics { width: w, ascent: 0.7, descent: 0.2 }
+    }
+    fn min_connector_overlap(m: Self) -> f32 { let _ = m; zlo.rich.math_table.OVERLAP }
+    fn vert_variant_count(m: Self, glyph_id: u16) -> u64 { let _ = m; if grows(glyph_id) is .Some(i) { zlo.rich.math_table.GROWS[i].2.to_u64() } else { 0 } }
+    fn vert_variant(m: Self, glyph_id: u16, index: u64) -> Option<math.tex.GlyphVariantRecord> {
+        let _ = m
+        let i = grows(glyph_id) ?? return .None
+        if index >= zlo.rich.math_table.GROWS[i].2.to_u64() { return .None }
+        let (g, v) = zlo.rich.math_table.LARGER[zlo.rich.math_table.GROWS[i].1.to_u64() + index]
+        .Some(math.tex.GlyphVariantRecord { variant_glyph: g, advance_measurement: v.to_f32() / 1000.0 })
+    }
+    fn vert_assembly_info(m: Self, glyph_id: u16) -> Option<math.tex.AssemblyInfo> {
+        let _ = m
+        let i = grows(glyph_id) ?? return .None
+        let (_, _, _, leans, _, count) = zlo.rich.math_table.GROWS[i]
+        if count == 0 { .None } else { .Some(math.tex.AssemblyInfo { italic_correction: leans.to_f32() / 1000.0, part_count: count.to_u64() }) }
+    }
+    fn vert_assembly_part(m: Self, glyph_id: u16, index: u64) -> Option<math.tex.GlyphPartRecord> {
+        let _ = m
+        let i = grows(glyph_id) ?? return .None
+        let (_, _, _, _, from, count) = zlo.rich.math_table.GROWS[i]
+        if index >= count.to_u64() { return .None }
+        let (glyph, a, b, len, again) = zlo.rich.math_table.PIECES[from.to_u64() + index]
+        .Some(math.tex.GlyphPartRecord { glyph, start_connector_len: a.to_f32() / 1000.0, end_connector_len: b.to_f32() / 1000.0, full_advance: len.to_f32() / 1000.0, is_extender: again == 1 })
+    }
+}
+
+/// Glyph N of the face answers to this character plus N.
+const PRIVATE: u32 = 0xE000
+/// The layout is made at this size and kept at size 1.
+const SIZE: f32 = 100.0
+
+/// `tex` set as a formula, or nothing when it says something that cannot be read.
+pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
+    if tex.trim().is_empty() || tex.len() > 8_000 { return .None }
+    let how = if display { math.tex.LayoutOptions.display(SIZE) } else { math.tex.LayoutOptions.inline(SIZE) }
+    let set = math.tex.typeset_with(plain(tex), how, Face {}) catch { math.tex.Error.Parse { .. } | math.tex.Error.Layout { .. } => return .None }
+    let f = zlo.kit.Formula { w: set.width / SIZE, up: set.height / SIZE, down: set.depth / SIZE }
+    for x in set.items {
+        match x {
+            .Glyph { x: at, y, size, codepoint, glyph_id } => f.signs.push(zlo.kit.Sign { code: if glyph_id != 0 { PRIVATE + glyph_id.to_u32() } else { codepoint }, x: at / SIZE, y: y / SIZE, pt: size / SIZE })
+            .Rule { x: at, y, width, height } => f.bars.push(zlo.kit.Bar { x: at / SIZE, y: y / SIZE, w: width / SIZE, h: height / SIZE })
+            .Text { x: at, y, size, byte_off, byte_len } => {
+                let words = set.text_at(byte_off, byte_len) ?? ""
+                let pen = at / SIZE
+                for c in words.chars() {
+                    let g = glyph_of(c)
+                    if g != 0 { f.signs.push(zlo.kit.Sign { code: PRIVATE + g.to_u32(), x: pen, y: y / SIZE, pt: size / SIZE }) } else { f.words.push(zlo.kit.Said { text: std.text.from_scalar(c), x: pen, y: y / SIZE, pt: size / SIZE * 0.85 }) }
+                    pen += Face {}.glyph_metrics(c).advance * size / SIZE
+                }
+            }
+        }
+    }
+    .Some(move f)
+}
+
+// --- commands the package does not know, said with ones it does ---
+
+/// Drawn the same by another command.
+const SAME: [(str, str); 40] = [
+    ("operatorname*", "mathrm"), ("operatorname", "mathrm"), ("boldsymbol", "mathbf"), ("bm", "mathbf"), ("pmb", "mathbf"), ("mathsf", "mathrm"), ("mathtt", "mathrm"), ("textnormal", "text"), ("textbf", "text"), ("textit", "text")
+    ("mbox", "text"), ("widehat", "hat"), ("widetilde", "tilde"), ("overrightarrow", "vec"), ("leqslant", "leq"), ("geqslant", "geq"), ("longrightarrow", "rightarrow"), ("longleftarrow", "leftarrow"), ("Longrightarrow", "Rightarrow"), ("Longleftarrow", "Leftarrow")
+    ("longmapsto", "mapsto"), ("Longleftrightarrow", "Leftrightarrow"), ("longleftrightarrow", "leftrightarrow"), ("lbrace", "{"), ("rbrace", "}"), ("dotsc", "ldots"), ("dotsb", "cdots"), ("dotsm", "cdots"), ("dotso", "ldots"), ("lbrack", "["), ("rbrack", "]"), ("bigsqcap", "bigsqcup")
+    ("thinspace", ","), ("medspace", ":"), ("thickspace", ";"), ("enspace", ";"), ("degree", "circ"), ("hslash", "hbar"), ("epsilon", "epsilon"), ("complement", "neg"),
+]
+/// Commands that only say how large or of what kind the next thing is.
+const DROPPED: [str; 24] = ["big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr", "bigm", "Bigm", "mathbin", "mathrel", "mathop", "mathord", "mathopen", "mathclose", "nonumber", "notag", "mathstrut", "hfill"]
+
+/// The end of the group that opens at `at`.
+fn group_end(s: str, at: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = at
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' { i += 2; continue }
+        if b == '{' { depth += 1 } else if b == '}' { depth -= 1; if depth == 0 { return .Some(i) } }
+        i += 1
+    }
+    .None
+}
+
+/// The argument after `at`: what is in braces, or one character, and where it ends.
+fn argument(s: str, from: u64) -> Option<(str, u64)> {
+    let at = from
+    while at < s.len() && s.byte(at) == ' ' { at += 1 }
+    if at >= s.len() { return .None }
+    if s.byte(at) == '{' { let end = group_end(s, at) ?? return .None; return .Some((s[at + 1..end].clone(), end + 1)) }
+    let next = std.text.next_grapheme(s, at)
+    .Some((s[at..next].clone(), next))
+}
+
+pub fn plain(tex: str) -> str {
+    let s = tex.clone()
+    for (from, to) in [("align*", "aligned"), ("align", "aligned"), ("gather*", "aligned"), ("gather", "aligned"), ("gathered", "aligned"), ("split", "aligned"), ("alignat", "aligned")] {
+        s = s.replace("\\begin{$from}", "\\begin{$to}").replace("\\end{$from}", "\\end{$to}")
+    }
+    for name in ["equation*", "equation", "displaymath"] { s = s.replace("\\begin{$name}", "").replace("\\end{$name}", "") }
+    for (name, open, shut) in [("vmatrix", "|", "|"), ("Vmatrix", "\\|", "\\|"), ("Bmatrix", "\\{", "\\}"), ("smallmatrix", ".", ".")] { s = s.replace("\\begin{$name}", "\\left$open\\begin{matrix}").replace("\\end{$name}", "\\end{matrix}\\right$shut") }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != '\\' { let next = std.text.next_grapheme(s, i); out.push(s[i..next]); i = next; continue }
+        let end = i + 1
+        while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { end += 1 }
+        if end == i + 1 { let next = if end < s.len() { std.text.next_grapheme(s, end) } else { end }; out.push(s[i..next]); i = next; continue }
+        let name = s[i + 1..end].clone()
+        if name == "operatorname" && end < s.len() && s.byte(end) == '*' { end += 1 }
+        i = end
+        let quiet = false
+        for x in DROPPED { if x == name { quiet = true } }
+        if quiet { continue }
+        match name {
+            "binom" | "dbinom" | "tbinom" => {
+                let .Some((a, next)) = argument(s, i) else { out.push("\\$name"); continue }
+                let .Some((c, last)) = argument(s, next) else { out.push("\\$name"); continue }
+                out.push("\\left(\\begin{matrix}${plain(a)}\\\\${plain(c)}\\end{matrix}\\right)")
+                i = last
+            }
+            "mathcal" | "mathscr" | "mathfrak" => {
+                let .Some((a, next)) = argument(s, i) else { out.push("\\$name"); continue }
+                out.push(letters(a, name == "mathfrak"))
+                i = next
+            }
+            "label" => { if argument(s, i) is .Some((_, next)) { i = next } }
+            "tag" => { if argument(s, i) is .Some((a, next)) { out.push("\\qquad\\text{($a)}"); i = next } }
+            "not" => {
+                let rest = s[i..].trim_start()
+                if rest.starts_with("=") { out.push("\\neq "); i = s.len() - rest.len() + 1 } else if rest.starts_with("\\in") { out.push("\\notin "); i = s.len() - rest.len() + 3 } else { out.push("\\not") }
+            }
+            _ => {
+                let to = name.clone()
+                for (a, c) in SAME { if a == name { to = c.clone() } }
+                out.push("\\$to")
+                // A command that became a sign does not take the letters after it with it.
+                if to.len() == 1 && std.text.is_ascii_alpha(to.byte(0)) { out.push(" ") }
+            }
+        }
+    }
+    out
+}
+
+/// Script or Fraktur capitals and small letters, by their own characters.
+fn letters(text: str, gothic: bool) -> str {
+    let out = ""
+    for c in text.chars() {
+        let n = c
+        let base: u32 = if gothic { 0x1D56C } else { 0x1D4D0 }
+        out.push(if n >= 65 && n <= 90 { std.text.from_scalar(base + n - 65) } else if n >= 97 && n <= 122 { std.text.from_scalar(base + 26 + n - 97) } else { std.text.from_scalar(n) })
+    }
+    out
+}
+
+// --- found in Markdown ---
+
+/// A formula lifted out of a line: its place is kept by `HOLD`, its number, and `HELD`.
+pub struct Lifted { pub source: str, pub formula: zlo.kit.Formula }
+const HOLD: str = "\u{F8F0}"
+const HELD: str = "\u{F8F1}"
+
+pub fn may_hold(text: str) -> bool { text.contains("$") || text.contains("\\(") || text.contains("\\[") }
+
+/// `text` with its formulas taken out of the lines, and display equations made `math` fences.
+pub fn lift(text: str, mut all: Vec<Lifted>) -> str {
+    if !may_hold(text) { return text.clone() }
+    let lines: Vec<str> = [l.clone() for l in text.split("\n")]
+    let out: Vec<str> = []
+    let i: u64 = 0
+    // The marks of the open code fence.
+    let fence: str = ""
+    while i < lines.len() {
+        let line = lines[i]
+        let t = line.trim()
+        if !fence.is_empty() { if t.starts_with(fence) && t.replace(fence[0..1], "").is_empty() { fence = "" }; out.push(line.clone()); i += 1; continue }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            let n: u64 = 0
+            for b in std.bytes.of_str(t) { if b == t.byte(0) { n += 1 } else { break } }
+            fence = t[..n].clone()
+            out.push(line.clone()); i += 1
+            continue
+        }
+        let lead = line[..line.len() - line.trim_start().len()].clone()
+        // `$$` alone on a line, through the line that closes it.
+        let shut = match t { "$$$$" => "$$$$", "$" => "$", "\\[" => "\\]", _ => "" }
+        if !shut.is_empty() {
+            let j = i + 1
+            let body = ""
+            while j < lines.len() && lines[j].trim() != shut { body.push(lines[j].trim()); body.push("\n"); j += 1 }
+            if j < lines.len() && !body.trim().is_empty() { out.push("$lead```math"); for l in body.trim_end().split("\n") { out.push("$lead$l") }; out.push("$lead```"); i = j + 1; continue }
+        }
+        // A paragraph that is one `$$…$$`.
+        let alone = (i == 0 || lines[i - 1].trim().is_empty()) && (i + 1 >= lines.len() || lines[i + 1].trim().is_empty())
+        if alone && t.starts_with("$$$$") && displayed(t, 0) == .Some(t.len()) { out.push("$lead```math"); out.push("$lead${t[2..t.len() - 2]}"); out.push("$lead```"); i += 1; continue }
+        out.push(inline(line, mut all))
+        i += 1
+    }
+    std.text.join(out, "\n")
+}
+
+/// The end of a `$$…$$` that starts at `i` of a line.
+fn displayed(s: str, i: u64) -> Option<u64> {
+    if s.len() < i + 5 || s.byte(i) != '$' || s.byte(i + 1) != '$' || s.byte(i + 2) == '$' { return .None }
+    let j = i + 2
+    while j + 1 < s.len() {
+        if s.byte(j) == '\\' { j += 2; continue }
+        if s.byte(j) == '$' && s.byte(j + 1) == '$' { return if j > i + 2 { .Some(j + 2) } else { .None } }
+        j += 1
+    }
+    .None
+}
+
+fn space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// The end of a `$…$` that starts at `i`: opened before something and not behind a letter or
+/// figure, closed behind something and not before one, so that prices and variables stay text.
+fn dollars(s: str, i: u64) -> Option<u64> {
+    if i > 0 && std.text.is_ascii_alnum(s.byte(i - 1)) { return .None }
+    if i + 1 >= s.len() || space(s.byte(i + 1)) || s.byte(i + 1) == '$' { return .None }
+    let j = i + 1
+    let solid = false
+    while j < s.len() {
+        let b = s.byte(j)
+        if b == '\\' { if j + 1 >= s.len() { return .None }; solid = !space(s.byte(j + 1)); j += 2; continue }
+        if b == '$' {
+            let next: u8 = if j + 1 < s.len() { s.byte(j + 1) } else { ' ' }
+            return if solid && !std.text.is_ascii_alnum(next) && next != '_' && next != '$' { .Some(j + 1) } else { .None }
+        }
+        solid = !space(b)
+        j += 1
+    }
+    .None
+}
+
+/// The end of a `\(…\)` that starts at `i`.
+fn round(s: str, i: u64) -> Option<u64> {
+    let j = i + 2
+    while j + 1 < s.len() {
+        if s.byte(j) == '\\' { if s.byte(j + 1) == ')' { return if s[i + 2..j].trim().is_empty() { .None } else { .Some(j + 2) } }; j += 2; continue }
+        j += 1
+    }
+    .None
+}
+
+fn inline(s: str, mut all: Vec<Lifted>) -> str {
+    if !may_hold(s) { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    // What is written so far of `s`.
+    let from: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '`' {
+            // Code keeps its dollars.
+            let n: u64 = 0
+            while i + n < s.len() && s.byte(i + n) == '`' { n += 1 }
+            let marks = s[i..i + n].clone()
+            i = if zlo.rich.at(s, marks, i + n) is .Some(end) { end + n } else { i + n }
+            continue
+        }
+        let end: Option<u64> = .None
+        let cut: u64 = 1
+        if b == '$' {
+            if i + 1 < s.len() && s.byte(i + 1) == '$' { end = displayed(s, i); cut = 2 } else { end = dollars(s, i) }
+            if end is .None { while i < s.len() && s.byte(i) == '$' { i += 1 }; continue }
+        } else if b == '\\' {
+            if i + 1 < s.len() && s.byte(i + 1) == '(' { end = round(s, i); cut = 2 }
+            if end is .None { i += 2; continue }
+        }
+        let .Some(to) = end else { i += 1; continue }
+        if typeset(s[i + cut..to - cut], false) is .Some(f) {
+            out.push(s[from..i])
+            out.push("$HOLD${all.len()}$HELD")
+            all.push(Lifted { source: s[i..to].clone(), formula: f.clone() })
+            from = to
+        }
+        i = to
+    }
+    out.push(s[std.num.min<u64>(from, s.len())..])
+    out
+}
+
+/// Puts the formulas back where a document keeps their places.
+pub fn place(mut d: zlo.kit.Doc, all: [Lifted]) {
+    if all.is_empty() { return }
+    for i in 0..d.blocks.len() {
+        d.blocks[i].kind = match std.mem.replace(mut d.blocks[i].kind, zlo.kit.Kind.Rule) {
+            .Text { runs } => .Text { runs: filled(runs, all) }
+            .Heading { level, runs } => .Heading { level, runs: filled(runs, all) }
+            .Table { columns, rows } => .Table {
+                columns: [zlo.kit.Column { side: c.side, head: filled(c.head, all) } for c in columns]
+                rows: [[filled(cell, all) for cell in r] for r in rows]
+            }
+            .Code { lang, text } => .Code { lang, text: written(text, all) }
+            other => move other
+        }
+    }
+}
+
+/// `text` as it was before its formulas were lifted out.
+fn written(text: str, all: [Lifted]) -> str {
+    if !text.contains(HOLD) { return text.clone() }
+    let s = text.clone()
+    for i in 0..all.len() { s = s.replace("$HOLD$i$HELD", all[i].source) }
+    s
+}
+
+fn filled(runs: [zlo.kit.Inline], all: [Lifted]) -> Vec<zlo.kit.Inline> {
+    let out: Vec<zlo.kit.Inline> = []
+    for r in runs {
+        if !r.text.contains(HOLD) { out.push(r.clone()); continue }
+        if r.code { out.push(zlo.kit.Inline { text: written(r.text, all), ..r.clone() }); continue }
+        let rest = r.text.clone()
+        while zlo.rich.at(rest, HOLD) is .Some(at) {
+            let end = rest.find(HELD) ?? break
+            if at > 0 { out.push(zlo.kit.Inline { text: rest[..at].clone(), ..r.clone() }) }
+            let n = std.num.parse_u64(rest[at + HOLD.len()..end]) ?? 0
+            if n < all.len() { out.push(zlo.kit.Inline { text: all[n].source.clone(), formula: .Some(all[n].formula.clone()), ..r.clone() }) }
+            rest = rest[end + HELD.len()..].clone()
+        }
+        if !rest.is_empty() { out.push(zlo.kit.Inline { text: rest, ..r.clone() }) }
+    }
+    out
+}
+
+/// A display equation in the middle of a column `w` wide, smaller where it would not fit.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, f: zlo.kit.Formula, source: str, w: f32) {
+    let pt = std.num.min<f32>(s.l.rem(14.0 * 1.21), (w - 4.0) / std.num.max<f32>(f.w, 0.01))
+    let (up, h) = (std.f32.ceil(f.up * pt) + 6.0, std.f32.ceil(f.up * pt) + std.f32.ceil(f.down * pt) + 12.0)
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v => f.paint(mut v, std.f32.round((w - f.w * pt) * 0.5), up, pt, s.l.p.text) }
+    v.describe(0, source)
+}

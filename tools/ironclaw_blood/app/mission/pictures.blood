@@ -22,6 +22,8 @@ pub struct Look {
     pub thread: str
     pub files: Vec<zlo.client.mission.MadeFile>
     pub at: u64
+    /// Not one an agent made: a picture staged in a draft, or sent with a message.
+    loose: bool = false
     /// Why there is nothing to show.
     failed: str = ""
     /// How large it is drawn, 1 for its own size; none to fit the window.
@@ -56,6 +58,8 @@ pub enum Msg {
 }
 
 priv fn msg(move m: Msg) -> zlo.Msg { .Mission(.Pictures(move m)) }
+
+const LOOSE: str = "loose"
 
 fn key_of(thread: str, file: zlo.client.mission.MadeFile) -> str { "made:$thread\n${file.path}" }
 priv fn whole_key(thread: str, file: zlo.client.mission.MadeFile) -> str { "whole:$thread\n${file.path}" }
@@ -150,6 +154,13 @@ pub fn look(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile) {
     if files.is_empty() || files[at].path != file.path { files = [file.clone()]; at = 0 }
     s.mission.pictures.open = .Some(Look { thread: thread.clone(), files, at })
     read(mut s)
+}
+
+/// Looks at one picture from anywhere: staged in a draft, or sent with a message.
+pub fn show(mut s: zlo.State, name: str, move source: zlo.images.Source) {
+    let file = zlo.client.mission.MadeFile { name: name.clone(), path: name.clone() }
+    s.mission.pictures.open = .Some(Look { thread: LOOSE.clone(), files: [file.clone()], at: 0, loose: true })
+    zlo.images.want(mut s, whole_key(LOOSE, file), move source, WHOLE)
 }
 
 /// Reads all of the one that is looked at. The small one stands for it until then.
@@ -289,13 +300,13 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.col("foot", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
             v.row("bar", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
                 let t = zlo.kit.Type { pt: 13.0, face: zlo.kit.SANS_MEDIUM, ink: p.text, line: 18.0 }
-                piece(s, mut v, "name") { mut v =>
+                if !x.loose { piece(s, mut v, "name") { mut v =>
                     let w = std.num.min<f32>(std.f32.ceil(v.measure_text(file.name, s.l.font(t))) + 1.0, NAME_W)
                     zlo.kit.gap_w(mut v, "in", 8.0)
                     v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", file.name, t) }
                     if x.files.len() > 1 { zlo.kit.gap_w(mut v, "mid", 4.0); zlo.kit.line(mut v, s.l, "of", "${x.at + 1} of ${x.files.len()}", t.tint(p.muted)) }
                     zlo.kit.gap_w(mut v, "out", 8.0)
-                }
+                } }
                 piece(s, mut v, "zoom") { mut v =>
                     press(s, mut v, "smaller", "Zoom out", zlo.kit.glyphs.MINUS, "", true, .Zoom { larger: false })
                     v.stack("now", ui.Box.fixed(64.0, 26.0)) { mut v =>
@@ -307,13 +318,13 @@ pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                     v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.layer(1))) }), w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 } })
                     press(s, mut v, "close", "Close", zlo.kit.glyphs.CLOSE, "", true, .Close)
                 }
-                piece(s, mut v, "ways") { mut v =>
+                if !x.loose { piece(s, mut v, "ways") { mut v =>
                     if x.files.len() > 1 {
                         press(s, mut v, "viewer-back", "The one before", zlo.kit.glyphs.CHEVRON_LEFT, "", x.at > 0, .Turn { forward: false })
                         press(s, mut v, "viewer-on", "The next one", zlo.kit.glyphs.CHEVRON_RIGHT, "", x.at + 1 < x.files.len(), .Turn { forward: true })
                     }
                     press(s, mut v, "viewer-app", "Open ${file.name} in its app", "", "Open in its app", true, .InApp)
-                }
+                } }
             }
         }
     }

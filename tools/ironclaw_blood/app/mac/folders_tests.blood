@@ -1,0 +1,67 @@
+namespace zlo.mac.folders
+
+test "a folder covers what it holds, and nothing that is only named like it" {
+    assert holds("/Users/me/Documents/site", "/Users/me/Documents/site") && holds("/Users/me/Documents/site", "/Users/me/Documents/site/src")
+    assert !holds("/Users/me/Documents/site", "/Users/me/Documents/sites") && !holds("/Users/me/Documents/site", "/Users/me/Documents")
+    assert holds("/", "/Volumes/USB")
+}
+
+test "the hand-over is framed as the engine reads it" {
+    assert framed([]) is .None
+    assert framed(["0102", "03"]) == .Some("zlo-folder-grants 1 2\n0102\n03\nend\n")
+}
+
+test "only an engine this app started before the change misses it" {
+    assert !pending(Part { revision: 3 })
+    assert pending(Part { revision: 3, applied: .Some(2) }) && !pending(Part { revision: 3, applied: .Some(3) })
+}
+
+test "what macOS answers of a bookmark is read whole" {
+    assert read_opened("7\n/Users/me/a\nb\n") is .Some(o) && o.handle == 7 && o.path == "/Users/me/a\nb" && o.fresh.is_empty()
+    assert read_opened("7\n/x\nQUJD") is .Some(n) && n.path == "/x" && n.fresh == "QUJD"
+    assert read_opened("7\n") is .None && read_opened("") is .None
+}
+
+test "folders are written as the person knows them" {
+    assert shown("/Users/me/Documents/site", "/Users/me") == "~/Documents/site"
+    assert shown("/Users/meow/x", "/Users/me") == "/Users/meow/x" && shown("/Volumes/USB", "") == "/Volumes/USB"
+}
+
+test "a picked folder is kept for the next launch, and a wider one takes its place" {
+    if !std.os.macos() { return }
+    provide { std.sys.Random.Fixed, std.sys.SystemFs, std.sys.SystemEnv, zlo.host.Mac } {
+        let dir = std.test.TempDir.with_prefix("zlo-folders")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        let (site, docs, other) = (std.path.join(root, "docs/site"), std.path.join(root, "docs"), std.path.join(root, "other"))
+        std.sys.Fs.make_dir_all(site)?
+        std.sys.Fs.make_dir_all(other)?
+        let s = zlo.testing.live()
+        s.prefs_path = std.path.join(root, "prefs.json")
+        assert add(mut s, site) == .Ok(true) && add(mut s, std.path.join(site, ".")) == .Ok(false) && add(mut s, other) == .Ok(true)
+        assert s.mac.folders.revision == 2
+        assert add(mut s, docs) == .Ok(true)
+        assert [g.path.clone() for g in s.mac.folders.all] == [other.clone(), docs.clone()]
+        // The next launch reads them from the file and opens them again.
+        let again = zlo.testing.live()
+        again.prefs_path = s.prefs_path.clone()
+        again.mac.folders.all = load(root)
+        assert again.mac.folders.all.len() == 2 && again.mac.folders.all.all({ g => g.handle is .None })
+        let given = handoff(mut again) ?? ""
+        assert given.starts_with("zlo-folder-grants 1 2\n") && given.ends_with("\nend\n")
+        assert again.mac.folders.all.all({ g => g.handle is .Some(_) }) && !pending(again.mac.folders)
+        // Forgotten, it is out of the file, and the engine has to start again to lose it.
+        act(mut again, 0, .Forget { path: other.clone() })
+        assert again.general.notice.starts_with("ZLO forgot ") && pending(again.mac.folders) && load(root).len() == 1
+        assert forget(mut again, other) == .Ok(false)
+    }
+}
+
+test "without a settings folder nothing is taken" {
+    if !std.os.macos() { return }
+    provide { std.sys.Random.Fixed, std.sys.SystemFs, std.sys.SystemEnv, zlo.host.Mac } {
+        let s = zlo.testing.live()
+        act(mut s, 0, .Keep { path: "/private/tmp" })
+        assert s.mac.folders.all.is_empty() && s.general.error == "ZLO has no settings folder to save the list in"
+    }
+}

@@ -61,10 +61,10 @@ pub fn button<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, b: Push, move msg
     let on = b.on ?? p.bg
     let h = b.height()
     let radius: f32 = if b.small { 8.0 } else { 6.0 }
-    let ink = if b.loading { p.text } else {
+    let full = if b.loading { p.text } else {
         match b.kind { .Primary => p.bg, .Quiet => p.muted, .Danger => p.danger, _ => p.text }
     }
-    let plate: ui.Style = if b.loading {
+    let whole: ui.Style = if b.loading {
         ui.Style { bg: .Some(p.layer(2)), border_w: 1.0, border: .Some(zlo.kit.tint(on, p.text, 0.04)), radius, corners: .Squircle }
     } else {
         match b.kind {
@@ -90,10 +90,10 @@ pub fn button<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, b: Push, move msg
             .Ghost | .Quiet => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(over(p, on)), pressed_bg: .Some(down(p, on)), radius, corners: .Squircle }
         }
     }
+    let (plate, ink) = if b.disabled && !b.loading { zlo.kit.pale(whole, on, full, if b.kind is .Primary { 0.4 } else { 0.5 }) } else { (whole, full) }
     let id = v.scope_id().child(key).child("hit")
     let width: ui.Sizing = if b.alone { .Fixed { pt: h } } else { .Hug }
-    let faded = v.style(ui.Style { opacity: if b.disabled && !b.loading { if b.kind is .Primary { 0.4 } else { 0.5 } } else { 1.0 } })
-    v.stack(key, ui.Box { style: faded, w: width, h: .Fixed { pt: h } }) { mut v =>
+    v.stack(key, ui.Box { w: width, h: .Fixed { pt: h } }) { mut v =>
         if b.disabled || b.loading {
             let _ = move msg
             v.rect("hit", ui.Box { style: v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate }), w: .Fill, h: .Fill })

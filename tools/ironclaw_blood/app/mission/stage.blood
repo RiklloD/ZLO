@@ -21,8 +21,12 @@ const TURN: f32 = 0.0046
 const NOTCH_REST: f64 = 0.22
 /// A scroll that rested this long is over: what comes next is a new one.
 const SCROLL_REST: f64 = 0.28
-/// How often a window nobody can see asks whether it can be seen again.
+/// How often a window nobody can see asks whether it can be seen again, where the system does not say so.
 const UNSEEN_MS: u64 = 400
+/// Motion nobody steers is drawn sixty times a second, whatever the screen can do: this long after a hand
+/// was last on it, one step at most every so often. (A little less than a sixtieth, to make the next one.)
+const STEERED_NS: u64 = 2_000_000_000
+const PACE_MS: u64 = 15
 /// The shader's place among the host's.
 const SLOT: u64 = 0
 
@@ -69,6 +73,8 @@ pub struct Picture {
     px: Vec<u8> = []
     /// Nobody can see the window: nothing moves.
     unseen: bool = false
+    /// When the garden last took a step.
+    stepped_ns: u64 = 0
     /// Paintings so far.
     pub painted: u64 = 0
 }
@@ -283,6 +289,13 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         s.later("mission-hands", 0, .Wake)
     }
     if s.mission.size.w < 1.0 || s.mission.picture.unseen { return false }
+    let next = s.mission.picture.stepped_ns + PACE_MS * 1_000_000
+    if s.now_ns < next && s.now_ns >= s.quiet.touched_ns + STEERED_NS {
+        s.forget("mission-next")
+        s.timers.push(zlo.Timer { name: "mission-next", at_ns: next, msg: .Wake })
+        return false
+    }
+    s.mission.picture.stepped_ns = s.now_ns
     frame(mut s)
 }
 
@@ -322,13 +335,17 @@ fn frame(mut s: zlo.State) -> bool {
     changed || moving || s.mission.rig.scene.block != s.mission.picture.block
 }
 
+/// On macOS the Rune app's title bar stands this much taller than its garden reckons with, so its stage ends
+/// sooner there. On Linux, where the app draws the bar itself, the two agree.
+const SHORT: f32 = if std.os.macos() { 4.0 } else { 0.0 }
+
 fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let p = s.l.p
     let (w, h) = (s.mission.size.w, s.mission.size.h + zlo.frame.BAND)
     let right = zlo.mission.pane.room(s)
     let hidden: Vec<bool> = if s.mission.section is .None { [] } else { [!zlo.mission.in_section(s, x.index) for x in s.mission.sky.planets] }
     zlo.mission.orrery.Look {
-        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)]
+        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s) + SHORT]
         focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
         hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
         thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s)
@@ -341,7 +358,10 @@ fn look(s: zlo.State) -> zlo.mission.orrery.Look {
 pub fn prepare(mut s: zlo.State, host: u64) needs { zlo.host.Shader, std.sys.Fs } {
     let dir = std.path.join(s.assets, "shaders")
     s.mission.picture.asked = true
-    let source = "${std.sys.Fs.read_text(std.path.join(dir, "prelude.wgsl")) ?? ""}${std.sys.Fs.read_text(std.path.join(dir, "orrery.wgsl")) ?? ""}"
+    // Metal reads the same shader in its own language (`dev/metal-shader`).
+    let parts: Vec<str> = if std.os.macos() { ["orrery.metal"] } else { ["prelude.wgsl", "orrery.wgsl"] }
+    let source = ""
+    for file in parts { source = "$source${std.sys.Fs.read_text(std.path.join(dir, file)) ?? ""}" }
     if source.is_empty() { return }
     if zlo.host.Shader.compile(host, SLOT, std.bytes.of_str(source)) == 1 { s.mission.picture.state = .Compiling }
 }
@@ -350,7 +370,9 @@ pub fn prepare(mut s: zlo.State, host: u64) needs { zlo.host.Shader, std.sys.Fs 
 pub fn paint(mut s: zlo.State, host: u64) -> bool needs { zlo.host.Shader } {
     if !(s.page is .Mission) || s.mission.size.w < 1.0 { return false }
     if zlo.host.Shader.shown(host) == 0 {
-        if !s.mission.picture.unseen { s.mission.picture.unseen = true; s.later("mission-unseen", UNSEEN_MS, .Mission(.Stage(.Look))) }
+        // macOS says when it can be seen again (`host_mac.m`), which is a turn like any other.
+        if !std.os.macos() && !s.mission.picture.unseen { s.later("mission-unseen", UNSEEN_MS, .Mission(.Stage(.Look))) }
+        s.mission.picture.unseen = true
         return false
     }
     let again = s.mission.picture.unseen
@@ -397,11 +419,11 @@ pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: 
     let p = s.l.p
     v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if side > 0.0 {
-            v.row("side", ui.Box { style: v.style(ui.Style { bg: .Some(p.surface) }), w: .Fixed { pt: side }, h: .Fill, justify: .End }) { mut v =>
+            v.row("side", ui.Box { style: v.style(ui.Style { bg: .Some(p.over_shell(p.surface)) }), w: .Fixed { pt: side }, h: .Fill, justify: .End }) { mut v =>
                 v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(p.border.on(p.surface)) }), w: .Fixed { pt: 1.0 }, h: .Fill })
             }
         }
-        v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.bg) }), w: .Fill, h: .Fill }) { mut v =>
+        v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.over_shell(p.bg)) }), w: .Fill, h: .Fill }) { mut v =>
             v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 sand(s, mut v, w - side, h)
                 let late = s.now_ns.saturating_sub(s.link.since_ns) >= LATE_MS * 1_000_000

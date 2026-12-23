@@ -1,0 +1,104 @@
+/// The web page the window holds itself, for the desk's Browser: macOS draws it over the app's own picture
+/// (`host/page_mac.m`). It is there only while the desk wants it: under a menu or a dialog it is out of sight,
+/// since nothing of the app's can lie on it, and out of sight for a while it ends, with the processes that draw
+/// it. The desk keeps the address, so it comes back where it was. It keeps no cookies and no cache on the disk.
+namespace zlo.mac.page
+
+/// The page is laid over the column once the column stands still.
+pub const SETTLE_MS: u64 = 380
+/// What lay over the window is given this long to fade before the page comes back over it.
+const CLEAR_MS: u64 = 300
+/// A hidden page ends after this long.
+const IDLE_MS: u64 = 120_000
+/// Named so that its place can be found in the picture.
+pub const NAME: str = "Web page"
+
+/// How a page stands.
+@derive(std.Eq, std.Show)
+pub struct Web { pub url: str = "", pub title: str = "", pub back: bool = false, pub forward: bool = false, pub loading: bool = false }
+
+pub struct Part {
+    /// The window can hold one.
+    pub available: bool = false
+    /// It holds one now, and since when it is out of sight.
+    held: bool = false
+    hidden_ns: Option<u64> = .None
+    /// Where it lies.
+    at: Option<ui.Rect> = .None
+    covered: bool = false
+    clear_ns: u64 = 0
+}
+
+/// What the buttons do: the host's numbers.
+pub const BACK: u64 = 1
+pub const FORWARD: u64 = 2
+pub const RELOAD: u64 = 3
+pub const STOP: u64 = 4
+const CLOSE: u64 = 5
+
+pub enum Act {
+    /// The person asked for `url`, maybe the one that is there.
+    Load { url: str }
+    Do { what: u64 }
+    Close
+    /// The page says that something changed.
+    Read
+}
+
+/// The host's answer: what it can do and does, the address, the title.
+fn read(said: str) -> Option<Web> {
+    let lines = said.split("\n")
+    if lines.len() < 3 { return .None }
+    let can = std.num.parse_u64(lines[0]) ?? return .None
+    .Some(Web { url: lines[1].clone(), title: lines[2].clone(), back: can & 1 != 0, forward: can & 2 != 0, loading: can & 4 != 0 })
+}
+
+/// Something lies over the window that the page would hide.
+fn covered(s: zlo.State) -> bool { s.over.pop is .Some(_) || s.command.open || s.share.all.any({ x => x.big is .Some(_) }) }
+
+pub fn act(mut s: zlo.State, host: u64, move a: Act) needs { zlo.host.Mac } {
+    match move a {
+        .Load { url } => if s.mac.page.held { let _ = zlo.host.Mac.page_open(host, std.bytes.of_str(url)) }
+        .Do { what } => { let _ = zlo.host.Mac.page_do(what) }
+        .Close => end(mut s)
+        .Read => {
+            let out: Vec<u8> = Vec.from_fn(16_384, { _ => 0u8 })
+            let n = zlo.host.Mac.page_state(mut out)
+            if n > 0 && read(std.text.from_utf8_lossy(out[0..n.to_u64()])) is .Some(web) { zlo.mission.desk.browser.stands(mut s, web) }
+        }
+    }
+}
+
+fn end(mut s: zlo.State) needs { zlo.host.Mac } {
+    let _ = zlo.host.Mac.page_do(CLOSE)
+    s.mac.page.held = false
+    s.mac.page.hidden_ns = .None
+    s.mac.page.at = .None
+}
+
+/// Shows, moves or hides it. Runs after every turn; `box` is where the desk has room for it. What only time
+/// changes asks for a turn of its own.
+pub fn lay(mut s: zlo.State, host: u64, box: Option<ui.Rect>) needs { zlo.host.Mac } {
+    let now = covered(s)
+    if s.mac.page.covered && !now { s.mac.page.clear_ns = s.now_ns + CLEAR_MS * 1_000_000; s.later("page-clear", CLEAR_MS + 20, .Wake) }
+    s.mac.page.covered = now
+    let wanted: Option<str> = if now || s.now_ns < s.mac.page.clear_ns { .None } else { zlo.mission.desk.browser.wanted(s) }
+    if wanted is .Some(url) && box is .Some(r) && r.w > 1.0 && r.h > 1.0 {
+        if !s.mac.page.held {
+            if zlo.host.Mac.page_open(host, std.bytes.of_str(url)) == 0 { return }
+            s.mac.page.held = true
+        }
+        s.mac.page.hidden_ns = .None
+        if s.mac.page.at != .Some(r) { s.mac.page.at = .Some(r); let _ = zlo.host.Mac.page_place(host, r.x, r.y, r.w, r.h, 1) }
+        return
+    }
+    if !s.mac.page.held { return }
+    let .Some(since) = s.mac.page.hidden_ns else {
+        let _ = zlo.host.Mac.page_place(host, 0.0, 0.0, 0.0, 0.0, 0)
+        s.mac.page.at = .None
+        s.mac.page.hidden_ns = .Some(s.now_ns)
+        s.later("page-idle", IDLE_MS + 20, .Wake)
+        return
+    }
+    if s.now_ns >= since + IDLE_MS * 1_000_000 { end(mut s) }
+}

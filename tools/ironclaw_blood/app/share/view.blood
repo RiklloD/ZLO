@@ -164,6 +164,7 @@ fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
     let .Some(i) = find(s, thread) else { return }
     let x = s.share.all[i]
+    if zlo.share.readiness.wants(s, x) is .Some(which) { permissions(s, mut v, thread, which); return }
     if zlo.share.readiness.told(s, x) is .Some(words) { lacks(s, mut v, thread, words); return }
     if x.hidden || x.session is .None { return }
     v.row("cu-stack", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 52.0, right: 16.0 } }) { mut v =>
@@ -217,6 +218,23 @@ fn bar(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share) {
         }
         ghost(s, mut v, "cu-read-only", "Read only", "", if x.read_only { "The agent can only read the screen in this thread; click to let it act again" } else { "Let the agent only read the screen in this thread: no clicks or typing" }, x.read_only, .ReadOnly { thread: x.thread.clone() })
         zlo.kit.plain.button(mut v, s.l, "cu-hide", zlo.kit.plain.Push { on: .Some(p.overlay), ..zlo.kit.plain.Push.glyph("Hide the screen share (stops capturing)", zlo.kit.glyphs.CLOSE, true) }, .Share(.Hide { thread: x.thread.clone() }))
+    }
+}
+
+/// The agent can use no app until ZLO has macOS's leave: one button asks for it.
+fn permissions(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, which: u64) {
+    let p = s.l.p
+    let w = CARD_W + 40.0
+    let how = if which & zlo.host.LACKS_SCREEN != 0 { "Click Allow, switch ZLO on in System Settings, then reopen ZLO." } else { "Click Allow, then switch ZLO on in System Settings." }
+    v.row("cu-permissions", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 12.0, right: 12.0 } }) { mut v =>
+        v.col("in", ui.Box { style: v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.border.on(p.overlay)), radius: 8.0, fade_enter: !s.l.reduced, fade_exit: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { -6.0 } }), w: .Fixed { pt: w }, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            let _ = zlo.kit.told(mut v, s.l, "what", "ZLO needs ${zlo.share.readiness.names(which)} to use apps for you.", s.l.xs().tint(p.text), w - 24.0)
+            let _ = zlo.kit.told(mut v, s.l, "how", how, s.l.xs().tint(p.faint), w - 24.0)
+            v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                zlo.kit.plain.button(mut v, s.l, "cu-allow", zlo.kit.plain.Push { on: .Some(p.overlay), ..zlo.kit.plain.Push.new("Allow", .Primary) }, .Share(.Allow { which }))
+                zlo.kit.plain.button(mut v, s.l, "cu-later", zlo.kit.plain.Push { on: .Some(p.overlay), ..zlo.kit.plain.Push.new("Later", .Ghost) }, .Share(.HideReady { thread: thread.clone() }))
+            }
+        }
     }
 }
 

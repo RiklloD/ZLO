@@ -1,0 +1,248 @@
+/// The engine's lifetime: which one is started and when, and that nobody else's is touched.
+namespace zlo.engine.tests
+
+fn p(parent: u64, name: str) -> Option<zlo.keeper.Proc> { .Some(zlo.keeper.Proc { parent, name: name.clone() }) }
+
+test "an engine another window keeps is used, not stopped" {
+    assert zlo.keeper.judge(700, p(650, "zlo-backend"), p(1, "zlo"), true, true) is .Another
+    // Not answering yet: it is still starting.
+    assert zlo.keeper.judge(700, p(650, "zlo-backend"), p(1, "zlo"), false, true) is .Another
+    // Whatever keeps it is no reason to stop it.
+    assert zlo.keeper.judge(700, p(650, "zlo-backend"), p(1, "some-launcher"), true, true) is .Another
+}
+
+test "an engine whose window is gone goes first" {
+    assert zlo.keeper.judge(700, p(1, "zlo-backend"), .None, true, true) == .Leftover { pid: 700 }
+    assert zlo.keeper.judge(700, p(4260, "zlo-backend"), p(1, "systemd"), true, true) == .Leftover { pid: 700 }
+    assert zlo.keeper.judge(700, p(1, "/Applications/ZLO.app/Contents/MacOS/zlo-backend"), .None, false, false) == .Leftover { pid: 700 }
+}
+
+test "a number another program has now is not signalled" {
+    assert zlo.keeper.judge(700, p(1, "firefox"), .None, false, true) is .Nothing
+    assert zlo.keeper.judge(700, .None, .None, false, true) is .Nothing
+}
+
+test "a serve of the person's own is used, a stranger on the port is not" {
+    assert zlo.keeper.judge(0, .None, .None, true, true) is .Another
+    // Without a key for it, it is no engine on this data: ours says so itself when it starts.
+    assert zlo.keeper.judge(0, .None, .None, true, false) is .Nothing
+}
+
+test "a process is told with its parent" {
+    assert zlo.keeper.parse_proc("   4260 zlo-backend\n") == p(4260, "zlo-backend")
+    assert zlo.keeper.parse_proc("") is .None
+    provide { std.sys.SystemProcess } {
+        let me = zlo.keeper.proc(std.sys.Process.pid().to_u64())
+        assert me is .Some(_)
+        assert zlo.keeper.proc(std.sys.Process.pid().to_u64()) is .Some(_)
+    }
+}
+
+const LOG: str = "\u{1b}[2m2026-11-25T11:46:19Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m no LLM selection configured\nError: failed to assemble Reborn runtime for `serve`\n\nCaused by:\n    0: workspace root must not overlap default skill root /skills\n"
+
+test "a backend that stops is reported by its own error" {
+    assert zlo.keeper.startup_error(LOG) == .Some("Error: failed to assemble Reborn runtime for `serve`\nCaused by:\n    0: workspace root must not overlap default skill root /skills")
+    // Killed, or still starting: nothing it said is an error.
+    assert zlo.keeper.startup_error("\u{1b}[33m WARN\u{1b}[0m slow start\n") is .None
+    let long = zlo.keeper.startup_error("Error: ${"é".repeat(600)}") ?? ""
+    assert long.ends_with("…") && long.len() <= 803
+}
+
+test "the engine gets its folder and the terminal's PATH, and makes a key only when it is ours" {
+    let o = zlo.keeper.Order {
+        facts: zlo.finding.Facts { env: ["HOME=/home/me", "PATH=/usr/bin", "ZLO_HOME=/old", "PATHS=kept"] }
+        engine: zlo.finding.Engine { path: "/opt/zlo/zlo-backend", ours: true }, bell: zlo.host.Wake.none()
+    }
+    let c = zlo.keeper.command(o, "/data", "/home/me/.bun/bin:/usr/bin")
+    assert c.args == ["serve", "--create-token-if-missing"]
+    assert c.cwd == "/data/workspace"
+    assert c.env == .Some(["HOME=/home/me", "PATHS=kept", "ZLO_HOME=/data", "IRONCLAW_REBORN_HOME=/data", "PATH=/home/me/.bun/bin:/usr/bin"])
+    let cli = zlo.keeper.command(zlo.keeper.Order { engine: zlo.finding.Engine { path: "/home/me/.zlo/bin/zlo", ours: false }, ..o }, "/data", "/usr/bin")
+    assert cli.args == ["serve"]
+}
+
+// --- which engine, and whether ---
+
+test "the engine beside the app comes first, then the Rune app's, then the command line's" {
+    if std.os.target() is .MacOs { return }
+    let all = zlo.finding.places("/home/me/.local/share/zlo/blood/zlo", "/home/me", "")
+    assert [e.path.clone() for e in all] == ["/home/me/.local/share/zlo/blood/zlo-backend", "/home/me/.local/share/zlo/app/zlo-backend", "/home/me/.zlo/bin/zlo", "/home/me/.ironclaw/bin/ironclaw"]
+    assert [e.ours for e in all] == [true, true, false, false]
+    assert zlo.finding.places("/x/zlo", "/home/me", "/data")[1].path == "/data/zlo/app/zlo-backend"
+}
+
+test "a marked install without an engine is light" {
+    provide { std.sys.MemFs } {
+        for d in ["/app", "/bundle/ZLO Light.app/Contents/MacOS", "/target/debug", "/Folder/Contents/MacOS"] { std.sys.Fs.make_dir_all(d)? }
+        assert !zlo.finding.is_light("/app/zlo")
+        std.sys.Fs.write("/app/zlo-light", [])?
+        assert zlo.finding.is_light("/app/zlo")
+        std.sys.Fs.write("/app/zlo-backend", [])?
+        assert !zlo.finding.is_light("/app/zlo")
+        assert zlo.finding.is_light("/bundle/ZLO Light.app/Contents/MacOS/zlo")
+        assert !zlo.finding.is_light("/target/debug/zlo")
+        assert !zlo.finding.is_light("/Folder/Contents/MacOS/zlo")
+    }
+}
+
+/// Whether an engine may run here, after a launch that found these two files ("" for none).
+fn may(list: str, old: str, elsewhere: bool = false, light: bool = false) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/c/ZLO")?
+    for (name, text) in [("environments.json", list.clone()), ("gateway.json", old.clone())] { if !text.is_empty() { std.sys.Fs.write("/c/ZLO/$name", std.bytes.of_str(text))? } }
+    let s = zlo.testing.live()
+    s.places.elsewhere = elsewhere
+    zlo.computers.read(mut s.computers, "/c", light)
+    zlo.computers.started(mut s)
+    s.engine.allowed
+}
+
+test "nothing starts with another gateway, the switch off or a list that cannot be read" {
+    provide { std.sys.Random.Fixed } {
+        provide { std.sys.MemFs } { assert may("", "")? }
+        provide { std.sys.MemFs } { assert !may("", "", true)? && !may("", "", false, true)? }
+        // An unreadable file never means this computer; with a list, the old one says nothing.
+        provide { std.sys.MemFs } { assert !may("", "not json")? }
+        provide { std.sys.MemFs } { assert may("{\"run_local_backend\":true}", "not json")? }
+        provide { std.sys.MemFs } { assert !may("{\"run_local_backend\":false}", "")? }
+        provide { std.sys.MemFs } { assert !may("{", "")? }
+    }
+}
+
+// --- the state machine ---
+
+fn app() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.live()
+    s.engine.allowed = true
+    s.engine.bell = .Some(zlo.host.Wake.none())
+    s.engine.facts.engine = .Some(zlo.finding.Engine { path: "/opt/zlo/zlo-backend", ours: true })
+    s
+}
+
+/// How many engines were asked for since the last look, and how many ends.
+fn asked(mut s: zlo.State) -> (u64, u64) {
+    let (starts, ends): (u64, u64) = (0, 0)
+    for t in s.jobs { match t.job { .Engine(j) => match j { .Keep { .. } => starts += 1, .Signal { .. } => ends += 1 }, _ => {} } }
+    s.jobs.clear()
+    (starts, ends)
+}
+
+fn ran(ms: u64, error: str) -> zlo.keeper.Ended { .Ran { ms, error: if error.is_empty() { .None } else { .Some(error.clone()) } } }
+
+test "one engine at a time, and none unless allowed" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        s.engine.allowed = false
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (0, 0)
+        assert !zlo.engine.restart(mut s)
+        s.engine.allowed = true
+        zlo.engine.sync(mut s)
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (1, 0)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (0, 0) && zlo.engine.runs(s)
+    }
+}
+
+test "an engine that ends by itself comes back later each time, with its own words" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        let waits: Vec<u64> = []
+        for turn in 1u64..8 {
+            zlo.engine.on(mut s, .Started { turn, pid: 42 })
+            zlo.engine.on(mut s, .Ended { turn, how: ran(500, "Error: bad config.toml") })
+            assert zlo.engine.failure(s) == .Some("Error: bad config.toml")
+            for t in s.timers { if t.name == "engine" { waits.push((t.at_ns - s.now_ns) / 1_000_000) } }
+            // A try to connect does not start one beside the wait.
+            let _ = asked(mut s)
+            zlo.engine.sync(mut s)
+            assert asked(mut s) == (0, 0)
+            zlo.engine.on(mut s, .Again)
+            assert asked(mut s) == (1, 0)
+        }
+        assert waits == [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]
+        // A healthy run starts the waits over, and an answer makes the words history.
+        zlo.engine.on(mut s, .Started { turn: 8, pid: 42 })
+        zlo.engine.answered(mut s)
+        assert zlo.engine.failure(s) is .None
+        zlo.engine.on(mut s, .Ended { turn: 8, how: ran(61_000, "") })
+        for t in s.timers { if t.name == "engine" { assert (t.at_ns - s.now_ns) / 1_000_000 == 1_000 } }
+    }
+}
+
+test "an intentional restart skips the wait and says nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = asked(mut s)
+        assert zlo.engine.restart(mut s)
+        assert asked(mut s) == (0, 1)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: stopped") })
+        assert asked(mut s) == (1, 0) && zlo.engine.failure(s) is .None
+        // Once: the next end that nobody asked for waits.
+        zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
+        zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
+        assert asked(mut s) == (0, 0)
+    }
+}
+
+test "a stop wins over a restart, and a start after it runs on without overlapping" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = zlo.engine.restart(mut s)
+        assert zlo.engine.stop(mut s)
+        let _ = asked(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
+        assert asked(mut s) == (0, 0) && s.engine.phase is .Idle
+        // Stopped, and asked for again while it still ends.
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 2, pid: 43 })
+        let _ = zlo.engine.stop(mut s)
+        zlo.engine.sync(mut s)
+        let _ = asked(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 2, how: ran(500, "") })
+        assert asked(mut s) == (1, 0)
+    }
+}
+
+test "a stop before the engine is known by number ends it as soon as it is" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        let _ = zlo.engine.stop(mut s)
+        assert asked(mut s) == (1, 0)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        assert asked(mut s) == (0, 1)
+    }
+}
+
+test "another app's engine is never signalled, and ours starts when it is gone" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: .Another })
+        let _ = asked(mut s)
+        assert !zlo.engine.restart(mut s) && !zlo.engine.stop(mut s) && !zlo.engine.runs(s)
+        assert asked(mut s) == (0, 0)
+        // The next try to connect looks again; the worker starts one only when nobody else keeps one.
+        zlo.engine.sync(mut s)
+        assert asked(mut s) == (1, 0)
+    }
+}
+
+test "words about an older engine are dropped" {
+    provide { std.sys.Random.Fixed } {
+        let s = app()
+        zlo.engine.sync(mut s)
+        zlo.engine.on(mut s, .Started { turn: 1, pid: 42 })
+        let _ = zlo.engine.restart(mut s)
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "") })
+        zlo.engine.on(mut s, .Ended { turn: 1, how: ran(500, "Error: old") })
+        assert zlo.engine.failure(s) is .None && s.engine.phase is .Starting
+    }
+}

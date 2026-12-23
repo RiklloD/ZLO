@@ -22,8 +22,8 @@ pub enum Msg {
     Text { thread: str, text: str }
     /// A thumbnail's cross.
     Remove { thread: str, key: str }
-    /// A thumbnail was pressed: the picture opens in its app.
-    Show { path: str }
+    /// A thumbnail was pressed: the picture is looked at over the window.
+    Show { thread: str, key: str }
 }
 
 pub enum Job {
@@ -214,7 +214,13 @@ fn on(mut s: zlo.State, move msg: Msg) {
             zlo.compose.changed(mut s, thread)
             zlo.compose.focus(mut s, thread)
         }
-        .Show { path } => s.acts.push(.OpenUrl { url: path })
+        .Show { thread, key } => {
+            let .Some(i) = zlo.compose.at(s, thread) else { return }
+            let at = s.compose.boxes[i].files.find_index({ f => f.key == key }) ?? return
+            let f = s.compose.boxes[i].files[at].clone()
+            if zlo.mission.pictures.shows(f.filename) { zlo.mission.pictures.show(mut s, f.filename, match f.body { .Path { path } => .File { path: path.clone() }, .Bytes { data } => .Bytes { data: data.clone() } }) }
+            else if f.body is .Path { path } { s.acts.push(.OpenFile { path: path.clone() }) }
+        }
     }
 }
 

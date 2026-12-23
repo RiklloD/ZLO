@@ -36,10 +36,10 @@ fn ring(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text,
 pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move msg: zlo.Msg) {
     let p = l.p
     let on = b.on ?? block_fill(p)
-    let ink = match b.look { .Primary => p.bg, .Danger => p.danger, .Quiet => p.muted, _ => p.text }
+    let full = match b.look { .Primary => p.bg, .Danger => p.danger, .Quiet => p.muted, _ => p.text }
     let radius: f32 = if b.small { 8.0 } else { 6.0 }
     let base = ui.Style { radius, corners: .Squircle, border_w: 1.0 }
-    let plate = if b.loading { ui.Style { bg: .Some(p.layer(2)), border: .Some(p.layer(2)), ..base } } else {
+    let whole = if b.loading { ui.Style { bg: .Some(p.layer(2)), border: .Some(p.layer(2)), ..base } } else {
         match b.look {
             .Primary => ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), border_w: 0.0, ..base }
             .Secondary | .Danger => {
@@ -50,12 +50,12 @@ pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move
             .Ghost | .Quiet => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), border_w: 0.0, ..base }
         }
     }
+    let (plate, ink) = if b.disabled { zlo.kit.pale(whole, on, full, if b.look is .Primary { 0.4 } else { 0.5 }) } else { (whole, full) }
     let t = l.xs().sized(if b.small { 11.0 } else { 13.0 }).tint(ink)
     let words = if b.look is .Quiet { t } else { t.medium() }
     let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
     let id = v.scope_id().child(key).child("hit")
-    let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 }, press_scale: if b.disabled || b.loading { 1.0 } else { l.press() } })
-    v.stack(key, ui.Box { style: faded, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
+    v.stack(key, ui.Box { style: v.style(ui.Style { press_scale: if b.disabled || b.loading { 1.0 } else { l.press() } }), w: .Hug, h: .Fixed { pt: h } }) { mut v =>
         if b.disabled || b.loading {
             let _ = move msg
             let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })
@@ -131,7 +131,8 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
     let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
     let w = each * n.to_f32() + 2.0
-    let at = v.spring(key, each * picked.to_f32(), l.tab_slide())
+    // Counted in segments: when their width changes, the frame stays on the one that is picked.
+    let at = each * v.spring(key, picked.to_f32(), l.tab_slide())
     let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
     let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>

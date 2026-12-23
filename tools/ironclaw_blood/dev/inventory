@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Adds up the feature tables in docs/internal/blood-desktop/inventory/.
+
+    dev/inventory            how many features stand where, area by area
+    dev/inventory --open     every feature that is not finished, with what it lacks
+    dev/inventory --write    puts the sums into feature-inventory.md
+"""
+import collections, pathlib, re, sys
+
+DOCS = pathlib.Path(__file__).resolve().parent.parent.parent.parent / "docs/internal/blood-desktop"
+ORDER = ["PARITY_VERIFIED", "TESTED", "IMPLEMENTED", "IN_PROGRESS", "INVENTORIED", "UNEXPLORED", "BLOCKED"]
+MARKS = ("<!-- sums: dev/inventory --write -->", "<!-- end of sums -->")
+
+
+def rows(path):
+    head = None
+    for line in path.read_text().split("\n"):
+        if not line.startswith("|"):
+            head = None if not line.strip() else head
+            continue
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if head is None or cells[0] == "ID":
+            head = cells if "Status" in cells else None
+        elif not set(line) <= set("|-: ") and len(cells) >= len(head):
+            yield dict(zip(head, cells))
+
+
+def status(row):
+    s = re.sub(r"[`*]", "", row["Status"]).strip()
+    return next((o for o in ORDER if s.upper().startswith(o)), "OTHER: " + s[:40])
+
+
+# What belongs to Classic is listed where it was found, and not counted.
+areas = {}
+for path in sorted((DOCS / "inventory").glob("*.md")):
+    areas[path.stem] = [r for r in rows(path) if not r["Status"].startswith("OUT OF SCOPE")]
+
+
+if "--open" in sys.argv:
+    for area, found in areas.items():
+        for r in found:
+            gap = next((v for k, v in r.items() if k.lower().startswith("remaining")), "")
+            if status(r) not in ("PARITY_VERIFIED", "TESTED", "IMPLEMENTED"):
+                print(f"{area} {r['ID']} [{status(r)}] {r.get('Feature', '')[:90]} :: {gap[:260]}")
+    sys.exit()
+
+used = [o for o in ORDER if any(status(r) == o for f in areas.values() for r in f)]
+other = collections.Counter(status(r) for f in areas.values() for r in f if status(r) not in ORDER)
+table = ["| Area | Features | " + " | ".join(used) + " |", "|---|" + "---|" * (len(used) + 1)]
+total = collections.Counter()
+for area, found in areas.items():
+    c = collections.Counter(status(r) for r in found)
+    total += c
+    table.append(f"| [{area}](inventory/{area}.md) | {len(found)} | " + " | ".join(str(c[o] or "") for o in used) + " |")
+table.append(f"| **All** | **{sum(len(f) for f in areas.values())}** | " + " | ".join(f"**{total[o]}**" for o in used) + " |")
+if other:
+    table += ["", "Outside these: " + ", ".join(f"{k.removeprefix('OTHER: ')} ({v})" for k, v in other.items()) + "."]
+table = "\n".join(table)
+if "--write" in sys.argv:
+    doc = DOCS / "feature-inventory.md"
+    text = doc.read_text()
+    doc.write_text(text.split(MARKS[0])[0] + MARKS[0] + "\n" + table + "\n" + MARKS[1] + text.split(MARKS[1])[1])
+print(table)

@@ -10,7 +10,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -47,23 +46,6 @@ static int64_t now_ms(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-// Waits for `events` on the socket until `until` (ms, below zero: for good).
-// 1 when there is something to do, 0 when the time is up.
-static int wait_for(int fd, short events, int64_t until) {
-  for (;;) {
-    int ms = -1;
-    if (until >= 0) {
-      int64_t left = until - now_ms();
-      ms = left <= 0 ? 0 : left > INT_MAX ? INT_MAX : (int)left;
-    }
-    struct pollfd p = {.fd = fd, .events = events};
-    int n = poll(&p, 1, ms);
-    if (n > 0) return 1; // errors and hang-ups show in the next read or write
-    if (n == 0) return 0;
-    if (errno != EINTR) return 1;
-  }
 }
 
 static void backend_free(Conn *c, int say_goodbye);
@@ -205,6 +187,24 @@ void zlo_tls_release(uint64_t h) { finish(h, 1); }
 #ifndef __APPLE__
 // ---------------------------------------------------------------- OpenSSL
 #include <dlfcn.h>
+#include <poll.h>
+
+// Waits for `events` on the socket until `until` (ms, below zero: for good).
+// 1 when there is something to do, 0 when the time is up.
+static int wait_for(int fd, short events, int64_t until) {
+  for (;;) {
+    int ms = -1;
+    if (until >= 0) {
+      int64_t left = until - now_ms();
+      ms = left <= 0 ? 0 : left > INT_MAX ? INT_MAX : (int)left;
+    }
+    struct pollfd p = {.fd = fd, .events = events};
+    int n = poll(&p, 1, ms);
+    if (n > 0) return 1; // errors and hang-ups show in the next read or write
+    if (n == 0) return 0;
+    if (errno != EINTR) return 1;
+  }
+}
 
 // The few calls used, by their documented C signatures. They are the same in
 // OpenSSL 3 and 4.
@@ -436,107 +436,274 @@ static void backend_free(Conn *c, int say_goodbye) {
 }
 
 #else
-// ------------------------------------------------------- Secure Transport
-#include <Security/SecureTransport.h>
+// ------------------------------------------------------ Network.framework
+// Not Secure Transport: that one ends at TLS 1.2, so a server that speaks only
+// 1.3 turns it away, and it is deprecated. Network.framework is where the
+// system's TLS lives now, but it takes over no open socket. So the caller's says
+// where to connect, is hung up, and the system connects there itself.
+//
+// One thing it does not tell: whether the other side said goodbye or was cut off.
+// Both read as the end. An HTTP answer that names its length or comes in chunks,
+// as every answer of a gateway does, is seen to be cut short all the same.
+#include <Network/Network.h>
 #include <Security/Security.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 
-static OSStatus sock_read(SSLConnectionRef at, void *data, size_t *n) {
-  int fd = ((const Conn *)at)->fd;
-  size_t want = *n, have = 0;
-  while (have < want) {
-    ssize_t r = read(fd, (char *)data + have, want - have);
-    if (r > 0) { have += (size_t)r; continue; }
-    *n = have;
-    if (r == 0) return errSSLClosedGraceful;
-    if (errno == EINTR) continue;
-    return errno == EAGAIN ? errSSLWouldBlock : errSSLClosedAbort;
-  }
-  *n = have;
-  return noErr;
+// What the framework's queue and the callers share. It lives until the last
+// block that can still touch it has run.
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t news;
+  int refs;
+  nw_connection_t conn;
+  dispatch_queue_t queue;
+  int ready, trusted, ended, receiving, sending;
+  int64_t fault; // the first thing that went wrong, and its words
+  char why[160];
+  dispatch_data_t in; // what came and was not read yet, from `in_at` on
+  const uint8_t *in_bytes;
+  size_t in_len, in_at;
+} Wire;
+
+// More authorities to trust: none, in the app and everywhere else. Only the
+// command-line probe links a function of this name of its own (`probe/anchor.c`),
+// so `dev/tls-check` can use a throwaway authority without touching the system's.
+__attribute__((weak)) CFArrayRef zlo_tls_test_anchors(void) { return NULL; }
+
+static void wire_drop(Wire *w) {
+  pthread_mutex_lock(&w->mu);
+  int left = --w->refs;
+  pthread_mutex_unlock(&w->mu);
+  if (left) return;
+  if (w->in) dispatch_release(w->in);
+  nw_release(w->conn);
+  dispatch_release(w->queue);
+  pthread_cond_destroy(&w->news);
+  pthread_mutex_destroy(&w->mu);
+  free(w);
 }
 
-static OSStatus sock_write(SSLConnectionRef at, const void *data, size_t *n) {
-  int fd = ((const Conn *)at)->fd;
-  size_t want = *n, sent = 0;
-  while (sent < want) {
-    ssize_t r = write(fd, (const char *)data + sent, want - sent);
-    if (r >= 0) { sent += (size_t)r; continue; }
-    *n = sent;
-    if (errno == EINTR) continue;
-    return errno == EAGAIN ? errSSLWouldBlock : errSSLClosedAbort;
-  }
-  *n = sent;
-  return noErr;
+// With the lock held. Only the first fault is kept: the rest follow from it.
+static void blame(Wire *w, int64_t fault, const char *why) {
+  if (!w->fault) { w->fault = fault; say(w->why, sizeof w->why, why); }
+  pthread_cond_broadcast(&w->news);
 }
 
-static int64_t refuse(OSStatus s, int64_t other, char *err, size_t cap) {
-  CFStringRef why = SecCopyErrorMessageString(s, NULL);
-  if (!why || !CFStringGetCString(why, err, (CFIndex)cap, kCFStringEncodingUTF8)) say(err, cap, "the secure connection failed");
-  if (why) CFRelease(why);
-  switch (s) {
-    case errSSLClosedGraceful: case errSSLClosedNoNotify: case errSSLClosedAbort: return CLOSED;
-    case errSSLUnknownRootCert: case errSSLNoRootCert: return UNKNOWN_CA;
-    case errSSLCertExpired: case errSSLCertNotYetValid: return EXPIRED;
-    case errSSLHostNameMismatch: return WRONG_NAME;
-    case errSSLXCertChainInvalid: case errSSLBadCert: return BAD_CERT;
-    default: return other;
+static void blame_error(Wire *w, nw_error_t e) {
+  int code = nw_error_get_error_code(e);
+  int64_t other = w->ready ? PROTOCOL : HANDSHAKE;
+  if (nw_error_get_error_domain(e) == nw_error_domain_posix) {
+    int gone = code == ECONNRESET || code == EPIPE || code == ENOTCONN || code == ECONNABORTED || code == ECANCELED;
+    blame(w, gone && w->ready ? CLOSED : other, strerror(code));
+    return;
   }
+  char why[160] = "";
+  CFStringRef words = nw_error_get_error_domain(e) == nw_error_domain_tls ? SecCopyErrorMessageString(code, NULL) : NULL;
+  if (!words || !CFStringGetCString(words, why, sizeof why, kCFStringEncodingUTF8) || !why[0])
+    snprintf(why, sizeof why, "the secure connection failed (%d)", code);
+  if (words) CFRelease(words);
+  switch (code) {
+    case errSSLClosedGraceful: case errSSLClosedNoNotify: case errSSLClosedAbort: blame(w, w->ready ? CLOSED : other, why); break;
+    case errSSLPeerProtocolVersion: blame(w, other, "the other side does not speak TLS 1.2 or newer (protocol version)"); break;
+    default: blame(w, other, why);
+  }
+}
+
+// With the lock held: 0 when `until` came first.
+static int wire_wait(Wire *w, int64_t until) {
+  if (until < 0) return pthread_cond_wait(&w->news, &w->mu), 1;
+  int64_t left = until - now_ms();
+  if (left <= 0) return 0;
+  struct timespec t = {.tv_sec = left / 1000, .tv_nsec = left % 1000 * 1000000};
+  pthread_cond_timedwait_relative_np(&w->news, &w->mu, &t);
+  return 1;
+}
+
+static int64_t told(Wire *w, char *err, size_t cap) { say(err, cap, w->why); return w->fault; }
+
+// The whole of the certificate's check: the chain against the system's trust
+// store, its dates and uses, and the name asked for. Runs on the connection's queue.
+static bool trusted(Wire *w, SecTrustRef trust, CFStringRef name) {
+  int64_t fault = BAD_CERT;
+  char why[160] = "the certificate could not be checked";
+  SecPolicyRef policy = SecPolicyCreateSSL(true, name);
+  bool ok = trust && policy && SecTrustSetPolicies(trust, policy) == errSecSuccess;
+  CFArrayRef more = ok ? zlo_tls_test_anchors() : NULL;
+  if (more) ok = SecTrustSetAnchorCertificates(trust, more) == errSecSuccess && SecTrustSetAnchorCertificatesOnly(trust, false) == errSecSuccess;
+  CFErrorRef e = NULL;
+  if (ok) ok = SecTrustEvaluateWithError(trust, &e);
+  if (!ok && e) {
+    switch (CFErrorGetCode(e)) {
+      case errSecCertificateNotValidYet: case errSecCertificateExpired: fault = EXPIRED; break;
+      case errSecNotTrusted: case errSecCreateChainFailed: fault = UNKNOWN_CA; break;
+      case errSecHostNameMismatch: fault = WRONG_NAME; break;
+      default: break;
+    }
+    CFStringRef words = CFErrorCopyDescription(e);
+    if (words) { CFStringGetCString(words, why, sizeof why, kCFStringEncodingUTF8); CFRelease(words); }
+  }
+  if (e) CFRelease(e);
+  if (more) CFRelease(more);
+  if (policy) CFRelease(policy);
+  pthread_mutex_lock(&w->mu);
+  if (ok) w->trusted = 1; else blame(w, fault, why);
+  pthread_mutex_unlock(&w->mu);
+  return ok;
 }
 
 static int64_t backend_open(Conn *c, char *err, size_t cap) {
-  int on = 1;
-  setsockopt(c->fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-  SSLContextRef ctx = SSLCreateContext(NULL, kSSLClientSide, kSSLStreamType);
-  if (!ctx) { say(err, cap, "Secure Transport could not start"); return HANDSHAKE; }
-  OSStatus s = SSLSetIOFuncs(ctx, sock_read, sock_write);
-  if (s == noErr) s = SSLSetConnection(ctx, c);
-  if (s == noErr) s = SSLSetProtocolVersionMin(ctx, kTLSProtocol12);
-  if (s == noErr) s = SSLSetPeerDomainName(ctx, c->name, strlen(c->name));
-  if (s != noErr) { CFRelease(ctx); return refuse(s, HANDSHAKE, err, cap); }
-  c->tls = ctx;
+  struct sockaddr_storage at;
+  socklen_t at_len = sizeof at;
+  if (getpeername(c->fd, (struct sockaddr *)&at, &at_len) < 0) { say(err, cap, strerror(errno)); return HANDSHAKE; }
+  // Hung up at once: a server that takes one connection after the other would
+  // wait on this one for good. The descriptor itself stays the caller's to close.
+  shutdown(c->fd, SHUT_RDWR);
+  CFStringRef name = CFStringCreateWithCString(NULL, c->name, kCFStringEncodingUTF8);
+  Wire *w = name ? calloc(1, sizeof *w) : NULL;
+  if (!w) {
+    if (name) CFRelease(name);
+    say(err, cap, "the server's name is not one a certificate can carry");
+    return HANDSHAKE;
+  }
+  pthread_mutex_init(&w->mu, NULL);
+  pthread_cond_init(&w->news, NULL);
+  w->refs = 2; // the slot's, and the state handler's until the connection is cancelled
+  w->queue = dispatch_queue_create("zlo.tls", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+  const char *host = c->name;
+  nw_parameters_t how = nw_parameters_create_secure_tcp(^(nw_protocol_options_t options) {
+    sec_protocol_options_t tls = nw_tls_copy_sec_protocol_options(options);
+    sec_protocol_options_set_min_tls_protocol_version(tls, tls_protocol_version_TLSv12);
+    sec_protocol_options_set_tls_server_name(tls, host);
+    sec_protocol_options_add_tls_application_protocol(tls, "http/1.1");
+    // Every connection shows its certificate anew; none leans on an earlier one's.
+    sec_protocol_options_set_tls_resumption_enabled(tls, false);
+    sec_protocol_options_set_tls_tickets_enabled(tls, false);
+    sec_protocol_options_set_tls_renegotiation_enabled(tls, false);
+    sec_protocol_options_set_verify_block(tls, ^(sec_protocol_metadata_t about, sec_trust_t given, sec_protocol_verify_complete_t done) {
+      (void)about;
+      SecTrustRef trust = sec_trust_copy_ref(given);
+      bool ok = trusted(w, trust, name);
+      if (trust) CFRelease(trust);
+      done(ok);
+    }, w->queue);
+    sec_release(tls);
+  }, ^(nw_protocol_options_t options) { nw_tcp_options_set_no_delay(options, true); });
+  nw_parameters_set_prefer_no_proxy(how, true); // the caller's socket went there directly too
+  nw_endpoint_t there = nw_endpoint_create_address((struct sockaddr *)&at);
+  w->conn = nw_connection_create(there, how);
+  nw_release(there);
+  nw_release(how);
+  nw_connection_set_queue(w->conn, w->queue);
+  nw_connection_set_state_changed_handler(w->conn, ^(nw_connection_state_t state, nw_error_t e) {
+    pthread_mutex_lock(&w->mu);
+    if (state == nw_connection_state_ready) {
+      // `trusted` has refused a bad certificate already; this is the belt to those braces.
+      if (w->trusted) w->ready = 1; else blame(w, BAD_CERT, "the certificate was not checked");
+      pthread_cond_broadcast(&w->news);
+    } else if (e) { // failed, or waiting for a better day: either way not now
+      blame_error(w, e);
+    }
+    pthread_mutex_unlock(&w->mu);
+    if (state == nw_connection_state_cancelled) { CFRelease(name); wire_drop(w); }
+  });
+  c->tls = w;
+  nw_connection_start(w->conn);
   return 1;
 }
 
 static int64_t backend_handshake(Conn *c, int64_t until, char *err, size_t cap) {
-  for (;;) {
-    OSStatus s = SSLHandshake(c->tls);
-    if (s == noErr) return 1;
-    if (s != errSSLWouldBlock) return refuse(s, HANDSHAKE, err, cap);
-    if (!wait_for(c->fd, POLLIN, until)) return WAITED;
-  }
+  Wire *w = c->tls;
+  pthread_mutex_lock(&w->mu);
+  int64_t r = 1;
+  while (!w->ready && !w->fault) if (!wire_wait(w, until)) break;
+  if (w->fault) r = told(w, err, cap);
+  else if (!w->ready) r = WAITED;
+  pthread_mutex_unlock(&w->mu);
+  if (r == 1) { close(c->fd); c->fd = -1; }
+  return r;
+}
+
+// One request for more is out at a time, so at most a piece waits here unread.
+static void ask_for_more(Wire *w) {
+  if (w->receiving) return;
+  w->receiving = 1;
+  w->refs++;
+  nw_connection_receive(w->conn, 1, 65536, ^(dispatch_data_t data, nw_content_context_t context, bool complete, nw_error_t e) {
+    pthread_mutex_lock(&w->mu);
+    w->receiving = 0;
+    if (data && dispatch_data_get_size(data)) {
+      const void *bytes;
+      w->in = dispatch_data_create_map(data, &bytes, &w->in_len);
+      w->in_bytes = bytes;
+      w->in_at = 0;
+    }
+    if (e) blame_error(w, e);
+    else if (complete && (!context || nw_content_context_get_is_final(context))) w->ended = 1;
+    pthread_cond_broadcast(&w->news);
+    pthread_mutex_unlock(&w->mu);
+    wire_drop(w);
+  });
 }
 
 static int64_t backend_read(Conn *c, uint8_t *buf, size_t n, int64_t until, char *err, size_t cap) {
+  Wire *w = c->tls;
+  int64_t r = WAITED;
+  pthread_mutex_lock(&w->mu);
   for (;;) {
-    size_t got = 0;
-    OSStatus s = SSLRead(c->tls, buf, n, &got);
-    if (got > 0) return (int64_t)got;
-    if (s == errSSLClosedGraceful) return 0;
-    if (s != noErr && s != errSSLWouldBlock) return refuse(s, PROTOCOL, err, cap);
-    if (!wait_for(c->fd, POLLIN, until)) return WAITED;
+    if (w->in) {
+      size_t left = w->in_len - w->in_at, take = left < n ? left : n;
+      memcpy(buf, w->in_bytes + w->in_at, take);
+      w->in_at += take;
+      if (take == left) { dispatch_release(w->in); w->in = NULL; }
+      r = (int64_t)take;
+      break;
+    }
+    if (w->fault) { r = told(w, err, cap); break; }
+    if (w->ended) { r = 0; break; }
+    ask_for_more(w);
+    if (!wire_wait(w, until)) break;
   }
+  pthread_mutex_unlock(&w->mu);
+  return r;
 }
 
-// Secure Transport takes the whole piece and keeps what the socket refused, so
-// a piece once taken is pushed out here before the call returns.
+// One piece is under way at a time; the next waits until the system took it.
 static int64_t backend_write(Conn *c, const uint8_t *buf, size_t n, int64_t until, char *err, size_t cap) {
-  if (n > 16384) n = 16384;
-  size_t took = 0;
-  OSStatus s = n ? SSLWrite(c->tls, buf, n, &took) : noErr;
-  (void)until;
-  while (s == errSSLWouldBlock) {
-    if (!wait_for(c->fd, POLLOUT, now_ms() + 30000)) { say(err, cap, "the other side takes nothing in"); return CLOSED; }
-    size_t none = 0;
-    s = SSLWrite(c->tls, NULL, 0, &none);
+  Wire *w = c->tls;
+  int64_t r = 0;
+  if (n > 65536) n = 65536;
+  pthread_mutex_lock(&w->mu);
+  while (w->sending && !w->fault) if (!wire_wait(w, until)) break;
+  if (w->fault) r = told(w, err, cap);
+  else if (w->sending) r = WAITED;
+  else if (n) {
+    w->sending = 1;
+    w->refs++;
+    r = (int64_t)n;
   }
-  return s == noErr ? (int64_t)n : refuse(s, PROTOCOL, err, cap);
+  pthread_mutex_unlock(&w->mu);
+  if (r <= 0) return r;
+  dispatch_data_t data = dispatch_data_create(buf, n, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+  nw_connection_send(w->conn, data, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, ^(nw_error_t e) {
+    pthread_mutex_lock(&w->mu);
+    w->sending = 0;
+    if (e) blame_error(w, e);
+    pthread_cond_broadcast(&w->news);
+    pthread_mutex_unlock(&w->mu);
+    wire_drop(w);
+  });
+  dispatch_release(data);
+  return r;
 }
 
 static void backend_free(Conn *c, int say_goodbye) {
-  if (!c->tls) return;
-  if (say_goodbye && c->open) SSLClose(c->tls);
-  CFRelease(c->tls);
+  Wire *w = c->tls;
+  if (!w) return;
   c->tls = NULL;
+  if (say_goodbye && c->open)
+    nw_connection_send(w->conn, NULL, NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t e) { (void)e; });
+  nw_connection_cancel(w->conn);
+  wire_drop(w);
 }
 #endif

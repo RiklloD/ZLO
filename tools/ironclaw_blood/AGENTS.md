@@ -33,8 +33,9 @@ repository root, then the Rust file you are porting, whole.
 |---|---|---|---|
 | `client/` | `zlo.client` | The gateway client: discovery, calls, event streams, wire types, the transcript reducer. Nothing about windows. | `http`, `toml`, `std` |
 | `kit/` | `zlo.kit` | The design system: palette, type, icons, controls, rich text, Markdown. Nothing about ZLO's data. | `ui` |
-| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI). | `ui` |
+| `host/` | `zlo.host` | The few native calls ZLO makes itself (FFI): one window service, `Window`, answered by `host_linux.c` or `host_mac.m`. | `ui` |
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
+| `speech/` | `zlo.speech` | Apple's speech engines and the push-to-talk key behind a narrow C interface; elsewhere a stand-in that says there is none. Its words for a person are in `app/voice/machine.blood`. | `std` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
 | `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
@@ -145,6 +146,13 @@ Fill it; you rarely need to touch a shared file. An area has:
 - Nothing wakes the app on a standing timer. Ask for one wake at the next deadline.
 - Nothing decorative may move a layout: loops are strokes with a `Drift` (`kit/loops.blood`).
 
+- **Systems.** What differs between Linux and macOS goes behind `zlo.host` or an `if std.os.macos()` in one place,
+  never into an area. `s.window.framed` says whether the app draws the window's frame. A new shortcut that the
+  Rune app lists in its View menu also gets a line in `app/frame/menubar.blood`, which is its place in the macOS
+  menu bar: picking the line presses the key.
+- **Tokens.** `zlo.client.keychain` needs `zlo.client.keychain.Login`; jobs have it through `zlo.crew.Hands`, a test
+  gives it with `provide { .., zlo.client.keychain.Login }` and uses `Keychain.file(dir)`, never `Keychain.at`.
+
 ### Looking at your work
 
 ```sh
@@ -153,6 +161,11 @@ dev/snap memory                            # a picture of scene `memory`, beside
 dev/live /tmp/x.png 0 -- sleep:.8 click:150,220 type:hi key:Return shot:/tmp/y.png
 build/zlo --thread ID                      # one conversation fills the window, to work on the chat by itself
 ```
+
+On macOS both work without a window: `dev/snap` compares at two pixels a point with pictures in
+`~/.cache/zlo-blood-mac/ref/rune`, `dev/live` drives the app off-screen (`zlo --drive`) against
+`dev/mac-backend start N`. `dev/host-check` proves the window code, `dev/window-check` opens the real window, and only
+when nobody has touched the Mac for ten minutes.
 
 Scenes live in `app/scenes/` (one file per area, called from `scenes.blood`) and carry the Rune app's
 scene names and the same made-up data (`app/src/**/fixtures.rs`), so the two pictures can be laid side by
@@ -203,6 +216,33 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
 - `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
   refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
+- The host thins or thickens letters by the nearest container with a `bg`, not by what is drawn under them. On a
+  plate that is a sibling (`hit` under `face`) of the opposite brightness, give the stack around both the plate's
+  `bg` too, or mid-grey words on it come out too thin to read.
+- Links go out through `.OpenUrl` (`zlo.opening` lets only web pages and mail pass) and files through `.OpenFile`,
+  which says when nothing opened them. A path another computer's engine names is not on this one: have the gateway
+  hand the file over.
+- A C function with a variable list of arguments (`fcntl`, `open`, `ioctl`, `printf`) must not be declared as an
+  `extern service`: Apple silicon passes those arguments elsewhere, and the call reads rubbish without failing.
+  Wrap it in C (`host/host_common.c`).
+- An `extern service`'s symbols must link on every system: give each system a C file that answers them.
+- A service cannot be provided inside an ordinary function, only at a root (`main`, a test) or carried in `needs`.
+- `if x is .Some(mut y)` does not exist; a field's default must be a constant (`const A: bool = if std.os.macos() ..` is).
+- Blood keeps packages under `XDG_CACHE_HOME` and objects under `BLOOD_CACHE_DIR`; set both to move its cache.
+- `assets/shaders/orrery.metal` is made from `orrery.wgsl` and `prelude.wgsl`: after changing either run
+  `dev/metal-shader` (needs naga 30); `check.sh` says when it was forgotten.
+- A wash on the garden must let the sand through (`Wash.through`); `Wash.on` is for ground of one colour.
+- An off-screen window on macOS reports no focus and no events: the loop counts it as the one in front, and asks for
+  its first turn itself (`r.wake_now()`), or it waits two seconds.
+- `dev/parity` works on macOS too (Pillow instead of ImageMagick; the Rune pictures at 2x in
+  `~/.cache/zlo-blood-mac/ref/rune`). Run it after a change to the Mac host: it found lines of text that no test missed.
+- What only macOS has goes through `zlo.host.Mac` (`host/mac.h`, one `.m` a subject, `mac_none.c` elsewhere) and the
+  area `app/mac`. Its calls run on the window's thread, as an `Act.Mac`; what takes time comes back as an event
+  (`zlo.mac.heard`). `dev/host-check` runs all of them without showing a window.
+- CoreText adds a font's leading to a line height that already has it. A wrapped text that is a little too tall is
+  not to be given room; its paragraph style is to be told so (patch 0012).
+- A spring over a width that was just measured starts from the wrong one: spring the index and multiply.
+- Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
   the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
@@ -258,6 +298,24 @@ when you have driven it live against an isolated backend. Say what does not matc
 - Every area's jobs and messages of the computer in use end when another one takes over (`zlo.crew.tied`, `tied` in
   `app/computers/focus.blood`). One that belongs to this machine (a desktop notification, a file of drafts) has to be
   named there, or a switch ends it without a word.
+- What a handler asks with `s.later` counts from the moment it runs: the loop sets `s.now_ns` before each message. The
+  closures given to `r.next` may use services, so a handler's facts can be read there.
+- C sources of a package run in its `blood test` too. `clang -fsyntax-only` against stand-in headers finds slips in
+  Objective-C on Linux, but proves nothing about Apple's.
+- A stray `@derive` over a function is reported as a "derive cycle" somewhere in `std`. A list comprehension over a
+  constant list of tuples can fail with an unrelated type (`expected zlo.State`): write the loop.
+- Voice: `build/zlo --voice` offers its controls on Linux, `dev/live-voice` drives them with a scripted engine.
+- There is no `use`: write the whole path. A tuple of slices of a local cannot be returned: bind each `.clone()` with
+  a `let` first. A `Map` is walked with `for k in m.keys()`. The two arms of an `if` that hold array literals need
+  a type on the `let`. `"""` must be followed by a line break.
+- Within one layer everything of a kind is painted together: boxes, then triangles, then strokes, then text. A stroke
+  that must go under a box is cut where the box lies (`Figure.path`); a wash over text needs `overlay: true` in its
+  style. Text is clipped to the box it is painted in. A hairline between two whole points is twice as wide and pale.
+- `opacity` is blended in linear light and for every child by itself: half of a pale ink is still a bright one. A
+  control that takes no press is mixed with `zlo.kit.pale`.
+- An `on_input` area swallows the wheel of a list whose scrolling is a message (`zlo.kit.feed`): hand it on, as the
+  blocks of an answer do (`zlo.rich.Wheel`).
+- `Net.accept_nonblocking` refuses a Unix socket: poll it first. `s.run` does nothing in a scene (`s.fixture`).
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at

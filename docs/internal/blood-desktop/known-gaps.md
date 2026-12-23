@@ -1,28 +1,70 @@
 # Known gaps and differences
 
-What is missing or different and known to be. Areas in work keep their own list in `inventory/`; this file
-gathers what concerns the whole app.
+What is missing or different and known to be, for the whole app. A feature's own gaps are in its row under
+`inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-23.
+
+## Being built
+
+- Voice's engine for macOS (`speech/speech_mac.m`) is written and has never been compiled. What to try on a Mac is in
+  [inventory/voice.md](inventory/voice.md). Everything else of voice is there.
+- Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
+  panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
 
 ## Blood and its toolkit
 
 - **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
-- **No press shrink.** Rune shrinks a control a little while it is held down; Blood's `ui` cannot scale one
-  element. Colour still answers the press.
-- **Hover is a step, not a fade,** and a control with a gradient shows a flat fill while hovered.
-- **No blur behind menus and no see-through window on Linux.** The frosted look is drawn solid.
 - **Screen readers:** Blood's Linux host exposes little to them. macOS has more, untested so far.
-- **Input methods** (typing Chinese, Japanese, Korean) on Linux: not tested.
-- **Spell checking:** none.
+- **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
+- Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
+  matters the text is a node of its own.
+
+## Setup, the engine and what answers hold
+
+- **Folders ZLO may read** (`folder_access.rs`) are macOS's own: `host/folders_mac.m` is there, the app does not use it
+  yet.
+- **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
+  place and lets it glide.
+- **Behind an open picture** the window is darkened, not blurred.
+- **Formulas** Blood's `math.tex` does not know stay as they were written: `\underbrace`, `\dot`, an `array` with columns
+  of its own, colours.
+- A chart or a diagram inside a block quote stays code.
+- **The mark of setup's current step** fades from one to the next where the Rune app's glides.
+- **The opening at launch** (`launch-*`) is Classic's and is not here; the garden opens with its own.
+
+## macOS
+
+- Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
+  methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
+- **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
+- **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
+- **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
+  smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.
+- **Never pressed:** Allow, "Add folder…" and "Allow all my files…" (they open a panel or System Settings on the
+  person's screen), and both Shift keys for a SnapShot. What lies behind them is tested, up to macOS's own part.
+- A SnapShot taken with no thread open waits for the next one that opens.
+- **A page in the desk's Browser** was opened in a window nobody saw (`dev/host-check`), not yet in the running app:
+  `dev/window-page` does that once the screen is unlocked. It appears at once where the Rune app's fades in.
+- "Restart to apply" after a change to the folders shows only for an engine this app started.
 
 ## Deliberate differences from the Rune app
 
 - Only the new interface (see [README.md](README.md)); "Open full thread" widens the right pane.
+- **"Triage an issue"** in the command menu opens `zlo triage` in a terminal. In the Rune app it prepares a draft
+  on Classic's screen for a new thread, which is not here.
+- **The line under the composer** that says in which folder and branch a thread works belongs to Classic's chat
+  and is not here.
+- **No quick composer** (⇧⌘Space, a window of its own): it belongs to Classic. Push-to-talk from another app and the wake
+  word bring ZLO forward with the garden's writing line open, and that line has the mic.
+- **Opening a conversation reads nothing aloud.** The Rune app reads its last answer out again when "Read replies
+  aloud" is on.
+- **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
+  new chat.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 
 ## Not tested yet
 
-- Wayland (built, not run), an open X11 window manager beside openbox, scaled displays, two monitors.
+- An open X11 window manager beside openbox, scaled displays, two monitors.
 - arm64 Linux. A machine other than the one it was built on.
 - A long day of real use: memory growth, thousands of messages in one thread.

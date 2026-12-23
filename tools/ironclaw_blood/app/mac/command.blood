@@ -1,0 +1,158 @@
+/// Keeps the `zlo` command working: `<data folder>/bin/zlo` is a link to the engine in an app bundle, mended at
+/// every launch, so a bundle that moved or was installed anew still answers `zlo triage`.
+///
+/// `install.sh` makes the link too and puts its folder on the PATH; this app never edits a shell's profile.
+/// Whoever writes keeps to one rule: a link is ZLO's when there is none, when it leads into a ZLO bundle, or
+/// when it leads nowhere and to exactly what `bin/.zlo-managed` says ZLO wrote last. This app is the gentler
+/// writer: it only makes a missing link or mends a dead one of ZLO's, and leaves one into another living app
+/// alone, so that two copies (the Rune app beside this one) never fight over it.
+///
+/// Where the data folder is says the engine itself, which moves the data of a time before ZLO first: a new
+/// `~/.zlo/bin` written before that would hide the old data behind it.
+namespace zlo.mac.command
+
+/// This app's own bundle (`bundle-macos.sh`).
+priv const BUNDLE: str = "com.numoh.desktop.blood"
+/// Beside the link: what ZLO wrote last, and what every writer holds meanwhile.
+priv const MARKER: str = ".zlo-managed"
+priv const LOCK: str = ".zlo-link.lock"
+/// Others hold it for a moment only.
+priv const LOCK_WAIT_MS: u64 = 5_000
+
+@derive(Eq, Show)
+pub enum Outcome {
+    /// It already led here.
+    Unchanged
+    /// Made, or mended where ZLO had made it.
+    Linked
+    /// Something of somebody else's is there, or another ZLO that lives.
+    LeftAlone
+}
+
+/// The engine in the bundle this program (`exe`) runs from; none outside one, or in a light one.
+pub fn bundled(exe: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = std.path.parent(exe) ?? return .None
+    let engine = std.path.join(dir, "zlo-backend")
+    if in_bundle(engine) && zlo.startup.is_file(engine) { .Some(engine) } else { .None }
+}
+
+/// `…/<Name>.app/Contents/MacOS/zlo-backend` of an app that calls itself by this app's id.
+fn in_bundle(engine: str) -> bool needs { std.sys.Fs } {
+    let app = engine.strip_suffix("/Contents/MacOS/zlo-backend") ?? return false
+    if !app.ends_with(".app") { return false }
+    bundle_id(std.sys.Fs.read_text(std.path.join(app, "Contents/Info.plist")) ?? "") == .Some(BUNDLE)
+}
+
+/// `CFBundleIdentifier` of a property list written as XML.
+fn bundle_id(plist: str) -> Option<str> {
+    let after = std.text.split_once(plist, "<key>CFBundleIdentifier</key>") catch { std.NotFound { .. } => return .None }
+    let value = after.after.trim_start().strip_prefix("<string>") ?? return .None
+    let end = std.text.split_once(value, "</string>") catch { std.NotFound { .. } => return .None }
+    .Some(end.before.trim().clone())
+}
+
+/// The one line `config path --home` prints: a whole path.
+fn home_of(said: str) -> Option<str> {
+    let line = said.strip_suffix("\n") ?? said
+    if line.starts_with("/") && !line.contains("\n") { .Some(line.clone()) } else { .None }
+}
+
+/// Mends the link for the app at `exe`. What went wrong is nobody's trouble but the log's.
+pub fn refresh(exe: str) -> Option<str> needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
+    let .Some(engine) = bundled(exe) else { return .None }
+    let out = std.sys.Process.run_status(zlo.startup.asking([engine.clone(), "config", "path", "--home"])) catch { std.sys.IoError { kind, .. } => return .Some("the engine did not start: ${kind.message()}") }
+    let home: Option<str> = if zlo.startup.well(out) { home_of(out.stdout) } else { .None }
+    let .Some(home) = home else { return .Some("the engine did not say where its data is") }
+    let done = try link(std.path.join(home, "bin/zlo"), engine, LOCK_WAIT_MS)
+    match done { .Ok(_) => .None, .Err(why) => .Some("${why.path}: ${why.kind.message()}") }
+}
+
+/// Makes `at` lead to `target`, or mends it where it is ZLO's; leaves everything else alone.
+fn link(at: str, target: str, wait_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = (std.path.parent(at) ?? "").clone()
+    std.sys.Fs.make_dir_all(dir)?
+    let held = hold(dir, wait_ms)?
+    defer std.sys.Fs.close_quiet(move held)
+    let found = try std.sys.Fs.lstat(at)
+    let st = match found {
+        .Ok(st) => st
+        .Err(e) => {
+            if !(e.kind is .NotFound) { fail e }
+            // Fails when anything appeared meanwhile.
+            let made = try std.sys.Fs.symlink(target, at)
+            if made is .Err(why) { if why.kind is .Exists { return .LeftAlone }; fail why }
+            mark(dir, target)?
+            return .Linked
+        }
+    }
+    if !(st.kind is .Symlink) { return .LeftAlone }
+    let leads = std.sys.Fs.read_link(at)?
+    if whole(dir, leads) == target { mark(dir, target)?; return .Unchanged }
+    if !dead_and_ours(dir, leads) { return .LeftAlone }
+    swap(at, leads, target)?
+}
+
+/// Puts a link to `target` in the place of `at`, which led to `expected`: made beside it, and looked at again
+/// right before, so that nothing which appeared since is ever replaced.
+fn swap(at: str, expected: str, target: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = (std.path.parent(at) ?? "").clone()
+    let staged = std.path.join(dir, ".zlo-link-${std.sys.Fs.temp_seed("zlo-link").0}")
+    // What a launch that crashed left, if any.
+    std.sys.Fs.remove(staged) ?? ()
+    std.sys.Fs.symlink(target, staged)?
+    let still = try { std.sys.Fs.lstat(at)?.kind is .Symlink && std.sys.Fs.read_link(at)? == expected } catch { std.sys.IoError { .. } => false }
+    if !still { std.sys.Fs.remove(staged) ?? (); return .LeftAlone }
+    let moved = try std.sys.Fs.rename(staged, at)
+    if moved is .Err(e) { std.sys.Fs.remove(staged) ?? (); fail e }
+    mark(dir, target)?
+    .Linked
+}
+
+fn whole(dir: str, leads: str) -> str { if leads.starts_with("/") { leads.clone() } else { std.path.join(dir, leads) } }
+
+/// It leads to what is gone, and that is what ZLO wrote last. A marker that is itself a link proves nothing.
+fn dead_and_ours(dir: str, leads: str) -> bool needs { std.sys.Fs } {
+    let there = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(whole(dir, leads)))
+    let gone = there is .Err(e) && e.kind is .NotFound
+    let marker = std.path.join(dir, MARKER)
+    let st = std.sys.Fs.lstat(marker) catch { std.sys.IoError { .. } => return false }
+    gone && st.kind is .File && (std.sys.Fs.read_text(marker) ?? "") == "$leads\n"
+}
+
+/// The lock over the link and its marker, waited for up to `wait_ms`. Closing it lets go.
+fn hold(dir: str, wait_ms: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let path = std.path.join(dir, LOCK)
+    // One that is a link is refused, here and by the system as it opens.
+    let found = try std.sys.Fs.lstat(path)
+    if found is .Ok(st) && st.kind is .Symlink { fail std.sys.io(.Invalid, path) }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 420u32)?
+    let waited: u64 = 0
+    loop {
+        let got = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        let .Err(e) = got else { return fd }
+        if !(e.kind is .WouldBlock) || waited >= wait_ms { std.sys.Fs.close_quiet(move fd); fail std.sys.io(e.kind, path) }
+        std.time.sleep(std.time.millis(50))
+        waited += 50
+    }
+}
+
+/// Writes down that the link leads to `target`: a new file renamed over the marker, which is never opened for
+/// writing. One that is a link is refused.
+fn mark(dir: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let marker = std.path.join(dir, MARKER)
+    let line = "$target\n"
+    let found = try std.sys.Fs.lstat(marker)
+    if found is .Ok(st) {
+        if st.kind is .Symlink { fail std.sys.io(.Invalid, marker) }
+        if st.kind is .File && (std.sys.Fs.read_text(marker) ?? "") == line { return }
+    }
+    let staged = std.path.join(dir, ".zlo-managed-${std.sys.Fs.temp_seed("zlo-managed").0}")
+    std.sys.Fs.remove(staged) ?? ()
+    let placed = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, 420u32)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, line)?
+        std.sys.Fs.rename(staged, marker)?
+    }
+    if placed is .Err(e) { std.sys.Fs.remove(staged) ?? (); fail e }
+}

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# dev/two OUT.png -- STEP...: the app beside two isolated engines, as a person with two computers has it.
+# This computer's is backend 11 (`~/.cache/zlo-ref/tools/refback`), "Studio" is backend 12 behind https with a
+# certificate only this run trusts. The profile of the run (`config11`) knows both. Everything it starts ends
+# with it. Never the person's own data.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd); ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; out=$1; shift
+work=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/zlo-two.XXXXXX"); front=
+trap 'kill $front 2>/dev/null || true; "$ref/tools/refback" stop 11; "$ref/tools/refback" stop 12; rm -rf "$work"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -keyout "$work/key" -out "$work/cert" 2>/dev/null
+for n in 11 12; do "$ref/tools/refback" start $n </dev/null >/dev/null 2>&1 & done; wait
+python3 -I - "$work" <<'PY' &
+import asyncio, ssl, sys
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(sys.argv[1] + "/cert", sys.argv[1] + "/key")
+async def pump(r, w):
+    try:
+        while data := await r.read(65536): w.write(data); await w.drain()
+    except OSError: pass
+    finally: w.close()
+async def serve(r, w):
+    try: a, b = await asyncio.open_connection("127.0.0.1", 33112)
+    except OSError: w.close(); return
+    await asyncio.gather(pump(r, b), pump(a, w))
+async def main():
+    async with await asyncio.start_server(serve, "127.0.0.1", 33412, ssl=ctx) as s: await s.serve_forever()
+asyncio.run(main())
+PY
+front=$!
+SSL_CERT_FILE="$work/cert" "$here/dev/live" "$out" 11 "$@"

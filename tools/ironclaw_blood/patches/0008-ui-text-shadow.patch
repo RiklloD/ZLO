@@ -63,7 +63,7 @@ index eb05d9e..44a33fa 100644
  
  /// One 48-byte native icon run (`ICON_SYMBOL`, `ICON_FILE`, `ICON_EMOJI`, or `ICON_PREWARM`).
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index d066d1d..55337cd 100644
+index e9a5dfe..584dfb7 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
 @@ -208,6 +208,12 @@ priv fn resolve_ink_rgba_state(st: ui.Style, state: u8, theme: ui.tokens.Theme,
@@ -92,7 +92,7 @@ index d066d1d..55337cd 100644
 +                }
 +            }
              fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb))
-             if shown.scales.len() > 0u64 { rescale(shown, i, was, mut fb) }
+             if retouched(shown) { retouch(shown, i, was, mut fb) }
          }
 diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 index 8d504de..8ee030e 100644
@@ -248,7 +248,7 @@ index 8d504de..8ee030e 100644
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index b32e393..d7517f3 100644
+index 8ce3a94..05b15b7 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
 @@ -387,6 +387,9 @@ pub struct Style {

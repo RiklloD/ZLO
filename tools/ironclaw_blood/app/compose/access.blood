@@ -46,6 +46,7 @@ pub struct Reading {
 }
 
 pub enum Job {
+    /// `profile` is the thread's, empty while the inbox here does not list it.
     Read { thread: str, turn: u64, profile: str }
     Save { thread: str, turn: u64, profile: str, mode: Option<zlo.client.profile.ApprovalMode> }
     SetHands { thread: str, read_only: bool }
@@ -75,7 +76,7 @@ fn Access.effective(a: Access, mode: Option<zlo.client.profile.ApprovalMode>) ->
 fn load(mut s: zlo.State, thread: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     s.compose.boxes[i].access.turn += 1
-    let profile = if s.inbox.find(thread) is .Some(n) { s.inbox.rows[n].profile_id.clone() } else { zlo.client.inbox.DEFAULT_PROFILE_ID.clone() }
+    let profile = if s.inbox.find(thread) is .Some(n) { s.inbox.rows[n].profile_id.clone() } else { "" }
     s.run("", .Compose(.Access(.Read { thread: thread.clone(), turn: s.compose.boxes[i].access.turn, profile })))
 }
 
@@ -172,8 +173,7 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
     match move job {
         .Read { thread, turn, profile } => {
             let got = Reading {}
-            // The inbox may not list the thread yet: its row then says which profile it is on.
-            got.profile = try { .Some(zlo.client.profile.get(c, profile)?) } catch { zlo.client.Failure { .. } => .None }
+            got.profile = try { .Some(zlo.client.profile.get(c, if profile.is_empty() { profile_of(zlo.client.inbox.list(c)?.rows, thread) } else { profile })?) } catch { zlo.client.Failure { .. } => .None }
             let global: Option<bool> = try { switch(zlo.client.settings.tools(c)?) } catch { zlo.client.Failure { .. } => .None }
             got.global = global
             got.hands = try { .Some(hands(zlo.client.computer_use.computer_state(c, VIEWER)?, thread)) } catch { zlo.client.Failure { .. } => .None }
@@ -194,6 +194,13 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
             .HandsSet { thread, answer }
         }
     }
+}
+
+/// The profile a thread is on. A thread made a moment ago is in the engine's list before it is in the one
+/// here; one in neither is on the default profile.
+fn profile_of(rows: [zlo.client.inbox.InboxRow], thread: str) -> str {
+    for x in rows { if x.thread_id == thread { return x.profile_id.clone() } }
+    zlo.client.inbox.DEFAULT_PROFILE_ID.clone()
 }
 
 priv fn switch(all: zlo.client.operator.RebornOperatorConfigListResponse) -> Option<bool> {

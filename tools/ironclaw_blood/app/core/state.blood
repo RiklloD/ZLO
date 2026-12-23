@@ -19,6 +19,8 @@ pub enum Conn {
     Ready
 }
 
+priv const FRAMED: bool = if std.os.macos() { false } else { true }
+
 /// What the window tells about itself.
 @derive(Copy)
 pub struct WindowFacts {
@@ -28,15 +30,21 @@ pub struct WindowFacts {
     pub scale: f32 = 1.0
     pub active: bool = true
     pub maximised: bool = false
-    /// The app draws the title bar and edges itself.
-    pub framed: bool = true
+    pub full_screen: bool = false
+    /// The app draws the title bar and edges itself; macOS has them of its own.
+    pub framed: bool = FRAMED
+    /// Where it opens, when that is the app's to say.
+    pub at: Option<ui.app.Point> = .None
+    /// Where it stands, on a system that says so, and what is saved of it (`zlo.stand`).
+    pub stands: Option<zlo.host.Frame> = .None
+    pub kept: Option<zlo.host.Frame> = .None
     /// Whether it fills the screen is to be asked again.
     pub ask: bool = false
     /// What the pointer looks like now (`zlo.app`).
     pub cursor: u64 = 0
     /// Whether the window was told that nothing is to glide on (`UI_WINOP_STILL`).
     pub still: bool = false
-    /// What the next launch opens with.
+    /// What the next launch opens with, where the window manager places the window.
     pub saved: zlo.window_state.Saved = zlo.window_state.FIRST
 }
 
@@ -52,7 +60,8 @@ pub struct Timer { pub name: str, pub at_ns: u64, pub msg: Msg }
 pub enum Act {
     OpenUrl { url: str }
     /// Shows a file or folder in the system's file manager.
-    Reveal { path: str }
+    /// A file on this computer, in the app the person has for it.
+    OpenFile { path: str }
     Copy { text: str }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }
@@ -68,17 +77,29 @@ pub enum Act {
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
+    /// The title bar was clicked twice: the system knows what the person wants of that.
+    TitleTwice
     /// Brings the window to the front, with the desktop's leave from a notification or none.
     Raise { token: str }
+    /// A notification, where the window's own system shows it (macOS). `buttons` a line each.
+    Notify { tag: str, title: str, body: str, buttons: str }
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }
+    /// Something only the microphone, the speaker or the push-to-talk key can do (`zlo.voice.machine`).
+    Voice(zlo.voice.engine.Ask)
     /// Ends a stream or a job that can be stopped, by the key it was started with.
     Stop { key: str }
     /// Puts a decoded picture on the graphics card, or takes one off it (`zlo.images`).
     Upload { key: str, picture: zlo.images.Picture }
     DropImage { id: ui.ImageId }
+    /// Another launch of the app handed over to this one: answer it, and come to the front.
+    Answer
+    /// What only macOS does (`zlo.mac`).
+    Mac(zlo.mac.Act)
     Quit
+    /// The system asked the app to end: quit, and wait for the engine this app ran.
+    Terminate
 }
 
 /// Where a paste goes.
@@ -107,6 +128,8 @@ pub struct State {
     pub quiet: zlo.quiet.Quiet = zlo.quiet.Quiet {}
     /// Set in pictures and tests: nothing outside the app is touched.
     pub fixture: bool = false
+    /// The parts that only work on macOS are here (`State.has_mac_parts`).
+    pub mac_parts: bool = false
     /// `<config>/ZLO/prefs.json`, empty when there is nowhere to keep it.
     pub prefs_path: str = ""
     /// The folder of fonts and pictures the app came with.
@@ -158,8 +181,11 @@ pub struct State {
     pub mission: zlo.mission.Part = zlo.mission.Part {}
     pub command: zlo.command.Part = zlo.command.Part {}
     pub welcome: zlo.welcome.Part = zlo.welcome.Part {}
+    pub engine: zlo.engine.Part = zlo.engine.Part {}
     pub voice: zlo.voice.Part = zlo.voice.Part {}
+    pub rich: zlo.rich.Part = zlo.rich.Part {}
     pub share: zlo.share.Part = zlo.share.Part {}
+    pub mac: zlo.mac.Part = zlo.mac.Part {}
 
     // Drained by the loop after every turn.
     pub jobs: Vec<Task> = []
@@ -172,6 +198,10 @@ pub fn State.new(move prefs: zlo.prefs.Prefs, move lanes: Vec<zlo.client.thread_
     let frame = zlo.frame.Frame.of(prefs)
     State { prefs: move prefs, l, frame, images: zlo.images.Images.new(), chat: zlo.chat.Chats.new(move lanes) }
 }
+
+/// Whether the parts that only work on macOS are offered: voice for now. A computer that cannot do them says nothing
+/// about them. Pictures and tests have them all, so they can be looked at from any computer.
+pub fn State.has_mac_parts(s: State) -> bool { s.mac_parts || s.fixture }
 
 /// Gives a job to the crew. `key` names it, so `stop` (or another job of that name) ends it.
 pub fn State.run(mut s: State, key: str, move job: Job) {
@@ -194,12 +224,22 @@ pub fn State.forget(mut s: State, name: str) {
     }
 }
 
+/// Takes on the system's dark or light and its wish for less motion. True when either changed.
+pub fn State.follow_system(mut s: State, f: zlo.host.Facts) -> bool {
+    let dark = f.dark ?? s.system_dark
+    if dark == s.system_dark && f.reduced == s.system_reduced { return false }
+    s.system_dark = dark
+    s.system_reduced = f.reduced
+    s.l = s.look_now()
+    true
+}
+
 /// Whether the timer called `name` is running.
 pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name == name }) }
 
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
-    let l = s.prefs.look(s.system_dark, s.system_reduced)
+    let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true)
     zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
 }
 
@@ -250,8 +290,11 @@ pub enum Msg {
     Mission(zlo.mission.Msg)
     Command(zlo.command.Msg)
     Welcome(zlo.welcome.Msg)
+    Engine(zlo.engine.Msg)
     Voice(zlo.voice.Msg)
+    Rich(zlo.rich.Msg)
     Share(zlo.share.Msg)
+    Mac(zlo.mac.Msg)
     Quit
 }
 
@@ -283,8 +326,10 @@ pub enum Job {
     Mission(zlo.mission.Job)
     Command(zlo.command.Job)
     Welcome(zlo.welcome.Job)
+    Engine(zlo.engine.Job)
     Voice(zlo.voice.Job)
     Share(zlo.share.Job)
+    Mac(zlo.mac.Job)
     SavePrefs { path: str, changes: Map<str, zlo.client.Json>, full: Map<str, zlo.client.Json> }
 }
 
@@ -310,7 +355,8 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
-            if turned && active { zlo.chat.awake(mut s) }
+            if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }
+            if turned { zlo.voice.window_turned(mut s) }
             if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
         .Pasted { to, text } => match to {
@@ -349,8 +395,11 @@ pub fn on(mut s: State, move msg: Msg) {
         .Mission(m) => zlo.mission.on(mut s, move m)
         .Command(m) => zlo.command.on(mut s, move m)
         .Welcome(m) => zlo.welcome.on(mut s, move m)
+        .Engine(m) => zlo.engine.on(mut s, move m)
         .Voice(m) => zlo.voice.on(mut s, move m)
+        .Rich(m) => zlo.rich.on(mut s, move m)
         .Share(m) => zlo.share.on(mut s, move m)
+        .Mac(m) => zlo.mac.on(mut s, move m)
         .Quit => { zlo.frame.leaving(mut s); s.acts.push(.Quit) }
     }
 }

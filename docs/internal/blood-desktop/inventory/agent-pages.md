@@ -27,7 +27,7 @@ the Rune app), BLOCKED. Platform is where it was looked at: L is Linux on X11; n
 | CLI-05 | An agent installed elsewhere turns up while the page is open | `cli_install.rs` `watch` | `/providers/rescan` | `install.blood` `watch` | TESTED | `install_tests` | none needed | L | |
 | CLI-06 | Open the installer in the person's terminal | `terminal.rs`, `pages/providers.rs` | a terminal program | `providers/shell.blood` | IMPLEMENTED | `install_tests` (the line it runs) | none needed | L | no terminal was opened |
 | CLI-07 | Antigravity's sign-in in the row: link, code, expiry, refusal | `agy_login.rs` | `agy`, `host` `Line` | `providers/agy.blood` | TESTED | `agy_tests`, with a stand-in `agy` | not compared | L | never run against Google; the first-day page's own copy of it belongs to `welcome` |
-| CLI-08 | The app's command beside the program (`zlo` in the PATH) | `cli_link.rs` | macOS bundle | none | INVENTORIED | | | | runs at launch of a macOS bundle only; belongs to the macOS port |
+| CLI-08 | The app's command beside the program (`zlo` in the PATH) | `cli_link.rs` | macOS bundle | `app/mac/command.blood` | TESTED | `app/mac/command_tests` | none | macOS | Tried from the bundle in a home of its own: made, mended, and a file of somebody else's left alone |
 | CLI-09 | Start at login | `auto_login.rs` | | `general/startup.blood` | IMPLEMENTED | | | L | on the General page; that area's row |
 | KEY-01 | Services with a key: stored, from where, checked, add, replace, get a key, import | `pages/keys.rs` | `/keys`, `/keys/import` | `keyring/keyring.blood` | TESTED | `keyring_tests`, live | picture `keys` | L | live only a made-up key, which the service refused; replacing and importing were not run |
 | KEY-02 | A key goes from the masked field to the engine, and out of the state | `pages/keys.rs` | `kit/secret.blood` | `keyring.blood` `save` | PARITY_VERIFIED | `keyring_tests`, `kit/secret_tests`, live | picture `keys` | L | |
@@ -53,8 +53,8 @@ the Rune app), BLOCKED. Platform is where it was looked at: L is Linux on X11; n
 | PLG-06 | A plugin's page: settings by kind, saved one by one | `extensions/plugin.rs`, `plugin_view.rs` | `/extensions/{id}/settings` | `plugins/detail.blood` | TESTED | `plugins_tests` | picture `plugin-settings`, `plugin-settings-light` | L | the page fades in instead of sliding |
 | PLG-07 | Pages a plugin draws itself, in Settings | `plugins.rs`, `plugins/render.rs` | `/plugin-ui/slots`, `/plugin-ui/render`, `/plugin-ui/event` | `plugins/slots.blood`, `plugins/tree.blood` | TESTED | `plugins_tests` | picture `plugin-settings` | L | |
 | PLG-08 | Computer Use: install, remove, versions, restart, what is missing | `extensions/computer.rs` | `/computer-use/plugin`, `/computer-use/readiness` | `plugins/computer.blood` | IMPLEMENTED | `plugins_tests` | picture `extensions` | L | not installed live; Restart says to do it by hand |
-| PLG-09 | A plugin's panel beside the chat (`plugin-panel*`) | `plugins.rs` | Classic | none | INVENTORIED | | | | left out with Classic: Mission Control has no such place |
-| PLG-10 | A plugin's marks on a conversation's row | `plugins/badges.rs` | Classic | none | INVENTORIED | | | | left out with Classic |
+| PLG-09 | A plugin's panel beside the chat (`plugin-panel*`) | `plugins.rs` | Classic | none | OUT OF SCOPE | | | | left out with Classic: Mission Control has no such place |
+| PLG-10 | A plugin's marks on a conversation's row | `plugins/badges.rs` | Classic | none | OUT OF SCOPE | | | | left out with Classic |
 
 ## For everything above
 
