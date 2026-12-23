@@ -4,8 +4,16 @@
 cd tools/ironclaw_blood && ./check.sh
 ```
 
-checks every package, lints, runs all tests and proves the TLS layer, in about 20 seconds. Its parts run
-beside each other.
+checks every package, lints, runs all tests and proves the TLS layer, in two to five minutes. Its parts run
+beside each other. Run it once at a time in a folder: a second run cancels the first. Trust its exit code, not the last
+lines of its output.
+
+Blood's build cache grows quickly: two days of work made 106 GB in `.blood/`. To trim it:
+
+```sh
+blood cache prune --max-gb 10                          # what `blood build` keeps
+blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests keep
+```
 
 | Tier | Where | What it shows |
 |---|---|---|
