@@ -1,0 +1,25 @@
+/// The page as a person uses it: its own window without a screen, keys and clicks.
+namespace zlo.profiles
+
+/// Types `text` letter by letter into the field `id`.
+fn typed(mut s: zlo.State, id: ui.Id, text: str) {
+    let w = ui.Scene.new<zlo.Msg>(1440.0, 900.0)
+    let sh = ui.FakeShell {}
+    let steps: Vec<ui.Input> = [.Tick { now_ns: 0 }, .Focus { id }, .Tick { now_ns: 100_000_000 }]
+    for c in std.text.chars(text) { steps.push(.Commit { text: std.text.from_scalar(c) }) }
+    let _ = ui.Tape { steps }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c => zlo.on(mut s, move msg); c })
+}
+
+/// The caret used to stop at the length of the field's name, and the rest came out backwards.
+test "what is typed into a field reads as typed" {
+    provide { std.sys.Random.Fixed } {
+        let s = editing()
+        select(mut s, .None)
+        typed(mut s, name_field(), "The quick brown fox")
+        assert s.profiles.name == "The quick brown fox"
+        typed(mut s, place(["general", "setting-What it is for", "control", "about", "in"]), "Foxes: how quick, and where to")
+        assert s.profiles.about == "Foxes: how quick, and where to"
+        typed(mut s, place(["general", "setting-Section", "control", "section", "in", "in"]), "Wildlife")
+        assert s.profiles.section == "Wildlife"
+    }
+}

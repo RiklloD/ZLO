@@ -141,6 +141,14 @@ fn Input.style(f: Input, p: zlo.kit.Palette, ink: ui.Color, font: ui.Font, left:
 /// How tall a field is at the person's text size, with its rim.
 pub fn input_height(l: zlo.kit.Look) -> f32 { std.num.max<f32>(30.0, l.line_h(l.sm().sized(13.0)) + 13.0) }
 
+/// Names the field declared last. Never `v.describe` on a field: what that says is taken for its
+/// text, and the caret then stops at the length of the name.
+fn named<M>(mut v: ui.View<M>, name: str) {
+    let at = v.decl.bytes.len().to_u32()
+    v.decl.bytes.push_bytes(std.bytes.of_str(name))
+    for i in 0..v.decl.marks.len() { if v.decl.marks[i].field_label is .Some(_) && i + 1 == v.decl.marks.len() { v.decl.marks[i].field_label = .Some((at, name.len().to_u32())) } }
+}
+
 /// A field over a text in the app's state; Enter in it sends `enter`.
 pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: str, move enter: Option<M>, send: |move str| -> M) {
     let p = l.p
@@ -152,7 +160,7 @@ pub fn input<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, f: Input, value: s
     v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: h - 2.0 } }) { mut v =>
         v.field("in", f.hint, value, ui.FieldSpec { h: .Fixed { pt: h }, style: st, font: .Some(font) }, send)
         if move enter is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
-        if !f.name.is_empty() { v.describe(0, f.name) }
+        if !f.name.is_empty() { named(mut v, f.name) }
         if !f.icon.is_empty() {
             v.row("lead", ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v => zlo.kit.icon(mut v, "i", f.icon, 16.0, p.muted) }
             v.decorative()
