@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# dev/alone CMD...: runs CMD in a network of its own (Linux, no root): it has the loopback, and 45.33.32.10, an address
+# that counts as public, on which scripted stand-ins answer. Nothing reaches any other machine, the person's engine
+# or their tailnet, whatever the app or the engine asks for. dev/plays has the stand-ins, dev/tailnet a whole
+# tailnet. ZLO_HOSTS names a file that is /etc/hosts there.
+set -euo pipefail
+[ $# -gt 0 ] || { sed -n 2,5p "$0" | cut -c3-; exit 2; }
+exec unshare -U --map-current-user --keep-caps -n -m bash -c '
+  ip link set lo up; ip addr add 45.33.32.10/32 dev lo
+  # Names are looked up in /etc/hosts alone, never by the resolver of the computer; its message buses are out of reach.
+  for d in /run/systemd/resolve /run/dbus "/run/user/$(id -u)" /run/tailscale; do [ ! -d "$d" ] || mount -t tmpfs none "$d"; done
+  [ -z "${ZLO_HOSTS:-}" ] || mount --bind "$ZLO_HOSTS" /etc/hosts
+  exec "$@"' alone "$@"

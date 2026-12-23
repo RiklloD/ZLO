@@ -149,7 +149,7 @@ fn came_back(mut s: zlo.State, move got: Result<zlo.client.computer_use.Computer
 }
 
 fn act(mut s: zlo.State, doing: Doing) {
-    if s.plugins.computer.running() is .Some(_) { return }
+    if s.plugins.computer.running() is .Some(_) || s.plugins.computer.restarting { return }
     s.plugins.computer.busy = .Some(doing.clone())
     s.plugins.computer.error = ""
     s.run("", .Plugins(.Computer(.Act { doing: doing.clone() })))
