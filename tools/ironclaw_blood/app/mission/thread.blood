@@ -42,8 +42,17 @@ pub fn trouble(s: zlo.State, thread: str) -> str {
     if said.is_empty() { "" } else { zlo.mission.phrase.plain(said) }
 }
 
-/// The whole conversation, in a pane `w` wide.
-pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) { if held(s, thread) { zlo.chat.transcript(s, mut v, w) } }
+/// The conversations open here, on the computer in use.
+pub fn open_here(s: zlo.State) -> Vec<str> { if s.chat.thread_id.is_empty() { [] } else { [s.chat.thread_id.clone()] } }
+
+/// The whole conversation, in a pane `w` wide, with what its agent does on the computer over it.
+pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
+    if !held(s, thread) { return }
+    v.stack("said", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => zlo.chat.transcript(s, mut v, w) }
+        zlo.share.draw(s, mut v, thread)
+    }
+}
 
 /// Where files another computer made are put on this one.
 pub fn downloads(s: zlo.State) -> str { let _ = s.page; "/tmp/zlo" }

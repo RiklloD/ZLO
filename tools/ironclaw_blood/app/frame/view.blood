@@ -58,6 +58,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 
 /// What floats over the page.
 priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    zlo.share.big(s, mut v)
     zlo.command.layer(s, mut v)
     zlo.pop.draw(s, mut v)
     if s.resting.shown { zlo.kit.tooltip(mut v, s.l, s.resting.id, s.resting.at) }

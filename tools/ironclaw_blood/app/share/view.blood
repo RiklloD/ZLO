@@ -1,0 +1,259 @@
+/// The share drawn: the stack, its cards, the bar under it, and one card enlarged over the window.
+namespace zlo.share
+
+const CARD_W: f32 = 300.0
+const STAGE_H: f32 = 200.0
+const DECK_W: f32 = 560.0
+const TYPING_MS: i64 = 4_000
+const INDIGO: u32 = 0x6366f1
+const INDIGO_SOFT: u32 = 0x818cf8
+const AMBER: u32 = 0xf59e0b
+/// A card on its way to another place in the stack, and on its way out of it and back.
+const RESORT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+const ZOOM: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+
+/// How it goes, for the bar: a dot that breathes while something happens, and words.
+pub struct Standing { pub dot: u32, pub breathes: bool, pub words: str }
+
+pub fn Share.standing(x: Share) -> Standing {
+    if x.paused() { return Standing { dot: AMBER, breathes: false, words: "You have control. The agent is paused" } }
+    let .Some(v) = x.session else { return Standing { dot: 0x777777, breathes: false, words: "Done" } }
+    if v.stopping { return Standing { dot: AMBER, breathes: false, words: "Stopping…" } }
+    if v.ended {
+        if v.last_failure is .Some(f) { return Standing { dot: 0xef4444, breathes: false, words: "Ended · last problem: ${f.label}" } }
+        return Standing { dot: 0x777777, breathes: false, words: "Done" }
+    }
+    if v.inflight > 0 { return Standing { dot: 0x22c55e, breathes: true, words: if v.label.is_empty() { "Working…" } else { v.label.clone() } } }
+    if v.ok == .Some(false) {
+        let how = v.status ?? ""
+        let why = if how == "refused" { "Refused" } else if how == "unknown" { "Outcome unknown" } else { "Failed" }
+        return Standing { dot: 0xef4444, breathes: false, words: "$why: ${v.label}" }
+    }
+    Standing { dot: INDIGO_SOFT, breathes: true, words: "Waiting for the agent · last: ${if v.label.is_empty() { "—" } else { v.label.clone() }}" }
+}
+
+/// How old a window's picture is; nothing while there is none.
+pub fn age(a: zlo.client.computer_use.ComputerApp) -> str {
+    let .Some(old) = a.capture.frame_age else { return "" }
+    let secs = std.f64.round(old).to_i64()
+    let said = if secs <= 2 { "live" } else if secs < 60 { "${secs}s old" } else { "${secs / 60}m old" }
+    if (a.capture.method ?? "") == "snapshot" { "$said · agent view" } else { said }
+}
+
+/// Where the picture lies in a stage of `w` by `h`: whole, against the top.
+pub fn contain(wide: u32, high: u32, w: f32, h: f32) -> ui.Rect {
+    let (nw, nh) = (wide.to_f32(), high.to_f32())
+    if nw <= 0.0 || nh <= 0.0 { return ui.Rect.new(0.0, 0.0, w, h) }
+    let k = std.num.min<f32>(w / nw, h / nh)
+    ui.Rect.new((w - nw * k) / 2.0, 0.0, nw * k, nh * k)
+}
+
+/// A place on the picture at `r`, in the card's own points.
+fn on_card(r: ui.Rect, p: zlo.share.pointer.Spot) -> ui.canvas.Pt { ui.canvas.Pt { x: r.x + p.x * r.w, y: r.y + p.y * r.h } }
+
+/// The pointer, the ripples and the trail over a card's picture at `r`.
+fn marks(mut v: ui.View<zlo.Msg>, c: zlo.share.cards.Card, r: ui.Rect, w: f32, h: f32, scale: f32, now_ns: u64) {
+    v.canvas("marks", ui.Size { w, h }) { mut c2, _ =>
+        if c.trail is .Some(t) {
+            // Four points on, three off, fading out as it goes.
+            let ink = zlo.kit.rgb(INDIGO_SOFT).with_alpha(zlo.share.pointer.trail_alpha(now_ns.saturating_sub(t.start_ns)))
+            let (a, b) = (on_card(r, t.from), on_card(r, t.to))
+            let long = ui.canvas.Pt.dist(a, b)
+            let d: f32 = 0.0
+            while d < long {
+                let e = std.num.min<f32>(d + 4.0, long)
+                c2.line(ui.canvas.Pt { x: a.x + (b.x - a.x) * d / long, y: a.y + (b.y - a.y) * d / long }, ui.canvas.Pt { x: a.x + (b.x - a.x) * e / long, y: a.y + (b.y - a.y) * e / long }, ui.canvas.StrokeStyle { width: 2.0, ink })
+                d += 7.0
+            }
+        }
+        for p in c.ripples {
+            if now_ns < p.start_ns { continue }
+            let t = ui.clamp01((now_ns - p.start_ns).to_f32() / zlo.share.pointer.RIPPLE_NS.to_f32())
+            c2.arc(on_card(r, p.at), 15.0 * (0.3 + 1.4 * t) * scale, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.0, ink: zlo.kit.rgb(if p.right { AMBER } else { INDIGO_SOFT }).with_alpha(1.0 - t) })
+        }
+        if c.glide is .Some(g) {
+            let tip = on_card(r, g.at(now_ns).0)
+            let k = 0.9 * std.num.max<f32>(scale, 0.6)
+            let (a, b, notch, d) = (tip, ui.canvas.Pt { x: tip.x + 15.5 * k, y: tip.y + 9.0 * k }, ui.canvas.Pt { x: tip.x + 8.7 * k, y: tip.y + 10.5 * k }, ui.canvas.Pt { x: tip.x + 5.1 * k, y: tip.y + 17.0 * k })
+            let ink = zlo.kit.rgb(INDIGO)
+            c2.tri_solid(a, b, notch, ink, 0u32)
+            c2.tri_solid(a, notch, d, ink, 0u32)
+            let edge = ui.canvas.StrokeStyle { width: 1.7, ink: zlo.kit.WHITE, caps: ui.CAP_ROUND }
+            c2.line(a, b, edge)
+            c2.line(b, notch, edge)
+            c2.line(notch, d, edge)
+            c2.line(d, a, edge)
+        }
+    }
+    v.decorative()
+}
+
+/// Words on a small plate over the picture.
+fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, t: zlo.kit.Type, bg: ui.Color, pad: ui.Insets, radius: f32, most: f32) {
+    let wide = std.f32.ceil(v.measure_text(words, s.l.font(t))) + 0.5
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(bg), radius }), w: .Fixed { pt: std.num.min<f32>(wide + pad.left + pad.right, most) }, h: .Hug, pad }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", words, t) }
+}
+
+/// One card, `w` by `h`. `big` is the enlarged one, which a press closes.
+fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_use.ComputerApp, w: f32, h: f32, front: bool, big: bool) {
+    let scale = w / CARD_W
+    let at = x.cards.find_index({ c => c.window == a.window_id })
+    let picture: Option<ui.ImageId> = if at is .Some(k) { x.cards[k].picture(s) } else { .None }
+    let r = contain(if at is .Some(k) { x.cards[k].wide } else { 0u32 }, if at is .Some(k) { x.cards[k].high } else { 0u32 }, w, h)
+    let inflight = x.session is .Some(v0) && v0.inflight > 0
+    let note = if x.paused() { "Paused while you have control" }
+        else if picture is .Some(_) { "" }
+        else if at is .Some(k) && !x.cards[k].refusal.is_empty() { x.cards[k].refusal.clone() }
+        else if a.capture.error is .Some(why) { "No picture: $why" }
+        else { "Connecting…" }
+    let radius = 10.0 * std.num.max<f32>(scale, 0.7)
+    let edge = if front && inflight { zlo.kit.rgb(INDIGO).with_alpha(0.75) } else { zlo.kit.WHITE.with_alpha(0.14) }
+    let ground = v.style(ui.Style { bg: .Some(zlo.kit.rgb(0x0d0d0d)), radius, clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.35 })
+    let send: Msg = if big { .CloseBig { thread: x.thread.clone() } } else { .Card { thread: x.thread.clone(), window: a.window_id, front, from: v.scope_id().child("card") } }
+    v.stack("card", ui.Box { style: ground, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.on_click(.Share(send.clone()))
+        v.button_box("hit", "${a.app} window", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), border_w: 1.0, border: .Some(edge), radius, focus_for: v.scope_id().child("hit") }), .Share(send.clone()))
+        // The ones behind are dimmer, until the pointer is on them.
+        v.stack("stage", ui.Box { style: v.style(if front { ui.Style {} } else { ui.Style { opacity: 0.7, hover_opacity: .Some(0.95), inherit_hover: true } }), w: .Fill, h: .Fill }) { mut v =>
+            if picture is .Some(id) {
+                v.row("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v => v.image("picture", ui.Size { w: r.w, h: r.h }, id) }
+            }
+            if at is .Some(k) { marks(mut v, x.cards[k], r, w, h, scale, s.now_ns) }
+            if !note.is_empty() {
+                v.col("scrim", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.55)), fade_enter: !s.l.reduced }), w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+                    let _ = zlo.kit.told(mut v, s.l, "t", note, s.l.xs().tint(zlo.kit.rgb(0xaaaaaa)).centered(), w - 24.0)
+                }
+            }
+            v.row("tag", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0, top: 6.0 } }) { mut v =>
+                plate(s, mut v, "p", if a.app.is_empty() { a.title } else { a.app }, zlo.kit.Type { pt: 10.5, face: zlo.kit.SANS_SEMIBOLD, ink: zlo.kit.WHITE, line: 13.0 }, if front { zlo.kit.rgb(INDIGO).with_alpha(0.92) } else { zlo.kit.rgb(0x3c3c3c).with_alpha(0.9) }, ui.Insets.xy(7.0, 0.0), 6.5, w * 0.7)
+            }
+            let old = age(a)
+            if front && !old.is_empty() {
+                let late = inflight && a.capture.frame_age is .Some(n) && n > 4.0
+                v.row("age", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { right: 6.0, top: 6.0 } }) { mut v =>
+                    plate(s, mut v, "p", old, zlo.kit.Type { pt: 10.0, ink: zlo.kit.rgb(if late { AMBER } else { 0xcccccc }), line: 12.0 }, zlo.kit.BLACK.with_alpha(0.6), ui.Insets.xy(6.0, 0.0), 6.0, w)
+                }
+            }
+            if x.session is .Some(v0) && v0.typing is .Some(t) && t.window_id == .Some(a.window_id) && x.now(s.wall_ms) - t.at < TYPING_MS {
+                // Beside the pointer when there is one, else along the foot of the picture.
+                let (left, top): (f32, f32) = if at is .Some(k) && x.cards[k].glide is .Some(g) { let p = g.at(s.now_ns).0; (r.x + p.x * r.w + 14.0, r.y + p.y * r.h + 20.0) } else { (r.x + 8.0, r.y + r.h - 28.0) }
+                v.row("typing", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: std.num.min<f32>(left, w - 60.0), top: std.num.min<f32>(top, h - 20.0) } }) { mut v =>
+                    v.row("p", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.8)), radius: 6.0 }), w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 2.0) }) { mut v =>
+                        let ink = zlo.kit.Type { pt: 10.5, ink: zlo.kit.WHITE, line: 13.0 }
+                        zlo.kit.icon(mut v, "i", zlo.kit.glyphs.KEYBOARD, 11.0, zlo.kit.WHITE)
+                        v.row("t", ui.Box { w: .Fixed { pt: std.num.min<f32>(std.f32.ceil(v.measure_text(t.text, s.l.font(ink))) + 0.5, 211.0) }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", t.text, ink) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stack over the conversation of `thread`, in the top right of the room it is drawn in; or
+/// the line about what the computer lacks.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
+    let .Some(i) = find(s, thread) else { return }
+    let x = s.share.all[i]
+    if zlo.share.readiness.told(s, x) is .Some(words) { lacks(s, mut v, thread, words); return }
+    if x.hidden || x.session is .None { return }
+    v.row("cu-stack", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 52.0, right: 16.0 } }) { mut v =>
+        v.col("in", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced, fade_exit: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { -6.0 } }), w: .Fixed { pt: DECK_W }, h: .Hug, align: .End, gap: 8.0 }) { mut v =>
+            deck(s, mut v, x)
+            bar(s, mut v, x)
+        }
+    }
+}
+
+fn deck(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share) {
+    let apps = x.apps()
+    let out = v.spring("cu-out", if x.big is .Some(_) { 1.0 } else { 0.0 }, ZOOM) > 0.001
+    v.stack("cu-deck", ui.Box { w: .Fixed { pt: DECK_W }, h: .Fixed { pt: STAGE_H + 30.0 } }) { mut v =>
+        for n in 0..apps.len() {
+            let ix = apps.len() - 1 - n
+            let window = apps[ix].window_id
+            let k = v.spring("scale-$window", std.f32.pow(0.82, ix.to_f32()), RESORT)
+            let place = v.spring("place-$window", ix.to_f32(), RESORT)
+            // Enlarged, it is not here as well.
+            if out && window == x.last_big { continue }
+            let (w, h) = (CARD_W * k, STAGE_H * k)
+            v.row("cu-card-$window", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: STAGE_H / 2.0 + place * 10.0 - h / 2.0, right: place * 110.0 } }) { mut v => card(s, mut v, x, apps[ix], w, h, ix == 0, false) }
+        }
+    }
+}
+
+fn ghost(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, icon: str, tip: str, on: bool, move act: Msg) {
+    let bed = if on { s.l.p.active.on(s.l.p.overlay) } else { s.l.p.overlay }
+    // Marked while it is on: the button itself stays where it is.
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(bed), radius: 6.0, animate: !s.l.reduced }), w: .Hug, h: .Hug }) { mut v =>
+        zlo.kit.plain.button(mut v, s.l, "b", zlo.kit.plain.Push { icon: icon.clone(), small: true, tip: tip.clone(), on: .Some(bed), ..zlo.kit.plain.Push.new(label, .Ghost) }, .Share(move act))
+    }
+}
+
+/// How it goes, and what the person can do about it.
+fn bar(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share) {
+    let p = s.l.p
+    let how = x.standing()
+    let (ended, held_elsewhere) = if x.session is .Some(v0) { (v0.ended, v0.human_has_control && !x.mine) } else { (true, false) }
+    v.row("cu-bar", ui.Box { style: v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.border.on(p.overlay)), radius: 8.0 }), w: .Fixed { pt: CARD_W }, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 5.0, right: 6.0, bottom: 5.0 } }) { mut v =>
+        let ink = zlo.kit.rgb(how.dot)
+        v.canvas_static("dot", ui.Size { w: 7.0, h: 7.0 }) { mut c =>
+            c.line(ui.canvas.Pt { x: 3.49, y: 3.5 }, ui.canvas.Pt { x: 3.51, y: 3.5 }, ui.canvas.StrokeStyle { width: 7.0, ink, caps: ui.CAP_ROUND, drift: if how.breathes && !s.l.reduced { .Breathe { period_ns: 1_100_000_000, low: 0.3 } } else { .Still } })
+        }
+        v.decorative()
+        zlo.kit.line_fill(mut v, s.l, "how", if x.note.is_empty() { how.words } else { x.note }, s.l.xs().tint(p.text))
+        if !ended { ghost(s, mut v, "cu-stop", "Stop", zlo.kit.glyphs.SQUARE, "Stop the agent now (also stops this conversation's turn)", false, .Stop { thread: x.thread.clone() }) }
+        if !held_elsewhere {
+            ghost(s, mut v, "cu-take", if x.mine { "Hand back" } else { "Take over" }, "", if x.mine { "Give the computer back to the agent" } else { "Pause the agent and use the computer yourself until you hand it back" }, x.mine, .TakeOrGive { thread: x.thread.clone() })
+        }
+        ghost(s, mut v, "cu-read-only", "Read only", "", if x.read_only { "The agent can only read the screen in this thread; click to let it act again" } else { "Let the agent only read the screen in this thread: no clicks or typing" }, x.read_only, .ReadOnly { thread: x.thread.clone() })
+        zlo.kit.plain.button(mut v, s.l, "cu-hide", zlo.kit.plain.Push { on: .Some(p.overlay), ..zlo.kit.plain.Push.glyph("Hide the screen share (stops capturing)", zlo.kit.glyphs.CLOSE, true) }, .Share(.Hide { thread: x.thread.clone() }))
+    }
+}
+
+/// One line about what the computer lacks, until it is put away.
+fn lacks(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, words: str) {
+    let p = s.l.p
+    let t = s.l.xs().tint(p.text)
+    let hide = zlo.kit.plain.Push { small: true, on: .Some(p.overlay), ..zlo.kit.plain.Push.new("Hide", .Ghost) }
+    let room = CARD_W + 40.0 - 20.0 - 8.0 - hide.width(mut v, s.l)
+    let w = std.num.min<f32>(std.f32.ceil(v.measure_text(words, s.l.font(t))) + 0.5, room)
+    v.row("cu-remote-readiness", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: 12.0, right: 12.0 } }) { mut v =>
+        v.row("in", ui.Box { style: v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.border.on(p.overlay)), radius: 8.0, fade_enter: !s.l.reduced, fade_exit: !s.l.reduced, enter_dy: if s.l.reduced { 0.0 } else { -6.0 } }), w: .Hug, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            v.col("words", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", words, t, w) }
+            zlo.kit.plain.button(mut v, s.l, "cu-remote-hide", hide, .Share(.HideReady { thread: thread.clone() }))
+        }
+    }
+}
+
+fn mix(from: f32, to: f32, k: f32) -> f32 { from + (to - from) * k }
+
+/// The enlarged card, over the whole window. It leaves from its place in the stack and goes back to it.
+pub fn big(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    for x in s.share.all {
+        let k = v.spring("cu-big-${x.turn}", if x.big is .Some(_) { 1.0 } else { 0.0 }, ZOOM)
+        if k <= 0.001 { continue }
+        let apps = x.apps()
+        let .Some(ix) = apps.find_index({ a => a.window_id == x.last_big }) else { continue }
+        let (vw, vh) = (s.window.w, s.window.h)
+        let (w, h) = (std.num.min<f32>(vw * 0.8, 1_100.0), std.num.min<f32>(vh * 0.75, 760.0))
+        let (left, top) = ((vw - w) / 2.0, (vh - h) / 2.0)
+        let home = if x.at.w > 0.0 { x.at } else { ui.Rect.new(left, top, w, h) }
+        v.stack("cu-big-veil", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.kit.BLACK.with_alpha(0.6 * k)), overlay: true, blocks_input: x.big is .Some(_) }), w: .Fill, h: .Fill }) { mut v =>
+            v.on_click(.Share(.CloseBig { thread: x.thread.clone() }))
+            v.key(.Escape, ui.Mods {}, .Share(.CloseBig { thread: x.thread.clone() }))
+            v.row("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mix(home.x, left, k), top: mix(home.y, top, k) } }) { mut v => card(s, mut v, x, apps[ix], mix(home.w, w, k), mix(home.h, h, k), true, true) }
+        }
+    }
+}
+
+/// Runs after every turn: shares follow the open conversations, and a card that is enlarged leaves
+/// from where the scene had it. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let again = false
+    for i in 0..s.share.all.len() {
+        if s.share.all[i].big is .None || s.share.all[i].at.w > 0.0 { continue }
+        if scene.rect_of(s.share.all[i].from) is .Some(r) { s.share.all[i].at = r; again = true }
+    }
+    poll(mut s)
+    again
+}
