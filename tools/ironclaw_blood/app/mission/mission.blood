@@ -329,7 +329,7 @@ pub fn go_to_attention(mut s: zlo.State, source_ref: str) {
 /// The person read one project (its sheet, or "Mark read"). Never a whole profile at once.
 pub fn mark_read(mut s: zlo.State, project_id: str) {
     let now = s.wall_ms
-    if s.mission.store.mark_read(project_id, now) is .Some(r) { zlo.mission.live.send(mut s, .MarkRead(r)); relayout(mut s) }
+    if s.mission.store.mark_read(project_id, now) is .Some(r) { zlo.mission.live.send(mut s, .MarkRead(r)) }
 }
 
 /// "Keep" a project on the map, or let it go: here at once, and pinned on its engine so it holds across

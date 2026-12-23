@@ -74,7 +74,7 @@ fn load(mut s: zlo.State, key: str, cores: u32, cpu: f32, memory: (f64, f64), di
 fn bytes(gb: f64, unit: f64) -> u64 { (gb * unit).to_u64() }
 
 /// Docks the column on `place`.
-fn dock(mut s: zlo.State, place: zlo.mission.desk.Place) {
+pub fn dock(mut s: zlo.State, place: zlo.mission.desk.Place) {
     s.prefs.mission_place = place.id()
     s.frame.sidebar_open = true
     s.mission.size.w = s.window.w - s.frame.sidebar_w
@@ -118,7 +118,7 @@ fn schedule(id: str, title: str, spec: str, next: i64, last: i64, thread: str) -
 fn daily(time: str) -> str { "{\"type\":\"fixed_time\",\"timeOfDay\":\"$time\"}" }
 
 /// What the fixture's two computers run by themselves.
-fn routines(mut s: zlo.State) {
+pub fn routines(mut s: zlo.State) {
     let audit = zlo.client.pages.RebornAutomationInfo {
         automation_id: "a-audit", name: "Check dependencies for known holes", source: .Known(.Schedule { cron: "0 9 * * 1", timezone: "Europe/Zurich" }), state: .Known(.Active)
         next_run_at: stamp(NOW + 4 * 24 * HOUR + 12 * HOUR + 27 * MINUTE)

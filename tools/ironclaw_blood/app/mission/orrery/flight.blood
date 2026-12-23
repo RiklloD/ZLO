@@ -10,9 +10,10 @@ fn go(mut g: Glide, snap: bool, dt: f32, time: f32, rest: f32) -> bool {
 
 /// Steps to `clock` (seconds) and writes the frame. True while something still moves: ask for the next one.
 pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -> bool {
-    // The first frame after a rest is one frame long.
+    // The first frame after a rest is one frame long. In motion a slow computer's long frames count for what
+    // they are, up to a tenth of a second: the garden arrives in its time there too, in larger steps.
     let dt: f32 = 1.0 / 120.0
-    if r.clock is .Some(last) { if clock > last && clock - last < 0.1 { dt = (clock - last).to_f32() } }
+    if r.clock is .Some(last) { if clock > last { if clock - last < 0.1 { dt = (clock - last).to_f32() } else if r.moves { dt = 0.1 } } }
     r.clock = .Some(clock)
     let snap = r.snap
     r.snap = false
@@ -32,6 +33,7 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
     r.write(sky, look, lens, set.bodies)
     if r.name(look, mut set, dt, snap) { moving = true }
     r.set = move set
+    r.moves = moving
     moving
 }
 
