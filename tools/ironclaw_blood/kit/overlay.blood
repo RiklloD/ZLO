@@ -65,7 +65,7 @@ priv fn sheet<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, pl
         v.on_click(move close)
         v.decorative()
         v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, clip_children: true, ..plate })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { -6.0 }, transition: l.popping(), clip_children: true, ..plate })
             v.col("sheet", ui.Box { style: st, w: .Fixed { pt: spot.w }, h: .Hug, max_h: spot.h }) { mut v => body(mut v) }
         }
     }

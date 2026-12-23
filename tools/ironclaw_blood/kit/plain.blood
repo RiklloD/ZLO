@@ -154,7 +154,7 @@ pub fn toggle<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, label: str, on: b
     let low = zlo.kit.tint(base, zlo.kit.WHITE, if on { 0.1 } else { 0.2 })
     let knob = if p.light { if on && zlo.kit.contrast(zlo.kit.WHITE, p.accent) < 3.0 { p.on_accent() } else { zlo.kit.WHITE } }
         else if on && zlo.kit.contrast(p.text, p.accent) < 3.0 { p.on_accent() } else { p.text }
-    let at = v.spring(key, if on { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let at = v.spring(key, if on { 1.0 } else { 0.0 }, l.slide())
     let id = v.scope_id().child(key).child("hit")
     v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let st = v.style(ui.Style {
@@ -194,7 +194,7 @@ pub fn segments<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, labels: [str], 
     for x in labels { widest = std.num.max<f32>(widest, v.measure_text(x, l.font(t))) }
     let each = if w > 0.0 { w / n } else { std.f32.ceil(widest) + 24.0 }
     let h = std.num.max<f32>(28.0, l.line_h(t) + 10.0)
-    let at = v.spring(key, (picked ?? 0).to_f32() * each, ui.motion.LEAD)
+    let at = v.spring(key, (picked ?? 0).to_f32() * each, l.tab_slide())
     let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(zlo.kit.tint(p.layer(1), p.text, 0.03)), radius: 6.0, corners: .Squircle })
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: each * n }, h: .Fixed { pt: h } }) { mut v =>
         if picked is .Some(_) {

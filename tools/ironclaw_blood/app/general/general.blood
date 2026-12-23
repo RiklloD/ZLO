@@ -12,6 +12,7 @@ pub struct Part {
     pub traces: zlo.traces.Part = zlo.traces.Part {}
     pub running: zlo.running.Part = zlo.running.Part {}
     pub updates: zlo.updates.Part = zlo.updates.Part {}
+    pub tune: zlo.tune.Part = zlo.tune.Part {}
     pub wall: zlo.wallpaper.Part = zlo.wallpaper.Part {}
     pub login: Login = Login {}
     /// What ZLO calls the computer it runs on.
@@ -72,6 +73,7 @@ pub enum Msg {
     LoginSet { now: Login, why: Option<str> }
     Named { computer: str }
     Set(Pref)
+    Tune(zlo.tune.Msg)
     Tools(zlo.tools.Msg)
     Traces(zlo.traces.Msg)
     Running(zlo.running.Msg)
@@ -84,8 +86,6 @@ pub enum Msg {
     Desktop { dark: Option<bool>, reduced: Option<bool> }
     /// The battery saver looks at the clock.
     Idle
-    /// New terminal sessions are looked for.
-    Rescan
     /// Something was done that shows nothing.
     Quiet
 }
@@ -140,7 +140,7 @@ pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
 
 /// Makes a change at once in the running app, and saves it.
 pub fn set(mut s: zlo.State, move change: Pref) {
-    let paints = change is .Scheme(_) | .Theme(_) | .Wallpaper(_) | .Effect(_) | .Fit(_) | .Opacity(_) | .Interval(_) | .Paper(_) | .Area(_)
+    let paints = change is .Wallpaper(_) | .Effect(_) | .Fit(_) | .Opacity(_) | .Interval(_) | .Paper(_) | .Area(_)
     // The person's own pick of a picture fades in over the old one.
     let asked = change is .Wallpaper(_) | .Effect(_) | .Fit(_)
     let before = s.prefs.keys()
@@ -170,6 +170,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .LoginSet { now, why } => { s.general.login = now; s.general.error = why ?? "" }
         .Named { computer } => s.general.computer = move computer
         .Set(change) => set(mut s, move change)
+        .Tune(m) => zlo.tune.on(mut s, move m)
         .Tools(m) => { if m is .Listed(_) { s.general.reading = false }; zlo.tools.on(mut s, move m) }
         .Traces(m) => zlo.traces.on(mut s, move m)
         .Running(m) => zlo.running.on(mut s, move m)
@@ -181,17 +182,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             .Err(why) => s.general.error = move why
         }
         .Desktop { dark, reduced } => {
-            let was = s.l.p.light
             s.system_dark = dark ?? s.system_dark
             s.system_reduced = reduced ?? s.system_reduced
             s.l = s.look_now()
-            if s.l.p.light != was { zlo.wallpaper.reload(mut s, false) }
         }
         .Idle => zlo.quiet.due(mut s)
-        .Rescan => {
-            s.later("rescan", zlo.running.RESCAN_MS, .General(.Rescan))
-            if s.conn is .Ready { s.run("", .General(.Running(.Tick { trigger: .Background }))) }
-        }
         .Quiet => {}
     }
 }
@@ -201,8 +196,6 @@ pub fn connected(mut s: zlo.State) {
     if s.general.met { return }
     s.general.met = true
     s.run("", .General(.Name))
-    s.run("", .General(.Running(.Tick { trigger: .Launch })))
-    s.later("rescan", zlo.running.RESCAN_MS, .General(.Rescan))
     zlo.updates.start(mut s)
 }
 

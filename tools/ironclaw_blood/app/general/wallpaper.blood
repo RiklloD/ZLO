@@ -37,6 +37,8 @@ pub struct Part {
     wanted_w: f32 = 0.0
     wanted_h: f32 = 0.0
     scale: f32 = 1.0
+    /// The theme's ground it was last painted over.
+    ground: Option<ui.Color> = .None
     /// Bumped by every request; a finished painting of an older one is dropped.
     pub generation: u64 = 0
     /// Which picture of a folder is showing.
@@ -84,7 +86,7 @@ pub fn enabled(p: zlo.prefs.Prefs) -> bool { !(p.paper_of() is .None) && p.wallp
 
 /// How large the area the preferences name is now.
 fn area_size(s: zlo.State) -> (f32, f32) {
-    let foot: f32 = if s.prefs.status_bar_hidden || s.page == .Mission { 0.0 } else { zlo.frame.STATUS }
+    let foot: f32 = if zlo.status.shown(s) { zlo.frame.STATUS } else { 0.0 }
     match s.prefs.wallpaper_area {
         "sidebar" => (s.frame.sidebar_w, s.window.h - foot)
         "conversation" => (s.window.w - (if s.frame.sidebar_open { s.frame.sidebar_w } else { 0.0 }), s.window.h - foot)
@@ -100,12 +102,21 @@ pub fn fits(mut s: zlo.State) {
     let (w, h) = area_size(s)
     let size = (std.num.clamp<f32>(std.f32.round(w), MIN_SIDE, MAX_SIDE), std.num.clamp<f32>(std.f32.round(h), MIN_SIDE, MAX_SIDE))
     let part = s.general.wall
-    if part.wanted_w == size.0 && part.wanted_h == size.1 && part.scale == s.window.scale { return }
+    if part.wanted_w == size.0 && part.wanted_h == size.1 && part.scale == s.window.scale {
+        // Another theme, whoever changed it: the picture is mixed over the theme's ground.
+        if !same(part.ground, s.l.p.bg) { schedule(mut s, 0) }
+        return
+    }
     let first = part.wanted_w == 0.0
     s.general.wall.wanted_w = size.0
     s.general.wall.wanted_h = size.1
     s.general.wall.scale = s.window.scale
     schedule(mut s, if first { 0 } else { SETTLE_MS })
+}
+
+fn same(was: Option<ui.Color>, now: ui.Color) -> bool {
+    let .Some(c) = was else { return false }
+    c.r == now.r && c.g == now.g && c.b == now.b
 }
 
 /// Paints again after a preference or the palette changed; the old picture stays up until the
@@ -160,6 +171,7 @@ pub fn order(s: zlo.State) -> Option<Order> {
 }
 
 fn paint(mut s: zlo.State, generation: u64) {
+    s.general.wall.ground = .Some(s.l.p.bg)
     if move order(s) is .Some(o) {
         // This painting answers the person's pick, if one waits.
         let asked = s.general.wall.asked

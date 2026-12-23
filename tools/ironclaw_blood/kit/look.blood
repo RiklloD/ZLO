@@ -49,6 +49,7 @@ pub struct Look {
     pub code_pt: f32 = 12.5
     /// Reduce motion: loops rest and springs land.
     pub reduced: bool = false
+    pub tune: Tune = Tune {}
 }
 
 /// A size given at the 16 point base, at the person's scale: whole points once scaled.
