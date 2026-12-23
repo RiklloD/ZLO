@@ -473,7 +473,6 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             }
         }
         if whole {
-            zlo.chat.notices(s, mut v, x.thread, w, on)
             zlo.compose.dock(s, mut v, x.thread, w)
         }
         v.col("mc-sheet-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: left - zlo.mission.pane.WORD_PAD, top: if whole { 0.0 } else { 4.0 }, right: left - zlo.mission.pane.WORD_PAD, bottom: 12.0 } }) { mut v =>

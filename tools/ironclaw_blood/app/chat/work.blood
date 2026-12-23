@@ -136,6 +136,7 @@ priv fn read(
         .Err(f) => if f.is_not_found() { s.chat.talks[i].work.tasks = [] }
     }
     let reload = false
+    let known = queue is .Ok(_)
     let ended: Option<str> = .None
     match move queue {
         .Ok(q) => {
@@ -163,6 +164,7 @@ priv fn read(
     if reload { zlo.chat.load(mut s, i) }
     if std.mem.replace(mut s.chat.talks[i].work.stale, false) { refresh(mut s, i) }
     ensure_poll(mut s, i)
+    if known { zlo.compose.queue_read(mut s, s.chat.talks[i].thread_id.clone()) }
 }
 
 /// Hands the tasks to the transcript, which draws each where its turn launched it.
@@ -176,6 +178,7 @@ fn needs_poll(s: zlo.State, i: u64) -> bool {
     let c = s.chat.talks[i]
     if c.running() is .Some(_) { return true }
     for t in c.work.tasks { if t.is_live() { return true } }
+    if zlo.compose.goals.in_flight(s, c.thread_id) { return true }
     // The inbox knows of a parent that is idle while its subagents run.
     if s.inbox.find(c.thread_id) is .Some(r) { s.inbox.rows[r].status is .Some(.Known(.Working | .Background | .NeedsInput)) } else { false }
 }
