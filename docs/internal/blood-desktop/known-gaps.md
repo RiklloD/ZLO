@@ -16,6 +16,12 @@ What is missing or different and known to be, for the whole app. A feature's own
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
 
+- **Of the motion:** a change of theme is there at once where the Rune app's colours cross over; a list pulled past its
+  end stops where the Rune app's gives like rubber; a changed model name appears instead of rolling over.
+- **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
+  app's own switch in Appearance is the way.
+- **Two of the toolkit's own tests fail** on Linux with our patches and without them.
+
 ## Setup, the engine and what answers hold
 
 - **A diagram that is still arriving** is laid out anew with every line. The Rune app keeps what is there in its
@@ -52,6 +58,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   on Classic's screen for a new thread, which is not here.
 - **The line under the composer** that says in which folder and branch a thread works belongs to Classic's chat
   and is not here.
+- **No marks under misspelled words.** In the Rune app only Classic's message field has them, and its setting is not
+  here. "Open full thread" keeps that field's work here, without the marks.
 - **No quick composer** (⇧⌘Space, a window of its own): it belongs to Classic. Push-to-talk from another app and the wake
   word bring ZLO forward with the garden's writing line open, and that line has the mic.
 - **Opening a conversation reads nothing aloud.** The Rune app reads its last answer out again when "Read replies
@@ -71,6 +79,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## Not tested yet
 
+- Pinch on a real touchpad, and typing with Fcitx, or Chinese and Japanese (Korean with IBus was tried). A graphics card other than
+  this computer's Intel one and the software renderer.
 - An open X11 window manager beside openbox, scaled displays, two monitors.
 - arm64 Linux. A machine other than the one it was built on.
 - A long day of real use: memory growth, thousands of messages in one thread.

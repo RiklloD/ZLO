@@ -4,8 +4,8 @@
 [Blood](https://github.com/anomalyco/blood) language with Blood's own native UI. It talks to the existing
 Rust gateway over HTTP and server-sent events; the backend is unchanged and stays the only authority.
 
-**State: being built.** See [migration-status.md](migration-status.md) for what works today and
-[known-gaps.md](known-gaps.md) for what does not. The Rune app (`tools/ironclaw_rune/`) remains the shipped
+**State: handed over on 2026-12-23, not cut over.** Start with [handover.md](handover.md);
+[migration-status.md](migration-status.md) says what works and [known-gaps.md](known-gaps.md) what does not. The Rune app (`tools/ironclaw_rune/`) remains the shipped
 app, the reference for behaviour and look, and the way back. It is neither changed nor removed by this work.
 
 ## Scope
@@ -23,6 +23,7 @@ thread", which left for Classic, widens the right pane to the whole conversation
 
 | File | Holds |
 |---|---|
+| [handover.md](handover.md) | Where to start: revisions, how to try it, what a person still has to look at |
 | [architecture.md](architecture.md) | How the app is built: packages, the loop, workers, areas |
 | [migration-status.md](migration-status.md) | What is finished, tested and missing, area by area |
 | [feature-inventory.md](feature-inventory.md) | Index of the feature tables in `inventory/` |

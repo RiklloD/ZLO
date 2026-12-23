@@ -57,6 +57,9 @@ At rest, garden open, 25 to 30 s each:
 | Wayland, graphics | 0 to 0.2 % | 0.1 to 0.5 % |
 | Wayland, wake-ups of the main thread | 1.4 to 3.2 a second | 1.1 to 1.8 a second |
 
+With type and boxes put on whole pixels (`0013` to `0015`), the same measurement on X11 gave 2.0 % of a core, 18
+wake-ups a second and 115 MB (25 s, the Intel chip); with the software renderer 11 % and 211 MB.
+
 The measuring found one thing that did keep the window awake there: the garden's pace of sixty steps a second set a
 wake whenever a turn came early, also when nothing moved. On Wayland each frame shown is such a turn, so for half a
 minute after every touch the app drew 75 to 100 times a second (8 % of a core, 14 % of the chip). Now only a garden

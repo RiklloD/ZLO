@@ -1,0 +1,52 @@
+# Handover
+
+For whoever takes the Blood app over from here. State of 2026-12-23. Nothing was cut over: the Rune app is what is
+installed, what starts and what ships. Nothing was pushed to GitHub.
+
+## Revisions
+
+| What | Commit |
+|---|---|
+| The Rune app and engine this is measured against: the last commit of the redesign, nothing uncommitted beside it | `7c5f9287b` |
+| The Blood app | the tip of `blood-desktop`, which contains `7c5f9287b` unchanged |
+| Blood | 0.0.19, `2d107f137191b2c89b36998034017627a48fbf34`, with `tools/ironclaw_blood/patches/` over its `ui` |
+
+`git diff 7c5f9287b blood-desktop --stat -- . ':!tools/ironclaw_blood' ':!docs/internal/blood-desktop'` is empty: engine,
+web interface and Rune app are byte for byte what they were.
+
+## What it is
+
+All of the new interface, as decided on 2026-12-22: Mission Control and what is reached from it. Not Classic. Which
+features, where they live in both apps and how each was checked: [feature-inventory.md](feature-inventory.md).
+What is missing or different: [known-gaps.md](known-gaps.md).
+
+## Try it
+
+Beside the Rune app, under a name of its own, "ZLO (Blood)". It uses the same token, talks to the engine that is
+running and shares the Rune app's preferences: a change made in one is there in the other. A save touches only the keys
+that changed and keeps every key it does not know.
+
+```sh
+cd tools/ironclaw_blood
+./bootstrap.sh --install      # once
+./install-linux.sh            # or ./bundle-macos.sh on a Mac
+./install-linux.sh --remove   # takes away only what it installed
+```
+
+With data of its own, away from the real profile: `ZLO_HOME=/some/empty/folder build/zlo`.
+
+## What a person has to look at
+
+1. On a Mac: [mac-by-hand.md](mac-by-hand.md), ten minutes. Microphone, folder panel, notifications, a SnapShot, the
+   see-through window, full screen and VoiceOver were never tried by anyone.
+2. A day of real work on Linux beside the Rune app.
+
+## The cutover, when it is wanted
+
+It is not prepared as a switch on purpose. It would take: the installer's name and icon, "Open at login", the updater's
+download (`app/updates/`) and the release workflow. Until then going back means starting the Rune app again; there is
+nothing to convert either way.
+
+## Found in the Rune app on the way
+
+Three bugs, not touched there: the last section but one of [known-gaps.md](known-gaps.md).
