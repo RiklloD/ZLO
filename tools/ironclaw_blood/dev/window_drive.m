@@ -22,6 +22,8 @@ static NSArray *all(void) {
   id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
   AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 2);
   NSMutableArray *out = [NSMutableArray new], *stack = [(ask(app, @"AXWindows") ?: @[]) mutableCopy];
+  // While the screen is locked the app is all there is, and names itself as its window.
+  if (stack.count && [text(ask(stack[0], @"AXRole")) isEqual:@"AXApplication"]) { fprintf(stderr, "the screen is locked: no window to drive\n"); exit(3); }
   while (stack.count && out.count < 5000) {
     id x = stack.lastObject;
     [stack removeLastObject];

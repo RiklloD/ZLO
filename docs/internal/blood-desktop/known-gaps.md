@@ -12,8 +12,6 @@ What is missing or different and known to be, for the whole app. A feature's own
   Rune app too.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
   panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
-- macOS (`blood/app-macos`): the whole app builds and paints the garden there; the full menu bar, the bundle and what
-  only macOS has are being built.
 
 ## Blood and its toolkit
 
@@ -35,6 +33,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Never pressed:** Allow, "Add folder…" and "Allow all my files…" (they open a panel or System Settings on the
   person's screen), and both Shift keys for a SnapShot. What lies behind them is tested, up to macOS's own part.
 - A SnapShot taken with no thread open waits for the next one that opens.
+- **A page in the desk's Browser** was opened in a window nobody saw (`dev/host-check`), not yet in the running app:
+  `dev/window-page` does that once the screen is unlocked. It appears at once where the Rune app's fades in.
 - "Restart to apply" after a change to the folders shows only for an engine this app started.
 
 ## Deliberate differences from the Rune app
