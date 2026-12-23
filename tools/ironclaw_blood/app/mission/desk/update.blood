@@ -97,6 +97,7 @@ fn card_id() -> ui.Id { ui.Id.root().child("window").child(CARD).child("at").chi
 /// Runs after every turn: the card opens as the pointer comes to the button, and stays while it is on
 /// either. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.fixture { return false }
     let x = now(s)
     if !zlo.mission.desk.appears(s) || preview(s.general.updates, x) is .None {
         if s.mission.desk.news is .None { return false }
