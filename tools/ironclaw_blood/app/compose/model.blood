@@ -338,12 +338,13 @@ fn on(mut s: zlo.State, move msg: Msg) {
             s.compose.pickers[i].busy = false
             match move answer {
                 .Ok(change) => {
-                    if change.fork_thread_id is .Some(fork) { zlo.compose.thread.go(mut s, fork); return }
+                    if change.fork_thread_id is .Some(fork) { zlo.chat.go_to(mut s, fork); return }
                     s.compose.pickers[i].current = .Some(c)
                     s.compose.pickers[i].effort = change.effort.clone()
                     let thread = s.compose.pickers[i].thread.clone()
-                    if change.moved != "in_place" { zlo.compose.thread.watch_again(mut s, thread) }
-                    zlo.compose.thread.reload(mut s, thread)
+                    // It runs on another engine now: its stream is asked for again.
+                    if change.moved != "in_place" && zlo.chat.find(s, thread) is .Some(n) { zlo.chat.follow(mut s, n) }
+                    zlo.chat.reload(mut s, thread)
                 }
                 .Err(f) => failed(mut s, slot, f.message)
             }

@@ -95,7 +95,7 @@ priv fn main_area(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 zlo.kit.line(mut v, s.l, "m", message, s.l.sm().tint(s.l.p.muted))
             }
         }
-        .Ready => zlo.pages.draw(s, mut v, w, h)
+        .Ready => if s.chat.stage.is_empty() { zlo.pages.draw(s, mut v, w, h) } else { zlo.chat.stage(s, mut v, w) }
     }
 }
 

@@ -1,0 +1,281 @@
+/// What runs around a conversation: the tasks it delegated, its queue, where it was forked from
+/// and what came back from its forks.
+///
+/// Read on open, when the stream reports a run's end or a reload, and after every change made
+/// here. While a turn runs or a delegated task is live a slow poll reads again, and only while
+/// the window is in front. An idle conversation asks for nothing.
+namespace zlo.chat.work
+
+/// The poll's period, and how fine the countdown labels are.
+priv const POLL_MS: u64 = 4_000
+
+pub struct Part {
+    pub tasks: Vec<zlo.client.orchestration.TaskView> = []
+    pub queue: zlo.client.orchestration.QueueDoc = zlo.client.orchestration.QueueDoc {}
+    pub lineage: zlo.client.orchestration.Lineage = zlo.client.orchestration.Lineage {}
+    pub lineage_loaded: bool = false
+    /// A change is on its way; its buttons wait for it.
+    pub busy: bool = false
+    /// What merging back came to, until the next action.
+    pub note: str = ""
+    pub loading: bool = false
+    /// Another read was asked for while one was under way.
+    pub stale: bool = false
+    pub polling: bool = false
+    /// Delegate calls the transcript saw finish, as last counted: a new one reads the tasks at once.
+    pub calls: u64 = 0
+}
+
+pub enum Say {
+    Read {
+        tasks: Result<zlo.client.orchestration.ThreadTasks, zlo.client.Failure>
+        queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>
+        lineage: Option<Result<zlo.client.orchestration.Lineage, zlo.client.Failure>>
+    }
+    Prefix { messages: Vec<zlo.client.wire.TimelineMessage> }
+    Merges { forks: Vec<zlo.client.transcript.MergedFork> }
+    Poll
+    Cancel { task_id: str }
+    Cancelled { task: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> }
+    /// A new conversation with the history up to run `run`, or all of it.
+    Fork { run: Option<u32> }
+    Forked { fork: Result<zlo.client.orchestration.Forked, zlo.client.Failure> }
+    MergeBack
+    Merged { back: Result<zlo.client.orchestration.MergedBack, zlo.client.Failure> }
+    Queue { action: zlo.client.orchestration.QueueAction }
+    Queued { queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> }
+    /// Shows another conversation: a task's, or the one this was forked from.
+    Go { thread_id: str }
+}
+
+pub enum Job {
+    Read { lineage: bool }
+    Prefix
+    Merges
+    Cancel { task_id: str }
+    Fork { run: Option<u32> }
+    MergeBack
+    Queue { action: zlo.client.orchestration.QueueAction }
+}
+
+/// Reads tasks and queue again (and where it came from, until that is known). A call during a
+/// read only marks it stale.
+pub fn refresh(mut s: zlo.State, i: u64) {
+    if s.chat.talks[i].work.loading { s.chat.talks[i].work.stale = true; return }
+    if s.fixture { return }
+    s.chat.talks[i].work.loading = true
+    let w = s.chat.talks[i].work
+    // A merge waiting for the next message turns sent once it is.
+    let lineage = !w.lineage_loaded || w.lineage.merges_in.find_index({ m => m.status == "pending" }) is .Some(_)
+    ask(mut s, i, .Read { lineage })
+}
+
+priv fn ask(mut s: zlo.State, i: u64, move job: Job) { s.run("", .Chat(.Work { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), job })) }
+
+pub fn on(mut s: zlo.State, i: u64, move say: Say) {
+    match move say {
+        .Read { tasks, queue, lineage } => read(mut s, i, move tasks, move queue, move lineage)
+        .Prefix { messages } => { s.chat.talks[i].t.set_prefix(messages); zlo.chat.refold(mut s, i) }
+        .Merges { forks } => { s.chat.talks[i].t.set_merges(forks); zlo.chat.refold(mut s, i) }
+        .Poll => {
+            if !needs_poll(s, i) || !s.window.active { s.chat.talks[i].work.polling = false; return }
+            refresh(mut s, i)
+            tick(mut s, i)
+        }
+        .Cancel { task_id } => ask(mut s, i, .Cancel { task_id })
+        .Cancelled { task } => match move task {
+            .Ok(view) => {
+                for k in 0..s.chat.talks[i].work.tasks.len() { if s.chat.talks[i].work.tasks[k].task_id == view.task_id { s.chat.talks[i].work.tasks[k] = view.clone() } }
+                show_tasks(mut s, i)
+            }
+            .Err(f) => zlo.chat.failed(mut s, i, f)
+        }
+        .Fork { run } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = true; ask(mut s, i, .Fork { run }) }
+        .Forked { fork } => {
+            s.chat.talks[i].work.busy = false
+            match move fork { .Ok(f) => zlo.chat.go_to(mut s, f.fork_thread_id), .Err(f) => zlo.chat.failed(mut s, i, f) }
+        }
+        .MergeBack => if !s.chat.talks[i].work.busy {
+            s.chat.talks[i].work.busy = true
+            s.chat.talks[i].work.note = ""
+            ask(mut s, i, .MergeBack)
+        }
+        .Merged { back } => {
+            s.chat.talks[i].work.busy = false
+            match move back {
+                .Ok(b) => {
+                    s.chat.talks[i].work.note = merged_words(b.delivery)
+                    s.chat.talks[i].work.lineage_loaded = false
+                    refresh(mut s, i)
+                }
+                .Err(f) => zlo.chat.failed(mut s, i, f)
+            }
+        }
+        .Queue { action } => if !s.chat.talks[i].work.busy {
+            s.chat.talks[i].work.busy = true
+            s.chat.talks[i].work.note = ""
+            ask(mut s, i, .Queue { action })
+        }
+        .Queued { queue } => {
+            s.chat.talks[i].work.busy = false
+            match move queue { .Ok(q) => s.chat.talks[i].work.queue = move q, .Err(f) => zlo.chat.failed(mut s, i, f) }
+            ensure_poll(mut s, i)
+        }
+        .Go { thread_id } => zlo.chat.go_to(mut s, thread_id)
+    }
+}
+
+priv fn read(
+    mut s: zlo.State, i: u64, move tasks: Result<zlo.client.orchestration.ThreadTasks, zlo.client.Failure>,
+    move queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure>, move lineage: Option<Result<zlo.client.orchestration.Lineage, zlo.client.Failure>>,
+) {
+    s.chat.talks[i].work.loading = false
+    // A thread nobody wrote to yet answers 404, as does an older gateway: both mean nothing.
+    match move tasks {
+        .Ok(t) => s.chat.talks[i].work.tasks = t.tasks.clone()
+        .Err(f) => if f.is_not_found() { s.chat.talks[i].work.tasks = [] }
+    }
+    let reload = false
+    let known = queue is .Ok(_)
+    let ended: Option<str> = .None
+    match move queue {
+        .Ok(q) => {
+            // A coding agent's turn shows up only here: read its transcript while it runs, and
+            // once more when it ends.
+            let was = s.chat.talks[i].work.queue.external_run()
+            if was is .Some(_) || q.external_run() is .Some(_) { reload = true }
+            if q.external_run() is .None { ended = was }
+            s.chat.talks[i].work.queue = move q
+        }
+        .Err(f) => if f.is_not_found() { s.chat.talks[i].work.queue = zlo.client.orchestration.QueueDoc {} }
+    }
+    if move lineage is .Some(.Ok(l)) {
+        // A native fork already carries its parent's messages in its own timeline.
+        let prefix = l.forked_from is .Some(from) && !from.is_native_fork()
+        let merged = !l.merges_in.is_empty()
+        s.chat.talks[i].work.lineage = move l
+        s.chat.talks[i].work.lineage_loaded = true
+        if prefix { ask(mut s, i, .Prefix) }
+        if merged { ask(mut s, i, .Merges) }
+    }
+    show_tasks(mut s, i)
+    // A run the transcript still shows at work though it stopped: its end was missed.
+    if ended is .Some(run) { if s.chat.talks[i].t.run_gone(run) { zlo.chat.refold(mut s, i) } }
+    if reload { zlo.chat.load(mut s, i) }
+    if std.mem.replace(mut s.chat.talks[i].work.stale, false) { refresh(mut s, i) }
+    ensure_poll(mut s, i)
+    if known { zlo.compose.queue_read(mut s, s.chat.talks[i].thread_id.clone()) }
+}
+
+/// Hands the tasks to the transcript, which draws each where its turn launched it.
+pub fn show_tasks(mut s: zlo.State, i: u64) {
+    // The transcript reads the same document, only fewer of its fields.
+    let seen = std.json.decode<Vec<zlo.client.transcript.TaskView>>(std.json.encode(s.chat.talks[i].work.tasks)) catch { std.json.Bad { .. } => return }
+    if s.chat.talks[i].t.set_tasks(move seen) { zlo.chat.refold(mut s, i) }
+}
+
+fn needs_poll(s: zlo.State, i: u64) -> bool {
+    let c = s.chat.talks[i]
+    if c.running() is .Some(_) { return true }
+    for t in c.work.tasks { if t.is_live() { return true } }
+    // The inbox knows of a parent that is idle while its subagents run.
+    if s.inbox.find(c.thread_id) is .Some(r) { s.inbox.rows[r].status is .Some(.Known(.Working | .Background | .NeedsInput)) } else { false }
+}
+
+/// Starts the slow poll if something moves. It ends by itself.
+pub fn ensure_poll(mut s: zlo.State, i: u64) {
+    if s.fixture || s.chat.talks[i].work.polling || !s.window.active || !needs_poll(s, i) { return }
+    s.chat.talks[i].work.polling = true
+    tick(mut s, i)
+}
+
+priv fn tick(mut s: zlo.State, i: u64) {
+    let no = s.chat.talks[i].no
+    s.later("chat-poll-$no", POLL_MS, .Chat(.At { no, say: .Work(.Poll) }))
+}
+
+/// Where what was sent back is now, for the person.
+fn merged_words(delivery: str) -> str {
+    if delivery == "next_message" { "Goes along with your next message there." } else { "Read there as soon as that thread is free." }
+}
+
+/// A short line for the button that goes to the end: "1 waits on you", "2 queued", "1 working".
+pub fn summary(p: Part) -> str {
+    let (waiting, working): (u64, u64) = (0, 0)
+    for t in p.tasks { if t.is_live() { if t.awaiting is .Some(_) { waiting += 1 } else { working += 1 } } }
+    let parts: Vec<str> = []
+    if waiting == 1 { parts.push("1 waits on you") } else if waiting > 1 { parts.push("$waiting wait on you") }
+    if working > 0 { parts.push("$working working") }
+    if !p.queue.items.is_empty() { parts.push("${p.queue.items.len()} queued") }
+    std.text.join(parts, " · ")
+}
+
+/// "in 12 min", "in 2 h 5 min", "any moment now".
+pub fn countdown(at_ms: i64, now_ms: i64) -> str {
+    let secs = (at_ms - now_ms) / 1000
+    if secs <= 0 { "any moment now" } else { "in ${span(secs)}" }
+}
+
+/// "45 s", "3 min", "2 h 5 min".
+pub fn span(secs: i64) -> str { if secs < 60 { "$secs s" } else if secs < 3600 { "${secs / 60} min" } else { "${secs / 3600} h ${secs % 3600 / 60} min" } }
+
+/// A subagent row's status word: why a waiting task waits, else its state.
+pub fn status(t: zlo.client.orchestration.TaskView, now_ms: i64) -> str {
+    // Waiting on the person, here or on the computer it runs on.
+    if t.is_live() && t.awaiting_message is .Some(m) && !m.is_empty() {
+        let first = std.text.next_grapheme(m, 0)
+        return "${std.text.upper(m[..first].clone())}${m[first..]}"
+    }
+    if t.status is .Known(.Waiting) && t.limit_reset_at is .Some(at) { return "Usage limit, resumes ${countdown(at, now_ms)}" }
+    if t.status is .Known(.WaitingChildren) && t.pending_children > 0 { return "Waiting for ${t.pending_children} subagent(s)" }
+    if t.status is .Known(.Completed) { return "Finished" }
+    if t.status is .Known(.Cancelled) { return "Stopped" }
+    t.status_label()
+}
+
+pub fn run(move job: Job, no: u64, thread_id: str, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let say: Say = match move job {
+        .Read { lineage } => {
+            let tasks: Result<zlo.client.orchestration.ThreadTasks, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_tasks(c, thread_id)?) } catch { f => .Err(f) }
+            let queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_queue(c, thread_id)?) } catch { f => .Err(f) }
+            let from: Option<Result<zlo.client.orchestration.Lineage, zlo.client.Failure>> = if !lineage { .None } else {
+                let l: Result<zlo.client.orchestration.Lineage, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.thread_lineage(c, thread_id)?) } catch { f => .Err(f) }
+                .Some(move l)
+            }
+            .Read { tasks, queue, lineage: from }
+        }
+        .Prefix => {
+            let out: Vec<zlo.client.wire.TimelineMessage> = []
+            // What cannot be read is left out: the fork's own messages are what matters here.
+            for j in zlo.client.orchestration.fork_prefix(c, thread_id) catch { zlo.client.Failure { .. } => return } { if j.read<zlo.client.wire.TimelineMessage>() is .Some(m) { out.push(m.clone()) } }
+            .Prefix { messages: out }
+        }
+        .Merges => {
+            let forks = zlo.client.orchestration.merged_in(c, thread_id) catch { zlo.client.Failure { .. } => return }
+            let out: Vec<zlo.client.transcript.MergedFork> = []
+            for f in forks {
+                let messages: Vec<zlo.client.wire.TimelineMessage> = []
+                for j in f.messages { if j.read<zlo.client.wire.TimelineMessage>() is .Some(m) { messages.push(m.clone()) } }
+                out.push(zlo.client.transcript.MergedFork { title: f.title.clone(), at: f.at, pending: f.pending, messages })
+            }
+            .Merges { forks: out }
+        }
+        .Cancel { task_id } => {
+            let task: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.cancel_task(c, task_id)?) } catch { f => .Err(f) }
+            .Cancelled { task }
+        }
+        .Fork { run } => {
+            let fork: Result<zlo.client.orchestration.Forked, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.fork_thread(c, thread_id, zlo.client.orchestration.ForkOptions { run })?) } catch { f => .Err(f) }
+            .Forked { fork }
+        }
+        .MergeBack => {
+            let back: Result<zlo.client.orchestration.MergedBack, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.merge_back(c, thread_id, .None)?) } catch { f => .Err(f) }
+            .Merged { back }
+        }
+        .Queue { action } => {
+            let queue: Result<zlo.client.orchestration.QueueDoc, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.mutate_queue(c, thread_id, action)?) } catch { f => .Err(f) }
+            .Queued { queue }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Work(move say) }))
+}

@@ -27,8 +27,11 @@ fn dock(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32) {
     let read = column(s, w)
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
     v.col("composer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, right: side, bottom: EDGE } }) { mut v =>
-        if !b.error.is_empty() { zlo.kit.para(mut v, s.l, "error", b.error, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
-        zlo.compose.panel.draw(s, mut v, b, read)
+        let talk = zlo.chat.find(s, thread)
+        let wrong = if b.error.is_empty() && talk is .Some(n) { s.chat.talks[n].error.clone() } else { b.error.clone() }
+        if !wrong.is_empty() { zlo.kit.para(mut v, s.l, "error", wrong, zlo.kit.Type { line: 19.0, ..s.l.sm().sized(13.0).tint(s.l.p.danger) }) }
+        zlo.compose.panel.queued(s, mut v, b, read)
+        if talk is .Some(n) { zlo.chat.delegates.strip(s, mut v, n, read, s.l.p.bg) }
         zlo.kit.gap_h(mut v, "over", 8.0)
         card(s, mut v, b, read)
     }
@@ -61,7 +64,10 @@ priv fn inside(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32
         zlo.kit.editor(mut v, l, "field", b.edit, look, menu, { move say => .Compose(.Say { thread: thread.clone(), say }) })
     }
     v.row("tools", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 4.0 }) { mut v =>
-        v.row("pills", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v => zlo.compose.model_view.pill(s, mut v, thread, w < 420.0, p.card) }
+        v.row("pills", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            zlo.compose.model_view.pill(s, mut v, thread, w < 420.0, p.card)
+            zlo.compose.access.pill(s, mut v, b, w < 420.0, p.card)
+        }
         v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             bare(s, mut v, "attach", "Attach files", zlo.kit.glyphs.PAPERCLIP, .Compose(.Files(.Pick { thread: thread.clone() })))
             sends(s, mut v, b)
@@ -159,9 +165,10 @@ priv fn sends(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
     let running = zlo.compose.running(s, thread).is_some()
     let ready = !b.files.is_empty() || !b.edit.text.trim().is_empty()
     let editing = b.queue.editing.is_some()
-    let can_steer = !b.queue.doc.compacting
+    let q = zlo.compose.queue.doc(s, thread)
+    let can_steer = !q.compacting
     let follow = s.prefs.follow()
-    let resume = !running && !ready && !editing && b.queue.doc.held && !b.queue.doc.items.is_empty()
+    let resume = !running && !ready && !editing && q.held && !q.items.is_empty()
     let look = zlo.compose.dispatch.send_look(zlo.compose.dispatch.resolve(running, false, follow, can_steer), follow, can_steer, editing, resume)
     if !running || ready || editing {
         solid(s, mut v, "send", look.label, look.help, look.icon, ready || resume, { other => .Compose(.Press { thread: thread.clone(), resume, other }) })

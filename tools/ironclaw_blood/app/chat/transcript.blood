@@ -1,0 +1,286 @@
+/// Draws a conversation for whatever pane shows it, at any width: its rows near the window, what
+/// the pointer and the keys do to them, and in a whole window what is pinned over them.
+namespace zlo.chat
+
+/// How much of a conversation a pane shows.
+@derive(Copy, Eq, Show) pub enum Look {
+    /// The transcript in place, under a pane's own heading ("Show the work").
+    Work
+    /// The whole conversation: also find, the prompt pinned at the top, and the keys of a page.
+    Full
+}
+
+priv const GUTTER: f32 = 16.0
+/// The list fades out over this much at its ends.
+priv const FADE: f32 = 24.0
+
+/// How wide the text is set in a pane `w` wide, which keeps 16 free at each side.
+pub fn column(s: zlo.State, w: f32) -> f32 { std.num.min<f32>(std.num.clamp<f32>(s.prefs.conversation_width, 480.0, 1200.0), std.num.max<f32>(w - 2.0 * GUTTER, 160.0)) }
+
+/// The node that holds conversation `no`'s list: `settle` finds the list by it.
+priv fn holder(no: u64) -> str { "talk-$no" }
+
+/// `thread`'s transcript in a pane `w` wide that lies on `on`. It fills the height it is given.
+/// Nothing until the thread was opened (`zlo.chat.open`).
+pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on: ui.Color, look: Look) {
+    let .Some(i) = find(s, thread) else { return }
+    let c = s.chat.talks[i]
+    let no = c.no
+    let read = column(s, w)
+    let side = std.num.max<f32>((w - read) * 0.5, 0.0)
+    v.stack("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let r = reader(s, v, i, v.scope_id().child(holder(no)))
+        v.col(holder(no), ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            zlo.kit.feed(mut v, "feed", c.feed) { mut v, k =>
+                if k < c.items.len() {
+                    let last = k + 1 == c.items.len()
+                    let top = zlo.chat.flow.top_gap(c.list.rows, c.items, k)
+                    v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
+                        r.start(k, if c.find is .Some(f) { f.lit(c.items[k].key()) } else { [] })
+                        item(s, mut v, i, k, read, on, mut r)
+                    }
+                }
+            }
+        }
+        v.on_input { move e => hear(s, i, e, r.touch, look) }
+        fade(mut v, on)
+        zlo.chat.pins.jump(s, mut v, i, on)
+        if look is .Full {
+            zlo.chat.pins.prompt(s, mut v, i)
+            if c.find is .Some(f) { zlo.chat.pins.find_bar(s, mut v, no, f) }
+            page_keys(mut v, c, zlo.chat.pins.field_id(v.scope_id()))
+        }
+    }
+}
+
+/// What the text being drawn is coloured with, and, while a pointer event on the list is being
+/// answered, where the pointer is.
+priv fn reader(s: zlo.State, v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.Reader {
+    let r = zlo.kit.Reader.new(s.l.p)
+    if picked_marks(s.chat.talks[i]) is .Some((a, b)) { r.from = a; r.to = b }
+    if v.input_request is .Some(q) {
+        if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
+            r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
+            r.places = s.chat.places.clone()
+        }
+    }
+    r
+}
+
+/// The pointer and the keys on the list.
+priv fn hear(s: zlo.State, i: u64, e: ui.InputEvent, touch: Option<zlo.kit.Touch>, look: Look) -> ui.Reply<zlo.Msg> {
+    let c = s.chat.talks[i]
+    let no = c.no
+    let hit: Option<zlo.chat.reading.Hit> = if touch is .Some(t) && t.mark.row < c.items.len() { .Some(zlo.chat.reading.Hit { key: c.items[t.mark.row].key().to_owned(), touch: t }) } else { .None }
+    let dragging = if c.picked is .Some(p) { p.dragging } else { false }
+    match e.kind {
+        .Wheel { dy, .. } => read(no, .Scroll { dy })
+        .Down { button: .Left, clicks } => read(no, .Press { at: hit, clicks, extend: e.mods.shift })
+        .Down { button: .Right, .. } => {
+            let .Some(k) = c.feed.row_at(e.y) else { return .Pass }
+            if k >= c.items.len() { return .Pass }
+            let key = c.items[k].key().to_owned()
+            if zlo.chat.reading.items(s, no, key).is_empty() { return .Pass }
+            read(no, .Menu { key, at: zlo.kit.at_point(e.rect.x + e.x, e.rect.y + e.y) })
+        }
+        .Move => if dragging { read(no, .Drag { at: hit, pull: past(e.y, e.rect.h) }) } else { over(c, e) }
+        .Up { .. } => if dragging { read(no, .Release) } else { .Pass }
+        .Cancel => if dragging { read(no, .Release) } else { .Pass }
+        // Going onto a button inside a row leaves the list for that button, and the row is still
+        // under the pointer.
+        .Leave => if e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h { over(c, e) } else if c.over.is_empty() { .Pass } else { read(no, .Over { key: "" }) }
+        .Key { key, .. } => {
+            if ui.edit_key(key, e.mods) is .Copy { return if picked_marks(c) is .Some(_) { read(no, .CopyPicked) } else { .Pass } }
+            match key {
+                .Escape => if c.picked is .Some(_) { read(no, .Clear) } else if c.find is .Some(_) { read(no, .FindClose) } else { .Pass }
+                .PageDown => read(no, .Page { down: true })
+                .PageUp => read(no, .Page { down: false })
+                .Home => if look is .Full { read(no, .Home) } else { .Pass }
+                .End => read(no, .ToEnd)
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn read(no: u64, move m: zlo.chat.reading.Say) -> ui.Reply<zlo.Msg> { .Send(.Chat(.At { no, say: .Read(move m) })) }
+
+/// The row the pointer rests on, when it is another one than before.
+priv fn over(c: Talk, e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
+    let key = ""
+    if c.feed.row_at(e.y) is .Some(k) && k < c.items.len() { key = c.items[k].key().to_owned() }
+    if key == c.over { .Pass } else { read(c.no, .Over { key }) }
+}
+
+/// How far `y` is past the ends of a list `h` high.
+priv fn past(y: f32, h: f32) -> f32 { if y < 0.0 { y } else if y > h { y - h } else { 0.0 } }
+
+/// The surface's own colour over the list's ends, so rows leave softly.
+priv fn fade(mut v: ui.View<zlo.Msg>, on: ui.Color) {
+    let none = on.with_alpha(0.0)
+    v.col("fade", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("top", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: on, to: none, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+        v.space()
+        v.rect("end", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: on, vertical: true }) }), w: .Fill, h: .Fixed { pt: FADE } })
+    }
+    v.decorative()
+}
+
+/// The keys that work wherever the keyboard is while the conversation fills its pane.
+priv fn page_keys(mut v: ui.View<zlo.Msg>, c: Talk, field: ui.Id) {
+    let no = c.no
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'f' }, cmd, .Chat(.At { no, say: .Read(.Find { field }) }))
+    v.key(.PageDown, ui.Mods {}, .Chat(.At { no, say: .Read(.Page { down: true }) }))
+    v.key(.PageUp, ui.Mods {}, .Chat(.At { no, say: .Read(.Page { down: false }) }))
+    v.key(.End, cmd, .Chat(.At { no, say: .Read(.ToEnd) }))
+    v.key(.Home, cmd, .Chat(.At { no, say: .Read(.Home) }))
+    if picked_marks(c) is .Some(_) { v.key(.Char { ch: 'c' }, cmd, .Chat(.At { no, say: .Read(.CopyPicked) })) }
+}
+
+/// Item `k` of the list, `w` wide.
+priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+    let c = s.chat.talks[i]
+    match c.items[k] {
+        .Row { ix, .. } => row(s, mut v, i, ix, if k < c.answers.len() { c.answers[k] } else { .None }, w, on, mut r)
+        .Activity { key, rows, live } => zlo.chat.lines.activity(s, mut v, i, key, rows, live, w, on, c.feed.row_top(k), mut r)
+        .Working { waits } => zlo.chat.lines.working(s, mut v, i, waits, on)
+        .TurnFold { key, label, open, .. } => zlo.chat.lines.turn_fold(s, mut v, i, key, label, open, on)
+        .Pending { stopping, writing } => zlo.chat.lines.pending(s, mut v, stopping, writing, on)
+        .Tail => zlo.chat.ask_cards.cards(s, mut v, c.thread_id, w, on)
+        .Reserve => zlo.kit.gap_h(mut v, "room", c.reserve_h())
+    }
+}
+
+/// Row `ix` of the transcript, as the list shows it and as a pane shows it alone.
+priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, ix: u64, answer: Option<zlo.chat.flow.Answer>, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+    let c = s.chat.talks[i]
+    let no = c.no
+    let it = c.list.rows[ix]
+    match it {
+        .User { .. } => zlo.chat.rows.user(s, mut v, i, it, w, on, mut r)
+        .Assistant { key, .. } => v.col("reply", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            zlo.chat.rows.reply(s, mut v, i, key, w, on, mut r)
+            if answer is .Some(a) { zlo.chat.rows.actions(s, mut v, i, key, false, a.fork, on) }
+        }
+        .Narration { key, .. } => zlo.chat.rows.reply(s, mut v, i, key, w, on, mut r, true)
+        .System { text, .. } => zlo.chat.rows.system(s, mut v, text, w, on, mut r)
+        .Gate { .. } => zlo.chat.gate.card(s, mut v, i, it, w, on, mut r)
+        .Question { .. } => zlo.chat.form.card(s, mut v, i, it, w, on, mut r)
+        .RunNotice { .. } => zlo.chat.rows.run_notice(s, mut v, no, it, w, on, mut r)
+        .SteerNotice { title, text, words, .. } => zlo.chat.rows.steer_notice(s, mut v, no, title, text, words, w, on, mut r)
+        .Command { .. } => zlo.chat.rows.command(s, mut v, it, w, on, mut r)
+        .FixIt { text, extension, .. } => zlo.chat.rows.fix_it(s, mut v, no, text, extension is .Some(_), w, on, mut r)
+        .Plan { key, plan } => zlo.chat.lines.tasks(s, mut v, i, key, plan, w, on)
+        .Subagent { key, task, preview } => zlo.chat.delegates.row(s, mut v, i, key, task.task_id, preview, on)
+        // Work folds into groups, and a delegation's marker is never drawn.
+        .Thinking { .. } | .Tool { .. } | .Skills { .. } | .WorkSummary { .. } | .Delegated { .. } => {}
+    }
+}
+
+/// The reply or comment `key` of `thread` alone, `w` wide, for a pane that sets the rest itself.
+/// False when it is not there (yet).
+pub fn answer(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32, on: ui.Color) -> bool {
+    let .Some(i) = find(s, thread) else { return false }
+    if s.chat.talks[i].read.get_view(key) is .None { return false }
+    let off = zlo.kit.Reader.off()
+    zlo.chat.rows.reply(s, mut v, i, key, w, on, mut off)
+    true
+}
+
+/// The card of row `key` of `thread` alone: an approval, a sign-in, a question, a notice.
+/// False when there is no such row.
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, key: str, w: f32, on: ui.Color) -> bool {
+    let .Some(i) = find(s, thread) else { return false }
+    let rows = s.chat.talks[i].list.rows
+    for ix in 0..rows.len() {
+        if rows[ix].key() != key { continue }
+        let off = zlo.kit.Reader.off()
+        row(s, mut v, i, ix, .None, w, on, mut off)
+        return true
+    }
+    false
+}
+
+/// A block of a reply that is more than prose: a chart, a note, a diagram, a formula. For now
+/// its source, as a code block.
+pub fn rich_block(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, lang: str, source: str, w: f32, on: ui.Color, mut r: zlo.kit.Reader, say: |move zlo.kit.DocSay| -> zlo.Msg) {
+    let _ = on
+    zlo.kit.code_block(mut v, s.l, key, source, lang, w, mut r, say)
+}
+
+/// After a layout: the drawn lists learn their rows' heights, the places of the text on screen are
+/// kept for the pointer, and a search's current match is brought into the window. True when
+/// something must be drawn again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.chat.talks.is_empty() { return false }
+    let again = false
+    for i in 0..s.chat.talks.len() {
+        let .Some(id) = list_of(scene, holder(s.chat.talks[i].no)) else { continue }
+        if s.chat.talks[i].feed.measure(scene, id) { again = true; continue }
+        if s.chat.talks[i].seek > 0 {
+            s.chat.talks[i].seek -= 1
+            if bring_match(mut s.chat.talks[i], scene) { again = true }
+        }
+    }
+    s.chat.places = zlo.kit.places_of(scene)
+    again
+}
+
+/// The list inside the node called `key`, wherever a pane drew it.
+priv fn list_of(scene: ui.Scene<zlo.Msg>, key: str) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    for n in 0..d.kind.len() {
+        if !(d.kind[n] is .List { .. }) { continue }
+        let p = d.parent[n].to_u64()
+        if p >= d.id.len() || d.parent[p].to_u64() >= d.id.len() { continue }
+        if d.id[p] == d.id[d.parent[p].to_u64()].child(key) { return .Some(d.id[n]) }
+    }
+    .None
+}
+
+/// Scrolls so the block with the current match stands in the middle of the window. The row's
+/// blocks are its readable nodes, in order.
+priv fn bring_match(mut c: Talk, scene: ui.Scene<zlo.Msg>) -> bool {
+    let place: Option<(str, u64)> = if c.find is .Some(f) { f.place() } else { .None }
+    let .Some((key, nth)) = place else { return false }
+    let at = c.index_of(key) ?? return false
+    let block: Option<zlo.kit.Found> = if c.find is .Some(f) { hit(f, key, nth) } else { .None }
+    let .Some(found) = block else { return false }
+    let .Some(list) = list_of(scene, holder(c.no)) else { return false }
+    let .Some(room) = scene.rect_of(list) else { return false }
+    let (from, end) = (room.y + c.feed.row_top(at), room.y + c.feed.row_top(at) + c.feed.row_height(at))
+    let d = scene.slab.v.decl
+    let shown = scene.slab.shown
+    let seen: u32 = 0
+    for m in d.marks {
+        if m.flags != ui.READ_ONLY { continue }
+        let n = m.node.to_u64()
+        if n >= shown.presented.len() { continue }
+        let b = shown.presented[n]
+        if b.y < from - 1.0 || b.bottom() > end + 1.0 || b.x < room.x || b.x > room.right() { continue }
+        if seen < found.block { seen += 1; continue }
+        // A long block shows the match's own line, as far as its place in the text tells.
+        let len = std.num.max<u64>(passages(c, at)[found.block.to_u64()].text.len(), 1)
+        let y = b.y + b.h * found.from.to_f32() / len.to_f32() - room.y
+        if y >= FADE + 24.0 && y <= room.h - 80.0 { return false }
+        c.feed.scroll(y - room.h * 0.4)
+        return true
+    }
+    false
+}
+
+priv fn hit(f: zlo.chat.find.Find, key: str, nth: u64) -> Option<zlo.kit.Found> {
+    for h in f.hits { if h.key == key { return if nth < h.at.len() { .Some(h.at[nth]) } else { .None } } }
+    .None
+}
+
+/// The conversation that fills the window, with its composer.
+pub fn stage(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    if find(s, s.chat.stage) is .None { return }
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => transcript(s, mut v, s.chat.stage, w, s.l.p.bg, .Full) }
+        zlo.compose.dock(s, mut v, s.chat.stage, w)
+    }
+}

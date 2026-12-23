@@ -1,11 +1,21 @@
-/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the app, or with a
-/// scene a picture of one screen made without touching anything outside it.
+/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
+/// app, or with a scene a picture of one screen made without touching anything outside it.
+/// `--thread` fills the window with one conversation, to work on the chat by itself.
 namespace zlo
+
+/// How far the clock on the wall is ahead of the world's, in seconds.
+fn zone() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let (here, there) = (std.time.local(now) catch { std.sys.IoError { .. } => return 0 }, std.time.utc(now))
+    let days = std.time.days_from_civil(here.date) - std.time.days_from_civil(there.date)
+    days * 86_400 + (here.time.hour.to_i64() - there.time.hour.to_i64()) * 3_600 + (here.time.minute.to_i64() - there.time.minute.to_i64()) * 60
+}
 
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
+    let thread = ""
     let (w, h): (f32, f32) = (1280.0, 820.0)
     let turns: u64 = 30
     let i: u64 = 0
@@ -20,6 +30,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
                 if parts.len() == 2 { w = std.num.parse_f32(parts[0]) ?? w; h = std.num.parse_f32(parts[1]) ?? h }
                 i += 1
             }
+            "--thread" => { thread = next; i += 1 }
             _ => {}
         }
         i += 1
@@ -29,9 +40,13 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
-    let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
+    let s = State.new(move prefs, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
     s.assets = assets.clone()
+    s.chat.known.home = zlo.client.home_dir()
+    if std.sys.Env.var("TMPDIR") is .Some(t) { if t.starts_with("/") { s.chat.downloads = std.path.join(t, "zlo") } }
+    s.chat.zone_s = zone()
+    s.chat.stage = thread.clone()
     s.window.w = w
     s.window.h = h
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
@@ -43,8 +58,9 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let client: Option<zlo.client.Client> = try { .Some(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch {
         zlo.client.Failure { message, .. } => { s.conn = .Failed { message, retry_in: .None }; .None }
     }
-    s.compose.home = zlo.client.home_dir()
+    s.compose.home = s.chat.known.home.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
+    if !thread.is_empty() { zlo.chat.open(mut s, thread); zlo.compose.open(mut s, thread) }
     let code = zlo.app.run(mut s, client, assets, shot)?
     // The crew is gone: whatever was typed last is written here.
     let lost = s.compose.store.flush()

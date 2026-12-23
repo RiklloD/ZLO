@@ -1,0 +1,23 @@
+namespace zlo.mission.edit
+
+test "a change shows what there is room for and counts the rest" {
+    let (all, more) = lines("- old\n+ new\n+ ", 7)
+    assert all.len() == 3 && more == 0
+    assert !all[0].comes && all[1].comes && all[2].comes
+    let first = all[0].words.clone()
+    let second = all[1].words.clone()
+    let third = all[2].words.clone()
+    assert first == "old" && second == "new" && third == ""
+    let long = "${std.text.repeat("+ a\n", 40)}and 11 more lines"
+    let (some, rest) = lines(long, 7)
+    assert some.len() == 6 && rest == 45
+    assert height(long, 7) == height(std.text.repeat("+ a\n", 7), 7)
+    let (seven, none) = lines(std.text.repeat("+ a\n", 7), 7)
+    assert seven.len() == 7 && none == 0
+    let (_, one) = lines("+ a\nand one more line", 7)
+    assert one == 1
+    // Shared depth goes, the shape stays.
+    let (shape, _) = lines("-     if wet:\n+ \n+         return 0", 7)
+    let words = [x.words.clone() for x in shape]
+    assert words == ["if wet:", "", "    return 0"]
+}

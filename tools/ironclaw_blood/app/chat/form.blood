@@ -1,0 +1,111 @@
+/// A question form as a card the person fills in: answers to press, a line for their own words
+/// where they are allowed, text and number inputs, yes or no. What was picked and typed is
+/// `zlo.chat.questions`.
+namespace zlo.chat.form
+
+fn quiet(p: zlo.kit.Palette) -> zlo.kit.Type { zlo.kit.Type { pt: 12.0, ink: p.faint, line: 16.0 } }
+
+pub fn passages(form: zlo.client.wire.QuestionForm) -> Vec<zlo.kit.Passage> {
+    let out: Vec<zlo.kit.Passage> = []
+    if form.message is .Some(m) { out.push(zlo.kit.Passage { text: m.clone() }) }
+    for f in form.fields {
+        out.push(zlo.kit.Passage { text: f.label.clone() })
+        if f.description is .Some(d) { out.push(zlo.kit.Passage { text: d.clone() }) }
+    }
+    out
+}
+
+pub fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.transcript.Row, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
+    let .Question { run_id, gate_ref, form, state, .. } = row else { return }
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let no = c.no
+    let open = state is .Open
+    let once = zlo.chat.questions.at_once(form)
+    let room = zlo.chat.cards.inside(w)
+    let under = zlo.chat.cards.fill(p, on)
+    let none = zlo.chat.questions.Draft {}
+    zlo.chat.cards.frame(s, mut v, "ask", on, open, 18.0) { mut v =>
+        // Who asks, when it is not the agent itself.
+        if form.source is .Some(source) {
+            v.col("from", ui.Box { w: .Fill, h: .Fixed { pt: l.rem(16.0) - 10.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", "$source asks", zlo.kit.Type { pt: 12.0, face: zlo.kit.SANS_MEDIUM, ink: p.muted, line: 16.0 }) }
+        }
+        if form.message is .Some(m) { let _ = zlo.kit.words(mut v, l, "message", m, zlo.kit.Type { pt: 14.0, ink: p.text, line: 21.0 }, room, mut r) }
+        for k in 0..form.fields.len() {
+            if c.drafts.get_view(gate_ref) is .Some(d) { field(s, mut v, no, run_id, gate_ref, form, k, d, open, once, room, under, mut r) }
+            else { field(s, mut v, no, run_id, gate_ref, form, k, none, open, once, room, under, mut r) }
+        }
+        if c.drafts.get_view(gate_ref) is .Some(d) {
+            if !d.error.is_empty() { let off = zlo.kit.Reader.off(); let _ = zlo.kit.words(mut v, l, "error", d.error, zlo.kit.Type { pt: 12.5, ink: p.danger, line: 18.0 }, room, mut off) }
+        }
+        match state {
+            .Closed(_) => {}
+            .Sending(answered) => zlo.chat.cards.taken(s, mut v, if answered { "Answered. It goes on in a moment." } else { "Skipped. It goes on in a moment." })
+            .Open => {
+                let all: Vec<zlo.chat.cards.Plate> = []
+                if !once { all.push(zlo.chat.cards.Plate { label: "Send answers", weight: .Lit, msg: .Chat(.At { no, say: .Gate(.Answer { run: run_id.clone(), gate_ref: gate_ref.clone() }) }) }) }
+                all.push(zlo.chat.cards.Plate { label: "Skip", weight: .Quiet, tip: "The agent goes on without an answer", msg: .Chat(.At { no, say: .Gate(.Skip { run: run_id.clone(), gate_ref: gate_ref.clone() }) }) })
+                zlo.chat.cards.plates(s, mut v, "answers", under, room, all)
+            }
+        }
+    }
+    v.describe(0, "Question from the agent")
+}
+
+fn gate(no: u64, move m: zlo.chat.gates.Say) -> zlo.Msg { .Chat(.At { no, say: .Gate(move m) }) }
+
+priv fn field(
+    s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, run: str, gate_ref: str, form: zlo.client.wire.QuestionForm, k: u64, d: zlo.chat.questions.Draft,
+    open: bool, once: bool, w: f32, on: ui.Color, mut r: zlo.kit.Reader,
+) {
+    let l = s.l
+    let p = l.p
+    let f = form.fields[k]
+    let several = form.fields.len() > 1
+    v.col("f$k", ui.Box { w: .Fill, h: .Hug, gap: 11.0 }) { mut v =>
+        v.col("ask", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            if several && f.header is .Some(h) { zlo.kit.line_fill(mut v, l, "header", h, quiet(p)) }
+            // The question is what the card is for: it is set to be read first.
+            let t = zlo.chat.cards.asked(p)
+            let spans: Vec<zlo.kit.Span> = [zlo.kit.Span { text: f.label.clone(), pt: l.rem(t.pt), face: t.face, ink: t.ink }]
+            if several && !f.required { spans.push(zlo.kit.Span { text: "  Optional", pt: l.rem(t.pt), face: t.face, ink: p.faint }) }
+            let laid = zlo.kit.lay(mut v, l, spans, w, l.rem(22.0))
+            let tints = r.take(mut v, v.scope_id().child("label"), spans, laid)
+            v.col("label", ui.Box.fixed(w, laid.height())) { mut v => laid.paint(mut v, spans, on, tints) }
+            zlo.kit.read_as(mut v, spans)
+            if f.description is .Some(about) { let _ = zlo.kit.words(mut v, l, "about", about, zlo.chat.cards.about(p), w, mut r) }
+        }
+        let all: Vec<zlo.chat.cards.Plate> = []
+        match f.kind {
+            .Choice { options, .. } => for o in options {
+                // Before a press answers, what the agent would take is lit.
+                let lit = d.picked(f.id, o.label) || once && open && o.recommended
+                all.push(zlo.chat.cards.Plate {
+                    label: o.label.clone(), about: (o.description ?? "").trim(), weight: if lit { .Lit } else { .Plain }, dim: !open && !lit
+                    msg: gate(no, .Pick { run: run.clone(), gate_ref: gate_ref.clone(), field: k, label: o.label.clone() })
+                })
+            }
+            .Boolean { default } => {
+                let value: Option<bool> = match d.bools.lookup(f.id) { .Some(b) => .Some(b), .None => if once { .None } else { default } }
+                for yes in [true, false] {
+                    let lit = value == .Some(yes)
+                    all.push(zlo.chat.cards.Plate { label: if yes { "Yes" } else { "No" }, weight: if lit { .Lit } else { .Plain }, dim: !open && !lit, msg: gate(no, .PickYes { run: run.clone(), gate_ref: gate_ref.clone(), field: k, yes }) })
+                }
+            }
+            .Text { .. } | .Number { .. } => {}
+        }
+        let choices = !all.is_empty()
+        if choices { zlo.chat.cards.plates(s, mut v, "options", on, w, all) }
+        if f.kind is .Choice { multi: true, .. } { zlo.kit.line_fill(mut v, l, "any", "Pick any that apply", quiet(p)) }
+        if d.inputs.get_view(f.id) is .Some(e) {
+            let empty = e.text.trim().is_empty()
+            // Once a press has answered, the empty line has nothing more to say.
+            if open || !empty {
+                let hint = if f.kind is .Number { .. } { "A number" } else if choices { "Or answer in your own words" } else { "Your answer" }
+                let send: Option<zlo.Msg> = if once && open && !empty { .Some(gate(no, .Answer { run: run.clone(), gate_ref: gate_ref.clone() })) } else { .None }
+                zlo.chat.cards.line(s, mut v, "own", on, e, hint, w, !open, move send, { move say => .Chat(.At { no, say: .Gate(.Words { run: run.clone(), gate_ref: gate_ref.clone(), field: k, say: move say }) }) })
+            }
+        }
+    }
+}

@@ -52,7 +52,11 @@ priv fn fill(mut s: zlo.State, name: str) -> bool {
 /// The composer of the scenes' thread, focused as an opened chat is.
 fn open(mut s: zlo.State) {
     s.compose.stage = .Some(Stage {})
+    zlo.chat.open(mut s, THREAD)
     zlo.compose.open(mut s, THREAD)
+    s.compose.boxes[0].access.profile = .Some(zlo.client.profile.ProfileInfo {
+        profile_id: "default", settings: zlo.client.profile.ProfileSettings { display_name: "Default" }, is_default: true, effective_folder: "/home/me/project", thread_count: 1, created_at: 0, updated_at: 0
+    })
     s.compose.boxes[0].edit.focused = true
 }
 
@@ -65,7 +69,7 @@ priv fn item(id: str, text: str, kind: zlo.client.orchestration.QueueItemKind) -
 priv fn steering(mut s: zlo.State) {
     open(mut s)
     write(mut s, "then commit")
-    s.compose.boxes[0].queue.doc = zlo.client.orchestration.QueueDoc {
+    s.chat.talks[0].work.queue = zlo.client.orchestration.QueueDoc {
         runtime: .Some("codex"), running: true
         items: [item("q1", "Then run the headless scenes.", .RecoveredSteer), item("q2", "Compare the PNGs with main.", .Message), item("q3", "Commit on the branch.", .Message), item("q4", "Write the report.", .Message)]
     }

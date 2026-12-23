@@ -1,0 +1,180 @@
+/// What agents wait for from the person: a secret typed into a private card instead of the
+/// chat, and another computer to link. The cards stand at the end of the asking thread's
+/// transcript. A typed value goes from its masked field straight into one request.
+namespace zlo.chat.asks
+
+pub struct Part {
+    pub requests: Vec<zlo.client.peer.AgentRequestView> = []
+    /// Masked inputs, by request and field; the others are plain text.
+    pub secrets: Map<str, zlo.kit.secret.Secret> = Map.new()
+    pub plain: Map<str, str> = Map.new()
+    pub errors: Map<str, str> = Map.new()
+    /// The request whose answer is on its way.
+    pub answering: str = ""
+    /// Computers already linked, read once an agent asks for one.
+    pub links: Vec<zlo.client.peer.PeerLinkSummary> = []
+    pub links_read: bool = false
+    pub polling: bool = false
+}
+
+pub enum Say {
+    Listed { list: Result<zlo.client.peer.AgentRequestList, zlo.client.Failure> }
+    Links { links: Vec<zlo.client.peer.PeerLinkSummary> }
+    Poll
+    Secret { key: str, change: ui.FieldChange }
+    Plain { key: str, text: str }
+    Save { id: str }
+    LinkTo { id: str, environment_id: str, access: zlo.client.environment_access.PeerLinkAccess }
+    LinkNew { id: str }
+    Decline { id: str }
+    Answered { id: str, why: Option<str> }
+    Open { url: str }
+}
+
+/// `answer` may hold secrets: the job is the only place it is.
+pub enum Job { List, Links, Answer { id: str, answer: zlo.client.peer.AgentRequestAnswer } }
+
+/// How often waiting requests are read while a conversation is open and the window in front.
+priv const POLL_MS: u64 = 4_000
+
+pub fn waiting(p: Part, thread: str) -> bool { p.requests.find_index({ r => r.thread_id == thread }) is .Some(_) }
+
+/// The name of one input: the request alone, or one of its fields.
+pub fn input_key(id: str, field: str) -> str { if field.is_empty() { id.clone() } else { "$id\n$field" } }
+
+pub fn refresh(mut s: zlo.State) {
+    if s.fixture { return }
+    s.run("chat-asks", .Chat(.Asks(.List)))
+    if !s.chat.asks.polling { s.chat.asks.polling = true; s.later("chat-asks", POLL_MS, .Chat(.Asks(.Poll))) }
+}
+
+pub fn on(mut s: zlo.State, move say: Say) {
+    match move say {
+        .Listed { list } => if move list is .Ok(l) { take(mut s, l.requests.list.clone()) }
+        .Links { links } => { s.chat.asks.links = move links; s.chat.asks.links_read = true }
+        .Poll => {
+            // Nobody watches a window in the back; coming to the front reads at once.
+            s.chat.asks.polling = false
+            if !s.chat.talks.is_empty() && s.window.active { refresh(mut s) }
+        }
+        .Secret { key, change } => {
+            let at = s.chat.asks.secrets.index_of_str_opt(key) ?? s.chat.asks.secrets.put(key.clone(), zlo.kit.secret.Secret.new())
+            s.chat.asks.secrets.with_value_mut(at) { mut f => f.apply(change) }
+        }
+        .Plain { key, text } => s.chat.asks.plain.insert(key, text)
+        .Save { id } => save(mut s, id)
+        .LinkTo { id, environment_id, access } => answer(mut s, id, .Link { environment_id: .Some(environment_id), access })
+        .LinkNew { id } => {
+            let (url, code) = (typed(s.chat.asks, input_key(id, "url")), typed(s.chat.asks, input_key(id, "code")))
+            if url.is_empty() || code.is_empty() {
+                s.chat.asks.errors.insert(id, "Enter the other computer's address and a link code made there.")
+                return
+            }
+            let access: zlo.client.environment_access.PeerLinkAccess = .Operate
+            for r in s.chat.asks.requests { if r.request_id == id && r.kind is .EnvironmentLink { access: .Some(a), .. } { access = a } }
+            answer(mut s, id, .Link { url: .Some(url), pairing_code: .Some(code), access })
+        }
+        .Decline { id } => answer(mut s, id, .Decline)
+        .Answered { id, why } => {
+            s.chat.asks.answering = ""
+            match why {
+                .Some(words) => s.chat.asks.errors.insert(id, words)
+                .None => take(mut s, [r.clone() for r in s.chat.asks.requests if r.request_id != id])
+            }
+        }
+        .Open { url } => s.acts.push(.OpenUrl { url })
+    }
+}
+
+/// The requests as they are now. What was typed for one that closed goes with it, and a thread
+/// whose requests changed folds again.
+pub fn take(mut s: zlo.State, requests: Vec<zlo.client.peer.AgentRequestView>) {
+    if s.chat.asks.requests == requests { return }
+    let open: Vec<str> = [r.request_id.clone() for r in requests]
+    let touched: Vec<str> = [r.thread_id.clone() for r in s.chat.asks.requests]
+    for r in requests { touched.push(r.thread_id.clone()) }
+    s.chat.asks.requests = requests.clone()
+    s.chat.asks.secrets.retain { key, _ => open.find_index({ id => key == id || key.starts_with("$id\n") }) is .Some(_) }
+    s.chat.asks.plain.retain { key, _ => open.find_index({ id => key == id || key.starts_with("$id\n") }) is .Some(_) }
+    s.chat.asks.errors.retain { key, _ => open.contains(key) }
+    if !s.chat.asks.links_read && requests.find_index({ r => r.kind is .EnvironmentLink { .. } }) is .Some(_) && !s.fixture { s.run("", .Chat(.Asks(.Links))) }
+    for i in 0..s.chat.talks.len() { if touched.contains(s.chat.talks[i].thread_id) { zlo.chat.refold(mut s, i) } }
+}
+
+priv fn typed(p: Part, key: str) -> str { (p.plain.lookup(key) ?? "").trim() }
+
+/// "Save securely": the typed value, or one per field of a request for several.
+priv fn save(mut s: zlo.State, id: str) {
+    if !s.chat.asks.answering.is_empty() { return }
+    let fields: Vec<(str, str, bool)> = []
+    for r in s.chat.asks.requests { if r.request_id == id && r.kind is .Secret { fields: all, .. } { for f in all { fields.push((f.name.clone(), f.label.clone(), f.secret)) } } }
+    if fields.is_empty() {
+        if empty(s.chat.asks, id, true) { s.chat.asks.errors.insert(id.clone(), "Type or paste the value first."); return }
+        answer(mut s, id, .Secret { value: give(mut s.chat.asks, id, true) })
+        return
+    }
+    for (name, label, secret) in fields {
+        if empty(s.chat.asks, input_key(id, name), secret) { s.chat.asks.errors.insert(id.clone(), "Fill in $label."); return }
+    }
+    let values: Map<str, str> = Map.new()
+    for (name, _, secret) in fields { values.insert(name.clone(), give(mut s.chat.asks, input_key(id, name), secret)) }
+    answer(mut s, id, .Secret { values })
+}
+
+priv fn empty(p: Part, key: str, secret: bool) -> bool {
+    if !secret { return typed(p, key).is_empty() }
+    if p.secrets.get_view(key) is .Some(f) { f.is_empty() } else { true }
+}
+
+/// Takes what was typed out of its field.
+priv fn give(mut p: Part, key: str, secret: bool) -> str {
+    if !secret { return typed(p, key) }
+    let out = ""
+    if p.secrets.index_of_str_opt(key) is .Some(at) { p.secrets.with_value_mut(at) { mut f => out = f.take() } }
+    out
+}
+
+priv fn answer(mut s: zlo.State, id: str, move a: zlo.client.peer.AgentRequestAnswer) {
+    if !s.chat.asks.answering.is_empty() || s.fixture { return }
+    s.chat.asks.answering = id.clone()
+    let _ = s.chat.asks.errors.remove(id)
+    s.run("", .Chat(.Asks(.Answer { id: id.clone(), answer: a })))
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
+    let say: Say = match move job {
+        .List => {
+            let list: Result<zlo.client.peer.AgentRequestList, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.agent_requests(c)?) } catch { f => .Err(f) }
+            .Listed { list }
+        }
+        .Links => {
+            let all = zlo.client.environment_calls.peer_links(c) catch { zlo.client.Failure { .. } => return }
+            .Links { links: all.links.clone() }
+        }
+        .Answer { id, answer } => {
+            let why: Option<str> = try { zlo.client.environment_calls.answer_agent_request(c, id, answer)?; .None } catch { zlo.client.Failure { message, .. } => .Some(message) }
+            .Answered { id, why }
+        }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Chat(.Asks(move say)))
+}
+
+/// `https://accounts.google.com/o/oauth2?x` → `accounts.google.com`.
+pub fn link_host(url: str) -> str {
+    let rest = url.clone()
+    if after(url, "://") is .Some(at) { rest = url[at..].clone() }
+    let end = std.text.find_byte_from(rest, 0, { b => b == '/' || b == '?' || b == '#' }) ?? rest.len()
+    let host = rest[..end].clone()
+    while after(host, "@") is .Some(at) { host = host[at..].clone() }
+    if host.starts_with("[") {
+        let close = std.text.find_byte_from(host, 0, { b => b == ']' }) ?? host.len()
+        host = host[1..close].clone()
+    } else { host = host[..std.text.find_byte_from(host, 0, { b => b == ':' }) ?? host.len()].clone() }
+    if host.is_empty() { url.clone() } else { host }
+}
+
+/// Where the text behind the first `mark` starts.
+priv fn after(text: str, mark: str) -> Option<u64> {
+    let at = text.find(mark) catch { std.NotFound { .. } => return .None }
+    .Some(at + mark.len())
+}
