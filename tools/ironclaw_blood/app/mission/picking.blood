@@ -75,6 +75,7 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
         let part = s.mission.pane.picks
         let mine = part.what == .Some(what.clone())
         let r = zlo.kit.Reader.new(s.l.p)
+        r.slid = .Some(s.rich.slid.clone())
         if mine && (part.held.span() is .Some((a, b))) {
             r.from = a
             r.to = b
@@ -85,7 +86,9 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
         // While a pointer event is being answered, the text says which byte lies under it.
         let id = v.scope_id().child(WORDS)
         if v.input_request is .Some(q) {
-            if q.key == id.bits && q.event.kind is .Down { .. } | .Move {
+            // A table wider than its column moves with a wheel that turns to the side.
+            let aside = if q.event.kind is .Wheel { dx, dy, .. } { zlo.kit.sideways(dx, dy, q.event.mods) != 0.0 } else { false }
+            if q.key == id.bits && (aside || q.event.kind is .Down { .. } | .Move) {
                 r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
                 r.places = part.held.places.clone()
             }
@@ -99,7 +102,10 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
             // The pane under it counts a move of the person's as reading.
             .Move => if dragging { .Send(says(whose, .Drag { at: r.touch })) } else if to is .Talk { .Pass } else { .Send(.Mission(.Pane(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))) }
             .Up { .. } | .Cancel => if dragging { .Send(says(whose, .Release)) } else { .Pass }
-            .Wheel { dy, .. } => to.turned(dy)
+            .Wheel { dx, dy, .. } => {
+                let by = zlo.kit.sideways(dx, dy, e.mods)
+                if by != 0.0 && r.wide is .Some(w) { .Send(.Rich(.Slide { id: w.id, to: w.turned(by) })) } else { to.turned(dy) }
+            }
             _ => .Pass
         } }
     }

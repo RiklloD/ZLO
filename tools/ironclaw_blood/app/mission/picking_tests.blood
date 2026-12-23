@@ -84,3 +84,20 @@ test "the wheel over nova's words still turns the conversation" {
         assert !stuck && s.mission.talk.feed.stick
     }
 }
+
+test "a table wider than Nova's column goes to the side there too" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = window("mission-talk")
+        let row = std.text.join(["Internationalization", "Containerization", "Telecommunications", "Characteristically", "Misunderstandings", "Oversimplification", "Counterproductive", "Interdependencies"], " | ")
+        let id = zlo.mission.talk.thread(s)
+        zlo.scenes.pane.fill(mut s, id, [zlo.scenes.pane.asked("Compare them"), zlo.scenes.pane.told("| $row |\n|${std.text.repeat("---|", 8)}\n| $row |")], false)
+        w.invalidate()
+        for i in 1u64..5 { zlo.hand.act(mut s, mut w, [.Tick { now_ns: i * 500_000_000 }]) }
+        let cell = block(w, "Containerization")
+        assert s.rich.slid.is_empty()
+        zlo.hand.act(mut s, mut w, [.Wheel { x: cell.x + 6.0, y: cell.y + 4.0, dy: 1.0, dx: 60.0 }])
+        assert s.rich.slid.len() == 1
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 3_000_000_000 }])
+        assert std.f32.abs(cell.x - 60.0 - block(w, "Containerization").x) < 1.0
+    }
+}

@@ -155,7 +155,7 @@ fn mutate(mut s: zlo.State, change: Change) {
     let on: zlo.mission.desk.fleet.Way = if change.computer.is_empty() { .InUse } else { zlo.mission.desk.fleet.way(s, change.computer) }
     let asked = begin(mut s, change)
     // One that went away meanwhile: nothing is sent, least of all to the computer in use.
-    if on is .None && !change.computer.is_empty() { return }
+    if on is .Away(_) { return }
     s.run("", .Notices(.Change { change: change.clone(), asked, on }))
 }
 
