@@ -1,0 +1,240 @@
+/// The garden as the shader reads it: a small picture whose pixels are numbers. A body is ten texels; after
+/// the bodies comes a grid of screen tiles, each naming the few bodies that can touch it, farthest first, and
+/// last a ring of bearings, each naming the planet whose inlay is there. The shader looks at its tile's bodies
+/// only, so what a frame costs follows what is on screen and never how much there is.
+namespace zlo.mission.orrery
+
+/// The picture is this wide; texel `n` is at `(n % WIDTH, n / WIDTH)`.
+pub const WIDTH: u64 = 128
+/// Texels per body, and the most bodies one frame draws.
+const STRIDE: u64 = 10
+pub const MAX_BODIES: u64 = 250
+/// The screen's tiles, and the bodies each can name (three per texel).
+pub const TILES_X: u64 = 56
+pub const TILES_Y: u64 = 36
+pub const PER_TILE: u64 = 12
+pub const NONE: u8 = 255
+/// How many bearings round Nova the floor's inlays are looked up by.
+pub const BEARINGS: u64 = 256
+/// The inlays sweep out as one family of equal spirals, so no two cross.
+pub const SWEEP: f32 = 0.42
+const SPOKES: u64 = 10564
+const TEXELS: u64 = 10820
+/// `TEXELS` in rows of `WIDTH`.
+pub const ROWS: u64 = 85
+
+/// The brass laid in the floor from Nova to a planet: what runs along it.
+@derive(Copy, Eq)
+pub enum Inlay {
+    None
+    /// Bare metal.
+    Quiet
+    /// Light runs out along it.
+    Working
+    News
+    Asks
+    Broken
+}
+
+fn Inlay.byte(i: Inlay) -> u8 { match i { .None => 0, .Quiet => 1, .Working => 2, .News => 3, .Asks => 4, .Broken => 5 } }
+
+/// What a body is made of.
+@derive(Copy, Eq)
+pub enum Matter {
+    /// One of the ten glazes a profile can wear, by its place on the dial (`zlo.mission.glaze`).
+    Glaze(u8)
+    /// A project's moon and a task's pebble: plain unglazed clay.
+    Clay
+    /// A finished answer nobody has read: lit porcelain.
+    Porcelain
+    /// A small paper lantern: something asks for the person, or broke.
+    Lamp
+}
+
+/// The ringed glaze's place among the ten.
+pub const RINGED: u64 = 5
+
+fn Matter.byte(m: Matter) -> u8 { match m { .Glaze(d) => d % 10, .Clay => 10, .Porcelain => 11, .Lamp => 12 } }
+
+@derive(Copy)
+pub struct Body {
+    pub pos: [f32; 3]
+    pub r: f32
+    pub matter: Matter = .Glaze(0)
+    pub seed: u8 = 0
+    /// Its own colour and the second one its matter uses, sRGB 0 to 1.
+    pub tint: [f32; 3] = [0.0, 0.0, 0.0]
+    pub second: [f32; 3] = [0.0, 0.0, 0.0]
+    /// The light it gives off, sRGB; black gives none.
+    pub glow: [f32; 3] = [0.0, 0.0, 0.0]
+    /// How far its light reaches over the floor, in its own radii.
+    pub reach: f32 = 0.0
+    /// 1 as itself, 0 gone into the dark.
+    pub presence: f32 = 0.0
+    /// Its own turn, 0 to 1 of a circle.
+    pub spin: f32 = 0.0
+    /// How far out the rings raked round it go, in its own radii.
+    pub rake: f32 = 0.0
+    pub inlay: Inlay = .None
+    /// How much of its inlay shows.
+    pub laid: f32 = 0.0
+    /// How much more light runs in it: the pointer is on the planet.
+    pub bright: f32 = 0.0
+    /// How much of its light falls on what is round it.
+    pub spill: f32 = 0.0
+}
+
+/// A body on its way into the picture, and an inlay's bearing.
+@derive(Copy) struct Far { at: u64, depth: f32 }
+@derive(Copy) struct Bears { slot: u8, at: f32 }
+@derive(Copy) struct Reach { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// The picture, and the room it is worked out in, kept from frame to frame.
+pub struct Sheet {
+    pub px: Vec<u8> = []
+    order: Vec<Far> = []
+    lists: Vec<u8> = []
+    counts: Vec<u64> = []
+    /// The smallest body in a full tile, by its radius: most that come after are smaller still and need not
+    /// look further.
+    least: Vec<f32> = []
+    laid: Vec<Bears> = []
+}
+
+fn byte(v: f32) -> u8 { std.f32.round(clamp(v, 0.0, 1.0) * 255.0).to_u8() }
+
+fn Sheet.put(mut s: Sheet, n: u64, a: u8, b: u8, c: u8) {
+    let at = n * 4
+    s.px[at] = a
+    s.px[at + 1] = b
+    s.px[at + 2] = c
+}
+
+fn Sheet.colour(mut s: Sheet, n: u64, c: [f32; 3]) { s.put(n, byte(c[0]), byte(c[1]), byte(c[2])) }
+
+/// A number between -4096 and 4096 to a two-thousandth: 24 bits.
+fn Sheet.number(mut s: Sheet, n: u64, v: f32) {
+    let q = std.f32.round(clamp((v + 4096.0) / 8192.0, 0.0, 1.0) * 16777215.0).to_u32()
+    s.put(n, (q >> 16).to_u8(), ((q >> 8) & 255).to_u8(), (q & 255).to_u8())
+}
+
+fn Reach.add(mut e: Reach, lens: Lens, p: [f32; 3], r: f32) {
+    let .Some(s) = lens.see(p) else { return }
+    let r = r * s.scale
+    e = Reach { x0: std.f32.min(e.x0, s.at[0] - r), y0: std.f32.min(e.y0, s.at[1] - r), x1: std.f32.max(e.x1, s.at[0] + r), y1: std.f32.max(e.y1, s.at[1] + r) }
+}
+
+/// The page rectangle a body can change: itself, its shadows away from the lantern, its light and its rings
+/// on the floor.
+fn touches(b: Body, lens: Lens, lamp: [f32; 3]) -> Option<Reach> {
+    let .Some(seen) = lens.see(b.pos) else { return .None }
+    let r = b.r * seen.scale * 1.15 + 3.0
+    if b.matter is .Glaze(d) { if d % 10 == RINGED.to_u8() { r *= 2.1 } }
+    let e = Reach { x0: seen.at[0] - r, y0: seen.at[1] - r, x1: seen.at[0] + r, y1: seen.at[1] + r }
+    // Its light reaches bodies as well as the floor. What is a light casts no shadow.
+    if b.reach > 0.0 { e.add(lens, b.pos, b.r * b.reach) }
+    if b.matter is .Lamp { return .Some(e) }
+    e.add(lens, [b.pos[0], 0.0, b.pos[2]], b.r * std.f32.max(b.rake, 2.9))
+    // The room's soft shadow, down along the light it comes by (`key_dir` in the shader).
+    let kx = lens.right[0] * -0.46 + lens.up[0] * 0.74 - lens.ahead[0] * 0.5
+    let ky = lens.right[1] * -0.46 + lens.up[1] * 0.74 - lens.ahead[1] * 0.5
+    let kz = lens.right[2] * -0.46 + lens.up[2] * 0.74 - lens.ahead[2] * 0.5
+    let len = std.f32.sqrt(kx * kx + ky * ky + kz * kz)
+    let down = b.pos[1] / std.f32.max(ky / len, 0.2)
+    e.add(lens, [b.pos[0] - kx / len * down, b.pos[1] - ky / len * down, b.pos[2] - kz / len * down], b.r * 1.2 + down * 0.34)
+    // The lantern's shadow: from the foot straight away from the light, as far as the line over the body's
+    // top runs before it lands.
+    let (ax, az) = (b.pos[0] - lamp[0], b.pos[2] - lamp[2])
+    let from = std.f32.max(std.f32.sqrt(ax * ax + az * az), 1.0)
+    let top = b.pos[1] + b.r
+    let run = if lamp[1] > top + 1.0 { from * lamp[1] / (lamp[1] - top) } else { from * 3.0 }
+    run = std.f32.min(std.f32.max(run, from + b.r * 5.0), from + b.r * 11.0)
+    e.add(lens, [lamp[0] + ax / from * run, 0.0, lamp[2] + az / from * run], b.r * 2.9)
+    .Some(e)
+}
+
+/// Writes the bodies and the tiles of a `w` by `h` page.
+pub fn Sheet.pack(mut s: Sheet, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, lamp: [f32; 3]) {
+    let bytes = WIDTH * ROWS * 4
+    let tiles = TILES_X * TILES_Y
+    if s.px.len() == bytes { for i in 0..s.px.len() { s.px[i] = 255 } } else { s.px = Vec.filled<u8>(bytes, 255) }
+    if s.lists.len() == tiles * PER_TILE { for i in 0..s.lists.len() { s.lists[i] = NONE } } else { s.lists = Vec.filled<u8>(tiles * PER_TILE, NONE) }
+    if s.counts.len() == tiles { for i in 0..s.counts.len() { s.counts[i] = 0 } } else { s.counts = Vec.filled<u64>(tiles, 0) }
+    if s.least.len() == tiles { for i in 0..s.least.len() { s.least[i] = 0.0 } } else { s.least = Vec.filled<f32>(tiles, 0.0) }
+
+    // Farthest first: the shader paints over what it has.
+    s.order.clear()
+    for i in 0..bodies.len() {
+        if bodies[i].presence > 0.003 && bodies[i].r > 0.01 && lens.see(bodies[i].pos) is .Some(seen) { s.order.push(Far { at: i, depth: seen.depth }) }
+    }
+    // More than there is room for: the smallest go, never a planet.
+    if s.order.len() > MAX_BODIES {
+        s.order.sort_by { a, b => bodies[b.at].r.cmp(bodies[a.at].r) }
+        s.order.truncate(MAX_BODIES)
+    }
+    s.order.sort_by { a, b => b.depth.cmp(a.depth) }
+
+    let (sx, sy) = (std.f32.max(w, 1.0) / TILES_X.to_f32(), std.f32.max(h, 1.0) / TILES_Y.to_f32())
+    for slot in 0..s.order.len() {
+        let b = bodies[s.order[slot].at]
+        let n = slot * STRIDE
+        s.number(n, b.pos[0])
+        s.number(n + 1, b.pos[1])
+        s.number(n + 2, b.pos[2])
+        s.number(n + 3, b.r)
+        s.put(n + 4, b.matter.byte(), b.seed, byte(b.spin))
+        s.colour(n + 5, b.tint)
+        s.colour(n + 6, b.second)
+        s.colour(n + 7, b.glow)
+        s.put(n + 8, byte(b.presence), byte(b.reach / 32.0), byte(b.rake / 8.0))
+        // The kind in the low three bits, the brightness over them.
+        let bright = std.f32.round(clamp(b.bright, 0.0, 1.0) * 31.0).to_u8()
+        s.put(n + 9, b.inlay.byte() | (bright << 3), byte(b.laid), byte(b.spill))
+        let .Some(e) = touches(b, lens, lamp) else { continue }
+        if e.x1 < 0.0 || e.y1 < 0.0 || e.x0 >= w || e.y0 >= h { continue }
+        let (x0, y0) = (std.f32.max(std.f32.floor(e.x0 / sx), 0.0).to_u64(), std.f32.max(std.f32.floor(e.y0 / sy), 0.0).to_u64())
+        let x1 = std.f32.min(e.x1 / sx, (TILES_X - 1).to_f32()).to_u64()
+        let y1 = std.f32.min(e.y1 / sy, (TILES_Y - 1).to_f32()).to_u64()
+        for y in y0..y1 + 1 { for x in x0..x1 + 1 { s.name_in(y * TILES_X + x, slot, b.r, bodies) } }
+    }
+    let base = MAX_BODIES * STRIDE
+    for i in 0..tiles * (PER_TILE / 3) { s.put(base + i, s.lists[i * 3], s.lists[i * 3 + 1], s.lists[i * 3 + 2]) }
+    // Each bearing's nearest inlay.
+    s.laid.clear()
+    for slot in 0..s.order.len() {
+        let b = bodies[s.order[slot].at]
+        if b.inlay is .None { continue }
+        let far = std.f32.max(std.f32.hypot(b.pos[0], b.pos[2]), 1.0)
+        s.laid.push(Bears { slot: slot.to_u8(), at: std.f32.rem_euclid(std.f32.atan2(b.pos[2], b.pos[0]) - SWEEP * std.f32.ln(far), std.f32.TAU) })
+    }
+    for bin in 0..BEARINGS {
+        let at = (bin.to_f32() + 0.5) / BEARINGS.to_f32() * std.f32.TAU
+        let (best, nearest) = (NONE, std.f32.INFINITY)
+        for l in s.laid {
+            // Both lie within one turn: the short way round is one or the other.
+            let d = std.f32.abs(l.at - at)
+            let off = std.f32.min(d, std.f32.TAU - d)
+            if off < nearest { best = l.slot; nearest = off }
+        }
+        s.put(SPOKES + bin, best, 0, 0)
+    }
+}
+
+/// Names the body in `slot`, `r` large, in tile `t`. A full one drops its smallest for it, or keeps it out.
+fn Sheet.name_in(mut s: Sheet, t: u64, slot: u64, r: f32, bodies: Vec<Body>) {
+    let at = t * PER_TILE
+    let count = s.counts[t]
+    if count < PER_TILE { s.lists[at + count] = slot.to_u8(); s.counts[t] = count + 1; return }
+    if r <= s.least[t] { return }
+    let (least, small) = (0u64, std.f32.INFINITY)
+    for i in 0..PER_TILE {
+        let size = bodies[s.order[s.lists[at + i].to_u64()].at].r
+        if size < small { least = i; small = size }
+    }
+    s.least[t] = small
+    if small < r {
+        for i in least..PER_TILE - 1 { s.lists[at + i] = s.lists[at + i + 1] }
+        s.lists[at + PER_TILE - 1] = slot.to_u8()
+        s.least[t] = 0.0
+    }
+}

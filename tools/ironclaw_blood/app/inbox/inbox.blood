@@ -111,6 +111,7 @@ fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch:
     s.inbox.error = ""
     zlo.titles.learn_rows(mut s)
     zlo.logos.sync(mut s)
+    zlo.command.refresh(mut s)
     poll(mut s)
 }
 

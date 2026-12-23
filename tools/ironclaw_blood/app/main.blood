@@ -2,19 +2,11 @@
 /// scene a picture of one screen made without touching anything outside it.
 namespace zlo
 
-/// How far the clock on the wall is ahead of the world's, in seconds.
-fn zone() -> i64 needs { std.sys.Clock } {
-    let now = std.sys.Clock.wall()
-    let (here, there) = (std.time.local(now) catch { std.sys.IoError { .. } => return 0 }, std.time.utc(now))
-    let days = std.time.days_from_civil(here.date) - std.time.days_from_civil(there.date)
-    days * 86_400 + (here.time.hour.to_i64() - there.time.hour.to_i64()) * 3_600 + (here.time.minute.to_i64() - there.time.minute.to_i64()) * 60
-}
-
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
-    let (w, h): (f32, f32) = (1280.0, 820.0)
+    let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
     let i: u64 = 0
     while i < args.len() {
@@ -35,26 +27,32 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let assets = zlo.app.assets()
     // A name of its own, so the desktop never mistakes it for the Rune app beside it.
     let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
+    // The app draws its own title bar and edges.
+    let _ = zlo.host.LinuxWindow.client_frame(1)
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, zlo.client.thread_stream.StreamLane.new())
     s.prefs_path = if dir.is_empty() { "" } else { std.path.join(dir, "prefs.json") }
+    s.here = zlo.startup.here(std.path.parent(dir) ?? "")
     s.assets = assets.clone()
     s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
-    s.window.w = w
-    s.window.h = h
+    // As it was left, or as asked for.
+    let open = if w >= 100.0 && h >= 100.0 { zlo.window_state.Saved { w, h } } else if scene.is_empty() { zlo.window_state.opening(zlo.window_state.read(dir)) } else { zlo.window_state.FIRST }
+    s.window.w = open.w
+    s.window.h = open.h
+    s.window.saved = open
+    if open.maximized { s.acts.push(.ToggleMaximise) }
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
-    s.mission.zone_s = zone()
     let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
     if !scene.is_empty() {
         s.fixture = true
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
         return zlo.app.run(mut s, assets, shot)?
     }
+    zlo.mission.start(mut s)
     s.places = zlo.places.read()
     s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
-    zlo.mission.start(mut s)
     s.compose.home = s.places.user.clone()
     if !dir.is_empty() { s.compose.store = zlo.compose.drafts.load(dir) }
     let code = zlo.app.run(mut s, assets, shot)?

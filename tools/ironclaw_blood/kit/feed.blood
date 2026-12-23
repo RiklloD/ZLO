@@ -128,3 +128,19 @@ pub fn feed<M>(mut v: ui.View<M>, key: str, f: Feed, row: |mut ui.View<M>, u64| 
         for i in at.first..at.end { v.col_at("r", i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i) } }
     }
 }
+
+pub fn Feed.to_top(mut f: Feed) {
+    f.stick = false
+    let _ = f.list.scroll_to(0)
+}
+
+/// Scrolls just far enough that row `key` is in view.
+pub fn Feed.reveal(mut f: Feed, key: str) {
+    for i in 0..f.keys.len() {
+        if f.keys[i] != key { continue }
+        let (top, tall) = (f.list.rows.top(i), f.list.rows.height(i))
+        f.stick = false
+        if top < f.list.offset() { let _ = f.list.scroll_to(top) } else if top + tall > f.list.offset() + f.list.view { let _ = f.list.scroll_to(top + tall - f.list.view) }
+        return
+    }
+}

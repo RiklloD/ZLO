@@ -268,7 +268,7 @@ priv fn send(mut s: zlo.State, who: str, cursor: Option<str>) {
 /// A page arrived from `who`; `more` when it goes under what was read of it. Dropped unless it
 /// answers the newest query.
 pub fn landed(mut s: zlo.State, who: str, asked: u64, more: bool, move page: Result<zlo.client.mission.MissionLedgerPage, str>) {
-    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    let (now, zone) = (s.wall_ms, s.zone_ms / 1000)
     let news: Vec<str> = []
     with(mut s) { mut x =>
         if x.asked == asked {
@@ -296,7 +296,7 @@ pub fn landed(mut s: zlo.State, who: str, asked: u64, more: bool, move page: Res
 /// Puts a settled project back on the map.
 pub fn reopen(mut s: zlo.State, thread_id: str) {
     s.mission.back.insert(thread_id.clone())
-    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    let (now, zone) = (s.wall_ms, s.zone_ms / 1000)
     with(mut s) { mut x =>
         for i in 0..x.shelves.len() {
             let before = x.shelves[i].rows.len()
@@ -319,7 +319,7 @@ pub fn keep(mut s: zlo.State, thread_id: str) {
 
 /// The change `thread` made was undone, or put back: its row says so.
 pub fn undone(mut s: zlo.State, thread: str, undone: bool) {
-    let (now, zone) = (s.wall_ms, s.mission.zone_s)
+    let (now, zone) = (s.wall_ms, s.zone_ms / 1000)
     with(mut s) { mut x =>
         for i in 0..x.shelves.len() { for k in 0..x.shelves[i].rows.len() {
             if x.shelves[i].rows[k].thread_id != thread { continue }
@@ -492,7 +492,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.mission.Missi
             // The time gives way to what can be done while the pointer is on the row.
             let still = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), pressed_opacity: .Some(0.0), inherit_hover: true })
             let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
-            v.row("time", ui.Box { style: still, w: .Fill, h: .Fixed { pt: 28.0 }, justify: .End, align: .Center, pad: ui.Insets { top: 9.0, right: pad } }) { mut v => zlo.kit.line(mut v, s.l, "t", clock(r.settled_at, s.mission.zone_s), zlo.mission.optics.small(p).tint(p.faint)) }
+            v.row("time", ui.Box { style: still, w: .Fill, h: .Fixed { pt: 28.0 }, justify: .End, align: .Center, pad: ui.Insets { top: 9.0, right: pad } }) { mut v => zlo.kit.line(mut v, s.l, "t", clock(r.settled_at, s.zone_ms / 1000), zlo.mission.optics.small(p).tint(p.faint)) }
             v.row("do", ui.Box { style: lit, w: .Fill, h: .Fixed { pt: 32.0 }, justify: .End, pad: ui.Insets { top: 4.0 } }) { mut v =>
                 zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "reopen", label: "Reopen", send: msg(.Reopen { thread: r.thread_id.clone() }), tip: "Put it back in the garden" }, wash)
             }

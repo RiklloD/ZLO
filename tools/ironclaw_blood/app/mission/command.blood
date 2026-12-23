@@ -9,8 +9,6 @@ pub const FILE: str = "mc-file:"
 /// Settled projects the menu lists at most.
 priv const FOUND_MAX: u64 = 24
 
-pub struct Entry { pub id: str, pub title: str, pub hint: str }
-
 /// How long ago something was, as the menu tells like-named things apart.
 pub fn ago(s: zlo.State, at_ms: i64) -> str { "${zlo.mission.words.span(at_ms, s.wall_ms)} ago" }
 
@@ -22,14 +20,14 @@ fn standing(s: zlo.State, sign: zlo.mission.sky.Sign, at_ms: i64) -> str {
 
 @derive(Copy) priv struct Listed { at: zlo.mission.model.At, sign: zlo.mission.sky.Sign }
 
-fn add_files(mut out: Vec<Entry>, thread: str, made: Vec<zlo.client.mission.MadeFile>, whose: str, title: str) {
-    for i in 0..made.len() { out.push(Entry { id: "$FILE$i:$thread", title: made[i].name.clone(), hint: "Open it · $whose, $title" }) }
+fn add_files(mut out: Vec<zlo.command.Mapped>, thread: str, made: Vec<zlo.client.mission.MadeFile>, whose: str, title: str) {
+    for i in 0..made.len() { out.push(zlo.command.Mapped { id: "$FILE$i:$thread", title: made[i].name.clone(), document: true, hint: "Open it · $whose, $title" }) }
 }
 
 /// What the menu lists from the map: every project on it, what matters most first, then the settled work its
 /// search found, the documents of both once something is typed, then each profile's planet (the next glaze;
 /// the focused profile lists all ten).
-pub fn entries(s: zlo.State) -> Vec<Entry> {
+pub fn entries(s: zlo.State) -> Vec<zlo.command.Mapped> {
     let map = s.mission.store.map
     let all: Vec<Listed> = []
     for i in 0..map.profiles.len() {
@@ -43,12 +41,12 @@ pub fn entries(s: zlo.State) -> Vec<Entry> {
     all.sort_by { a, b =>
         rank[place(a.sign)].cmp(rank[place(b.sign)]).then(s.mission.store.at(b.at).last_activity_at.cmp(s.mission.store.at(a.at).last_activity_at))
     }
-    let out: Vec<Entry> = []
+    let out: Vec<zlo.command.Mapped> = []
     for x in all {
         let p = s.mission.store.at(x.at)
-        out.push(Entry { id: p.lead_thread_id.clone(), title: p.title.clone(), hint: "${standing(s, x.sign, p.last_activity_at)} · ${map.profiles[x.at.profile].display_name}" })
+        out.push(zlo.command.Mapped { id: p.lead_thread_id.clone(), title: p.title.clone(), hint: "${standing(s, x.sign, p.last_activity_at)} · ${map.profiles[x.at.profile].display_name}" })
     }
-    for r in s.mission.found.rows { out.push(Entry { id: r.thread_id.clone(), title: r.title.clone(), hint: "Settled ${ago(s, r.settled_at)} · ${zlo.mission.profile_name(s, r.profile_id) ?? r.profile_id.clone()}" }) }
+    for r in s.mission.found.rows { out.push(zlo.command.Mapped { id: r.thread_id.clone(), title: r.title.clone(), hint: "Settled ${ago(s, r.settled_at)} · ${zlo.mission.profile_name(s, r.profile_id) ?? r.profile_id.clone()}" }) }
     if !s.mission.found.query.is_empty() {
         for x in all {
             let p = s.mission.store.at(x.at)
@@ -62,10 +60,10 @@ pub fn entries(s: zlo.State) -> Vec<Entry> {
     for f in map.profiles {
         let now: u64 = if s.mission.sky.planet(f.profile_id) is .Some(p) { p.dial } else { 0 }
         if s.mission.focus == .Some(f.profile_id.clone()) {
-            for i in 0..names.len() { out.push(Entry { id: "$GLAZE$i:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[i]}", hint: "Its planet in Mission control${if i == now { " · now" } else { "" }}" }) }
+            for i in 0..names.len() { out.push(zlo.command.Mapped { id: "$GLAZE$i:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[i]}", hint: "Its planet in Mission control${if i == now { " · now" } else { "" }}" }) }
         } else {
             let next = (now + 1) % names.len()
-            out.push(Entry { id: "$GLAZE$next:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[next]}", hint: "Its planet in Mission control, now ${names[now]}" })
+            out.push(zlo.command.Mapped { id: "$GLAZE$next:${f.profile_id}", title: "Glaze ${f.display_name}: ${names[next]}", hint: "Its planet in Mission control, now ${names[now]}" })
         }
     }
     out
@@ -104,7 +102,7 @@ pub fn found_there(mut s: zlo.State, asked: u64, move rows: Vec<zlo.client.missi
 /// Opens what was picked in the menu: a project or a settled thread, a glaze, a document. On the map when it
 /// is there, else its sheet alone.
 pub fn open(mut s: zlo.State, id: str) {
-    if !(s.page is .Mission) { zlo.frame.on(mut s, .Show { page: .Mission }) }
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
     if id.starts_with(GLAZE) || id.starts_with(FILE) {
         let from = if id.starts_with(GLAZE) { GLAZE.len() } else { FILE.len() }
         let rest = std.text.split_once(id[from..id.len()], ":") catch { NotFound => return }

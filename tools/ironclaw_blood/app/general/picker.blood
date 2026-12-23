@@ -1,0 +1,34 @@
+/// The desktop's own dialog for choosing a file or a folder. Blood has none, so it is asked for
+/// with the program each desktop brings: `zenity` (GNOME), `kdialog` (KDE), `osascript` on macOS.
+namespace zlo.picker
+
+/// Asks for a folder, starting in `at`. Nothing when the person changed their mind; the words
+/// say why no dialog came up.
+pub fn folder(title: str, at: str) -> Result<Option<str>, str> needs { std.sys.Process } {
+    let zenity: Vec<str> = ["zenity", "--file-selection", "--directory", "--title=$title", "--filename=$at/"]
+    let kdialog: Vec<str> = ["kdialog", "--title", title.clone(), "--getexistingdirectory", at.clone()]
+    ask([zenity, kdialog], "POSIX path of (choose folder with prompt \"$title\")")
+}
+
+/// Asks for one file; `kinds` are the endings to show under the name `named`.
+pub fn file(title: str, at: str, named: str, kinds: [str]) -> Result<Option<str>, str> needs { std.sys.Process } {
+    let globs = std.text.join(["*.$k *.${std.text.upper(k)}" for k in kinds], " ")
+    let zenity: Vec<str> = ["zenity", "--file-selection", "--title=$title", "--filename=$at/"]
+    let kdialog: Vec<str> = ["kdialog", "--title", title.clone(), "--getopenfilename", at.clone()]
+    if !kinds.is_empty() { zenity.push("--file-filter=$named | $globs"); kdialog.push("$named ($globs)") }
+    ask([zenity, kdialog], "POSIX path of (choose file with prompt \"$title\")")
+}
+
+fn ask(ways: Vec<Vec<str>>, script: str) -> Result<Option<str>, str> needs { std.sys.Process } {
+    let all: Vec<Vec<str>> = if std.os.target() is .MacOs { [["osascript", "-e", script.clone()]] } else { ways.clone() }
+    for argv in all {
+        let out = std.sys.Process.run_status(std.sys.argv_command(argv)) catch { std.sys.IoError { .. } => continue }
+        if zlo.startup.well(out) {
+            let path = out.stdout.replace("\n", "")
+            return .Ok(if path.is_empty() { .None } else { .Some(path) })
+        }
+        // 127: the program is missing. Anything else is the person closing the dialog.
+        if !(out.status is .Code { code: 127 }) { return .Ok(.None) }
+    }
+    .Err("No file dialog on this computer: install zenity or kdialog.")
+}
