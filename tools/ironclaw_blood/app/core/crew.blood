@@ -6,8 +6,9 @@ namespace zlo.crew
 /// the calls beside them.
 pub const WORKERS: u64 = 24
 
-/// What a job may use: the services that are safe on any thread.
-pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process }
+/// What a job may use: the services that are safe on any thread, and the terminal ZLO was started
+/// from for a failure that is no news to the person.
+pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, std.sys.Process, std.sys.Stdio }
 
 /// One job on its way to a worker. `cancel` ends it early, from the loop.
 /// `lane` is where its messages go: 0 for work that belongs to no computer in particular.
@@ -24,6 +25,7 @@ pub fn tied(job: zlo.Job) -> bool {
         .Link(j) => !(j is .Triage { .. })
         .Frame(j) => j is .Status(_)
         .General(j) => j is .Tools(_) | .Traces(_)
+        .Compose(j) => !(j is .WriteDrafts { .. })
         _ => true
     }
 }
@@ -44,29 +46,30 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
     sent
 }
 
-/// `done` hears the lane of every job that ended.
-pub fn worker(orders: std.sync.Channel<Order>, lanes: Vec<std.sync.Channel<zlo.Msg>>, done: std.sync.Channel<u64>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+/// `done` hears the lane of every job that ended. `pickers` is held while the model picker's
+/// preferences are read, changed and saved: the picker and the Providers page both do that.
+pub fn worker(orders: std.sync.Channel<Order>, lanes: Vec<std.sync.Channel<zlo.Msg>>, done: std.sync.Channel<u64>, pickers: std.sync.Mutex<()>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     loop {
         let order = orders.recv() catch { std.sync.ChannelClosed => return }
         let Order { task, client, cancel, lane } = move order
         defer std.tasks.CancelSource.close(move cancel)
-        run(move task.job, client, lanes[lane], wake, cancel.token())
+        run(move task.job, client, lanes[lane], wake, cancel.token(), pickers)
         let _ = done.try_send(lane)
     }
 }
 
-fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+fn run(move job: zlo.Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken, pickers: std.sync.Mutex<()>) needs { Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
     match move job {
         .Link(j) => zlo.link.run(move j, client, msgs, wake)
         .Frame(j) => zlo.frame.run(move j, client, msgs, wake)
         .Inbox(j) => if client is .Some(c) { zlo.inbox.run(move j, c, msgs, wake, cancel) }
         .Images(j) => zlo.images.run(move j, client, msgs, wake)
         .Chat(j) => if client is .Some(c) { zlo.chat.run(move j, c, msgs, wake, cancel) }
-        .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel)
+        .Compose(j) => zlo.compose.run(move j, client, msgs, wake, cancel, pickers)
         .General(j) => zlo.general.run(move j, client, msgs, wake, cancel)
         .Usage(j) => zlo.usage.run(move j, client, msgs, wake, cancel)
         .Notices(j) => zlo.notices.run(move j, client, msgs, wake, cancel)
-        .Providers(j) => zlo.providers.run(move j, client, msgs, wake, cancel)
+        .Providers(j) => zlo.providers.run(move j, client, msgs, wake, cancel, pickers)
         .Keyring(j) => zlo.keyring.run(move j, client, msgs, wake, cancel)
         .Hooks(j) => zlo.hooks.run(move j, client, msgs, wake, cancel)
         .Memory(j) => zlo.memory.run(move j, client, msgs, wake, cancel)

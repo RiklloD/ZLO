@@ -9,6 +9,8 @@ pub struct DocLook {
     pub ink: ui.Color
     /// Space under a paragraph.
     pub after: f32 = 12.0
+    /// Where a table does not fit, its widest columns give way first, and dates and names stay whole.
+    pub widest_first: bool = false
     /// The surface the text lies on.
     pub on: ui.Color
     /// Set while the text is still arriving.
@@ -176,7 +178,7 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
 
 /// Column widths for a table in `width`, as a browser lays them out: what each needs, or, when that
 /// does not fit, between its longest word and that, all by the same share.
-priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32) -> Vec<f32> {
+priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32, widest_first: bool) -> Vec<f32> {
     let (want, least): (Vec<f32>, Vec<f32>) = ([], [])
     for c in columns { let (w, n) = natural(mut v, l, c.head, pt, true); want.push(w + 20.0); least.push(n + 20.0) }
     for r in rows { for i in 0..want.len() { if i < r.len() { let (w, n) = natural(mut v, l, r[i], pt, false); want[i] = std.num.max<f32>(want[i], w + 20.0); least[i] = std.num.max<f32>(least[i], n + 20.0) } } }
@@ -185,6 +187,12 @@ priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Ve
     if widest <= width || widest <= 0.0 { return [std.f32.ceil(w) for w in want] }
     // Even the longest words do not fit beside each other: they break.
     if narrowest >= width || widest <= narrowest { return [w * width / narrowest for w in least] }
+    if widest_first {
+        // The one width no column passes, high enough that all of them fill the room.
+        let (lo, hi) = (0.0f32, width)
+        for _ in 0..24 { let cap = (lo + hi) * 0.5; let sum: f32 = 0.0; for i in 0..want.len() { sum += std.num.max<f32>(std.num.min<f32>(want[i], cap), least[i]) }; if sum > width { hi = cap } else { lo = cap } }
+        return [std.num.max<f32>(std.num.min<f32>(want[i], lo), least[i]) for i in 0..want.len()]
+    }
     let k = (width - narrowest) / (widest - narrowest)
     [least[i] + std.num.max<f32>(want[i] - least[i], 0.0) * k for i in 0..want.len()]
 }
@@ -200,7 +208,7 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
     let p = l.p
     let pt = l.rem(k.pt)
     let line_h = l.rem(k.line_h)
-    let widths = table_widths(mut v, l, columns, rows, pt, width - 2.0)
+    let widths = table_widths(mut v, l, columns, rows, pt, width - 2.0, k.widest_first)
     let total: f32 = 0.0
     for w in widths { total += w }
     let rule = tint(k.on, p.text, 0.08)

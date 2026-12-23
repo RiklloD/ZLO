@@ -401,7 +401,8 @@ pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: 
 }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    // What is drawn over the sand (names, the lines to the moons) ends where the garden does.
+    v.stack("garden", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
         zlo.mission.input.bind(s, mut v)
         sand(s, mut v, w, h)
         zlo.mission.names.draw(s, mut v, w, h)

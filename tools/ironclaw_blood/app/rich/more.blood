@@ -265,7 +265,8 @@ fn item(s: str, at: u64) -> Option<(Item, u64)> {
         let end = zlo.rich.at(s, "]>", i) ?? return .None
         let shut = zlo.rich.at(s, ")", end) ?? return .None
         out.words = .Some(zlo.rich.mermaid.clean(s[i + 2..end]))
-        let word = s[end + 2..shut].replace("(", "")
+        let mark = s[end + 2..shut].clone()
+        let word = mark.replace("(", "")
         out.to = .Some(match word.trim() { "right" => .Right, "left" => .Left, "up" => .Up, "down" => .Down, "x" => .Across, "y" => .Both, _ => return .None })
         i = shut + 1
     } else {
@@ -321,7 +322,10 @@ fn link(s: str, at: u64) -> Option<(zlo.rich.graph.Wire, u64)> {
 
 fn Blocks.add(mut d: Blocks, it: Item) -> u64 {
     if it.id != "space" { for i in 1..d.all.len() { if d.all[i].id == it.id && !it.id.is_empty() { if it.words is .Some(t) { d.all[i].words = t.clone() }; if it.shape is .Some(s) { d.all[i].shape = s }; return i } } }
-    d.all.push(Block { id: it.id.clone(), words: it.words ?? it.id.clone(), shape: it.shape ?? .Rect, span: it.span, what: if it.id == "space" { .Space } else if it.to is .Some(to) { .Arrow { to } } else { .Thing } })
+    let words = if it.words is .Some(t) { t.clone() } else { it.id.clone() }
+    let to = it.to
+    let what: What = if it.id == "space" { .Space } else if to is .Some(way) { .Arrow { to: way } } else { .Thing }
+    d.all.push(Block { id: it.id.clone(), words, shape: it.shape ?? .Rect, span: it.span, what: move what })
     let i = d.all.len() - 1
     let g = d.stack[d.stack.len() - 1]
     d.all[g].kids.push(i)
@@ -333,7 +337,7 @@ pub fn blocks(lines: [str]) -> Option<zlo.rich.figure.Figure> {
     d.all.push(Block { id: "", words: "", what: .Holds })
     for s in lines {
         let g = d.stack[d.stack.len() - 1]
-        if zlo.rich.mermaid.after(s, "columns") is .Some(t) { d.all[g].cols = if std.num.parse_u64(t) is .Ok(n) { .Some(std.num.clamp<u64>(n, 1, 24)) } else { .None }; continue }
+        if zlo.rich.mermaid.after(s, "columns") is .Some(t) { let n = std.num.parse_u64(t) ?? 0; d.all[g].cols = if n > 0 { .Some(std.num.min<u64>(n, 24)) } else { .None }; continue }
         if s == "end" { if d.stack.len() > 1 { zlo.rich.drop_last(mut d.stack) }; continue }
         if s == "block" || s.starts_with("block:") {
             if d.stack.len() > 8 { return .None }

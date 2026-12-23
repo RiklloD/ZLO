@@ -15,7 +15,15 @@ pub struct Parsed {
 pub fn holds_blocks(text: str) -> bool { zlo.rich.holds(text) || zlo.rich.holds_fence(text) }
 
 /// Reads `text`; `known` turns the paths of a finished reply into links.
-pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {
+pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> { cut(text, streaming, !streaming, mut known) }
+
+/// Reads a page that is whole and was not written in a conversation: its paths stay words.
+pub fn page(text: str) -> Vec<Part> {
+    let none = zlo.chat.links.Known {}
+    cut(text, false, false, mut none)
+}
+
+priv fn cut(text: str, streaming: bool, linked: bool, mut known: zlo.chat.links.Known) -> Vec<Part> {
     let out: Vec<Part> = []
     let pieces = zlo.rich.cut(text, streaming)
     let last = pieces.len()
@@ -24,7 +32,7 @@ pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<
         i += 1
         match move p {
             .Drawn(b) => out.push(.Rich(move b))
-            .Prose { text: words } => prose(mut out, words, streaming, streaming && i == last, mut known)
+            .Prose { text: words } => prose(mut out, words, linked, streaming && i == last, mut known)
         }
     }
     if out.is_empty() { out.push(.Prose(zlo.kit.Doc.read(""))) }
@@ -33,10 +41,10 @@ pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<
 
 /// A stretch of Markdown. Its fences of diagrams and formulas are drawn, at the edge of the column
 /// and inside a list; `open`: its last line is still being written.
-priv fn prose(mut out: Vec<Part>, text: str, streaming: bool, open: bool, mut known: zlo.chat.links.Known) {
+priv fn prose(mut out: Vec<Part>, text: str, linked: bool, open: bool, mut known: zlo.chat.links.Known) {
     let formulas: Vec<zlo.rich.math.Lifted> = []
     let lifted = zlo.rich.math.lift(text, mut formulas)
-    let d = zlo.kit.Doc.read(if streaming { lifted } else { zlo.chat.links.link_paths(lifted, mut known) })
+    let d = zlo.kit.Doc.read(if linked { zlo.chat.links.link_paths(lifted, mut known) } else { lifted })
     zlo.rich.math.place(mut d, formulas)
     let any = false
     for b in d.blocks { if b.kind is .Code { lang, .. } && zlo.rich.is_fence(lang) && b.quotes == 0 { any = true } }

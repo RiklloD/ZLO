@@ -491,7 +491,7 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.mission.Missi
                             if !said.is_empty() { zlo.kit.line_fill(mut v, s.l, "said", said, quiet) }
                         }
                     } else if !said.is_empty() { let _ = zlo.kit.told(mut v, s.l, "said", said, quiet, room, 2) }
-                    let changed: Option<zlo.mission.changes.By> = if r.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: r.thread_id.clone(), change: c.clone() }) } else { .None }
+                    let changed: Option<zlo.mission.changes.By> = if r.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: r.thread_id.clone(), change: c }) } else { .None }
                     zlo.mission.made.slips(s, mut v, "mc-ledger-${r.thread_id}", r.thread_id, r.made, changed, room, on)
                 }
             }
@@ -503,5 +503,6 @@ priv fn entry(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.mission.Missi
                 zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "reopen", label: "Reopen", send: msg(.Reopen { thread: r.thread_id.clone() }), tip: "Put it back in the garden" }, wash)
             }
         }
+        zlo.kit.hovers(mut v, { dy => msg(.Scroll { dy }) })
     }
 }

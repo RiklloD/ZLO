@@ -10,7 +10,9 @@ pub fn look(props: str) -> Look {
     let out = Look {}
     for part in props.replace(";", ",").split(",") {
         let at = part.find(":") ?? continue
-        let v = part[at + 1..].replace("!important", "").trim().clone()
+        let said = part[at + 1..].clone()
+        let plain = said.replace("!important", "")
+        let v = plain.trim().clone()
         match part[..at].trim() {
             "fill" => out.fill = zlo.rich.charts.colour(v)
             "stroke" => out.stroke = zlo.rich.charts.colour(v)
@@ -22,7 +24,7 @@ pub fn look(props: str) -> Look {
     out
 }
 
-fn halves(s: str) -> (str, str) { let t = s.trim().clone(); let at = t.find(" ") ?? return (t, ""); (t[..at].clone(), t[at + 1..].trim().clone()) }
+fn halves(s: str) -> (str, str) { let t = s.trim().clone(); let at = t.find(" ") ?? return (t, ""); let first = t[..at].clone(); let rest = t[at + 1..].trim().clone(); (first, rest) }
 
 /// Takes `classDef`, `style` and `cssClass`, and `class A,B name` where `class` means that.
 pub fn Sheet.read(mut s: Sheet, line: str, class: bool) -> bool {
@@ -32,7 +34,8 @@ pub fn Sheet.read(mut s: Sheet, line: str, class: bool) -> bool {
     if zlo.rich.mermaid.after(line, word) is .Some(rest) {
         let at = rest.trim().rfind(" ") ?? return true
         let name = rest.trim()[at + 1..].clone()
-        for n in rest.trim()[..at].replace("\"", "").split(",") { s.give(zlo.rich.mermaid.clean(n), name) }
+        let who = rest.trim()[..at].clone()
+        for n in who.replace("\"", "").split(",") { s.give(zlo.rich.mermaid.clean(n), name) }
         return true
     }
     false

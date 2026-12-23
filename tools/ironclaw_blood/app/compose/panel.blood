@@ -64,10 +64,10 @@ priv fn row_face(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, q: z
     v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
         if item.is_sending() { zlo.kit.spinner(mut v, "busy", 12.0, p.muted) }
         else if editing {
-            zlo.kit.line(mut v, l, "note", "Editing in the composer", l.xs())
+            zlo.kit.line(mut v, l, "note", "Editing in the composer", zlo.kit.Type { line: 16.0, ..l.xs() })
             zlo.kit.plain.button(mut v, l, "cancel", ghost("Cancel"), .Compose(.Queue(.CancelEdit { thread: b.thread.clone() })))
         } else if !zlo.compose.queue.busy(s, b.thread) && lit { acts(s, mut v, b, q, ix) }
-        zlo.kit.line(mut v, l, "caption", caption(item, ix, n, q.held), l.xs().tint(p.faint))
+        zlo.kit.line(mut v, l, "caption", caption(item, ix, n, q.held), zlo.kit.Type { line: 16.0, ..l.xs().tint(p.faint) })
     }
 }
 

@@ -371,8 +371,8 @@ fn reset(mut s: zlo.State) {
     s.over.confirm = .None
     s.jobs.retain { t => !zlo.crew.tied(t.job) }
     s.timers.retain { t => !tied(t.msg) }
+    zlo.compose.forget_computer(mut s)
     zlo.chat.forget_computer(mut s)
-    s.compose = zlo.compose.Part {}
     s.usage = zlo.usage.Part {}
     s.notices = zlo.notices.Part {}
     s.providers = zlo.providers.Part {}
@@ -399,8 +399,10 @@ fn reset(mut s: zlo.State) {
     zlo.welcome.computer_switched(mut s)
 }
 
-/// Whether a message that waits speaks of one computer's data.
+/// Whether a message that waits speaks of one computer's data. Drafts are kept on this one,
+/// whichever is in use.
 fn tied(m: zlo.Msg) -> bool {
+    if m is .Compose(.SaveDrafts) | .Compose(.DraftsSaved { .. }) { return false }
     m is .Chat(_) | .Compose(_) | .Usage(_) | .Notices(_) | .Providers(_) | .Keyring(_) | .Hooks(_) | .Memory(_) | .Skills(_) | .Plugins(_)
         | .Profiles(_) | .Automations(_) | .Files(_) | .Projects(_) | .Operator(_) | .Mission(_) | .Command(_)
 }

@@ -302,12 +302,13 @@ fn prop(props: str, key: str) -> str {
 fn link_style(mut x: Extra, rest: str) {
     let cut = rest.find(" ") ?? return
     let (ink, width): (Option<ui.Color>, Option<f32>) = (.None, .None)
-    for part in rest[cut..].split(",") {
+    let (who, what) = (rest[..cut].clone(), rest[cut..].clone())
+    for part in what.split(",") {
         let c = part.find(":") ?? continue
         let v = part[c + 1..].trim().clone()
         match part[..c].trim() { "stroke" => ink = zlo.rich.charts.colour(v), "stroke-width" => width = zlo.rich.charts.px(v), _ => {} }
     }
-    for n in rest[..cut].split(",") {
+    for n in who.split(",") {
         if n.trim() == "default" { x.lines.push((.None, ink, width)); continue }
         let k = std.num.parse_u64(n.trim()) ?? continue
         x.lines.push((.Some(k), ink, width))
@@ -663,7 +664,7 @@ pub fn classes(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
     }
     if d.all.is_empty() || d.all.len() + d.wires.len() > zlo.rich.mermaid.MOST { return .None }
     let ids: Vec<str> = ["" for _ in 0..d.all.len()]
-    for (id, k) in d.names { ids[k] = id.clone() }
+    for id in d.names.keys() { if d.names.lookup(id) is .Some(k) { ids[k] = id.clone() } }
     let nodes: Vec<Node> = []
     let boxes: Vec<Card> = []
     for c in d.all { let (card, size) = card_of(c.stereo, c.label, c.fields, c.methods); boxes.push(card); nodes.push(Node { size, group: c.group }) }
@@ -807,7 +808,7 @@ pub fn entities(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
     }
     if d.all.is_empty() || d.all.len() + d.wires.len() > zlo.rich.mermaid.MOST { return .None }
     let ids: Vec<str> = ["" for _ in 0..d.all.len()]
-    for (id, k) in d.names { ids[k] = id.clone() }
+    for id in d.names.keys() { if d.names.lookup(id) is .Some(k) { ids[k] = id.clone() } }
     let cols: Vec<Vec<f32>> = []
     let heads: Vec<Vec<str>> = []
     let cells: Vec<Vec<Vec<Vec<str>>>> = []

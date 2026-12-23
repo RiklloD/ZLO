@@ -80,14 +80,6 @@ fn recover(mut s: zlo.State, thread: str) {
 
 // ── sending ──────────────────────────────────────────────────────────────
 
-/// Where a thread went when it was sent to another computer.
-fn continues_on(label: str) -> str { "This thread continues on $label. Open it there, or start a new thread here." }
-
-fn moved_away(s: zlo.State, thread: str) -> Option<str> {
-    let .Some(i) = s.inbox.find(thread) else { return .None }
-    if s.inbox.rows[i].moved_to is .Some(to) { .Some(continues_on(to.label)) } else { .None }
-}
-
 /// The channel this app's messages go through.
 fn channel(s: zlo.State) -> Option<str> { if s.link.session is .Some(i) { i.session_channel_extension_id.clone() } else { .None } }
 
@@ -106,7 +98,8 @@ fn send(mut s: zlo.State, thread: str, other: bool) {
     if s.compose.boxes[i].queue.editing.is_some() { zlo.compose.queue.submit_edit(mut s, thread, other); return }
     let out = zlo.compose.inline.outgoing(zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files))
     if out.text.is_empty() && out.files.is_empty() { return }
-    if moved_away(s, thread) is .Some(why) { zlo.compose.set_error(mut s, thread, why); return }
+    let gone = zlo.computers.moving.moved_away(s, thread)
+    if !gone.is_empty() { zlo.compose.set_error(mut s, thread, gone); return }
     if out.files.is_empty() && zlo.compose.goals.command(out.text) is .Some(what) { zlo.compose.goals.obey(mut s, thread, what); return }
     if out.files.is_empty() && zlo.client.commands.match_command(out.text, s.compose.lists.sources.commands).is_some() { run_command(mut s, thread, out.text); return }
     let running = zlo.compose.running(s, thread).is_some()
@@ -191,7 +184,8 @@ fn on(mut s: zlo.State, move msg: Msg) {
 priv fn failure(mut s: zlo.State, thread: str, f: zlo.client.Failure) -> str {
     if f.status == 409u16 && f.message.contains("(thread_moved)") {
         zlo.inbox.on(mut s, .Refresh)
-        return moved_away(s, thread) ?? continues_on("another computer")
+        let gone = zlo.computers.moving.moved_away(s, thread)
+        return if gone.is_empty() { zlo.computers.moving.continues_on("another computer") } else { gone }
     }
     if f.never_arrived() { return "${f.message}. Your message was not sent." }
     if f.kind is .TooLate | .CutOff { return "${f.message}. It may still have got your message: look here before you send it again." }

@@ -193,7 +193,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An enum of errors is matched by variant (`image.Error.Malformed`), a struct of one by `Failure { message, .. }`;
   `catch { f => .Err(f) }` keeps a whole one.
 - Two `blood` commands on one store cancel each other; give a second one `--db DIR`.
-  A compiler run takes 1 to 3.6 GB. On the shared build machine `~/.local/blood/blood` is a queue in front of the
+  A compiler run takes 1 to 7 GB; `/tmp` may live in memory, so keep stores (`--db`) out of it. On the shared build machine `~/.local/blood/blood` is a queue in front of the
   compiler (a few at once): wait with a long timeout, never start a second run because the first is slow.
   `blood check` beside `blood test` can also refuse the test run as "superseded".
 - One closure cannot be used inside two closure arguments of one call. `match try f(c) { .. }` needs
@@ -221,12 +221,29 @@ when you have driven it live against an isolated backend. Say what does not matc
 - The toolkit does not pull a scroll offset back when the content gets shorter (`zlo.pages.fit` does). A page under
   the computer banner has another node path: `zlo.pages.place.of`. `??` on a borrowed `Option` gives a view.
 - Run `./bootstrap.sh` after a merge that changes `patches/`, or linking fails.
-- The window sleeps until something happens (`patches/0001` watches the wake pipe): state changed by the loop itself
+- The window sleeps until something happens (`patches/0004` watches the wake pipe): state changed by the loop itself
   through `zlo.on` is drawn only after `r.invalidate(0)`, and what moves by itself needs a spring, a loop or a timer.
   The runner's clock is 0 until its first turn: `ui.WindowHost.now_ns()` at launch.
 - Start a window move after about 3 pt of travel, or the window manager swallows the double click. Rounded clipping
   hides the corners from the pointer too. `on_input` Move and Leave reach the topmost control only.
 - Pattern bindings cannot be `mut`: keep state in place with an `Idle` phase instead of an `Option<Run>`.
+- Hover comes from the nearest interactive ancestor: a row whose hit button is a sibling needs an `on_click` itself.
+  `clip_children` with a large radius cuts letters a few points inside the curve. The window blends in linear
+  light: black at `a` over a picture is `1 - (1 - a)^2.2`. Do not edit files while `blood test` loads.
+- Asking for a frame in `settle` also needs `r.wake_now()`: the runner sleeps after drawing. A press gives the
+  keyboard to any `on_input` area, even one that hears no keys. A local variable hides a function of its name.
+- Tests with a `TempDir` need a named helper inside `provide { std.sys.Host }`. `std.path.parent` fails instead of
+  answering an `Option`. `--dev` builds are good enough for looking at screens. `dev/live` needs `XD_WM=1` for a
+  clean quit.
+- `inherit_hover` follows the nearest container that takes input: a row without its own lights up the whole list. A
+  nested `on_input` that answers `.Pass` does not hand the event to the outer one: forward the wheel, and never
+  wrap selectable text this way. `describe` marks the innermost node: name a container from inside.
+- Space arrives as `KeyIn.Space`, never as text. Keyboard focus moves one turn late: fast typing can reach the old
+  control.
+- The engine records what a result changed only if the profile's folder is a git repository with an identity.
+- A `describe`d control shows its description as a tooltip: put press areas on their own undescribed layer. Give
+  text in a row of even height an even `line`, or its descenders are cut at 1x. `x ?? y` on a borrowed field is a
+  view: clone it. `xclip` answers any type asked for: ask for `TARGETS` first.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,

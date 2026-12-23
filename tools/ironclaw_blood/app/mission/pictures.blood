@@ -169,9 +169,6 @@ priv fn read(mut s: zlo.State) {
     else { zlo.mission.made.fetch(mut s, thread, file, .Picture) }
 }
 
-/// A picture lies over the window.
-pub fn looking(s: zlo.State) -> bool { s.mission.pictures.open is .Some(_) }
-
 /// Escape: a zoomed one fits again, then it goes. False when there was none.
 pub fn back(mut s: zlo.State) -> bool {
     let .Some(x) = s.mission.pictures.open else { return false }

@@ -155,7 +155,7 @@ pub fn quadrant(lines: [str], room: f32) -> Option<zlo.rich.figure.Figure> {
     let classes: Vec<(str, Look)> = []
     let spots: Vec<Spot> = []
     let any = false
-    for l in lines { if zlo.rich.mermaid.after(l, "classDef") is .Some(t) { let at = t.find(" ") ?? continue; classes.push((t[..at].clone(), look(t[at + 1..]))) } }
+    for l in lines { if zlo.rich.mermaid.after(l, "classDef") is .Some(t) { let at = t.find(" ") ?? continue; let name = t[..at].clone(); let how = look(t[at + 1..]); classes.push((name, how)) } }
     for l in lines {
         if zlo.rich.mermaid.after(l, "title") is .Some(t) { title = .Some(zlo.rich.mermaid.clean(t)); continue }
         if zlo.rich.mermaid.after(l, "classDef") is .Some(_) { continue }
@@ -258,7 +258,7 @@ fn axis(s: str) -> AxisOf {
     if zlo.rich.at(s, "[") is .Some(at) { return AxisOf { title: zlo.rich.mermaid.clean(s[..at]), names: [zlo.rich.mermaid.clean(x) for x in list(s[at..])] } }
     if zlo.rich.at(s, "-->") is .Some(at) {
         let a = s[..at].trim().clone()
-        let cut = if a.rfind(" ") is .Some(k) { k + 1 } else { 0 }
+        let cut = if zlo.rich.last(a, " ") is .Some(k) { k + 1 } else { 0 }
         if finite(a[cut..]) is .Some(lo) && finite(s[at + 3..]) is .Some(hi) && lo != hi { return AxisOf { title: zlo.rich.mermaid.clean(a[..cut]), ends: .Some((std.num.min<f32>(lo, hi), std.num.max<f32>(lo, hi))) } }
     }
     AxisOf { title: zlo.rich.mermaid.clean(s) }
@@ -429,14 +429,18 @@ fn attr(s: str, key: str) -> str {
     let rest = s.trim().clone()
     while zlo.rich.at(rest, ":") is .Some(at) {
         let before = rest[..at].trim().clone()
-        let name = if before.rfind(" ") is .Some(k) { before[k + 1..].clone() } else { before }
+        let name = if zlo.rich.last(before, " ") is .Some(k) { before[k + 1..].clone() } else { before }
         let after = rest[at + 1..].trim().clone()
         let (value, next) = if after.starts_with("\"") {
             let end = after.find_from("\"", 1) ?? after.len()
-            (after[1..end].clone(), if end < after.len() { after[end + 1..].clone() } else { "" })
+            let said = after[1..end].clone()
+            let more = if end < after.len() { after[end + 1..].clone() } else { "" }
+            (said, more)
         } else {
             let end = after.find(" ") ?? after.len()
-            (after[..end].clone(), after[end..].clone())
+            let said = after[..end].clone()
+            let more = after[end..].clone()
+            (said, more)
         }
         if name == key { return zlo.rich.mermaid.clean(value) }
         rest = next.trim().clone()
@@ -447,7 +451,7 @@ fn attr(s: str, key: str) -> str {
 /// A branch's name, quoted or bare, and what follows it.
 fn named(s: str) -> (str, str) {
     let t = s.trim().clone()
-    if t.starts_with("\"") && t.find_from("\"", 1) is .Some(end) { return (zlo.rich.mermaid.clean(t[1..end]), t[end + 1..].clone()) }
+    if t.starts_with("\"") && zlo.rich.at(t, "\"", 1) is .Some(end) { return (zlo.rich.mermaid.clean(t[1..end]), t[end + 1..].clone()) }
     let end = t.find(" ") ?? t.len()
     (zlo.rich.mermaid.clean(t[..end]), t[end..].clone())
 }
@@ -590,7 +594,7 @@ pub fn git(lines: [str]) -> Option<zlo.rich.figure.Figure> {
         for p in all[k].parents.clone() {
             let vp = lane_of[all[p].branch]
             let a = map.at(along[p], vp)
-            let pts = if vp == vk { [a, b] } else if vp < vk { elbow(a, map.at(along[p], vk), b) } else { elbow(a, map.at(along[k], vp), b) }
+            let pts: Vec<zlo.rich.figure.Pt> = if vp == vk { [a, b] } else if vp < vk { elbow(a, map.at(along[p], vk), b) } else { elbow(a, map.at(along[k], vp), b) }
             f.path(pts, 2.0, .Solid { h: zlo.rich.figure.hue(if vp < vk { all[k].branch } else { all[p].branch }) }, holes)
         }
         if all[k].picked is .Some(s) {
