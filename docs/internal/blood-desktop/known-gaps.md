@@ -19,9 +19,6 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Of the motion:** a changed model name rolls over as a whole; in the Rune app only the letters that changed do.
 - **A desktop scaled by a fraction on X11** gets the window at 100 %. On Wayland it is drawn at the very scale
   (`patches/0026-ui-linux-fractional-scale.patch`, checked with `dev/waydesk`).
-- **Every text that can be selected is a stop of the Tab key** (an address, a command, a document). The toolkit makes one of
-  whatever listens to the pointer, and a node cannot decline. Bars of segments are sent on by the app
-  (`app/pages/bars.blood`).
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **Two of the toolkit's own tests fail** on Linux with our patches and without them.

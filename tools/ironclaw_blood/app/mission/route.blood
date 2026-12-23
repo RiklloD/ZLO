@@ -69,6 +69,8 @@ pub struct Part {
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
     pub day: zlo.mission.day.Part = zlo.mission.day.Part {}
     pub quiet: zlo.mission.quiet.Part = zlo.mission.quiet.Part {}
+    /// The letter that may have been the first of a word (`input`).
+    pub begun: Option<zlo.mission.input.Begun> = .None
     pub afar: zlo.mission.afar.Part = zlo.mission.afar.Part {}
     pub setup: zlo.mission.setup.Part = zlo.mission.setup.Part {}
     pub pane: zlo.mission.pane.Part = zlo.mission.pane.Part {}

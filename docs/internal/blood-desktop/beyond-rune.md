@@ -15,6 +15,11 @@ At rest it takes no room. Under the pointer, or with `T`, it rises, and Nova's p
 `Enter` goes there, the arrows go from light to light. With `T` it begins at the first thing that came in while the person was
 away. Up close it speaks of that planet alone. The garden does not move for it.
 
+Over the risen line lies what is at work, a bar in its planet's colour from when it began until now, the four that have been at it
+longest. A planet under the pointer keeps its lights and the others dim.
+
+`T` and `Q` are also first letters: another letter within a second makes them the beginning of what is written to Nova.
+
 - It needs a week of put-away work: each computer's ledger is read on a connection, 40 rows, and again when something was
   put away.
 - It is in every picture of the garden at rest, so their numbers in [visual-parity.md](visual-parity.md) are a little above what differs otherwise.

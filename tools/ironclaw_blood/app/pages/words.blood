@@ -39,6 +39,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, id: str, text: str,
         }
         if one_line { zlo.kit.line(mut v, l, "t", text, t) } else { zlo.kit.para(mut v, l, "t", text, t) }
     }
+    // It is no stop on the way through the page.
+    v.describe(ui.PASSED, "")
     // The event is known before its handler runs, and only here can text be measured.
     let here = v.scope_id().child(key)
     let (at, w): (u32, f32) = if zlo.kit.event_at(v, here) is .Some(pt) && v.input_request is .Some(q) {

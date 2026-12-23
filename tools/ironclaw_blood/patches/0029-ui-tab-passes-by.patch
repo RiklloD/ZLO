@@ -1,0 +1,56 @@
+ui: a node the Tab key passes by.
+
+Whatever listens to the pointer is a stop of the Tab key. A text whose words can be selected listens too, and a page of them
+took a dozen presses to cross. `View.describe(ui.PASSED, "")` lets the Tab key pass the node declared last; the pointer
+still gives it the keyboard. Screen readers are not told of the bit.
+diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
+index b1a2fa6..64adcfd 100644
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -83,6 +83,9 @@ pub const SELECTED: u8 = 4u8
+ pub const DISABLED: u8 = 8u8
+ pub const SELECTABLE: u8 = 16u8
+ pub const READ_ONLY: u8 = 32u8
++/// Not for a screen reader: the Tab key passes the node by. A text whose words can be selected listens to the
++/// pointer and may hold the keyboard, and is still no stop on the way through a page.
++pub const PASSED: u8 = 64u8
+ 
+ namespace ui.engine
+ 
+@@ -734,7 +737,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                 is_switch = is_switch || mk.is_switch
+                 is_dialog = is_dialog || mk.is_dialog
+                 if mk.field_label is .Some(_) { field_label = mk.field_label }
+-                flags = flags | mk.flags
++                flags = flags | (mk.flags & 63u8)
+                 if mk.value_len > 0u32 {
+                     vat = mk.value_at
+                     vlen = mk.value_len
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 92ce1fa..abaa8c1 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -3484,13 +3484,21 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
+         let p = ui.authority.Pick { stamp: table.stamp, target }
+         if ui.authority.admit(w.authority, p) is .None { continue }
+         let id = ui.Id { bits: target.owner.key }
+-        if first.is_none() { first = id }
+-        if seen { return id }
++        let stop = !passed(w.slab.v.decl, id)
++        if stop && first.is_none() { first = id }
++        if stop && seen { return id }
+         if id == w.eph.focus { seen = true }
+     }
+     first
+ }
+ 
++/// Whether the Tab key passes `id` by (`ui.PASSED`).
++@budget(max_heap_allocs: 0)
++priv fn passed(d: ui.engine.Decl, id: ui.Id) -> bool {
++    let .Some(node) = d.find(id) else { return false }
++    for m in d.marks { if m.node == node && (m.flags & ui.PASSED) != 0u8 { break true } } else { false }
++}
++
+ /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
+ /// node's current displayed value from `shown` so size/style springs leave from what is on screen.
+ @budget(max_heap_allocs: 0)

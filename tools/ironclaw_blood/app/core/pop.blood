@@ -135,7 +135,7 @@ pub fn open(mut s: zlo.State, move pop: Pop) { s.over.pop = .Some(move pop) }
 
 pub fn close(mut s: zlo.State) { s.over.pop = .None }
 
-pub fn ask(mut s: zlo.State, move q: Confirm) { s.over.confirm = .Some(move q) }
+fn ask(mut s: zlo.State, move q: Confirm) { s.over.confirm = .Some(move q) }
 
 /// Shows a notice, newest at the bottom.
 pub fn tell(mut s: zlo.State, move t: Toast) {

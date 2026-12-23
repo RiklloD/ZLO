@@ -90,6 +90,22 @@ fn on_its_way(mut s: zlo.State, move say: zlo.kit.EditorSay) -> bool {
     true
 }
 
+/// A letter that brought up the day's line, and when.
+pub struct Begun { letter: str, at_ns: u64 }
+
+/// Another letter this shortly after it, and it was no key but the first letter of "tell me" or "quickly".
+const WORD_NS: u64 = 1_000_000_000
+
+fn words_after_all(mut s: zlo.State, t: str) -> bool {
+    let .Some(b) = std.mem.replace(mut s.mission.begun, .None) else { return false }
+    // Twice the same is the key again.
+    if t == b.letter || !s.mission.day.open || s.now_ns.saturating_sub(b.at_ns) > WORD_NS || !std.text.is_alphanumeric(std.text.decode_char(t, 0).c) { return false }
+    zlo.mission.day.shut(mut s)
+    let both = "${b.letter}$t"
+    if !zlo.mission.sheet.write(mut s, both) { zlo.mission.bar.focus(mut s, both) }
+    true
+}
+
 /// A named key, while the garden has the keyboard. False when there was nothing for it to do.
 pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
     if elsewhere(s) { let had = s.mission.keys; s.mission.keys = false; return had }
@@ -149,6 +165,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
     if elsewhere(s) { let had = s.mission.keys; s.mission.keys = false; return had }
     for c in t.chars() { if c < 32 || c == 127 { return false } }
     if on_its_way(mut s, .Edit(.Insert { text: t.clone() })) { return true }
+    if words_after_all(mut s, t) { return true }
     zlo.mission.sheet.beheld(mut s)
     if s.mission.keys {
         s.mission.keys = false
@@ -178,8 +195,10 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
             return true
         }
         "r" => return zlo.mission.rest.read_next(mut s)
-        "t" => return zlo.mission.day.toggle(mut s)
-        "q" => return zlo.mission.quiet.toggle(mut s)
+        "t" | "q" => {
+            let brought = if t == "t" { zlo.mission.day.toggle(mut s) } else { zlo.mission.quiet.toggle(mut s) }
+            if brought { if s.mission.day.open { s.mission.begun = .Some(Begun { letter: t.clone(), at_ns: s.now_ns }) }; return true }
+        }
         "e" => if settle_target(s) is .Some(id) { zlo.mission.settling.settle(mut s, id); return true }
         "l" => if s.mission.focus is .Some(_) && !zlo.mission.sheet.shown(s) { let at = s.mission.focus.clone(); zlo.mission.ledger.open(mut s, at); return true }
         _ => {}

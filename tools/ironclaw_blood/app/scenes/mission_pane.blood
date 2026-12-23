@@ -118,7 +118,7 @@ fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool) {
 }
 
 /// Opens the conversation `thread`, which no map lists, holding `all`.
-pub fn loose(mut s: zlo.State, thread: str, all: [Said]) { zlo.mission.thread.open(mut s, thread); fill(mut s, thread, all, false) }
+fn loose(mut s: zlo.State, thread: str, all: [Said]) { zlo.mission.thread.open(mut s, thread); fill(mut s, thread, all, false) }
 
 /// The engine says how run `run` of conversation `i` stands.
 fn status(mut s: zlo.State, i: u64, run: str, how: str, more: str = "") {

@@ -15,7 +15,7 @@ fn told(s: zlo.State) -> str { if lit(s) is .Some(l) { l.title.clone() } else { 
 
 /// Where the light `key` lies.
 fn place(s: zlo.State, key: str) -> f32 {
-    let all = lights(s)
+    let all = points(s)
     let xs = laid(s, all)
     for i in 0..all.len() { if all[i].key == key { return xs[i] } }
     -1.0
@@ -82,7 +82,7 @@ test "t begins at the first thing that came while the person was away" {
         assert l.at >= gone.0 && !(l.kind is .Read)
         let first = l.key.clone()
         // Nothing earlier in that stretch was passed over but what was read.
-        for x in lights(s) { if x.key == first { break }; assert x.at < gone.0 || x.kind is .Read }
+        for x in lights(s) { if x.key == first { break }; assert x.at < gone.0 || x.kind is .Read | .Works }
         // Its planet answers.
         assert s.mission.hover == .Some(.Profile(l.profile_id.clone()))
         // Nobody was away: what came last.
@@ -91,7 +91,7 @@ test "t begins at the first thing that came while the person was away" {
         s.mission.rest.gone = .None
         zlo.mission.driving.typed(mut s, "t")
         let .Some(newest) = lit(s) else { assert false; return }
-        assert !lights(s).any({ x => x.at > newest.at && x.at <= s.wall_ms })
+        assert !points(s).any({ x => x.at > newest.at && x.at <= s.wall_ms })
     }
 }
 
@@ -113,6 +113,50 @@ test "the arrows go from light to light and stop at the ends" {
         assert !s.mission.day.open
         zlo.mission.driving.key(mut s, .Right)
         assert !s.mission.day.open && s.mission.day.at is .None
+    }
+}
+
+test "what is at work lies over the line from when it began, the longest the highest" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let bars = at_work(s)
+        assert !bars.is_empty() && bars.len() <= LANES
+        for i in 1..bars.len() { assert bars[i].0.at >= bars[i - 1].0.at && bars[i].1 + 1 == bars[i - 1].1 }
+        assert bars[bars.len() - 1].1 == 0
+        for (l, _) in bars { assert s.mission.store.project(l.key[2..l.key.len()]) is .Some(p) && zlo.mission.words.first_start(p) is .Some(_) }
+        // The hand finds a bar at its height, the light under it below, and the arrows pass both.
+        let w = length(s)
+        s.mission.day.open = true
+        for (l, lane) in bars {
+            let x = (along(l.at - s.wall_ms, w) + w * NOW - GRIP) * 0.5
+            if x < along(l.at - s.wall_ms, w) { continue }
+            on(mut s, .Over { x, y: FELT_HIGH - HIGH - LANE_FIRST - lane.to_f32() * LANE })
+            assert s.mission.day.at == .Some(l.key.clone())
+            on(mut s, .Over { x, y: FELT_HIGH - HIGH })
+            assert lit(s) is .Some(o) && !(o.kind is .Works)
+        }
+        let keys: Vec<str> = [l.key.clone() for l in lights(s)]
+        for (l, _) in bars { assert keys.contains(l.key) }
+        // `t` is for what came in.
+        shut(mut s)
+        s.mission.rest.gone = .None
+        zlo.mission.driving.typed(mut s, "t")
+        assert lit(s) is .Some(l) && !(l.kind is .Works)
+    }
+}
+
+test "a planet under the pointer keeps its lights and the others dim" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let all = points(s)
+        let .Some(own) = all.find({ l => l.profile_id == "zlo" }) else { assert false; return }
+        let .Some(other) = all.find({ l => l.profile_id == "thesis" }) else { assert false; return }
+        assert seen(s, own) == 1.0 && seen(s, other) == 1.0
+        s.mission.hover = .Some(.Profile("zlo"))
+        assert seen(s, own) == 1.0 && seen(s, other) < 0.5
+        // On the risen line it is the line that points at the planet.
+        s.mission.day.open = true
+        assert seen(s, other) == 1.0
     }
 }
 
@@ -221,6 +265,22 @@ test "it is away while the person talks, and on a first day" {
         let t = zlo.mission.driving.garden(zlo.scenes.data.empty())
         zlo.mission.driving.typed(mut t, "t")
         assert !t.mission.day.open && !told_of(t)
+    }
+}
+
+test "a sentence that begins with its letter is a sentence" {
+    provide { std.sys.Random.Fixed } {
+        for words in ["the date is fixed", "quickly now"] {
+            let s = after_four_hours()
+            for c in words.chars() { let _ = zlo.mission.input.typed(mut s, std.text.from_scalar(c)) }
+            assert s.mission.bar.input.text == words && !s.mission.day.open && s.mission.quiet.pick is .None
+        }
+        // Looked at first, it was meant: what is typed then is a sentence of its own.
+        let s = after_four_hours()
+        zlo.mission.driving.typed(mut s, "t")
+        s.now_ns += 2_000_000_000
+        let _ = zlo.mission.input.typed(mut s, "w")
+        assert s.mission.bar.input.text == "w"
     }
 }
 
