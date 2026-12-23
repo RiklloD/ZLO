@@ -3,6 +3,9 @@
 # checks, lints without warnings, every test passes, and `zlo.tls` refuses what
 # it must. The parts run beside each other, each on a store of its own (two
 # `blood` commands on one store cancel each other).
+#
+#   ./check.sh              everything
+#   ./check.sh app kit      only these parts: lint client app kit tls shim
 set -uo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/blood:$PATH"
@@ -12,13 +15,19 @@ trap 'rm -rf "$out"' EXIT
 ./bootstrap.sh || exit 1
 blood check || exit 1
 
+wanted=" ${*:-lint client app kit tls shim} "
 part() { # name, command...
   local name=$1; shift
-  ( "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.code" ) &
+  case "$wanted" in *" $name "*) ;; *) return ;; esac
+  ( t=$SECONDS; "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.code"; echo $((SECONDS - t)) >"$out/$name.took" ) &
 }
 stores=.blood/check
 mkdir -p "$stores"
-lint() { ! blood lint app kit client tls host probe gallery --db "$stores/lint" 2>&1 | grep -E 'warning lint|error'; }
+# Advice is not held against a change; warnings are.
+lint() {
+  blood lint app kit client tls host probe gallery --db "$stores/lint" >"$out/lint.all" 2>&1
+  ! grep -E 'warning lint|^error|rejected' "$out/lint.all" | cut -c1-260
+}
 tls() { blood build zlo.probe.main -o build/zlo-probe --db "$stores/probe" && dev/tls-check; }
 part lint lint
 part client blood test client --db "$stores/client"
@@ -29,8 +38,8 @@ part shim dev/tls-check --stress
 wait
 
 bad=0
-for f in lint client app kit tls shim; do
-  if [ "$(cat "$out/$f.code")" = 0 ]; then echo "ok     $f: $(tail -1 "$out/$f")"; else
+for f in $wanted; do
+  if [ "$(cat "$out/$f.code")" = 0 ]; then echo "ok     $f, $(cat "$out/$f.took") s: $(tail -1 "$out/$f")"; else
     bad=1; echo "FAILED $f"; tail -40 "$out/$f"; fi
 done
 exit $bad

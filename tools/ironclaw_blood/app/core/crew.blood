@@ -30,7 +30,7 @@ pub fn tell(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, move msg: zlo.
 
 pub fn worker(orders: std.sync.Channel<Order>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { Hands, std.sys.Fs } {
     loop {
-        let order = orders.recv() catch { _ => return }
+        let order = orders.recv() catch { std.sync.ChannelClosed => return }
         let Order { task, client, cancel } = move order
         defer std.tasks.CancelSource.close(move cancel)
         run(move task.job, client, msgs, wake, cancel.token())
