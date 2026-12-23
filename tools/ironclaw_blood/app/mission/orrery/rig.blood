@@ -31,6 +31,8 @@ const BEHIND: f32 = 0.8
 const BEHIND_MOST: f32 = 1.2
 /// And a thing to rise under the pointer.
 const HOLD: f32 = 0.34
+/// Seconds the garden takes to light up when it is come to.
+const WAKE: f32 = 0.9
 /// A pull that has rested this long lets go.
 const LET_GO: f64 = 0.12
 /// Where Nova's lantern stands, and its radius.
@@ -189,6 +191,9 @@ pub struct Rig {
     snap: bool = true
     /// The opening, while it plays.
     dawn: Option<Dawn> = .None
+    /// How far the lantern is lit and the garden has come: 1 but for the first moment after `light_up`.
+    wake: Glide = Glide { x: 1.0, v: 0.0, to: 1.0 }
+    woken: bool = true
     yaw: Glide = Glide {}
     /// The hand has just left it: seconds since, until it has settled.
     loose: Option<f32> = .None
@@ -244,9 +249,17 @@ fn same(a: Option<str>, b: str) -> bool { if a is .Some(x) { x == b } else { fal
 /// Lands everything on the next frame.
 pub fn Rig.still(mut r: Rig) { r.snap = true }
 
+/// The page opens: everything stands in its place, and the lantern is lit.
+pub fn Rig.light_up(mut r: Rig) {
+    r.snap = true
+    r.woken = false
+}
+
 /// The app opens: from the dark, the lantern first (`dawn`).
 pub fn Rig.first_light(mut r: Rig) {
     r.snap = true
+    r.woken = true
+    r.wake = Glide.at(1.0)
     r.dawn = .Some(Dawn {})
 }
 

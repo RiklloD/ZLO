@@ -1,0 +1,139 @@
+ui: Linux says when a window fills the screen or is set against an edge, and has a closed hand
+
+A window in full screen needs no title bar of its own, and one that is set against an edge or another window no round
+corners. `blood_linux_window_op` answers both (`UI_WINOP_STANDS`): on Wayland from the states every configure brings,
+on X11 full screen alone, since nothing there says the other. The closed hand is what is held and turned:
+`UI_WINOP_CURSOR | 16`, by the theme's name on Wayland, by the core font's four arrows on X11.
+
+Cost: one look at a property on X11 when it is asked; nothing on Wayland.
+Limit: an X11 desktop that tiles is not noticed.
+
+--- a/pkg/ui/linux/shell_linux.c	2026-12-23 17:53:27.382635259 +0100
++++ b/pkg/ui/linux/shell_linux.c	2026-12-23 17:53:27.447675142 +0100
+@@ -1454,6 +1454,7 @@
+             case 4u: case 8u: return linux_set_cursor(s, UI_CURSOR_RESIZE_EW);
+             case 5u: case 10u: return linux_set_cursor(s, UI_CURSOR_LINUX_NWSE);
+             case 6u: case 9u: return linux_set_cursor(s, UI_CURSOR_LINUX_NESW);
++            case 16u: return linux_set_cursor(s, UI_CURSOR_LINUX_GRABBING);
+             default: return 0u;
+         }
+     }
+--- a/pkg/ui/linux/shell_linux.h	2026-12-23 17:53:27.382765720 +0100
++++ b/pkg/ui/linux/shell_linux.h	2026-12-23 17:53:27.414114239 +0100
+@@ -144,6 +144,7 @@
+     float         min_h_pt;
+     bool          fullscreen;
+     bool          maximized;
++    bool          tiled;
+     bool          animating;
+     atomic_bool   dead;
+     bool          focused;
+@@ -214,6 +215,7 @@
+     int32_t               pending_w, pending_h;
+     bool                  pending_full;
+     bool                  pending_max;
++    bool                  pending_tiled;
+     double                ptr_x, ptr_y;
+     uint32_t              ptr_serial;      // the last button press, what a move or resize grab names
+     uint32_t              ptr_enter_serial;
+@@ -332,6 +334,7 @@
+ #define UI_WINOP_MINIMIZE   2u
+ #define UI_WINOP_MAXIMIZE   3u      // toggles
+ #define UI_WINOP_MAXIMIZED  4u      // answers 1 or 0
++#define UI_WINOP_STANDS     6u      // answers 1 in full screen | 2 set against an edge of the screen or another window
+ #define UI_WINOP_RESIZE     0x100u  // | an xdg_toplevel resize edge (1 top, 2 bottom, 4 left, 8 right)
+ #define UI_WINOP_CURSOR     0x200u  // | such an edge: the pointer that says this edge can be dragged
+ #define UI_WINOP_STILL      0x400u  // | 1 no gliding after a scroll, | 0 again (glide_linux.c)
+@@ -339,6 +342,8 @@
+ // Cursors beside UI_CURSOR_*: the two diagonals a window's corners need.
+ #define UI_CURSOR_LINUX_NWSE 5u
+ #define UI_CURSOR_LINUX_NESW 6u
++// And the closed hand of something that is held (UI_WINOP_CURSOR | 16).
++#define UI_CURSOR_LINUX_GRABBING 7u
+ 
+ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+     if (!buf || len == 0u) return;
+--- a/pkg/ui/linux/wayland_linux.c	2026-12-23 17:53:27.382842777 +0100
++++ b/pkg/ui/linux/wayland_linux.c	2026-12-23 17:53:27.480510721 +0100
+@@ -708,10 +708,12 @@
+     s->pending_h = h;
+     s->pending_full = false;
+     s->pending_max = false;
++    s->pending_tiled = false;
+     const uint32_t *st;
+     wl_array_for_each(st, states) {
+         if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
+         if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_max = true;
++        if (*st >= 5u && *st <= 8u) s->pending_tiled = true; // XDG_TOPLEVEL_STATE_TILED_LEFT to _BOTTOM
+     }
+ }
+ static void top_close(void *d, struct xdg_toplevel *t) {
+@@ -725,6 +727,7 @@
+     xdg_surface_ack_configure(xs, ser);
+     s->fullscreen = s->pending_full;
+     s->maximized = s->pending_max;
++    s->tiled = s->pending_tiled;
+     s->configured = true;
+     if (s->pending_w > 0 && s->pending_h > 0) {
+         float ui_sc = ui_scale_of(s);
+@@ -1199,8 +1202,9 @@
+         { "default", "left_ptr", NULL }, { "pointer", "hand2", "hand1" }, { "text", "xterm", NULL },
+         { "ew-resize", "sb_h_double_arrow", "col-resize" }, { "ns-resize", "sb_v_double_arrow", "row-resize" },
+         { "nwse-resize", "size_fdiag", "bottom_right_corner" }, { "nesw-resize", "size_bdiag", "bottom_left_corner" },
++        { "grabbing", "closedhand", "fleur" },
+     };
+-    uint32_t k = s->cursor_kind < 7u ? s->cursor_kind : 0u;
++    uint32_t k = s->cursor_kind < 8u ? s->cursor_kind : 0u;
+     struct wl_cursor *c = NULL;
+     for (uint32_t i = 0; i < 3u && !c; i++) if (NAMES[k][i]) c = wl_cursor_theme_get_cursor(s->cursor_theme, NAMES[k][i]);
+     if (!c) c = wl_cursor_theme_get_cursor(s->cursor_theme, "left_ptr");
+@@ -1224,6 +1228,7 @@
+ UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op) {
+     if (!s->xdg_top) return 0u;
+     if (op == UI_WINOP_MAXIMIZED) return s->maximized ? 1u : 0u;
++    if (op == UI_WINOP_STANDS) return (s->fullscreen ? 1u : 0u) | (s->tiled ? 2u : 0u);
+     if (op == UI_WINOP_MOVE) {
+         if (!s->wl_seat || s->ptr_serial == 0u) return 0u;
+         xdg_toplevel_move(s->xdg_top, s->wl_seat, s->ptr_serial);
+--- a/pkg/ui/linux/x11_linux.c	2026-12-23 17:53:27.382965988 +0100
++++ b/pkg/ui/linux/x11_linux.c	2026-12-23 17:53:27.512458408 +0100
+@@ -1200,22 +1200,25 @@
+                    XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&cm);
+ }
+ 
+-UI_LINUX_INTERNAL bool x11_is_maximized(LinuxShell *s) {
+-    xcb_atom_t horz = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ");
++static bool x11_has_state(LinuxShell *s, xcb_atom_t which) {
+     xcb_get_property_reply_t *r = xcb_get_property_reply(
+         s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_state, XCB_ATOM_ATOM, 0, 32), NULL);
+     bool on = false;
+     if (r) {
+         const xcb_atom_t *at = xcb_get_property_value(r);
+-        for (int i = 0, n = xcb_get_property_value_length(r) / 4; i < n; i++) if (at[i] == horz) on = true;
++        for (int i = 0, n = xcb_get_property_value_length(r) / 4; i < n; i++) if (at[i] == which) on = true;
+         free(r);
+     }
+     return on;
+ }
+ 
++UI_LINUX_INTERNAL bool x11_is_maximized(LinuxShell *s) { return x11_has_state(s, intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ")); }
++
+ UI_LINUX_INTERNAL uint64_t x11_window_op(LinuxShell *s, uint64_t op) {
+     if (!s->xcb || !s->xwin) return 0u;
+     if (op == UI_WINOP_MAXIMIZED) return x11_is_maximized(s) ? 1u : 0u;
++    // X11 has no word for a window set against an edge.
++    if (op == UI_WINOP_STANDS) return x11_has_state(s, s->net_full) ? 1u : 0u;
+     if (op == UI_WINOP_MINIMIZE) {
+         x11_root_message(s, intern(s->xcb, "WM_CHANGE_STATE"), 3u, 0, 0, 0, 0);
+     } else if (op == UI_WINOP_MAXIMIZE) {
+@@ -1250,8 +1253,8 @@
+ // The core cursor font's glyphs, which every server has.
+ UI_LINUX_INTERNAL void x11_apply_cursor(LinuxShell *s) {
+     if (!s->xcb || !s->xwin) return;
+-    static const uint16_t GLYPH[7] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u };
+-    uint16_t g = GLYPH[s->cursor_kind < 7u ? s->cursor_kind : 0u];
++    static const uint16_t GLYPH[8] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u, 52u };
++    uint16_t g = GLYPH[s->cursor_kind < 8u ? s->cursor_kind : 0u];
+     xcb_font_t font = xcb_generate_id(s->xcb);
+     xcb_open_font(s->xcb, font, 6u, "cursor");
+     xcb_cursor_t cur = xcb_generate_id(s->xcb);

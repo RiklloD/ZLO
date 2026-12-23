@@ -6,12 +6,20 @@ pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let cmd = ui.Mods { cmd: true }
     let shift = ui.Mods { cmd: true, shift: true }
     v.key(.Char { ch: 'q' }, cmd, .Quit)
-    if !(s.conn is .Ready) { return }
+    // These are the window's own: they work with no engine, too.
     v.key(.Char { ch: 'b' }, cmd, .Frame(.ToggleSidebar))
+    v.key(.Char { ch: 's' }, shift, .Frame(.ToggleStatusBar))
+    v.key(.Char { ch: 'y' }, shift, .Frame(.ToggleScheme))
+    if !(s.conn is .Ready) { return }
     v.key(.Char { ch: 'k' }, cmd, .Command(.Toggle))
     let mac = std.os.target() is .MacOs
     v.key(.Char { ch: 'k' }, ui.Mods { cmd: true, opt: true, ctrl: mac, shift: !mac }, .General(.Tune(.Toggle)))
-    v.key(.Char { ch: 's' }, shift, .Frame(.ToggleStatusBar))
-    v.key(.Char { ch: 'y' }, shift, .Frame(.ToggleScheme))
-    if s.page.is_settings() { v.key(.Escape, ui.Mods {}, .Frame(.Escape)) }
+    if s.page.is_settings() {
+        v.key(.Escape, ui.Mods {}, .Frame(.Escape))
+        // The bar is a list: up and down go through its pages while it has the keyboard.
+        if s.frame.in_list && s.over.pop is .None && !s.command.open {
+            v.key(.Down, ui.Mods {}, .Frame(.Step { down: true }))
+            v.key(.Up, ui.Mods {}, .Frame(.Step { down: false }))
+        }
+    }
 }

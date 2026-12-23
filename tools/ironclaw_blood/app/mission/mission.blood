@@ -238,7 +238,7 @@ pub fn apply_hint(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) -
 /// Stands the camera at a planet. One the section hides opens the garden again: nobody is taken to where
 /// there is nothing to see.
 fn stand_at(mut s: zlo.State, profile_id: str) {
-    s.mission.rig.drop_pull()
+    zlo.mission.stage.hand_over(mut s)
     let index: Option<u64> = if s.mission.sky.planet(profile_id) is .Some(p) { .Some(p.index) } else { .None }
     if index is .Some(ix) { if !in_section(s, ix) { s.mission.section = .None } }
     s.mission.focus = .Some(profile_id.clone())
@@ -272,8 +272,9 @@ pub fn close_panels(mut s: zlo.State) {
 
 /// Back to all profiles.
 pub fn overview(mut s: zlo.State) {
-    s.mission.rig.drop_pull()
-    zlo.mission.round.dropped(mut s)
+    zlo.mission.stage.hand_over(mut s)
+    // An answer half written on Nova's line stays there: the person only stepped back to look.
+    s.mission.round.going = .None
     close_panels(mut s)
     let _ = zlo.mission.talk.close(mut s)
     s.mission.focus = .None
@@ -297,7 +298,7 @@ pub fn back(mut s: zlo.State) -> bool {
     if s.mission.drawer is .Some(_) { s.mission.drawer = .None; return true }
     if zlo.mission.sheet.close(mut s) || zlo.mission.ledger.close(mut s) || s.mission.selected is .Some(_) {
         s.mission.selected = .None
-        s.mission.rig.drop_pull()
+        zlo.mission.stage.hand_over(mut s)
         return true
     }
     if s.mission.focus is .Some(_) { overview(mut s); return true }
@@ -385,6 +386,13 @@ pub fn start(mut s: zlo.State) {
     s.mission.rig.first_light()
     // Its late word asks for no other frame.
     s.later("mission-waking", zlo.mission.stage.LATE_MS + 60, .Mission(.Stage(.Look)))
+}
+
+/// The garden comes to the front from somewhere else than its own settings: everything stands in its place, and
+/// the lantern is lit.
+pub fn light_up(mut s: zlo.State) {
+    relayout(mut s)
+    s.mission.rig.light_up()
 }
 
 /// Back from a settings page: the garden is as it was left.

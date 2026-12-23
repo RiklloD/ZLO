@@ -83,6 +83,9 @@ pub const MAXIMISE: u64 = 3
 pub const TITLE_TWICE: u64 = 5
 pub const RESIZE: u64 = 0x100
 pub const CURSOR: u64 = 0x200
+/// The closed hand of something that is held and turned, and the end of it.
+pub const HELD: u64 = 0x210
+pub const HELD_NO_MORE: u64 = 0x211
 /// Scrolling glides on after the hand, as it does from the start; with 1 more it stops where the hand does
 /// (reduced motion). macOS settles that itself.
 pub const GLIDING: u64 = 0x400
@@ -99,12 +102,14 @@ pub struct Facts {
     pub reduced: bool
     /// It asks for less transparency; only macOS tells.
     pub solid: bool = false
+    /// The window is set against an edge of the screen or another window; only Wayland tells.
+    pub tiled: bool = false
 }
 
 /// `host` 0 asks about the system alone.
 pub fn facts(host: u64) -> Facts needs { Window } {
     let f = Window.facts(host)
-    Facts { framed: f & 1 != 0, maximised: f & 2 != 0, full_screen: f & 4 != 0, dark: if f & 8 != 0 { .Some(f & 16 != 0) } else { .None }, reduced: f & 32 != 0, solid: f & 64 != 0 }
+    Facts { framed: f & 1 != 0, maximised: f & 2 != 0, full_screen: f & 4 != 0, dark: if f & 8 != 0 { .Some(f & 16 != 0) } else { .None }, reduced: f & 32 != 0, solid: f & 64 != 0, tiled: f & 128 != 0 }
 }
 
 /// A frame as `Window.frame` answers it.

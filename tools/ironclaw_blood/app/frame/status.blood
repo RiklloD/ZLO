@@ -2,9 +2,9 @@
 /// the right. The garden has none.
 namespace zlo.status
 
-/// Between two looks at the usage limits while the strip shows, and the least time between two
-/// questions.
-priv const POLL_MS: u64 = 60_000
+/// Between two looks at the usage limits while the strip shows and somebody is there, and the least
+/// time between two questions. (The engine asks the providers once a minute at most.)
+priv const POLL_MS: u64 = 10_000
 
 pub struct Part { pub report: Option<zlo.client.usage.UsageReport> = .None }
 
@@ -12,12 +12,13 @@ pub enum Msg { Due, Report { report: Option<zlo.client.usage.UsageReport> } }
 
 pub enum Job { Report }
 
-/// Whether the strip is on screen: under the settings, and where a connection failed.
-pub fn shown(s: zlo.State) -> bool { !s.prefs.status_bar_hidden && (s.conn is .Failed { .. } || s.conn is .Ready && s.page != .Mission) }
+/// Whether the strip is on screen: under the settings, and while there is no engine. The garden goes on to
+/// the window's edge, and so does its opening.
+pub fn shown(s: zlo.State) -> bool { !s.prefs.status_bar_hidden && !zlo.mission.stage.waking(s) && !(s.conn is .Ready && s.page is .Mission) }
 
 /// The strip came on screen, or the engine answers again.
 pub fn refresh(mut s: zlo.State) {
-    if !shown(s) || !s.window.active || !(s.conn is .Ready) { s.forget("status"); return }
+    if !shown(s) || s.quiet.saving() || !(s.conn is .Ready) { s.forget("status"); return }
     if s.waits_for("status") { return }
     s.run("status", .Frame(.Status(.Report)))
     s.later("status", POLL_MS, .Frame(.Status(.Due)))

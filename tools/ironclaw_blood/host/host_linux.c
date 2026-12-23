@@ -21,8 +21,10 @@ uint64_t zlo_window_act(uint64_t host, uint64_t op) { return blood_linux_window_
 uint64_t zlo_window_raise(uint64_t host, const uint8_t *token, size_t token_len) { return blood_linux_activate(host, token, token_len); }
 
 uint64_t zlo_window_facts(uint64_t host) {
-  enum { IS_MAXIMISED = 4 };
-  return FACT_FRAMED | (host && blood_linux_window_op(host, IS_MAXIMISED) ? FACT_MAXIMISED : 0);
+  enum { IS_MAXIMISED = 4, STANDS = 6 }; // STANDS: `patches/0023-ui-linux-states-and-hand.patch`
+  if (!host) return FACT_FRAMED;
+  uint64_t stands = blood_linux_window_op(host, STANDS);
+  return FACT_FRAMED | (blood_linux_window_op(host, IS_MAXIMISED) ? FACT_MAXIMISED : 0) | (stands & 1 ? FACT_FULL_SCREEN : 0) | (stands & 2 ? FACT_TILED : 0);
 }
 
 uint64_t zlo_window_menu(const uint8_t *title, size_t title_len, const uint8_t *item, size_t item_len, uint32_t key, uint32_t mods) {

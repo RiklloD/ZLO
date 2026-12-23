@@ -96,7 +96,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.plugins.detail.Detail,
     let l = s.l
     let p = l.p
     let at = s.plugins.find(d.id)
-    zlo.pages.page(mut v, "plugin", w) { mut v =>
+    zlo.pages.page(mut v, "plugin-${d.id}", w) { mut v =>
         v.row("page-header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
             zlo.kit.plain.glyph(mut v, l, "back", zlo.kit.glyphs.ARROW_LEFT, "All plugins", .Plugins(.Detail(.Close)))
             zlo.kit.line_fill(mut v, l, "title", if at is .Some(i) { s.plugins.installed[i].display_name } else { d.id }, l.sm().sized(20.0).medium())

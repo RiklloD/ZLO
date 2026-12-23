@@ -475,7 +475,7 @@ fn pressed(mut s: zlo.State, target: Target) {
     }
 }
 
-fn home(mut s: zlo.State) { if !(s.page is .Mission) { zlo.frame.on(mut s, .Show { page: .Mission }) } }
+fn home(mut s: zlo.State) { if !(s.page is .Mission) { zlo.frame.on(mut s, .Show { page: .Mission }); zlo.mission.light_up(mut s) } }
 
 /// Goes to `thread` in the garden, and to what it asks if it still does.
 fn go(mut s: zlo.State, item: Option<zlo.client.mission.AttentionItem>, thread: str) -> bool {

@@ -9,7 +9,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
     if s.profiles.open {
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Profiles(.Keep))
-        zlo.pages.page_over(mut v, "profiles", w, { mut v => editor(s, mut v, w) }, { mut v => bar(s, mut v, w) })
+        zlo.pages.page_over(mut v, "profile", w, { mut v => editor(s, mut v, w) }, { mut v => bar(s, mut v, w) })
     } else {
         zlo.pages.page(mut v, "profiles", w) { mut v => list(s, mut v) }
     }
@@ -91,7 +91,8 @@ fn default_mark(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, under: ui.Color) {
     v.row("default", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v => zlo.kit.line(mut v, l, "t", "Default", l.xs().sized(11.0)) }
 }
 
-fn place(path: [str]) -> ui.Id { zlo.pages.place.of(.Profiles, "profiles", path) }
+/// A control of the editor.
+fn place(path: [str]) -> ui.Id { zlo.pages.place.of(.Profiles, "profile", path) }
 
 /// Where a new profile's name is written.
 fn name_field() -> ui.Id { place(["general", "setting-Name", "control", "name", "in"]) }
@@ -99,7 +100,7 @@ fn name_field() -> ui.Id { place(["general", "setting-Name", "control", "name", 
 /// Gives the name the keyboard, in sight.
 fn to_name(mut s: zlo.State) {
     s.focus = .Some(name_field())
-    zlo.pages.place.show(mut s, .Profiles, "profiles", ["general", "setting-Name"])
+    zlo.pages.place.show(mut s, .Profiles, "profile", ["general", "setting-Name"])
 }
 
 /// What Tab leads to from SOUL.md.

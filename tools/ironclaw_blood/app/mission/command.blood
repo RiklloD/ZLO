@@ -102,7 +102,7 @@ pub fn found_there(mut s: zlo.State, asked: u64, move rows: Vec<zlo.client.missi
 /// Opens what was picked in the menu: a project or a settled thread, a glaze, a document. On the map when it
 /// is there, else its sheet alone.
 pub fn open(mut s: zlo.State, id: str) {
-    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission) }
+    if !(s.page is .Mission) { zlo.frame.show(mut s, .Mission); zlo.mission.light_up(mut s) }
     if id.starts_with(GLAZE) || id.starts_with(FILE) {
         let from = if id.starts_with(GLAZE) { GLAZE.len() } else { FILE.len() }
         let rest = std.text.split_once(id[from..id.len()], ":") catch { NotFound => return }

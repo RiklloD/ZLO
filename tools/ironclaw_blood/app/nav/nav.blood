@@ -180,6 +180,25 @@ pub fn open(mut s: zlo.State, page: zlo.Page, setting: Option<str>) {
     s.frame.seek = if setting is .Some(name) { .Some(zlo.frame.Seek { name: heading_of(name), until_ns: s.now_ns + zlo.frame.SEEK_NS }) } else { .None }
 }
 
+/// Where the list of pages is: docked, or in the bar that is out over the page.
+pub fn list(s: zlo.State) -> ui.Id {
+    let window = ui.Id.root().child("window")
+    let bar = if s.frame.sidebar_open { window.child("page").child("main").child("side") } else { window.child("peek").child("clip") }
+    bar.child("in").child("list").child("nav")
+}
+
+/// Opens the page under (or over) the open one, as the bar lists them now; the keyboard goes along.
+pub fn step(mut s: zlo.State, down: bool) {
+    let all: Vec<Entry> = []
+    for (_, hits) in search(s, s.frame.search.trim()) { for h in hits { all.push(h.entry.clone()) } }
+    let page = s.page
+    let .Some(at) = all.find_index({ e => e.page == page }) else { return }
+    if if down { at + 1 >= all.len() } else { at == 0 } { return }
+    let to = if down { at + 1 } else { at - 1 }
+    zlo.frame.show(mut s, all[to].page)
+    if s.page == all[to].page { s.focus = .Some(list(s).child("p-${all[to].label}").child("row").child("hit")) }
+}
+
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let query = s.frame.search.trim()

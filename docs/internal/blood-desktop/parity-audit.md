@@ -8,29 +8,29 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 ## G: the garden, the window and the settings list
 
-- [ ] G1 What is left of a scroll undoes a key or press. R mission/stage.rs:88-92, mod.rs:612,659,693, round.rs:1027. B mission/stage.blood:219 `hand_over` has no caller; mission.blood:241,275,300, round.blood:636.
-- [ ] G2 Linux full screen and tiling: window buttons, round corners and hairline stay; the full-screen size is saved as the normal one. R window_frame.rs:43-66. B frame/view.blood:12,139-146, frame/frame.blood:141-147, host/host_linux.c:23-26.
-- [ ] G3 The battery saver skips the opening; only the person's own setting may. R mission/stage.rs:216-220. B mission/stage.blood:338, core/state.blood:245.
-- [ ] G4 The garden does not light up on some arrivals (lantern from dark, 9 % farther, 0.9 s). R mission/mod.rs:547-555, orrery/rig.rs:35,340-343, herald.rs:599, command.rs:206. B mission/route.blood:223-226, mission.blood:391-394.
-- [ ] G5 Dragging the left bar's edge: folds below 110, reopens on the way back, double click 296, a cancelled drag restores. R rune-kit pane.rs:277-333, workspace/sidebar_pane.rs:38-42. B frame/frame.blood:87-97, frame/view.blood:195-204.
-- [ ] G6 The folded bar's peek: 150 ms grace, 12 pt margin, ends when the window loses focus, not on the button. R rune-kit pane.rs:341-348,488-499. B frame/view.blood:111-137.
-- [ ] G7 A half-written answer is lost on leaving a planet. R mission/mod.rs:658-669. B mission/mission.blood:276, round.blood:636, bar.blood:201-225.
-- [ ] G8 Title bar crumbs do not give way in a narrow garden. R mission/titlebar.rs:37-45,80-85. B mission/titlebar.blood:36-45,62.
-- [ ] G9 The "Waking ZLO" window cannot be moved. R mission/stage.rs:314. B frame/view.blood:24, mission/stage.blood:425-446.
-- [ ] G10 No closed hand while turning the garden. R mission/stage.rs:341-345. B mission/stage.blood:279-285, core/loop.blood:315.
-- [ ] G11 This computer's silent engine is named after the computer. R mission/live.rs:1049-1057. B mission/live.blood:783.
-- [ ] G12 Shortcuts are dead without a connection. R workspace/keys.rs:143-224. B frame/keys.blood:9.
-- [ ] G13 A sideways flick stops dead. R mission/stage.rs:125-147. B mission/stage.blood:477.
-- [ ] G14 Up and Down in the settings list. R workspace/shell/sidebar.rs:275-280. B nav/nav.blood:183-231.
-- [ ] G15 The sheet of keys: any key puts it down, during setup and after Ctrl+1-5, Ctrl+Z, Ctrl+N too. R mission/input.rs:186-192. B mission/input.blood:64,94,121-129,184-190, route.blood:160,166.
-- [ ] G16 Nova moves the garden behind an open settings page. R mission/live.rs:230-238. B mission/live.blood:214.
-- [ ] G17 A press on a body in flight counts only if it is still under the pointer. R mission/stage.rs:165-200. B mission/stage.blood:187.
-- [ ] G18 Extra "Continue on …" lines in the garden's menu. R mission/names.rs:318-330. B mission/names.blood:229-232.
-- [ ] G19 The status strip refreshes every 60 s for 10, and never says "Connecting". R workspace.rs:77. B frame/status.blood:7,16,46.
-- [ ] G20 "Searching older chats…" does not breathe. R workspace/command.rs:1124-1132. B command/view.blood:55.
-- [ ] G21 Map reads after 30 s without a hand: 2 s apart in Rune. R mission/live.rs:258-264. B mission/live.blood:232.
-- [ ] G22 The rest of the scroll and the opening of a page: every page opens at its top. R rune prune.rs:291, workspace/shell/main_area.rs:115-122. B pages/common.blood:14-29, profiles/view.blood:12-14, plugins/page.blood:99.
-- [ ] G23 Escape in a field leaves the field first; the next one closes settings. R rune input/keys.rs:618-645, workspace/shell/sidebar.rs:311-316. B frame/keys.blood:16, frame/frame.blood:113, pages/note.blood:43, profiles/profiles.blood:285.
+- [x] G1 What is left of a scroll undoes a key or press. R mission/stage.rs:88-92, mod.rs:612,659,693, round.rs:1027. B mission/stage.blood:219 `hand_over` has no caller; mission.blood:241,275,300, round.blood:636.
+- [x] G2 Linux full screen and tiling: window buttons, round corners and hairline stay; the full-screen size is saved as the normal one. R window_frame.rs:43-66. B frame/view.blood:12,139-146, frame/frame.blood:141-147, host/host_linux.c:23-26.
+- [x] G3 The battery saver skips the opening; only the person's own setting may. R mission/stage.rs:216-220. B mission/stage.blood:338, core/state.blood:245.
+- [x] G4 The garden does not light up on some arrivals (lantern from dark, 9 % farther, 0.9 s). R mission/mod.rs:547-555, orrery/rig.rs:35,340-343, herald.rs:599, command.rs:206. B mission/route.blood:223-226, mission.blood:391-394.
+- [x] G5 Dragging the left bar's edge: folds below 110, reopens on the way back, double click 296, a cancelled drag restores. R rune-kit pane.rs:277-333, workspace/sidebar_pane.rs:38-42. B frame/frame.blood:87-97, frame/view.blood:195-204.
+- [x] G6 The folded bar's peek: 150 ms grace, 12 pt margin, ends when the window loses focus, not on the button. R rune-kit pane.rs:341-348,488-499. B frame/view.blood:111-137.
+- [x] G7 A half-written answer is lost on leaving a planet. R mission/mod.rs:658-669. B mission/mission.blood:276, round.blood:636, bar.blood:201-225.
+- [x] G8 Title bar crumbs do not give way in a narrow garden. R mission/titlebar.rs:37-45,80-85. B mission/titlebar.blood:36-45,62.
+- [x] G9 The "Waking ZLO" window cannot be moved. R mission/stage.rs:314. B frame/view.blood:24, mission/stage.blood:425-446.
+- [x] G10 No closed hand while turning the garden. R mission/stage.rs:341-345. B mission/stage.blood:279-285, core/loop.blood:315.
+- [x] G11 This computer's silent engine is named after the computer. R mission/live.rs:1049-1057. B mission/live.blood:783.
+- [x] G12 Shortcuts are dead without a connection. R workspace/keys.rs:143-224. B frame/keys.blood:9.
+- [x] G13 A sideways flick stops dead. R mission/stage.rs:125-147. B mission/stage.blood:477.
+- [x] G14 Up and Down in the settings list. R workspace/shell/sidebar.rs:275-280. B nav/nav.blood:183-231.
+- [x] G15 The sheet of keys: any key puts it down, during setup and after Ctrl+1-5, Ctrl+Z, Ctrl+N too. R mission/input.rs:186-192. B mission/input.blood:64,94,121-129,184-190, route.blood:160,166.
+- [x] G16 Nova moves the garden behind an open settings page. R mission/live.rs:230-238. B mission/live.blood:214.
+- [x] G17 A press on a body in flight counts only if it is still under the pointer. R mission/stage.rs:165-200. B mission/stage.blood:187.
+- [=] G18 Extra "Continue on …" lines in the garden's menu: kept, it is the one way there to send work to another computer. R mission/names.rs:318-330. B mission/names.blood:229-232.
+- [x] G19 The status strip refreshes every 60 s for 10, and never says "Connecting". R workspace.rs:77. B frame/status.blood:7,16,46.
+- [x] G20 "Searching older chats…" does not breathe. R workspace/command.rs:1124-1132. B command/view.blood:55.
+- [x] G21 Map reads after 30 s without a hand: 2 s apart in Rune. R mission/live.rs:258-264. B mission/live.blood:232.
+- [x] G22 The rest of the scroll and the opening of a page: every page opens at its top. R rune prune.rs:291, workspace/shell/main_area.rs:115-122. B pages/common.blood:14-29, profiles/view.blood:12-14, plugins/page.blood:99.
+- [x] G23 Escape in a field leaves the field first; the next one closes settings. R rune input/keys.rs:618-645, workspace/shell/sidebar.rs:311-316. B frame/keys.blood:16, frame/frame.blood:113, pages/note.blood:43, profiles/profiles.blood:285.
 
 ## P: the pane, Nova, notifications
 

@@ -71,6 +71,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   aloud" is on.
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
+- **The garden's menu on a moon** also has "Continue on …": Classic had that line, and without it nothing here sends work to another computer.
+- **A window set against an edge** keeps its round corners on X11, where nothing says so.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 

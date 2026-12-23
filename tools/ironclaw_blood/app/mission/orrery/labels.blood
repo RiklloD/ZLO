@@ -48,10 +48,10 @@ fn Rig.put_tag(mut r: Rig, w: Whose, t: Tag) {
 }
 
 /// Steps one name's fading and leaves what nothing wore. True while it moves.
-fn Tag.finish(mut t: Tag, dt: f32, snap: bool) -> bool {
+fn Tag.finish(mut t: Tag, dt: f32, snap: bool, lit: f32) -> bool {
     if snap { t.fade.snap() }
     let moving = t.fade.step(dt, 0.22, 0.01)
-    t.ink = t.fade.x
+    t.ink = t.fade.x * clamp(lit, 0.0, 1.0)
     if !t.worn { t.no_disc() }
     t.met = true
     moving
@@ -103,11 +103,13 @@ fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
         if tag.fade.to > 0.05 { set.taken.push(rect) }
         r.put_tag(n.whose, tag)
     }
+    // The names come with the light.
+    let lit = r.wake.x
     let moving = false
-    for i in 0..r.globes.len() { if r.globes[i].tag.finish(dt, snap) { moving = true } }
+    for i in 0..r.globes.len() { if r.globes[i].tag.finish(dt, snap, lit) { moving = true } }
     for j in 0..r.moons.len() {
-        if r.moons[j].tag.finish(dt, snap) { moving = true }
-        for i in 0..r.moons[j].pebbles.len() { if r.moons[j].pebbles[i].tag.finish(dt, snap) { moving = true } }
+        if r.moons[j].tag.finish(dt, snap, lit) { moving = true }
+        for i in 0..r.moons[j].pebbles.len() { if r.moons[j].pebbles[i].tag.finish(dt, snap, lit) { moving = true } }
     }
     moving
 }

@@ -62,7 +62,9 @@ fn elsewhere(s: zlo.State) -> bool { zlo.mission.setup.in_front(s) && !s.mission
 
 /// Whether a named key is the garden's; what it is not goes on to the window's own.
 pub fn hears(s: zlo.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
-    if mods.cmd || mods.ctrl || mods.opt || elsewhere(s) { return false }
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    // The sheet of keys lies over setup too, and goes at any key.
+    if elsewhere(s) { return s.mission.keys }
     // The space bar comes as a key of its own, never as what was typed.
     key is .Escape | .Enter | .Tab | .Down | .Up | .Left | .Right | .Space
 }
@@ -87,6 +89,7 @@ fn on_its_way(mut s: zlo.State, move say: zlo.kit.EditorSay) -> bool {
 
 /// A named key, while the garden has the keyboard. False when there was nothing for it to do.
 pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
+    if elsewhere(s) { let had = s.mission.keys; s.mission.keys = false; return had }
     if k is .Space { return typed(mut s, " ") }
     if k is .Enter && on_its_way(mut s, .Enter { shift: mods.shift, cmd: false }) { return true }
     zlo.mission.sheet.beheld(mut s)
@@ -119,7 +122,8 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
 
 /// What was typed while the garden has the keyboard. False when there was nothing for it to do.
 pub fn typed(mut s: zlo.State, t: str) -> bool {
-    if t.is_empty() || elsewhere(s) { return false }
+    if t.is_empty() { return false }
+    if elsewhere(s) { let had = s.mission.keys; s.mission.keys = false; return had }
     for c in t.chars() { if c < 32 || c == 127 { return false } }
     if on_its_way(mut s, .Edit(.Insert { text: t.clone() })) { return true }
     zlo.mission.sheet.beheld(mut s)

@@ -158,6 +158,51 @@ test "a press or a key wins over a pull still in the hand" {
     assert focus(s) == ""
 }
 
+/// Escape in the middle of a scroll used to be undone by the rest of it.
+test "what is left of a scroll does not undo a key or a press" {
+    let s = calm()
+    zlo.mission.focus_profile(mut s, "zlo")
+    land(mut s)
+    // Out by hand, back to the garden with a key, and the fingers still move the other way.
+    for _ in 0u64..3 { scroll(mut s, -4.0) }
+    types(mut s, "0")
+    assert focus(s) == ""
+    for _ in 0u64..12 { scroll(mut s, 25.0) }
+    land(mut s)
+    assert focus(s) == ""
+    // Off the pad and on again it is a new scroll.
+    swipe(mut s, 25.0, 12)
+    land(mut s)
+    assert focus(s) != ""
+}
+
+test "a flick sideways runs out by itself, one inwards does not" {
+    let s = calm()
+    for _ in 0u64..4 { on(mut s, .Wheel { dx: 30.0, dy: 0.0, precise: true }); let _ = frames(mut s, 1) }
+    let turned = s.mission.rig.yaw.to
+    for _ in 0u64..4 { on(mut s, .Wheel { dx: 20.0, dy: 0.0, precise: true, gliding: true }); let _ = frames(mut s, 1) }
+    assert (s.mission.rig.yaw.to - turned).abs() > 0.2
+    land(mut s)
+    for _ in 0u64..2 { scroll(mut s, 4.0) }
+    let depth = s.mission.rig.depth.x
+    on(mut s, .Wheel { dx: 0.0, dy: -400.0, precise: true, gliding: true })
+    assert (s.mission.rig.depth.x - depth).abs() < 0.001
+}
+
+/// Whatever flies by between the press and the release, the pressed one is meant.
+test "a press on a body in flight opens it" {
+    let s = calm()
+    let club = at_planet(s, "club")
+    on(mut s, .Down { x: club[0], y: club[1] })
+    s.mission.rig.circle(1.4, false)
+    let _ = frames(mut s, 1)
+    let gone = at_planet(s, "club")
+    assert (gone[0] - club[0]).abs() > 40.0
+    on(mut s, .Up { x: club[0], y: club[1] })
+    let _ = frames(mut s, 1)
+    assert focus(s) == "club"
+}
+
 test "a drag circles the garden wherever it starts and presses nothing" {
     for start in 0u64..3 {
         let s = calm()
@@ -461,10 +506,34 @@ test "nova speaks once the garden stands" {
 
 test "with reduced motion the garden is there at once" {
     let s = garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0)
+    s.prefs.reduce_motion = "on"
     s.l.reduced = true
     s.mission.rig.first_light()
     let _ = frames(mut s, 4)
     assert !s.mission.rig.opening()
+}
+
+/// The window opens behind the one it was started from: the battery saver is not the person's wish.
+test "the opening plays in a window that is not in front yet" {
+    let s = garden_of(zlo.scenes.data.day_busy(), 1280.0, 820.0)
+    s.l.reduced = true
+    assert !s.motion_unwanted()
+    s.mission.rig.first_light()
+    let _ = frames(mut s, 4)
+    assert s.mission.rig.opening() && s.mission.rig.hushed()
+}
+
+test "a garden that is come to is lit, and one that is come back to stands" {
+    let s = calm()
+    zlo.mission.light_up(mut s)
+    let _ = frames(mut s, 1)
+    let (dark, far) = (s.mission.rig.wake.x, at_planet(s, "zlo")[2])
+    assert dark < 0.2
+    land(mut s)
+    assert s.mission.rig.wake.x == 1.0 && at_planet(s, "zlo")[2] > far * 1.02
+    zlo.mission.returned(mut s)
+    let _ = frames(mut s, 1)
+    assert s.mission.rig.wake.x == 1.0
 }
 
 // ---- sizes ----

@@ -93,7 +93,8 @@ pub enum Msg {
     Cancel
     Leave
     /// `dx` to the right, `dy` down.
-    Wheel { dx: f32, dy: f32, precise: bool }
+    /// `gliding`: the fingers are off, this is what the scroll had left.
+    Wheel { dx: f32, dy: f32, precise: bool, gliding: bool = false }
     /// Two fingers opened to `by` times as far apart: in, or out again.
     Pinch { by: f32 }
     /// A right press, in points of the garden and of the window.
@@ -117,7 +118,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Up { x, y } => let_go(mut s, x, y)
         .Cancel => { s.mission.hand.down = .None; if s.mission.hand.dragging { s.mission.hand.dragging = false; s.mission.rig.coast(0.0) } }
         .Leave => { s.mission.hand.at = .None; if s.mission.hover is .Some(_) { s.mission.hover = .None } }
-        .Wheel { dx, dy, precise } => wheel(mut s, -dx, -dy, precise)
+        // The camera goes in and out with the hand and no further; a turn of the garden runs out by itself.
+        .Wheel { dx, dy, precise, gliding } => if gliding { if s.mission.hand.round == .Some(true) { round(mut s, -dx) } } else { wheel(mut s, -dx, -dy, precise) }
         .Pinch { by } => pinched(mut s, by)
         .Menu { x, y, at_x, at_y } => if under(s, x, y) is .Body { id } { zlo.mission.names.menu(mut s, id, at_x, at_y) }
         .Key { key, mods } => { let _ = zlo.mission.input.key(mut s, key, mods) }
@@ -184,7 +186,7 @@ fn let_go(mut s: zlo.State, x: f32, y: f32) {
         s.mission.rig.coast(-speed * TURN)
         return
     }
-    if under(s, x, y) != d.on { return }
+    // What was pressed counts, wherever it has flown to since.
     match d.on {
         .Body { id } => zlo.mission.names.press(mut s, id)
         .Lantern => zlo.mission.talk.toggle(mut s)
@@ -241,14 +243,16 @@ fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
         if across + along < 1.0 { return }
         s.mission.hand.round = .Some(across > along * 1.2)
     }
-    if s.mission.hand.round == .Some(true) {
-        s.mission.rig.circle(-dx * TURN, false)
-        s.mission.rig.let_go()
-        return
-    }
+    if s.mission.hand.round == .Some(true) { round(mut s, dx); return }
     if s.mission.hand.spent { return }
     let to = towards(s)
     s.mission.rig.pull(dy / DIVE, to, now)
+}
+
+/// A scroll that goes round: `dx` to the left.
+fn round(mut s: zlo.State, dx: f32) {
+    s.mission.rig.circle(-dx * TURN, false)
+    s.mission.rig.let_go()
 }
 
 /// A pinch where the system tells no end of it: once it rests it is over, as a scroll is, and one pull moves one
@@ -276,8 +280,8 @@ pub fn pinch(mut s: zlo.State, by: f32, ended: bool) {
 pub fn viewport() -> ui.Id { page().child("hands") }
 fn page() -> ui.Id { ui.Id.root().child("window").child("page").child("main").child("panel").child("garden") }
 
-/// What the pointer looks like over the garden: a hand on what can be pressed, a closed one while it turns.
-/// Numbers of `ui.WindowHost.set_cursor`; none anywhere else.
+/// What the pointer looks like over the garden: a hand on what can be pressed (the closed one while it turns is
+/// `zlo.app`'s). Numbers of `ui.WindowHost.set_cursor`; none anywhere else.
 pub fn cursor(s: zlo.State, id: ui.Id) -> Option<u64> {
     if !(s.page is .Mission) || id != viewport() { return .None }
     let .Some(at) = s.mission.hand.at else { return .Some(0) }
@@ -318,9 +322,9 @@ fn keeps_keys(scene: ui.Scene<zlo.Msg>) -> bool {
     if id == viewport() { return true }
     // The bare ground of what stands over the garden takes a press and hears no keys.
     if id == page().child("mc-pane-at").child("mc-pane") || id == page().child("mc-drawer").child("pane") { return false }
-    if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return true } }
+    if zlo.kit.in_field(scene) { return true }
     let .Some(node) = scene.slab.v.decl.find(id) else { return false }
-    for m in scene.slab.v.decl.marks { if m.node == node && (m.multiline_field || m.input_handler) { return true } }
+    for m in scene.slab.v.decl.marks { if m.node == node && m.input_handler { return true } }
     false
 }
 
@@ -335,7 +339,9 @@ fn frame(mut s: zlo.State) -> bool {
     }
     // A picture is a still, unless it asks to move or shows the opening.
     if s.l.reduced || (s.fixture && !s.mission.demo_motion && !s.mission.rig.opening()) { s.mission.rig.still() }
-    if s.l.reduced { s.mission.rig.hurry_dawn() }
+    // A window that opens behind another saves its battery later: the opening is short, and only the person's own
+    // wish does without it.
+    if s.motion_unwanted() { s.mission.rig.hurry_dawn() }
     let look = look(s)
     let sky = std.mem.replace(mut s.mission.sky, zlo.mission.sky.Sky {})
     let moving = s.mission.rig.frame(sky, look, now)
@@ -433,6 +439,9 @@ pub fn first_light(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32, side: 
         v.stack("panel", ui.Box { style: v.style(ui.Style { bg: .Some(p.over_shell(p.bg)) }), w: .Fill, h: .Fill }) { mut v =>
             v.stack("garden", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 sand(s, mut v, w - side, h)
+                // The window moves by its top while it waits, as at any other time.
+                v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND } }) { mut v => v.space() }
+                zlo.frame.grab(s, mut v)
                 let late = s.now_ns.saturating_sub(s.link.since_ns) >= LATE_MS * 1_000_000
                 let come = v.spring("mc-waking", if late { 1.0 } else { 0.0 }, ui.motion.GLIDE)
                 if come > 0.01 {
@@ -473,8 +482,7 @@ fn hands(s: zlo.State, move e: ui.InputEvent) -> ui.Reply<zlo.Msg> {
         .Up { button: .Left } => .Up { x: e.x, y: e.y }
         .Cancel => .Cancel
         .Leave => .Leave
-        // The camera follows the hand; what coasts on after it is for lists.
-        .Wheel { dx, dy, precise, gliding } => if gliding { return .Take } else { .Wheel { dx, dy, precise } }
+        .Wheel { dx, dy, precise, gliding } => .Wheel { dx, dy, precise, gliding }
         .Pinch { by } => .Pinch { by }
         .Key { key, .. } => if zlo.mission.input.hears(s, key, e.mods) { .Key { key, mods: e.mods } } else { return .Pass }
         .Text { text } => .Typed { text: text.clone() }

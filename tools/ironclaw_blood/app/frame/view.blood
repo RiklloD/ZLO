@@ -9,7 +9,8 @@ pub const PAST_CLUSTER: f32 = LIGHTS + TOGGLE + 10.0
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
-    let rounded = s.window.framed && !s.window.maximised
+    let fills = s.window.maximised || s.window.full_screen
+    let rounded = s.window.framed && !fills && !s.window.tiled
     let radius: f32 = if rounded { 12.0 } else { 0.0 }
     let open = v.spring("sidebar", if s.frame.sidebar_open { 1.0 } else { 0.0 }, s.l.reveal())
     let side = std.f32.round(s.frame.sidebar_w * open)
@@ -41,7 +42,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             if status { zlo.status.draw(s, mut v) }
         }
         if ready {
-            if side > 0.0 { sidebar_edge(s, mut v, side) } else { peek(s, mut v, foot) }
+            // The edge stays under a hand that has just folded the bar with it.
+            if side > 0.0 || s.frame.drag_from is .Some(_) { sidebar_edge(s, mut v, side) } else { peek(s, mut v, foot) }
             sidebar_toggle(s, mut v)
         }
         // A picture that is looked at has the whole window, under its buttons.
@@ -53,8 +55,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             let line = v.style(ui.Style { border_w: 1.0, border: .Some(p.text.with_alpha(0.045)), radius: 12.0 })
             v.rect("line", ui.Box { style: line, w: .Fill, h: .Fill })
             v.decorative()
-            edges(mut v)
         }
+        if s.window.framed && !fills { edges(mut v) }
         layers(s, mut v)
     }
 }
@@ -106,14 +108,20 @@ priv fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     grab(s, mut v)
 }
 
-/// The bar folded away shows itself over the page while the pointer rests at the window's left
-/// edge or on its button, and stays while the pointer is on it.
+/// How far the pointer may stray off the bar that is out.
+priv const STRAY: f32 = 12.0
+
+/// Whether the last picture had the pointer at the edge or on the bar: `peek` leaves a mark in it.
+pub fn over_edge(scene: ui.Scene<zlo.Msg>) -> bool { scene.rect_of(ui.Id.root().child("window").child("peek-over")) is .Some(_) }
+
+/// The bar folded away shows itself over the page once the pointer has rested at the window's left
+/// edge, and stays while the pointer is on it (`pointed`).
 priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     let edge = v.scope_id().child("peek-edge").child("hit")
     let pane = v.scope_id().child("peek")
-    let button = v.scope_id().child("toggle")
-    let over = v.hover_within(edge) || v.hover_within(pane) || v.hover_within(button) || s.fixture && s.frame.peeking
-    let open = v.spring("peek", if over { 1.0 } else { 0.0 }, s.l.reveal())
+    let stray = v.scope_id().child("peek-stray").child("hit")
+    if v.hover_within(edge) || v.hover_within(pane) || v.hover_within(stray) { v.rect("peek-over", ui.Box.fixed(0.0, 0.0)); v.decorative() }
+    let open = v.spring("peek", if s.frame.peek.out || s.fixture && s.frame.peeking { 1.0 } else { 0.0 }, s.l.reveal())
     // Past the grip the window is resized by, and under the title.
     v.col("peek-edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: BAND, bottom: foot } }) { mut v =>
         v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: 12.0 }, h: .Fill })
@@ -122,6 +130,11 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     }
     if open <= 0.01 { return }
     let w = s.frame.sidebar_w
+    v.col("peek-stray", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: std.f32.round(w * open), top: BAND, bottom: foot } }) { mut v =>
+        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: STRAY }, h: .Fill })
+        v.on_click(.Wake)
+        v.decorative()
+    }
     // Over the garden it is a pane of the garden's own, standing off the window's edges.
     if s.page is .Mission { zlo.mission.desk.peek(s, mut v, open, s.window.h - foot) { mut v => sidebar(s, mut v) }; return }
     let sheet = v.style(ui.Style { bg: .Some(s.l.p.surface), shadow_blur: 16.0, shadow_alpha: 0.3, opacity: open, overlay: true, blocks_input: true })
@@ -137,7 +150,7 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
 }
 
 priv fn window_buttons(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    if !s.window.framed { return }
+    if !s.window.framed || s.window.full_screen { return }
     // They stay over a picture that fills the window.
     v.row("buttons", ui.Box { style: v.style(ui.Style { overlay: s.mission.pictures.open is .Some(_) }), w: .Hug, h: .Fixed { pt: BAND }, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
         light(s, mut v, "close", "Close", zlo.kit.glyphs.CLOSE, .Close)
@@ -195,9 +208,9 @@ pub fn pane_glyph(mut v: ui.View<zlo.Msg>, key: str, open: bool, right: bool, si
 priv fn sidebar_edge(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     let p = s.l.p
     let line = v.style(ui.Style { bg: .Some(if s.frame.drag_from is .Some(_) { zlo.kit.tint(p.surface, p.accent, 0.6) } else { p.border.on(p.surface) }) })
-    v.col("hairline", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 1.0 } }) { mut v => v.rect("l", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill }) }
+    v.col("hairline", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(side - 1.0, 0.0) } }) { mut v => v.rect("l", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill }) }
     v.decorative()
-    v.col("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 4.0, top: BAND } }) { mut v =>
+    v.col("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(side - 4.0, 0.0), top: BAND } }) { mut v =>
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("h", ui.Box { style: clear, w: .Fixed { pt: 8.0 }, h: .Fill })
         v.on_drag { ev => .Some(.Frame(.SidebarDrag { ev })) }

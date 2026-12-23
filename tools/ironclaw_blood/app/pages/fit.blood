@@ -10,3 +10,11 @@ pub fn all(mut scene: ui.Scene<zlo.Msg>) -> bool {
     for x in over { let _ = scene.eph.scroll_by(ui.Id { bits: x.0 }, 0.0, x.1, scene.now_ns) }
     !over.is_empty()
 }
+
+/// What is on no page any more forgets how far it was scrolled: whatever is opened again begins at its top.
+/// `known` is what the frame before had.
+pub fn forget(mut known: Vec<u64>, mut scene: ui.Scene<zlo.Msg>) {
+    let here: Vec<u64> = [r.key for r in scene.routing.displayed.scrolls]
+    for k in known { if !here.contains(k) { let _ = scene.eph.scroll_by(ui.Id { bits: k }, 0.0, 0.0, scene.now_ns) } }
+    known = move here
+}

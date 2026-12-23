@@ -157,20 +157,21 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Recalled { who, map } => zlo.mission.peers.recalled(mut s, who, move map)
         .ToastGone => s.mission.toast = .None
         .Settled => { let _ = zlo.mission.settling.finish_settle(mut s) }
-        .Undo => { let _ = zlo.mission.settling.undo(mut s) }
+        // Every key puts the sheet of keys down, and does what it says there.
+        .Undo => { s.mission.keys = false; let _ = zlo.mission.settling.undo(mut s) }
         .Press { id } => zlo.mission.names.press(mut s, id)
         .NodeMenu { id, x, y } => zlo.mission.names.menu(mut s, id, x, y)
         .Hover { id, inside } => if inside { s.mission.hover = .Some(id) } else if s.mission.hover == .Some(id.clone()) { s.mission.hover = .None }
         .Open { id } => open_node(mut s, id)
         .Lantern => zlo.mission.talk.toggle(mut s)
-        .Speak => zlo.mission.talk.open(mut s)
+        .Speak => { s.mission.keys = false; zlo.mission.talk.open(mut s) }
         .Section { name } => show_section(mut s, name)
         .Settle { project_id } => zlo.mission.settling.settle(mut s, project_id)
         .SettleAllRead { profile_id } => { let _ = zlo.mission.settling.settle_these(mut s, s.mission.store.settleable(profile_id)) }
         .Back => { let _ = back(mut s) }
         .Overview => overview(mut s)
         .ClosePanels => close_panels(mut s)
-        .History => zlo.mission.pane.toggle_history(mut s)
+        .History => { s.mission.keys = false; zlo.mission.pane.toggle_history(mut s) }
         .Keys => s.mission.keys = !s.mission.keys
         .Field { key } => { let _ = zlo.mission.input.field(mut s, key) }
         .CloseDrawer => s.mission.drawer = .None

@@ -395,6 +395,46 @@ test "a question takes an answer in the persons own words" {
     }
 }
 
+/// Two fingers out, or "Mission control" in the title: the person only steps back to look.
+test "an answer half written stays while the person steps back" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.mission.asking.write(mut s, question().source_ref)
+        write(mut s, "Friday, but only if")
+        zlo.mission.overview(mut s)
+        assert zlo.mission.bar.address(s) is .Answer { .. }
+        assert s.mission.bar.input.text == "Friday, but only if"
+    }
+}
+
+test "any key puts the sheet of keys down" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        s.mission.keys = true
+        zlo.mission.on(mut s, .Desk(.Show { place: .Agents }))
+        assert !s.mission.keys && s.prefs.mission_place == "agents"
+        s.mission.keys = true
+        zlo.mission.on(mut s, .Undo)
+        assert !s.mission.keys
+        s.mission.keys = true
+        zlo.mission.on(mut s, .Speak)
+        assert !s.mission.keys
+    }
+}
+
+test "nova moves nothing behind a settings page in front" {
+    provide { std.sys.Random.Fixed } {
+        let s = only([question()])
+        zlo.frame.show(mut s, .Usage)
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
+        assert !zlo.mission.pane.history(s)
+        // From another window it is what the person comes back to.
+        s.window.active = false
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
+        assert zlo.mission.pane.history(s)
+    }
+}
+
 test "escape gives up the answer and the question stays" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-ask-write")

@@ -89,3 +89,54 @@ test "escape clears the search, then leads back to the garden" {
         assert s.page == .Mission
     }
 }
+
+test "up and down go through the pages while the list has the keyboard" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.frame.show(mut s, .Settings)
+        let w = zlo.hand.window(mut s)
+        let first = groups()[0].pages[0]
+        assert first.page == .Settings
+        zlo.hand.act(mut s, mut w, [.Focus { id: list(s).child("p-${first.label}").child("row").child("hit") }])
+        assert s.frame.in_list
+        zlo.hand.act(mut s, mut w, [.Key { key: .Down }])
+        let second = shown(s)[0].pages[1]
+        assert s.page == second.page
+        // The keyboard went along.
+        zlo.hand.act(mut s, mut w, [.Key { key: .Down }, .Key { key: .Up }, .Key { key: .Up }, .Key { key: .Up }])
+        assert s.page == .Settings
+    }
+}
+
+test "escape leaves a field first, and settings after it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.frame.show(mut s, .Settings)
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Focus { id: ui.Id.root().child("window").child("page").child("main").child("side").child("in").child("list").child("search").child("in").child("in") }])
+        assert s.frame.typing
+        zlo.hand.act(mut s, mut w, [.Key { key: .Escape }])
+        assert s.page == .Settings && !s.frame.typing
+        zlo.hand.act(mut s, mut w, [.Key { key: .Escape }])
+        assert s.page == .Mission
+    }
+}
+
+test "a page opens at its top" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        zlo.frame.show(mut s, .Appearance)
+        let w = zlo.hand.window(mut s)
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 860.0, y: 500.0, dy: 900.0 }, .Tick { now_ns: 100_000_000 }])
+        let moved: Option<ui.Id> = .None
+        for k in w.routing.displayed.scrolls { let id = ui.Id { bits: k.key }; if w.scroll_of(id) > 100.0 { moved = .Some(id) } }
+        let .Some(id) = moved else { assert false; return }
+        zlo.frame.show(mut s, .Mission)
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 200_000_000 }])
+        zlo.frame.show(mut s, .Appearance)
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 300_000_000 }])
+        assert w.scroll_of(id) == 0.0
+    }
+}

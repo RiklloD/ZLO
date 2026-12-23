@@ -250,6 +250,9 @@ uint64_t zlo_window_act(uint64_t host, uint64_t op) {
       }
       case ACT_MINIMISE: [win miniaturize:nil]; return 1;
       case ACT_MAXIMISE: [win zoom:nil]; return 1;
+      // The toolkit knows no closed hand, and thinks the pointer never changed: it is given back here.
+      case ACT_HELD: [NSCursor.closedHandCursor set]; return 1;
+      case ACT_HELD_NO_MORE: [NSCursor.arrowCursor set]; return 1;
       default: return 0; // its edges are the system's
     }
   }

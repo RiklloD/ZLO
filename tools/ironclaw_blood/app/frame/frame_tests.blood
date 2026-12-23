@@ -36,7 +36,7 @@ test "the bar keeps between its narrowest and widest" {
         let s = zlo.testing.state()
         on(mut s, .SidebarDrag { ev: drag(.Move, 1_000.0) })
         assert s.frame.sidebar_w == SIDEBAR_MAX
-        on(mut s, .SidebarDrag { ev: drag(.End, -1_000.0) })
+        on(mut s, .SidebarDrag { ev: drag(.End, -100.0) })
         assert s.frame.sidebar_w == SIDEBAR_MIN && s.prefs.sidebar_width == SIDEBAR_MIN && s.frame.drag_from is .None
     }
 }
@@ -48,5 +48,98 @@ test "the title moves the window only once the pointer travels" {
         assert s.acts.is_empty()
         on(mut s, .Drag)
         assert s.acts.any({ a => a is .MoveWindow }) && s.frame.grabbed is .None
+    }
+}
+
+test "the bar folds when its edge is dragged far in, and a cancelled drag undoes itself" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.frame.sidebar_w = 300.0
+        on(mut s, .SidebarDrag { ev: drag(.Start, 0.0) })
+        on(mut s, .SidebarDrag { ev: drag(.Move, -120.0) })
+        // Between half its least width and that it stands still.
+        assert s.frame.sidebar_open && s.frame.sidebar_w == SIDEBAR_MIN
+        on(mut s, .SidebarDrag { ev: drag(.Move, -200.0) })
+        assert !s.frame.sidebar_open
+        // The same drag brings it back out.
+        on(mut s, .SidebarDrag { ev: drag(.Move, -40.0) })
+        assert s.frame.sidebar_open && s.frame.sidebar_w == 260.0
+        on(mut s, .SidebarDrag { ev: drag(.Move, -200.0) })
+        on(mut s, .SidebarDrag { ev: drag(.Cancel, -200.0) })
+        assert s.frame.sidebar_open && s.frame.sidebar_w == 300.0 && !s.prefs.sidebar_hidden
+        on(mut s, .SidebarDrag { ev: drag(.Move, -200.0) })
+        on(mut s, .SidebarDrag { ev: drag(.End, -200.0) })
+        assert !s.frame.sidebar_open && s.prefs.sidebar_hidden
+    }
+}
+
+test "two presses on the bar's edge set its width back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.now_ns = 5_000_000_000
+        s.frame.sidebar_w = 400.0
+        on(mut s, .SidebarDrag { ev: drag(.End, 0.0) })
+        assert s.frame.sidebar_w == 400.0
+        s.now_ns += 200_000_000
+        on(mut s, .SidebarDrag { ev: drag(.End, 0.0) })
+        assert s.frame.sidebar_w == SIDEBAR && s.prefs.sidebar_width == 0.0
+    }
+}
+
+test "the folded bar waits for the pointer to rest, and forgives a slip" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.frame.sidebar_open = false
+        s.now_ns = 1_000_000_000
+        // Crossing the edge brings nothing.
+        assert !pointed(mut s, true) && s.waits_for("peek")
+        s.now_ns += 20_000_000
+        assert !pointed(mut s, false) && !s.frame.peek.out
+        assert !pointed(mut s, true)
+        s.now_ns += 41_000_000
+        assert pointed(mut s, true) && s.frame.peek.out
+        // Off it for a moment and back.
+        s.now_ns += 500_000_000
+        assert !pointed(mut s, false)
+        s.now_ns += 100_000_000
+        assert !pointed(mut s, false) && !pointed(mut s, true) && s.frame.peek.out
+        assert !pointed(mut s, false)
+        s.now_ns += 151_000_000
+        assert pointed(mut s, false) && !s.frame.peek.out
+        // Another window in front ends it at once.
+        s.frame.peek = Peek { out: true }
+        s.window.active = false
+        assert pointed(mut s, true) && !s.frame.peek.out
+    }
+}
+
+test "in full screen there are no window buttons and no size to keep" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.window.framed = true
+        let w = zlo.hand.window(mut s)
+        let window = ui.Id.root().child("window")
+        assert w.rect_of(window.child("buttons")) is .Some(_) && w.rect_of(window.child("line")) is .Some(_)
+        s.window.tiled = true
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 2_000_000 }])
+        assert w.rect_of(window.child("buttons")) is .Some(_) && w.rect_of(window.child("line")) is .None && w.rect_of(window.child("edges")) is .Some(_)
+        s.window.full_screen = true
+        s.window.w = 2560.0
+        s.jobs.clear()
+        zlo.on(mut s, .Filled { full: false })
+        assert !s.waits_for("window")
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 3_000_000 }])
+        assert w.rect_of(window.child("buttons")) is .None && w.rect_of(window.child("edges")) is .None
+    }
+}
+
+test "the window's own keys work with no engine" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.conn = .Failed { message: "no", retry_in: .None }
+        let w = zlo.hand.window(mut s)
+        let (open, strip) = (s.frame.sidebar_open, s.prefs.status_bar_hidden)
+        zlo.hand.act(mut s, mut w, [.Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } }, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true, shift: true } }])
+        assert s.frame.sidebar_open != open && s.prefs.status_bar_hidden != strip
     }
 }

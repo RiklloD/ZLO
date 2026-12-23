@@ -524,7 +524,7 @@ fn Rig.write(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, lens: Lens, bodie
     let (power, front) = if r.dawn is .Some(d) { (d.power(), d.front(garden)) } else { (1.0f32, 0.0f32) }
     r.scene.write(bodies, lens, look.w, look.h, Air {
         lamp: lantern(), lamp_r: LAMP_R, warm: [1.0, 0.79, 0.54]
-        power: (if light { 0.9 } else { 1.05 }) * (1.0 + 0.12 * r.flare.x) * power
+        power: (if light { 0.9 } else { 1.05 }) * (1.0 + 0.12 * r.flare.x) * std.f32.max(r.wake.x, 0.0) * power
         squash: [1.08 - talk * 0.015, 0.92 + talk * 0.02], lean: [bx * lean, by * lean], ripple: [r.phase, r.ripple.x], front
         key: if light { 0.85 } else { mix(0.34, 0.42, inside) }
         ground: look.ground, garden, beam: [bx, by, beam * 0.55], foot: 0.7, orbits: sky.orbits, rake: 1.0

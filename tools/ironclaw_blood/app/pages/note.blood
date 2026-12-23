@@ -40,6 +40,8 @@ pub fn apply(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, mut focus: Option<ui
         }
         .Enter { .. } => { let _ = e.apply(.Insert { text: "\n" }) }
         .Tab { .. } => focus = .Some(next)
-        .Escape | .Leave { .. } => {}
+        // It only leaves the box; the next one is the page's.
+        .Escape => focus = .Some(ui.Id.none())
+        .Leave { .. } => {}
     }
 }

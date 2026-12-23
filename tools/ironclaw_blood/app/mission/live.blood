@@ -229,7 +229,7 @@ pub fn hears(s: zlo.State, who: str) -> bool {
 }
 
 /// The least time between two reads of one map, longer while nobody has a hand on it.
-fn gap(s: zlo.State) -> u64 { if s.window.active { FETCH_GAP } else { FETCH_GAP_RESTING } }
+fn gap(s: zlo.State) -> u64 { if !s.quiet.saving() { FETCH_GAP } else { FETCH_GAP_RESTING } }
 
 /// What the streams depend on, as text to compare.
 fn fingerprint(s: zlo.State, on: bool) -> str {
@@ -396,6 +396,8 @@ pub fn node_for(s: zlo.State, thread_id: str) -> Option<zlo.mission.model.NodeId
 /// Carries out what Nova asked the screen to show. Navigation only: nothing here answers anything, and a
 /// suggestion is kept for questions alone.
 pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) {
+    // Who reads a settings page in this very window is not moved behind their back.
+    if s.window.active && !(s.page is .Mission) { return }
     let answers = zlo.mission.talk.answers(s)
     let .Some(action) = d.action.known() else { return }
     match action {
@@ -780,7 +782,8 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
     let failed: Option<zlo.client.Failure> = .None
     match move got {
         .Ok(r) => reply = .Some(move r)
-        .Err(f) => failed = .Some(zlo.mission.phrase.from_computer(move f, label(s, who)))
+        // This computer's own engine is called what it is; only another one goes by its name.
+        .Err(f) => failed = .Some(if who.is_empty() && !zlo.computers.focus.remote(s) { move f } else { zlo.mission.phrase.from_computer(move f, label(s, who)) })
     }
     let unanswered = if failed is .Some(f) { zlo.mission.phrase.is_unanswered(f) } else { false }
     match request {

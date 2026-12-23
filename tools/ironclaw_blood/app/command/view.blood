@@ -52,7 +52,15 @@ pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                         zlo.kit.line(mut v, l, "t", "open", t)
                     }
                     zlo.kit.line(mut v, l, "esc", "esc close", t)
-                    if indexing { zlo.kit.push(mut v, "room"); zlo.kit.line(mut v, l, "busy", "Searching older chats…", t) }
+                    if indexing {
+                        zlo.kit.push(mut v, "room")
+                        let words = "Searching older chats…"
+                        let wide = std.f32.ceil(v.measure_text(words, l.font(t))) + 1.0
+                        v.stack("busy", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 20.0 } }) { mut v =>
+                            v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => zlo.kit.line(mut v, l, "t", words, t) }
+                            if !l.reduced { zlo.chat.lines.breathe(mut v, "b", wide, 20.0, p.card, 0.55, 1_200) }
+                        }
+                    }
                 }
             }
         }

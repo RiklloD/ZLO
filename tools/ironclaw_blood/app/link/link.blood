@@ -156,6 +156,7 @@ pub fn connected(mut s: zlo.State, move o: Opened) {
     s.link.attempt = 0
     s.link.session = .Some(move session)
     if !label.is_empty() { s.link.label = label }
+    let first = !(s.conn is .Ready)
     s.conn = .Ready
     let there = s.link.url.clone()
     zlo.log.note(mut s, "connected to $there")
@@ -175,6 +176,8 @@ pub fn connected(mut s: zlo.State, move o: Opened) {
     // What is on screen reads for itself; at the launch that is Mission Control.
     let page = s.page
     zlo.pages.opened(mut s, page)
+    // The garden that takes the place of the failure screen is lit; the opening has a light of its own.
+    if first && page is .Mission && !s.mission.rig.opening() { zlo.mission.light_up(mut s) }
 }
 
 /// Sessions of the agents' own programs come in as threads, when that is due (the engine decides).

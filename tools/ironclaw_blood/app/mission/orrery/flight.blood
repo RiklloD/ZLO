@@ -17,7 +17,9 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
     r.clock = .Some(clock)
     let snap = r.snap
     r.snap = false
+    if !r.woken { r.woken = true; r.wake = Glide { x: 0.0, v: 0.0, to: 1.0 } }
     let moving = r.pulled is .Some(_)
+    if r.wake.step(dt, WAKE, 0.002) { moving = true }
     if r.dawn is .Some(d) {
         let e = d
         if e.step(dt, !sky.planets.is_empty()) { moving = true }
@@ -353,8 +355,8 @@ fn Rig.pose(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look) -> Pose {
         target: [0.0, 0.0, 0.0]
         yaw: r.yaw.x + r.sway[0].x
         pitch
-        // While the app opens the garden comes the last of its way to the person.
-        distance: distance * (1.0 - std.f32.min(depth, 0.0) * 0.5) * (1.0 + 0.13 * off)
+        // Lit up, and while the app opens, the garden comes the last of its way to the person.
+        distance: distance * (1.0 - std.f32.min(depth, 0.0) * 0.5) * mix(1.09, 1.0, r.wake.x) * (1.0 + 0.13 * off)
         focal: FOCAL
         center
     }

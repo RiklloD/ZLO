@@ -31,6 +31,8 @@ pub struct WindowFacts {
     pub active: bool = true
     pub maximised: bool = false
     pub full_screen: bool = false
+    /// It is set against an edge of the screen or another window.
+    pub tiled: bool = false
     /// The app draws the title bar and edges itself; macOS has them of its own.
     pub framed: bool = FRAMED
     /// Where it opens, when that is the app's to say.
@@ -155,6 +157,8 @@ pub struct State {
     pub focus: Option<ui.Id> = .None
     /// The control its scrolling page is on the way to (`zlo.pages.place.show`).
     pub reveal: Option<Reveal> = .None
+    /// The scrollers of the last frame (`zlo.pages.fit.forget`).
+    scrolled: Vec<u64> = []
 
     pub over: zlo.pop.Over = zlo.pop.Over {}
     pub frame: zlo.frame.Frame
@@ -244,6 +248,9 @@ pub fn State.look_now(s: State) -> zlo.kit.Look {
     let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true, s.system_solid)
     zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), hair: zlo.kit.hair_at(s.window.scale), ..l }
 }
+
+/// The person wants less motion: their own setting or the system's, not a battery that is being saved.
+pub fn State.motion_unwanted(s: State) -> bool { s.prefs.look(s.system_dark, s.system_reduced).reduced }
 
 /// Changes preferences: the look follows at once and the changed keys are saved.
 pub fn State.save_prefs(mut s: State, before: Map<str, zlo.client.Json>) {

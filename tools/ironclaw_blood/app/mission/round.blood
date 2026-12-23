@@ -635,5 +635,6 @@ pub fn hears(s: zlo.State) -> bool { going(s) && !zlo.mission.queue.folded(s) &&
 /// The person went somewhere by hand: the round is not dragged along.
 pub fn dropped(mut s: zlo.State) {
     s.mission.round.going = .None
+    zlo.mission.stage.hand_over(mut s)
     zlo.mission.bar.put_answer_away(mut s)
 }

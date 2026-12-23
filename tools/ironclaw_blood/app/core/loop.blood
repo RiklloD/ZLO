@@ -312,8 +312,10 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
     let held = !lw.session.scene.pressed().is_none()
     let id = if held { ui.Id.none() } else { lw.session.scene.hovered() }
     // A drag keeps the pointer it began with.
-    let look = if held { s.window.cursor } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
+    let look = if s.mission.hand.dragging { zlo.host.HELD } else if held { s.window.cursor } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
     if look != s.window.cursor {
+        // The toolkit was never told of the closed hand, so on macOS it would not take it back.
+        if s.window.cursor == zlo.host.HELD && std.os.macos() { let _ = zlo.host.Window.act(host, zlo.host.HELD_NO_MORE) }
         s.window.cursor = look
         let _ = if look >= zlo.host.CURSOR { zlo.host.Window.act(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
@@ -332,9 +334,11 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
 
 /// Whether the window fills the screen is asked for when its size or focus changed.
 fn measure(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { zlo.host.Window } {
-    let full = zlo.host.facts(r.window_handle(0)).maximised
-    if full != s.window.maximised { r.invalidate(0) }
-    zlo.on(mut s, .Filled { full })
+    let f = zlo.host.facts(r.window_handle(0))
+    if f.maximised != s.window.maximised || f.full_screen != s.window.full_screen || f.tiled != s.window.tiled { r.invalidate(0) }
+    s.window.full_screen = f.full_screen
+    s.window.tiled = f.tiled
+    zlo.on(mut s, .Filled { full: f.maximised })
 }
 
 /// What the pointer looks like over the control `id`: a hand on what can be pressed, a bar in a
@@ -443,6 +447,11 @@ pub fn laid_out(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
         again = true
     }
     if zlo.pages.fit.all(mut scene) { again = true }
+    zlo.pages.fit.forget(mut s.scrolled, mut scene)
+    let (typing, listed) = (zlo.kit.in_field(scene), s.page.is_settings() && zlo.kit.focus_in(scene, zlo.nav.list(s)))
+    // The keys of the window follow who has the keyboard.
+    if typing != s.frame.typing || listed != s.frame.in_list { s.frame.typing = typing; s.frame.in_list = listed; again = true }
+    if !s.fixture && zlo.frame.pointed(mut s, zlo.frame.over_edge(scene)) { again = true }
     if zlo.pop.follow(mut s, mut scene) { again = true }
     again
 }

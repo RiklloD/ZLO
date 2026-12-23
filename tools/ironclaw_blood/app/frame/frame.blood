@@ -6,6 +6,8 @@ pub const BAND: f32 = 48.0
 pub const SIDEBAR: f32 = 296.0
 pub const SIDEBAR_MIN: f32 = 220.0
 pub const SIDEBAR_MAX: f32 = 520.0
+/// Two presses on the bar's edge within this time are a double click.
+const TWICE_NS: u64 = 400_000_000
 /// Room for the three window buttons.
 pub const LIGHTS: f32 = 86.0
 pub const STATUS: f32 = 24.0
@@ -20,15 +22,48 @@ pub struct Frame {
     pub sidebar_open: bool
     /// Folded away, it shows itself over the page while the pointer is on it.
     pub peeking: bool = false
-    /// Width when the drag of the sidebar's edge began.
-    pub drag_from: Option<f32> = .None
+    /// The pointer at the window's left edge, which brings the folded bar out.
+    pub peek: Peek = Peek {}
+    /// Width when the drag of the sidebar's edge began, and whether the bar was open.
+    pub drag_from: Option<(f32, bool)> = .None
+    /// When that edge was last pressed and let go without a drag: a second time soon after sets it back.
+    gripped_ns: u64 = 0
     /// Where the title bar was pressed, until the pointer travels from there or lets go.
     pub grabbed: Option<(f32, f32)> = .None
+    /// A field or an editor has the keyboard (`zlo.app` looks after every turn).
+    pub typing: bool = false
+    /// The settings bar's list has it.
+    pub in_list: bool = false
     /// What is typed in the settings bar, and the setting a search opened a page for: the loop
     /// scrolls to it once the page is laid out.
     pub search: str = ""
     pub seek: Option<Seek> = .None
     pub status: zlo.status.Part = zlo.status.Part {}
+}
+
+/// The folded bar comes out once the pointer has rested at the edge, and goes when the pointer has been off it for
+/// a moment: crossing the edge brings nothing, slipping off the bar loses nothing.
+@derive(Copy)
+pub struct Peek {
+    pub out: bool = false
+    /// When the pointer came to the edge, or left the bar.
+    since_ns: u64 = 0
+}
+const PEEK_REST_MS: u64 = 40
+const PEEK_GRACE_MS: u64 = 150
+
+/// After every turn: whether the pointer is at the edge or on the bar. True when the bar comes out or goes.
+pub fn pointed(mut s: zlo.State, over: bool) -> bool {
+    let was = s.frame.peek.out
+    if s.frame.sidebar_open || !s.window.active { s.frame.peek = Peek {}; return was }
+    // Nothing to wait for: it is where the pointer has it.
+    if over == was { s.frame.peek.since_ns = 0; return false }
+    if s.frame.peek.since_ns == 0 { s.frame.peek.since_ns = std.num.max<u64>(s.now_ns, 1) }
+    let wait = if over { PEEK_REST_MS } else { PEEK_GRACE_MS }
+    let stood = s.now_ns.saturating_sub(s.frame.peek.since_ns) / 1_000_000
+    if stood < wait { s.later("peek", wait - stood, .Wake); return false }
+    s.frame.peek = Peek { out: over }
+    true
 }
 
 pub fn Frame.of(p: zlo.prefs.Prefs) -> Frame {
@@ -55,6 +90,8 @@ pub enum Msg {
     Show { page: zlo.Page }
     /// Out of the settings, to the garden.
     Back
+    /// The page under (or over) the open one in the settings bar.
+    Step { down: bool }
     Search { text: str }
     /// A page of the settings bar, at the setting it was found by.
     Found { page: zlo.Page, setting: Option<str> }
@@ -85,13 +122,22 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.save_prefs(before)
         }
         .SidebarDrag { ev } => {
-            let from = s.frame.drag_from ?? s.frame.sidebar_w
-            s.frame.drag_from = .Some(from)
-            s.frame.sidebar_w = std.num.clamp<f32>(from + ev.dx, SIDEBAR_MIN, SIDEBAR_MAX)
+            let (w, open) = s.frame.drag_from ?? (s.frame.sidebar_w, s.frame.sidebar_open)
+            s.frame.drag_from = .Some((w, open))
+            // Under half its least width it folds, with the width it had; back out it opens again.
+            if w + ev.dx < SIDEBAR_MIN * 0.5 { s.frame.sidebar_open = false }
+            else { s.frame.sidebar_open = true; s.frame.sidebar_w = std.num.clamp<f32>(std.f32.round(w + ev.dx), SIDEBAR_MIN, SIDEBAR_MAX) }
             if ev.kind is .End | .Cancel {
                 s.frame.drag_from = .None
+                if ev.kind is .Cancel { s.frame.sidebar_w = w; s.frame.sidebar_open = open }
+                else if std.f32.abs(ev.dx) < 3.0 {
+                    let twice = s.frame.gripped_ns != 0 && s.now_ns.saturating_sub(s.frame.gripped_ns) < TWICE_NS
+                    s.frame.gripped_ns = if twice { 0 } else { std.num.max<u64>(s.now_ns, 1) }
+                    if twice { s.frame.sidebar_w = SIDEBAR }
+                }
                 let before = s.prefs.keys()
-                s.prefs.sidebar_width = s.frame.sidebar_w
+                s.prefs.sidebar_width = if s.frame.sidebar_w == SIDEBAR { 0.0 } else { s.frame.sidebar_w }
+                s.prefs.sidebar_hidden = !s.frame.sidebar_open
                 s.save_prefs(before)
             }
         }
@@ -108,9 +154,12 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .SaveWindow => if !s.prefs_path.is_empty() { s.run("", .Frame(.SaveWindow { dir: std.path.parent(s.prefs_path) ?? "", saved: s.window.saved })) }
         .Show { page } => show(mut s, page)
         .Back => show(mut s, .Mission)
+        .Step { down } => zlo.nav.step(mut s, down)
         .Search { text } => s.frame.search = text
         .Found { page, setting } => zlo.nav.open(mut s, page, setting)
-        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else if !zlo.profiles.stay(mut s) { show(mut s, .Mission) }
+        // A field that has the keyboard is left first, but for the search, which is cleared; the next one closes the
+        // settings.
+        .Escape => if !s.frame.search.is_empty() { s.frame.search = "" } else if s.frame.typing { s.frame.typing = false; s.focus = .Some(ui.Id.none()) } else if !zlo.profiles.stay(mut s) { show(mut s, .Mission) }
         .Front { on } => if on {
             zlo.link.look_now(mut s)
             zlo.inbox.on(mut s, .Refresh)
@@ -140,8 +189,9 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
 /// The window has a size: it is kept once the window rests.
 pub fn sized(mut s: zlo.State) {
     let now = zlo.window_state.stands(s.window.saved, zlo.window_state.Saved { w: s.window.w, h: s.window.h, maximized: s.window.maximised })
-    // Where the system says where the window stands, `zlo.stand` keeps its size too.
-    if s.fixture || s.window.stands is .Some(_) || now == s.window.saved { return }
+    // Where the system says where the window stands, `zlo.stand` keeps its size too. In full screen it has none of
+    // its own.
+    if s.fixture || s.window.full_screen || s.window.stands is .Some(_) || now == s.window.saved { return }
     s.window.saved = now
     s.later("window", zlo.window_state.QUIET_MS, .Frame(.SaveWindow))
 }

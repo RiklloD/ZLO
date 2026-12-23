@@ -3,6 +3,10 @@
 /// a little behind it so it stays legible when the lantern passes under.
 namespace zlo.mission.titlebar
 
+/// A stroke between two steps with the room round it, and the two signs at the right end.
+const SLASH: f32 = 11.0
+const ACTIONS: f32 = 58.0
+
 /// Below this width the sections leave the title bar to the crumbs.
 const SECTIONS_ROOM: f32 = 980.0
 
@@ -32,11 +36,13 @@ fn over(p: zlo.kit.Palette, t: zlo.kit.Type) -> zlo.kit.Type {
     zlo.kit.Type { shadow: .Some(if p.light { ui.TextShadow { blur: 6.0, ink: p.bg.with_alpha(0.9) } } else { ui.TextShadow { dy: 1.0, blur: 5.0, ink: zlo.kit.BLACK.with_alpha(0.6) } }), ..t }
 }
 
-/// One step of the way back: pressable, but for the last, which is here.
-fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move go: Option<zlo.Msg>) {
+/// The width of a step's name where there is room for it.
+fn step_w(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str) -> f32 { std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.word(s.l.p)))) + 1.0, 260.0) + 8.0 }
+
+/// One step of the way back, `w` wide: pressable, but for the last, which is here.
+fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, w: f32, move go: Option<zlo.Msg>) {
     let p = s.l.p
     let t = zlo.mission.optics.word(p).tint(if go is .None { p.text } else { p.muted }).lit(p.text)
-    let w = std.f32.min(std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0, 260.0) + 8.0
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
         if move go is .Some(msg) { press(mut v, "Back to $label", 0.0, ui.Color.clear(), move msg) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", label, over(p, t)) }
@@ -52,22 +58,28 @@ fn press(mut v: ui.View<zlo.Msg>, label: str, radius: f32, wash: ui.Color, move 
 }
 
 /// Where the camera is: "Mission control / Field Notes", and the project when one of its tasks is open. What
-/// is open is named on its own sheet.
-fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+/// is open is named on its own sheet. In less than their own room the names give way, each by its share.
+fn crumbs(s: zlo.State, mut v: ui.View<zlo.Msg>, room: f32) {
     let p = s.l.p
     let at: Option<(str, str)> = .None
     if s.mission.focus is .Some(id) { if zlo.mission.profile_name(s, id) is .Some(name) { at = .Some((id.clone(), name)) } }
     let project: Option<(str, str)> = .None
     if s.mission.selected is .Some(.Task(id)) { if s.mission.store.project_of(id) is .Some(x) { project = .Some((x.project_id.clone(), x.title.clone())) } }
+    let home = step_w(s, mut v, "Mission control")
+    let planet: f32 = 0.0
+    let above: f32 = 0.0
+    let marks: f32 = 0.0
+    if at is .Some(x) { planet = step_w(s, mut v, x.1); marks = SLASH; if project is .Some(up) { above = step_w(s, mut v, up.1); marks = 2.0 * SLASH } }
+    let k = std.f32.min(std.f32.max(room - marks, 0.0) / (home + planet + above), 1.0)
     v.row("mc-crumbs", ui.Box { w: .Hug, h: .Fill, gap: 3.0, align: .Center }) { mut v =>
-        step(s, mut v, "home", "Mission control", if at is .Some(_) { .Some(.Mission(.Overview)) } else { .None })
+        step(s, mut v, "home", "Mission control", std.f32.floor(home * k), if at is .Some(_) { .Some(.Mission(.Overview)) } else { .None })
         if at is .Some(x) {
             let faint = zlo.mission.optics.line(p).tint(p.faint)
             zlo.kit.line(mut v, s.l, "slash", "/", faint)
-            step(s, mut v, "profile-${x.0}", x.1, if s.mission.selected is .Some(_) { .Some(.Mission(.ClosePanels)) } else { .None })
+            step(s, mut v, "profile-${x.0}", x.1, std.f32.floor(planet * k), if s.mission.selected is .Some(_) { .Some(.Mission(.ClosePanels)) } else { .None })
             if project is .Some(up) {
                 zlo.kit.line(mut v, s.l, "slash2", "/", faint)
-                step(s, mut v, "project", up.1, .Some(.Mission(.Open { id: .Project(up.0.clone()) })))
+                step(s, mut v, "project", up.1, std.f32.floor(above * k), .Some(.Mission(.Open { id: .Project(up.0.clone()) })))
             }
         }
     }
@@ -136,7 +148,8 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     let left = std.f32.max(12.0, zlo.frame.PAST_CLUSTER - 4.0 - (s.window.w - w))
     v.row("mc-band", ui.Box { w: .Fill, h: .Fixed { pt: zlo.frame.BAND }, gap: 16.0, align: .Center, pad: ui.Insets { left, right: 12.0 } }) { mut v =>
-        crumbs(s, mut v)
+        // What the signs at the right end and the gaps leave.
+        crumbs(s, mut v, w - left - 12.0 - 2.0 * 16.0 - ACTIONS)
         sections(s, mut v)
         zlo.kit.push(mut v, "bare")
         actions(s, mut v)
