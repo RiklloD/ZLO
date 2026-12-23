@@ -16,7 +16,7 @@ test "what lies over the window hides the page, and it comes back once that has 
         assert covered(s)
         s.over.pop = .None
         // A question, from being asked to its answer.
-        zlo.pop.ask(mut s, zlo.pop.Confirm { title: "Delete it?", yes: "Delete", then: .Wake })
+        s.over.confirm = .Some(zlo.pop.Confirm { title: "Delete it?", yes: "Delete", then: .Wake })
         assert covered(s)
         zlo.on(mut s, .Pop(.Refused))
         assert !covered(s)
