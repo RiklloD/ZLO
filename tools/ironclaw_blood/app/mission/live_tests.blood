@@ -351,3 +351,17 @@ test "a computer that sleeps as zlo starts shows what it last did and one unlink
     let _ = sync(mut s)
     assert s.mission.store.task("box-run") is .None
 }
+
+test "a project can start on every computer that has its profile and the one in use comes first" {
+    let s = linked(.Asleep)
+    let id = calm_map().profiles[0].profile_id.clone()
+    assert places(s, id).is_empty()
+    stand_in(mut s, "studio", "Studio", true, calm_map())
+    stand_in(mut s, "attic", "Attic", false, calm_map())
+    s.mission.peers.here = "Mac"
+    let all = places(s, id)
+    let names: Vec<str> = [p.label.clone() for p in all]
+    assert names == ["Mac", "Attic", "Studio"]
+    assert all[0].who.is_empty() && !all[1].away && all[2].away
+    assert places(s, "nobody").is_empty()
+}

@@ -195,9 +195,14 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     match move job {
-        .Keep { who, dir, map } => zlo.mission.kept.keep(dir, who, map)
+        // The next change of its map puts it down again.
+        .Keep { who, dir, map } => zlo.mission.kept.keep(dir, who, map) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("could not keep what $who last showed in $dir: ${kind.message()}")
+        }
         .Recall { who, dir } => if zlo.mission.kept.last(dir, who, zlo.mission.kept.TOO_OLD_S) is .Some(map) { let _ = zlo.crew.tell(msgs, wake, .Mission(.Recalled { who, map })) }
-        .Drop { who, dir } => zlo.mission.kept.forget(dir, who)
+        .Drop { who, dir } => zlo.mission.kept.forget(dir, who) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("could not remove what $who last showed from $dir: ${kind.message()}")
+        }
         .Live(j) => zlo.mission.live.run(move j, c, msgs, wake, cancel)
         .Desk(j) => zlo.mission.desk.run(move j, c, msgs, wake, cancel)
         .Talk(j) => zlo.mission.talk.run(move j, c, msgs, wake, cancel)

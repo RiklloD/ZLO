@@ -6,7 +6,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
