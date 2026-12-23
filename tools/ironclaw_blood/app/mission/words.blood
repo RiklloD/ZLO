@@ -33,9 +33,9 @@ pub fn since(since_ms: i64, now_ms: i64) -> str {
 }
 
 /// How long ago, inside a sentence: "a moment ago", "14 min ago", "yesterday".
-pub fn while_ago(at: i64, now: i64, zone_s: i64) -> str {
+pub fn while_ago(at: i64, now: i64, zone: zlo.local.Zone) -> str {
     let m = now.saturating_sub(at) / MINUTE
-    if m <= 1 { "a moment ago" } else if m < 360 { "${span(at, now)} ago" } else { since_day(at, now, zone_s) }
+    if m <= 1 { "a moment ago" } else if m < 360 { "${span(at, now)} ago" } else { since_day(at, now, zone) }
 }
 
 /// How a task or project stands, in one plain line, and what that means.
@@ -353,7 +353,7 @@ pub fn clip(words: str, max: u64) -> str {
     if to == words.len() { return words.clone() }
     let cut = words[0..to].clone()
     let i = cut.len()
-    while i > max / 4 + 1 {
+    while i > max / 4 {
         // Not the dot of "21.12.", of "e.g. two" or of "No. 3".
         if is_stop(cut.byte(i - 1)) && starts_sentence(cut, i) { return cut[0..i].clone() }
         i -= 1
@@ -403,21 +403,15 @@ pub fn brief(text: str) -> str {
 }
 
 /// The day something happened, as it follows "last at work": "today", "yesterday", "on Wednesday",
-/// "on 3 November". `zone_s` is how far the person's clock is ahead of the world's, in seconds.
-pub fn since_day(at: i64, now: i64, zone_s: i64) -> str {
-    let (then_day, today_day) = (day_of(at, zone_s), day_of(now, zone_s))
+/// "on 3 November".
+pub fn since_day(at: i64, now: i64, zone: zlo.local.Zone) -> str {
+    let (then_day, today_day) = (zone.day(at), zone.day(now))
     let d = today_day - then_day
     if d <= 0 { return "today" }
     if d == 1 { return "yesterday" }
     let (then, today) = (std.time.civil_from_days(then_day), std.time.civil_from_days(today_day))
     if d < 7 { return "on ${std.time.weekday_long(std.time.weekday(then))}" }
     if then.year == today.year { "on ${then.day.to_u64()} ${std.time.month_long(then.month)}" } else { "in ${std.time.month_long(then.month)} ${then.year}" }
-}
-
-/// The day `ms` falls on where the person is, counted from 1970.
-pub fn day_of(ms: i64, zone_s: i64) -> i64 {
-    let s = ms / 1000 + zone_s
-    if s >= 0 { s / 86_400 } else { (s - 86_399) / 86_400 }
 }
 
 /// `text` told aloud: its first sentence, and what follows it.

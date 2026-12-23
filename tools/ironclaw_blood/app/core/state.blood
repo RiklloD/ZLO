@@ -146,7 +146,7 @@ pub struct State {
     /// Where the window's clock stands in a made-up scene that shows how long something took.
     pub clock_at: u64 = 0
     pub wall_ms: i64 = 0
-    /// How far local time is ahead of UTC (`zlo.words.when`).
+    /// How far local time is ahead of UTC now. A time of another day is said by `zone`.
     pub zone_ms: i64 = 0
     /// Where this app runs, read once at startup.
     pub here: zlo.startup.Here = zlo.startup.Here {}

@@ -58,6 +58,12 @@ pub fn Zone.offset(z: Zone, ms: i64) -> i64 {
     out
 }
 
+/// The same in milliseconds, as `zlo.words.when` takes it.
+pub fn Zone.at(z: Zone, ms: i64) -> i64 { z.offset(ms) * 1_000 }
+
+/// A clock that never changes.
+pub fn Zone.always(offset_s: i64) -> Zone { Zone { shifts: [Shift { from_ms: 0, offset_s }] } }
+
 /// The day `ms` falls on here, counted from 1970.
 pub fn Zone.day(z: Zone, ms: i64) -> i64 { std.i64.div_floor(ms + z.offset(ms) * 1_000, DAY) }
 

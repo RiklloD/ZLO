@@ -230,7 +230,7 @@ priv fn account(s: zlo.State, mut v: ui.View<zlo.Msg>, a: zlo.client.usage.Provi
         if live {
             v.col("notes", ui.Box { w: .Fixed { pt: NAME_W + 4.0 }, h: .Hug, gap: 2.0, pad: ui.Insets { left: 26.0 } }) { mut v =>
                 if a.fetched_at is .Some(at) {
-                    let when = zlo.words.ago(at, s.wall_ms, s.zone_ms)
+                    let when = zlo.words.ago(at, s.wall_ms, s.zone.at(at))
                     if s.wall_ms - at > STALE_MS { zlo.kit.para(mut v, l, "fresh", "Updated $when, may be out of date", small(l).tint(p.warning)) }
                     else { zlo.kit.line_fill(mut v, l, "fresh", "Updated $when", small(l)) }
                 }

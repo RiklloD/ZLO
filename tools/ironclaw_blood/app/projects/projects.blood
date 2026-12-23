@@ -162,7 +162,7 @@ fn project(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.pages.RebornProj
             }
         }
         if !x.description.trim().is_empty() { zlo.kit.para(mut v, l, "about", x.description, l.sm()) }
-        zlo.kit.line_fill(mut v, l, "made", "Created ${zlo.words.when(x.created_at.ms, s.zone_ms)}", l.xs())
+        zlo.kit.line_fill(mut v, l, "made", "Created ${zlo.words.when(x.created_at.ms, s.zone.at(x.created_at.ms))}", l.xs())
     }
 }
 

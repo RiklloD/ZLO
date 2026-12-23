@@ -148,7 +148,7 @@ priv fn fact(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, hint: str, va
     }
 }
 
-fn since(s: zlo.State, at: Option<zlo.client.Stamp>) -> str { if at is .Some(t) { zlo.words.ago(t.ms, s.wall_ms, s.zone_ms) } else { "never" } }
+fn since(s: zlo.State, at: Option<zlo.client.Stamp>) -> str { if at is .Some(t) { zlo.words.ago(t.ms, s.wall_ms, s.zone.at(t.ms)) } else { "never" } }
 
 priv fn credits(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.settings.RebornTraceCreditsResponse, sheet: ui.Color) {
     let l = s.l

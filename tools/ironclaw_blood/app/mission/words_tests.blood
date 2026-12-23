@@ -79,3 +79,10 @@ test "a result written as markdown is said in plain words" {
     assert line.contains("The Zurich flat search")
     assert !line.contains("\n") && !line.contains("|") && !line.contains("#") && !line.contains("*")
 }
+
+test "a cut keeps the earliest sentence that is long enough" {
+    // 55 letters and the dot: the first end past a quarter of what fits.
+    let first = "${std.text.repeat("a", 55)}."
+    assert gist("$first ${std.text.repeat("Bb", 200)}") == first
+    assert gist("${std.text.repeat("a", 54)}. ${std.text.repeat("Bb", 200)}").ends_with("…")
+}

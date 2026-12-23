@@ -22,13 +22,14 @@ pub fn size(bytes: u64) -> str {
     if bytes < 1024 { "$bytes B" } else if bytes < 1_048_576 { "${tenths(bytes, 1024)} KB" } else { "${tenths(bytes, 1_048_576)} MB" }
 }
 
-/// "just now", "5 min ago", "3 h ago", then a local date.
+/// "just now", "5 min ago", "3 h ago", then a local date. `zone_ms` as in `when`.
 pub fn ago(at_ms: i64, now_ms: i64, zone_ms: i64) -> str {
     let secs = (now_ms - at_ms) / 1000
     if secs < 60 { "just now" } else if secs < 3600 { "${secs / 60} min ago" } else if secs < 86_400 { "${secs / 3600} h ago" } else { when(at_ms, zone_ms) }
 }
 
-/// Local wall-clock time, "23.10. 14:05"; `zone_ms` is `State.zone_ms`.
+/// Local wall-clock time, "23.10. 14:05"; `zone_ms` is how far the clock was ahead then (`s.zone.at(at_ms)`): on
+/// the other side of a clock change that is not what it is today.
 pub fn when(at_ms: i64, zone_ms: i64) -> str {
     let t = std.time.utc(std.time.Timestamp { ns: (at_ms + zone_ms) * 1_000_000 })
     "${two(t.date.day.to_u64())}.${two(t.date.month.to_u64())}. ${two(t.time.hour.to_u64())}:${two(t.time.minute.to_u64())}"

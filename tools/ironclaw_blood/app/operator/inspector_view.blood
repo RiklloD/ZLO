@@ -26,7 +26,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         zlo.operator.section(mut v, l, "Thread logs")
         if o.logs is .Some(lines) {
             if lines.is_empty() { zlo.pages.muted(mut v, l, "no-lines", "No log lines carry this conversation's id.") }
-            for e in lines { zlo.operator.logs.line(mut v, l, e, o.marked, s.zone_ms, w, { id, move say => tell_view(.Line { id: id.clone(), say }) }) }
+            for e in lines { zlo.operator.logs.line(mut v, l, e, o.marked, s.zone.at(e.timestamp.ms), w, { id, move say => tell_view(.Line { id: id.clone(), say }) }) }
         }
     }
 }
@@ -56,7 +56,7 @@ fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
                     zlo.pages.cover.draw(mut v, "t-${t.thread_id}", title, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, tell_view(.PickThread { id: t.thread_id.clone() }), l.press_card()) { mut v =>
                         v.row("f", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                             zlo.kit.line_fill(mut v, l, "t", title, if mine { l.sm().medium() } else { l.sm() })
-                            if t.updated_at is .Some(when) { zlo.kit.line(mut v, l, "w", zlo.words.ago(when.ms, s.wall_ms, s.zone_ms), l.xs()) }
+                            if t.updated_at is .Some(when) { zlo.kit.line(mut v, l, "w", zlo.words.ago(when.ms, s.wall_ms, s.zone.at(when.ms)), l.xs()) }
                         }
                     }
                 }
@@ -66,7 +66,7 @@ fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
     if o.thread.is_empty() { return }
     let all: Vec<zlo.pages.Press> = []
     for r in o.runs {
-        let words = if r.at is .Some(when) { zlo.words.ago(when.ms, s.wall_ms, s.zone_ms) } else { zlo.operator.logs.short_id(r.id) }
+        let words = if r.at is .Some(when) { zlo.words.ago(when.ms, s.wall_ms, s.zone.at(when.ms)) } else { zlo.operator.logs.short_id(r.id) }
         all.push(zlo.pages.Press { small: true, ..zlo.pages.press.choice(words, r.id == o.run, l.p.bg) })
     }
     v.row("runs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
@@ -134,7 +134,7 @@ fn inspected(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.inspector.Diag
     v.col("activity", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         for a in x.activity {
             v.row("a-${a.sequence}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                quiet(mut v, l, "at", zlo.operator.logs.clock(a.event.occurred_at.ms, s.zone_ms, false))
+                quiet(mut v, l, "at", zlo.operator.logs.clock(a.event.occurred_at.ms, s.zone.at(a.event.occurred_at.ms), false))
                 zlo.kit.line(mut v, l, "what", activity_words(a.event.kind.known()), l.xs().medium().tint(l.p.text))
                 if a.event.summary is .Some(said) { zlo.kit.line_fill(mut v, l, "said", said.content, l.xs()) }
             }

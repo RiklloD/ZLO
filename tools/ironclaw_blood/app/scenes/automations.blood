@@ -11,6 +11,7 @@ pub fn clock(mut s: zlo.State) {
     s.general.computer = "fedora"
     s.wall_ms = NOW
     s.zone_ms = HOUR
+    s.zone = zlo.local.Zone.always(HOUR / 1_000)
     s.automations.zone = zlo.timetable.Zone { name: "Europe/Zurich", base: HOUR }
 }
 

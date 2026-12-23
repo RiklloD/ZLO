@@ -23,6 +23,10 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **Two of the toolkit's own tests fail** on Linux with our patches and without them.
+- **No AVIF:** Blood's packages decode no AV1, so an AVIF picture opens in its own app and has no preview.
+- **Of an SVG** Blood draws no dashed strokes, clip paths, masks, radial gradients or `<style>` sheets. Words inside one are
+  drawn by neither app.
+- **An enlarged picture** is cut off at the edge of its room, where the Rune app's fades out over the last 12 pt.
 
 ## Setup, the engine and what answers hold
 
@@ -71,6 +75,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   aloud" is on.
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
+- **A document in the pane also draws its charts**, as an answer does; the Rune app shows their code.
+- **The sheet of a project** also shows what went wrong in its thread, and has the voice pill beside its writing line.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 

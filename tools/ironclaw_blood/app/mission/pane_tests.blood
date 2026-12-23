@@ -567,10 +567,31 @@ test "balanced words take no more lines and leave no word alone" {
 }
 
 test "days and counts read as a person says them" {
-    let now = zlo.scenes.data.NOW
-    assert zlo.mission.ledger.day_name(now, now, 0) == "Today"
-    assert zlo.mission.ledger.day_name(now - 86_400_000, now, 0) == "Yesterday"
-    assert zlo.mission.ledger.day_name(now - 3 * 86_400_000, now, 0) == "Sunday, 14 December"
-    assert zlo.mission.ledger.clock(now, 3_600) == "20:33"
+    let (now, there) = (zlo.scenes.data.NOW, zlo.local.Zone.always(0))
+    assert zlo.mission.ledger.day_name(now, now, there) == "Today"
+    assert zlo.mission.ledger.day_name(now - 86_400_000, now, there) == "Yesterday"
+    assert zlo.mission.ledger.day_name(now - 3 * 86_400_000, now, there) == "Sunday, 14 December"
+    assert zlo.mission.ledger.clock(now, zlo.local.Zone.always(3_600)) == "20:33"
     assert zlo.mission.ledger.grouped(1612) == "1,612" && zlo.mission.ledger.grouped(16) == "16"
+}
+
+/// The clocks go back on the last Sunday of October: what settled before it is told by the clock of its day.
+test "the history tells a time by the clock of its own day" {
+    provide { std.sys.Random.Fixed } {
+        let s = quiet()
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, zlo.mission.driving.calm())
+        let back = std.time.parse_rfc3339("2025-10-26T01:00:00Z")?.ns / 1_000_000
+        s.zone = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 7_200 }, zlo.local.Shift { from_ms: back, offset_s: 3_600 }] }
+        zlo.mission.ledger.open(mut s, .None)
+        let asked: u64 = if s.mission.ledger.open is .Some(x) { x.asked } else { 0 }
+        // Half past midnight on Saturday there; an hour less by December's clock, and Friday.
+        let at = std.time.parse_rfc3339("2025-10-24T22:30:00Z")?.ns / 1_000_000
+        let page = settled([("a", 0)], .None)
+        page.rows[0].settled_at = at
+        zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(move page))
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        assert x.lines[0] is .Day(d) && d == "Saturday, 25 October"
+        assert zlo.mission.ledger.clock(at, s.zone) == "00:30"
+        assert zlo.words.when(at, s.zone.at(at)) == "25.10. 00:30"
+    }
 }

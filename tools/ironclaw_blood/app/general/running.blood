@@ -266,7 +266,7 @@ priv fn sessions(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
             zlo.pages.toggle(mut v, l, "sw", "Rescan for new terminal sessions", st.background, .General(.Running(.AskImport { request: zlo.client.inbox.SessionImportRequest { background: .Some(!st.background) } })), busy)
         }
         zlo.pages.rule(mut v, l, "r-background")
-        let last = if st.running { "Importing…" } else if st.last_run_at is .Some(at) { "Last run ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}" } else { "Never run" }
+        let last = if st.running { "Importing…" } else if st.last_run_at is .Some(at) { "Last run ${zlo.words.ago(at, s.wall_ms, s.zone.at(at))}" } else { "Never run" }
         let words = if st.last_error is .Some(why) { "$last. $why" } else { "$last. Imported threads land in Settled and resume in the CLI's own session." }
         zlo.pages.setting(mut v, l, "Import terminal sessions", words) { mut v =>
             zlo.pages.button(mut v, l, "now", zlo.pages.Press { label: if st.running { "Importing…" } else { "Import now" }, loading: st.running, disabled: r.import_saving && !st.running },
