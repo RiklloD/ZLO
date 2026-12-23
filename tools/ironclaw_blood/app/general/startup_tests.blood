@@ -12,7 +12,7 @@ test "plist opens the bundle and escapes its path" {
     let text = plist("/Users/a&b/Applications/ZLO.app")
     assert text.contains("<string>/Users/a&amp;b/Applications/ZLO.app</string>")
     assert text.contains("<key>RunAtLoad</key>\n    <true/>")
-    assert text.contains("<string>com.numoh.desktop</string>")
+    assert text.contains("<string>com.numoh.desktop.blood</string>")
 }
 
 test "an updated binary still names the installed app" {

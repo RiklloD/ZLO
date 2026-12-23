@@ -1,0 +1,49 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index bf84958..7ec95cf 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -3656,6 +3656,14 @@ static bool shape_runs_to_glyphs(
+             double h_milli_d = round((double)tr->rect[3] * 1000.0);
+             uint64_t width_milli = w_milli_d > 1e13 ? 10000000000000ull : (uint64_t)w_milli_d;
+             uint64_t height_milli = h_milli_d > 1e13 ? 10000000000000ull : (uint64_t)h_milli_d;
++            // Match Blood layout's line box: ascent + descent + leading (1.0x metric
++            // height) with no paragraph spacing. CoreText's natural line height rounds up,
++            // which would drop trailing lines from an N-line box.
++            CGFloat line_h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font);
++            if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 16.0;
++            // The box stands on whole pixels and may be a little lower than its lines are, for which
++            // CoreText leaves out the last one. Less than half a line more keeps it and brings no other.
++            CGFloat tall = tr->rect[3] + 0.45 * line_h;
+             CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, tr->face, width_milli, height_milli);
+             if (!frame) {
+                 // The caller lends its text only until present returns. A cached CTFrame
+@@ -3663,11 +3671,6 @@ static bool shape_runs_to_glyphs(
+                 CFStringRef str = CFStringCreateWithBytes(NULL, run_text, run_len,
+                                                           kCFStringEncodingUTF8, false);
+                 if (!str) continue;
+-                // Match Blood layout's line box: ascent + descent + leading (1.0x metric
+-                // height) with no paragraph spacing. CoreText's natural line height rounds up,
+-                // which would drop trailing lines from an N-line box.
+-                CGFloat line_h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font);
+-                if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 16.0;
+                 CGFloat line_mult = 1.0;
+                 CGFloat para_space = 0.0;
+                 CTParagraphStyleSetting psettings[4] = {
+@@ -3690,7 +3693,7 @@ static bool shape_runs_to_glyphs(
+                 if (fs) m->txb_frame_builds++;
+ #endif
+                 CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
+-                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3]));
++                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tall));
+                 frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
+                 if (frame && __builtin_expect(m->trace.enabled, 0)) {
+                     m->trace.cur.line_builds++;
+@@ -3717,7 +3720,7 @@ static bool shape_runs_to_glyphs(
+                         if (al == 1u || al == 2u) {
+                             bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
+                         }
+-                        float by = tr->rect[1] + tr->rect[3] - (float)origins[li].y;
++                        float by = tr->rect[1] + (float)(tall - origins[li].y);
+                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
+                         if (!ok) break;
+                     }

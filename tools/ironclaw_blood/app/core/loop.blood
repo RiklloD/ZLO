@@ -122,7 +122,9 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                let over = turns >= k.turns && !s.general.wall.painting
+                // A wallpaper that was just painted is on the screen a few turns later.
+                if s.general.wall.painting { turns = std.num.min<u64>(turns, k.turns.saturating_sub(5)) }
+                let over = turns >= k.turns
                 if k.driven {
                     // Nothing else slows this loop down.
                     std.tasks.sleep(std.time.millis(4)) ?? ()

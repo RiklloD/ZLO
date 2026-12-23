@@ -2,7 +2,8 @@
 # dev/live OUT.png [N] -- STEP...: the app off-screen against isolated backend N, driven by steps
 # (`zlo.drive` lists them). Never the person's own data, never a window on their screen.
 #   Linux: its own X server, dev/xdrive, and `~/.cache/zlo-ref/tools/refback start N`.
-#   macOS: the app draws into a picture and takes the steps itself; dev/mac-backend start N.
+#   macOS: the app draws into a picture and takes the steps itself; dev/mac-backend start N. ZLO_BIN names
+#   another program than build/zlo, as the one inside the bundle.
 set -u; here=$(cd "$(dirname "$0")/.." && pwd)
 out=$1; shift; n=0; [ "$1" != "--" ] && { n=$1; shift; }
 if [ "$(uname)" = Darwin ]; then
@@ -11,7 +12,7 @@ if [ "$(uname)" = Darwin ]; then
   mkdir -p "$ref/person$n"
   # HOME is the settings folder's root on macOS.
   exec env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN HOME="$ref/person$n" ZLO_HOME="$ref/home$n" \
-    perl -e 'alarm shift; exec @ARGV' 120 "$here/build/zlo" --drive "$out" --size 1440x900 -- "$@"
+    perl -e 'alarm shift; exec @ARGV' 120 "${ZLO_BIN:-$here/build/zlo}" --drive "$out" --size 1440x900 -- "$@"
 fi
 ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; mkdir -p "$ref/config$n" "$ref/home$n/home"
 exec "$here/dev/xdrive" "$out" "$here/build/zlo" --env ZLO_HOME="$ref/home$n" --env XDG_CONFIG_HOME="$ref/config$n" --env HOME="$ref/home$n/home" --args "--size 1440x900" "$@"

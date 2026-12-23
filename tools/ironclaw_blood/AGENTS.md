@@ -227,6 +227,8 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A wash on the garden must let the sand through (`Wash.through`); `Wash.on` is for ground of one colour.
 - An off-screen window on macOS reports no focus and no events: the loop counts it as the one in front, and asks for
   its first turn itself (`r.wake_now()`), or it waits two seconds.
+- `dev/parity` works on macOS too (Pillow instead of ImageMagick; the Rune pictures at 2x in
+  `~/.cache/zlo-blood-mac/ref/rune`). Run it after a change to the Mac host: it found lines of text that no test missed.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
 - `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
   a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
