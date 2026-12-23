@@ -6,7 +6,7 @@ Package {
     caps: []
     deps: [Dep { name: "ui", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["pipe", "read", "write", "close", "fcntl", "syscall", "kqueue", "kevent", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id", "blood_linux_raise"]
+        symbols: ["pipe", "read", "write", "close", "fcntl", "syscall", "kqueue", "kevent", "blood_linux_window_op", "blood_linux_client_frame", "blood_linux_app_id", "blood_linux_activate"]
         // An installed copy brings its wgpu-native along in `lib/` beside the program.
         linux: Link { ld_flags: [r"-Wl,-rpath,$ORIGIN/lib"] }
     }

@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index b8aaa92..ae4a759 100644
+index fa45cac..b5bb11b 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -223,6 +223,41 @@ static void push(LinuxShell *s, HostEvent ev) {
+@@ -224,6 +224,41 @@ static void push(LinuxShell *s, HostEvent ev) {
      pthread_mutex_unlock(&s->mu);
  }
  
@@ -44,7 +44,7 @@ index b8aaa92..ae4a759 100644
  static void signal_wake(LinuxShell *s) {
      if (!s || s->wake_fds[1] < 0) return;
      if (!ui_shell_wake_claim(&s->core.wake)) return;
-@@ -1109,6 +1144,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
+@@ -1141,6 +1176,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
      teardown_wayland(s);
      teardown_x11(s);
      if (s->xkb_ctx) xkb_context_unref(s->xkb_ctx);
@@ -52,7 +52,7 @@ index b8aaa92..ae4a759 100644
      if (s->wake_fds[0] >= 0) close(s->wake_fds[0]);
      if (s->wake_fds[1] >= 0) close(s->wake_fds[1]);
      pthread_mutex_lock(&g_linux_slot_mu);
-@@ -1669,10 +1705,30 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -1702,10 +1738,30 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
  #endif
  }
  uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
@@ -87,24 +87,24 @@ index b8aaa92..ae4a759 100644
      (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
  }
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 9704e91..62ed479 100644
+index 396c8d6..d9ac1b6 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -314,6 +314,9 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
- UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
- UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
- UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+@@ -284,6 +284,9 @@ UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
+ UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
+ UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
+ UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
 +#define UI_LINUX_FD_WATCHES 16u
-+UI_LINUX_INTERNAL nfds_t linux_watched_fds(LinuxShell *s, struct pollfd *out);
-+UI_LINUX_INTERNAL void linux_watched_ready(LinuxShell *s, const struct pollfd *got, nfds_t n);
- UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op);
- UI_LINUX_INTERNAL uint64_t wayland_raise(LinuxShell *s, const char *token);
- UI_LINUX_INTERNAL void     wayland_apply_cursor(LinuxShell *s);
++UI_LINUX_INTERNAL nfds_t   linux_watched_fds(LinuxShell *s, struct pollfd *out);
++UI_LINUX_INTERNAL void     linux_watched_ready(LinuxShell *s, const struct pollfd *got, nfds_t n);
+ UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
+ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
+ UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt);
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 9d464a4..4953b61 100644
+index 80d3041..7789335 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -955,17 +955,19 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
+@@ -936,17 +936,19 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, int timeout) {
          }
          wl_events |= POLLOUT;
      }
@@ -129,10 +129,10 @@ index 9d464a4..4953b61 100644
      wl_display_cancel_read(s->wl_dpy);
      // A hung-up display reports readable forever: the caller quits instead of polling it again.
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 1bdb5bc..10fce46 100644
+index b5f875b..158dd71 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -1514,14 +1514,15 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+@@ -1506,14 +1506,15 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
  }
  
  UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, int timeout) {

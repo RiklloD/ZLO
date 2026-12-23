@@ -1,0 +1,59 @@
+namespace zlo.frame
+
+test "it opens as it was left" {
+    let first = zlo.window_state.opening(.None)
+    assert first.w == 1280.0 && first.h == 820.0 && first.maximized
+    let small = zlo.window_state.stands(first, zlo.window_state.Saved { w: 900.0, h: 700.0 })
+    assert zlo.window_state.opening(.Some(small)) == small
+    // Maximized: it opens so, and restores to the size before.
+    let full = zlo.window_state.stands(small, zlo.window_state.Saved { w: 2560.0, h: 1400.0, maximized: true })
+    assert zlo.window_state.opening(.Some(full)) == zlo.window_state.Saved { w: 900.0, h: 700.0, maximized: true }
+    // A file without a size.
+    assert zlo.window_state.opening(.Some(zlo.window_state.Saved {})) == zlo.window_state.Saved { w: 1280.0, h: 820.0 }
+}
+
+test "a burst of sizes writes only the one it rested on, and quitting does not lose it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.prefs_path = "/tmp/zlo/prefs.json"
+        for w in [900.0f32, 910.0, 920.0] { s.window.w = w; s.window.h = 700.0; sized(mut s) }
+        assert s.jobs.is_empty() && s.waits_for("window")
+        zlo.on(mut s, .Quit)
+        assert s.jobs.len() == 1
+        assert s.jobs[0].job is .Frame(.SaveWindow { saved, .. }) && saved.w == 920.0
+        assert s.acts.any({ a => a is .Quit })
+        // Nothing waits: nothing is written.
+        let calm = zlo.testing.live()
+        zlo.on(mut calm, .Quit)
+        assert calm.jobs.is_empty()
+    }
+}
+
+fn drag(kind: ui.DragKind, dx: f32) -> ui.DragEvent { ui.DragEvent { kind, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx, dy: 0.0, rect: ui.Rect.zero() } }
+
+test "the bar keeps between its narrowest and widest" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        on(mut s, .SidebarDrag { ev: drag(.Move, 1_000.0) })
+        assert s.frame.sidebar_w == SIDEBAR_MAX
+        on(mut s, .SidebarDrag { ev: drag(.End, -1_000.0) })
+        assert s.frame.sidebar_w == SIDEBAR_MIN && s.prefs.sidebar_width == SIDEBAR_MIN && s.frame.drag_from is .None
+    }
+}
+
+test "the title moves the window only once the pointer travels" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        on(mut s, .Grab { at: .Some((10.0, 10.0)) })
+        assert s.acts.is_empty()
+        on(mut s, .Drag)
+        assert s.acts.any({ a => a is .MoveWindow }) && s.frame.grabbed is .None
+    }
+}
+
+test "a countdown reads short" {
+    assert zlo.status.countdown(0, 0) is .None
+    assert zlo.status.countdown(90_000, 0) == .Some("2m")
+    assert zlo.status.countdown(2 * 3_600_000 + 5 * 60_000, 0) == .Some("2h 5m")
+    assert zlo.status.countdown(3 * 86_400_000 + 4 * 3_600_000, 0) == .Some("3d 4h")
+}

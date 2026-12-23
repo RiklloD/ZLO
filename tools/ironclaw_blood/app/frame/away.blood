@@ -13,7 +13,7 @@ fn away(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     if s.conn is .Failed { message, retry_in } { failed(s, mut v, message, retry_in) } else { loading(s, mut v, w, h) }
     // The bare window still moves by its top.
     v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: BAND } }) { mut v => v.space() }
-    grab(mut v)
+    grab(s, mut v)
 }
 
 priv fn spot(x: f32, y: f32, h: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * h, y: y * h } }
@@ -61,13 +61,13 @@ priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Op
         v.col("why", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "m", message, l.sm().tint(p.muted).centered()) }
         if retry_in is .Some(left) { zlo.kit.line(mut v, l, "again", "Trying again in $left s", l.xs().tint(p.faint)) }
         v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            let b = zlo.kit.Button { label: "", on: .Some(p.surface) }
-            zlo.kit.button(mut v, l, "again", zlo.kit.Button { label: "Try again", variant: .Primary, ..b.clone() }, .Link(.Again))
+            let on: Option<ui.Color> = .Some(p.surface)
+            zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "Try again", look: .Primary, on }, .Link(.Again))
             // Its engine is down, and with it the triage inside the app: `zlo triage` in a terminal needs neither.
             if here && !s.places.elsewhere {
-                zlo.kit.button(mut v, l, "triage", zlo.kit.Button { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), ..b.clone() }, .Link(.Triage))
+                zlo.pages.button(mut v, l, "triage", zlo.pages.Press { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), on }, .Link(.Triage))
             }
-            zlo.kit.button(mut v, l, "logs", zlo.kit.Button { label: "Logs", icon: zlo.kit.glyphs.FILE.clone(), tip: "Open the logs of the app and its engine in Console", ..b }, .Link(.Logs))
+            zlo.pages.button(mut v, l, "logs", zlo.pages.Press { label: "Logs", icon: zlo.kit.glyphs.FILE.clone(), tip: "Open the logs of the app and its engine in Console", on }, .Link(.Logs))
         }
     }
 }

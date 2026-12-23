@@ -1,0 +1,397 @@
+/// The wallpaper: one picture laid over the whole window, the page beside the sidebar, or the
+/// sidebar, at a fixed strength, never catching the pointer. It is a painted scene or the
+/// person's own picture (one file, or a folder it walks through), redrawn through a background
+/// effect (`zlo.paint`). A worker paints it at the area's size in points, so the effect's dots
+/// stay crisp; a finely detailed scene with no effect over it is painted in device pixels
+/// instead. A resize repaints once the area has been still for `SETTLE_MS`. A picture the
+/// person just picked fades in over the old one; any other repaint lands at once.
+///
+/// The renderer blends in linear light where Rune blends display values, which would wash a
+/// faint picture out. So the strength is part of the picture: `Ink` works out, texel by texel,
+/// the colour and alpha whose blend gives Rune's result over this theme.
+namespace zlo.wallpaper
+
+/// Smallest and largest side of a painting, in points, and the largest in device pixels.
+priv const MIN_SIDE: f32 = 120.0
+priv const MAX_SIDE: f32 = 2400.0
+priv const MAX_DEVICE_SIDE: u64 = 4096
+/// A resize waits this long for the area to settle before repainting.
+priv const SETTLE_MS: u64 = 280
+/// The replaced picture is let go once the new one has surely landed.
+priv const RELEASE_MS: u64 = 600
+/// An immediate attack, a short soft landing.
+priv const CROSSFADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.18, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.18, bounce: 0.0 } }
+
+/// A painted picture on the graphics card: its key in `zlo.images` and its size in points.
+@derive(Eq)
+pub struct Shown { key: str, w: f32, h: f32 }
+
+/// Lives in `State.general.wall`.
+pub struct Part {
+    pub shown: Option<Shown> = .None
+    /// The picture being replaced, drawn under the new one while that fades in.
+    previous: Option<Shown> = .None
+    /// Bumped by every new picture; the crossfade runs from one number to the next.
+    serial: u64 = 0
+    /// The area and density the next picture is painted for.
+    wanted_w: f32 = 0.0
+    wanted_h: f32 = 0.0
+    scale: f32 = 1.0
+    /// The theme's ground it was last painted over.
+    ground: Option<ui.Color> = .None
+    /// Bumped by every request; a finished painting of an older one is dropped.
+    pub generation: u64 = 0
+    /// Which picture of a folder is showing.
+    shuffle: u64 = 0
+    /// The person just picked a picture, effect or fit: the next painting that starts is theirs
+    /// and fades in.
+    pub asked: bool = false
+    pub fading: bool = false
+    /// A painting is under way.
+    pub painting: bool = false
+    pub paper: zlo.paper.Part = zlo.paper.Part {}
+}
+
+pub enum Msg {
+    /// The area has been still since request `generation`.
+    Settled { generation: u64 }
+    Painted { generation: u64, asked: bool, scale: f32, picture: zlo.images.Picture }
+    /// The picture of `serial` has landed.
+    Landed { serial: u64 }
+    /// The folder's timer.
+    Next
+    Paper(zlo.paper.Msg)
+}
+
+pub enum Job { Paint { generation: u64, asked: bool, order: Order }, Paper(zlo.paper.Job) }
+
+/// Everything a painting needs, so it can run on any worker.
+pub struct Order {
+    pub choice: zlo.prefs.Wallpaper
+    pub effect: str
+    pub contain: bool
+    pub light: bool
+    /// The area in points, and device pixels per point.
+    pub w: u64
+    pub h: u64
+    pub scale: f32
+    pub shuffle: u64
+    pub ink: Ink
+}
+
+// --- when ---
+
+/// Whether the wallpaper shows at all.
+pub fn enabled(p: zlo.prefs.Prefs) -> bool { !(p.paper_of() is .None) && p.wallpaper_opacity > 0.0 }
+
+/// How large the area the preferences name is now.
+fn area_size(s: zlo.State) -> (f32, f32) {
+    let foot: f32 = if zlo.status.shown(s) { zlo.frame.STATUS } else { 0.0 }
+    match s.prefs.wallpaper_area {
+        "sidebar" => (s.frame.sidebar_w, s.window.h - foot)
+        "conversation" => (s.window.w - (if s.frame.sidebar_open { s.frame.sidebar_w } else { 0.0 }), s.window.h - foot)
+        _ => (s.window.w, s.window.h)
+    }
+}
+
+/// After every turn: repaints when the area's size or the screen's density changed. The first
+/// painting starts at once, a resize waits for the drag to settle.
+pub fn fits(mut s: zlo.State) {
+    zlo.paper.wanted(mut s)
+    if !enabled(s.prefs) { return }
+    let (w, h) = area_size(s)
+    let size = (std.num.clamp<f32>(std.f32.round(w), MIN_SIDE, MAX_SIDE), std.num.clamp<f32>(std.f32.round(h), MIN_SIDE, MAX_SIDE))
+    let part = s.general.wall
+    if part.wanted_w == size.0 && part.wanted_h == size.1 && part.scale == s.window.scale {
+        // Another theme, whoever changed it: the picture is mixed over the theme's ground.
+        if !same(part.ground, s.l.p.bg) { schedule(mut s, 0) }
+        return
+    }
+    let first = part.wanted_w == 0.0
+    s.general.wall.wanted_w = size.0
+    s.general.wall.wanted_h = size.1
+    s.general.wall.scale = s.window.scale
+    schedule(mut s, if first { 0 } else { SETTLE_MS })
+}
+
+fn same(was: Option<ui.Color>, now: ui.Color) -> bool {
+    let .Some(c) = was else { return false }
+    c.r == now.r && c.g == now.g && c.b == now.b
+}
+
+/// Paints again after a preference or the palette changed; the old picture stays up until the
+/// new one is ready. `asked` when the person just picked what it shows.
+pub fn reload(mut s: zlo.State, asked: bool) {
+    rotate(mut s)
+    if s.prefs.paper_of() is .None {
+        // Supersedes a painting under way, so it cannot land later.
+        s.general.wall.generation += 1
+        s.general.wall.asked = false
+        s.forget("wallpaper-settle")
+        // The layer fades out; the picture is let go once it has.
+        s.general.wall.serial += 1
+        s.later("wallpaper-landed", RELEASE_MS, .General(.Wallpaper(.Landed { serial: s.general.wall.serial })))
+        return
+    }
+    if asked { s.general.wall.asked = true }
+    schedule(mut s, 0)
+}
+
+/// Sets the folder's timer anew. Off, or not a folder, nothing waits.
+fn rotate(mut s: zlo.State) {
+    s.forget("wallpaper-next")
+    let minutes = s.prefs.wallpaper_interval
+    if minutes == 0 || !(s.prefs.paper_of() is .Folder { .. }) { return }
+    s.later("wallpaper-next", minutes.to_u64() * 60_000, .General(.Wallpaper(.Next)))
+}
+
+/// A new conversation started: a folder moves on to another picture.
+pub fn reshuffle(mut s: zlo.State) {
+    if !(s.prefs.paper_of() is .Folder { .. }) { return }
+    s.general.wall.shuffle += 1
+    schedule(mut s, 0)
+}
+
+fn schedule(mut s: zlo.State, delay_ms: u64) {
+    s.general.wall.generation += 1
+    let generation = s.general.wall.generation
+    if delay_ms == 0 { s.forget("wallpaper-settle"); paint(mut s, generation) }
+    else { s.later("wallpaper-settle", delay_ms, .General(.Wallpaper(.Settled { generation }))) }
+}
+
+/// What the preferences ask for now; `.None` before the area is known.
+pub fn order(s: zlo.State) -> Option<Order> {
+    let part = s.general.wall
+    if part.wanted_w == 0.0 || !enabled(s.prefs) { return .None }
+    .Some(Order {
+        choice: s.prefs.paper_of(), effect: s.prefs.wallpaper_effect.clone(), contain: s.prefs.wallpaper_fit == "contain", light: s.l.p.light
+        w: part.wanted_w.to_u64(), h: part.wanted_h.to_u64(), scale: part.scale, shuffle: part.shuffle
+        ink: Ink.of(s.l.p, std.num.clamp<f32>(s.prefs.wallpaper_opacity, 0.0, 1.0))
+    })
+}
+
+fn paint(mut s: zlo.State, generation: u64) {
+    s.general.wall.ground = .Some(s.l.p.bg)
+    if move order(s) is .Some(o) {
+        // This painting answers the person's pick, if one waits.
+        let asked = s.general.wall.asked
+        s.general.wall.asked = false
+        // Straight to the crew: a painting touches nothing outside the app, so a picture of a
+        // scene gets its wallpaper too.
+        s.jobs.push(zlo.Task { key: "wallpaper", job: .General(.Wallpaper(.Paint { generation, asked, order: move o })) })
+        s.general.wall.painting = true
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Settled { generation } => if s.general.wall.generation == generation { paint(mut s, generation) }
+        .Painted { generation, asked, scale, picture } => if s.general.wall.generation == generation { s.general.wall.painting = false; land(mut s, move picture, scale, asked) }
+        .Landed { serial } => {
+            if s.general.wall.serial != serial { return }
+            s.general.wall.fading = false
+            drop_previous(mut s)
+            if !(s.prefs.paper_of() is .None) { return }
+            if move std.mem.replace(mut s.general.wall.shown, .None) is .Some(old) { zlo.images.forget(mut s, old.key) }
+        }
+        .Next => { reshuffle(mut s); rotate(mut s) }
+        .Paper(m) => zlo.paper.on(mut s, move m)
+    }
+}
+
+fn drop_previous(mut s: zlo.State) {
+    if move std.mem.replace(mut s.general.wall.previous, .None) is .Some(old) { zlo.images.forget(mut s, old.key) }
+}
+
+/// Shows a painted picture. With `fade` the old one stays under it until it has landed.
+pub fn land(mut s: zlo.State, move picture: zlo.images.Picture, scale: f32, fade: bool) {
+    drop_previous(mut s)
+    s.general.wall.serial += 1
+    let serial = s.general.wall.serial
+    let new = Shown { key: "wallpaper:$serial", w: picture.w.to_f32() / scale, h: picture.h.to_f32() / scale }
+    zlo.images.keep(mut s, new.key, move picture)
+    let old = std.mem.replace(mut s.general.wall.shown, .Some(move new))
+    s.general.wall.fading = fade
+    if fade {
+        s.general.wall.previous = move old
+        s.later("wallpaper-landed", RELEASE_MS, .General(.Wallpaper(.Landed { serial })))
+    } else if move old is .Some(gone) { zlo.images.forget(mut s, gone.key) }
+}
+
+// --- on a worker ---
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    let told: Msg = match move job {
+        .Paint { generation, asked, order: o } => {
+            let (picture, scale) = o.paint(std.sys.Clock.wall().ns / 3_600_000_000_000)
+            .Painted { generation, asked, scale, picture }
+        }
+        .Paper(j) => .Paper(zlo.paper.run(j))
+    }
+    let _ = zlo.crew.tell(msgs, wake, .General(.Wallpaper(move told)))
+}
+
+/// The picture with its strength in it, and how many of its texels make a point. `hour` starts a
+/// folder somewhere else on every launch.
+pub fn Order.paint(o: Order, hour: i64) -> (zlo.images.Picture, f32) needs { std.tasks.Tasks, std.sys.Fs } {
+    let auto = if o.light { "sky" } else { "dusk" }
+    let picture: Option<str> = match o.choice {
+        .Image { path } => .Some(path.clone())
+        .Folder { path } => pick_from(path, o.shuffle, hour)
+        _ => .None
+    }
+    let scale: f32 = 1.0
+    let c = zlo.paint.Canvas.new(0, 0)
+    if picture is .Some(path) { c = load(path, o.w, o.h, o.contain) }
+    if c.w == 0 {
+        // No picture, or one that cannot be read: a painted scene instead.
+        let name = if o.choice is .Scene { name } && name != "auto" { name.clone() } else { auto.clone() }
+        // Stars and ridgelines are finer than a point: with no effect to keep in step, they are
+        // painted at the screen's density.
+        if o.effect == "none" && zlo.paint.fine(name) { scale = std.num.clamp<f32>(o.scale, 1.0, 3.0) }
+        let (w, h) = (device(o.w, scale), device(o.h, scale))
+        c = zlo.paint.scene(name, w, h)
+    }
+    zlo.paint.effect(mut c, o.effect, o.light)
+    (o.ink.on(c), scale)
+}
+
+fn device(points: u64, scale: f32) -> u64 { std.num.min<u64>(std.f32.round(points.to_f32() * scale).to_u64(), MAX_DEVICE_SIDE) }
+
+/// The picture at the area's size: cropped to fill it, or whole inside it, its shape kept
+/// either way. Empty when it cannot be read.
+fn load(path: str, w: u64, h: u64, contain: bool) -> zlo.paint.Canvas needs { std.sys.Fs } {
+    let none = zlo.paint.Canvas.new(0, 0)
+    let bytes = std.sys.Fs.read(path) ?? []
+    if bytes.is_empty() { return none }
+    let img = image.decode(bytes, image.Caps {}) catch { _ => return none }
+    let (iw, ih) = (img.w.to_f32(), img.h.to_f32())
+    let (kx, ky) = (w.to_f32() / iw, h.to_f32() / ih)
+    let k = if contain { std.num.min<f32>(kx, ky) } else { std.num.max<f32>(kx, ky) }
+    let (nw, nh) = (std.num.max<f32>(std.f32.round(iw * k), 1.0).to_u32(), std.num.max<f32>(std.f32.round(ih * k), 1.0).to_u32())
+    let small = image.resize(img, nw, nh) catch { _ => return none }
+    let whole = zlo.paint.Canvas.of(small.w.to_u64(), small.h.to_u64(), small.pixels)
+    if contain { return whole }
+    let (cw, ch) = (std.num.min<u64>(w, whole.w), std.num.min<u64>(h, whole.h))
+    let (x0, y0) = ((whole.w - cw) / 2, (whole.h - ch) / 2)
+    let out = zlo.paint.Canvas.new(cw, ch)
+    for y in 0..ch { for x in 0..cw { out.px[y * cw + x] = whole.at(x + x0, y + y0) } }
+    out
+}
+
+/// The `shuffle`-th picture of a folder, in a steady but scrambled order.
+pub fn pick_from(dir: str, shuffle: u64, hour: i64) -> Option<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let ext = std.text.lower(std.path.extension(e.name) ?? "")
+        if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" { files.push(std.path.join(dir, e.name)) }
+    }
+    if files.is_empty() { return .None }
+    files.sort()
+    let ix = (hour.cast_unsigned().wrapping_mul(2_654_435_761).wrapping_add(shuffle * 7)) % files.len()
+    .Some(files[ix].clone())
+}
+
+// --- the strength ---
+
+/// How a picture at `strength` is laid over a theme: the theme's fill and its text, which are
+/// what lies under it nearly everywhere, as display values.
+@derive(Copy)
+pub struct Ink { pub strength: f32, pub ground: zlo.paint.Rgb, pub text: zlo.paint.Rgb }
+
+fn display(x: f32) -> f32 { let c = zlo.paint.unit(x); if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
+fn linear(x: f32) -> f32 { let c = zlo.paint.unit(x); if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+pub fn Ink.of(p: zlo.kit.Palette, strength: f32) -> Ink {
+    Ink { strength, ground: zlo.paint.rgb(display(p.bg.r), display(p.bg.g), display(p.bg.b)), text: zlo.paint.rgb(display(p.text.r), display(p.text.g), display(p.text.b)) }
+}
+
+/// One channel over the ground and over text: what blending display values gives, in linear
+/// light, for each of the 256 values of the picture.
+struct Curve { ground: f32, reach: f32, over_ground: Vec<f32>, over_text: Vec<f32> }
+
+fn Curve.of(ground: f32, text: f32, a: f32) -> Curve {
+    let low = linear(ground)
+    Curve {
+        ground: low, reach: linear(text) - low
+        over_ground: [linear(ground * (1.0 - a) + i.to_f32() / 255.0 * a) for i in 0u64..256]
+        over_text: [linear(text * (1.0 - a) + i.to_f32() / 255.0 * a) for i in 0u64..256]
+    }
+}
+
+/// How much of what lies under it this value of the picture lets through.
+fn Curve.lets(c: Curve, i: u64) -> f32 { (c.over_text[i] - c.over_ground[i]) / c.reach }
+
+/// The least alpha at which some stored value gives the right result over the ground.
+fn Curve.least(c: Curve, i: u64) -> f32 {
+    let want = c.over_ground[i]
+    if want >= c.ground { (want - c.ground) / (1.0 - c.ground) } else { 1.0 - want / c.ground }
+}
+
+/// The value to store so the blend at `alpha` is exact over the ground, as a byte.
+fn Curve.store(c: Curve, i: u64, alpha: f32) -> u8 {
+    if alpha <= 0.0 { return 0 }
+    (display((c.over_ground[i] - (1.0 - alpha) * c.ground) / alpha) * 255.0 + 0.5).to_u8()
+}
+
+/// Straight RGBA whose blend in linear light is Rune's blend of display values.
+pub fn Ink.on(k: Ink, c: zlo.paint.Canvas) -> zlo.images.Picture {
+    let n = c.px.len()
+    let rgba: Vec<u8> = Vec.with_capacity(n * 4)
+    let (r, g, b) = (Curve.of(k.ground.r, k.text.r, k.strength), Curve.of(k.ground.g, k.text.g, k.strength), Curve.of(k.ground.b, k.text.b, k.strength))
+    for px in c.px {
+        let (ri, gi, bi) = (byte(px.r), byte(px.g), byte(px.b))
+        let alpha: u8 = if k.strength >= 1.0 { 255 } else {
+            let through = (r.lets(ri) + g.lets(gi) + b.lets(bi)) / 3.0
+            // Over the ground it is exact, for that is most of the window; over text as near as
+            // one alpha for three channels comes.
+            let least = std.num.max<f32>(r.least(ri), std.num.max<f32>(g.least(gi), b.least(bi)))
+            std.f32.ceil(zlo.paint.unit(std.num.max<f32>(1.0 - through, least)) * 255.0).to_u8()
+        }
+        if alpha == 255 { rgba.push(ri.to_u8()); rgba.push(gi.to_u8()); rgba.push(bi.to_u8()) }
+        else {
+            let a = alpha.to_f32() / 255.0
+            rgba.push(r.store(ri, a)); rgba.push(g.store(gi, a)); rgba.push(b.store(bi, a))
+        }
+        rgba.push(alpha)
+    }
+    zlo.images.Picture { w: c.w, h: c.h, rgba }
+}
+
+fn byte(x: f32) -> u64 { (zlo.paint.unit(x) * 255.0 + 0.5).to_u64() }
+
+/// One texel: `c` at `alpha` (display values), laid over the ground.
+pub fn Ink.speck(k: Ink, c: zlo.paint.Rgb, alpha: f32) -> [u8; 4] {
+    let one = Ink { strength: alpha, ..k }
+    let made = one.on(zlo.paint.Canvas { w: 1, h: 1, px: [c] })
+    [made.rgba[0], made.rgba[1], made.rgba[2], made.rgba[3]]
+}
+
+// --- drawing ---
+
+/// The layer over `area`, `w` by `h`: add it as the last child of the area's stack. Draws
+/// nothing unless the preferences put the wallpaper there.
+pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>, area: str, w: f32, h: f32) {
+    let here = enabled(s.prefs) && s.prefs.wallpaper_area == area
+    // Turning it off or moving it to another area fades it out here, and in there.
+    let on = v.spring("wallpaper-$area", if here { 1.0 } else { 0.0 }, CROSSFADE)
+    let part = s.general.wall
+    if on <= 0.002 || part.shown is .None { return }
+    let turn = v.spring("wallpaper-turn", part.serial.to_f32(), CROSSFADE)
+    let fresh = if part.fading { zlo.paint.unit(turn - part.serial.to_f32() + 1.0) } else { 1.0 }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("wallpaper", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if part.previous is .Some(old) { picture(s, mut v, old, w, h, on * (1.0 - fresh)) }
+        if part.shown is .Some(now) { picture(s, mut v, now, w, h, on * fresh) }
+    }
+    v.decorative()
+}
+
+fn picture(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Shown, w: f32, h: f32, opacity: f32) {
+    let .Some((id, _, _)) = zlo.images.get(s, p.key) else { return }
+    let (kx, ky) = (w / p.w, h / p.h)
+    let k = if s.prefs.wallpaper_fit == "contain" { std.num.min<f32>(kx, ky) } else { std.num.max<f32>(kx, ky) }
+    v.row(p.key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+        v.image_styled("picture", ui.Size { w: p.w * k, h: p.h * k }, id, v.style(ui.Style { opacity }))
+    }
+}

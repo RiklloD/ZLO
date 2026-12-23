@@ -1,0 +1,53 @@
+namespace zlo.relaunch
+
+test "the reopen notice shows once and later holds it off" {
+    let n = Notice {}
+    let now: u64 = 10_000_000_000
+    assert !n.due(false, false, now)
+    // This window's own run opens it anew by itself.
+    assert !n.due(true, true, now)
+    assert n.due(true, false, now)
+    let first = n.show(now)
+    assert n.at_ns == .Some(now + 5_000_000_000)
+    assert !n.due(true, false, now)
+    assert n.fires(first)
+    n.later(now)
+    assert !n.fires(first)
+    assert !n.due(true, false, now + 60_000_000_000)
+    assert n.due(true, false, now + ASK_AGAIN_NS)
+    let second = n.show(now + ASK_AGAIN_NS)
+    assert !n.fires(first) && n.fires(second)
+}
+
+test "the waiter outlives the window and takes no shell input" {
+    let argv = waiter(42, "/home/me/my apps/zlo", true, "zlo-relaunch-1")
+    assert argv[0..5].to_vec() == ["systemd-run", "--user", "--collect", "--quiet", "--unit=zlo-relaunch-1"]
+    // The pid and the path are arguments, never spliced into the script.
+    assert argv[argv.len() - 2] == "42" && argv[argv.len() - 1] == "/home/me/my apps/zlo"
+    assert !argv[7].contains("my apps")
+    let plain = waiter(42, "/home/me/zlo", false, "u")
+    assert plain[0] == "setsid" && plain[2] == "/bin/sh"
+}
+
+test "the notice counts down and later puts it away" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.now_ns = 1_000_000_000
+        on(mut s, .Looked { replaced: true })
+        assert s.over.toasts.len() == 1 && s.over.toasts[0].detail == "Reopening on the new version in 5s."
+        s.now_ns += 2_000_000_000
+        on(mut s, .Tick { turn: s.general.updates.reopen.turn })
+        assert s.over.toasts.len() == 1 && s.over.toasts[0].detail == "Reopening on the new version in 3s."
+        on(mut s, .Later)
+        assert s.over.toasts.is_empty()
+        // It ran out: something that outlives the window is asked for, and only then does it quit.
+        s.now_ns += ASK_AGAIN_NS
+        on(mut s, .Looked { replaced: true })
+        s.now_ns += 6_000_000_000
+        s.jobs.clear()
+        on(mut s, .Tick { turn: s.general.updates.reopen.turn })
+        assert s.jobs.any({ j => j.job is .General(.Updates(.Reopen(.Arm { .. }))) }) && s.acts.is_empty()
+        on(mut s, .Armed { ok: true, own: false })
+        assert s.acts.any({ a => a is .Quit })
+    }
+}

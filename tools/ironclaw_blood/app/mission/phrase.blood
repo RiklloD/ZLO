@@ -1,0 +1,152 @@
+/// Setting words: how wide a line of Nova's type comes out, the width that breaks it well,
+/// and what a refusal is in plain words.
+namespace zlo.mission.phrase
+
+/// Host Grotesk's advances in hundredths of an em, from space to `~`. Every weight shares
+/// them (the static instances keep one set of widths).
+priv const ADVANCE: [u8; 95] = [
+    31, 28, 35, 80, 65, 86, 71, 20, 38, 38, 46, 59, 22, 49, 22, 47, 65, 65, 65, 65, 65, 65, 65, 65,
+    65, 65, 22, 22, 59, 59, 59, 50, 89, 67, 60, 70, 68, 54, 52, 73, 68, 23, 40, 63, 52, 86, 69, 76,
+    59, 79, 64, 61, 59, 63, 71, 101, 64, 64, 54, 38, 47, 38, 59, 67, 40, 56, 60, 55, 60, 56, 33,
+    62, 57, 21, 21, 53, 21, 90, 57, 58, 60, 60, 38, 50, 36, 54, 55, 81, 57, 59, 46, 38, 23, 38, 59,
+]
+
+/// How wide `words` come out on one line at `pt` points. Near enough to break lines by where
+/// nothing can be measured: a message handler, or a height worked out before the drawing.
+pub fn width(words: str, pt: f32) -> f32 {
+    let sum: f32 = 0.0
+    for c in words.chars() {
+        // Accents are as wide as their letter, near enough; what is not Latin is about square.
+        let em: f32 = if c >= 32 && c < 127 { ADVANCE[(c - 32).to_u64()].to_f32() } else if c < 0x2000 { 58.0 } else { 100.0 }
+        sum += em * pt / 100.0
+    }
+    sum
+}
+
+/// How many lines `words` take in `measure` points.
+pub fn lines(words: str, pt: f32, measure: f32) -> u64 {
+    let space = width(" ", pt)
+    let total: u64 = 0
+    for line in words.split("\n") {
+        let n: u64 = 1
+        let at: f32 = 0.0
+        for word in line.split(" ") {
+            let w = width(word, pt)
+            let next = if at > 0.0 { at + space + w } else { w }
+            if next > measure && at > 0.0 { n += 1; at = w } else { at = next }
+            // A word longer than the line breaks inside itself.
+            if at > measure {
+                let over = std.f32.floor(at / measure)
+                n += over.to_u64()
+                at -= over * measure
+            }
+        }
+        total += n
+    }
+    total
+}
+
+/// The width that sets `words` in as few lines as `measure` allows with the lines about
+/// equally long, so none ends on a word alone. Lines are filled greedily, so the width does it.
+pub fn balanced(words: str, pt: f32, measure: f32) -> f32 {
+    let n = lines(words, pt, measure)
+    if n == 1 { return measure }
+    let low = measure / n.to_f32() * 0.8
+    let high = measure
+    while high - low > 4.0 {
+        let mid = (low + high) / 2.0
+        if lines(words, pt, mid) <= n { high = mid } else { low = mid }
+    }
+    // A little over: the real widths are a hair off these.
+    std.num.min<f32>(high * 1.025, measure)
+}
+
+priv const DISAGREE: str = "ZLO's engine and this app don't understand each other. One of them needs an update."
+priv const TROUBLE: str = "ZLO's engine ran into a problem."
+priv const TURNED_DOWN: str = "ZLO's engine turned it down."
+priv const TOO_MUCH: str = "Too much at once. It needs a moment."
+
+/// Why something did not go through, as Nova says it: no codes, no field names, no "HTTP".
+pub fn refusal(f: zlo.client.Failure) -> str {
+    match f.kind {
+        // A linked computer that is away is named in the words already.
+        .NotThere | .TooLate | .CutOff | .Cancelled => if f.message.starts_with("ZLO's engine") || f.message.starts_with("The request") { "ZLO's engine isn't answering." } else { sentence(f.message) }
+        .NoToken => "ZLO's engine is still starting."
+        .Config | .Decode => DISAGREE.clone()
+        // These are written for people already.
+        .Api => if f.status == 200u16 || f.status == 0u16 { sentence(f.message) }
+            else if f.status == 401u16 || f.status == 403u16 { "ZLO's engine no longer accepts this app. Connect to it again in Settings." }
+            else if f.status == 404u16 || f.status == 410u16 { "That isn't there any more." }
+            else if f.status == 409u16 { "Something else already settled that." }
+            else if f.status == 429u16 { TOO_MUCH.clone() }
+            else if f.status >= 400u16 && f.status < 500u16 { TURNED_DOWN.clone() }
+            else { TROUBLE.clone() }
+    }
+}
+
+/// Why the garden itself could not be read.
+pub fn unreadable(f: zlo.client.Failure) -> str {
+    if f.is_not_found() { "The engine running here is older than Mission Control. It needs an update." } else { refusal(f) }
+}
+
+/// Whether trying the same thing again could go better.
+pub fn worth_retrying(f: zlo.client.Failure) -> bool {
+    if !(f.kind is .Api) { return true }
+    !(f.status == 200u16 || f.status == 401u16 || f.status == 403u16 || f.status == 404u16 || f.status == 409u16 || f.status == 410u16)
+}
+
+/// An error the chat already turned to text ("Missing field (x) (HTTP 400)"), in plain words.
+/// What was written for a person stays as it is.
+pub fn plain(error: str) -> str {
+    if error.contains("(HTTP ") {
+        return if error.contains("(HTTP 5") { TROUBLE.clone() } else if error.contains("(HTTP 429") { TOO_MUCH.clone() } else { TURNED_DOWN.clone() }
+    }
+    if error.starts_with("ZLO could not read the answer") { return DISAGREE.clone() }
+    sentence(error)
+}
+
+/// Why an answer of Nova's stopped. The engine writes these for a thread with a model picker;
+/// Nova has none.
+pub fn stopped(error: str) -> str {
+    if zlo.client.transcript.needs_account(error) {
+        return "I can't answer yet: no AI account that works for me is signed in on this computer."
+    }
+    if error.trim().is_empty() || error == "It stopped before it was done." { return "My answer stopped before it was done." }
+    plain(error)
+}
+
+/// `words` as a sentence: it starts with a capital and ends with a stop.
+fn sentence(words: str) -> str {
+    let out = capital(words.trim())
+    if out.is_empty() { return "That didn't go through." }
+    if !(out.ends_with(".") || out.ends_with("!") || out.ends_with("?") || out.ends_with("…")) { out.push(".") }
+    out
+}
+
+/// `words` with a capital first letter.
+pub fn capital(words: str) -> str {
+    if words.is_empty() { return "" }
+    let end = std.text.next_grapheme(words, 0)
+    "${std.text.upper(words[0..end])}${words[end..]}"
+}
+
+/// What `n` approvals like `first` ask together: "Run these three commands?".
+pub fn all_of(first: zlo.client.mission.AttentionItem, n: u64) -> str {
+    let many = count(n)
+    let .Some(ask) = first.approval else {
+        let tool = first.tool_name ?? "this"
+        return "Allow $tool $many times?"
+    }
+    let one = ask.question.clone()
+    while one.ends_with("?") { one = one[0..one.len() - 1].clone() }
+    let at = one.find(" this ") catch { std.NotFound => return "$one $many times?" }
+    let verb = one[0..at].clone()
+    let thing = one[at + 6..].clone()
+    if thing == "address" { "$verb these $many addresses?" } else { "$verb these $many ${thing}s?" }
+}
+
+/// A small number as a word: "two results", not "2 results".
+pub fn count(n: u64) -> str {
+    let words: [str; 10] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    if n < words.len() { words[n].clone() } else { "$n" }
+}

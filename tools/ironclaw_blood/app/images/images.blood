@@ -47,6 +47,12 @@ pub fn want(mut s: zlo.State, key: str, move source: Source, most: u64 = 1600, o
     if own { s.jobs.push(zlo.Task { key: "", job: .Images(move job) }) } else { s.run("", .Images(move job)) }
 }
 
+/// Puts a picture the app painted itself on the card. It stays until `forget`.
+pub fn keep(mut s: zlo.State, key: str, move picture: Picture) {
+    s.images.slots.insert(key.clone(), .Loading)
+    s.acts.push(.Upload { key: key.clone(), picture })
+}
+
 /// Frees `key`, so asking again loads it anew.
 pub fn forget(mut s: zlo.State, key: str) {
     if s.images.slots.lookup_str(key) is .Some(.Ready { id, .. }) { s.acts.push(.DropImage { id }) }
@@ -100,6 +106,6 @@ pub fn read(bytes: [u8], most: u64) -> Option<Picture> {
 }
 
 pub fn draw_svg(text: str, w: u64, h: u64) -> Option<Picture> {
-    let made = svg.render(text, w, h) catch { _ => return .None }
+    let made = svg.render(text, w, h) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension => return .None }
     .Some(Picture { w: made.width, h: made.height, rgba: move made.pixels })
 }

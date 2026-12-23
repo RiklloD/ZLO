@@ -35,8 +35,6 @@ pub struct Part {
     /// This app may start, restart and stop an engine here.
     pub allowed: bool = false
     pub phase: Phase = .Idle
-    /// This process's number, for the waiter that opens the window again after an update.
-    pub pid: u32 = 0
     /// Wakes the worker that waits for the engine when the app closes.
     pub bell: Option<zlo.host.Wake> = .None
     /// The last ask was a start, not a stop.
@@ -48,8 +46,6 @@ pub struct Part {
     turn: u64 = 0
     /// Why ours last ended or did not start, until it answers.
     failed: str = ""
-    pub installs: zlo.installs.Installs = zlo.installs.Installs {}
-    pub reopen: zlo.relaunch.Notice = zlo.relaunch.Notice {}
 }
 
 pub enum Msg {
@@ -62,8 +58,6 @@ pub enum Msg {
     /// A later launch of the app knocked: this window comes forward.
     Knock
     CouldNotOpen { what: str, why: str }
-    Install(zlo.installs.Msg)
-    Reopen(zlo.relaunch.Msg)
 }
 
 pub enum Job {
@@ -72,8 +66,6 @@ pub enum Job {
     /// Opens a file, folder or link in the app the system picks, or shows it in the file manager.
     Open { target: str }
     Reveal { path: str }
-    Install(zlo.installs.Job)
-    Reopen(zlo.relaunch.Job)
 }
 
 /// This app starts the engine of this computer, and makes its key on a first start: a missing key
@@ -156,10 +148,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         }
         .Ended { turn, how } => if turn == s.engine.turn { ended(mut s, move how) }
         .Terminate => s.acts.push(.Terminate)
-        .Knock => s.acts.push(.Raise)
+        .Knock => s.acts.push(.Answer)
         .CouldNotOpen { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't open $what", detail: why, tone: .Bad })
-        .Install(m) => zlo.installs.on(mut s, move m)
-        .Reopen(m) => zlo.relaunch.on(mut s, move m)
     }
 }
 
@@ -212,7 +202,5 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Signal { pid } => zlo.keeper.signal(pid.to_u64(), zlo.keeper.SIGTERM)
         .Open { target } => if zlo.system.open(target) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: target, why })) }
         .Reveal { path } => if zlo.system.reveal(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Engine(.CouldNotOpen { what: path, why })) }
-        .Install(j) => zlo.installs.run(move j, c, msgs, wake, cancel)
-        .Reopen(j) => zlo.relaunch.run(move j, msgs, wake)
     }
 }

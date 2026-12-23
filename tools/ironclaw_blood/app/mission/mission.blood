@@ -38,8 +38,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
 
 /// Its left bar, inside the window frame's sidebar.
 pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) {
-    let _ = s.page
-    let _ = v.vp()
+    v.space()
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(9.0, 8.0) }) { mut v => zlo.updates_foot.button(s, mut v, "update", s.frame.sidebar_w - 120.0) }
 }
 
 /// Opens a conversation in the right pane, at one of its messages when a search found that.

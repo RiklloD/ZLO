@@ -1,0 +1,71 @@
+namespace zlo.compose.dispatch_tests
+
+priv fn at(key: ui.KeyIn, cmd: bool, alt: bool, shift: bool) -> zlo.compose.dispatch.Chord { zlo.compose.dispatch.Chord { key, cmd, alt, shift } }
+
+test "idle starts, running steers by default and the alternate flips it" {
+    assert zlo.compose.dispatch.resolve(false, false, .Steer, true) == .Start
+    assert zlo.compose.dispatch.resolve(false, true, .Queue, true) == .Start
+    assert zlo.compose.dispatch.resolve(true, false, .Steer, true) == .Steer
+    assert zlo.compose.dispatch.resolve(true, true, .Steer, true) == .Queue
+    assert zlo.compose.dispatch.resolve(true, false, .Queue, true) == .Queue
+    assert zlo.compose.dispatch.resolve(true, true, .Queue, true) == .Steer
+    // Only compaction blocks steering, and then everything queues.
+    assert zlo.compose.dispatch.resolve(true, false, .Steer, false) == .Queue
+    assert zlo.compose.dispatch.resolve(true, true, .Queue, false) == .Queue
+    assert zlo.prefs.Prefs {}.follow() == .Steer
+}
+
+test "the send button names what a click does" {
+    let look = zlo.compose.dispatch.send_look(.Steer, .Steer, true, false, false)
+    assert look.label == "Steer message"
+    assert look.icon == zlo.kit.glyphs.CORNER_UP_RIGHT
+    assert look.help == (if std.os.macos() { "Click to steer, ⌘-click or ⌘↩ to queue" } else { "Click to steer, Ctrl-click or Ctrl+Enter to queue" })
+    let held = zlo.compose.dispatch.send_look(.Queue, .Steer, true, false, false)
+    assert held.label == "Queue message"
+    assert held.icon == zlo.kit.glyphs.LIST_PLUS
+    let first = zlo.compose.dispatch.send_look(.Queue, .Queue, true, false, false)
+    assert first.help == (if std.os.macos() { "Click to queue, ⌘-click or ⌘↩ to steer" } else { "Click to queue, Ctrl-click or Ctrl+Enter to steer" })
+    let resume = zlo.compose.dispatch.send_look(.Start, .Steer, true, false, true)
+    assert resume.label == "Resume thread" && resume.icon == zlo.kit.glyphs.PLAY
+    assert zlo.compose.dispatch.send_look(.Steer, .Steer, true, true, false).label == "Update queued message"
+    assert zlo.compose.dispatch.running_help(.Steer, false) == "Queue message: steering waits until compaction finishes"
+}
+
+test "composer keys follow t3code" {
+    let running = zlo.compose.dispatch.KeyContext { running: true, queued: 2 }
+    let cmd_enter = at(.Enter, true, false, false)
+    assert zlo.compose.dispatch.key_action(cmd_enter, running) == .Some(.SendAlternate)
+    assert zlo.compose.dispatch.key_action(cmd_enter, zlo.compose.dispatch.KeyContext { running: false, ..running }) == .Some(.Send)
+    // Plain Enter is the field's; Alt+Enter does not queue.
+    assert zlo.compose.dispatch.key_action(at(.Enter, false, false, false), running).is_none()
+    assert zlo.compose.dispatch.key_action(at(.Enter, false, true, false), running).is_none()
+    // Alt+Up edits the last queued message only from the caret's start.
+    let up = at(.Up, false, true, false)
+    assert zlo.compose.dispatch.key_action(up, running).is_none()
+    let start = zlo.compose.dispatch.KeyContext { caret_at_start: true, ..running }
+    assert zlo.compose.dispatch.key_action(up, start) == .Some(.EditLastQueued)
+    assert zlo.compose.dispatch.key_action(up, zlo.compose.dispatch.KeyContext { queued: 0, ..start }).is_none()
+}
+
+test "send and queue chords never approve" {
+    let gate = zlo.compose.dispatch.KeyContext { running: true, draft_empty: true, queued: 1, approval: .Some(true) }
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, true), gate) == .Some(.SendFirstQueued)
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, false), gate).is_none()
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, true, false), gate) == .Some(.Approve { always: false })
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, true, true), gate) == .Some(.Approve { always: true })
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, true), zlo.compose.dispatch.KeyContext { queued: 0, ..gate }).is_none()
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, true, false), zlo.compose.dispatch.KeyContext { approval: .None, ..gate }).is_none()
+}
+
+test "a held chord acts once" {
+    let held = zlo.compose.dispatch.KeyContext { running: true, queued: 3, held: true, approval: .Some(false) }
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, true), held) == .Some(.Swallow)
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, false), zlo.compose.dispatch.KeyContext { draft_empty: true, ..held }).is_none()
+    assert zlo.compose.dispatch.key_action(at(.Enter, true, false, false), held) == .Some(.Swallow)
+}
+
+test "a long queue shows two and a toggle" {
+    assert zlo.compose.dispatch.queue_rows(3, false) == (3, "")
+    assert zlo.compose.dispatch.queue_rows(5, false) == (2, "Show all 5 queued")
+    assert zlo.compose.dispatch.queue_rows(5, true) == (5, "Show fewer")
+}

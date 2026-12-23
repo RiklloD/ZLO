@@ -1,0 +1,73 @@
+namespace zlo.alerts
+
+fn notice(id: str) -> zlo.client.pages.ProductNotification {
+    zlo.client.pages.ProductNotification {
+        id: id.clone(), kind: .Known(.ApprovalRequired), severity: .Known(.Warning), action: .Known(.OpenThread { thread_id: "t-$id" }), thread_id: .Some("t-$id")
+        created_at: zlo.client.Stamp { ms: 0 }, updated_at: zlo.client.Stamp { ms: 0 }
+    }
+}
+
+fn names(list: [zlo.client.pages.ProductNotification]) -> Vec<str> { [n.id.clone() for n in list] }
+
+test "priming is per computer and replays nothing on the first read" {
+    let p = Part {}
+    assert p.take_new("this-mac", [notice("n1")]).is_empty()
+    assert p.take_new("studio", [notice("n1"), notice("n2")]).is_empty()
+    assert names(p.take_new("this-mac", [notice("n1"), notice("n3")])) == ["n3"]
+    assert names(p.take_new("studio", [notice("n1"), notice("n2"), notice("n4")])) == ["n4"]
+}
+
+test "a switch of the computer in use never tells twice" {
+    let p = Part {}
+    assert p.take_new("studio", [notice("n1")]).is_empty()
+    assert p.take_new("studio", [notice("n1"), notice("n2")]).len() == 1
+    assert p.take_new("studio", [notice("n1"), notice("n2")]).is_empty()
+    assert names(p.take_new("studio", [notice("n1"), notice("n2"), notice("n3")])) == ["n3"]
+}
+
+test "an answered approval is stale, a finished run is news" {
+    let p = Part {}
+    let _ = p.take_new("c", [])
+    let done = notice("a")
+    done.resolved_at = .Some(zlo.client.Stamp { ms: 1 })
+    assert p.take_new("c", [done.clone()]).is_empty()
+    done.id = "b"
+    done.kind = .Known(.RunCompleted)
+    assert p.take_new("c", [done]).len() == 1
+    let read = notice("d")
+    read.read_at = .Some(zlo.client.Stamp { ms: 1 })
+    assert p.take_new("c", [read]).is_empty()
+}
+
+test "the title names the computer only with several connected" {
+    assert title(.None, "Approval needed") == "Approval needed"
+    assert title(.Some("Studio"), "Approval needed") == "Studio: Approval needed"
+}
+
+/// What a computer reads after the first time is told, unless the person is looking at it.
+test "a new notice is told once, a click opens its thread and reads it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [])
+        s.conn = .Ready
+        s.window.active = false
+        let here = s.link.computer.clone()
+        landed(mut s, here, [])
+        s.jobs.clear()
+        landed(mut s, here, [notice("n1")])
+        let shown: u64 = 0
+        for t in s.jobs { if t.job is .Notices(.Alerts(.System(.Show { tag, title: head, .. }))) { assert tag == "$here:n1" && head == "Approval needed"; shown += 1 } }
+        assert shown == 1
+        assert zlo.notify.told(s, "$here:n1")
+        zlo.notify.on(mut s, .Shown { tag: "$here:n1", id: 7 })
+        zlo.notify.on(mut s, .Heard(.Token { id: 7, token: "leave" }))
+        zlo.notify.on(mut s, .Heard(.Pressed { id: 7, action: "default" }))
+        let raised = false
+        for a in s.acts { if a is .Raise { token } { raised = token == "leave" } }
+        assert raised
+        assert s.page is .Mission
+        let read = false
+        for t in s.jobs { if t.job is .Notices(.Change { change, .. }) { read = change.kind is .Read && change.id == "n1" } }
+        assert read
+        assert !zlo.notify.told(s, "$here:n1")
+    }
+}

@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index a5e15a5..911b4c7 100644
+index a5e15a5..fa3e13c 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -10,6 +10,9 @@
@@ -34,7 +34,16 @@ index a5e15a5..911b4c7 100644
  }
  
  UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
-@@ -1309,11 +1324,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -475,6 +490,8 @@ static int32_t named_key_code(xkb_keysym_t sym) {
+ 
+ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st) {
+     uint32_t m = 0;
++    // A Wayland seat with a pointer and no keyboard yet has sent no keymap.
++    if (!st) return m;
+     if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_PRIMARY;
+     if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_SHIFT;
+     if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= MOD_ALT;
+@@ -1309,11 +1326,41 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
      return 1u;
  }
  
@@ -77,7 +86,7 @@ index a5e15a5..911b4c7 100644
  }
  
  uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
-@@ -1788,6 +1833,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+@@ -1788,6 +1835,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
  uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
      (void)host; (void)kind; errno = ENOSYS; return 0u;
  }
@@ -182,11 +191,40 @@ index 32490e5..15e91f8 100644
  UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
  
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index ce6091b..e6538d1 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -498,7 +498,12 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+             }
+             uint32_t end = i, next = i;
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
+-            emit_range(t, em, f, fb, start, end, box_x, base);
++            // The line's own width (`w` also counts what moved to the next line).
++            float lw = 0.0f;
++            for (uint32_t k = start; k < end; k++) lw += t->shaped[k].adv;
++            float ox = box_x;
++            if (lw < box_w && (tr->align & 0x03u) != 0u) ox += (box_w - lw) * ((tr->align & 0x03u) == 1u ? 0.5f : 1.0f);
++            emit_range(t, em, f, fb, start, end, ox, base);
+             lines++;
+             base += pitch;
+             start = next;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 13b292b..be0a8ab 100644
+index 13b292b..457f1d2 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -445,35 +445,48 @@ static const struct wl_keyboard_listener kbd_l = {
+@@ -348,8 +348,9 @@ UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
+     float ui_sc = ui_scale_of(s);
+     int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
+     int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
++    // It holds from the next frame on. A commit of its own before the first one would use up the
++    // acknowledged configure without content.
+     xdg_toplevel_set_min_size(s->xdg_top, mw, mh);
+-    if (s->wl_surf) wl_surface_commit(s->wl_surf);
+     if (s->wl_dpy) (void)wl_display_flush(s->wl_dpy);
+ }
+ 
+@@ -445,35 +446,48 @@ static const struct wl_keyboard_listener kbd_l = {
  };
  
  static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
@@ -243,7 +281,7 @@ index 13b292b..be0a8ab 100644
  }
  static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
  static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
-@@ -583,9 +596,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
+@@ -583,9 +597,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
      s->pending_w = w;
      s->pending_h = h;
      s->pending_full = false;
@@ -255,7 +293,7 @@ index 13b292b..be0a8ab 100644
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -598,6 +613,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+@@ -598,6 +614,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
      LinuxShell *s = d;
      xdg_surface_ack_configure(xs, ser);
      s->fullscreen = s->pending_full;
@@ -263,7 +301,7 @@ index 13b292b..be0a8ab 100644
      s->configured = true;
      if (s->pending_w > 0 && s->pending_h > 0) {
          float ui_sc = ui_scale_of(s);
-@@ -711,6 +727,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+@@ -711,6 +728,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      } else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && !s->xdg_base) {
          s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2u ? ver : 2u);
          if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
@@ -274,7 +312,7 @@ index 13b292b..be0a8ab 100644
      } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
          s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
  #if UI_LINUX_HAS_TEXT_INPUT
-@@ -750,6 +770,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
+@@ -750,6 +771,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
  
  // The lowercase, dash-joined title as the window's app id.
  static void app_id_of(const char *title, char *out, size_t cap) {
@@ -282,7 +320,7 @@ index 13b292b..be0a8ab 100644
      size_t o = 0;
      for (size_t i = 0; title[i] && o + 1 < cap; i++) {
          char c = title[i];
-@@ -764,6 +785,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -764,6 +786,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
  #if UI_LINUX_HAS_TEXT_INPUT
      if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
      if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
@@ -294,7 +332,7 @@ index 13b292b..be0a8ab 100644
  #endif
      if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
      if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
-@@ -843,7 +869,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -843,7 +870,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
          s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
          if (s->deco) {
              zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
@@ -303,7 +341,7 @@ index 13b292b..be0a8ab 100644
                  ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                  : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
              zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
-@@ -1009,6 +1035,67 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
+@@ -1009,6 +1036,67 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
      return 1;
  }
  

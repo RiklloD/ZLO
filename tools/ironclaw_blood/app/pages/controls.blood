@@ -80,7 +80,7 @@ pub fn choice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, on
 }
 
 /// A bare glyph, 20 points square, with a tooltip that also names it. A busy one breathes and takes no press.
-pub fn icon_button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, tip: str, move msg: zlo.Msg, busy: bool = false, disabled: bool = false, under: Option<ui.Color> = .None) {
+pub fn icon_button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, tip: str, move msg: zlo.Msg, busy: bool = false, disabled: bool = false, under: Option<ui.Color> = .None, ink: Option<ui.Color> = .None) {
     let p = l.p
     let on = under ?? p.bg
     let id = v.scope_id().child(key).child("hit")
@@ -98,7 +98,7 @@ pub fn icon_button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: st
             zlo.kit.tip(mut v, tip)
         }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if busy { 0.45 } else { 1.0 } }) }) { mut v =>
-            zlo.kit.icon(mut v, "g", glyph, 16.0, p.text)
+            zlo.kit.icon(mut v, "g", glyph, 16.0, ink ?? p.text)
         }
         v.decorative()
     }
@@ -131,7 +131,7 @@ pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str
     let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
     let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
     let w = each * n.to_f32() + 2.0
-    let at = v.spring(key, each * picked.to_f32(), ui.motion.SNAP)
+    let at = v.spring(key, each * picked.to_f32(), l.tab_slide())
     let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
     let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
     v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
@@ -187,7 +187,7 @@ pub fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, tone:
 pub fn select(mut v: ui.View<zlo.Msg>, s: zlo.State, key: str, label: str, value: str, move what: zlo.pop.What, w: f32 = 180.0, disabled: bool = false) {
     let open = s.over.pop is .Some(p) && p.what == what
     let from = v.scope_id().child(key).child("hit")
-    zlo.kit.select(mut v, s.l, key, label, value, open, .Fixed { pt: w }, .Pop(.Toggle { pop: zlo.pop.Pop { what, from, w, gap: 2.0, max_h: 208.0 } }), disabled)
+    zlo.kit.select(mut v, s.l, key, label, value, open, .Fixed { pt: w }, .Pop(.Toggle { pop: zlo.pop.Pop { what, from, w, gap: 2.0, max_h: 208.0, list: true } }), disabled)
 }
 
 /// A one-line field as tall as the pages' other controls.

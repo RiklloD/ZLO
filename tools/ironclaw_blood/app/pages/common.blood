@@ -70,7 +70,7 @@ pub fn blurb_of(title: str) -> str {
         "Notifications" => "Approvals, failed and finished runs, and where they are delivered."
         "Providers" => "The accounts, API keys and CLI agents that run your threads, and the models the picker shows."
         "Profiles" => "Who the agent is: each profile's soul, default model, folder and tools."
-        "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction, imports and the details card."
+        "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction and imports."
         "Memory" => if mac { "What ZLO remembers, on this Mac and in Supermemory." } else { "What ZLO remembers, on this computer and in Supermemory." }
         "Skills" => "Instructions the agent loads when they fit, and a catalog to install more."
         "Plugins" => "Installed plugins, MCP servers and channels, and the catalog."
@@ -155,7 +155,7 @@ pub fn notice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, ink: ui.Colo
 /// `error` and `notice` under a key of the caller's, where a page has several.
 pub fn status_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, ink: ui.Color) {
     if words.is_empty() { return }
-    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
+    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, transition: l.arriving() }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
 }
 
 /// The button that reads the page again; it breathes while it does.
@@ -175,7 +175,7 @@ pub fn card_fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { if p.light { p.
 @inline
 pub fn panel(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
     let st = v.style(ui.Style { bg: .Some(l.p.card), border_w: 1.0, border: .Some(l.p.border.on(l.p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
-    v.col(key, ui.Box { style: st, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
 }
 
 pub fn panel_rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) { zlo.kit.hairline(mut v, key, l.p.border.on(l.p.card)) }

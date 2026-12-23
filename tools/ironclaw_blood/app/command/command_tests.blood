@@ -1,0 +1,78 @@
+namespace zlo.command
+
+fn menu_with(text: str) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.state()
+    zlo.on(mut s, .Command(.Toggle))
+    zlo.on(mut s, .Command(.Type { text: text.clone() }))
+    s
+}
+
+test "substring and word starts rank first" {
+    let a = zlo.score.score("pro", "profiles") ?? 0
+    let b = zlo.score.score("pro", "new thread in pro") ?? 0
+    let c = zlo.score.score("pro", "permissions route order") ?? 0
+    assert a > b && b > c
+    assert zlo.score.score("xyz", "profiles") is .None
+}
+
+test "letters strewn over a line are no match" {
+    for line in ["read the bank statement", "import from hermes", "let my other devices use this computer", "please clear out the old build folder now"] {
+        assert zlo.score.score("theme", line) is .None
+    }
+    for (typed, line) in [
+        ("ntg", "new thread in garden notes"), ("setings", "settings"), ("stbar", "toggle status bar"), ("prfile", "new profile")
+        ("darktheme", "dark theme"), ("théâtre", "le théâtre"), ("hedge cut", "when to cut the hedge")
+    ] { assert zlo.score.score(typed, line) is .Some(_) }
+}
+
+test "settings rows are unique and rank under actions" {
+    provide { std.sys.Random.Fixed } {
+        let s = menu_with("port")
+        let keys = [e.cmd.key() for e in matches(s)]
+        assert !keys.is_empty()
+        for i in 0..keys.len() { for j in i + 1..keys.len() { assert keys[i] != keys[j] } }
+        let bar = menu_with("status bar")
+        let first = matches(bar)
+        assert !first.is_empty() && first[0].cmd is .StatusBar
+    }
+}
+
+test "enter runs the row shown highlighted" {
+    provide { std.sys.Random.Fixed } {
+        let s = menu_with("appearance")
+        // The list shrank under the highlight: the last row runs, never nothing.
+        s.command.selected = 40
+        refresh(mut s)
+        assert s.command.selected == s.command.entries.len() - 1
+        zlo.on(mut s, .Command(.Enter))
+        assert !s.command.open
+    }
+}
+
+test "a thread and a message of it are two lines, and the menu closes on escape" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.inbox.rows = [zlo.testing.inbox_row("t", "Deploy the site")]
+        zlo.on(mut s, .Command(.Toggle))
+        zlo.on(mut s, .Command(.Type { text: "deploy" }))
+        s.command.past = zlo.past.Past { answered: "deploy", asked: "deploy", complete: true, found: [zlo.client.history.HistoryThreadResult {
+            thread_id: "t", title: .Some("Deploy the site"), updated_at: .None, origin: .Known(.Own), lineage_root_thread_id: .None
+            hits: [zlo.client.history.HistoryHit { thread_id: "t", message_id: "m1", sequence: 3, role: .Known(.User), created_at: .None, snippet: "deploy it", highlights: [] }]
+        }] }
+        refresh(mut s)
+        let all = matches(s)
+        assert all.any({ e => e.cmd is .Thread { .. } })
+        assert all.any({ e => e.cmd is .Message { .. } })
+        zlo.on(mut s, .Command(.Toggle))
+        assert !s.command.open
+    }
+}
+
+test "how long ago reads short" {
+    assert span(0, 30_000) == "under a minute"
+    assert span(0, 12 * 60_000) == "12 min"
+    assert span(0, 185 * 60_000) == "3 h 5 min"
+    assert span(0, 9 * 3_600_000 + 60_000) == "9 h"
+    assert span(0, 26 * 3_600_000) == "a day"
+    assert span(0, 72 * 3_600_000) == "3 days"
+}

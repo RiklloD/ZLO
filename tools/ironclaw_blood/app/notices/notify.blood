@@ -1,0 +1,161 @@
+/// Notifications of the desktop. On Linux they go over D-Bus with `gdbus`, and one `gdbus`
+/// stays to hear what is pressed on them; on macOS `osascript` shows them, and a press there
+/// cannot be heard.
+///
+/// They carry no `desktop-entry`: GNOME takes one with that away as soon as the program that
+/// sent it (here `gdbus`) ends.
+namespace zlo.notify
+
+priv const NAME: str = "org.freedesktop.Notifications"
+priv const PATH: str = "/org/freedesktop/Notifications"
+/// Notifications that can still be pressed.
+priv const KEPT: u64 = 256
+
+pub struct Button { pub label: str, pub msg: zlo.Msg }
+
+pub struct Post {
+    /// Another one with the same tag replaces it.
+    pub tag: str
+    pub title: str
+    pub body: str
+    /// What pressing it does, beside bringing the window to the front.
+    pub press: Option<zlo.Msg> = .None
+    pub buttons: Vec<Button> = []
+}
+
+/// One on the desktop. `id` is the desktop's; 0 until it said.
+struct Kept { tag: str, id: u32 = 0, press: Option<zlo.Msg>, buttons: Vec<Button>, token: str = "" }
+
+pub struct Part { kept: Vec<Kept> = [], listening: bool = false }
+
+pub enum Msg {
+    Shown { tag: str, id: u32 }
+    Heard(Signal)
+    /// Nobody tells of presses any more.
+    Deaf
+}
+
+@derive(Eq, Show)
+pub enum Signal {
+    /// `action` is "default" for the notification itself, else a button's place.
+    Pressed { id: u32, action: str }
+    /// The desktop's leave to come to the front, just before the press it belongs to.
+    Token { id: u32, token: str }
+    Closed { id: u32 }
+}
+
+pub enum Job {
+    /// `ask` is the thread whose title is the body, when nobody here knows it.
+    Show { tag: str, title: str, body: str, buttons: Vec<str>, replaces: u32, ask: Option<str>, icon: str }
+    Listen
+}
+
+fn at(p: Part, tag: str) -> Option<u64> { p.kept.find_index({ k => k.tag == tag }) }
+
+/// Whether the desktop was told `tag`, and may still show it.
+pub fn told(s: zlo.State, tag: str) -> bool { at(s.alerts.system, tag) is .Some(_) }
+
+/// Shows `post`. Nothing from a picture of a scene or a test.
+pub fn show(mut s: zlo.State, move post: Post, ask: Option<str>) {
+    let Post { tag, title, body, press, buttons } = move post
+    let replaces: u32 = 0
+    if at(s.alerts.system, tag) is .Some(i) { replaces = s.alerts.system.kept[i].id; let _ = s.alerts.system.kept.remove(i) catch { std.NotFound { .. } => return } }
+    let labels = [b.label.clone() for b in buttons]
+    s.alerts.system.kept.push(Kept { tag: tag.clone(), press, buttons })
+    if s.alerts.system.kept.len() > KEPT { let _ = s.alerts.system.kept.remove(0) catch { std.NotFound { .. } => return } }
+    s.run("", .Notices(.Alerts(.System(.Show { tag, title, body, buttons: labels, replaces, ask: ask.clone(), icon: std.path.join(s.assets, "icon.png") }))))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Shown { tag, id } => {
+            if at(s.alerts.system, tag) is .Some(i) { s.alerts.system.kept[i].id = id }
+            if s.alerts.system.listening { return }
+            s.alerts.system.listening = true
+            s.run("notify-listen", .Notices(.Alerts(.System(.Listen))))
+        }
+        .Deaf => s.alerts.system.listening = false
+        .Heard(.Token { id, token }) => for i in 0..s.alerts.system.kept.len() { if s.alerts.system.kept[i].id == id { s.alerts.system.kept[i].token = token.clone() } }
+        .Heard(.Closed { id }) => s.alerts.system.kept.retain { k => k.id != id }
+        .Heard(.Pressed { id, action }) => {
+            // The id 0 is none: nothing the desktop named yet.
+            let .Some(i) = s.alerts.system.kept.find_index({ k => k.id == id && id != 0 }) else { return }
+            let k = s.alerts.system.kept.remove(i) catch { std.NotFound { .. } => return }
+            if action == "default" {
+                s.acts.push(.Raise { token: k.token.clone() })
+                if k.press is .Some(m) { zlo.on(mut s, m.clone()) }
+                return
+            }
+            // A button is answered with the window left where it is; what it does may raise it.
+            let n = std.num.parse_u64(action) ?? k.buttons.len()
+            if n < k.buttons.len() { zlo.on(mut s, k.buttons[n].msg.clone()) }
+        }
+    }
+}
+
+// --- on a worker ---
+
+/// `text` as a string of GVariant's text form, which is how `gdbus` takes it.
+pub fn quoted(text: str) -> str {
+    let safe = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "\\n").replace("\t", " ")
+    "\"$safe\""
+}
+
+/// The body is read as a small markup language where the desktop says so.
+pub fn plain(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Every notification can be pressed; the buttons come after, by their place.
+pub fn actions(labels: [str]) -> str {
+    let all: Vec<str> = [quoted("default"), quoted("Open")]
+    for i in 0..labels.len() { all.push(quoted("$i")); all.push(quoted(labels[i])) }
+    "[${std.text.join(all, ", ")}]"
+}
+
+fn call(method: str, args: [str]) -> str needs { std.sys.Process } {
+    let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "5", "--dest", NAME.clone(), "--object-path", PATH.clone(), "--method", "$NAME.$method"]
+    for a in args { argv.push(a.clone()) }
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
+    if zlo.startup.well(out) { out.stdout.clone() } else { "" }
+}
+
+/// The number after `mark`, as in "(uint32 12,)".
+fn number(line: str, mark: str) -> Option<u32> {
+    let tail = (std.text.split_once(line, mark) catch { std.NotFound { .. } => return .None }).after
+    let i: u64 = 0
+    while i < tail.len() && tail.byte(i) >= '0' && tail.byte(i) <= '9' { i += 1 }
+    .Some(std.num.parse_u32(tail[0..i]) catch { _ => return .None })
+}
+
+/// What a line of `gdbus monitor` says.
+pub fn signal_of(line: str) -> Option<Signal> {
+    let id = number(line, "(uint32 ")?
+    if line.contains(".NotificationClosed ") { return .Some(.Closed { id }) }
+    let halves = std.text.split_once(line, ", '") catch { std.NotFound { .. } => return .None }
+    let end = halves.after.find("')") ?? halves.after.len()
+    let word = halves.after[0..end].clone()
+    if line.contains(".ActionInvoked ") { .Some(.Pressed { id, action: word }) } else if line.contains(".ActivationToken ") { .Some(.Token { id, token: word }) } else { .None }
+}
+
+pub fn run(job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks } {
+    match job {
+        .Listen => {
+            let argv: Vec<str> = ["gdbus", "monitor", "--session", "--dest", NAME.clone(), "--object-path", PATH.clone()]
+            zlo.desktop.follow(argv, cancel) { line => if signal_of(line) is .Some(x) { zlo.crew.tell(msgs, wake, told_of(.Heard(x))) } else { true } }
+            let _ = zlo.crew.tell(msgs, wake, told_of(.Deaf))
+        }
+        .Show { tag, title, body, buttons, replaces, ask, icon } => {
+            let words = body.clone()
+            if ask is .Some(thread) && c is .Some(on_it) { words = zlo.client.threads.thread_label(on_it, thread) catch { zlo.client.Failure { .. } => body.clone() } }
+            if std.os.target() is .MacOs {
+                let argv: Vec<str> = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), words]
+                let _ = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return }
+                return
+            }
+            let marked = call("GetCapabilities", []).contains("'body-markup'")
+            let args: Vec<str> = [quoted("ZLO"), "uint32 $replaces", quoted(icon), quoted(title), quoted(if marked { plain(words) } else { words }), actions(buttons), "{\"urgency\": <byte 1>, \"suppress-sound\": <true>}", "int32 -1"]
+            if number(call("Notify", args), "uint32 ") is .Some(id) { let _ = zlo.crew.tell(msgs, wake, told_of(.Shown { tag: tag.clone(), id })) }
+        }
+    }
+}
+
+fn told_of(move m: Msg) -> zlo.Msg { .Notices(.Alerts(.System(move m))) }

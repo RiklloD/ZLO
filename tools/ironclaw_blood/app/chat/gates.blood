@@ -1,0 +1,220 @@
+/// Answering what a run waits on: approvals (with a reason, or for always), sign-ins by what
+/// their challenge asks for, and question forms. A card takes the answer at once and gives its
+/// buttons back when the answer could not be sent.
+///
+/// A pasted token lives in its masked field until it is sent, then in one request body; it is
+/// never logged, kept, or drawn.
+namespace zlo.chat.gates
+
+/// The open "Decline and say why" line under an approval card.
+pub struct Reject { pub run: str, pub gate_ref: str, pub input: zlo.kit.Editor }
+
+/// The paste field under a manual-token sign-in card (one at a time).
+pub struct Token {
+    /// The gateway reuses a gate ref across parks and runs, so the ref alone does not name the
+    /// card: it is this run's, in this park.
+    pub run: str
+    pub gate_ref: str
+    pub park: u64
+    pub input: zlo.kit.secret.Secret
+}
+
+pub struct Part {
+    pub reject: Option<Reject> = .None
+    pub token: Option<Token> = .None
+    /// The sign-in just pressed (a gate, or its run) and since when: its page opens once the
+    /// card has a link that still works.
+    pub signing: Option<(str, u64)> = .None
+}
+
+/// How long a sign-in pressed waits for a fresh link; later, the card is pressed again.
+priv const PRESSED_FOR_NS: u64 = 20_000_000_000
+
+pub enum Say {
+    Decide { run: str, gate_ref: str, decision: zlo.client.threads.GateDecision }
+    /// Opens the line for a reason; `field` is where the keys go then.
+    Why { run: str, gate_ref: str, field: ui.Id }
+    WhyEdit(zlo.kit.EditorSay)
+    WhySend
+    SignIn { gate_ref: str }
+    /// The web UI's card for the same gate draws the code this one cannot.
+    InBrowser
+    Open { url: str }
+    Paste { run: str, gate_ref: str, change: ui.FieldChange }
+    PasteSend { gate: zlo.client.auth.TokenGate }
+    PasteDrop { run: str, gate_ref: str }
+    /// A press on an answer of question `field`.
+    Pick { run: str, gate_ref: str, field: u64, label: str }
+    PickYes { run: str, gate_ref: str, field: u64, yes: bool }
+    Words { run: str, gate_ref: str, field: u64, say: zlo.kit.EditorSay }
+    Answer { run: str, gate_ref: str }
+    Skip { run: str, gate_ref: str }
+}
+
+/// Drops the field of a card that closed or that is a new one: what was typed goes with it.
+pub fn Part.sync(mut p: Part, t: zlo.client.transcript.Transcript) {
+    if p.token is .Some(e) { if t.gate_park(e.run, e.gate_ref) != .Some(e.park) { p.token = .None } }
+    if p.reject is .Some(e) { if !t.gate_open(e.run, e.gate_ref) { p.reject = .None } }
+}
+
+pub fn on(mut s: zlo.State, i: u64, move say: Say) {
+    match move say {
+        .Decide { run, gate_ref, decision } => {
+            if s.chat.talks[i].gates.reject is .Some(e) { if e.gate_ref == gate_ref { s.chat.talks[i].gates.reject = .None } }
+            if s.chat.talks[i].gates.token is .Some(e) { if e.gate_ref == gate_ref { s.chat.talks[i].gates.token = .None } }
+            resolving(mut s, i, gate_ref, decision)
+            zlo.chat.act(mut s, i, .Resolve { run, gate_ref, decision, feedback: "" })
+        }
+        .Why { run, gate_ref, field } => {
+            s.chat.talks[i].gates.reject = .Some(Reject { run, gate_ref, input: zlo.kit.Editor.of("") })
+            s.focus = .Some(field)
+        }
+        .WhyEdit(e) => {
+            let sent = false
+            let shut = false
+            let taken = std.mem.replace(mut s.chat.talks[i].gates.reject, .None)
+            if move taken is .Some(r) {
+                let r = move r
+                match zlo.chat.write(mut s, mut r.input, move e, .Why { no: s.chat.talks[i].no }) { .Enter => sent = true, .Escape => shut = true, .Typed => {} }
+                if !shut { s.chat.talks[i].gates.reject = .Some(move r) }
+            }
+            if sent { on(mut s, i, .WhySend) }
+        }
+        .WhySend => {
+            let taken = std.mem.replace(mut s.chat.talks[i].gates.reject, .None)
+            if move taken is .Some(r) {
+                let Reject { run, gate_ref, input } = move r
+                resolving(mut s, i, gate_ref, .Decline)
+                // An empty line is a plain decline.
+                zlo.chat.act(mut s, i, .Resolve { run, gate_ref, decision: .Decline, feedback: input.text.trim() })
+            }
+        }
+        .SignIn { gate_ref } => {
+            s.chat.talks[i].gates.signing = .Some((gate_ref, s.now_ns))
+            go_on(mut s, i)
+            // The link ran out while the card stood there: a fresh stream brings a fresh one.
+            if s.chat.talks[i].gates.signing is .Some(_) { zlo.chat.follow(mut s, i) }
+        }
+        .InBrowser => if !s.fixture { zlo.chat.act(mut s, i, .WebThread) }
+        .Open { url } => s.acts.push(.OpenUrl { url })
+        .Paste { run, gate_ref, change } => {
+            let .Some(park) = s.chat.talks[i].t.gate_park(run, gate_ref) else { return }
+            let ours = s.chat.talks[i].gates.token is .Some(e) && e.run == run && e.gate_ref == gate_ref && e.park == park
+            if !ours { s.chat.talks[i].gates.token = .Some(Token { run, gate_ref, park, input: zlo.kit.secret.Secret.new() }) }
+            let taken = std.mem.replace(mut s.chat.talks[i].gates.token, .None)
+            if move taken is .Some(t) {
+                let t = move t
+                t.input.apply(change)
+                s.chat.talks[i].gates.token = .Some(move t)
+            }
+        }
+        .PasteSend { gate } => paste_send(mut s, i, gate)
+        .PasteDrop { run, gate_ref } => on(mut s, i, .Decide { run, gate_ref, decision: .Decline })
+        .Pick { run, gate_ref, field, label } => {
+            let .Some(form) = form_of(s, i, gate_ref) else { return }
+            if field >= form.fields.len() { return }
+            let once = zlo.chat.questions.at_once(form)
+            change(mut s, i, gate_ref) { mut d =>
+                if once {
+                    // The press is the whole answer, in place of anything typed.
+                    d.picks.insert(form.fields[field].id.clone(), [label.clone()])
+                    d.inputs.modify(form.fields[field].id) { mut e => e.clear() }
+                    d.error = ""
+                } else { d.toggle(form.fields[field], label) }
+            }
+            if once { on(mut s, i, .Answer { run, gate_ref }) }
+        }
+        .PickYes { run, gate_ref, field, yes } => {
+            let .Some(form) = form_of(s, i, gate_ref) else { return }
+            if field >= form.fields.len() { return }
+            change(mut s, i, gate_ref) { mut d => d.bools.insert(form.fields[field].id.clone(), yes); d.error = "" }
+            if zlo.chat.questions.at_once(form) { on(mut s, i, .Answer { run, gate_ref }) }
+        }
+        .Words { run, gate_ref, field, say } => {
+            let .Some(form) = form_of(s, i, gate_ref) else { return }
+            if field >= form.fields.len() { return }
+            let id = form.fields[field].id.clone()
+            let edit: Option<zlo.kit.Editor> = .None
+            change(mut s, i, gate_ref) { mut d => edit = .Some(d.inputs.take_or(id, zlo.kit.Editor.of(""))) }
+            if move edit is .Some(e) {
+                let e = move e
+                let done = zlo.chat.write(mut s, mut e, move say, .Words { no: s.chat.talks[i].no, run: run.clone(), gate_ref: gate_ref.clone(), field })
+                change(mut s, i, gate_ref) { mut d => d.inputs.insert(id.clone(), move e) }
+                if done is .Enter && zlo.chat.questions.at_once(form) { on(mut s, i, .Answer { run, gate_ref }) }
+            }
+        }
+        .Answer { run, gate_ref } => {
+            let .Some(form) = form_of(s, i, gate_ref) else { return }
+            let answer: Result<zlo.client.wire.QuestionAnswer, str> = .Err("")
+            change(mut s, i, gate_ref) { mut d =>
+                answer = zlo.chat.questions.answer_of(form, d)
+                if answer is .Err(why) { d.error = why.clone() }
+            }
+            if move answer is .Ok(a) {
+                s.chat.talks[i].t.mark_question_sending(gate_ref, true)
+                zlo.chat.refold(mut s, i)
+                zlo.chat.act(mut s, i, .Answer { run, gate_ref, answer: .Some(move a) })
+            }
+        }
+        .Skip { run, gate_ref } => {
+            s.chat.talks[i].t.mark_question_sending(gate_ref, false)
+            zlo.chat.refold(mut s, i)
+            zlo.chat.act(mut s, i, .Answer { run, gate_ref, answer: .None })
+        }
+    }
+}
+
+/// Changes the draft of question `gate_ref`, if it still stands.
+@inline
+priv fn change(mut s: zlo.State, i: u64, gate_ref: str, f: |mut zlo.chat.questions.Draft| -> ()) {
+    if !s.chat.talks[i].drafts.contains(gate_ref) { return }
+    let d = s.chat.talks[i].drafts.take_or(gate_ref, zlo.chat.questions.Draft {})
+    f(mut d)
+    s.chat.talks[i].drafts.insert(gate_ref.clone(), move d)
+}
+
+fn form_of(s: zlo.State, i: u64, gate_ref: str) -> Option<zlo.client.wire.QuestionForm> {
+    for r in s.chat.talks[i].list.rows { if r is .Question { gate_ref: g, form, .. } { if g == gate_ref { return .Some(form.clone()) } } }
+    .None
+}
+
+/// The card shows the answer at once and waits for the stream to confirm it.
+priv fn resolving(mut s: zlo.State, i: u64, gate_ref: str, decision: zlo.client.threads.GateDecision) {
+    s.chat.talks[i].t.mark_gate_resolving(gate_ref, decision)
+    zlo.chat.refold(mut s, i)
+}
+
+/// Takes the pasted text out of the field and sends it. An empty field does nothing.
+priv fn paste_send(mut s: zlo.State, i: u64, gate: zlo.client.auth.TokenGate) {
+    let taken = std.mem.replace(mut s.chat.talks[i].gates.token, .None)
+    if move taken is .Some(t) {
+        let t = move t
+        if t.run != gate.run_id || t.gate_ref != gate.gate_ref || t.input.is_empty() { s.chat.talks[i].gates.token = .Some(move t); return }
+        // Only the park the text was typed into, still waiting, gets it.
+        if s.chat.talks[i].t.gate_park(t.run, t.gate_ref) != .Some(t.park) {
+            zlo.chat.fail_with(mut s, i, "That sign-in already closed; nothing was sent.")
+            return
+        }
+        let raw = t.input.take()
+        let secret = zlo.client.auth.PastedSecret.take(mut raw)
+        if move secret is .Some(token) {
+            resolving(mut s, i, gate.gate_ref, .Approve { always: false })
+            s.run("", .Chat(.Token { no: s.chat.talks[i].no, gate: gate.clone(), token: move token }))
+        }
+    }
+}
+
+/// Opens the page of the sign-in just pressed, once its card has a link that still works.
+pub fn go_on(mut s: zlo.State, i: u64) {
+    let .Some((wanted, since)) = s.chat.talks[i].gates.signing.clone() else { return }
+    if s.now_ns.saturating_sub(since) > PRESSED_FOR_NS { s.chat.talks[i].gates.signing = .None; return }
+    let url = ""
+    for r in s.chat.talks[i].list.rows {
+        if r is .Gate { run_id, gate_ref, state: .Open, auth: .Some(card), .. } {
+            if (gate_ref == wanted || run_id == wanted) && card.works_at(s.wall_ms) && card.challenge is .OAuth { url: .Some(u) } { url = u.clone(); break }
+        }
+    }
+    if url.is_empty() { return }
+    s.chat.talks[i].gates.signing = .None
+    s.acts.push(.OpenUrl { url })
+}

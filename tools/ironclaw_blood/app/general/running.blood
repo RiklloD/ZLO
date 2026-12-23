@@ -1,0 +1,276 @@
+/// Settings, Threads: how threads run. Follow-ups and the model picker; Mission Control's
+/// times; cleaning up worktrees; idle compaction; and importing terminal sessions. What only the
+/// Rune app's Classic view reads (its spelling marks, its details card, its new-thread worktrees,
+/// which view opens first) has no switch here and keeps its value in the file.
+namespace zlo.running
+
+pub struct Part {
+    /// The clean-up of empty worktrees is running.
+    pub cleaning: bool = false
+    /// Whether idle Claude threads compact; nothing until the gateway answered.
+    pub compact: Option<bool> = .None
+    pub compact_saving: bool = false
+    pub compact_error: str = ""
+    pub import: Option<zlo.client.inbox.SessionImportStatus> = .None
+    pub import_saving: bool = false
+    pub import_error: str = ""
+}
+
+pub enum Msg {
+    Compact { got: Result<bool, zlo.client.Failure> }
+    SetCompact { on: bool }
+    CompactStored { got: Result<bool, zlo.client.Failure> }
+    /// The import's status; `asked` for the answer to the person's own change.
+    Import { got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> }
+    /// Reads the import's status again: one runs.
+    LookAgain
+    AskImport { request: zlo.client.inbox.SessionImportRequest }
+    Clean
+    Cleaned { removed: u64, kept: u64 }
+    CleanFailed { why: str }
+}
+
+pub enum Job {
+    Compact
+    SetCompact { on: bool }
+    ImportStatus
+    AskImport { request: zlo.client.inbox.SessionImportRequest }
+    Clean
+}
+
+/// While an import runs its status is read this often.
+priv const IMPORT_POLL_MS: u64 = 1_000
+
+pub fn refresh(mut s: zlo.State) {
+    s.run("compaction", .General(.Running(.Compact)))
+    s.run("session-import", .General(.Running(.ImportStatus)))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Compact { got } => match move got {
+            .Ok(on_now) => { s.general.running.compact = .Some(on_now); s.general.running.compact_error = "" }
+            .Err(f) => s.general.running.compact_error = f.message.clone()
+        }
+        .SetCompact { on: want } => {
+            if s.general.running.compact_saving { return }
+            s.general.running.compact_saving = true
+            s.run("compaction", .General(.Running(.SetCompact { on: want })))
+        }
+        // Show the value the engine stored, not the click.
+        .CompactStored { got } => {
+            s.general.running.compact_saving = false
+            on(mut s, .Compact { got })
+        }
+        .Import { got } => {
+            s.general.running.import_saving = false
+            match move got {
+                .Ok(status) => {
+                    if status.running { s.later("session-import", IMPORT_POLL_MS, .General(.Running(.LookAgain))) }
+                    s.general.running.import = .Some(move status)
+                    s.general.running.import_error = ""
+                }
+                .Err(f) => s.general.running.import_error = if f.is_not_found() { "This backend has no session import yet." } else { f.message.clone() }
+            }
+        }
+        .LookAgain => s.run("session-import", .General(.Running(.ImportStatus)))
+        .AskImport { request } => {
+            if s.general.running.import_saving { return }
+            s.general.running.import_saving = true
+            s.forget("session-import")
+            s.run("session-import", .General(.Running(.AskImport { request })))
+        }
+        .CleanFailed { why } => { s.general.running.cleaning = false; s.general.notice = move why }
+        .Clean => {
+            if s.general.running.cleaning { return }
+            s.general.running.cleaning = true
+            s.general.notice = ""
+            s.run("", .General(.Running(.Clean)))
+        }
+        .Cleaned { removed, kept } => {
+            s.general.running.cleaning = false
+            s.general.notice = if removed == 0 && kept == 0 { "No thread worktrees to clean." } else { "Removed $removed empty worktree(s); kept $kept with work or running." }
+        }
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> zlo.general.Msg needs { zlo.client.Wire } {
+    match move job {
+        .Compact => {
+            let got: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.usage.idle_compact(c)?) } catch { f => .Err(f) }
+            .Running(.Compact { got })
+        }
+        .SetCompact { on: want } => {
+            let got: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.usage.set_idle_compact(c, want)?) } catch { f => .Err(f) }
+            .Running(.CompactStored { got })
+        }
+        .ImportStatus => {
+            let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import_status(c)?) } catch { f => .Err(f) }
+            .Running(.Import { got })
+        }
+        .AskImport { request } => {
+            let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import(c, request)?) } catch { f => .Err(f) }
+            .Running(.Import { got })
+        }
+        .Clean => {
+            let all = zlo.client.inbox.list(c) catch { zlo.client.Failure { message, .. } => return .Running(.CleanFailed { why: message }) }
+            let removed: u64 = 0
+            let kept: u64 = 0
+            for r in all.rows {
+                if r.worktree_branch is .None { continue }
+                // The engine keeps any that holds work or whose thread is running.
+                let gone = zlo.client.orchestration.clean_thread_worktree(c, r.thread_id) catch { zlo.client.Failure { .. } => false }
+                if gone { removed += 1 } else { kept += 1 }
+            }
+            .Running(.Cleaned { removed, kept })
+        }
+    }
+}
+
+// --- the page ---
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    zlo.pages.group(mut v, l, "Composer", "What a message sent mid-run does, and how you pick a model.")
+    composer(s, mut v, w)
+    zlo.pages.group(mut v, l, "Mission Control", "The map of every profile's open projects and what needs you.")
+    mission(s, mut v, w)
+    zlo.pages.group(mut v, l, "Worktrees")
+    worktrees(s, mut v, w)
+    zlo.pages.group(mut v, l, "Idle compaction", "Keeps long Claude threads cheap to pick up again.")
+    compaction(s, mut v)
+    zlo.pages.group(mut v, l, "Import terminal sessions", "Claude Code and Codex sessions you ran in a terminal, as threads you can search and continue.")
+    sessions(s, mut v, w)
+}
+
+/// A setting that is one switch of the preferences.
+fn flip(s: zlo.State, mut v: ui.View<zlo.Msg>, title: str, words: str, on_now: bool, move set: zlo.general.Pref) {
+    zlo.pages.setting(mut v, s.l, title, words) { mut v => zlo.pages.toggle(mut v, s.l, "sw", title, on_now, .General(.Set(move set))) }
+}
+
+fn follow_ups_help() -> str {
+    zlo.client.os_words.mac_or(
+        "Steer the current turn with messages you send while the agent works, or queue them for after it. Press ⌘ + Enter to do the opposite for one message.",
+        "Steer the current turn with messages you send while the agent works, or queue them for after it. Press Ctrl + Enter to do the opposite for one message.")
+}
+
+priv fn composer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    zlo.pages.rows(mut v, l, "composer") { mut v =>
+        let two = ["Steer", "Queue"]
+        zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, zlo.pages.segments_width(mut v, l, two)), "Follow-ups", follow_ups_help()) { mut v =>
+            zlo.pages.segments(mut v, l, "follow-ups", two, if s.prefs.follow() is .Queue { 1 } else { 0 }, false, { ix => .General(.Set(.FollowUps(if ix == 1 { .Queue } else { .Steer }))) })
+        }
+        zlo.pages.rule(mut v, l, "r1")
+        flip(s, mut v, "Signal Matrix model picker", "Pick models on a chart of Artificial Analysis intelligence against price, at the Thinking level you choose, instead of a list.",
+            s.prefs.signal_matrix_picker, .MatrixPicker(!s.prefs.signal_matrix_picker))
+    }
+}
+
+/// The hours offered for each knob of Mission Control.
+pub const SETTLE_HOURS: [u32; 4] = [1, 4, 12, 24]
+pub const PARK_HOURS: [u32; 4] = [24, 48, 96, 168]
+
+pub fn hours(h: u32) -> str { if h >= 48 { "${h / 24} days" } else if h == 24 { "1 day" } else { "$h h" } }
+
+fn apart(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+/// The place of the offered value closest to `value`.
+pub fn nearest(offered: [u32], value: u32) -> u64 {
+    let best: u64 = 0
+    for i in 0..offered.len() { if apart(offered[i], value) < apart(offered[best], value) { best = i } }
+    best
+}
+
+priv fn mission(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let settle: Vec<str> = [hours(h) for h in SETTLE_HOURS]
+    let park: Vec<str> = [hours(h) for h in PARK_HOURS]
+    zlo.pages.rows(mut v, l, "mission") { mut v =>
+        zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, zlo.pages.segments_width(mut v, l, settle)), "Settle read work after",
+            "A finished project you have read dims at once and folds into its profile's ledger after this long. Unread work never settles by itself, and every settle can be undone.") { mut v =>
+            zlo.pages.segments(mut v, l, "settle", settle, nearest(SETTLE_HOURS, s.prefs.mission_settle_hours), false, { ix => .General(.Set(.SettleHours(SETTLE_HOURS[ix]))) })
+        }
+        zlo.pages.rule(mut v, l, "r2")
+        zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, zlo.pages.segments_width(mut v, l, park)), "Park idle work after",
+            "An open project nothing has happened in for this long, and that needs nothing from you, joins its profile's Parked node.") { mut v =>
+            zlo.pages.segments(mut v, l, "park", park, nearest(PARK_HOURS, s.prefs.mission_park_hours), false, { ix => .General(.Set(.ParkHours(PARK_HOURS[ix]))) })
+        }
+    }
+}
+
+priv fn worktrees(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    zlo.pages.rows(mut v, l, "worktrees") { mut v =>
+        zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, 150.0), "Clean up",
+            "Removes thread worktrees and branches with no changes, ignored files or commits. Deleting a thread does this for its worktree; ones with work, or shared with a subagent, are kept.") { mut v =>
+            zlo.pages.button(mut v, l, "clean", zlo.pages.Press { label: "Remove empty worktrees", look: .Outline, small: true, disabled: s.general.running.cleaning }, .General(.Running(.Clean)))
+        }
+    }
+}
+
+priv fn compaction(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let r = s.general.running
+    let now = r.compact ?? false
+    zlo.pages.status_line(mut v, l, "compaction-error", r.compact_error, l.p.danger)
+    zlo.pages.rows(mut v, l, "compaction") { mut v =>
+        zlo.pages.setting(mut v, l, "Compact idle Claude threads", "After 4.5 idle minutes, a Claude CLI thread with a large context sends /compact while the prompt cache is still warm, so your next message costs less. Each run shows on the Usage page.") { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "Compact idle Claude threads", now, .General(.Running(.SetCompact { on: !now })), r.compact is .None || r.compact_saving)
+        }
+    }
+}
+
+/// "3 imported · 1 updated · 40 unchanged · 2 skipped" (zeros left out).
+pub fn counts_line(c: zlo.client.inbox.SessionImportCounts) -> str {
+    let parts: Vec<str> = []
+    let all: [(u32, str); 7] = [
+        (c.found, "found"), (c.imported, "imported"), (c.updated, "updated"), (c.unchanged, "unchanged"),
+        (c.skipped, "skipped"), (c.failed, "unreadable"), (c.deferred, "left for the next run"),
+    ]
+    for (n, label) in all { if n > 0 { parts.push("$n $label") } }
+    if parts.is_empty() { "No sessions found" } else { std.text.join(parts, " · ") }
+}
+
+fn folders_note(n: u64) -> str {
+    if n == 0 { "No folders: new terminal sessions are not imported (chosen during setup)." }
+    else if n == 1 { "Only the folder picked during setup. Sessions in other folders are not imported." }
+    else { "Only the $n folders picked during setup. Sessions in other folders are not imported." }
+}
+
+priv fn sessions(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let r = s.general.running
+    zlo.pages.status_line(mut v, l, "import-error", r.import_error, l.p.danger)
+    let .Some(st) = r.import else { return }
+    let busy = r.import_saving || st.running
+    zlo.pages.rows(mut v, l, "import") { mut v =>
+        for one in st.sources {
+            let note = if !one.available { "${one.label} is not installed on ${zlo.client.os_words.mac_or("this Mac", "this computer")}." }
+                else if one.counts is .Some(c) { "Last run: ${counts_line(c)}" } else { "Not imported yet." }
+            zlo.pages.setting(mut v, l, one.label, note) { mut v =>
+                let request = zlo.client.inbox.SessionImportRequest {}
+                request.sources.insert(one.source.clone(), !one.enabled)
+                zlo.pages.toggle(mut v, l, "sw", "Import ${one.label} sessions", one.enabled, .General(.Running(.AskImport { request: move request })), busy || !one.available)
+            }
+            zlo.pages.rule(mut v, l, "r-${one.source}")
+        }
+        // First-run setup may have limited new imports to some folders.
+        if st.projects is .Some(only) {
+            zlo.pages.setting_in(mut v, l, zlo.pages.row_stacks(w, 150.0), "Folders", folders_note(only.len())) { mut v =>
+                zlo.pages.button(mut v, l, "all", zlo.pages.Press { label: "Import every folder", disabled: busy }, .General(.Running(.AskImport { request: zlo.client.inbox.SessionImportRequest { projects: .Some(.All) } })))
+            }
+            zlo.pages.rule(mut v, l, "r-folders")
+        }
+        zlo.pages.setting(mut v, l, "Keep up to date", "Every 15 minutes while ZLO runs, look for new sessions and new messages. Files that did not change are not read.") { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "Rescan for new terminal sessions", st.background, .General(.Running(.AskImport { request: zlo.client.inbox.SessionImportRequest { background: .Some(!st.background) } })), busy)
+        }
+        zlo.pages.rule(mut v, l, "r-background")
+        let last = if st.running { "Importing…" } else if st.last_run_at is .Some(at) { "Last run ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}" } else { "Never run" }
+        let words = if st.last_error is .Some(why) { "$last. $why" } else { "$last. Imported threads land in Settled and resume in the CLI's own session." }
+        zlo.pages.setting(mut v, l, "Import terminal sessions", words) { mut v =>
+            zlo.pages.button(mut v, l, "now", zlo.pages.Press { label: if st.running { "Importing…" } else { "Import now" }, loading: st.running, disabled: r.import_saving && !st.running },
+                .General(.Running(.AskImport { request: zlo.client.inbox.SessionImportRequest { run: .Some(.Manual) } })))
+        }
+    }
+}

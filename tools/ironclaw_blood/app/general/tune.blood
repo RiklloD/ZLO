@@ -1,0 +1,264 @@
+/// "Tune motion": the figures behind ZLO's movement as knobs, on a panel that floats over the
+/// running app, so a value is felt while it is turned. What differs from ZLO's own values is
+/// saved in the preferences (`tuning`) under the names the Rune app uses; a name this app has no
+/// knob for stays as it is.
+namespace zlo.tune
+
+/// One figure. `name` is its key in the preferences, so it never changes.
+pub struct Knob { pub group: u64, pub name: str, pub min: f32, pub max: f32, pub usual: f32, pub step: f32, pub about: str }
+
+pub const GROUPS: [str; 3] = ["Selection", "Panels", "Popovers"]
+
+pub const KNOBS: [Knob; 11] = [
+    Knob { group: 0, name: "Selection slide", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a toggled fill or sliding selection takes" }
+    Knob { group: 0, name: "Selection pill", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds the selection pill takes between tabs or rows" }
+    Knob { group: 0, name: "Selection pill bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much the pill overshoots as it lands" }
+    Knob { group: 0, name: "Segment knob", min: 0.05, max: 0.5, usual: 0.14, step: 0.01, about: "Seconds a segmented control's knob takes to glide" }
+    Knob { group: 0, name: "Row resort", min: 0.05, max: 0.8, usual: 0.26, step: 0.01, about: "Seconds a resorted row takes to settle in its new place" }
+    Knob { group: 0, name: "Rolling figure", min: 0.05, max: 0.8, usual: 0.3, step: 0.01, about: "Seconds a count takes to roll to its new value" }
+    Knob { group: 1, name: "Sidebar slide", min: 0.08, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds the sidebar and the side panes take to open and close" }
+    Knob { group: 1, name: "Sidebar slide bounce", min: 0.0, max: 0.5, usual: 0.0, step: 0.02, about: "How much a pane overshoots as it opens" }
+    Knob { group: 2, name: "Popover pop", min: 0.05, max: 0.6, usual: 0.22, step: 0.01, about: "Seconds a menu, popover or card takes to pop in" }
+    Knob { group: 2, name: "Popover bounce", min: 0.0, max: 0.5, usual: 0.06, step: 0.02, about: "How much a popover overshoots as it lands" }
+    Knob { group: 2, name: "Banner reveal", min: 0.05, max: 0.8, usual: 0.24, step: 0.01, about: "Seconds a banner, notice or error line takes to wipe open" }
+]
+
+/// `v` on one of the knob's steps, inside its range.
+pub fn Knob.snapped(k: Knob, v: f32) -> f32 {
+    let inside = if std.f32.is_finite(v) { std.num.clamp<f32>(v, k.min, k.max) } else { k.min }
+    std.num.min<f32>(k.min + std.f32.round((inside - k.min) / k.step) * k.step, k.max)
+}
+
+fn at(values: Map<str, f32>, i: u64) -> f32 { KNOBS[i].snapped(values.lookup(KNOBS[i].name) ?? KNOBS[i].usual) }
+
+/// How the app moves with `values`.
+pub fn tune_of(values: Map<str, f32>) -> zlo.kit.Tune {
+    if values.is_empty() { return zlo.kit.Tune {} }
+    zlo.kit.Tune {
+        slide: at(values, 0), pill: at(values, 1), pill_bounce: at(values, 2), tab_slide: at(values, 3), resort: at(values, 4), roll: at(values, 5)
+        reveal: at(values, 6), reveal_bounce: at(values, 7), pop: at(values, 8), pop_bounce: at(values, 9), banner: at(values, 10)
+    }
+}
+
+pub struct Preset { group: u64, name: str, values: Vec<f32> }
+
+/// A knob held with the pointer: where it was, and where the press was.
+struct Hold { knob: u64, from: f32, x: f32, y: f32, moved: bool = false, before: Map<str, f32> }
+
+/// The panel held by its header: where the pointer pressed in the window, and how far off its
+/// corner the panel was then.
+@derive(Copy)
+struct Held { x: f32, y: f32, dx: f32, dy: f32 }
+
+/// Lives in `State.general.tune`. The values themselves are the preference.
+pub struct Part {
+    pub open: bool = false
+    group: u64 = 0
+    /// The keyboard's knob, and whether the panel has the keyboard.
+    cursor: u64 = 0
+    focused: bool = false
+    hold: Option<Hold> = .None
+    undo: Vec<Map<str, f32>> = []
+    saved: Vec<Preset> = []
+    /// The preset each group last took; "" is ZLO's own values.
+    active: Vec<str> = ["", "", ""]
+    /// How far the panel was dragged from the window's corner.
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    held: Option<Held> = .None
+    seed: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Toggle
+    Close
+    Group { at: u64 }
+    /// The group before or after.
+    Turn { back: bool }
+    /// The pointer on knob `i`: `at` is where in points along its row, `wide` the row's width.
+    Press { i: u64, x: f32, y: f32 }
+    Slide { x: f32, y: f32, wide: f32 }
+    Release { x: f32, wide: f32 }
+    LetGo
+    /// Back to ZLO's own value.
+    Usual { i: u64 }
+    /// Up and down pick a knob, left and right turn it.
+    Step { down: bool }
+    Nudge { up: bool, far: bool }
+    Focus { on: bool }
+    Random
+    Reset
+    Undo
+    Copy
+    Preset { name: str }
+    Save
+    Forget { name: str }
+    /// The panel by its header; the places are the window's.
+    Grab { x: f32, y: f32 }
+    Drag { x: f32, y: f32 }
+    Drop
+    /// Back into the corner.
+    Home
+}
+
+fn of_group(g: u64) -> Vec<u64> { [i for i in 0..KNOBS.len() if KNOBS[i].group == g] }
+
+fn differs(a: f32, b: f32) -> bool { (a - b).abs() > 0.0001 }
+
+/// What preset `name` gives knob `i`.
+fn preset_value(p: Part, name: str, i: u64) -> f32 {
+    let g = KNOBS[i].group
+    let own = of_group(g)
+    for x in p.saved { if x.group == g && x.name == name { for n in 0..own.len() { if own[n] == i { return x.values[n] } } } }
+    KNOBS[i].usual
+}
+
+fn drifted(p: Part, values: Map<str, f32>, g: u64) -> bool {
+    for i in of_group(g) { if differs(at(values, i), preset_value(p, p.active[g], i)) { return true } }
+    false
+}
+
+fn can_reset(p: Part, values: Map<str, f32>, g: u64) -> bool {
+    for i in of_group(g) { if differs(at(values, i), KNOBS[i].usual) { return true } }
+    drifted(p, values, g)
+}
+
+fn put(mut values: Map<str, f32>, i: u64, v: f32) {
+    let to = KNOBS[i].snapped(v)
+    if differs(to, KNOBS[i].usual) { values.insert(KNOBS[i].name.clone(), to) } else { let _ = values.remove(KNOBS[i].name) }
+}
+
+/// Makes `values` count and saves them; Undo comes back to what was.
+fn change(mut s: zlo.State, move values: Map<str, f32>, before: Map<str, f32>) {
+    s.general.tune.undo.push(before.clone())
+    if s.general.tune.undo.len() > 100 { let _ = s.general.tune.undo.remove(0) catch { std.NotFound { .. } => return } }
+    keep(mut s, move values)
+}
+
+fn keep(mut s: zlo.State, move values: Map<str, f32>) { zlo.general.set(mut s, .Tuning(move values)) }
+
+/// Shows `values` while a knob is held; they are saved when it is let go.
+fn feel(mut s: zlo.State, move values: Map<str, f32>) {
+    s.prefs.tuning = move values
+    s.l = s.look_now()
+}
+
+fn take(mut s: zlo.State, name: str) {
+    let g = s.general.tune.group
+    let before = s.prefs.tuning.clone()
+    let values = before.clone()
+    for i in of_group(g) { put(mut values, i, preset_value(s.general.tune, name, i)) }
+    s.general.tune.active[g] = name.clone()
+    change(mut s, move values, before)
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    let g = s.general.tune.group
+    match move msg {
+        .Toggle => { s.general.tune.open = !s.general.tune.open; s.general.tune.focused = false }
+        .Close => { on(mut s, .LetGo); s.general.tune.open = false; s.general.tune.focused = false }
+        .Group { at: to } => { s.general.tune.group = to; s.general.tune.cursor = 0 }
+        .Turn { back } => { s.general.tune.group = (g + (if back { GROUPS.len() - 1 } else { 1 })) % GROUPS.len(); s.general.tune.cursor = 0 }
+        .Press { i, x, y } => {
+            s.general.tune.cursor = i - of_group(g)[0]
+            s.general.tune.hold = .Some(Hold { knob: i, from: at(s.prefs.tuning, i), x, y, before: s.prefs.tuning.clone() })
+        }
+        .Slide { x, y, wide } => {
+            let .Some(h) = s.general.tune.hold.clone() else { return }
+            let moved = h.moved || (x - h.x).abs() >= 2.0 || (y - h.y).abs() >= 2.0
+            if !moved { return }
+            s.general.tune.hold = .Some(Hold { moved, ..h })
+            let values = s.prefs.tuning.clone()
+            put(mut values, h.knob, h.from + (x - h.x) / std.num.max<f32>(wide, 1.0) * (KNOBS[h.knob].max - KNOBS[h.knob].min))
+            feel(mut s, move values)
+        }
+        .Release { x, wide } => {
+            let .Some(h) = s.general.tune.hold.clone() else { return }
+            s.general.tune.hold = .None
+            let values = s.prefs.tuning.clone()
+            // A press without a drag goes to where it was.
+            if !h.moved { put(mut values, h.knob, KNOBS[h.knob].min + std.num.clamp<f32>(x / std.num.max<f32>(wide, 1.0), 0.0, 1.0) * (KNOBS[h.knob].max - KNOBS[h.knob].min)) }
+            let same = !differs(at(values, h.knob), h.from)
+            s.prefs.tuning = h.before.clone()
+            if same { s.l = s.look_now() } else { change(mut s, move values, h.before) }
+        }
+        .LetGo => {
+            let .Some(h) = s.general.tune.hold.clone() else { return }
+            s.general.tune.hold = .None
+            feel(mut s, h.before.clone())
+        }
+        .Usual { i } => {
+            s.general.tune.cursor = i - of_group(g)[0]
+            if !differs(at(s.prefs.tuning, i), KNOBS[i].usual) { return }
+            let before = s.prefs.tuning.clone()
+            let values = before.clone()
+            put(mut values, i, KNOBS[i].usual)
+            change(mut s, move values, before)
+        }
+        .Step { down } => {
+            let n = of_group(g).len()
+            s.general.tune.cursor = (s.general.tune.cursor + (if down { 1 } else { n - 1 })) % n
+        }
+        .Nudge { up, far } => {
+            let i = of_group(g)[s.general.tune.cursor]
+            let before = s.prefs.tuning.clone()
+            let values = before.clone()
+            let by = KNOBS[i].step * (if far { 10.0 } else { 1.0 })
+            put(mut values, i, at(before, i) + (if up { by } else { -by }))
+            if differs(at(values, i), at(before, i)) { change(mut s, move values, before) }
+        }
+        .Focus { on: held } => s.general.tune.focused = held
+        .Random => {
+            let before = s.prefs.tuning.clone()
+            let values = before.clone()
+            let x = if s.general.tune.seed == 0 { s.wall_ms.to_u64() | 1 } else { s.general.tune.seed }
+            for i in of_group(g) {
+                x ^= x << 13
+                x ^= x >> 7
+                x ^= x << 17
+                put(mut values, i, KNOBS[i].min + (x >> 40).to_f32() / 16_777_216.0 * (KNOBS[i].max - KNOBS[i].min))
+            }
+            s.general.tune.seed = x
+            change(mut s, move values, before)
+        }
+        // Back to the preset it came from; already there, to ZLO's own values.
+        .Reset => { let to = if drifted(s.general.tune, s.prefs.tuning, g) { s.general.tune.active[g].clone() } else { "" }; take(mut s, to) }
+        .Undo => {
+            let n = s.general.tune.undo.len()
+            if n == 0 { return }
+            let was = s.general.tune.undo.remove(n - 1) catch { std.NotFound { .. } => return }
+            keep(mut s, move was)
+        }
+        .Copy => s.acts.push(.Copy { text: std.text.join(["${KNOBS[i].name} = ${figure(at(s.prefs.tuning, i))}" for i in of_group(g)], "\n") })
+        .Preset { name } => take(mut s, name)
+        .Save => {
+            let n: u64 = 1
+            while s.general.tune.saved.any({ x => x.group == g && x.name == "Saved $n" }) { n += 1 }
+            let name = "Saved $n"
+            s.general.tune.saved.push(Preset { group: g, name: name.clone(), values: [at(s.prefs.tuning, i) for i in of_group(g)] })
+            s.general.tune.active[g] = name
+        }
+        .Forget { name } => {
+            s.general.tune.saved.retain { x => !(x.group == g && x.name == name) }
+            if s.general.tune.active[g] == name { s.general.tune.active[g] = "" }
+        }
+        .Grab { x, y } => { let (left, top) = place(s); s.general.tune.held = .Some(Held { x, y, dx: left - home(s.window.w), dy: top - MARGIN }) }
+        .Drag { x, y } => {
+            let .Some(h) = s.general.tune.held else { return }
+            s.general.tune.dx = h.dx + x - h.x
+            s.general.tune.dy = h.dy + y - h.y
+        }
+        .Drop => s.general.tune.held = .None
+        .Home => { s.general.tune.dx = 0.0; s.general.tune.dy = 0.0; s.general.tune.held = .None }
+    }
+}
+
+/// A value with up to three places and no zeros behind it, as it is pasted into code.
+pub fn figure(v: f32) -> str {
+    let all = std.text.fmt_f64_fixed_ties_even(v.to_f64(), 3)
+    let end = all.len()
+    while end > 0 && all.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && all.byte(end - 1) == '.' { end -= 1 }
+    all[0..end].clone()
+}

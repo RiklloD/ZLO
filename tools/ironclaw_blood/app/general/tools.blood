@@ -1,0 +1,288 @@
+/// Settings, Permissions: the switch every tool follows, then every tool as a card, grouped by
+/// what it touches. Groups start folded; a search or the Changed filter opens every group with
+/// a match.
+namespace zlo.tools
+
+pub struct Part {
+    /// Nothing until the gateway answered.
+    pub auto_approve: Option<bool> = .None
+    /// By id, in order.
+    pub list: Vec<Tool> = []
+    pub search: str = ""
+    /// Only tools with their own setting.
+    pub changed_only: bool = false
+    /// Groups unfolded by hand.
+    pub unfolded: Vec<str> = []
+}
+
+pub struct Tool { pub id: str, pub it: zlo.client.settings.ToolPermission }
+
+pub enum Msg {
+    Listed(Result<zlo.client.operator.RebornOperatorConfigListResponse, zlo.client.Failure>)
+    AutoApprove { on: bool }
+    AutoApproved(Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure>)
+    Set { id: str, state: zlo.client.settings.SettingsToolPermissionState }
+    Stored { id: str, got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> }
+    Search { text: str }
+    Filter { changed: bool }
+    Fold { title: str }
+}
+
+pub enum Job {
+    List
+    AutoApprove { on: bool }
+    Set { id: str, state: zlo.client.settings.SettingsToolPermissionState }
+}
+
+/// The states a card offers, in order.
+pub const STATES: [(zlo.client.settings.SettingsToolPermissionState, str); 4] = [
+    (.Default, "Default"), (.AlwaysAllow, "Allow"), (.AskEachTime, "Ask"), (.Disabled, "Off"),
+]
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Listed(got) => match move got {
+            .Ok(all) => take(mut s.general.tools, all)
+            .Err(f) => s.general.error = f.message.clone()
+        }
+        .AutoApprove { on: want } => s.run("", .General(.Tools(.AutoApprove { on: want })))
+        // Show the value the gateway stored, not the click.
+        .AutoApproved(got) => match move got {
+            .Ok(r) => {
+                s.general.tools.auto_approve = r.entry.value.read<bool>()
+                s.general.error = ""
+                // Tools without their own setting follow the switch.
+                s.run("tools", .General(.Tools(.List)))
+            }
+            .Err(f) => s.general.error = f.message.clone()
+        }
+        .Set { id, state } => s.run("", .General(.Tools(.Set { id, state })))
+        .Stored { id, got } => match move got {
+            .Ok(r) => {
+                if r.entry.value.read<zlo.client.settings.ToolPermission>() is .Some(now) {
+                    for ix in 0..s.general.tools.list.len() {
+                        if s.general.tools.list[ix].id == id { s.general.tools.list[ix].it = now.clone() }
+                    }
+                }
+                s.general.error = ""
+            }
+            .Err(f) => s.general.error = f.message.clone()
+        }
+        .Search { text } => s.general.tools.search = move text
+        .Filter { changed } => s.general.tools.changed_only = changed
+        .Fold { title } => if s.general.tools.unfolded.contains(title) { s.general.tools.unfolded.retain { t => t != title } } else { s.general.tools.unfolded.push(title) }
+    }
+}
+
+fn take(mut p: Part, all: zlo.client.operator.RebornOperatorConfigListResponse) {
+    let list: Vec<Tool> = []
+    for e in all.entries {
+        if e.key == "agent.auto_approve_tools" { p.auto_approve = e.value.read<bool>() }
+        else if e.key.starts_with("tool.") {
+            // A row the gateway shapes differently is skipped, not fatal.
+            if e.value.read<zlo.client.settings.ToolPermission>() is .Some(it) { list.push(Tool { id: e.key[5..].clone(), it }) }
+        }
+    }
+    list.sort_by { a, b => a.id.cmp(b.id) }
+    p.list = move list
+}
+
+pub fn run(job: Job, c: zlo.client.Client) -> zlo.general.Msg needs { zlo.client.Wire } {
+    match job {
+        .List => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigListResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.tools(c)?) } catch { f => .Err(f) }
+            .Tools(.Listed(got))
+        }
+        .AutoApprove { on: want } => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.set_auto_approve(c, want)?) } catch { f => .Err(f) }
+            .Tools(.AutoApproved(got))
+        }
+        .Set { id, state } => {
+            let got: Result<zlo.client.operator.RebornOperatorConfigGetResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.set_tool_permission(c, id, state)?) } catch { f => .Err(f) }
+            .Tools(.Stored { id: id.clone(), got })
+        }
+    }
+}
+
+// --- groups and words ---
+
+struct Family { title: str, words: str }
+
+/// Built-in tools grouped by the first word of their name.
+priv const GROUPS: [Family; 8] = [
+    Family { title: "Files and documents", words: " read write apply list glob grep document attach file files html structured edit " },
+    Family { title: "Shell and web", words: " shell exec http web browser fetch computer " },
+    Family { title: "Memory and skills", words: " memory skill supermemory " },
+    Family { title: "Plugins", words: " extension ironhub mcp " },
+    Family { title: "Automations", words: " trigger automation schedule routine " },
+    Family { title: "Threads and projects", words: " project thread spawn profile result task subagent delegate capabilities queue environment request " },
+    Family { title: "Messages", words: " outbound notification echo message send " },
+    Family { title: "Administration", words: " admin llm operator settings config " },
+]
+pub const OTHER: str = "Other built-in tools"
+priv const LAST: u64 = 1_000
+
+/// Sort key and title of a tool's group: built-in groups in order, then plugins by name, then
+/// the rest.
+pub fn group_of(id: str) -> (u64, str) {
+    let dot = std.text.split_once(id, ".") catch { std.NotFound { .. } => return (LAST, OTHER.clone()) }
+    let word = match dot.before {
+        "builtin" => first_word(if dot.after.starts_with("t3_") { dot.after[3..] } else { dot.after[0..] }, false)
+        // ZLO's own, under its internal name: `ironclaw.memory.search`.
+        "ironclaw" => first_word(dot.after, true)
+        _ => return (GROUPS.len(), service_name(dot.before))
+    }
+    for i in 0..GROUPS.len() { if GROUPS[i].words.contains(" $word ") { return (i, GROUPS[i].title.clone()) } }
+    (LAST, OTHER.clone())
+}
+
+fn first_word(name: str, dots: bool) -> str {
+    let i: u64 = 0
+    while i < name.len() && name.byte(i) != '_' && !(dots && name.byte(i) == '.') { i += 1 }
+    name[0..i].clone()
+}
+
+/// A plugin's name from its tools' prefix, in its own spelling.
+pub fn service_name(prefix: str) -> str { zlo.client.transcript.service_name(prefix) }
+
+/// `builtin.apply_patch` as "Edit files"; a plugin's `github.get_repo` as "Get repo".
+pub fn humanize(id: str) -> str {
+    if zlo.tool_words.of(id) is .Some(w) { return w.0.clone() }
+    let tail = (std.text.rsplit_once(id, ".") catch { std.NotFound { .. } => std.text.Pair { before: "", after: id.clone() } }).after
+    capital(tail.replace("_", " ").replace("-", " "))
+}
+
+/// With its first letter in upper case.
+pub fn capital(t: str) -> str {
+    if t.is_empty() { return "" }
+    let end = std.text.next_grapheme(t, 0)
+    "${std.text.upper(t[0..end])}${t[end..]}"
+}
+
+/// What a tool does, in one line.
+pub fn line_of(t: zlo.client.settings.ToolPermission) -> str {
+    if zlo.tool_words.of(t.name) is .Some(w) { w.1.clone() } else { t.description.clone() }
+}
+
+/// The place in `STATES` a card shows as picked. The gateway sends what a tool may do now; where
+/// nobody set that for the tool itself, the pick is Default.
+pub fn picked(t: zlo.client.settings.ToolPermission) -> u64 {
+    if !(t.locked || t.has_override()) { return 0 }
+    if t.state is .Known(now) { for i in 0..STATES.len() { if STATES[i].0 == now { return i } } }
+    0
+}
+
+fn matches(t: Tool, query: str) -> bool {
+    if query.is_empty() { return true }
+    for text in [t.id.clone(), humanize(t.id), line_of(t.it)] { if zlo.kit.has_fold(text, query) { return true } }
+    false
+}
+
+// --- the page ---
+
+/// Approvals: the one switch every tool without its own setting follows.
+pub fn approvals(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let auto = s.general.tools.auto_approve ?? false
+    zlo.pages.group(mut v, l, "Approvals", "Whether ZLO asks before a tool changes something.")
+    zlo.pages.rows(mut v, l, "approvals") { mut v =>
+        let words = if auto {
+            "On: shell commands, file writes and network calls run without asking you. Tools set to Ask below still ask."
+        } else { "Off: ZLO asks before shell commands, file writes and network calls, unless a tool is set to Allow." }
+        zlo.pages.setting(mut v, l, "Approve tools automatically", words) { mut v =>
+            zlo.pages.toggle(mut v, l, "auto-approve", "Approve tools automatically", auto, .General(.Tools(.AutoApprove { on: !auto })), s.general.tools.auto_approve is .None)
+        }
+    }
+}
+
+struct Shelf { rank: u64, title: str, tools: Vec<u64> }
+
+/// Every tool's own setting, grouped and searchable, in a main area `w` wide.
+pub fn per_tool(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let t = s.general.tools
+    if t.list.is_empty() { return }
+    let query = std.text.trim(t.search)
+    let shelves: Vec<Shelf> = []
+    let changed: u64 = 0
+    for ix in 0..t.list.len() {
+        let one = t.list[ix]
+        if one.it.has_override() { changed += 1 }
+        if !matches(one, query) || (t.changed_only && !one.it.has_override()) { continue }
+        let (rank, title) = group_of(one.id)
+        let at: Option<u64> = .None
+        for i in 0..shelves.len() { if shelves[i].title == title { at = .Some(i) } }
+        if at is .Some(i) { shelves[i].tools.push(ix) } else { shelves.push(Shelf { rank, title, tools: [ix] }) }
+    }
+    shelves.sort_by { a, b => if a.rank == b.rank { a.title.cmp(b.title) } else { a.rank.cmp(b.rank) } }
+
+    zlo.pages.group(mut v, l, "Per tool", "Default follows Approve tools automatically. Allow, Ask and Off override it for one tool.")
+    v.row("tool-filter-row", ui.Box { h: .Fixed { pt: l.rem(28.0) + 12.0 }, gap: 12.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        zlo.pages.input(mut v, l, "search", "Search tools", t.search, { move text => .General(.Tools(.Search { text })) })
+        zlo.kit.line(mut v, l, "count", "${t.list.len()} tools · $changed changed", l.xs())
+        zlo.pages.segments(mut v, l, "filter", ["All", "Changed"], if t.changed_only { 1 } else { 0 }, false, { ix => .General(.Tools(.Filter { changed: ix == 1 })) }, .Some(l.p.bg))
+    }
+    if shelves.is_empty() {
+        zlo.pages.empty(mut v, l, if t.changed_only { "No tool has its own setting." } else { "No tool matches." })
+        return
+    }
+    // Searching or filtering shows every match without extra clicks.
+    let force = !query.is_empty() || t.changed_only
+    v.col("shelves", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        for shelf in shelves { drawer(s, mut v, w, shelf, force || t.unfolded.contains(shelf.title)) }
+    }
+}
+
+priv fn drawer(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, shelf: Shelf, open: bool) {
+    let l = s.l
+    let p = l.p
+    let fill = zlo.pages.block_fill(p)
+    let changed: u64 = 0
+    for ix in shelf.tools { if s.general.tools.list[ix].it.has_override() { changed += 1 } }
+    let count = if changed == 0 { "${shelf.tools.len()}" } else { "${shelf.tools.len()} · $changed changed" }
+    v.col("tools-${shelf.title}", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        let r = zlo.kit.Row { label: shelf.title.clone(), h: 40.0, pad: 12.0, radius: 10.0, on: .Some(fill), rest: .Some(fill) }
+        zlo.kit.row(mut v, l, "head", r, .General(.Tools(.Fold { title: shelf.title.clone() }))) { mut v =>
+            zlo.kit.chevron(mut v, "turn", open, 13.0, p.muted)
+            zlo.kit.line_fill(mut v, l, "t", shelf.title, l.sm().medium())
+            zlo.kit.line(mut v, l, "n", count, l.xs())
+        }
+        if open {
+            let two = zlo.pages.column(w) >= 640.0
+            let step: u64 = if two { 2 } else { 1 }
+            v.col("grid", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets { bottom: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+                let i: u64 = 0
+                while i < shelf.tools.len() {
+                    v.row("pair-$i", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                        for k in 0..step {
+                            if i + k < shelf.tools.len() { card(s, mut v, s.general.tools.list[shelf.tools[i + k]]) } else { zlo.kit.push(mut v, "none") }
+                        }
+                    }
+                    i += step
+                }
+            }
+        }
+    }
+}
+
+priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, t: Tool) {
+    let l = s.l
+    let p = l.p
+    let own = t.it.has_override()
+    let edge = if own { zlo.kit.tint(p.bg, p.accent, 0.35) } else { zlo.kit.tint(p.bg, p.line_ink(), p.border.alpha * 0.6) }
+    let status = if t.it.locked { "Locked" } else if own { "Changed" } else {
+        // Default, and what that comes to now.
+        match t.it.state { .Known(.AskEachTime) => "Asks first", .Known(.Disabled) => "Off", _ => "Allowed" }
+    }
+    v.col("tool-${t.id}", ui.Box { style: v.style(ui.Style { border_w: 1.0, border: .Some(edge), radius: 10.0, corners: .Squircle }), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "name", humanize(t.it.name), l.sm().medium().exact())
+        zlo.kit.tip(mut v, t.it.name)
+        // Two lines, never more.
+        v.col("about", ui.Box { h: .Fixed { pt: l.rem(34.0) }, style: v.style(ui.Style { clip_children: true }) }) { mut v => zlo.kit.para(mut v, l, "d", line_of(t.it), l.xs()) }
+        v.row("foot", ui.Box { h: .Fixed { pt: l.rem(28.0) }, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "status", status, l.xs().tint(p.faint))
+            let labels: Vec<str> = [x.1.clone() for x in STATES]
+            zlo.pages.segments(mut v, l, "state", labels, picked(t.it), t.it.locked, { ix => .General(.Tools(.Set { id: t.id.clone(), state: STATES[ix].0 })) }, .Some(p.bg))
+        }
+    }
+}

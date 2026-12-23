@@ -1,0 +1,121 @@
+/// Paced streaming, after MonoCode's `reveal.rs` (MIT, see `THIRD_PARTY_NOTICES.md`). The
+/// gateway delivers a reply in bursts; the reader sees it at a steady rate instead: at least 120
+/// characters a second, catching up on a backlog within about 120 ms, always ending on a whole
+/// word. The answer and the thought being written are paced alike.
+namespace zlo.chat.pace
+
+priv const MS: u64 = 1_000_000
+/// How far apart two steps are: one frame at 60 Hz.
+pub const TICK_MS: u64 = 16
+/// Two steps never land in one frame.
+priv const STEP: u64 = 10 * MS
+/// A word still being typed is held back this long before it shows.
+priv const HOLD: u64 = 90 * MS
+priv const FLOOR_PER_SEC: f64 = 120.0
+priv const CATCH_UP_SECS: f64 = 0.12
+
+pub struct Paced {
+    target: str = ""
+    /// Bytes of `target` the reader sees.
+    pub shown: u64 = 0
+    position: f64 = 0.0
+    last: u64
+    burst: u64
+}
+
+pub fn Paced.new(now: u64) -> Paced { Paced { last: now, burst: now } }
+
+/// The whole text as it is known now.
+pub fn Paced.update(mut p: Paced, text: str, now: u64) {
+    if p.target == text { return }
+    let grew = text.starts_with(p.target)
+    p.target = text.clone()
+    if !grew {
+        // Replaced, not extended: show it whole.
+        p.shown = text.len()
+        p.position = text.len().to_f64()
+    }
+    p.burst = now
+}
+
+/// Everything in `text` counts as shown, and the next words pace in from `now`.
+pub fn Paced.show_all(mut p: Paced, text: str, now: u64) {
+    p = Paced { target: text.clone(), shown: text.len(), position: text.len().to_f64(), last: now, burst: now }
+}
+
+pub fn Paced.behind(p: Paced) -> bool { p.shown < p.target.len() }
+
+pub fn Paced.step(mut p: Paced, now: u64, streaming: bool) {
+    if !p.behind() || now.saturating_sub(p.last) < STEP { return }
+    let dt = (now - p.last).to_f64() / 1_000_000_000.0
+    p.last = now
+    let len = p.target.len().to_f64()
+    let backlog = len - p.position
+    let advance = std.num.max<f64>(FLOOR_PER_SEC * dt, backlog * (1.0 - std.f64.exp(0.0 - dt / CATCH_UP_SECS)))
+    p.position = std.num.min<f64>(p.position + advance, len)
+    let at = std.num.min<u64>(std.f64.ceil(p.position).to_u64(), p.target.len())
+    while at < p.target.len() && !p.target.is_char_boundary(at) { at += 1 }
+    // End on a word; a half-typed last word waits for its space unless the stream paused or ended.
+    let end = at
+    while end < p.target.len() && !blank(p.target.byte(end)) { end += 1 }
+    if end == p.target.len() && streaming && now.saturating_sub(p.burst) < HOLD {
+        while end > 0 && !blank(p.target.byte(end - 1)) { end -= 1 }
+    }
+    p.shown = std.num.max<u64>(p.shown, end)
+}
+
+priv fn blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// Paced text for every reply and thought being written or still catching up. History never
+/// enters it, so a reopened thread shows at once.
+pub struct Pacer { texts: Map<str, Paced> = Map.new() }
+
+pub fn Pacer.new() -> Pacer { Pacer {} }
+
+/// How much of row `key` shows, when that is not all of it.
+pub fn Pacer.cut(p: Pacer, key: str) -> Option<u64> {
+    if p.texts.get_view_str(key) is .Some(t) && t.behind() { .Some(t.shown) } else { .None }
+}
+
+/// The text of a row the pacer reveals. A thought carries no flag of its own: the one being
+/// written is the live run's last row.
+priv fn paceable(row: zlo.client.transcript.Row, tail_live: bool) -> Option<bool> {
+    match row { .Assistant { streaming, .. } => .Some(streaming), .Thinking { .. } => .Some(tail_live), _ => .None }
+}
+
+fn text_of(row: zlo.client.transcript.Row) -> view str from { row } {
+    match row { .Assistant { text, .. } => text, .Thinking { text, .. } => text, .Narration { text, .. } => text, _ => "" }
+}
+
+/// What one step did.
+@derive(Copy, Eq, Show)
+pub struct Stepped {
+    /// Text is still behind: another step is due.
+    pub behind: bool
+    /// More, or less, shows than after the last one.
+    pub changed: bool
+}
+
+/// Brings every live text forward to `now`. `live`: a run is in flight. `reduced`: nobody
+/// watches it type, so text lands whole and only what comes after is paced.
+pub fn Pacer.apply(mut p: Pacer, rows: [zlo.client.transcript.Row], live: bool, now: u64, reduced: bool) -> Stepped {
+    let done = Stepped { behind: false, changed: false }
+    let seen: Vec<str> = []
+    for i in 0..rows.len() {
+        let .Some(streaming) = paceable(rows[i], live && i + 1 == rows.len()) else { continue }
+        let key = rows[i].key().to_owned()
+        let was = p.texts.index_of_str_opt(key)
+        if !streaming && (reduced || was is .None) { continue }
+        let at = was ?? p.texts.put(key.clone(), Paced.new(now))
+        let text = text_of(rows[i]).to_owned()
+        p.texts.with_value_mut(at) { mut t =>
+            let before = (t.shown, t.behind())
+            if reduced { t.show_all(text, now) } else { t.update(text, now); t.step(now, streaming) }
+            if was is .None || before != (t.shown, t.behind()) { done.changed = true }
+            if t.behind() { done.behind = true }
+            if streaming || t.behind() { seen.push(key.clone()) }
+        }
+    }
+    p.texts.retain { key, _ => seen.contains(key) }
+    done
+}

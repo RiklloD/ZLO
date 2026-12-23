@@ -1,0 +1,56 @@
+namespace zlo.startup
+
+priv const FEDORA: str = "# GDM configuration storage\n\n[daemon]\n\n[security]\n\n[debug]\n#Enable=true\n"
+
+test "autostart runs the installed app and quotes its path" {
+    let text = autostart("/home/a b/.local/share/zlo/app/zlo")
+    assert text.starts_with("[Desktop Entry]\n")
+    assert text.contains("Exec=\"/home/a b/.local/share/zlo/app/zlo\"\n")
+}
+
+test "plist opens the bundle and escapes its path" {
+    let text = plist("/Users/a&b/Applications/ZLO.app")
+    assert text.contains("<string>/Users/a&amp;b/Applications/ZLO.app</string>")
+    assert text.contains("<key>RunAtLoad</key>\n    <true/>")
+    assert text.contains("<string>com.numoh.desktop</string>")
+}
+
+test "an updated binary still names the installed app" {
+    assert installed_path("/home/a/.local/share/zlo/app/zlo (deleted)") == "/home/a/.local/share/zlo/app/zlo"
+    assert installed_path("/home/a/.local/share/zlo/app/zlo") == "/home/a/.local/share/zlo/app/zlo"
+}
+
+test "exec values escape both layers" {
+    assert exec_value("/a b/zlo") == "\"/a b/zlo\""
+    assert exec_value("/x/z\"l$$o%\\") == "\"/x/z\\\\\"l\\\\$$o%%\\\\\\\\\""
+}
+
+test "turning on writes both keys into daemon" {
+    let text = with_auto_login(FEDORA, "rikllo", true)
+    assert text.contains("[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=rikllo\n")
+    assert text.contains("[debug]\n#Enable=true\n")
+    assert signs_in(text, "rikllo")
+    assert !signs_in(text, "someone")
+}
+
+test "turning off drops the keys and keeps the rest" {
+    let off = with_auto_login(with_auto_login(FEDORA, "rikllo", true), "rikllo", false)
+    assert !off.contains("AutomaticLogin")
+    assert !signs_in(off, "rikllo")
+    assert off == FEDORA
+}
+
+test "turning on twice keeps one pair" {
+    let twice = with_auto_login(with_auto_login(FEDORA, "a", true), "a", true)
+    assert twice.split("AutomaticLogin=").len() == 2
+}
+
+test "a file without daemon gets one" {
+    assert with_auto_login("[security]\n", "a", true) == "[security]\n\n[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=a\n"
+}
+
+test "keys outside daemon do not count" {
+    assert !signs_in("[other]\nAutomaticLoginEnable=true\nAutomaticLogin=a\n", "a")
+    assert !signs_in("[daemon]\n#AutomaticLoginEnable=true\nAutomaticLogin=a\n", "a")
+    assert signs_in("[daemon]\nAutomaticLoginEnable = true\nAutomaticLogin = a\n", "a")
+}

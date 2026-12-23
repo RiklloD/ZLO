@@ -1,0 +1,207 @@
+/// Trace Commons: credit earned for contributed redacted traces, traces held for privacy
+/// review, and a one-time link into the Trace Commons account.
+namespace zlo.traces
+
+pub struct Part {
+    pub credits: Option<zlo.client.settings.RebornTraceCreditsResponse> = .None
+    pub account: Option<zlo.client.settings.RebornAccountTracesResponse> = .None
+    pub credits_error: str = ""
+    pub account_error: str = ""
+    /// The held trace being authorized.
+    pub authorizing: str = ""
+    pub opening: bool = false
+    pub notice: str = ""
+}
+
+/// Answers of the calls carry what a person reads, never the login link itself.
+pub enum Msg {
+    Credits(Result<zlo.client.settings.RebornTraceCreditsResponse, zlo.client.Failure>)
+    Account(Result<zlo.client.settings.RebornAccountTracesResponse, zlo.client.Failure>)
+    Authorize { id: str }
+    Authorized { words: str }
+    OpenAccount
+    /// The one-time link, straight to the browser; else why there is none.
+    Link { got: Result<zlo.client.settings.RebornAccountLoginLinkResponse, zlo.client.Failure> }
+}
+
+pub enum Job { Credits, Account, Authorize { id: str }, Link }
+
+pub fn Part.enrolled(t: Part) -> bool { (t.credits is .Some(c) && c.enrolled) || (t.account is .Some(a) && a.enrolled) }
+
+pub fn refresh(mut s: zlo.State) {
+    s.run("trace-credits", .General(.Traces(.Credits)))
+    s.run("trace-account", .General(.Traces(.Account)))
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Credits(got) => match move got {
+            .Ok(c) => { s.general.traces.credits = .Some(move c); s.general.traces.credits_error = "" }
+            .Err(f) => s.general.traces.credits_error = f.message.clone()
+        }
+        .Account(got) => match move got {
+            .Ok(a) => { s.general.traces.account = .Some(move a); s.general.traces.account_error = "" }
+            .Err(f) => s.general.traces.account_error = f.message.clone()
+        }
+        .Authorize { id } => {
+            if !s.general.traces.authorizing.is_empty() { return }
+            s.general.traces.authorizing = id.clone()
+            s.general.traces.notice = ""
+            s.run("", .General(.Traces(.Authorize { id })))
+        }
+        .Authorized { words } => {
+            s.general.traces.authorizing = ""
+            s.general.traces.notice = move words
+            refresh(mut s)
+        }
+        // Each mint burns a single-use link, so a second press while one is on its way is ignored.
+        .OpenAccount => {
+            if s.general.traces.opening { return }
+            s.general.traces.opening = true
+            s.general.traces.notice = ""
+            s.run("", .General(.Traces(.Link)))
+        }
+        .Link { got } => {
+            s.general.traces.opening = false
+            match move got {
+                .Ok(r) => {
+                    let url = if r.minted { r.url ?? "" } else { "" }
+                    if is_web_url(url) { s.acts.push(.OpenUrl { url: url.clone() }) }
+                    else { s.general.traces.notice = "Could not open your Trace Commons account. Check enrollment and try again." }
+                }
+                .Err(f) => s.general.traces.notice = f.message.clone()
+            }
+        }
+    }
+}
+
+pub fn run(job: Job, c: zlo.client.Client) -> zlo.general.Msg needs { zlo.client.Wire } {
+    match job {
+        .Credits => {
+            let got: Result<zlo.client.settings.RebornTraceCreditsResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.trace_credits(c)?) } catch { f => .Err(f) }
+            .Traces(.Credits(got))
+        }
+        .Account => {
+            let got: Result<zlo.client.settings.RebornAccountTracesResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.account_traces(c)?) } catch { f => .Err(f) }
+            .Traces(.Account(got))
+        }
+        .Authorize { id } => {
+            let words = try {
+                if zlo.client.settings.authorize_trace_hold(c, id)?.authorized { "Trace authorized for submission." } else { "That trace is no longer held." }
+            } catch { zlo.client.Failure { message, .. } => message }
+            .Traces(.Authorized { words })
+        }
+        .Link => {
+            let got: Result<zlo.client.settings.RebornAccountLoginLinkResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.trace_account_login_link(c)?) } catch { f => .Err(f) }
+            .Traces(.Link { got })
+        }
+    }
+}
+
+/// Two decimals; the gateway's `-0.0` reads `0.00`.
+pub fn credit(value: f32) -> str {
+    let n = std.f64.round(value.to_f64() * 100.0)
+    let cents = n.abs().to_u64()
+    let tail = cents % 100
+    "${if n < 0.0 { "-" } else { "" }}${cents / 100}.${if tail < 10 { "0" } else { "" }}$tail"
+}
+
+pub fn signed_credit(value: f32) -> str { if value >= 0.0 { "+${credit(value)}" } else { credit(value) } }
+
+/// The login link is a credential that lands in the browser; anything that is not plain http(s)
+/// is refused.
+pub fn is_web_url(url: str) -> bool {
+    let head = std.text.lower(url[0..std.text.floor_char_boundary(url, std.num.min<u64>(url.len(), 8))])
+    head.starts_with("https://") || head.starts_with("http://")
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let p = l.p
+    let t = s.general.traces
+    let sheet = zlo.pages.block_fill(p)
+    zlo.pages.group(mut v, l, "Contributions", "Traces you contributed and the credits they earned.")
+    zlo.pages.rows(mut v, l, "traces") { mut v =>
+        v.col("in", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if !t.credits_error.is_empty() { zlo.pages.status_line(mut v, l, "credits-error", t.credits_error, p.danger) }
+            else if t.credits is .Some(c) {
+                if !c.enrolled && c.submissions_total == 0 { zlo.pages.empty(mut v, l, "Not enrolled. Ask your agent to onboard with a Trace Commons invite.") }
+                else { credits(s, mut v, c, sheet) }
+            } else { zlo.pages.empty(mut v, l, "Loading…") }
+            submitted(s, mut v, sheet)
+            if t.enrolled() {
+                zlo.pages.button(mut v, l, "account", zlo.pages.Press { label: "Open Trace Commons account", look: .Outline, loading: t.opening }, .General(.Traces(.OpenAccount)))
+            }
+            if !t.notice.is_empty() { zlo.kit.para(mut v, l, "notice", t.notice, l.sm()) }
+            if t.enrolled() && t.credits is .Some(c) { zlo.pages.muted(mut v, l, "note", c.note) }
+        }
+    }
+}
+
+priv fn fact(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, hint: str, value: str) {
+    v.row("credit-$title", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("w", ui.Box { h: .Hug }) { mut v =>
+            zlo.kit.line_fill(mut v, l, "t", title, l.sm().exact())
+            if !hint.is_empty() { zlo.kit.line_fill(mut v, l, "h", hint, l.xs().exact()) }
+        }
+        zlo.kit.line(mut v, l, "v", value, zlo.kit.Type { pt: 14.0, scales: true, ..l.mono() }.exact())
+    }
+}
+
+fn since(s: zlo.State, at: Option<zlo.client.Stamp>) -> str { if at is .Some(t) { zlo.words.ago(t.ms, s.wall_ms, s.zone_ms) } else { "never" } }
+
+priv fn credits(s: zlo.State, mut v: ui.View<zlo.Msg>, c: zlo.client.settings.RebornTraceCreditsResponse, sheet: ui.Color) {
+    let l = s.l
+    let last = since(s, c.last_submission_at)
+    let sync = since(s, c.last_credit_sync_at)
+    zlo.pages.card(mut v, l, "facts", sheet) { mut v =>
+        fact(mut v, l, "Enrollment", "", if c.enrolled { "Enrolled" } else { "Not enrolled" })
+        fact(mut v, l, "Pending credit", "Earned but not yet finalized", credit(c.pending_credit))
+        fact(mut v, l, "Final credit", "Confirmed credit", credit(c.final_credit))
+        fact(mut v, l, "Delayed ledger", "Can still change after review", signed_credit(c.delayed_credit_delta))
+        fact(mut v, l, "Submissions", "", "${c.submissions_submitted} submitted, ${c.submissions_accepted} accepted of ${c.submissions_total} total")
+        fact(mut v, l, "Last submission", "", last)
+        fact(mut v, l, "Last credit sync", "Local view as of last sync", sync)
+    }
+    if !c.recent_explanations.is_empty() {
+        v.col("why", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..c.recent_explanations.len() { zlo.pages.muted(mut v, l, "e$i", "• ${c.recent_explanations[i]}") }
+        }
+    }
+    if c.holds.is_empty() { return }
+    zlo.pages.card(mut v, l, "holds", sheet) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Held for review", l.sm().sized(16.0).semibold().exact())
+        zlo.pages.muted(mut v, l, "d", "Held because of higher privacy risk; review and authorize to submit.")
+        for h in c.holds {
+            v.row("hold-${h.submission_id}", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                v.col("w", ui.Box { h: .Hug }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "r", h.reason, l.sm().exact())
+                    zlo.kit.line_fill(mut v, l, "id", h.submission_id, l.xs().exact())
+                }
+                let b = zlo.pages.Press { label: "Authorize", look: .Outline, loading: s.general.traces.authorizing == h.submission_id, on: .Some(zlo.pages.card_fill(l.p, sheet)) }
+                zlo.pages.button(mut v, l, "yes", b, .General(.Traces(.Authorize { id: h.submission_id.clone() })))
+            }
+        }
+    }
+}
+
+priv fn submitted(s: zlo.State, mut v: ui.View<zlo.Msg>, sheet: ui.Color) {
+    let l = s.l
+    let t = s.general.traces
+    if !t.account_error.is_empty() { zlo.pages.status_line(mut v, l, "account-error", t.account_error, l.p.danger); return }
+    let .Some(a) = t.account else { return }
+    if !a.enrolled || a.traces.is_empty() { return }
+    zlo.pages.card(mut v, l, "submitted", sheet) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", "Submitted traces", l.sm().sized(16.0).semibold().exact())
+        for one in a.traces {
+            let final_credit = if one.final_credit is .Some(n) { credit(n) } else { "–" }
+            v.col("trace-${one.submission_id}", ui.Box { h: .Hug }) { mut v =>
+                v.row("top", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "id", one.submission_id, l.xs().exact())
+                    zlo.kit.line(mut v, l, "st", one.status, l.sm().exact())
+                }
+                zlo.kit.line_fill(mut v, l, "d", "pending ${credit(one.pending_credit)} · final $final_credit · received ${one.received_at ?? "never"}", l.xs().exact())
+            }
+        }
+    }
+}

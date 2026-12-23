@@ -40,13 +40,14 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
         defer live.drain_with { move l => l.close() }
         let turns: u64 = 0
         let quit = false
-        // The clock first: how long the engine may take counts from now.
+        // The wait for the engine and the timers count from now. The runner's own clock stands at
+        // zero until its first turn.
         tick(mut s, ui.WindowHost.now_ns())
-        if !s.fixture { zlo.on(mut s, .Link(.Try)) }
+        if !s.fixture { zlo.log.note(mut s, "opened"); zlo.on(mut s, .General(.Started)); zlo.on(mut s, .Link(.Try)) }
         while !quit && r.next(mut s,
             { s, mut sh => declare(s, mut sh, wake, doors) },
             { _id, s, mut v => zlo.frame.draw(s, mut v) },
-            { mut s, move msg, mut c => step(mut s, move msg, mut c) }) {
+            { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
             while inbox.try_recv() is .Ok(m) {
@@ -56,9 +57,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                 match move act {
                     .Quit => quit = true
                     .Terminate => { quit = true; told = true }
-                    .Raise => if door is .Some(d) {
-                        if zlo.single.knocked(d) is .Some(token) { let _ = zlo.host.LinuxWindow.raise(r.window_handle(0), std.bytes.of_str(token)) }
-                    }
+                    .Answer => if door is .Some(d) { if zlo.single.knocked(d) is .Some(token) { perform(mut r, mut s, .Raise { token }) } }
                     .Stop { key } => end(mut live, key)
                     // Here and not in `perform`: only this thread reads the environment, and the
                     // key the engine writes on its first start may be new since the last try.
@@ -76,6 +75,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
             rest(mut r, mut s)
             settle(mut r, mut s)
             place(mut r, mut s)
+            seek(mut r, mut s)
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
                 if !task.key.is_empty() {
@@ -92,7 +92,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
             turns += 1
             if shot is .Some(k) {
                 r.wake_now()
-                if turns >= k.turns {
+                if turns >= k.turns && !s.general.wall.painting {
                     let ok = false
                     let _ = r.with_window(0) { mut w => ok = w.screenshot(k.path) }
                     if !ok { code = 1 }
@@ -147,7 +147,7 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake,
         motion: if s.l.reduced { .Reduced } else { .Full }
         capacity: 4096
     })
-    sh.on_change { info => .Window { w: info.w, h: info.h, active: info.focused } }
+    sh.on_change { info => .Window { w: info.w, h: info.h, scale: info.scale, active: info.focused } }
     sh.fd(wake.rx, .Wake)
     if doors.launches >= 0 { sh.fd(doors.launches, .Engine(.Knock)) }
     if doors.signals >= 0 { sh.fd(doors.signals, .Engine(.Terminate)) }
@@ -157,8 +157,15 @@ fn declare(s: zlo.State, mut sh: ui.app.Shell<u8, zlo.Msg>, wake: zlo.host.Wake,
 }
 
 fn tick(mut s: zlo.State, now_ns: u64) needs { std.sys.Clock } {
-    s.now_ns = now_ns
-    if !(s.fixture && s.wall_ms != 0) { s.wall_ms = std.sys.Clock.wall().ns / 1_000_000 }
+    s.now_ns = if s.clock_at > 0 { s.clock_at } else { now_ns }
+    if !(s.fixture && s.wall_ms != 0) {
+        let before = s.wall_ms
+        s.wall_ms = std.sys.Clock.wall().ns / 1_000_000
+        // The zone changes with the seasons and on a journey: asked for once a quarter of an hour.
+        if before == 0 || s.wall_ms / 900_000 != before / 900_000 {
+            s.zone_ms = (std.sys.Clock.zone_offset(std.time.Timestamp { ns: s.wall_ms * 1_000_000 }) ?? 0) * 1_000
+        }
+    }
 }
 
 /// Notes which control the pointer rests on, so its tooltip can follow after a pause.
@@ -176,6 +183,7 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
         let _ = if look >= 0x200 { zlo.host.LinuxWindow.window_op(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
     if id == s.resting.id { return }
+    zlo.quiet.touched(mut s)
     let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
     let had = s.resting.shown
     // Moving from one shown tooltip to the next control shows that one at once.
@@ -197,8 +205,10 @@ fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
     if zlo.frame.edge_at(id) is .Some(edge) { return 0x200 | edge.to_u64() }
     if ui.authority.lookup(scene.latch.routes(), id.bits) is .Some(p) { if ui.authority.field_route(scene.latch.routes(), p) is .Some(_) { return 2 } }
     let .Some(node) = scene.slab.v.decl.find(id) else { return 0 }
+    // What only listens for the pointer is no button, unless it is one as well.
+    let button = scene.slab.v.decl.kind[node.to_u64()] is .Button
     for m in scene.slab.v.decl.marks {
-        if m.node == node && (m.decorative || m.input_handler || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
+        if m.node == node && (m.decorative || (m.input_handler && !button) || m.flags & ui.DISABLED != 0) { return if m.multiline_field { 2 } else { 0 } }
     }
     1
 }
@@ -218,13 +228,38 @@ fn place(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     lw.session.invalidate()
 }
 
+/// Brings the setting a search opened its page for into view, once it is laid out.
+fn seek(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
+    let .Some(want) = s.frame.seek else { return }
+    if s.now_ns > want.until_ns { s.frame.seek = .None; return }
+    let name = want.name.clone()
+    let .Some(ix) = r.find_slot(0) else { return }
+    let .Some(lw) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move lw)
+    let found: Option<ui.Rect> = .None
+    // Its row stands in a card of rows somewhere on the page.
+    for i in 0..lw.session.scene.slab.v.decl.len() {
+        let at = lw.session.scene.slab.v.decl.id[i]
+        for key in ["setting-$name", "group-$name"] { if found is .None { found = lw.session.scene.rect_of(at.child(key)) } }
+    }
+    let .Some(row) = found else { lw.session.invalidate(); return }
+    s.frame.seek = .None
+    let h = lw.session.scene.vp().h
+    if row.y >= zlo.frame.BAND && row.bottom() <= h - 48.0 { return }
+    if lw.session.scene.scroll_range(row.x + 4.0, h * 0.5) is .Some(area) {
+        let now = lw.session.scene.now_ns
+        if lw.session.scene.eph.scroll_by(ui.Id { bits: area.key }, row.y - h * 0.3, area.most, now) { lw.session.scene.scroll_moved = true; lw.session.invalidate() }
+    }
+}
+
 /// Long lists learn their rows' heights from the layout just made.
 fn settle(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
     let again = zlo.pages.settle(mut s, lw.session.scene)
-    if again { lw.session.invalidate() }
+    let moved = zlo.pop.follow(mut s, mut lw.session.scene)
+    if again || moved { lw.session.invalidate() }
 }
 
 fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Act) needs { ui.WindowHost, zlo.host.LinuxWindow, std.sys.Process } {
@@ -232,10 +267,13 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
         .Paste { to } => {
-            if ui.engine.host_clipboard_read(host) is .Some(text) { zlo.on(mut s, .Pasted { to, text }); r.invalidate(0) }
+            zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
+            r.invalidate(0)
         }
+        // Whatever opens it may take its time; the window does not wait.
         .OpenUrl { url } => s.run("", .Engine(.Open { target: url }))
         .Reveal { path } => s.run("", .Engine(.Reveal { path }))
+        .Raise { token } => { let _ = zlo.host.LinuxWindow.activate(host, std.bytes.of_str(token)) }
         .Minimise => { let _ = zlo.host.LinuxWindow.window_op(host, 2) }
         .ToggleMaximise => { let _ = zlo.host.LinuxWindow.window_op(host, 3) }
         .MoveWindow => { let _ = zlo.host.LinuxWindow.window_op(host, 1) }
@@ -247,7 +285,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
-        .Stop { .. } | .Discover { .. } | .Raise | .Quit | .Terminate => {}
+        .Stop { .. } | .Discover { .. } | .Answer | .Quit | .Terminate => {}
     }
 }
 

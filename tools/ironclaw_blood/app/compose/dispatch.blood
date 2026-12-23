@@ -1,0 +1,120 @@
+/// What a send does while a turn runs, as t3code decides it. Pure: the composer, its send
+/// button and the queue panel ask here, and the tests pin it.
+///
+/// - Idle, a send starts a turn.
+/// - While a turn runs, Enter does Settings, Follow-ups (Steer by default) and Ctrl+Enter or
+///   a Ctrl-click does the other, for that one message.
+/// - Steering waits only for compaction: a message sent while the turn is compacting queues.
+namespace zlo.compose.dispatch
+
+/// What one send does: it starts a turn, joins the running one, or waits for it to end.
+@derive(Copy, Eq, Show) pub enum Mode { Start, Steer, Queue }
+
+/// `alternate` is Ctrl+Enter or a Ctrl-click.
+pub fn resolve(running: bool, alternate: bool, follow: zlo.prefs.FollowUps, can_steer: bool) -> Mode {
+    if !running { return .Start }
+    if !can_steer { return .Queue }
+    if (follow is .Steer) != alternate { .Steer } else { .Queue }
+}
+
+/// The send button's face.
+@derive(Eq, Show)
+pub struct SendLook {
+    /// Its accessible name.
+    pub label: str
+    pub icon: str
+    pub help: str
+}
+
+priv const MAC: bool = std.os.macos()
+
+/// What the send button shows. `mode` is what a plain click does; `editing`: a queued message
+/// is in the composer; `resume`: the queue is held after Stop and the draft is empty.
+pub fn send_look(mode: Mode, follow: zlo.prefs.FollowUps, can_steer: bool, editing: bool, resume: bool) -> SendLook {
+    if editing {
+        let help = if mode is .Start { "Save the queued message (Enter)" } else if MAC { "Save the queued message (Enter) · save and steer (⌘↩)" } else { "Save the queued message (Enter) · save and steer (Ctrl+Enter)" }
+        return SendLook { label: "Update queued message", icon: zlo.kit.glyphs.CHECK.clone(), help: help.clone() }
+    }
+    match mode {
+        .Start => if resume { SendLook { label: "Resume thread", icon: zlo.kit.glyphs.PLAY.clone(), help: "Resume thread: run the queued messages" } }
+            else { SendLook { label: "Send", icon: zlo.kit.glyphs.ARROW_UP.clone(), help: "Send (Enter)" } }
+        .Steer => SendLook { label: "Steer message", icon: zlo.kit.glyphs.CORNER_UP_RIGHT.clone(), help: running_help(follow, can_steer) }
+        .Queue => SendLook { label: "Queue message", icon: zlo.kit.glyphs.LIST_PLUS.clone(), help: running_help(follow, can_steer) }
+    }
+}
+
+/// The send button's tooltip while a turn runs.
+pub fn running_help(follow: zlo.prefs.FollowUps, can_steer: bool) -> str {
+    if !can_steer { return "Queue message: steering waits until compaction finishes" }
+    match follow {
+        .Steer => if MAC { "Click to steer, ⌘-click or ⌘↩ to queue" } else { "Click to steer, Ctrl-click or Ctrl+Enter to queue" }
+        .Queue => if MAC { "Click to queue, ⌘-click or ⌘↩ to steer" } else { "Click to queue, Ctrl-click or Ctrl+Enter to steer" }
+    }
+}
+
+/// What the composer has, for its keys.
+@derive(Copy)
+pub struct KeyContext {
+    pub running: bool = false
+    /// Nothing typed and no files.
+    pub draft_empty: bool = false
+    pub caret_at_start: bool = false
+    /// Messages in the queue that can be sent or edited.
+    pub queued: u64 = 0
+    /// A queued message is being edited in the composer.
+    pub editing: bool = false
+    /// An open approval: whether it may be allowed for good.
+    pub approval: Option<bool> = .None
+    /// The system repeating a held key.
+    pub held: bool = false
+}
+
+/// A key press the composer hears, with its modifiers.
+@derive(Copy) pub struct Chord { pub key: ui.KeyIn, pub cmd: bool = false, pub alt: bool = false, pub shift: bool = false }
+
+/// A composer key the chat handles itself.
+@derive(Copy, Eq, Show)
+pub enum KeyAction {
+    /// Ctrl+Enter while a turn runs: the other of steer and queue, once.
+    SendAlternate
+    /// Ctrl+Enter idle: an ordinary send.
+    Send
+    /// Ctrl+Shift+Enter: send the first queued message now.
+    SendFirstQueued
+    /// Alt+Up with the caret at the start: edit the last queued message.
+    EditLastQueued
+    /// Ctrl+Alt+Enter approves the open approval, with Shift always allows it. Never a send
+    /// or queue chord, so a send cannot grant a tool.
+    Approve { always: bool }
+    /// A held key's repeat of one of the above: taken, and nothing done.
+    Swallow
+}
+
+/// What an approval card's buttons say their keys are.
+pub const APPROVE_KEYS: str = if std.os.macos() { "⌥⌘↵" } else { "Ctrl+Alt+Enter" }
+pub const ALWAYS_KEYS: str = if std.os.macos() { "⌥⇧⌘↵" } else { "Ctrl+Alt+Shift+Enter" }
+
+/// The composer's own keys; none leaves the key to the field. One press, one action.
+pub fn key_action(k: Chord, cx: KeyContext) -> Option<KeyAction> {
+    let act: Option<KeyAction> = match k.key {
+        .Enter => if k.cmd && k.alt {
+            if cx.approval is .Some(always) { .Some(.Approve { always: k.shift && always }) } else { .None }
+        } else if k.cmd && k.shift {
+            if cx.queued > 0 { .Some(.SendFirstQueued) } else { .None }
+        } else if k.cmd && (!cx.draft_empty || cx.editing) {
+            if cx.running || cx.editing { .Some(.SendAlternate) } else { .Some(.Send) }
+        } else { .None }
+        .Up => if k.alt && !k.cmd && !k.shift && cx.caret_at_start && cx.queued > 0 { .Some(.EditLastQueued) } else { .None }
+        _ => .None
+    }
+    if act is .Some(_) && cx.held { .Some(.Swallow) } else { act }
+}
+
+/// Up to this many queued messages show; a longer queue shows its first two and "Show all n queued".
+pub const QUEUE_VISIBLE_ROWS: u64 = 3
+
+/// How many of `n` queued messages show, and what the toggle says if there is one.
+pub fn queue_rows(n: u64, expanded: bool) -> (u64, str) {
+    if n <= QUEUE_VISIBLE_ROWS { return (n, "") }
+    if expanded { (n, "Show fewer") } else { (QUEUE_VISIBLE_ROWS - 1, "Show all $n queued") }
+}

@@ -1,0 +1,96 @@
+/// What an agent wants to do to a file, shown to whoever has to allow it: the lines that go,
+/// stepped back, and the lines that come, in ink. The chat's approval card shows it too.
+namespace zlo.mission.edit
+
+/// Lines shown in the garden, where the question stands under the planets.
+pub const FEW: u64 = 7
+/// And in a low window.
+pub const FEWER: u64 = 4
+/// On a page of its own.
+pub const MANY: u64 = 16
+
+priv const PAD: f32 = 9.0
+priv const TAB: str = "    "
+priv const PT: f32 = 12.0
+priv const LINE_H: f32 = 16.0
+
+@derive(Eq, Show)
+struct Line { comes: bool, words: str }
+
+/// The first `most` lines of `change`, and how many more there are.
+fn lines(change: str, most: u64) -> (Vec<Line>, u64) {
+    let more: u64 = 0
+    let all: Vec<Line> = []
+    for line in change.lines() {
+        if line.starts_with("+") || line.starts_with("-") {
+            let rest = line[1..].clone()
+            all.push(Line { comes: line.starts_with("+"), words: if rest.starts_with(" ") { rest[1..].clone() } else { rest } })
+        } else {
+            // The engine's own "and 11 more lines".
+            let parts = line.split(" ")
+            more += if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 1 } else { 1 }
+        }
+    }
+    // How deep it all stands says nothing here.
+    let depth: u64 = std.u64.MAX
+    for x in all { if !x.words.trim().is_empty() { depth = std.num.min<u64>(depth, deep(x.words)) } }
+    if depth == std.u64.MAX { depth = 0 }
+    for i in 0..all.len() { all[i].words = if all[i].words.len() >= depth { all[i].words[depth..].clone() } else { "" } }
+    // One line more is better shown than counted.
+    if all.len() + std.num.min<u64>(more, 1) > most {
+        more += all.len().saturating_sub(most - 1)
+        all.truncate(most - 1)
+    }
+    (all, more)
+}
+
+/// How many spaces and tabs it starts with.
+priv fn deep(words: str) -> u64 {
+    let n: u64 = 0
+    while n < words.len() && (words.byte(n) == ' ' || words.byte(n) == '\t') { n += 1 }
+    n
+}
+
+fn letters_in(words: str) -> u64 {
+    let n: u64 = 0
+    for _ in words.chars() { n += 1 }
+    n
+}
+
+/// How tall `view` stands in the garden, where each line is one.
+pub fn height(change: str, most: u64) -> f32 {
+    let (all, more) = lines(change, most)
+    (all.len() + if more > 0 { 1 } else { 0 }).to_f32() * LINE_H + 2.0 * PAD
+}
+
+/// `change` on a slip of its own, at most `width` wide, on `on`; `full` takes all of it.
+pub fn view<M>(mut v: ui.View<M>, l: zlo.kit.Look, key: str, change: str, width: f32, most: u64, on: ui.Color, full: bool = false) {
+    let p = l.p
+    let (all, more) = lines(change, most)
+    // As wide as its longest line: the code face sets every letter 0.6 em wide.
+    let letters: u64 = 24
+    for x in all { letters = std.num.max<u64>(letters, letters_in(x.words.replace("\t", TAB))) }
+    let need = letters.to_f32() * PT * 0.6 + 9.0 + 9.0 + 28.0 + 4.0
+    let w = if full { width } else { std.num.min<f32>(need, width) }
+    let fill = zlo.kit.tint(on, p.text, if p.light { 0.055 } else { 0.075 })
+    let t = zlo.kit.Type { pt: PT, face: zlo.kit.MONO, ink: p.text, line: LINE_H, scales: false }
+    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 11.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.xy(14.0, PAD) }) { mut v =>
+        for i in 0..all.len() {
+            let x = all[i]
+            v.row_at("l", i, ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+                zlo.kit.line(mut v, l, "sign", if x.comes { "+" } else { "\u{2212}" }, t.tint(p.faint))
+                let words = x.words.replace("\t", TAB)
+                let ink = t.tint(if x.comes { p.text } else { p.faint })
+                // Where there is room, all of it is read.
+                if most > FEW { let _ = zlo.kit.told(mut v, l, "words", words, ink, w - 28.0 - 9.0 - 8.0, 4) }
+                else { zlo.kit.line_fill(mut v, l, "words", words, ink) }
+            }
+        }
+        if more > 0 {
+            let words = if more == 1 { "and one more line" } else { "and ${zlo.mission.phrase.count(more)} more lines" }
+            // Under the words, not under the signs before them.
+            v.row("more", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0 } }) { mut v => zlo.kit.line_fill(mut v, l, "t", words, zlo.kit.Type { pt: PT, face: zlo.kit.SANS, ink: p.muted, line: LINE_H }) }
+        }
+    }
+    v.describe(0, "What would change")
+}
