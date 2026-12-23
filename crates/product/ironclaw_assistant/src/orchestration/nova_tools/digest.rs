@@ -550,7 +550,7 @@ impl Page<'_> {
             }
         }
         if !everywhere.is_empty() {
-            out.push_str("\nHOLDS EVERYWHERE (the person's words, every agent is told)\n");
+            out.push_str("\nHOLDS EVERYWHERE (the person's words; every agent is told, and they hold for you too)\n");
             for (text, id) in everywhere {
                 out.push_str(&format!("- [{}] {}\n", word_ref(id), line(text, chars)));
             }
