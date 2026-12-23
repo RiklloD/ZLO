@@ -251,3 +251,44 @@ test "the notes name what waits and what restarts" {
     codex.running = 0
     assert notes(Plan { rows: [PlanRow { key: "this-mac", label: "fedora", clis: [codex] }] }) == ["A CLI is replaced only once no thread is running on it; new messages wait meanwhile."]
 }
+
+test "General's card names every computer with its CLIs, and each press is for one of them" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Settings
+        let (here, studio) = (zlo.peers.THIS.clone(), "env-studio")
+        zlo.updates.set_row(mut s, here, .UpToDate)
+        zlo.updates.set_row(mut s, studio, .NotSetUp { can_enable: true })
+        let codex = zlo.client.cli_update.CliAgentStatus { manual_reason: .None, ..cli("codex", "Codex", true, true) }
+        s.general.updates.all.clis.insert(here.clone(), .Known(zlo.client.cli_update.CliUpdatesView { agents: [codex.clone(), zlo.client.cli_update.CliAgentStatus { installed: false, ..cli("antigravity", "Antigravity", false, true) }] }))
+        s.jobs.clear()
+        let w = zlo.hand.window(mut s)
+        let words = zlo.updates.cli_words(codex)
+        assert zlo.hand.shows(w, "Fedora") && zlo.hand.shows(w, "Studio") && zlo.hand.shows(w, "Codex ${codex.version ?? "version unknown"}") && zlo.hand.shows(w, words.0)
+        // One that is not installed has no line, and more than this computer's own ZLO waits.
+        assert !zlo.hand.shows(w, "Antigravity 1.0.0") && zlo.hand.shows(w, "Update all")
+        zlo.hand.tap(mut s, mut w, "Turn on")
+        assert s.jobs.any({ t => t.job is .General(.Updates(.Ask { key, ask, .. })) && key == "env-studio" && ask is .Enable }) && s.general.updates.rows.lookup(studio) == .Some(.Checking)
+        zlo.updates.on(mut s, .Shows { key: studio.clone(), row: .UpToDate })
+        s.jobs.clear()
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Turn off")
+        assert s.jobs.any({ t => t.job is .General(.Updates(.Ask { ask, .. })) && ask is .Disable })
+        // One CLI by itself; while it waits its turn it can be called off, and once it runs it cannot.
+        s.jobs.clear()
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Update")
+        assert s.jobs.any({ t => t.job is .General(.Updates(.All(.One { key, .. }))) && key == zlo.peers.THIS })
+        codex.update = .Some(zlo.client.cli_update.CliUpdateRun { id: "r1", phase: .Known(.Queued), started_at: zlo.client.Stamp { ms: 0 }, message: "Waits for its turn" })
+        s.general.updates.all.clis.insert(here.clone(), .Known(zlo.client.cli_update.CliUpdatesView { agents: [codex.clone()] }))
+        s.jobs.clear()
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Waits for its turn") && !zlo.hand.shows(w, "Update")
+        zlo.hand.tap(mut s, mut w, "Cancel")
+        assert s.jobs.any({ t => t.job is .General(.Updates(.All(.One { cancel, .. }))) && cancel })
+        codex.update = .Some(zlo.client.cli_update.CliUpdateRun { id: "r1", phase: .Known(.Running), started_at: zlo.client.Stamp { ms: 0 }, message: "Updating" })
+        s.general.updates.all.clis.insert(here.clone(), .Known(zlo.client.cli_update.CliUpdatesView { agents: [codex] }))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Updating") && !zlo.hand.shows(w, "Cancel")
+    }
+}
