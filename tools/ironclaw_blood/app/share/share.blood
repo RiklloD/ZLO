@@ -225,7 +225,8 @@ pub fn apply(mut s: zlo.State, i: u64, state: zlo.client.computer_use.ComputerSt
     zlo.share.cards.sync(mut s, i)
     // The engine runs as ZLO's child, so macOS charges what it does to ZLO.
     if state.enabled && std.os.macos() && zlo.share.readiness.here(s) { s.acts.push(.Mac(.Look)) }
-    if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
+    if !zlo.share.readiness.asks(s) { s.share.all[i].ready = .None }
+    else if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
 }
 
 /// The connection the share was opened on, which stays its own when another computer comes into use.

@@ -60,10 +60,10 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] D2 Routine buttons and Stop for a computer that went away act on the one in use. Must refuse. R mission/desk/routines.rs:197-246, remote/peers.rs:568-594. B mission/desk/routines.blood:51-99, mission/desk/fleet.blood:49, mission/desk/agents.blood:68,74.
 - [x] D3 An agent can be installed, signed in or the engine restarted on the wrong computer over an SSH tunnel. R cli_install.rs:157-167. B providers/install.blood:127,184,227,277, providers/agy.blood:74, pages/engine_host.blood:12 (guard as plugins/computer.blood:129).
 - [x] D4 Pages name the wrong computer after a switch. R cli_install.rs:358-368, pages/extensions/view.rs:662,749. B general/general.blood:197-201, pages/engine_host.blood:18, providers/cli.blood:179, plugins/computer.blood:264,289, welcome/agents.blood:260.
-- [ ] D5 macOS: the desk's web page covers dialogs, toasts and the update card. R workspace/shell.rs:141-173, native_view.rs:193-205. B mac/page.blood:57.
+- [x] D5 macOS: the desk's web page covers dialogs, toasts and the update card. R workspace/shell.rs:141-173, native_view.rs:193-205. B mac/page.blood:57. Tested without macOS; what is left to see on a Mac is in known-gaps.
 - [x] D6 Started with another computer in use, the tailnet is never looked at. R workspace/connection.rs:43-44, remote/tailnet_offer.rs:99-115. B computers/focus.blood:351-357, computers/offer.blood:40-42.
 - [x] D7 The bell: a thread outside the inbox list by its title; "N new" gone after reading another computer's notice. R pages/notifications.rs:189-196,287,516-521. B mission/desk/bell.blood:59,131-135,151.
-- [ ] D8 macOS: no "Computer use on this Mac" card for this Mac's own engine. R chat/computer/remote.rs:74-80. B share/share.blood:228, share/readiness.blood:51-58.
+- [x] D8 macOS: no "Computer use on this Mac" card for this Mac's own engine. R chat/computer/remote.rs:74-80. B share/share.blood:228, share/readiness.blood:51-58. The other way round: the line came for this Mac's own engine, where the Rune app says nothing. Tested without macOS; see known-gaps.
 - [x] D9 The tailnet card floats over first-run setup. R remote/tailnet_offer.rs:253. B computers/offer.blood:65-69.
 - [x] D10 A desk row on a computer the garden does not hear goes there and opens the thread. R mission/desk/mod.rs:362-368. B mission/desk/desk.blood:279-280.
 - [x] D11 "Use a code" puts the cursor in the field. R remote/pairing.rs:432,537. B computers/pairing.blood:259,386-391.
@@ -72,8 +72,8 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] D14 A prompt just sent counts as Working at once. R workspace/inbox.rs:217-224, chat/side/machines.rs:115-122. B inbox/inbox.blood:155.
 - [x] D15 Several SSH routes are tried in turn. R remote/connect.rs:484-509. B computers/connect.blood:111-117, computers/computers.blood:444-451.
 - [x] D16 "Update all" lists this computer when its engine is off. R remote/everything.rs:351-366. B updates/updates.blood:297-305.
-- [ ] D17 SnapShot settings and folder grants live in files of their own (known-gaps; carry the SnapShot file over).
-- [ ] D18 macOS Browser and addresses that are not web pages (known-gaps, on purpose).
+- [x] D17 SnapShot settings and folder grants live in files of their own (known-gaps; carry the SnapShot file over). The SnapShot file is read until something is set here. Folder grants cannot move: macOS ties a bookmark to the app that made it.
+- [=] D18 macOS Browser and addresses that are not web pages (known-gaps, on purpose). An address that is not http or https opens in the program the system has for it; the page never leaves the web.
 - [x] D19 Tooltips on the Computers figures, the CPU line's among them. R mission/desk/computers.rs:113-114,232-233. B mission/desk/computers.blood:121-122,181.
 - [x] D20 Operator > Logs: row heights are never measured. R pages/operator/logs.rs:188-222. B operator/logs.blood:193-196, kit/feed.blood:30,163 (add `aimed`/`room` as pages/place.blood:5-12).
 - [x] D21 Text that cannot be selected: a memory document, a plugin's own text, a computer's address, sync notes, `zlo update enable …` (add Copy). R pages/memory.rs:831, plugins/render.rs:193,227, pages/computers.rs:202,1192. B memory/local.blood:143, plugins/tree.blood:52,62, computers/cards.blood:74,381, updates/card.blood:60. The pairing codes and links too would be easy now (`zlo.pages.words`); they have Copy.

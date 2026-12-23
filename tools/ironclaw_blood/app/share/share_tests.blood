@@ -176,3 +176,31 @@ test "how it goes, in words" {
     for old in [1.0f64, 12.0, 130.0] { ages.push(zlo.share.age(zlo.scenes.share.window(1u32, "a", "b", old))) }
     assert ages == ["live", "12s old", "2m old"]
 }
+
+test "a Mac's own engine is never asked what it lacks, any other computer's is" {
+    let s = state()
+    let i = shared(mut s, "a")
+    let turn = s.share.all[i].turn
+    let bare = zlo.client.computer_use.ComputerUseReadiness { platform: .Known(.Macos), engine: .Known(.Missing), accessibility: .Known(.Granted), screen_recording: .Known(.Granted) }
+    s.mac_parts = true
+    // Answered while another computer was in use.
+    s.share.all[i].ready = .Some(zlo.share.readiness.Answer { ready: bare.clone(), at_ns: s.now_ns })
+    zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(answer([], .None)) })
+    assert s.share.all[i].enabled && asked(s, { j => j is .Ready { .. } }) == 0 && zlo.share.readiness.told(s, s.share.all[i]) is .None
+    // What ZLO itself lacks there is still said, by its own card.
+    s.mac.lacks = zlo.host.LACKS_SCREEN
+    assert zlo.share.readiness.wants(s, s.share.all[i]) == .Some(zlo.host.LACKS_SCREEN)
+    // On another computer, and on Linux, the engine is the one that knows.
+    s.link.computer = "studio"
+    s.link.label = "Studio"
+    zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(answer([], .None)) })
+    assert asked(s, { j => j is .Ready { .. } }) == 1
+    zlo.share.on(mut s, .Ready { turn, got: .Some(bare) })
+    assert zlo.share.readiness.told(s, s.share.all[i]) is .Some(words) && words.starts_with("Computer use on Studio: no engine installed")
+    s.jobs.clear()
+    s.link.computer = zlo.peers.THIS
+    s.mac_parts = false
+    s.share.all[i].ready = .None
+    zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(answer([], .None)) })
+    assert asked(s, { j => j is .Ready { .. } }) == 1
+}

@@ -14,5 +14,30 @@ test "what lies over the window hides the page, and it comes back once that has 
         s.command.open = false
         s.over.pop = .Some(zlo.pop.Pop { what: .General(.Size) })
         assert covered(s)
+        s.over.pop = .None
+        // A question, from being asked to its answer.
+        zlo.pop.ask(mut s, zlo.pop.Confirm { title: "Delete it?", yes: "Delete", then: .Wake })
+        assert covered(s)
+        zlo.on(mut s, .Pop(.Refused))
+        assert !covered(s)
+        // A notice, until it has gone by itself.
+        zlo.pop.tell(mut s, zlo.pop.Toast { text: "Update downloaded" })
+        assert covered(s)
+        zlo.on(mut s, .Pop(.ToastGone { id: s.over.toasts[0].id }))
+        assert !covered(s)
+        // The card over the update button, and both of its dialogs.
+        zlo.updates_foot.hover(mut s, false, true, ui.Rect.new(8.0, 860.0, 120.0, 32.0))
+        assert covered(s)
+        s.general.updates.preview.open = false
+        s.general.updates.confirm = .Some([zlo.peers.THIS.clone()])
+        assert covered(s)
+        zlo.on(mut s, .General(.Updates(.CloseInstall)))
+        assert !covered(s)
+        s.general.updates.all.confirming = true
+        assert covered(s)
+        s.general.updates.all.confirming = false
+        // The offer of a computer found on the tailnet.
+        s.computers.moving.failed = .Some(zlo.computers.moving.Failed { from: zlo.peers.THIS.clone(), thread: "t", title: "Tests", to: "studio", to_label: "Studio", why: "It did not answer." })
+        assert covered(s)
     }
 }
