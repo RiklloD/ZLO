@@ -244,6 +244,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - A `describe`d control shows its description as a tooltip: put press areas on their own undescribed layer. Give
   text in a row of even height an even `line`, or its descenders are cut at 1x. `x ?? y` on a borrowed field is a
   view: clone it. `xclip` answers any type asked for: ask for `TARGETS` first.
+- A job about another computer must carry its own way to reach it (`zlo.computers.fleet.Machine`), never fall back
+  to the client in use. The garden calls the computer in use by an empty key: a test of it needs
+  `live.stand_in(s, "", ..)`.
 - Tests that build a `State` need `provide { std.sys.Random.Fixed }`. Typing is testable off-screen with
   `ui.Scene.open`, `step_with` and `input_with(.Commit)`.
 - `blood check FILE_tests.blood --all-errors` names every mistake in a test file in one go; `blood test` stops at the
