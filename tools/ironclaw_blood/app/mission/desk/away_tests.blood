@@ -264,3 +264,19 @@ test "a computer found nearby that runs ZLO too is offered, and one that is save
         assert s.page is .Computers
     }
 }
+
+test "a project that waits for its computer stands under Starts later, says for whom, and can be taken back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Mission
+        let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
+        s.computers.peers[i].conn = .Asleep
+        zlo.mission.live.stand_in(mut s, STUDIO, "Studio", true, zlo.mission.driving.calm())
+        zlo.mission.held.keep_start(mut s, STUDIO, zlo.client.mission.MissionStartRequest { profile_id: "default", prompt: "Build the release there", client_action_id: .Some("a1") })
+        zlo.on(mut s, .Mission(.Desk(.Pick { place: .Activity })))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Starts later") && zlo.hand.shows(w, "Build the release there") && zlo.mission.held.starts(s)[0].when == "When Studio is back"
+        zlo.hand.tap(mut s, mut w, "Take back")
+        assert zlo.mission.held.all(s).is_empty() && !zlo.hand.shows(w, "Starts later")
+    }
+}
