@@ -16,7 +16,7 @@ many times slower than any real chip.
 | Building the program from nothing | up to 6.6 GB of memory, 1 to 4 minutes on a busy machine | |
 
 Not measured: a long day of use, threads with thousands of messages, the time from start to first picture on a
-real desktop, macOS, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
+real desktop, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
 bench window and are not directly comparable.
 
 ## Under use (2026-12-23)
@@ -69,3 +69,24 @@ from the start; that hid it.
 Both builds are the app against an isolated engine at 1280x800. In motion on Wayland the window presents by Mailbox
 now: a frame that waits is replaced by a newer one instead of queueing. The app still paces itself, so it draws no
 more frames than before.
+
+## On macOS (2026-12-23)
+
+Off-screen on Apple silicon at 2880 x 1800: the whole window drawn anew 300 times, what the command buffers say they took on the
+graphics chip. The same build again differs by 0.1 ms. Painting the garden itself is not in it: that is 4.1 ms more, 60 times a second
+while it moves ([macos.md](inventory/macos.md)). "Solid" is the same scene with "Frosted menus" off.
+
+| Scene | Graphics, ms a frame |
+|---|---|
+| Garden (`mission-overview`) | 3.4 |
+| Close to a planet, a solid pane (`mission-plain`) | 7.0 |
+| The same, the pane of glass (`mission-sheet-decision`) | 7.3 |
+| The keys over the garden (`mission-keys`) | 4.9 |
+| A picture over the blurred window (`mission-look`) | 6.7 |
+| Command menu | 7.0 |
+| A long conversation (`chat-long`) | 1.5 |
+| Settings (`appearance`), with a select open | 1.7, 1.9 |
+
+So a pane of glass costs 0.3 ms. The processor takes about half a millisecond a frame, 0.1 ms more with glass, and the process
+stays below 100 MB. At rest nothing is drawn: a window with the garden used 0 to 2 ms of processor time a second, the app with an
+engine 30 ms in 4 s (with the screen asleep). What a window on a lit screen costs is for `dev/by-hand --measure`.

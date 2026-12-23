@@ -39,8 +39,11 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Nobody has spoken to voice on macOS yet**: microphone, recognizer and loudspeaker were left out of every check.
 - **Signing with the hardened runtime** needs `com.apple.security.device.audio-input`, or voice stays deaf.
 - **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
-- **Not there yet of the feel:** frosted panes (menus and dialogs are frosted), the soft ends of lists and the soft
-  ground under the garden's names. What each needs is in the header of its patch.
+- **The first start of a new build** takes 0.15 to 0.25 s longer: the shaders changed with our patches, the library built into
+  Blood no longer fits them, and macOS compiles them then. It keeps the result. A Mac with Apple's Metal toolchain can
+  build them in with `pkg/ui/mac/build-metallib.sh`; three of Blood's own tests ask for that and fail until then.
+- **On a screen with one pixel a point** the paper grain of Lamplight is about twice as strong as the Rune app's (spread 6.5 for
+  3.4, a fifth lighter): what `patches/0016-ui-linux-alpha-pictures.patch` mends on Linux. On Retina it is right.
 - **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
 - **The see-through window** was never seen over a real desktop. Cards, rows and menus let the desktop through;
   smaller plates (buttons, fields, chips) are solid where the Rune app's are washes.

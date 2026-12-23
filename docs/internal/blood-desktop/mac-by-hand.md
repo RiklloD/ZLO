@@ -14,17 +14,18 @@ the ✕: "Turn on" and "Connect" there would be real, for your own Tailscale and
 
 | | Do | Should happen |
 |---|---|---|
-| 1 | Look, then move the pointer, scroll and pinch over the garden | The window fills the screen without the Dock and the menu bar. The garden moves without a hitch; wider goes to the planet, narrower comes back |
+| 1 | Look, then move the pointer, scroll and pinch over the garden | The window fills the screen without the Dock and the menu bar. The garden moves without a hitch; wider goes to the planet, narrower comes back. Names are easy to read wherever they stand, on a soft dark ground without an edge |
 | 2 | Drag the window by its title bar; double-click the bar; the green button, and again | It follows, grows, goes to full screen and back. The three lights stay in line with the sidebar button |
 | 3 | The red button; then its icon in the Dock; then ⌘Q | The window goes and comes back as it was. ⌘Q ends it within a second. Open it again with `dev/by-hand`: it stands where it was |
 | 4 | Settings, Voice, **Allow** | Two questions, one after the other, in the name of ZLO Blood. The microphone's dot in the menu bar does not come on |
 | 5 | Back in the garden press `/`, then the mic, and speak; press it again | Words within a second, the newest underlined. The second press keeps them and the orange dot goes out at once. Then hold the **right ⌥** and speak: the same, until you let go |
-| 6 | Press `L`, open "Look at site", then **Open full thread**; drag a file from Finder over it and let go; then the paper clip | The conversation takes a tint while the file is over it, and the file is in the draft. The clip opens macOS's file dialog **in front of** the window, ready for the keyboard |
-| 7 | Settings, Permissions, **Add folder…**, pick one in Documents; then **Restart ZLO's backend** | A panel slides out of the window. The folder is in the list, and the page comes back after the restart. No other question about Documents |
-| 8 | Settings, Appearance, **Translucent window**; ⌘Q; `dev/by-hand` | The desktop shows blurred through the sidebar, and every word is easy to read, dark and light |
-| 9 | Settings, General, **SnapShots**; allow what it asks for; open the conversation; go to Safari and press both Shift keys | A chip "Safari" is in the draft. The picture in it is Safari's window and nothing else |
-| 10 | In the garden the globe on the left, an address, Return; then ⌘K, Escape | The page loads in the pane, scrolls, and hides while the menu is open |
-| 11 | In a field: ⌥U then U; hold E and pick é; your other keyboard languages if you use any; ⌘F5 and Tab through the sidebar | ü and é come out once, the list of candidates stands at the caret. VoiceOver names every button |
+| 6 | Press `L`, open "Look at site" | The garden shines through the pane, blurred and dark, and goes on moving behind it |
+| 7 | **Open full thread**, scroll it; drag a file from Finder over it and let go; then the paper clip | The words thin out at the ends, without a hard edge. The conversation takes a tint while the file is over it, and the file is in the draft. The clip opens macOS's file dialog **in front of** the window, ready for the keyboard |
+| 8 | Settings, Permissions, **Add folder…**, pick one in Documents; then **Restart ZLO's backend** | A panel slides out of the window. The folder is in the list, and the page comes back after the restart. No other question about Documents |
+| 9 | Settings, Appearance, **Translucent window**; ⌘Q; `dev/by-hand` | The desktop shows blurred through the sidebar, and every word is easy to read, dark and light |
+| 10 | Settings, General, **SnapShots**; allow what it asks for; open the conversation; go to Safari and press both Shift keys | A chip "Safari" is in the draft. The picture in it is Safari's window and nothing else |
+| 11 | In the garden the globe on the left, an address, Return; then ⌘K, Escape | The page loads in the pane, scrolls, and hides while the menu is open. The menu comes in and goes within a blink, whole |
+| 12 | In a field: ⌥U then U; hold E and pick é; your other keyboard languages if you use any; ⌘F5 and Tab through the sidebar | ü and é come out once, the list of candidates stands at the caret. VoiceOver names every button |
 
 Then hands off for half a minute:
 

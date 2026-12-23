@@ -122,8 +122,10 @@ pub fn height(s: zlo.State, thread: str, made: [zlo.client.mission.MadeFile], w:
 pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, thread: str, made: [zlo.client.mission.MadeFile], w: f32, h: f32) {
     let .Some((id, i, size)) = seen(s, thread, made, w, h) else { return }
     let rim = zlo.mission.optics.wash_hover(s.l.p).on(s.l.p.bg)
+    // The one looked at large is up there, not here too.
+    let away = if s.mission.pictures.open is .Some(x) { x.files[x.at].path == made[i].path } else { false }
     v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l, true), ..ui.Box.fixed(size.w, size.h) }) { mut v =>
-        v.col("frame", ui.Box { style: v.style(ui.Style { border_w: 1.0, border: .Some(rim), radius: 10.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v => v.image("picture", size, id) }
+        v.col("frame", ui.Box { style: v.style(ui.Style { opacity: if away { 0.0 } else { 1.0 }, border_w: 1.0, border: .Some(rim), radius: 10.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v => v.image("picture", size, id) }
         let clear = ui.Color.clear()
         v.button_box("hit", "Open ${made[i].name}", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), radius: 10.0, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() }), .Mission(.Made(.Open { thread: thread.clone(), file: made[i].clone() })))
     }

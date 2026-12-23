@@ -149,7 +149,10 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
                 r.wake_now()
                 // A wallpaper that was just painted is on the screen a few turns later.
                 if s.general.wall.painting { turns = std.num.min<u64>(turns, k.turns.saturating_sub(5)) }
-                let over = turns >= k.turns
+                // What is on its way there first: a menu that fades in is not a picture of a menu. A spinner never is.
+                let moving = moves(mut r)
+                if moving { r.invalidate(0) }
+                let over = turns >= k.turns && (!moving || turns >= k.turns + STILL_TURNS)
                 if k.driven {
                     // Nothing else slows this loop down.
                     std.tasks.sleep(std.time.millis(4)) ?? ()
@@ -175,6 +178,19 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<
 }
 
 pub fn shut(move door: Option<std.os.Fd>) needs { std.sys.Fs } { if move door is .Some(d) { std.sys.Fs.close_quiet(move d) } }
+
+/// How many turns a picture waits for what moves.
+priv const STILL_TURNS: u64 = 120
+
+/// Something in the window is on its way. A window on macOS hears of each next frame from the screen, one without a
+/// screen from nobody: it is drawn again for as long as this is so.
+priv fn moves(mut r: ui.app.Runner<u8, zlo.Msg>) -> bool {
+    if !std.os.macos() { return false }
+    let .Some(ix) = r.find_slot(0) else { return false }
+    let .Some(lw) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move lw)
+    lw.session.scene.wants_frame_now()
+}
 
 priv fn picture(mut r: ui.app.Runner<u8, zlo.Msg>, path: str) -> bool needs { ui.WindowHost } {
     let ok = false
