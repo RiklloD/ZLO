@@ -30,6 +30,19 @@ test "escape closes one thing at a time and never leaves the page" {
     }
 }
 
+/// The keyboard follows a field a moment after the letter that opened it.
+test "fast typing is all words and never a command" {
+    provide { std.sys.Random.Fixed } {
+        for on_a_sheet in [true, false] {
+            let s = if on_a_sheet { scene("mission-sheet-result") } else { quiet() }
+            let before = s.mission.store.map.clone()
+            for c in "tell me less".chars() { if c == ' ' { let _ = zlo.mission.input.key(mut s, .Space, ui.Mods {}) } else { let _ = zlo.mission.input.typed(mut s, std.text.from_scalar(c)) } }
+            assert (if on_a_sheet { s.mission.sheet.reply.text.clone() } else { s.mission.bar.input.text.clone() }) == "tell me less"
+            assert s.mission.settling is .None && !zlo.mission.ledger.shown(s) && s.mission.store.map == before
+        }
+    }
+}
+
 test "the whole conversation narrows back to the sheet first" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-sheet-result")

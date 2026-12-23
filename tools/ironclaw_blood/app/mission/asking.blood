@@ -328,8 +328,8 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
     let small = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.small(s.l.p) }.tint(quiet)
     let lead: f32 = if mark.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(mark, s.l.font(small))) + 9.0 }
     let after = zlo.mission.optics.small(p).tint(if weight is .Primary { zlo.kit.tint(p.text, p.bg, 0.55) } else { p.faint })
-    let tail: f32 = if check { 22.0 } else if hint.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(hint, s.l.font(after))) + 10.0 }
-    let natural = std.f32.ceil(v.measure_text(label, s.l.font(t))) + 1.0
+    let tail: f32 = if check { 22.0 } else if hint.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(hint, s.l.font(after))) + 9.0 }
+    let natural = std.f32.ceil(v.measure_text(label, s.l.font(t)))
     let label_w = if wide { max - 28.0 - lead - tail } else { std.num.min<f32>(natural, max - 28.0 - lead - tail) }
     let w = label_w + 28.0 + lead + tail
     let said = if about is .Some(words) {
@@ -363,7 +363,7 @@ pub fn plate(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, n: Option<u64>, la
 pub fn plate_width_of(s: zlo.State, mut v: ui.View<zlo.Msg>, n: Option<u64>, label: str, width: f32) -> f32 {
     let p = s.l.p
     let lead: f32 = if n is .Some(k) { std.f32.ceil(v.measure_text("$k", s.l.font(zlo.mission.optics.small(p)))) + 9.0 } else { 0.0 }
-    std.num.min<f32>(std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.name(p)))) + 29.0 + lead, width)
+    std.num.min<f32>(std.f32.ceil(v.measure_text(label, s.l.font(zlo.mission.optics.name(p)))) + 28.0 + lead, width)
 }
 
 /// What a plate is, before it is drawn: the caption's height needs only its words.

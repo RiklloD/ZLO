@@ -51,9 +51,10 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn) {
     pass(mut s, 16)
 }
 
-/// What is typed goes to the field that has the keyboard, else to the garden.
+/// What is typed, a letter at a time as a keyboard sends it.
 pub fn typed(mut s: zlo.State, words: str) {
-    if s.mission.bar.input.focused { zlo.mission.bar.on(mut s, .Say(.Edit(.Insert { text: words.clone() }))) } else { let _ = zlo.mission.input.typed(mut s, words) }
+    if words == " " { key(mut s, .Space); return }
+    let _ = zlo.mission.input.typed(mut s, words)
     pass(mut s, 16)
 }
 

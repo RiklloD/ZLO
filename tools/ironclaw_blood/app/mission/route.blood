@@ -218,8 +218,12 @@ pub fn sidebar(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.mission.desk.draw(s,
 
 /// Opens a conversation in the right pane, at one of its messages when a search found that.
 pub fn open_thread(mut s: zlo.State, thread_id: str, at: Option<str>) {
-    let _ = at
     zlo.mission.command.open(mut s, thread_id)
+    // A message is read in the conversation around it.
+    if at is .Some(message) && zlo.mission.thread.held(s, thread_id) {
+        zlo.mission.sheet.widen(mut s, thread_id)
+        zlo.chat.reading.reveal(mut s, thread_id, message)
+    }
 }
 
 /// What the command menu lists from the map, the words typed there, and one of its lines picked.

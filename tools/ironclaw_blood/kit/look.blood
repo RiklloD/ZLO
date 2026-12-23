@@ -17,12 +17,13 @@ pub const SANS_OBLIQUE: u8 = 24
 pub const SANS_LOOSE: u8 = 25
 
 /// The semibold cut with its letters closer, for large type: 2.2% of the size for a title (25 points),
-/// 1.4% for a lead (18).
+/// 1.4% for a lead (18). The medium one for a name in a list (14) is 0.6% closer.
 pub const SANS_TITLE: u8 = 26
 pub const SANS_LEAD: u8 = 27
+pub const SANS_NAME: u8 = 28
 
 /// The faces the app brings, as files under its assets folder.
-pub const FACES: [(u8, str); 12] = [
+pub const FACES: [(u8, str); 13] = [
     (SANS, "fonts/HostGrotesk-Regular.ttf"),
     (SANS_MEDIUM, "fonts/HostGrotesk-Medium.ttf"),
     (SANS_SEMIBOLD, "fonts/HostGrotesk-SemiBold.ttf"),
@@ -35,6 +36,7 @@ pub const FACES: [(u8, str); 12] = [
     (SANS_LOOSE, "fonts/HostGrotesk-Loose.ttf"),
     (SANS_TITLE, "fonts/HostGrotesk-Title.ttf"),
     (SANS_LEAD, "fonts/HostGrotesk-Lead.ttf"),
+    (SANS_NAME, "fonts/HostGrotesk-Name.ttf"),
 ]
 
 /// Small text and body text of the interface, at the 16 point base.
@@ -82,8 +84,8 @@ pub fn Look.xs(l: Look) -> Type { Type { pt: XS, ink: l.p.muted } }
 pub fn Look.sm(l: Look) -> Type { Type { pt: SM, ink: l.p.text } }
 pub fn Look.mono(l: Look) -> Type { Type { pt: l.code_pt, face: MONO, ink: l.p.text, scales: false } }
 
-pub fn Type.medium(t: Type) -> Type { Type { face: if t.face >= MONO { MONO_MEDIUM } else { SANS_MEDIUM }, ..t } }
-pub fn Type.semibold(t: Type) -> Type { Type { face: if t.face >= MONO { MONO_SEMIBOLD } else { SANS_SEMIBOLD }, ..t } }
+pub fn Type.medium(t: Type) -> Type { Type { face: if t.face >= MONO && t.face <= MONO_SEMIBOLD { MONO_MEDIUM } else { SANS_MEDIUM }, ..t } }
+pub fn Type.semibold(t: Type) -> Type { Type { face: if t.face >= MONO && t.face <= MONO_SEMIBOLD { MONO_SEMIBOLD } else { SANS_SEMIBOLD }, ..t } }
 /// Lines 1.5 times the size apart where it wraps.
 pub fn Type.loose(t: Type) -> Type { Type { face: SANS_LOOSE, line: t.pt * 1.5, ..t } }
 /// Lines exactly `LINE` times the size tall, for a column of them that keeps its rhythm: whole
