@@ -261,7 +261,7 @@ priv fn at_work(s: zlo.State, mut into: Sentence) {
 }
 
 /// The planet under the pointer, in a line: what matters most there.
-priv fn pointed(s: zlo.State) -> Option<(str, str)> {
+fn pointed(s: zlo.State) -> Option<(str, str)> {
     if s.mission.rest.read { return .None }
     let .Some(.Profile(at)) = s.mission.hover else { return .None }
     let .Some(name) = zlo.mission.profile_name(s, at) else { return .None }
@@ -300,7 +300,7 @@ priv fn coming(s: zlo.State, mut into: Sentence) {
 priv fn untouched(s: zlo.State) -> bool { !s.mission.store.map.profiles.any({ f => !f.projects.is_empty() || !f.parked_projects.is_empty() || f.settled_count > 0 }) }
 
 /// The day in one sentence (two short ones when both matter).
-priv fn sentence(s: zlo.State) -> (Sentence, Remedy) {
+fn sentence(s: zlo.State) -> (Sentence, Remedy) {
     let say = Sentence {}
     if s.mission.live.trouble is .Some(why) {
         say.plain(if s.mission.store.map.profiles.is_empty() { "The garden is out of reach. " } else { "This is how things stood a moment ago. " })
@@ -354,9 +354,6 @@ priv fn sentence(s: zlo.State) -> (Sentence, Remedy) {
     say.words = say.words.trim_end()
     (say, .None)
 }
-
-/// The sentence as plain words.
-pub fn words(s: zlo.State) -> str { if pointed(s) is .Some(x) { x.1.clone() } else { sentence(s).0.words.clone() } }
 
 priv fn follow(mut s: zlo.State, way: Way) {
     s.mission.rest.read = false
@@ -419,6 +416,7 @@ priv fn set(s: zlo.State, mut v: ui.View<zlo.Msg>, said: Sentence, width: f32) {
                     }
                     v.decorative()
                 }
+                zlo.kit.hovers(mut v)
             }
         }
     }

@@ -316,7 +316,8 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                     }
                 }
                 if done.reload_timeline { load(mut s, i) }
-                if done.run_ended is .Some(end) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
+                // Stopping a run is the person's own doing: nobody is told.
+                if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
                 if done.reload_timeline || done.run_ended is .Some(_) { zlo.chat.work.refresh(mut s, i) } else { zlo.chat.work.ensure_poll(mut s, i) }
             }
             // What it said is in the stored messages once the run ends.

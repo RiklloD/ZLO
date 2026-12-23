@@ -182,7 +182,7 @@ test "pictures that came together are an arrow apart and closing brings back the
         zlo.mission.pictures.turn(mut s, true)
         assert name_of(s) == "Readings by hour.png"
         zlo.mission.driving.key(mut s, .Escape)
-        assert !zlo.mission.pictures.looking(s) && zlo.mission.sheet.shown(s)
+        assert s.mission.pictures.open is .None && zlo.mission.sheet.shown(s)
     }
 }
 fn name_of(s: zlo.State) -> str { if s.mission.pictures.open is .Some(x) { x.files[x.at].name.clone() } else { "" } }

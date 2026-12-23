@@ -244,6 +244,10 @@ pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
     ""
 }
 
+/// Makes the container just closed the one its parts share the hover of. `inherit_hover` goes by the
+/// nearest container that takes input: without this that can be the whole list a row is in.
+pub fn hovers<M>(mut v: ui.View<M>) { v.on_input { move _ => .Pass } }
+
 /// Names the container it is drawn in, so that `find_described` finds that after the layout. Drawn
 /// first in it; it takes no room.
 pub fn named<M>(mut v: ui.View<M>, words: str) { v.rect("named", ui.Box.fixed(0.0, 0.0)); v.describe(0, words) }

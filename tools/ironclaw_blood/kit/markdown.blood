@@ -169,6 +169,7 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
             }
         }
     }
+    hovers(mut v)
 }
 
 /// Column widths for a table in `width`: what each needs, shrunk in proportion when they do not fit.

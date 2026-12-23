@@ -218,7 +218,7 @@ pub fn handed(s: zlo.State, x: Sheet) -> Option<zlo.mission.made.By> {
 priv fn changed(s: zlo.State, x: Sheet) -> Option<zlo.mission.changes.By> {
     if about(s, x) is .Some(id) { return zlo.mission.changes.by_node(s, id) }
     let .Some(past) = x.past else { return .None }
-    if past.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: x.thread.clone(), change: c.clone() }) } else { .None }
+    if past.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: x.thread.clone(), change: c }) } else { .None }
 }
 
 // ── what is written to it ────────────────────────────────────────────────
