@@ -503,11 +503,21 @@ fn a_timeout_kills_helpers_that_hold_the_pipes() {
         started.elapsed()
     );
     let helper = std::fs::read_to_string(&pid_file).expect("helper pid");
-    let alive = Command::new("kill")
-        .args(["-0", helper.trim()])
-        .status()
-        .expect("kill -0");
-    assert!(!alive.success(), "the helper outlived the timeout");
+    // Killed, it answers `kill -0` until its new parent (launchd, init) has
+    // collected it, which takes a moment on a busy computer.
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", helper.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill -0")
+            .success()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "the helper outlived the timeout");
 }
 
 #[test]
