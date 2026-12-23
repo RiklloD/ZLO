@@ -47,3 +47,18 @@ test "a press only picks where several questions are asked, and takes itself bac
     d.toggle(form.fields[0], "Postgres")
     assert !d.picked("db", "Postgres")
 }
+
+/// What goes for `text` typed into the field `n`; empty when it is no number.
+fn sent(text: str, integer: bool) -> str {
+    let one = zlo.client.wire.QuestionForm { source: .None, message: .None, fields: [field("n", "Seats", true, .Number { integer, minimum: .None, maximum: .None })] }
+    let d = zlo.chat.questions.Draft.of(one)
+    typed(mut d, "n", text)
+    match zlo.chat.questions.answer_of(one, d) { .Ok(a) => if a.values.lookup("n") is .Some(.Number(n)) { n.clone() } else { "?" }, .Err(why) => if why == "“Seats” needs a number" { "" } else { why.clone() } }
+}
+
+test "a number reads however a person writes it, and goes as one" {
+    for (text, number) in [("3", "3"), ("+3", "3"), ("007", "7"), ("-02", "-2"), ("0", "0"), ("-9223372036854775808", "-9223372036854775808")] { assert sent(text, true) == number }
+    for (text, number) in [(".5", "0.5"), ("5.", "5"), ("-.25", "-0.25"), ("+1.50", "1.50"), ("00.5", "0.5"), ("1e3", "1e3"), ("2.e-1", "2e-1"), ("7", "7")] { assert sent(text, false) == number }
+    for text in ["three", "+", "-", "--3", "+-3", "3.5", "1_0", "0x10", "9223372036854775808", "1e2"] { assert sent(text, true) == "" }
+    for text in [".", "-.", "1.2.3", "e5", "1e", "1e999", "nan", "inf", "1,5"] { assert sent(text, false) == "" }
+}

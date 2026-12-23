@@ -107,14 +107,14 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] C19 Words of engine errors: the most specific code, capitalised. R client/src/error.rs:155-183. B client/failure.blood:69-95. (A sentence the engine wrote itself, as for a missing device permission, is still shown in place of its code, and one with no code says what its status means: the Rune app drops the one and says "Request failed" for the other.)
 - [x] C20 Plugin buttons in the composer are read again on a connection, a plugin change and after a failure. R workspace/connection.rs:50, pages/extensions/plugin.rs:93. B compose/offload.blood:72, compose/compose.blood:137.
 - [x] C21 A steer that ends queued or refused restores the room. R chat/steer.rs:441. B chat/host.blood:31.
-- [ ] C22 "Triage an issue" on Linux with the login shell's PATH. R terminal.rs:61-66, system.rs:231. B link/link.blood:360, link/terminal.blood:36.
+- [x] C22 "Triage an issue" on Linux with the login shell's PATH. R terminal.rs:61-66, system.rs:231. B link/link.blood:360, link/terminal.blood:36.
 - [x] C23 Many staged pictures wrap. R chat/thumbs.rs:83. B compose/card.blood:111.
 - [x] C24 The approval pill's spinner can stay on. R chat/approval_mode.rs:172. B compose/access.blood:78,154.
 - [x] C25 "Link a computer" cards know computers linked later. R remote/linked.rs:138-296. B chat/asks.blood:107.
 - [x] C26 `%%{init}%%` over several lines. R rune-mermaid header.rs:52. B rich/mermaid.blood:51.
 - [x] C27 A Gantt task with an unreadable date takes the following ones along. R rune-mermaid gantt.rs:130-185. B rich/gantt.blood:66-86.
-- [ ] C28 Hard-linked files in the `@` menu. R client/src/mentions.rs:295,1263. B client/file_index.blood:256.
-- [ ] C29 Number answers: `+3`, `007`, `.5`, `5.`. R chat/question_form.rs:81. B chat/questions.blood:61-63.
+- [x] C28 Hard-linked files in the `@` menu. R client/src/mentions.rs:295,1263. B client/file_index.blood:256.
+- [x] C29 Number answers: `+3`, `007`, `.5`, `5.`. R chat/question_form.rs:81. B chat/questions.blood:61-63.
 - [x] C30 "Jump to latest" is hidden while room is kept under the prompt. R chat/view.rs:180. B chat/pins.blood:35.
 - [x] C31 Mind map nodes with `:::class`. R rune-mermaid mindmap.rs:82. B rich/plots.blood:79.
 - [x] C32 A chart or diagram inside a block quote stays code; a diagram still arriving is laid out anew with every line (known-gaps). (What is left of the second half is in known-gaps.)

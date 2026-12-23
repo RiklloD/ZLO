@@ -35,7 +35,7 @@ pub struct FileIndex {
 }
 
 /// List the folder `root`. Blocking: run it on a worker.
-pub fn FileIndex.build(root: str) -> FileIndex needs { std.sys.Fs, std.sys.Clock } {
+pub fn FileIndex.build(root: str) -> FileIndex needs { std.sys.Fs, std.sys.Clock, Names } {
     let walked = walk(root, usual(), { _ => {} })
     FileIndex.from_listing(root, walked.files, walked.truncated)
 }
@@ -198,7 +198,7 @@ priv fn open_in(place: Place, name: str) -> std.os.Fd needs { std.sys.Fs } fails
 /// it. Folders are walked depth first, each held open while it is listed, and a symlink
 /// is never listed or entered: a folder swapped for one mid-walk is refused.
 /// `before_enter` runs just before a subfolder (named relative to the root) is opened.
-priv fn walk(root: str, limits: WalkLimits, before_enter: |str| -> ()) -> Walked needs { std.sys.Fs, std.sys.Clock } {
+priv fn walk(root: str, limits: WalkLimits, before_enter: |str| -> ()) -> Walked needs { std.sys.Fs, std.sys.Clock, Names } {
     let w = Walker { limits }
     // A folder that cannot be opened has an empty listing.
     try { walk_root(mut w, root, before_enter)? } catch { std.sys.IoError { .. } => { w.unread += 1 } }
@@ -206,7 +206,7 @@ priv fn walk(root: str, limits: WalkLimits, before_enter: |str| -> ()) -> Walked
 }
 
 priv fn walk_root(mut w: Walker, root: str, before_enter: |str| -> ())
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, Names } fails { std.sys.IoError } {
     // The root is the folder the person picked; below it nothing is followed.
     let picked = std.sys.Fs.resolve(root)?
     let dir = std.sys.Fs.open(picked, .ReadNonBlock)?
@@ -225,7 +225,7 @@ priv fn spent(mut w: Walker) -> bool needs { std.sys.Clock } {
 /// Lists the folder open as `dir`; `at` is its path below the root with a slash at the
 /// end, empty for the root itself.
 priv fn visit(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, before_enter: |str| -> ())
-    needs { std.sys.Fs, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Clock, Names } {
     if spent(mut w) { return }
     let held = w.rules.len()
     if ignore_rules_at(place, ".gitignore") is .Some(file) { w.rules.push(Rules { base: at.len(), file }) }
@@ -235,7 +235,7 @@ priv fn visit(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, 
 }
 
 priv fn visit_entries(mut w: Walker, dir: std.os.Fd, place: Place, at: str, level: u64, before_enter: |str| -> ())
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, Names } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(place.path)?
     if !unmoved(dir, place)? { return }
     for entry in entries {
@@ -254,16 +254,23 @@ priv fn visit_entries(mut w: Walker, dir: std.os.Fd, place: Place, at: str, leve
                 // Swapped for a symlink since it was read: refused here.
                 try { enter(mut w, place, entry.name, "$path/", level + 1, before_enter)? } catch { std.sys.IoError { .. } => { w.unread += 1 } }
             }
-            .File => { if !ignored(w, path, false) { w.files.push(path) } }
+            .File => { if !ignored(w, path, false) && names("${place.path}/${entry.name}") == 1 { w.files.push(path) } }
             // Symlinks, devices, FIFOs, sockets.
             .Symlink | .Other => {}
         }
     }
 }
 
+/// `names.c`: `std.sys.Stat` does not say how many names a file has.
+pub shareable extern service Names { fn of(path: [u8]) -> i64 = "zlo_names_of"; }
+
+/// How many names the file at `path` has. One with another name may be a file from outside the
+/// folder, which is not listed. 0 when it is gone.
+priv fn names(path: str) -> i64 needs { Names } { Names.of(std.bytes.of_str(path)) }
+
 /// Opens the subfolder `name` and lists it.
 priv fn enter(mut w: Walker, parent: Place, name: str, at: str, level: u64, before_enter: |str| -> ())
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, Names } fails { std.sys.IoError } {
     let dir = open_in(parent, name)?
     defer std.sys.Fs.close_quiet(move dir)
     visit(mut w, dir, place_of(dir, "${parent.path}/$name"), at, level, before_enter)

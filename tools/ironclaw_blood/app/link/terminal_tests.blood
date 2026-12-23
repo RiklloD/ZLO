@@ -12,3 +12,31 @@ test "paths are quoted only where a shell needs it" {
     assert quoted("") == "''"
     assert applescript("say \"hi\\\"") == "\"say \\\"hi\\\\\\\"\""
 }
+
+test "a terminal only the login shell knows of is found, and runs the command on that PATH" {
+    if std.os.macos() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("zlo-terminal")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        // Stands in for a terminal installed where only the shell's startup files look.
+        let bin = std.path.join(dir, "bin")
+        std.sys.Fs.make_dir_all(bin)?
+        let terminal = std.path.join(bin, "x-terminal-emulator")
+        std.sys.Fs.write_atomic(terminal, std.bytes.of_str("#!/bin/sh\nprintf %s \"$$*\" >$dir/said.new && mv $dir/said.new $dir/said\n"))?
+        let make = std.sys.command("/bin/chmod")
+        make.args = ["755", terminal.clone()]
+        assert std.sys.Process.run_status(make)?.status is .Code { code: 0 }
+        let facts = zlo.finding.Facts { user_home: dir.clone(), config: std.path.join(dir, "config"), shell: "/bin/sh", path: "/usr/bin:/bin" }
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        zlo.login_path.keep(zlo.login_path.cache_file(facts), "/bin/sh", bin, now, zlo.login_path.stamps(zlo.login_path.watched("/bin/sh", dir, "", "", "/etc")))
+        assert open("zlo triage", facts)
+        // It runs on its own: wait for what it writes, two seconds at most.
+        let wait = std.sys.command("/bin/sh")
+        wait.args = ["-c", "n=0; while [ ! -e \"$$1\" ] && [ $$n -lt 200 ]; do sleep 0.01; n=$$((n + 1)); done", "sh", std.path.join(dir, "said")]
+        let _ = std.sys.Process.run_status(wait)?
+        let said = std.sys.Fs.read_text(std.path.join(dir, "said"))?
+        assert said.contains("-lc export PATH='$bin:/usr/bin:/bin'; ")
+        assert said.ends_with("&& zlo triage")
+    }
+}

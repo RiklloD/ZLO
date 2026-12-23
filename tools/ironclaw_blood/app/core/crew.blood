@@ -8,7 +8,7 @@ pub const WORKERS: u64 = 24
 
 /// What a job may use: the services that are safe on any thread, and the terminal ZLO was started
 /// from for a failure that is no news to the person.
-pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, zlo.client.keychain.Login, std.sys.Process, std.sys.Stdio }
+pub bundle Hands = { zlo.client.Wire, zlo.host.Pipe, zlo.client.keychain.Login, zlo.client.file_index.Names, std.sys.Process, std.sys.Stdio }
 
 /// One job on its way to a worker. `cancel` ends it early, from the loop.
 /// `lane` is where its messages go: 0 for work that belongs to no computer in particular.

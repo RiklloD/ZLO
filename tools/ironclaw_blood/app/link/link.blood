@@ -89,7 +89,8 @@ pub enum Job {
     Look
     Unread
     Import { launch: bool }
-    Triage { command: str, path: str }
+    /// `facts` say how to find the login shell's PATH, where the terminals are.
+    Triage { command: str, facts: zlo.finding.Facts }
     /// Opens an address or files with whatever the person uses for them; files that are not there
     /// are left out.
     Show { what: Vec<str> }
@@ -369,7 +370,7 @@ fn triage_command(engine: str, home: str) -> str {
 
 priv fn triage(mut s: zlo.State) {
     if s.places.engine.is_empty() { note(mut s, "ZLO could not find its command-line tool. Reinstall ZLO, then try again."); return }
-    s.run("", .Link(.Triage { command: triage_command(s.places.engine, s.places.home), path: s.places.path.clone() }))
+    s.run("", .Link(.Triage { command: triage_command(s.places.engine, s.places.home), facts: s.engine.facts.clone() }))
 }
 
 /// The app's own log, and the engine's while it runs on this computer.
@@ -402,7 +403,7 @@ priv fn open(c: zlo.client.Client) -> Opened needs { zlo.client.Wire } fails { z
     Opened { session, inbox, label }
 }
 
-pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs } {
+pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands, std.sys.Fs, std.sys.Clock } {
     // These need no engine.
     if job is .OpenFile { path } {
         if zlo.mission.made.hand_over(path) is .Some(why) { let _ = zlo.crew.tell(msgs, wake, .Link(.NotOpened { path: path.clone(), why })) }
@@ -414,8 +415,8 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
     }
     // A log that cannot be written is nothing to tell the person about.
     if job is .Note { path, at_ms, line } { zlo.log.write(path, at_ms, line) catch { std.sys.IoError { .. } => return }; return }
-    if job is .Triage { command, path } {
-        if !zlo.terminal.open(command, path) { let _ = zlo.crew.tell(msgs, wake, .Link(.TriageFailed { command: command.clone() })) }
+    if job is .Triage { command, facts } {
+        if !zlo.terminal.open(command, facts) { let _ = zlo.crew.tell(msgs, wake, .Link(.TriageFailed { command: command.clone() })) }
         return
     }
     let .Some(c) = client else { return }
