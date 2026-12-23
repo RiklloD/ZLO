@@ -1,6 +1,8 @@
 /// `zlo [--page NAME] [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N] [--thread ID]`: the
 /// app, or with a scene a picture of one screen made without touching anything outside it.
-/// `--thread` fills the window with one conversation, to work on the chat by itself.
+/// `--thread` fills the window with one conversation, to work on the chat by itself. `--retina`
+/// makes the picture at two pixels a point, as the Rune app's are on macOS.
+/// `zlo --drive OUT.png [--size WxH] -- STEP...`: the app off-screen, driven by a script (`zlo.drive`).
 namespace zlo
 
 /// The settings pages `--page` can open on.
@@ -9,7 +11,7 @@ priv const ALL: [Page; 20] = [
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
 ]
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
@@ -17,12 +19,18 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     let thread = ""
     let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
+    let drive = false
+    let retina = false
+    let steps: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match args[i] {
             "--scene" => { scene = next; i += 1 }
             "--snap" => { snap = next; i += 1 }
+            "--retina" => retina = true
+            "--drive" => { snap = next; drive = true; i += 1 }
+            "--" => { while i + 1 < args.len() { i += 1; steps.push(args[i].clone()) } }
             // The settings page to open on, by its name in `zlo.Page`.
             "--page" => { page = next; i += 1 }
             "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
@@ -37,10 +45,6 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         i += 1
     }
     let assets = zlo.app.assets()
-    // A name of its own, so the desktop never mistakes it for the Rune app beside it.
-    let _ = zlo.host.LinuxWindow.app_id(std.bytes.of_str("zlo-blood"))
-    // The app draws its own title bar and edges.
-    let _ = zlo.host.LinuxWindow.client_frame(1)
     let dir = zlo.prefs.folder() ?? ""
     let prefs = if scene.is_empty() && !dir.is_empty() { zlo.prefs.load(dir) } else { zlo.prefs.Prefs { version: zlo.prefs.VERSION } }
     let s = State.new(move prefs, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
@@ -49,18 +53,34 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.assets = assets.clone()
     s.zone = zlo.local.Zone.read(std.sys.Clock.wall().ns / 1_000_000)
     s.zone_ms = s.zone.offset(std.sys.Clock.wall().ns / 1_000_000) * 1_000
-    // As it was left, or as asked for.
-    let open = if w >= 100.0 && h >= 100.0 { zlo.window_state.Saved { w, h } } else if scene.is_empty() { zlo.window_state.opening(zlo.window_state.read(dir)) } else { zlo.window_state.FIRST }
-    s.window.w = open.w
-    s.window.h = open.h
-    s.window.saved = open
-    if open.maximized { s.acts.push(.ToggleMaximise) }
+    // As asked for, or as it was left: where a system says where a window stands, there again; else
+    // the window manager places it and only its size is kept.
+    let kept: Option<zlo.host.Frame> = if scene.is_empty() && snap.is_empty() { zlo.stand.load(dir) } else { .None }
+    if w >= 100.0 && h >= 100.0 { s.window.w = w; s.window.h = h }
+    else if !scene.is_empty() || !snap.is_empty() { s.window.w = zlo.window_state.FIRST.w; s.window.h = zlo.window_state.FIRST.h }
+    else if zlo.host.opening(kept) is .Some(f) {
+        s.window.kept = kept
+        s.window.at = .Some(ui.app.Point.new(f.x, f.y))
+        s.window.w = f.w
+        s.window.h = f.h
+    } else {
+        let open = zlo.window_state.opening(zlo.window_state.read(dir))
+        s.window.w = open.w
+        s.window.h = open.h
+        s.window.saved = open
+        if open.maximized { s.acts.push(.ToggleMaximise) }
+    }
+    if snap.is_empty() { let _ = s.follow_system(zlo.host.facts(0)) }
     s.mission.seed = zlo.client.action_id()
     s.mission.cache_dir = zlo.mission.kept.folder() ?? ""
     s.chat.known.home = zlo.client.home_dir()
     if std.sys.Env.var("TMPDIR") is .Some(t) { if t.starts_with("/") { s.chat.downloads = std.path.join(t, "zlo") } }
     s.chat.stage = thread.clone()
-    let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns }) }
+    let shot: Option<zlo.app.Shot> = if snap.is_empty() { .None } else { .Some(zlo.app.Shot { path: snap, turns, retina }) }
+    if drive && shot is .Some(k) {
+        let script = zlo.drive.parse(steps) catch { zlo.client.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 2 } }
+        shot = .Some(zlo.app.Shot { path: k.path.clone(), retina, driven: true, steps: script })
+    }
     if !scene.is_empty() {
         s.fixture = true
         if !zlo.scenes.set(mut s, scene) { std.sys.Stdio.eprintln("no scene called $scene"); return 2 }
@@ -81,7 +101,7 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.host.Pipe, zlo.host.LinuxWindow, zlo.host.Shader, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.host.Pipe, zlo.host.Window, zlo.host.Shader, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

@@ -7,4 +7,10 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "toml", source: .Blood, caps: [] },
     ]
+    // The login Keychain (`keychain_mac.c`); nothing on other systems.
+    ffi: Ffi {
+        symbols: ["zlo_keychain_*"]
+        common: Link { c_sources: ["keychain_mac.c"], c_flags: ["-Wall", "-Wextra", "-O2"] }
+        macos: Link { frameworks: ["Security", "CoreFoundation"] }
+    }
 }

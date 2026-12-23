@@ -1,0 +1,19 @@
+#!/bin/bash
+# dev/mac-backend start|stop|status [N]: isolated backend N for dev/live on macOS, on port 3320 + N, with
+# its data in ~/.cache/zlo-blood-mac/ref/homeN. It runs a copy of the engine in $ZLO_ENGINE (by default
+# the installed app's zlo-backend; the installed one itself is left alone) through the Rune app's
+# dev/second-backend.sh, which gives it a home and a key file of its own.
+set -eu; cd "$(dirname "$0")/.."
+what=${1:-status}; n=${2:-0}; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
+engine=${ZLO_ENGINE:-$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend}
+export CARGO_TARGET_DIR="$ref/engine" ZLO_SECOND_HOME="$ref/home$n"
+if [ "$what" = start ] && [ ! -x "$ref/engine/debug/zlo" ]; then
+  [ -x "$engine" ] || { echo "no engine at $engine; set ZLO_ENGINE" >&2; exit 1; }
+  mkdir -p "$ref/engine/debug"
+  cp "$engine" "$ref/engine/debug/zlo.new"
+  # Under a name of its own, so the Keychain knows it as nobody.
+  codesign --force --sign - --identifier zlo-blood-test-backend "$ref/engine/debug/zlo.new" 2>/dev/null
+  mv "$ref/engine/debug/zlo.new" "$ref/engine/debug/zlo"
+fi
+[ "$what" = start ] && set -- --port $((3320 + n)) || set --
+exec sh ../ironclaw_rune/dev/second-backend.sh "$what" "$@"

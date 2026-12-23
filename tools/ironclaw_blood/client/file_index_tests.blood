@@ -97,8 +97,8 @@ test "a folder above the walk swapped for a symlink leads it nowhere else" {
         })
         assert swaps == 1
         assert !walked.files.any({ f => f.contains("OUTSIDE") })
-        // Linux still lists the folder it holds open.
-        if std.os.linux() { assert walked.files == ["a/b/inner.txt"] }
+        // Both still list the folder they hold open.
+        if std.os.linux() || std.os.macos() { assert walked.files == ["a/b/inner.txt"] }
     }
 }
 

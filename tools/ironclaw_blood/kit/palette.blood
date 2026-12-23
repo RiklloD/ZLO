@@ -49,6 +49,15 @@ pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 /// `wash` as it looks on `surface`.
 pub fn Wash.on(w: Wash, surface: ui.Color) -> ui.Color { ui.Color.over_srgb(surface, w.ink, w.alpha) }
 
+/// The same for something the wash must not hide, a picture that is about as bright as `like`: ink
+/// that lets it through. The window blends in linear light, which the alpha makes up for.
+pub fn Wash.through(w: Wash, like: ui.Color) -> ui.Color {
+    let there = w.on(like)
+    let way = (w.ink.r - like.r) + (w.ink.g - like.g) + (w.ink.b - like.b)
+    if std.f32.abs(way) < 0.001 { return w.ink.with_alpha(w.alpha) }
+    w.ink.with_alpha(std.num.clamp<f32>(((there.r - like.r) + (there.g - like.g) + (there.b - like.b)) / way, 0.0, 1.0))
+}
+
 /// `ink` at `alpha` over `surface`, blended as the design's numbers were chosen.
 pub fn tint(surface: ui.Color, ink: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(surface, ink, alpha) }
 

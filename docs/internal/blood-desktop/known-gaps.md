@@ -12,7 +12,8 @@ What is missing or different and known to be, for the whole app. A feature's own
   Rune app too.
 - Feel (`blood/app-feel`): controls that shrink a little while held, hover that fades, blur behind menus and
   panes, more entrances and exits, momentum, pinch, dropping files on the window, input methods.
-- macOS (`blood/app-macos`), waiting for the user's Mac.
+- macOS (`blood/app-macos`): the whole app builds and paints the garden there; the full menu bar, the bundle and what
+  only macOS has are being built.
 
 ## Blood and its toolkit
 
@@ -22,6 +23,14 @@ What is missing or different and known to be, for the whole app. A feature's own
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
+
+## macOS
+
+- Everything that needs a hand at the Mac is untried: dragging the title bar, the Dock, full screen, input
+  methods, VoiceOver. The list is in [inventory/macos.md](inventory/macos.md).
+- **An answer over https that ends with the connection** and is cut off reads as whole. The gateway sends none.
+- **Signed ad hoc**, so macOS asks again after every build before the app reads a token from the Keychain.
+- The window is never translucent.
 
 ## Deliberate differences from the Rune app
 

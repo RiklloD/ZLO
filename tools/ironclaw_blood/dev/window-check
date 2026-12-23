@@ -1,0 +1,30 @@
+#!/bin/bash
+# dev/window-check [--now]: opens the real app from its bundle for a few seconds, with a home and an engine
+# of its own (dev/mac-backend start 1), and looks whether its window stands where it was left, whether it
+# rests when nothing happens, and whether it goes away when told. macOS only. It puts a window on the
+# person's screen, so it does nothing until they have been away for ten minutes; --now is for your own Mac.
+set -u; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/window-check is for macOS" >&2; exit 2; }
+tool=build/window-check; app="build/ZLO Blood.app/Contents/MacOS/zlo-blood"
+[ "$tool" -nt dev/window_check.m ] || clang -fobjc-arc -O2 dev/window_check.m -framework AppKit -o "$tool" || exit 1
+[ -x "$app" ] || { echo "build it first: ./bundle-macos.sh" >&2; exit 1; }
+idle=$("$tool" --idle)
+[ "${1:-}" = --now ] || [ "$idle" -ge 600 ] || { echo "the person was here $idle s ago: not now" >&2; exit 3; }
+ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}; person="$ref/window"; settings="$person/Library/Application Support/ZLO"
+rm -rf "$person"; mkdir -p "$settings" build/live
+echo '{"x":140.0,"y":110.0,"w":1100.0,"h":700.0,"maximized":false}' > "$settings/window-blood.json"
+env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN HOME="$person" ZLO_HOME="$ref/home1" "$app" > build/live/window.log 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null' EXIT
+bad=0
+read -r id at size < <("$tool" $pid)
+[ "$at $size" = "140,110 1100x700" ] && echo "ok    the window stands where it was left" || { bad=1; echo "WRONG the window: $id $at $size"; }
+sleep 1.5
+"$tool" --may-look && screencapture -x -o -l"$id" build/live/window.png && echo "      its picture: build/live/window.png"
+before=$(ps -o time= -p $pid); sleep 4; after=$(ps -o time= -p $pid)
+ms() { awk -F'[:.]' '{ print ($1 * 60 + $2) * 1000 + $3 * 10 }' <<<"$1"; }
+spent=$(( $(ms "$after") - $(ms "$before") ))
+[ $spent -le 60 ] && echo "ok    at rest it works $spent ms in 4 s" || { bad=1; echo "WRONG at rest it works $spent ms in 4 s"; }
+kill -0 $pid 2>/dev/null && echo "ok    it runs on" || { bad=1; echo "WRONG it ended by itself"; cat build/live/window.log; }
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+exit $bad

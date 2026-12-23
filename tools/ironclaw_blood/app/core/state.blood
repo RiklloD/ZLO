@@ -19,6 +19,8 @@ pub enum Conn {
     Ready
 }
 
+priv const FRAMED: bool = if std.os.macos() { false } else { true }
+
 /// What the window tells about itself.
 @derive(Copy)
 pub struct WindowFacts {
@@ -28,13 +30,19 @@ pub struct WindowFacts {
     pub scale: f32 = 1.0
     pub active: bool = true
     pub maximised: bool = false
-    /// The app draws the title bar and edges itself.
-    pub framed: bool = true
+    pub full_screen: bool = false
+    /// The app draws the title bar and edges itself; macOS has them of its own.
+    pub framed: bool = FRAMED
+    /// Where it opens, when that is the app's to say.
+    pub at: Option<ui.app.Point> = .None
+    /// Where it stands, on a system that says so, and what is saved of it (`zlo.stand`).
+    pub stands: Option<zlo.host.Frame> = .None
+    pub kept: Option<zlo.host.Frame> = .None
     /// Whether it fills the screen is to be asked again.
     pub ask: bool = false
     /// What the pointer looks like now (`zlo.app`).
     pub cursor: u64 = 0
-    /// What the next launch opens with.
+    /// What the next launch opens with, where the window manager places the window.
     pub saved: zlo.window_state.Saved = zlo.window_state.FIRST
 }
 
@@ -67,6 +75,8 @@ pub enum Act {
     Paste { to: PasteTo }
     Minimise
     ToggleMaximise
+    /// The title bar was clicked twice: the system knows what the person wants of that.
+    TitleTwice
     /// Brings the window to the front, with the desktop's leave from a notification or none.
     Raise { token: str }
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
@@ -191,6 +201,16 @@ pub fn State.forget(mut s: State, name: str) {
     while i < s.timers.len() {
         if s.timers[i].name == name { let _ = s.timers.swap_remove(i) catch { std.NotFound { .. } => return } } else { i += 1 }
     }
+}
+
+/// Takes on the system's dark or light and its wish for less motion. True when either changed.
+pub fn State.follow_system(mut s: State, f: zlo.host.Facts) -> bool {
+    let dark = f.dark ?? s.system_dark
+    if dark == s.system_dark && f.reduced == s.system_reduced { return false }
+    s.system_dark = dark
+    s.system_reduced = f.reduced
+    s.l = s.look_now()
+    true
 }
 
 /// Whether the timer called `name` is running.

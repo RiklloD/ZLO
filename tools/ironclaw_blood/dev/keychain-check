@@ -1,0 +1,16 @@
+#!/bin/bash
+# dev/keychain-check: a made-up token goes into the login Keychain, comes back, is replaced and
+# deleted, under a service name made for this one run. No other item is read or changed. macOS only.
+#   blood build zlo.probe.main -o build/zlo-probe && dev/keychain-check
+set -u; cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "dev/keychain-check is for macOS" >&2; exit 2; }
+service="ZLO Blood check $$"
+trap 'security delete-generic-password -s "$service" >/dev/null 2>&1' EXIT
+said=$(build/zlo-probe --keychain "$service" 2>&1)
+want="before: nothing
+kept: icd_first, another: nothing
+replaced: icd_second
+deleted: nothing"
+[ "$said" = "$want" ] || { echo "WRONG:"; echo "$said"; exit 1; }
+security find-generic-password -s "$service" >/dev/null 2>&1 && { echo "WRONG: the item is still there"; exit 1; }
+echo "ok: a token was kept, read, replaced and deleted"
