@@ -162,6 +162,7 @@ fn input() -> TurnInput {
         files: Vec::new(),
         work_dir: None,
         linked_machines: None,
+        holds: None,
         briefing: None,
     }
 }

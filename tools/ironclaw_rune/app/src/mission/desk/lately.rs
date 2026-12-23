@@ -53,7 +53,6 @@ pub struct Done {
     pub profile_id: String,
     pub title: String,
     pub said: String,
-    pub broke: bool,
     pub at: i64,
     /// The documents its result hands over.
     pub made: Vec<MadeFile>,
@@ -119,7 +118,7 @@ pub fn all(s: &State) -> Vec<Done> {
         for project in &profile.projects {
             let mut done = Vec::new();
             let mut add = |id: NodeId, thread: &str, title: &str, said: Option<&str>, src, at| {
-                let said = said.map(words::gist).unwrap_or_default();
+                let said = came(said, src);
                 if !said.is_empty() {
                     // Its own, so that a press asks the thread that made it.
                     let made = made::of(s, &id).filter(|(by, _)| *by == thread);
@@ -131,7 +130,6 @@ pub fn all(s: &State) -> Vec<Done> {
                         profile_id: profile.profile_id.clone(),
                         title: title.to_string(),
                         said,
-                        broke: src == Some(OutcomeSource::Error),
                         at,
                         way: Way::Node(id),
                     });
@@ -165,7 +163,7 @@ pub fn all(s: &State) -> Vec<Done> {
     }
     let known: HashSet<String> = out.iter().map(|d| d.thread.clone()).collect();
     for row in s.mission.desk.lately.settled.values().flatten() {
-        let said = row.outcome.as_deref().map(words::gist).unwrap_or_default();
+        let said = came(row.outcome.as_deref(), row.outcome_source);
         if said.is_empty() || known.contains(&row.thread_id) {
             continue;
         }
@@ -174,7 +172,6 @@ pub fn all(s: &State) -> Vec<Done> {
             profile_id: row.profile_id.clone(),
             title: row.title.clone(),
             said,
-            broke: row.outcome_source == Some(OutcomeSource::Error),
             at: row.last_activity_at,
             made: row.made.clone(),
             changed: row.changed,
@@ -186,6 +183,16 @@ pub fn all(s: &State) -> Vec<Done> {
     out.dedup_by(|a, b| a.thread == b.thread);
     out.truncate(SHOWN);
     out
+}
+
+/// What came of it. Of what stopped, the reason alone: it is dealt with, and
+/// what to do about it no longer matters.
+fn came(said: Option<&str>, source: Option<OutcomeSource>) -> String {
+    match (said, source) {
+        (Some(why), Some(OutcomeSource::Error)) => words::told(why).0,
+        (Some(said), _) => words::gist(said),
+        (None, _) => String::new(),
+    }
 }
 
 /// "07:26" today, else "Yesterday", "Sunday".
@@ -230,11 +237,7 @@ fn line(s: &State, done: Done) -> El {
         .child(
             text(done.said.clone())
                 .font(optics::line())
-                .color(if done.broke {
-                    optics::crimson(p)
-                } else {
-                    p.text_muted
-                })
+                .color(p.text_muted)
                 .w_full()
                 .wrap_anywhere()
                 .max_lines(3),
@@ -279,4 +282,20 @@ pub fn view(s: &State) -> Option<El> {
             .child(parts::heading("Lately", s.palette.text_faint))
             .child(parts::rows(all.into_iter().map(|x| line(s, x)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stopped_and_was_put_away_is_told_by_its_reason_alone() {
+        let why = "The model's account is out of credit. Add some, or choose another model.";
+        assert_eq!(
+            came(Some(why), Some(OutcomeSource::Error)),
+            "The model's account is out of credit."
+        );
+        assert_eq!(came(Some(why), Some(OutcomeSource::Excerpt)), why);
+        assert_eq!(came(None, None), "");
+    }
 }

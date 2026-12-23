@@ -1527,7 +1527,10 @@ async fn a_lagging_live_stream_replays_nothing_older_than_its_snapshot() {
     let thread = ThreadId::new("thread-lag").unwrap();
     let run = &uuid::Uuid::new_v4().to_string();
     bridge.turn_started(&thread, run);
-    let stream = super::external::live_stream(Arc::clone(&bridge), thread.clone()).unwrap();
+    let (_dir, _db, engine, ..) = super::mission_tests::setup().await;
+    let store = engine.store().clone();
+    let stream = super::external::live_stream(store, Arc::clone(&bridge), thread.clone());
+    let stream = stream.await.unwrap();
     let live = stream.subscription.expect("live subscription");
     // Overflow the bridge's buffer before the stream reads a frame.
     for i in 0..400 {

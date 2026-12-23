@@ -8,6 +8,11 @@ use ironclaw_orchestrator::model::ThreadScope;
 use tower::ServiceExt;
 
 async fn fixture(dir: &std::path::Path) -> (Arc<CliBridge>, Router, ThreadId) {
+    let (bridge, router, thread, _) = parts(dir).await;
+    (bridge, router, thread)
+}
+
+async fn parts(dir: &std::path::Path) -> (Arc<CliBridge>, Router, ThreadId, Arc<Engine>) {
     let db = Arc::new(
         libsql::Builder::new_local(dir.join("o.db"))
             .build()
@@ -26,11 +31,11 @@ async fn fixture(dir: &std::path::Path) -> (Arc<CliBridge>, Router, ThreadId) {
     engine.ensure_thread(&thread, &scope, None).await.unwrap();
     let bridge = CliBridge::new(std::time::Duration::from_secs(5));
     let mount = cli_bridge_route_mount(
-        CliBridgeRouteState::new(Arc::clone(&bridge), engine),
+        CliBridgeRouteState::new(Arc::clone(&bridge), Arc::clone(&engine)),
         SocketAddr::from(([127, 0, 0, 1], 4100)),
     )
     .unwrap();
-    (bridge, mount.router, thread)
+    (bridge, mount.router, thread, engine)
 }
 
 async fn post(
@@ -129,4 +134,98 @@ async fn webhook_route_is_loopback_only_and_refuses_unknown_keys() {
         let response = router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected, "peer {peer:?}");
     }
+}
+
+/// Asks the person, as `ask_user` does: it takes as long as they take.
+struct Patient(Arc<tokio::sync::Notify>);
+
+#[async_trait::async_trait]
+impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for Patient {
+    fn tools(&self) -> Vec<serde_json::Value> {
+        vec![serde_json::json!({"name": "patient", "inputSchema": {"type": "object"}})]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name == "patient"
+    }
+    async fn call(
+        &self,
+        _thread: &ironclaw_orchestrator::model::ThreadRecord,
+        _name: &str,
+        _arguments: &serde_json::Value,
+    ) -> serde_json::Value {
+        self.0.notified().await;
+        serde_json::json!({"content": [{"type": "text", "text": "The market"}], "isError": false})
+    }
+}
+
+/// Claude Code drops a call that says nothing for a minute, and one on an open
+/// stream that shows no progress for five: one that takes longer is answered
+/// as a stream that says it is still at work.
+#[tokio::test]
+async fn an_answer_that_takes_long_is_streamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bridge, _, thread, engine) = parts(dir.path()).await;
+    let answered = Arc::new(tokio::sync::Notify::new());
+    bridge.add_tool_provider(Arc::new(Patient(Arc::clone(&answered))));
+    let mut state = CliBridgeRouteState::new(Arc::clone(&bridge), engine);
+    state.plain_within = Duration::from_millis(30);
+    let listener = SocketAddr::from(([127, 0, 0, 1], 4100));
+    let router = cli_bridge_route_mount(state, listener).unwrap().router;
+    let grant = SessionGrant {
+        thread_id: thread,
+        run_id: "r".into(),
+    };
+    let token = bridge.mint_token(grant, SESSION_TOKEN_TTL);
+    let request = |accept: &str| {
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "patient", "arguments": {}}});
+        let mut request = Request::post(CLI_BRIDGE_MCP_PATH)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::ACCEPT, accept)
+            .body(Body::from(call.to_string()))
+            .unwrap();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 50000));
+        request.extensions_mut().insert(ConnectInfo(peer));
+        request
+    };
+    let read = |response: Response| async move {
+        let kind = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        let kind = kind.to_string();
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES);
+        (
+            kind,
+            String::from_utf8(body.await.unwrap().to_vec()).unwrap(),
+        )
+    };
+
+    let streams = request("application/json, text/event-stream");
+    let response = router.clone().oneshot(streams).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "it began before the answer"
+    );
+    answered.notify_one();
+    let (kind, body) = read(response).await;
+    assert_eq!(kind, "text/event-stream");
+    let data = body.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["result"]["content"][0]["text"], "The market");
+
+    let sign = |token: Option<&serde_json::Value>| {
+        let event = sign_of_life(token, 3).unwrap();
+        format!("{event:?}")
+    };
+    let named = serde_json::json!(2);
+    let progress = sign(Some(&named));
+    assert!(progress.contains("notifications/progress") && progress.contains("progressToken"));
+    assert!(!sign(None).contains("notifications/progress"));
+
+    // One that reads no streams waits for a plain answer.
+    answered.notify_one();
+    let plain = request("application/json");
+    let (kind, body) = read(router.oneshot(plain).await.unwrap()).await;
+    assert_eq!(kind, "application/json");
+    assert!(body.contains("The market"), "{body}");
 }

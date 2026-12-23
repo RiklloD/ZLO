@@ -10,9 +10,12 @@
 //! "Open full thread" leaves for the classic chat. Closing it touches
 //! nothing about the run.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{Cursor, El, Span, Tx, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::mission::{CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow};
+use zlo_client::mission::{
+    CodeChange, MadeFile, MapProjectState, MapTaskState, MissionLedgerRow, OutcomeSource,
+    SettledQuestion,
+};
 use zlo_client::orchestration::TaskStatus;
 use zlo_client::transcript::Row;
 
@@ -237,6 +240,16 @@ pub(super) fn write(s: &mut State, typed: &str) -> bool {
     true
 }
 
+/// What the open sheet shows of what is on the map.
+pub(super) fn shown(s: &State) -> Option<NodeId> {
+    let thread = s.mission.sheet.as_ref()?.thread.clone()?;
+    let store = &s.mission.store;
+    match store.task(&thread) {
+        Some(_) => Some(NodeId::Task(thread)),
+        None => store.project(&thread).map(|_| NodeId::Project(thread)),
+    }
+}
+
 /// Whether the open sheet's field has the keys.
 pub(super) fn writing(s: &State) -> bool {
     s.mission.reply.focused && hears(s)
@@ -284,7 +297,13 @@ fn say(s: &mut State, tx: &mut Tx) {
     }
     s.mission.reply.replace_text("");
     leave_draft(s);
+    // Told on the way through what is new, there is nothing left to do here:
+    // the person goes on.
+    let on_the_way = shown(s).is_some() && super::round::told_of(s) == shown(s);
     tell(s, words, tx);
+    if on_the_way {
+        super::round::next(s, tx);
+    }
 }
 
 /// Say `words` to the open sheet's thread for the person.
@@ -336,6 +355,11 @@ struct Facts {
     /// Why a long run may want a look.
     heat: Option<String>,
     outcome: Option<String>,
+    /// The same as somebody put it in words: said first where the answer
+    /// itself is long.
+    short: Option<String>,
+    /// What the person answered when it asked them.
+    decided: Vec<SettledQuestion>,
     goal: Option<String>,
     keep: bool,
     unread: bool,
@@ -356,9 +380,20 @@ fn past_facts(s: &State, past: &MissionLedgerRow) -> Facts {
         also: computer.iter().map(|name| format!("on {name}")).collect(),
         computer,
         outcome: past.outcome.as_deref().map(words::gist),
+        short: in_words(past.outcome.as_ref(), past.outcome_source),
         goal: past.goal_objective.clone(),
         ..Facts::default()
     }
+}
+
+/// An answer longer than this is worth a line before it.
+const LONG: usize = 500;
+
+/// What came of it, when it was put in words and is no excerpt of the answer.
+fn in_words(outcome: Option<&String>, source: Option<OutcomeSource>) -> Option<String> {
+    outcome
+        .filter(|_| source == Some(OutcomeSource::TaskModel))
+        .cloned()
 }
 
 fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
@@ -407,6 +442,7 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
             &project.outcome,
         ),
     };
+    let source = task.map_or(project.outcome_source, |t| t.outcome_source);
     let working = standing.sign == Sign::Working;
     Some(Facts {
         profile_id: profile.profile_id.clone(),
@@ -424,6 +460,12 @@ fn facts(s: &State, sheet: &Sheet) -> Option<Facts> {
             .as_deref()
             .map(words::gist)
             .filter(|x| !x.is_empty()),
+        short: in_words(outcome.as_ref(), source).filter(|_| !working),
+        // A task's own is told with its project.
+        decided: match task {
+            Some(_) => Vec::new(),
+            None => project.decided.clone(),
+        },
         goal: project.goal.as_ref().map(|g| g.objective.clone()),
         keep: project.keep,
         unread: project.state == MapProjectState::CompleteUnread
@@ -569,6 +611,30 @@ fn hands(s: &State, thread: &str, f: &Facts) -> Option<El> {
 
 /// What needs the person, what it is doing, then what was asked and what
 /// came of it.
+/// `said` is the person's answer to a question of a turn that did not wait
+/// for it: the question, and under it what they answered.
+fn answers(said: &str, decided: &[SettledQuestion]) -> bool {
+    decided.iter().any(|d| {
+        let rest = said.trim().strip_prefix(d.question.trim());
+        rest.is_some_and(|rest| rest.trim_start().starts_with(d.answer.trim()))
+    })
+}
+
+/// A question it asked, and the person's answer in full ink.
+fn settled(p: &crate::design::Palette, decided: &SettledQuestion) -> El {
+    let (question, answer) = (decided.question.trim(), decided.answer.trim());
+    let from = question.len() + 1;
+    let said = format!("{question} {answer}");
+    let all = said.len();
+    text(said)
+        .font(optics::line().lh(19.))
+        .color(p.text_muted)
+        .spans([Span::new(from, all).color(p.text)])
+        .w_full()
+        .wrap_anywhere()
+        .max_lines(3)
+}
+
 fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     let p = &s.palette;
     let thread = s
@@ -581,10 +647,12 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
     let last = rows
         .iter()
         .rposition(|r| matches!(r.as_ref(), Row::User { .. }));
-    let asked = match last.map(|i| rows[i].as_ref()) {
-        Some(Row::User { text, .. }) => Some(text.clone()),
-        _ => f.goal.clone(),
-    };
+    // An answer that began a turn is told below, as what was decided.
+    let asked = rows.iter().rev().find_map(|r| match r.as_ref() {
+        Row::User { text, .. } if !answers(text, &f.decided) => Some(text.clone()),
+        _ => None,
+    });
+    let asked = asked.or_else(|| f.goal.clone());
     // What was said before it was asked is no answer to it.
     let since = &rows[last.map_or(0, |i| i + 1)..];
     let answer = since.iter().rev().find_map(|r| match r.as_ref() {
@@ -635,8 +703,29 @@ fn brief(s: &State, f: &Facts, k: &Kit) -> El {
                 .max_lines(3),
         );
     }
+    if !f.decided.is_empty() {
+        told = true;
+        let lines = f.decided.iter().rev().map(|d| settled(p, d));
+        story = story.child(
+            col()
+                .key("mc-sheet-decided")
+                .w_full()
+                .gap(3.)
+                .children(lines),
+        );
+    }
     if let Some((key, said)) = answer {
         told = true;
+        let short = f.short.as_ref();
+        story = story.children(short.filter(|_| said.chars().count() > LONG).map(|short| {
+            text(short.trim().to_string())
+                .key("mc-sheet-short")
+                .font(optics::lead())
+                .color(p.text)
+                .w_full()
+                .wrap_anywhere()
+                .pb(6.)
+        }));
         story = story.child(
             el().key("mc-sheet-answer")
                 .w_full()
@@ -887,7 +976,13 @@ pub(super) fn view(s: &State, k: &Kit) -> Option<Face> {
     };
     let later = away(s).map(|name| format!("Tell it when {name} is back"));
     let hint = later.as_deref().unwrap_or(hint);
-    foot = foot.children(field(s, hint)).child(acts(s, sheet, &f));
+    // "What next?" with the likeliest answers over it.
+    let moves = shown(s).filter(|_| !sheet.work && s.mission.reply.text.trim().is_empty());
+    let moves = moves.and_then(|id| super::moves::view(s, &id));
+    foot = foot
+        .children(moves.map(|x| el().w_full().mx(-10.).child(x)))
+        .children(field(s, hint))
+        .child(acts(s, sheet, &f));
     let content = col()
         .key("mc-sheet")
         .w_full()

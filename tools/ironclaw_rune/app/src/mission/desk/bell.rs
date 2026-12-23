@@ -1,14 +1,16 @@
 //! The bell, opened in the column: what happened, newest first, on every
-//! computer. A press marks it seen and goes to the work it is about.
+//! computer. A press marks it seen and goes to the work it is about. At its
+//! foot, how the person wants to hear of what waits on them.
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{Cursor, El, Tx, col, el, row, text};
+use zlo_client::mission::MissionPresenceMode;
 use zlo_client::notification_inbox::{ProductNotification, ProductNotificationKind};
 
 use super::parts::{self, GUTTER, HANG};
 use crate::design::motion;
 use crate::icons;
 use crate::mission::sky::Sign;
-use crate::mission::{optics, pane, words};
+use crate::mission::{optics, pane, phrase, words};
 use crate::pages::notifications::{self, Entry};
 use crate::state::{Page, State};
 
@@ -133,6 +135,96 @@ pub fn whole(s: &State, key: &str, label: &str, page: Page) -> El {
         )
 }
 
+/// How the person hears of what waits on them, in words.
+const WAYS: [(MissionPresenceMode, &str, &str); 3] = [
+    (
+        MissionPresenceMode::Here,
+        "Tell me here",
+        "Nova says it, then this computer notifies you",
+    ),
+    (
+        MissionPresenceMode::Away,
+        "My phone",
+        "It goes to your phone",
+    ),
+    (
+        MissionPresenceMode::Quiet,
+        "Stay quiet",
+        "It only shows in the garden",
+    ),
+];
+
+fn presence(s: &State) -> El {
+    const H: f32 = 30.;
+    let p = &s.palette;
+    let now = s.prefs.mission_presence;
+    let wide = |label: &str| phrase::width(label, &optics::word()).ceil() + 1.;
+    // A slim column keeps the words whole and draws them together.
+    let all: f32 = WAYS.iter().map(|(_, label, _)| wide(label)).sum();
+    let room = super::width(s) - 2. * (GUTTER - HANG);
+    let beside = ((room - all) / 6.).clamp(1., HANG);
+    let mut at = 0.;
+    let mut wash = el();
+    let mut line = row().w_full().h(H);
+    for (mode, label, help) in WAYS {
+        let on = mode == now;
+        let w = wide(label) + 2. * beside;
+        if on {
+            wash = el()
+                .key("mc-reach-wash")
+                .pin(Some(at), Some(0.), None, None)
+                .size(w, H)
+                .radius(optics::CONTROL_RADIUS)
+                .fill(optics::wash(p))
+                .inert()
+                .a11y_hidden()
+                .motion(motion::pill());
+        }
+        at += w;
+        line = line.child(
+            row()
+                .key(format!("mc-reach-{label}"))
+                .w(w)
+                .h(H)
+                .center()
+                .hover_group()
+                .role("radio")
+                .cursor(Cursor::Pointer)
+                .label(format!("{label}: {help}"))
+                .help(help)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    motion::tick(tx);
+                    super::keep(s, |p| p.mission_presence = mode);
+                })
+                .child(
+                    text(label)
+                        .font(optics::word())
+                        .color(if on { p.text } else { p.text_muted })
+                        .group_color(p.text),
+                ),
+        );
+    }
+    col()
+        .key("mc-reach")
+        .w_full()
+        .pt(10.)
+        .pb(6.)
+        .gap(4.)
+        .role("radiogroup")
+        .label("When something waits on you")
+        .child(
+            text("When something waits on you")
+                .font(optics::small())
+                .color(p.text_faint)
+                .px(GUTTER),
+        )
+        .child(
+            el().px(GUTTER - HANG)
+                .child(el().w_full().h(H).child(wash).child(line)),
+        )
+}
+
 pub fn view(s: &State) -> El {
     let entries = notifications::entries(s);
     let state = &s.pages.notifications;
@@ -147,7 +239,7 @@ pub fn view(s: &State) -> El {
     }
     let mut list = col().w_full().gap(3.);
     if let Some(why) = &state.error {
-        list = list.child(parts::note(s, crate::mission::phrase::plain(why)).pb(12.));
+        list = list.child(parts::note(s, phrase::plain(why)).pb(12.));
     } else if entries.is_empty() {
         list = list.child(parts::note(
             s,
@@ -175,4 +267,5 @@ pub fn view(s: &State) -> El {
         .min_h(0.)
         .child(head(s, "Notifications", acts))
         .child(parts::scroll("mc-bell-scroll", list))
+        .child(presence(s))
 }

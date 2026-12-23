@@ -10,15 +10,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::descriptors::ProductView;
-
-/// Body-free selector for the usage view.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UsageReportRequest {}
+use crate::descriptors::{EmptyProductCommandInput, ProductView};
 
 /// `GET /api/webchat/v2/usage`.
-pub const USAGE_REPORT_VIEW: ProductView<UsageReportRequest, UsageReport> =
+pub const USAGE_REPORT_VIEW: ProductView<EmptyProductCommandInput, UsageReport> =
     ProductView::unpaginated("usage.report");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

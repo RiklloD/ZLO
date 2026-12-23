@@ -25,6 +25,9 @@ const SEARCH_PAGES: usize = 10;
 fn strip_private(map: &mut MissionMap) {
     let private = private_profiles(map);
     for profile in map.profiles.iter_mut().filter(|p| p.private_to_nova) {
+        profile.standing = None;
+        profile.dates.clear();
+        profile.holds.clear();
         for project in profile
             .projects
             .iter_mut()
@@ -33,6 +36,8 @@ fn strip_private(map: &mut MissionMap) {
             project.title = "[private]".into();
             project.goal = None;
             project.outcome = None;
+            project.next.clear();
+            project.decided.clear();
             project.made.clear();
             project.changed = None;
             project.live_verb = None;
@@ -64,6 +69,7 @@ impl Call<'_> {
         );
         let mut map = map?;
         strip_private(&mut map);
+        let rules = self.engine.store().all_rules(&self.owner()).await?;
         let purposes = profiles?
             .into_iter()
             .filter_map(|p| {
@@ -84,6 +90,7 @@ impl Call<'_> {
                 .ok() // silent-ok: the load is left out when it is slow to read
                 .and_then(|r| r.cpu_usage)
                 .map(|share| (share * 100.0).round().clamp(0.0, 100.0) as u8),
+            rules,
         })
     }
 

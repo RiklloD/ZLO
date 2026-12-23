@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ironclaw_host_api::agent_plan::QuestionFieldKind;
+use ironclaw_cli_providers::bridge::question_record;
+use ironclaw_host_api::agent_plan::{QuestionFieldKind, QuestionForm};
 use ironclaw_host_api::turn::{TurnActor, TurnRunId};
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::inbox::{AwaitingKind, InboxRecord, InboxThread, classify};
@@ -47,6 +48,69 @@ async fn approval_ask(
             None
         }
     }
+}
+
+/// An item of `kind` that says nothing yet.
+fn blank(kind: AttentionKind) -> AttentionItem {
+    AttentionItem {
+        kind,
+        source_ref: String::new(),
+        thread_id: String::new(),
+        root_thread_id: String::new(),
+        profile_id: String::new(),
+        project_title: String::new(),
+        task_title: None,
+        subagent_title: None,
+        tool_name: None,
+        question: String::new(),
+        why: None,
+        choices: Vec::new(),
+        nova_suggestion: None,
+        raised_at: 0,
+        blocks: 0,
+        seen_at: None,
+        nudged_at: None,
+        run_id: None,
+        question_field_id: None,
+        question_open: false,
+        approval: None,
+    }
+}
+
+/// `item` (which says who asks) with what `form` asks. One question, answered
+/// with one pick or in words, can be answered without its whole form.
+fn question_item(form: QuestionForm, item: AttentionItem) -> Option<AttentionItem> {
+    let alone = form.fields.len() == 1;
+    let first = form.fields.into_iter().next()?;
+    let (one, open) = match &first.kind {
+        QuestionFieldKind::Choice {
+            multi, allow_other, ..
+        } => (!multi, *allow_other),
+        QuestionFieldKind::Text { .. } => (true, true),
+        _ => (false, false),
+    };
+    let choices = match first.kind {
+        QuestionFieldKind::Choice { options, .. } => options
+            .into_iter()
+            .map(|o| AttentionChoice {
+                id: o.wire_value().to_string(),
+                label: o.label,
+                description: o.description,
+                recommended: o.recommended,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let answerable = one && alone;
+    Some(AttentionItem {
+        tool_name: first.header,
+        question: first.label,
+        why: first.description.or(form.message),
+        choices,
+        question_field_id: answerable.then_some(first.id),
+        question_open: answerable && open,
+        ..item
+    })
 }
 
 #[expect(
@@ -328,57 +392,29 @@ pub(super) async fn collect_attention(
                         TurnRunId::from_uuid(uuid),
                     )
                     .await
-                    && let Some(first) = form.fields.first()
                 {
                     found_question = true;
-                    let key = (AttentionKind::Question, call_id.clone());
+                    let key = (AttentionKind::Question, call_id);
                     if seen_keys.insert(key.clone()) {
-                        let choices = match &first.kind {
-                            QuestionFieldKind::Choice { options, .. } => options
-                                .iter()
-                                .map(|o| AttentionChoice {
-                                    id: o.wire_value().to_string(),
-                                    label: o.label.clone(),
-                                    description: o.description.clone(),
-                                    recommended: o.recommended,
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        // One field, answered with one pick or in words, can
-                        // be answered without its whole form.
-                        let (one, open) = match &first.kind {
-                            QuestionFieldKind::Choice {
-                                multi, allow_other, ..
-                            } => (!multi, *allow_other),
-                            QuestionFieldKind::Text { .. } => (true, true),
-                            _ => (false, false),
-                        };
-                        let answerable = one && form.fields.len() == 1;
                         let mark = marks.get(&key);
-                        items.push(AttentionItem {
-                            kind: AttentionKind::Question,
-                            source_ref: call_id,
-                            thread_id: tid.to_string(),
-                            root_thread_id: root_id.clone(),
-                            profile_id: profile_id.clone(),
-                            project_title: project_title.clone(),
-                            task_title: task_title.clone(),
-                            subagent_title: subagent_title.clone(),
-                            tool_name: first.header.clone(),
-                            question: first.label.clone(),
-                            why: first.description.clone().or(form.message),
-                            choices,
-                            nova_suggestion: None,
-                            raised_at: row.since,
-                            blocks,
-                            seen_at: mark.and_then(|m| m.seen_at),
-                            nudged_at: mark.and_then(|m| m.nudged_at),
-                            run_id: row.run_id.clone(),
-                            question_field_id: answerable.then(|| first.id.clone()),
-                            question_open: answerable && open,
-                            approval: None,
-                        });
+                        items.extend(question_item(
+                            form,
+                            AttentionItem {
+                                source_ref: key.1,
+                                thread_id: tid.to_string(),
+                                root_thread_id: root_id.clone(),
+                                profile_id: profile_id.clone(),
+                                project_title: project_title.clone(),
+                                task_title: task_title.clone(),
+                                subagent_title: subagent_title.clone(),
+                                raised_at: row.since,
+                                blocks,
+                                seen_at: mark.and_then(|m| m.seen_at),
+                                nudged_at: mark.and_then(|m| m.nudged_at),
+                                run_id: row.run_id.clone(),
+                                ..blank(AttentionKind::Question)
+                            },
+                        ));
                     }
                 }
                 if !found_question {
@@ -401,19 +437,56 @@ pub(super) async fn collect_attention(
         }
     }
 
+    // What was put away asks nothing until it is taken out again.
+    let put_away: HashSet<&str> = threads
+        .iter()
+        .filter(|t| {
+            let record = records.get(t.thread_id.as_str());
+            classify(&t.facts, record, epoch, now).0 == InboxState::Settled
+        })
+        .map(|t| t.thread_id.as_str())
+        .collect();
+
     // 4. Open CLI approvals (`orch_cli_approvals`).
     for ap in cli_approvals {
         let tid = ap.thread_id.as_str();
         let profile_id = index.profile_id(tid);
-        if profile_id == NOVA_PROFILE_ID {
+        if profile_id == NOVA_PROFILE_ID || put_away.contains(tid) {
             continue;
         }
-        let key = (AttentionKind::CliApproval, ap.gate_ref.clone());
+        // A coding agent's question waits in the same ledger as its approvals.
+        let form = question_record(&ap).map(|(form, _)| form);
+        let kind = match form {
+            Some(_) => AttentionKind::Question,
+            None => AttentionKind::CliApproval,
+        };
+        let key = (kind, ap.gate_ref.clone());
         if !seen_keys.insert(key.clone()) {
             continue;
         }
         let (root_id, project_title, task_title, subagent_title) = index.lineage(tid, records);
         let mark = marks.get(&key);
+        if let Some(form) = form {
+            items.extend(question_item(
+                form,
+                AttentionItem {
+                    source_ref: ap.gate_ref,
+                    thread_id: tid.to_string(),
+                    blocks: blocks_for(tid, &root_id),
+                    root_thread_id: root_id,
+                    profile_id,
+                    project_title,
+                    task_title,
+                    subagent_title,
+                    raised_at: ap.requested_at,
+                    seen_at: mark.and_then(|m| m.seen_at),
+                    nudged_at: mark.and_then(|m| m.nudged_at),
+                    run_id: Some(ap.run_id),
+                    ..blank(AttentionKind::Question)
+                },
+            ));
+            continue;
+        }
         let ask = ApprovalAsk::of_tool(&ap.tool_name, ap.body);
         items.push(AttentionItem {
             kind: AttentionKind::CliApproval,

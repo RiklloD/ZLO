@@ -24,6 +24,7 @@ pub mod cli_maintenance;
 use crate::error::OrchestratorError;
 use crate::handoff;
 use crate::model::*;
+use crate::profiles::ProfileOwner;
 use crate::restart::{self, SkipReason};
 use crate::runtime::*;
 use crate::store::{Store, TaskPatch};
@@ -195,6 +196,8 @@ pub trait TurnCompletedListener: Send + Sync {
     /// The turn ended any other way: it failed, or somebody stopped it. A
     /// turn a restart cut is not over: it goes on by itself.
     fn turn_stopped(&self, _thread: &ThreadRecord) {}
+    /// What is known of one of `owner`'s profiles changed without a turn.
+    fn profile_changed(&self, _owner: &ProfileOwner, _profile: &ProfileId) {}
     /// Work for `thread` is still running (a client keeps watching it).
     fn busy(&self, thread: &ThreadId) -> bool;
 }
@@ -312,6 +315,36 @@ impl Engine {
     pub fn add_turn_listener(&self, listener: Arc<dyn TurnCompletedListener>) {
         if let Ok(mut listeners) = self.extra_turn_listeners.lock() {
             listeners.push(listener);
+        }
+    }
+
+    /// What the person said holds for work like `thread`; nothing for Nova,
+    /// who is told with the state of things.
+    pub async fn rules_note(&self, thread: &ThreadRecord) -> Option<String> {
+        if thread.host_tools_only() {
+            return None;
+        }
+        let read = async {
+            let profile = match &thread.profile_id {
+                Some(id) => id.clone(),
+                None => ProfileId::new(ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID)?,
+            };
+            let owner = ProfileOwner::from(&thread.scope);
+            self.store.rules_in(&owner, &profile).await
+        };
+        match read.await {
+            Ok(rules) => crate::rules::rules_note(&rules),
+            Err(error) => {
+                tracing::debug!(%error, "what holds here not read");
+                None // silent-ok: additive context, the turn still runs
+            }
+        }
+    }
+
+    /// The person changed what is known of `profile`, in no turn of it.
+    pub fn profile_changed(&self, owner: &ProfileOwner, profile: &ProfileId) {
+        for listener in self.turn_listeners() {
+            listener.profile_changed(owner, profile);
         }
     }
 
@@ -843,6 +876,7 @@ impl Engine {
                     files,
                     work_dir,
                     linked_machines: self.linked_machines_note().await,
+                    holds: self.rules_note(&thread).await,
                     briefing: briefing.filter(|_| !maintenance),
                 },
             )

@@ -9,14 +9,15 @@ fn a_step_is_said_in_plain_words() {
         (
             "builtin.shell",
             Some("command: cd app && cargo test --lib"),
-            "Running cargo test --lib",
+            "Running the tests",
         ),
         (
             "cli.bash",
             Some("npm run build\nnpm test"),
-            "Running npm run build",
+            "Running the tests",
         ),
         ("Bash", None, "Running a command"),
+        ("Bash", Some("cat [redacted] | head"), "Looking through files"),
         (
             "builtin.read_file",
             Some("path: /workspace/src/flow.rs\noffset: 40"),
@@ -50,7 +51,7 @@ fn a_step_is_said_in_plain_words() {
             Some("pattern: TODO\npath: src"),
             "Looking for TODO",
         ),
-        ("Glob", Some("**/*.md"), "Looking for **/*.md"),
+        ("Glob", Some("**/*.md"), "Looking through files"),
         (
             "WebSearch",
             Some("tide tables 2027"),
@@ -155,7 +156,7 @@ async fn what_a_coding_agent_does_reaches_its_moon() {
         told(2).await;
         let gate = bridge.snapshot(&thread).unwrap().gates.remove(0);
         bridge.resolve_gate(&thread, &gate.gate_ref, GateAnswer::Approve);
-        says(&hints, &thread, Some("Running cargo test")).await;
+        says(&hints, &thread, Some("Running the tests")).await;
         told(3).await;
     };
     tokio::join!(asked, answered);

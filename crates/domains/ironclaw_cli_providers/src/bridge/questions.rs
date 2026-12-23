@@ -17,6 +17,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::cli_approvals::{CliApprovalDecision, CliApprovalRecord};
 use ironclaw_orchestrator::model::now_ms;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 use super::{CallClaim, CliBridge, LiveEvent, QuestionView};
@@ -35,7 +36,16 @@ pub enum QuestionOutcome {
     TurnEnded,
     /// The answer came but could not be recorded, so it was not passed on.
     NotRecorded,
+    /// No end: nobody waits for the answer here any more, but the question
+    /// stays open ([`CliBridge::ask_until`]). Never recorded.
+    Parked,
 }
+
+/// What an agent reads when the person takes longer than its call waits.
+const PARKED: &str = "The person has not answered yet. The question stays before them, and their \
+     answer comes to you as the next message, however long it takes. End your turn now: do not \
+     wait, poll, sleep, ask again or decide it yourself. Say in one short sentence what you will \
+     do once you know.";
 
 /// What a question's record keeps as its `body`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +86,7 @@ impl QuestionOutcome {
             }
             Self::TimedOut => "Nobody answered the question in time.".to_string(),
             Self::TurnEnded => "The turn ended before the question was answered.".to_string(),
+            Self::Parked => PARKED.to_string(),
             Self::NotRecorded => {
                 "The answer could not be saved, so it was not passed on. Ask again if you still need it."
                     .to_string()
@@ -88,7 +99,7 @@ impl QuestionOutcome {
             Self::Answered(_) => CliApprovalDecision::Allowed,
             Self::Declined | Self::Replied(_) => CliApprovalDecision::Declined,
             Self::TimedOut => CliApprovalDecision::TimedOut,
-            Self::TurnEnded | Self::NotRecorded => CliApprovalDecision::TurnEnded,
+            Self::TurnEnded | Self::NotRecorded | Self::Parked => CliApprovalDecision::TurnEnded,
         }
     }
 }
@@ -161,6 +172,25 @@ impl CliBridge {
         form: QuestionForm,
         claim: CallClaim,
     ) -> (QuestionOutcome, super::Receipt) {
+        let never = std::future::pending();
+        self.ask_until(thread, run_id, tool, form, claim, (never, None))
+            .await
+    }
+
+    /// [`Self::ask_receipted`] for as long as somebody waits for the answer:
+    /// once `gone` ends, the question is closed as if its turn had ended,
+    /// so that nobody answers what no agent will read. With a `patience`,
+    /// one not answered by then is [`QuestionOutcome::Parked`]: its record
+    /// stays open, for whoever takes the answer then.
+    pub async fn ask_until(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        tool: &str,
+        form: QuestionForm,
+        claim: CallClaim,
+        (gone, patience): (impl Future<Output = ()> + Send, Option<Duration>),
+    ) -> (QuestionOutcome, super::Receipt) {
         if !claim.live || form.validate().is_err() {
             return (QuestionOutcome::TurnEnded, super::Receipt::none());
         }
@@ -200,7 +230,7 @@ impl CliBridge {
                 return (QuestionOutcome::TurnEnded, super::Receipt::none());
             }
         }
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         let registered = self.live.lock().ok().and_then(|mut live| {
             let turn = live.get_mut(thread).filter(|t| t.run_id == run_id)?;
             turn.questions.push(PendingQuestion {
@@ -219,27 +249,57 @@ impl CliBridge {
             thread: thread.clone(),
             question: view.clone(),
         });
-        let (outcome, receipt) = match tokio::time::timeout(self.approval_timeout, rx).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => (QuestionOutcome::TurnEnded, super::Receipt::none()),
-            Err(_) => (QuestionOutcome::TimedOut, super::Receipt::none()),
+        let ended = |outcome| (outcome, super::Receipt::none());
+        let (wait, late) = match patience {
+            Some(patience) => (patience, QuestionOutcome::Parked),
+            None => (self.approval_timeout, QuestionOutcome::TimedOut),
         };
+        let (mut outcome, mut receipt) = tokio::select! {
+            // An answer that is there counts, whoever left meanwhile.
+            biased;
+            answer = &mut rx => answer.unwrap_or_else(|_| ended(QuestionOutcome::TurnEnded)),
+            () = tokio::time::sleep(wait) => ended(late),
+            () = gone => ended(QuestionOutcome::TurnEnded),
+        };
+        if outcome == QuestionOutcome::Parked {
+            if self.let_go(thread, &view.gate_ref) {
+                return (outcome, receipt);
+            }
+            // It was answered in this very moment.
+            (outcome, receipt) = rx
+                .await
+                .unwrap_or_else(|_| ended(QuestionOutcome::TurnEnded));
+        }
         // The record holds the answer before the agent gets it.
         let (outcome, receipt) = if self.close_question(&view.gate_ref, &outcome).await {
             (outcome, receipt)
         } else {
             (QuestionOutcome::NotRecorded, super::Receipt::none())
         };
-        if let Ok(mut live) = self.live.lock()
-            && let Some(turn) = live.get_mut(thread)
-        {
-            turn.questions.retain(|q| q.view.gate_ref != view.gate_ref);
-        }
+        self.let_go(thread, &view.gate_ref);
+        self.question_closed(thread, view);
+        (outcome, receipt)
+    }
+
+    /// Nobody waits for the answer at `gate_ref` in the live turn any more.
+    /// `false` when nobody did.
+    fn let_go(&self, thread: &ThreadId, gate_ref: &str) -> bool {
+        let Ok(mut live) = self.live.lock() else {
+            return false; // silent-ok: a poisoned map only follows a panic elsewhere
+        };
+        live.get_mut(thread).is_some_and(|turn| {
+            let before = turn.questions.len();
+            turn.questions.retain(|q| q.view.gate_ref != gate_ref);
+            turn.questions.len() < before
+        })
+    }
+
+    /// Tell whoever watches `thread` that a question is over.
+    pub fn question_closed(&self, thread: &ThreadId, question: QuestionView) {
         self.emit(LiveEvent::QuestionClosed {
             thread: thread.clone(),
-            question: view,
+            question,
         });
-        (outcome, receipt)
     }
 
     /// Close a question's record with its typed outcome. `false` when there
@@ -260,7 +320,7 @@ impl CliBridge {
             .cli_approval_closed(gate_ref, outcome.recorded(), Some(&reason), now_ms())
             .await
         {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 tracing::debug!(%error, "cli bridge: question outcome not recorded");
                 false

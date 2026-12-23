@@ -26,8 +26,9 @@ use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::{InboxRecord, InboxThread, classify};
 use ironclaw_orchestrator::mission_reads::MissionTaskEdge;
-use ironclaw_orchestrator::model::{Millis, TaskStatus, now_ms};
+use ironclaw_orchestrator::model::{Millis, ProfileId, TaskStatus, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
+use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::inbox::{InboxEngine, InboxState, InboxStatus};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, NOVA_PROFILE_ID};
@@ -36,6 +37,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_turns::ExternalToolCatalog;
 
+use super::ahead;
 use super::inbox::is_hidden_parent;
 use super::outcomes::in_words;
 use super::profiles::{self, ProfileHome};
@@ -46,6 +48,11 @@ use crate::mission_hints::MissionHintBus;
 
 /// Idle duration after which an unpinned project needing nothing parks (48 h).
 const DEFAULT_PARK_IDLE_MS: Millis = 48 * 60 * 60 * 1000;
+/// How far back what the person decided is shown with its work, how much of it
+/// one read looks at, and how much one project carries.
+const DECIDED_FOR_MS: Millis = 30 * 24 * 3_600_000;
+const DECIDED_MAX: u32 = 200;
+const DECIDED_SHOWN: usize = 3;
 /// Window for profile core notches (14 days).
 const NOTCH_WINDOW_MS: Millis = 14 * 24 * 60 * 60 * 1000;
 /// Context-fill percentage threshold that raises a static warm heat ring.
@@ -352,6 +359,11 @@ pub(in crate::orchestration) async fn mission_map(
         .latest_outcomes_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
+    let since = now - ahead::DECIDED_FOR;
+    let decisions = store
+        .decisions(&owner, None, since, DECIDED_MAX)
+        .await
+        .map_err(map_orch_error)?;
     let telemetry_map = store
         .all_telemetry_for_owner(&owner)
         .await
@@ -423,6 +435,52 @@ pub(in crate::orchestration) async fn mission_map(
         }
     }
 
+    let mut standings: HashMap<String, ProfileStanding> = store
+        .standings(&owner)
+        .await
+        .map_err(map_orch_error)?
+        .into_iter()
+        .map(|note| {
+            let standing = ProfileStanding {
+                text: note.text,
+                next: note.next,
+                written_at: note.written_at,
+            };
+            (note.profile_id.as_str().to_string(), standing)
+        })
+        .collect();
+
+    let mut dates: HashMap<String, Vec<MissionDate>> = HashMap::new();
+    let today = ahead::kept(ahead::today());
+    for date in store.dates(&owner, &today).await.map_err(map_orch_error)? {
+        let of = dates.entry(date.profile_id.to_string()).or_default();
+        if of.len() < ahead::SHOWN {
+            of.push(ahead::on_map(date));
+        }
+    }
+
+    // What every work of a profile is told, its own agents' or a new one's.
+    let rules = store.rules(&owner).await.map_err(map_orch_error)?;
+    let profile_of: HashMap<&str, &str> = threads
+        .iter()
+        .map(|t| {
+            let of = t.profile_id.as_ref().map(|p| p.as_str());
+            (t.thread_id.as_str(), of.unwrap_or(DEFAULT_PROFILE_ID))
+        })
+        .collect();
+    let holds = |profile: &ProfileId| -> Vec<HeldWord> {
+        let own = |r: &&RuleRecord| r.profile_id.as_ref().is_none_or(|p| p == profile);
+        let answers = decisions
+            .iter()
+            .filter(|d| profile_of.get(d.thread_id.as_str()) == Some(&profile.as_str()));
+        rules
+            .iter()
+            .filter(own)
+            .map(ahead::rule_on_map)
+            .chain(answers.take(ahead::DECIDED_MAX).map(ahead::answer_on_map))
+            .collect()
+    };
+
     // Prepare profile buckets.
     let mut profile_map: HashMap<String, MapProfile> = HashMap::new();
     for prof in &profiles_list {
@@ -446,6 +504,9 @@ pub(in crate::orchestration) async fn mission_map(
                 icon_revision,
                 section: prof.settings.section.clone(),
                 about: prof.settings.about.clone(),
+                standing: standings.remove(prof.profile_id.as_str()),
+                dates: dates.remove(prof.profile_id.as_str()).unwrap_or_default(),
+                holds: holds(&prof.profile_id),
                 git_branch,
                 folder,
                 last_activity_at: prof.last_used_at,
@@ -683,6 +744,21 @@ pub(in crate::orchestration) async fn mission_map(
             state: project_state,
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
+            next: outcome.map(|o| o.next.clone()).unwrap_or_default(),
+            decided: decisions
+                .iter()
+                .filter(|d| {
+                    let asked = d.thread_id.as_str();
+                    now - d.decided_at < DECIDED_FOR_MS
+                        && (asked == tid || project_tasks.iter().any(|t| t.thread_id == asked))
+                })
+                .take(DECIDED_SHOWN)
+                .map(|d| SettledQuestion {
+                    question: d.question.clone(),
+                    answer: d.answer.clone(),
+                    at: d.decided_at,
+                })
+                .collect(),
             made: made_of(outcome),
             changed: outcome.and_then(|o| o.changed),
             live_verb: if thread.facts.running {

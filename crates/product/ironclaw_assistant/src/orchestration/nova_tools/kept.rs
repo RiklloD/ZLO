@@ -1,7 +1,8 @@
 //! What each linked computer last showed. While it answers it is looked at
 //! now and then ([`look_around`]), so when it goes to sleep, or this ZLO
 //! starts while it is off, Nova still knows its work as it last was, and
-//! which project words left for it are meant for.
+//! which project words left for it are meant for. What the person said holds
+//! ([`ironclaw_orchestrator::rules`]) is brought to the same on both.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
@@ -163,7 +164,11 @@ pub(super) async fn look_around(engine: &Arc<Engine>, memory: &Memory) {
             memory.of(engine, id).await;
             let read = read_state(engine, &thread, id, true);
             match tokio::time::timeout(LOOK_WAIT, read).await {
-                Ok(Ok(state)) => {
+                Ok(Ok(mut state)) => {
+                    let rules = std::mem::take(&mut state.rules);
+                    if let Err(error) = engine.store().merge_rules(rules).await {
+                        tracing::debug!(%error, "words of a linked computer not taken in");
+                    }
                     memory.keep(id, settled(state));
                     true
                 }

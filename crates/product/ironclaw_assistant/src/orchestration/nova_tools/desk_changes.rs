@@ -1,12 +1,14 @@
 //! What Nova changes on one computer ([`super::desk`]), each through the
 //! operation the person's own click or message uses.
 
+use ironclaw_host_api::agent_plan::{QuestionAnswer, QuestionValue};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::InboxThread;
-use ironclaw_orchestrator::model::{Millis, now_ms};
+use ironclaw_orchestrator::model::{Millis, ProfileId, now_ms};
+use ironclaw_orchestrator::profiles::ProfileRecord;
 use ironclaw_product_contracts::inbound_requests::{
-    ProductCancelRunRequest, ProductSubmitTurnRequest,
+    ProductCancelRunRequest, ProductResolveGateRequest, ProductSubmitTurnRequest,
 };
 use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, InboxAction, InboxMutationRequest,
@@ -15,14 +17,20 @@ use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::orchestration::{
     ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID, OrchestratorQueueMutationRequest,
 };
+use ironclaw_product_contracts::profiles::{
+    DEFAULT_PROFILE_ID, MAX_ABOUT_CHARS, PROFILE_CREATE_COMMAND_ID, ProfileSettings,
+    ProfileWriteRequest,
+};
 use serde_json::{Value, json};
 
 use super::desk::{
-    Call, Delivered, Result, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told, holds, is_gate,
-    profile_of, projects, request,
+    Call, Delivered, NewArea, Opened, Result, Stopped, Tidied, Tidy, TidyAction, TidyAll, Told,
+    holds, is_gate, profile_of, projects, request,
 };
 use super::words::{decision_ref, kind_word, line};
-use crate::reborn_services::{CANCEL_RUN_COMMAND_ID, SUBMIT_TURN_COMMAND_ID};
+use crate::reborn_services::{
+    CANCEL_RUN_COMMAND_ID, RESOLVE_GATE_COMMAND_ID, SUBMIT_TURN_COMMAND_ID,
+};
 
 /// A stopped project idle this long counts as seen.
 const LONG_IDLE_MS: Millis = 48 * 60 * 60 * 1000;
@@ -43,6 +51,58 @@ fn was_read(project: &MapProject, now: Millis) -> bool {
         }
         _ => false,
     }
+}
+
+/// The run and the field a question takes its answer at, when a line of
+/// words can answer it.
+fn question(gate: &AttentionItem) -> Option<(&str, &str)> {
+    let asks = gate.kind == AttentionKind::Question;
+    let (run, field) = (gate.run_id.as_deref()?, gate.question_field_id.as_deref()?);
+    asks.then_some((run, field))
+}
+
+/// `words` without what a choice may be written with.
+fn bare(words: &str) -> String {
+    let edges = |c: char| !c.is_alphanumeric();
+    words.trim_matches(edges).to_lowercase()
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A profile's id from its name: "Spring Fête 2027" is `spring-f-te-2027`.
+fn slug(name: &str) -> String {
+    let plain = |c: char| {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() { c } else { '-' }
+    };
+    let spaced: String = name.chars().map(plain).collect();
+    let words: Vec<&str> = spaced.split('-').filter(|w| !w.is_empty()).collect();
+    let id: String = words.join("-").chars().take(48).collect();
+    let id = id.trim_end_matches('-');
+    if id.is_empty() {
+        "area".to_string()
+    } else {
+        id.to_string()
+    }
+}
+
+/// A folder the person named, when it is there: `~` is their home.
+fn existing_folder(raw: &str) -> Result<String> {
+    let path = match (raw.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(raw),
+    };
+    if path.is_absolute() && path.is_dir() {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    Err(request(
+        "no_folder",
+        format!(
+            "There is no folder {raw} on this computer. Leave it out, or ask for the right one."
+        ),
+    ))
 }
 
 impl Call<'_> {
@@ -69,11 +129,78 @@ impl Call<'_> {
         .await
     }
 
+    /// A new profile, with the engine and the access of the default one: the
+    /// place this work would run in otherwise.
+    pub(super) async fn open(&self, area: NewArea) -> Result<Opened> {
+        let (name, about) = (one_line(&area.name), one_line(&area.about));
+        if name.is_empty() || about.is_empty() {
+            return Err(OrchestratorError::invalid(
+                "a new profile needs a name and what it is for",
+            ));
+        }
+        let folder = area.folder.as_deref().map(str::trim);
+        let folder = folder.filter(|f| !f.is_empty()).map(existing_folder);
+        let known = self.engine.store().profiles(&self.owner()).await?;
+        let called =
+            |p: &&ProfileRecord| p.settings.display_name.to_lowercase() == name.to_lowercase();
+        if let Some(there) = known.iter().find(called) {
+            return Err(request(
+                "exists",
+                format!(
+                    "There is a profile called {name} already: start it there ({}).",
+                    there.profile_id
+                ),
+            ));
+        }
+        let usual = known
+            .iter()
+            .find(|p| p.profile_id.as_str() == DEFAULT_PROFILE_ID)
+            .map(|p| p.settings.clone())
+            .unwrap_or_default();
+        let about: String = about.chars().take(MAX_ABOUT_CHARS).collect();
+        let settings = ProfileSettings {
+            display_name: name.clone(),
+            about: Some(about.trim_end().to_string()),
+            soul: area.soul.unwrap_or_default().trim().to_string(),
+            working_folder: folder.transpose()?,
+            default_provider: usual.default_provider,
+            default_model: usual.default_model,
+            approval_mode: usual.approval_mode,
+            ..ProfileSettings::default()
+        };
+        let write = ProfileWriteRequest {
+            profile_id: self.free_id(&name).await?,
+            settings,
+            fresh: true,
+        };
+        self.invoke("Opening it", PROFILE_CREATE_COMMAND_ID, &write)
+            .await?;
+        Ok(Opened {
+            profile_id: write.profile_id,
+        })
+    }
+
+    /// An id no profile has or had: the files of a removed one stay its own.
+    async fn free_id(&self, name: &str) -> Result<String> {
+        let base = slug(name);
+        let mut id = base.clone();
+        for n in 2.. {
+            let taken = ProfileId::new(&id)?;
+            let store = self.engine.store();
+            if store.profile(&self.owner(), &taken, true).await?.is_none() {
+                break;
+            }
+            id = format!("{base}-{n}");
+        }
+        Ok(id)
+    }
+
     /// Words from the person to a project, as if they typed them there.
     ///
-    /// A message into a turn that waits at a gate would answer it (a CLI
-    /// takes it as the decline, or as the question's answer), and no gate is
-    /// Nova's to answer: those words wait, or the person answers first.
+    /// To a project that asks the person something they are the answer. A
+    /// message into a turn that waits at any other gate would answer that (a
+    /// CLI takes it as the decline), and no permission is Nova's to give:
+    /// those words wait, or the person answers first.
     pub(super) async fn tell(&self, given: &str, message: String, after: bool) -> Result<Told> {
         if message.trim().is_empty() {
             return Err(OrchestratorError::invalid("message is empty"));
@@ -86,7 +213,13 @@ impl Call<'_> {
                 .iter()
                 .find(|a| a.thread_id == id.as_str() && is_gate(a.kind));
             if let Some(gate) = gate {
-                return Err(self.held_at_gate(gate, &profile_of(&threads, &id)).await?);
+                let profile = profile_of(&threads, &id);
+                return match question(gate) {
+                    Some((run, field)) if !self.is_private(&profile).await? => {
+                        self.answer(gate, run, field, &message).await
+                    }
+                    _ => Err(self.held_at_gate(gate, &profile).await?),
+                };
             }
         }
         let running = self
@@ -111,6 +244,7 @@ impl Call<'_> {
             .await?;
             return Ok(Told {
                 how: Delivered::Queued,
+                answered: false,
             });
         }
         let sent = self
@@ -137,7 +271,58 @@ impl Call<'_> {
             (_, Some("steered")) | (Some("deferred_busy"), None) => Delivered::Steered,
             _ => Delivered::Started,
         };
-        Ok(Told { how })
+        Ok(Told {
+            how,
+            answered: false,
+        })
+    }
+
+    /// Pass the person's answer on to the question at `gate`: the choice
+    /// their words name, else the words themselves.
+    async fn answer(
+        &self,
+        gate: &AttentionItem,
+        run: &str,
+        field: &str,
+        words: &str,
+    ) -> Result<Told> {
+        let said = bare(words);
+        let choice = gate.choices.iter().find(|c| bare(&c.label) == said);
+        let words = choice
+            .map_or(words.trim(), |c| c.label.as_str())
+            .to_string();
+        let value = if gate.choices.is_empty() {
+            QuestionValue::Text(words)
+        } else {
+            QuestionValue::Choices(vec![words])
+        };
+        // As the app names it: the item is the parked `ask_user` call, or a
+        // coding agent's question by its own gate.
+        let gate_ref = if gate.source_ref.starts_with("gate:") {
+            gate.source_ref.clone()
+        } else {
+            format!("gate:external_tool-{}", gate.source_ref)
+        };
+        self.invoke(
+            "Passing on the answer",
+            RESOLVE_GATE_COMMAND_ID,
+            ProductResolveGateRequest {
+                client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                thread_id: Some(gate.thread_id.clone()),
+                run_id: Some(run.to_string()),
+                gate_ref: Some(gate_ref),
+                resolution: Some("answered".into()),
+                answer: Some(QuestionAnswer {
+                    values: [(field.to_string(), value)].into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(Told {
+            how: Delivered::Steered,
+            answered: true,
+        })
     }
 
     async fn held_at_gate(

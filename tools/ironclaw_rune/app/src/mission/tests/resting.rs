@@ -215,8 +215,10 @@ fn flying_past_a_resting_pointer_does_not_build_the_view_body_by_body() {
     fly(&mut rt, "home", |s, _| super::super::overview(s));
     // Once when it is there; a sheet that opens has a few of its own, and
     // the turn that brings its planet out behind the moon swaps a name's side.
+    // One more: a job that was put off (the pointer has rested long enough)
+    // runs by the clock on the wall and may fall into any of them.
     for (what, n) in &built {
-        let most = if *what == "on to a project" { 5 } else { 2 };
+        let most = if *what == "on to a project" { 6 } else { 3 };
         assert!(*n <= most, "{what}: {built:?}");
     }
 }

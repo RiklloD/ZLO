@@ -97,6 +97,7 @@ fn input() -> TurnInput {
         files: Vec::new(),
         work_dir: None,
         linked_machines: None,
+        holds: None,
         briefing: None,
     }
 }
@@ -1066,6 +1067,7 @@ fn assert_has_zlo_notes(text: &str) {
     let visuals = ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT.trim();
     assert!(text.contains(delegation), "no delegation note: {text}");
     assert!(text.contains(visuals), "no visuals note: {text}");
+    assert!(text.contains("`ask_user`"), "no note on asking: {text}");
     assert!(
         text.contains("mcp_ironclaw_")
             && text.contains("_t3_delegate")

@@ -574,10 +574,19 @@ impl ProfileIdentityContextSource {
         } else {
             // Read per turn: a computer linked or unlinked shows on the next one.
             let linked = self.engine.linked_machines_note().await;
+            let holds = match store.thread(thread).await {
+                Ok(Some(of)) => self.engine.rules_note(&of).await,
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::debug!(%error, "thread unreadable; turn runs without what holds");
+                    None // silent-ok: additive context, the turn still runs
+                }
+            };
             profile_context(
                 soul.as_deref(),
                 goal.map(|g| g.objective).as_deref(),
                 linked.as_deref(),
+                holds.as_deref(),
             )
         };
         let Some(content) = content else {
@@ -607,8 +616,14 @@ struct OwnPrompt {
 
 /// SOUL.md as the turn sees it: the profile soul, the orchestrator's
 /// subagent rules (the same ones the CLI runtimes get), the linked
-/// computers when any is linked, then the thread goal.
-fn profile_context(soul: Option<&str>, goal: Option<&str>, linked: Option<&str>) -> Option<String> {
+/// computers when any is linked, what the person said holds there, then the
+/// thread goal.
+fn profile_context(
+    soul: Option<&str>,
+    goal: Option<&str>,
+    linked: Option<&str>,
+    holds: Option<&str>,
+) -> Option<String> {
     let soul = soul.map(str::trim).filter(|s| !s.is_empty());
     let delegation = Some(ironclaw_orchestrator::tools::DELEGATION_PROMPT.trim());
     let goal = goal.map(str::trim).filter(|g| !g.is_empty()).map(|g| {
@@ -617,7 +632,7 @@ fn profile_context(soul: Option<&str>, goal: Option<&str>, linked: Option<&str>)
         )
     });
     let linked = linked.map(str::trim).filter(|l| !l.is_empty());
-    let parts: Vec<&str> = [soul, delegation, linked, goal.as_deref()]
+    let parts: Vec<&str> = [soul, delegation, linked, holds, goal.as_deref()]
         .into_iter()
         .flatten()
         .collect();

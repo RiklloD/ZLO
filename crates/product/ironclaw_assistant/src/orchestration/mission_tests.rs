@@ -33,7 +33,7 @@ use crate::orchestration::{MissionGateSources, OrchestratedProductSurface};
 use crate::product_surface_inbound::IntoProductInboundCommand;
 use crate::reborn_services::{CREATE_THREAD_COMMAND_ID, SUBMIT_TURN_COMMAND_ID, TIMELINE_VIEW};
 
-struct FakeInner {
+pub(super) struct FakeInner {
     next_id: AtomicU64,
     /// The thread each action made: one action makes one thread.
     made: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -714,6 +714,7 @@ async fn per_project_read_settle_undo_and_ledger_search() {
                 created_at: now,
                 made: None,
                 changed: None,
+                next: Vec::new(),
             })
             .await
             .unwrap();

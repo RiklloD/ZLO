@@ -2449,10 +2449,17 @@ impl Transcript {
                     .as_deref()
                     .and_then(|r| self.runs.get(r))
                     .is_some_and(|s| s.tick > entry.tick && !s.status.starts_with("blocked")));
+        // One that is announced after its run ended outlives it: the answer
+        // begins the next one.
+        let outlives = |r: &str| {
+            self.runs
+                .get(r)
+                .is_some_and(|s| is_terminal(&s.status) && s.tick < entry.tick)
+        };
         let settled = entry
             .run
             .as_deref()
-            .is_some_and(|r| self.settled.contains(r));
+            .is_some_and(|r| self.settled.contains(r) && !outlives(r));
         match sent {
             _ if superseded || settled => QuestionState::Closed(sent),
             Some(answered) => QuestionState::Sending(answered),
@@ -3147,6 +3154,36 @@ mod tests {
         assert_eq!(state(&t), Some(QuestionState::Closed(Some(true))));
         t.apply(status("completed"));
         assert_eq!(state(&t), Some(QuestionState::Closed(Some(true))));
+    }
+
+    /// An agent that asked and ended its turn gets the answer as its next
+    /// message: until then the form stays, also in a thread opened later.
+    #[test]
+    fn a_question_that_outlives_its_run_stays_a_form() {
+        for watched in [true, false] {
+            let mut t = Transcript::default();
+            let ask = |closed| {
+                items(serde_json::json!([question_item(
+                    "gate:question-1",
+                    closed
+                )]))
+            };
+            if watched {
+                t.apply(status("running"));
+                t.apply(ask(false));
+            }
+            t.apply(status("completed"));
+            let state = |t: &Transcript| question_states(t).pop().map(|(_, state)| state);
+            assert_eq!(
+                state(&t),
+                watched.then_some(QuestionState::Closed(None)),
+                "its turn is over"
+            );
+            t.apply(ask(false));
+            assert_eq!(state(&t), Some(QuestionState::Open));
+            t.apply(ask(true));
+            assert_eq!(state(&t), Some(QuestionState::Closed(None)));
+        }
     }
 
     #[test]

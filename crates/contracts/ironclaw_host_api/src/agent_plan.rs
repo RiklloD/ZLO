@@ -304,6 +304,17 @@ pub enum QuestionValue {
     Choices(Vec<String>),
 }
 
+impl QuestionValue {
+    pub fn in_words(&self) -> String {
+        match self {
+            Self::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
+            Self::Number(n) => n.to_string(),
+            Self::Text(t) => t.clone(),
+            Self::Choices(c) => c.join(", "),
+        }
+    }
+}
+
 /// The person's answers, by field id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionAnswer {
@@ -396,14 +407,9 @@ impl QuestionForm {
     pub fn answer_summary(&self, answer: &QuestionAnswer) -> String {
         let mut out = String::from("The user answered:");
         for field in &self.fields {
-            let shown = match answer.values.get(&field.id) {
-                Some(QuestionValue::Bool(b)) => if *b { "yes" } else { "no" }.to_string(),
-                Some(QuestionValue::Number(n)) => n.to_string(),
-                Some(QuestionValue::Text(t)) => t.clone(),
-                Some(QuestionValue::Choices(c)) => c.join(", "),
-                None => "(no answer)".to_string(),
-            };
-            out.push_str(&format!("\n- {}: {}", field.label, shown));
+            let said = answer.values.get(&field.id).map(QuestionValue::in_words);
+            let said = said.as_deref().unwrap_or("(no answer)");
+            out.push_str(&format!("\n- {}: {said}", field.label));
         }
         out
     }

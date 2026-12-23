@@ -4,7 +4,9 @@
 use rune::Key;
 use zlo_client::mission::MapTaskState;
 
-use super::super::{command_entries, dense, fixtures, open_from_command, show_section, words};
+use super::super::{
+    command_entries, dense, fixtures, nova_fixtures, open_from_command, show_section, words,
+};
 use super::*;
 
 fn hidden(rt: &Runtime<State>, id: &str) -> bool {
@@ -20,6 +22,75 @@ fn members(rt: &Runtime<State>, section: &str) -> Vec<String> {
         .filter(of)
         .map(|p| p.profile_id.clone())
         .collect()
+}
+
+/// Back at a profile after days, the person reads where it stands, and gives
+/// it what could come next without thinking up the words.
+#[test]
+fn a_planet_says_where_it_stands_and_takes_the_next_step_from_there() {
+    let mut rt = runtime(nova_fixtures::stands);
+    land(&mut rt);
+    let text = |rt: &Runtime<State>, key: &str| {
+        let all = rt.elements();
+        let one = all.iter().find(|e| e.key.as_deref() == Some(key));
+        one.and_then(|e| e.text.clone()).unwrap_or_default()
+    };
+    assert!(text(&rt, "mc-intro-about").starts_with("Chapter 3 is drafted"));
+    assert_eq!(text(&rt, "mc-intro-under"), "Written 25 min ago.");
+    let step = "Draw the three figures of the method chapter";
+    rt.click(&format!("mc-next-thesis-{step}"));
+    let bar = &rt.state.mission.bar;
+    assert!(bar.input.focused, "it can be said better first");
+    assert_eq!(bar.input.text, step);
+    let to = crate::mission::bar::address(&rt.state);
+    assert!(matches!(to, crate::mission::bar::Address::Profile { id, .. } if id == "thesis"));
+    // Put aside, a word on the line is not lost to another press.
+    rt.update(|s, _| crate::mission::bar::rest(s));
+    land(&mut rt);
+    rt.click("mc-next-thesis-Ask the supervisor for a date in February");
+    let line = &rt.state.mission.bar.input.text;
+    assert_eq!(line.lines().count(), 2, "{line}");
+
+    // Passing over a quiet planet says the same in a line.
+    let rt = runtime(nova_fixtures::stands_point);
+    let said = crate::mission::rest::words(&rt.state);
+    assert!(
+        said.starts_with("Homelab: Backups run every night"),
+        "{said}"
+    );
+}
+
+/// With several things side by side, a quiet moment offers one next step in
+/// each: a press writes it, addressed there, and what is not wanted goes for
+/// good.
+#[test]
+fn a_quiet_garden_offers_what_could_come_next_across_profiles() {
+    let mut rt = runtime(nova_fixtures::could_come);
+    land(&mut rt);
+    let offered = |rt: &Runtime<State>| -> Vec<String> {
+        let all = rt.elements();
+        let keys = all.iter().filter_map(|e| e.key.as_deref());
+        let steps = keys.filter_map(|key| key.strip_prefix("mc-next-"));
+        let steps = steps.filter(|key| !key.starts_with("not-"));
+        steps.map(str::to_string).collect()
+    };
+    let club = "club-Write to the three speakers for the open evening";
+    let thesis = "thesis-Draw the three figures of the method chapter";
+    let mut all = offered(&rt);
+    all.sort();
+    assert_eq!(all, [club, thesis], "one each, where there is one");
+
+    rt.click(&format!("mc-next-not-{thesis}"));
+    land(&mut rt);
+    let next = "thesis-Prepare the questions for the January interviews";
+    assert!(offered(&rt).contains(&next.to_string()));
+    assert!(!offered(&rt).contains(&thesis.to_string()));
+
+    rt.click(&format!("mc-next-{club}"));
+    let to = crate::mission::bar::address(&rt.state);
+    assert!(matches!(to, crate::mission::bar::Address::Profile { id, .. } if id == "club"));
+    let line = &rt.state.mission.bar.input.text;
+    assert_eq!(line, "Write to the three speakers for the open evening");
 }
 
 /// Up close a profile says what it is for and where it works, and its

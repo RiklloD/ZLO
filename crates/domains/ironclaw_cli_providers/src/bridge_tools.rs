@@ -371,6 +371,8 @@ impl TurnMcpToken {
             json!({
                 "url": self.url,
                 "http_headers": {"Authorization": format!("Bearer {}", self.token)},
+                // `ask_user` waits for the person.
+                "tool_timeout_sec": crate::bridge::SESSION_TOKEN_TTL.as_secs(),
             }),
         );
         Value::Object(config)

@@ -32,6 +32,7 @@
 //! open; the camera and the bodies write `Live` values and never rebuild it.
 
 mod afar;
+pub mod ahead;
 mod ask;
 mod asking;
 pub mod bar;
@@ -47,6 +48,7 @@ pub mod fixtures;
 pub mod glaze;
 pub mod held;
 pub(crate) mod herald;
+pub mod holding;
 mod index;
 mod input;
 pub mod kept;
@@ -56,6 +58,7 @@ mod listen;
 pub mod live;
 pub(crate) mod made;
 pub mod model;
+mod moves;
 mod names;
 pub mod nova;
 pub mod nova_fixtures;
@@ -104,8 +107,10 @@ pub use desk::{
 };
 pub use input::{on_key, on_key_capture, poll};
 pub use pane::toggle_history;
+#[cfg(test)]
+use settling::undo_settle;
 use settling::{finish_settle, settle_due};
-pub use settling::{settle, settle_all_read, undo_settle};
+pub use settling::{settle, settle_all_read, undo};
 use stage::go_to_attention;
 pub use stage::{first_light, view};
 
@@ -183,6 +188,8 @@ pub struct MissionState {
     /// The sheet of keys lies over the garden (`?`).
     pub keys: bool,
     pub toast: Option<Toast>,
+    /// The dates taken off last, while they can be kept again.
+    pub dropped: ahead::Dropped,
     /// The section the garden is narrowed to.
     pub section: Option<String>,
     /// Threads put back from the ledger with "Keep": kept once they land.
@@ -469,6 +476,11 @@ pub fn began(s: &mut State, profile_id: &str, words: &str) {
         .collect();
     s.mission.store.add_planning(profile_id, &title, now);
     relayout(s);
+}
+
+/// "3 days ago".
+pub(crate) fn while_ago(at: i64, now: i64) -> String {
+    words::while_ago(at, now)
 }
 
 /// Have Nova say one passing line: what is happening now.

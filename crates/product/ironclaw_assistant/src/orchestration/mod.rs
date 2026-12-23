@@ -3,10 +3,13 @@
 //! decorator that routes threads through the engine, the journal observer
 //! that reports turn lifecycle, the per-model-call telemetry tap, and the `t3_*` model tools.
 
+mod ahead;
+mod asking_bridge;
 mod branch_names;
 pub(crate) mod cli_attachments;
 mod cli_manager_bridge;
 mod cli_updates;
+mod deciding;
 mod environments_bridge;
 mod external;
 #[cfg(test)]
@@ -33,6 +36,7 @@ mod nova_bridge;
 mod nova_tools;
 mod observer;
 mod outcomes;
+mod parked;
 mod plugins;
 mod profile_context;
 mod profile_icon;
@@ -46,6 +50,9 @@ mod runtime;
 mod schedule_surface_tests;
 mod schedules;
 mod session_import;
+mod standing;
+#[cfg(test)]
+mod standing_tests;
 mod stitched;
 mod store_skill_files;
 mod surface;

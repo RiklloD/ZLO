@@ -32,20 +32,25 @@ pub struct TaskModelChoice {
     pub effort: Option<String>,
 }
 
-/// Every task's model; `None` turns the task off.
+/// Every task's model. Titles without one are off; what came of a turn is
+/// told by the model of the titles until it has one of its own or is off:
+/// nobody who chose a model for the one job heard that the other had none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_titles: Option<TaskModelChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcomes: Option<TaskModelChoice>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outcomes_off: bool,
 }
 
 impl TaskModels {
     pub fn get(&self, task: BackgroundTask) -> Option<&TaskModelChoice> {
         match task {
             BackgroundTask::ThreadTitles => self.thread_titles.as_ref(),
-            BackgroundTask::Outcomes => self.outcomes.as_ref(),
+            BackgroundTask::Outcomes if self.outcomes_off => None,
+            BackgroundTask::Outcomes => self.outcomes.as_ref().or(self.thread_titles.as_ref()),
         }
     }
 }
@@ -106,6 +111,27 @@ mod tests {
                 .map(|c| c.model.as_str()),
             Some("glm-4.6")
         );
+        // Results are told by the same model, until one is chosen or none.
+        let model = |set: &TaskModels| {
+            let choice = set.get(BackgroundTask::Outcomes);
+            choice.map(|c| c.model.clone())
+        };
+        assert_eq!(empty.get(BackgroundTask::Outcomes), None);
+        assert_eq!(model(&set).as_deref(), Some("glm-4.6"));
+        let own = TaskModels {
+            outcomes: Some(TaskModelChoice {
+                provider_id: "glm".into(),
+                model: "glm-4.6-flash".into(),
+                effort: None,
+            }),
+            ..set.clone()
+        };
+        assert_eq!(model(&own).as_deref(), Some("glm-4.6-flash"));
+        let off = TaskModels {
+            outcomes_off: true,
+            ..own
+        };
+        assert_eq!(model(&off), None);
         assert_eq!(
             serde_json::to_value(&empty).expect("ser"),
             serde_json::json!({})

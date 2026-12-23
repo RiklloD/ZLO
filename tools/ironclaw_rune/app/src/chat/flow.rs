@@ -1203,6 +1203,8 @@ fn person_request(title: &str) -> Option<(&'static Icon, &'static str)> {
         Some((&icons::KEY_ROUND, "Asked for a secret"))
     } else if name.ends_with("environment_link") {
         Some((&icons::NETWORK, "Asked to link a computer"))
+    } else if name.ends_with("ask_user") {
+        Some((&icons::MESSAGES_SQUARE, "Asked you"))
     } else {
         None
     }
@@ -1239,6 +1241,7 @@ fn present_tense(verb: &str) -> String {
     match verb {
         "Asked for a secret" => "Asking for a secret",
         "Asked to link a computer" => "Asking to link a computer",
+        "Asked you" => "Asking you",
         "Looked for a tool" => "Looking for a tool",
         "Looked up a tool" => "Looking up a tool",
         "Handed over a task" => "Handing over a task",

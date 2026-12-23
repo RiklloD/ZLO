@@ -10,6 +10,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::mission::{CodeChange, MAX_OUTCOME_CHARS, MadeFile, OutcomeSource};
 use libsql::Value;
 
+use crate::dates::Dated;
 use crate::error::OrchestratorError;
 use crate::model::Millis;
 use crate::store::{Cols, Store, opt, s};
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS orch_outcomes (
   source TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   made TEXT,
+  next TEXT,
   PRIMARY KEY (thread_id, run_id)
 );
 CREATE INDEX IF NOT EXISTS orch_outcomes_thread ON orch_outcomes(thread_id, created_at DESC);
@@ -48,12 +50,90 @@ pub struct OutcomeRecord {
     /// What its turn changed in the code it works on. Read only: it is kept
     /// by `crate::code_changes`.
     pub changed: Option<CodeChange>,
+    /// What the person would most likely ask for now.
+    pub next: Vec<String>,
+}
+
+/// Characters of one thing that could come next.
+const NEXT_MAX: usize = 90;
+
+/// What a model was asked to put in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// What could come next.
+    pub next: Vec<String>,
+    /// Days ahead it names.
+    pub dates: Vec<Dated>,
+}
+
+/// Days one answer may name.
+const DATES_MAX: usize = 4;
+/// The kinds of day a person has to keep. A model that is only told to leave
+/// the others out (a plan's own steps, an idea, news) lists them all the same;
+/// asked what each is, it tells them apart.
+const KEPT_KINDS: [&str; 2] = ["appointment", "deadline"];
+
+/// A model's answer in the form the notes are asked for in: what stands after
+/// `label`, cut to `most`, up to `steps` lines that begin with "Next", and
+/// those that begin with "Date".
+pub(crate) fn read_note(answer: &str, label: &str, most: usize, steps: usize) -> Option<Note> {
+    let mut text = None;
+    let mut next: Vec<String> = Vec::new();
+    let mut dates: Vec<Dated> = Vec::new();
+    for line in answer.lines() {
+        let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
+        let Some((before, said)) = line.split_once(':') else {
+            continue;
+        };
+        let said = said.trim().trim_matches(['*', '"', ' ']);
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        if said.is_empty() {
+            continue;
+        }
+        let before = before.trim_matches(['*', ' ']).to_lowercase();
+        if before == label && text.is_none() {
+            text = bound_outcome_text(&said, most);
+        } else if before == "next" {
+            let said = said.trim_end_matches('.').to_string();
+            let nothing = ["none", "nothing", "n/a"].contains(&said.to_lowercase().as_str());
+            // Half an instruction is none.
+            if !nothing
+                && said.chars().count() <= NEXT_MAX
+                && next.len() < steps
+                && !next.contains(&said)
+            {
+                next.push(said);
+            }
+        } else if before == "date"
+            && dates.len() < DATES_MAX
+            && let Some((day, rest)) = said.split_once('|')
+            && let Some((kind, what)) = rest.split_once('|')
+            && KEPT_KINDS.contains(&kind.trim().to_lowercase().as_str())
+            && let Some(date) = Dated::new(day, what)
+            && !dates.contains(&date)
+        {
+            dates.push(date);
+        }
+    }
+    text.map(|text| Note { text, next, dates })
+}
+
+/// What came of a turn and what could follow, in a model's answer. One that
+/// kept to no form is taken as the result itself.
+pub fn read_result(answer: &str) -> Option<Note> {
+    read_note(answer, "result", MAX_OUTCOME_CHARS, 2).or_else(|| {
+        Some(Note {
+            text: bound_outcome_text(answer, MAX_OUTCOME_CHARS)?,
+            ..Note::default()
+        })
+    })
 }
 
 /// The columns [`read_outcome`] reads, of an outcome `o` and of what its
 /// turn changed, `c`.
 const COLUMNS: &str = "o.thread_id, o.run_id, o.text, o.source, o.created_at, o.made, \
-     c.files, c.added, c.removed, c.mixed, c.undone_at";
+     c.files, c.added, c.removed, c.mixed, c.undone_at, o.next";
 const FROM: &str = "FROM orch_outcomes o LEFT JOIN orch_code_changes c \
      ON c.thread_id = o.thread_id AND c.run_id = o.run_id";
 
@@ -109,7 +189,13 @@ pub fn bound_outcome_text(raw: &str, max_chars: usize) -> Option<String> {
         // "4.2 GB" and "notes.md" go on after their dot.
         let after = collapsed.get(at..).unwrap_or_default();
         let after = after.trim_start_matches(['*', '"', '\'', ')', '\u{201d}', '\u{bb}']);
-        after.is_empty() || after.starts_with(char::is_whitespace)
+        // Nor is the "1." of a list an end: what it counts comes after it.
+        let word = prefix
+            .get(..at - 1)
+            .and_then(|head| head.split(' ').next_back());
+        let counts = word
+            .is_some_and(|w| (1..=2).contains(&w.len()) && w.chars().all(|c| c.is_ascii_digit()));
+        after.is_empty() || (!counts && after.starts_with(char::is_whitespace))
     };
     if let Some((byte_idx, ch)) = prefix.char_indices().rev().find(|(idx, c)| {
         matches!(c, '.' | '!' | '?')
@@ -195,6 +281,12 @@ fn read_outcome(r: &libsql::Row) -> Result<OutcomeRecord> {
             }),
             _ => None,
         },
+        next: match c.otext()? {
+            Some(raw) => serde_json::from_str(&raw).map_err(|error| {
+                OrchestratorError::Corrupt(format!("orch_outcomes.next: {error}"))
+            })?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -208,13 +300,11 @@ fn made_json(made: &[MadeFile]) -> Result<String> {
 }
 
 impl Store {
-    /// Add the documents column to a table from before they were kept.
+    /// Add what a table from before it was kept has no column for.
     pub(crate) async fn upgrade_outcomes_schema(&self) -> Result<()> {
-        if !self.has_column("orch_outcomes", "made").await? {
-            self.exec("ALTER TABLE orch_outcomes ADD COLUMN made TEXT", vec![])
-                .await?;
-        }
-        Ok(())
+        self.add_column_once("orch_outcomes", "made", "TEXT")
+            .await?;
+        self.add_column_once("orch_outcomes", "next", "TEXT").await
     }
 
     /// Persist one outcome for `(thread_id, run_id)`. Idempotent: if a row
@@ -224,11 +314,15 @@ impl Store {
             return Ok(false);
         };
         let made = record.made.as_deref().map(made_json).transpose()?;
+        let next = (!record.next.is_empty())
+            .then(|| serde_json::to_string(&record.next))
+            .transpose()
+            .map_err(|error| OrchestratorError::Store(format!("orch_outcomes.next: {error}")))?;
         let written = self
             .exec(
                 "INSERT OR IGNORE INTO orch_outcomes \
-                 (thread_id, run_id, text, source, created_at, made) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (thread_id, run_id, text, source, created_at, made, next) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 vec![
                     s(record.thread_id.as_str()),
                     s(&record.run_id),
@@ -236,6 +330,7 @@ impl Store {
                     s(source_str(record.source)),
                     Value::Integer(record.created_at),
                     opt(made),
+                    opt(next),
                 ],
             )
             .await?;
@@ -379,6 +474,12 @@ mod tests {
         let two_sentences = "First sentence finishes cleanly right here. Second sentence keeps going well past the limit with extra words.";
         let cut = bound_outcome_text(two_sentences, 60).unwrap();
         assert_eq!(cut, "First sentence finishes cleanly right here.");
+        let list =
+            "I could not ask, the tool is missing. **For you:** 1. Switch it on in the settings";
+        assert_eq!(
+            bound_outcome_text(list, 56).as_deref(),
+            Some("I could not ask, the tool is missing.")
+        );
 
         // A dot inside a number or a name ends nothing, and a link to a file
         // is told by its words: "All three are in [Three quiet flats."
@@ -409,6 +510,28 @@ mod tests {
         assert!(bounded.chars().count() <= 20);
     }
 
+    #[test]
+    fn a_result_brings_what_could_follow_and_a_plain_answer_is_the_result() {
+        let answer = "Result: Rue du Lac 4 is the one to see first, at 1,840.\n\
+            Next: Write to the owner for a visit on Saturday.\nNext: none\n\
+            Date: 2027-01-31 | deadline | Notice for the old flat\n\
+            Date: 2027-01-31|Deadline|notice for the old flat\n\
+            Date: 2027-01-20 | step | Compare the last three\n\
+            Date: next Friday | appointment | Visit\nDate: 2027-01-08 | Visit\nDate: none";
+        let note = read_result(answer).unwrap();
+        assert_eq!(note.text, "Rue du Lac 4 is the one to see first, at 1,840.");
+        assert_eq!(note.next, ["Write to the owner for a visit on Saturday"]);
+        let notice = Dated::new("2027-01-31", "Notice for the old flat");
+        assert_eq!(note.dates, [notice.unwrap()]);
+        let plain = "Three flats fit. The cheapest has no lift.";
+        let said = Note {
+            text: plain.into(),
+            ..Note::default()
+        };
+        assert_eq!(read_result(plain), Some(said));
+        assert_eq!(read_result("  "), None);
+    }
+
     #[tokio::test]
     async fn outcomes_are_written_once_per_run_and_latest_wins() {
         let h = harness().await;
@@ -423,6 +546,7 @@ mod tests {
             created_at: 1_000,
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&first).await.unwrap());
         // Duplicate write for the same (thread_id, run_id) is ignored.
@@ -445,6 +569,7 @@ mod tests {
             created_at: 2_000,
             made: None,
             changed: None,
+            next: Vec::new(),
         };
         assert!(store.record_outcome(&failed).await.unwrap());
         let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
@@ -466,6 +591,7 @@ mod tests {
             created_at: at,
             made,
             changed: None,
+            next: Vec::new(),
         };
         let slides = vec![MadeFile {
             name: "Slides, final.pdf".into(),

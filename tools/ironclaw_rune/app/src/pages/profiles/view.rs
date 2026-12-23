@@ -462,6 +462,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .child(group_header(p, "General", None).pt(16.0).key("g-general"))
         .child(rows_card(p, general).key("c-general"))
+        .children(super::holds::view(s, k))
         .child(group_header(p, "Model and access", None).key("g-model"))
         .child(rows_card(p, model.into_iter().chain([private])).key("c-model"))
         .child(group_header(p, "Workspace", None).key("g-workspace"))

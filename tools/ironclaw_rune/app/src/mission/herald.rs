@@ -25,7 +25,7 @@ use zlo_client::notification_inbox::{ProductNotification, ProductNotificationKin
 
 use super::live::{self, Who};
 use super::model::NodeId;
-use super::{changes, made, phrase, queue, words};
+use super::{ahead, changes, desk, made, phrase, queue, words};
 use crate::alerts::{Button, Post};
 use crate::state::{Page, State};
 
@@ -101,6 +101,8 @@ enum Target {
     Walk,
     /// The conversation with Nova.
     Nova,
+    /// The days ahead.
+    Calendar,
 }
 
 #[derive(Default)]
@@ -599,6 +601,7 @@ pub(crate) fn pressed(s: &mut State, tag: &str, tx: &mut Tx) {
     match target {
         Target::Walk => super::round::set_out(s, tx),
         Target::Nova => super::talk::open(s, tx),
+        Target::Calendar => desk::show(s, desk::Place::Routines, tx),
         Target::One(news) => {
             if !go(s, news.item.as_ref(), &news.thread, tx) {
                 // Settled, or on no map any more: its thread has it.
@@ -703,6 +706,48 @@ fn answer(s: &mut State, news: Box<News>, item: &AttentionItem, button: &str, tx
         live::remember(s, &news.who, vec![item.thread_id.clone()]);
         live::send(s, request);
     }
+}
+
+/// Nobody is told of a day before this hour.
+const MORNING: u32 = 8;
+/// How many days the person was reminded of are remembered.
+const REMINDED: usize = 64;
+
+/// Now and then, while the person is elsewhere: what is tomorrow, once, and
+/// what is today when there was no telling it before.
+pub(crate) fn remind(s: &mut State) {
+    if in_front(s) || s.prefs.mission_presence == MissionPresenceMode::Quiet {
+        return;
+    }
+    let now = chrono::DateTime::from_timestamp_millis(s.mission.now_ms()).unwrap_or_default();
+    if chrono::Timelike::hour(&now.with_timezone(&chrono::Local)) < MORNING {
+        return;
+    }
+    let id = |of: &ahead::Ahead| format!("{}: {}", of.ids[0], of.day);
+    let mut due = ahead::all(s);
+    due.retain(|x| x.days <= 1 && !s.prefs.mission_reminded.contains(&id(x)));
+    let Some(first) = due.first() else {
+        return;
+    };
+    let said: Vec<String> = due
+        .iter()
+        .map(|x| format!("{}, {}", x.what, x.profile))
+        .collect();
+    let (title, body) = match due.as_slice() {
+        [one] => (format!("{}: {}", one.when(), one.what), one.profile.clone()),
+        all if all.iter().all(|x| x.days == first.days) => {
+            let things = phrase::capital(&phrase::count(all.len()));
+            (format!("{things} things {}", first.told()), said.join("\n"))
+        }
+        _ => ("Today and tomorrow".to_string(), said.join("\n")),
+    };
+    let told: Vec<String> = due.iter().map(id).collect();
+    desk::keep(s, |prefs| {
+        prefs.mission_reminded.extend(told);
+        let over = prefs.mission_reminded.len().saturating_sub(REMINDED);
+        prefs.mission_reminded.drain(..over);
+    });
+    post(s, title, body, Vec::new(), Target::Calendar);
 }
 
 /// Nova's answer in `thread` came in while the person was elsewhere. `false`

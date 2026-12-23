@@ -91,9 +91,7 @@ async fn approved_gate_resolution_resumes_turn() {
 }
 
 /// A WebUI run parked on the native `ask_user` call, for the gate tests.
-async fn parked_native_question(
-    allow_free_text: bool,
-) -> (
+async fn parked_native_question() -> (
     RebornServices,
     Arc<FakeTurnCoordinator>,
     Arc<ironclaw_turns::InMemoryExternalToolCatalog>,
@@ -112,8 +110,7 @@ async fn parked_native_question(
     let run = TurnRunId::parse(&run_id_string()).expect("run id");
     let arguments = json!({"questions": [{
         "question": "Which database?",
-        "options": [{"label": "Postgres"}, {"label": "SQLite"}],
-        "allow_free_text": allow_free_text
+        "options": [{"label": "Postgres"}, {"label": "SQLite"}]
     }]});
     ironclaw_turns::ExternalToolCatalog::record_pending_call(
         catalog.as_ref(),
@@ -147,22 +144,22 @@ fn question_resolution(
 
 #[tokio::test]
 async fn native_ask_user_answer_is_submitted_to_the_parked_call_and_resumes() {
-    let (services, coordinator, catalog, run) = parked_native_question(false).await;
+    let (services, coordinator, catalog, run) = parked_native_question().await;
     let output = |catalog: Arc<ironclaw_turns::InMemoryExternalToolCatalog>| async move {
         ironclaw_turns::ExternalToolCatalog::output(catalog.as_ref(), run, "call_1")
             .await
             .expect("catalog read")
     };
 
-    // An answer outside the options (no free text allowed) is refused and
-    // the run stays parked with nothing submitted.
+    // Two answers to a question that takes one are refused, and the run
+    // stays parked with nothing submitted.
     let err = services
         .resolve_gate(
             caller(),
             question_resolution(
                 "gate:external_tool-q1",
                 "answered",
-                json!({"values": {"q1": ["MySQL"]}}),
+                json!({"values": {"q1": ["Postgres", "SQLite"]}}),
             ),
         )
         .await
@@ -196,7 +193,7 @@ async fn native_ask_user_answer_is_submitted_to_the_parked_call_and_resumes() {
 
 #[tokio::test]
 async fn native_ask_user_dismissal_resumes_with_a_decline_and_answers_need_a_question() {
-    let (services, coordinator, catalog, run) = parked_native_question(true).await;
+    let (services, coordinator, catalog, run) = parked_native_question().await;
     let response = services
         .resolve_gate(
             caller(),
@@ -217,7 +214,7 @@ async fn native_ask_user_dismissal_resumes_with_a_decline_and_answers_need_a_que
     assert_eq!(submitted["answered"], false);
 
     // "answered" for a gate that is not a waiting question is refused.
-    let (services, coordinator, _catalog, _run) = parked_native_question(true).await;
+    let (services, coordinator, _catalog, _run) = parked_native_question().await;
     coordinator.set_parked_approval_gate(TurnGateRef::new("gate:approval-x").expect("gate"));
     coordinator.set_run_state_status(TurnStatus::BlockedApproval);
     let err = services

@@ -434,11 +434,12 @@ async fn product_surface_channel_extension_remove_deletes_the_durable_membership
 /// native provider and the hooks view, end to end through `ProductSurface`.
 #[tokio::test]
 async fn runtime_product_surface_serves_the_memory_page_and_hook_catalog() {
-    use ironclaw_product_contracts::hooks_catalog::{HOOK_CATALOG_VIEW, HookCatalogRequest};
+    use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
+    use ironclaw_product_contracts::hooks_catalog::HOOK_CATALOG_VIEW;
     use ironclaw_product_contracts::memory_page::{
         MEMORY_ARCHIVE_COMMAND, MEMORY_DOCUMENT_VIEW, MEMORY_TREE_VIEW, MEMORY_WRITE_COMMAND,
         MemoryArchiveOutcome, MemoryArchiveRequest, MemoryDocumentRequest, MemoryPageWriteOutcome,
-        MemoryTreeRequest, MemoryWriteRequest, SUPERMEMORY_STATUS_VIEW, SupermemoryStatusRequest,
+        MemoryWriteRequest, SUPERMEMORY_STATUS_VIEW, SupermemoryStatusRequest,
     };
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -467,7 +468,7 @@ async fn runtime_product_surface_serves_the_memory_page_and_hook_catalog() {
         ironclaw_product_contracts::surface::BoundProductSurface::new(bundle, caller("alice"));
 
     let tree = MEMORY_TREE_VIEW
-        .query_on(&surface, MemoryTreeRequest {}, None)
+        .query_on(&surface, EmptyProductCommandInput {}, None)
         .await
         .expect("tree");
     assert!(tree.available, "the native provider is bound by default");
@@ -510,7 +511,7 @@ async fn runtime_product_surface_serves_the_memory_page_and_hook_catalog() {
         .expect("archive");
     assert_eq!(archived.outcome, MemoryArchiveOutcome::Archived);
     let tree = MEMORY_TREE_VIEW
-        .query_on(&surface, MemoryTreeRequest {}, None)
+        .query_on(&surface, EmptyProductCommandInput {}, None)
         .await
         .expect("tree");
     assert!(
@@ -545,7 +546,7 @@ async fn runtime_product_surface_serves_the_memory_page_and_hook_catalog() {
     assert!(!status.active);
 
     let hooks = HOOK_CATALOG_VIEW
-        .query_on(&surface, HookCatalogRequest {}, None)
+        .query_on(&surface, EmptyProductCommandInput {}, None)
         .await
         .expect("hooks");
     assert!(!hooks.toggle_supported);

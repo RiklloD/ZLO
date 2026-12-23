@@ -440,7 +440,8 @@ impl Drop for GroupKill {
 /// neither blocks the probe nor outlives it.
 async fn cli_version(agy: &Path) -> VersionProbe {
     use tokio::io::AsyncBufReadExt;
-    let child = Command::new(agy)
+    let mut probe = Command::new(agy);
+    probe
         .arg("--version")
         .env_clear()
         .envs(
@@ -454,9 +455,8 @@ async fn cli_version(agy: &Path) -> VersionProbe {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match child {
+        .kill_on_drop(true);
+    let mut child = match crate::rpc::start(&mut probe) {
         Ok(child) => child,
         Err(error) => {
             // An agy that does not start is no ACP agent.

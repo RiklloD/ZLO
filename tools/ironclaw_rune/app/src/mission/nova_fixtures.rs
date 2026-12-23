@@ -314,6 +314,66 @@ pub fn rest_point(s: &mut State) {
     s.mission.rig.still();
 }
 
+/// A calm day where profiles say where they stand.
+fn standing() -> MissionMap {
+    noted(calm())
+}
+
+/// `map` with where three of its profiles stand.
+fn noted(mut map: MissionMap) -> MissionMap {
+    let notes: [(&str, &str, &[&str]); 3] = [
+        (
+            "club",
+            "The spring launch page is up; the programme has one open evening.",
+            &["Write to the three speakers for the open evening"],
+        ),
+        (
+            "thesis",
+            "Chapter 3 is drafted and reads well; the method chapter still lacks its figures. \
+             The interviews are booked for January.",
+            &[
+                "Draw the three figures of the method chapter",
+                "Prepare the questions for the January interviews",
+                "Ask the supervisor for a date in February",
+            ],
+        ),
+        (
+            "homelab",
+            "Backups run every night and were restored once as a test. Nothing is open.",
+            &[],
+        ),
+    ];
+    for (id, text, next) in notes {
+        if let Some(profile) = map.profiles.iter_mut().find(|p| p.profile_id == id) {
+            profile.standing = Some(zlo_client::mission::ProfileStanding {
+                text: text.into(),
+                next: next.iter().map(|step| (*step).to_string()).collect(),
+                written_at: super::fixtures::NOW - 25 * 60_000,
+            });
+        }
+    }
+    map
+}
+
+/// `mission-stands`: where the thesis stands, and what could come next.
+pub fn stands(s: &mut State) {
+    with(s, standing());
+    super::focus_profile(s, "thesis");
+    s.mission.rig.still();
+}
+
+/// `mission-could-come`: nothing going on, and what could.
+pub fn could_come(s: &mut State) {
+    with(s, noted(still()));
+}
+
+/// `mission-stands-point`: the same of a planet the pointer is on.
+pub fn stands_point(s: &mut State) {
+    with(s, standing());
+    s.mission.hover = Some(NodeId::Profile("homelab".into()));
+    s.mission.rig.still();
+}
+
 /// `mission-rest-still`: nothing going on.
 pub fn rest_still(s: &mut State) {
     with(s, still());

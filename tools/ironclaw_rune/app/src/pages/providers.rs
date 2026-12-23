@@ -318,17 +318,48 @@ fn fail(s: &mut State, e: impl ToString) {
     st(s).error = Some(e.to_string());
 }
 
+/// What does a background task.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum TaskPick {
+    Off,
+    /// The model that names threads.
+    SameAsTitles,
+    Model(TaskModelChoice),
+}
+
+/// Who does `task` as things are set.
+pub(super) fn task_pick(models: &TaskModels, task: BackgroundTask) -> TaskPick {
+    let own = match task {
+        BackgroundTask::ThreadTitles => models.thread_titles.clone(),
+        BackgroundTask::Outcomes if models.outcomes_off => None,
+        BackgroundTask::Outcomes => models.outcomes.clone(),
+    };
+    match own {
+        Some(choice) => TaskPick::Model(choice),
+        None if models.get(task).is_some() => TaskPick::SameAsTitles,
+        None => TaskPick::Off,
+    }
+}
+
 /// Pick (or turn off) one background task's model. The other task's choice
 /// is sent back as it is: the route replaces the whole record. A CLI pick
 /// stays open: its effort is picked next.
-fn set_task_model(s: &mut State, task: BackgroundTask, choice: Option<TaskModelChoice>) {
+fn set_task_model(s: &mut State, task: BackgroundTask, pick: TaskPick) {
+    let off = pick == TaskPick::Off;
+    let choice = match pick {
+        TaskPick::Model(choice) => Some(choice),
+        TaskPick::Off | TaskPick::SameAsTitles => None,
+    };
     let cli = choice
         .as_ref()
         .is_some_and(|c| CLI_TASK_RUNTIMES.contains(&c.provider_id.as_str()));
     let mut models = st(s).task_models.clone().unwrap_or_default();
     match task {
         BackgroundTask::ThreadTitles => models.thread_titles = choice,
-        BackgroundTask::Outcomes => models.outcomes = choice,
+        BackgroundTask::Outcomes => {
+            models.outcomes = choice;
+            models.outcomes_off = off;
+        }
     }
     st(s).task_open = cli.then_some(task);
     jobs::run(
@@ -795,6 +826,31 @@ mod tests {
             model_efforts: [("claude-haiku-5-5".to_string(), Vec::new())].into(),
             ..Default::default()
         }
+    }
+
+    /// Results had a switch of their own that stood on "Off" without a word:
+    /// they go by the model of the titles until the person says otherwise.
+    #[test]
+    fn results_are_told_by_the_model_of_the_titles_until_one_is_chosen() {
+        let haiku = TaskModelChoice {
+            provider_id: "claude-cli".into(),
+            model: "claude-haiku-5-5".into(),
+            effort: None,
+        };
+        let pick = |models: &TaskModels| task_pick(models, BackgroundTask::Outcomes);
+        let mut models = TaskModels::default();
+        assert_eq!(pick(&models), TaskPick::Off);
+        models.thread_titles = Some(haiku.clone());
+        assert_eq!(pick(&models), TaskPick::SameAsTitles);
+        models.outcomes = Some(haiku.clone());
+        assert_eq!(pick(&models), TaskPick::Model(haiku));
+        models.outcomes_off = true;
+        assert_eq!(pick(&models), TaskPick::Off);
+        models.thread_titles = None;
+        assert_eq!(
+            task_pick(&models, BackgroundTask::ThreadTitles),
+            TaskPick::Off
+        );
     }
 
     #[test]

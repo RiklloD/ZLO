@@ -13,7 +13,7 @@ use zlo_client::orchestration::RouteProvider;
 use zlo_client::task_models::{BackgroundTask, TaskModelChoice};
 
 use super::catalog::{Kind, display_name, kind_of};
-use super::{CODEX_ADAPTER, Models, ProvidersState, Tab, connected, task_choices};
+use super::{CODEX_ADAPTER, Models, ProvidersState, Tab, TaskPick, connected, task_choices};
 use crate::design::brands::provider_logo;
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
@@ -96,12 +96,14 @@ fn task_copy(task: BackgroundTask) -> (&'static str, &'static str, &'static str)
             "title",
         ),
         BackgroundTask::Outcomes => (
-            "Outcomes",
-            "Writes two sentences on what each finished turn produced, for mission control.",
+            "Results",
+            "Says in two sentences what each finished piece of work came to, for Mission control.",
             "outcome",
         ),
     }
 }
+
+const SAME: &str = "Same as titles";
 
 fn render_task_models(s: &State, k: &Kit) -> El {
     let mut card = card(&s.palette).key("task-models").gap(12.);
@@ -117,10 +119,12 @@ fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
     let p = &s.palette;
     let ps = &s.pages.providers;
     let (name, about, key) = task_copy(task);
-    let current = ps.task_models.as_ref().and_then(|m| m.get(task).cloned());
-    let label = current.as_ref().map_or_else(
-        || "Off".to_string(),
-        |c| {
+    let models = ps.task_models.clone().unwrap_or_default();
+    let pick = super::task_pick(&models, task);
+    let label = match &pick {
+        TaskPick::Off => "Off".to_string(),
+        TaskPick::SameAsTitles => SAME.to_string(),
+        TaskPick::Model(c) => {
             let effort = c.effort.as_deref().map(|e| format!(" · {e}"));
             format!(
                 "{} · {}{}",
@@ -128,8 +132,12 @@ fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
                 c.model,
                 effort.unwrap_or_default()
             )
-        },
-    );
+        }
+    };
+    let current = match &pick {
+        TaskPick::Model(choice) => Some(choice.clone()),
+        _ => None,
+    };
     let mut block = col().key(format!("task-model-row-{key}")).w_full().child(
         row()
             .w_full()
@@ -145,21 +153,28 @@ fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
             .child(task_trigger(s, k, task, label)),
     );
     if ps.task_open == Some(task) {
-        let off = crate::pages::common::choice_look(current.is_none());
+        let plain = |to: TaskPick, label: &str, key: String| {
+            let look = crate::pages::common::choice_look(pick == to);
+            pressable(
+                button_sized(label.to_string(), look, Size::Small)
+                    .on_press(move |s: &mut State| super::set_task_model(s, task, to.clone()))
+                    .build(k)
+                    .key(key),
+            )
+        };
+        let same = (task == BackgroundTask::Outcomes && models.thread_titles.is_some())
+            .then(|| plain(TaskPick::SameAsTitles, SAME, format!("{key}-model-same")));
         let mut list = col()
             .key(format!("{key}-models"))
             .w_full()
             .gap(8.)
             .pt(8.)
             .transition(motion::reveal())
-            .child(
-                row().child(pressable(
-                    button_sized("Off", off, Size::Small)
-                        .on_press(move |s: &mut State| super::set_task_model(s, task, None))
-                        .build(k)
-                        .key(format!("{key}-model-off")),
-                )),
-            );
+            .child(row().gap(4.).children(same).child(plain(
+                TaskPick::Off,
+                "Off",
+                format!("{key}-model-off"),
+            )));
         for (pix, choice) in task_choices(ps).into_iter().enumerate() {
             let on_this = current
                 .as_ref()
@@ -182,7 +197,7 @@ fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
                         Size::Small,
                     )
                     .on_press(move |s: &mut State| {
-                        super::set_task_model(s, task, Some(pick.clone()))
+                        super::set_task_model(s, task, TaskPick::Model(pick.clone()))
                     })
                     .build(k),
                 )
@@ -211,7 +226,7 @@ fn render_task_row(s: &State, k: &Kit, task: BackgroundTask) -> El {
                             Size::Small,
                         )
                         .on_press(move |s: &mut State| {
-                            super::set_task_model(s, task, Some(pick.clone()))
+                            super::set_task_model(s, task, TaskPick::Model(pick.clone()))
                         })
                         .build(k),
                     )

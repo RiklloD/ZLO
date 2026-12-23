@@ -25,6 +25,7 @@ use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
 use ironclaw_host_api::ids::ActivityId;
 use ironclaw_orchestrator::model::ThreadRecord;
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::memory_page::*;
 use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurface, ProductSurfaceCaller, ProductSurfaceError,
@@ -139,7 +140,7 @@ impl MemoryBridgeTools {
 
     async fn tree(&self, surface: &BoundProductSurface, args: TreeArgs) -> Value {
         match MEMORY_TREE_VIEW
-            .query_on(surface, MemoryTreeRequest {}, None)
+            .query_on(surface, EmptyProductCommandInput {}, None)
             .await
         {
             Ok(tree) if !tree.available => result(

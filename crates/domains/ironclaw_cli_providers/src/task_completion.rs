@@ -152,10 +152,14 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn()?;
+    let mut child = crate::rpc::start(&mut command)?;
     let work = async {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
+        if let Some(mut stdin) = child.stdin.take()
+            && let Err(error) = stdin.write_all(input.as_bytes()).await
+            // One that quit before it read says why with its exit.
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(error);
         }
         child.wait_with_output().await
     };

@@ -83,6 +83,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.workspace.timers.unread = Some(now + every);
         if was_due {
             refresh_unread(s);
+            crate::mission::herald::remind(s);
         }
     }
     // The status refresh is skipped while the battery saver holds, so its

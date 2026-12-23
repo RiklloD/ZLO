@@ -6,6 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
+use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
 use ironclaw_product_contracts::profiles::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Deserialize;
@@ -150,7 +151,7 @@ pub async fn profiles_import_hermes(
             state.services(),
             caller,
             PROFILE_IMPORT_HERMES_COMMAND,
-            HermesImportRequest {},
+            EmptyProductCommandInput {},
         )
         .await?,
     ))

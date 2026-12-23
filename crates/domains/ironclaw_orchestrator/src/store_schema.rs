@@ -21,7 +21,11 @@ use crate::store::{Result, SCHEMA, Store, s};
 /// 3: the documents a turn handed over (`orch_outcomes.made`).
 /// 4: what a turn changed in the code it works on (`orch_code_changes`).
 /// 5: when the person took it back (`undone_at`).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+/// 6: where each profile stands (`orch_standings`).
+/// 7: what could follow a result (`orch_outcomes.next`).
+/// 9: the days ahead (`orch_dates`), what holds (`orch_rules`), decisions that
+/// hold no longer.
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -97,6 +101,10 @@ impl Store {
                 crate::code_changes::CODE_CHANGES_SCHEMA,
                 crate::attention_marks::ATTENTION_MARKS_SCHEMA,
                 crate::mission_reads::MISSION_ORIGINS_SCHEMA,
+                crate::standing::STANDINGS_SCHEMA,
+                crate::decisions::DECISIONS_SCHEMA,
+                crate::dates::DATES_SCHEMA,
+                crate::rules::RULES_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }
@@ -114,6 +122,7 @@ impl Store {
         self.upgrade_session_imports_schema().await?;
         self.upgrade_outcomes_schema().await?;
         self.upgrade_code_changes_schema().await?;
+        self.upgrade_decisions_schema().await?;
         Ok(())
     }
 }
@@ -132,8 +141,8 @@ mod tests {
     /// SHA-256 over every `orch_*` object of a new database. A change here is
     /// a schema change: bump [`CURRENT_SCHEMA_VERSION`], then update this.
     const SCHEMA_FINGERPRINT: (i64, &str) = (
-        5,
-        "61c5b9e20d5642161b751d055b9407bdd9432b7a84c733f2a19f0aa4d1787fea",
+        9,
+        "ffe4dd1cd47eff4d806b5de688f04d2c1a08092bbcb08f2405abcef23cbf14c2",
     );
 
     const QUEUE_INDEXES: [&str; 3] = ["orch_queue_position", "orch_queue_seq", "orch_queue_thread"];

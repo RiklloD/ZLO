@@ -20,10 +20,11 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use ironclaw_host_api::failure::summary::reborn_failure_summary_for_category;
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::engine::{Engine, TurnCompletedListener};
-use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
+use ironclaw_orchestrator::model::{ProfileId, ThreadRecord, now_ms};
 use ironclaw_orchestrator::outcomes::{
-    EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text,
+    EXCERPT_FALLBACK_CHARS, OUTCOME_SYSTEM_PROMPT, OutcomeRecord, bound_outcome_text, read_result,
 };
+use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_product_contracts::mission::{
     MAX_OUTCOME_CHARS, MadeFile, MissionHintKind, OutcomeSource,
 };
@@ -38,6 +39,7 @@ use serde::Deserialize;
 
 use super::made::Places;
 use super::runtime::IRONCLAW_RUNTIME_ID;
+use super::standing::Standings;
 use super::workspace::WorkspaceFolders;
 use crate::mission_hints::MissionHintBus;
 use crate::reborn_services::TIMELINE_VIEW;
@@ -46,7 +48,7 @@ use crate::reborn_services::TIMELINE_VIEW;
 /// outcome task model (ARCHITECTURE.md §4).
 const ANSWER_INPUT_MAX_CHARS: usize = 6_000;
 const ASK_INPUT_MAX_CHARS: usize = 1_000;
-const OUTCOME_MAX_TOKENS: u32 = 120;
+const OUTCOME_MAX_TOKENS: u32 = 460;
 const TIMELINE_LIMIT: u64 = 40;
 
 #[derive(Deserialize, Default)]
@@ -75,8 +77,12 @@ fn head_chars(raw: &str, max_chars: usize) -> String {
     raw.chars().take(max_chars).collect()
 }
 
-fn build_outcome_prompt(ask: Option<&str>, answer: &str) -> String {
-    let mut out = String::new();
+/// `dates` are those known in its profile, a line each.
+fn build_outcome_prompt(ask: Option<&str>, answer: &str, dates: Option<&str>) -> String {
+    let mut out = super::ahead::calendar(super::ahead::today());
+    if let Some(dates) = dates {
+        out.push_str(&format!("<dates_known>\n{dates}\n</dates_known>\n\n"));
+    }
     if let Some(ask) = ask
         && !ask.trim().is_empty()
     {
@@ -96,6 +102,8 @@ const FILL_IN_MAX: u32 = 2_000;
 const LOOK_INTO_MAX: u32 = 300;
 /// Between two of them.
 const FILL_IN_PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+/// How often it is looked whether a day of the person's has come close.
+const LOOK_AHEAD: std::time::Duration = std::time::Duration::from_secs(6 * 3_600);
 /// How long after a start the old ones wait: a person who opens the app has
 /// the computer to themselves first.
 const FILL_IN_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
@@ -155,6 +163,8 @@ pub(super) struct OutcomeGenerator {
     workspace: Arc<dyn WorkspaceFolders>,
     running: StdMutex<HashMap<ThreadId, bool>>,
     mission_hints: Option<Arc<MissionHintBus>>,
+    /// Told of everything that ended with a word on it.
+    standings: Arc<Standings>,
 }
 
 impl OutcomeGenerator {
@@ -164,9 +174,12 @@ impl OutcomeGenerator {
         workspace: Arc<dyn WorkspaceFolders>,
         mission_hints: Option<Arc<MissionHintBus>>,
     ) -> Self {
+        let hints = mission_hints.clone();
+        let standings = Standings::new(engine.clone(), surface.clone(), hints);
         Self {
             engine,
             surface,
+            standings,
             workspace,
             running: StdMutex::new(HashMap::new()),
             mission_hints,
@@ -191,6 +204,7 @@ impl OutcomeGenerator {
             loop {
                 match generator.generate_if_needed(&thread, Writer::Model).await {
                     Ok(true) => {
+                        generator.standings.ended(&thread);
                         if let Some(hints) = &generator.mission_hints {
                             hints.notify_kind(
                                 thread.scope.tenant_id.clone(),
@@ -370,6 +384,11 @@ impl OutcomeGenerator {
         else {
             return Ok(false);
         };
+        // It ended only to wait for an answer: nothing came of it yet.
+        let asks = store.open_questions(id).await;
+        if !asks.map_err(ProductSurfaceError::internal_from)?.is_empty() {
+            return Ok(false);
+        }
         let run_key = turn.run_id.clone().unwrap_or_else(|| turn.turn_id.clone());
         if store
             .has_outcome(id, &run_key)
@@ -408,6 +427,7 @@ impl OutcomeGenerator {
                 created_at,
                 made: Some(Vec::new()),
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -426,14 +446,23 @@ impl OutcomeGenerator {
             None => Some(Vec::new()),
         };
 
+        // A helper reports to whoever sent it, and Nova speaks for herself:
+        // neither needs a model to say it again.
+        let child = store.task_for_child(id).await.ok().flatten();
+        let writer = match writer {
+            Writer::Model if child.is_some() || thread.host_tools_only() => Writer::Excerpt,
+            writer => writer,
+        };
+
         // 1. Try cheap task model (`BackgroundTask::Outcomes`).
         if writer == Writer::Model
             && let Some(answer_text) = answer.as_deref().filter(|s| !s.trim().is_empty())
         {
+            let dates = super::ahead::known(&engine, thread).await;
             let completion = TaskCompletionRequest {
                 task: BackgroundTask::Outcomes,
                 system: OUTCOME_SYSTEM_PROMPT.to_string(),
-                prompt: build_outcome_prompt(ask.as_deref(), answer_text),
+                prompt: build_outcome_prompt(ask.as_deref(), answer_text, dates.as_deref()),
                 max_tokens: OUTCOME_MAX_TOKENS,
             };
             if let Ok(input) = serde_json::to_value(completion)
@@ -449,19 +478,19 @@ impl OutcomeGenerator {
                     )
                     .await
                 && let Ok(result) = serde_json::from_value::<TaskCompletionResult>(response.output)
-                && let Some(model_text) = result
-                    .text
-                    .as_deref()
-                    .and_then(|t| bound_outcome_text(t, MAX_OUTCOME_CHARS))
+                && let Some(note) = result.text.as_deref().and_then(read_result)
             {
+                super::ahead::note(&engine, thread, &note.dates, (ask.as_deref(), answer_text))
+                    .await;
                 let record = OutcomeRecord {
                     thread_id: id.clone(),
                     run_id: run_key,
-                    text: model_text,
+                    text: note.text,
                     source: OutcomeSource::TaskModel,
                     created_at,
                     made,
                     changed: None,
+                    next: note.next,
                 };
                 return store
                     .record_outcome(&record)
@@ -471,7 +500,7 @@ impl OutcomeGenerator {
         }
 
         // 2. Fallback: delegated child's own result.
-        if let Ok(Some(task)) = store.task_for_child(id).await
+        if let Some(task) = child
             && let Some(summary) = task
                 .result
                 .as_deref()
@@ -485,6 +514,7 @@ impl OutcomeGenerator {
                 created_at,
                 made,
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -505,6 +535,7 @@ impl OutcomeGenerator {
                 created_at,
                 made,
                 changed: None,
+                next: Vec::new(),
             };
             return store
                 .record_outcome(&record)
@@ -515,6 +546,9 @@ impl OutcomeGenerator {
         Ok(false)
     }
 }
+
+/// Before the first message, after the last one.
+pub(super) const BEGAN: &str = "\n\n(It began with: ";
 
 /// Read the first user ask and the final assistant answer (never tool output)
 /// from the thread's scoped timeline view.
@@ -541,14 +575,18 @@ pub(super) async fn read_ask_and_final_answer(
     let Ok(doc) = serde_json::from_value::<TimelineDoc>(item) else {
         return (None, None);
     };
-    let ask = doc
+    let mut asked = doc
         .messages
         .iter()
-        .find(|m| m.kind == "user")
-        .and_then(|m| m.content.as_deref())
+        .filter(|m| m.kind == "user")
+        .filter_map(|m| m.content.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .filter(|s| !s.is_empty());
+    // What it was all about, and what was asked last: that is answered.
+    let ask = match (asked.next(), asked.next_back()) {
+        (Some(first), Some(last)) => Some(format!("{last}{BEGAN}{first})")),
+        (first, _) => first.map(str::to_string),
+    };
     let answer = doc
         .messages
         .iter()
@@ -571,6 +609,10 @@ impl TurnCompletedListener for OutcomeOnCompletion {
     /// Why it stopped is written at once, so "Stopped" says it.
     fn turn_stopped(&self, thread: &ThreadRecord) {
         self.0.schedule(thread.clone());
+    }
+
+    fn profile_changed(&self, owner: &ProfileOwner, profile: &ProfileId) {
+        self.0.standings.behind(owner.clone(), profile.clone());
     }
 
     fn busy(&self, thread: &ThreadId) -> bool {
@@ -599,6 +641,16 @@ pub(super) fn outcomes_on_completion(
         let found = old.look_into_old().await;
         if written + found > 0 {
             tracing::debug!(written, found, "old threads have an outcome now");
+        }
+        let notes = old.standings.fill_in().await;
+        tracing::debug!(notes, "profiles say where they stand");
+        let weak = Arc::downgrade(&old);
+        drop(old);
+        while let Some(writer) = weak.upgrade() {
+            let notes = writer.standings.for_days_ahead().await;
+            tracing::debug!(notes, "profiles think of the days that came close");
+            drop(writer);
+            tokio::time::sleep(LOOK_AHEAD).await;
         }
     });
     generator

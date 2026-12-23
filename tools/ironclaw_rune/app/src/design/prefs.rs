@@ -179,6 +179,12 @@ pub struct Prefs {
     pub mission_presence: zlo_client::mission::MissionPresenceMode,
     /// The place Mission Control's left column was last on (`Place::id`).
     pub mission_place: String,
+    /// Mission control: what could come next and was turned down
+    /// ("profile id: step"), the last ones.
+    pub mission_declined: Vec<String>,
+    /// Mission control: the days ahead ("date id: day") the person was
+    /// reminded of, the last ones.
+    pub mission_reminded: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -239,6 +245,8 @@ impl Default for Prefs {
             mission_park_hours: 48,
             mission_presence: Default::default(),
             mission_place: String::new(),
+            mission_declined: Vec::new(),
+            mission_reminded: Vec::new(),
         }
     }
 }

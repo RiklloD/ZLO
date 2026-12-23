@@ -242,8 +242,7 @@ impl MuseRuntime {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        let child = cmd
-            .spawn()
+        let child = rpc::start(&mut cmd)
             .map_err(|e| RuntimeError::Unavailable(format!("spawn muse: {}", e.kind())))?;
         let pgid = rpc::group_of(&child)
             .ok_or_else(|| RuntimeError::Unavailable("muse exited at spawn".into()))?;

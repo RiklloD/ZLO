@@ -45,6 +45,7 @@ async fn ends(f: &Fixture, thread: &ThreadRecord, run: &str) -> Option<CodeChang
         created_at: at,
         made: None,
         changed: None,
+        next: Vec::new(),
     };
     assert!(f.engine.store().record_outcome(&line).await.unwrap());
     let latest = f.engine.store().latest_outcome(id).await.unwrap();

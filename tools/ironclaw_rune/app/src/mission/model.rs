@@ -13,7 +13,7 @@ use zlo_client::mission::{
     AttentionItem, AttentionKind, AttentionMarkAction, MapEnvironment, MapProfile, MapProject,
     MapProjectState, MapTask, MapTaskState, MissionAttentionMarkRequest, MissionHintEvent,
     MissionHintKind, MissionLiveVerb, MissionMap, MissionMarkReadRequest, MissionPresenceMode,
-    MissionSettleRequest,
+    MissionSettleRequest, ProfileStanding,
 };
 
 /// An approval, sign-in, secret or link request left unseen this long is
@@ -334,6 +334,8 @@ impl Store {
             state: MapProjectState::Planning,
             outcome: None,
             outcome_source: None,
+            next: Vec::new(),
+            decided: Vec::new(),
             made: Vec::new(),
             changed: None,
             live_verb: Some("Starting".into()),
@@ -587,6 +589,12 @@ pub fn merge(local: &MissionMap, peers: &[(MapEnvironment, &MissionMap)]) -> Mis
                     ours.settled_count += theirs.settled_count;
                     ours.last_settled_at = ours.last_settled_at.max(theirs.last_settled_at);
                     ours.last_activity_at = ours.last_activity_at.max(theirs.last_activity_at);
+                    // One profile, two computers: the newer word counts.
+                    let newer = |x: &Option<ProfileStanding>| x.as_ref().map(|x| x.written_at);
+                    if newer(&theirs.standing) > newer(&ours.standing) {
+                        ours.standing.clone_from(&theirs.standing);
+                    }
+                    ours.dates.append(&mut theirs.dates);
                     ours.recent_settled_notches
                         .extend(theirs.recent_settled_notches);
                     ours.recent_settled_notches.sort_unstable();

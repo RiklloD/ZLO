@@ -127,12 +127,16 @@ fn soul(profile: Option<&TurnProfile>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// When and how to ask the person something (`ask_user` on ZLO's route).
+const ASKING_PROMPT: &str = include_str!("../prompts/asking.md");
+
 /// What every session gets: subagents go through the orchestrator only,
-/// how to put a chart, table or stat tiles in a reply (ZLO draws them), and
+/// how the person is asked, how to put a chart, table or stat tiles in a reply (ZLO draws them), and
 /// what to do when a tool fails (the same text a native turn gets).
 fn common_notes() -> Notes {
     Notes::default()
         .instructions(Some(DELEGATION_PROMPT.trim().to_string()))
+        .instructions(Some(ASKING_PROMPT.trim().to_string()))
         .instructions(Some(REPLY_VISUALS_PROMPT.trim().to_string()))
         .instructions(Some(TOOL_FAILURE_PROMPT.trim().to_string()))
 }
@@ -149,11 +153,13 @@ pub(crate) fn input_notes(input: &TurnInput) -> Notes {
 
 /// The host-authored notes beside a turn's goal: the memory's guidance,
 /// then the linked computers (`TurnInput::linked_machines`, read per turn
-/// so a link made or dropped mid-session shows on the next turn).
+/// so a link made or dropped mid-session shows on the next turn), and what
+/// the person said holds here.
 pub(crate) fn turn_guidance(input: &TurnInput) -> Option<String> {
     join_notes([
         memory_guidance(input).map(str::to_string),
         input.linked_machines.clone(),
+        input.holds.clone(),
     ])
 }
 

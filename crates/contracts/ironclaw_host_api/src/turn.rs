@@ -435,10 +435,6 @@ impl TurnThreadOwner {
             Self::ActorFallback | Self::Ownerless => None,
         }
     }
-
-    pub fn is_explicit(&self) -> bool {
-        !self.is_actor_fallback()
-    }
 }
 
 impl TurnScope {
@@ -485,7 +481,7 @@ impl TurnScope {
     }
 
     pub fn has_explicit_thread_owner(&self) -> bool {
-        self.thread_owner.is_explicit()
+        !self.thread_owner.is_actor_fallback()
     }
 
     pub fn product_owner(&self, actor: &TurnActor) -> TurnOwner {

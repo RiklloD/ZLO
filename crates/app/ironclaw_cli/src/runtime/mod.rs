@@ -4835,7 +4835,8 @@ poll_interval_secs = 15
     #[allow(clippy::await_holding_lock, reason = "serializes env guards")]
     #[tokio::test]
     async fn hooks_env_reaches_the_composed_runtime_only_when_set() {
-        use ironclaw_product_contracts::hooks_catalog::{HOOK_CATALOG_VIEW, HookCatalogRequest};
+        use ironclaw_product_contracts::descriptors::EmptyProductCommandInput;
+        use ironclaw_product_contracts::hooks_catalog::HOOK_CATALOG_VIEW;
         use ironclaw_product_contracts::surface::{BoundProductSurface, ProductSurfaceCaller};
 
         let _lock = lock_runtime_env();
@@ -4881,7 +4882,7 @@ poll_interval_secs = 15
                 ),
             );
             let catalog = HOOK_CATALOG_VIEW
-                .query_on(&surface, HookCatalogRequest {}, None)
+                .query_on(&surface, EmptyProductCommandInput {}, None)
                 .await
                 .expect("hook catalog");
             assert_eq!(catalog.framework_enabled, expected, "flag {flag:?}");
