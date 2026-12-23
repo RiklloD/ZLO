@@ -1,11 +1,17 @@
-/// `zlo [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the app, or with a
+/// `zlo [--page NAME] [--scene NAME] [--snap OUT.png] [--size WxH] [--turns N]`: the app, or with a
 /// scene a picture of one screen made without touching anything outside it.
 namespace zlo
+
+priv const ALL: [Page; 20] = [
+    .Notifications, .Automations, .Files, .Projects, .Profiles, .Extensions, .Skills, .Settings, .Threads, .Appearance
+    .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
+]
 
 fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
     let args = std.os.args()
     let scene = ""
     let snap = ""
+    let page = ""
     let (w, h): (f32, f32) = (0.0, 0.0)
     let turns: u64 = 30
     let i: u64 = 0
@@ -14,6 +20,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         match args[i] {
             "--scene" => { scene = next; i += 1 }
             "--snap" => { snap = next; i += 1 }
+            // The settings page to open on, by its name in `zlo.Page`.
+            "--page" => { page = next; i += 1 }
             "--turns" => { turns = std.num.parse_u64(next) ?? 30; i += 1 }
             "--size" => {
                 let parts = next.split("x")
@@ -48,7 +56,9 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
         return zlo.app.run(mut s, assets, shot)?
     }
     s.places = zlo.places.read()
-    s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
+    zlo.computers.read(mut s.computers, std.path.parent(dir) ?? "", s.places.light)
+    zlo.computers.started(mut s)
+    for p in ALL { if !page.is_empty() && std.text.ascii_lower_str("$p").ends_with(page) { s.page = p } }
     zlo.app.run(mut s, assets, shot)?
 }
 

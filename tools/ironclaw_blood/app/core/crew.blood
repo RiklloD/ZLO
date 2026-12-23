@@ -23,7 +23,7 @@ pub fn tied(job: zlo.Job) -> bool {
         .Computers(_) | .SavePrefs { .. } | .Images(_) | .Voice(_) | .Welcome(_) => false
         .Link(j) => !(j is .Triage { .. })
         .Frame(j) => j is .Status(_)
-        .General(j) => j is .Tools(_) | .Traces(_) | .Updates(_)
+        .General(j) => j is .Tools(_) | .Traces(_)
         _ => true
     }
 }

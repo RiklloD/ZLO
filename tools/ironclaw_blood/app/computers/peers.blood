@@ -259,7 +259,9 @@ fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
     let .Some(i) = at(s, key) else { return }
     if r.repaired { s.computers.repaired.push(key.clone()) }
     zlo.computers.learn(mut s, key, r.descriptor)
-    let label = if r.descriptor is .Some(d) && key != zlo.peers.THIS { d.label.clone() } else { s.computers.peers[i].label.clone() }
+    // This computer goes by the name its own engine reports.
+    if key == zlo.peers.THIS && r.descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
+    let label = if key == zlo.peers.THIS { zlo.computers.here_label(s) } else if r.descriptor is .Some(d) { d.label.clone() } else { s.computers.peers[i].label.clone() }
     let generation = s.computers.peers[i].generation
     let _ = s.computers.problems.shift_remove(key)
     let client = r.client.clone()

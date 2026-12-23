@@ -144,7 +144,7 @@ priv const NO_BACKEND_ROUTE: str = "This computer's ZLO is too old for pairing. 
 /// What this computer tells another about itself when pairing.
 pub fn me(s: zlo.State) -> zlo.client.environment_access.PairClient {
     let mac = std.os.target() is .MacOs
-    let host = if s.places.host.is_empty() { if mac { "Mac" } else { "Linux" } } else { s.places.host.clone() }
+    let host = if !s.computers.here_name.is_empty() { s.computers.here_name.clone() } else if !s.places.host.is_empty() { s.places.host.clone() } else if mac { "Mac" } else { "Linux" }
     zlo.client.environment_access.PairClient { label: host, os: if mac { "macOS" } else { "Linux" }, app_version: "0.1.0", environment_id: zlo.computers.here_id(s) }
 }
 

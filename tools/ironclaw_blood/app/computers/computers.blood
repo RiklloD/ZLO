@@ -160,8 +160,9 @@ pub fn read(mut p: Part, config: str, light: bool) needs { std.sys.Fs } {
     if light && p.registry.active is .ThisMac && !p.registry.environments.is_empty() { p.registry.active = .Environment(p.registry.environments[0].environment_id.clone()) }
 }
 
-/// Once the window is up: says what the engine may do here.
+/// Before the first try to connect: which computer that is, and what the engine may do here.
 pub fn started(mut s: zlo.State) {
+    zlo.computers.focus.name_link(mut s)
     engine_allowed(mut s)
     // An old computer that is not the one in use moves into the list on the side.
     if s.computers.legacy is .Some(_) && !s.computers.legacy_active && s.computers.registry_error.is_empty() { migrate(mut s) }
@@ -289,6 +290,7 @@ pub fn forget(mut s: zlo.State, key: str) {
     s.computers.repaired.retain { k => k != key }
     zlo.computers.peers.hang_up(mut s, key)
     s.computers.peers.retain { p => p.key != key }
+    zlo.updates.forget(mut s, key)
     s.run("", .Computers(.DropToken { key: key.clone(), tokens: tokens(s), quiet: true }))
 }
 
@@ -304,6 +306,7 @@ pub fn remove(mut s: zlo.State, key: str) {
     // An attempt at it ends: its late answer must not bring back what is no longer saved.
     if s.computers.trying is .Some(t) && (in_use || t.key == key) { zlo.computers.focus.cancel(mut s); s.computers.open_there = .None }
     s.computers.registry.remove(key)
+    zlo.updates.forget(mut s, key)
     let _ = s.computers.problems.shift_remove(key)
     if s.prefs.default_computer == .Some(key.clone()) { let before = s.prefs.keys(); s.prefs.default_computer = .None; s.save_prefs(before) }
     if !targets.is_empty() { s.run("", .Computers(.StopThere { targets })) }
@@ -348,6 +351,9 @@ fn engine_allowed(mut s: zlo.State) -> bool {
     let _ = s.page
     false
 }
+
+/// An update replaced this app's own program: on Linux nothing else opens it again.
+pub fn reopen(mut s: zlo.State) { zlo.pop.tell(mut s, zlo.pop.Toast { text: "ZLO was updated", detail: "Quit and open ZLO again to use the new version.", stays: true }) }
 
 /// Restarts the engine this app runs; false when it runs none.
 pub fn engine_restart(mut s: zlo.State) -> bool {

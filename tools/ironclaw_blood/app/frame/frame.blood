@@ -101,6 +101,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             zlo.inbox.on(mut s, .Refresh)
             zlo.link.poll_unread(mut s)
             zlo.status.refresh(mut s)
+            zlo.computers.front(mut s)
         }
         .Status(m) => zlo.status.on(mut s, move m)
     }
@@ -115,6 +116,7 @@ pub fn show(mut s: zlo.State, page: zlo.Page) {
     s.over.pop = .None
     zlo.pages.opened(mut s, page)
     zlo.status.refresh(mut s)
+    zlo.computers.syncing.page_changed(mut s)
 }
 
 /// The window has a size: it is kept once the window rests.

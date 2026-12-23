@@ -200,7 +200,8 @@ pub fn tooltip<M>(mut v: ui.View<M>, l: Look, id: ui.Id, at: ui.Rect) {
 pub fn described<M>(v: ui.View<M>, id: ui.Id) -> str {
     let .Some(node) = v.decl.find(id) else { return "" }
     for m in v.decl.marks {
-        if m.node == node && m.value_len > 0 {
+        // A field's mark holds what is typed in it.
+        if m.node == node && m.value_len > 0 && m.field_label is .None {
             let at = m.value_at.to_u64()
             return std.text.from_utf8_lossy(v.decl.bytes[at..at + m.value_len.to_u64()])
         }
