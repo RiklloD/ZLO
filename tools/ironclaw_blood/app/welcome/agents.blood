@@ -94,7 +94,7 @@ fn known(runtime: str) -> zlo.providers.catalog.KnownCli { zlo.providers.catalog
 pub fn name(runtime: str) -> str { if runtime == "codex" { "Codex" } else { zlo.providers.catalog.cli_name(runtime) } }
 
 /// How an agent stands, by its most ready account that is not removed from ZLO.
-pub fn stand(catalog: Option<Vec<zlo.client.orchestration.RouteProvider>>, hidden: [str], runtime: str) -> Stand {
+pub fn stand(catalog: Option<Vec<zlo.client.orchestration.RouteProvider>>, hidden: Vec<str>, runtime: str) -> Stand {
     let .Some(all) = catalog else { return .Checking }
     let k = known(runtime)
     let (found, shown, ready, old, unsure): (u64, u64, bool, u64, u64) = (0, 0, false, 0, 0)
@@ -348,7 +348,7 @@ priv fn told(s: zlo.State, runtime: str) -> (str, Trail) {
             .Failed { why } => (why.clone(), .Again)
         }
     }
-    let x = if zlo.providers.install.restarting(s) { .Checking } else { stand(s.welcome.agents.catalog, s.welcome.agents.hidden, runtime) }
+    let x = if zlo.providers.install.restarting(s) { Stand.Checking } else { stand(s.welcome.agents.catalog, s.welcome.agents.hidden, runtime) }
     let k = known(runtime)
     (headline(x), match x {
         .Ready => .Ready
@@ -361,11 +361,13 @@ priv fn told(s: zlo.State, runtime: str) -> (str, Trail) {
     })
 }
 
+fn act(label: str, on: ui.Color, held: bool) -> zlo.pages.Press { zlo.welcome.parts.press(label, .Outline, on, held, zlo.kit.glyphs.SQUARE_TERMINAL) }
+
 priv fn agent(s: zlo.State, mut v: ui.View<zlo.Msg>, runtime: str, on: ui.Color) {
-    let (l, p) = (s.l, s.l.p)
+    let l = s.l
+    let p = s.l.p
     let (words, trail) = told(s, runtime)
     let held = s.welcome.agents.terminal is .Some(_) || s.providers.agy.current is .Some(_)
-    let look = { install: bool, label: str => zlo.welcome.parts.press(label, .Outline, on, held, zlo.kit.glyphs.SQUARE_TERMINAL) }
     zlo.welcome.parts.row(s, mut v, "agent-$runtime", name(runtime), words, { mut v => zlo.brands.logo(s, mut v, "logo", [runtime.clone()], zlo.welcome.parts.LOGO, on) }, { mut v =>
         v.row("trail", ui.Box { style: v.style(ui.Style { fade_enter: !l.reduced }), w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             match trail {
@@ -375,10 +377,10 @@ priv fn agent(s: zlo.State, mut v: ui.View<zlo.Msg>, runtime: str, on: ui.Color)
                 }
                 .Waiting { words: w } => zlo.welcome.parts.busy(s, mut v, "t", w)
                 .Tag { words: w, tone } => zlo.pages.tag(mut v, l, "tag", w, tone, .Some(on))
-                .Press { install } => zlo.pages.button(mut v, l, "act", look(install, if install { "Install" } else { "Sign in" }), msg(.Press { runtime: runtime.clone(), install }))
+                .Press { install } => zlo.pages.button(mut v, l, "act", act(if install { "Install" } else { "Sign in" }, on, held), msg(.Press { runtime: runtime.clone(), install }))
                 .Both => {
-                    zlo.pages.button(mut v, l, "install", look(true, "Install CLI"), msg(.Press { runtime: runtime.clone(), install: true }))
-                    zlo.pages.button(mut v, l, "act", look(false, "Sign in"), msg(.Press { runtime: runtime.clone(), install: false }))
+                    zlo.pages.button(mut v, l, "install", act("Install CLI", on, held), msg(.Press { runtime: runtime.clone(), install: true }))
+                    zlo.pages.button(mut v, l, "act", act("Sign in", on, held), msg(.Press { runtime: runtime.clone(), install: false }))
                 }
                 .Busy { words: w } => {
                     zlo.welcome.parts.busy(s, mut v, "t", w)
@@ -410,8 +412,8 @@ priv fn terminal(s: zlo.State, mut v: ui.View<zlo.Msg>, t: Terminal, on: ui.Colo
             v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.col("caption", ui.Box { w: .Fill, h: .Hug }) { mut v => if t.panel is .Opening { zlo.welcome.parts.busy(s, mut v, "t", words) } else { zlo.kit.para(mut v, l, "t", words, l.xs()) } }
                 v.row("acts", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
-                    if t.panel is .Failed { .. } { zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Ghost, on, small: true), msg(.InTerminal { runtime: t.runtime.clone(), install: t.install })) }
-                    zlo.pages.button(mut v, l, "close", zlo.welcome.parts.press(if t.install { "Done" } else { "Close" }, .Ghost, on, small: true), msg(.CloseTerminal))
+                    if t.panel is .Failed { .. } { zlo.pages.button(mut v, l, "retry", zlo.welcome.parts.press("Retry", .Ghost, on, false, "", true), msg(.InTerminal { runtime: t.runtime.clone(), install: t.install })) }
+                    zlo.pages.button(mut v, l, "close", zlo.welcome.parts.press(if t.install { "Done" } else { "Close" }, .Ghost, on, false, "", true), msg(.CloseTerminal))
                 }
             }
             zlo.welcome.parts.command(s, mut v, "agent-command", t.command)

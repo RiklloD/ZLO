@@ -1,0 +1,48 @@
+namespace zlo.rich.scale
+
+test "the axis rounds out and takes in zero" {
+    let s = Scale.of([12.0, 30.0, 22.0, 41.0, 35.0])
+    assert s.lo == 0.0 && s.hi == 60.0 && s.ticks == [0.0, 20.0, 40.0, 60.0]
+    let below = Scale.of([-30.0, 80.0])
+    assert below.lo == -50.0 && below.hi == 100.0 && below.ticks == [-50.0, 0.0, 50.0, 100.0]
+    assert below.at(-50.0) == 0.0 && below.at(100.0) == 1.0 && below.at(400.0) == 1.0
+    let latency = Scale.of([120.0, 460.0])
+    assert latency.ticks == [0.0, 200.0, 400.0, 600.0]
+}
+
+test "the axis stands with flat, empty and broken data" {
+    assert Scale.of([]).hi == 1.0
+    assert Scale.of([0.0, 0.0]).hi == 1.0
+    let s = Scale.of([std.f64.NAN, 5.0, std.f64.INF])
+    assert s.lo == 0.0 && s.hi >= 5.0 && s.ticks.len() >= 2
+}
+
+test "steps are one, two or five of a power of ten" {
+    assert nice(3.0) == 5.0 && nice(0.15) == 0.2 && nice(10.0) == 10.0 && nice(11.0) == 20.0 && nice(70.0) == 100.0
+}
+
+test "labels never touch, and the ends stay inside the plot" {
+    assert labels([], 0, 300.0).is_empty()
+    assert labels([0.0, 0.0], 2, 300.0).is_empty()
+    assert labels([30.0], 1, 300.0) == [Label { ix: 0, stand: .Middle }]
+    // Five short days all stand.
+    assert labels([24.0, 24.0, 24.0, 24.0, 24.0], 5, 600.0).len() == 5
+    // Thirty dates in a narrow plot: some, none over another, the last one there.
+    let many: Vec<f32> = [48.0; 30]
+    let all: Vec<f32> = [w for w in many]
+    let shown = labels(all, 30, 400.0)
+    assert shown.len() >= 2 && shown.len() <= 12
+    let end: f32 = -100.0
+    for x in shown {
+        let (_, from, to) = span(x.ix, 30, 48.0, 400.0)
+        assert from >= end + 7.9 && from >= -0.5 && to <= 400.5
+        end = to
+    }
+    // Two long names: the ends.
+    assert labels([180.0, 180.0, 180.0], 3, 420.0) == [Label { ix: 0, stand: .Start }, Label { ix: 2, stand: .End }]
+}
+
+test "a gap splits a line" {
+    assert runs([1.0, 2.0, std.f64.NAN, 3.0]) == [(0, 2), (3, 4)]
+    assert runs([std.f64.NAN]).is_empty()
+}

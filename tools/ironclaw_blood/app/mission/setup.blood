@@ -13,7 +13,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) { let _ = s.page; match move msg { .N
 
 /// On a worker; `c` is the computer in use. Answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = (c, cancel)
+    let _ = c
+    let _ = cancel
     match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
 }
 

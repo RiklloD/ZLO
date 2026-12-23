@@ -1,9 +1,109 @@
-/// Made-up data for the pictures of `welcome`, the same as the Rune app's fixtures.
+/// Made-up data for the pictures of setting ZLO up, the same as the Rune app's fixtures: the garden with
+/// one planet, and a step of setup on its pane. The Rune app's `onboarding-*` scenes show the same steps
+/// in Classic's dialog; here they stand where setup stands now.
 namespace zlo.scenes.welcome
 
 /// Fills `s` with scene `name`; false when it is not one of this area's.
 pub fn set(mut s: zlo.State, name: str) -> bool {
-    let _ = s.page
-    let _ = name
-    false
+    match name {
+        "mission-first-day" | "onboarding-connect" => connect(mut s)
+        "mission-first-day-light" => { s.system_dark = false; s.l = s.prefs.look(false, s.system_reduced); connect(mut s) }
+        "onboarding-connect-access" => { at(mut s, .Connect) }
+        "onboarding-pairing" => { at(mut s, .Connect); s.welcome.connect.adding = true }
+        "mission-first-day-agents" | "onboarding-agents" => agents(mut s)
+        "onboarding-agents-long" => agents_long(mut s)
+        "mission-first-day-providers" | "onboarding-providers" => {
+            at(mut s, .Agents)
+            s.welcome.agents.catalog = .Some([route("codex", "Codex", true)])
+            s.welcome.agents.offers = true
+            s.providers.key_editor = "openai"
+        }
+        "mission-first-day-memory" | "onboarding-memory" => memory(mut s)
+        "mission-first-day-projects" | "onboarding-projects" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects { projects: folders() })) }
+        "onboarding-projects-long" => {
+            at(mut s, .Projects)
+            let all = folders()
+            for i in 0u64..18 { all.push(folder("/Users/me/scratch/experiment-${if i < 10 { "0" } else { "" }}$i", "", ["codex"], 1 + i.to_u32() % 4, 24 * (2 + i.to_i64()))) }
+            s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects { projects: all }))
+        }
+        "mission-first-day-no-projects" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Ready(zlo.client.inbox.SessionImportProjects {})) }
+        "onboarding-projects-loading" => { at(mut s, .Projects); s.welcome.projects.scan = .Some(.Pending) }
+        "onboarding-toast" => {
+            garden(mut s)
+            s.welcome.decision = .App
+            zlo.pop.tell(mut s, zlo.pop.Toast { name: "setup", text: "Imported 66 threads", detail: "They wait in Settled, ready to continue.", icon: zlo.kit.glyphs.CIRCLE_CHECK.clone(), tone: .Good, stays: true })
+        }
+        "mission-mute" => {
+            agents(mut s)
+            s.welcome.decision = .App
+            s.welcome.agents.catalog = .Some([])
+            if s.providers.llm is .Some(llm) { s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { active: .None, ..llm.clone() }) }
+        }
+        _ => return false
+    }
+    true
+}
+
+/// A garden with the one planet a new engine has.
+fn garden(mut s: zlo.State) {
+    zlo.scenes.providers.fill(mut s)
+    s.link.label = "fedora"
+    zlo.scenes.mission.scene(mut s, zlo.scenes.data.map([zlo.scenes.data.profile("default", "Default", 0, [])], []))
+    s.mission.loaded = true
+    s.mission.rig.still()
+}
+
+fn at(mut s: zlo.State, step: zlo.welcome.Step) {
+    garden(mut s)
+    s.welcome.decision = .Wizard
+    s.welcome.step = step
+}
+
+fn connect(mut s: zlo.State) {
+    at(mut s, .Connect)
+    s.inbox.peers = [zlo.peers.Peer { key: "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10", label: "Studio", conn: .Connecting }]
+}
+
+fn route(provider: str, name: str, signed_in: bool) -> zlo.client.orchestration.RouteProvider {
+    zlo.client.orchestration.RouteProvider { provider: provider.clone(), name: name.clone(), runtime: provider.clone(), authenticated: signed_in, models: ["default"] }
+}
+
+fn agents(mut s: zlo.State) {
+    at(mut s, .Agents)
+    s.welcome.agents.catalog = .Some([route("claude-cli", "Claude Code", false)])
+    s.welcome.agents.terminal = .Some(zlo.welcome.agents.Terminal { runtime: "claude-cli", command: "claude auth login", install: false, panel: .Ready })
+}
+
+/// A small window's worst case: agents in different states, the terminal's panel, and the open list of
+/// providers with a key's field.
+fn agents_long(mut s: zlo.State) {
+    at(mut s, .Agents)
+    s.welcome.agents.catalog = .Some([route("claude-cli", "Claude Code", true), route("antigravity", "Antigravity", false)])
+    s.welcome.agents.terminal = .Some(zlo.welcome.agents.Terminal { runtime: "antigravity", command: "agy acp --login", install: false, panel: .Ready })
+    s.welcome.agents.offers = true
+    s.providers.key_editor = "openai"
+}
+
+fn memory(mut s: zlo.State) {
+    at(mut s, .Memory)
+    s.welcome.memory.loaded = true
+    s.welcome.memory.key = .Some(zlo.client.key.ServiceKeyStatus { id: "supermemory_api_key", label: "Supermemory", purpose: "Cloud memory.", docs_url: .Some("https://console.supermemory.ai"), stored: false, import_from: .Some("Hermes (10 profiles)") })
+    s.welcome.memory.wiki = .Some(zlo.client.key.MemoryWikiStatus { available: true, initialized: false, pages: 0 })
+}
+
+fn folder(path: str, repo: str, from: Vec<str>, threads: u32, hours: i64) -> zlo.client.inbox.SessionImportProject {
+    let (title, _) = zlo.welcome.projects.split_path(path)
+    let git: Option<zlo.client.inbox.SessionImportGit> = if repo.is_empty() { .None } else { .Some(zlo.client.inbox.SessionImportGit { repository: .Some(repo.clone()), remote_key: .Some("github.com/$repo") }) }
+    zlo.client.inbox.SessionImportProject { path: path.clone(), title, sources: from.clone(), thread_count: threads, last_active_at: .Some(zlo.scenes.data.NOW - hours * 3_600_000), git }
+}
+
+fn folders() -> Vec<zlo.client.inbox.SessionImportProject> {
+    [
+        folder("/Users/me/code/ironclaw", "nearai/ironclaw", ["claude_code", "codex"], 48, 2)
+        folder("/Users/me/code/ironclaw-wt", "nearai/ironclaw", ["claude_code"], 6, 20)
+        folder("/Users/me/src/rune", "anomalyco/rune", ["claude_code", "codex"], 12, 30)
+        folder("/Users/me/code/site", "me/site", ["claude_code"], 2, 24 * 9)
+        folder("/Users/me/Downloads", "", ["claude_code"], 3, 24 * 3)
+        folder("/Users/me/notes", "", ["codex"], 1, 24 * 40)
+    ]
 }

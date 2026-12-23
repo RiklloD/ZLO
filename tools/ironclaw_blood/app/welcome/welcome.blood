@@ -37,6 +37,7 @@ const COPIED_MS: u64 = 1_400
 const TOAST_MS: u64 = 8_000
 /// The step's words fade over this much where they run on.
 const FADE: f32 = 28.0
+const STEP_IN: ui.motion.Spring = ui.motion.Spring { duration: 0.32, bounce: 0.0 }
 /// How far a step's words travel as they arrive, from where the person is going.
 const NUDGE: f32 = 22.0
 
@@ -60,8 +61,9 @@ pub struct Part {
     pub finish_error: str = ""
     /// The copy button that copied last, while its check shows.
     pub copied: str = ""
-    /// A field to give the keyboard to once it is on screen.
-    pub wants: str = ""
+    /// A field to give the keyboard to once it is on screen: what its container is found by, and its key.
+    wants_of: str = ""
+    wants_key: str = ""
     /// The step's words go on above, and below, what is in sight.
     over: bool = false
     under: bool = false
@@ -102,7 +104,7 @@ pub fn record_file(config: str) -> str { if config.is_empty() { "" } else { std.
 /// through setup again and again.
 pub fn was_done(path: str) -> bool needs { std.sys.Fs } {
     if path.is_empty() || !zlo.client.is_there(path) { return false }
-    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return true }
+    let text = std.sys.Fs.read_text(path) catch { _ => return true }
     let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => return true }
     r.completed_at is .Some(_)
 }
@@ -163,6 +165,9 @@ pub fn word(s: zlo.State) -> str {
         .Projects => if zlo.welcome.projects.nothing(s) { "Nothing to bring along: it starts here." } else { "And this is what you already have going." }
     }
 }
+
+/// Gives the keyboard to the field `key` in the container named `of` (`zlo.kit.named`).
+pub fn want(mut s: zlo.State, of: str, key: str) { s.welcome.wants_of = of.clone(); s.welcome.wants_key = key.clone() }
 
 // --- what happens ---
 
@@ -253,7 +258,7 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
 /// Writes the record; why it could not be, in words.
 fn keep(path: str, at_ms: i64) -> str needs { std.sys.Fs } {
     if path.is_empty() { return "No settings folder on ${zlo.client.os_words.mac_or("this Mac", "this computer")}." }
-    let text = std.json.encode(Record { completed_at: .Some(zlo.client.Stamp { ms: at_ms }.text()) })
+    let text = std.json.encode(Record { completed_at: .Some(std.time.format_rfc3339(std.time.Timestamp { ns: at_ms * 1_000_000 })) })
     try { keep_text(path, text)?; "" } catch { std.sys.IoError { .. } => "Your settings could not be saved. Try again." }
 }
 
@@ -286,7 +291,7 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32, 
     let on = zlo.welcome.parts.ground(s)
     let room = w - 2.0 * pad
     // A change of step arrives from where the person is going.
-    let go = if s.l.reduced { 0.0 } else { x.entry.to_f32() - v.spring("step-in", x.entry.to_f32(), ui.motion.Token.of(ui.motion.Spring { duration: 0.32, bounce: 0.0 })) }
+    let go = if s.l.reduced { 0.0 } else { x.entry.to_f32() - v.spring("step-in", x.entry.to_f32(), ui.motion.Token { enter: STEP_IN, exit: STEP_IN }) }
     let come = std.num.clamp<f32>(go, 0.0, 1.0)
     v.stack("onboarding-viewport", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: if fill { .Fill } else { .Hug }, max_h: if fill { 0.0 } else { most } }) { mut v =>
         v.scroll("scroll-${x.entry}", ui.Box { w: .Fill, h: if fill { .Fill } else { .Hug }, max_h: if fill { 0.0 } else { most } }) { mut v =>
@@ -315,14 +320,15 @@ pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, pad: f32, most: f32, 
     }
 }
 
+fn next(on: ui.Color, off: bool) -> zlo.pages.Press { zlo.welcome.parts.press("Continue", .Primary, on, off, zlo.kit.glyphs.ARROW_RIGHT) }
+
 /// What the step offers to do next, at the pane's foot.
 pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let on = zlo.welcome.parts.ground(s)
-    let next = { off: bool => zlo.welcome.parts.press("Continue", .Primary, on, off, zlo.kit.glyphs.ARROW_RIGHT) }
     match s.welcome.step {
-        .Connect => zlo.pages.button(mut v, s.l, "connect-continue", next(!zlo.welcome.connect.ready(s)), .Welcome(.Connect(.Continue)))
-        .Agents => zlo.pages.button(mut v, s.l, "agents-continue", next(false), .Welcome(.Go { step: .Memory }))
-        .Memory => zlo.pages.button(mut v, s.l, "memory-continue", next(!zlo.welcome.memory.can_go_on(s.welcome.memory) || s.welcome.memory.busy), .Welcome(.Go { step: .Projects }))
+        .Connect => zlo.pages.button(mut v, s.l, "connect-continue", next(on, !zlo.welcome.connect.ready(s)), .Welcome(.Connect(.Continue)))
+        .Agents => zlo.pages.button(mut v, s.l, "agents-continue", next(on, false), .Welcome(.Go { step: .Memory }))
+        .Memory => zlo.pages.button(mut v, s.l, "memory-continue", next(on, !zlo.welcome.memory.can_go_on(s.welcome.memory) || s.welcome.memory.busy), .Welcome(.Go { step: .Projects }))
         .Projects => zlo.welcome.folders.foot(s, mut v)
     }
 }
@@ -331,8 +337,8 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     if !shown(s) { return false }
     let changed = false
-    if !s.welcome.wants.is_empty() {
-        if zlo.kit.find_described(scene, s.welcome.wants) is .Some(at) { s.focus = .Some(at.child("field").child("in")); s.welcome.wants = ""; changed = true }
+    if !s.welcome.wants_of.is_empty() {
+        if zlo.kit.find_described(scene, s.welcome.wants_of) is .Some(at) { s.focus = .Some(at.child(s.welcome.wants_key).child("in")); s.welcome.wants_of = ""; changed = true }
     }
     let (over, under) = (false, false)
     if zlo.kit.find_described(scene, VIEW) is .Some(view) && zlo.kit.find_described(scene, WORDS) is .Some(words) {

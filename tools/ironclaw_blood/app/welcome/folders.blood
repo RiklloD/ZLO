@@ -7,7 +7,8 @@ const SCAN_LIMIT: str = "Scan limit reached. Some projects or conversations may 
 fn msg(move m: zlo.welcome.projects.Msg) -> zlo.Msg { .Welcome(.Projects(move m)) }
 
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
-    let (l, p) = (s.l, s.l.p)
+    let l = s.l
+    let p = s.l.p
     let x = s.welcome.projects
     if x.scan is .None | .Some(.Pending) {
         v.col("projects-loading", ui.Box { w: .Fill, h: .Hug, min_h: 160.0 }) { mut v =>
@@ -42,7 +43,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
 }
 
 /// How many are picked, and the two ways to change all of them.
-priv fn count(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: [str]) {
+priv fn count(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: Vec<str>) {
     let l = s.l
     let on = zlo.welcome.parts.ground(s)
     let busy = s.welcome.projects.importing
@@ -50,19 +51,19 @@ priv fn count(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.Sess
         // It rolls as the person picks.
         zlo.kit.rolling(mut v, l, "n", "${pick.len()} of ${all.len()} selected", l.xs())
         zlo.kit.push(mut v, "room")
-        zlo.pages.button(mut v, l, "all", zlo.welcome.parts.press("Select all", .Ghost, on, busy || pick.len() == all.len(), small: true), msg(.Pick { paths: [p.path.clone() for p in all], on: true }))
-        zlo.pages.button(mut v, l, "none", zlo.welcome.parts.press("Select none", .Ghost, on, busy || pick.is_empty(), small: true), msg(.PickNone))
+        zlo.pages.button(mut v, l, "all", zlo.welcome.parts.press("Select all", .Ghost, on, busy || pick.len() == all.len(), "", true), msg(.Pick { paths: [p.path.clone() for p in all], on: true }))
+        zlo.pages.button(mut v, l, "none", zlo.welcome.parts.press("Select none", .Ghost, on, busy || pick.is_empty(), "", true), msg(.PickNone))
     }
 }
 
-priv fn folders(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: [str], w: f32) {
+priv fn folders(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.inbox.SessionImportProject], pick: Vec<str>, w: f32) {
     let (groups, other) = zlo.welcome.projects.group(all)
     for g in groups {
         if g.folders.len() == 1 { folder(s, mut v, g.folders[0], g.label, false, pick, w); continue }
         let open = !s.welcome.projects.flipped.contains(g.key)
         let from: Vec<str> = []
         for p in g.folders { for x in p.sources { if !from.contains(x) { from.push(x.clone()) } } }
-        header(s, mut v, g.key, g.label, g.folders, open, pick, .Some(Meta { from, threads: g.threads, last: g.last }))
+        header(s, mut v, g.key, g.label, g.folders, open, pick, .Some(Meta { from: .Some(from), threads: g.threads, last: g.last }))
         if open { for p in g.folders { folder(s, mut v, p, "", true, pick, w) } }
     }
     if other.is_empty() { return }
@@ -92,11 +93,13 @@ priv fn meta(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Meta) {
 }
 
 /// A repository with several checkouts, or the folders outside of git: its check picks them all.
-priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, folders: [zlo.client.inbox.SessionImportProject], open: bool, pick: [str], m: Option<Meta>) {
-    let (l, p) = (s.l, s.l.p)
+priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, folders: [zlo.client.inbox.SessionImportProject], open: bool, pick: Vec<str>, m: Option<Meta>) {
+    let l = s.l
+    let p = s.l.p
     let on = zlo.welcome.parts.ground(s)
     let paths: Vec<str> = [f.path.clone() for f in folders]
-    let chosen = paths.count({ x => pick.contains(x) })
+    let chosen: u64 = 0
+    for x in paths { if pick.contains(x) { chosen += 1 } }
     let all = chosen == paths.len()
     v.row("group-$key", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 6.0), style: v.style(ui.Style { hover_bg: .Some(p.hover.on(on)), radius: 6.0 }) }) { mut v =>
         zlo.welcome.parts.check(s, mut v, "check", label, if all { .On } else if chosen > 0 { .Some } else { .Off }, on, s.welcome.projects.importing, msg(.Pick { paths, on: !all }))
@@ -114,8 +117,9 @@ priv fn header(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, fold
 }
 
 /// One folder: with `label` it stands for its whole repository.
-priv fn folder(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.client.inbox.SessionImportProject, label: str, nested: bool, pick: [str], w: f32) {
-    let (l, p) = (s.l, s.l.p)
+priv fn folder(s: zlo.State, mut v: ui.View<zlo.Msg>, f: zlo.client.inbox.SessionImportProject, label: str, nested: bool, pick: Vec<str>, w: f32) {
+    let l = s.l
+    let p = s.l.p
     let on = zlo.welcome.parts.ground(s)
     let picked = pick.contains(f.path)
     let busy = s.welcome.projects.importing

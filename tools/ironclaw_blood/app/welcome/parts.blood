@@ -105,7 +105,7 @@ pub fn command(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str) {
             zlo.kit.line_fill(mut v, s.l, "t", words, mono)
         }
         let done = s.welcome.copied == key
-        zlo.pages.icon_button(mut v, s.l, "copy", if done { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, if done { "Copied" } else { "Copy command" }, .Welcome(.Copy { key: key.clone(), text: words.clone() }), under: .Some(p.bg))
+        zlo.pages.icon_button(mut v, s.l, "copy", if done { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, if done { "Copied" } else { "Copy command" }, .Welcome(.Copy { key: key.clone(), text: words.clone() }), false, false, .Some(p.bg))
     }
 }
 

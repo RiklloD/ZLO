@@ -1,0 +1,53 @@
+/// Where setup's Connect step meets the computers (`zlo.computers`): the ones to pick from, how each
+/// is, letting others in over Tailscale, and the form that adds one.
+namespace zlo.welcome.far
+
+/// A computer setup can pick.
+pub struct Choice { pub key: str, pub label: str, pub caption: str = "" }
+
+/// How one of them is, in words; `busy` while it is reached, and why not where that needs someone.
+pub struct State { pub words: str, pub busy: bool = false, pub why: str = "" }
+
+/// This computer is the one in use.
+pub fn here(s: zlo.State) -> bool { s.link.computer == zlo.peers.THIS }
+
+/// The key of the one in use.
+pub fn current(s: zlo.State) -> str { s.link.computer.clone() }
+
+/// This app has an engine of its own to offer.
+pub fn has_own(s: zlo.State) -> bool { let _ = s.page; true }
+
+/// A pairing is under way.
+pub fn pairing(s: zlo.State) -> bool { let _ = s.page; false }
+
+/// A move to another computer is under way.
+pub fn moving(s: zlo.State) -> bool { let _ = s.page; false }
+
+/// This computer, then every saved one.
+pub fn choices(s: zlo.State) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { key: zlo.peers.THIS.clone(), label: s.link.label.clone() }]
+    for x in s.inbox.peers { out.push(Choice { key: x.key.clone(), label: x.label.clone() }) }
+    out
+}
+
+pub fn state(s: zlo.State, key: str) -> State {
+    if key == current(s) { return match s.conn { .Ready => State { words: "Connected" }, .Failed { .. } => State { words: "Not connected" }, _ => State { words: "Connecting…", busy: true } } }
+    State { words: "Saved" }
+}
+
+pub fn pick(mut s: zlo.State, key: str) { let _ = s.page; let _ = key }
+
+/// The computer was given another name.
+pub fn renamed(mut s: zlo.State, label: str) { s.link.label = label.clone() }
+
+/// Looks for more computers of the person's.
+pub fn discover(mut s: zlo.State) { let _ = s.page }
+
+/// Letting the person's other computers in: whether it can be offered, and how the switch goes.
+pub struct Access { pub offered: bool = false, pub busy: bool = false, pub error: str = "", pub note: str = "" }
+
+pub fn access(s: zlo.State) -> Access { let _ = s.page; Access {} }
+pub fn let_in(mut s: zlo.State) { let _ = s.page }
+
+/// The form that adds a computer, on `on`.
+pub fn form(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) { let _ = (s.page, v.vp(), on) }

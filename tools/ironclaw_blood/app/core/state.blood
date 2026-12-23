@@ -304,7 +304,7 @@ pub fn on(mut s: State, move msg: Msg) {
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
-            if turned && active { zlo.chat.awake(mut s) }
+            if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }
             if turned && !active && s.page is .Mission { zlo.mission.herald.turned_away(mut s) }
         }
         .Pasted { to, text } => match to {

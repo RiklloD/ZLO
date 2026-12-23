@@ -74,6 +74,8 @@ fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs
     s.link.label = if s.places.host.is_empty() { "This computer" } else { s.places.host.clone() }
     zlo.mission.start(mut s)
     s.engine.allowed = zlo.finding.may_run_at_launch(facts)
+    s.welcome.record = zlo.welcome.record_file(facts.config)
+    s.welcome.done = zlo.welcome.was_done(s.welcome.record)
     s.places.engine = if facts.engine is .Some(e) { e.path.clone() } else { "" }
     s.link.runs_engine = s.engine.allowed
     s.engine.facts = move facts

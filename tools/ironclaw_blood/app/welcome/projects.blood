@@ -79,8 +79,8 @@ pub fn nothing(s: zlo.State) -> bool { skip_limit(s.welcome.projects.scan) is .N
 
 /// What "Import N projects" saves: every folder, also ones found later, when each listed one is picked;
 /// else just the pick.
-pub fn import_limit(pick: [str], all: [zlo.client.inbox.SessionImportProject]) -> zlo.client.inbox.ProjectSelection {
-    if !all.is_empty() && !all.any({ p => !pick.contains(p.path) }) { .All } else { .Only([p.clone() for p in pick]) }
+pub fn import_limit(pick: Vec<str>, all: [zlo.client.inbox.SessionImportProject]) -> zlo.client.inbox.ProjectSelection {
+    if !all.is_empty() && !all.any({ p => !pick.contains(p.path) }) { .All } else { .Only(pick.clone()) }
 }
 
 /// The picked folders, in the list's order.
@@ -114,10 +114,10 @@ pub fn group(all: [zlo.client.inbox.SessionImportProject]) -> (Vec<Group>, Vec<z
             groups[i].last = later(groups[i].last, p.last_active_at)
         } else { groups.push(Group { key, label: (git.repository ?? p.title).clone(), folders: [p.clone()], threads: p.thread_count, last: p.last_active_at }) }
     }
-    let never = std.i64.MIN
+    let never: i64 = -1
     groups.sort_by({ a, b => {
         let (x, y) = (a.last ?? never, b.last ?? never)
-        if x != y { if x > y { .Less } else { .Greater } } else { std.cmp(a.label, b.label) }
+        if x != y { y.cmp(x) } else { std.text.cmp(a.label, b.label) }
     } })
     (move groups, move other)
 }
@@ -234,11 +234,12 @@ fn status(mut s: zlo.State, turn: u64, waiting: Waiting, move got: Result<zlo.cl
     }
 }
 
+fn threads(n: u32) -> str { if n == 1 { "thread" } else { "threads" } }
+
 /// What a finished run brought in, and what to say when some of it did not come.
 pub fn outcome(st: zlo.client.inbox.SessionImportStatus) -> zlo.welcome.Finish {
     let (imported, failed, deferred): (u32, u32, u32) = (0, 0, 0)
     for x in st.sources { if x.counts is .Some(c) { imported += c.imported; failed += c.failed; deferred += c.deferred } }
-    let threads = { n: u32 => if n == 1 { "thread" } else { "threads" } }
     let warning = if st.last_error is .Some(why) { why.clone() }
         else if failed > 0 && imported > 0 { "Imported $imported ${threads(imported)}. $failed ${threads(failed)} could not be imported." }
         else if failed > 0 { "$failed ${threads(failed)} could not be imported." }

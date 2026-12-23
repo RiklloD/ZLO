@@ -30,7 +30,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .OpenKey { provider } => {
             s.providers.key_input.clear()
             s.providers.key_editor = provider.clone()
-            s.welcome.wants = field(provider)
+            zlo.welcome.want(mut s, field(provider), "field")
         }
         .Save => {
             if s.providers.key_input.is_empty() || s.welcome.agents.saving { return }
@@ -141,8 +141,8 @@ priv fn signing(s: zlo.State, mut v: ui.View<zlo.Msg>, login: zlo.providers.Code
         v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => zlo.kit.para(mut v, l, "t", if login.code.is_empty() { "Finish signing in on the ChatGPT page that just opened." } else { "Enter this code on the ChatGPT page that just opened:" }, l.xs()) }
         if !login.code.is_empty() { zlo.kit.line(mut v, l, "code", login.code, zlo.kit.Type { pt: 16.0, face: zlo.kit.MONO_SEMIBOLD, ink: l.p.text }) }
         zlo.kit.spinner(mut v, "spin", 12.0, l.p.muted)
-        zlo.pages.button(mut v, l, "open", zlo.welcome.parts.press("Open page", .Ghost, on, small: true), .Providers(.SignInPage))
-        zlo.pages.button(mut v, l, "cancel", zlo.welcome.parts.press("Cancel", .Ghost, on, small: true), .Providers(.SignInCancel))
+        zlo.pages.button(mut v, l, "open", zlo.welcome.parts.press("Open page", .Ghost, on, false, "", true), .Providers(.SignInPage))
+        zlo.pages.button(mut v, l, "cancel", zlo.welcome.parts.press("Cancel", .Ghost, on, false, "", true), .Providers(.SignInCancel))
     }
 }
 
