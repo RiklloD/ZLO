@@ -20,6 +20,10 @@ All of the new interface, as decided on 2026-12-22: Mission Control and what is 
 features, where they live in both apps and how each was checked: [feature-inventory.md](feature-inventory.md).
 What is missing or different: [known-gaps.md](known-gaps.md).
 
+After the port was handed over, five readers compared how the two apps *behave*, file by file, and found about 95 differences the
+pictures had not shown. They are listed with their places in both sources in [parity-audit.md](parity-audit.md); all are
+mended or kept on purpose. Since then the app also has things the Rune app never had: [beyond-rune.md](beyond-rune.md).
+
 ## Try it
 
 Beside the Rune app, under a name of its own, "ZLO (Blood)". It uses the same token, talks to the engine that is
@@ -43,11 +47,17 @@ uses the installed one; the same holds there.
 
 ## Last checks, 2026-12-23
 
-| | Linux | macOS |
+**macOS was last checked before the parity work** (commit `8e6101259`). What was changed there since, and never compiled: the hand
+that holds the garden, full screen and the open hand (`host/host_mac.m`), the pinch in a picture (`app/mac/hands.blood`), the
+desk's page under dialogs (`app/mac/page.blood`), the SnapShot settings that are carried over. Run `./check.sh`, `dev/host-check` and
+`dev/parity` on a Mac first.
+
+| | Linux, after the parity work | macOS, before it |
 |---|---|---|
-| `./check.sh`, whole | exit 0: client 430, app 962, kit 35, speech 6, TLS cases, TLS stress, lint | exit 0, the same numbers, with the keychain and window code |
+| `./check.sh`, whole | exit 0: client 430, app 1170, kit 43, speech 6, TLS cases, TLS stress, lint | exit 0: client 430, app 962, kit 35, speech 6, with the keychain and window code |
 | Pictures against the Rune app | 284 of 284, mean 0.047 | 284 of 285, mean 0.048 |
-| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings | engine 15 of 15, first day 10 of 10, on the engine of 2026-12-22 |
+| In a real window | on Wayland (`dev/waydesk`): 100 % and 125 %, the scale changed while open, tiled, full screen, maximised, moved, the hands, the corners in both themes, the day, the quiet | - |
+| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings; after the parity work Nova, the day and the quiet once more | engine 15 of 15, first day 10 of 10, on the engine of 2026-12-22 |
 | Installing | installed, started and removed in a throwaway home | bundle built and its signature (ad hoc) verified; in neither Applications folder |
 
 ## What a person has to look at
