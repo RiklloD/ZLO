@@ -196,7 +196,7 @@ pub fn select(mut v: ui.View<zlo.Msg>, s: zlo.State, key: str, label: str, value
 
 /// A one-line field as tall as the pages' other controls.
 pub fn input(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, value: str, send: |move str| -> zlo.Msg) {
-    zlo.kit.field(mut v, l, key, zlo.kit.Field { label: label.clone(), h: 30.0 }, value, send)
+    zlo.kit.field(mut v, l, key, zlo.kit.Field { label: label.clone(), h: 30.0, pad: 8.0 }, value, send)
 }
 
 /// A spinner with a few words beside it ("Loading models").

@@ -48,7 +48,8 @@ def draw(scene):
         if a.size != b.size:
             return scene, None, "the pictures differ in size"
         rms = ImageStat.Stat(ImageChops.difference(a, b)).rms
-        return scene, (sum(x * x for x in rms) / 3) ** 0.5 / 255, ""
+        # ImageMagick counts the alpha channel too, in which the two never differ.
+        return scene, (sum(x * x for x in rms) / 4) ** 0.5 / 255, ""
     said = subprocess.run(["magick", "compare", "-metric", "RMSE", REF / f"{scene}.png", out, "null:"], capture_output=True, text=True).stderr
     m = re.search(r"\(([\d.e-]+)\)", said)
     return (scene, float(m[1]), "") if m else (scene, None, "the pictures differ in size")

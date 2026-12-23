@@ -242,7 +242,7 @@ pub fn State.waits_for(s: State, name: str) -> bool { s.timers.any({ t => t.name
 /// The look the preferences, the system and the battery saver give now.
 pub fn State.look_now(s: State) -> zlo.kit.Look {
     let l = s.prefs.look(s.system_dark, s.system_reduced, s.mac.glass ?? true, s.system_solid)
-    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), ..l }
+    zlo.kit.Look { reduced: l.reduced || s.quiet.saving(), hair: zlo.kit.hair_at(s.window.scale), ..l }
 }
 
 /// Changes preferences: the look follows at once and the changed keys are saved.
@@ -355,6 +355,7 @@ pub fn on(mut s: State, move msg: Msg) {
         .Window { w, h, scale, active } => {
             let turned = active != s.window.active
             s.window.w = w; s.window.h = h; s.window.scale = scale; s.window.active = active; s.window.ask = true
+            s.l.hair = zlo.kit.hair_at(scale)
             zlo.quiet.focus(mut s, active)
             if turned { zlo.frame.on(mut s, .Front { on: active }) }
             if turned && active { zlo.chat.awake(mut s); zlo.welcome.front(mut s) }

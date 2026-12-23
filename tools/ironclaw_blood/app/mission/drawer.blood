@@ -23,7 +23,7 @@ fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32, on: ui.Color) {
     let wash = zlo.mission.optics.wash(p).on(on)
     let out = s.mission.store.can_settle(id)
     v.stack("mc-drawer-$id", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if said is .Some(_) { 54.0 } else { 44.0 } } }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(on), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })
         v.button_box("hit", "Open ${x.title}", .Fill, .Fill, st, .Mission(.Open { id: .Project(id.clone()) }))
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 12.0, right: if out { 84.0 } else { 12.0 } } }) { mut v =>
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>

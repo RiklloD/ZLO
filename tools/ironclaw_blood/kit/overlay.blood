@@ -80,7 +80,7 @@ pub fn raised_popover<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: 
 /// The list of a select, as `popover` lays a menu.
 @inline
 pub fn listbox<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, spot: Spot, move close: M, body: |mut ui.View<M>| -> ()) {
-    hugged(mut v, l, key, spot, ui.Style { bg: .Some(l.p.sheet(list_fill(l.p))), border: .Some(l.p.layer(2)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }, move close) { mut v => body(mut v) }
+    hugged(mut v, l, key, spot, ringed(l.p, list_fill(l.p), ui.Style { bg: .Some(l.p.sheet(list_fill(l.p))), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2, ..floating(l.p, 7.0) }), move close) { mut v => body(mut v) }
 }
 
 /// A sheet at `spot` over a clear layer that closes it. The sheet hugs its content up to the
@@ -218,7 +218,7 @@ pub fn dialog_fill(p: Palette) -> ui.Color { p.layer(1) }
 /// A dialog in the middle of the window, over a dimmed page.
 @inline
 pub fn dialog<M: std.Clone>(mut v: ui.View<M>, l: Look, key: str, w: f32, move close: M, body: |mut ui.View<M>| -> ()) {
-    modal(mut v, l, key, w, 12.0, ui.Insets.all(16.0), ui.Style { bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) }, move close) { mut v => body(mut v) }
+    modal(mut v, l, key, w, 12.0, ui.Insets.all(16.0), ringed(l.p, dialog_fill(l.p), ui.Style { bg: .Some(dialog_fill(l.p)), ..floating(l.p, 8.0) }), move close) { mut v => body(mut v) }
 }
 
 /// `dialog` with its own plate, and its own room around and between what is in it.

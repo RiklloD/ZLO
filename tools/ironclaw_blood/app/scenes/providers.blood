@@ -50,6 +50,7 @@ fn provider(id: str, adapter: str, description: str, key_required: bool) -> zlo.
 
 fn base(mut s: zlo.State) {
     s.page = .Providers
+    zlo.brands.ready(mut s)
     fill(mut s)
 }
 

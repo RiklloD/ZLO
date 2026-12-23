@@ -357,7 +357,7 @@ priv fn toasts(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.col("toasts", ui.Box { style: layer, w: .Fill, h: .Fill, gap: 12.0, align: .End, justify: .End, pad: ui.Insets { right: 32.0, bottom: 48.0 } }) { mut v =>
         zlo.computers.notice.cards(s, mut v)
         for t in s.over.toasts {
-            let plate = v.style(ui.Style { overlay: true, blocks_input: true, ..l.pop(zlo.kit.sheet_plate(p, 10.0, 0.04), 8.0) })
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, ..l.pop(zlo.kit.ringed(p, zlo.kit.list_fill(p), zlo.kit.sheet_plate(p, 10.0, 0.0)), 8.0) })
             let mark = if !t.icon.is_empty() { t.icon.clone() } else { match t.tone { .Good => zlo.kit.glyphs.CIRCLE_CHECK.clone(), .Bad => zlo.kit.glyphs.CIRCLE_ALERT.clone(), .Plain => "" } }
             v.row("toast-${t.id}", ui.Box { style: plate, w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets.all(12.0) }) { mut v =>
                 if !mark.is_empty() { v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "i", mark, 16.0, if t.tone is .Bad { p.danger } else { p.text }) } }

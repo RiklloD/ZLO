@@ -166,13 +166,15 @@ pub fn field<M>(mut v: ui.View<M>, l: Look, key: str, f: Field, value: str, send
     let font = ui.Font.sized(pt, if f.mono { MONO } else { SANS })
     let left = f.pad + if f.icon.is_empty() { 0.0 } else { 22.0 }
     let top = std.num.max<f32>((f.h - std.f32.ceil(pt * LINE)) * 0.5 - 1.0, 0.0)
-    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: f.h } }) { mut v =>
+    // The box stands a point inside its height; its hairline lies around it.
+    v.stack(key, ui.Box { w: f.w, h: .Fixed { pt: f.h }, pad: ui.Insets.xy(0.0, if f.bare { 0.0 } else { 1.0 }) }) { mut v =>
         let st = if f.bare {
             v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, bottom: top } })
         } else {
             v.style(ui.Style {
-                bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: 1.0
-                border: .Some(if f.invalid { p.danger } else { p.layer(3) }), pressed_border: .Some(if f.invalid { p.danger } else { p.focus() })
+                bg: .Some(p.bg), hover_bg: .Some(p.bg), pressed_bg: .Some(p.bg), border_w: if f.invalid { 1.0 } else { RING_W }
+                border: .Some(if f.invalid { p.danger } else { ring(p, p.bg) }), border_out: !f.invalid, pressed_border: .Some(if f.invalid { p.danger } else { p.focus() }), pressed_border_w: .Some(1.0)
+                shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if f.invalid { 0.0 } else if p.light { 0.12 } else { 0.30 }
                 radius: 7.0, corners: .Squircle, color: .Some(ink), caret_ink: .Some(p.text), font, pad: ui.Insets { left, top, right: f.pad, bottom: top }
             })
         }

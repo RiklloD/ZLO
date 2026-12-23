@@ -30,6 +30,9 @@ pub fn ring(p: Palette, on: ui.Color) -> ui.Color { tint(on, p.text, if p.light 
 pub fn strong_ring(p: Palette, on: ui.Color) -> ui.Color { tint(on, p.text, 0.20) }
 pub const RING_W: f32 = 0.5
 
+/// `st`, a floating list, dialog or notice filled with `fill`, in that hairline instead of a border of its own.
+pub fn ringed(p: Palette, fill: ui.Color, st: ui.Style) -> ui.Style { ui.Style { border_w: RING_W, border: .Some(tint(fill, p.text, 0.08)), border_out: true, ..st } }
+
 /// The neutral raised plate (secondary buttons, chips, cards) on `on`; `lit` is
 /// how raised it reads at rest, 0 to 1.
 pub fn neutral(p: Palette, on: ui.Color, lit: f32, radius: f32) -> ui.Style {
