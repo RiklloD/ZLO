@@ -54,6 +54,14 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
     }
 }
 
+/// What the page that is open lays over the whole window: its own dialogs.
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    match s.page {
+        .Extensions => zlo.plugins.over(s, mut v)
+        _ => {}
+    }
+}
+
 /// The clipboard's text, for the longer editor of the page that is open.
 pub fn pasted(mut s: zlo.State, text: str) {
     match s.page {

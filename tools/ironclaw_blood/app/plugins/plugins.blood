@@ -1,40 +1,455 @@
-/// The Plugins page, plugin pages and panels.
+/// Plugins: what is installed, the catalog, installing and removing, setting up with keys and
+/// fields, pairing a chat channel, a person's own MCP servers and tool bundles. The code keeps the
+/// engine's word, "extension"; people see "Plugins". A plugin's own page and consent are in
+/// `detail.blood`, Computer Use in `computer.blood`, a plugin's views in `slots.blood` and
+/// `tree.blood`. Sign-ins that report to a browser go on in the web app.
 namespace zlo.plugins
+
+/// One field of the open setup, in the engine's order: a secret, or a plain setting.
+pub struct Entry { pub name: str, pub secret: bool, pub hidden: zlo.kit.secret.Secret = zlo.kit.secret.Secret.new(), pub text: str = "" }
+
+/// The open setup of one plugin.
+pub struct Setup {
+    pub id: str
+    pub view: Option<zlo.client.extension.RebornSetupExtensionResponse> = .None
+    pub entries: Vec<Entry> = []
+    pub submitting: bool = false
+}
+
+/// The open pairing of one channel.
+pub struct Pairing { pub id: str, pub status: Option<zlo.client.extension.PairingStatus> = .None, pub busy: bool = true }
+
+/// The form for a person's own MCP server.
+pub struct McpForm { pub name: str = "", pub endpoint: str = "", pub auth: u64 = 0, pub submitting: bool = false }
+
+pub const MCP_AUTH: [str; 4] = ["Detect", "None", "API token", "OAuth"]
 
 /// What this area remembers. Lives in `State.plugins`.
 pub struct Part {
     pub installed: Vec<zlo.client.extension.InstalledExtension> = []
+    pub catalog: Vec<zlo.client.extension.RebornExtensionRegistryEntry> = []
+    pub loaded: bool = false
+    pub setup: Option<Setup> = .None
+    pub pairing: Option<Pairing> = .None
+    pub mcp: Option<McpForm> = .None
+    pub importing: bool = false
+    /// The plugin a request is running for.
+    pub busy: str = ""
+    pub confirm_remove: str = ""
+    pub error: str = ""
+    pub notice: str = ""
+    pub computer: zlo.plugins.computer.Computer = zlo.plugins.computer.Computer {}
+    pub slots: zlo.plugins.slots.Slots = zlo.plugins.slots.Slots {}
+    pub consent: Option<zlo.plugins.detail.Sheet> = .None
+    /// A plugin's own page, instead of the list.
+    pub detail: Option<zlo.plugins.detail.Detail> = .None
+    /// Just installed: its consent is asked for once the list shows that it waits.
+    pub ask_after_install: str = ""
+    /// Tells the openings of plugin pages apart.
+    pub turn: u64 = 0
+    /// Where the engine runs, for what only works on that computer.
+    pub host: zlo.pages.engine_host.EngineHost = zlo.pages.engine_host.EngineHost {}
 }
 
-pub enum Msg { Refresh, OpenSetup { id: str } }
+/// Both lists of the page.
+pub struct Lists { pub installed: Vec<zlo.client.extension.InstalledExtension>, pub catalog: Vec<zlo.client.extension.RebornExtensionRegistryEntry> }
 
-pub enum Job { None }
+pub enum Msg {
+    Refresh
+    Listed(Result<Lists, zlo.client.Failure>)
+    Located(zlo.pages.engine_host.EngineHost)
+    Install { id: str }
+    Installed { id: str, name: str, why: str }
+    AskRemove { id: str }
+    Remove { id: str }
+    Removed { name: str, why: str }
+    /// Opens a plugin's setup, and never closes one: the Keys page sends people here.
+    OpenSetup { id: str }
+    ToggleSetup { id: str }
+    SetupRead { id: str, got: Result<zlo.client.extension.RebornSetupExtensionResponse, zlo.client.Failure> }
+    SetupHidden { at: u64, change: ui.FieldChange }
+    SetupText { at: u64, text: str }
+    SubmitSetup
+    SetupSent(Result<zlo.client.extension.RebornSetupExtensionResponse, zlo.client.Failure>)
+    TogglePairing { id: str }
+    LookPairing { id: str }
+    PairingRead { id: str, got: Result<zlo.client.extension.PairingStatus, zlo.client.Failure> }
+    Mint
+    Minted { id: str, got: Result<zlo.client.extension.PairingCode, zlo.client.Failure> }
+    Unpair
+    Unpaired { id: str, why: str }
+    ToggleMcp
+    McpName { text: str }
+    McpEndpoint { text: str }
+    McpAuth { ix: u64 }
+    AddMcp
+    McpAdded(Result<zlo.client.extension.HostedMcpRegistered, zlo.client.Failure>)
+    ChooseBundle
+    BundleChosen(Result<Option<str>, str>)
+    Imported(Result<zlo.client.extension.RebornExtensionActionResponse, zlo.client.Failure>)
+    /// The web app's page, for sign-ins that report to a browser.
+    InBrowser
+    OpenUrl { url: str }
+    Copy { text: str }
+    Computer(zlo.plugins.computer.Msg)
+    Slots(zlo.plugins.slots.Msg)
+    Detail(zlo.plugins.detail.Msg)
+}
+
+pub enum Job {
+    List
+    Locate
+    Install { id: str, name: str, package_ref: zlo.client.extension.LifecyclePackageRef }
+    Remove { id: str, name: str }
+    ReadSetup { id: str }
+    SendSetup { id: str, secrets: Map<str, str>, fields: Map<str, str> }
+    ReadPairing { id: str }
+    Mint { id: str }
+    Unpair { id: str }
+    AddMcp { slug: str, name: str, endpoint: str, auth: zlo.client.extension.HostedMcpAuthSelection }
+    ChooseBundle { at: str }
+    Import { path: str }
+    Computer(zlo.plugins.computer.Job)
+    Slots(zlo.plugins.slots.Job)
+    Detail(zlo.plugins.detail.Job)
+}
 
 /// The menus and popovers this area opens (`zlo.pop.What`).
 @derive(Eq, Show) pub enum Menu { None }
 
+/// While a code is out, whether the account connected is looked at this often.
+priv const PAIRING_POLL_MS: u64 = 3_000
+
+pub fn Part.find(p: Part, id: str) -> Option<u64> {
+    for i in 0..p.installed.len() { if p.installed[i].id() == id { return .Some(i) } }
+    .None
+}
+
+/// "My Server" as "my-server"; the engine puts `mcp-` before it.
+fn mcp_slug(name: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(name.trim()).chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_char(c) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    while out.starts_with("mcp-") { out = out[4..].clone() }
+    out
+}
+
+fn mcp_auth(ix: u64) -> zlo.client.extension.HostedMcpAuthSelection {
+    match ix { 0 => .Auto, 2 => .Bearer, 3 => .OAuth { client_profile_id: .None }, _ => .NoAuth }
+}
+
+/// One entry per secret that is pasted, then per plain field.
+pub fn entries_of(view: zlo.client.extension.RebornSetupExtensionResponse) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for x in view.secrets { if x.setup is .Known(.ManualToken) { out.push(Entry { name: x.name.clone(), secret: true }) } }
+    for x in view.fields { out.push(Entry { name: x.name.clone(), secret: false }) }
+    out
+}
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Refresh => { let _ = s.page }, .OpenSetup { id } => { let _ = id } }
+    match move msg {
+        .Refresh => refresh(mut s)
+        .Listed(got) => {
+            match move got {
+                .Ok(lists) => {
+                    let Lists { installed, catalog } = move lists
+                    s.plugins.installed = move installed
+                    s.plugins.catalog = move catalog
+                    s.plugins.error = ""
+                    // A fresh install that waits for consent asks at once.
+                    let id = std.mem.replace(mut s.plugins.ask_after_install, "")
+                    if s.plugins.find(id) is .Some(i) { if s.plugins.installed[i].installation_state is .Known(.ConsentRequired) { zlo.plugins.detail.ask(mut s, id) } }
+                }
+                .Err(f) => s.plugins.error = f.message.clone()
+            }
+            s.plugins.loaded = true
+        }
+        .Located(host) => s.plugins.host = move host
+        .Install { id } => {
+            for e in s.plugins.catalog.clone() {
+                if e.package_ref.id != id { continue }
+                s.plugins.busy = id.clone()
+                s.plugins.notice = ""
+                s.run("", .Plugins(.Install { id, name: e.display_name.clone(), package_ref: e.package_ref.clone() }))
+                return
+            }
+        }
+        .Installed { id, name, why } => {
+            s.plugins.busy = ""
+            if !why.is_empty() { s.plugins.error = why; return }
+            s.plugins.error = ""
+            s.plugins.notice = "$name is installed."
+            s.plugins.ask_after_install = id.clone()
+            // It usually needs a key next.
+            on(mut s, .ToggleSetup { id })
+            changed(mut s)
+        }
+        .AskRemove { id } => s.plugins.confirm_remove = id
+        .Remove { id } => {
+            s.plugins.consent = .None
+            let name = if s.plugins.find(id) is .Some(i) { s.plugins.installed[i].display_name.clone() } else { "The plugin" }
+            s.plugins.busy = id.clone()
+            s.plugins.confirm_remove = ""
+            s.run("", .Plugins(.Remove { id, name }))
+        }
+        .Removed { name, why } => {
+            s.plugins.busy = ""
+            if !why.is_empty() { s.plugins.error = why; return }
+            s.plugins.notice = "$name is removed."
+            s.plugins.setup = .None
+            s.plugins.consent = .None
+            s.plugins.detail = .None
+            changed(mut s)
+        }
+        .OpenSetup { id } => {
+            s.plugins.detail = .None
+            if s.plugins.setup is .Some(x) { if x.id == id { return } }
+            on(mut s, .ToggleSetup { id })
+        }
+        .ToggleSetup { id } => {
+            if s.plugins.setup is .Some(x) { if x.id == id { s.plugins.setup = .None; return } }
+            s.plugins.setup = .Some(Setup { id: id.clone() })
+            s.run("plugin-setup", .Plugins(.ReadSetup { id }))
+        }
+        .SetupRead { id, got } => {
+            let ours = if s.plugins.setup is .Some(x) { x.id == id } else { false }
+            if !ours { return }
+            match move got {
+                .Ok(view) => s.plugins.setup = .Some(Setup { id, entries: entries_of(view), view: .Some(move view) })
+                .Err(f) => { s.plugins.setup = .None; s.plugins.error = f.message.clone() }
+            }
+        }
+        .SetupHidden { at, change } => {
+            let taken = std.mem.replace(mut s.plugins.setup, .None)
+            if move taken is .Some(x) { let next = move x; if at < next.entries.len() { next.entries[at].hidden.apply(change) }; s.plugins.setup = .Some(move next) }
+        }
+        .SetupText { at, text } => {
+            let taken = std.mem.replace(mut s.plugins.setup, .None)
+            if move taken is .Some(x) { let next = move x; if at < next.entries.len() { next.entries[at].text = text }; s.plugins.setup = .Some(move next) }
+        }
+        .SubmitSetup => submit_setup(mut s)
+        .SetupSent(got) => {
+            let taken = std.mem.replace(mut s.plugins.setup, .None)
+            match move got {
+                .Ok(view) => {
+                    s.plugins.error = ""
+                    if view.phase is .Known(.Active) { s.plugins.notice = "The plugin is active." }
+                    else if move taken is .Some(x) { s.plugins.setup = .Some(Setup { id: x.id.clone(), entries: entries_of(view), view: .Some(move view) }) }
+                    changed(mut s)
+                }
+                .Err(f) => {
+                    if move taken is .Some(x) { s.plugins.setup = .Some(Setup { submitting: false, ..move x }) }
+                    s.plugins.error = f.message.clone()
+                }
+            }
+        }
+        .TogglePairing { id } => {
+            if s.plugins.pairing is .Some(x) { if x.id == id { s.plugins.pairing = .None; s.forget("plugin-pairing"); return } }
+            s.plugins.pairing = .Some(Pairing { id: id.clone() })
+            s.run("plugin-pairing", .Plugins(.ReadPairing { id }))
+        }
+        .LookPairing { id } => if pairs(s, id) { s.run("plugin-pairing", .Plugins(.ReadPairing { id })) }
+        .PairingRead { id, got } => {
+            if !pairs(s, id) { return }
+            match move got {
+                .Ok(st) => {
+                    let waiting = !st.connected && st.pending is .Some(_)
+                    s.plugins.pairing = .Some(Pairing { id: id.clone(), status: .Some(move st), busy: false })
+                    if waiting { s.later("plugin-pairing", PAIRING_POLL_MS, .Plugins(.LookPairing { id })) }
+                }
+                .Err(f) => { idle_pairing(mut s); s.plugins.error = f.message.clone() }
+            }
+        }
+        .Mint => if pairing_asks(mut s) is .Some(id) { s.run("plugin-pairing", .Plugins(.Mint { id })) }
+        .Minted { id, got } => {
+            if !pairs(s, id) { return }
+            match move got {
+                .Ok(code) => {
+                    s.plugins.pairing = .Some(Pairing { id: id.clone(), status: .Some(zlo.client.extension.PairingStatus { connected: false, pending: .Some(move code) }), busy: false })
+                    s.later("plugin-pairing", PAIRING_POLL_MS, .Plugins(.LookPairing { id }))
+                }
+                .Err(f) => { idle_pairing(mut s); s.plugins.error = f.message.clone() }
+            }
+        }
+        .Unpair => if pairing_asks(mut s) is .Some(id) { s.run("", .Plugins(.Unpair { id })) }
+        .Unpaired { id, why } => if why.is_empty() { s.run("plugin-pairing", .Plugins(.ReadPairing { id })) } else { idle_pairing(mut s); s.plugins.error = why }
+        .ToggleMcp => if s.plugins.mcp is .Some(_) { s.plugins.mcp = .None } else {
+            s.plugins.mcp = .Some(McpForm {})
+            s.focus = .Some(zlo.pages.place.of(.Extensions, "plugins", ["mcp", "form", "name", "in"]))
+        }
+        .McpName { text } => if s.plugins.mcp is .Some(f) { s.plugins.mcp = .Some(McpForm { name: text, endpoint: f.endpoint.clone(), auth: f.auth, submitting: f.submitting }) }
+        .McpEndpoint { text } => if s.plugins.mcp is .Some(f) { s.plugins.mcp = .Some(McpForm { name: f.name.clone(), endpoint: text, auth: f.auth, submitting: f.submitting }) }
+        .McpAuth { ix } => if s.plugins.mcp is .Some(f) { s.plugins.mcp = .Some(McpForm { name: f.name.clone(), endpoint: f.endpoint.clone(), auth: ix, submitting: f.submitting }) }
+        .AddMcp => add_mcp(mut s)
+        .McpAdded(got) => match move got {
+            .Ok(done) => {
+                s.plugins.mcp = .None
+                s.plugins.notice = done.message.clone()
+                // One with a token or a sign-in needs it next.
+                on(mut s, .ToggleSetup { id: done.package_ref.id.clone() })
+                refresh(mut s)
+            }
+            .Err(f) => {
+                if s.plugins.mcp is .Some(x) { s.plugins.mcp = .Some(McpForm { name: x.name.clone(), endpoint: x.endpoint.clone(), auth: x.auth }) }
+                s.plugins.error = f.message.clone()
+            }
+        }
+        .ChooseBundle => s.run("plugin-bundle", .Plugins(.ChooseBundle { at: s.here.home.clone() }))
+        .BundleChosen(got) => match move got {
+            .Ok(path) => if path is .Some(at) {
+                s.plugins.importing = true
+                s.plugins.error = ""
+                s.run("", .Plugins(.Import { path: at.clone() }))
+            }
+            .Err(why) => s.plugins.error = why.clone()
+        }
+        .Imported(got) => {
+            s.plugins.importing = false
+            match move got {
+                .Ok(r) => { s.plugins.notice = r.message.clone(); refresh(mut s) }
+                .Err(f) => s.plugins.error = f.message.clone()
+            }
+        }
+        .InBrowser => s.acts.push(.OpenUrl { url: "${s.plugins.host.base}/extensions" })
+        .OpenUrl { url } => s.acts.push(.OpenUrl { url })
+        .Copy { text } => s.acts.push(.Copy { text })
+        .Computer(m) => zlo.plugins.computer.on(mut s, move m)
+        .Slots(m) => zlo.plugins.slots.on(mut s, move m)
+        .Detail(m) => zlo.plugins.detail.on(mut s, move m)
+    }
+}
+
+fn refresh(mut s: zlo.State) {
+    zlo.plugins.computer.refresh(mut s)
+    s.run("engine-host", .Plugins(.Locate))
+    s.run("plugins", .Plugins(.List))
+}
+
+/// A plugin came, went or was allowed: the lists and the plugins' own places are read again.
+pub fn changed(mut s: zlo.State) {
+    refresh(mut s)
+    zlo.plugins.slots.refresh(mut s)
+}
+
+/// The pairing of `id` is the one that is open.
+fn pairs(s: zlo.State, id: str) -> bool { if s.plugins.pairing is .Some(x) { x.id == id } else { false } }
+
+fn idle_pairing(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.plugins.pairing, .None)
+    if move taken is .Some(x) { s.plugins.pairing = .Some(Pairing { busy: false, ..move x }) }
+}
+
+/// Marks the open pairing as busy and names its channel; nothing while it already is.
+fn pairing_asks(mut s: zlo.State) -> Option<str> {
+    let taken = std.mem.replace(mut s.plugins.pairing, .None)
+    if move taken is .Some(x) {
+        let id = x.id.clone()
+        let free = !x.busy
+        s.plugins.pairing = .Some(Pairing { busy: true, ..move x })
+        return if free { .Some(id) } else { .None }
+    }
+    .None
+}
+
+/// Sends what was typed. The secrets leave their fields here and go to the engine alone.
+fn submit_setup(mut s: zlo.State) {
+    let taken = std.mem.replace(mut s.plugins.setup, .None)
+    if move taken is .Some(x) {
+        let next = move x
+        if !next.submitting {
+            let (secrets, fields): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
+            for i in 0..next.entries.len() {
+                let name = next.entries[i].name.clone()
+                if next.entries[i].secret {
+                    let value = next.entries[i].hidden.take()
+                    if !value.is_empty() { secrets.insert(name, value) }
+                } else {
+                    let value = next.entries[i].text.trim()
+                    if !value.is_empty() { fields.insert(name, value) }
+                }
+            }
+            if !secrets.is_empty() || !fields.is_empty() {
+                next.submitting = true
+                s.run("", .Plugins(.SendSetup { id: next.id.clone(), secrets: move secrets, fields: move fields }))
+            }
+        }
+        s.plugins.setup = .Some(move next)
+    }
+}
+
+fn add_mcp(mut s: zlo.State) {
+    let .Some(f) = s.plugins.mcp else { return }
+    if f.submitting { return }
+    let (name, endpoint) = (f.name.trim(), f.endpoint.trim())
+    let slug = mcp_slug(name)
+    if slug.is_empty() || endpoint.is_empty() { s.plugins.error = "Enter a name and the server URL."; return }
+    let auth = f.auth
+    s.plugins.mcp = .Some(McpForm { name: f.name.clone(), endpoint: f.endpoint.clone(), auth, submitting: true })
+    s.plugins.error = ""
+    s.run("", .Plugins(.AddMcp { slug, name, endpoint, auth: mcp_auth(auth) }))
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    let .Some(client) = c else { return }
+    let told: Msg = match move job {
+        .List => .Listed(try {
+            let installed = zlo.client.settings.extensions(client)?.extensions
+            .Ok(Lists { installed, catalog: zlo.client.settings.extension_registry(client)?.entries })
+        } catch { f => .Err(f) })
+        .Locate => .Located(zlo.pages.engine_host.EngineHost { base: client.base_url().to_owned() })
+        .Install { id, name, package_ref } => {
+            let why = try { let _ = zlo.client.settings.install_extension(client, package_ref)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            .Installed { id, name, why }
+        }
+        .Remove { id, name } => {
+            let why = try { let _ = zlo.client.settings.remove_extension(client, id)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            .Removed { name, why }
+        }
+        .ReadSetup { id } => {
+            let got: Result<zlo.client.extension.RebornSetupExtensionResponse, zlo.client.Failure> = try { .Ok(zlo.client.settings.extension_setup(client, id)?) } catch { f => .Err(f) }
+            .SetupRead { id, got: move got }
+        }
+        .SendSetup { id, secrets, fields } => .SetupSent(try { .Ok(zlo.client.settings.submit_extension_setup(client, id, move secrets, move fields)?) } catch { f => .Err(f) })
+        .ReadPairing { id } => {
+            let got: Result<zlo.client.extension.PairingStatus, zlo.client.Failure> = try { .Ok(zlo.client.settings.pairing_status(client, id)?) } catch { f => .Err(f) }
+            .PairingRead { id, got: move got }
+        }
+        .Mint { id } => {
+            let got: Result<zlo.client.extension.PairingCode, zlo.client.Failure> = try { .Ok(zlo.client.settings.mint_pairing_code(client, id)?) } catch { f => .Err(f) }
+            .Minted { id, got: move got }
+        }
+        .Unpair { id } => {
+            let why = try { zlo.client.settings.unpair_extension(client, id)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            .Unpaired { id, why }
+        }
+        .AddMcp { slug, name, endpoint, auth } => .McpAdded(try { .Ok(zlo.client.settings.register_hosted_mcp(client, slug, name, endpoint, auth)?) } catch { f => .Err(f) })
+        .ChooseBundle { at } => .BundleChosen(zlo.picker.file("Import", at, "", []))
+        .Import { path } => .Imported(try { .Ok(zlo.client.settings.import_extension(client, zlo.plugins.bundle.read(path)?)?) } catch { f => .Err(f) })
+        .Computer(j) => { zlo.plugins.computer.run(move j, client, msgs, wake); return }
+        .Slots(j) => { zlo.plugins.slots.run(move j, client, msgs, wake); return }
+        .Detail(j) => { zlo.plugins.detail.run(move j, client, msgs, wake); return }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .Plugins(move told))
 }
 
 /// One of its pages came to the front.
 pub fn opened(mut s: zlo.State, page: zlo.Page) {
     let _ = page
-    on(mut s, .Refresh)
+    changed(mut s)
 }
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "plugins", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    if s.plugins.detail is .Some(d) { zlo.plugins.page.draw(s, mut v, d, w) } else { zlo.plugins.list.draw(s, mut v, w) }
 }
+
+/// What this area lays over the whole window.
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) { zlo.plugins.page.consent(s, mut v) }
 
 /// The lines of menu `m`; none for a popover that `body` draws.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {

@@ -1,0 +1,10 @@
+/// A tool bundle from this computer's disk.
+namespace zlo.plugins.bundle
+
+/// The gateway refuses larger ones; nothing is gained by reading more.
+priv const AT_MOST: u64 = 268_435_456
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, AT_MOST) catch { std.sys.IoError { kind, .. } => fail zlo.client.Failure.config("cannot read the file: ${kind.message()}") }
+    (move bytes).into_vec()
+}

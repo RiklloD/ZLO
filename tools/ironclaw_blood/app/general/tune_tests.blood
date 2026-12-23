@@ -1,6 +1,6 @@
 namespace zlo.tune
 
-fn fresh() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, []) }
+fn fresh() -> zlo.State needs { std.sys.Random } { zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()]) }
 
 test "a knob keeps to its steps and its range, and ZLO's own values are the kit's" {
     assert (KNOBS[0].snapped(0.2149) - 0.21).abs() < 0.0001

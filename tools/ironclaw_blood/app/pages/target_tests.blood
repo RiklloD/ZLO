@@ -1,0 +1,9 @@
+namespace zlo.target
+
+test "the pages that configure one computer say which, with its system" {
+    let scoped: Vec<zlo.Page> = [.Extensions, .Providers, .Keys, .Automations, .Skills, .Hooks, .Permissions, .Operator]
+    for p in scoped { assert machine_scoped(p) }
+    let own: Vec<zlo.Page> = [.Mission, .Settings, .Appearance, .Threads, .Notifications, .Computers, .Usage]
+    for p in own { assert !machine_scoped(p) }
+    assert os_name(.Linux) == "Linux" && os_name(.MacOs) == "macOS"
+}

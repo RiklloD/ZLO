@@ -129,7 +129,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             let e = zlo.kit.Editor.of(content)
             e.focused = true
             s.skills.editor = .Some(move e)
-            s.focus = .Some(zlo.pages.place.of("skills", ["list", "skill-$name", "open", "editor", "text"]))
+            s.focus = .Some(zlo.pages.place.of(.Skills, "skills", ["list", "skill-$name", "open", "editor", "text"]))
             s.skills.editing = name
         }
         .Write(say) => write(mut s, move say)
@@ -214,7 +214,7 @@ fn write(mut s: zlo.State, move say: zlo.kit.EditorSay) {
     let taken = std.mem.replace(mut s.skills.editor, .None)
     if move taken is .Some(e) {
         let e = move e
-        let next = zlo.pages.place.of("skills", ["list", "skill-${s.skills.editing}", "open", "does", "cancel", "hit"])
+        let next = zlo.pages.place.of(.Skills, "skills", ["list", "skill-${s.skills.editing}", "open", "does", "cancel", "hit"])
         zlo.pages.note.apply(mut e, mut s.acts, mut s.focus, next, move say)
         s.skills.editor = .Some(move e)
     }

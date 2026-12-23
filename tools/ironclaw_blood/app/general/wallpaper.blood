@@ -264,12 +264,12 @@ fn load(path: str, w: u64, h: u64, contain: bool) -> zlo.paint.Canvas needs { st
     let none = zlo.paint.Canvas.new(0, 0)
     let bytes = std.sys.Fs.read(path) ?? []
     if bytes.is_empty() { return none }
-    let img = image.decode(bytes, image.Caps {}) catch { _ => return none }
+    let img = image.decode(bytes, image.Caps {}) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return none }
     let (iw, ih) = (img.w.to_f32(), img.h.to_f32())
     let (kx, ky) = (w.to_f32() / iw, h.to_f32() / ih)
     let k = if contain { std.num.min<f32>(kx, ky) } else { std.num.max<f32>(kx, ky) }
     let (nw, nh) = (std.num.max<f32>(std.f32.round(iw * k), 1.0).to_u32(), std.num.max<f32>(std.f32.round(ih * k), 1.0).to_u32())
-    let small = image.resize(img, nw, nh) catch { _ => return none }
+    let small = image.resize(img, nw, nh) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return none }
     let whole = zlo.paint.Canvas.of(small.w.to_u64(), small.h.to_u64(), small.pixels)
     if contain { return whole }
     let (cw, ch) = (std.num.min<u64>(w, whole.w), std.num.min<u64>(h, whole.h))
