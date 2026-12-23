@@ -11,6 +11,8 @@ pub struct Part {
     /// The picked file's path.
     pub selected: str = ""
     pub preview: Option<Shown> = .None
+    /// What of a rendered preview is selected.
+    pub held: zlo.pages.passage.Held = zlo.pages.passage.Held {}
     pub error: str = ""
     pub loaded: bool = false
     /// The mounts were asked for (once).
@@ -34,7 +36,7 @@ pub enum Msg {
     Pick { ix: u64 }
     Read { mount: zlo.client.pages.FsMount, path: str, got: Shown }
     Text(zlo.kit.EditorSay)
-    Doc(zlo.kit.DocSay)
+    Doc(zlo.pages.passage.Say)
 }
 
 pub enum Job {
@@ -94,7 +96,10 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.files.preview = .None
             s.run("files-read", .Files(.Read { mount: s.files.mount, path }))
         }
-        .Read { mount, path, got } => if mount == s.files.mount && path == s.files.selected { s.files.preview = .Some(move got) }
+        .Read { mount, path, got } => if mount == s.files.mount && path == s.files.selected {
+            s.files.preview = .Some(move got)
+            s.files.held = zlo.pages.passage.Held {}
+        }
         .Text(say) => {
             let taken = std.mem.replace(mut s.files.preview, .None)
             if move taken is .Some(p) {
@@ -108,7 +113,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 }
             }
         }
-        .Doc(say) => match move say { .Link { href } => s.acts.push(.OpenUrl { url: href }), .Copy { text } => s.acts.push(.Copy { text }) }
+        .Doc(say) => if s.files.preview is .Some(.Doc { doc, .. }) { zlo.pages.passage.apply(mut s.files.held, doc, mut s.acts, move say) }
     }
 }
 
@@ -295,7 +300,7 @@ fn preview(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 .Some(.Failed { why }) => zlo.pages.error(mut v, l, why)
                 .Some(.Not { why }) => zlo.pages.empty(mut v, l, why)
                 .Some(.Doc { doc, cut }) => {
-                    zlo.kit.document(mut v, l, "doc", doc, l.reading(w - 32.0), { move say => .Files(.Doc(move say)) })
+                    zlo.pages.passage.draw(mut v, l, "doc", doc, l.reading(w - 32.0), f.held, { move say => .Files(.Doc(move say)) })
                     if cut { zlo.kit.line(mut v, l, "cut", "Preview truncated.", l.xs()) }
                 }
                 .Some(.Plain { text, cut }) => {
@@ -327,9 +332,8 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     match m { .None => {} }
 }
 
-/// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
+/// After a layout: the preview learns where its text lies. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
+    if s.page is .Files && s.files.preview is .Some(.Doc { .. }) { zlo.pages.passage.laid(mut s.files.held, scene) }
     false
 }

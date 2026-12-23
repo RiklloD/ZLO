@@ -36,3 +36,21 @@ test "a late listing of a folder that was left is dropped" {
         assert picked == "new"
     }
 }
+
+/// Dragged over with the pointer, the words of a rendered file are selected.
+test "a rendered preview is selected with the pointer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.State.new(zlo.prefs.Prefs {}, [zlo.client.thread_stream.StreamLane.new()])
+        s.conn = .Ready
+        s.page = .Files
+        s.files.loaded = true
+        s.files.selected = "a.md"
+        s.files.preview = .Some(.Doc { doc: zlo.kit.Doc.read("Sow the peas early.\n\nWater at dusk."), cut: false })
+        let w = zlo.hand.window(mut s)
+        assert s.files.held.places.len() > 0
+        let (first, last): (ui.Rect, ui.Rect) = (ui.Rect.zero(), ui.Rect.zero())
+        for r in s.files.held.places.values_view() { if first.h == 0.0 || r.y < first.y { first = r }; if r.y > last.y { last = r } }
+        zlo.hand.act(mut s, mut w, [.Down { x: first.x + 1.0, y: first.y + 6.0 }, .Move { x: last.x + 200.0, y: last.y + 6.0 }, .Up { x: last.x + 200.0, y: last.y + 6.0 }])
+        assert s.files.preview is .Some(.Doc { doc, .. }) && s.files.held.text(doc) == "Sow the peas early.\n\nWater at dusk."
+    }
+}
