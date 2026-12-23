@@ -1,0 +1,16 @@
+/// Something on a page that is pressed as a whole: a title, a line of facts, a row.
+namespace zlo.pages.cover
+
+/// `face` under one hit area called `name`; `wash` is laid under it while the pointer is on it.
+@inline
+pub fn draw(mut v: ui.View<zlo.Msg>, key: str, name: str, w: ui.Sizing, radius: f32, wash: Option<ui.Color>, move msg: zlo.Msg, face: |mut ui.View<zlo.Msg>| -> ()) {
+    let id = v.scope_id().child(key).child("hit")
+    let clear = ui.Color.clear()
+    v.stack(key, ui.Box { w, h: .Hug }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
+            bg: .Some(clear), hover_bg: .Some(wash ?? clear), pressed_bg: .Some(wash ?? clear), radius, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+        }), move msg)
+        v.col("face", ui.Box { w, h: .Hug }) { mut v => face(mut v) }
+        v.decorative()
+    }
+}

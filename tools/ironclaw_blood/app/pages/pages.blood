@@ -67,6 +67,9 @@ pub fn pasted(mut s: zlo.State, text: str) {
     match s.page {
         .Memory => zlo.memory.on(mut s, .Paste { text: text.clone() })
         .Skills => zlo.skills.on(mut s, .Paste { text: text.clone() })
+        .Projects => zlo.projects.on(mut s, .Paste { text: text.clone() })
+        .Automations => zlo.automations.on(mut s, .Paste { text: text.clone() })
+        .Profiles => zlo.profiles.on(mut s, .Paste { text: text.clone() })
         _ => {}
     }
 }

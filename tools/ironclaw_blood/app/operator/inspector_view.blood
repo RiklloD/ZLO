@@ -1,0 +1,232 @@
+/// Draws the run inspector.
+namespace zlo.operator.inspector
+
+fn tell_view(move msg: Msg) -> zlo.Msg { .Operator(.Inspector(move msg)) }
+
+/// The tab, in a column `w` wide.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let o = s.operator.inspector
+    zlo.pages.error(mut v, l, o.error)
+    zlo.operator.section(mut v, l, "Conversation")
+    if o.threads.is_empty() && o.loaded { zlo.pages.muted(mut v, l, "no-threads", "No conversations yet.") }
+    if !o.loaded && o.error.is_empty() { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
+    picker(s, mut v, w)
+    if !o.run.is_empty() {
+        toolbar(mut v, l, o)
+        match o.snapshot {
+            .Reading => zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted)
+            .Gone => zlo.pages.empty(mut v, l, "No diagnostics for this run. The gateway keeps them in memory for a few recent runs only.")
+            .Here(x) => inspected(s, mut v, x, w)
+        }
+        zlo.operator.section(mut v, l, "Prompt")
+        prompt(mut v, l, o, w)
+    }
+    if !o.thread.is_empty() {
+        zlo.operator.section(mut v, l, "Thread logs")
+        if o.logs is .Some(lines) {
+            if lines.is_empty() { zlo.pages.muted(mut v, l, "no-lines", "No log lines carry this conversation's id.") }
+            for e in lines { zlo.operator.logs.line(mut v, l, e, o.marked, s.zone_ms, w, { id, move say => tell_view(.Line { id: id.clone(), say }) }) }
+        }
+    }
+}
+
+/// The conversations, the picked one on a pill that glides to it, and that one's runs.
+fn picker(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
+    let l = s.l
+    let o = s.operator.inspector
+    let row_h = l.line_h(l.sm()) + 8.0
+    let at: Option<u64> = .None
+    for i in 0..o.threads.len() { if o.threads[i].thread_id == o.thread { at = .Some(i) } }
+    let top = v.spring("thread-pill", (at ?? 0).to_f32() * row_h, ui.motion.SNAP)
+    let wash = l.p.accent_wash.on(l.p.bg)
+    v.scroll("threads", ui.Box { w: .Fill, h: .Hug, max_h: 220.0 }) { mut v =>
+        v.stack("all", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            if at is .Some(_) {
+                v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top } }) { mut v =>
+                    v.rect("pill", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: v.style(ui.Style { bg: .Some(wash), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }) })
+                }
+                v.decorative()
+            }
+            v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..o.threads.len() {
+                    let t = o.threads[i]
+                    let title = t.display_title()
+                    let mine = at is .Some(on) && on == i
+                    zlo.pages.cover.draw(mut v, "t-${t.thread_id}", title, .Fill, zlo.kit.CONTROL_RADIUS, if mine { .None } else { .Some(l.p.hover.on(l.p.bg)) }, tell_view(.PickThread { id: t.thread_id.clone() })) { mut v =>
+                        v.row("f", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            zlo.kit.line_fill(mut v, l, "t", title, if mine { l.sm().medium() } else { l.sm() })
+                            if t.updated_at is .Some(when) { zlo.kit.line(mut v, l, "w", zlo.words.ago(when.ms, s.wall_ms, s.zone_ms), l.xs()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if o.thread.is_empty() { return }
+    let all: Vec<zlo.pages.Press> = []
+    for r in o.runs {
+        let words = if r.at is .Some(when) { zlo.words.ago(when.ms, s.wall_ms, s.zone_ms) } else { zlo.operator.logs.short_id(r.id) }
+        all.push(zlo.pages.Press { small: true, ..zlo.pages.press.choice(words, r.id == o.run, l.p.bg) })
+    }
+    v.row("runs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        v.row("t", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", "Runs:", l.xs())
+            if o.runs.is_empty() { zlo.kit.line(mut v, l, "none", "none yet", l.xs()) }
+        }
+        zlo.pages.press.line(mut v, l, "all", all, w - 48.0, 4.0, { i => tell_view(.PickRun { id: o.runs[i].id.clone() }) })
+    }
+}
+
+fn toolbar(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part) {
+    v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { top: 16.0 } }) { mut v =>
+        v.row("live", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.pages.toggle(mut v, l, "toggle", "Follow live", o.live, tell_view(.Live { on: !o.live }), false, .Some(l.p.bg))
+            zlo.kit.line(mut v, l, "t", "Follow live", l.sm())
+        }
+        if !o.live_note.is_empty() {
+            v.row("note", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if o.live && o.live_note == FOLLOWING { zlo.kit.status_dot(mut v, "dot", l.p.success, true) }
+                zlo.kit.line(mut v, l, "t", o.live_note, l.xs())
+            }
+        }
+        zlo.kit.push(mut v, "room")
+        zlo.pages.button(mut v, l, "open", zlo.pages.Press { label: "Open conversation", look: .Ghost, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(l.p.bg) }, tell_view(.OpenThread))
+    }
+}
+
+fn row_box() -> ui.Box { ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) } }
+
+fn quiet(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str) { zlo.kit.line(mut v, l, key, words, l.xs()) }
+
+fn stats_words(x: zlo.client.inspector.SessionDiagnosticStats) -> str {
+    "${x.total_model_calls} model calls  ·  ${x.input_tokens.known_total} in / ${x.output_tokens.known_total} out tokens (${x.cache_read_input_tokens.known_total} cached)  ·  ${x.total_latency_ms.known_total} ms model time  ·  ${x.total_tool_calls} tools (${x.successful_tool_calls} ok, ${x.failed_tool_calls} failed)"
+}
+
+fn count(n: Option<u64>) -> str { if n is .Some(x) { "$x" } else { "?" } }
+
+fn inspected(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.inspector.DiagnosticSnapshot, w: f32) {
+    let l = s.l
+    let rule = l.p.border.on(l.p.bg)
+    zlo.pages.card(mut v, l, "stats", l.p.bg) { mut v => zlo.pages.muted(mut v, l, "t", stats_words(x.stats)) }
+    zlo.operator.section(mut v, l, "Model calls")
+    if x.model_calls.is_empty() { zlo.pages.muted(mut v, l, "no-calls", "None.") }
+    for i in 0..x.model_calls.len() {
+        let m = x.model_calls[i]
+        zlo.kit.hairline(mut v, "call-rule-$i", rule)
+        v.row("call-$i", row_box()) { mut v =>
+            quiet(mut v, l, "n", "#${m.iteration}")
+            zlo.kit.line_fill(mut v, l, "model", if m.effective_model is .Some(e) { "${m.requested_model.content} → ${e.content}" } else { m.requested_model.content.clone() }, l.sm())
+            if m.usage is .Some(u) { quiet(mut v, l, "usage", "${count(u.input_tokens)} in / ${count(u.output_tokens)} out") }
+            if m.duration_ms is .Some(ms) { quiet(mut v, l, "ms", "$ms ms") }
+            let (words, tone): (str, zlo.pages.Tone) = match m.status.known() { .Some(.Succeeded) => ("ok", .Success), .Some(.Failed) => ("failed", .Danger), .Some(.Started) | .None => ("running", .Quiet) }
+            zlo.pages.tag(mut v, l, "state", words, tone)
+        }
+    }
+    zlo.operator.section(mut v, l, "Tools")
+    if x.tool_executions.is_empty() { zlo.pages.muted(mut v, l, "no-tools", "None.") }
+    for i in 0..x.tool_executions.len() {
+        let t = x.tool_executions[i]
+        zlo.kit.hairline(mut v, "tool-rule-$i", rule)
+        tool(mut v, l, i, t, s.operator.inspector.tool, w)
+    }
+    zlo.operator.section(mut v, l, "Activity")
+    v.col("activity", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        for a in x.activity {
+            v.row("a-${a.sequence}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                quiet(mut v, l, "at", zlo.operator.logs.clock(a.event.occurred_at.ms, s.zone_ms, false))
+                zlo.kit.line(mut v, l, "what", activity_words(a.event.kind.known()), l.xs().medium().tint(l.p.text))
+                if a.event.summary is .Some(said) { zlo.kit.line_fill(mut v, l, "said", said.content, l.xs()) }
+            }
+        }
+    }
+}
+
+fn tool(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, t: zlo.client.inspector.ToolExecutionDiagnostic, open: Option<Tool>, w: f32) {
+    let shown = open is .Some(o) && o.id == t.activity_id
+    v.col("tool-$ix", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        zlo.pages.cover.draw(mut v, "head", t.capability_name.content, .Fill, 0.0, .None, tell_view(.ToggleTool { id: t.activity_id.clone() })) { mut v =>
+            v.row("f", row_box()) { mut v =>
+                zlo.kit.icon(mut v, "c", if shown { zlo.kit.glyphs.CHEVRON_DOWN } else { zlo.kit.glyphs.CHEVRON_RIGHT }, 12.0, l.p.text)
+                zlo.kit.line_fill(mut v, l, "name", t.capability_name.content, l.sm())
+                if t.duration_ms is .Some(ms) { quiet(mut v, l, "ms", "$ms ms") }
+                if t.output_bytes is .Some(n) { quiet(mut v, l, "size", zlo.words.size(n)) }
+                let (words, tone): (str, zlo.pages.Tone) = match t.status.known() { .Some(.Succeeded) => ("ok", .Success), .Some(.Failed) => ("failed", .Danger), .Some(.Started) | .None => ("running", .Quiet) }
+                zlo.pages.tag(mut v, l, "state", words, tone)
+            }
+        }
+        if shown { if open is .Some(o) { detail(mut v, l, o.detail, w - 20.0) } }
+    }
+}
+
+/// Mono text on a quiet plate, `w` wide.
+fn block(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, text: zlo.kit.Editor, w: f32, lines: u32, send: |move zlo.kit.EditorSay| -> zlo.Msg) {
+    let fill = l.p.hover.on(l.p.bg)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }) }) { mut v =>
+        zlo.pages.reading.draw(mut v, l, "text", text, label, w - 16.0, lines, fill, send)
+    }
+}
+
+fn detail(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, d: Detail, w: f32) {
+    match d {
+        .Reading => zlo.kit.spinner(mut v, "reading", 16.0, l.p.muted)
+        .Gone => zlo.pages.muted(mut v, l, "gone", "The gateway no longer has this tool's details.")
+        .Failed { why } => zlo.pages.error(mut v, l, why)
+        .Here { parts } => v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 20.0, bottom: 8.0 }, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+            for i in 0..parts.len() {
+                v.col("p$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    zlo.pages.muted(mut v, l, "t", parts[i].0)
+                    block(mut v, l, "b", parts[i].0, parts[i].1, w, zlo.pages.reading.ALL, { move say => tell_view(.ToolText { ix: i, say }) })
+                }
+            }
+        }
+    }
+}
+
+/// The prompt is shown this many lines at a time.
+priv const PROMPT_LINES: u32 = 27
+
+fn prompt_facts(x: zlo.client.inspector.PromptDiagnostic) -> str {
+    let out = "${x.components.len()} components${if x.components_truncated { " (cut)" } else { "" }}  ·  ${x.message_count} messages  ·  ${x.capability_count} tools offered  ·  ~${count(x.total_estimated_tokens)} tokens"
+    if x.context_limit is .Some(n) { out.push(" of $n") }
+    if x.effective_model is .Some(m) { out.push("  ·  ${m.content}") }
+    out
+}
+
+fn prompt(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, o: Part, w: f32) {
+    v.col("prompt", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("does", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            zlo.pages.button(mut v, l, "load", zlo.pages.Press { label: if o.prompt is .Hidden { "Show prompt" } else { "Reload prompt" }, look: .Outline, on: .Some(l.p.bg) }, tell_view(.ShowPrompt))
+        }
+        match o.prompt {
+            .Hidden => {}
+            .Failed { why } => zlo.pages.error(mut v, l, why)
+            .Gone => zlo.pages.muted(mut v, l, "gone", "No prompt was captured for this run.")
+            .Here { about, text } => {
+                zlo.pages.muted(mut v, l, "facts", prompt_facts(about))
+                let skills = std.text.join([x.content.clone() for x in about.active_skills], ", ")
+                if !skills.is_empty() { zlo.pages.muted(mut v, l, "skills", "Skills: $skills") }
+                if about.reconstructed_prompt.truncated { zlo.pages.muted(mut v, l, "cut", "Showing the first ${about.reconstructed_prompt.content.len()} of ${about.reconstructed_prompt.original_bytes} bytes.") }
+                block(mut v, l, "body", "Prompt", text, w, PROMPT_LINES, { move say => tell_view(.PromptText(move say)) })
+            }
+        }
+    }
+}
+
+fn activity_words(k: Option<zlo.client.inspector.DiagnosticActivityKind>) -> str {
+    match k {
+        .Some(.TurnStarted) => "Turn started"
+        .Some(.PromptPrepared) => "Prompt prepared"
+        .Some(.ModelCallStarted) => "Model call"
+        .Some(.ModelCallCompleted) => "Model done"
+        .Some(.ModelCallFailed) => "Model failed"
+        .Some(.Progress) | .None => "Progress"
+        .Some(.ToolStarted) => "Tool started"
+        .Some(.ToolCompleted) => "Tool done"
+        .Some(.ToolFailed) => "Tool failed"
+        .Some(.GateBlocked) => "Waiting on a gate"
+        .Some(.FinalResponseCompleted) => "Answer done"
+        .Some(.StreamDisconnected) => "Stream lost"
+        .Some(.StreamResumed) => "Stream resumed"
+    }
+}

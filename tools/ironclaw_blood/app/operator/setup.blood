@@ -1,0 +1,51 @@
+/// Operator, Setup: what is configured. Providers and models are added and switched on the
+/// Providers page.
+namespace zlo.operator.setup
+
+pub struct Part {
+    pub setup: Option<zlo.client.operator.RebornOperatorSetupResponse> = .None
+    pub error: str = ""
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let o = s.operator.setup
+    zlo.pages.error(mut v, l, o.error)
+    zlo.operator.section(mut v, l, "Setup state")
+    if o.setup is .Some(r) { state(mut v, l, r) } else { zlo.kit.spinner(mut v, "loading", 16.0, l.p.muted) }
+    zlo.kit.gap_h(mut v, "above", 12.0)
+    zlo.pages.muted(mut v, l, "providers", "Add, remove or switch providers in Settings > Providers.")
+}
+
+fn state(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, r: zlo.client.operator.RebornOperatorSetupResponse) {
+    let (words, tone): (str, zlo.pages.Tone) = match r.status.known() {
+        .Some(.Complete) => ("Complete", .Success)
+        .Some(.Incomplete) => ("Incomplete", .Warning)
+        .Some(.Unsupported) | .None => ("Unsupported", .Quiet)
+    }
+    let active = if r.active_provider_id is .Some(p) { if r.active_model is .Some(m) { "Active model: $p / $m" } else { "Active provider: $p" } } else { "No active model" }
+    zlo.pages.card(mut v, l, "setup", l.p.bg) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.kit.para(mut v, l, "t", active, l.sm().semibold())
+                zlo.pages.muted(mut v, l, "d", r.message)
+            }
+            zlo.pages.tag(mut v, l, "state", words, tone, .Some(zlo.operator.plate(l)))
+        }
+        for step in r.steps {
+            let (glyph, ink) = match step.status.known() {
+                .Some(.Complete) => (zlo.kit.glyphs.CIRCLE_CHECK, l.p.success)
+                .Some(.Required) => (zlo.kit.glyphs.CIRCLE_ALERT, l.p.warning)
+                .Some(.Unsupported) | .None => (zlo.kit.glyphs.MINUS, l.p.muted)
+            }
+            v.row("step-${step.name}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                v.col("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => zlo.kit.icon(mut v, "g", glyph, 14.0, ink) }
+                v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    zlo.kit.line_fill(mut v, l, "t", step.name.replace("_", " "), l.sm().medium())
+                    zlo.pages.muted(mut v, l, "d", step.message)
+                }
+            }
+        }
+        for i in 0..r.diagnostics.len() { zlo.operator.finding(mut v, l, "f$i", r.diagnostics[i]) }
+    }
+}
