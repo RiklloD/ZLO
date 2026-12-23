@@ -41,6 +41,9 @@ pub fn waiting(p: Part, thread: str) -> bool { p.requests.find_index({ r => r.th
 /// The name of one input: the request alone, or one of its fields.
 pub fn input_key(id: str, field: str) -> str { if field.is_empty() { id.clone() } else { "$id\n$field" } }
 
+/// Something that shows them is open: a conversation, or the Computers page.
+pub fn watched(s: zlo.State) -> bool { !s.chat.talks.is_empty() || s.page is .Computers }
+
 pub fn refresh(mut s: zlo.State) {
     if s.fixture { return }
     s.run("chat-asks", .Chat(.Asks(.List)))
@@ -53,7 +56,7 @@ pub fn on(mut s: zlo.State, move say: Say) {
         .Poll => {
             // Nobody watches a window in the back; coming to the front reads at once.
             s.chat.asks.polling = false
-            if (!s.chat.talks.is_empty() || s.page is .Computers) && s.window.active { refresh(mut s) }
+            if watched(s) && s.window.active { refresh(mut s) }
         }
         .Secret { key, change } => {
             let at = s.chat.asks.secrets.index_of_str_opt(key) ?? s.chat.asks.secrets.put(key.clone(), zlo.kit.secret.Secret.new())

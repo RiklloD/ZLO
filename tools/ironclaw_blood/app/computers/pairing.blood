@@ -167,7 +167,13 @@ pub fn refresh(mut s: zlo.State) {
 }
 
 /// A computer answered, or said more about itself: its parts of the page reload.
-pub fn connected(mut s: zlo.State) { if s.page is .Computers { load_devices(mut s); zlo.computers.linked.load(mut s); ensure_code(mut s) } }
+pub fn connected(mut s: zlo.State) {
+    if !(s.page is .Computers) { return }
+    load_devices(mut s)
+    zlo.computers.linked.load(mut s)
+    ensure_code(mut s)
+    zlo.chat.asks.refresh(mut s)
+}
 
 /// Another computer comes into use: its devices and codes are its own.
 pub fn forget_computer(mut s: zlo.State) {

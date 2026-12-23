@@ -775,3 +775,36 @@ test "the computer of the old file that does not answer is not mistaken for this
         assert s.computers.legacy is .Some(_) && dropped(mut s) is .Some(path) && path.is_empty()
     }
 }
+
+fn reads(mut s: zlo.State) -> bool { let any = s.jobs.any({ t => t.key == "chat-asks" }); s.jobs.clear(); any }
+
+test "what agents of any thread wait for stands on the Computers page, and is read while that page is in front" {
+    provide { std.sys.Random.Fixed } {
+        // The page is open before the engine answers.
+        let s = state()
+        s.page = .Computers
+        zlo.computers.opened(mut s, .Computers)
+        assert !reads(mut s)
+        here_up(mut s)
+        assert reads(mut s)
+        // Every few seconds, but for nobody in the back; coming to the front reads at once.
+        zlo.on(mut s, .Chat(.Asks(.Poll)))
+        assert reads(mut s)
+        s.window.active = false
+        zlo.on(mut s, .Chat(.Asks(.Poll)))
+        assert !reads(mut s)
+        s.window.active = true
+        zlo.chat.awake(mut s)
+        assert reads(mut s)
+        let asked = [read<zlo.client.peer.AgentRequestView>("{\"request_id\":\"r$i\",\"thread_id\":\"t$i\",$t\"status\":\"pending\",\"created_at\":1,\"expires_at\":2,\"kind\":\"secret\",\"label\":\"Key $i\",\"reason\":\"push\",\"delivery\":\"secret_ref\"}") for (i, t) in [(1u64, "\"thread_title\":\"Release\","), (2u64, "")]]
+        zlo.on(mut s, .Chat(.Asks(.Listed { list: .Ok(zlo.client.peer.AgentRequestList { requests: zlo.client.Items { list: asked } }) })))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Waiting for you") && zlo.hand.shows(w, "Key 1") && zlo.hand.shows(w, "From “Release”") && zlo.hand.shows(w, "Key 2") && zlo.hand.shows(w, "From an agent")
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Decline")
+        assert s.jobs.any({ t => t.job is .Chat(.Asks(.Answer { id, answer })) && id == "r1" && answer is .Decline })
+        zlo.on(mut s, .Chat(.Asks(.Answered { id: "r1", why: .None })))
+        zlo.hand.look(mut s, mut w)
+        assert !zlo.hand.shows(w, "Key 1") && zlo.hand.shows(w, "Key 2")
+    }
+}
