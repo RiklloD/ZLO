@@ -2,13 +2,13 @@ namespace zlo.client.keychain
 
 priv fn token(raw: str) -> zlo.client.Token fails { zlo.client.Failure } { zlo.client.Token.new(raw)? }
 
-priv fn has(k: Keychain, id: str, raw: str) -> bool needs { std.sys.Fs } fails { zlo.client.Failure } {
+priv fn has(k: Keychain, id: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { zlo.client.Failure } {
     let .Some(t) = k.get(id)? else { return false }
     t.expose() == raw
 }
 
 test "a store gives back what it was given" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
         let k = Keychain.at("/h/.config")
         assert k.path == "/h/.config/ZLO/device-tokens.json"
         assert k.get("e")? is .None
@@ -21,7 +21,7 @@ test "a store gives back what it was given" {
 }
 
 test "tokens round-trip in a private file" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let dir = std.test.TempDir.with_prefix("zlo-tokens")?
         defer std.test.TempDir.close_quiet(move dir)
         let k = Keychain.at(dir.path())
@@ -39,7 +39,7 @@ test "tokens round-trip in a private file" {
 }
 
 test "concurrent writers never drop a token" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("zlo-tokens")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = Keychain.at(dir.path()).path
@@ -55,7 +55,7 @@ test "concurrent writers never drop a token" {
 }
 
 test "a lock file that is a link is refused, and a damaged file quotes nothing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let dir = std.test.TempDir.with_prefix("zlo-tokens")?
         defer std.test.TempDir.close_quiet(move dir)
         let k = Keychain.at(dir.path())
@@ -70,5 +70,45 @@ test "a lock file that is a link is refused, and a damaged file quotes nothing" 
         let set = try k.set("e", t)
         let .Err(linked) = set else { assert false; return }
         assert linked.message.contains("is a symlink; not locking through it")
+    }
+}
+
+/// A stand-in for `security`: one file per account, every command line kept for the test to read.
+priv const STAND_IN: str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$@" >> "$dir/lines"
+case "$1" in
+  -i) while read -r verb _ _ service _ id _ secret; do [ "$verb $service" = "add-generic-password ZLO" ] && [ ! -e "$dir/locked" ] && printf '%s' "$secret" > "$dir/item-$id"; done
+      [ -e "$dir/locked" ] && echo "User interaction is not allowed." >&2; exit 0 ;;
+  find-generic-password) [ -e "$dir/item-$5" ] || exit 44; cat "$dir/item-$5"; echo ;;
+  delete-generic-password) [ -e "$dir/item-$5" ] || exit 44; rm "$dir/item-$5" ;;
+esac
+"#
+
+test "on macOS tokens are in the login Keychain, and never on a command line" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("zlo-tokens")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let tool = std.path.join(dir.path(), "security")
+        std.sys.write_text(tool, STAND_IN)?
+        let runs = std.sys.command("chmod")
+        std.sys.arg(mut runs, "700")
+        std.sys.arg(mut runs, tool)
+        let _ = std.sys.Process.run_status(runs)?
+        let k = Keychain { path: "", tool }
+        assert k.get("env-a")? is .None
+        k.set("env-a", token("icd_one-Two.3")?)?
+        k.set("env-a", token("icd_new")?)?
+        assert has(k, "env-a", "icd_new")?
+        k.delete("env-a")?
+        k.delete("env-a")?
+        assert k.get("env-a")? is .None
+        assert !std.sys.Fs.read_text(std.path.join(dir.path(), "lines"))?.contains("icd_")
+        // An id that would be another command is refused, and so is a store that keeps nothing.
+        let odd = try k.set("a -w x", token("icd_x")?)
+        assert odd is .Err(_)
+        std.sys.write_text(std.path.join(dir.path(), "locked"), "")?
+        let locked = try k.set("env-b", token("icd_b")?)
+        assert locked is .Err(f) && f.message == "Keychain: User interaction is not allowed."
     }
 }
