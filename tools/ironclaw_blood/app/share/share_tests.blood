@@ -1,6 +1,6 @@
 namespace zlo.share.tests
 
-fn state() -> zlo.State {
+fn state() -> zlo.State needs { std.sys.Random } {
     let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
     s.conn = .Ready
     s.wall_ms = 1_800_000_000_000
@@ -15,7 +15,7 @@ fn shared(mut s: zlo.State, thread: str) -> u64 {
     s.share.all.len() - 1
 }
 
-fn answer(threads: Vec<str>, attached: Option<bool>) -> zlo.client.computer_use.ComputerState { zlo.client.computer_use.ComputerState { enabled: true, attached, read_only_threads: threads } }
+fn answer(move threads: Vec<str>, attached: Option<bool>) -> zlo.client.computer_use.ComputerState { zlo.client.computer_use.ComputerState { enabled: true, attached, read_only_threads: threads } }
 
 fn working(s: zlo.State, thread: str) -> zlo.client.computer_use.ComputerState {
     let sessions: Vec<zlo.client.computer_use.ComputerSession> = []
@@ -30,125 +30,139 @@ fn asked(s: zlo.State, what: |zlo.share.Job| -> bool) -> u64 {
 }
 
 test "what is read lands on its own conversation, and nowhere once that closed" {
-    let s = state()
-    let (a, b) = (shared(mut s, "a"), shared(mut s, "b"))
-    let turn = s.share.all[b].turn
-    zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(working(s, "b")) })
-    assert s.share.all[b].session is .Some(_) && s.share.all[a].session is .None
-    zlo.share.close_all(mut s, ["a"])
-    assert s.share.all.len() == 1 && zlo.share.find(s, "b") is .None
-    zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(working(s, "b")) })
-    assert s.share.all[0].session is .None
-    // Opened again it is another share: the old reading would run beside the new one.
-    let again = shared(mut s, "b")
-    assert s.share.all[again].turn != turn
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let (a, b) = (shared(mut s, "a"), shared(mut s, "b"))
+        let turn = s.share.all[b].turn
+        zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(working(s, "b")) })
+        assert s.share.all[b].session is .Some(_) && s.share.all[a].session is .None
+        zlo.share.close_all(mut s, ["a"])
+        assert s.share.all.len() == 1 && zlo.share.find(s, "b") is .None
+        zlo.share.on(mut s, .Read { turn, asked_ns: s.now_ns, got: .Ok(working(s, "b")) })
+        assert s.share.all[0].session is .None
+        // Opened again it is another share: the old reading would run beside the new one.
+        let again = shared(mut s, "b")
+        assert s.share.all[again].turn != turn
+    }
 }
 
 test "a take over that comes true after its conversation closed is handed back" {
-    let s = state()
-    let i = shared(mut s, "a")
-    let (turn, viewer) = (s.share.all[i].turn, s.share.all[i].viewer.clone())
-    zlo.share.on(mut s, .TakeOrGive { thread: "a" })
-    assert asked(s, { j => j is .Control { act: .TakeOver, .. } }) == 1 && s.share.all[i].busy
-    zlo.share.close_all(mut s, [])
-    s.jobs.clear()
-    zlo.share.on(mut s, .Controlled { turn, thread: "a", viewer: viewer.clone(), on: .None, act: .TakeOver, why: .None })
-    assert asked(s, { j => j is .Control { thread, viewer: v, act: .HandBack, .. } && thread == "a" && v == viewer }) == 1
-    // One that failed needs nothing, nor a hand back.
-    s.jobs.clear()
-    zlo.share.on(mut s, .Controlled { turn, thread: "a", viewer, on: .None, act: .HandBack, why: .None })
-    assert s.jobs.is_empty()
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        let (turn, viewer) = (s.share.all[i].turn, s.share.all[i].viewer.clone())
+        zlo.share.on(mut s, .TakeOrGive { thread: "a" })
+        assert asked(s, { j => j is .Control { act: .TakeOver, .. } }) == 1 && s.share.all[i].busy
+        zlo.share.close_all(mut s, [])
+        s.jobs.clear()
+        zlo.share.on(mut s, .Controlled { turn, thread: "a", viewer: viewer.clone(), on: .None, act: .TakeOver, why: .None })
+        assert asked(s, { j => j is .Control { thread, viewer: v, act: .HandBack, .. } && thread == "a" && v == viewer }) == 1
+        // One that failed needs nothing, nor a hand back.
+        s.jobs.clear()
+        zlo.share.on(mut s, .Controlled { turn, thread: "a", viewer, on: .None, act: .HandBack, why: .None })
+        assert s.jobs.is_empty()
+    }
 }
 
 test "closing a conversation hands a taken-over computer back" {
-    let s = state()
-    let i = shared(mut s, "a")
-    s.share.all[i].mine = true
-    zlo.share.close_all(mut s, [])
-    assert asked(s, { j => j is .Control { act: .HandBack, .. } }) == 1
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        s.share.all[i].mine = true
+        zlo.share.close_all(mut s, [])
+        assert asked(s, { j => j is .Control { act: .HandBack, .. } }) == 1
+    }
 }
 
 test "read only shows what the gateway answered" {
-    let s = state()
-    let i = shared(mut s, "a")
-    let turn = s.share.all[i].turn
-    zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
-    assert !s.share.all[i].read_only
-    zlo.share.on(mut s, .ReadOnlySet { turn, got: .Ok(true) })
-    assert s.share.all[i].read_only && s.share.all[i].session is .Some(v) && v.read_only
-    zlo.share.on(mut s, .ReadOnlySet { turn, got: .Err(zlo.client.orchestration.refused("read_only", "Could not save the read-only setting.")) })
-    assert s.share.all[i].read_only
-    assert s.share.all[i].note == "Could not save the read-only setting."
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        let turn = s.share.all[i].turn
+        zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
+        assert !s.share.all[i].read_only
+        zlo.share.on(mut s, .ReadOnlySet { turn, got: .Ok(true) })
+        assert s.share.all[i].read_only && s.share.all[i].session is .Some(v) && v.read_only
+        zlo.share.on(mut s, .ReadOnlySet { turn, got: .Err(zlo.client.orchestration.refused("read_only", "Could not save the read-only setting.")) })
+        assert s.share.all[i].read_only
+        assert s.share.all[i].note == "Could not save the read-only setting."
+    }
 }
 
 test "read only is offered before anything is driven, and only with an engine" {
-    let s = state()
-    let i = shared(mut s, "a")
-    let turn = s.share.all[i].turn
-    assert zlo.share.read_only(s, "a") is .None
-    zlo.share.apply(mut s, i, answer([], .Some(false)), s.now_ns)
-    assert zlo.share.read_only(s, "a") is .None
-    zlo.share.apply(mut s, i, answer(["b"], .Some(true)), s.now_ns)
-    assert zlo.share.read_only(s, "a") == .Some((false, true))
-    zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
-    assert zlo.share.read_only(s, "a") == .Some((true, true)) && s.share.all[i].session is .None
-    // Where the setting cannot be read every thread is held, and nothing is asked.
-    zlo.share.apply(mut s, i, zlo.client.computer_use.ComputerState { enabled: true, attached: .Some(true), read_only_everywhere: true }, s.now_ns)
-    assert zlo.share.read_only(s, "a") == .Some((true, false))
-    s.jobs.clear()
-    zlo.share.control.set_read_only(mut s, "a", false)
-    assert s.jobs.is_empty() && !s.share.all[i].busy
-    zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
-    // The change's answer rules over a state that was asked for before it.
-    let before = s.now_ns
-    s.now_ns += 1_000_000
-    zlo.share.on(mut s, .ReadOnlySet { turn, got: .Ok(false) })
-    zlo.share.apply(mut s, i, answer(["a"], .Some(true)), before)
-    assert zlo.share.read_only(s, "a") == .Some((false, true))
-    s.now_ns += 1_000_000
-    zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
-    assert zlo.share.read_only(s, "a") == .Some((true, true))
-    // A gateway from before the field: the live view's switch says it.
-    zlo.share.apply(mut s, i, answer([], .None), s.now_ns)
-    assert zlo.share.read_only(s, "a") == .Some((false, true))
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        let turn = s.share.all[i].turn
+        assert zlo.share.read_only(s, "a") is .None
+        zlo.share.apply(mut s, i, answer([], .Some(false)), s.now_ns)
+        assert zlo.share.read_only(s, "a") is .None
+        zlo.share.apply(mut s, i, answer(["b"], .Some(true)), s.now_ns)
+        assert zlo.share.read_only(s, "a") == .Some((false, true))
+        zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
+        assert zlo.share.read_only(s, "a") == .Some((true, true)) && s.share.all[i].session is .None
+        // Where the setting cannot be read every thread is held, and nothing is asked.
+        zlo.share.apply(mut s, i, zlo.client.computer_use.ComputerState { enabled: true, attached: .Some(true), read_only_everywhere: true }, s.now_ns)
+        assert zlo.share.read_only(s, "a") == .Some((true, false))
+        s.jobs.clear()
+        zlo.share.control.set_read_only(mut s, "a", false)
+        assert s.jobs.is_empty() && !s.share.all[i].busy
+        zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
+        // The change's answer rules over a state that was asked for before it.
+        let before = s.now_ns
+        s.now_ns += 1_000_000
+        zlo.share.on(mut s, .ReadOnlySet { turn, got: .Ok(false) })
+        zlo.share.apply(mut s, i, answer(["a"], .Some(true)), before)
+        assert zlo.share.read_only(s, "a") == .Some((false, true))
+        s.now_ns += 1_000_000
+        zlo.share.apply(mut s, i, answer(["a"], .Some(true)), s.now_ns)
+        assert zlo.share.read_only(s, "a") == .Some((true, true))
+        // A gateway from before the field: the live view's switch says it.
+        zlo.share.apply(mut s, i, answer([], .None), s.now_ns)
+        assert zlo.share.read_only(s, "a") == .Some((false, true))
+    }
 }
 
 test "only the front card moves, and nothing while the person has the computer" {
-    let s = state()
-    let i = shared(mut s, "a")
-    s.window.active = true
-    zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
-    assert [c.mode for c in s.share.all[i].cards] == [zlo.share.cards.Mode.Live, .Still, .Still]
-    assert asked(s, { j => j is .See { .. } }) == 3
-    // Another one brought forward is the live one, until the agent goes elsewhere.
-    zlo.share.cards.click(mut s, i, 12u32, false)
-    assert s.share.all[i].apps()[0].window_id == 12u32
-    zlo.share.cards.click(mut s, i, 13u32, false)
-    assert s.share.all[i].apps()[0].window_id == 13u32
-    zlo.share.cards.click(mut s, i, 13u32, true)
-    assert s.share.all[i].big == .Some(13u32)
-    s.share.all[i].mine = true
-    zlo.share.cards.sync(mut s, i)
-    assert s.share.all[i].cards.all({ c => c.mode is .Off })
-    // Hidden, no card is left to read for.
-    zlo.share.on(mut s, .Hide { thread: "a" })
-    assert s.share.all[i].cards.is_empty() && s.share.all[i].big is .None
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        s.window.active = true
+        zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
+        assert [c.mode for c in s.share.all[i].cards] == [zlo.share.cards.Mode.Live, .Still, .Still]
+        assert asked(s, { j => j is .See { .. } }) == 3
+        // Another one brought forward is the live one, until the agent goes elsewhere.
+        zlo.share.cards.click(mut s, i, 12u32, false)
+        assert s.share.all[i].apps()[0].window_id == 12u32
+        zlo.share.cards.click(mut s, i, 13u32, false)
+        assert s.share.all[i].apps()[0].window_id == 13u32
+        zlo.share.cards.click(mut s, i, 13u32, true)
+        assert s.share.all[i].big == .Some(13u32)
+        s.share.all[i].mine = true
+        zlo.share.cards.sync(mut s, i)
+        assert s.share.all[i].cards.all({ c => c.mode is .Off })
+        // Hidden, no card is left to read for.
+        zlo.share.on(mut s, .Hide { thread: "a" })
+        assert s.share.all[i].cards.is_empty() && s.share.all[i].big is .None
+    }
 }
 
 test "a refused picture is asked for less and less often" {
-    let s = state()
-    let i = shared(mut s, "a")
-    s.window.active = true
-    zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
-    let waits: Vec<u64> = []
-    for _ in 0..5 {
-        zlo.share.cards.land(mut s, i, 11u32, false, .Ok(.Refused { code: "capture_failed", detail: .Some("no window") }))
-        for t in s.timers { if t.name == "share-1-11" { waits.push((t.at_ns - s.now_ns) / 1_000_000) } }
+    provide { std.sys.Random.Live } {
+        let s = state()
+        let i = shared(mut s, "a")
+        s.window.active = true
+        zlo.share.apply(mut s, i, working(s, "a"), s.now_ns)
+        let waits: Vec<u64> = []
+        for _ in 0..5 {
+            zlo.share.cards.land(mut s, i, 11u32, false, .Ok(.Refused { code: "capture_failed", detail: .Some("no window") }))
+            for t in s.timers { if t.name == "share-1-11" { waits.push((t.at_ns - s.now_ns) / 1_000_000) } }
+        }
+        assert waits == [1_000, 2_000, 4_000, 8_000, 10_000]
+        assert s.share.all[i].cards[0].refusal == "No picture: no window"
+        assert zlo.share.cards.refused("human_has_control", .None) == "Paused while you have control"
+        assert zlo.share.cards.refused("ended", .None) == "The session ended" && zlo.share.cards.refused("other", .None) == "No picture yet"
     }
-    assert waits == [1_000, 2_000, 4_000, 8_000, 10_000]
-    assert s.share.all[i].cards[0].refusal == "No picture: no window"
-    assert zlo.share.cards.refused("human_has_control", .None) == "Paused while you have control"
-    assert zlo.share.cards.refused("ended", .None) == "The session ended" && zlo.share.cards.refused("other", .None) == "No picture yet"
 }
 
 test "how it goes, in words" {
@@ -170,6 +184,6 @@ test "how it goes, in words" {
     x.mine = true
     assert x.standing().words == "You have control. The agent is paused"
     let ages: Vec<str> = []
-    for old in [1.0, 12.0, 130.0] { ages.push(zlo.share.age(zlo.scenes.share.window(1u32, "a", "b", old))) }
+    for old in [1.0f64, 12.0, 130.0] { ages.push(zlo.share.age(zlo.scenes.share.window(1u32, "a", "b", old))) }
     assert ages == ["live", "12s old", "2m old"]
 }

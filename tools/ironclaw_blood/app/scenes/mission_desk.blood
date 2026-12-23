@@ -27,6 +27,8 @@ fn peer(key: str, label: str, conn: zlo.peers.Conn, move rows: Option<Vec<zlo.cl
     zlo.peers.Peer { key: key.clone(), label: label.clone(), conn, list }
 }
 
+fn saved(key: str, label: str) -> zlo.client.environments.SavedEnvironment { zlo.client.environments.SavedEnvironment { environment_id: key.clone(), label: label.clone(), routes: [] } }
+
 /// Who is at work: the garden's own day, on this computer and on fedora.
 fn threads(mut s: zlo.State) {
     s.inbox.loaded = true
@@ -46,6 +48,8 @@ fn threads(mut s: zlo.State) {
         row("fed-fuzz", "Run the nightly fuzz targets", "homelab", "", "codex", .Some(.Failed), 190)
     ]
     s.inbox.peers = [peer(FEDORA, "fedora", .Ready, .Some(there)), peer(MINI, "Mac mini", .Asleep, .None)]
+    s.computers.registry.environments = [saved(FEDORA, "fedora"), saved(MINI, "Mac mini")]
+    s.computers.peers = [zlo.computers.peers.Peer { key: FEDORA.clone(), label: "fedora", conn: .Ready }, zlo.computers.peers.Peer { key: MINI.clone(), label: "Mac mini", conn: .Asleep }]
 }
 
 /// `cpu` 0 to 1 now, after two minutes that led up to it. Memory in GiB and disk in GB, used and whole.
@@ -91,7 +95,8 @@ fn day(mut s: zlo.State, place: zlo.mission.desk.Place) {
         }
     }
     zlo.scenes.mission.scene(mut s, move map)
-    s.link.label = "MacBook Pro"
+    s.computers.here_name = "MacBook Pro"
+    zlo.computers.focus.name_link(mut s)
     threads(mut s)
     load(mut s, zlo.peers.THIS, 10, 0.14, (17.1, 32.0), (865.0, 993.0))
     load(mut s, FEDORA, 20, 0.86, (14.7, 30.6), (128.0, 2000.0))
@@ -171,7 +176,8 @@ fn limits(mut s: zlo.State) {
 /// `place` on a first day: one computer, nothing asked of it yet.
 fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
     zlo.scenes.mission.scene(mut s, zlo.scenes.data.empty())
-    s.link.label = "MacBook Pro"
+    s.computers.here_name = "MacBook Pro"
+    zlo.computers.focus.name_link(mut s)
     s.inbox.loaded = true
     if place is .Routines { s.mission.desk.routines.lists = [zlo.mission.desk.routines.List { key: zlo.peers.THIS, read: true }] }
     dock(mut s, place)
@@ -181,6 +187,7 @@ fn bare(mut s: zlo.State, place: zlo.mission.desk.Place) {
 fn alone(mut s: zlo.State, place: zlo.mission.desk.Place) {
     day(mut s, place)
     s.inbox.peers[0].conn = .Failed
+    s.computers.peers[0].conn = .Failed("fedora did not answer. It may be off, or on another network.")
     s.mission.desk.routines.lists.retain { l => l.key != FEDORA }
     for f in mut s.mission.store.map.profiles { for p in mut f.projects { for t in mut p.tasks { if t.runs_on is .Some(e) { t.runs_on = .Some(zlo.client.mission.MapEnvironment { reachable: false, ..e.clone() }) } } } }
 }

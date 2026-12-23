@@ -65,7 +65,7 @@ fn stop(mut s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent) {
     }
     s.mission.desk.stops.armed = .None
     if !s.mission.desk.stops.told.contains(a.id) { s.mission.desk.stops.told.push(a.id.clone()) }
-    s.run("", .Mission(.Desk(.Agents(.End { on: zlo.peers.client(s, computer), id: a.id.clone(), parent: a.parent.clone(), title: a.title.clone() }))))
+    s.run("", .Mission(.Desk(.Agents(.End { on: zlo.computers.peers.client(s, computer), id: a.id.clone(), parent: a.parent.clone(), title: a.title.clone() }))))
 }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
@@ -177,7 +177,7 @@ fn standing(c: zlo.mission.desk.crew.Crew) -> str {
         .Silent => "Not answering"
         .Asleep => "Asleep"
         .Saved => "Not connected yet"
-        .Blocked { .. } => "Not connected"
+        .Blocked(_) => "Not connected"
     }
 }
 

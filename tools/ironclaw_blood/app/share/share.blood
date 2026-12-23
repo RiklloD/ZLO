@@ -64,8 +64,6 @@ pub struct Share {
 pub struct Part {
     pub all: Vec<Share> = []
     turns: u64 = 0
-    /// Other computers asked whether they could do it instead.
-    pub others: Vec<zlo.share.readiness.Other> = []
     /// The computer the shares are on.
     computer: str = ""
 }
@@ -88,7 +86,6 @@ pub enum Msg {
     Controlled { turn: u64, thread: str, viewer: str, on: Option<zlo.client.Client>, act: zlo.client.computer_use.ComputerControl, why: Option<zlo.client.Failure> }
     ReadOnlySet { turn: u64, got: Result<bool, zlo.client.Failure> }
     Ready { turn: u64, got: Option<zlo.client.computer_use.ComputerUseReadiness> }
-    OtherReady { key: str, ready: bool }
 }
 
 pub enum Job {
@@ -97,7 +94,6 @@ pub enum Job {
     Control { on: Option<zlo.client.Client>, turn: u64, thread: str, viewer: str, act: zlo.client.computer_use.ComputerControl }
     ReadOnly { on: Option<zlo.client.Client>, turn: u64, thread: str, to: bool }
     Ready { on: Option<zlo.client.Client>, turn: u64 }
-    OtherReady { on: zlo.client.Client, key: str }
 }
 
 pub fn find(s: zlo.State, thread: str) -> Option<u64> { s.share.all.find_index({ x => x.thread == thread }) }
@@ -140,7 +136,6 @@ fn poll(mut s: zlo.State) {
     let open: Vec<str> = if s.conn is .Ready { zlo.mission.thread.open_here(s) } else { [] }
     if s.share.computer != s.link.computer {
         s.share.computer = s.link.computer.clone()
-        s.share.others.clear()
         close_all(mut s, [])
     }
     close_all(mut s, open)
@@ -169,7 +164,7 @@ fn close_all(mut s: zlo.State, keep: [str]) {
 pub fn start(mut s: zlo.State, thread: str) {
     s.share.turns += 1
     let turn = s.share.turns
-    s.share.all.push(Share { turn, thread: thread.clone(), viewer: "zlo-${s.mission.seed}-$turn", on: zlo.peers.client(s, s.link.computer) })
+    s.share.all.push(Share { turn, thread: thread.clone(), viewer: "zlo-${s.mission.seed}-$turn", on: zlo.computers.peers.client(s, s.link.computer) })
     read(mut s, s.share.all.len() - 1)
 }
 
@@ -212,7 +207,6 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Controlled { turn, thread, viewer, on, act, why } => zlo.share.control.landed(mut s, turn, thread, viewer, on, act, why)
         .ReadOnlySet { turn, got } => zlo.share.control.read_only_landed(mut s, turn, move got)
         .Ready { turn, got } => zlo.share.readiness.landed(mut s, turn, move got)
-        .OtherReady { key, ready } => for i in 0..s.share.others.len() { if s.share.others[i].key == key { s.share.others[i].ready = ready } }
     }
 }
 
@@ -265,10 +259,6 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
             // An older gateway cannot say, nor one where this person may not ask: no line then.
             let got: Option<zlo.client.computer_use.ComputerUseReadiness> = try { .Some(zlo.client.computer_use.computer_readiness(to)?) } catch { zlo.client.Failure { .. } => .None }
             .Ready { turn, got }
-        }
-        .OtherReady { on, key } => {
-            let ready: bool = try { zlo.client.computer_use.computer_readiness(on)?.ready() } catch { zlo.client.Failure { .. } => false }
-            .OtherReady { key, ready }
         }
     }))
 }

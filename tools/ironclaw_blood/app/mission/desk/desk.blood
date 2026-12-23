@@ -241,7 +241,8 @@ fn load(mut s: zlo.State) {
             .Agents => zlo.inbox.on(mut s, .Refresh)
             .Browser => zlo.mission.desk.browser.load(mut s)
             .Routines => zlo.mission.desk.routines.load(mut s)
-            .Computers => {}
+            // Which of them sleep, and what else runs ZLO nearby.
+            .Computers => zlo.computers.pairing.discover(mut s)
         }
     }
 }

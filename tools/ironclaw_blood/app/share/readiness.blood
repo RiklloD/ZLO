@@ -8,9 +8,6 @@ pub const AGAIN_NS: u64 = 30_000_000_000
 
 pub struct Answer { pub ready: zlo.client.computer_use.ComputerUseReadiness, pub at_ns: u64 }
 
-/// Another computer, asked once whether it could do it.
-pub struct Other { pub key: str, pub label: str, pub ready: bool = false }
-
 /// The line for what `computer` lacks; none when it is ready.
 pub fn line(computer: str, r: zlo.client.computer_use.ComputerUseReadiness) -> Option<str> {
     if r.ready() { return .None }
@@ -32,19 +29,7 @@ pub fn ask(mut s: zlo.State, i: u64) { s.run("", .Share(.Ready { on: s.share.all
 
 pub fn landed(mut s: zlo.State, turn: u64, move got: Option<zlo.client.computer_use.ComputerUseReadiness>) {
     let .Some(ready) = got else { return }
-    let lacks = !ready.ready()
     if s.share.all.find_index({ x => x.turn == turn }) is .Some(i) { s.share.all[i].ready = .Some(Answer { ready, at_ns: s.now_ns }) }
-    if lacks { ask_others(mut s) }
-}
-
-/// Asks the other computers, each once, so the line can name one that can do it.
-fn ask_others(mut s: zlo.State) {
-    for p in s.inbox.peers.clone() {
-        if !(p.conn is .Ready) || s.share.others.any({ o => o.key == p.key }) { continue }
-        let .Some(on) = p.client.clone() else { continue }
-        s.share.others.push(Other { key: p.key.clone(), label: p.label.clone() })
-        s.run("", .Share(.OtherReady { on, key: p.key.clone() }))
-    }
 }
 
 /// What is said over the conversation of `x`, when its computer lacks something.
@@ -52,9 +37,7 @@ pub fn told(s: zlo.State, x: zlo.share.Share) -> Option<str> {
     if !x.enabled || x.told { return .None }
     let .Some(a) = x.ready else { return .None }
     let .Some(words) = line(s.link.label, a.ready) else { return .None }
-    for o in s.share.others {
-        let there = s.inbox.peers.any({ p => p.key == o.key && p.conn is .Ready })
-        if o.ready && there { return .Some("$words. Start a new thread on ${o.label} to use computer use.") }
-    }
+    // Another one that can do it is named.
+    for p in s.computers.peers { if p.conn is .Ready && p.readiness is .Some(r) && r.ready() { return .Some("$words. Start a new thread on ${p.label} to use computer use.") } }
     .Some(words)
 }

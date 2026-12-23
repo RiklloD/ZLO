@@ -88,6 +88,13 @@ pub fn links(s: zlo.State) -> Vec<Link> {
             for t in p.tasks { take(mut all, t.outcome, t.title, t.last_activity_at) }
         }
     }
+    // What the open sheet's thread says is work of now.
+    if zlo.mission.sheet.thread(s) is .Some(t) && zlo.mission.thread.rows(s, t) is .Some(rows) {
+        let title = zlo.mission.sheet.title(s)
+        for n in 0..std.num.min<u64>(rows.len(), 40) {
+            if rows[rows.len() - 1 - n] is .Assistant { text, .. } { take(mut all, .Some(text.clone()), title, s.wall_ms) }
+        }
+    }
     all.sort_by { a, b => b.at.cmp(a.at) }
     let out: Vec<Link> = []
     for l in all { if out.len() < LINKS && !out.any({ x => x.url == l.url }) { out.push(l.clone()) } }

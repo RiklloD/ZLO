@@ -51,7 +51,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Act { item, act } => {
             if busy(s, item) is .Some(_) { return }
             s.mission.desk.routines.busy.push(Busy { computer: item.computer.clone(), id: item.id.clone(), act })
-            let on = zlo.peers.client(s, item.computer)
+            let on = zlo.computers.peers.client(s, item.computer)
             s.run("", .Mission(.Desk(.Routines(.Act { on, item, act }))))
         }
         .Done { item, act, why } => {
@@ -83,7 +83,7 @@ pub fn load(mut s: zlo.State) {
 
 fn load_one(mut s: zlo.State, key: str) {
     if !s.mission.desk.routines.lists.any({ l => l.key == key }) { s.mission.desk.routines.lists.push(List { key: key.clone() }) }
-    s.run("desk-routines-$key", .Mission(.Desk(.Routines(.Read { on: zlo.peers.client(s, key), key: key.clone() }))))
+    s.run("desk-routines-$key", .Mission(.Desk(.Routines(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() }))))
 }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {

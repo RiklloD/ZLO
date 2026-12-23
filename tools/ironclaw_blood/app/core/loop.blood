@@ -7,13 +7,17 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     needs { ui.WindowHost, zlo.client.Wire, std.sys.Env, std.sys.Fs, zlo.host.Pipe, zlo.host.LinuxWindow, std.sys.Process } fails { std.os.Errno } {
-    // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`).
+    // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
+    // move to another computer brings its own (`Act.Use`).
     let client: Option<zlo.client.Client> = .None
     let r = if shot is .Some(_) { ui.app.Runner.open_headless<u8, zlo.Msg>(.Scale1x) } else { ui.app.Runner.open<u8, zlo.Msg>() }
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, std.path.join(assets, file)) }
-    let inbox = std.sync.Channel.new<zlo.Msg>(0)
-    defer std.sync.Channel.release(move inbox)
+    let lanes = Vec.new_linear<std.sync.Channel<zlo.Msg>>()
+    for _ in 0..zlo.crew.LANES { lanes.push_linear(std.sync.Channel.new<zlo.Msg>(0)) }
+    defer lanes.drain_with { move ch => std.sync.Channel.release(move ch) }
+    let done = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move done)
     let orders = std.sync.Channel.new<zlo.crew.Order>(0)
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
@@ -21,10 +25,13 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, inbox, wake) }) }
+        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, wake) }) }
         // Jobs that can be ended by name. A finished one stays until its name is used again.
         let live = Vec.new_linear<Live>()
         defer live.drain_with { move l => l.close() }
+        // The lane of the computer in use, and the jobs out on each lane.
+        let lane: u64 = 1
+        let out: Vec<u64> = [0 for _ in 0..zlo.crew.LANES]
         let turns: u64 = 0
         let quit = false
         // The wait for the engine and the timers count from now. The runner's own clock stands at
@@ -37,10 +44,16 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             { mut s, move msg, mut c => if zlo.quiet.by_hand(msg) { zlo.quiet.touched(mut s) }; step(mut s, move msg, mut c) }) {
             wake.drain()
             tick(mut s, r.now_ns())
-            while inbox.try_recv() is .Ok(m) {
+            while done.try_recv() is .Ok(l) { out[l] = out[l].saturating_sub(1) }
+            while lanes[0].try_recv() is .Ok(m) {
                 let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
             }
-            for act in move std.mem.take(mut s.acts) {
+            // Once a move to another computer is asked for, the old one's words are not heard.
+            while !leaving(s) && lanes[lane].try_recv() is .Ok(m) {
+                let _ = r.send(mut s, 0, move m, { mut s, move msg, mut c => step(mut s, move msg, mut c) })
+            }
+            // Doing one may ask for another.
+            while !quit && !s.acts.is_empty() { for act in move std.mem.take(mut s.acts) {
                 match move act {
                     .Quit => quit = true
                     .Stop { key } => end(mut live, key)
@@ -49,26 +62,39 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
                     .Discover { turn } => {
                         let found: Result<zlo.client.Client, zlo.client.Failure> = try { .Ok(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch { f => .Err(f) }
                         match move found {
-                            .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(move c); zlo.on(mut s, .Link(.Found { turn, address, problem: .None })) }
-                            .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
+                            .Ok(c) => { let address = c.base_url().to_owned(); client = .Some(c.clone()); zlo.on(mut s, .Link(.Found { turn, address, client: .Some(move c), problem: .None })) }
+                            .Err(f) => zlo.on(mut s, .Link(.Found { turn, address: "", client: .None, problem: .Some(zlo.link.problem(f, s.link.runs_engine)) }))
                         }
                     }
+                    .FindHere { generation } => {
+                        let got: Result<zlo.client.Client, zlo.client.Failure> = try { .Ok(zlo.client.Client.new(zlo.client.Connection.discover()?)) } catch { f => .Err(f) }
+                        zlo.on(mut s, .Computers(.FoundHere { generation, got }))
+                    }
+                    .Leave => {
+                        client = .None
+                        leave(mut live)
+                        lane = idle(out, lane)
+                        while lanes[lane].try_recv() is .Ok(_) {}
+                    }
+                    .Use { client: next } => client = .Some(move next)
                     other => perform(mut r, mut s, move other)
                 }
-            }
+            } }
             if s.window.ask { s.window.ask = false; measure(mut r, mut s) }
             rest(mut r, mut s)
             settle(mut r, mut s)
             place(mut r, mut s)
             for task in move std.mem.take(mut s.jobs) {
                 let own = std.tasks.CancelSource.new()
+                let tied = zlo.crew.tied(task.job)
                 if !task.key.is_empty() {
                     end(mut live, task.key)
-                    live.push_linear(Live { key: task.key.clone(), stop: own.share() })
+                    live.push_linear(Live { key: task.key.clone(), stop: own.share(), tied })
                 }
-                let order = zlo.crew.Order.new(move task, client.clone(), move own)
+                let on = if tied { lane } else { 0 }
+                let order = zlo.crew.Order.new(move task, client.clone(), move own, on)
                 match orders.try_send(move order) {
-                    .Ok(_) => {}
+                    .Ok(_) => out[on] += 1
                     .Err(.Full { item }) => zlo.crew.Order.drop(move item)
                     .Err(.Closed { item }) => zlo.crew.Order.drop(move item)
                 }
@@ -92,7 +118,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
 }
 
 /// A job that can be ended by its name.
-priv linear struct Live { key: str, stop: std.tasks.CancelSource }
+priv linear struct Live { key: str, stop: std.tasks.CancelSource, tied: bool }
 
 priv fn Live.close(move l: Live) {
     let Live { stop, .. } = move l
@@ -108,6 +134,30 @@ priv fn end(mut live: Vec<Live>, key: str) {
             Live.close(move gone)
         } else { i += 1 }
     }
+}
+
+/// Ends every job of the computer that was in use.
+priv fn leave(mut live: Vec<Live>) {
+    let i: u64 = 0
+    while i < live.len() {
+        if live[i].tied {
+            live[i].stop.cancel()
+            let gone = live.swap_remove(i) catch { std.NotFound { .. } => return }
+            Live.close(move gone)
+        } else { i += 1 }
+    }
+}
+
+/// Whether the app is about to talk to another computer.
+fn leaving(s: zlo.State) -> bool {
+    for a in s.acts { if a is .Leave { return true } }
+    false
+}
+
+/// The lane for the next computer: one no job is out on, else the one after `now`.
+fn idle(out: [u64], now: u64) -> u64 {
+    for i in 1..out.len() { if i != now && out[i] == 0 { return i } }
+    if now + 1 < out.len() { now + 1 } else { 1 }
 }
 
 /// Handles one message, then moves the keyboard where the handler asked.
@@ -236,7 +286,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
             r.invalidate(0)
         }
         .DropImage { id } => { let _ = r.with_window(0) { mut w => w.release_image(id) } }
-        .Stop { .. } | .Discover { .. } | .Quit => {}
+        .Stop { .. } | .Discover { .. } | .FindHere { .. } | .Leave | .Use { .. } | .Quit => {}
     }
 }
 

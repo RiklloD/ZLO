@@ -105,12 +105,31 @@ fn open(mut s: zlo.State, thread_id: str) {
     reload(mut s)
 }
 
+/// The same engine answers at another address: the stream opens there and what was missed is read.
+pub fn rejoin(mut s: zlo.State) {
+    if s.chat.thread_id.is_empty() { return }
+    let sub = s.chat.lane.subscribe(s.chat.thread_id)
+    s.run("chat-stream", .Chat(.Watch { turn: s.chat.turn, sub }))
+    reload(mut s)
+}
+
 /// Leaves the open conversation: its stream ends and nothing is shown.
 pub fn close(mut s: zlo.State) {
     s.chat.turn += 1
     s.chat.thread_id = ""
     s.stop("chat-stream")
     s.stop("chat-load")
+}
+
+/// Another computer comes into use: nothing of this conversation stays.
+pub fn forget_computer(mut s: zlo.State) {
+    close(mut s)
+    s.chat.t = zlo.client.transcript.Transcript.new()
+    s.chat.list = zlo.client.transcript.RowList.new()
+    s.chat.docs.clear()
+    s.chat.feed = zlo.kit.Feed.new()
+    s.chat.loaded = false
+    s.chat.error = ""
 }
 
 /// Reads the stored messages again; the live ones stay where they are.

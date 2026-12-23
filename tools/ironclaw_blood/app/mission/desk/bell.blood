@@ -64,7 +64,7 @@ fn mark(mut s: zlo.State, key: str, id: str) {
         if x.key != key { continue }
         for n in mut x.items { if n.read_at is .None && (id.is_empty() || n.id == id) { n.read_at = .Some(now) } }
     }
-    s.run("", .Mission(.Desk(.Bell(.Mark { on: zlo.peers.client(s, key), id: id.clone() }))))
+    s.run("", .Mission(.Desk(.Bell(.Mark { on: zlo.computers.peers.client(s, key), id: id.clone() }))))
 }
 
 /// Reads every connected computer's.
@@ -72,7 +72,7 @@ pub fn load(mut s: zlo.State) {
     s.mission.desk.bell.unread = s.link.unread
     let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
     s.mission.desk.bell.told.retain { x => keys.contains(x.key) }
-    for key in keys { s.run("desk-bell-$key", .Mission(.Desk(.Bell(.Read { on: zlo.peers.client(s, key), key: key.clone() })))) }
+    for key in keys { s.run("desk-bell-$key", .Mission(.Desk(.Bell(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() })))) }
 }
 
 /// Reads again when the unread count moved while it is open.

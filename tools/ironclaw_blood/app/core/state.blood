@@ -54,6 +54,14 @@ pub enum Act {
     Copy { text: str }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }
+    /// The same for the computers area, which has a use for it beside the one in use; the answer
+    /// is `zlo.computers.Msg.FoundHere`.
+    FindHere { generation: u64 }
+    /// The computer in use is left: its jobs end, and what they still answer is dropped
+    /// (`zlo.crew.tied`).
+    Leave
+    /// Talks to another engine from here on, or to the same one over another route.
+    Use { client: zlo.client.Client }
     /// Reads the clipboard; the answer is `Msg.Pasted` for the same place, empty when it holds no text.
     Paste { to: PasteTo }
     Minimise

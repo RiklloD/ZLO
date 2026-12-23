@@ -32,7 +32,7 @@ pub struct Agent {
 pub struct Crew {
     pub key: str
     pub label: str
-    pub conn: zlo.mission.desk.fleet.Conn
+    pub conn: zlo.computers.roles.EnvState
     /// Its threads are known: with none at work, it is calm.
     pub known: bool
     pub at_work: Vec<Agent> = []

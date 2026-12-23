@@ -1,0 +1,186 @@
+/// Agents linked both ways between this computer and every other connected one, with no address
+/// or code to copy (`remote/agent_links.rs`). The app is signed in to both, so each side that
+/// holds no live link redeems a code made on the other. A working link is never replaced.
+///
+/// Links are made on their own only with the owner's own computers (paired by tailnet
+/// identity). A friend's box or one paired by code is only checked, and its card offers "Link
+/// both ways". One the person unlinked or removed is never linked again on its own
+/// (`agent_links_declined`) until they ask.
+///
+/// No timer: a computer is checked once per pair of connections, again when asked, and, while a
+/// direction is blocked, when the window comes back after a wait that grows.
+namespace zlo.computers.agents
+
+priv const RETRY_FIRST_MS: i64 = 60_000
+priv const RETRY_MAX_MS: i64 = 1_800_000
+
+@derive(Eq, Show)
+pub enum Phase {
+    /// Not checked on this connection yet.
+    Pending
+    Done(zlo.client.peer_link_pair.BothWays)
+    /// A side could not be asked.
+    Failed(str)
+}
+
+/// A direction a retry could fix; one that is only not linked is not.
+fn stuck(d: zlo.client.peer_link_pair.LinkState) -> bool { !d.is_linked() && d != .Blocked(.NotLinked) }
+
+fn blocked(p: Phase) -> bool { match p { .Pending => false, .Done(b) => stuck(b.here_to_there) || stuck(b.there_to_here), .Failed(_) => true } }
+
+/// Whether a pass may make links, or only check them.
+@derive(Copy, Eq, Show) pub enum Make { Yes, IfOwnComputer, No }
+
+pub fn may_make(asked: bool, declined: bool) -> Make { if asked { .Yes } else if declined { .No } else { .IfOwnComputer } }
+
+pub struct Row {
+    pub phase: Phase = .Pending
+    pub running: bool = false
+    /// The connections it was last checked on: this computer's and that one's.
+    on: zlo.computers.Ends = zlo.computers.Ends {}
+    due: bool = false
+    asked: bool = false
+    failures: u64 = 0
+    retry_ms: i64 = 0
+}
+
+pub struct Part { pub rows: Map<str, Row> = Map.new() }
+
+pub enum Msg { Link { key: str }, Checked { key: str, on: zlo.computers.Ends, got: Result<zlo.client.peer_link_pair.BothWays, zlo.client.Failure> } }
+
+pub enum Job { Check { key: str, on: zlo.computers.Ends, here: zlo.client.Client, there: zlo.client.Client, make: Make } }
+
+/// The person removed the link with `key`, or the computer: never linked again on its own.
+pub fn unlinked(mut s: zlo.State, key: str) {
+    if key == zlo.peers.THIS || s.prefs.agent_links_declined.contains(key) { return }
+    let before = s.prefs.keys()
+    s.prefs.agent_links_declined.push(key.clone())
+    s.save_prefs(before)
+}
+
+/// A link to `gone` was removed on the computer in use: the one at the other end of this
+/// computer's pair, if this computer is one end.
+pub fn forgotten(mut s: zlo.State, gone: str) {
+    if !zlo.computers.focus.remote(s) { unlinked(mut s, gone) }
+    else if zlo.computers.here_id(s) == .Some(gone.clone()) { let there = s.computers.focus.key.clone(); unlinked(mut s, there) }
+}
+
+/// The window came to the front: a blocked computer whose wait is over is tried again.
+pub fn front(mut s: zlo.State) {
+    for key in s.computers.agents.rows.keys() {
+        let r = s.computers.agents.rows.lookup(key) ?? continue
+        if !r.running && blocked(r.phase) && r.retry_ms <= s.wall_ms { s.computers.agents.rows.insert(key.clone(), Row { due: true, ..r.clone() }) }
+    }
+    sync(mut s)
+}
+
+/// Starts what is due and forgets computers that went away.
+pub fn sync(mut s: zlo.State) {
+    if s.fixture || s.computers.app_only { return }
+    let lines = zlo.computers.peers.lines(s)
+    for key in s.computers.agents.rows.keys() { if !lines.any({ l => l.key == key }) { let _ = s.computers.agents.rows.shift_remove(key) } }
+    let .Some(at) = lines.find_index({ l => l.key == zlo.peers.THIS }) else { return }
+    let here = lines[at].client.clone()
+    let mine = lines[at].generation
+    for l in lines {
+        if l.key == zlo.peers.THIS { continue }
+        let on = zlo.computers.Ends { here: mine, there: l.generation }
+        let row = s.computers.agents.rows.lookup(l.key) ?? Row {}
+        // A connection was replaced: what was learned on the old one is checked again.
+        if row.on != on { row.running = false; row.phase = .Pending }
+        if row.running || !(row.phase is .Pending || row.due) { continue }
+        let make = may_make(row.asked, s.prefs.agent_links_declined.contains(l.key))
+        s.computers.agents.rows.insert(l.key.clone(), Row { running: true, on, due: false, asked: false, ..row })
+        s.run("agents-${l.key}", .Computers(.Agents(.Check { key: l.key.clone(), on, here: here.clone(), there: l.client.clone(), make })))
+    }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        // "Link both ways": from now on it may be linked again.
+        .Link { key } => {
+            let row = s.computers.agents.rows.lookup(key) ?? Row {}
+            s.computers.agents.rows.insert(key.clone(), Row { due: true, asked: true, retry_ms: 0, ..row })
+            if s.prefs.agent_links_declined.contains(key) {
+                let before = s.prefs.keys()
+                s.prefs.agent_links_declined.retain { k => k != key }
+                s.save_prefs(before)
+            }
+            sync(mut s)
+        }
+        .Checked { key, on: over, got } => {
+            let row = s.computers.agents.rows.lookup(key) ?? return
+            if !row.running || row.on != over { return }
+            let made = got is .Ok(b) && (b.here_to_there is .Linked || b.there_to_here is .Linked)
+            row.running = false
+            row.phase = match got { .Ok(b) => .Done(b.clone()), .Err(f) => .Failed(zlo.computers.roles.first_line(f.message)) }
+            if blocked(row.phase) {
+                row.failures += 1
+                row.retry_ms = s.wall_ms + wait_ms(row.failures)
+            } else { row.failures = 0; row.retry_ms = 0 }
+            s.computers.agents.rows.insert(key, row)
+            // The page shows the new links at once.
+            if made { zlo.computers.linked.load(mut s) }
+        }
+    }
+}
+
+/// Before the next try after `failures` in a row: a minute, doubling, half an hour at most.
+pub fn wait_ms(failures: u64) -> i64 {
+    let wait = RETRY_FIRST_MS
+    for _ in 1..std.num.min<u64>(failures, 17) { wait = std.num.min<i64>(wait * 2, RETRY_MAX_MS) }
+    wait
+}
+
+/// What a card says instead of its two rows, while there is nothing to put in them.
+pub struct Summary { pub text: str, pub warn: bool = false, pub can_link: bool = false }
+
+pub fn summary(s: zlo.State, key: str, label: str) -> Option<Summary> {
+    if s.computers.app_only || key == zlo.peers.THIS || !(zlo.computers.state_of(s, key) is .Connected) { return .None }
+    if !s.fixture && !(zlo.computers.state_of(s, zlo.peers.THIS) is .Connected) { return .Some(Summary { text: "Agent links need ZLO's backend running on ${zlo.client.os_words.THIS_COMPUTER}" }) }
+    let row = s.computers.agents.rows.lookup(key) ?? Row {}
+    if row.running { return .Some(Summary { text: "Linking agents with $label…" }) }
+    match row.phase {
+        .Pending => .Some(Summary { text: "Agents not linked with $label yet", can_link: true })
+        .Failed(why) => .Some(Summary { text: "Agent links with $label not checked: $why", warn: true, can_link: true })
+        .Done(_) => .None
+    }
+}
+
+/// Both directions, once they were checked: here to there, and back.
+pub fn directions(s: zlo.State, key: str, label: str) -> Option<(zlo.computers.roles.DirStatus, zlo.computers.roles.DirStatus)> {
+    if s.computers.app_only || key == zlo.peers.THIS || !(zlo.computers.state_of(s, key) is .Connected) { return .None }
+    if !s.fixture && !(zlo.computers.state_of(s, zlo.peers.THIS) is .Connected) { return .None }
+    let row = s.computers.agents.rows.lookup(key)?
+    if row.running { return .None }
+    let .Done(both) = row.phase else { return .None }
+    let here = zlo.client.os_words.THIS_COMPUTER
+    let out: Option<zlo.computers.roles.Record> = if zlo.computers.linked.outbound(s, key) is .Some(l) { .Some(zlo.computers.roles.Record { access: zlo.computers.roles.access_of(l.access), revoked: l.revoked }) } else { .None }
+    let back: Option<zlo.computers.roles.Record> = if zlo.computers.focus.remote(s) { .None }
+        else if s.computers.pair.devices is .Some(.Ok(list)) { zlo.computers.roles.inbound_link_record(list, key, label) } else { .None }
+    .Some((zlo.computers.roles.dir_status(both.here_to_there, out, label, here), zlo.computers.roles.dir_status(both.there_to_here, back, here, label)))
+}
+
+/// Turning Tailscale access on here would let that computer's agents in.
+pub fn access_here(s: zlo.State, key: str) -> bool {
+    let row = s.computers.agents.rows.lookup(key) ?? return false
+    row.phase is .Done(b) && b.there_to_here == .Blocked(.TargetUnreachableAddress) && zlo.computers.offer.access_offer(s)
+}
+
+pub fn hints(s: zlo.State, key: str, label: str) -> Vec<str> {
+    let row = s.computers.agents.rows.lookup(key) ?? return []
+    let .Done(both) = row.phase else { return [] }
+    let linux = false
+    if s.computers.pair.discovery is .Some(d) { for f in d.found { if f.descriptor.environment_id == key && std.text.eq_fold(f.peer.os, "linux") { linux = true } } }
+    zlo.computers.roles.operator_hints(both, label, linux, !(std.os.target() is .MacOs), zlo.client.os_words.THIS_COMPUTER)
+}
+
+pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let .Check { key, on: over, here, there, make } = move job
+    let make_them = match make { .Yes => true, .No => false, .IfOwnComputer => zlo.client.peer_link_pair.owner_paired(there) }
+    let got: Result<zlo.client.peer_link_pair.BothWays, zlo.client.Failure> = try {
+        // Supervised, the page's default.
+        .Ok(if make_them { zlo.client.peer_link_pair.link_both_ways(here, there, .Operate)? } else { zlo.client.peer_link_pair.check_both_ways(here, there)? })
+    } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, .Computers(.Agents(.Checked { key, on: over, got })))
+}

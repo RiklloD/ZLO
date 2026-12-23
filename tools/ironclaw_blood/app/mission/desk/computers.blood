@@ -52,16 +52,20 @@ pub fn ensure_poll(mut s: zlo.State) {
         let i = s.mission.desk.loads.of(m.key)
         if !s.mission.desk.loads.all[i].due(s.now_ns) { continue }
         s.mission.desk.loads.all[i].asked_ns = std.num.max<u64>(s.now_ns, 1)
-        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.peers.client(s, m.key), key: m.key.clone() }))))
+        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.computers.peers.client(s, m.key), key: m.key.clone() }))))
     }
     s.later("desk-load", zlo.mission.desk.load.POLL_MS, msg(.Due))
 }
 
 fn take(mut s: zlo.State, key: str, step: zlo.mission.desk.fleet.Step) {
-    let _ = key
     match step {
-        .Wake => zlo.link.look_now(mut s)
-        .Switch | .Connect | .Fix => zlo.frame.show(mut s, .Computers)
+        .Switch | .Connect => zlo.computers.focus.go(mut s, key)
+        .Wake => {
+            zlo.computers.pairing.discover(mut s)
+            zlo.computers.peers.front(mut s)
+            zlo.link.look_now(mut s)
+        }
+        .Fix => zlo.frame.show(mut s, .Computers)
     }
 }
 
@@ -96,7 +100,7 @@ fn sentence(s: zlo.State, m: zlo.mission.desk.fleet.Machine, r: Option<zlo.missi
         .Silent => { let what = waits(s, m.key); if what.is_empty() { "It isn't answering. It goes on here as soon as it is back." } else { "It isn't answering. $what as soon as it is back." } }
         .Asleep => { let what = waits(s, m.key); if what.is_empty() { "Asleep. It is back here as soon as it wakes." } else { "Asleep. $what as soon as it wakes." } }
         .Saved => "Not connected yet"
-        .Blocked { why } => if why.is_empty() { "Not connected" } else { why.clone() }
+        .Blocked(why) => if why.is_empty() { "Not connected" } else { why.clone() }
     }
 }
 
@@ -222,10 +226,13 @@ fn fact(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, value: str, copied: bo
 
 /// What is tucked away under its name.
 fn facts(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine) {
-    let address = if m.in_use { s.link.address.clone() } else { "" }
+    let sync = if zlo.computers.syncing.line(s, m.key, m.label) is .Some(l) { l.text.clone() } else { "" }
     v.col("facts", ui.Box { style: v.style(ui.Style { fade_enter: !s.l.reduced }), h: .Hug }) { mut v =>
         zlo.mission.desk.parts.rows(mut v) { mut v =>
-            if address.is_empty() || m.key == zlo.peers.THIS { fact(s, mut v, "Address", "Only this app reaches it", false) } else { fact(s, mut v, "Address", address, true) }
+            if !m.address.is_empty() { fact(s, mut v, "Address", m.address, true) }
+            if !m.version.is_empty() { fact(s, mut v, "ZLO", m.version, false) }
+            if !sync.is_empty() { fact(s, mut v, "Sync", sync, false) }
+            if m.address.is_empty() && m.version.is_empty() && sync.is_empty() { fact(s, mut v, "Address", "Only this app reaches it", false) }
         }
     }
 }
@@ -272,10 +279,23 @@ fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine,
     }
 }
 
+/// One found nearby that runs ZLO too: the page adds it.
+fn nearby(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str, id: str) {
+    let p = s.l.p
+    zlo.mission.desk.parts.pressed(s, mut v, "mc-computer-found-$id", zlo.mission.desk.parts.Press { spoken: "Add $label", send: .Frame(.Show { page: .Computers }) }) { mut v =>
+        zlo.mission.desk.parts.sign(s, mut v, zlo.mission.desk.fleet.glyph(label), 17.0, p.faint)
+        zlo.mission.desk.parts.said(mut v) { mut v =>
+            zlo.kit.line_fill(mut v, s.l, "name", label, zlo.mission.optics.name(p).tint(p.muted))
+            zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: "Runs ZLO too. Add it?", ink: p.faint }])
+        }
+    }
+}
+
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let fleet = zlo.mission.desk.fleet.all(s)
     let crews = zlo.mission.desk.crew.all(s)
     zlo.mission.desk.parts.scroll(mut v, "mc-computers-scroll", APART) { mut v =>
+        if fleet.is_empty() { zlo.mission.desk.parts.note(s, mut v, "none", "No computer yet. Add one and how it is doing shows up here.") }
         // The one in use first; the rest keep their order.
         for first in [true, false] {
             for m in fleet {
@@ -284,7 +304,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                 one(s, mut v, m, crews[i].at_work)
             }
         }
-        v.row("more", ui.Box { h: .Hug, pad: ui.Insets.xy(zlo.mission.desk.parts.GUTTER - zlo.mission.desk.parts.HANG, 0.0) }) { mut v =>
+        zlo.mission.desk.parts.rows(mut v) { mut v =>
+            for f in zlo.computers.pairing.found_unsaved(s) { nearby(s, mut v, f.descriptor.label, f.descriptor.environment_id) }
             zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-computer-add", label: "Add a computer", send: .Frame(.Show { page: .Computers }) }, zlo.mission.desk.parts.ground(s))
         }
     }
