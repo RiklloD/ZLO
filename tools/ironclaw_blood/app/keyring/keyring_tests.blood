@@ -29,3 +29,114 @@ test "a refused value is known by its field" {
     let f = zlo.client.Failure.from_status(400u16, "{\"error\":\"invalid_request\",\"field\":\"value\",\"validation_code\":\"too_long\"}")
     assert describe_error(f, "X") == "That is too long to be a key."
 }
+
+const SM: str = "supermemory_api_key"
+
+fn held(stored: bool, source: Option<str>) -> zlo.client.key.ServiceKeyStatus {
+    zlo.client.key.ServiceKeyStatus { id: SM.clone(), label: "Supermemory", purpose: "Cloud memory.", docs_url: .Some("https://console.supermemory.ai"), stored, import_from: source.clone() }
+}
+
+/// The page over an engine that answered with `keys`; what it asks the crew for stays in `jobs`.
+fn page(move keys: Vec<zlo.client.key.ServiceKeyStatus>) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.live()
+    s.page = .Keys
+    s.keyring.keys = .Some(move keys)
+    s
+}
+
+fn list(move keys: Vec<zlo.client.key.ServiceKeyStatus>) -> zlo.Msg { .Keyring(.Read(.Ok(zlo.client.key.ServiceKeysListResponse { keys }))) }
+
+test "a stored key goes only after the button itself asked, and the page says what became of it" {
+    provide { std.sys.Random.Fixed } {
+        let s = page([held(true, .None)])
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Stored") && zlo.hand.shows(w, "Replace")
+        zlo.hand.tap(mut s, mut w, "Remove")
+        assert zlo.hand.shows(w, "Remove now") && !s.jobs.any({ t => t.job is .Keyring(.Remove { .. }) })
+        // Another button of the row takes the question back.
+        zlo.hand.tap(mut s, mut w, "Replace")
+        assert s.keyring.editing == SM && zlo.hand.shows(w, "Remove")
+        zlo.hand.tap(mut s, mut w, "Cancel")
+        zlo.hand.tap(mut s, mut w, "Remove")
+        zlo.hand.tap(mut s, mut w, "Remove now")
+        assert s.jobs.any({ t => t.job is .Keyring(.Remove { id, label }) && id == SM && label == "Supermemory" })
+        assert s.keyring.busy == SM && zlo.hand.shows(w, "Remove")
+        // While it runs nothing else of the row can be pressed.
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Remove")
+        assert s.keyring.confirm_remove.is_empty() && s.jobs.is_empty()
+        // Still there, then the engine cannot be reached, then it is gone.
+        zlo.on(mut s, .Keyring(.Removed { label: "Supermemory", got: .Ok(zlo.client.key.ServiceKeyRemoveResponse { id: SM.clone(), stored: true }) }))
+        assert s.keyring.error == "Supermemory key is still stored; try again." && s.keyring.busy.is_empty()
+        zlo.on(mut s, .Keyring(.Removed { label: "Supermemory", got: .Err(zlo.client.Failure { kind: .Api, message: "x", status: 403u16 }) }))
+        assert s.keyring.error == "Only this computer's operator can change keys."
+        zlo.on(mut s, .Keyring(.Removed { label: "Supermemory", got: .Ok(zlo.client.key.ServiceKeyRemoveResponse { id: SM.clone(), stored: false }) }))
+        assert s.keyring.error.is_empty() && s.keyring.notice == "Supermemory key removed."
+        // The page reads again what is stored.
+        assert s.jobs.any({ t => t.job is .Keyring(.Read) })
+        zlo.on(mut s, list([held(false, .Some("Hermes"))]))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Not set") && zlo.hand.shows(w, "Found in Hermes.") && zlo.hand.shows(w, "Use it") && !zlo.hand.shows(w, "Remove")
+    }
+}
+
+/// A stored key and another one in Hermes: both can be had, and saving a new one leaves nothing in the field.
+test "a key is replaced from the field or from Hermes, and the field forgets it" {
+    provide { std.sys.Random.Fixed } {
+        let s = page([held(true, .Some("Hermes (10 profiles)"))])
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Hermes (10 profiles) holds a different key.")
+        zlo.hand.tap(mut s, mut w, "Replace")
+        assert w.focused() == zlo.hand.find(w, ["editor", "input", "in"])
+        zlo.hand.types(mut s, mut w, "sm_new")
+        assert !zlo.hand.shows(w, "sm_new") && !s.keyring.input.is_empty()
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert s.keyring.input.is_empty() && s.jobs.any({ t => t.job is .Keyring(.Set { id, value, .. }) && id == SM && value == "sm_new" })
+        zlo.on(mut s, .Keyring(.Stored { label: "Supermemory", got: .Err(refused("value", "invalid_value")) }))
+        // Refused: the field stays open for another try.
+        assert s.keyring.editing == SM && s.keyring.error == "Supermemory refused this key. Check it and paste it again."
+        zlo.hand.look(mut s, mut w)
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Use Hermes' key")
+        assert s.jobs.any({ t => t.job is .Keyring(.Import { id, .. }) && id == SM })
+        let got = reply(true, .Verified, .Some("Hermes"))
+        got.id = SM.clone()
+        zlo.on(mut s, .Keyring(.Stored { label: "Supermemory", got: .Ok(got) }))
+        assert s.keyring.editing.is_empty() && s.keyring.error.is_empty() && s.keyring.notice == "Supermemory key saved from Hermes and working."
+    }
+}
+
+fn plugin_of(id: str, name: str, state: zlo.client.plugins.PluginState) -> zlo.client.extension.InstalledExtension {
+    zlo.client.extension.InstalledExtension { package_ref: zlo.client.extension.LifecyclePackageRef { kind: .Known(.Extension), id: id.clone() }, display_name: name.clone(), installation_state: .Known(state) }
+}
+
+fn provider_of(id: str, set: bool) -> zlo.client.operator_llm.LlmProviderView {
+    zlo.client.operator_llm.LlmProviderView { id: id.clone(), description: "", adapter: "open_ai_completions", default_model: "m", builtin: true, active: false, api_key_required: true, accepts_api_key: true, api_key_set: set, can_list_models: true }
+}
+
+test "a plugins key and a providers key are listed with the way to them" {
+    provide { std.sys.Random.Fixed } {
+        let s = page([])
+        let github = plugin_of("github", "GitHub", .Active)
+        github.surfaces.list = [.Auth]
+        let linear = plugin_of("linear", "Linear", .SetupNeeded)
+        linear.surfaces.list = [.Auth]
+        let slack = plugin_of("slack", "Slack", .SetupNeeded)
+        slack.surfaces.list = [.Auth, .Channel { inbound: true, outbound: true }]
+        // One without a key, and a channel, which pairs instead.
+        s.plugins.installed = [github, linear, slack, plugin_of("clock", "Clock", .Active)]
+        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [provider_of("openrouter", true), provider_of("openai", false)] })
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "There are no service keys on this computer.")
+        assert zlo.hand.shows(w, "GitHub") && zlo.hand.shows(w, "Connected.") && zlo.hand.shows(w, "Ready") && zlo.hand.shows(w, "Change")
+        assert zlo.hand.shows(w, "Linear") && zlo.hand.shows(w, "Needs a key or a sign-in.") && !zlo.hand.shows(w, "Slack") && !zlo.hand.shows(w, "Clock")
+        assert zlo.hand.shows(w, zlo.providers.catalog.display_name("openrouter")) && !zlo.hand.shows(w, zlo.providers.catalog.display_name("openai"))
+        let set_up = zlo.hand.find(w, ["plugin-linear", "setup", "hit"])
+        zlo.hand.press(mut s, mut w, set_up)
+        assert s.page == .Extensions && s.jobs.any({ t => t.job is .Plugins(.ReadSetup { id }) && id == "linear" })
+        zlo.on(mut s, .Frame(.Show { page: .Keys }))
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Manage")
+        assert s.page == .Providers
+    }
+}

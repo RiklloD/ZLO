@@ -35,3 +35,140 @@ test "a document that is read is selected with the pointer" {
         assert s.acts.len() == 1 && s.acts[0] is .Copy { text } && text == "Sow the peas early.\n\nWater at dusk."
     }
 }
+
+fn hit(id: str, container: str, words: str) -> zlo.client.memory.SupermemoryMemoryHit {
+    zlo.client.memory.SupermemoryMemoryHit { id: id.clone(), container: container.clone(), content: words.clone(), similarity: .Some(0.874), updated_at: .Some("2026-12-05") }
+}
+
+fn captured(id: str, title: Option<str>) -> zlo.client.memory.SupermemoryDocumentSummary {
+    zlo.client.memory.SupermemoryDocumentSummary { id: id.clone(), title: title.clone(), status: .Some("done"), updated_at: .Some("2026-12-06") }
+}
+
+fn sheet_of(container: str, page: u32, of: u32) -> zlo.client.memory.SupermemoryDocumentPage {
+    zlo.client.memory.SupermemoryDocumentPage { container: container.clone(), documents: [captured("doc_a", .Some("Thread: staging deploy")), captured("doc_b", .None)], page, total_pages: .Some(of) }
+}
+
+fn standing(key: bool) -> zlo.client.memory.SupermemoryStatus {
+    zlo.client.memory.SupermemoryStatus {
+        available: true, key_configured: key, profile_id: .None, active: key, auto_recall: true, auto_capture: false
+        binding: .Some(zlo.client.memory.SupermemoryBindingInfo { primary_container: "zlo-work", read_containers: ["zlo-shared"], origin: .Known(.Profile) })
+    }
+}
+
+fn far(s: zlo.State) -> zlo.memory.supermemory.Asked { zlo.memory.supermemory.Asked { profile: s.memory.remote.profile.clone(), container: s.memory.remote.container.clone() } }
+
+/// The tab as it opens for the profile that is picked.
+fn opens(mut s: zlo.State, key: bool, import_from: Option<str>) {
+    let page: Option<zlo.client.memory.SupermemoryDocumentPage> = if key { .Some(sheet_of("zlo-work", 1u32, 3u32)) } else { .None }
+    let o = zlo.memory.supermemory.Opening { profiles: [zlo.memory.supermemory.Choice { id: "work", name: "Work" }], status: standing(key), page, import_from: import_from.clone() }
+    zlo.on(mut s, .Memory(.Remote(.Loaded { profile: s.memory.remote.profile.clone(), got: .Ok(o) })))
+}
+
+test "without a key the tab says so, takes the one Hermes holds and then shows the container" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Memory
+        s.memory.far = true
+        opens(mut s, false, .Some("Hermes (10 profiles)"))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "No Supermemory API key is stored, so local memory is used.") && zlo.hand.shows(w, "Add a key in Settings → Keys")
+        assert !zlo.hand.shows(w, "zlo-work")
+        zlo.hand.tap(mut s, mut w, "Use the key from Hermes (10 profiles)")
+        assert s.memory.busy && s.jobs.any({ t => t.job is .Memory(.Remote(.ImportKey)) })
+        let refused = zlo.client.Failure { kind: .Api, message: "invalid", status: 400u16, code: "invalid_value", field: "value" }
+        zlo.on(mut s, .Memory(.Remote(.Imported(.Err(refused)))))
+        assert !s.memory.busy && s.memory.error == "Supermemory refused this key. Check it and paste it again."
+        s.jobs.clear()
+        zlo.on(mut s, .Memory(.Remote(.Imported(.Ok(zlo.client.key.ServiceKeySetResponse { id: "supermemory_api_key", stored: true, check: .Known(.Verified), source: .Some("Hermes") })))))
+        assert s.memory.error.is_empty() && s.memory.notice == "Supermemory key saved from Hermes and working."
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Load(_))) }) && s.jobs.any({ t => t.job is .Keyring(.Read) })
+        opens(mut s, true, .None)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Container zlo-work (from this profile); also reads zlo-shared. Recall on, capture off.")
+        assert zlo.hand.shows(w, "Captured documents in zlo-work") && zlo.hand.shows(w, "Thread: staging deploy") && zlo.hand.shows(w, "doc_b") && zlo.hand.shows(w, "1 / 3")
+    }
+}
+
+test "what a search finds is forgotten after a question, only where this profile writes" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Memory
+        s.memory.far = true
+        opens(mut s, true, .None)
+        let w = zlo.hand.window(mut s)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["find", "field"]))
+        zlo.hand.types(mut s, mut w, " deploy ")
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Find { query, .. })) && query == "deploy" })
+        zlo.on(mut s, .Memory(.Remote(.Found { asked: far(s), got: .Ok(zlo.client.memory.SupermemorySearchResponse { query: "deploy", hits: [hit("mem_1", "zlo-work", "Staging first."), hit("mem_2", "zlo-shared", "Short notes.")] }) })))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Staging first.") && zlo.hand.shows(w, "zlo-work · 87% · 2026-12-05") && zlo.hand.shows(w, "zlo-shared · 87% · 2026-12-05")
+        // The container that is only read has no bin.
+        assert w.slab.v.decl.find(zlo.hand.find(w, ["documents"]).child("doc-doc_a").child("bin")) is .Some(_)
+        let hits = zlo.hand.find(w, ["hits"])
+        assert w.rect_of(hits.child("hit-mem_1").child("bin")) is .Some(_) && w.rect_of(hits.child("hit-mem_2").child("bin")) is .None
+        zlo.hand.press(mut s, mut w, hits.child("hit-mem_1").child("bin"))
+        zlo.hand.look(mut s, mut w)
+        assert !s.jobs.any({ t => t.job is .Memory(.Remote(.Forget { .. })) })
+        zlo.hand.tap(mut s, mut w, "Forget")
+        assert s.memory.busy && s.jobs.any({ t => t.job is .Memory(.Remote(.Forget { container, id, .. })) && container == "zlo-work" && id == "mem_1" })
+        zlo.on(mut s, .Memory(.Remote(.Forgot(.Ok(zlo.client.memory.SupermemoryForgetResponse { id: "mem_1", forgotten: false })))))
+        assert s.memory.error == "Supermemory did not confirm the forget." && s.memory.remote.hits is .Some(all) && all.len() == 2
+        zlo.on(mut s, .Memory(.Remote(.Forgot(.Ok(zlo.client.memory.SupermemoryForgetResponse { id: "mem_1", forgotten: true })))))
+        zlo.hand.look(mut s, mut w)
+        assert s.memory.notice == "Supermemory will no longer recall that." && !zlo.hand.shows(w, "Staging first.") && zlo.hand.shows(w, "Short notes.")
+    }
+}
+
+test "captured documents turn by page and go after a question" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Memory
+        s.memory.far = true
+        opens(mut s, true, .None)
+        let w = zlo.hand.window(mut s)
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["pager", "next"]))
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Page { page, .. })) && page == 2u32 })
+        zlo.on(mut s, .Memory(.Remote(.Paged { asked: far(s), got: .Ok(sheet_of("zlo-work", 3u32, 3u32)) })))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "3 / 3")
+        // The last page: Next is dead, and so is a press on it.
+        s.jobs.clear()
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["pager", "next"]))
+        assert s.jobs.is_empty()
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["doc-doc_a", "bin"]))
+        zlo.hand.look(mut s, mut w)
+        zlo.hand.tap(mut s, mut w, "Delete from Supermemory")
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Delete { id, .. })) && id == "doc_a" })
+        s.jobs.clear()
+        zlo.on(mut s, .Memory(.Remote(.Deleted(.Ok(zlo.client.memory.SupermemoryDeleteDocumentResponse { id: "doc_a", verified: false })))))
+        assert s.memory.notice == "Supermemory accepted the delete; it may take a moment to disappear."
+        // The same page is read again.
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Page { page, .. })) && page == 3u32 })
+        // A container that is only read shows its documents without a bin.
+        zlo.hand.tap(mut s, mut w, "zlo-shared")
+        assert s.jobs.any({ t => t.job is .Memory(.Remote(.Page { asked, page })) && page == 1u32 && asked.container is .Some(tag) && tag == "zlo-shared" })
+        zlo.on(mut s, .Memory(.Remote(.Paged { asked: far(s), got: .Ok(sheet_of("zlo-shared", 1u32, 1u32)) })))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Captured documents in zlo-shared") && w.rect_of(zlo.hand.find(w, ["doc-doc_a"]).child("bin")) is .None
+    }
+}
+
+/// The search of one profile ran on while another was picked, and its hits came up under that one.
+test "a late answer of another profile changes nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Memory
+        s.memory.far = true
+        opens(mut s, true, .None)
+        let before = far(s)
+        s.memory.remote.search = "deploy"
+        zlo.on(mut s, .Memory(.Remote(.Find)))
+        zlo.on(mut s, .Memory(.Remote(.Pick { profile: .Some("work") })))
+        zlo.on(mut s, .Memory(.Remote(.Found { asked: before.clone(), got: .Ok(zlo.client.memory.SupermemorySearchResponse { query: "deploy", hits: [hit("mem_1", "zlo-work", "Staging first.")] }) })))
+        zlo.on(mut s, .Memory(.Remote(.Paged { asked: before, got: .Ok(sheet_of("zlo-old", 2u32, 3u32)) })))
+        zlo.on(mut s, .Memory(.Remote(.Loaded { profile: .None, got: .Err(zlo.client.Failure.of_kind(.NotThere)) })))
+        assert s.memory.remote.hits is .None && s.memory.error.is_empty()
+        assert s.memory.remote.page is .Some(p) && p.container == "zlo-work" && p.page == 1u32
+    }
+}
