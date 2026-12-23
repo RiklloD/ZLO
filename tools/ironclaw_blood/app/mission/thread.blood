@@ -20,6 +20,11 @@ pub fn rows(s: zlo.State, thread: str) -> Option<view Vec<zlo.client.transcript.
     if zlo.chat.find(s, thread) is .Some(i) { .Some(s.chat.talks[i].list.rows) } else { .None }
 }
 
+/// The same as it is told: folded, with what it does in groups.
+pub fn items(s: zlo.State, thread: str) -> Option<view Vec<zlo.chat.flow.Item>> from { s } {
+    if zlo.chat.find(s, thread) is .Some(i) { .Some(s.chat.talks[i].items) } else { .None }
+}
+
 /// The run at work in it.
 pub fn running(s: zlo.State, thread: str) -> Option<str> { zlo.compose.running(s, thread) }
 

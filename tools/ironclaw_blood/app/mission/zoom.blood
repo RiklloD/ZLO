@@ -1,0 +1,150 @@
+/// Zooming and moving a picture that is looked at, as the Rune kit's preview does it (`image_zoom`): the
+/// hand moves it at once, a step glides there; it is never smaller than it fits, and never leaves a gap
+/// on a side it is larger than.
+namespace zlo.mission.zoom
+
+/// How it is seen: `scale` over its fitted size, and how far its middle is from the room's.
+@derive(Copy, Eq, Show) pub struct View { pub scale: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// The fitted picture and the room it is seen in, in points, and how far it can be opened.
+@derive(Copy, Eq, Show) pub struct Bounds { pub w: f32 = 0.0, pub h: f32 = 0.0, pub room_w: f32 = 0.0, pub room_h: f32 = 0.0, pub most: f32 = 1.0 }
+
+/// The furthest it opens, over its own size.
+priv const MOST: f32 = 8.0
+/// A step of the buttons and the keys.
+pub const STEP: f32 = 1.4142135
+
+pub fn most(fitted: f32) -> f32 { std.num.max<f32>(MOST / fitted, 1.0) }
+
+/// One side of a picture `size` long keeps covering a `room` it is larger than, and stands in the middle of
+/// one it fits.
+priv fn keep(at: f32, size: f32, room: f32) -> f32 {
+    let far = std.num.max<f32>((size - room) * 0.5, 0.0)
+    // Adding zero turns -0 into 0.
+    std.num.clamp<f32>(at, 0.0 - far, far) + 0.0
+}
+
+pub fn View.kept(v: View, b: Bounds) -> View { View { scale: v.scale, x: keep(v.x, b.w * v.scale, b.room_w), y: keep(v.y, b.h * v.scale, b.room_h) } }
+
+/// Scaled, with what lies under `x`, `y` (from the room's middle) staying there.
+pub fn View.about(v: View, scale: f32, x: f32, y: f32, b: Bounds) -> View {
+    let next = std.num.clamp<f32>(scale, 1.0, std.num.max<f32>(b.most, 1.0))
+    let by = next / v.scale
+    (View { scale: next, x: x - (x - v.x) * by, y: y - (y - v.y) * by }).kept(b)
+}
+
+pub fn View.moved(v: View, dx: f32, dy: f32, b: Bounds) -> View { (View { scale: v.scale, x: v.x + dx, y: v.y + dy }).kept(b) }
+
+/// Where a double click goes: its own size, or twice the fitted one where that is hardly larger.
+pub fn detail(fitted: f32) -> f32 { if 1.0 / fitted >= 1.5 { 1.0 / fitted } else { 2.0 } }
+
+/// How much one turn of the wheel opens it, `dy` down: a coarse notch is a step, not a jump.
+pub fn wheel(dy: f32) -> f32 { std.f32.exp(0.0 - std.num.clamp<f32>(dy, -30.0, 30.0) / 100.0) }
+
+/// The same for two fingers that went `times` as far apart.
+pub fn fingers(times: f32) -> f32 { std.num.clamp<f32>(times, 0.7408182, 1.3498588) }
+
+/// Seconds a glide takes.
+priv const GLIDE: f64 = 0.3
+
+@derive(Copy) struct Spring { value: f64, target: f64, speed: f64 = 0.0 }
+
+priv fn still(at: f32) -> Spring { Spring { value: at.to_f64(), target: at.to_f64() } }
+priv fn Spring.rests(s: Spring) -> bool { std.f64.abs(s.value - s.target) < 0.005 && std.f64.abs(s.speed) < 0.02 }
+
+/// Critically damped, and exact for any step.
+priv fn Spring.stepped(s: Spring, dt: f64) -> Spring {
+    let (x, v) = (s.value - s.target, s.speed)
+    let t = std.num.clamp<f64>(dt, 0.0, 0.1)
+    if t == 0.0 || x == 0.0 && v == 0.0 { return s }
+    let w = 6.283185307179586 / GLIDE
+    let e = std.f64.exp(0.0 - w * t)
+    let out = Spring { value: s.target + e * (1.0 + w * t) * x + e * t * v, target: s.target, speed: e * (1.0 - w * t) * v - e * w * w * t * x }
+    if out.rests() { Spring { value: s.target, target: s.target } } else { out }
+}
+
+/// The press under way.
+@derive(Copy, Eq) enum Hand {
+    None
+    /// It began beside the picture and stayed put: its release closes the viewer.
+    Beside
+    /// It holds an opened picture; `beside` and not moved since, its release closes the viewer too.
+    Holds { beside: bool, x: f32, y: f32 }
+}
+
+@derive(Copy) pub struct Zoom {
+    scale: Spring = Spring { value: 1.0, target: 1.0 }
+    x: Spring = Spring { value: 0.0, target: 0.0 }
+    y: Spring = Spring { value: 0.0, target: 0.0 }
+    /// When a glide last took a step; none at rest.
+    since_ns: Option<u64> = .None
+    hand: Hand = .None
+    /// The press under way is a double click's second.
+    twice: bool = false
+}
+
+pub fn Zoom.shown(z: Zoom) -> View { View { scale: z.scale.value.to_f32(), x: z.x.value.to_f32(), y: z.y.value.to_f32() } }
+/// Where it glides to: steps build on that.
+pub fn Zoom.goal(z: Zoom) -> View { View { scale: z.scale.target.to_f32(), x: z.x.target.to_f32(), y: z.y.target.to_f32() } }
+/// It is opened, or on its way there.
+pub fn Zoom.opened(z: Zoom) -> bool { z.goal().scale > 1.0 }
+pub fn Zoom.held(z: Zoom) -> bool { z.hand is .Holds { .. } }
+
+/// The hand moves it at once, and takes over from a glide.
+pub fn Zoom.follow(mut z: Zoom, to: View) {
+    z.scale = still(to.scale)
+    z.x = still(to.x)
+    z.y = still(to.y)
+    z.since_ns = .None
+    if to.scale <= 1.0 && z.held() { z.hand = .None }
+}
+
+/// Glides to `to`; with reduced motion it is there at once. A glide takes over from a hand that holds it.
+pub fn Zoom.ease(mut z: Zoom, to: View, now_ns: u64, reduced: bool) {
+    if reduced { z.follow(to); return }
+    z.scale.target = to.scale.to_f64()
+    z.x.target = to.x.to_f64()
+    z.y.target = to.y.to_f64()
+    if z.held() { z.hand = .None }
+    if z.since_ns is .None { z.since_ns = .Some(now_ns) }
+}
+
+/// One step of a glide. True while there is one.
+pub fn Zoom.step(mut z: Zoom, now_ns: u64) -> bool {
+    let .Some(last) = z.since_ns else { return false }
+    let dt = now_ns.saturating_sub(last).to_f64() / 1_000_000_000.0
+    z.scale = z.scale.stepped(dt)
+    z.x = z.x.stepped(dt)
+    z.y = z.y.stepped(dt)
+    z.since_ns = if z.scale.rests() && z.x.rests() && z.y.rests() { .None } else { .Some(now_ns) }
+    true
+}
+
+/// A press at `x`, `y` from the room's middle; `on`: it is on the picture.
+pub fn Zoom.down(mut z: Zoom, x: f32, y: f32, on: bool, twice: bool) {
+    z.twice = twice
+    z.hand = if z.shown().scale > 1.0 { .Holds { beside: !on, x, y } } else if on { .None } else { .Beside }
+}
+
+/// The hand went on to `x`, `y`: an opened picture goes with it.
+pub fn Zoom.drag(mut z: Zoom, x: f32, y: f32, b: Bounds) {
+    let .Holds { x: was_x, y: was_y, .. } = z.hand else { return }
+    if x == was_x && y == was_y { return }
+    let to = z.shown().kept(b).moved(x - was_x, y - was_y, b)
+    z.follow(to)
+    if z.shown().scale > 1.0 { z.hand = .Holds { beside: false, x, y } }
+}
+
+/// What letting go comes to.
+@derive(Copy, Eq, Show) pub enum Ends { Nothing, Closes, Doubles }
+
+/// The press ended, `on` the picture or beside it.
+pub fn Zoom.up(mut z: Zoom, on: bool) -> Ends {
+    let beside = z.hand is .Beside | .Holds { beside: true, .. }
+    let twice = z.twice
+    z.drop()
+    if beside && !on { .Closes } else if twice { .Doubles } else { .Nothing }
+}
+
+/// The press was taken away.
+pub fn Zoom.drop(mut z: Zoom) { z.hand = .None; z.twice = false }

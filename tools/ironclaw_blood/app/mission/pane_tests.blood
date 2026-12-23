@@ -588,10 +588,60 @@ test "balanced words take no more lines and leave no word alone" {
 }
 
 test "days and counts read as a person says them" {
-    let now = zlo.scenes.data.NOW
-    assert zlo.mission.ledger.day_name(now, now, 0) == "Today"
-    assert zlo.mission.ledger.day_name(now - 86_400_000, now, 0) == "Yesterday"
-    assert zlo.mission.ledger.day_name(now - 3 * 86_400_000, now, 0) == "Sunday, 14 December"
-    assert zlo.mission.ledger.clock(now, 3_600) == "20:33"
+    let (now, there) = (zlo.scenes.data.NOW, zlo.local.Zone.always(0))
+    assert zlo.mission.ledger.day_name(now, now, there) == "Today"
+    assert zlo.mission.ledger.day_name(now - 86_400_000, now, there) == "Yesterday"
+    assert zlo.mission.ledger.day_name(now - 3 * 86_400_000, now, there) == "Sunday, 14 December"
+    assert zlo.mission.ledger.clock(now, zlo.local.Zone.always(3_600)) == "20:33"
     assert zlo.mission.ledger.grouped(1612) == "1,612" && zlo.mission.ledger.grouped(16) == "16"
+}
+
+/// The clocks go back on the last Sunday of October: what settled before it is told by the clock of its day.
+test "the history tells a time by the clock of its own day" {
+    provide { std.sys.Random.Fixed } {
+        let s = quiet()
+        zlo.mission.live.stand_in(mut s, "", "Mac", false, zlo.mission.driving.calm())
+        let back = std.time.parse_rfc3339("2025-10-26T01:00:00Z")?.ns / 1_000_000
+        s.zone = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 7_200 }, zlo.local.Shift { from_ms: back, offset_s: 3_600 }] }
+        zlo.mission.ledger.open(mut s, .None)
+        let asked: u64 = if s.mission.ledger.open is .Some(x) { x.asked } else { 0 }
+        // Half past midnight on Saturday there; an hour less by December's clock, and Friday.
+        let at = std.time.parse_rfc3339("2025-10-24T22:30:00Z")?.ns / 1_000_000
+        let page = settled([("a", 0)], .None)
+        page.rows[0].settled_at = at
+        zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(move page))
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        assert x.lines[0] is .Day(d) && d == "Saturday, 25 October"
+        assert zlo.mission.ledger.clock(at, s.zone) == "00:30"
+        assert zlo.words.when(at, s.zone.at(at)) == "25.10. 00:30"
+    }
+}
+
+test "a sheet lists every subagent, in the engine's order" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-research-sheet")
+        let .Some(x) = s.mission.sheet.open else { assert false; return }
+        let .Some(i) = zlo.chat.find(s, x.thread) else { assert false; return }
+        // The first belongs to a turn the conversation holds no more.
+        s.chat.talks[i].work.tasks = std.json.decode<Vec<zlo.client.orchestration.TaskView>>("[{\"taskId\":\"old\",\"title\":\"Read the sources\",\"status\":\"completed\",\"parentRunId\":\"long-gone\",\"createdAt\":1},{\"taskId\":\"new\",\"title\":\"Draw the figures\",\"status\":\"running\",\"createdAt\":2}]")?
+        zlo.chat.work.show_tasks(mut s, i)
+        let (heading, all) = zlo.mission.sheet.hands(s, x)
+        assert heading == "Subagents"
+        assert ["${h.name}: ${h.word}" for h in all] == ["Read the sources: Done", "Draw the figures: Working"]
+    }
+}
+
+test "a change on a computer that went away says why it is not undone or read" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(false)
+        s.fixture = false
+        let change = zlo.client.mission.CodeChange { files: 1, added: 2, removed: 0, mixed: false, undone: false }
+        zlo.on(mut s, .Mission(.Changes(.Undo { by: zlo.mission.changes.By { thread: "box-bench", change } })))
+        assert s.mission.toast is .Some(t) && t.text == "Fedora isn't answering."
+        // Lost only just now: the page that opens for it says so instead of opening for ever.
+        let s = afar(true)
+        s.fixture = false
+        zlo.on(mut s, .Mission(.Changes(.Open { by: zlo.mission.changes.By { thread: "box-bench", change } })))
+        assert s.mission.reader.open is .Some(r) && r.page is .Failed(why) && why == "Fedora isn't answering."
+    }
 }

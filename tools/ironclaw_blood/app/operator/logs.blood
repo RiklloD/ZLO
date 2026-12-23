@@ -115,7 +115,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
         zlo.kit.feed(mut v, "rows", o.feed) { mut v, i =>
             v.col("row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: side, top: if i == 0 { 28.0 } else { 0.0 }, right: side, bottom: if i + 1 == last { 48.0 } else { 0.0 } } }) { mut v =>
                 if i == 0 { head(s, mut v, w) }
-                else if i <= o.entries.len() { line(mut v, l, o.entries[i - 1], o.marked, s.zone_ms, zlo.pages.column(w), { id, move say => .Operator(.Logs(.Line { id: id.clone(), say })) }) }
+                else if i <= o.entries.len() { line(mut v, l, o.entries[i - 1], o.marked, s.zone.at(o.entries[i - 1].timestamp.ms), zlo.pages.column(w), { id, move say => .Operator(.Logs(.Line { id: id.clone(), say })) }) }
                 else if o.next_cursor is .Some(cursor) {
                     v.row("older", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v =>
                         zlo.pages.button(mut v, l, "b", zlo.pages.Press { label: "Load older", look: .Ghost, loading: o.loading, on: .Some(l.p.bg) }, .Operator(.Logs(.Load { cursor: .Some(cursor.clone()) })))

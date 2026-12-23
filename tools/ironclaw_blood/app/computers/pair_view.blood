@@ -37,7 +37,7 @@ pub fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 }
 
 /// When a code ends, in words.
-fn ends(s: zlo.State, at: i64) -> str { if at <= s.wall_ms { "Expired" } else { "Expires ${zlo.words.when(at, s.zone_ms)}" } }
+fn ends(s: zlo.State, at: i64) -> str { if at <= s.wall_ms { "Expired" } else { "Expires ${zlo.words.when(at, s.zone.at(at))}" } }
 
 fn copy(s: zlo.State, words: str, text: str, on: ui.Color) -> (zlo.pages.Press, zlo.Msg) {
     let copied = s.computers.copied == "pair-link"
@@ -165,7 +165,7 @@ pub fn devices(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 /// How it got in, and when it was last here.
 fn seen(s: zlo.State, d: zlo.client.environment_access.DeviceSummary) -> str {
     let how = if d.paired_by.known() is .Some(.TailnetIdentity) { "Tailnet login" } else { "Code" }
-    if d.last_seen_at is .Some(at) { "$how · seen ${zlo.words.ago(at.ms, s.wall_ms, s.zone_ms)}" } else { how }
+    if d.last_seen_at is .Some(at) { "$how · seen ${zlo.words.ago(at.ms, s.wall_ms, s.zone.at(at.ms))}" } else { how }
 }
 
 fn device(s: zlo.State, mut v: ui.View<zlo.Msg>, d: zlo.client.environment_access.DeviceSummary, who: str, on: ui.Color) {

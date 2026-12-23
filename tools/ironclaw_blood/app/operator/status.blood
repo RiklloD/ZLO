@@ -119,7 +119,7 @@ fn readiness(s: zlo.State, mut v: ui.View<zlo.Msg>) {
         v.row("overall", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.line_fill(mut v, l, "t", "Overall", l.sm().semibold())
             tag(mut v, l, overall)
-            zlo.kit.line(mut v, l, "when", "checked ${zlo.words.ago(report.generated_at.ms, s.wall_ms, s.zone_ms)}", l.xs())
+            zlo.kit.line(mut v, l, "when", "checked ${zlo.words.ago(report.generated_at.ms, s.wall_ms, s.zone.at(report.generated_at.ms))}", l.xs())
         }
         for line in lines {
             v.col("check-${line.id}", ui.Box { w: .Fill, h: .Hug }) { mut v =>

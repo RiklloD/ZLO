@@ -41,3 +41,124 @@ test "a picture whose place is gone, or another one, just fades" {
         assert s.mission.pictures.leaving is .None
     }
 }
+
+/// The viewer over the window, on a picture of 640 by 400 that fits it whole.
+fn viewer() -> (zlo.State, ui.Scene<zlo.Msg>) needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    assert zlo.scenes.set(mut s, "mission-look")
+    let .Some(x) = s.mission.pictures.open else { assert false; return (s, ui.Scene.new<zlo.Msg>(1.0, 1.0)) }
+    let key = whole_key(x.thread, x.files[x.at])
+    // As the loop answers once it is on the card.
+    zlo.images.want(mut s, key, .File { path: "" }, WHOLE)
+    zlo.images.on(mut s, .Uploaded { key, id: ui.ImageId { raw: 7 }, w: 2560, h: 1600 })
+    let w = zlo.hand.window(mut s)
+    s.window.w = 1440.0
+    s.window.h = 900.0
+    zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 16_000_000 }])
+    (s, w)
+}
+
+fn level(s: zlo.State) -> u64 { if s.mission.pictures.open is .Some(x) { std.f32.round(fitted(s) * x.zoom.shown().scale * 100.0).to_u64() } else { 0 } }
+fn at(s: zlo.State) -> zlo.mission.zoom.View { if s.mission.pictures.open is .Some(x) { x.zoom.shown() } else { zlo.mission.zoom.View {} } }
+fn cmd(ch: u32, shift: bool = false) -> ui.Input { .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift } } }
+
+test "the keys open it by steps and fit it again" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = viewer()
+        let fits = level(s)
+        // 2560 by 1600 in a window of 1440 by 900, clear of its edges and of the bar.
+        assert fits == 49
+        zlo.hand.act(mut s, mut w, [cmd('=')])
+        assert level(s) == 70
+        zlo.hand.act(mut s, mut w, [cmd('+', true), cmd('-')])
+        assert level(s) == 70
+        zlo.hand.act(mut s, mut w, [cmd('0')])
+        assert level(s) == fits
+        // A plain 0 as well, and nothing goes below the fit.
+        zlo.hand.act(mut s, mut w, [cmd('='), .Commit { text: "0" }])
+        assert level(s) == fits
+        zlo.hand.act(mut s, mut w, [cmd('-')])
+        assert level(s) == fits
+        // Escape fits an opened one first, and closes a fitted one.
+        zlo.hand.act(mut s, mut w, [cmd('='), .Key { key: .Escape, mods: ui.Mods {} }])
+        assert level(s) == fits && s.mission.pictures.open is .Some(_)
+        zlo.hand.act(mut s, mut w, [.Key { key: .Escape, mods: ui.Mods {} }])
+        assert s.mission.pictures.open is .None
+    }
+}
+
+test "the wheel moves an opened one, a drag too, and neither leaves a gap" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = viewer()
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 700.0, y: 400.0, dy: 50.0 }])
+        assert at(s) == zlo.mission.zoom.View {}
+        zlo.hand.act(mut s, mut w, [cmd('='), cmd('=')])
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 700.0, y: 400.0, dy: 50.0 }])
+        assert at(s).y == -50.0
+        zlo.hand.act(mut s, mut w, [.Move { x: 700.0, y: 400.0 }, .Down { x: 700.0, y: 400.0 }, .Move { x: 730.0, y: 420.0 }, .Up { x: 730.0, y: 420.0 }])
+        assert at(s).x == 30.0 && at(s).y == -30.0
+        // Far past its end it stops where its edge meets the room's.
+        zlo.hand.act(mut s, mut w, [.Wheel { x: 700.0, y: 400.0, dy: 90000.0 }])
+        let b = bounds(s)
+        assert at(s).y == 0.0 - (b.h * at(s).scale - b.room_h) * 0.5
+    }
+}
+
+test "a press beside the picture closes it, one on it does not" {
+    provide { std.sys.Random.Fixed } {
+        let (s, w) = viewer()
+        zlo.hand.act(mut s, mut w, [.Move { x: 700.0, y: 400.0 }, .Down { x: 700.0, y: 400.0 }, .Up { x: 700.0, y: 400.0 }])
+        assert s.mission.pictures.open is .Some(_)
+        zlo.hand.act(mut s, mut w, [.Move { x: 60.0, y: 400.0 }, .Down { x: 60.0, y: 400.0 }, .Up { x: 60.0, y: 400.0 }])
+        assert s.mission.pictures.open is .None
+    }
+}
+
+test "the small one of a file is not read past twelve megabytes, the large one is" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-sheet-picture")
+        s.link.computer = zlo.client.environments.THIS_MAC.clone()
+        s.fixture = false
+        s.mission.pictures.kept.clear()
+        s.images = zlo.images.Images.new()
+        fetch(mut s)
+        zlo.mission.pictures.look(mut s, "thesis-ch3", zlo.scenes.data.file("Readings by month.png"))
+        let limits: Vec<u64> = []
+        for t in s.jobs { if t.job is .Images(.Decode { source: .File { up_to, .. }, .. }) { limits.push(up_to) } }
+        assert limits == [12_582_912, 0]
+    }
+}
+
+test "a message half written goes on after a picture was looked at" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.set(mut s, "mission-full")
+        let w = zlo.hand.window(mut s)
+        zlo.hand.wake(mut s, mut w)
+        let .Some(id) = zlo.mission.sheet.thread(s) else { assert false; return }
+        let .Some(i) = s.compose.boxes.find_index({ b => b.thread == id }) else { assert false; return }
+        s.compose.boxes[i].edit.fill("", [])
+        zlo.compose.focus(mut s, id)
+        zlo.hand.wake(mut s, mut w)
+        zlo.hand.types(mut s, mut w, "Half ")
+        assert s.compose.boxes[i].edit.text == "Half "
+        // A staged picture is opened over it: what is typed now is the picture's.
+        show(mut s, "map.png", .File { path: "" })
+        zlo.hand.wake(mut s, mut w)
+        zlo.hand.types(mut s, mut w, "x")
+        assert s.compose.boxes[i].edit.text == "Half "
+        zlo.hand.act(mut s, mut w, [.Key { key: .Escape, mods: ui.Mods {} }])
+        assert s.mission.pictures.open is .None
+        zlo.hand.wake(mut s, mut w)
+        assert s.compose.boxes[i].edit.focused
+        zlo.hand.types(mut s, mut w, "done")
+        assert s.compose.boxes[i].edit.text == "Half done"
+        // And a letter typed while the garden has the keys is the message's next one.
+        s.focus = .Some(zlo.mission.stage.viewport())
+        zlo.hand.wake(mut s, mut w)
+        assert !s.compose.boxes[i].edit.focused
+        zlo.hand.types(mut s, mut w, "!")
+        assert s.compose.boxes[i].edit.text == "Half done!"
+    }
+}

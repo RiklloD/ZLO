@@ -108,3 +108,41 @@ test "another computer's notices are listed, and its marks go once it shows them
         assert entries(s).len() == 5
     }
 }
+
+fn reads(s: zlo.State) -> bool { s.jobs.any({ t => t.job is .Computers(.Peer(.Read { key, .. })) && key == zlo.computers.tests.STUDIO }) }
+
+test "the page reads the other computers too, and one of them again after a change there" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        assert !reads(s)
+        zlo.on(mut s, .Notices(.Refresh))
+        assert reads(s)
+        let s = zlo.computers.tests.two()
+        opened(mut s, .Notifications)
+        assert reads(s)
+        let s = zlo.computers.tests.two()
+        let studio = zlo.computers.tests.STUDIO.clone()
+        zlo.on(mut s, .Notices(.Archive { computer: studio.clone(), id: "n1" }))
+        assert !reads(s)
+        let change = Change { computer: studio.clone(), kind: .Archive, id: "n1" }
+        zlo.on(mut s, .Notices(.Changed { change: change.clone(), asked: asked(s, change), why: .None }))
+        assert reads(s)
+    }
+}
+
+test "a press on another computer's notice without a thread goes to that computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        let studio = zlo.computers.tests.STUDIO.clone()
+        let n = zlo.client.pages.ProductNotification {
+            id: "n1", kind: .Known(.DeliveryFailed), severity: .Known(.Error), action: .Known(.None), thread_id: .None
+            created_at: zlo.client.Stamp { ms: 0 }, updated_at: zlo.client.Stamp { ms: 0 }
+        }
+        for i in 0..s.inbox.peers.len() { if s.inbox.peers[i].key == studio { s.inbox.peers[i].notices = [n.clone()] } }
+        s.jobs.clear()
+        zlo.on(mut s, .Notices(.Open { computer: studio.clone(), id: "n1" }))
+        assert s.computers.focus.key == studio
+        // It counts as read there, where the app is by now.
+        assert s.jobs.any({ t => t.job is .Notices(.Change { change, .. }) && change.id == "n1" && change.kind is .Read && change.computer.is_empty() })
+    }
+}

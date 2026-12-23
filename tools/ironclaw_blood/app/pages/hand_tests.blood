@@ -8,6 +8,27 @@ pub fn window(mut s: zlo.State) -> ui.Scene<zlo.Msg> {
     w
 }
 
+/// The app comes to rest, and the keyboard is where it gave it outside a message. The loop sends one that
+/// carries it; here a key that no keyboard has brings that one.
+pub fn wake(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
+    zlo.on(mut s, .Wake)
+    for _ in 0..4 {
+        w.invalidate()
+        act(mut s, mut w, [.Tick { now_ns: s.now_ns + 16_000_000 }])
+        if s.focus is .None { return }
+        w.invalidate()
+        let sh = ui.FakeShell {}
+        let steps: Vec<ui.Input> = [.Tick { now_ns: s.now_ns }, .Key { key: .Char { ch: F35 }, mods: ui.Mods {} }]
+        let _ = ui.Tape { steps }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v); v.key(.Char { ch: F35 }, ui.Mods {}, .Wake) }, { mut s, move msg, move c =>
+            zlo.on(mut s, move msg)
+            if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+            c
+        })
+    }
+}
+
+const F35: u32 = 57_398
+
 /// Hands `steps` to the window, one frame each, as the loop does.
 pub fn act(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, steps: Vec<ui.Input>) {
     for step in steps {

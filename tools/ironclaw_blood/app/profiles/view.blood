@@ -60,7 +60,7 @@ pub fn facts(s: zlo.State, x: zlo.client.profile.ProfileInfo) -> str {
     }
     if gone { out.push("model unavailable") } else if x.settings.default_model is .Some(m) { out.push(m.clone()) }
     if x.git_branch is .Some(b) { out.push("on $b") }
-    if x.last_used_at is .Some(at) { out.push("used ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}") }
+    if x.last_used_at is .Some(at) { out.push("used ${zlo.words.ago(at, s.wall_ms, s.zone.at(at))}") }
     std.text.join(out, " · ")
 }
 

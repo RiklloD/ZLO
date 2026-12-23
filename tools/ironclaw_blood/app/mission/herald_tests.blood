@@ -252,18 +252,21 @@ fn shown_last(s: zlo.State) -> (str, str) {
     out
 }
 
+/// Opens the conversation "loose", which no map lists, holding `all`.
+fn loose(mut s: zlo.State, all: [zlo.scenes.pane.Said]) { zlo.mission.thread.open(mut s, "loose"); zlo.scenes.pane.fill(mut s, "loose", all, false) }
+
 test "a run on no map is told by its answer in one line" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.mission.driving.garden(zlo.scenes.data.day())
         let answer = "All **twelve** emails are drafted.\n\n| a | b |\n|---|---|\n| 1 | 2 |"
-        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails."), zlo.scenes.pane.told(answer)])
+        loose(mut s, [zlo.scenes.pane.asked("Draft the sponsor emails."), zlo.scenes.pane.told(answer)])
         s.window.active = false
         ended(mut s, "loose", "r1", "completed")
         assert shown_last(s) == ("Conversation", "All twelve emails are drafted.")
         ended(mut s, "loose", "r2", "failed")
         assert shown_last(s).1 == "It stopped on an error."
         // The person's own words, still unanswered, are no news to them.
-        zlo.scenes.pane.loose(mut s, "loose", [zlo.scenes.pane.asked("Draft the sponsor emails.")])
+        loose(mut s, [zlo.scenes.pane.asked("Draft the sponsor emails.")])
         ended(mut s, "loose", "r3", "completed")
         assert shown_last(s).1 == "It is done."
     }
@@ -337,5 +340,32 @@ test "a day that is near is told without anything else happening, at eight" {
         s.window.active = false
         watch_days(mut s)
         assert s.mission.herald.told.len() == 2 && s.mission.herald.told[1].title == "Tomorrow: Chapter 3 to the supervisor"
+    }
+}
+
+/// Studio's map as its stream brings it.
+fn there(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
+    zlo.mission.live.stand_in(mut s, zlo.computers.tests.STUDIO, "Studio", false, move map)
+    zlo.mission.driving.pass(mut s, 16)
+}
+
+test "a press on work of another computer that left the map goes to that computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        let studio = zlo.computers.tests.STUDIO.clone()
+        there(mut s, zlo.mission.live.theirs())
+        let done = zlo.mission.live.theirs()
+        zlo.mission.driving.done(mut done, "box-bench", .Some("It takes 40 s."))
+        there(mut s, move done)
+        assert s.mission.herald.told.len() == 1
+        // It was put away over there meanwhile.
+        let gone = zlo.mission.live.theirs()
+        for i in 0..gone.profiles.len() { gone.profiles[i].projects = [] }
+        there(mut s, move gone)
+        let two = zlo.computers.tests.two()
+        s.computers = std.mem.replace(mut two.computers, zlo.computers.Part {})
+        s.fixture = false
+        on(mut s, .Pressed { n: s.mission.herald.told[0].n })
+        assert s.computers.focus.key == studio && zlo.mission.sheet.thread(s) == .Some("box-bench")
     }
 }

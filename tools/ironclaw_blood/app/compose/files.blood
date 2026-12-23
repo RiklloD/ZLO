@@ -144,7 +144,8 @@ fn pasted(mut s: zlo.State, thread: str, text: str) {
     insert(mut s, thread, text)
 }
 
-priv fn insert(mut s: zlo.State, thread: str, text: str) {
+/// `text` where the caret of `thread`'s composer stands.
+pub fn insert(mut s: zlo.State, thread: str, text: str) {
     let .Some(i) = zlo.compose.at(s, thread) else { return }
     if text.is_empty() { return }
     let _ = s.compose.boxes[i].edit.apply(.Insert { text: text.clone() })

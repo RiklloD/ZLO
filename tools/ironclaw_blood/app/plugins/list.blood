@@ -171,7 +171,7 @@ priv fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.plugins.Pairing, on: 
                     v.row("face", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.kit.line(mut v, l, "t", code.code, t) }
                     v.decorative()
                 }
-                zlo.kit.line(mut v, l, "until", "expires ${zlo.words.when(code.expires_at.ms, s.zone_ms)}", l.xs())
+                zlo.kit.line(mut v, l, "until", "expires ${zlo.words.when(code.expires_at.ms, s.zone.at(code.expires_at.ms))}", l.xs())
             }
             v.row("does", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 if code.deep_link is .Some(url) { zlo.pages.button(mut v, l, "link", zlo.pages.Press { label: "Open in chat app", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }, .Plugins(.OpenUrl { url: url.clone() })) }

@@ -49,12 +49,19 @@ test "a helper that waits on the person is not said to work" {
 test "when a task ran, by the clock on the wall" {
     // 2026-12-22 14:30 UTC, seen an hour east.
     let now: i64 = 1_797_949_800_000
+    let zone = zlo.local.Zone.always(3_600)
     let done = w_task("{'taskId':'a','title':'A','status':'completed','createdAt':0,'finishedAt':${now - 60_000}}")?
-    assert zlo.chat.delegates.when(done, now, 3_600) == "15:29"
+    assert zlo.chat.delegates.when(done, now, zone) == "15:29"
     let before = w_task("{'taskId':'a','title':'A','status':'completed','createdAt':0,'finishedAt':${now - 86_400_000}}")?
-    assert zlo.chat.delegates.when(before, now, 3_600) == "Mon 15:30"
+    assert zlo.chat.delegates.when(before, now, zone) == "Mon 15:30"
     let never = w_task("{'taskId':'a','title':'A','status':'completed','createdAt':0}")?
-    assert zlo.chat.delegates.when(never, now, 3_600) == ""
+    assert zlo.chat.delegates.when(never, now, zone) == ""
+    // Before the clocks went back it was two hours ahead: half past midnight, not half past eleven.
+    let back = std.time.parse_rfc3339("2026-10-25T01:00:00Z")?.ns / 1_000_000
+    let both = zlo.local.Zone { shifts: [zlo.local.Shift { from_ms: 0, offset_s: 7_200 }, zlo.local.Shift { from_ms: back, offset_s: 3_600 }] }
+    let then = std.time.parse_rfc3339("2026-10-23T22:30:00Z")?.ns / 1_000_000
+    let long_ago = w_task("{'taskId':'a','title':'A','status':'completed','createdAt':0,'finishedAt':$then}")?
+    assert zlo.chat.delegates.when(long_ago, now, both) == "Sat 00:30"
 }
 
 test "models read as names" {

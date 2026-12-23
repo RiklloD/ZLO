@@ -57,7 +57,7 @@ fn passages(s: zlo.State, what: What) -> Vec<zlo.kit.Passage> {
     match what {
         .Line { key } => zlo.mission.talk.passages(s, key)
         .Row { thread, key } => zlo.chat.passages_of(s, thread, key)
-        .Far { key } => if zlo.mission.afar.doc(s, key) is .Some(d) { d.pieces() } else { [] }
+        .Far { key } => if zlo.mission.afar.read_of(s, key) is .Some(x) { zlo.chat.reply.passages(x.parts) } else { [] }
         .Page => zlo.mission.reader.passages(s)
     }
 }

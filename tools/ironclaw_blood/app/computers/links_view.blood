@@ -147,7 +147,7 @@ fn form(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
             let copied = s.computers.copied == "link-code"
             v.row("made", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 zlo.kit.line(mut v, l, "code", c.code, zlo.computers.pair_view.code_type(l, 20.0))
-                zlo.kit.line(mut v, l, "t", "${zlo.computers.roles.access_label(c.access)} · expires ${zlo.words.when(c.expires_ms, s.zone_ms)}", l.xs())
+                zlo.kit.line(mut v, l, "t", "${zlo.computers.roles.access_label(c.access)} · expires ${zlo.words.when(c.expires_ms, s.zone.at(c.expires_ms))}", l.xs())
                 zlo.pages.button(mut v, l, "copy", zlo.pages.Press { label: if copied { "Copied" } else { "Copy" }, look: .Ghost, icon: if copied { zlo.kit.glyphs.CHECK.clone() } else { zlo.kit.glyphs.COPY.clone() }, on: .Some(on) }, .Computers(.CopyText { what: "link-code", text: c.code.clone() }))
             }
         }

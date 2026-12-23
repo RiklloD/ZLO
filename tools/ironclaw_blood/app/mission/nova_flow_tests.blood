@@ -675,3 +675,43 @@ test "a refused answer is forgotten once nothing waits for it" {
         assert s.mission.toast is .None
     }
 }
+
+/// Nova's stream says her run `run` calls a tool, which stands at `how`.
+fn works(mut s: zlo.State, run: str, how: str) {
+    let id = zlo.mission.talk.thread(s)
+    let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+    let no = s.chat.talks[i].no
+    let ev = zlo.client.wire.read_event("{\"cursor\":\"c\",\"type\":\"projection_update\",\"state\":{\"thread_id\":\"$id\",\"items\":[{\"run_status\":{\"run_id\":\"$run\",\"status\":\"running\"}},{\"capability_activity\":{\"invocation_id\":\"6f1c1c0e-0000-4000-8000-0000000000c2\",\"turn_run_id\":\"$run\",\"thread_id\":\"$id\",\"capability_id\":\"shell\",\"status\":\"$how\",\"updated_at\":\"2025-12-17T19:33:00Z\"}}]}}") catch { std.json.Bad { .. } => { assert false; return } }
+    zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(move ev) } }))
+    zlo.on(mut s, .Chat(.At { no, say: .Fold }))
+}
+
+fn last_line(s: zlo.State) -> str { let all = read(s); all[all.len() - 1].clone() }
+
+test "nova is still looking into it between two steps" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk-busy")
+        assert last_line(s) == "busy: Thinking"
+        works(mut s, "run-2", "running")
+        assert last_line(s) == "busy: Looking into it"
+        // One step is done and the next has not begun.
+        works(mut s, "run-2", "completed")
+        assert last_line(s) == "busy: Looking into it"
+    }
+}
+
+test "a run that stopped goes on by the conversation's own way" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-talk")
+        s.fixture = false
+        zlo.on(mut s, .Mission(.Talk(.Again { retry: .Run { id: "run-1" } })))
+        assert s.jobs.any({ t => t.job is .Chat(.Do { act: .Retry { run }, .. }) && run == "run-1" })
+        // What went wrong stands under her words, and is gone once it is tried again.
+        let id = zlo.mission.talk.thread(s)
+        let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[i].no, say: .Did { of: .Retry, why: .Some(zlo.client.Failure { kind: .NotThere, message: "nothing answered" }) } }))
+        assert !zlo.mission.thread.trouble(s, id).is_empty()
+        zlo.on(mut s, .Mission(.Talk(.Again { retry: .Send })))
+        assert zlo.mission.thread.trouble(s, id).is_empty()
+    }
+}

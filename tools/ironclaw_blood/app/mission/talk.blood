@@ -93,7 +93,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             .Link { href } => if node(href) is .Some(id) {
                 let words = line_naming(s, answer(s, key), id)
                 go(mut s, id, words)
-            } else { s.acts.push(.OpenUrl { url: href }) }
+            } else { let id = thread(s); if !zlo.mission.made.follow(mut s, id, href) { s.acts.push(.OpenUrl { url: href }) } }
             .Copy { text } => s.acts.push(.Copy { text })
             // The garden lights what the pointer reads.
             .Over { href } => s.mission.hover = node(href)
@@ -247,9 +247,15 @@ priv fn again(mut s: zlo.State, retry: Retry) {
     let id = thread(s)
     if id.is_empty() { return }
     match retry {
-        .Run { id: run } => zlo.mission.live.send(mut s, .Continue { thread_id: id, run_id: .Some(run.clone()) })
+        // The conversation's own way: what goes wrong is said under these words, not somewhere else.
+        .Run { id: run } => if zlo.chat.find(s, id) is .Some(i) { let no = s.chat.talks[i].no; zlo.chat.on(mut s, .At { no, say: .Retry { run: run.clone() } }) }
         .Ask { words } => say(mut s, words)
-        .Send => { let words = zlo.compose.draft_of(s, id).trim(); if !words.is_empty() { zlo.compose.send_text(mut s, id, words) } }
+        .Send => {
+            zlo.chat.forget_error(mut s, id)
+            zlo.compose.set_error(mut s, id, "")
+            let words = zlo.compose.draft_of(s, id).trim()
+            if !words.is_empty() { zlo.compose.send_text(mut s, id, words) }
+        }
     }
 }
 
@@ -480,9 +486,13 @@ fn lines(s: zlo.State) -> Vec<Line> {
     let id = thread(s)
     let busy = false
     let steps = false
-    if zlo.mission.thread.rows(s, id) is .Some(rows) {
-        for i in 0..rows.len() {
-            match rows[i] {
+    if zlo.mission.thread.rows(s, id) is .Some(rows) && (zlo.mission.thread.items(s, id) is .Some(items)) {
+        for n in 0..items.len() {
+            let item = items[n]
+            // The turn's last group of work stays live between two steps of it.
+            if item is .Activity { live, .. } { if live { steps = true } }
+            let .Row { ix, .. } = item else { continue }
+            match rows[ix] {
                 .User { key, text, attachments, scheduled, .. } => { steps = false; out.push(.Said { key: key.clone(), words: zlo.client.transcript.readable(text, attachments), by: scheduled.clone() }) }
                 .Assistant { key, text, .. } => if !text.trim().is_empty() { out.push(.Told { key: key.clone() }) }
                 .RunNotice { run_id, text, failed, retryable, .. } => if failed {
@@ -496,7 +506,6 @@ fn lines(s: zlo.State) -> Vec<Line> {
                 .Question { key, .. } => out.push(.Card { key: key.clone() })
                 .FixIt { key, .. } => out.push(.Card { key: key.clone() })
                 .Command { key, .. } => out.push(.Card { key: key.clone() })
-                .Tool { status, .. } => if status is .Running { steps = true }
                 _ => {}
             }
         }

@@ -24,7 +24,7 @@ fn held(s: zlo.State, mut v: ui.View<zlo.Msg>, of: zlo.mission.holding.Holding) 
     v.row("holds-${of.on[0].id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
             zlo.kit.para(mut v, l, "t", of.text, l.sm().medium())
-            zlo.kit.para(mut v, l, "u", about(of, zlo.mission.words.while_ago(of.at, s.wall_ms, s.zone_ms / 1_000)), l.xs())
+            zlo.kit.para(mut v, l, "u", about(of, zlo.mission.words.while_ago(of.at, s.wall_ms, s.zone)), l.xs())
         }
         zlo.pages.icon_button(mut v, l, "off", zlo.kit.glyphs.CLOSE, "It holds no longer", .Profiles(.Unhold { of: of.clone() }), false, false, .Some(zlo.pages.block_fill(l.p)))
     }

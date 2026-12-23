@@ -3,14 +3,17 @@
 /// own; what is written there goes to that computer. The map says when there may be more to read.
 namespace zlo.mission.afar
 
+/// What a reply says, read once, and the revision that was read.
+pub struct Read { rev: u64, pub parts: Vec<zlo.chat.reply.Part> }
+
 /// The thread the open sheet shows, as its own computer tells it.
 struct Told {
     /// Empty for none.
     thread: str = ""
     t: zlo.client.transcript.Transcript
     list: zlo.client.transcript.RowList = zlo.client.transcript.RowList.new()
-    /// Beside each reply's key, its words read as Markdown and the revision they were read at.
-    docs: Map<str, (u64, zlo.kit.Doc)> = Map.new()
+    /// The replies, by their keys.
+    docs: Map<str, Read> = Map.new()
     /// Reads, numbered as asked, and the newest one taken.
     asked: u64 = 0
     taken: u64 = 0
@@ -30,12 +33,19 @@ pub struct Part {
 
 priv fn fold(mut t: Told) {
     let done = t.list.refresh(t.t)
+    let due: Vec<(str, str, u64)> = []
     for i in done.first..t.list.rows.len() {
         if t.list.rows[i] is .Assistant { key, text, .. } {
             let rev = t.list.revs[i]
-            let known = t.docs.get_view(key) is .Some(d) && d.0 == rev
-            if !known { t.docs.insert(key.clone(), (rev, zlo.kit.Doc.read(text))) }
+            let known = t.docs.get_view(key) is .Some(d) && d.rev == rev
+            if !known { due.push((key.clone(), text.clone(), rev)) }
         }
+    }
+    for (key, text, rev) in due {
+        // Paths of that computer's disk stay words; those of its agent's workspace become links.
+        let none = zlo.chat.links.Known {}
+        let parts = zlo.chat.reply.read(text, false, mut none)
+        t.docs.insert(key.clone(), Read { rev, parts: move parts })
     }
 }
 
@@ -49,9 +59,7 @@ fn here(s: zlo.State) -> bool {
 pub fn rows(s: zlo.State) -> Option<view Vec<zlo.client.transcript.Row>> from { s } { if here(s) { .Some(s.mission.afar.told.list.rows) } else { .None } }
 
 /// The reply called `key`.
-pub fn doc(s: zlo.State, key: str) -> Option<view zlo.kit.Doc> from { s } {
-    if s.mission.afar.told.docs.get_view(key) is .Some(d) { .Some(d.1) } else { .None }
-}
+pub fn read_of(s: zlo.State, key: str) -> Option<view Read> from { s } { s.mission.afar.told.docs.get_view(key) }
 
 /// Its words are on their way.
 pub fn reading(s: zlo.State) -> bool { here(s) && s.mission.afar.told.taken == 0 && !s.mission.afar.told.failed }

@@ -90,6 +90,9 @@ pub fn approve(mut s: zlo.State, thread: str, always: bool) {
     if find(s, thread) is .Some(i) { zlo.chat.gates.on(mut s, i, .Decide { run: a.run.clone(), gate_ref: a.gate.clone(), decision: .Approve { always } }) }
 }
 
+/// What went wrong in it last was read, and is tried again.
+pub fn forget_error(mut s: zlo.State, thread: str) { if find(s, thread) is .Some(i) { s.chat.talks[i].error = "" } }
+
 /// "Sign in" was pressed for `asked`, a gate or its run: its page opens, once the card has a link that
 /// still works.
 pub fn sign_in(mut s: zlo.State, thread: str, asked: str) { if find(s, thread) is .Some(i) { zlo.chat.gates.on(mut s, i, .SignIn { gate_ref: asked.clone() }) } }

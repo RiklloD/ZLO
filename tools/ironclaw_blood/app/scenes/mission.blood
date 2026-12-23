@@ -10,6 +10,7 @@ pub fn scene(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
     s.wall_ms = zlo.scenes.data.NOW
     // The Rune app's pictures were made an hour east of Greenwich.
     s.zone_ms = 3_600_000
+    s.zone = zlo.local.Zone.always(3_600)
     s.frame.sidebar_open = false
     s.mission.size = ui.Size { w: s.window.w, h: s.window.h - zlo.frame.BAND }
     zlo.mission.set_map(mut s, move map)

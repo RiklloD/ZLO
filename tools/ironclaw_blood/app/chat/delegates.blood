@@ -3,22 +3,16 @@
 namespace zlo.chat.delegates
 
 /// When it finished, or started while it works: "13:03", "Tue 09:00" for another day.
-fn when(t: zlo.client.orchestration.TaskView, now_ms: i64, zone_s: i64) -> str {
+fn when(t: zlo.client.orchestration.TaskView, now_ms: i64, zone: zlo.local.Zone) -> str {
     let at = if t.is_live() { t.started_at ?? t.created_at } else { t.finished_at ?? 0 }
     // An engine that sent no time has none to show.
     if at <= 0 { return "" }
-    let secs = (at / 1000 + zone_s) % 86_400
-    let clock = "${two(secs / 3600)}:${two(secs % 3600 / 60)}"
-    if day(at, zone_s) == day(now_ms, zone_s) { return clock }
+    let clock = zone.say(at, "%H:%M")
+    if zone.day(at) == zone.day(now_ms) { return clock }
     // 1970 began on a Thursday.
     let names: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
-    "${names[(day(at, zone_s) % 7).to_u64()]} $clock"
+    "${names[(zone.day(at) % 7).to_u64()]} $clock"
 }
-
-/// Days since 1970, where the clock is `zone_s` ahead.
-priv fn day(ms: i64, zone_s: i64) -> i64 { (ms / 1000 + zone_s) / 86_400 }
-
-priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// The engine's logo, a title, one line of what it said or found, its status and time, and the
 /// way to its conversation. Cancel shows under the pointer while it is live.
@@ -51,7 +45,7 @@ pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, task_id: str
             }
             v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 zlo.kit.line(mut v, l, "status", status, quiet)
-                let time = when(t, s.wall_ms, s.zone_ms / 1_000)
+                let time = when(t, s.wall_ms, s.zone)
                 if !time.is_empty() { zlo.kit.line(mut v, l, "time", time, quiet.tint(p.faint)) }
                 if live {
                     if t.cancel_requested { v.col("cancelling", ui.Box { w: .Hug, h: .Hug }) { mut v => zlo.kit.spinner(mut v, "s", 12.0, p.muted) }; zlo.kit.tip(mut v, "Cancelling") }

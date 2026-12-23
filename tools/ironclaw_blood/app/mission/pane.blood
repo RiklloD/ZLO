@@ -71,6 +71,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let stands: f32 = if open(s) { if scene.rect_of(zlo.mission.stage.page().child("mc-pane-from").child("mc-pane-at").child("mc-pane").child("on")) is .Some(at) { at.h } else { s.mission.pane.stood } } else { 0.0 }
     if stands != s.mission.pane.stood { s.mission.pane.stood = stands; changed = true }
     zlo.mission.pictures.fetch(mut s)
+    if zlo.mission.pictures.settle(mut s, scene) { changed = true }
     zlo.mission.sheet.recover(mut s)
     if zlo.mission.sheet.grant(mut s) { changed = true }
     if zlo.mission.picking.settle(mut s, scene) { changed = true }
@@ -81,6 +82,8 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
 /// The three lines a person writes in say themselves whether they have the keys; a press on one
 /// or a letter typed over the garden changes that, and the window's focus follows here.
 priv fn keys(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) {
+    // Over all of it lies a picture, with keys of its own.
+    if s.mission.pictures.open is .Some(_) { return }
     let has = scene.focused()
     let left = false
     for (name, wants) in [(zlo.mission.sheet.FIELD.clone(), s.mission.sheet.reply.focused), (zlo.mission.listen.FIELD.clone(), s.mission.bar.input.focused), (zlo.mission.ledger.SEARCH.clone(), zlo.mission.ledger.typing(s))] {

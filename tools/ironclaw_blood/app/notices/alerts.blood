@@ -80,9 +80,11 @@ pub fn landed(mut s: zlo.State, computer: str, page: [zlo.client.pages.ProductNo
     }
 }
 
-/// Tells of the notice `n` of `computer` as it is, by what its thread is called.
+/// Tells of the notice `n` of `computer` as it is, by what its thread is called there.
 pub fn tell(mut s: zlo.State, computer: str, n: zlo.client.pages.ProductNotification) {
-    let named: Option<str> = if zlo.notices.thread_of(n) is .Some(id) && computer == s.link.computer { zlo.titles.get(s, id) } else { .None }
+    let named: Option<str> = .None
+    if computer == s.link.computer { if zlo.notices.thread_of(n) is .Some(id) { named = zlo.titles.get(s, id) } }
+    else { for peer in s.inbox.peers { if peer.key == computer { named = zlo.notices.title_on(peer, n) } } }
     post(mut s, computer, n, named)
 }
 
@@ -115,10 +117,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .System(m) => zlo.notify.on(mut s, move m)
         // Its thread opens, and it counts as read.
         .Clicked { computer, thread_id, notice } => {
-            let other = if computer == s.link.computer { "" } else { computer }
-            // On the map it is found where it stands in the garden.
-            if thread_id is .Some(id) && !zlo.mission.herald.finds(mut s, id) { zlo.peers.open(mut s, other, id) }
-            if notice is .Some(id) { zlo.notices.seen(mut s, other, id) }
+            // On the map it is found where it stands in the garden: nobody is moved to another computer for it.
+            if thread_id is .Some(id) { if !zlo.mission.herald.finds(mut s, id) { zlo.peers.open(mut s, if computer == s.link.computer { "" } else { computer.clone() }, id) } }
+            else if computer != s.link.computer { zlo.computers.focus.go(mut s, computer) }
+            // It may be the one in use by now.
+            if notice is .Some(id) { zlo.notices.seen(mut s, if computer == s.link.computer { "" } else { computer.clone() }, id) }
         }
     }
 }

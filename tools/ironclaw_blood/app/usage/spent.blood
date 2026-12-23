@@ -389,7 +389,7 @@ priv fn breakdown(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage
 priv fn sources(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest) {
     let l = s.l
     let small = zlo.usage.small(l)
-    let updated = if d.pricing.fetched_at is .Some(at) { ", updated ${zlo.words.ago(at, s.wall_ms, s.zone_ms)}" } else { "" }
+    let updated = if d.pricing.fetched_at is .Some(at) { ", updated ${zlo.words.ago(at, s.wall_ms, s.zone.at(at))}" } else { "" }
     let pricing = if d.pricing.status is .Known(.Fresh) | .Known(.Cached) { "List prices from LiteLLM (${d.pricing.known_models} models)$updated." } else { "Prices unavailable: costs show as unpriced." }
     v.col("sources", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         zlo.kit.para(mut v, l, "prices", "$pricing Read from the CLIs' transcripts in ${d.scan_ms} ms.", small)

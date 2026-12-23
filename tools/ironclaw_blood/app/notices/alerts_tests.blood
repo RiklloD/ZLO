@@ -71,3 +71,24 @@ test "a new notice is told once, a click opens its thread and reads it" {
         assert !s.alerts.system.kept.any({ k => k.tag == "$here:n1" })
     }
 }
+
+/// Two computers: this one in use, Studio beside it with one conversation, "there".
+test "a notice of another computer names its thread, and a press goes there" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.window.active = false
+        let studio = zlo.computers.tests.STUDIO.clone()
+        let n = notice("n1")
+        n.action = .Known(.OpenThread { thread_id: "there" })
+        landed(mut s, studio, [])
+        landed(mut s, studio, [n.clone()])
+        let said = ""
+        for t in s.jobs { if t.job is .Notices(.Alerts(.System(.Show { body, .. }))) { said = body.clone() } }
+        assert said == "Title of there"
+        // One of no thread at all: a press only goes to that computer, and reads it there.
+        s.jobs.clear()
+        zlo.on(mut s, .Notices(.Alerts(.Clicked { computer: studio.clone(), thread_id: .None, notice: .Some("n9") })))
+        assert s.computers.focus.key == studio
+        assert s.jobs.any({ t => t.job is .Notices(.Change { change, on, .. }) && change.id == "n9" && change.computer.is_empty() && on is .None })
+    }
+}

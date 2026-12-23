@@ -40,7 +40,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, runs: [zlo.client.usage.Usage
                 let r = runs[i]
                 zlo.pages.panel_rule(mut v, l, "rule-$i")
                 v.row("run-$i", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-                    v.row("when", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", zlo.words.ago(r.at, s.wall_ms, s.zone_ms), t.tint(p.muted)) }
+                    v.row("when", ui.Box { w: .Fixed { pt: 90.0 }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, l, "t", zlo.words.ago(r.at, s.wall_ms, s.zone.at(r.at)), t.tint(p.muted)) }
                     v.row("what", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         if r.model is .Some(m) { zlo.kit.line(mut v, l, "model", zlo.providers.catalog.pretty_model(m), t) }
                         zlo.kit.line(mut v, l, "thread", "${r.provider} · ${r.thread_id[0..std.num.min<u64>(8, r.thread_id.len())]}", small)
