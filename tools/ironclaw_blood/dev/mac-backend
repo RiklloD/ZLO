@@ -1,23 +1,49 @@
 #!/bin/bash
-# dev/mac-backend start|stop|status [N]: isolated backend N for dev/live on macOS, on port 3320 + N, with
-# its data in ~/.cache/zlo-blood-mac/ref/homeN. It runs a copy of the engine in $ZLO_ENGINE (by default the
-# one in build/ZLO.app, else the installed app's, which itself is left alone) through the archived Rune
-# app's dev/second-backend.sh, which gives it a home and a key file of its own.
+# dev/mac-backend start|stop|status|pair [N]: isolated engine N for dev/live on macOS, on port 3320 + N, with
+# its data in ~/.cache/zlo-blood-mac/ref/homeN, a HOME and a key file of its own (with the person's HOME it would
+# read their Keychain). It runs a copy of the engine in $ZLO_ENGINE (by default the one in build/ZLO.app, else the
+# installed app's, which itself is left alone). Its model is dev/scripted-model, on port 3520 + N.
 set -eu; cd "$(dirname "$0")/.."
 what=${1:-status}; n=${2:-0}; ref=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
-engine=${ZLO_ENGINE:-build/ZLO.app/Contents/MacOS/zlo-backend}
-[ -x "$engine" ] || engine=$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend
-export CARGO_TARGET_DIR="$ref/engine" ZLO_SECOND_HOME="$ref/home$n"
-# Another engine than the last one is copied anew: a check against an old one says nothing about this build.
-said=$(shasum -a 256 "$engine" 2>/dev/null || true)
-if [ "$what" = start ] && { [ ! -x "$ref/engine/debug/zlo" ] || [ "$said" != "$(cat "$ref/engine/from" 2>/dev/null)" ]; }; then
-  [ -x "$engine" ] || { echo "no engine at $engine; set ZLO_ENGINE" >&2; exit 1; }
-  mkdir -p "$ref/engine/debug"
-  cp "$engine" "$ref/engine/debug/zlo.new"
-  # Under a name of its own, so the Keychain knows it as nobody.
-  codesign --force --sign - --identifier zlo-blood-test-backend "$ref/engine/debug/zlo.new" 2>/dev/null
-  mv "$ref/engine/debug/zlo.new" "$ref/engine/debug/zlo"
-  printf '%s\n' "$said" > "$ref/engine/from"
-fi
-[ "$what" = start ] && set -- --port $((3320 + n)) || set --
-exec sh ../../archive/ironclaw_rune/dev/second-backend.sh "$what" "$@"
+home="$ref/home$n"; bin="$ref/engine/zlo"; port=$((3320 + n)); url="http://127.0.0.1:$port"; model=$((3520 + n))
+ours() { exec env -u ZLO_WEBUI_TOKEN -u IRONCLAW_REBORN_WEBUI_TOKEN -u ZLO_PROFILE -u IRONCLAW_REBORN_PROFILE -u IRONCLAW_REBORN_HOME -u IRONCLAW_BASE_DIR \
+  -u SECRETS_MASTER_KEY HOME="$home/home" ZLO_HOME="$home" LLM_BACKEND=openai_compatible LLM_BASE_URL="http://127.0.0.1:$model/v1" LLM_MODEL=scripted LLM_API_KEY=made-up "$@"; }
+answers() { curl -sf -m 2 "$url/.well-known/ironclaw/environment" 2>/dev/null; }
+# The process written down in $1, when it is still one of ours, by a word of its command line.
+alive() { local p; p=$(cat "$home/$1" 2>/dev/null) && case "$(ps -o command= -p "$p" 2>/dev/null)" in *"$2"*) echo "$p" ;; *) return 1 ;; esac; }
+case "$what" in
+  start)
+    ! alive engine.pid "$bin" >/dev/null || { echo "engine $n runs already" >&2; exit 1; }
+    ! nc -z 127.0.0.1 $port 2>/dev/null || { echo "somebody else has port $port" >&2; exit 1; }
+    engine=${ZLO_ENGINE:-build/ZLO.app/Contents/MacOS/zlo-backend}
+    [ -x "$engine" ] || engine=$HOME/Applications/ZLO.app/Contents/MacOS/zlo-backend
+    [ -x "$engine" ] || { echo "no engine at $engine; set ZLO_ENGINE" >&2; exit 1; }
+    # Another engine than the last one is copied anew: a check against an old one says nothing about this build.
+    said=$(shasum -a 256 "$engine")
+    if [ ! -x "$bin" ] || [ "$said" != "$(cat "$ref/engine/from" 2>/dev/null)" ]; then
+      mkdir -p "$ref/engine"; cp "$engine" "$bin.new"
+      # Under a name of its own, so the Keychain knows it as nobody.
+      codesign --force --sign - --identifier zlo-blood-test-backend "$bin.new" 2>/dev/null
+      mv "$bin.new" "$bin"; printf '%s\n' "$said" > "$ref/engine/from"
+    fi
+    (umask 077; mkdir -p "$home/home" "$home/local-dev" "$home/workspace"; key="$home/local-dev/.reborn-local-dev-secrets-master-key"
+      [ -f "$key" ] || openssl rand -hex 32 > "$key")
+    printf 'api_version = "ironclaw.runtime/v1"\n\n[boot]\nprofile = "local-dev"\n\n[webui]\nlisten_host = "127.0.0.1"\nlisten_port = %s\n' $port > "$home/config.toml"
+    alive model.pid scripted-model >/dev/null || { nohup dev/scripted-model $model >/dev/null 2>&1 </dev/null & echo $! > "$home/model.pid"; }
+    root=$PWD; cd "$home/workspace"
+    ours nohup "$bin" serve --host 127.0.0.1 --port $port --create-token-if-missing >> "$home/engine.log" 2>&1 </dev/null & echo $! > "$home/engine.pid"
+    cd "$root"
+    for _ in $(seq 120); do answers >/dev/null && exec "$PWD/dev/mac-backend" status "$n"; alive engine.pid "$bin" >/dev/null || break; sleep .25; done
+    tail -20 "$home/engine.log" >&2; echo "engine $n did not start" >&2; exit 1 ;;
+  stop)
+    for one in "engine.pid $bin" "model.pid scripted-model"; do
+      p=$(alive ${one%% *} "${one#* }") || continue
+      kill "$p"; for _ in $(seq 40); do kill -0 "$p" 2>/dev/null || break; sleep .25; done
+      kill -9 "$p" 2>/dev/null || true
+    done
+    rm -f "$home/engine.pid" "$home/model.pid"; echo "engine $n is stopped" ;;
+  # The link another app pairs with this engine by.
+  pair) ours "$bin" pair --json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["link"])' ;;
+  status) p=$(alive engine.pid "$bin") || { echo "engine $n is stopped ($home)"; exit 1; }; answers >/dev/null; echo "engine $n runs: $url, process $p, data in $home" ;;
+  *) sed -n '2,5p' "$0" >&2; exit 2 ;;
+esac

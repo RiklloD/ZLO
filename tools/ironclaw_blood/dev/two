@@ -3,8 +3,39 @@
 # This computer's is backend 11 (`~/.cache/zlo-ref/tools/refback`), "Studio" is backend 12 behind https with a
 # certificate only this run trusts. The profile of the run (`config11`) knows both. Everything it starts ends
 # with it. Never the person's own data.
+#   On macOS they are backends 21 and 22 of dev/mac-backend, and each run pairs "Studio" anew on the Computers page, by
+# its link: the token lies in a Keychain made for the run, and macOS would ask about one an earlier build left. The link
+# is plain http to this computer, as macOS trusts no made-up certificate; dev/tls-check has what https must refuse.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd); ref=${ZLO_REF:-$HOME/.cache/zlo-ref}; out=$1; shift
+if [ "$(uname)" = Darwin ]; then
+  export ZLO_REF=${ZLO_REF:-$HOME/.cache/zlo-blood-mac/ref}
+  person="$ZLO_REF/person21"; settings="$person/Library/Application Support/ZLO"; keys="$person/Library/Keychains/check.keychain-db"
+  theirs() { HOME="$person" security "$@"; }
+  trap '"$here/dev/mac-backend" stop 21 >/dev/null || true; "$here/dev/mac-backend" stop 22 >/dev/null || true; theirs delete-keychain "$keys" 2>/dev/null || true' EXIT
+  for n in 21 22; do "$here/dev/mac-backend" start $n >/dev/null; done
+  rm -rf "$person"; mkdir -p "$settings" "$person/Library/Keychains" "$person/Library/Preferences"
+  theirs create-keychain -p made-up "$keys"; theirs list-keychains -s "$keys"; theirs default-keychain -s "$keys"
+  theirs set-keychain-settings "$keys"; theirs unlock-keychain -p made-up "$keys"
+  # The person's own must be out of reach before anything is saved.
+  case "$(theirs default-keychain)$(theirs list-keychains)" in *login.keychain*) echo "this HOME reaches the person's Keychain" >&2; exit 1 ;; esac
+  echo '{"completed_at":"2026-12-23T00:00:00Z"}' > "$settings/onboarding.json"
+  # Both are this Mac and would have its name.
+  printf 'header = "Authorization: Bearer %s"' "$(cat "$ZLO_REF/home22/webui-token")" |
+    curl -sf -K - -X PUT -H 'content-type: application/json' -d '{"label":"Studio"}' http://127.0.0.1:3342/api/auth/environment/label >/dev/null
+  link=$("$here/dev/mac-backend" pair 22)
+  env -u IRONCLAW_DESKTOP_URL -u ZLO_WEBUI_TOKEN HOME="$person" ZLO_HOME="$ZLO_REF/home21" perl -e 'alarm shift; exec @ARGV' 60 \
+    "$here/dev/apart" "${ZLO_BIN:-$here/build/zlo}" --drive "$out" --size 1440x900 --page computers -- sleep:4 move:868,600 wheel:60 sleep:1 click:827,647 "type:$link" key:Return sleep:3
+  python3 -I - "$settings/environments.json" <<'PY'
+import json, sys
+kept = json.load(open(sys.argv[1]))
+assert [e["label"] for e in kept["environments"]] == ["Studio"], "Studio was not paired"
+kept["active"] = "this-mac"
+json.dump(kept, open(sys.argv[1], "w"))
+PY
+  "$here/dev/live" "$out" 21 "$@"
+  exit
+fi
 work=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/zlo-two.XXXXXX"); front=
 trap 'kill $front 2>/dev/null || true; "$ref/tools/refback" stop 11; "$ref/tools/refback" stop 12; rm -rf "$work"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
