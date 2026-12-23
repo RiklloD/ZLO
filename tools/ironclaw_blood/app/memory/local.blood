@@ -133,6 +133,7 @@ priv fn document(s: zlo.State, mut v: ui.View<zlo.Msg>, o: zlo.memory.draft.Open
                 }
             }
         }
+        if m.confirm_archive && !editing && !archived { zlo.computers.syncing.removed_line(s, mut v) }
         if o.conflict {
             zlo.kit.para(mut v, l, "conflict", "This document changed since you opened it (the agent may have written to it). Your text is kept; Save anyway replaces the newer version, which stays in the history.", l.sm().tint(l.p.danger))
         }

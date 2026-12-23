@@ -69,7 +69,8 @@ fn by_hand(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
             }
             zlo.pages.muted(mut v, l, "help", "Make the code on the other computer: Settings → Computers → Pair a phone or computer, or `zlo pair` in its terminal.")
         } else {
-            let there: str = try { zlo.client.ssh.parse_target(x.ssh_input)?.destination() } catch { _ => "" }
+            let target = try zlo.client.ssh.parse_target(x.ssh_input)
+            let there = if target is .Ok(t) { t.destination() } else { "" }
             let this = busy && x.busy == there
             v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 zlo.kit.plain.input(mut v, l, "ssh", zlo.kit.plain.Input { hint: "user@host  or  user@host:2222", name: "Over SSH", on: .Some(on) }, x.ssh_input, .Some(.Computers(.Pair(.SubmitSsh)))) { move text => .Computers(.Pair(.SshInput { text })) }

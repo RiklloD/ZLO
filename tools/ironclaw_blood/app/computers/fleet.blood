@@ -33,9 +33,8 @@ pub fn find(m: Machine) -> Result<zlo.client.Client, str> needs { zlo.crew.Hands
     let last = "$label has no tailnet or direct address (connect to it to update over SSH)"
     for r in zlo.client.environments.preferred_routes(a.env.routes) {
         if r.kind is .Ssh { continue }
-        let origin: str = try {
-            if r.learned { zlo.client.environments.check_learned_transport(r.url, zlo.client.tailnet.peer_addresses(a.path))? } else { zlo.client.environments.check_transport(r.url)? }
-        } catch { _ => continue }
+        let peers: Vec<std.sys.IpAddr> = if r.learned { zlo.client.tailnet.peer_addresses(a.path) } else { [] }
+        let .Some(origin) = zlo.computers.connect.allowed(r, peers) else { continue }
         match (try zlo.client.environment_calls.descriptor_of(origin, zlo.computers.connect.DESCRIPTOR_MS, .None)) {
             .Err(f) => last = f.message.clone()
             .Ok(d) => {

@@ -10,11 +10,11 @@ const START: i64 = 1_797_940_800_000
 /// What must be there in a test.
 pub fn need<T>(move o: Option<T>) -> T { if move o is .Some(x) { return x }; assert false; need(Option<T>.None) }
 
-pub fn read<T: std.Json>(text: str) -> T { need(try { Option.Some(std.json.decode<T>(text)?) } catch { _ => Option<T>.None }) }
+pub fn read<T: std.Json>(text: str) -> T { let got = try std.json.decode<T>(text); if move got is .Ok(x) { x } else { need(Option<T>.None) } }
 
-fn over_ssh(raw: str) -> zlo.client.ssh.SshTarget { need(try { Option.Some(zlo.client.ssh.parse_target(raw)?) } catch { _ => Option<zlo.client.ssh.SshTarget>.None }) }
+fn over_ssh(raw: str) -> zlo.client.ssh.SshTarget { let got = try zlo.client.ssh.parse_target(raw); if move got is .Ok(x) { x } else { need(Option<zlo.client.ssh.SshTarget>.None) } }
 
-fn token() -> zlo.client.Token { need(try { Option.Some(zlo.client.Token.new("0123456789abcdef0123456789abcdef")?) } catch { _ => Option<zlo.client.Token>.None }) }
+fn token() -> zlo.client.Token { let got = try zlo.client.Token.new("0123456789abcdef0123456789abcdef"); if move got is .Ok(x) { x } else { need(Option<zlo.client.Token>.None) } }
 
 /// Two saved computers beside this one, the window in front, nothing connected yet.
 pub fn state() -> zlo.State needs { std.sys.Random } {

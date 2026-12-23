@@ -272,9 +272,8 @@ fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
     let label = if key == zlo.peers.THIS { zlo.computers.here_label(s) } else if r.descriptor is .Some(d) { d.label.clone() } else { s.computers.peers[i].label.clone() }
     let generation = s.computers.peers[i].generation
     let _ = s.computers.problems.shift_remove(key)
-    let client = r.client.clone()
     s.computers.peers[i] = Peer {
-        key: key.clone(), label, conn: .Ready, client: .Some(client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
+        key: key.clone(), label, conn: .Ready, client: .Some(r.client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
         notices: r.notices.clone(), unread: r.unread, descriptor: r.descriptor.clone(), tunnel: r.tunnel.clone(), rank: r.rank, generation
     }
     follow(mut s, key)
