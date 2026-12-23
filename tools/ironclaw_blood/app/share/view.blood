@@ -114,6 +114,8 @@ fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_
         else if a.capture.error is .Some(why) { "No picture: $why" }
         else { "Connecting…" }
     let radius = 10.0 * std.num.max<f32>(scale, 0.7)
+    // Letters are cut a little inside a round corner, so on the enlarged card the two plates stand in from it.
+    let inset = 6.0 + std.num.max<f32>(radius - 10.0, 0.0) * 0.4
     let bare = zlo.kit.rgb(BARE)
     let edge = if front && inflight { zlo.kit.tint(bare, zlo.kit.rgb(INDIGO), 0.75) } else { zlo.kit.tint(bare, zlo.kit.WHITE, 0.14) }
     let ground = v.style(ui.Style { bg: .Some(bare), radius, clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.35 })
@@ -132,13 +134,13 @@ fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Share, a: zlo.client.computer_
                     let _ = zlo.kit.told(mut v, s.l, "t", note, s.l.xs().tint(zlo.kit.rgb(0xaaaaaa)).centered(), w - 24.0)
                 }
             }
-            v.row("tag", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0, top: 6.0 } }) { mut v =>
+            v.row("tag", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: inset, top: 6.0 } }) { mut v =>
                 plate(s, mut v, "p", if a.app.is_empty() { a.title } else { a.app }, zlo.kit.Type { pt: 10.5, face: zlo.kit.SANS_SEMIBOLD, ink: zlo.kit.WHITE, line: 13.0 }, if front { zlo.kit.rgb(INDIGO).with_alpha(0.92) } else { zlo.kit.tint(bare, zlo.kit.rgb(0x3c3c3c), 0.9) }, ui.Insets.xy(7.0, 0.0), 6.5, w * 0.7)
             }
             let old = age(a)
             if front && !old.is_empty() {
                 let late = inflight && a.capture.frame_age is .Some(n) && n > 4.0
-                v.row("age", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { right: 6.0, top: 6.0 } }) { mut v =>
+                v.row("age", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { right: inset, top: 6.0 } }) { mut v =>
                     plate(s, mut v, "p", old, zlo.kit.Type { pt: 10.0, ink: zlo.kit.rgb(if late { AMBER } else { 0xcccccc }), line: 12.0 }, shade(0.6), ui.Insets.xy(6.0, 0.0), 6.0, w)
                 }
             }
