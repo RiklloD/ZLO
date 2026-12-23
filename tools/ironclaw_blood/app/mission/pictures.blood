@@ -121,6 +121,13 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, thread: str, made: 
     }
 }
 
+/// For scenes: the picture `file` of `thread` is this drawing, `w` by `h` pixels.
+pub fn put(mut s: zlo.State, thread: str, file: zlo.client.mission.MadeFile, svg: str, w: u64, h: u64) {
+    let key = key_of(thread, file)
+    s.mission.pictures.kept.push(key.clone())
+    zlo.images.want(mut s, key, .Svg { text: svg.clone(), w, h }, READ_AT, true)
+}
+
 // ── one of them at its full size ─────────────────────────────────────────
 
 /// Changes the open one, if there is one.
