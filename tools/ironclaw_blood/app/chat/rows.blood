@@ -57,8 +57,6 @@ pub const STEER_WAITS: (str, str) = ("Steer · waiting to be read", "Waiting for
 /// A sent message: its marker, its bubble, the files not placed in it, and its actions.
 pub fn user(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, row: zlo.client.transcript.Row, w: f32, on: ui.Color, mut r: zlo.kit.Reader) {
     let .User { key, text, pending, attachments, steer, scheduled } = row else { return }
-    let l = s.l
-    let p = l.p
     let c = s.chat.talks[i]
     let no = c.no
     let parts = bits(text, attachments)
