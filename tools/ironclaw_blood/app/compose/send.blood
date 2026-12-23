@@ -190,7 +190,7 @@ fn on(mut s: zlo.State, move msg: Msg) {
 /// where it continues.
 priv fn failure(mut s: zlo.State, thread: str, f: zlo.client.Failure) -> str {
     if f.status == 409u16 && f.message.contains("(thread_moved)") {
-        s.run("", .Inbox(.List))
+        zlo.inbox.on(mut s, .Refresh)
         return moved_away(s, thread) ?? continues_on("another computer")
     }
     if f.never_arrived() { return "${f.message}. Your message was not sent." }

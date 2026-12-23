@@ -1,0 +1,409 @@
+/// Wallpaper painting on the processor, free of anything about windows, so it runs on workers:
+/// a painted scene or a picture, redrawn through one of the background effects. The work
+/// happens once per wallpaper, size or theme; the result is one still picture. `space.blood`
+/// paints the two space scenes.
+namespace zlo.paint
+
+/// Painted scenes: id and name. "auto" picks Sky on light and Dusk on dark.
+pub const SCENES: [(str, str); 6] = [("sky", "Sky"), ("dusk", "Dusk"), ("night", "Night"), ("alpenglow", "Alpenglow"), ("galaxy", "Galaxy"), ("nebula", "Nebula")]
+
+/// Background effects: id and name.
+pub const EFFECTS: [(str, str); 5] = [("none", "None"), ("dither", "Dither"), ("halftone", "Halftone"), ("ascii", "ASCII"), ("scanlines", "Scanlines")]
+
+@derive(Copy) pub struct Rgb { pub r: f32 = 0.0, pub g: f32 = 0.0, pub b: f32 = 0.0 }
+
+pub fn rgb(r: f32, g: f32, b: f32) -> Rgb { Rgb { r, g, b } }
+
+/// A floating-point picture, row by row.
+pub struct Canvas { pub w: u64, pub h: u64, pub px: Vec<Rgb> }
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas { Canvas { w, h, px: Vec.filled(w * h, Rgb {}) } }
+
+pub fn Canvas.at(c: Canvas, x: u64, y: u64) -> Rgb { c.px[y * c.w + x] }
+
+/// Straight RGBA bytes as a canvas; the alpha is dropped.
+pub fn Canvas.of(w: u64, h: u64, rgba: [u8]) -> Canvas {
+    let c = Canvas.new(w, h)
+    for i in 0..w * h { c.px[i] = rgb(rgba[i * 4].to_f32() / 255.0, rgba[i * 4 + 1].to_f32() / 255.0, rgba[i * 4 + 2].to_f32() / 255.0) }
+    c
+}
+
+// --- small arithmetic ---
+
+pub fn hash(x: i32, y: i32, seed: u32) -> f32 {
+    let h = x.cast_unsigned().wrapping_mul(0x27d4_eb2d) ^ y.cast_unsigned().wrapping_mul(0x1656_67b1) ^ seed.wrapping_mul(0x9e37_79b9)
+    h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b)
+    h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35)
+    (h ^ (h >> 16)).to_f32() / 4294967295.0
+}
+
+pub fn unit(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+pub fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = unit((x - e0) / (e1 - e0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb { rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t) }
+
+pub fn luma(c: Rgb) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+fn scaled(c: Rgb, k: f32) -> Rgb { rgb(c.r * k, c.g * k, c.b * k) }
+
+fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let (tx, ty) = (x - fx, y - fy)
+    let (ux, uy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty))
+    let (ix, iy) = (fx.to_i32(), fy.to_i32())
+    let a = hash(ix, iy, seed)
+    let b = hash(ix + 1, iy, seed)
+    let c = hash(ix, iy + 1, seed)
+    let d = hash(ix + 1, iy + 1, seed)
+    a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
+}
+
+fn fbm(x0: f32, y0: f32, octaves: u32, seed: u32) -> f32 {
+    let (x, y) = (x0, y0)
+    let (sum, amp, norm): (f32, f32, f32) = (0.0, 0.5, 0.0)
+    for i in 0..octaves {
+        sum += amp * noise(x, y, seed.wrapping_add(i))
+        norm += amp
+        // Rotate each octave so the grid never lines up.
+        let (nx, ny) = (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y)
+        x = nx * 2.03 + 1.7
+        y = ny * 2.03 + 9.2
+        amp *= 0.5
+    }
+    sum / norm
+}
+
+// --- the scenes ---
+
+@derive(Copy) struct Stop { at: f32, c: Rgb }
+
+struct Sky {
+    seed: u32
+    /// Top to bottom.
+    stops: Vec<Stop>
+    lit: Rgb
+    glow: Rgb
+    shadow: Rgb
+    /// Where the light comes from, in pixels a step (y grows down).
+    sun: (f32, f32)
+    /// Lighting at rest: low keeps most of a cloud in its shadow colour.
+    ambient: f32
+    stars: bool
+}
+
+fn stop(at: f32, r: f32, g: f32, b: f32) -> Stop { Stop { at, c: rgb(r, g, b) } }
+
+fn sky_of(id: str) -> Sky {
+    match id {
+        // Late sunset: indigo above, an ember horizon lighting clouds from below.
+        "dusk" => Sky {
+            seed: 23, stops: [stop(0.0, 0.06, 0.06, 0.17), stop(0.28, 0.16, 0.11, 0.30), stop(0.48, 0.46, 0.22, 0.40), stop(0.64, 0.90, 0.52, 0.42)]
+            lit: rgb(0.98, 0.56, 0.46), glow: rgb(1.0, 0.80, 0.58), shadow: rgb(0.20, 0.13, 0.30), sun: (0.4, 1.0), ambient: 0.18, stars: true
+        }
+        // Moonlit night: deep blue, silver-edged clouds and a few stars.
+        "night" => Sky {
+            seed: 37, stops: [stop(0.0, 0.02, 0.03, 0.09), stop(0.45, 0.05, 0.08, 0.19), stop(0.8, 0.11, 0.15, 0.29)]
+            lit: rgb(0.48, 0.54, 0.72), glow: rgb(0.80, 0.84, 0.95), shadow: rgb(0.06, 0.07, 0.16), sun: (-0.6, -1.0), ambient: 0.3, stars: true
+        }
+        // Pastel day sky: periwinkle above, pink and peach cumulus at the sides.
+        _ => Sky {
+            seed: 11, stops: [stop(0.0, 0.30, 0.40, 0.86), stop(0.32, 0.50, 0.58, 0.95), stop(0.58, 0.80, 0.80, 0.97), stop(0.85, 0.93, 0.91, 0.95)]
+            lit: rgb(1.0, 0.82, 0.80), glow: rgb(1.0, 0.96, 0.91), shadow: rgb(0.66, 0.60, 0.88), sun: (-1.0, -1.0), ambient: 0.5, stars: false
+        }
+    }
+}
+
+fn gradient(stops: [Stop], v: f32) -> Rgb {
+    let prev = stops[0]
+    for s in stops {
+        if v <= s.at {
+            let t = if s.at > prev.at { (v - prev.at) / (s.at - prev.at) } else { 1.0 }
+            return mix(prev.c, s.c, smooth(0.0, 1.0, t))
+        }
+        prev = s
+    }
+    prev.c
+}
+
+/// Cloud density near 0.5, warped so the shapes billow.
+fn clouds(u: f32, v: f32, seed: u32) -> f32 {
+    let wx = fbm(u * 1.1, v * 1.1, 3, seed + 101)
+    let wy = fbm(u * 1.1 + 5.2, v * 1.1 + 1.3, 3, seed + 202)
+    // Billows: the absolute value folds the noise into rounded lobes.
+    let base = fbm(u * 2.0 + 0.7 * wx, v * 2.6 + 0.7 * wy, 5, seed)
+    let puff = 1.0 - (fbm(u * 5.0, v * 6.0, 3, seed + 303) - 0.5).abs() * 2.0
+    base * 0.82 + puff * 0.18
+}
+
+/// Where clouds gather: banks at both sides, wisps across the top, a clear middle and none in
+/// the lower half.
+fn framing(u: f32, v: f32) -> f32 {
+    let side = smooth(0.2, 0.95, (u - 0.5).abs() * 2.0)
+    let top = smooth(0.5, 0.0, v)
+    let keep = 1.0 - smooth(0.42, 0.7, v)
+    (std.num.min<f32>(0.8 * side + 0.32 * top, 1.0) * keep - 0.62) * 0.42
+}
+
+/// Whether a scene holds detail finer than a point (stars, ridgelines), so it gains from being
+/// painted in device pixels.
+pub fn fine(id: str) -> bool { id == "alpenglow" || id == "galaxy" || id == "nebula" }
+
+/// Rows `from..to` of one picture, painted by one worker.
+enum Pass { Density { seed: u32, w: u64, h: u64 }, Ridges { w: u64, h: u64 } }
+
+/// Every row of a picture `w` by `h`, painted by a few tasks at once.
+fn rows(pass: Pass, h: u64) -> Vec<Rgb> needs { std.tasks.Tasks } {
+    let out: Vec<Rgb> = []
+    let step = (h + zlo.space.HANDS - 1) / zlo.space.HANDS
+    scope {
+        let crew = Vec.new_linear<std.tasks.Task<Vec<Rgb>, std.tasks.NoError>>()
+        for i in 0..zlo.space.HANDS {
+            let from = std.num.min<u64>(i * step, h)
+            let to = std.num.min<u64>(from + step, h)
+            crew.push_linear(fork { band(pass, from, to) })
+        }
+        crew.drain_with { move t => out.append_move(std.tasks.Task.join_ok(move t)) }
+    }
+    out
+}
+
+fn band(pass: Pass, from: u64, to: u64) -> Vec<Rgb> {
+    match pass {
+        .Density { seed, w, h } => {
+            let aspect = w.to_f32() / h.to_f32()
+            let out: Vec<Rgb> = Vec.with_capacity((to - from) * w)
+            for y in from..to {
+                for x in 0..w {
+                    let (u, v) = (x.to_f32() / w.to_f32(), y.to_f32() / h.to_f32())
+                    out.push(rgb(clouds(u * aspect, v, seed) + framing(u, v), 0.0, 0.0))
+                }
+            }
+            out
+        }
+        .Ridges { w, h } => ridges(w, h, from, to)
+    }
+}
+
+/// Paints a scene at `w` by `h`. An unknown id paints Sky.
+pub fn scene(id: str, w: u64, h: u64) -> Canvas needs { std.tasks.Tasks } {
+    match id {
+        "alpenglow" => return Canvas { w, h, px: rows(.Ridges { w, h }, h) }
+        "galaxy" => return zlo.space.galaxy(w, h)
+        "nebula" => return zlo.space.nebula(w, h)
+        _ => {}
+    }
+    let look = sky_of(id)
+    // Clouds are soft, so they are computed at half size and scaled up; the effects then work
+    // at full size.
+    let (hw, hh) = (std.num.max<u64>(w / 2, 2), std.num.max<u64>(h / 2, 2))
+    let density = rows(.Density { seed: look.seed, w: hw, h: hh }, hh)
+    // Light falls from the sun: a cloud is lit where density drops toward it.
+    let reach = std.num.max<f32>(hh.to_f32() * 0.025, 1.0)
+    let (dx, dy) = (std.f32.round(look.sun.0 * reach).to_i64(), std.f32.round(look.sun.1 * reach).to_i64())
+    let small = Canvas.new(hw, hh)
+    for y in 0..hh {
+        let sky = gradient(look.stops, y.to_f32() / hh.to_f32())
+        for x in 0..hw {
+            let d = density[y * hw + x].r
+            let sx = std.num.clamp<i64>(x.to_i64() + dx, 0, hw.to_i64() - 1).to_u64()
+            let sy = std.num.clamp<i64>(y.to_i64() + dy, 0, hh.to_i64() - 1).to_u64()
+            let alpha = smooth(0.52, 0.6, d)
+            let lit = unit((d - density[sy * hw + sx].r) * 6.0 + look.ambient)
+            let body = mix(mix(look.shadow, look.lit, lit), look.glow, smooth(0.7, 1.0, lit) * 0.8)
+            // Thin edges let the sky through, as in a painted cloud.
+            let edge = smooth(0.6, 0.52, d) * 0.3
+            small.px[y * hw + x] = mix(sky, mix(body, sky, edge), alpha)
+        }
+    }
+    let out = resized(small, w, h)
+    if look.stars {
+        for y in 0..h {
+            for x in 0..w {
+                let n = hash(x.to_i32(), y.to_i32(), 7)
+                if n <= 0.9982 { continue }
+                let k = (n - 0.9982) / 0.0018 * smooth(0.7, 0.2, y.to_f32() / h.to_f32())
+                let c = out.px[y * w + x]
+                // Stars hide behind clouds: only bright where the sky is dark.
+                let add = k * std.num.max<f32>(1.0 - std.num.min<f32>(luma(c), 1.0) * 2.0, 0.0)
+                out.px[y * w + x] = rgb(c.r + add, c.g + add, c.b + add)
+            }
+        }
+    }
+    out
+}
+
+/// Bilinear, to `w` by `h`.
+pub fn resized(c: Canvas, w: u64, h: u64) -> Canvas {
+    let out = Canvas.new(w, h)
+    let (sx, sy) = (c.w.to_f32() / w.to_f32(), c.h.to_f32() / h.to_f32())
+    for y in 0..h {
+        let fy = std.num.clamp<f32>((y.to_f32() + 0.5) * sy - 0.5, 0.0, (c.h - 1).to_f32())
+        let y0 = fy.to_u64()
+        let ty = fy - y0.to_f32()
+        let y1 = std.num.min<u64>(y0 + 1, c.h - 1)
+        for x in 0..w {
+            let fx = std.num.clamp<f32>((x.to_f32() + 0.5) * sx - 0.5, 0.0, (c.w - 1).to_f32())
+            let x0 = fx.to_u64()
+            let tx = fx - x0.to_f32()
+            let x1 = std.num.min<u64>(x0 + 1, c.w - 1)
+            out.px[y * w + x] = mix(mix(c.at(x0, y0), c.at(x1, y0), tx), mix(c.at(x0, y1), c.at(x1, y1), tx), ty)
+        }
+    }
+    out
+}
+
+@derive(Copy) struct Ridge { edge: f32, c: Rgb }
+
+/// Mountains before a low sun, and their reflection in water.
+fn ridges(w: u64, h: u64, from: u64, to: u64) -> Vec<Rgb> {
+    let scale = std.num.min<u64>(w, h).to_f32()
+    let (wf, hf) = (w.to_f32(), h.to_f32())
+    let shapes: [(f32, f32, Rgb); 4] = [
+        (0.40, 0.16, rgb(0.86, 0.29, 0.42)), (0.48, 0.12, rgb(0.57, 0.18, 0.44)), (0.58, 0.09, rgb(0.30, 0.12, 0.37)), (0.67, 0.06, rgb(0.09, 0.07, 0.24)),
+    ]
+    let sky: [Stop; 4] = [stop(0.0, 0.23, 0.12, 0.54), stop(0.29, 1.0, 0.32, 0.43), stop(0.54, 1.0, 0.76, 0.35), stop(0.71, 1.0, 0.91, 0.65)]
+    // The ridgelines are worked out once a column.
+    let lines: Vec<Ridge> = Vec.with_capacity(w * 4)
+    for x in 0..w {
+        let u = (x.to_f32() + 0.5) / wf
+        for (base, height, c) in shapes {
+            let rock = fbm(u * 6.0, base * 33.0, 8, 73)
+            lines.push(Ridge { edge: base + height * (1.9 - 2.0 * rock - 2.0 * (0.69 - u).abs()), c })
+        }
+    }
+    let out: Vec<Rgb> = Vec.with_capacity((to - from) * w)
+    for py in from..to {
+        let v = (py.to_f32() + 0.5) / hf
+        for px in 0..w {
+            let u = (px.to_f32() + 0.5) / wf
+            let x = (u - 0.69) * wf / scale
+            // Mirror the ridges below the waterline and break up the reflection with short
+            // ripples that grow toward the foreground.
+            let water = std.num.max<f32>(v - 0.71, 0.0)
+            let ripple = noise(u * 47.0, v * 370.0, 33) - 0.5
+            let y = v - water * (2.0 + ripple * 0.27)
+            let dy = (y - 0.42) * hf / scale
+            let r = std.f32.sqrt(x * x + dy * dy)
+            let air = gradient(sky, y)
+            let c = mix(air, rgb(1.0, 0.81, 0.34), 0.75 / (1.0 + 9.0 * r * r))
+            c = mix(c, rgb(1.0, 0.98, 0.78), smooth(0.109, 0.106, r))
+            for k in 0u64..4 {
+                let line = lines[px * 4 + k]
+                let haze = smooth(line.edge, 0.76, y) * 0.28
+                c = mix(c, mix(line.c, air, haze), smooth(line.edge - 0.001, line.edge + 0.001, y))
+            }
+            if water > 0.0 {
+                c = mix(c, rgb(0.12, 0.03, 0.32), water * 1.85)
+                let path = 1.0 / (1.0 + (x * 11.0) * (x * 11.0))
+                c = mix(c, rgb(1.0, 0.78, 0.38), path * (0.5 + ripple))
+            }
+            // A little grain breaks up long gradients, especially at low opacity.
+            let grain = (hash(px.to_i32(), py.to_i32(), 82) - 0.5) * 0.025
+            out.push(rgb(unit(c.r + grain), unit(c.g + grain), unit(c.b + grain)))
+        }
+    }
+    out
+}
+
+// --- the effects ---
+
+/// Redraws the picture through an effect of `EFFECTS`.
+pub fn effect(mut c: Canvas, id: str, light: bool) {
+    match id {
+        "dither" => dither(mut c)
+        "halftone" => halftone(mut c, light)
+        "scanlines" => scanlines(mut c, light)
+        "ascii" => ascii(mut c, light)
+        _ => {}
+    }
+}
+
+priv const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0]
+
+/// One dot per 2 by 2 cell, lit at full saturation where the colour clears its threshold, nearly
+/// black where it does not: a field of glowing dots.
+priv fn dither(mut c: Canvas) {
+    let y: u64 = 0
+    while y < c.h {
+        let x: u64 = 0
+        while x < c.w {
+            let src = c.at(std.num.min<u64>(x + 1, c.w - 1), std.num.min<u64>(y + 1, c.h - 1))
+            let threshold = BAYER[(y / 2 % 4) * 4 + x / 2 % 4]
+            let peak = unit(std.num.max<f32>(src.r, std.num.max<f32>(src.g, src.b)))
+            let gain: f32 = if peak > (threshold + 0.5) / 16.0 { 1.0 / std.num.max<f32>(peak, 1.0 / 255.0) } else { 0.08 }
+            let dot = rgb(unit(src.r * gain), unit(src.g * gain), unit(src.b * gain))
+            for dy in 0..std.num.min<u64>(2, c.h - y) { for dx in 0..std.num.min<u64>(2, c.w - x) { c.px[(y + dy) * c.w + x + dx] = dot } }
+            x += 2
+        }
+        y += 2
+    }
+}
+
+fn under(s: Rgb, ink: Rgb, cover: f32, paper: f32) -> Rgb {
+    let back = paper * (1.0 - cover)
+    rgb(s.r * 0.6 + (ink.r * cover + back) * 0.4, s.g * 0.6 + (ink.g * cover + back) * 0.4, s.b * 0.6 + (ink.b * cover + back) * 0.4)
+}
+
+/// A dot per 4 by 4 cell, larger where the picture is brighter (darker in light themes), laid
+/// 40 % over the picture itself.
+priv fn halftone(mut c: Canvas, light: bool) {
+    let src = Canvas { w: c.w, h: c.h, px: c.px.clone() }
+    let paper: f32 = if light { 1.0 } else { 0.0 }
+    let y: u64 = 0
+    while y < c.h {
+        let x: u64 = 0
+        while x < c.w {
+            let l = unit(luma(src.at(x, y)))
+            let radius = 2.0 * (0.3 + 0.7 * std.f32.sqrt(if light { 1.0 - l } else { l }))
+            let dot = src.at(std.num.min<u64>(x + 2, c.w - 1), std.num.min<u64>(y + 2, c.h - 1))
+            for dy in 0..std.num.min<u64>(4, c.h - y) {
+                for dx in 0..std.num.min<u64>(4, c.w - x) {
+                    let (ax, ay) = (dx.to_f32() - 1.5, dy.to_f32() - 1.5)
+                    let cover = unit(radius + 0.5 - std.f32.sqrt(ax * ax + ay * ay))
+                    c.px[(y + dy) * c.w + x + dx] = under(src.at(x + dx, y + dy), dot, cover, paper)
+                }
+            }
+            x += 4
+        }
+        y += 4
+    }
+}
+
+/// Every third row at half strength.
+priv fn scanlines(mut c: Canvas, light: bool) {
+    let y: u64 = 0
+    while y < c.h {
+        for x in 0..c.w {
+            let p = c.px[y * c.w + x]
+            c.px[y * c.w + x] = if light { mix(p, rgb(1.0, 1.0, 1.0), 0.48) } else { scaled(p, 0.52) }
+        }
+        y += 3
+    }
+}
+
+/// Ten glyphs of 5 by 7, from empty to dense.
+priv const GLYPHS: [u8; 70] = [
+    0, 0, 0, 0, 0, 0, 0,       0, 0, 0, 0, 0, 4, 0,        0, 4, 0, 0, 4, 0, 0,        0, 0, 0, 14, 0, 0, 0,       0, 0, 14, 0, 14, 0, 0,
+    0, 4, 4, 31, 4, 4, 0,      0, 21, 14, 31, 14, 21, 0,   10, 10, 31, 10, 31, 10, 10, 17, 2, 4, 4, 8, 16, 17,     14, 17, 23, 21, 23, 16, 14,
+]
+
+/// Small bitmap glyphs on a 6 by 8 grid, denser where the picture is brighter, laid 40 % over the
+/// picture so its colour stays.
+priv fn ascii(mut c: Canvas, light: bool) {
+    let src = Canvas { w: c.w, h: c.h, px: c.px.clone() }
+    let paper: f32 = if light { 1.0 } else { 0.0 }
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let cell = src.at(std.num.min<u64>(x / 6 * 6 + 3, c.w - 1), std.num.min<u64>(y / 8 * 8 + 4, c.h - 1))
+            let l = unit(luma(cell))
+            let ix = std.num.min<u64>((std.f32.sqrt(if light { 1.0 - l } else { l }) * 9.0).to_u64(), 9)
+            let (cx, cy) = (x % 6, y % 8)
+            let ink = cx < 5 && cy < 7 && (GLYPHS[ix * 7 + cy] >> (4 - cx).to_u8()) & 1 == 1
+            c.px[y * c.w + x] = under(src.at(x, y), cell, if ink { 1.0 } else { 0.0 }, paper)
+        }
+    }
+}

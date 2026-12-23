@@ -1,0 +1,72 @@
+/// The open document and how an answer about it is applied. An answer only ever touches the draft
+/// that sent it: the same path and the same generation, never a document opened or edited since.
+namespace zlo.memory.draft
+
+/// The open document, and its editor while it is being edited.
+pub struct Open {
+    pub document: zlo.client.memory.MemoryDocument
+    /// The document read once, for the view that only shows it.
+    pub read: zlo.kit.Doc = zlo.kit.Doc {}
+    pub editor: Option<zlo.kit.Editor> = .None
+    /// The save met a newer version; `document` is that version.
+    pub conflict: bool = false
+    /// Goes up every time a document is opened, made, or put into editing.
+    pub generation: u64
+}
+
+/// Which draft a request was sent from.
+@derive(std.Eq, std.Show)
+pub struct Ticket { pub path: str, pub generation: u64 }
+
+pub fn Open.of(document: zlo.client.memory.MemoryDocument, generation: u64) -> Open {
+    Open { read: zlo.kit.Doc.read(document.content), document: document.clone(), generation }
+}
+
+pub fn Open.ticket(o: Open) -> Ticket { Ticket { path: o.document.path.clone(), generation: o.generation } }
+
+priv fn Open.owns(o: Open, t: Ticket) -> bool { o.document.path == t.path && o.generation == t.generation }
+
+/// A save, as the engine answered it.
+pub enum SaveReply {
+    Written(zlo.client.memory.MemoryDocument)
+    /// The stored document moved on; the current version when it is known.
+    Conflict(Option<zlo.client.memory.MemoryDocument>)
+    WrittenWithoutReadBack
+}
+
+/// What the page says after an answer.
+@derive(Eq, Show)
+pub enum Effect { Notice(str), Error(str) }
+
+/// Saved: back to the stored version, to read. Conflict: the person's text stays and the newer
+/// version is noted. For a draft no longer open nothing changes but the words.
+pub fn apply_save(mut open: Option<Open>, ticket: Ticket, reply: SaveReply, mut next_generation: u64) -> Effect {
+    let owned = if open is .Some(o) { o.owns(ticket) } else { false }
+    match reply {
+        .Written(document) => {
+            if owned {
+                next_generation += 1
+                open = .Some(Open.of(document, next_generation))
+            }
+            .Notice("Saved ${document.path}.")
+        }
+        .Conflict(current) => {
+            if !owned { return .Error("${ticket.path} changed before your earlier save landed; nothing was saved. Reopen it to try again.") }
+            let taken = std.mem.replace(mut open, .None)
+            if move taken is .Some(o) {
+                let next = move o
+                if current is .Some(d) { next.document = d.clone() }
+                next.conflict = true
+                open = .Some(move next)
+            }
+            .Error("${ticket.path} changed since you opened it; your text is kept.")
+        }
+        .WrittenWithoutReadBack => .Error("Saved ${ticket.path}, but the read-back failed.")
+    }
+}
+
+/// An archived document closes its own draft and no other.
+pub fn apply_archived(mut open: Option<Open>, ticket: Ticket) {
+    let owned = if open is .Some(o) { o.owns(ticket) } else { false }
+    if owned { open = .None }
+}

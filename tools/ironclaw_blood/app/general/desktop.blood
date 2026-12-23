@@ -1,0 +1,92 @@
+/// What the desktop prefers, dark or light and with less motion, followed while the app runs. On
+/// Linux the settings portal says it to every desktop's apps, asked with `gdbus`; on macOS it is
+/// read with `defaults` every so often.
+namespace zlo.desktop
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+priv const QUIET_NS: u64 = 400_000_000
+
+/// `color-scheme` of the portal: 1 prefers dark, 2 light, 0 says nothing.
+pub fn dark_of(line: str) -> Option<bool> {
+    if !line.contains("color-scheme") { return .None }
+    let n = number_after(line, "uint32 ")
+    if n == .Some(1) { .Some(true) } else if n is .Some(_) { .Some(false) } else { .None }
+}
+
+/// Less motion, from the portal's `reduced-motion` or GNOME's `enable-animations`.
+pub fn reduced_of(line: str) -> Option<bool> {
+    if line.contains("reduced-motion") { return if number_after(line, "uint32 ") is .Some(n) { .Some(n == 1) } else { .None } }
+    if line.contains("enable-animations") { return .Some(line.contains("false")) }
+    .None
+}
+
+fn number_after(line: str, mark: str) -> Option<u64> {
+    let tail = (std.text.split_once(line, mark) catch { std.NotFound { .. } => return .None }).after
+    let i: u64 = 0
+    while i < tail.len() && tail.byte(i) >= '0' && tail.byte(i) <= '9' { i += 1 }
+    .Some(std.num.parse_u64(tail[0..i]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+}
+
+/// The portal's answer for one key, with the key before it so `dark_of` and `reduced_of` read it
+/// as they read a change. Empty where there is no portal or it does not know the key.
+fn read(space: str, key: str) -> str needs { std.sys.Process } {
+    let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "3", "--dest", PORTAL.clone(), "--object-path", PORTAL_PATH.clone(), "--method", "org.freedesktop.portal.Settings.Read", space.clone(), key.clone()]
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
+    if zlo.startup.well(out) { "$key ${out.stdout}" } else { "" }
+}
+
+fn say(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, dark: Option<bool>, reduced: Option<bool>) -> bool needs { zlo.host.Pipe } {
+    if dark is .None && reduced is .None { return true }
+    zlo.crew.tell(msgs, wake, .General(.Desktop { dark, reduced }))
+}
+
+/// Runs until the app closes, or until there is nothing to follow.
+pub fn watch(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.tasks.Tasks } {
+    if std.os.target() is .MacOs { on_mac(msgs, wake, cancel); return }
+    let gnome = read("org.gnome.desktop.interface", "enable-animations")
+    let calm = reduced_of(read("org.freedesktop.appearance", "reduced-motion")) ?? (reduced_of(gnome) ?? false)
+    if !say(msgs, wake, dark_of(read("org.freedesktop.appearance", "color-scheme")), .Some(calm)) { return }
+    let argv: Vec<str> = ["gdbus", "monitor", "--session", "--dest", PORTAL.clone(), "--object-path", PORTAL_PATH.clone()]
+    follow(argv, cancel) { line => if line.contains("SettingChanged") { say(msgs, wake, dark_of(line), reduced_of(line)) } else { true } }
+}
+
+fn on_mac(msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.tasks.Tasks } {
+    while !cancel.is_cancelled() {
+        let style = asked(["defaults", "read", "-g", "AppleInterfaceStyle"])
+        let calm = asked(["defaults", "read", "com.apple.universalaccess", "reduceMotion"])
+        if !say(msgs, wake, .Some(style.contains("Dark")), .Some(calm.trim() == "1")) { return }
+        for _ in 0..20 { if cancel.is_cancelled() { return }; std.time.sleep(std.time.seconds(1)) }
+    }
+}
+
+fn asked(argv: Vec<str>) -> str needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(zlo.startup.asking(argv)) catch { std.sys.IoError { .. } => return "" }
+    if zlo.startup.well(out) { out.stdout.clone() } else { "" }
+}
+
+/// Runs its arguments as a program that ends when this one's end of stdin closes, so a follower
+/// never outlives the app, however that ended.
+priv const LEASHED: str = "exec 3<&0; (cat <&3 >/dev/null; kill $$$$) >/dev/null 2>&1 & exec \"$@\" 3<&- </dev/null"
+
+/// Hands every line `argv` prints to `each`, until it answers false, the program ends or the
+/// job is cancelled. Nothing happens where the program is missing.
+pub fn follow(argv: Vec<str>, cancel: std.tasks.CancelToken, each: |str| -> bool) needs { std.sys.Process, std.tasks.Tasks } {
+    let leashed: Vec<str> = ["sh", "-c", LEASHED.clone(), "sh"]
+    for a in argv { leashed.push(a.clone()) }
+    let child = std.sys.spawn_io(zlo.startup.asking(leashed), std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return }
+    let held = std.bytes.Bytes.new()
+    let going = true
+    while going && !cancel.is_cancelled() {
+        let n = child.read_stdout_within(mut held, QUIET_NS) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { 1 } else { 0 }
+        }
+        if n == 0 { break }
+        let text = std.text.from_utf8_lossy(held)
+        let lines = text.split("\n")
+        for i in 0..lines.len() - 1 { if going && !lines[i].is_empty() { going = each(lines[i]) } }
+        held.clear()
+        held.push_str(lines[lines.len() - 1])
+    }
+    std.sys.IoChild.abort(move child)
+}

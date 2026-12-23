@@ -1,0 +1,204 @@
+/// The controls of the settings pages. They are rune-kit's, which are smaller than the chat's
+/// (`zlo.kit.button`): 24 and 20 points tall, 13 and 11 point words.
+namespace zlo.pages
+
+/// How a page's button looks.
+@derive(Copy, Eq, Show)
+pub enum Btn {
+    /// The default: the raised plate.
+    Secondary
+    /// The page's one main action: the text colour as a plate.
+    Primary
+    Ghost
+    Outline
+    Danger
+    /// A ghost in muted ink: a choice not picked.
+    Quiet
+}
+
+pub struct Press {
+    /// What it says, and its accessible name.
+    pub label: str
+    pub look: Btn = .Secondary
+    /// 20 points tall instead of 24.
+    pub small: bool = false
+    pub icon: str = ""
+    pub disabled: bool = false
+    pub loading: bool = false
+    pub tip: str = ""
+    /// What it lies on: a card of rows (`block_fill`) unless said otherwise.
+    pub on: Option<ui.Color> = .None
+}
+
+/// The hairline around a raised control on `on`.
+fn ring(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { zlo.kit.tint(on, p.text, 0.055) }
+
+pub fn button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, b: Press, move msg: zlo.Msg) {
+    let p = l.p
+    let on = b.on ?? block_fill(p)
+    let ink = match b.look { .Primary => p.bg, .Danger => p.danger, .Quiet => p.muted, _ => p.text }
+    let radius: f32 = if b.small { 8.0 } else { 6.0 }
+    let base = ui.Style { radius, corners: .Squircle, border_w: 1.0 }
+    let plate = if b.loading { ui.Style { bg: .Some(p.layer(2)), border: .Some(p.layer(2)), ..base } } else {
+        match b.look {
+            .Primary => ui.Style { bg: .Some(p.text), hover_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.12)), pressed_bg: .Some(zlo.kit.tint(p.text, p.bg, 0.2)), border_w: 0.0, ..base }
+            .Secondary | .Danger => {
+                let rest = p.layer(1)
+                ui.Style { bg: .Some(rest), hover_bg: .Some(p.hover.on(rest)), pressed_bg: .Some(p.active.on(rest)), border: .Some(ring(p, on)), ..base }
+            }
+            .Outline => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), border: .Some(zlo.kit.tint(on, p.text, 0.08)), ..base }
+            .Ghost | .Quiet => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), border_w: 0.0, ..base }
+        }
+    }
+    let t = l.xs().sized(if b.small { 11.0 } else { 13.0 }).tint(ink)
+    let words = if b.look is .Quiet { t } else { t.medium() }
+    let h = std.num.max<f32>(if b.small { 20.0 } else { 24.0 }, l.line_h(words))
+    let id = v.scope_id().child(key).child("hit")
+    let faded = v.style(ui.Style { opacity: if b.disabled { if b.look is .Primary { 0.4 } else { 0.5 } } else { 1.0 } })
+    v.stack(key, ui.Box { style: faded, w: .Hug, h: .Fixed { pt: h } }) { mut v =>
+        if b.disabled || b.loading {
+            let _ = move msg
+            let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..plate })
+            v.rect("hit", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, b.label)
+        } else {
+            let st = v.style(ui.Style { font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id, ..plate })
+            v.button_box("hit", b.label, .Fill, .Fill, st, move msg)
+            zlo.kit.tip(mut v, b.tip)
+        }
+        v.row("face", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(if b.small { 10.0 } else { 12.0 }, 0.0) }) { mut v =>
+            if !b.icon.is_empty() { zlo.kit.icon(mut v, "icon", b.icon, if b.small { 14.0 } else { 16.0 }, ink) }
+            zlo.kit.line(mut v, l, "label", b.label, words)
+        }
+        v.decorative()
+    }
+}
+
+/// A choice chip: the picked one on the raised plate, the rest quiet. For a fixed few, `segments`.
+pub fn choice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, on: bool, move msg: zlo.Msg, under: Option<ui.Color> = .None) {
+    button(mut v, l, key, Press { label: label.clone(), look: if on { .Secondary } else { .Quiet }, on: .Some(under ?? l.p.bg) }, move msg)
+}
+
+/// A bare glyph, 20 points square, with a tooltip that also names it. A busy one breathes and takes no press.
+pub fn icon_button(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, glyph: str, tip: str, move msg: zlo.Msg, busy: bool = false, disabled: bool = false, under: Option<ui.Color> = .None) {
+    let p = l.p
+    let on = under ?? p.bg
+    let id = v.scope_id().child(key).child("hit")
+    v.stack(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } }) }) { mut v =>
+        if busy || disabled {
+            let _ = move msg
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe(ui.DISABLED, tip)
+        } else {
+            let st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover.on(on)), pressed_bg: .Some(p.active.on(on)), radius: 6.0, corners: .Squircle
+                font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: id
+            })
+            v.button_box("hit", tip, .Fill, .Fill, st, move msg)
+            zlo.kit.tip(mut v, tip)
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if busy { 0.45 } else { 1.0 } }) }) { mut v =>
+            zlo.kit.icon(mut v, "g", glyph, 16.0, p.text)
+        }
+        v.decorative()
+    }
+}
+
+/// A switch in a card of rows. `label` names it for a screen reader.
+pub fn toggle(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, on: bool, move msg: zlo.Msg, disabled: bool = false, under: Option<ui.Color> = .None) {
+    zlo.kit.switch(mut v, l, key, label, on, move msg, disabled, .Some(under ?? block_fill(l.p)))
+}
+
+/// The words of a segment, and the room beside them.
+priv fn segment_type(l: zlo.kit.Look) -> zlo.kit.Type { l.xs().sized(13.0) }
+
+/// How wide `segments` of `labels` is.
+pub fn segments_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -> f32 { segment_width(mut v, l, labels) * labels.len().to_f32() + 2.0 }
+
+priv fn segment_width(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, labels: [str]) -> f32 {
+    let widest: f32 = 0.0
+    let f = l.font(segment_type(l))
+    for s in labels { widest = std.num.max<f32>(widest, v.measure_text(s, f)) }
+    std.f32.ceil(widest * 2.0) * 0.5 + 24.0
+}
+
+/// Equal segments as wide as the widest label, one picked: its raised frame glides between them.
+/// `room` caps the whole bar (0 for as wide as it wants), `least` is how wide each segment is at least.
+pub fn segments(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, labels: [str], picked: u64, disabled: bool, pick: |u64| -> zlo.Msg, under: Option<ui.Color> = .None, room: f32 = 0.0, least: f32 = 0.0) {
+    let p = l.p
+    let on = under ?? block_fill(p)
+    let n = labels.len()
+    let want = std.num.max<f32>(segment_width(mut v, l, labels), least)
+    let each = if room > 0.0 && n > 0 { std.num.min<f32>(want, (room - 2.0) / n.to_f32()) } else { want }
+    let w = each * n.to_f32() + 2.0
+    let at = v.spring(key, each * picked.to_f32(), l.tab_slide())
+    let groove = v.style(ui.Style { bg: .Some(p.layer(1)), border_w: 1.0, border: .Some(ring(p, on)), radius: 8.0, corners: .Squircle, opacity: if disabled { 0.45 } else { 1.0 } })
+    let h = std.num.max<f32>(30.0, l.line_h(segment_type(l)) + 8.0)
+    v.stack(key, ui.Box { style: groove, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if picked < n {
+            v.row("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                zlo.kit.gap_w(mut v, "lead", at)
+                let knob = v.style(ui.Style { bg: .Some(p.bg), border_w: 1.0, border: .Some(zlo.kit.tint(p.layer(1), p.text, 0.147)), radius: 8.0, corners: .Squircle })
+                v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: each + 2.0 }, h: .Fill })
+            }
+            v.decorative()
+        }
+        v.row("segs", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+            for i in 0..n {
+                let it = i == picked
+                let s = v.style(ui.Style {
+                    font: ui.Font.aligned(l.rem(13.0), zlo.kit.SANS, .Center), color: .Some(if it { p.text } else { p.muted }), hover_color: .Some(p.text)
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 7.0, pad: ui.Insets.zero()
+                })
+                if disabled {
+                    v.text_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: l.line_h(segment_type(l)) }, s)
+                } else {
+                    v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: h - 2.0 }, s, pick(i))
+                    v.describe(if it { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+/// A page's tab bar: roomy `segments` on the panel, never wider than the page's column in a main area
+/// `w` wide.
+pub fn tabs(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, w: f32, labels: [str], picked: u64, pick: |u64| -> zlo.Msg) {
+    let longest: u64 = 0
+    for s in labels { longest = std.num.max<u64>(longest, std.text.char_count(s)) }
+    segments(mut v, l, key, labels, picked, false, pick, .Some(l.p.bg), column(w), (longest.to_f32() * 7.4 + 28.0) * l.scale)
+}
+
+@derive(Copy, Eq, Show) pub enum Tone { Success, Warning, Danger, Quiet }
+
+pub fn Tone.ink(t: Tone, p: zlo.kit.Palette) -> ui.Color { match t { .Success => p.success, .Warning => p.warning, .Danger => p.danger, .Quiet => p.muted } }
+
+/// A status tag: a tinted pill of one line. Every status in the app wears it.
+pub fn tag(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, tone: Tone, under: Option<ui.Color> = .None) {
+    let ink = tone.ink(l.p)
+    let fill = zlo.kit.tint(under ?? l.p.bg, ink, if tone is .Quiet { 0.12 } else { 0.15 })
+    let st = v.style(ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: std.num.max<f32>(20.0, l.line_h(l.xs())) }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        zlo.kit.line(mut v, l, "t", words, l.xs().medium().tint(ink))
+    }
+}
+
+/// A select's face, 180 points wide, that opens `pop` under itself; the area's `items` lists its options.
+pub fn select(mut v: ui.View<zlo.Msg>, s: zlo.State, key: str, label: str, value: str, move what: zlo.pop.What, w: f32 = 180.0, disabled: bool = false) {
+    let open = s.over.pop is .Some(p) && p.what == what
+    let from = v.scope_id().child(key).child("hit")
+    zlo.kit.select(mut v, s.l, key, label, value, open, .Fixed { pt: w }, .Pop(.Toggle { pop: zlo.pop.Pop { what, from, w, gap: 2.0, max_h: 208.0, list: true } }), disabled)
+}
+
+/// A one-line field as tall as the pages' other controls.
+pub fn input(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, value: str, send: |move str| -> zlo.Msg) {
+    zlo.kit.field(mut v, l, key, zlo.kit.Field { label: label.clone(), h: 30.0 }, value, send)
+}
+
+/// A spinner with a few words beside it ("Loading models").
+pub fn spinner_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        zlo.kit.spinner(mut v, "s", 16.0, l.p.muted)
+        zlo.kit.line(mut v, l, "t", words, l.xs().tint(l.p.text))
+    }
+}

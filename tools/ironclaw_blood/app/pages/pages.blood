@@ -1,7 +1,16 @@
 /// Which area draws the main column, and which one hears that a page opened.
 namespace zlo.pages
 
+/// Draws the page that is open. A page about one computer says which above its title.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
+    if !zlo.target.machine_scoped(s.page) { page_of(s, mut v, w, h); return }
+    v.stack("aimed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("room", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: zlo.target.H } }) { mut v => page_of(s, mut v, w, h - zlo.target.H) }
+        zlo.target.banner(s, mut v, w)
+    }
+}
+
+priv fn page_of(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     match s.page {
         .Settings | .Appearance | .Threads | .Permissions | .Traces => zlo.general.draw(s, mut v, w, h)
         .Usage => zlo.usage.draw(s, mut v, w, h)
@@ -45,14 +54,29 @@ pub fn opened(mut s: zlo.State, page: zlo.Page) {
     }
 }
 
+/// What the page that is open lays over the whole window: its own dialogs.
+pub fn over(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    match s.page {
+        .Extensions => zlo.plugins.over(s, mut v)
+        _ => {}
+    }
+}
+
+/// The clipboard's text, for the longer editor of the page that is open.
+pub fn pasted(mut s: zlo.State, text: str) {
+    match s.page {
+        .Memory => zlo.memory.on(mut s, .Paste { text: text.clone() })
+        .Skills => zlo.skills.on(mut s, .Paste { text: text.clone() })
+        _ => {}
+    }
+}
+
 /// After every turn, for areas with long lists. True when something must be drawn again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let again = false
     if zlo.chat.settle(mut s, scene) { again = true }
     if zlo.compose.settle(mut s, scene) { again = true }
     if zlo.general.settle(mut s, scene) { again = true }
-    if zlo.usage.settle(mut s, scene) { again = true }
-    if zlo.notices.settle(mut s, scene) { again = true }
     if zlo.providers.settle(mut s, scene) { again = true }
     if zlo.keyring.settle(mut s, scene) { again = true }
     if zlo.hooks.settle(mut s, scene) { again = true }

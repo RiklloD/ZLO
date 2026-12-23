@@ -1,0 +1,120 @@
+/// Draws the command menu over whatever page is open.
+namespace zlo.command
+
+priv const W: f32 = 600.0
+priv const TOP: f32 = 96.0
+priv const ROW_H: f32 = 36.0
+priv const HEADER_H: f32 = 28.0
+/// Room at the list's sides, above its first row and under its last.
+priv const INSET: f32 = 4.0
+priv const LIST_MAX: f32 = 380.0
+priv const FEED: str = "feed"
+
+priv fn sheet_id() -> ui.Id { ui.Id.root().child("window").child("cmdk").child("at").child("sheet") }
+fn field_id() -> ui.Id { sheet_id().child("top").child("q").child("in") }
+fn list_id() -> ui.Id { sheet_id().child("list").child(FEED) }
+
+pub fn layer(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    if !s.command.open { return }
+    let l = s.l
+    let p = l.p
+    let entries = s.command.entries
+    let query = s.command.query.trim()
+    let indexing = !query.is_empty() && s.command.past.indexing(query)
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(zlo.kit.BLACK.with_alpha(0.22)), fade_enter: !l.reduced })
+    v.stack("cmdk", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Command(.Close))
+        v.key(.Down, ui.Mods {}, .Command(.Step { down: true }))
+        v.key(.Up, ui.Mods {}, .Command(.Step { down: false }))
+        v.key(.Enter, ui.Mods {}, .Command(.Enter))
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_click(.Command(.Close))
+        v.decorative()
+        v.row("at", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: TOP } }) { mut v =>
+            let plate = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, fade_enter: !l.reduced, enter_dy: if l.reduced { 0.0 } else { 8.0 }, bg: .Some(p.sheet(p.card)), border: .Some(p.wash(p.bg, 0.19, 0.14)), ..zlo.kit.floating(p, zlo.kit.PANEL_RADIUS) })
+            v.col("sheet", ui.Box { style: plate, w: .Fixed { pt: W }, h: .Hug }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed { pt: 52.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    zlo.kit.icon(mut v, "i", zlo.kit.glyphs.SEARCH, 16.0, p.muted)
+                    zlo.kit.field(mut v, l, "q", zlo.kit.Field { label: "Search threads, messages, settings and actions", bare: true, pt: 14.0, h: 28.0, pad: 8.0 }, s.command.query, { move text => .Command(.Type { text }) })
+                }
+                zlo.kit.hairline(mut v, "r1", p.rule(p.card))
+                if entries.is_empty() {
+                    v.col("none", ui.Box { pad: ui.Insets.all(24.0) }) { mut v => zlo.kit.line(mut v, l, "t", "Nothing matches", l.sm().tint(p.muted)) }
+                } else { list(s, mut v, indexing) }
+                zlo.kit.hairline(mut v, "r2", p.rule(p.card))
+                v.row("foot", ui.Box { h: .Fixed { pt: 30.0 }, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    let t = l.xs().tint(p.faint)
+                    zlo.kit.line(mut v, l, "move", "↑↓ move", t)
+                    v.row("enter", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CORNER_DOWN_LEFT, 11.0, p.faint)
+                        zlo.kit.line(mut v, l, "t", "open", t)
+                    }
+                    zlo.kit.line(mut v, l, "esc", "esc close", t)
+                    if indexing { zlo.kit.push(mut v, "room"); zlo.kit.line(mut v, l, "busy", "Searching older chats…", t) }
+                }
+            }
+        }
+    }
+}
+
+/// Where the first message hit is, under its own heading.
+priv fn first_message(entries: [Entry]) -> u64 {
+    for i in 0..entries.len() { if entries[i].bold.is_some() { return i } }
+    entries.len()
+}
+
+priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, indexing: bool) {
+    let n = s.command.entries.len()
+    let head = first_message(s.command.entries)
+    let tall = n.to_f32() * ROW_H + 2.0 * INSET + if head < n { HEADER_H } else { 0.0 }
+    v.col("list", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed { pt: std.num.min<f32>(tall, LIST_MAX) } }) { mut v =>
+        zlo.kit.feed(mut v, FEED, s.command.feed) { mut v, i =>
+            if i < n {
+                let pad = ui.Insets { left: INSET, right: INSET, top: if i == 0 { INSET } else { 0.0 }, bottom: if i + 1 == n { INSET } else { 0.0 } }
+                v.col("line", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+                    if i == head {
+                        v.row("head", ui.Box { h: .Fixed { pt: HEADER_H }, align: .End, pad: ui.Insets { left: 12.0, bottom: 4.0 } }) { mut v =>
+                            zlo.kit.line(mut v, s.l, "t", if indexing { "In messages · indexing older chats…" } else { "In messages" }, s.l.xs().tint(s.l.p.faint))
+                        }
+                    }
+                    line(s, mut v, i)
+                }
+            }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Command(.Scroll { dy })) } else { .Pass } }
+}
+
+priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, ix: u64) {
+    let l = s.l
+    let p = l.p
+    let e = s.command.entries[ix]
+    let on = ix == s.command.selected
+    let ink = if on { p.text } else { zlo.kit.tint(p.card, p.text, 0.82) }
+    zlo.kit.row(mut v, l, "row", zlo.kit.Row { label: e.title.clone(), active: on, h: ROW_H, pad: 12.0, gap: 12.0, on: .Some(p.card), lit: .Some(p.active.on(p.card)) }, .Command(.Pick { ix })) { mut v =>
+        zlo.kit.icon(mut v, "i", e.icon, 16.0, if on { p.text } else { p.muted })
+        v.row("words", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            let t = l.sm().sized(13.0)
+            if e.bold is .Some(bold) {
+                // The snippet in pieces, what was searched for in full ink.
+                let at: u64 = 0
+                for i in 0..bold.len() {
+                    let (from, to) = bold[i]
+                    if from < at { continue }
+                    if from > at { zlo.kit.line(mut v, l, "p$i", e.title[at..from], t.tint(p.muted)) }
+                    zlo.kit.line(mut v, l, "b$i", e.title[from..to], t.semibold())
+                    at = to
+                }
+                zlo.kit.line_fill(mut v, l, "end", e.title[at..e.title.len()], t.tint(p.muted))
+            } else { zlo.kit.line_fill(mut v, l, "t", e.title, t.tint(ink)) }
+        }
+        zlo.kit.line(mut v, l, "hint", clipped(e.hint), l.xs().tint(p.faint))
+    }
+    v.on_input { move e => if e.kind is .Move && !on { .Send(.Command(.Over { ix })) } else { .Pass } }
+}
+
+/// A hint keeps to its end of the row.
+priv fn clipped(hint: str) -> str {
+    let most: u64 = 44
+    if zlo.client.words.char_count(hint) <= most { hint.clone() } else { "${hint[0..zlo.client.words.char_start(hint, most - 1) ?? hint.len()]}…" }
+}

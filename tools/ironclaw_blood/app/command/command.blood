@@ -1,42 +1,247 @@
-/// The command menu, keyboard shortcuts, message search and the quick composer.
+/// The command menu (Ctrl+K): one search field over everything on the map, every conversation,
+/// what was said in them, every settings page and single setting, and the actions of the window.
+/// Rows are keyed by what they open, never by position.
 namespace zlo.command
+
+/// How far a single setting ranks under any other entry with the same score (the start of a
+/// word is worth 500).
+priv const SETTING_PENALTY: i64 = 600
+priv const RESULTS: u64 = 60
+/// Message hits shown: conversations, and hits in each.
+priv const MESSAGE_THREADS: u64 = 8
+priv const HITS_PER_THREAD: u64 = 2
 
 /// What this area remembers. Lives in `State.command`.
 pub struct Part {
-    pub opened: bool = false
+    pub open: bool = false
+    pub query: str = ""
+    pub selected: u64 = 0
+    pub past: zlo.past.Past = zlo.past.Past {}
+    /// What the list shows, worked out after every change that could move it.
+    pub entries: Vec<Entry> = []
+    pub feed: zlo.kit.Feed = zlo.kit.Feed.new()
 }
 
-pub enum Msg { Opened }
+@derive(Eq)
+pub enum Cmd {
+    Thread { id: str }
+    /// Something Mission Control lists: a project, settled work, a document, a planet's glaze.
+    Project { id: str }
+    /// A message that holds the words: opens the conversation there.
+    Message { thread_id: str, message_id: str }
+    Page { page: zlo.Page }
+    Setting { page: zlo.Page, name: str }
+    Scheme { value: str }
+    StatusBar
+    ToggleScheme
+    Tune
+    Keys
+    Browser
+}
 
-pub enum Job { None }
+/// The entry's identity: the same entry keeps its row as the list filters and reorders.
+pub fn Cmd.key(c: Cmd) -> str {
+    match c {
+        .Thread { id } => "thread:$id"
+        .Project { id } => "project:$id"
+        .Message { message_id, .. } => "message:$message_id"
+        .Page { page } => "page:$page"
+        .Setting { page, name } => "setting:$page:$name"
+        .Scheme { value } => "scheme:$value"
+        .StatusBar => "status-bar", .ToggleScheme => "toggle-scheme", .Tune => "tune", .Keys => "keys", .Browser => "browser"
+    }
+}
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
+pub struct Entry {
+    pub cmd: Cmd
+    pub icon: str
+    pub title: str
+    /// At the right: the kind of entry, or its shortcut.
+    pub hint: str
+    /// A message hit draws its snippet in place of the title: the words, and the bold parts.
+    pub bold: Option<Vec<(u64, u64)>> = .None
+}
+
+/// What Mission Control lists here.
+pub struct Mapped { pub id: str, pub title: str, pub hint: str, pub document: bool = false }
+
+pub enum Msg {
+    Toggle
+    Close
+    Type { text: str }
+    Step { down: bool }
+    /// The pointer moved onto a row.
+    Over { ix: u64 }
+    Enter
+    Pick { ix: u64 }
+    Scroll { dy: f32 }
+    Past(zlo.past.Msg)
+}
+
+pub enum Job { Past(zlo.past.Job) }
+
+/// This area opens no menus of its own.
 @derive(Eq, Show) pub enum Menu { None }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.command.opened = true }
+    match move msg {
+        .Toggle => if s.command.open { s.command.open = false } else {
+            s.command.open = true
+            s.command.query = ""
+            s.command.feed = zlo.kit.Feed.new()
+            s.over.pop = .None
+            s.focus = .Some(field_id())
+            typed(mut s)
+        }
+        .Close => s.command.open = false
+        .Type { text } => { s.command.query = text; typed(mut s) }
+        .Step { down } => {
+            let n = s.command.entries.len()
+            if n == 0 { return }
+            s.command.selected = if down { (s.command.selected + 1) % n } else { (s.command.selected + n - 1) % n }
+            let key = s.command.entries[s.command.selected].cmd.key()
+            s.command.feed.reveal(key)
+        }
+        .Over { ix } => if ix < s.command.entries.len() { s.command.selected = ix }
+        .Enter => on(mut s, .Pick { ix: s.command.selected })
+        .Pick { ix } => if ix < s.command.entries.len() {
+            let cmd = s.command.entries[ix].cmd.clone()
+            s.command.open = false
+            pick(mut s, move cmd)
+        }
+        .Scroll { dy } => { s.command.feed.scroll(dy); s.command.feed.stick = false }
+        .Past(m) => { zlo.past.on(mut s, move m); refresh(mut s) }
+    }
+}
+
+/// The words changed: the first row is lit, and messages and settled work are looked up.
+priv fn typed(mut s: zlo.State) {
+    s.command.selected = 0
+    let query = s.command.query.clone()
+    zlo.past.search(mut s, query)
+    zlo.mission.command_search(mut s, query)
+    refresh(mut s)
+    s.command.feed.to_top()
+}
+
+/// Works the list out again. Whoever changes what it lists calls this; closed it costs nothing.
+pub fn refresh(mut s: zlo.State) {
+    if !s.command.open { return }
+    s.command.entries = matches(s)
+    s.command.selected = std.num.min<u64>(s.command.selected, s.command.entries.len().saturating_sub(1))
+    let keys = [e.cmd.key() for e in s.command.entries]
+    s.command.feed.stick = false
+    s.command.feed.sync(keys)
+}
+
+priv fn pick(mut s: zlo.State, move cmd: Cmd) {
+    match move cmd {
+        .Thread { id } => zlo.mission.open_thread(mut s, id, .None)
+        .Project { id } => zlo.mission.open_from_command(mut s, id)
+        .Message { thread_id, message_id } => zlo.mission.open_thread(mut s, thread_id, .Some(message_id))
+        .Page { page } => zlo.frame.show(mut s, page)
+        .Setting { page, name } => zlo.nav.open(mut s, page, .Some(name))
+        .Scheme { value } => {
+            let before = s.prefs.keys()
+            s.prefs.scheme = value
+            s.save_prefs(before)
+        }
+        .StatusBar => zlo.frame.on(mut s, .ToggleStatusBar)
+        .ToggleScheme => zlo.frame.on(mut s, .ToggleScheme)
+        .Tune => zlo.tune.on(mut s, .Toggle)
+        .Keys => zlo.mission.show_keys(mut s)
+        .Browser => if !s.link.url.is_empty() { s.acts.push(.OpenUrl { url: s.link.url.clone() }) }
+    }
+}
+
+priv fn entry(move cmd: Cmd, icon: str, title: str, hint: str) -> Entry { Entry { cmd, icon: icon.clone(), title: title.clone(), hint: hint.clone() } }
+
+/// Everything there is, in the order an empty search shows it: the map, conversations it does
+/// not have, settings, actions.
+fn entries(s: zlo.State) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let typed = !s.command.query.trim().is_empty()
+    let mapped = zlo.mission.command_entries(s)
+    let rows: Vec<(i64, Entry)> = []
+    for r in s.inbox.rows {
+        // Each thing is listed once, as the map has it. What went on elsewhere is listed from there.
+        if mapped.any({ m => m.id == r.thread_id }) { continue }
+        let title = zlo.inbox.title_of(r)
+        if r.moved_to.is_some() && mapped.any({ m => m.title == title }) { continue }
+        let hint = if r.profile_id == zlo.client.profile.NOVA_PROFILE_ID { "Nova" }
+            else { "${span(r.last_activity_at, s.wall_ms)} ago · ${s.inbox.profile_name(r.profile_id)}" }
+        rows.push((r.last_activity_at, entry(.Thread { id: r.thread_id.clone() }, zlo.kit.glyphs.INBOX, title, hint)))
+    }
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    for (_, e) in move rows { out.push(move e) }
+    for m in mapped { out.push(entry(.Project { id: m.id.clone() }, if m.document { zlo.kit.glyphs.FILE_TEXT } else { zlo.kit.glyphs.TARGET }, m.title, m.hint)) }
+    for g in zlo.nav.shown(s) { for e in g.pages { out.push(entry(.Page { page: e.page }, e.icon, e.label, "Settings")) } }
+    // Typed, every single setting finds its page too ("Wallpaper"); else the pages stand for them.
+    if typed { for (name, e) in zlo.nav.all_settings(s) { out.push(entry(.Setting { page: e.page, name: name.clone() }, e.icon, name, "Settings › ${e.label}")) } }
+    for (value, icon, label) in [("system", zlo.kit.glyphs.SETTINGS_2, "Theme: System"), ("light", zlo.kit.glyphs.SUN, "Theme: Light"), ("dark", zlo.kit.glyphs.MOON, "Theme: Dark")] {
+        if s.prefs.scheme != value { out.push(entry(.Scheme { value: value.clone() }, icon, label, "Appearance")) }
+    }
+    out.push(entry(.StatusBar, zlo.kit.glyphs.PANEL_BOTTOM, "Toggle status bar", zlo.client.os_words.mac_or("⇧⌘S", "Ctrl+Shift+S")))
+    out.push(entry(.ToggleScheme, zlo.kit.glyphs.PALETTE, "Toggle light and dark", zlo.client.os_words.mac_or("⇧⌘Y", "Ctrl+Shift+Y")))
+    out.push(entry(.Tune, zlo.kit.glyphs.SLIDERS_HORIZONTAL, "Tune motion", zlo.client.os_words.mac_or("⌃⌥⌘K", "Ctrl+Alt+Shift+K")))
+    out.push(entry(.Keys, zlo.kit.glyphs.KEYBOARD, "Show every key of Mission Control", "?"))
+    out.push(entry(.Browser, zlo.kit.glyphs.GLOBE, "Open the web UI in the browser", "Action"))
+    out
+}
+
+/// The entries that answer the words, best first, then the messages that hold them.
+fn matches(s: zlo.State) -> Vec<Entry> {
+    let query = std.text.lower(zlo.client.words.trim(s.command.query))
+    let all = entries(s)
+    if query.is_empty() { return [e.clone() for e in all[0..std.num.min<u64>(all.len(), RESULTS)]] }
+    // The order they came in breaks a tie.
+    let scored: Vec<(i64, u64)> = []
+    for i in 0..all.len() {
+        // "status bar" still toggles the bar first.
+        let less: i64 = if all[i].cmd is .Setting { .. } { SETTING_PENALTY } else { 0 }
+        if zlo.score.score(query, std.text.lower(all[i].title)) is .Some(n) { scored.push((n - less, i)) }
+    }
+    scored.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
+    let out: Vec<Entry> = []
+    for (_, i) in scored { if out.len() < RESULTS { out.push(all[i].clone()) } }
+    out.append_move(said(s, query))
+    out
+}
+
+priv fn said(s: zlo.State, query: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let found = zlo.past.results(s, query)
+    for t in 0..std.num.min<u64>(found.len(), MESSAGE_THREADS) {
+        let title = zlo.client.words.trim(found[t].title ?? "").to_owned()
+        if title.is_empty() { title = "Conversation" }
+        let origin = zlo.past.origin_label(found[t].origin)
+        let hint = if origin.is_empty() { title } else { "$origin · $title" }
+        for h in 0..std.num.min<u64>(found[t].hits.len(), HITS_PER_THREAD) {
+            let hit = found[t].hits[h].clone()
+            let (words, at) = zlo.past.unmarked(hit.snippet)
+            let bold: Vec<(u64, u64)> = []
+            for m in hit.highlights { if m.end < at.len() && at[m.start] < at[m.end] { bold.push((at[m.start], at[m.end])) } }
+            out.push(Entry { cmd: .Message { thread_id: hit.thread_id.clone(), message_id: hit.message_id.clone() }, icon: zlo.kit.glyphs.MESSAGES_SQUARE.clone(), title: words, hint: hint.clone(), bold: .Some(bold) })
+        }
+    }
+    out
+}
+
+/// "under a minute", "14 min", "1 h 30 min", "a day", "3 days".
+pub fn span(since_ms: i64, now_ms: i64) -> str {
+    let m = std.num.max<i64>((now_ms - since_ms) / 60_000, 0)
+    let (d, h, r) = (m / 1440, m / 60, m % 60)
+    if d == 0 { if h == 0 { if r == 0 { "under a minute" } else { "$r min" } } else if r == 0 || h >= 6 { "$h h" } else { "$h h $r min" } }
+    else if d == 1 { "a day" } else { "$d days" }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
     let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+    match move job { .Past(j) => if c is .Some(on) { zlo.past.run(move j, on, msgs, wake) } }
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
-}
-
-/// Draws the page that is open, in a main area `w` by `h`.
-pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
-    let _ = h
-    zlo.pages.page(mut v, "command", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
-}
-
-/// The lines of menu `m`; none for a popover that `body` draws.
+/// The lines of menu `m`; it has none.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
     let _ = s.page
     match m { .None => [] }
@@ -55,8 +260,4 @@ pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
 }
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
-pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
-    let _ = scene.focused()
-    false
-}
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool { s.command.open && s.command.feed.measure(scene, list_id()) }

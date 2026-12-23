@@ -1,4 +1,5 @@
 /// What every settings page is built from, with the Rune app's `pages/common.rs` measures.
+/// The controls are in `controls.blood`, the banner naming the computer in `target.blood`.
 namespace zlo.pages
 
 pub const MAX_WIDTH: f32 = 760.0
@@ -17,16 +18,76 @@ pub fn page(mut v: ui.View<zlo.Msg>, key: str, w: f32, content: |mut ui.View<zlo
     }
 }
 
-/// The page's title and its line about what is here, with buttons at the right.
+/// The least a page's title and line are given beside its actions.
+priv const HEADING_LEAST: f32 = 240.0
+
+/// Whether actions `need` wide go under the title rather than beside it, in a main area `w` wide.
+pub fn header_stacks(w: f32, need: f32) -> bool { column(w) < HEADING_LEAST + 16.0 + need }
+
+/// The page's title and its line about what is here (the page's own from `blurb_of` when
+/// `blurb` is empty), with buttons at the right, centred on both.
 @inline
 pub fn header(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, blurb: str, actions: |mut ui.View<zlo.Msg>| -> ()) {
     v.row("page-header", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "title", title, l.sm().sized(20.0).medium())
-            if !blurb.is_empty() { zlo.kit.para(mut v, l, "blurb", blurb, l.sm().tint(l.p.muted)) }
-        }
+        heading(mut v, l, title, blurb)
         v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v => actions(mut v) }
     }
+}
+
+/// `header` whose buttons go under the title when `stacked` (`header_stacks`).
+@inline
+pub fn header_in(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, stacked: bool, title: str, blurb: str, actions: |mut ui.View<zlo.Msg>| -> ()) {
+    let b = ui.Box { w: .Fill, h: .Hug, gap: if stacked { 8.0 } else { 16.0 }, align: if stacked { .Start } else { .Center }, pad: ui.Insets { bottom: 8.0 } }
+    let g = if stacked { v.open_col("page-header", b) } else { v.open_row("page-header", b) }
+    heading(mut v, l, title, blurb)
+    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => actions(mut v) }
+    v.end(move g)
+}
+
+/// The header of a page whose one button reads it again: level with the title, not centred.
+pub fn header_refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, blurb: str, busy: bool, move msg: zlo.Msg) {
+    v.row("page-header", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        heading(mut v, l, title, blurb)
+        refresh(mut v, l, busy, move msg)
+    }
+}
+
+fn heading(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, blurb: str) {
+    let words = if blurb.is_empty() { blurb_of(title) } else { blurb.clone() }
+    v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "title", title, l.sm().sized(20.0).medium())
+        if !words.is_empty() { zlo.kit.para(mut v, l, "blurb", words, l.sm().tint(l.p.muted)) }
+    }
+}
+
+/// The one line under each page's title (`workspace/settings_nav.rs`), by that title.
+pub fn blurb_of(title: str) -> str {
+    let mac = std.os.target() is .MacOs
+    let words = match title {
+        "General" => if mac { "Startup, updates and SnapShots for ZLO on this Mac." } else { "Startup and updates for ZLO on this computer." }
+        "Appearance" => "Theme, wallpaper, motion, text size and the window's layout."
+        "Voice" => "Dictation, spoken replies, talk mode and the wake word."
+        "Notifications" => "Approvals, failed and finished runs, and where they are delivered."
+        "Providers" => "The accounts, API keys and CLI agents that run your threads, and the models the picker shows."
+        "Profiles" => "Who the agent is: each profile's soul, default model, folder and tools."
+        "Threads" => "How threads run: follow-ups, the model picker, Mission Control, worktrees, compaction and imports."
+        "Memory" => if mac { "What ZLO remembers, on this Mac and in Supermemory." } else { "What ZLO remembers, on this computer and in Supermemory." }
+        "Skills" => "Instructions the agent loads when they fit, and a catalog to install more."
+        "Plugins" => "Installed plugins, MCP servers and channels, and the catalog."
+        "Hooks" => "Hooks a run installs, where each comes from and whether it is live."
+        "Permissions" => if mac { "What tools may do without asking, and which folders ZLO may use." } else { "What tools may do without asking." }
+        "Keys" => "Every key ZLO holds, in one place."
+        "Automations" => "Schedules and routines that start threads on their own."
+        "Projects" => "The projects the agent works on."
+        "Files" => "The memory, workspace and skill files the agent sees."
+        "Computers" => if mac { "This Mac and the other computers ZLO runs threads on, and the devices paired with them." }
+            else { "This computer and the other computers ZLO runs threads on, and the devices paired with them." }
+        "Usage" => "Subscription limits, cost and tokens of the coding CLIs."
+        "Trace Commons" => "Traces you contributed and the credits they earned."
+        "Operator" => "ZLO's backend: status, setup, config, logs and the run inspector."
+        _ => ""
+    }
+    words.clone()
 }
 
 /// A group's heading and its note.
@@ -37,7 +98,7 @@ pub fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, note: str = "
     }
 }
 
-/// The fill of a card of rows.
+/// The fill of a card of rows; what a control in one lies on (`Press.on`).
 pub fn block_fill(p: zlo.kit.Palette) -> ui.Color { p.wash(p.bg, 0.045, 0.045) }
 
 /// Setting rows on one sheet. Put `rule` between two of them.
@@ -52,31 +113,72 @@ pub fn rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) {
     }
 }
 
+/// The least the words of a setting are given beside its control.
+priv const WORDS_LEAST: f32 = 150.0
+
+/// Whether a control `need` wide goes under its words, on a page in a main area `w` wide.
+pub fn row_stacks(w: f32, need: f32) -> bool { column(w) - 32.0 < WORDS_LEAST + 16.0 + need }
+
 /// One setting: what it is, what it does, and its control at the right.
 @inline
 pub fn setting(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, words: str, control: |mut ui.View<zlo.Msg>| -> ()) {
-    v.row("setting-$title", ui.Box { h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
-        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "t", title, l.sm().medium())
-            if !words.is_empty() { zlo.kit.para(mut v, l, "d", words, l.xs()) }
-        }
-        v.row("control", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
-    }
+    setting_in(mut v, l, false, title, words) { mut v => control(mut v) }
 }
 
+/// `setting` whose control goes under its words when `stacked` (`row_stacks`): a narrow window
+/// has no room for a wide one beside them.
+@inline
+pub fn setting_in(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, stacked: bool, title: str, words: str, control: |mut ui.View<zlo.Msg>| -> ()) {
+    let b = ui.Box { h: .Hug, min_h: 60.0, gap: if stacked { 8.0 } else { 16.0 }, align: if stacked { .Start } else { .Center }, justify: if stacked { .Center } else { .Start }, pad: ui.Insets.xy(16.0, 12.0) }
+    let g = if stacked { v.open_col("setting-$title", b) } else { v.open_row("setting-$title", b) }
+    v.col("words", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 17.0, ..l.sm().medium() })
+        if !words.is_empty() { zlo.kit.para(mut v, l, "d", words, l.xs().loose()) }
+    }
+    v.row("control", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
+    v.end(move g)
+}
+
+/// A quiet centred line for an empty list or a page still being read.
 pub fn empty(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
-    v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center }) { mut v =>
-        zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered())
+    v.col("empty", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 48.0), align: .Center, style: v.style(ui.Style { fade_enter: !l.reduced }) }) { mut v =>
+        v.col("hold", ui.Box { h: .Hug, max_w: 520.0 }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.muted).centered()) }
     }
 }
 
-/// Why something on the page failed.
-pub fn error(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
+/// Why something on the page failed. Nothing for no words.
+pub fn error(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) { status_line(mut v, l, "page-error", words, l.p.danger) }
+
+/// A line of good news or a warning under the header.
+pub fn notice(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, ink: ui.Color) { status_line(mut v, l, "page-notice", words, ink) }
+
+/// `error` and `notice` under a key of the caller's, where a page has several.
+pub fn status_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str, ink: ui.Color) {
     if words.is_empty() { return }
-    v.col("page-error", ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 } }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(l.p.danger)) }
+    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { bottom: 12.0 }, style: v.style(ui.Style { fade_enter: !l.reduced, transition: l.arriving() }) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().tint(ink)) }
 }
 
 /// The button that reads the page again; it breathes while it does.
-pub fn refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, busy: bool, move msg: zlo.Msg) {
-    zlo.kit.button(mut v, l, "refresh", zlo.kit.Button { loading: busy, ..zlo.kit.Button.glyph("Refresh", zlo.kit.glyphs.REFRESH_CW) }, move msg)
+pub fn refresh(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, busy: bool, move msg: zlo.Msg) { icon_button(mut v, l, "refresh", zlo.kit.glyphs.REFRESH_CW, "Refresh", move msg, busy) }
+
+/// The card: the neutral raised plate, 12 points of room, what is in it 8 apart. `on` is what it lies on.
+@inline
+pub fn card(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, on: ui.Color, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(card_fill(l.p, on)), border_w: 1.0, border: .Some(l.p.wash(on, 0.151, 0.07)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+    v.col(key, ui.Box { style: st, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
 }
+
+/// The fill of a `card` lying on `on`; what a control in it lies on.
+pub fn card_fill(p: zlo.kit.Palette, on: ui.Color) -> ui.Color { if p.light { p.card } else { zlo.kit.tint(on, zlo.kit.WHITE, 0.06) } }
+
+/// A bordered panel of rows (the Usage page's tables): `body` draws the rows, `panel_rule` between two.
+@inline
+pub fn panel(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, body: |mut ui.View<zlo.Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(l.p.card), border_w: 1.0, border: .Some(l.p.border.on(l.p.card)), radius: zlo.kit.PANEL_RADIUS, corners: .Squircle })
+    v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
+}
+
+pub fn panel_rule(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str) { zlo.kit.hairline(mut v, key, l.p.border.on(l.p.card)) }
+
+/// 12 point muted words that wrap.
+pub fn muted(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, words: str) { zlo.kit.para(mut v, l, key, words, l.xs()) }

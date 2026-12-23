@@ -1,62 +1,319 @@
-/// Settings: General, Appearance, Threads, Permissions and Traces.
+/// Settings: General, Appearance, Threads, Permissions and Trace Commons. What each page does
+/// lives beside this file; here is what they share: the preferences they change, the messages
+/// and jobs, and which page is drawn.
 namespace zlo.general
 
 /// What this area remembers. Lives in `State.general`.
 pub struct Part {
-    pub opened: bool = false
+    /// Under the page's title: why something failed, and good news.
+    pub error: str = ""
+    pub notice: str = ""
+    pub tools: zlo.tools.Part = zlo.tools.Part {}
+    pub traces: zlo.traces.Part = zlo.traces.Part {}
+    pub running: zlo.running.Part = zlo.running.Part {}
+    pub updates: zlo.updates.Part = zlo.updates.Part {}
+    pub tune: zlo.tune.Part = zlo.tune.Part {}
+    pub wall: zlo.wallpaper.Part = zlo.wallpaper.Part {}
+    pub login: Login = Login {}
+    /// What ZLO calls the computer it runs on.
+    pub computer: str = ""
+    /// A read of the tools the person asked for is under way.
+    pub reading: bool = false
+    /// The gateway answered since the app started.
+    met: bool = false
 }
 
-pub enum Msg { Opened }
+/// How this computer starts ZLO, as its files say.
+@derive(Copy)
+pub struct Login {
+    pub on: bool = false
+    /// The app runs from its install, so it can start at login.
+    pub installed: bool = false
+    /// The computer has GDM, whose automatic login can be set.
+    pub gdm: bool = false
+    pub auto: bool = false
+    /// The admin password is being asked for.
+    pub busy: bool = false
+}
 
-pub enum Job { None }
+/// One change of a preference; `apply` writes it.
+pub enum Pref {
+    Scheme(str)
+    /// Goes to the light or the dark side by the theme's own brightness.
+    Theme(str)
+    Accent(str)
+    Wallpaper(zlo.prefs.Wallpaper)
+    Effect(str)
+    Area(str)
+    /// In percent.
+    Opacity(u32)
+    Fit(str)
+    /// Minutes.
+    Interval(u32)
+    Paper(str)
+    Frosted(bool)
+    Motion(str)
+    Size(u32)
+    Width(u32)
+    StatusBar(bool)
+    FollowUps(zlo.prefs.FollowUps)
+    MatrixPicker(bool)
+    SettleHours(u32)
+    ParkHours(u32)
+    Tuning(Map<str, f32>)
+}
 
-/// The menus and popovers this area opens (`zlo.pop.What`).
-@derive(Eq, Show) pub enum Menu { None }
+pub enum Msg {
+    /// The app started.
+    Started
+    Refresh
+    ToggleLogin
+    ToggleAutoLogin
+    LoginRead { now: Login }
+    LoginSet { now: Login, why: Option<str> }
+    Named { computer: str }
+    Set(Pref)
+    Tune(zlo.tune.Msg)
+    Tools(zlo.tools.Msg)
+    Traces(zlo.traces.Msg)
+    Running(zlo.running.Msg)
+    Updates(zlo.updates.Msg)
+    Wallpaper(zlo.wallpaper.Msg)
+    /// Asks for a picture, or a folder of them, and uses it as the wallpaper.
+    PickPicture { folder: bool }
+    Picked { folder: bool, got: Result<Option<str>, str> }
+    /// What the desktop prefers changed.
+    Desktop { dark: Option<bool>, reduced: Option<bool> }
+    /// The battery saver looks at the clock.
+    Idle
+    /// Something was done that shows nothing.
+    Quiet
+}
+
+pub enum Job {
+    /// Reads the login files, and names the computer.
+    Login { here: zlo.startup.Here }
+    SetLogin { here: zlo.startup.Here, on: bool }
+    SetAutoLogin { here: zlo.startup.Here, on: bool }
+    Name
+    Tools(zlo.tools.Job)
+    Traces(zlo.traces.Job)
+    Running(zlo.running.Job)
+    Updates(zlo.updates.Job)
+    Wallpaper(zlo.wallpaper.Job)
+    PickPicture { folder: bool, home: str }
+    /// Follows what the desktop prefers (dark, less motion) for as long as the app runs.
+    Watch
+}
+
+/// The menus this area opens: one per select of Appearance.
+@derive(Copy, Eq, Show)
+pub enum Menu { LightTheme, DarkTheme, Wallpaper, Effect, Area, Opacity, Fit, Interval, Paper, Motion, Size, Width }
+
+// --- preferences ---
+
+/// Writes `change` into `p`.
+pub fn apply(mut p: zlo.prefs.Prefs, move change: Pref) {
+    match move change {
+        .Scheme(v) => p.scheme = v
+        .Theme(id) => if zlo.kit.theme_for(id, true).id == id { p.light_theme = id } else { p.theme = id }
+        .Accent(v) => p.accent = v
+        .Wallpaper(w) => p.wallpaper = .Known(move w)
+        .Effect(v) => p.wallpaper_effect = v
+        .Area(v) => p.wallpaper_area = v
+        .Opacity(n) => p.wallpaper_opacity = n.to_f32() / 100.0
+        .Fit(v) => p.wallpaper_fit = v
+        .Interval(n) => p.wallpaper_interval = n
+        .Paper(v) => p.paper = v
+        .Frosted(v) => p.frosted_menus = v
+        .Motion(v) => p.reduce_motion = v
+        .Size(n) => p.ui_font_size = n.to_f32()
+        .Width(n) => p.conversation_width = n.to_f32()
+        .StatusBar(v) => p.status_bar_hidden = !v
+        .FollowUps(v) => p.follow_ups = .Known(v)
+        .MatrixPicker(v) => p.signal_matrix_picker = v
+        .SettleHours(n) => p.mission_settle_hours = n
+        .ParkHours(n) => p.mission_park_hours = n
+        .Tuning(m) => p.tuning = move m
+    }
+}
+
+/// Makes a change at once in the running app, and saves it.
+pub fn set(mut s: zlo.State, move change: Pref) {
+    let paints = change is .Wallpaper(_) | .Effect(_) | .Fit(_) | .Opacity(_) | .Interval(_) | .Paper(_) | .Area(_)
+    // The person's own pick of a picture fades in over the old one.
+    let asked = change is .Wallpaper(_) | .Effect(_) | .Fit(_)
+    let before = s.prefs.keys()
+    apply(mut s.prefs, move change)
+    s.save_prefs(before)
+    if paints { zlo.wallpaper.reload(mut s, asked) }
+}
+
+// --- what happens ---
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
-    match move msg { .Opened => s.general.opened = true }
+    match move msg {
+        .Started => {
+            s.run("", .General(.Login { here: s.here.clone() }))
+            s.run("desktop", .General(.Watch))
+            zlo.wallpaper.reload(mut s, false)
+        }
+        .Refresh => refresh(mut s)
+        .LoginRead { now } => s.general.login = Login { busy: s.general.login.busy, ..now }
+        .ToggleLogin => s.run("", .General(.SetLogin { here: s.here.clone(), on: !s.general.login.on }))
+        .ToggleAutoLogin => {
+            if s.general.login.busy { return }
+            s.general.login.busy = true
+            s.general.error = ""
+            s.run("", .General(.SetAutoLogin { here: s.here.clone(), on: !s.general.login.auto }))
+        }
+        .LoginSet { now, why } => { s.general.login = now; s.general.error = why ?? "" }
+        .Named { computer } => s.general.computer = move computer
+        .Set(change) => set(mut s, move change)
+        .Tune(m) => zlo.tune.on(mut s, move m)
+        .Tools(m) => { if m is .Listed(_) { s.general.reading = false }; zlo.tools.on(mut s, move m) }
+        .Traces(m) => zlo.traces.on(mut s, move m)
+        .Running(m) => zlo.running.on(mut s, move m)
+        .Updates(m) => zlo.updates.on(mut s, move m)
+        .Wallpaper(m) => zlo.wallpaper.on(mut s, move m)
+        .PickPicture { folder } => s.run("pick-picture", .General(.PickPicture { folder, home: s.here.home.clone() }))
+        .Picked { folder, got } => match move got {
+            .Ok(path) => if move path is .Some(at) { set(mut s, .Wallpaper(if folder { .Folder { path: at } } else { .Image { path: at } })) }
+            .Err(why) => s.general.error = move why
+        }
+        .Desktop { dark, reduced } => {
+            s.system_dark = dark ?? s.system_dark
+            s.system_reduced = reduced ?? s.system_reduced
+            s.l = s.look_now()
+        }
+        .Idle => zlo.quiet.due(mut s)
+        .Quiet => {}
+    }
+}
+
+/// The gateway answers: what is asked for once per launch.
+pub fn connected(mut s: zlo.State) {
+    if s.general.met { return }
+    s.general.met = true
+    s.run("", .General(.Name))
+    zlo.updates.start(mut s)
+}
+
+fn refresh(mut s: zlo.State) {
+    s.general.reading = true
+    s.run("", .General(.Login { here: s.here.clone() }))
+    zlo.traces.refresh(mut s)
+    zlo.running.refresh(mut s)
+    s.run("tools", .General(.Tools(.List)))
+}
+
+/// One of its pages came to the front: read, or read again.
+pub fn opened(mut s: zlo.State, page: zlo.Page) {
+    let _ = page
+    refresh(mut s)
+}
+
+fn login_now(h: zlo.startup.Here) -> Login needs { std.sys.Fs } {
+    Login { on: zlo.startup.login_enabled(h), installed: zlo.startup.bundle(h) is .Some(_), gdm: zlo.startup.gdm_config() is .Some(_), auto: zlo.startup.auto_login_enabled(h) }
 }
 
 /// Runs on a worker; answers with messages (`zlo.crew.tell`).
-pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs } {
-    let _ = c
-    let _ = cancel
-    match move job { .None => { let _ = zlo.crew.tell(msgs, wake, .Wake) } }
+pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.crew.Hands, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    let told: Msg = match move job {
+        .Login { here } => .LoginRead { now: login_now(here) }
+        .SetLogin { here, on: want } => { let why = zlo.startup.set_login(here, want); .LoginSet { now: login_now(here), why } }
+        .SetAutoLogin { here, on: want } => { let why = zlo.startup.set_auto_login(here, want); .LoginSet { now: login_now(here), why } }
+        .Wallpaper(j) => { zlo.wallpaper.run(move j, msgs, wake); return }
+        .PickPicture { folder, home } => .Picked { folder, got: if folder { zlo.picker.folder("Use this folder", home) } else { zlo.picker.file("Use as wallpaper", home, "Pictures", ["png", "jpg", "jpeg", "webp", "heic", "gif"]) } }
+        .Watch => { zlo.desktop.watch(msgs, wake, cancel); return }
+        .Name => .Named { computer: computer_name(c) }
+        .Updates(j) => { if c is .Some(on_it) { zlo.updates.run(j, on_it, msgs, wake, cancel) }; return }
+        .Tools(j) => if c is .Some(on_it) { zlo.tools.run(j, on_it) } else { return }
+        .Traces(j) => if c is .Some(on_it) { zlo.traces.run(j, on_it) } else { return }
+        .Running(j) => if c is .Some(on_it) { zlo.running.run(move j, on_it) } else { return }
+    }
+    let _ = zlo.crew.tell(msgs, wake, .General(move told))
 }
 
-/// One of its pages came to the front.
-pub fn opened(mut s: zlo.State, page: zlo.Page) {
-    let _ = page
-    on(mut s, .Opened)
+/// What ZLO calls this computer: the name its engine reports, else its host name.
+fn computer_name(c: Option<zlo.client.Client>) -> str needs { zlo.client.Wire, std.sys.Fs } {
+    if c is .Some(on_it) {
+        let label: Option<str> = try { .Some(zlo.client.environment_calls.fetch_descriptor(on_it.base_url().clone(), 5_000)?.label.trim().clone()) } catch { zlo.client.Failure { .. } => .None }
+        if label is .Some(name) && !name.is_empty() { return name.clone() }
+    }
+    let host = std.text.trim(std.sys.Fs.read_text("/etc/hostname") ?? "")
+    if host.is_empty() { "This computer" } else { host }
 }
+
+// --- drawing ---
 
 /// Draws the page that is open, in a main area `w` by `h`.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let _ = h
-    zlo.pages.page(mut v, "general", w) { mut v => zlo.pages.header(mut v, s.l, zlo.nav.label(s.page), "", { mut v => zlo.kit.gap_w(mut v, "none", 0.0) }) }
+    let l = s.l
+    let title = match s.page { .Threads => "Threads", .Appearance => "Appearance", .Permissions => "Permissions", .Traces => "Trace Commons", _ => "General" }
+    zlo.pages.page(mut v, "settings-$title", w) { mut v =>
+        zlo.pages.header_refresh(mut v, l, title, "", s.general.reading, .General(.Refresh))
+        zlo.pages.error(mut v, l, s.general.error)
+        zlo.pages.notice(mut v, l, s.general.notice, l.p.success)
+        match s.page {
+            .Threads => zlo.running.draw(s, mut v, w)
+            .Appearance => zlo.appearance.draw(s, mut v, w)
+            .Permissions => { zlo.tools.approvals(s, mut v); zlo.tools.per_tool(s, mut v, w) }
+            .Traces => zlo.traces.draw(s, mut v)
+            _ => {
+                zlo.pages.group(mut v, l, "Startup")
+                startup(s, mut v)
+                zlo.pages.group(mut v, l, "Updates", "Updates download in the background and install when you restart.")
+                zlo.updates.draw(s, mut v)
+            }
+        }
+    }
 }
 
-/// The lines of menu `m`; none for a popover that `body` draws.
+priv fn startup(s: zlo.State, mut v: ui.View<zlo.Msg>) {
+    let l = s.l
+    let g = s.general.login
+    let mac = std.os.target() is .MacOs
+    zlo.pages.rows(mut v, l, "startup") { mut v =>
+        let words = if !g.installed {
+            if mac { "Available when ZLO runs from ZLO.app (tools/ironclaw_blood/bundle.sh)." } else { "Available when ZLO runs from its install (install-linux.sh)." }
+        } else if mac { "Starts ZLO when you log in to your Mac." } else { "Starts ZLO when you log in to this computer." }
+        zlo.pages.setting(mut v, l, "Open at login", words) { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "Open at login", g.on, .General(.ToggleLogin), !g.installed)
+        }
+        if mac { return }
+        zlo.pages.rule(mut v, l, "r1")
+        let says = if !g.gdm { "Needs GDM, GNOME's login screen." } else if g.busy { "Waiting for the admin password…" }
+            else { "Signs you in whenever this computer turns on, so ZLO starts with no one at the keyboard. Also turns on Open at login. Anyone at the computer gets your desktop; asks for the admin password." }
+        zlo.pages.setting(mut v, l, "Sign in automatically", says) { mut v =>
+            zlo.pages.toggle(mut v, l, "sw", "Sign in automatically", g.auto, .General(.ToggleAutoLogin), !g.gdm || g.busy)
+        }
+    }
+}
+
+/// The lines of menu `m`.
 pub fn items(s: zlo.State, m: Menu) -> Vec<zlo.kit.Item> {
-    let _ = s.page
-    match m { .None => [] }
+    let now = zlo.appearance.current(s, m)
+    [zlo.kit.Item { label: o.1.clone(), checked: o.0 == now } for o in zlo.appearance.options(s, m)]
 }
 
 pub fn picked(mut s: zlo.State, m: Menu, ix: u64) {
-    let _ = s.page
-    let _ = ix
-    match m { .None => {} }
+    let all = zlo.appearance.options(s, m)
+    if ix >= all.len() { return }
+    let value = all[ix].0.clone()
+    if zlo.appearance.pick(m, value) is .Some(msg) { on(mut s, move msg) }
 }
 
 pub fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, m: Menu) {
     let _ = s.page
     let _ = v.vp()
-    match m { .None => {} }
+    let _ = m
 }
 
 /// After every turn: reads heights back into its long lists (`zlo.kit.Feed.measure`). True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let _ = s.page
     let _ = scene.focused()
+    zlo.wallpaper.fits(mut s)
     false
 }
