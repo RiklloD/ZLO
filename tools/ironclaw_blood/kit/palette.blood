@@ -196,6 +196,11 @@ pub fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
     from_oklab(Oklab { l: x.l + (y.l - x.l) * t, a: x.a + (y.a - x.a) * t, b: x.b + (y.b - x.b) * t }, 1.0)
 }
 
+/// `a` with `t` of `b` in it, by the light they give off, as Rune mixes two colours.
+priv fn blend(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }
+}
+
 /// The base plane `by` OKLab lightness nearer the text, in the theme's own tint:
 /// what rune-kit builds its layers, field edges and wells from.
 pub fn Palette.step(p: Palette, by: f32) -> ui.Color {
@@ -237,16 +242,19 @@ pub fn Palette.focus(p: Palette) -> ui.Color { oklch(if p.light { 0.58 } else { 
 /// The information colour, which no theme sets.
 pub fn Palette.info(p: Palette) -> ui.Color { oklch(if p.light { 0.52 } else { 0.76 }, 0.12, 250.0) }
 
-/// `c` moved away from `surface` until it reads at `floor` to one.
+/// `c` moved towards black or white, no further than it takes to read at `floor` to one on `surface`.
 pub fn legible(c: ui.Color, surface: ui.Color, floor: f32) -> ui.Color {
-    let out = c
-    let up = luminance(surface) < 0.18
-    for _ in 0..40 {
-        if contrast(out, surface) >= floor { return out }
-        let o = to_oklab(out)
-        out = from_oklab(Oklab { l: ui.clamp01(if up { o.l + 0.02 } else { o.l - 0.02 }), ..o }, 1.0)
-    }
-    out
+    if contrast(c, surface) >= floor { return c }
+    let from = to_oklab(c)
+    let end: f32 = if luminance(surface) < 0.18 { 1.0 } else { 0.0 }
+    let (near, far): (f32, f32) = (0.0, 1.0)
+    for _ in 0..16 { let mid = (near + far) * 0.5; if contrast(toned(from, end, mid), surface) >= floor { far = mid } else { near = mid } }
+    toned(from, end, far)
+}
+
+/// `from` with its lightness `t` of the way to `end`, and as much of its colour gone.
+priv fn toned(from: Oklab, end: f32, t: f32) -> ui.Color {
+    from_oklab(Oklab { l: from.l + (end - from.l) * t, a: from.a * (1.0 - t), b: from.b * (1.0 - t) }, 1.0)
 }
 
 /// Code colours by meaning, from the palette (rune-kit's syntax theme).
@@ -257,7 +265,7 @@ pub enum CodeTone {
 }
 
 priv fn Palette.code_hue(p: Palette, l: f32, chroma: f32, cool: f32, warm: f32) -> ui.Color {
-    legible(oklch(l, chroma, if p.night { warm } else { cool }), p.bg, 4.5)
+    legible(oklch(l, chroma, if p.night { warm } else { cool }), p.layer(1), 4.5)
 }
 
 /// One lightness and chroma for every hue, so contrast follows the theme.
@@ -272,7 +280,8 @@ pub fn Palette.code(p: Palette, tone: CodeTone) -> ui.Color {
     }
     // Two hues each: a night theme keeps every one warm.
     match tone {
-        .Plain | .Variable => p.text
+        .Plain => p.text
+        .Variable => legible(blend(p.text, p.bg, 0.25), p.layer(1), 4.5)
         .Keyword => p.code_hue(l, chroma, 305.0, 32.0)
         .Text => p.code_hue(l, chroma, 145.0, 118.0)
         .Number => p.code_hue(l, chroma, 60.0, 72.0)
@@ -283,9 +292,9 @@ pub fn Palette.code(p: Palette, tone: CodeTone) -> ui.Color {
         .Link => p.code_hue(l, chroma, 225.0, 72.0)
         .Regex => p.code_hue(l, chroma, 170.0, 105.0)
         .Attribute => p.code_hue(l, chroma, 40.0, 62.0)
-        .Comment => legible(mix(p.muted, p.faint, 0.4), p.bg, 4.5)
+        .Comment => legible(blend(p.muted, p.faint, 0.4), p.layer(1), 4.5)
         .Punctuation => p.muted
-        .Operator => mix(p.muted, p.text, 0.5)
+        .Operator => blend(p.muted, p.text, 0.5)
         .Inserted => p.success
         .Deleted => p.danger
     }
