@@ -1,0 +1,63 @@
+/// Short text of a page whose words can be selected with the pointer and copied, in any type: an
+/// address, a command, a line of a plugin's own. One of them at a time holds a selection
+/// (`State.words`); documents have `zlo.pages.passage`, long plain text `zlo.pages.reading`.
+namespace zlo.pages.words
+
+/// The text whose words are being selected, by an id of its own, and how wide it was laid out.
+pub struct Marked { pub id: str = "", pub text: zlo.kit.Editor = zlo.kit.Editor.of(""), w: f32 = 0.0 }
+
+/// What the pointer or a key did in the text `id`, which says `text`.
+pub struct Say { id: str, text: str, w: f32, edit: zlo.kit.Edit }
+
+pub fn on(mut s: zlo.State, move x: Say) {
+    let Say { id, text, w, edit } = move x
+    if edit is .Focus { on: false } { if s.words.id == id { s.words = Marked {} }; return }
+    if s.words.id != id || s.words.text.text != text { s.words = Marked { id, text: zlo.kit.Editor.of(text) } }
+    if w > 0.0 { s.words.w = w }
+    if move s.words.text.apply(move edit) is .Copy { text: picked } { s.acts.push(.Copy { text: picked }) }
+}
+
+/// `text` in type `t` on the colour `on`: one line as wide as itself, or wrapped in the width there is.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, id: str, text: str, t: zlo.kit.Type, one_line: bool, on: ui.Color) {
+    let l = s.l
+    let line_h = l.line_h(t)
+    let spans = [zlo.kit.Span { text: text.clone(), face: t.face, pt: if t.scales { l.rem(t.pt) } else { t.pt }, ink: t.ink }]
+    let mine = s.words.id == id && s.words.text.text == text
+    let (from, to): (u32, u32) = if mine { s.words.text.span() } else { (0, 0) }
+    v.stack(key, ui.Box { w: if one_line { .Hug } else { .Fill }, h: .Hug }) { mut v =>
+        if from < to {
+            let laid = zlo.kit.lay(mut v, l, spans, if one_line { ONE } else { s.words.w }, line_h)
+            let (a, b) = (laid.place(mut v, spans, from), laid.place(mut v, spans, to))
+            v.col("picked", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for line in a.0..b.0 + 1 {
+                    let left = if line == a.0 { a.1 } else { 0.0 }
+                    let right = if line == b.0 { b.1 } else { s.words.w }
+                    if right > left { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, line.to_f32() * line_h, right - left, line_h), fill: zlo.kit.tint(on, l.p.accent, 0.28) }) }
+                }
+            }
+            v.decorative()
+        }
+        if one_line { zlo.kit.line(mut v, l, "t", text, t) } else { zlo.kit.para(mut v, l, "t", text, t) }
+    }
+    // The event is known before its handler runs, and only here can text be measured.
+    let here = v.scope_id().child(key)
+    let (at, w): (u32, f32) = if zlo.kit.event_at(v, here) is .Some(pt) && v.input_request is .Some(q) {
+        let w = q.event.rect.w
+        (zlo.kit.lay(mut v, l, spans, if one_line { ONE } else { w }, line_h).hit(mut v, spans, pt.x, pt.y), w)
+    } else { (0, 0.0) }
+    let dragging = mine && s.words.text.dragging
+    v.on_input { move e =>
+        let edit: Option<zlo.kit.Edit> = match e.kind {
+            .Down { button: .Left, clicks } => .Some(if clicks > 1 { .Around { at, whole_line: clicks > 2 } } else { .To { at, extend: e.mods.shift, goal: .None } })
+            .Move => if dragging { .Some(.To { at, extend: true, goal: .None }) } else { .None }
+            .Up { .. } | .Cancel => if dragging { .Some(.Release) } else { .None }
+            .Blur => .Some(.Focus { on: false })
+            .Key { key, .. } => match ui.edit_key(key, e.mods) { .Copy => if from < to { .Some(.Copy) } else { .None }, .SelectAll => .Some(.SelectAll), _ => .None }
+            _ => .None
+        }
+        if move edit is .Some(x) { .Send(.Words(Say { id: id.clone(), text: text.clone(), w, edit: x })) } else { .Pass }
+    }
+}
+
+/// Wider than any line.
+priv const ONE: f32 = 100_000.0

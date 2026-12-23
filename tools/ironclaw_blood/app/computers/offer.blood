@@ -60,10 +60,10 @@ fn candidates(s: zlo.State) -> Vec<Offer> {
         if f.peer.is_self_owner && f.descriptor.pairing.list.contains(.TailnetIdentity) && f.descriptor.environment_id != own]
 }
 
-/// What the corner offers now: not on the Computers page (its own list is there), not while this
-/// computer's devices are read, never one dismissed or being paired back.
+/// What the corner offers now: not on the Computers page (its own list is there), not over setup, not while
+/// this computer's devices are read, never one dismissed or being paired back.
 pub fn current(s: zlo.State) -> Option<Offer> {
-    if s.page is .Computers || s.computers.offer.checking { return .None }
+    if s.page is .Computers || s.computers.offer.checking || zlo.welcome.shown(s) { return .None }
     for o in candidates(s) { if !s.prefs.tailnet_offer_dismissed.contains(o.id) && s.computers.offer.backing != o.id { return .Some(o.clone()) } }
     .None
 }

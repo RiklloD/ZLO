@@ -71,7 +71,7 @@ pub enum Job {
 }
 
 /// Whether Sign in may run here: the engine is this computer's.
-pub fn available(s: zlo.State) -> bool { s.plugins.host.is_here() }
+pub fn available(s: zlo.State) -> bool { zlo.pages.engine_host.here(s) }
 
 /// A sign-in goes on; one that failed only shows why.
 fn Agy.running(a: Agy) -> bool { a.current is .Some(l) && !(l.phase is .Failed { .. }) }
@@ -80,7 +80,7 @@ fn Agy.is(a: Agy, generation: u64) -> bool { a.current is .Some(l) && l.generati
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Start => {
-            if s.providers.agy.running() { return }
+            if s.providers.agy.running() || !available(s) { return }
             s.providers.agy.generation += 1
             let generation = s.providers.agy.generation
             s.providers.agy.current = .Some(Login { generation })

@@ -99,3 +99,28 @@ test "what was captured is read once and leaves nothing behind" {
         assert read(found) is .Err(_)
     }
 }
+
+test "the Rune app's settings hold until something is set here, and its file is left as it is" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed } {
+        let dir = std.test.TempDir.with_prefix("zlo-snap-prefs")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (theirs, own) = (std.path.join(dir.path(), "snapshots.json"), std.path.join(dir.path(), "snapshots-blood.json"))
+        assert load(dir.path()) == Prefs {}
+        // As the Rune app writes it.
+        let said = "{\n  \"enabled\": true,\n  \"include_text\": false,\n  \"fallback\": \"cmd-shift-2\"\n}"
+        std.sys.write_text(theirs, said)?
+        let s = zlo.testing.live()
+        s.prefs_path = std.path.join(dir.path(), "prefs.json")
+        zlo.mac.load(mut s, dir.path())
+        assert s.mac.snaps.prefs == Prefs { enabled: true, include_text: false, fallback: "cmd-shift-2" }
+        // The first change here writes this app's own file, which speaks from then on.
+        on(mut s, .Enable)
+        let saved = false
+        for t in s.jobs { if t.job is .Mac(.SaveSnaps { path, text }) { assert path == own; std.sys.write_text(path, text)?; saved = true } }
+        assert saved && std.sys.Fs.read_text(theirs)? == said
+        assert load(dir.path()) == Prefs { enabled: false, include_text: false, fallback: "cmd-shift-2" }
+        // One that cannot be read is no reason to go back to the other.
+        std.sys.write_text(own, "{")?
+        assert load(dir.path()) == Prefs {}
+    }
+}

@@ -14,10 +14,15 @@ pub fn act(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, steps: Vec<ui.Input>) {
         frame(mut s, mut w, step.clone())
         // What moves by itself gets the frames it needs, 16 thousandths of a second apart.
         for _ in 0..60 {
-            if !zlo.app.laid_out(mut s, mut w) { break }
+            let again = zlo.app.laid_out(mut s, mut w)
+            if zlo.pop.hang(mut s, w) { again = true }
+            let wants = std.mem.replace(mut s.focus, .None)
+            if !again && wants is .None { break }
             s.now_ns += 16_000_000
             w.invalidate()
             frame(mut s, mut w, .Tick { now_ns: s.now_ns })
+            // The keyboard goes only to what was in the picture just shown.
+            if wants is .Some(id) { frame(mut s, mut w, .Focus { id }) }
         }
     }
 }
@@ -34,3 +39,53 @@ fn frame(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, step: ui.Input) {
 
 /// Types `text` letter by letter into whatever has the keyboard.
 pub fn types(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, text: str) { act(mut s, mut w, [.Commit { text: std.text.from_scalar(c) } for c in std.text.chars(text)]) }
+
+/// The control the last steps of whose place are `path`: the first one in the window.
+pub fn find(w: ui.Scene<zlo.Msg>, path: [str]) -> ui.Id {
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        let id = d.id[i]
+        for step in path { id = id.child(step) }
+        if d.find(id) is .Some(_) { return id }
+    }
+    assert false
+    ui.Id.none()
+}
+
+/// Where `id` is, once the page has scrolled until it is in sight.
+fn bring(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, id: ui.Id) -> ui.Rect {
+    let far = (w.rect_of(id) ?? ui.Rect.zero()).y - 450.0
+    if std.f32.abs(far) > 380.0 { act(mut s, mut w, [.Wheel { x: 800.0, y: 450.0, dy: far }, .Tick { now_ns: s.now_ns + 1_000_000_000 }]) }
+    w.rect_of(id) ?? ui.Rect.zero()
+}
+
+/// Presses the control `id`.
+pub fn press(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, id: ui.Id) {
+    let r = bring(mut s, mut w, id)
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    act(mut s, mut w, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+}
+
+/// Whether a line in the window says `words`.
+pub fn shows(w: ui.Scene<zlo.Msg>, words: str) -> bool {
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        let (at, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if n == words.len() && std.text.from_utf8_lossy(d.bytes[at..at + n]) == words { return true }
+    }
+    false
+}
+
+/// Presses `key`.
+pub fn key(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { act(mut s, mut w, [.Key { key, mods }]) }
+
+/// Drags the pointer over the line `id`, from its start to past its end, then copies: what that puts away.
+pub fn copied(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, id: ui.Id) -> str {
+    let r = bring(mut s, mut w, id)
+    let y = r.y + 6.0
+    s.acts.clear()
+    act(mut s, mut w, [.Down { x: r.x + 0.5, y }, .Move { x: r.x + r.w + 40.0, y }, .Up { x: r.x + r.w + 40.0, y }])
+    key(mut s, mut w, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    for a in s.acts { if a is .Copy { text } { return text.clone() } }
+    ""
+}

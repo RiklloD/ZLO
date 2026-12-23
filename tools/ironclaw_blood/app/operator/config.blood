@@ -38,16 +38,8 @@ fn put(mut s: zlo.State, e: zlo.client.operator.RebornOperatorConfigEntry) {
     s.operator.config.list = .Some(move list)
 }
 
-/// Whether `text` is JSON, and if not, what is wrong with it.
-fn problem(text: str) -> Option<str> {
-    let bytes: [u8] = text
-    let at: u64 = 0
-    try {
-        std.json.skip_value_at(bytes, mut at, 0)?
-        let end = std.json.skip_ws(bytes, at)
-        if end < bytes.len { .Some("Not valid JSON: something follows the value at character ${end + 1}") } else { .None }
-    } catch { std.json.Bad { at: here, expected, .. } => .Some("Not valid JSON: expected $expected at character ${here + 1}") }
-}
+/// Whether `text` is JSON, and if not, what is wrong with it and where.
+fn problem(text: str) -> Option<str> { if zlo.operator.json.problem(text) is .Some(why) { .Some("Not valid JSON: $why") } else { .None } }
 
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {

@@ -15,8 +15,6 @@ pub struct Part {
     pub tune: zlo.tune.Part = zlo.tune.Part {}
     pub wall: zlo.wallpaper.Part = zlo.wallpaper.Part {}
     pub login: Login = Login {}
-    /// What ZLO calls the computer it runs on.
-    pub computer: str = ""
     /// A read of the tools the person asked for is under way.
     pub reading: bool = false
     /// The gateway answered since the app started.
@@ -72,7 +70,6 @@ pub enum Msg {
     ToggleAutoLogin
     LoginRead { now: Login }
     LoginSet { now: Login, why: Option<str> }
-    Named { computer: str }
     Set(Pref)
     Tune(zlo.tune.Msg)
     Tools(zlo.tools.Msg)
@@ -92,11 +89,10 @@ pub enum Msg {
 }
 
 pub enum Job {
-    /// Reads the login files, and names the computer.
+    /// Reads the login files.
     Login { here: zlo.startup.Here }
     SetLogin { here: zlo.startup.Here, on: bool }
     SetAutoLogin { here: zlo.startup.Here, on: bool }
-    Name
     Tools(zlo.tools.Job)
     Traces(zlo.traces.Job)
     Running(zlo.running.Job)
@@ -153,6 +149,17 @@ pub fn set(mut s: zlo.State, move change: Pref) {
 
 // --- what happens ---
 
+/// Another computer came into use: what was read of the old one goes, with what was typed over it. The
+/// preferences, the updates and the login of this computer stay.
+pub fn forget_computer(mut s: zlo.State) {
+    s.general.error = ""
+    s.general.notice = ""
+    s.general.tools = zlo.tools.Part {}
+    s.general.traces = zlo.traces.Part {}
+    s.general.running = zlo.running.Part {}
+    s.general.reading = false
+}
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Started => {
@@ -170,7 +177,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.run("", .General(.SetAutoLogin { here: s.here.clone(), on: !s.general.login.auto }))
         }
         .LoginSet { now, why } => { s.general.login = now; s.general.error = why ?? "" }
-        .Named { computer } => s.general.computer = move computer
         .Set(change) => set(mut s, move change)
         .Tune(m) => zlo.tune.on(mut s, move m)
         .Tools(m) => { if m is .Listed(_) { s.general.reading = false }; zlo.tools.on(mut s, move m) }
@@ -197,7 +203,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 pub fn connected(mut s: zlo.State) {
     if s.general.met { return }
     s.general.met = true
-    s.run("", .General(.Name))
     zlo.updates.start(mut s)
 }
 
@@ -228,23 +233,12 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Wallpaper(j) => { zlo.wallpaper.run(move j, msgs, wake); return }
         .PickPicture { folder, home } => .Picked { folder, got: if folder { zlo.picker.folder("Use this folder", home) } else { zlo.picker.file("Use as wallpaper", home, "Pictures", ["png", "jpg", "jpeg", "webp", "heic", "gif"]) } }
         .Watch => { zlo.desktop.watch(msgs, wake, cancel); return }
-        .Name => .Named { computer: computer_name(c) }
         .Updates(j) => { zlo.updates.run(move j, msgs, wake); return }
         .Tools(j) => if c is .Some(on_it) { zlo.tools.run(j, on_it) } else { return }
         .Traces(j) => if c is .Some(on_it) { zlo.traces.run(j, on_it) } else { return }
         .Running(j) => if c is .Some(on_it) { zlo.running.run(move j, on_it) } else { return }
     }
     let _ = zlo.crew.tell(msgs, wake, .General(move told))
-}
-
-/// What ZLO calls this computer: the name its engine reports, else its host name.
-fn computer_name(c: Option<zlo.client.Client>) -> str needs { zlo.client.Wire, std.sys.Fs } {
-    if c is .Some(on_it) {
-        let label: Option<str> = try { .Some(zlo.client.environment_calls.fetch_descriptor(on_it.base_url().clone(), 5_000)?.label.trim().clone()) } catch { zlo.client.Failure { .. } => .None }
-        if label is .Some(name) && !name.is_empty() { return name.clone() }
-    }
-    let host = std.text.trim(std.sys.Fs.read_text("/etc/hostname") ?? "")
-    if host.is_empty() { "This computer" } else { host }
 }
 
 // --- drawing ---

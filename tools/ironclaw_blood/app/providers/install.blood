@@ -124,7 +124,7 @@ pub fn Installs.put(mut x: Installs, runtime: str, phase: Phase, tail: Vec<str>)
 }
 
 /// This app may run `k`'s installer: it has one, and the engine runs on this computer.
-pub fn can_here(s: zlo.State, k: zlo.providers.catalog.KnownCli) -> bool { !k.install.is_empty() && s.plugins.host.is_here() }
+pub fn can_here(s: zlo.State, k: zlo.providers.catalog.KnownCli) -> bool { !k.install.is_empty() && zlo.pages.engine_host.here(s) }
 
 fn key(runtime: str) -> str { "cli-install-$runtime" }
 
@@ -181,7 +181,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 pub fn restarting(s: zlo.State) -> bool { s.providers.installs.restart_until_ns > s.now_ns }
 
 fn restart(mut s: zlo.State) {
-    if restarting(s) || !s.plugins.host.is_here() { return }
+    if restarting(s) || !zlo.pages.engine_host.here(s) { return }
     let ours = zlo.engine.restart(mut s)
     for i in 0..s.providers.installs.all.len() {
         if !(s.providers.installs.all[i].phase is .NeedsRestart { .. }) { continue }
@@ -224,7 +224,7 @@ fn came_back(mut s: zlo.State, runtime: str, generation: u64, move got: Result<z
 /// notices that one.
 pub fn after_terminal(mut s: zlo.State, runtime: str) {
     let .Some(k) = zlo.providers.catalog.known_cli(runtime) else { return }
-    if s.fixture || !s.plugins.host.is_here() { return }
+    if s.fixture || !zlo.pages.engine_host.here(s) { return }
     if s.providers.installs.find(runtime) is .Some(i) { if s.providers.installs.all[i].phase.is_busy() { return } }
     let generation = s.providers.installs.put(runtime, .Finding, [])
     s.run("", .Providers(.Install(.Present { runtime: runtime.clone(), generation, binary: k.binary.clone(), user: s.here.user.clone() })))
@@ -274,7 +274,7 @@ fn found(mut s: zlo.State, runtime: str, generation: u64, attempt: u32, move got
 }
 
 fn restart_words(s: zlo.State, name: str, flagged: bool) -> str {
-    if !s.plugins.host.is_here() { "$name is installed. Restart ZLO's backend on that computer so it finds it." }
+    if !zlo.pages.engine_host.here(s) { "$name is installed. Restart ZLO's backend on that computer so it finds it." }
     else if flagged { "$name is installed. Restart ZLO's backend to switch to it; threads running now stop." }
     else { "$name is installed, but ZLO does not see it yet. Restart ZLO's backend to look again; threads running now stop." }
 }

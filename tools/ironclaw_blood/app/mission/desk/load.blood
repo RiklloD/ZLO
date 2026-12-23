@@ -43,6 +43,12 @@ pub fn Loads.of(mut a: Loads, key: str) -> u64 {
     a.all.len() - 1
 }
 
+/// Another computer came into use: the reads on their way never land, and no timer waits for the next.
+pub fn Loads.forget_asks(mut a: Loads) {
+    a.polling = false
+    for l in mut a.all { l.asked_ns = 0 }
+}
+
 fn Loads.at(a: Loads, key: str) -> Option<u64> { a.all.find_index({ l => l.key == key }) }
 
 /// How hard one part is pressed.

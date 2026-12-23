@@ -94,13 +94,28 @@ pub struct Over {
     pub toast_id: u64 = 0
     /// The line last brought into view.
     followed: Option<u64> = .None
+    /// The list of a select that has the keyboard, its control, and whether the pointer opened it.
+    held: Option<(ui.Id, ui.Id, bool)> = .None
+    /// The pointer opened the menu that is open.
+    pointed: bool = false
+    /// The last two once the list has closed, until the control has the keyboard again.
+    back: Option<(ui.Id, bool)> = .None
+    /// The name being typed in that list, and when its last letter came.
+    typed: str = ""
+    typed_ns: u64 = 0
 }
+
+/// Where a key takes the list of a select.
+@derive(Copy, Eq, Show) pub enum Jump { First, Last, PageUp, PageDown }
 
 pub enum Msg {
     Close
     /// The arrow keys, Enter, and a press on line `ix`.
     Step { down: bool }
     Enter
+    Jump { to: Jump }
+    /// Letters in the list of a select: it goes to the option that begins so.
+    Typed { text: str }
     Pick { ix: u64 }
     /// The pointer pressed a control that opens `pop`; pressing it again closes it.
     Toggle { pop: Pop }
@@ -112,6 +127,8 @@ pub enum Msg {
 }
 
 priv const TOAST_MS: u64 = 5_000
+/// A letter this long after the last one begins a new name.
+priv const NAME_NS: u64 = 1_000_000_000
 
 /// Opens `pop` under the control `from`.
 pub fn open(mut s: zlo.State, move pop: Pop) { s.over.pop = .Some(move pop) }
@@ -213,13 +230,71 @@ fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     }
 }
 
+fn can(i: zlo.kit.Item) -> bool { i.kind is .Action && !i.disabled }
+
+/// The line Home, End or a page's way from `at` comes to, in a list that shows `room` points at once.
+fn jump(lines: [zlo.kit.Item], at: Option<u64>, to: Jump, room: f32) -> Option<u64> {
+    let ways: Vec<u64> = []
+    for i in 0..lines.len() { if can(lines[i]) { ways.push(i) } }
+    if ways.is_empty() { return .None }
+    let (first, last) = (ways[0], ways[ways.len() - 1])
+    let down = to is .PageDown
+    let here = if to is .First { return .Some(first) } else if to is .Last { return .Some(last) } else { at ?? return .Some(if down { last } else { first }) }
+    let from = zlo.kit.menu_line(lines, here, 0.0)
+    let next: Option<u64> = .None
+    let far: Option<u64> = .None
+    for i in ways {
+        if if down { i <= here } else { i >= here } { continue }
+        let it = zlo.kit.menu_line(lines, i, 0.0)
+        // The nearest one, then the farthest that is in sight together with the one left.
+        if next is .None || !down { next = .Some(i) }
+        if (if down { it.1 - from.0 } else { from.1 - it.0 }) <= room + 0.5 && (down || far is .None) { far = .Some(i) }
+    }
+    .Some(far ?? next ?? here)
+}
+
+/// The option whose name begins with `typed`, from the one `at` on. One letter again and again walks through
+/// those that begin with it.
+fn named(lines: [zlo.kit.Item], at: Option<u64>, typed: str) -> Option<u64> {
+    let letters = [std.text.from_scalar(c) for c in std.text.chars(typed)]
+    let n = lines.len()
+    if letters.is_empty() || n == 0 { return .None }
+    let one = letters.all({ c => c == letters[0] })
+    let name = if one { letters[0].clone() } else { typed.clone() }
+    let from = if at is .Some(i) { if one { i + 1 } else { i } } else { 0 }
+    for k in 0..n {
+        let i = (from + k) % n
+        if can(lines[i]) && std.text.lower(lines[i].label).starts_with(name) { return .Some(i) }
+    }
+    .None
+}
+
+fn light(mut s: zlo.State, lit: Option<u64>) {
+    let taken = std.mem.replace(mut s.over.pop, .None)
+    if move taken is .Some(p) { s.over.pop = .Some(Pop { lit, ..move p }) }
+}
+
 pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Close => s.over.pop = .None
         .Step { down } => {
             let lit = if s.over.pop is .Some(p) { zlo.kit.menu_step(items(s, p.what), p.lit, down) } else { return }
-            let taken = std.mem.replace(mut s.over.pop, .None)
-            if move taken is .Some(p) { s.over.pop = .Some(Pop { lit, ..move p }) }
+            s.over.typed = ""
+            light(mut s, lit)
+        }
+        .Jump { to } => {
+            let lit = if s.over.pop is .Some(p) { jump(items(s, p.what), p.lit, to, p.max_h) } else { return }
+            s.over.typed = ""
+            light(mut s, lit)
+        }
+        .Typed { text } => {
+            if text.trim().is_empty() { return }
+            let goes_on = s.now_ns - s.over.typed_ns <= NAME_NS
+            if !goes_on { s.over.typed = "" }
+            s.over.typed.push(std.text.lower(text))
+            s.over.typed_ns = s.now_ns
+            let lit = if s.over.pop is .Some(p) { named(items(s, p.what), p.lit, s.over.typed) } else { return }
+            if lit is .Some(_) { light(mut s, lit) }
         }
         .Enter => {
             let at: Option<u64> = if s.over.pop is .Some(p) { p.lit } else { .None }
@@ -274,7 +349,13 @@ priv fn popped(s: zlo.State, mut v: ui.View<zlo.Msg>, p: Pop) {
     let spot = zlo.kit.beside(p.at, p.side, p.at_end, p.gap, p.w, want, v.vp())
     let key = p.key()
     if p.list {
-        zlo.kit.listbox(mut v, s.l, key, spot, .Pop(.Close)) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
+        zlo.kit.listbox(mut v, s.l, key, spot, .Pop(.Close)) { mut v =>
+            // It has the keyboard, for the names typed in it (`hold`).
+            v.col("typing", ui.Box { w: .Fill, h: .Hug }) { mut v => chosen(s, mut v, lines, p.lit, .Some(zlo.kit.list_fill(s.l.p)), 4.0, spot.h - 2.0) }
+            v.on_input { move e => if e.kind is .Text { text } { .Send(.Pop(.Typed { text: text.clone() })) } else { .Pass } }
+            for (key, to) in [(ui.KeyIn.Home, Jump.First), (ui.KeyIn.End, Jump.Last), (ui.KeyIn.PageUp, Jump.PageUp), (ui.KeyIn.PageDown, Jump.PageDown)] { v.key(key, ui.Mods {}, .Pop(.Jump { to })) }
+            v.key(.Space, ui.Mods {}, .Pop(.Enter))
+        }
         return
     }
     if p.raised { zlo.kit.raised_popover(mut v, s.l, key, spot, .Pop(.Close)) { mut v => body(s, mut v, p.what) }; return }
@@ -296,16 +377,68 @@ priv fn chosen(s: zlo.State, mut v: ui.View<zlo.Msg>, lines: [zlo.kit.Item], lit
     zlo.kit.menu_items(mut v, s.l, lines, lit, { ix => .Pop(.Pick { ix }) }, under, pad, room)
 }
 
+/// Hangs a menu that was just opened from its control. True when there was one.
+pub fn hang(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let from = if s.over.pop is .Some(p) && !p.placed { p.from } else { return false }
+    let found: Option<ui.Rect> = if from.is_none() { .None } else { scene.rect_of(from) }
+    // Asked now: what lies under the menu loses the keyboard.
+    s.over.pointed = scene.eph.pointer_focus
+    let taken = std.mem.replace(mut s.over.pop, .None)
+    if move taken is .Some(p) {
+        let at = found ?? p.at
+        s.over.pop = .Some(Pop { at, placed: true, ..move p })
+    }
+    true
+}
+
+/// The sheet the menu's lines lie on. The window's own box is the first node; the menu hangs in it.
+fn sheet_of(p: Pop, scene: ui.Scene<zlo.Msg>) -> Option<ui.Id> {
+    if scene.slab.v.decl.id.is_empty() { return .None }
+    .Some(scene.slab.v.decl.id[0].child(p.key()).child("frame").child("sheet"))
+}
+
+/// Gives the keyboard to the list of a select that opened, and back to its control when it closes, unless
+/// something else took it.
+fn hold(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    if s.over.pop is .Some(p) && p.list {
+        if s.over.held is .Some(_) || !p.placed { return false }
+        let list = (sheet_of(p, scene) ?? return false).child("typing")
+        if scene.rect_of(list) is .None { return false }
+        s.over.held = .Some((list, p.from, s.over.pointed))
+        s.over.typed = ""
+        s.focus = .Some(list)
+        return true
+    }
+    let now = scene.focused()
+    if s.over.back is .Some(b) {
+        s.over.back = .None
+        if now != b.0 || !b.1 { return false }
+        // No ring for one that used the pointer.
+        scene.eph.pointer_focus = true
+        return true
+    }
+    let .Some(h) = s.over.held else { return false }
+    s.over.held = .None
+    if s.focus is .Some(_) || !(now.is_none() || now == h.0) { return false }
+    s.focus = .Some(h.1)
+    s.over.back = .Some((h.1, h.2))
+    true
+}
+
 /// After a turn: brings the line the keyboard is on into view, in a menu too long for its room.
 /// True when it moved.
 pub fn follow(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
+    let held = hold(mut s, mut scene)
+    seen(mut s, mut scene) || held
+}
+
+fn seen(mut s: zlo.State, mut scene: ui.Scene<zlo.Msg>) -> bool {
     let .Some(p) = s.over.pop else { s.over.followed = .None; return false }
     if !p.placed || p.lit == s.over.followed { return false }
     let lit = p.lit ?? { s.over.followed = .None; return false }
     let lines = items(s, p.what)
-    if scene.slab.v.decl.id.is_empty() { return false }
-    // The window's own box is the first node; the menu hangs in it.
-    let id = scene.slab.v.decl.id[0].child(p.key()).child("frame").child("sheet").child("lines")
+    let sheet = sheet_of(p, scene) ?? return false
+    let id = (if p.list { sheet.child("typing") } else { sheet }).child("lines")
     let .Some(view) = scene.rect_of(id) else { return false }
     let pad: f32 = if p.list { 4.0 } else { 5.0 }
     let (top, bottom) = zlo.kit.menu_line(lines, lit, pad)

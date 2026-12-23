@@ -37,3 +37,15 @@ test "every tool is told briefly and once" {
     assert zlo.tool_words.of("ironclaw.memory.read") is .Some(w) && w.0 == "Read its memory"
     assert zlo.tool_words.of("github.get_repo") is .None
 }
+
+test "approving tools by itself is told to the open conversations" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        s.fixture = false
+        s.jobs.clear()
+        let got = zlo.computers.tests.read<zlo.client.operator.RebornOperatorConfigGetResponse>("{\"entry\":{\"key\":\"auto\",\"value\":true,\"source\":\"db\",\"redacted\":false,\"mutable\":true}}")
+        zlo.on(mut s, .General(.Tools(.AutoApproved(.Ok(got)))))
+        assert s.general.tools.auto_approve == .Some(true)
+        assert s.jobs.any({ t => t.job is .Compose(.Access(_)) })
+    }
+}

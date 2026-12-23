@@ -60,6 +60,8 @@ pub struct Part {
     pub revoking: str = ""
     pub access: Access = Access {}
     pub manual_open: bool = false
+    /// The code field takes the keyboard as soon as it is there.
+    wants_code: bool = false
     /// The computer whose sync notes are listed in full.
     pub notes_open: str = ""
     pub via: Via = .Link
@@ -256,7 +258,7 @@ fn settled(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvir
         .Ok(e) => e
         .Err(why) => {
             if !(after is .Switch) { zlo.computers.offer.failed(mut s, why.words, after); return }
-            if why.needs_code { s.computers.pair.manual_open = true; s.computers.pair.via = .Link }
+            if why.needs_code { ask_code(mut s) }
             s.computers.pair.error = why.words.clone()
             return
         }
@@ -289,6 +291,22 @@ fn settled(mut s: zlo.State, move got: Result<zlo.client.environments.SavedEnvir
     if zlo.computers.peers.at(s, id) is .Some(i) { s.computers.peers[i].conn = .Connecting; s.computers.peers[i].client = .None }
     // One in use already is reached again with its new token.
     if s.conn is .Ready && s.computers.focus.key == id { zlo.computers.focus.cancel(mut s); zlo.computers.focus.refresh(mut s) } else { zlo.computers.focus.go(mut s, id) }
+}
+
+/// A code is the way on: its field comes out and has the keyboard.
+fn ask_code(mut s: zlo.State) {
+    s.computers.pair.manual_open = true
+    s.computers.pair.via = .Link
+    s.computers.pair.wants_code = true
+}
+
+/// After a layout: the field that was asked for is there. True when it is given the keyboard.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if !s.computers.pair.wants_code { return false }
+    let .Some(form) = zlo.kit.find_described(scene, zlo.computers.add_view.CODE) else { return false }
+    s.computers.pair.wants_code = false
+    s.focus = .Some(form.child("in").child("link").child("in"))
+    true
 }
 
 // --- codes and devices of the computer in use ---
@@ -370,7 +388,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Input { text } => s.computers.pair.input = move text
         .SshInput { text } => s.computers.pair.ssh_input = move text
-        .Tab { via } => s.computers.pair.via = via
+        .Tab { via } => { s.computers.pair.via = via; s.computers.pair.wants_code = false }
         .Submit => submit(mut s)
         .SubmitSsh => {
             if busy(s) { return }
@@ -385,8 +403,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .OneClick { origin, label } => one_click(mut s, origin, label, .Switch)
         .UseCode { origin, label } => {
             s.computers.pair.target = .Some((origin, label))
-            s.computers.pair.manual_open = true
-            s.computers.pair.via = .Link
+            ask_code(mut s)
             s.computers.pair.error = ""
         }
         .ToggleManual => s.computers.pair.manual_open = !s.computers.pair.manual_open

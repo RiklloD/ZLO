@@ -1,0 +1,127 @@
+/// The settings pages with the keyboard, and their words with the pointer.
+namespace zlo.pages.keys_tests
+
+fn on_page(page: zlo.Page) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.testing.state()
+    s.page = page
+    s
+}
+
+/// Segment `i` of "Settle read work after".
+fn at(w: ui.Scene<zlo.Msg>, i: u64) -> ui.Id { zlo.hand.find(w, ["settle", "segs", "s$i"]) }
+
+test "a bar of segments is one stop of the Tab key, and Left, Right, Home and End pick in it" {
+    provide { std.sys.Random.Fixed } {
+        let s = on_page(.Threads)
+        let w = zlo.hand.window(mut s)
+        assert s.prefs.mission_settle_hours == 4u32
+        zlo.hand.act(mut s, mut w, [.Focus { id: at(w, 1) }])
+        assert w.focused() == at(w, 1)
+        zlo.hand.key(mut s, mut w, .Right)
+        assert s.prefs.mission_settle_hours == 12u32 && w.focused() == at(w, 2)
+        zlo.hand.key(mut s, mut w, .End)
+        assert s.prefs.mission_settle_hours == 24u32 && w.focused() == at(w, 3)
+        zlo.hand.key(mut s, mut w, .Right)
+        assert s.prefs.mission_settle_hours == 1u32 && w.focused() == at(w, 0)
+        zlo.hand.key(mut s, mut w, .Left)
+        assert s.prefs.mission_settle_hours == 24u32
+        zlo.hand.key(mut s, mut w, .Home)
+        assert s.prefs.mission_settle_hours == 1u32 && w.focused() == at(w, 0)
+        // One Tab leaves it, for what is picked in the next bar; one back comes to what is picked in it.
+        zlo.hand.key(mut s, mut w, .Right)
+        zlo.hand.key(mut s, mut w, .Tab)
+        let next = w.focused()
+        let park = [zlo.hand.find(w, ["park", "segs", "s$i"]) for i in 0..2]
+        assert next != at(w, 2) && (park.contains(next) || zlo.pages.bars.bar_of(w.slab.v.decl, next) == .Some(zlo.hand.find(w, ["park", "segs"])))
+        assert s.prefs.mission_settle_hours == 4u32
+        zlo.hand.key(mut s, mut w, .Tab, ui.Mods { shift: true })
+        assert w.focused() == at(w, 1)
+        zlo.hand.key(mut s, mut w, .Tab, ui.Mods { shift: true })
+        assert !w.focused().is_none() && zlo.pages.bars.bar_of(w.slab.v.decl, w.focused()) != .Some(zlo.hand.find(w, ["settle", "segs"]))
+        // The pointer picks as before, and the arrows go on from there.
+        let r = w.rect_of(at(w, 3)) ?? ui.Rect.zero()
+        zlo.hand.act(mut s, mut w, [.Down { x: r.x + 5.0, y: r.y + 5.0 }, .Up { x: r.x + 5.0, y: r.y + 5.0 }])
+        assert s.prefs.mission_settle_hours == 24u32
+        zlo.hand.key(mut s, mut w, .Left)
+        assert s.prefs.mission_settle_hours == 12u32
+    }
+}
+
+fn lit(s: zlo.State) -> u64 { if s.over.pop is .Some(p) { p.lit ?? 99 } else { 99 } }
+
+test "the list of a select goes to its ends, by a page, and to the name that is typed" {
+    provide { std.sys.Random.Fixed } {
+        let s = on_page(.Appearance)
+        let w = zlo.hand.window(mut s)
+        let hit = zlo.hand.find(w, ["control", "select", "hit"])
+        zlo.hand.act(mut s, mut w, [.Focus { id: hit }])
+        zlo.hand.key(mut s, mut w, .Enter)
+        let names = [i.label.clone() for i in zlo.general.items(s, .LightTheme)]
+        let last = names.len() - 1
+        assert s.over.pop is .Some(p) && p.what == .General(.LightTheme) && last > 6
+        zlo.hand.key(mut s, mut w, .End)
+        assert lit(s) == last
+        zlo.hand.key(mut s, mut w, .PageUp)
+        assert lit(s) == last - 5
+        zlo.hand.key(mut s, mut w, .Home)
+        assert lit(s) == 0
+        zlo.hand.key(mut s, mut w, .PageDown)
+        assert lit(s) == 5
+        // Two letters in a row are one name; after a pause another one begins.
+        let far = names[last].clone()
+        zlo.hand.key(mut s, mut w, .Home)
+        zlo.hand.types(mut s, mut w, far[0..3])
+        assert std.text.lower(names[lit(s)]).starts_with(std.text.lower(far[0..3]))
+        let there = lit(s)
+        assert there > 0
+        s.now_ns += 1_100_000_000
+        zlo.hand.types(mut s, mut w, names[0][0..1])
+        assert std.text.lower(names[lit(s)]).starts_with(std.text.lower(names[0][0..1]))
+        // Enter picks it, and the select has the keyboard again.
+        zlo.hand.key(mut s, mut w, .End)
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert s.over.pop is .None
+        assert zlo.kit.theme_for(s.prefs.light_theme, true).name == names[last]
+        assert w.focused() == hit
+        assert w.focus_visible()
+        // Opened with the pointer, it has the keyboard without a ring.
+        zlo.hand.press(mut s, mut w, hit)
+        zlo.hand.key(mut s, mut w, .Home)
+        assert lit(s) == 0
+        zlo.hand.key(mut s, mut w, .Escape)
+        assert s.over.pop is .None && w.focused() == hit && !w.focus_visible()
+    }
+}
+
+test "one letter again and again walks through the options that begin with it, and passes what cannot be picked" {
+    let off = zlo.kit.Item { disabled: true, ..zlo.kit.Item.new("Paper") }
+    let lines = [zlo.kit.Item.header("Pages"), zlo.kit.Item.new("Plain"), zlo.kit.Item.new("Dots"), off, zlo.kit.Item.new("Points"), zlo.kit.Item.rule()]
+    assert zlo.pop.named(lines, .None, "p") == .Some(1) && zlo.pop.named(lines, .Some(1), "pp") == .Some(4) && zlo.pop.named(lines, .Some(4), "p") == .Some(1)
+    assert zlo.pop.named(lines, .Some(1), "po") == .Some(4) && zlo.pop.named(lines, .Some(4), "poi") == .Some(4) && zlo.pop.named(lines, .Some(1), "x") is .None
+    assert zlo.pop.jump(lines, .Some(4), .First, 208.0) == .Some(1) && zlo.pop.jump(lines, .Some(1), .Last, 208.0) == .Some(4)
+    // A page that shows less than two lines still moves by one.
+    assert zlo.pop.jump(lines, .Some(1), .PageDown, 20.0) == .Some(2) && zlo.pop.jump(lines, .Some(4), .PageUp, 20.0) == .Some(2)
+}
+
+test "a computer's address, the update command and a plugin's own words are selected and copied" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Computers
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.copied(mut s, mut w, zlo.hand.find(w, ["way", "a"])) == "env-here.tail1.ts.net"
+        // Nothing stays selected once the keyboard is elsewhere.
+        zlo.hand.key(mut s, mut w, .Tab)
+        assert s.words.id.is_empty()
+
+        let u = on_page(.Settings)
+        zlo.updates.set_row(mut u, zlo.peers.THIS, .NotSetUp { can_enable: false })
+        u.general.updates.names = [(zlo.peers.THIS.clone(), "fedora")]
+        let w2 = zlo.hand.window(mut u)
+        assert zlo.hand.copied(mut u, mut w2, zlo.hand.find(w2, ["line", "says", "c"])) == zlo.updates.ENABLE_COMMAND
+
+        let g = zlo.testing.state()
+        assert zlo.scenes.set(mut g, "plugin-settings")
+        let w3 = zlo.hand.window(mut g)
+        assert zlo.hand.copied(mut g, mut w3, zlo.hand.find(w3, ["tree", "n", "0", "0"])) == "Connected to Acme"
+    }
+}

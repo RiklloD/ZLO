@@ -170,8 +170,8 @@ fn tasks(s: zlo.State) -> Vec<(str, Task)> {
 test "the others update at once and this computer goes last" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        s.general.computer = "fedora"
-        for key in ["studio", "mini"] { s.inbox.peers.push(zlo.peers.Peer { key: key.clone(), label: key.clone(), conn: .Ready }) }
+        s.computers.here_name = "fedora"
+        for key in ["studio", "mini"] { s.computers.registry.environments.push(zlo.computers.tests.env(key, key)) }
         for key in ["studio", "mini", "this-mac"] { set_row(mut s, key, .Downloaded(waits(2))) }
         on(mut s, .AskInstall)
         assert s.general.updates.confirm == .Some(["mini", "studio", "this-mac"])
@@ -209,7 +209,7 @@ test "an install rides out the engine restarting, and gives up on one that stays
 test "a download names the engines too old for it and says when it is done" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        s.inbox.peers = [zlo.peers.Peer { key: "old", label: "Old", conn: .Ready }]
+        s.computers.registry.environments = [zlo.computers.tests.env("old", "Old")]
         set_row(mut s, "old", .Behind(waits(2)))
         set_row(mut s, HERE, .Behind(waits(2)))
         s.general.updates.downloading = true
@@ -228,16 +228,32 @@ test "a download names the engines too old for it and says when it is done" {
 test "a computer that was removed keeps no row, and the dialog closes with its last update" {
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
-        s.inbox.peers = [zlo.peers.Peer { key: "studio", label: "Studio", conn: .Ready }]
+        s.computers.registry.environments = [zlo.computers.tests.env("studio", "Studio")]
         set_row(mut s, "studio", .Downloaded(waits(1)))
         on(mut s, .AskInstall)
         assert s.general.updates.confirm is .Some(_)
         set_row(mut s, "studio", .UpToDate)
         assert s.general.updates.confirm is .None
-        s.inbox.peers.clear()
+        s.computers.registry.environments.clear()
         name_all(mut s)
         assert s.general.updates.rows.lookup("studio") is .None
         set_row(mut s, "studio", .Behind(waits(1)))
         assert s.general.updates.rows.lookup("studio") is .None
+    }
+}
+
+/// Another computer is in use, and this one's engine is off: it is updated all the same.
+test "every computer that is saved is listed, and this one unless it has no engine of its own" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.computers.here_name = "fedora"
+        s.computers.registry.environments = [zlo.computers.tests.env("studio", "Studio"), zlo.computers.tests.env("mini", "Mini")]
+        s.link.computer = "studio"
+        assert s.inbox.peers.is_empty()
+        assert [m.label.clone() for m in members(s)] == ["Studio", "Mini", "fedora"]
+        let plan = zlo.everything.plan_of(s)
+        assert plan.rows.any({ r => r.key == HERE })
+        s.computers.app_only = true
+        assert [m.key.clone() for m in members(s)] == ["studio", "mini"]
     }
 }

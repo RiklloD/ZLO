@@ -158,6 +158,31 @@ test "what the old computer still says is not shown on the new one" {
     }
 }
 
+test "the settings pages of the old computer go with it, and those of the new one name it" {
+    provide { std.sys.Random.Fixed } {
+        let s = two()
+        s.page = .Permissions
+        assert zlo.pages.engine_host.label(s) == "Fedora"
+        zlo.on(mut s, .General(.Tools(.Listed(.Ok(read<zlo.client.operator.RebornOperatorConfigListResponse>("{\"entries\":[{\"key\":\"agent.auto_approve_tools\",\"value\":true,\"source\":\"default\",\"redacted\":false,\"mutable\":true}]}"))))))
+        zlo.on(mut s, .General(.Running(.Compact { got: .Ok(true) })))
+        zlo.on(mut s, .General(.Running(.Import { got: .Ok(zlo.client.inbox.SessionImportStatus { sources: [], background: false, running: true }) })))
+        s.general.traces.notice = "Trace authorized for submission."
+        s.general.error = "It could not be saved"
+        assert s.general.tools.auto_approve == .Some(true) && s.waits_for("session-import")
+        s.run("tools", .General(.Tools(.AutoApprove { on: false })))
+        zlo.on(mut s, .General(.Running(.Clean)))
+        zlo.computers.on(mut s, .Focus(.To { key: STUDIO.clone() }))
+        assert s.general.tools.auto_approve is .None && s.general.running.compact is .None && s.general.running.import is .None && !s.general.running.cleaning
+        assert s.general.traces.notice.is_empty() && s.general.error.is_empty()
+        // Nor is anything asked of the old one carried out on the new one: its page is read there.
+        assert !s.waits_for("session-import")
+        let kinds: Vec<str> = []
+        for t in s.jobs { if t.job is .General(.Tools(j)) { kinds.push(if j is .List { "list" } else { "change" }) }; if t.job is .General(.Running(.Clean)) { kinds.push("clean") } }
+        assert kinds == ["list"]
+        assert zlo.pages.engine_host.label(s) == "Studio" && zlo.computers.here_label(s) == "Fedora"
+    }
+}
+
 test "mission control keeps its garden, its ids and what is unsent when the app moves to another computer" {
     provide { std.sys.Random.Fixed } {
         let s = two()
@@ -307,12 +332,68 @@ test "a peer that does not answer is tried again, later each time, and only whil
         // In the back nothing is tried; coming to the front starts over at once.
         miss(mut s)
         s.jobs.clear()
-        s.window.active = false
+        zlo.quiet.focus(mut s, false)
         zlo.computers.on(mut s, .Peer(.Retry { key: STUDIO.clone() }))
         assert asked(s, "peer-$STUDIO") == 0
         s.window.active = true
         zlo.computers.peers.front(mut s)
         assert asked(s, "peer-$STUDIO") == 1 && s.computers.peers[0].attempts == 0
+    }
+}
+
+/// The window stays in front, and nobody touches it: polls and tries wait, and the first touch brings them.
+test "after half a minute without a touch nothing is asked, until somebody is there again" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        here_up(mut s)
+        peer_up(mut s, STUDIO, "Studio", [row("t", "working")])
+        zlo.quiet.touched(mut s)
+        s.now_ns += 31_000_000_000
+        zlo.on(mut s, .General(.Idle))
+        assert s.quiet.idle && s.window.active
+        s.jobs.clear()
+        s.forget("peer-poll-$STUDIO")
+        zlo.on(mut s, .Computers(.Peer(.Poll { key: STUDIO.clone() })))
+        assert s.jobs.is_empty() && due(s, "peer-poll-$STUDIO") == 0
+        let i = need(zlo.computers.peers.at(s, MINI))
+        zlo.computers.on(mut s, .Peer(.Landed { key: MINI.clone(), generation: s.computers.peers[i].generation, outcome: away() }))
+        s.forget("peer-$MINI")
+        zlo.on(mut s, .Computers(.Peer(.Retry { key: MINI.clone() })))
+        zlo.on(mut s, .General(.Updates(.Look)))
+        assert asked(s, "peer-$MINI") == 0 && !s.jobs.any({ t => t.job is .General(.Updates(_)) })
+        zlo.quiet.touched(mut s)
+        assert !s.quiet.saving() && asked(s, "peer-$MINI") == 1 && due(s, "peer-poll-$STUDIO") == 5
+        assert s.waits_for("updates") && s.jobs.any({ t => t.job is .General(.Updates(_)) })
+    }
+}
+
+/// Two ways in over SSH, and no other.
+fn over_two() -> zlo.client.environments.SavedEnvironment {
+    let e = env(STUDIO, "Studio")
+    e.routes = [zlo.client.environments.Route { kind: .Ssh, url: "ssh://me@studio.lan:22" }, zlo.client.environments.Route { kind: .Ssh, url: "ssh://me@studio.example.com:2222" }]
+    e
+}
+
+/// The only tunnel there is does not open.
+fn shut_tunnel(mut s: zlo.State) { zlo.on(mut s, .Computers(.Tunnel(.Opened { key: s.computers.tunnels[0].key.clone(), got: .Err(.Unreachable("no route")) }))) }
+
+test "a computer with two SSH routes is asked over the second when the first does not open" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        s.computers.registry.environments = [over_two()]
+        here_up(mut s)
+        let first = zlo.computers.connect.over_ssh(over_two(), 0, .Unreachable("none"))
+        zlo.computers.on(mut s, .Peer(.Landed { key: STUDIO.clone(), generation: s.computers.peers[0].generation, outcome: first }))
+        assert s.computers.tunnels.len() == 1 && s.computers.tunnels[0].target.host == "studio.lan"
+        shut_tunnel(mut s)
+        assert s.computers.tunnels.len() == 1 && s.computers.tunnels[0].target.host == "studio.example.com"
+        assert s.computers.peers[0].attempts == 0 && !s.waits_for("peer-$STUDIO")
+        // Nothing after the last one: it is away, and tried again later.
+        shut_tunnel(mut s)
+        assert s.computers.tunnels.is_empty() && s.computers.peers[0].attempts == 1 && s.waits_for("peer-$STUDIO")
+        // One that opens, with nothing behind it, leads on as well.
+        assert zlo.computers.connect.over_ssh(over_two(), 1, .Unreachable("none")) is .Tunnel { rank: 1, .. }
+        assert zlo.computers.connect.over_ssh(over_two(), 2, .Unreachable("none")) is .Failed { problem: .Unreachable(why), .. } && why == "none"
     }
 }
 
@@ -345,7 +426,8 @@ test "a peer that works is polled while the window is in front, more rarely with
         assert due(s, "peer-poll-$STUDIO") == 5
         zlo.computers.on(mut s, .Peer(.Stream { key: STUDIO.clone(), generation: s.computers.peers[0].generation, live: true }))
         assert due(s, "peer-poll-$STUDIO") == 60
-        s.window.active = false
+        zlo.quiet.focus(mut s, false)
+        s.forget("peer-poll-$STUDIO")
         zlo.computers.on(mut s, .Peer(.Poll { key: STUDIO.clone() }))
         assert due(s, "peer-poll-$STUDIO") == 0
     }
@@ -422,6 +504,12 @@ test "a saved computer is reached at launch, and tried again while it is away" {
         assert s.conn is .Failed { message, retry_in: .Some(1) } && message == GONE
         // The others connect all the same, so one press moves there.
         assert asked(s, "peer-$MINI") == 1
+        // Once it answers, the tailnet is looked at from here, as when this computer is in use.
+        let there = s.clone()
+        zlo.link.on(mut there, .Again)
+        assert asked(there, "computers-scan") == 0
+        answer(mut there, .Reached(reached(STUDIO, "Studio", [])))
+        assert there.conn is .Ready && there.computers.focus.key == STUDIO && asked(there, "computers-scan") == 1
         // One that refuses waits for the person.
         zlo.link.on(mut s, .Again)
         answer(mut s, .Failed { problem: .Blocked("Pair it again"), repaired: false })

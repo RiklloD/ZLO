@@ -8,7 +8,7 @@
 /// launch, before "Pair again" is ever shown.
 ///
 /// Tailnet and direct routes are asked at once and the first to answer wins; an SSH tunnel is
-/// opened only when none does. Tunnels belong to `zlo.computers.tunnel`, so a computer that needs one
+/// opened only when none does, one after the other where there are several. Tunnels belong to `zlo.computers.tunnel`, so a computer that needs one
 /// answers `.Tunnel` and is asked again through it (`Ask.via`).
 namespace zlo.computers.connect
 
@@ -108,14 +108,22 @@ pub fn environment(a: Ask) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
     // The least preferred failure speaks, as when they were tried in order.
     let worst: Option<u64> = .None
     for f in knock.failures { if !(worst is .Some(rank) && rank > f.rank) { worst = .Some(f.rank); last = descriptor_problem(label, f.origin, f.why) } }
-    for i in 0..routes.len() {
+    over_ssh(a.env, 0, last)
+}
+
+/// The first SSH route of `env` from place `from` on, to be asked through a tunnel. Without one, `last` is why
+/// it could not be reached. Whoever finds nothing behind a tunnel asks for the one after it.
+pub fn over_ssh(env: zlo.client.environments.SavedEnvironment, from: u64, last: Problem) -> Outcome {
+    let routes = zlo.client.environments.preferred_routes(env.routes)
+    let why = last.clone()
+    for i in from..routes.len() {
         if !(routes[i].kind is .Ssh) { continue }
         match (try zlo.client.ssh.SshTarget.from_url(routes[i].url)) {
             .Ok(target) => return .Tunnel { rank: i, target: target.clone(), port: routes[i].remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT }
-            .Err(_) => last = .Blocked("$label's SSH address (${routes[i].url}) is not valid. Pair it again in Settings → Computers.")
+            .Err(_) => why = .Blocked("${env.label}'s SSH address (${routes[i].url}) is not valid. Pair it again in Settings → Computers.")
         }
     }
-    give_up(last)
+    give_up(why)
 }
 
 /// Asks through the SSH tunnel on this computer's `via.local_port`. Nothing there: starts
@@ -123,12 +131,12 @@ pub fn environment(a: Ask) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
 fn through(a: Ask, token: zlo.client.Token, route: zlo.client.environments.Route, via: Via) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {
     let label = a.env.label
     let origin = zlo.client.ssh.tunnel_origin(via.local_port)
-    let target = zlo.client.ssh.SshTarget.from_url(route.url) catch { e => return give_up(ssh_problem(e)) }
+    let target = zlo.client.ssh.SshTarget.from_url(route.url) catch { e => return over_ssh(a.env, via.rank + 1, ssh_problem(e)) }
     let key = zlo.computers.tunnel.key(target, route.remote_port ?? zlo.client.ssh.DEFAULT_BACKEND_PORT)
     let first = try zlo.client.environment_calls.fetch_descriptor(origin, DESCRIPTOR_MS)
     match first {
         .Ok(d) => return entering(a, token, origin, d, via.rank, key)
-        .Err(f) => if !no_answer(f) { return give_up(descriptor_problem(label, origin, f)) }
+        .Err(f) => if !no_answer(f) { return over_ssh(a.env, via.rank + 1, descriptor_problem(label, origin, f)) }
     }
     if (try zlo.client.ssh.start_backend(target)) is .Ok(_) {
         for _ in 0..START_LOOKS {
@@ -136,7 +144,7 @@ fn through(a: Ask, token: zlo.client.Token, route: zlo.client.environments.Route
             if (try zlo.client.environment_calls.fetch_descriptor(origin, DESCRIPTOR_MS)) is .Ok(d) { return entering(a, token, origin, d, via.rank, key) }
         }
     }
-    give_up(.Unreachable("The SSH tunnel to $label is open, but ZLO isn't answering there. Check that `zlo serve` runs on $label."))
+    over_ssh(a.env, via.rank + 1, .Unreachable("The SSH tunnel to $label is open, but ZLO isn't answering there. Check that `zlo serve` runs on $label."))
 }
 
 fn entering(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment_access.EnvironmentDescriptor, rank: u64, tunnel: str) -> Outcome needs { zlo.crew.Hands, std.sys.Fs } {

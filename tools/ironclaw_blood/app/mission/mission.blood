@@ -174,7 +174,7 @@ pub fn switched(mut s: zlo.State, was: str, now: str) {
         s.mission.bar.input.set(if typed.is_empty() { unsent } else { "$unsent\n$typed" })
     }
     let old = std.mem.replace(mut s.mission, Part {})
-    let Part { seed, actions, cache_dir, store, live, peers, sky, rig, size, picture, focus, section, toast, back, loaded, bar, afar, .. } = move old
+    let Part { seed, actions, cache_dir, store, live, peers, sky, rig, size, picture, focus, section, toast, back, loaded, bar, afar, desk, .. } = move old
     s.mission.seed = move seed
     s.mission.actions = actions
     s.mission.cache_dir = move cache_dir
@@ -192,6 +192,7 @@ pub fn switched(mut s: zlo.State, was: str, now: str) {
     s.mission.bar = move bar
     s.mission.bar.place = ""
     s.mission.afar = move afar
+    s.mission.desk = zlo.mission.desk.Part.carried(move desk)
     s.mission.live = zlo.mission.live.carried(live, was, now)
 }
 

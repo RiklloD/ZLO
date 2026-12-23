@@ -8,6 +8,9 @@ priv const BUSY_DIM: f32 = 0.55
 
 priv struct At { extension_id: str, slot_id: str, busy: bool, on: ui.Color }
 
+/// Names a text of the tree among all that are selected in: `path` is where in the tree it stands.
+priv fn At.id(at: At, path: str) -> str { "plugin-${at.extension_id}-${at.slot_id}-$path" }
+
 /// A mount: its tree, the plugin's reason, or a spinner while the first one is on its way. `room` is
 /// the width it has, `on` what it lies on.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, extension_id: str, slot_id: str, room: f32, on: ui.Color) {
@@ -23,7 +26,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, extension_id: str, slot_id: s
         }
         .Some(.Tree(node)) => {
             let busy = if at is .Some(i) { s.plugins.slots.mounts[i].busy } else { false }
-            v.col("tree", ui.Box { w: .Fill, h: .Hug }) { mut v => one(mut v, l, "n", node, At { extension_id: extension_id.clone(), slot_id: slot_id.clone(), busy, on }, room, false) }
+            v.col("tree", ui.Box { w: .Fill, h: .Hug }) { mut v => one(s, mut v, "n", "n", node, At { extension_id: extension_id.clone(), slot_id: slot_id.clone(), busy, on }, room, false) }
         }
     }
 }
@@ -41,15 +44,17 @@ priv fn press(at: At, action: str, payload: zlo.client.Json) -> zlo.Msg {
     .Plugins(.Slots(.Press { extension_id: at.extension_id.clone(), slot_id: at.slot_id.clone(), press: zlo.plugins.slots.Press { action: action.clone(), payload: payload.clone() } }))
 }
 
-priv fn one(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, node: zlo.client.plugin_ui.Node, at: At, room: f32, in_row: bool) {
+priv fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, path: str, node: zlo.client.plugin_ui.Node, at: At, room: f32, in_row: bool) {
+    let l = s.l
     let p = l.p
     match node {
-        .Col { gap, children } => v.col(key, ui.Box { w: if in_row { .Hug } else { .Fill }, h: .Hug, gap: gap ?? 8.0 }) { mut v => many(mut v, l, children, at, room, false) }
-        .Row { gap, children } => v.row(key, ui.Box { w: .Fill, h: .Hug, gap: gap ?? 8.0, align: .Center }) { mut v => many(mut v, l, children, at, room, true) }
+        .Col { gap, children } => v.col(key, ui.Box { w: if in_row { .Hug } else { .Fill }, h: .Hug, gap: gap ?? 8.0 }) { mut v => many(s, mut v, path, children, at, room, false) }
+        .Row { gap, children } => v.row(key, ui.Box { w: .Fill, h: .Hug, gap: gap ?? 8.0, align: .Center }) { mut v => many(s, mut v, path, children, at, room, true) }
         .Text { text, style, tone } => {
             let t = font(l, style).tint(ink(p, tone, if style is .Caption { p.muted } else { p.text }))
             // In a row it is as wide as itself, and wraps only where the row ends.
-            if in_row && !text.contains("\n") && v.measure_text(text, l.font(t)) <= room { zlo.kit.line(mut v, l, key, text, t) } else { zlo.kit.para(mut v, l, key, text, t) }
+            let one_line = in_row && !text.contains("\n") && v.measure_text(text, l.font(t)) <= room
+            zlo.pages.words.draw(s, mut v, key, at.id(path), text, t, one_line, at.on)
         }
         .Badge { text, tone } => v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
             zlo.kit.plain.chip(mut v, l, "c", text, ink(p, .Some(tone), p.muted), if tone is .Neutral { 0.12 } else { 0.15 }, 12.0, at.on)
@@ -58,19 +63,26 @@ priv fn one(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, node: zlo.client
             let look: zlo.pages.Btn = match style { .Primary => .Primary, .Secondary => .Outline, .Ghost => .Ghost }
             zlo.pages.button(mut v, l, "b", zlo.pages.Press { label: label.clone(), look, disabled: at.busy, on: .Some(at.on) }, press(at, action, payload))
         }
-        .List { items } => list(mut v, l, key, items, at, room)
-        .Markdown { source } => zlo.kit.document(mut v, l, key, zlo.kit.Doc.read(source), zlo.kit.DocLook { on: at.on, ..l.reading(room) }, { move say => match move say { .Link { href } => .Plugins(.OpenUrl { url: href }), .Copy { text } => .Plugins(.Copy { text }), .Over { .. } => .Wake } })
+        .List { items } => list(s, mut v, key, path, items, at, room)
+        .Markdown { source } => {
+            let id = at.id(path)
+            // One document of the page at a time holds a selection; where they all lie is known of each.
+            let own = s.plugins.reading.id == id
+            let held = if own { s.plugins.reading.held.clone() } else { zlo.pages.passage.Held { places: s.plugins.reading.held.places.clone() } }
+            zlo.pages.passage.draw(mut v, l, key, zlo.kit.Doc.read(source), zlo.kit.DocLook { on: at.on, ..l.reading(room) }, held, { move say => .Plugins(.Read { id: id.clone(), source: source.clone(), say }) })
+        }
         .Divider => v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => zlo.kit.hairline(mut v, "r", p.rule(at.on)) }
         .Unknown => {}
     }
 }
 
-priv fn many(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, children: [zlo.client.plugin_ui.Node], at: At, room: f32, in_row: bool) {
-    for i in 0..children.len() { if !(children[i] is .Unknown) { one(mut v, l, "$i", children[i], at, room, in_row) } }
+priv fn many(s: zlo.State, mut v: ui.View<zlo.Msg>, path: str, children: [zlo.client.plugin_ui.Node], at: At, room: f32, in_row: bool) {
+    for i in 0..children.len() { if !(children[i] is .Unknown) { one(s, mut v, "$i", "$path-$i", children[i], at, room, in_row) } }
 }
 
 /// The pages' block: hairlines between rows, and the ones with an action to press.
-priv fn list(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, items: [zlo.client.plugin_ui.ListItem], at: At, room: f32) {
+priv fn list(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, path: str, items: [zlo.client.plugin_ui.ListItem], at: At, room: f32) {
+    let l = s.l
     let p = l.p
     let fill = p.wash(at.on, 0.045, 0.045)
     v.col(key, ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { bg: .Some(fill), radius: 12.0, corners: .Squircle, clip_children: true }) }) { mut v =>
@@ -89,7 +101,7 @@ priv fn list(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, items: [zlo.cli
                         zlo.kit.line_fill(mut v, l, "t", it.title, l.sm().medium())
                         if it.subtitle is .Some(sub) { zlo.kit.line_fill(mut v, l, "d", sub, l.xs()) }
                     }
-                    if !it.trailing.is_empty() { one(mut v, l, "end", it.trailing[0], At { extension_id: at.extension_id.clone(), slot_id: at.slot_id.clone(), busy: at.busy, on: fill }, room * 0.5, true) }
+                    if !it.trailing.is_empty() { one(s, mut v, "end", "$path-$i-end", it.trailing[0], At { extension_id: at.extension_id.clone(), slot_id: at.slot_id.clone(), busy: at.busy, on: fill }, room * 0.5, true) }
                     if acts { zlo.kit.icon(mut v, "go", zlo.kit.glyphs.CHEVRON_RIGHT, 14.0, p.faint) }
                 }
                 if acts { v.decorative() }

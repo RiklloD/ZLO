@@ -162,7 +162,7 @@ test "a run updates clis and downloads side by side, installs, and restarts this
     provide { std.sys.Random.Fixed } {
         let s = zlo.testing.live()
         s.now_ns = NOW
-        s.general.computer = "fedora"
+        s.computers.here_name = "fedora"
         zlo.updates.set_row(mut s, "this-mac", .Behind(pending(3)))
         let codex = cli("codex", "Codex", true, true)
         s.general.updates.all.clis.insert("this-mac", .Known(zlo.client.cli_update.CliUpdatesView { agents: [codex.clone()] }))

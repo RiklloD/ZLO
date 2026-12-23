@@ -21,13 +21,27 @@ pub fn Quiet.saving(q: Quiet) -> bool { q.idle || !q.active }
 
 /// The window came to the front or left it.
 pub fn focus(mut s: zlo.State, active: bool) {
+    let was = s.quiet.saving()
     s.quiet.active = active
-    if active { touched(mut s) }
+    if active { touch(mut s) }
     s.l = s.look_now()
+    if was && !s.quiet.saving() { awake(mut s) }
 }
 
 /// The person did something: a key, a press, the pointer reached another control.
 pub fn touched(mut s: zlo.State) {
+    let was = s.quiet.saving()
+    touch(mut s)
+    if was && !s.quiet.saving() { awake(mut s) }
+}
+
+/// Somebody is there again: what skipped its turn is asked now.
+fn awake(mut s: zlo.State) {
+    zlo.computers.peers.awake(mut s)
+    zlo.updates.awake(mut s)
+}
+
+fn touch(mut s: zlo.State) {
     s.quiet.touched_ns = s.now_ns
     if s.quiet.idle { s.quiet.idle = false; s.l = s.look_now() }
     if !s.quiet.armed && s.quiet.active && !s.fixture {

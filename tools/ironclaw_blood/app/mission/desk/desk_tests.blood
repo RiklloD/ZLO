@@ -29,7 +29,7 @@ test "one press asks nothing, a second stops it, and a refusal is said" {
     zlo.mission.desk.agents.on(mut s, .Stop { computer: s.link.computer.clone(), agent: agent() })
     assert asked(mut s, { j => j is .Agents(_) }) == 1
     assert s.mission.desk.stops.armed is .None && s.mission.desk.stops.told.contains("t1")
-    zlo.mission.desk.agents.on(mut s, .Ended { id: "t1", title: "Check coverage", why: .Some(zlo.client.Failure { kind: .Api, message: "no", status: 500u16 }) })
+    zlo.mission.desk.agents.on(mut s, .Ended { computer: s.link.computer.clone(), id: "t1", title: "Check coverage", why: .Some(zlo.client.Failure { kind: .Api, message: "no", status: 500u16 }) })
     assert s.mission.toast is .Some(t) && t.text.contains("Check coverage") && t.text.contains("goes on")
     assert s.mission.desk.stops.told.is_empty()
     // The second press never came.

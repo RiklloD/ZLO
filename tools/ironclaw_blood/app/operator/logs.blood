@@ -191,6 +191,5 @@ pub fn line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, e: zlo.client.operator.Reb
 
 /// Reads the rows' heights back after a layout. True to draw again.
 pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
-    let id = ui.Id.root().child("window").child("page").child("main").child("panel").child("operator").child("rows")
-    s.operator.logs.feed.measure(scene, id)
+    s.operator.logs.feed.measure(scene, zlo.pages.place.room(.Operator).child("operator").child("rows"))
 }

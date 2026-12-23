@@ -42,7 +42,7 @@ pub enum Msg {
     Open { way: Way }
 }
 
-pub enum Job { Read { on: Option<zlo.client.Client>, key: str } }
+pub enum Job { Read { on: zlo.mission.desk.fleet.Way, key: str } }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Lately(move m))) }
 
@@ -72,7 +72,7 @@ pub fn load(mut s: zlo.State) {
     s.mission.desk.lately.count = .Some(settled_in_all(s))
     let keys: Vec<str> = [m.key.clone() for m in zlo.mission.desk.fleet.all(s) if m.answers()]
     s.mission.desk.lately.settled.retain { x => keys.contains(x.key) }
-    for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() })))) }
+    for key in keys { s.run("desk-lately-$key", .Mission(.Desk(.Lately(.Read { on: zlo.mission.desk.fleet.way(s, key), key: key.clone() })))) }
 }
 
 /// Something was settled since the list was read.
@@ -81,9 +81,8 @@ pub fn is_old(s: zlo.State) -> bool { if s.mission.desk.lately.count is .Some(n)
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
         .Read { on, key } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
             // One that cannot be read leaves what is in the garden listed.
-            let page = zlo.client.mission.ledger(to, zlo.client.mission.MissionLedgerRequest { limit: .Some(PAGE) }) catch { zlo.client.Failure { .. } => return }
+            let page = zlo.client.mission.ledger(on.client(c) catch { zlo.client.Failure { .. } => return }, zlo.client.mission.MissionLedgerRequest { limit: .Some(PAGE) }) catch { zlo.client.Failure { .. } => return }
             let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, rows: page.rows.clone() }))
         }
     }

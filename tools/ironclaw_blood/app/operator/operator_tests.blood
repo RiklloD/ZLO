@@ -7,12 +7,29 @@ test "a long value is cut between characters" {
     assert zlo.client.words.char_count(out) == 121
 }
 
+fn said(text: str) -> str { zlo.operator.config.problem(text) ?? "" }
+
 test "a value is saved only when it is JSON" {
     assert zlo.operator.config.problem("{\"state\":\"always_allow\"}").is_none()
     assert zlo.operator.config.problem(" 40 ").is_none()
-    assert zlo.operator.config.problem("always").is_some()
-    assert zlo.operator.config.problem("{\"a\":1} x").is_some()
-    assert zlo.operator.config.problem("").is_some()
+    assert zlo.operator.config.problem("[1, -2.5e+3, \"\\u00e9\\n\", null, true, {}, []]").is_none()
+    // The person is told where to look, in the words of the engine's own reader.
+    assert said("always") == "Not valid JSON: expected value at line 1 column 1"
+    assert said("{\"a\":1} x") == "Not valid JSON: trailing characters at line 1 column 9"
+    assert said("") == "Not valid JSON: EOF while parsing a value at line 1 column 0"
+    assert said("{\n  \"a\": 1,\n}") == "Not valid JSON: trailing comma at line 3 column 1"
+    assert said("{\n  \"a\" 1\n}") == "Not valid JSON: expected `:` at line 2 column 7"
+    assert said("[1 2]") == "Not valid JSON: expected `,` or `]` at line 1 column 4"
+    assert said("[1,") == "Not valid JSON: EOF while parsing a value at line 1 column 3"
+    assert said("{\"a\": 1") == "Not valid JSON: EOF while parsing an object at line 1 column 7"
+    assert said("\"abc") == "Not valid JSON: EOF while parsing a string at line 1 column 4"
+    assert said("nul") == "Not valid JSON: EOF while parsing a value at line 1 column 3"
+    assert said("nulx") == "Not valid JSON: expected ident at line 1 column 4"
+    assert said("01") == "Not valid JSON: invalid number at line 1 column 2"
+    assert said("{a: 1}") == "Not valid JSON: key must be a string at line 1 column 2"
+    assert said("1e999 ") == "Not valid JSON: number out of range at line 1 column 5"
+    assert said("\"\\ud83d\\ude00\"") == "" && said("\"\\ud800x\"") == "Not valid JSON: unexpected end of hex escape at line 1 column 8"
+    assert said("\"\\udc00\"") == "Not valid JSON: lone leading surrogate in hex escape at line 1 column 7"
 }
 
 fn stamp(ms: i64) -> Option<zlo.client.Stamp> { .Some(zlo.client.Stamp { ms }) }
@@ -73,5 +90,27 @@ test "a change during a read of the run is read after it, and the words of an en
         zlo.operator.inspector.on(mut s, .Signal { turn, is: .Status(.Live) })
         let note = s.operator.inspector.live_note.clone()
         assert note.is_empty()
+    }
+}
+
+test "the rows of the log are as tall as they are drawn" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.page = .Operator
+        s.operator.tab = .Logs
+        zlo.operator.logs.on(mut s, .Load { cursor: .None })
+        let got = answer("a", .None)
+        if got.logs is .Some(x) {
+            let more = x.clone()
+            more.entries.push(zlo.client.operator.RebornLogEntry { id: "b", message: std.text.repeat("a long line that wraps ", 40), ..x.entries[0].clone() })
+            more.entries.push(zlo.client.operator.RebornLogEntry { id: "c", ..x.entries[0].clone() })
+            got.logs = .Some(more)
+        }
+        zlo.operator.logs.on(mut s, .Read { turn: s.operator.logs.turn, older: false, got: .Ok(got) })
+        let w = zlo.hand.window(mut s)
+        let short = s.operator.logs.feed.row_height(1)
+        let long = s.operator.logs.feed.row_height(2)
+        let at = w.rect_of(zlo.hand.find(w, ["log-b"])) ?? ui.Rect.zero()
+        assert at.h > 60.0 && std.f32.abs(long - at.h) < 1.5 && short < 60.0
     }
 }

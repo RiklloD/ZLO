@@ -80,7 +80,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             s.forget("session-import")
             s.run("session-import", .General(.Running(.AskImport { request })))
         }
-        .CleanFailed { why } => { s.general.running.cleaning = false; s.general.notice = move why }
+        .CleanFailed { why } => { s.general.running.cleaning = false; s.general.notice = move why; zlo.inbox.on(mut s, .Refresh) }
         .Clean => {
             if s.general.running.cleaning { return }
             s.general.running.cleaning = true
@@ -90,6 +90,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Cleaned { removed, kept } => {
             s.general.running.cleaning = false
             s.general.notice = if removed == 0 && kept == 0 { "No thread worktrees to clean." } else { "Removed $removed empty worktree(s); kept $kept with work or running." }
+            // The conversations no longer say a branch that is gone.
+            zlo.inbox.on(mut s, .Refresh)
         }
     }
 }

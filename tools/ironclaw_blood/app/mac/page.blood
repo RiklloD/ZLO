@@ -53,8 +53,13 @@ fn read(said: str) -> Option<Web> {
     .Some(Web { url: lines[1].clone(), title: lines[2].clone(), back: can & 1 != 0, forward: can & 2 != 0, loading: can & 4 != 0 })
 }
 
-/// Something lies over the window that the page would hide.
-fn covered(s: zlo.State) -> bool { s.over.pop is .Some(_) || s.command.open || s.share.all.any({ x => x.big is .Some(_) }) }
+/// Something lies over the window that the page would hide: a menu, a dialog, a notice in the corner, the
+/// update button's card, a picture or a screen that is looked at. The knobs do not count, as in the Rune app.
+fn covered(s: zlo.State) -> bool {
+    let u = s.general.updates
+    s.over.pop is .Some(_) || s.over.confirm is .Some(_) || !s.over.toasts.is_empty() || zlo.computers.notice.any(s) || s.command.open
+        || u.confirm is .Some(_) || u.all.confirming || u.preview.open || s.mission.pictures.open is .Some(_) || s.share.all.any({ x => x.big is .Some(_) })
+}
 
 pub fn act(mut s: zlo.State, host: u64, move a: Act) needs { zlo.host.Mac } {
     match move a {

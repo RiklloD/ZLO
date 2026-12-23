@@ -18,7 +18,7 @@ pub enum Msg {
     Read { key: str, got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> }
 }
 
-pub enum Job { Read { on: Option<zlo.client.Client>, key: str } }
+pub enum Job { Read { on: zlo.mission.desk.fleet.Way, key: str } }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Computers(move m))) }
 
@@ -40,9 +40,9 @@ pub fn on(mut s: zlo.State, move m: Msg) {
     }
 }
 
-/// Keeps reading while the tab is in view and the window in front; it stops by itself after.
+/// Keeps reading while the tab is in view and somebody is there; it stops by itself after.
 pub fn ensure_poll(mut s: zlo.State) {
-    if s.mission.desk.loads.polling || s.fixture || !(s.conn is .Ready) || !s.window.active || !zlo.mission.desk.is_on(s, .Computers) { return }
+    if s.mission.desk.loads.polling || s.fixture || !(s.conn is .Ready) || s.quiet.saving() || !zlo.mission.desk.is_on(s, .Computers) { return }
     s.mission.desk.loads.polling = true
     let fleet = zlo.mission.desk.fleet.all(s)
     // A computer taken off the list takes its readings with it.
@@ -52,7 +52,7 @@ pub fn ensure_poll(mut s: zlo.State) {
         let i = s.mission.desk.loads.of(m.key)
         if !s.mission.desk.loads.all[i].due(s.now_ns) { continue }
         s.mission.desk.loads.all[i].asked_ns = std.num.max<u64>(s.now_ns, 1)
-        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.computers.peers.client(s, m.key), key: m.key.clone() }))))
+        s.run("", .Mission(.Desk(.Computers(.Read { on: zlo.mission.desk.fleet.way(s, m.key), key: m.key.clone() }))))
     }
     s.later("desk-load", zlo.mission.desk.load.POLL_MS, msg(.Due))
 }
@@ -72,8 +72,7 @@ fn take(mut s: zlo.State, key: str, step: zlo.mission.desk.fleet.Step) {
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
         .Read { on, key } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.resources(to)?) } catch { f => .Err(f) }
+            let got: Result<zlo.client.peer.EnvironmentResources, zlo.client.Failure> = try { .Ok(zlo.client.environment_calls.resources(on.client(c)?)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
         }
     }
@@ -115,11 +114,13 @@ fn waits(s: zlo.State, key: str) -> str {
 fn figure(s: zlo.State, mut v: ui.View<zlo.Msg>, number: str, of: str, tip: str, hot: bool) {
     let p = s.l.p
     v.col("mc-computer-$of", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        // Said before its lines are there: a description belongs to what was made last.
+        zlo.kit.tip(mut v, tip)
         zlo.kit.line_fill(mut v, s.l, "n", number, zlo.mission.optics.lead(p).tint(if hot { p.text } else { zlo.kit.mix(p.text, p.muted, 0.4) }))
         zlo.kit.line_fill(mut v, s.l, "of", of, zlo.mission.optics.small(p).tint(if hot { p.muted } else { p.faint }))
     }
+    // It takes the pointer, so its tooltip comes.
     v.on_input { move _e => .Pass }
-    v.describe(0, "$of: $tip")
 }
 
 fn figures(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.mission.desk.load.Reading) {
@@ -178,7 +179,8 @@ fn history(s: zlo.State, mut v: ui.View<zlo.Msg>, cpu: Vec<f32>) {
             c.line(ui.canvas.Pt { x: 0.0, y: ground }, ui.canvas.Pt { x: w, y: ground }, ui.canvas.StrokeStyle { width: 1.0, ink: base })
             for i in 1..std.num.max<u64>(n, 1) { c.line(at[i - 1], at[i], ui.canvas.StrokeStyle { width: 1.5, ink }) }
         }
-        v.describe(0, "CPU over the last two minutes")
+        v.on_input { move _e => .Pass }
+        zlo.kit.tip(mut v, "CPU over the last two minutes")
     }
 }
 

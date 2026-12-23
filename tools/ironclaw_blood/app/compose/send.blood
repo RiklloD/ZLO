@@ -154,6 +154,7 @@ priv fn deliver(mut s: zlo.State, thread: str, sub: str, running: bool) {
     let files = s.compose.flying[n].files.clone()
     let row = zlo.chat.show_sent(mut s, thread, text, [f.filename.clone() for f in files], running)
     s.compose.flying[n].row = row
+    if !running { zlo.inbox.note_sent(mut s, thread) }
     let roots = zlo.compose.files.roots(mut s, thread, text)
     s.run("", .Compose(.Send(.Send { sub: sub.clone(), thread: thread.clone(), channel: channel(s) ?? "", text, files, roots })))
 }
@@ -217,6 +218,7 @@ priv fn landed(mut s: zlo.State, sub: str, move answer: Result<zlo.client.wire.S
     }
     if why is .Some(words) {
         zlo.chat.settle_sent(mut s, thread, out.row, .Gone, .None)
+        zlo.inbox.forget_sent(mut s, thread)
         rescue(mut s, out, words)
         zlo.chat.reload(mut s, thread)
         return

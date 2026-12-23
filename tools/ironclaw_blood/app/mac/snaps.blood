@@ -3,17 +3,19 @@
 /// thread's draft as one chip, so the agent can read the screen and not only look at it. Off until switched on.
 /// The keys, the picture and the words are `host/snap_mac.m`'s; for the engine both files are attachments.
 ///
-/// The settings are a file of this app's own: with the Rune app's, both apps would answer the same two keys.
+/// The settings are a file of this app's own: with the Rune app's, a switch in one app would be a switch in both.
+/// Until something is set here, what was set there holds; that file is read and never written.
 namespace zlo.mac.snaps
 
 const FILE: str = "snapshots-blood.json"
+const RUNE_FILE: str = "snapshots.json"
 const IMAGE: str = ".snapshot.jpg"
 const TEXT: str = ".snapshot.txt"
 
 /// The shortcuts offered: the name kept, what a person reads, and the key with its `ui.Mods`.
 const SHORTCUTS: [(str, str, u32, u32); 4] = [("none", "Off", 0u32, 0u32), ("ctrl-alt-s", "⌃⌥S", 115u32, 12u32), ("cmd-shift-2", "⇧⌘2", 50u32, 3u32), ("ctrl-alt-cmd-s", "⌃⌥⌘S", 115u32, 13u32)]
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 pub struct Prefs {
     pub enabled: bool = false
     /// The window's words come along.
@@ -78,7 +80,11 @@ fn at_shortcut(p: Prefs) -> u64 {
 
 // ── the settings ─────────────────────────────────────────────────────────
 
-pub fn load(dir: str) -> Prefs needs { std.sys.Fs } { std.json.decode<Prefs>(std.sys.Fs.read_text(std.path.join(dir, FILE)) ?? "{}") ?? Prefs {} }
+pub fn load(dir: str) -> Prefs needs { std.sys.Fs } {
+    let own = std.path.join(dir, FILE)
+    let from = if std.sys.Fs.exists(own) ?? true { own } else { std.path.join(dir, RUNE_FILE) }
+    std.json.decode<Prefs>(std.sys.Fs.read_text(from) ?? "{}") ?? Prefs {}
+}
 
 /// Watches anew, and saves when a setting changed.
 fn arm(mut s: zlo.State, save: bool) {

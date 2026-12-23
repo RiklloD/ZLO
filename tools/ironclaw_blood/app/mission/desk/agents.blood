@@ -22,10 +22,10 @@ pub enum Msg {
     Stop { computer: str, agent: zlo.mission.desk.crew.Agent }
     /// The second press never came.
     Disarm { id: str }
-    Ended { id: str, title: str, why: Option<zlo.client.Failure> }
+    Ended { computer: str, id: str, title: str, why: Option<zlo.client.Failure> }
 }
 
-pub enum Job { End { on: Option<zlo.client.Client>, id: str, parent: Option<str>, title: str } }
+pub enum Job { End { on: zlo.mission.desk.fleet.Way, computer: str, id: str, parent: Option<str>, title: str } }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Agents(move m))) }
 
@@ -34,12 +34,13 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Go { computer, agent } => go(mut s, computer, agent)
         .Stop { computer, agent } => stop(mut s, computer, agent)
         .Disarm { id } => if s.mission.desk.stops.armed == .Some(id) { s.mission.desk.stops.armed = .None }
-        .Ended { id, title, why } => {
+        .Ended { computer, id, title, why } => {
             if why is .Some(f) {
                 s.mission.desk.stops.told.retain { x => x != id }
                 zlo.mission.notice(mut s, "“$title” goes on. ${zlo.mission.phrase.refusal(f)}")
             }
             zlo.inbox.on(mut s, .Refresh)
+            zlo.computers.peers.read(mut s, computer)
             zlo.mission.live.refetch(mut s)
         }
     }
@@ -65,15 +66,14 @@ fn stop(mut s: zlo.State, computer: str, a: zlo.mission.desk.crew.Agent) {
     }
     s.mission.desk.stops.armed = .None
     if !s.mission.desk.stops.told.contains(a.id) { s.mission.desk.stops.told.push(a.id.clone()) }
-    s.run("", .Mission(.Desk(.Agents(.End { on: zlo.computers.peers.client(s, computer), id: a.id.clone(), parent: a.parent.clone(), title: a.title.clone() }))))
+    s.run("", .Mission(.Desk(.Agents(.End { on: zlo.mission.desk.fleet.way(s, computer), computer: computer.clone(), id: a.id.clone(), parent: a.parent.clone(), title: a.title.clone() }))))
 }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
-        .End { on, id, parent, title } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let why: Option<zlo.client.Failure> = try { end(to, id, parent)?; .None } catch { f => .Some(f) }
-            let _ = zlo.crew.tell(msgs, wake, msg(.Ended { id, title, why }))
+        .End { on, computer, id, parent, title } => {
+            let why: Option<zlo.client.Failure> = try { end(on.client(c)?, id, parent)?; .None } catch { f => .Some(f) }
+            let _ = zlo.crew.tell(msgs, wake, msg(.Ended { computer, id, title, why }))
         }
     }
 }

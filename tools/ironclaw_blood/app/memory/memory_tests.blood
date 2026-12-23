@@ -17,3 +17,21 @@ test "what is known of an open document" {
     let doc = zlo.client.memory.MemoryDocument { path: "a.md", kind: .Known(.Note), content: "", content_hash: "h", word_count: 2, provenance: zlo.client.memory.MemoryProvenance { version_count: 1, last_changed_by: .Some("agent") } }
     assert zlo.memory.local.known(doc) == "Note · 2 words · 1 earlier version · last saved by agent · which thread wrote it is not recorded"
 }
+
+test "a document that is read is selected with the pointer" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        s.page = .Memory
+        s.memory.loaded = true
+        let doc = zlo.client.memory.MemoryDocument { path: "a.md", kind: .Known(.Note), content: "Sow the peas early.\n\nWater at dusk.", content_hash: "h", word_count: 7, provenance: zlo.client.memory.MemoryProvenance {} }
+        zlo.on(mut s, .Memory(.Opened { request: s.memory.next_generation, got: .Ok(doc) }))
+        let w = zlo.hand.window(mut s)
+        assert s.memory.held.places.len() > 0
+        let (first, last): (ui.Rect, ui.Rect) = (ui.Rect.zero(), ui.Rect.zero())
+        for r in s.memory.held.places.values_view() { if first.h == 0.0 || r.y < first.y { first = r }; if r.y > last.y { last = r } }
+        zlo.hand.act(mut s, mut w, [.Down { x: first.x + 1.0, y: first.y + 6.0 }, .Move { x: last.x + 200.0, y: last.y + 6.0 }, .Up { x: last.x + 200.0, y: last.y + 6.0 }])
+        s.acts.clear()
+        zlo.hand.key(mut s, mut w, .Char { ch: 'c' }, ui.Mods { cmd: true })
+        assert s.acts.len() == 1 && s.acts[0] is .Copy { text } && text == "Sow the peas early.\n\nWater at dusk."
+    }
+}

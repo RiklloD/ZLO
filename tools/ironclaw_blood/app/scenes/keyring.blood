@@ -5,7 +5,7 @@ namespace zlo.scenes.keyring
 pub fn set(mut s: zlo.State, name: str) -> bool {
     if name != "keys" { return false }
     s.page = .Keys
-    s.general.computer = "fedora"
+    s.computers.here_name = "fedora"
     // Supermemory not set, with a copy found in Hermes.
     s.keyring.keys = .Some([zlo.client.key.ServiceKeyStatus {
         id: "supermemory_api_key"

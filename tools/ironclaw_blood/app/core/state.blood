@@ -171,6 +171,10 @@ pub struct State {
     morph: Option<Morph> = .None
     /// The scrollers of the last frame (`zlo.pages.fit.forget`).
     scrolled: Vec<u64> = []
+    /// The short text of a page whose words are being selected.
+    pub words: zlo.pages.words.Marked = zlo.pages.words.Marked {}
+    /// Where the keyboard was, for the bars of segments.
+    pub bar: zlo.pages.bars.Stop = zlo.pages.bars.Stop {}
 
     pub over: zlo.pop.Over = zlo.pop.Over {}
     pub frame: zlo.frame.Frame
@@ -308,6 +312,7 @@ pub enum Msg {
     ShowTip
     /// A save of a small file failed; it is tried again.
     SaveFailed { what: str, why: str }
+    Words(zlo.pages.words.Say)
     Pop(zlo.pop.Msg)
     Frame(zlo.frame.Msg)
     Link(zlo.link.Msg)
@@ -414,6 +419,7 @@ pub fn on(mut s: State, move msg: Msg) {
         }
         .ShowTip => s.resting.shown = true
         .SaveFailed { what, why } => zlo.pop.tell(mut s, zlo.pop.Toast { text: "Couldn't save your $what", detail: why, tone: .Bad })
+        .Words(x) => zlo.pages.words.on(mut s, move x)
         .Pop(m) => zlo.pop.on(mut s, move m)
         .Frame(m) => zlo.frame.on(mut s, move m)
         .Link(m) => zlo.link.on(mut s, move m)

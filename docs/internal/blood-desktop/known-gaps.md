@@ -19,6 +19,9 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Of the motion:** a changed model name rolls over as a whole; in the Rune app only the letters that changed do.
 - **A desktop scaled by a fraction on X11** gets the window at 100 %. On Wayland it is drawn at the very scale
   (`patches/0026-ui-linux-fractional-scale.patch`, checked with `dev/waydesk`).
+- **Every text that can be selected is a stop of the Tab key** (an address, a command, a document). The toolkit makes one of
+  whatever listens to the pointer, and a node cannot decline. Bars of segments are sent on by the app
+  (`app/pages/bars.blood`).
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
 - **Two of the toolkit's own tests fail** on Linux with our patches and without them.
@@ -51,6 +54,13 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **Never pressed:** Allow, "Add folder…" and "Allow all my files…" (they open a panel or System Settings on the
   person's screen), and both Shift keys for a SnapShot. What lies behind them is tested, up to macOS's own part.
 - A SnapShot taken with no thread open waits for the next one that opens.
+- **Folders given one at a time are asked for again.** macOS ties the leave to the app that asked for it, so the Rune
+  app's list opens nothing here. SnapShot settings do come along: `snapshots.json` is read, and never written, until
+  something is set here.
+- **The desk's web page under dialogs, notices and the update button's card**, and "Computer use on this Mac" staying
+  unsaid for this Mac's own engine, are tested without macOS only. To be seen on a Mac: open a page in the desk's Browser,
+  rest the pointer on the update button, then let a notice come; the page goes out of sight each time and comes back
+  0.3 seconds after. And with computer use on and no engine installed, a conversation on this Mac shows no line about it.
 - **A page in the desk's Browser** was opened in a window nobody saw (`dev/host-check`), not yet in the running app:
   `dev/window-page` does that once the screen is unlocked. It appears at once where the Rune app's fades in.
 - "Restart to apply" after a change to the folders shows only for an engine this app started.
@@ -74,6 +84,9 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **The day and the quiet** are new here: [beyond-rune.md](beyond-rune.md).
 - **On X11** a window set against an edge keeps its round corners, since nothing says so there, and what lies outside
   the corners is filled dark. On Wayland the desktop shows there (`patches/0027-ui-linux-see-through-corners.patch`).
+- **The desk's Browser on macOS holds web pages only.** An address that is not http or https goes to the program the
+  system has for it, and a page that leads to one stays where it is. The Rune app hands every address to its web
+  view.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 - It installs under a name of its own, "ZLO (Blood)", until the user asks for the cutover.
 

@@ -225,33 +225,37 @@ pub fn apply(mut s: zlo.State, i: u64, state: zlo.client.computer_use.ComputerSt
     zlo.share.cards.sync(mut s, i)
     // The engine runs as ZLO's child, so macOS charges what it does to ZLO.
     if state.enabled && std.os.macos() && zlo.share.readiness.here(s) { s.acts.push(.Mac(.Look)) }
-    if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
+    if !zlo.share.readiness.asks(s) { s.share.all[i].ready = .None }
+    else if state.enabled && zlo.share.readiness.due(s.share.all[i].ready, s.now_ns) { zlo.share.readiness.ask(mut s, i) }
 }
+
+/// The connection the share was opened on, which stays its own when another computer comes into use.
+fn via(on: Option<zlo.client.Client>, c: Option<zlo.client.Client>) -> Option<zlo.client.Client> { if on is .Some(_) { on.clone() } else { c.clone() } }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     let _ = zlo.crew.tell(msgs, wake, .Share(match move job {
         .Read { on, turn, asked_ns, viewer } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let .Some(to) = via(on, c) else { return }
             let got: Result<zlo.client.computer_use.ComputerState, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_state(to, viewer)?) } catch { f => .Err(f) }
             .Read { turn, asked_ns, got }
         }
         .See { on, turn, thread, window, width, fps, after, still } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let .Some(to) = via(on, c) else { return }
             let got: Result<zlo.share.cards.Seen, zlo.client.Failure> = try { .Ok(zlo.share.cards.seen(zlo.client.computer_use.computer_frame(to, thread, window, width, fps, after)?)) } catch { f => .Err(f) }
             .Seen { turn, window, still, got }
         }
         .Control { on, turn, thread, viewer, act } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let .Some(to) = via(on, c) else { return }
             let why: Option<zlo.client.Failure> = try { let _ = zlo.client.computer_use.computer_control(to, thread, act, viewer)?; .None } catch { f => .Some(f) }
             .Controlled { turn, thread, viewer, on, act, why }
         }
         .ReadOnly { on, turn, thread, to: want } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let .Some(to) = via(on, c) else { return }
             let got: Result<bool, zlo.client.Failure> = try { .Ok(zlo.client.computer_use.computer_set_read_only(to, thread, want)?) } catch { f => .Err(f) }
             .ReadOnlySet { turn, got }
         }
         .Ready { on, turn } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
+            let .Some(to) = via(on, c) else { return }
             // An older gateway cannot say, nor one where this person may not ask: no line then.
             let got: Option<zlo.client.computer_use.ComputerUseReadiness> = try { .Some(zlo.client.computer_use.computer_readiness(to)?) } catch { zlo.client.Failure { .. } => .None }
             .Ready { turn, got }

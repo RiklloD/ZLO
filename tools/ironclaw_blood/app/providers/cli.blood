@@ -73,7 +73,7 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, w: f32) {
                         let mine = if i == 0 { id.clone() } else { "$id-$i" }
                         v.row("step$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
                             zlo.kit.line(mut v, l, "l", label, l.xs())
-                            zlo.kit.line(mut v, l, "c", command, l.mono().sized(12.0))
+                            zlo.pages.words.draw(s, mut v, "c", "cli-command-$mine", command, l.mono().sized(12.0), true, on)
                             zlo.pages.icon_button(mut v, l, "copy", if k.copied == mine { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, "Copy command", .Providers(.CopyCommand { row: mine.clone(), command: command.clone() }), false, false, .Some(on))
                         }
                     }
@@ -130,7 +130,10 @@ priv fn action(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, how: Mode, on: ui.
                     zlo.pages.button(mut v, l, "retry", small("Retry", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() })))
                     zlo.pages.button(mut v, l, "terminal", small(zlo.client.os_words.mac_or("Open in Terminal", "Open in a terminal"), .Ghost, on), .Providers(.Install(.InTerminal { runtime: runtime.clone() })))
                 }
-                .NeedsRestart { .. } => zlo.pages.button(mut v, l, "restart", zlo.pages.Press { disabled: !s.plugins.host.is_here(), ..small("Restart ZLO's backend", .Outline, on) }, .Providers(.Install(.Restart)))
+                .NeedsRestart { .. } => {
+                    let going = zlo.providers.install.restarting(s)
+                    zlo.pages.button(mut v, l, "restart", zlo.pages.Press { disabled: going || !zlo.pages.engine_host.here(s), ..small(if going { "Restarting…" } else { "Restart ZLO's backend" }, .Outline, on) }, .Providers(.Install(.Restart)))
+                }
             }
         } else if zlo.providers.install.can_here(s, r.known) { zlo.pages.button(mut v, l, "install", small("Install", .Outline, on), .Providers(.Install(.Start { runtime: runtime.clone() }))) }
     }
@@ -169,11 +172,8 @@ priv fn below(s: zlo.State, mut v: ui.View<zlo.Msg>, r: Row, how: Mode, on: ui.C
             }
         } else if !r.known.install.is_empty() && !zlo.providers.install.can_here(s, r.known) {
             v.col("elsewhere", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
-                zlo.pages.muted(mut v, l, "t", "Run this on ${place(s)}. It shows up here once it is installed.")
+                zlo.pages.muted(mut v, l, "t", "Run this on ${zlo.pages.engine_host.place(s)}. It shows up here once it is installed.")
             }
         }
     }
 }
-
-/// The computer the engine runs on, for "Run this on …".
-fn place(s: zlo.State) -> str { if s.general.computer.is_empty() { s.plugins.host.host() } else { s.general.computer.clone() } }

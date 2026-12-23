@@ -32,8 +32,8 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Read { on: Option<zlo.client.Client>, key: str }
-    Act { on: Option<zlo.client.Client>, item: zlo.mission.desk.timetable.Item, act: Act }
+    Read { on: zlo.mission.desk.fleet.Way, key: str }
+    Act { on: zlo.mission.desk.fleet.Way, item: zlo.mission.desk.timetable.Item, act: Act }
 }
 
 fn msg(move m: Msg) -> zlo.Msg { .Mission(.Desk(.Routines(move m))) }
@@ -51,7 +51,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Act { item, act } => {
             if busy(s, item) is .Some(_) { return }
             s.mission.desk.routines.busy.push(Busy { computer: item.computer.clone(), id: item.id.clone(), act })
-            let on = zlo.computers.peers.client(s, item.computer)
+            let on = zlo.mission.desk.fleet.way(s, item.computer)
             s.run("", .Mission(.Desk(.Routines(.Act { on, item, act }))))
         }
         .Done { item, act, why } => {
@@ -83,19 +83,17 @@ pub fn load(mut s: zlo.State) {
 
 fn load_one(mut s: zlo.State, key: str) {
     if !s.mission.desk.routines.lists.any({ l => l.key == key }) { s.mission.desk.routines.lists.push(List { key: key.clone() }) }
-    s.run("desk-routines-$key", .Mission(.Desk(.Routines(.Read { on: zlo.computers.peers.client(s, key), key: key.clone() }))))
+    s.run("desk-routines-$key", .Mission(.Desk(.Routines(.Read { on: zlo.mission.desk.fleet.way(s, key), key: key.clone() }))))
 }
 
 pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
         .Read { on, key } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let got: Result<List, zlo.client.Failure> = try { .Ok(read(to, key)?) } catch { f => .Err(f) }
+            let got: Result<List, zlo.client.Failure> = try { .Ok(read(on.client(c)?, key)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, msg(.Read { key, got }))
         }
         .Act { on, item, act } => {
-            let .Some(to) = zlo.mission.desk.fleet.via(on, c) else { return }
-            let why: Option<zlo.client.Failure> = try { ask(to, item, act)?; .None } catch { f => .Some(f) }
+            let why: Option<zlo.client.Failure> = try { ask(on.client(c)?, item, act)?; .None } catch { f => .Some(f) }
             let _ = zlo.crew.tell(msgs, wake, msg(.Done { item, act, why }))
         }
     }

@@ -126,7 +126,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 /// This app can restart the engine the card is about: it is this computer's, and ours.
-pub fn can_restart_here(s: zlo.State) -> bool { !zlo.computers.focus.remote(s) && (s.fixture || s.plugins.host.is_here() && zlo.engine.runs(s)) }
+pub fn can_restart_here(s: zlo.State) -> bool { zlo.pages.engine_host.here(s) && (s.fixture || zlo.engine.runs(s)) }
 
 /// Restarts this computer's engine once, then waits for it to answer with the change in effect.
 fn restart(mut s: zlo.State) {
@@ -286,7 +286,7 @@ priv fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, st: zlo.client.computer_use.
                 v.row("restart", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     zlo.pages.button(mut v, l, "do", zlo.pages.Press { label: "Restart ZLO backend", look: .Primary, disabled: busy, loading: c.restarting, tip: "Running threads stop", on: .Some(on) }, .Plugins(.Computer(.Restart)))
                 }
-            } else { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${if s.plugins.host.is_here() { s.plugins.host.host() } else { zlo.pages.engine_host.label(s) }} to finish.") }
+            } else { zlo.pages.muted(mut v, l, "restart", "Restart ZLO on ${zlo.pages.engine_host.place(s)} to finish.") }
         }
         if st.engines.is_empty() || c.installed() { zlo.kit.line_fill(mut v, l, "source", "${st.source} · ${st.release}", l.xs()) }
         let why = c.failure()

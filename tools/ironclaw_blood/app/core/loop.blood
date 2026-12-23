@@ -359,17 +359,11 @@ fn pointer(scene: ui.Scene<zlo.Msg>, id: ui.Id) -> u64 {
 
 /// Finds where the control is that a menu was opened from, so the menu can hang there.
 fn place(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) {
-    let from = if s.over.pop is .Some(p) && !p.placed { p.from } else { return }
+    if !(s.over.pop is .Some(p) && !p.placed) { return }
     let .Some(ix) = r.find_slot(0) else { return }
     let .Some(lw) = r.take_slot(ix) else { return }
     defer r.restore_slot(ix, move lw)
-    let found: Option<ui.Rect> = if from.is_none() { .None } else { lw.session.scene.rect_of(from) }
-    let taken = std.mem.replace(mut s.over.pop, .None)
-    if move taken is .Some(p) {
-        let at = found ?? p.at
-        s.over.pop = .Some(zlo.pop.Pop { at, placed: true, ..move p })
-    }
-    lw.session.invalidate()
+    if zlo.pop.hang(mut s, lw.session.scene) { lw.session.invalidate() }
 }
 
 /// Finds where the small picture stands that was pressed, so the large one can grow out of it.
