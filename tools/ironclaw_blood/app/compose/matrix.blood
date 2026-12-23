@@ -423,8 +423,8 @@ priv fn plot(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Picker,
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("pad", ui.Box { style: clear, w: .Fill, h: .Fill })
         v.describe(0, "Models by intelligence and price: drag to pick")
-        let slot = p.slot
-        v.on_drag { e => .Some(.Compose(.Model(.Aim { slot: slot.clone(), x: e.x - e.rect.x, y: e.y - e.rect.y, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) }
+        let thread = p.thread
+        v.on_drag { e => .Some(.Compose(.Model(.Aim { thread: thread.clone(), x: e.x - e.rect.x, y: e.y - e.rect.y, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) }
     }
 }
 
@@ -445,7 +445,7 @@ priv fn unrated(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pick
                         let name = zlo.providers.catalog.pretty_model(u.of.model)
                         v.stack("c$i", ui.Box.fixed(cell, 28.0)) { mut v =>
                             let b = zlo.kit.Row { label: "$name (${u.name})", tip: "${u.name} · no published score", active: picked, h: 28.0, radius: 6.0, on: .Some(c.card) }
-                            zlo.kit.row(mut v, l, "b", b, .Compose(.Model(.Pick { slot: p.slot.clone(), choice: u.of.clone() }))) { mut v =>
+                            zlo.kit.row(mut v, l, "b", b, .Compose(.Model(.Pick { thread: p.thread.clone(), choice: u.of.clone() }))) { mut v =>
                                 zlo.brands.logo(s, mut v, "logo", u.ids, 13.0, c.card)
                                 zlo.kit.line_fill(mut v, l, "t", name, if picked { l.xs().medium().tint(c.text) } else { l.xs() })
                             }

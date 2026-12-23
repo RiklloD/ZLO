@@ -18,6 +18,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     defer lanes.drain_with { move ch => std.sync.Channel.release(move ch) }
     let done = std.sync.Channel.new<u64>(0)
     defer std.sync.Channel.release(move done)
+    let pickers = std.sync.Mutex.new<()>(())
+    defer std.sync.Mutex.into_inner(move pickers)
     let orders = std.sync.Channel.new<zlo.crew.Order>(0)
     defer std.sync.Channel.close_drain(move orders) { move o => zlo.crew.Order.drop(move o) }
     let wake = zlo.host.Wake.open()?
@@ -25,7 +27,7 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
     let code: u8 = 0
     scope {
         let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, wake) }) }
+        for _ in 0..zlo.crew.WORKERS { crew.push_linear(fork { zlo.crew.worker(orders, lanes, done, pickers, wake) }) }
         // Jobs that can be ended by name. A finished one stays until its name is used again.
         let live = Vec.new_linear<Live>()
         defer live.drain_with { move l => l.close() }
@@ -86,6 +88,8 @@ pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>) -> u8
             settle(mut r, mut s)
             garden(mut r, mut s)
             place(mut r, mut s)
+            // Asked for outside a message (a field that was just laid out): one carries it.
+            if s.focus is .Some(_) { let _ = r.send(mut s, 0, .Wake, { mut s, move msg, mut c => step(mut s, move msg, mut c) }) }
             seek(mut r, mut s)
             // Asked for since the acts were done above: they do not wait for the next event.
             if !s.acts.is_empty() { r.wake_now() }

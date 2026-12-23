@@ -1,0 +1,80 @@
+namespace zlo.compose.menu_tests
+
+priv const ID: str = "t1"
+
+fn listing(root: str) -> zlo.client.file_index.FileIndex { zlo.client.file_index.FileIndex.from_listing(root, ["menu.rs", "src/menu_tests.rs", "src/$root.rs"], false) }
+fn folder(path: str) -> zlo.compose.menu.Source { .Folder { path: path.clone() } }
+
+/// The thread's composer, with `/b` as its folder and `@men` typed.
+fn typing() -> zlo.State {
+    let s = zlo.compose.steer_tests.state(false)
+    s.prefs.project_folders.insert(ID.clone(), "/b")
+    zlo.compose.set_draft(mut s, ID, "look at @men")
+    s
+}
+
+fn ranked(s: zlo.State) -> str { if s.compose.boxes[0].menu.ranked is .Some(r) { r.query.clone() } else { "" } }
+
+fn rank(mut s: zlo.State, root: str, query: str) {
+    let paths = listing(root)
+    let got = zlo.client.mentions.rank_paths(paths, query)
+    zlo.compose.menu.on(mut s, .Ranked { source: folder(root), paths, ranked: got })
+}
+
+test "what lands late for another folder is dropped" {
+    let s = typing()
+    assert s.compose.boxes[0].menu.source == .Some(folder("/b"))
+    rank(mut s, "/a", "men")
+    assert ranked(s).is_empty()
+    zlo.compose.menu.on(mut s, .Listing { source: folder("/b"), paths: .Some(listing("/b")) })
+    rank(mut s, "/b", "men")
+    assert ranked(s) == "men"
+    // Another folder shows nothing of the last one.
+    s.prefs.project_folders.insert(ID.clone(), "/c")
+    zlo.compose.set_draft(mut s, ID, "look at @menu")
+    assert ranked(s).is_empty()
+}
+
+test "an older word's ranking never replaces a newer one's" {
+    let s = typing()
+    zlo.compose.menu.on(mut s, .Listing { source: folder("/b"), paths: .Some(listing("/b")) })
+    rank(mut s, "/b", "men")
+    rank(mut s, "/b", "me")
+    assert ranked(s) == "men"
+}
+
+test "listings of other computers and threads are kept apart" {
+    let m = zlo.compose.menu.Menu { source: .Some(.Workspace { scope: "studio", thread: "t2" }), want: .Some("menu") }
+    let got = zlo.client.mentions.rank_paths(listing("/workspace"), "menu")
+    assert !zlo.compose.menu.accept(mut m, .Workspace { scope: "studio", thread: "t1" }, got)
+    assert !zlo.compose.menu.accept(mut m, .Workspace { scope: "laptop", thread: "t2" }, got)
+    assert !zlo.compose.menu.accept(mut m, folder("/workspace"), got)
+    assert zlo.compose.menu.accept(mut m, .Workspace { scope: "studio", thread: "t2" }, got)
+}
+
+test "a picked mention becomes a chip" {
+    let s = typing()
+    s.compose.boxes[0].edit.focused = true
+    zlo.compose.menu.on(mut s, .Listing { source: folder("/b"), paths: .Some(listing("/b")) })
+    rank(mut s, "/b", "men")
+    let all = zlo.compose.menu.entries(s, s.compose.boxes[0])
+    let at = all.find_index({ x => x is .Mention { row } && row.label == "menu.rs" }) ?? 99
+    assert at != 99
+    zlo.compose.menu.pick(mut s, ID, at)
+    let e = s.compose.boxes[0].edit
+    assert e.pills.len() == 1
+    assert zlo.client.mentions.token_mention(e.pills[0].id) is .Some(_)
+    assert e.text.starts_with("look at ") && e.text.ends_with(" ")
+}
+
+test "escape closes the menu until something is typed" {
+    let s = zlo.compose.steer_tests.state(false)
+    s.compose.boxes[0].edit.focused = true
+    s.compose.lists.sources = zlo.client.commands.MenuSources { commands: [zlo.client.commands.RebornProductCommandInfo { name: "status", title: "status", description: "", usage: "/status" }] }
+    zlo.compose.set_draft(mut s, ID, "/")
+    assert zlo.compose.menu.entries(s, s.compose.boxes[0]).len() == 1
+    assert zlo.compose.menu.key(mut s, ID, .Escape)
+    assert zlo.compose.menu.entries(s, s.compose.boxes[0]).is_empty()
+    zlo.compose.set_draft(mut s, ID, "/s")
+    assert zlo.compose.menu.entries(s, s.compose.boxes[0]).len() == 1
+}

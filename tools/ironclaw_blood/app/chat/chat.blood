@@ -144,7 +144,13 @@ pub fn close(mut s: zlo.State, thread_id: str) {
 pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { follow(mut s, i); load(mut s, i) } } }
 
 /// Another computer comes into use: nothing of these conversations stays.
-pub fn forget_computer(mut s: zlo.State) { for t in [c.thread_id.clone() for c in s.chat.talks] { close(mut s, t) } }
+pub fn forget_computer(mut s: zlo.State) {
+    for t in [c.thread_id.clone() for c in s.chat.talks] { close(mut s, t) }
+    s.chat.asks = zlo.chat.asks.Part {}
+    s.chat.known.there.clear()
+    s.chat.known.ask.clear()
+    s.chat.pasting = .None
+}
 
 /// Subscribes to the thread's live events, in a free slot or the one of the conversation opened
 /// longest ago. That one only remembers from then on, and reads again when it is opened again.
@@ -222,6 +228,7 @@ pub fn back_in_touch(mut s: zlo.State) {
         let thread = s.chat.stage.clone()
         open(mut s, thread)
         zlo.compose.open(mut s, thread)
+        zlo.compose.focus(mut s, thread)
         return
     }
     for i in 0..s.chat.talks.len() {
@@ -332,6 +339,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
                         s.later("chat-fold-$no", 0, .Chat(.At { no, say: .Fold }))
                     }
                 }
+                if done.run_ended is .Some(_) { zlo.compose.run_ended(mut s, s.chat.talks[i].thread_id.clone()) }
                 if done.reload_timeline { load(mut s, i) }
                 // Stopping a run is the person's own doing: nobody is told of that.
                 if done.run_ended is .Some(end) && !(end is .Cancelled) { let thread = s.chat.talks[i].thread_id.clone(); zlo.mission.herald.run_ended(mut s, thread, end is .Failed) }
