@@ -1,0 +1,35 @@
+/// Fields typed into through a window nobody sees: several keys land between two frames, as they
+/// do under a fast hand on a busy computer.
+namespace zlo.kit
+
+priv enum Typed { Plain(str), Secret(ui.FieldChange) }
+priv struct Form { plain: str = "", secret: zlo.kit.secret.Secret }
+
+priv fn form_draw(s: Form, mut v: ui.View<Typed>) {
+    let l = Look { p: Palette.from_seed(theme_for("", false)) }
+    v.col("form", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug }) { mut v =>
+        zlo.kit.plain.input(mut v, l, "plain", zlo.kit.plain.Input { hint: "https://", name: "Address" }, s.plain, .None) { move t => .Plain(t) }
+        zlo.kit.secret.field(mut v, l, "secret", zlo.kit.plain.Input { hint: "Value", name: "Key" }, s.secret, .None) { move c => .Secret(move c) }
+    }
+}
+
+priv fn form_on(mut s: Form, move m: Typed) { match move m { .Plain(t) => s.plain = t, .Secret(c) => s.secret.apply(c) } }
+
+priv fn type_into(field: str, text: str) -> Form {
+    let s = Form { secret: zlo.kit.secret.Secret.new() }
+    let w = ui.Scene.open<Typed>(64, 400.0, 200.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => form_draw(s, mut v) }
+    w.input_with(mut s, .Focus { id: ui.Id.root().child("form").child(field).child("in") }, { s, mut v => form_draw(s, mut v) }, { mut s, move m, move c => form_on(mut s, move m); c })
+    for ch in text.chars() {
+        w.input_with(mut s, .Commit { text: std.text.from_scalar(ch) }, { s, mut v => form_draw(s, mut v) }, { mut s, move m, move c => form_on(mut s, move m); c })
+    }
+    s
+}
+
+test "a named field takes text longer than its name, in order" {
+    assert type_into("plain", "https://studio.example").plain == "https://studio.example"
+    let s = type_into("secret", "test-value-123")
+    assert s.secret.take() == "test-value-123"
+}

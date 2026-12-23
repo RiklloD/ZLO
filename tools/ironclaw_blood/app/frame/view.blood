@@ -11,7 +11,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
     let rounded = s.window.framed && !s.window.maximised
     let radius: f32 = if rounded { 12.0 } else { 0.0 }
-    let open = v.spring("sidebar", if s.frame.sidebar_open { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    let open = v.spring("sidebar", if s.frame.sidebar_open { 1.0 } else { 0.0 }, s.l.reveal())
     let side = std.f32.round(s.frame.sidebar_w * open)
     let status = zlo.status.shown(s)
     let foot: f32 = if status { STATUS } else { 0.0 }
@@ -32,7 +32,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                 }
                 let panel = v.style(ui.Style { bg: .Some(p.bg) })
                 v.stack("panel", ui.Box { style: panel, w: .Fill, h: .Fill }) { mut v =>
-                    zlo.pages.draw(s, mut v, s.window.w - side, s.window.h - foot)
+                    if s.chat.stage.is_empty() { zlo.pages.draw(s, mut v, s.window.w - side, s.window.h - foot) } else { zlo.chat.stage(s, mut v, s.window.w - side) }
                     crumbs(s, mut v, side)
                     zlo.wallpaper.layer(s, mut v, "conversation", s.window.w - side, s.window.h - foot)
                 }
@@ -59,6 +59,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
 /// What floats over the page.
 priv fn layers(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     if s.conn is .Ready { zlo.pages.over(s, mut v) }
+    zlo.tune.layer(s, mut v)
     zlo.command.layer(s, mut v)
     zlo.pop.draw(s, mut v)
     if s.resting.shown { zlo.kit.tooltip(mut v, s.l, s.resting.id, s.resting.at) }
@@ -106,7 +107,7 @@ priv fn peek(s: zlo.State, mut v: ui.View<zlo.Msg>, foot: f32) {
     let pane = v.scope_id().child("peek")
     let button = v.scope_id().child("toggle")
     let over = v.hover_within(edge) || v.hover_within(pane) || v.hover_within(button)
-    let open = v.spring("peek", if over { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    let open = v.spring("peek", if over { 1.0 } else { 0.0 }, s.l.reveal())
     // Past the grip the window is resized by, and under the title.
     v.col("peek-edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: BAND, bottom: foot } }) { mut v =>
         v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: 12.0 }, h: .Fill })

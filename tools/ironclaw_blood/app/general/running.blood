@@ -35,15 +35,11 @@ pub enum Job {
     SetCompact { on: bool }
     ImportStatus
     AskImport { request: zlo.client.inbox.SessionImportRequest }
-    /// The first import after a launch, or the look for new sessions every so often.
-    Tick { trigger: zlo.client.inbox.ImportTrigger }
     Clean
 }
 
 /// While an import runs its status is read this often.
 priv const IMPORT_POLL_MS: u64 = 1_000
-/// New terminal sessions are looked for this often; the engine skips a pass that is not due.
-pub const RESCAN_MS: u64 = 900_000
 
 pub fn refresh(mut s: zlo.State) {
     s.run("compaction", .General(.Running(.Compact)))
@@ -115,11 +111,6 @@ pub fn run(move job: Job, c: zlo.client.Client) -> zlo.general.Msg needs { zlo.c
         .AskImport { request } => {
             let got: Result<zlo.client.inbox.SessionImportStatus, zlo.client.Failure> = try { .Ok(zlo.client.inbox.session_import(c, request)?) } catch { f => .Err(f) }
             .Running(.Import { got })
-        }
-        // Nobody asked for it, so nobody is told when it could not be done.
-        .Tick { trigger } => {
-            zlo.client.inbox.session_import_tick(c, trigger) catch { zlo.client.Failure { .. } => return .Quiet }
-            .Quiet
         }
         .Clean => {
             let all = zlo.client.inbox.list(c) catch { zlo.client.Failure { message, .. } => return .Running(.CleanFailed { why: message }) }

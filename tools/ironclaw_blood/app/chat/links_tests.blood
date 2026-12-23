@@ -1,0 +1,36 @@
+namespace zlo.chat.links_tests
+
+fn wrote(text: str) -> str {
+    let k = zlo.chat.links.Known {}
+    zlo.chat.links.rewrite(text, mut k) ?? "(same)"
+}
+
+test "paths become links" {
+    assert wrote("Saved to `/workspace/out/My deck.pptx`.") == "Saved to [My deck.pptx](/workspace/out/My%20deck.pptx)."
+    assert wrote("See (/workspace/ten_words.pdf), done") == "See ([ten\\_words.pdf](/workspace/ten_words.pdf)), done"
+    assert wrote("In `/project/docs/plan.md`.") == "In [plan.md](/project/docs/plan.md)."
+    // Existing links, code fences, missing local files and code stay.
+    assert wrote("[a](/workspace/a.pdf)") == "(same)"
+    assert wrote("```\n/workspace/a.pdf\n```\n") == "(same)"
+    assert wrote("`/nope/missing.pdf`") == "(same)"
+    assert wrote("edit `src/main.rs` and https://x.io/a.pdf") == "(same)"
+}
+
+test "a path on this computer links once it is known to be there" {
+    let k = zlo.chat.links.Known { home: "/home/me" }
+    let text = "See `~/out/summary.pdf` for details"
+    assert zlo.chat.links.link_paths(text, mut k) == text
+    assert k.ask == ["/home/me/out/summary.pdf"]
+    k.there.insert("/home/me/out/summary.pdf", true)
+    assert zlo.chat.links.link_paths(text, mut k) == "See [summary.pdf](/home/me/out/summary.pdf) for details"
+}
+
+test "links say what they point at" {
+    assert zlo.chat.links.target("https://zlo.dev/a", "") == .Web { url: "https://zlo.dev/a" }
+    assert zlo.chat.links.target("report.pdf", "") == .Agent { path: "/workspace/report.pdf" }
+    assert zlo.chat.links.target("./out/My%20deck.pptx#3", "") == .Agent { path: "/workspace/out/My deck.pptx" }
+    assert zlo.chat.links.target("/project/docs/plan.md", "") == .Agent { path: "/project/docs/plan.md" }
+    assert zlo.chat.links.target("file:///home/me/a.txt", "") == .Local { path: "/home/me/a.txt" }
+    assert zlo.chat.links.target("~/a.txt", "/home/me") == .Local { path: "/home/me/a.txt" }
+    assert zlo.chat.links.target("mailto:me@x.io", "") == .Other { url: "mailto:me@x.io" }
+}

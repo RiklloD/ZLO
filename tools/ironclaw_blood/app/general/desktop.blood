@@ -25,7 +25,7 @@ fn number_after(line: str, mark: str) -> Option<u64> {
     let tail = (std.text.split_once(line, mark) catch { std.NotFound { .. } => return .None }).after
     let i: u64 = 0
     while i < tail.len() && tail.byte(i) >= '0' && tail.byte(i) <= '9' { i += 1 }
-    .Some(std.num.parse_u64(tail[0..i]) catch { _ => return .None })
+    .Some(std.num.parse_u64(tail[0..i]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
 }
 
 /// The portal's answer for one key, with the key before it so `dark_of` and `reduced_of` read it

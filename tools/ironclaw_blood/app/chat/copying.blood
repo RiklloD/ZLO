@@ -1,0 +1,58 @@
+/// The text of a transcript as its reader counts it: per item, its blocks in the order the views
+/// draw them. Selection, copying and find all speak of these.
+namespace zlo.chat
+
+/// The blocks of item `i`. The views in `rows`, `lines`, `gate` and `form` hand the same ones to
+/// their `Reader`, in this order.
+pub fn passages(c: Talk, i: u64) -> Vec<zlo.kit.Passage> {
+    if i >= c.items.len() { return [] }
+    match c.items[i] {
+        .Activity { key, rows, live } => zlo.chat.lines.passages(c, key, rows, live)
+        .Row { ix, .. } => row_passages(c, ix)
+        _ => []
+    }
+}
+
+priv fn one(t: str) -> zlo.kit.Passage { zlo.kit.Passage { text: t.clone() } }
+
+priv fn row_passages(c: Talk, ix: u64) -> Vec<zlo.kit.Passage> {
+    match c.list.rows[ix] {
+        .User { text, attachments, .. } => if text.is_empty() { [] } else { [one(zlo.chat.rows.plain(zlo.chat.rows.bits(text, attachments)))] }
+        .Assistant { key, .. } | .Narration { key, .. } => if c.read.get_view(key) is .Some(r) { zlo.chat.reply.passages(r.parts) } else { [] }
+        .System { text, .. } => if text.starts_with("Switched to ") { [] } else { [one(text)] }
+        .Gate { headline, body, reason, .. } => zlo.chat.gate.passages(headline, body, reason)
+        .Question { form, .. } => zlo.chat.form.passages(form)
+        .RunNotice { text, .. } | .FixIt { text, .. } => [one(text)]
+        .SteerNotice { title, text, .. } => [zlo.kit.Passage { text: title.clone(), after: "\n" }, one(text)]
+        .Command { input, title, fields, lines, .. } => {
+            let out: Vec<zlo.kit.Passage> = [zlo.kit.Passage { text: input.clone(), after: "\n" }]
+            if !title.is_empty() { out.push(zlo.kit.Passage { text: title.clone(), after: "\n" }) }
+            for f in fields { out.push(zlo.kit.Passage { text: f.value.clone(), after: "\n" }) }
+            for l in lines { out.push(zlo.kit.Passage { text: l.clone(), after: "\n" }) }
+            out
+        }
+        _ => []
+    }
+}
+
+/// The selection's ends in the list's order, as marks; nothing when an end's item is gone.
+pub fn picked_marks(c: Talk) -> Option<(zlo.kit.Mark, zlo.kit.Mark)> {
+    let .Some(p) = c.picked else { return .None }
+    if p.from == p.to { return .None }
+    let a = zlo.kit.Mark { row: c.index_of(p.from.key) ?? return .None, block: p.from.block, at: p.from.at }
+    let b = zlo.kit.Mark { row: c.index_of(p.to.key) ?? return .None, block: p.to.block, at: p.to.at }
+    if a.before(b) { .Some((a, b)) } else { .Some((b, a)) }
+}
+
+/// The selected text, as copied.
+pub fn picked_text(c: Talk) -> str {
+    let .Some((a, b)) = picked_marks(c) else { return "" }
+    let out = ""
+    for row in a.row..b.row + 1 {
+        let text = zlo.kit.copied(passages(c, row), if row == a.row { .Some(a) } else { .None }, if row == b.row { .Some(b) } else { .None })
+        if text.is_empty() { continue }
+        if !out.is_empty() { out.push("\n\n") }
+        out.push(text)
+    }
+    out
+}

@@ -1,0 +1,52 @@
+namespace zlo.chat.find_tests
+
+fn hits(key: str, text: str, query: str) -> zlo.chat.find.Hits {
+    let known = zlo.chat.links.Known {}
+    zlo.chat.find.Hits { key: key.clone(), at: zlo.chat.find.matches(zlo.chat.reply.passages(zlo.chat.reply.read(text, false, mut known)), query) }
+}
+
+test "matches count across rows and step around the ends" {
+    let f = zlo.chat.find.Find {}
+    let user = zlo.chat.find.Hits { key: "u1", at: zlo.chat.find.matches([zlo.kit.Passage { text: "Where is the Dock spring?" }], "dock") }
+    let a = hits("a1", "The **dock** spring lives in `motion`; the dock flies on it.", "dock")
+    f.take("dock", [move user, move a])
+    assert f.total() == 3 && f.current == 0 && f.count() == "1 of 3"
+    assert f.place() == .Some(("u1", 0))
+    assert f.step(true) && f.place() == .Some(("a1", 0))
+    assert f.step(true) && f.step(true) && f.current == 0
+    assert f.step(false) && f.place() == .Some(("a1", 1))
+    let lit = f.lit("a1")
+    assert !lit[0].current && lit[1].current
+}
+
+test "a match may run across bold and a link" {
+    let h = hits("a", "find **wor**ld and [the world](https://x.io)", "world")
+    assert h.at.len() == 2 && h.at[0].from == 5 && h.at[0].to == 10
+}
+
+test "nothing found says so, and a new query starts at the first" {
+    let f = zlo.chat.find.Find {}
+    f.take("nope", [])
+    assert f.count() == "No matches" && !f.step(true)
+    f.take("dock", [hits("a", "one dock, two dock", "dock")])
+    f.step(true)
+    // The list grew: the current match keeps its number.
+    f.take("dock", [hits("a", "one dock, two dock", "dock"), hits("b", "dock", "dock")])
+    assert f.count() == "2 of 3"
+    f.take("two", [hits("a", "one dock, two dock", "two")])
+    assert f.count() == "1 of 1"
+    f.take("", [])
+    assert f.count() == ""
+}
+
+test "blocks the chat draws are cut out of the prose around them" {
+    let known = zlo.chat.links.Known {}
+    let parts = zlo.chat.reply.read("Done.\n\n```steps\n{built} Schema\n```\n\nNext I'll backfill.\n\n```rust\nfn main() {}\n```", false, mut known)
+    assert parts.len() == 3
+    assert parts[1] is .Rich { lang: "steps", .. }
+    // Code in another language stays with its prose.
+    let .Prose(d) = parts[2] else { assert false; return }
+    assert d.blocks.len() == 2
+    assert zlo.chat.reply.passages(parts).len() == 4
+    assert zlo.chat.reply.holds_blocks("```visual\n{}") && !zlo.chat.reply.holds_blocks("a plain reply with `code`")
+}

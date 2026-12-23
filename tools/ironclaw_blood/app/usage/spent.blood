@@ -192,7 +192,7 @@ priv fn shares(s: zlo.State, mut v: ui.View<zlo.Msg>, d: Digest, m: zlo.usage.Me
     let caption = if m is .Cost && d.total.unpriced > 0 { "${d.sessions} sessions · API estimate · ${percent(d.total.unpriced.to_f64(), d.total.records.to_f64())} unpriced" }
         else if m is .Cost { "${d.sessions} sessions · API estimate" } else { "${d.sessions} sessions" }
     v.col("whole", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
-        let dim = v.spring("dim", if loading { 0.55 } else { 1.0 }, ui.motion.TRAIL)
+        let dim = v.spring("dim", if loading { 0.55 } else { 1.0 }, l.slide())
         v.row("dim", ui.Box { style: v.style(ui.Style { opacity: dim }), h: .Hug }) { mut v =>
             zlo.kit.rolling(mut v, l, "figure", format_value(whole, m), l.sm().sized(34.0).exact().semibold())
         }

@@ -1,7 +1,7 @@
 namespace zlo.providers.tests
 
 fn state() -> zlo.State needs { std.sys.Random } {
-    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, zlo.client.thread_stream.StreamLane.new())
+    let s = zlo.State.new(zlo.prefs.Prefs { version: zlo.prefs.VERSION }, [zlo.client.thread_stream.StreamLane.new(), zlo.client.thread_stream.StreamLane.new()])
     s.fixture = true
     s.page = .Providers
     s.plugins.host = zlo.pages.engine_host.EngineHost { base: "http://127.0.0.1:3000" }
