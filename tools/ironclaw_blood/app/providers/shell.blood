@@ -37,8 +37,9 @@ pub fn search_path(user: str, home: str) -> str needs { std.sys.Process, std.sys
     let ask = "printf '%s%s%s' $MARK \"$${PATH}\" $MARK"
     let cmd = std.sys.argv_command([login_shell(user), "-ilc", ask])
     std.sys.timeout(mut cmd, PATH_NS)
-    let said = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => "" }
-    let all: Vec<str> = [marked(said), "$home/.local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    // Without an answer of the shell the usual folders are left.
+    let said: Option<str> = try { .Some(std.sys.Process.run_status(cmd)?.stdout) } catch { std.sys.IoError { .. } => .None }
+    let all: Vec<str> = [marked(said ?? ""), "$home/.local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     std.text.join([p.clone() for p in all if !p.is_empty()], ":")
 }
 
