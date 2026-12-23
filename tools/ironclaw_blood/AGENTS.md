@@ -46,7 +46,7 @@ repository root, then the Rust file you are porting, whole.
 ./bootstrap.sh                         # vendor/ for the pinned compiler (--install installs that too)
 export PATH="$HOME/.local/blood:$PATH"
 blood test client -k "words in names"  # a package's tests, or a file's
-blood check && blood lint              # before a commit
+./check.sh app kit                    # before a commit: check, lint, tests (all parts without names)
 blood build zlo.main -o build/zlo      # about five seconds
 ```
 
@@ -201,6 +201,14 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `assert v[1].field == [..]` on a `Vec` a closure changes hits a compiler error (`BorrowedDef`): clone the field first.
 - `HttpStream` ignores the request's `with_max_response_bytes` (set `StreamConfig.max_body_bytes`), and the client
   refuses a 204 that carries a content-length. `Fs.stat` does not follow links: `Fs.resolve` first.
+- `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
+  a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
+  the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
+  opaque tints (`zlo.kit.tint`, `Wash.on`) under text. `with_value_mut` cannot forward a block parameter.
+- `fail` is a keyword. `f(x) { ..` in the head of an `if` or `match` is read as a trailing closure: `let` first.
+- A `fork` body is a call of a named function; it may borrow a bare `Mutex`, not a struct that holds one, nor an
+  `Fd`. A linear value needs its `defer` before the first `?`. `priv fn T.method` is visible in its file only.
+- `find`, `strip_prefix`, `split_once`, `pop`, `insert` and `remove` fail instead of answering an `Option`.
 - Look things up offline: `blood map --sig 'std.text.*'`, `blood show --docs NAME`,
   `blood guide list`. Blood's own source, tests and packages at the pinned
   commit are the best examples: clone `https://github.com/anomalyco/blood` at
@@ -211,7 +219,7 @@ when you have driven it live against an isolated backend. Say what does not matc
 Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
-your own, and `refback stop 3` when done), or with
+your own, and `refback stop 3` when done; 2 to 13 are taken), or with
 `../ironclaw_rune/dev/second-backend.sh` anywhere:
 
 ```sh
