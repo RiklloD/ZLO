@@ -587,7 +587,8 @@ pub fn place(s: zlo.State, thread_id: str) -> (str, str) {
         else if s.mission.store.project_of(thread_id) is .Some(p) { p.runs_on.clone() } else { .None }
     if on is .Some(e) { return (e.environment_id.clone(), e.label.clone()) }
     let key = s.mission.live.elsewhere.lookup(thread_id) ?? ""
-    if s.mission.live.at(key) is .Some(_) { (key.clone(), label(s, key)) } else { (s.computers.focus.key.clone(), zlo.computers.focus.label(s)) }
+    // The empty key is the computer in use in this folder's own books.
+    if key.is_empty() || s.mission.live.at(key) is .None { (s.computers.focus.key.clone(), zlo.computers.focus.label(s)) } else { (key.clone(), label(s, key)) }
 }
 
 /// Threads read from `who`'s history: what is asked of them goes there.

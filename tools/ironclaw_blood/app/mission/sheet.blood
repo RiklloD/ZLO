@@ -96,7 +96,7 @@ pub fn thread(s: zlo.State) -> Option<str> { if s.mission.sheet.open is .Some(x)
 pub fn shown(s: zlo.State) -> bool { s.mission.sheet.open is .Some(_) }
 
 /// The name of what it shows.
-pub fn title(s: zlo.State) -> str { if s.mission.sheet.open is .Some(x) { x.title.clone() } else { "" } }
+pub fn title(s: zlo.State) -> str { if s.mission.sheet.open is .Some(x) { heading(s, x) } else { "" } }
 
 /// It stands over the garden as the whole conversation.
 pub fn full(s: zlo.State) -> bool { if s.mission.sheet.open is .Some(x) { x.full } else { false } }
@@ -174,13 +174,21 @@ pub fn widen(mut s: zlo.State, thread_id: str) {
     zlo.compose.focus(mut s, thread_id)
 }
 
+/// What the map, or else the list of threads, calls a thread.
+priv fn named(s: zlo.State, thread_id: str) -> str {
+    if s.mission.store.task(thread_id) is .Some(t) { t.title.clone() } else if s.mission.store.project_of(thread_id) is .Some(p) { p.title.clone() }
+    else if s.inbox.find(thread_id) is .Some(i) { (s.inbox.rows[i].title ?? "").clone() } else { "" }
+}
+
+/// The open sheet's name. One opened by its thread alone (a computer the app has just gone to has
+/// no map yet) takes it from what is known by now.
+priv fn heading(s: zlo.State, x: Sheet) -> str { if x.title.is_empty() { named(s, x.thread) } else { x.title.clone() } }
+
 /// A conversation leads to another (a subagent's, a fork, the one it came from): the sheet that
 /// shows the one goes on to the other, as wide as it is.
 pub fn follow(mut s: zlo.State, thread_id: str) {
     let was = if s.mission.sheet.open is .Some(x) { (x.work, x.full) } else { (false, false) }
-    let title = if s.mission.store.task(thread_id) is .Some(t) { t.title.clone() } else if s.mission.store.project_of(thread_id) is .Some(p) { p.title.clone() }
-        else if s.inbox.find(thread_id) is .Some(i) { (s.inbox.rows[i].title ?? "").clone() } else { "" }
-    show(mut s, thread_id, title, .None)
+    show(mut s, thread_id, named(s, thread_id), .None)
     let taken = std.mem.replace(mut s.mission.sheet.open, .None)
     if move taken is .Some(x) { x.work = was.0; x.full = was.1; s.mission.sheet.open = .Some(move x) }
     if was.1 { zlo.compose.focus(mut s, thread_id) }
@@ -434,7 +442,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
     // Beside the garden everything hangs from one column; wide, from the conversation's own.
     let col = if whole { zlo.chat.column(s, w) } else { w - 2.0 * g }
     let left = (w - col) * 0.5
-    let name = zlo.kit.set(mut v, s.l, [s.l.span(x.title, zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
+    let name = zlo.kit.set(mut v, s.l, [s.l.span(heading(s, x), zlo.mission.optics.title(s.l.p))], col, zlo.mission.optics.title(s.l.p).line, 3)
     let head_h = 16.0 + 28.0 + 12.0 + name.h + if f.said.is_empty() { 0.0 } else { 23.0 }
     let line = if whole { 0.0 } else { field_height(s, mut v, col) }
     let foot_h = if whole { 40.0 } else { 44.0 + if f.idle { 46.0 } else { 0.0 } + if line > 0.0 { line + 8.0 } else { 0.0 } + if trouble(s, x).is_empty() { 0.0 } else { 26.0 } }
@@ -468,7 +476,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, w: f32, tall: f32) 
             acts(s, mut v, x, f, col, on)
         }
     }
-    v.describe(0, "Sheet: ${x.title}")
+    v.describe(0, "Sheet: ${heading(s, x)}")
 }
 
 priv fn trouble(s: zlo.State, x: Sheet) -> str { zlo.mission.thread.trouble(s, x.thread) }
