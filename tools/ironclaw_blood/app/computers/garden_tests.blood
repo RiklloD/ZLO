@@ -78,7 +78,7 @@ test "a thread opened by its number alone is called what is known of it by then"
         let s = garden([])
         zlo.computers.open_thread(mut s, "arrived")
         assert zlo.mission.sheet.title(s) == ""
-        s.inbox.rows = [zlo.computers.tests.row("arrived", "done")]
+        s.inbox.titles.known.insert("arrived", "Title of arrived")
         assert zlo.mission.sheet.title(s) == "Title of arrived"
     }
 }
