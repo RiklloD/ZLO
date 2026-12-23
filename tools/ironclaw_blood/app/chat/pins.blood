@@ -1,0 +1,135 @@
+/// What floats over a conversation: the way back to its end, the prompt being answered once its
+/// own row is out of sight, and the bar that searches it.
+namespace zlo.chat.pins
+
+priv const PIN: f32 = 28.0
+/// The prompt's line is at most this wide, and stands this far from the top.
+priv const PIN_MOST: f32 = 520.0
+/// The prompt's row must have left the window by this much.
+priv const PIN_PAST: f32 = 24.0
+priv const BAR: f32 = 300.0
+
+fn small(ink: ui.Color) -> zlo.kit.Type { zlo.kit.Type { pt: 12.0, ink, line: 16.0 } }
+
+/// A pill to press, `inside` over it.
+@inline
+priv fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, w: f32, move msg: zlo.Msg, inside: |mut ui.View<zlo.Msg>| -> ()) {
+    let p = s.l.p
+    v.stack("pill", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PIN } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(p.overlay), hover_bg: .Some(p.hover.on(p.overlay)), pressed_bg: .Some(p.active.on(p.overlay)), border_w: 1.0, border: .Some(p.border_strong.on(p.overlay))
+            radius: PIN * 0.5, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.2, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+        })
+        v.button_box("hit", name, .Fill, .Fill, st, move msg)
+        inside(mut v)
+        v.decorative()
+    }
+}
+
+/// "Jump to latest", which says what waits below when it can. There once the end is far.
+pub fn jump(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, on: ui.Color) {
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let _ = on
+    if c.feed.stick || c.climb is .Some(_) || c.reserve && c.feed.below() < c.reserve_h() || c.feed.below() <= zlo.chat.FAR { return }
+    let words = zlo.chat.work.summary(c.work)
+    let w = 10.0 + 13.0 + 10.0 + if words.is_empty() { 0.0 } else { 6.0 + std.f32.ceil(v.measure_text(words, l.font(small(p.muted)))) }
+    v.col("jump", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        pill(s, mut v, "Jump to latest", w + 2.0, .Chat(.At { no: c.no, say: .Read(.ToEnd) })) { mut v =>
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CHEVRON_DOWN, 13.0, p.muted)
+                if !words.is_empty() { zlo.kit.line(mut v, l, "t", words, small(p.muted)) }
+            }
+        }
+    }
+}
+
+/// The prompt whose answer is on screen, when its own row has scrolled away: its item.
+fn past_prompt(c: zlo.chat.Talk) -> Option<u64> {
+    let found: Option<u64> = .None
+    for k in 0..c.items.len() {
+        if k >= c.feed.keys.len() || c.feed.row_top(k) > 40.0 { break }
+        if c.row_of(k) is .Some(ix) && c.list.rows[ix] is .User { .. } { found = .Some(k) }
+    }
+    if found is .Some(k) && c.feed.row_top(k) < 0.0 - PIN_PAST { found } else { .None }
+}
+
+/// The first line with words in it, its spaces in order, at most `most` letters.
+pub fn first_line(text: str, most: u64) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("```") { continue }
+        let out = ""
+        let n: u64 = 0
+        for word in t.split(" ") {
+            let w = word.trim()
+            if w.is_empty() { continue }
+            if !out.is_empty() { out.push(" "); n += 1 }
+            for ch in w.chars() {
+                if n == most { out.push("…"); return out }
+                out.push_char(ch)
+                n += 1
+            }
+        }
+        return out
+    }
+    ""
+}
+
+/// That prompt as one line at the top. A press goes back to it.
+pub fn prompt(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64) {
+    let l = s.l
+    let p = l.p
+    let c = s.chat.talks[i]
+    let .Some(k) = past_prompt(c) else { return }
+    let .Some(ix) = c.row_of(k) else { return }
+    let .User { text, attachments, .. } = c.list.rows[ix] else { return }
+    let words = first_line(zlo.client.transcript.readable(text, attachments), 160)
+    if words.is_empty() { return }
+    let w = std.num.min<f32>(12.0 + 12.0 + 8.0 + std.f32.ceil(v.measure_text(words, l.font(small(p.muted)))) + 14.0, PIN_MOST)
+    v.col("pin", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 48.0, top: 8.0, right: 48.0 } }) { mut v =>
+        pill(s, mut v, "Your message: $words", w, .Chat(.At { no: c.no, say: .Read(.Goto { key: c.items[k].key().to_owned() }) })) { mut v =>
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                zlo.kit.icon(mut v, "i", zlo.kit.glyphs.ARROW_UP, 12.0, p.faint)
+                zlo.kit.line_fill(mut v, l, "t", words, small(p.muted))
+            }
+        }
+    }
+}
+
+/// The search bar's field, from the scope that draws the bar: where the keyboard goes.
+pub fn field_id(scope: ui.Id) -> ui.Id { scope.child("find").child("bar").child("text").child("in") }
+
+/// The search bar at the top right. The keys stay in its field while its arrows are pressed.
+pub fn find_bar(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, f: zlo.chat.find.Find) {
+    let l = s.l
+    let p = l.p
+    let some = f.total() > 0
+    let (back, ahead) = if std.os.target() is .MacOs { ("Previous  ⇧↩", "Next  ↩") } else { ("Previous  Shift+Enter", "Next  Enter") }
+    v.row("find", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 8.0, right: 48.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.border_strong.on(p.overlay)), radius: 10.0, corners: .Squircle, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.25 })
+        v.row("bar", ui.Box { style: st, w: .Fixed { pt: BAR }, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, pad: ui.Insets { left: 4.0, right: 6.0 } }) { mut v =>
+            zlo.kit.gap_w(mut v, "lead", 4.0)
+            zlo.kit.icon(mut v, "i", zlo.kit.glyphs.SEARCH, 14.0, p.faint)
+            v.col("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let font = ui.Font.sized(l.rem(13.0), zlo.kit.SANS)
+                let pad = (34.0 - std.f32.ceil(l.rem(13.0) * zlo.kit.LINE)) * 0.5
+                let bare = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if f.text.is_empty() { p.faint } else { p.text }), caret_ink: .Some(p.text), font, pad: ui.Insets { left: 5.0, top: pad, bottom: pad } })
+                v.field("in", "Find in thread", f.text, ui.FieldSpec { h: .Fill, style: bare, font: .Some(font) }) { move t => .Chat(.At { no, say: .Read(.FindText { text: t }) }) }
+                v.on_key(.Enter, ui.Mods {}, .Chat(.At { no, say: .Read(.FindStep { forward: true }) }))
+                v.on_key(.Enter, ui.Mods { shift: true }, .Chat(.At { no, say: .Read(.FindStep { forward: false }) }))
+                v.on_key(.Escape, ui.Mods {}, .Chat(.At { no, say: .Read(.FindClose) }))
+            }
+            let count = f.count()
+            if !count.is_empty() { zlo.kit.line(mut v, l, "count", count, small(p.faint)) }
+            step(s, mut v, "prev", "Previous", back, zlo.kit.glyphs.CHEVRON_UP, some, .Chat(.At { no, say: .Read(.FindStep { forward: false }) }))
+            step(s, mut v, "next", "Next", ahead, zlo.kit.glyphs.CHEVRON_DOWN, some, .Chat(.At { no, say: .Read(.FindStep { forward: true }) }))
+            zlo.kit.button(mut v, l, "close", zlo.kit.Button { tip: "Close (Esc)", on: .Some(p.overlay), ..zlo.kit.Button.glyph("Close", zlo.kit.glyphs.CLOSE, .XSmall) }, .Chat(.At { no, say: .Read(.FindClose) }))
+        }
+    }
+}
+
+priv fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, tip: str, sign: str, on: bool, move msg: zlo.Msg) {
+    zlo.kit.button(mut v, s.l, key, zlo.kit.Button { disabled: !on, tip: tip.clone(), on: .Some(s.l.p.overlay), ..zlo.kit.Button.glyph(name, sign, .XSmall) }, move msg)
+}

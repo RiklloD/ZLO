@@ -1,0 +1,154 @@
+/// Files placed in the text. A staged file shows as a chip at the spot it was attached: one
+/// Backspace takes it, undo brings it back. On send each chip becomes an anchor
+/// (`{{attachment:N}}`), so the engine puts the file's reference where the person put it.
+/// `@` mentions are chips too; on send each becomes its Markdown link.
+namespace zlo.compose.inline
+
+/// What a composer holds: its words with their chips, and the files the chips stand for.
+pub struct Held {
+    pub text: str = ""
+    pub pills: Vec<zlo.kit.Pill> = []
+    pub files: Vec<zlo.client.attachments.StagedFile> = []
+}
+
+pub fn Held.is_empty(h: Held) -> bool { h.text.trim().is_empty() && h.pills.is_empty() && h.files.is_empty() }
+
+pub fn held(edit: zlo.kit.Editor, files: Vec<zlo.client.attachments.StagedFile>) -> Held {
+    Held { text: edit.text.clone(), pills: edit.pills.clone(), files: files.clone() }
+}
+
+// ── snapshots ────────────────────────────────────────────────────────────
+
+/// A picture of another app's window travels as two files, the picture and its text. Only the
+/// picture has a chip; the text goes and comes with it.
+priv const SNAP_IMAGE: str = ".snapshot.jpg"
+priv const SNAP_TEXT: str = ".snapshot.txt"
+
+/// Whether `text` is the text half of the picture `image`.
+priv fn pairs(text: zlo.client.attachments.StagedFile, image: zlo.client.attachments.StagedFile) -> bool {
+    let a = text.filename.strip_suffix(SNAP_TEXT) ?? return false
+    let b = image.filename.strip_suffix(SNAP_IMAGE) ?? return false
+    a == b
+}
+
+priv fn is_companion(file: zlo.client.attachments.StagedFile, all: Vec<zlo.client.attachments.StagedFile>) -> bool {
+    for f in all { if pairs(file, f) { return true } }
+    false
+}
+
+/// A staged file shown as a small picture over the text.
+fn is_picture(f: zlo.client.attachments.StagedFile) -> bool { f.mime_type.starts_with("image/") }
+
+/// What a chip is drawn with: a mention's kind, a window's frame, or the plain file.
+pub fn icon_of(id: str, files: Vec<zlo.client.attachments.StagedFile>) -> str {
+    if zlo.client.mentions.token_mention(id) is .Some(uri) { return kind_icon(kind_of(uri)) }
+    for f in files { if f.key == id && f.filename.ends_with(SNAP_IMAGE) { return zlo.kit.glyphs.FRAME.clone() } }
+    zlo.kit.glyphs.FILE.clone()
+}
+
+/// The section a mention belongs to, for its chip's icon.
+fn kind_of(uri: zlo.client.mention.MentionUri) -> zlo.client.mentions.MentionKind {
+    match uri {
+        .File { .. } => .File
+        .Directory { .. } => .Folder
+        .Thread { .. } => .Thread
+        .Profile { .. } => .Profile
+        .GitDiff { .. } | .Selection { .. } | .Skill { .. } | .Extension { .. } => .Changes
+    }
+}
+
+/// The icon for a mention of `kind`, in the menu and on its chip.
+pub fn kind_icon(kind: zlo.client.mentions.MentionKind) -> str {
+    (match kind {
+        .File => zlo.kit.glyphs.FILE
+        .Folder => zlo.kit.glyphs.FOLDER
+        .Thread => zlo.kit.glyphs.MESSAGES_SQUARE
+        .Changes => zlo.kit.glyphs.FILE_DIFF
+        .Profile => zlo.kit.glyphs.CIRCLE_USER
+    }).clone()
+}
+
+// ── in and out of the composer ───────────────────────────────────────────
+
+/// Stages `fresh` and puts a chip for each at the caret, each followed by a space.
+pub fn place(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, fresh: Vec<zlo.client.attachments.StagedFile>) {
+    for f in fresh { files.push(f.clone()) }
+    for f in fresh { if !is_companion(f, files) { edit.insert_pill(f.filename, f.key, icon_of(f.key, files)) } }
+}
+
+/// Drops the staged files whose chip is gone (a picture's text half goes with it).
+pub fn prune(pills: Vec<zlo.kit.Pill>, mut files: Vec<zlo.client.attachments.StagedFile>) {
+    let live = [f.clone() for f in files if pills.any({ p => p.id == f.key })]
+    let kept = [f.clone() for f in files if pills.any({ p => p.id == f.key }) || is_companion(f, live)]
+    if kept.len() != files.len() { files = move kept }
+}
+
+/// What is sent: the words with an anchor at each file, and the files in anchor order (a
+/// picture's text half right after it, with no anchor of its own). A chip whose file is gone
+/// sends its name as text.
+pub struct Outgoing { pub text: str, pub files: Vec<zlo.client.attachments.StagedFile> }
+
+pub fn outgoing(h: Held) -> Outgoing {
+    let files: Vec<zlo.client.attachments.StagedFile> = []
+    let out = ""
+    let last: u64 = 0
+    for p in h.pills {
+        let (from, to) = (p.from.to_u64(), p.to.to_u64())
+        if from < last || to > h.text.len() { continue }
+        out.push(h.text[last..from])
+        last = to
+        let chip = h.text[from..to].clone()
+        if zlo.client.mentions.token_mention(p.id) is .Some(uri) { out.push(zlo.client.mentions.outgoing(uri, chip)); continue }
+        let slot: Option<u64> = .None
+        for i in 0..files.len() { if files[i].key == p.id { slot = .Some(i) } }
+        if slot is .None {
+            for f in h.files {
+                if f.key != p.id { continue }
+                slot = .Some(files.len())
+                files.push(f.clone())
+                for t in h.files { if pairs(t, f) { files.push(t.clone()) } }
+                break
+            }
+        }
+        if slot is .Some(n) { out.push(zlo.client.anchors.attachment_anchor(n)) } else { out.push(chip) }
+    }
+    out.push(h.text[last..])
+    Outgoing { text: out.trim().clone(), files }
+}
+
+/// Fills a composer with what was held, as a draft or a sent message comes back.
+pub fn fill(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, move h: Held) {
+    let pills = [zlo.kit.Pill { icon: icon_of(p.id, h.files), ..p.clone() } for p in h.pills]
+    edit.fill(h.text, pills)
+    let Held { files: with, .. } = move h
+    files = move with
+}
+
+/// A sent message's words with each mention link folded back into its chip.
+pub fn restored(text: str) -> Held {
+    let r = zlo.client.mentions.restore(text)
+    Held { text: r.text.clone(), pills: [zlo.kit.Pill { from: c.start.to_u32(), to: c.end.to_u32(), id: c.id.clone() } for c in r.chips] }
+}
+
+/// `first` with `second` below it after a blank line; `second`'s chips move with it.
+pub fn join(first: Held, second: Held) -> Held {
+    let files = first.files.clone()
+    for f in second.files { files.push(f.clone()) }
+    if first.text.trim().is_empty() { return Held { text: second.text.clone(), pills: second.pills.clone(), files } }
+    if second.text.trim().is_empty() { return Held { text: first.text.clone(), pills: first.pills.clone(), files } }
+    let end = first.text.len()
+    while end > 0 && first.text.byte(end - 1) == '\n' { end -= 1 }
+    let by = end.to_u32() + 2
+    let pills = [p.clone() for p in first.pills if p.to.to_u64() <= end]
+    for p in second.pills { pills.push(zlo.kit.Pill { from: p.from + by, to: p.to + by, ..p.clone() }) }
+    Held { text: "${first.text[0..end]}\n\n${second.text}", pills, files }
+}
+
+/// Puts words (with their chips and files) back into a composer: an empty one takes them as
+/// they were, an occupied one keeps what it holds and gets them below. True for the latter.
+pub fn put_back(mut edit: zlo.kit.Editor, mut files: Vec<zlo.client.attachments.StagedFile>, back: Held) -> bool {
+    if back.text.trim().is_empty() && back.files.is_empty() { return false }
+    let below = !edit.text.trim().is_empty() || !files.is_empty()
+    fill(mut edit, mut files, if below { join(held(edit, files), back) } else { back.clone() })
+    below
+}

@@ -1,0 +1,126 @@
+/// What the agent says between its tool calls ("I'll launch two subagents…"). It is work, not
+/// the answer: drawn subdued and folded with the turn's work. A model that re-announces the
+/// same plan before every call would stack near-identical lines, so a turn keeps the first
+/// phrasing and drops later ones that say the same.
+///
+/// "The same" is narrow on purpose: a distinct step must never vanish. Two lines match when they
+/// read the same, or when they do the same kind of action (launch ~ start, but read ≠ edit ≠ fix)
+/// to the same object and share most of their other words. A line that names a path or an
+/// identifier only matches an identical one.
+namespace zlo.chat.commentary
+
+/// Content words both lines need before they are compared loosely.
+priv const MIN_WORDS: u64 = 4
+/// Kept lines of the turn a new line is compared with, newest first.
+priv const RECENT: u64 = 3
+
+/// Words that carry no plan: pronouns, articles, glue.
+priv const GLUE: str = " a an and are as at be by can do each for from i id ill im in is it its ive let lets me my now of on or so that the them then these they this those to we well will with you your "
+
+/// Words between a verb and its object that name no object.
+priv const MODIFIERS: str = " two three four one more new fresh another some all both few quick different separate other parallel up off again "
+
+/// Action verbs by kind: lines of different kinds are different steps.
+priv const ACTIONS: [(str, str); 6] = [
+    ("start", " launch launching start starting spin spinning spawn spawning kick kicking begin beginning delegate delegating "),
+    ("read", " read reading look looking inspect inspecting open opening check checking view viewing review reviewing scan scanning explore exploring "),
+    ("search", " search searching grep grepping find finding "),
+    ("edit", " edit editing update updating change changing write writing modify modifying patch patching add adding refactor refactoring rename renaming remove removing delete deleting "),
+    ("fix", " fix fixing repair repairing debug debugging "),
+    ("run", " run running execute executing build building rerun rerunning "),
+]
+
+/// What a line says, for comparing.
+priv struct Said {
+    row: u64
+    plain: str
+    words: Vec<str>
+    action: str
+    object: str
+    /// Names a path or code identifier: only an identical line matches.
+    specific: bool
+}
+
+/// For each row, the row whose words it repeats; nothing for a row that stays.
+pub fn repeats(rows: [zlo.client.transcript.Row]) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled(rows.len(), .None)
+    let kept: Vec<Said> = []
+    for i in 0..rows.len() {
+        if rows[i] is .User { .. } { kept.clear() }
+        if rows[i] is .Narration { text, .. } {
+            let line = said(text, i)
+            let k = kept.len()
+            let least = kept.len().saturating_sub(RECENT)
+            while k > least {
+                k -= 1
+                if same_plan(kept[k], line) { out[i] = .Some(kept[k].row); break }
+            }
+            if out[i] is .None { kept.push(move line) }
+        }
+    }
+    out
+}
+
+priv fn is_word_byte(b: u8) -> bool { b >= 0x80 || std.text.is_ascii_alnum(b) }
+
+priv fn said(text: str, row: u64) -> Said {
+    let plain = normalized(text)
+    let line = Said { row, plain: plain.clone(), words: [], action: "", object: "", specific: names_code(text) }
+    for w in plain.split(" ") {
+        if w.is_empty() || GLUE.contains(" $w ") { continue }
+        let kind = ""
+        for (name, forms) in ACTIONS { if forms.contains(" $w ") { kind = name.clone(); break } }
+        let word = if kind.is_empty() { stem(w) } else { kind.clone() }
+        if !kind.is_empty() {
+            if line.action.is_empty() { line.action = kind }
+        } else if line.object.is_empty() && !MODIFIERS.contains(" $w ") && !digits(w) {
+            line.object = word.clone()
+        }
+        if !line.words.contains(word) { line.words.push(word) }
+    }
+    line
+}
+
+priv fn digits(w: str) -> bool {
+    for i in 0..w.len() { if !std.text.is_ascii_digit(w.byte(i)) { return false } }
+    true
+}
+
+/// Whether a word of `text` holds a sign that only paths and identifiers have inside.
+priv fn names_code(text: str) -> bool {
+    if text.contains("`") { return true }
+    for w in text.split_whitespace() {
+        let (from, to): (u64, u64) = (0, w.len())
+        while from < to && !is_word_byte(w.byte(from)) { from += 1 }
+        while to > from && !is_word_byte(w.byte(to - 1)) { to -= 1 }
+        for i in from..to { if w.byte(i) == '/' || w.byte(i) == '_' || w.byte(i) == ':' || w.byte(i) == '.' { return true } }
+    }
+    false
+}
+
+/// Lower case, apostrophes dropped, every other sign a space.
+priv fn normalized(text: str) -> str {
+    let bare = std.text.lower(text.replace("'", "").replace("\u{2019}", ""))
+    let out = ""
+    for c in bare.chars() {
+        let letter = c >= 0x80 && !std.text.is_whitespace(c) && !(c >= 0x2010 && c <= 0x2060) || c < 0x80 && std.text.is_ascii_alnum(c.to_u8())
+        if letter { out.push_scalar(c) } else { out.push(" ") }
+    }
+    zlo.client.words.one_line(out)
+}
+
+/// Plural `s` trimmed so "puzzle" and "puzzles" meet.
+priv fn stem(w: str) -> str {
+    if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") { w[..w.len() - 1].clone() } else { w.clone() }
+}
+
+priv fn same_plan(a: Said, b: Said) -> bool {
+    if a.plain == b.plain { return true }
+    if a.specific || b.specific || a.action != b.action || a.object != b.object { return false }
+    if a.words.len() < MIN_WORDS || b.words.len() < MIN_WORDS { return false }
+    let shared: u64 = 0
+    for w in a.words { if b.words.contains(w) { shared += 1 } }
+    let shorter = std.num.min<u64>(a.words.len(), b.words.len())
+    // Half of the shorter line's words.
+    shared >= MIN_WORDS && shared * 2 >= shorter
+}
