@@ -1,14 +1,15 @@
 # How the pictures compare
 
-Both apps can draw any screen from made-up data, off-screen, by scene name. The Rune app's pictures (341, at
+Both apps can draw any screen from made-up data, off-screen, by scene name. The Rune app's pictures (406, at
 1440 x 900) are the reference. `dev/parity` draws the Blood app's scene of the same name, measures the
 difference and lays the pairs out on contact sheets for the eye. The eye decides: the number only says where
 to look.
 
 - Pictures of Classic, the older view, are out of scope and not compared. SnapShots exist on macOS
   only. Voice does too, but its pictures are drawn anywhere.
-- The reference was taken from the Rune app seven commits before the version ported in Mission Control
-  (`98cea06b0`, ported: `de2f4ccaf`). Where they differ, the source is right.
+- The reference is the final Rune app, `7c5f9287b`, built apart from everybody's folders and drawn with no
+  preferences of anybody's (`--scale 1 --at 3`). Until 2026-12-23 it was `98cea06b0` with the user's own
+  preferences, in which the status bar is off.
 - `look-wallpaper-dither-full`: the Rune scene paints for a window 1280 wide and stretches that, so its dots are
   1.125 times as large. The effect is the same.
 - `snapshot-chip` puts the chip above the Voice page; the same chip is in `snapshot-staged`, in a real draft.

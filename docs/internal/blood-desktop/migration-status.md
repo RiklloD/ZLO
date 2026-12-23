@@ -1,8 +1,14 @@
 # Where the port stands
 
-2026-12-23, early morning. **Not finished; not a replacement for the Rune app yet.** Statuses: *done* (built,
+2026-12-23, midday. **Not finished; not a replacement for the Rune app yet.** Statuses: *done* (built,
 merged, tested, looked at), *in work* (a branch is being written), *open*. Feature by feature:
 [feature-inventory.md](feature-inventory.md).
+
+**Reference: the Rune app and the engine at `7c5f9287b`** (2026-12-23 10:35, `t3/redesign-zlo-graph-nova`, also
+`main` on GitHub), the last commit of the redesign before its author stopped. Its worktree held nothing uncommitted.
+The parts that were written after an earlier version (`de2f4ccaf`) were brought up to it on the same day: the days
+ahead and the Calendar, the words that hold, what could come next, many results told as one, the sheet's decisions
+and short lines, results told by the titles' model, and a question that outlives its run.
 
 | Area | Status | Branch |
 |---|---|---|

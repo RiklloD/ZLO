@@ -23,7 +23,7 @@ MARKS = ("<!-- parity: dev/parity --write -->", "<!-- end of parity -->")
 RETINA = ["--retina"] if sys.platform == "darwin" else []
 # Pictures of the Rune app that show nothing but its older view, Classic, or its own tools.
 CLASSIC = re.compile(r"^(inbox|draft|side-|thread-drag|quick-composer|shell$|status-bar|bench-|kit-gallery"
-                     r"|chat-(place-local|moved|offload|plugin-offload|wallpaper-)|plugin-panel|profile-(menu|combobox)|launch-)")
+                     r"|chat-(place-|moved|offload|plugin-offload|wallpaper-)|plugin-panel|profile-(menu|combobox)|launch-|continue-on-failed-toast$)")
 # Both apps have these on macOS only.
 MAC_ONLY = re.compile(r"^snapshot-" if sys.platform != "darwin" else r"^$")
 
@@ -81,6 +81,8 @@ def sheets(done):
 
 
 def main():
+    if "--help" in sys.argv:
+        return print(__doc__.strip())
     wanted = [a for a in sys.argv[1:] if not a.startswith("--")]
     names = sorted(p.stem for p in REF.glob("*.png"))
     scope = [n for n in names if not CLASSIC.match(n) and not MAC_ONLY.match(n)]
