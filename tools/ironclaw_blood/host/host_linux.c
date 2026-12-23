@@ -33,3 +33,11 @@ uint64_t zlo_window_menu(const uint8_t *title, size_t title_len, const uint8_t *
 // Where a window stands is the window manager's here.
 uint64_t zlo_window_frame(uint64_t host, float *out, size_t out_len) { (void)host; (void)out; (void)out_len; return 0; }
 uint64_t zlo_window_opening(const float *saved, size_t saved_len, float *out, size_t out_len) { (void)saved; (void)saved_len; (void)out; (void)out_len; return 0; }
+
+// Notifications go over D-Bus here (`app/notices/notify.blood`).
+uint64_t zlo_window_notes(void) { return 0; }
+uint64_t zlo_window_note(const uint8_t *tag, size_t tag_len, const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len, const uint8_t *buttons, size_t buttons_len) {
+  (void)tag; (void)tag_len; (void)title; (void)title_len; (void)body; (void)body_len; (void)buttons; (void)buttons_len;
+  return 0;
+}
+int64_t zlo_window_pressed(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }

@@ -79,6 +79,8 @@ pub enum Act {
     TitleTwice
     /// Brings the window to the front, with the desktop's leave from a notification or none.
     Raise { token: str }
+    /// A notification, where the window's own system shows it (macOS). `buttons` a line each.
+    Notify { tag: str, title: str, body: str, buttons: str }
     /// The pointer drags the window, or one of its edges (`zlo.host`'s numbering).
     MoveWindow
     ResizeWindow { edge: u32 }

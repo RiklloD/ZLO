@@ -56,6 +56,12 @@ pub extern service Window {
     fn frame(host: u64, mut out: [f32]) -> u64 = "zlo_window_frame";
     /// Where a window left at `saved` opens again, as `ui.app.Point` and size have it.
     fn opening(saved: [f32], mut out: [f32]) -> u64 = "zlo_window_opening";
+    /// Whether the system takes notifications from here; the first time it asks the person.
+    fn notes() -> u64 = "zlo_window_notes";
+    /// Shows one; another with its `tag` takes its place. `buttons` has their words, a line each.
+    fn note(tag: [u8], title: [u8], body: [u8], buttons: [u8]) -> u64 = "zlo_window_note";
+    /// The next press on one: its tag, a line break, and what was pressed. 0 when there is none.
+    fn pressed(mut out: [u8]) -> i64 = "zlo_window_pressed";
 }
 
 /// What `Window.act` does. An edge to resize by is `RESIZE` with 1 top, 2 bottom, 4 left, 8 right;
@@ -94,6 +100,16 @@ pub fn frame(host: u64) -> Option<Frame> needs { Window } {
     let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     if Window.frame(host, mut out) == 0 { return .None }
     .Some(Frame { x: out[0], y: out[1], w: out[2], h: out[3] })
+}
+
+/// The next press on a notification: its tag, and "default" or the place of the button.
+pub fn pressed() -> Option<(str, str)> needs { Window } {
+    let out: Vec<u8> = Vec.from_fn(1024, { _ => 0u8 })
+    let n = Window.pressed(mut out)
+    if n <= 0 { return .None }
+    let said = std.text.from_utf8_lossy(out[0..n.to_u64()])
+    let halves = std.text.split_once(said, "\n") catch { std.NotFound { .. } => return .None }
+    .Some((halves.before.clone(), halves.after.clone()))
 }
 
 /// Where to open; `None` leaves it to the window manager.

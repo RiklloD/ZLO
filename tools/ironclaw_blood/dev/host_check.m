@@ -13,7 +13,8 @@ static int bad;
 #define CHECK(what, ok) do { bool good = (ok); bad += !good; printf("%s %s\n", good ? "ok    " : "WRONG ", what); } while (0)
 
 // Nothing of this may reach the person's screen.
-static void nothing(id self, SEL op, id arg) { (void)self; (void)op; (void)arg; }
+static int came; // how often something wanted to come forward
+static void nothing(id self, SEL op, void *arg) { (void)self; (void)op; (void)arg; came++; }
 static void quiet_policy(void) {
   Method m = class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:));
   BOOL (*was)(id, SEL, NSApplicationActivationPolicy) = (void *)method_getImplementation(m);
@@ -88,6 +89,9 @@ int main(void) {
     const char *view = "View", *item = "Toggle Sidebar";
     zlo_window_begin((const uint8_t *)"zlo-blood", 9, (const uint8_t *)"", 0, ends[1]);
     zlo_window_menu((const uint8_t *)view, 4, (const uint8_t *)item, 14, 'b', 1);
+    const char *model = "Model Picker…";
+    zlo_window_menu((const uint8_t *)view, 4, (const uint8_t *)model, strlen(model), 'm', 3);
+    CHECK("outside a bundle there are no notifications, and no harm", zlo_window_notes() == 0 && zlo_window_note((const uint8_t *)"t", 1, (const uint8_t *)"T", 1, (const uint8_t *)"B", 1, NULL, 0) == 0 && zlo_window_pressed((uint8_t[8]){0}, 8) == 0);
     float at[4];
     NSRect room = NSScreen.screens.firstObject.visibleFrame, full = NSScreen.screens.firstObject.frame;
     CHECK("a first launch fills the screen's free room", zlo_window_opening(NULL, 0, at, 4) == 1 && NSEqualRects(NSMakeRect(at[0], at[1], at[2], at[3]), room));
@@ -117,6 +121,8 @@ int main(void) {
     CHECK("the app menu's lines", line(@"About ZLO") && line(@"Services") && line(@"Hide ZLO") && line(@"Hide Others") && line(@"Show All") && line(@"Quit ZLO"));
     pick(@"Toggle Sidebar");
     CHECK("a picked line is its key", heard(host, 7, 1, 'b'));
+    pick(@"Model Picker…");
+    CHECK("one with Shift too", heard(host, 7, 3, 'm'));
     pick(@"Redo");
     CHECK("Redo is Shift, Command and Z", heard(host, 7, 3, 'z'));
 
@@ -140,6 +146,12 @@ int main(void) {
     CHECK("and so is its release", heard(host, 5, 0, 400 * 16));
     NSView *under = [win.contentView hitTest:NSMakePoint(500, 690)];
     CHECK("the app's title bar is the app's", under && !under.mouseDownCanMoveWindow);
+
+    came = 0;
+    [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
+    CHECK("a click in the Dock brings the window back", came > 0);
+    came = 0;
+    CHECK("so does a press on a notification", zlo_window_raise(host, NULL, 0) == 1 && came > 0);
 
     NSRect before = win.frame;
     setting(@"None");

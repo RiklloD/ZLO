@@ -407,7 +407,7 @@ pub fn run(move job: Job, client: Option<zlo.client.Client>, msgs: std.sync.Chan
 
 /// Opens an address or a file with whatever the person uses for it.
 priv fn show(what: str) needs { std.sys.Process } {
-    let cmd = std.sys.command(if std.os.target() is .MacOs { "open" } else { "xdg-open" })
+    let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" })
     std.sys.arg(mut cmd, what)
     let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
