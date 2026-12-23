@@ -42,6 +42,7 @@ mod settling;
 mod sizes;
 mod speaking;
 mod telling;
+mod together;
 mod travel;
 
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};

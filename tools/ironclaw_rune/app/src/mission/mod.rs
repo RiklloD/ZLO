@@ -10,7 +10,7 @@
 //! | `names.rs` | the names in the garden, and what a press on a body does |
 //! | `nova.rs` | Nova's voice: which caption stands at the foot of the garden |
 //! | `rest.rs`, `ask.rs`, `listen.rs`, `talk.rs` | the captions: at rest, asking, the writing line, the conversation |
-//! | `round.rs` | catching up: one way through everything that happened |
+//! | `round.rs`, `together.rs` | catching up: one way through everything that happened, many results of one profile as one stop |
 //! | `phrase.rs` | setting Nova's words, and refusals in plain ones |
 //! | `bar.rs` | what the person says, and to whom |
 //! | `queue.rs` | what needs the person: decisions and their safety rules |
@@ -81,6 +81,7 @@ pub mod talk;
 #[cfg(test)]
 mod tests;
 mod titlebar;
+mod together;
 pub(crate) mod words;
 
 #[cfg(test)]

@@ -315,7 +315,7 @@ pub fn rest_point(s: &mut State) {
 }
 
 /// A calm day where profiles say where they stand.
-fn standing() -> MissionMap {
+pub(super) fn standing() -> MissionMap {
     noted(calm())
 }
 
