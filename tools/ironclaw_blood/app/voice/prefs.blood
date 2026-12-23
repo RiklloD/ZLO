@@ -1,0 +1,45 @@
+/// Voice preferences, kept in the file the Rune app uses (`<config>/ZLO/voice.json`). As with
+/// `prefs.json`, a save writes only the keys that changed over whatever the file holds now.
+namespace zlo.voice.prefs
+
+@derive(std.Json, Eq)
+pub struct Prefs {
+    /// The push-to-talk key is watched (`zlo.voice.ptt`).
+    pub hotkey_enabled: bool = true
+    /// Without Accessibility, also look at the key while another app is in front, ten times a second. Off:
+    /// it wakes the computer for as long as ZLO runs.
+    pub hotkey_poll_in_background: bool = false
+    /// One of `zlo.voice.ptt.KEYS`.
+    pub hotkey: str = "right_alt"
+    /// Releasing the push-to-talk key sends the message.
+    pub auto_send: bool = false
+    /// Never send audio to Apple's servers.
+    pub on_device_only: bool = true
+    /// Read replies aloud in every chat (threads can say otherwise).
+    pub read_aloud: bool = false
+    /// Per-thread choices, over `read_aloud`.
+    pub read_aloud_threads: Map<str, bool> = Map.new()
+    /// 0 to 1, 0.5 the voice's normal pace.
+    pub speech_rate: f32 = 0.5
+    /// Quiet after speech that ends a talk-mode turn.
+    pub silence_ms: u32 = 2_000
+    pub wake_enabled: bool = false
+    pub wake_phrase: str = "Hey ZLO"
+}
+
+/// Whether replies in `thread` are read aloud.
+pub fn Prefs.reads(p: Prefs, thread: str) -> bool { p.read_aloud_threads.lookup(thread) ?? p.read_aloud }
+
+pub fn Prefs.timing(p: Prefs) -> zlo.voice.coordinator.Timing { zlo.voice.coordinator.Timing { silence: std.num.clamp<u32>(p.silence_ms, 800, 5_000).to_u64() } }
+
+/// The wake word is on and has something to listen for.
+pub fn Prefs.wake_on(p: Prefs) -> bool { p.wake_enabled && zlo.voice.wake.valid(p.wake_phrase) }
+
+/// The preferences as the file holds them, key by key.
+pub fn Prefs.keys(p: Prefs) -> Map<str, zlo.client.Json> { std.json.decode<Map<str, zlo.client.Json>>(std.json.encode(p)) ?? Map.new() }
+
+pub fn path(dir: str) -> str { std.path.join(dir, "voice.json") }
+
+/// Reads the file; one that is missing or broken is all defaults, and stays as it is until something is
+/// changed.
+pub fn load(dir: str) -> Prefs needs { std.sys.Fs } { std.json.decode<Prefs>(std.sys.Fs.read_text(path(dir)) ?? "") ?? Prefs {} }

@@ -1,0 +1,107 @@
+/// The talk-mode message waiting for its reply.
+///
+/// Talk mode speaks the reply to the message *it* sent, never another run that happens to end meanwhile. A
+/// send gets a `Submission` when talk mode presses Enter; the composer that handles that Enter takes it
+/// (`zlo.voice.take_submission`) and carries it through the send, so nothing else can claim it: not a
+/// thread another send creates, not a run that was already going. The gateway's answer then decides:
+///
+/// - accepted: the turn waits for the run the answer names (or, without a run id, the next run to end in
+///   that thread);
+/// - queued behind a running turn: that running turn's end is skipped;
+/// - refused (busy, error, never sent): talk mode is told so.
+///
+/// A run may finish before its send is answered, so ends seen while the send is in flight are kept until
+/// it is. Each send has its own number, so an answer from before the turn changed is dropped.
+namespace zlo.voice.turn
+
+/// Talk mode's claim on one send, carried by the composer that sends it.
+@derive(Copy, Eq, Show)
+pub struct Submission { pub token: u64 }
+
+/// A reply to speak for the turn `token`.
+@derive(Eq)
+pub struct Answer { pub token: u64, pub spoken: str }
+
+@derive(Eq)
+priv enum Stand {
+    Idle
+    /// Enter pressed; the gateway has not answered yet.
+    Submitted
+    /// `run`: the one the answer named; without it the next run to end. `skip`: a run to ignore (the one a
+    /// queued message waits behind).
+    Bound { thread: str, run: Option<str>, skip: Option<str> }
+}
+
+/// A run that ended while the send was in flight.
+priv struct Ended { thread: str, run: Option<str>, spoken: str }
+
+/// Ends kept while a send is in flight.
+priv const EARLY_ENDS: u64 = 8
+
+pub struct PendingTurn { priv token: u64 = 0, priv stand: Stand = .Idle, priv early: Vec<Ended> = [] }
+
+pub fn PendingTurn.new() -> PendingTurn { PendingTurn {} }
+
+/// Talk mode pressed Enter: a fresh claim, nothing bound yet.
+pub fn PendingTurn.submit(mut t: PendingTurn) -> Submission {
+    t.token += 1
+    t.stand = .Submitted
+    t.early.clear()
+    Submission { token: t.token }
+}
+
+/// Whether `sub` is the send talk mode waits on (not yet answered).
+pub fn PendingTurn.waits_for(t: PendingTurn, sub: Submission) -> bool { sub.token == t.token && t.stand is .Submitted }
+
+/// The gateway accepted `sub` in `thread`, as `run` when it names it. The answer when that run already ended.
+pub fn PendingTurn.accepted(mut t: PendingTurn, sub: Submission, thread: str, run: Option<str>) -> Option<Answer> { t.bind(sub, thread, run, .None) }
+
+/// `sub` waits in `thread`'s queue behind `behind` (the running turn), whose end is not the reply.
+pub fn PendingTurn.queued(mut t: PendingTurn, sub: Submission, thread: str, behind: Option<str>) -> Option<Answer> { t.bind(sub, thread, .None, behind) }
+
+priv fn PendingTurn.bind(mut t: PendingTurn, sub: Submission, thread: str, run: Option<str>, skip: Option<str>) -> Option<Answer> {
+    if !t.waits_for(sub) { return .None }
+    t.stand = .Bound { thread: thread.clone(), run: run.clone(), skip: skip.clone() }
+    for e in move std.mem.take(mut t.early) { if t.matches(e.thread, e.run) { return .Some(Answer { token: t.token, spoken: e.spoken.clone() }) } }
+    .None
+}
+
+/// `sub` was not sent (refused, failed, or nobody took it). True when it was the turn waiting, so talk mode
+/// should say so.
+pub fn PendingTurn.refused(mut t: PendingTurn, sub: Submission) -> bool {
+    if !t.waits_for(sub) { return false }
+    t.clear()
+    true
+}
+
+/// A run ended in `thread`: the answer when it is this turn's reply. While the send is in flight the end is
+/// kept for its answer.
+pub fn PendingTurn.run_ended(mut t: PendingTurn, thread: str, run: Option<str>, spoken: str) -> Option<Answer> {
+    match t.stand {
+        .Idle => .None
+        .Submitted => {
+            if t.early.len() == EARLY_ENDS { let _ = t.early.remove(0) catch { std.NotFound { .. } => return .None } }
+            t.early.push(Ended { thread: thread.clone(), run: run.clone(), spoken: spoken.clone() })
+            .None
+        }
+        .Bound { .. } => if t.matches(thread, run) { .Some(Answer { token: t.token, spoken: spoken.clone() }) } else { .None }
+    }
+}
+
+priv fn PendingTurn.matches(t: PendingTurn, thread: str, ended: Option<str>) -> bool {
+    let .Bound { thread: bound, run, skip } = t.stand else { return false }
+    if bound != thread { return false }
+    if run is .Some(_) { return run == ended }
+    // An end without a run id cannot be told from the skipped one.
+    if ended is .Some(_) { skip != ended } else { skip is .None }
+}
+
+/// Whether the waiting turn is still `token` and bound to a send.
+pub fn PendingTurn.current(t: PendingTurn, token: u64) -> bool { t.token == token && t.stand is .Bound { .. } }
+
+/// Answered, or talk mode ended: nothing waits any more.
+pub fn PendingTurn.clear(mut t: PendingTurn) {
+    t.token += 1
+    t.stand = .Idle
+    t.early.clear()
+}

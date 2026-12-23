@@ -1,0 +1,321 @@
+/// What is heard, what is said and whose reply it is: transcripts settling, the wake phrase, replies made
+/// speakable, talk mode's one message, the preferences and the pill's bars.
+namespace zlo.voice.hearing_tests
+
+// ── transcripts ──────────────────────────────────────────────────────────
+
+fn feed(mut t: zlo.voice.transcript.Stabilizer, partials: [str]) -> Vec<zlo.voice.transcript.Change> { [t.update(p) for p in partials] }
+
+/// Replaying the changes the way the composer does gives the transcript.
+fn replay(changes: [zlo.voice.transcript.Change]) -> str {
+    let committed = ""
+    let volatile = ""
+    for c in changes { committed.push(c.append); volatile = c.volatile.clone() }
+    "$committed$volatile"
+}
+
+test "words settle once two partials agree" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = feed(mut t, ["Hello", "Hello there", "Hello there how"])
+    assert c[0].append == "" && c[0].volatile == "Hello"
+    // "Hello" agreed by both and followed by "there".
+    assert c[1].append == "Hello" && c[1].volatile == " there"
+    assert c[2].append == " there" && c[2].volatile == " how"
+}
+
+test "the newest word stays volatile even when repeated" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = feed(mut t, ["Hel", "Hel"])
+    assert c[1].append == "" && c[1].volatile == "Hel"
+}
+
+test "revisions rewrite only the volatile tail" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = feed(mut t, ["write a", "write a test", "write a tester for", "write a tester for me"])
+    // "test" was never agreed, so its rewrite to "tester" costs nothing.
+    assert replay(c) == "write a tester for me"
+    assert c[1].append == "write a"
+    assert c[2].append == "" && c[2].volatile == " tester for"
+    assert c[3].append == " tester for"
+}
+
+test "committed text never shrinks" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = feed(mut t, ["one two three", "one two three four"])
+    // The recognizer rewrites a committed word: committed stays, and the tail is whatever follows the
+    // committed count.
+    c.push(t.update("won two three four five"))
+    assert !c.any({ x => x.append.contains("won") })
+    assert replay(c) == "one two three four five"
+}
+
+test "finish commits the rest" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = feed(mut t, ["send it", "send it now"])
+    c.push(t.finish("send it now please"))
+    assert c[2].append == " now please" && c[2].volatile == ""
+    assert replay(c) == "send it now please"
+}
+
+test "finish without partials commits everything" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = t.finish("just this")
+    assert c.append == "just this" && c.volatile == ""
+}
+
+test "a final transcript shorter than what is settled takes nothing back" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let _ = feed(mut t, ["one two three", "one two three four"])
+    let c = t.finish("one")
+    assert c.append == "" && c.volatile == ""
+}
+
+test "empty partials hear nothing" {
+    let t = zlo.voice.transcript.Stabilizer.new()
+    let c = t.update("  ")
+    assert c.append == "" && c.volatile == ""
+}
+
+// ── the wake phrase ──────────────────────────────────────────────────────
+
+test "matches spellings the recognizer produces" {
+    for heard in ["Hey ZLO", "hey zlo,", "Hey, Zlo!", "hey zelo", "Heyzlo", "hey z lo"] { assert zlo.voice.wake.find("Hey ZLO", heard) is .Some(_) }
+}
+
+test "ignores other words" {
+    for heard in ["hey zero", "hello", "the slow fox", ""] { assert zlo.voice.wake.find("Hey ZLO", heard) is .None }
+}
+
+test "command is what follows the last phrase" {
+    assert zlo.voice.wake.command_after("Hey ZLO", "um hey ZLO, what's the time?") == .Some("what's the time?")
+    assert zlo.voice.wake.command_after("Hey ZLO", "Hey ZLO") == .Some("")
+    assert zlo.voice.wake.command_after("Hey ZLO", "hey zlo stop hey zlo open mail") == .Some("open mail")
+    assert zlo.voice.wake.command_after("Hey ZLO", "nothing here") is .None
+}
+
+test "short phrases need an exact match" {
+    assert zlo.voice.wake.find("zlo", "zlo") is .Some(_)
+    assert zlo.voice.wake.find("zlo", "zla") is .None
+    assert !zlo.voice.wake.valid("hi")
+    assert zlo.voice.wake.valid("Hey ZLO")
+}
+
+test "distance counts edits" {
+    assert zlo.voice.wake.distance("kitten", "sitting") == 3
+    assert zlo.voice.wake.distance("", "abc") == 3
+    assert zlo.voice.wake.distance("same", "same") == 0
+}
+
+// ── what a reply sounds like ─────────────────────────────────────────────
+
+test "code blocks become one note" {
+    assert zlo.voice.speakable.speakable("Run this:\n\n```rust\nfn main() {}\n```\n```sh\ncargo run\n```\nDone") == "Run this: See the screen for the code. Done."
+}
+
+test "tilde fences and unclosed fences hide code" {
+    assert zlo.voice.speakable.speakable("~~~\nsecret code\n~~~") == zlo.voice.speakable.CODE_NOTE
+    assert zlo.voice.speakable.speakable("Hi\n```\nlet x = 1;") == "Hi. ${zlo.voice.speakable.CODE_NOTE}"
+}
+
+test "tables are summarized" {
+    assert zlo.voice.speakable.speakable("Results:\n| a | b |\n|---|---|\n| 1 | 2 |\nThat's all.") == "Results: See the screen for the table. That's all."
+}
+
+test "markdown punctuation is dropped" {
+    let md = "# Summary\n\n**Bold** and *italic* and ~~gone~~ words.\n- first item\n- second\n1. one\n> quoted"
+    assert zlo.voice.speakable.speakable(md) == "Summary. Bold and italic and gone words. first item. second. one. quoted."
+}
+
+test "links read as their text" {
+    assert zlo.voice.speakable.speakable("See [the docs](https://x.test/a) or https://y.test/b.") == "See the docs or a link."
+    assert zlo.voice.speakable.speakable("![chart](c.png) here") == "chart here."
+}
+
+test "short inline code is read long is not" {
+    assert zlo.voice.speakable.speakable("Use `cargo fmt` now") == "Use cargo fmt now."
+    assert zlo.voice.speakable.speakable("Run `cargo clippy --all --benches --tests -- -D warnings` first") == "Run some code first."
+}
+
+test "snake case survives" { assert zlo.voice.speakable.speakable("the read_aloud flag") == "the read_aloud flag." }
+
+test "long replies stop at a sentence" {
+    let spoken = zlo.voice.speakable.speakable("This is one sentence. ".repeat(100))
+    assert std.text.char_count(spoken) <= zlo.voice.speakable.MAX_CHARS + zlo.voice.speakable.REST_NOTE.len() + 1
+    assert spoken.ends_with(zlo.voice.speakable.REST_NOTE)
+    assert spoken.contains("sentence. The rest")
+}
+
+test "nothing to say is empty" {
+    assert zlo.voice.speakable.speakable("") == ""
+    assert zlo.voice.speakable.speakable("\n\n---\n") == ""
+}
+
+test "words of other scripts are read as they are" {
+    assert zlo.voice.speakable.speakable("**Përshëndetje** 世界") == "Përshëndetje 世界."
+}
+
+// ── whose reply it is ────────────────────────────────────────────────────
+
+/// What `a` says; "-" for no answer.
+fn said(a: Option<zlo.voice.turn.Answer>) -> str { if a is .Some(x) { x.spoken.clone() } else { "-" } }
+fn run(id: str) -> Option<str> { .Some(id.clone()) }
+
+test "only the run the ack names answers" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    assert said(t.accepted(sub, "a", run("r2"))) == "-"
+    // Another thread, and another run in the same thread, are not it.
+    assert said(t.run_ended("b", run("r2"), "no")) == "-"
+    assert said(t.run_ended("a", run("r1"), "no")) == "-"
+    let answer = t.run_ended("a", run("r2"), "yes")
+    assert said(answer) == "yes"
+    assert answer is .Some(a) && t.current(a.token)
+}
+
+test "a queued message skips the turn it waits behind" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    assert said(t.queued(sub, "a", run("running"))) == "-"
+    // The turn already going is not the reply.
+    assert said(t.run_ended("a", run("running"), "old turn")) == "-"
+    assert said(t.run_ended("a", run("next"), "reply")) == "reply"
+}
+
+test "a refused send answers nothing" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    assert t.refused(sub)
+    assert said(t.run_ended("a", run("r1"), "x")) == "-"
+    // A late answer for the refused send binds nothing.
+    assert said(t.accepted(sub, "a", run("r1"))) == "-"
+    assert said(t.run_ended("a", run("r1"), "x")) == "-"
+    // Refused once.
+    assert !t.refused(sub)
+}
+
+test "ends before the ack are kept for it" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    assert said(t.run_ended("other", run("x"), "not it")) == "-"
+    assert said(t.run_ended("a", run("r9"), "fast reply")) == "-"
+    assert said(t.accepted(sub, "a", run("r9"))) == "fast reply"
+}
+
+test "an older claim cannot bind a newer turn" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let old = t.submit()
+    t.clear()
+    let new = t.submit()
+    // The old send's answer (one whose thread was slow to make) arrives.
+    assert said(t.accepted(old, "slow", run("r1"))) == "-"
+    assert said(t.run_ended("slow", run("r1"), "x")) == "-"
+    assert said(t.accepted(new, "mine", run("r2"))) == "-"
+    assert said(t.run_ended("mine", run("r2"), "y")) == "y"
+}
+
+test "without a run id the next end in the thread answers" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    let _ = t.accepted(sub, "a", .None)
+    assert said(t.run_ended("b", run("r"), "x")) == "-"
+    assert said(t.run_ended("a", run("r"), "y")) == "y"
+}
+
+test "a deferred answer from an older turn is stale" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    let sub = t.submit()
+    let _ = t.accepted(sub, "a", run("r1"))
+    let old = t.run_ended("a", run("r1"), "x")
+    assert said(old) == "x"
+    t.clear()
+    assert old is .Some(o) && !t.current(o.token)
+    let again = t.submit()
+    let _ = t.accepted(again, "a", run("r1"))
+    // The new turn has its own number.
+    assert old is .Some(o) && !t.current(o.token)
+}
+
+test "nothing answers when no turn waits" {
+    let t = zlo.voice.turn.PendingTurn.new()
+    assert said(t.run_ended("a", run("r"), "x")) == "-"
+}
+
+// ── preferences ──────────────────────────────────────────────────────────
+
+/// Writes `text` as the file of `/c`.
+fn put(text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.create_dir("/c")?; std.sys.Fs.write_atomic("/c/voice.json", text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+test "defaults turn on only push to talk" {
+    let p = zlo.voice.prefs.Prefs {}
+    assert p.hotkey_enabled && !p.wake_enabled && !p.read_aloud && !p.auto_send && !p.hotkey_poll_in_background
+    assert p.on_device_only
+    assert p.hotkey == "right_alt"
+    assert !p.wake_on()
+}
+
+test "per thread choices override the global switch" {
+    let p = zlo.voice.prefs.Prefs {}
+    assert !p.reads("a")
+    p.read_aloud_threads.insert("a", true)
+    assert p.reads("a")
+    p.read_aloud = true
+    p.read_aloud_threads.insert("b", false)
+    assert !p.reads("b")
+    assert p.reads("c")
+}
+
+test "a file of the rune app is read and only what changed is written" {
+    provide { std.sys.MemFs } {
+        // As `serde_json::to_vec_pretty` writes it, with a key this app does not know.
+        let rune = "{\n  \"hotkey_enabled\": true,\n  \"hotkey_poll_in_background\": false,\n  \"hotkey\": \"right_cmd\",\n  \"auto_send\": true,\n  \"on_device_only\": true,\n  \"read_aloud\": false,\n  \"read_aloud_threads\": {\n    \"t1\": true\n  },\n  \"speech_rate\": 0.42,\n  \"silence_ms\": 3000,\n  \"wake_enabled\": false,\n  \"wake_phrase\": \"Hey Nova\",\n  \"later\": 7\n}"
+        assert put(rune)
+        let p = zlo.voice.prefs.load("/c")
+        assert p.hotkey == "right_cmd" && p.auto_send && p.reads("t1") && p.silence_ms == 3000 && p.wake_phrase == "Hey Nova"
+        assert p.speech_rate == 0.42
+        let before = p.keys()
+        p.speech_rate = 0.58
+        let changes = zlo.prefs.changed(before, p.keys())
+        assert changes.len() == 1
+        zlo.prefs.patch("/c/voice.json", changes, p.keys()) catch { std.sys.IoError { .. } => assert false }
+        let text = std.sys.Fs.read_text("/c/voice.json") ?? ""
+        assert text.contains("\"speech_rate\":0.58")
+        assert text.contains("\"later\":7") && text.contains("\"hotkey\":\"right_cmd\"")
+    }
+}
+
+test "a missing or broken file is all defaults" {
+    provide { std.sys.MemFs } {
+        assert zlo.voice.prefs.load("/none") == zlo.voice.prefs.Prefs {}
+        assert put("{ nope")
+        assert zlo.voice.prefs.load("/c") == zlo.voice.prefs.Prefs {}
+    }
+}
+
+test "the pause before sending stays within reason" {
+    assert zlo.voice.prefs.Prefs { silence_ms: 10 }.timing().silence == 800
+    assert zlo.voice.prefs.Prefs { silence_ms: 90_000 }.timing().silence == 5_000
+    assert zlo.voice.prefs.Prefs {}.timing().silence == 2_000
+}
+
+test "dictation off points at the keyboard pane" {
+    assert zlo.voice.engine.pane_for(zlo.voice.engine.DICTATION_OFF) == .Some(.Dictation)
+    assert zlo.voice.engine.pane_for("Microphone access is off.") is .None
+}
+
+// ── the bars ─────────────────────────────────────────────────────────────
+
+test "bars follow the level with a little variation" {
+    // Silence is a flat line.
+    assert zlo.voice.level.bars(0.0, 3) == [0, 0, 0, 0, 0]
+    let full = zlo.voice.level.bars(1.0, 3)
+    assert full[2] >= 9
+    assert full[0] < full[2] && full[4] < full[2]
+    let ticks = [zlo.voice.level.bars(0.6, t) for t in 0u32..8]
+    let varied = false
+    for i in 1..ticks.len() { if ticks[i] != ticks[i - 1] { varied = true } }
+    assert varied
+    for t in ticks { for b in t { assert b <= zlo.voice.level.STEPS } }
+    assert zlo.voice.level.bars(0.6, 5) == zlo.voice.level.bars(0.6, 5)
+}

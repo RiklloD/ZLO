@@ -1,0 +1,401 @@
+/// One owner for the microphone and the speaker.
+///
+/// Push-to-talk, the mic button, talk mode and the wake word all want the same microphone, and spoken
+/// replies must stop the moment the person talks. `Coordinator` is the single state machine that
+/// decides: inputs (key held, words heard, reply finished, a timer's tick) go in, effects (start the
+/// mic, commit the text, send, speak) come out. It does nothing itself, so every transition is tested;
+/// `zlo.voice.session` carries the effects out.
+///
+/// Battery: the mic runs only in a mode the person started (or the wake word they turned on), talk mode
+/// ends itself after `Timing.talk_idle` of quiet, and the tick only runs while a mode needs it
+/// (`needs_tick`). Times are milliseconds of the window's clock.
+namespace zlo.voice.coordinator
+
+/// What started a dictation.
+@derive(Copy, Eq, Show)
+pub enum Trigger {
+    /// Held push-to-talk key; release ends it.
+    Hotkey
+    /// The composer's mic button; a second click ends it.
+    Button
+}
+
+@derive(Copy, Eq, Show)
+pub enum TalkPhase {
+    Listening
+    /// Sent; waiting for the reply.
+    Thinking
+    Speaking
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Idle
+    Dictating(Trigger)
+    /// Released: the recognizer finalizes, then the text is committed.
+    Finishing { send: bool }
+    Talk(TalkPhase)
+    /// The wake recognizer runs, listening only for the phrase.
+    WakeListening
+    /// The phrase was heard; capture starts after a short pause.
+    WakeArmed
+    /// Capturing the command that followed the phrase.
+    WakeCapture
+}
+
+@derive(Eq, Show)
+pub enum Effect {
+    /// (Re)start the mic with a fresh transcript.
+    StartMic(zlo.voice.engine.Purpose)
+    StopMic
+    /// Stop recording but let the recognizer deliver its final result.
+    EndAudio
+    /// Keep the volatile text in the composer as typed text.
+    Commit
+    /// Remove the volatile text from the composer.
+    Discard
+    /// Send the composer's message.
+    Send
+    Speak { text: str }
+    StopSpeaking
+    /// Wake word: bring up a place to write before text lands in it.
+    OpenComposer
+    /// Tell the person something (shown in the voice pill).
+    Notice { text: str }
+}
+
+@derive(Eq, Show)
+pub enum Input {
+    HotkeyDown
+    HotkeyUp
+    /// The key turned out to be part of a chord (Option+E): drop the take.
+    HotkeyCancel
+    /// The push-to-talk watch went away (shortcut changed or turned off) while the key may be held: no
+    /// release will ever come.
+    HotkeyLost
+    MicClicked
+    TalkToggled
+    /// Escape, the pill's ✕, or the Stop button.
+    Exit
+    SetWake(bool)
+    SetAutoSend(bool)
+    /// The transcript changed; `words` when it has any.
+    Heard { words: bool }
+    /// The wake phrase showed up in the wake transcript.
+    WakePhrase
+    /// The recognizer stopped on its own: final result, silence or error. `fatal` errors (permission,
+    /// recognizer missing) stop every mode.
+    RecognizerEnded { error: Option<str>, fatal: bool }
+    /// A reply finished; its spoken form (may be empty).
+    ReplyFinished { text: str }
+    /// Talk mode's message was not sent (the running turn refused it, the send failed, or nothing took
+    /// it): why, to show.
+    SendRefused { why: str }
+    /// Read a reply aloud outside talk mode.
+    ReadAloud { text: str }
+    SpeechFinished
+    /// Stop the voice without leaving the mode.
+    StopSpeaking
+    Tick
+}
+
+@derive(Copy, Eq, Show)
+pub struct Timing {
+    /// Quiet after words that ends an utterance (talk mode, wake capture).
+    pub silence: u64 = 2_000
+    /// How long a released dictation waits for the final result.
+    pub finish_grace: u64 = 700
+    /// Quiet after the wake phrase before capture starts.
+    pub wake_pause: u64 = 600
+    /// Wake capture with no command words gives up after this.
+    pub capture_idle: u64 = 6_000
+    /// Hard stop for one wake capture.
+    pub capture_max: u64 = 20_000
+    /// Talk mode with nothing said ends itself after this.
+    pub talk_idle: u64 = 120_000
+    /// Hard stop for one dictation (key held or mic clicked).
+    pub dictation_max: u64 = 300_000
+}
+
+/// Restarts allowed in a row before a continuous mode gives up.
+pub const MAX_FAILURES: u64 = 3
+
+pub struct Coordinator {
+    pub mode: Mode = .Idle
+    /// When the current mode (or mic session) began.
+    priv since: u64 = 0
+    priv last_heard: u64 = 0
+    /// Talk mode's last sign of life (words, a reply); recognizer restarts do not count, so a quiet
+    /// talk mode still ends on time.
+    priv talk_active: u64 = 0
+    /// The current utterance has words.
+    priv words: bool = false
+    pub speaking: bool = false
+    priv wake: bool = false
+    priv auto_send: bool = false
+    priv failures: u64 = 0
+    pub timing: Timing = Timing {}
+}
+
+pub fn Coordinator.new(timing: Timing, now: u64) -> Coordinator { Coordinator { since: now, last_heard: now, talk_active: now, timing } }
+
+/// Whether transcripts go into the composer now.
+pub fn Coordinator.routes_text(c: Coordinator) -> bool { c.mode is .Dictating(_) | .Finishing { .. } | .Talk(.Listening) | .WakeCapture }
+
+/// Whether the mode needs `Input.Tick` (a timer only runs then).
+pub fn Coordinator.needs_tick(c: Coordinator) -> bool { c.mode is .Dictating(_) | .Finishing { .. } | .Talk(.Listening) | .WakeArmed | .WakeCapture }
+
+/// Whether a mic click (or the key) starts a new dictation now, so the clicked composer becomes the target.
+pub fn Coordinator.starts_dictation(c: Coordinator) -> bool { c.mode is .Idle | .WakeListening | .WakeArmed | .WakeCapture }
+
+/// The mic session this mode wants open now, if any: a start that was waiting on permission opens only
+/// if it still matches.
+pub fn Coordinator.mic_purpose(c: Coordinator) -> Option<zlo.voice.engine.Purpose> {
+    match c.mode {
+        .Dictating(_) => .Some(.Dictation)
+        .Talk(.Listening) => .Some(.Talk)
+        .Talk(.Speaking) => .Some(.BargeIn)
+        .WakeListening | .WakeArmed | .WakeCapture => .Some(.Wake)
+        .Idle | .Finishing { .. } | .Talk(.Thinking) => .None
+    }
+}
+
+/// Whether the mic is on in this mode.
+pub fn Coordinator.mic_on(c: Coordinator) -> bool { !(c.mode is .Idle | .Talk(.Thinking)) }
+
+/// `now` less `then`: a clock read a moment earlier counts as now.
+priv fn past(now: u64, then: u64) -> u64 { now.saturating_sub(then) }
+
+pub fn Coordinator.handle(mut c: Coordinator, move input: Input, now: u64) -> Vec<Effect> {
+    let fx: Vec<Effect> = []
+    match move input {
+        .HotkeyDown => match c.mode {
+            .Idle | .WakeListening | .WakeArmed => c.dictate(.Hotkey, mut fx, now)
+            .WakeCapture => { fx.push(.Commit); c.dictate(.Hotkey, mut fx, now) }
+            // A key press interrupts a spoken reply in talk mode.
+            .Talk(.Speaking) => {
+                c.hush(mut fx)
+                c.enter(.Talk(.Listening), now)
+                c.start_mic(.Talk, mut fx, now)
+            }
+            _ => {}
+        }
+        .HotkeyUp => if c.mode == .Dictating(.Hotkey) {
+            fx.push(.EndAudio)
+            c.enter(.Finishing { send: c.auto_send }, now)
+        }
+        .HotkeyCancel => if c.mode == .Dictating(.Hotkey) {
+            fx.push(.StopMic)
+            fx.push(.Discard)
+            c.rest(mut fx, now)
+        }
+        // No release is coming: end the take now, keeping (not sending) what was said.
+        .HotkeyLost => if c.mode == .Dictating(.Hotkey) {
+            fx.push(.EndAudio)
+            c.enter(.Finishing { send: false }, now)
+        }
+        .MicClicked => match c.mode {
+            .Idle | .WakeListening | .WakeArmed => c.dictate(.Button, mut fx, now)
+            .WakeCapture => { fx.push(.Commit); c.dictate(.Button, mut fx, now) }
+            // Clicking stops; the text waits for Enter.
+            .Dictating(_) => { fx.push(.EndAudio); c.enter(.Finishing { send: false }, now) }
+            .Talk(_) => c.exit_talk(mut fx, now)
+            .Finishing { .. } => {}
+        }
+        .TalkToggled => match c.mode {
+            .Talk(_) => c.exit_talk(mut fx, now)
+            _ => {
+                c.hush(mut fx)
+                if c.routes_text() { fx.push(.Commit) }
+                c.failures = 0
+                c.talk_active = now
+                c.enter(.Talk(.Listening), now)
+                c.start_mic(.Talk, mut fx, now)
+            }
+        }
+        .Exit => match c.mode {
+            .Talk(_) => c.exit_talk(mut fx, now)
+            .Dictating(_) | .Finishing { .. } => { fx.push(.StopMic); fx.push(.Commit); c.rest(mut fx, now) }
+            .WakeArmed | .WakeCapture => { fx.push(.StopMic); fx.push(.Discard); c.rest(mut fx, now) }
+            .Idle | .WakeListening => c.hush(mut fx)
+        }
+        .SetWake(on) => {
+            c.wake = on
+            match c.mode {
+                .Idle => if on { c.failures = 0; c.rest(mut fx, now) }
+                .WakeListening | .WakeArmed | .WakeCapture => if !on { fx.push(.StopMic); fx.push(.Discard); c.enter(.Idle, now) }
+                _ => {}
+            }
+        }
+        .SetAutoSend(on) => c.auto_send = on
+        .Heard { words } => {
+            c.last_heard = now
+            c.words = words
+            if words { c.failures = 0; c.talk_active = now }
+            // Speaking over a reply interrupts it; the words already heard start the next message.
+            if words && c.mode == .Talk(.Speaking) { c.hush(mut fx); c.enter(.Talk(.Listening), now) }
+        }
+        .WakePhrase => if c.mode == .WakeListening { c.last_heard = now; c.enter(.WakeArmed, now) }
+        .RecognizerEnded { error, fatal } => {
+            if fatal {
+                if c.mic_on() || c.mode is .Talk(_) { fx.push(.StopMic); fx.push(.Commit) }
+                c.hush(mut fx)
+                c.wake = false
+                c.enter(.Idle, now)
+                if move error is .Some(text) { fx.push(.Notice { text }) }
+                return fx
+            }
+            c.recognizer_ended(move error, mut fx, now)
+        }
+        .ReplyFinished { text } => if c.mode == .Talk(.Thinking) {
+            c.talk_active = now
+            if text.trim().is_empty() {
+                c.enter(.Talk(.Listening), now)
+                c.start_mic(.Talk, mut fx, now)
+            } else {
+                fx.push(.Speak { text })
+                c.speaking = true
+                c.enter(.Talk(.Speaking), now)
+                c.start_mic(.BargeIn, mut fx, now)
+            }
+        }
+        .SendRefused { why } => if c.mode == .Talk(.Thinking) { c.exit_talk(mut fx, now); fx.push(.Notice { text: why }) }
+        // Never over the person's own voice.
+        .ReadAloud { text } => if c.mode is .Idle | .WakeListening && !text.trim().is_empty() {
+            if c.speaking { fx.push(.StopSpeaking) }
+            fx.push(.Speak { text })
+            c.speaking = true
+        }
+        .SpeechFinished => {
+            c.speaking = false
+            if c.mode == .Talk(.Speaking) { c.enter(.Talk(.Listening), now); c.start_mic(.Talk, mut fx, now) }
+        }
+        .StopSpeaking => if c.speaking {
+            c.hush(mut fx)
+            if c.mode == .Talk(.Speaking) { c.enter(.Talk(.Listening), now); c.start_mic(.Talk, mut fx, now) }
+        }
+        .Tick => c.tick(mut fx, now)
+    }
+    fx
+}
+
+priv fn Coordinator.tick(mut c: Coordinator, mut fx: Vec<Effect>, now: u64) {
+    let in_mode = past(now, c.since)
+    let quiet = past(now, c.last_heard)
+    let t = c.timing
+    match c.mode {
+        .Dictating(_) => if in_mode >= t.dictation_max { fx.push(.EndAudio); c.enter(.Finishing { send: false }, now) }
+        .Finishing { send } => if in_mode >= t.finish_grace { c.finalize(send, mut fx, now) }
+        .Talk(.Listening) => {
+            if c.words && quiet >= t.silence {
+                fx.push(.StopMic); fx.push(.Commit); fx.push(.Send)
+                c.enter(.Talk(.Thinking), now)
+            } else if !c.words && past(now, c.talk_active) >= t.talk_idle {
+                c.exit_talk(mut fx, now)
+                fx.push(.Notice { text: "Talk mode ended after a quiet spell." })
+            }
+        }
+        .WakeArmed => if quiet >= t.wake_pause {
+            fx.push(.OpenComposer)
+            c.enter(.WakeCapture, now)
+            // Words after the phrase may already be in.
+            c.last_heard = now
+        }
+        .WakeCapture => {
+            if c.words && quiet >= t.silence {
+                fx.push(.StopMic); fx.push(.Commit); fx.push(.Send)
+                c.rest(mut fx, now)
+            } else if !c.words && in_mode >= t.capture_idle {
+                fx.push(.StopMic); fx.push(.Discard)
+                c.rest(mut fx, now)
+            } else if in_mode >= t.capture_max {
+                fx.push(.StopMic); fx.push(.Commit)
+                if c.words { fx.push(.Send) }
+                c.rest(mut fx, now)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn Coordinator.recognizer_ended(mut c: Coordinator, move error: Option<str>, mut fx: Vec<Effect>, now: u64) {
+    // The session is over whatever happens next: tear it down first (the engine's tap would keep the
+    // mic open), then restart or rest.
+    if c.mic_on() && !(c.mode is .Finishing { .. }) { fx.push(.StopMic) }
+    match c.mode {
+        .Dictating(_) => {
+            fx.push(.Commit)
+            c.rest(mut fx, now)
+            if move error is .Some(text) { fx.push(.Notice { text }) }
+        }
+        .Finishing { send } => c.finalize(send, mut fx, now)
+        .Talk(.Listening) => if c.words {
+            fx.push(.Commit); fx.push(.Send)
+            c.enter(.Talk(.Thinking), now)
+        } else {
+            match c.give_up(error) {
+                .None => c.start_mic(.Talk, mut fx, now)
+                .Some(why) => { c.exit_talk(mut fx, now); fx.push(.Notice { text: why.clone() }) }
+            }
+        }
+        // The barge-in mic stopped: keep speaking, listen again.
+        .Talk(.Speaking) => match c.give_up(error) {
+            .None => c.start_mic(.BargeIn, mut fx, now)
+            .Some(why) => fx.push(.Notice { text: why.clone() })
+        }
+        .WakeListening | .WakeArmed => match c.give_up(error) {
+            .None => { c.enter(.WakeListening, now); c.start_mic(.Wake, mut fx, now) }
+            .Some(why) => { c.wake = false; c.enter(.Idle, now); fx.push(.Notice { text: why.clone() }) }
+        }
+        .WakeCapture => {
+            if c.words { fx.push(.Commit); fx.push(.Send) } else { fx.push(.Discard) }
+            c.rest(mut fx, now)
+        }
+        .Idle | .Talk(.Thinking) => {}
+    }
+}
+
+/// Counts a failed session: the notice to show once there were too many in a row, nothing to try again.
+/// An end without an error (the recognizer's own pause limit) never counts.
+priv fn Coordinator.give_up(mut c: Coordinator, error: Option<str>) -> Option<str> {
+    let .Some(why) = error else { return .None }
+    c.failures += 1
+    if c.failures > MAX_FAILURES { .Some("Voice stopped: $why") } else { .None }
+}
+
+priv fn Coordinator.dictate(mut c: Coordinator, trigger: Trigger, mut fx: Vec<Effect>, now: u64) {
+    c.hush(mut fx)
+    c.enter(.Dictating(trigger), now)
+    c.start_mic(.Dictation, mut fx, now)
+}
+
+priv fn Coordinator.finalize(mut c: Coordinator, send: bool, mut fx: Vec<Effect>, now: u64) {
+    fx.push(.StopMic)
+    fx.push(.Commit)
+    if send && c.words { fx.push(.Send) }
+    c.rest(mut fx, now)
+}
+
+priv fn Coordinator.exit_talk(mut c: Coordinator, mut fx: Vec<Effect>, now: u64) {
+    if c.mode != .Talk(.Thinking) && !fx.any({ e => e is .StopMic }) { fx.push(.StopMic) }
+    fx.push(.Discard)
+    c.hush(mut fx)
+    c.rest(mut fx, now)
+}
+
+/// Stops the voice if it is speaking.
+priv fn Coordinator.hush(mut c: Coordinator, mut fx: Vec<Effect>) { if c.speaking { fx.push(.StopSpeaking); c.speaking = false } }
+
+/// Back to resting: wake listening when it is on, else idle.
+priv fn Coordinator.rest(mut c: Coordinator, mut fx: Vec<Effect>, now: u64) {
+    if c.wake { c.enter(.WakeListening, now); c.start_mic(.Wake, mut fx, now) } else { c.enter(.Idle, now) }
+}
+
+priv fn Coordinator.start_mic(mut c: Coordinator, purpose: zlo.voice.engine.Purpose, mut fx: Vec<Effect>, now: u64) {
+    c.words = false
+    c.last_heard = now
+    c.since = now
+    fx.push(.StartMic(purpose))
+}
+
+priv fn Coordinator.enter(mut c: Coordinator, mode: Mode, now: u64) { c.mode = mode; c.since = now }

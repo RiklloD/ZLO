@@ -1,0 +1,91 @@
+/// The one gate in front of the speech engine.
+///
+/// Every start, stop and engine event goes through `Mic`, which keeps a session number: stopping (or starting
+/// again) moves it on, so a start that was waiting on macOS's permission prompts, or a late event from a
+/// finished session, can never open the mic again or feed it. A session that ends on its own is torn down here
+/// too, because Apple's recognizer finishing does not stop the sound coming in (the mic would stay open).
+///
+/// What it wants of the engine it adds to `out`.
+namespace zlo.voice.mic
+
+/// A session that ends this fast without a word is a failure, so a recognizer that refuses to run cannot spin
+/// the mic in a loop.
+pub const MIN_SESSION_MS: u64 = 1_000
+
+/// What a start request did.
+@derive(Copy, Eq, Show)
+pub enum Start {
+    Opened
+    /// Ask macOS first; call `Mic.authorized` with the answer.
+    Authorize
+    /// A permission prompt is already up; its answer covers this start.
+    Waiting
+}
+
+pub struct Mic {
+    pub session: u64 = 0
+    /// The start waiting on the permission prompt, by session.
+    priv pending: Option<(u64, zlo.voice.engine.Purpose)> = .None
+    priv authorizing: bool = false
+    /// The engine holds an open session.
+    pub open: bool = false
+    priv started: u64 = 0
+    priv words: bool = false
+}
+
+pub fn Mic.new() -> Mic { Mic {} }
+
+/// Starts a fresh session. `authorized`: both permissions are granted already.
+pub fn Mic.start(mut m: Mic, authorized: bool, move config: zlo.voice.engine.Config, now: u64, mut out: Vec<zlo.voice.engine.Ask>) -> Start {
+    m.stop(mut out)
+    if !authorized {
+        m.pending = .Some((m.session, config.purpose))
+        if m.authorizing { return .Waiting }
+        m.authorizing = true
+        return .Authorize
+    }
+    m.begin(move config, now, mut out)
+    .Opened
+}
+
+/// The permission prompt was answered: the start still waiting for it, if nothing stopped or replaced it
+/// meanwhile.
+pub fn Mic.authorized(mut m: Mic) -> Option<zlo.voice.engine.Purpose> {
+    m.authorizing = false
+    let waited = std.mem.replace(mut m.pending, .None)
+    if waited is .Some(w) && w.0 == m.session { .Some(w.1) } else { .None }
+}
+
+/// Opens the engine for the current session (after authorization).
+pub fn Mic.begin(mut m: Mic, move config: zlo.voice.engine.Config, now: u64, mut out: Vec<zlo.voice.engine.Ask>) {
+    m.started = now
+    m.words = false
+    m.open = true
+    out.push(.Start { session: m.session, config })
+}
+
+/// Ends the session: the engine stops, a pending start is dropped, and nothing from this session gets through
+/// any more.
+pub fn Mic.stop(mut m: Mic, mut out: Vec<zlo.voice.engine.Ask>) {
+    m.session += 1
+    m.pending = .None
+    if m.open { m.open = false; out.push(.Stop) }
+}
+
+/// Stops recording but lets the final result arrive.
+pub fn Mic.end_audio(m: Mic, mut out: Vec<zlo.voice.engine.Ask>) { if m.open { out.push(.EndAudio) } }
+
+/// An engine event, if it belongs to the open session. An end tears the session down; one that came too fast
+/// without a word is an error.
+pub fn Mic.accept(mut m: Mic, session: u64, move event: zlo.voice.engine.Event, now: u64, mut out: Vec<zlo.voice.engine.Ask>) -> Option<zlo.voice.engine.Event> {
+    if session != m.session || !m.open { return .None }
+    match move event {
+        .Partial { text } => { if !text.trim().is_empty() { m.words = true }; .Some(.Partial { text }) }
+        .Final { text } => { if !text.trim().is_empty() { m.words = true }; .Some(.Final { text }) }
+        .Ended { error, fatal } => {
+            let quick = error is .None && !m.words && now.saturating_sub(m.started) < MIN_SESSION_MS
+            m.stop(mut out)
+            .Some(.Ended { error: if quick { .Some("the recognizer stopped right away") } else { error }, fatal })
+        }
+    }
+}
