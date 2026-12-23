@@ -365,3 +365,55 @@ test "a step longer than the pane scrolls between its head and its foot" {
         assert w.scroll_of(zlo.hand.find(w, ["onboarding-viewport", "scroll-${s.welcome.entry}"])) == 0.0
     }
 }
+
+fn offer(id: str, adapter: str, key: bool, active: bool) -> zlo.client.operator_llm.LlmProviderView {
+    zlo.client.operator_llm.LlmProviderView {
+        id: id.clone(), description: "About $id", adapter: adapter.clone(), default_model: "", builtin: true, active
+        accepts_api_key: true, api_key_required: true, api_key_set: key, can_list_models: true
+    }
+}
+
+/// The key on its way to the engine, if any.
+fn sent(mut s: zlo.State) -> str {
+    let out = ""
+    for t in s.jobs { if t.job is .Welcome(.Agents(.Offers(.Save { provider, key }))) { out = "${provider.id} $key" } }
+    s.jobs.clear()
+    out
+}
+
+test "a provider instead: its key goes to the engine and nowhere else, a refusal is said, and ChatGPT shows its code" {
+    provide { std.sys.Random.Fixed } {
+        let s = connecting()
+        s.welcome.step = .Agents
+        s.providers.llm = .Some(zlo.client.operator_llm.LlmConfigSnapshot { providers: [offer("openai_codex", "openai_codex", false, false), offer("anthropic", "anthropic", false, false), offer("groq", "open_ai_completions", false, false)] })
+        let w = zlo.hand.window(mut s)
+        assert !zlo.hand.shows(w, "Add key")
+        zlo.hand.tap(mut s, mut w, "Connect a provider instead")
+        // The common ones alone; one that is not connected and not common stays in the settings.
+        assert zlo.welcome.offers.offered(s) == ["openai_codex", "anthropic"] && zlo.hand.shows(w, "About anthropic") && !zlo.hand.shows(w, "About groq")
+        // The field has the keyboard, and Enter in an empty one sends nothing.
+        zlo.hand.tap(mut s, mut w, "Add key")
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert sent(mut s).is_empty()
+        zlo.hand.types(mut s, mut w, "sk-1")
+        zlo.hand.look(mut s, mut w)
+        assert !zlo.hand.shows(w, "sk-1")
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert sent(mut s) == "anthropic sk-1" && s.providers.key_input.is_empty() && s.welcome.agents.saving
+        zlo.on(mut s, .Welcome(.Agents(.Offers(.Saved { got: .Err(zlo.client.Failure { kind: .Api, message: "The key was turned down.", status: 400u16 }) }))))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "The key was turned down.") && zlo.hand.shows(w, "Save") && !s.welcome.agents.saving
+        zlo.on(mut s, .Welcome(.Agents(.Offers(.Saved { got: .Ok(zlo.client.operator_llm.LlmConfigSnapshot { providers: [offer("openai_codex", "openai_codex", false, false), offer("anthropic", "anthropic", true, true)] }) }))))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "API key saved to the encrypted secret store.") && zlo.hand.shows(w, "Active") && zlo.hand.shows(w, "Replace key") && !zlo.hand.shows(w, "Save")
+        // ChatGPT's plan: the same sign-in the settings have.
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Sign in with ChatGPT")
+        assert s.jobs.any({ t => t.job is .Providers(_) })
+        zlo.providers.on(mut s, .SignInStarted { provider: "openai_codex", got: .Ok(zlo.client.operator_llm.CodexLoginStart { user_code: "ABCD-1234", verification_uri: "https://chatgpt.com/device" }) })
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "ABCD-1234") && s.acts.any({ a => a is .OpenUrl { url } && url == "https://chatgpt.com/device" })
+        zlo.hand.tap(mut s, mut w, "Cancel")
+        assert s.providers.codex is .None && !zlo.hand.shows(w, "ABCD-1234")
+    }
+}
