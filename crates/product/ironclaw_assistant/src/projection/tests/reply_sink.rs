@@ -276,7 +276,7 @@ async fn how_far_an_agent_is_is_read_from_the_plan_in_its_reply() {
         if cut {
             list.as_mut().unwrap().truncate(60);
         }
-        let made = ReplyDisplayPreview::new(&list.unwrap()).unwrap();
+        let made = ReplyDisplayPreview::new(list.unwrap()).unwrap();
         document.activity_finished(item, ReplyActivityState::Completed, Some(made), None);
     };
     let far = || {
