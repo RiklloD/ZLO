@@ -160,6 +160,19 @@ fn changes_page(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+    // What is drawn leaves with the card it is in.
+    v.row("leaving", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 60.0 } }) { mut v =>
+        if odd { return }
+        let card = v.style(l.pop(ui.Style { bg: .Some(l.p.surface), radius: 12.0, clip_children: true }, 8.0))
+        v.row("card", ui.Box { style: card, w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 60.0 }, gap: 8.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.canvas("curve", ui.Size { w: 110.0, h: 44.0 }) { mut c, _t =>
+                let at = ui.canvas.StrokeStyle { width: 2.0, ink: l.p.accent, caps: ui.CAP_ROUND }
+                c.quad_bezier(ui.canvas.Pt { x: 4.0, y: 40.0 }, ui.canvas.Pt { x: 50.0, y: -20.0 }, ui.canvas.Pt { x: 106.0, y: 40.0 }, at)
+                c.tri_solid(ui.canvas.Pt { x: 40.0, y: 40.0 }, ui.canvas.Pt { x: 55.0, y: 16.0 }, ui.canvas.Pt { x: 70.0, y: 40.0 }, l.p.success, 0u32)
+            }
+            zlo.kit.line(mut v, l, "words", "Leaving", l.sm())
+        }
+    }
     zlo.kit.button(mut v, l, "press", zlo.kit.Button { label: "Change" }, .Press)
 }
 
@@ -241,7 +254,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Env } {
     defer r.close()
     for (face, file) in zlo.kit.FACES { r.font(face, "$assets/$file") }
     let s = State { l: zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for(theme, light)) }, doc: zlo.kit.Doc.read(if page == "scripts" { SCRIPTS } else { SAMPLE }), page }
-    if film > 0 { s.l.tune.roll *= 5.0; s.l.tune.reveal *= 5.0 }
+    if film > 0 { s.l.tune.roll *= 5.0; s.l.tune.reveal *= 5.0; s.l.tune.pop *= 5.0 }
     let turns: u64 = 0
     while r.next(mut s,
         { _s, mut sh => sh.window(0, "ZLO kit", 1440.0, 900.0) },

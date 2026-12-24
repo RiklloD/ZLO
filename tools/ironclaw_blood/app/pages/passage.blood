@@ -16,6 +16,8 @@ pub enum Say {
     Press { at: Option<zlo.kit.Touch>, clicks: u32, extend: bool }
     Drag { at: Option<zlo.kit.Touch> }
     Release
+    /// A right press; `point` is where, in the window.
+    Offer { at: Option<zlo.kit.Touch>, point: ui.Rect }
     Copy
     All
     Doc(zlo.kit.DocSay)
@@ -30,6 +32,15 @@ pub fn Held.span(h: Held) -> Option<(zlo.kit.Mark, zlo.kit.Mark)> {
 }
 
 pub fn Held.text(h: Held, d: zlo.kit.Doc) -> str { if h.span() is .Some((a, b)) { zlo.kit.copied(d.pieces(), .Some(a), .Some(b)) } else { "" } }
+
+/// What a right press takes: the word under it, unless it is in what is selected.
+fn aim(mut h: Held, t: zlo.kit.Touch) {
+    if h.span() is .Some((a, b)) && !t.mark.before(a) && !b.before(t.mark) { return }
+    let (from, to) = (t.mark, t.mark)
+    from.at = t.word.0
+    to.at = t.word.1
+    h.picked = .Some(Picked { from, to })
+}
 
 /// Applies what the document reports; what only the window can do goes to `acts`.
 pub fn apply(mut h: Held, d: zlo.kit.Doc, mut acts: Vec<zlo.Act>, move say: Say) {
@@ -46,6 +57,7 @@ pub fn apply(mut h: Held, d: zlo.kit.Doc, mut acts: Vec<zlo.Act>, move say: Say)
         // A press that picked nothing only cleared what was picked before.
         .Release => if h.picked is .Some(p) { h.picked = if p.from == p.to { .None } else { .Some(Picked { dragging: false, ..p }) } }
         .All => h.picked = .Some(Picked { from: start_of(), to: zlo.kit.Mark { row: 0, block: std.u32.MAX, at: 0 } })
+        .Offer { at, point } => if at is .Some(t) { aim(mut h, t); zlo.pages.offer.ask(mut acts, h.text(d), point) }
         .Copy => { let text = h.text(d); if !text.is_empty() { acts.push(.Copy { text }) } }
         .Doc(.Link { href }) => acts.push(.OpenUrl { url: href })
         .Doc(.Copy { text }) => acts.push(.Copy { text })
@@ -73,6 +85,7 @@ pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, d: zlo.kit.Doc, 
         v.on_input { move e =>
             match e.kind {
                 .Down { button: .Left, clicks } => .Send(send(.Press { at: r.touch, clicks, extend: e.mods.shift }))
+                .Down { button: .Right, .. } => if zlo.pages.offer.here() { .Send(send(.Offer { at: r.touch, point: zlo.kit.at_point(e.rect.x + e.x, e.rect.y + e.y) })) } else { .Pass }
                 .Move => if dragging { .Send(send(.Drag { at: r.touch })) } else { .Pass }
                 .Up { .. } | .Cancel => if dragging { .Send(send(.Release)) } else { .Pass }
                 .Key { key, .. } => match ui.edit_key(key, e.mods) {

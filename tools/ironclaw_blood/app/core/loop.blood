@@ -484,6 +484,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
+        .Offer { text, at } => { zlo.pages.offer.open(mut s, text, at); r.invalidate(0) }
         .Paste { to } => {
             zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
             r.invalidate(0)

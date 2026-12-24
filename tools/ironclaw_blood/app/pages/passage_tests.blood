@@ -24,3 +24,29 @@ test "a selection runs over paragraphs, either way, and is copied" {
     apply(mut h, d, mut acts, .Release)
     assert h.text(d) == ""
 }
+
+test "a right press offers to copy what is selected, or the word under it" {
+    let d = zlo.kit.Doc.read("# Beds\n\nSow the **peas** early.\n\nWater at dusk.")
+    let h = Held {}
+    let acts: Vec<zlo.Act> = []
+    let point = zlo.kit.at_point(40.0, 60.0)
+    // On nothing it takes the word and offers it.
+    apply(mut h, d, mut acts, .Offer { at: touch(1, 9, (8, 12), 19), point })
+    assert h.text(d) == "peas" && acts.len() == 1 && acts[0] is .Offer { text, at } && text == "peas" && at == point
+    // Inside a selection that stays.
+    apply(mut h, d, mut acts, .Press { at: touch(1, 0, (0, 3), 19), clicks: 1, extend: false })
+    apply(mut h, d, mut acts, .Drag { at: touch(2, 5, (0, 5), 14) })
+    apply(mut h, d, mut acts, .Release)
+    apply(mut h, d, mut acts, .Offer { at: touch(1, 9, (8, 12), 19), point })
+    assert acts.len() == 2 && acts[1] is .Offer { text: both, .. } && both == "Sow the peas early.\n\nWater"
+    // Beside it, another word.
+    apply(mut h, d, mut acts, .Offer { at: touch(2, 10, (9, 13), 14), point })
+    assert h.text(d) == "dusk" && acts.len() == 3
+    // The same for a line of its own.
+    let e = zlo.kit.Editor.of("zlo serve now")
+    zlo.pages.offer.on_words(mut e, mut acts, 6, point)
+    assert acts[3] is .Offer { text: word, .. } && word == "serve" && !e.dragging
+    let _ = e.apply(.SelectAll)
+    zlo.pages.offer.on_words(mut e, mut acts, 6, point)
+    assert acts[4] is .Offer { text: all, .. } && all == "zlo serve now"
+}
