@@ -13,7 +13,6 @@ Package {
         linux: Link {
             c_sources: ["host_common.c", "host_linux.c", "mac_none.c", "pictures.c", "pictures_linux.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
-
         }
         macos: Link {
             c_sources: ["host_common.c", "pictures.c", "pictures_mac.m", "host_mac.m", "notes_mac.m", "allow_mac.m", "folders_mac.m", "hands_mac.m", "snap_mac.m", "page_mac.m"]
