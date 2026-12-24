@@ -889,7 +889,7 @@ mod tests {
             PlanEntry::new(format!("Step {i}"), status)
         });
         let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
-        WorkPlan::of(&AgentPlan::new(steps, None, at))
+        crate::doing::work_plan(&AgentPlan::new(steps, None, at))
     }
 
     #[tokio::test(start_paused = true)]

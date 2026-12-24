@@ -4,14 +4,22 @@
 use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
 use ironclaw_product_contracts::mission::{
-    AttentionKind, CodeChange, LONG_STEP_MS, MadeFile, QUIET_MODEL_MS, QUIET_TOOL_MS, WorkPlan,
-    WorkPulse,
+    AttentionKind, CodeChange, MadeFile, WorkPlan, WorkPulse,
 };
 use sha2::{Digest, Sha256};
 
 const MINUTE: Millis = 60_000;
 const HOUR: Millis = 60 * MINUTE;
 const DAY: Millis = 24 * HOUR;
+
+/// Nothing from an agent that thinks or writes for this long: its model
+/// hangs. (The desktop app judges by the same numbers.)
+const QUIET_MODEL_MS: i64 = 5 * 60_000;
+/// Nothing while a tool runs: some take their time.
+const QUIET_TOOL_MS: i64 = 20 * 60_000;
+
+/// So long at one step is worth a look.
+const LONG_STEP_MS: i64 = 60 * 60_000;
 
 /// The names of `files`, one after the other.
 pub(super) fn file_names(files: &[MadeFile]) -> String {

@@ -149,3 +149,17 @@ while it moves ([macos.md](inventory/macos.md)). "Solid" is the same scene with 
 So a pane of glass costs 0.3 ms. The processor takes about half a millisecond a frame, 0.1 ms more with glass, and the process
 stays below 100 MB. At rest nothing is drawn: a window with the garden used 0 to 2 ms of processor time a second, the app with an
 engine 30 ms in 4 s (with the screen asleep). What a window on a lit screen costs is for `dev/by-hand --measure`.
+
+## Rings and embers (2026-12-24)
+
+What tells how far work is and what may hang ([beyond-rune.md](beyond-rune.md)), against the build before it: the garden pulled round for
+five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer compiling meanwhile.
+
+| Scene | Graphics, ms a second, each run | Processor, ms a second, each run |
+|---|---|---|
+| `mission-overview`, before | 137, 130 | 40, 51 |
+| `mission-overview`, now | 128, 141 | 48, 32 |
+| `mission-far`, with rings | 93, 116 | 61, 54 |
+| `mission-ember` | 128 | 42 |
+
+So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.

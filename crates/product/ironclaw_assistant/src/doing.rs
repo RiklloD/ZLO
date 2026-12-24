@@ -20,6 +20,9 @@ use crate::inbox_hints::InboxHintBus;
 use crate::mission_hints::{AgentCall, AgentCallKind, MissionHintBus};
 
 mod command;
+mod plan;
+
+pub(crate) use plan::work_plan;
 
 const THINKING: &str = "Thinking";
 const WRITING: &str = "Writing to you";
@@ -119,7 +122,7 @@ pub(crate) fn plan_of_reply(document: &ReplyDocument) -> Option<WorkPlan> {
         matches!(a.state, ReplyActivityState::Completed)
             && matches!(Tool::of(a.title.as_str()).kind(), Kind::Plan)
     })?;
-    WorkPlan::of(&plan_of_activity(made)?)
+    work_plan(&plan_of_activity(made)?)
 }
 
 /// A tool call in words. `about` is what it is about: a command, a path, a
@@ -366,7 +369,7 @@ pub(crate) fn follow_cli_turns(
             let words =
                 of_event(&event).filter(|words| call.is_some() || held.as_ref() != Some(words));
             let plan = match &event {
-                LiveEvent::Plan { plan, .. } => Some(WorkPlan::of(plan)),
+                LiveEvent::Plan { plan, .. } => Some(work_plan(plan)),
                 _ => None,
             };
             if news.is_none() && words.is_none() && plan.is_none() && held.is_none() {

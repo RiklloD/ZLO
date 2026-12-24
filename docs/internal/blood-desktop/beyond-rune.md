@@ -90,7 +90,7 @@ say: what is holding you up, and stop there and tell me what you have.
 
 - The engine keeps when each agent was last heard and its last calls, in memory (`WorkPulse`, `MissionHintBus`), and tells of an agent that
   goes on with the same once a minute. App and Nova judge by the same numbers (`QUIET_MODEL_MS`, `QUIET_TOOL_MS`, `LONG_STEP_MS` in
-  `mission.rs`, repeated in `client/mission.blood`).
+  `nova_tools/words.rs`, repeated in `client/mission.blood`).
 - A night asleep is no silence: the engine counts by a clock that stops with the computer, and the app moves what it heard when its own
   two clocks come apart.
 - Reading one file in parts and tools that do not say what they are about are not counted as repeats.
