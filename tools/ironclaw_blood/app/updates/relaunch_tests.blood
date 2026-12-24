@@ -46,9 +46,8 @@ test "what the waiter opens may write to its error output after this window is g
         run_file(program, "#!/bin/sh\nhead -c 500000 /dev/zero >&2 && echo yes > $wrote\n")?
         // Nothing has this number: the waiter opens the program at once.
         assert zlo.startup.well(std.sys.Process.run_status(quiet(waiter(4_000_000, program, false, "u", [])))?)
-        let since = std.time.Timer.start()
-        while !(std.sys.Fs.exists(wrote) ?? false) && since.elapsed_ns() < 5_000_000_000 { std.time.sleep(std.time.millis(20)) }
-        assert std.sys.Fs.exists(wrote)?
+        let waits = r#"i=0; while [ ! -e "$1" ] && [ $i -lt 250 ]; do sleep 0.02; i=$((i+1)); done; [ -e "$1" ]"#
+        assert zlo.startup.well(std.sys.Process.run_status(quiet(["/bin/sh", "-c", waits, "waits", wrote]))?)
     }
 }
 
