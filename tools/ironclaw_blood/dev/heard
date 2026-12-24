@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""heard [FILE] | heard --press NAME: what a screen reader finds in the windows on this session's accessibility bus, a line for each thing:
+role, name, states, value and place, further in for what lies in another; or presses the first thing called NAME, as a
+reader does. Called by `dev/xdrive --reader`, whose bus is
+its own; on a person's desktop it would read their windows."""
+import os
+import sys
+import warnings
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+
+warnings.simplefilter("ignore")
+if "zlo-xdrive-" not in os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""):
+    sys.exit("heard asks only on the bus dev/xdrive --reader makes")
+
+press = sys.argv[2] if sys.argv[1:2] == ["--press"] else None
+out = open(sys.argv[1], "w") if len(sys.argv) > 1 and press is None else sys.stdout
+# What nearly everything is.
+USUAL = {"enabled", "sensitive", "showing", "visible"}
+MOST = 4000
+count = 0
+
+
+def line(x, depth):
+    global count
+    count += 1
+    if count > MOST:
+        return
+    try:
+        name, role, states = x.get_name() or "", x.get_role_name(), {s.value_nick for s in x.get_state_set().get_states()}
+        about = x.get_description() or ""
+        faces = set(x.get_interfaces())
+    except GLib.Error as e:
+        print("  " * depth + f"!! {e.message}", file=out)
+        return
+    words = [role, repr(name)]
+    odd = sorted(states - USUAL)
+    # The desktop and the program itself are nowhere on the screen.
+    if not states >= USUAL and depth > 1:
+        odd.append("not " + "/".join(sorted(USUAL - states)))
+    if odd:
+        words.append("[" + " ".join(odd) + "]")
+    if about:
+        words.append(f"({about})")
+    if "Text" in faces:
+        try:
+            n = Atspi.Text.get_character_count(x)
+            words.append(f"text={Atspi.Text.get_text(x, 0, min(n, 200))!r} caret={Atspi.Text.get_caret_offset(x)}")
+            if Atspi.Text.get_n_selections(x):
+                r = Atspi.Text.get_selection(x, 0)
+                words.append(f"selected={r.start_offset}..{r.end_offset}")
+        except GLib.Error as e:
+            words.append(f"text: {e.message}")
+    if "Value" in faces:
+        words.append(f"value={Atspi.Value.get_current_value(x):g}")
+    if "Action" in faces:
+        words.append("does=" + ",".join(Atspi.Action.get_action_name(x, i) for i in range(Atspi.Action.get_n_actions(x))))
+    if "Component" in faces:
+        r = Atspi.Component.get_extents(x, Atspi.CoordType.WINDOW)
+        words.append(f"@{r.x},{r.y} {r.width}x{r.height}")
+    set_ = x.get_attributes() or {}
+    if set_:
+        words.append(" ".join(f"{k}={v}" for k, v in sorted(set_.items())))
+    print("  " * depth + " ".join(words), file=out)
+    for i in range(x.get_child_count()):
+        c = x.get_child_at_index(i)
+        if c is not None:
+            line(c, depth + 1)
+
+
+def pressed(x, name):
+    if (x.get_name() or "") == name and "Action" in set(x.get_interfaces()):
+        print(f"pressed {x.get_role_name()} {name!r}: {Atspi.Action.do_action(x, 0)}")
+        return True
+    return any(pressed(c, name) for c in (x.get_child_at_index(i) for i in range(x.get_child_count())) if c is not None)
+
+
+Atspi.init()
+desktop = Atspi.get_desktop(0)
+for i in range(desktop.get_child_count()):
+    app = desktop.get_child_at_index(i)
+    if app is None:
+        continue
+    if press is None:
+        line(app, 0)
+    elif not pressed(app, press):
+        sys.exit(f"nothing to press is called {press!r}")
+if press is None:
+    print(f"{count} things", file=out)

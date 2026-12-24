@@ -215,6 +215,7 @@ priv fn sidebar_edge(s: zlo.State, mut v: ui.View<zlo.Msg>, side: f32) {
     v.col("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(side - 4.0, 0.0), top: BAND } }) { mut v =>
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("h", ui.Box { style: clear, w: .Fixed { pt: 8.0 }, h: .Fill })
+        v.describe(0, "Resize sidebar")
         v.on_drag { ev => .Some(.Frame(.SidebarDrag { ev })) }
     }
 }

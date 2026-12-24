@@ -463,6 +463,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         zlo.mission.names.draw(s, mut v, w, h)
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("hands", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.describe(0, "Mission Control")
         v.on_input { move e => hands(s, move e) }
         zlo.mission.titlebar.ground(s, mut v)
         zlo.mission.pane.draw(s, mut v, w, h)

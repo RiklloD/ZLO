@@ -71,7 +71,7 @@ fn by_hand(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
                 zlo.pages.button(mut v, l, "pair", zlo.pages.Press { label: if busy { "Pairing…" } else { "Pair" }, loading: busy, disabled: x.input.trim().is_empty(), on: .Some(on) }, .Computers(.Pair(.Submit)))
             }
             zlo.pages.muted(mut v, l, "help", "Make the code on the other computer: Settings → Computers → Pair a phone or computer, or `zlo pair` in its terminal.")
-            v.describe(0, CODE)
+            v.describe(ui.PASSED, CODE)
         } else {
             let target = try zlo.client.ssh.parse_target(x.ssh_input)
             let there = if target is .Ok(t) { t.destination() } else { "" }

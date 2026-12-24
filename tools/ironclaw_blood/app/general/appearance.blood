@@ -277,6 +277,7 @@ priv fn accents(s: zlo.State, mut v: ui.View<zlo.Msg>) {
                     let st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(zlo.kit.tint(sheet, p.text, 0.06)), pressed_bg: .Some(zlo.kit.tint(sheet, p.text, 0.12)), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero() })
                     v.button_box("hit", name, .Fill, .Fill, st, .General(.Set(.Accent(id.clone()))))
                     zlo.kit.tip(mut v, name)
+                    v.describe(if id == s.prefs.accent { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                     v.col("pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }) { mut v => v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(ink), corners: .Circle }), w: .Fill, h: .Fill }) }
                     v.decorative()
                 }

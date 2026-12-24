@@ -82,7 +82,7 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
 }
 
 /// Lays out and paints one paragraph, with its links pressable. Answers its height.
-pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, mut r: Reader, say: |move DocSay| -> M, growing: bool = false) -> f32 {
+pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, mut r: Reader, say: |move DocSay| -> M, growing: bool = false, heading: bool = false) -> f32 {
     let laid = lay(mut v, l, spans, width, line_h, true)
     let h = laid.height()
     let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid)
@@ -92,6 +92,7 @@ pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str]
         let settled = if growing && !l.reduced { before_words(spans, FRESH) } else { 0xffff_ffffu32 }
         v.col("ink", ui.Box.fill()) { mut v => laid.paint(mut v, spans, tint(on, l.p.text, 0.08), tints, 0.0, 0.0, settled) }
         read_as(mut v, spans)
+        if heading { v.describe(ui.HEADING, "") }
         if growing && !l.reduced {
             v.stack("fresh", ui.Box.fill()) { mut v =>
                 for f in laid.frags { if f.w > 0.0 && !f.tab && spans[f.span.to_u64()].formula is .None && f.at + (f.to - f.from) > settled { fresh_words(mut v, spans[f.span.to_u64()], f, settled, line_h, .Curve(ui.motion.Spring { duration: WORD_FADE, bounce: 0.0 })) } }
@@ -350,7 +351,7 @@ priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str]
         }
         .Heading { level, runs } => {
             let at = if level <= 1 { k.h1 } else if level == 2 { k.h2 } else { k.h3 }
-            let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link, k.rule(p)), links, width, l.rem(at.line), k.on, mut r, say, k.live)
+            let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link, k.rule(p)), links, width, l.rem(at.line), k.on, mut r, say, k.live, true)
         }
         .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say)
         .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, mut r, say)

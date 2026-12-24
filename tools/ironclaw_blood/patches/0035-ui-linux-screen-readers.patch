@@ -1,0 +1,1840 @@
+ui: a screen reader on Linux finds the window, and a field an app paints is a field
+
+The AT-SPI half was off (`UI_LINUX_A11Y_ENABLED 0`) and wrong where it was on: it opened the accessibility bus of every
+session, told readers a tree in no particular order, had neither text nor names for what an app paints, and answered on the
+thread that draws. `a11y_linux.c` is written anew:
+
+- A thread of its own asks the session whether a reader is on (`org.a11y.Status`) and sleeps until one is. Then it joins
+  their bus with one window, keeps the toolkit's tree in the order it is drawn in, answers from that and tells what changes:
+  focus, states, names, what comes and goes, typed and cut text, the caret, announcements, the window in front.
+- Boxes that only lay out are passed over, and so are a row that is a button without a name, and words that repeat the
+  name of what they lie on or in. Words an app paints itself are a label, longer reading text a paragraph.
+- A press or a focus the reader asks for goes to the app as an event of the window. Nothing for a window nobody sees.
+
+In the toolkit itself:
+
+- `describe`, `decorative` and their kin speak of the container just closed, as `on_input` does, not of the innermost node
+  in it: `v.row(..) { .. }; v.decorative()` hid the last word of the row alone.
+- `View.describe_field(label, value, caret, anchor, flags)`: a box in which an app draws a field of its own is told as one.
+  `ui.LINES` says that it takes more than one line. The caret and the other end of the selection go where a list's row has its
+  place (`pos_in_set`, `set_size`), in bytes from 1.
+- `ui.HEADING` makes a text a heading. With `ui.PASSED` the described value is not told: it is a name to find a node by.
+
+Limits: no extents of single letters, no landmarks and no separators; a select is a button with a value.
+Tests: `a11y_tests.blood`, and `dev/reader-check` of ZLO, which asks the adapter over a bus of its own under the address
+checker. To hear a real window: `dev/xdrive --reader`.
+
+diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
+index 64adcfd..f2eef05 100644
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -86,13 +86,18 @@ pub const READ_ONLY: u8 = 32u8
+ /// Not for a screen reader: the Tab key passes the node by. A text whose words can be selected listens to the
+ /// pointer and may hold the keyboard, and is still no stop on the way through a page.
+ pub const PASSED: u8 = 64u8
++/// A text that begins a part of the page: readers go from one to the next.
++pub const HEADING: u8 = 128u8
++/// With `View.describe_field`: it takes more than one line. No field is a heading.
++pub const LINES: u8 = 128u8
+ 
+ namespace ui.engine
+ 
+ /// One node as a screen reader sees it. `parent` is its nearest emitted ancestor (`Id.none()` at
+ /// the root); its label and value are bytes of its tree's `bytes`, each with its hash for the
+ /// diff; `bounds` is its emitted visible rect relative to its emitted parent's origin (or window
+-/// origin when root). A list's row is `pos_in_set` (from 1) of `set_size`, the list's whole
++/// origin when root). A field an app paints says its caret and its anchor there instead, from 1.
++/// A list's row is `pos_in_set` (from 1) of `set_size`, the list's whole
+ /// count, realized or not; every other node is 0 of 0.
+ @derive(Copy)
+ pub struct Sem {
+@@ -723,6 +728,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+         let k = decl.kind[i]
+         let is_switch = false
+         let is_dialog = false
++        let is_heading = false
++        let own_field: Option<ui.engine.Mark> = .None
+         let field_label = Option<(u32, u32)>.None
+         let flags: u8 = 0u8
+         let vat: u32 = 0u32
+@@ -737,8 +744,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                 is_switch = is_switch || mk.is_switch
+                 is_dialog = is_dialog || mk.is_dialog
+                 if mk.field_label is .Some(_) { field_label = mk.field_label }
+-                flags = flags | (mk.flags & 63u8)
+-                if mk.value_len > 0u32 {
++                if mk.text is .Some(_) { own_field = .Some(mk) }
++                is_heading = is_heading || (mk.text is .None && (mk.flags & ui.HEADING) != 0u8)
++                flags = flags | (mk.flags & (if mk.text is .Some(_) { 63u8 | ui.LINES } else { 63u8 }))
++                if mk.value_len > 0u32 && (mk.text is .Some(_) || (mk.flags & ui.PASSED) == 0u8) {
+                     vat = mk.value_at
+                     vlen = mk.value_len
+                 }
+@@ -815,18 +824,20 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                 a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
+             }
+             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
+-            let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
++            let written: Option<(u32, u32)> = if own_field is .Some(mk) { mk.text } else { Option.None }
++            let (label_at, label_len) = field_label ?? written ?? (decl.text_at[i], raw_llen)
+             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
+-            let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
+-            let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
++            // A field has no place in a set: it says its caret and the other end of what is selected there, from 1.
++            let pos: u64 = if own_field is .Some(mk) { mk.caret.to_u64() + 1 } else if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
++            let of: u64 = if own_field is .Some(mk) { mk.anchor.to_u64() + 1 } else if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
+             let id = decl.id[i]
+             if id == voice { saw_voice = true }
+             a.curr.ids.push(id)
+             a.curr.nodes.push(ui.engine.Sem {
+                 id
+                 parent: sem_parent
+-                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
++                role: if field_label is .Some(_) || written is .Some(_) { ui.engine.Role.TextField } else if is_heading { ui.engine.Role.Heading } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
+                 label_at: lat
+                 label_len: llen
+                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
+@@ -940,6 +951,7 @@ fn mark_signature(decl: Decl) -> u64 {
+             | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
+             | (if mark.draggable { 32u64 } else { 0u64 })
+             | (if mark.input_handler { 64u64 } else { 0u64 })
++            | (if mark.text is .Some(_) { 128u64 | (mark.caret.to_u64() << 20u64) | (mark.anchor.to_u64() << 42u64) } else { 0u64 })
+         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+         h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+         if mark.field_label is .Some((lat, llen)) {
+@@ -1134,7 +1146,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
+         if (value.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
+         if (value.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
+         if (value.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
+-        if value.set_size > 0 {
++        if value.set_size > 0 && !(value.role is ui.engine.Role.TextField) {
+             out.push(", ")
+             out.push_u64(value.pos_in_set)
+             out.push(" of ")
+diff --git a/pkg/ui/a11y_tests.blood b/pkg/ui/a11y_tests.blood
+index 08ffc51..092f769 100644
+--- a/pkg/ui/a11y_tests.blood
++++ b/pkg/ui/a11y_tests.blood
+@@ -1463,3 +1463,60 @@ test "self-locking field edit leaves caret cleared and read_only toggle invalida
+         assert app.f.read_only && w.needs_routes_step()
+     }
+ }
++
++// ── what `describe` and `decorative` speak of ──
++
++@derive(Copy)
++struct Told { caret: u32 = 5, heading: bool = true }
++
++priv fn told_draw(s: Told, mut v: ui.View<u64>) {
++    v.col("page", ui.Box {}) { mut v =>
++        v.text("title", "Beds", ui.StyleId.none())
++        if s.heading { v.describe(ui.HEADING, "") }
++        // A container with children, described once it is closed.
++        v.row("fact", ui.Box {}) { mut v =>
++            v.text("name", "Branch", ui.StyleId.none())
++            v.text("value", "main", ui.StyleId.none())
++        }
++        v.describe(0u8, "Branch: main")
++        v.row("face", ui.Box {}) { mut v =>
++            v.text("a", "Save", ui.StyleId.none())
++            v.text("b", "Ctrl S", ui.StyleId.none())
++        }
++        v.decorative()
++        // One just opened, while nothing is in it.
++        v.col("open", ui.Box {}) { mut v =>
++            v.describe(ui.EXPANDED, "Details")
++            v.text("in", "More", ui.StyleId.none())
++        }
++        v.col("note", ui.Box { w: .Fixed(80.0), h: .Fixed(20.0) }) { mut v => v.spacer("text", .Fill, .Fill) }
++        v.on_input { move _e => .Pass }
++        v.describe_field("Message", "Hello", s.caret, 1u32, ui.LINES)
++        v.rect("named", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0) })
++        v.describe(ui.PASSED, "composer:t1")
++    }
++}
++
++priv fn told_on(mut s: Told, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
++    if msg == 1u64 { s.caret = 2 }
++    cmds
++}
++
++test "what is described is the container just closed, a field an app paints says its caret, a name to find a node by is not told" {
++    let (w, sh, s) = (ui.Scene.open<u64>(32, 300.0, 200.0), ui.FakeShell {}, Told {})
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, told_draw)
++    let page = ui.key("page")
++    assert w.a11y.speak(page.child("title")) == "Beds, heading"
++    let fact = page.child("fact")
++    assert w.a11y.speak(fact).contains("Branch: main") && w.a11y.speak(fact.child("value")) == "main, text"
++    assert w.a11y.node(page.child("face").child("a")) is .None && w.a11y.node(page.child("face")) is .None
++    assert w.a11y.speak(page.child("open")).contains("Details") && w.a11y.speak(page.child("open").child("in")) == "More, text"
++    assert !w.a11y.speak(page.child("named")).contains("composer")
++    let .Some(field) = w.a11y.node(page.child("note")) else { assert false; return }
++    assert field.role is .TextField && field.pos_in_set == 6 && field.set_size == 2 && field.flags == ui.LINES
++    assert w.a11y.speak(page.child("note")).contains("Message") && w.a11y.speak(page.child("note")).contains("Hello")
++    // A caret that moves is told.
++    ui.dispatch_with(mut w, mut s, 1u64, told_draw, told_on)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, told_draw)
++    assert w.a11y.update.nodes.len() == 1 && w.a11y.update.nodes[0].pos_in_set == 3
++}
+diff --git a/pkg/ui/linux/a11y_linux.c b/pkg/ui/linux/a11y_linux.c
+index 6985d9f..39b59bf 100644
+--- a/pkg/ui/linux/a11y_linux.c
++++ b/pkg/ui/linux/a11y_linux.c
+@@ -1,8 +1,13 @@
+-// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
+-// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
+-// UI_CAP_A11Y stays gated off in shell_linux.c until full org.a11y.Bus object registration and
+-// siiva{sv} signal payloads are wired.
+-#define _POSIX_C_SOURCE 200809L
++// What a screen reader finds in a window (AT-SPI over D-Bus), and what it asks of it.
++//
++// The toolkit hands over its tree as it changes (ui_linux_a11y_update), and this keeps it. A thread of its own asks the
++// session whether a reader is on (org.a11y.Status) and sleeps until one is: no other bus is opened and nothing is said
++// before. Then it joins the accessibility bus as a program with one window, answers what is asked of the kept tree and
++// tells what changes in it. A press or a focus the reader asks for goes to the app as an event of the window
++// (UI_EV_A11Y_ACTION).
++//
++// Boxes that only lay out are passed over: what lies in them is a child of the next thing around them that says something.
++#define _GNU_SOURCE
+ #include "ui_linux.h"
+ #include <errno.h>
+ 
+@@ -10,23 +15,67 @@
+ UI_LINUX_DEP_LIB("dbus-1");
+ #include <dbus/dbus.h>
+ #include "../ui_ime.h"
++#include <math.h>
++#include <poll.h>
++#include <pthread.h>
++#include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/eventfd.h>
++#include <time.h>
++#include <unistd.h>
+ 
+-typedef struct UiLinuxA11yEntry {
+-    UiA11yNode node;
+-    char      *label;
+-    char      *value;
+-} UiLinuxA11yEntry;
++#define ROOT "/org/a11y/atspi/accessible/"
++#define NOWHERE "/org/a11y/atspi/null"
++#define FACE(name) "org.a11y.atspi." name
++#define NONE UINT32_MAX
++
++// AtspiRole and AtspiStateType, as far as they are used.
++enum { ROLE_DIALOG = 16, ROLE_FRAME = 23, ROLE_LABEL = 29, ROLE_LIST = 31, ROLE_LIST_ITEM = 32, ROLE_PANEL = 39, ROLE_SCROLL_PANE = 49,
++       ROLE_TABLE = 55, ROLE_TOGGLE = 62, ROLE_BUTTON = 43, ROLE_PARAGRAPH = 73, ROLE_APPLICATION = 75, ROLE_EMBEDDED = 78, ROLE_ENTRY = 79, ROLE_HEADING = 83 };
++enum { ST_ACTIVE = 1, ST_CHECKED = 4, ST_DEFUNCT = 6, ST_EDITABLE = 7, ST_ENABLED = 8, ST_EXPANDABLE = 9, ST_EXPANDED = 10, ST_FOCUSABLE = 11, ST_FOCUSED = 12,
++       ST_MODAL = 16, ST_MULTI_LINE = 17, ST_SELECTABLE = 22, ST_SELECTED = 23, ST_SENSITIVE = 24, ST_SHOWING = 25, ST_SINGLE_LINE = 26, ST_VISIBLE = 30,
++       ST_INDETERMINATE = 32, ST_CHECKABLE = 41, ST_READ_ONLY = 43 };
++
++typedef struct {
++    UiA11yNode n;
++    char *label, *value;
++    // Of the tree as it is told, worked out when somebody asks (settle): the next thing around it, its place among that
++    // one's children, and where it is in the window, in points.
++    uint32_t up, place, first, next, kids;
++    float x, y;
++    bool painted, told, seen;
++    // New since the reader was last told.
++    bool came;
++} Node;
++
++// Something that changed while a reader listens.
++typedef struct { uint64_t id; uint8_t kind; bool on; int32_t at, len; char *text; } Told;
++enum { TOLD_STATE, TOLD_NAME, TOLD_CAME, TOLD_LEFT, TOLD_TYPED, TOLD_CUT, TOLD_CARET, TOLD_PICKED, TOLD_WINDOW, TOLD_SAY };
++#define TOLD_MOST 512u
+ 
+ struct UiLinuxA11y {
+-    DBusConnection   *bus;
+-    UiLinuxA11yEntry *entries;
+-    uint32_t          len;
+-    uint32_t          cap;
+-    uint64_t          focus_id;
+-    char              title[256];
++    pthread_mutex_t mu;
++    pthread_t       thread;
++    bool            running;
++    int             wake;
++    atomic_bool     stop, on;
++    UiLinuxA11yHost host;
++    char            title[256];
++    // Under mu: the tree in the order it is drawn in, and where each id is in it.
++    Node           *list;
++    uint32_t        len, cap;
++    uint32_t       *slots, slot_mask;
++    bool            settled;
++    uint64_t        focus;
++    bool            active;
++    Told            told[TOLD_MOST];
++    uint32_t        told_n;
++    // The thread's own.
++    DBusConnection *session, *bus;
++    char            me[128], up_name[128], up_path[128];
++    int32_t         id;
+ };
+ 
+ static char *dup_utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, uint32_t len) {
+@@ -46,82 +95,226 @@ static char *dup_utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+     return out;
+ }
+ 
+-static const char *atspi_role_name(uint8_t role) {
+-    switch (role) {
+-        case UI_A11Y_ROLE_GROUP:       return "panel";
+-        case UI_A11Y_ROLE_GRID:        return "table";
+-        case UI_A11Y_ROLE_SCROLL_VIEW: return "scroll pane";
+-        case UI_A11Y_ROLE_LIST:        return "list";
+-        case UI_A11Y_ROLE_LIST_ITEM:   return "list item";
+-        case UI_A11Y_ROLE_HEADING:     return "heading";
+-        case UI_A11Y_ROLE_LABEL:       return "label";
+-        case UI_A11Y_ROLE_BUTTON:      return "push button";
+-        case UI_A11Y_ROLE_TEXT_FIELD:  return "entry";
+-        case UI_A11Y_ROLE_SWITCH:      return "check box";
+-        case UI_A11Y_ROLE_DIALOG:      return "dialog";
+-        case UI_A11Y_ROLE_EMBED:       return "embedded";
+-        default:                       return "panel";
+-    }
+-}
+-
+-static int32_t find_entry(const UiLinuxA11y *a, uint64_t id) {
++static bool same_text(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : "") == 0; }
++
++// ---- the tree ----
++
++static uint32_t find_node(const UiLinuxA11y *a, uint64_t id) {
++    if (!a->slots || id == 0u) return NONE;
++    for (uint32_t k = (uint32_t)(id ^ (id >> 32)) & a->slot_mask;; k = (k + 1u) & a->slot_mask) {
++        uint32_t i = a->slots[k];
++        if (i == NONE || a->list[i].n.id == id) return i;
++    }
++}
++
++static bool index_nodes(UiLinuxA11y *a) {
++    uint32_t want = 64u;
++    while (want < a->len * 2u) want *= 2u;
++    if (!a->slots || a->slot_mask + 1u < want) {
++        uint32_t *grown = realloc(a->slots, (size_t)want * sizeof(uint32_t));
++        if (!grown) return false;
++        a->slots = grown;
++        a->slot_mask = want - 1u;
++    }
++    memset(a->slots, 0xff, ((size_t)a->slot_mask + 1u) * sizeof(uint32_t));
+     for (uint32_t i = 0; i < a->len; i++) {
+-        if (a->entries[i].node.id == id) return (int32_t)i;
++        uint64_t id = a->list[i].n.id;
++        uint32_t k = (uint32_t)(id ^ (id >> 32)) & a->slot_mask;
++        while (a->slots[k] != NONE) k = (k + 1u) & a->slot_mask;
++        a->slots[k] = i;
+     }
+-    return -1;
++    return true;
+ }
+ 
+-static bool emit_atspi_signal(DBusConnection *bus, const char *path, const char *member,
+-                              const char *detail, dbus_int32_t d1, dbus_int32_t d2) {
+-    if (!bus) return false;
+-    const char *det = detail ? detail : "";
+-    size_t dlen = strlen(det);
+-    // Belt-and-suspenders RFC-3629 guard so invalid UTF-8 can never trigger libdbus abort().
+-    if (ui_utf8_clamp((const uint8_t *)det, dlen, dlen) != dlen) return false;
+-    DBusMessage *msg = dbus_message_new_signal(path, "org.a11y.atspi.Event.Object", member);
+-    if (!msg) return false;
+-    bool ok = dbus_message_append_args(msg,
+-        DBUS_TYPE_STRING, &det,
+-        DBUS_TYPE_INT32, &d1,
+-        DBUS_TYPE_INT32, &d2,
+-        DBUS_TYPE_INVALID) != FALSE;
+-    if (ok) ok = dbus_connection_send(bus, msg, NULL) != FALSE;
+-    dbus_message_unref(msg);
+-    return ok;
++static bool room_for(UiLinuxA11y *a, uint32_t n) {
++    if (n <= a->cap) return true;
++    uint32_t cap = a->cap ? a->cap : 64u;
++    while (cap < n) cap *= 2u;
++    Node *grown = realloc(a->list, (size_t)cap * sizeof(Node));
++    if (!grown) return false;
++    a->list = grown;
++    a->cap = cap;
++    return true;
+ }
+ 
+-static void format_node_path(char *buf, size_t cap, uint64_t id) {
+-    snprintf(buf, cap, "/org/a11y/atspi/accessible/%llu", (unsigned long long)id);
++// Text to read in place, which the app paints itself: its words are the value of a box.
++static bool is_passage(const Node *e) { return e->n.role == UI_A11Y_ROLE_GROUP && (e->n.flags & UI_A11Y_FLAG_READ_ONLY) != 0u && e->value; }
++
++static bool is_words(const Node *e) { return e->n.role == UI_A11Y_ROLE_LABEL || e->painted; }
++static bool is_control(const Node *e) { return e->n.role == UI_A11Y_ROLE_BUTTON || e->n.role == UI_A11Y_ROLE_SWITCH || e->n.role == UI_A11Y_ROLE_TEXT_FIELD; }
++
++// The words `of` with nothing about where they come from: apps begin a tooltip with a word joiner.
++static const char *plain(const char *of) { return of && strncmp(of, "\xE2\x81\xA0", 3) == 0 ? of + 3 : of ? of : ""; }
++
++// Words that stand on control `c` and only say again what it is called or set to.
++static bool says_again(const Node *e, const Node *c) {
++    const char *words = e->label ? e->label : e->value;
++    if (!is_words(e) || !is_control(c) || !words) return false;
++    if (e->x + 1.0f < c->x || e->y + 1.0f < c->y || e->x + e->n.w > c->x + c->n.w + 1.0f || e->y + e->n.h > c->y + c->n.h + 1.0f) return false;
++    return (c->label && strcasestr(c->label, words)) || same_text(words, plain(c->value));
+ }
+ 
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    UiLinuxA11y *a = calloc(1, sizeof(UiLinuxA11y));
+-    if (!a) return NULL;
+-    if (title && title[0]) {
+-        snprintf(a->title, sizeof(a->title), "%s", title);
+-    } else {
+-        snprintf(a->title, sizeof(a->title), "blood-ui");
+-    }
+-    DBusError err;
+-    dbus_error_init(&err);
+-    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+-    if (dbus_error_is_set(&err)) {
+-        dbus_error_free(&err);
+-        if (conn) {
+-            dbus_connection_unref(conn);
+-            conn = NULL;
++// Words in a box that is called by them already ("Branch: main").
++static bool in_name(const UiLinuxA11y *a, uint32_t i, uint32_t p) {
++    const Node *e = &a->list[i];
++    const char *words = e->label ? e->label : e->value;
++    if (!is_words(e) || !words) return false;
++    for (uint32_t n = 0u; p != NONE && p < i && n < 16u; p = find_node(a, a->list[p].n.parent), n++) {
++        const Node *up = &a->list[p];
++        if (up->n.role != UI_A11Y_ROLE_GROUP || is_passage(up)) return false;
++        if (up->label || up->value) return strcasestr(up->label ? up->label : plain(up->value), words) != NULL;
++    }
++    return false;
++}
++
++static bool says_nothing(const UiLinuxA11y *a, uint32_t i) {
++    const Node *e = &a->list[i];
++    uint8_t r = e->n.role;
++    if (e->n.id == a->focus) return false;
++    if (r == UI_A11Y_ROLE_LABEL || r == UI_A11Y_ROLE_HEADING) return !e->label && !e->value;
++    // A box that can be pressed or dragged is a button to the toolkit; without a name it says less than what is in it.
++    bool box = r == UI_A11Y_ROLE_GROUP || r == UI_A11Y_ROLE_SCROLL_VIEW || r == UI_A11Y_ROLE_GRID
++        || (r == UI_A11Y_ROLE_BUTTON && i + 1u < a->len && a->list[i + 1u].n.parent == e->n.id);
++    return box && !e->label && !e->value && e->n.flags == 0u;
++}
++
++// Whose children each thing is among, where it is and whether it can be seen. Every node stands after its parent.
++static void settle(UiLinuxA11y *a) {
++    if (a->settled) return;
++    a->settled = true;
++    float wide = 0.0f, high = 0.0f;
++    if (a->host.size) a->host.size(a->host.ctx, &wide, &high);
++    uint32_t *last = malloc(((size_t)a->len + 1u) * sizeof(uint32_t));
++    if (!last) return;
++    for (uint32_t i = 0; i <= a->len; i++) last[i] = NONE;
++    uint32_t top = 0u, control = NONE;
++    for (uint32_t i = 0; i < a->len; i++) {
++        Node *e = &a->list[i];
++        uint32_t p = find_node(a, e->n.parent);
++        const Node *up = p < i ? &a->list[p] : NULL;
++        e->first = e->next = NONE;
++        e->kids = 0u;
++        e->x = e->n.x + (up ? up->x : 0.0f);
++        e->y = e->n.y + (up ? up->y : 0.0f);
++        // Words an app paints itself: a box with nothing in it but what it reads as.
++        e->painted = e->n.role == UI_A11Y_ROLE_GROUP && !e->label && e->value && e->n.flags == 0u && e->n.id != a->focus && !(i + 1u < a->len && a->list[i + 1u].n.parent == e->n.id);
++        e->told = !says_nothing(a, i) && !in_name(a, i, p);
++        if (is_control(e)) {
++            control = i;
++            // Drawn before the control that lies over them.
++            for (uint32_t q = i, n = 0u; q > 0u && n < 8u; n++) if (a->list[--q].told && says_again(&a->list[q], e)) a->list[q].told = false;
++        } else if (control != NONE && says_again(e, &a->list[control])) e->told = false;
++        e->seen = (!up || up->seen) && e->n.w > 0.0f && e->n.h > 0.0f && (wide <= 0.0f || (e->x < wide && e->y < high && e->x + e->n.w > 0.0f && e->y + e->n.h > 0.0f));
++        // What a view scrolled past is still told, but cannot be seen.
++        for (uint32_t q = p; e->seen && q != NONE && q < i; q = find_node(a, a->list[q].n.parent)) {
++            const Node *v = &a->list[q];
++            if (v->n.role != UI_A11Y_ROLE_SCROLL_VIEW && v->n.role != UI_A11Y_ROLE_LIST) continue;
++            e->seen = e->y < v->y + v->n.h && e->y + e->n.h > v->y;
++            break;
+         }
+     }
+-    if (!conn) {
+-        free(a);
+-        errno = ENOSYS;
+-        return NULL;
++    for (uint32_t i = 0; i < a->len; i++) {
++        Node *e = &a->list[i];
++        uint32_t p = find_node(a, e->n.parent);
++        e->up = p < i ? (a->list[p].told ? p : a->list[p].up) : NONE;
++        if (!e->told) continue;
++        uint32_t *kids = e->up == NONE ? &top : &a->list[e->up].kids;
++        uint32_t *tail = &last[e->up == NONE ? a->len : e->up];
++        e->place = (*kids)++;
++        if (*tail != NONE) a->list[*tail].next = i;
++        else if (e->up != NONE) a->list[e->up].first = i;
++        *tail = i;
++    }
++    free(last);
++}
++
++// How many children the window has (up == NONE) or the thing `up`, and the one at `place`.
++static uint32_t child_at(const UiLinuxA11y *a, uint32_t up, uint32_t place, uint32_t *count) {
++    uint32_t n = 0u, got = NONE;
++    if (up != NONE) {
++        for (uint32_t i = a->list[up].first; i != NONE; i = a->list[i].next, n++) if (n == place) got = i;
++    } else {
++        for (uint32_t i = 0; i < a->len; i++) if (a->list[i].told && a->list[i].up == NONE) { if (n == place) got = i; n++; }
++    }
++    if (count) *count = n;
++    return got;
++}
++
++static void tell(UiLinuxA11y *a, uint64_t id, uint8_t kind, bool on, int32_t at, int32_t len, const char *text) {
++    if (a->told_n >= TOLD_MOST) return;
++    a->told[a->told_n++] = (Told){ .id = id, .kind = kind, .on = on, .at = at, .len = len, .text = text ? strdup(text) : NULL };
++}
++
++static int32_t letters(const char *s, size_t n) {
++    int32_t c = 0;
++    for (size_t i = 0; i < n; i++) c += ((uint8_t)s[i] & 0xC0u) != 0x80u;
++    return c;
++}
++
++// What was typed or cut between two texts of a field, as one stretch.
++static void tell_edit(UiLinuxA11y *a, uint64_t id, const char *was, const char *now) {
++    if (!was) was = "";
++    if (!now) now = "";
++    size_t n = strlen(was), m = strlen(now), pre = 0, suf = 0;
++    while (pre < n && pre < m && was[pre] == now[pre]) pre++;
++    while (pre > 0 && (((uint8_t)was[pre] & 0xC0u) == 0x80u || ((uint8_t)now[pre] & 0xC0u) == 0x80u)) pre--;
++    while (suf < n - pre && suf < m - pre && was[n - 1 - suf] == now[m - 1 - suf]) suf++;
++    while (suf > 0 && ((uint8_t)now[m - suf] & 0xC0u) == 0x80u) suf--;
++    int32_t at = letters(was, pre);
++    if (n - pre - suf > 0) {
++        char *cut = strndup(was + pre, n - pre - suf);
++        tell(a, id, TOLD_CUT, false, at, letters(was + pre, n - pre - suf), cut);
++        free(cut);
++    }
++    if (m - pre - suf > 0) {
++        char *typed = strndup(now + pre, m - pre - suf);
++        tell(a, id, TOLD_TYPED, true, at, letters(now + pre, m - pre - suf), typed);
++        free(typed);
+     }
+-    dbus_connection_set_exit_on_disconnect(conn, FALSE);
+-    a->bus = conn;
++}
++
++static void tell_state(UiLinuxA11y *a, uint64_t id, uint8_t was, uint8_t now, uint8_t flag, const char *name, bool turned) {
++    if ((was & flag) != (now & flag)) tell(a, id, TOLD_STATE, ((now & flag) != 0u) != turned, 0, 0, name);
++}
++
++static void poke(UiLinuxA11y *a) {
++    uint64_t one = 1u;
++    if (a->wake >= 0 && write(a->wake, &one, sizeof(one)) < 0) { /* it is awake already */ }
++}
++
++static void *listen_to_readers(void *ctx);
++
++UiLinuxA11y *ui_linux_a11y_create(const char *title, UiLinuxA11yHost host) {
++    UiLinuxA11y *a = calloc(1, sizeof(UiLinuxA11y));
++    if (!a) return NULL;
++    snprintf(a->title, sizeof(a->title), "%s", title && title[0] ? title : "blood-ui");
++    size_t n = strlen(a->title);
++    a->title[ui_utf8_clamp((const uint8_t *)a->title, n, n)] = '\0';
++    a->host = host;
++    a->active = host.active;
++    pthread_mutex_init(&a->mu, NULL);
++    a->wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++    (void)dbus_threads_init_default();
++    a->running = a->wake >= 0 && pthread_create(&a->thread, NULL, listen_to_readers, a) == 0;
+     return a;
+ }
+ 
++void ui_linux_a11y_destroy(UiLinuxA11y *a) {
++    if (!a) return;
++    atomic_store(&a->stop, true);
++    poke(a);
++    if (a->running) pthread_join(a->thread, NULL);
++    for (uint32_t i = 0; i < a->len; i++) { free(a->list[i].label); free(a->list[i].value); }
++    for (uint32_t i = 0; i < a->told_n; i++) free(a->told[i].text);
++    free(a->list);
++    free(a->slots);
++    if (a->wake >= 0) close(a->wake);
++    pthread_mutex_destroy(&a->mu);
++    free(a);
++}
++
++// The nodes come in the order they are drawn in: the changed ones, each run of new ones followed by the next that was there
++// before, or all of them where the order itself changed (Access.diff in a11y.blood).
+ bool ui_linux_a11y_update(
+     UiLinuxA11y *a,
+     const UiA11yNode *nodes, uint64_t node_count,
+@@ -129,116 +322,916 @@ bool ui_linux_a11y_update(
+     const uint8_t *text_bytes, uint64_t text_len,
+     uint64_t focus_id, bool focus_changed
+ ) {
+-    if (!a || !a->bus) { errno = ENOSYS; return false; }
+-    if (node_count > 0 && !nodes) return false;
+-    if (removed_count > 0 && !removed) return false;
+-    char path[96];
++    if (!a) { errno = ENOSYS; return false; }
++    if ((node_count > 0 && !nodes) || (removed_count > 0 && !removed) || node_count > INT32_MAX) return false;
++    pthread_mutex_lock(&a->mu);
++    bool on = atomic_load(&a->on), ok = true;
++    if (on) settle(a);
++    bool moved = false;
+     for (uint64_t i = 0; i < removed_count; i++) {
+-        int32_t ix = find_entry(a, removed[i]);
+-        if (ix >= 0) {
+-            uint32_t u = (uint32_t)ix;
+-            format_node_path(path, sizeof(path), a->entries[u].node.parent);
+-            free(a->entries[u].label);
+-            free(a->entries[u].value);
+-            a->entries[u] = a->entries[a->len - 1u];
+-            a->len--;
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "remove", (dbus_int32_t)u, 0);
++        uint32_t k = find_node(a, removed[i]);
++        if (k == NONE) continue;
++        Node *e = &a->list[k];
++        if (on && e->told) {
++            char path[96];
++            snprintf(path, sizeof(path), ROOT "%llu", (unsigned long long)e->n.id);
++            tell(a, e->up == NONE ? 0u : a->list[e->up].n.id, TOLD_LEFT, false, (int32_t)e->place, 0, path);
+         }
+-        if (a->focus_id == removed[i]) a->focus_id = 0uLL;
++        free(e->label);
++        free(e->value);
++        e->label = e->value = NULL;
++        e->n.id = 0u;
++        moved = true;
++    }
++    if (moved) {
++        uint32_t kept = 0u;
++        for (uint32_t i = 0; i < a->len; i++) if (a->list[i].n.id != 0u) a->list[kept++] = a->list[i];
++        a->len = kept;
++        ok = index_nodes(a);
++    }
++    uint32_t came = 0u, next = 0u;
++    bool turned = false;
++    for (uint64_t i = 0; ok && i < node_count; i++) {
++        if (nodes[i].id == 0u) continue;
++        uint32_t k = find_node(a, nodes[i].id);
++        if (k == NONE) { came++; continue; }
++        turned = turned || k < next;
++        next = k + 1u;
++    }
++    uint32_t was_len = a->len;
++    if (ok && (came > 0u || turned)) {
++        // The new order: what was there up to each one that is told, the new ones before it.
++        uint32_t want = a->len + came;
++        Node *line = malloc(((size_t)want + 1u) * sizeof(Node));
++        bool *taken = calloc((size_t)a->len + 1u, 1u);
++        ok = line && taken && room_for(a, want);
++        if (ok) {
++            uint32_t n = 0u, from = 0u;
++            for (uint64_t i = 0; i < node_count; i++) {
++                if (nodes[i].id == 0u) continue;
++                uint32_t k = find_node(a, nodes[i].id);
++                if (k == NONE) {
++                    if (!turned) {
++                        // Up to the next one that was there.
++                        uint64_t j = i;
++                        uint32_t until = a->len;
++                        for (; j < node_count; j++) { uint32_t q = nodes[j].id ? find_node(a, nodes[j].id) : NONE; if (q != NONE) { until = q; break; } }
++                        while (from < until) { taken[from] = true; line[n++] = a->list[from++]; }
++                    }
++                    if (n < want) line[n++] = (Node){ .n = { .id = nodes[i].id }, .came = true };
++                } else if (!taken[k]) {
++                    if (!turned) while (from < k) { taken[from] = true; line[n++] = a->list[from++]; }
++                    taken[k] = true;
++                    line[n++] = a->list[k];
++                    if (!turned) from = k + 1u;
++                }
++            }
++            for (uint32_t k = 0; k < a->len; k++) if (!taken[k] && n < want) line[n++] = a->list[k];
++            memcpy(a->list, line, (size_t)n * sizeof(Node));
++            a->len = n;
++            ok = index_nodes(a);
++        }
++        free(line);
++        free(taken);
+     }
+-    for (uint64_t i = 0; i < node_count; i++) {
++    for (uint64_t i = 0; ok && i < node_count; i++) {
+         const UiA11yNode *n = &nodes[i];
+-        if (n->id == 0uLL) continue;
+-        int32_t ix = find_entry(a, n->id);
+-        bool added = false;
+-        if (ix < 0) {
+-            if (a->len == a->cap) {
+-                if (a->cap > (uint32_t)INT32_MAX / 2u) return false;
+-                uint32_t next_cap = a->cap ? a->cap * 2u : 32u;
+-                UiLinuxA11yEntry *grown = realloc(a->entries, (size_t)next_cap * sizeof(UiLinuxA11yEntry));
+-                if (!grown) return false;
+-                a->entries = grown;
+-                a->cap = next_cap;
++        uint32_t k = find_node(a, n->id);
++        if (k == NONE) continue;
++        Node *e = &a->list[k];
++        char *label = dup_utf8_slice(text_bytes, text_len, n->label_at, n->label_len), *value = dup_utf8_slice(text_bytes, text_len, n->value_at, n->value_len);
++        bool fresh = e->came;
++        if (on && !fresh) {
++            tell_state(a, n->id, e->n.flags, n->flags, UI_A11Y_FLAG_CHECKED, "checked", false);
++            tell_state(a, n->id, e->n.flags, n->flags, UI_A11Y_FLAG_EXPANDED, "expanded", false);
++            tell_state(a, n->id, e->n.flags, n->flags, UI_A11Y_FLAG_SELECTED, "selected", false);
++            tell_state(a, n->id, e->n.flags, n->flags, UI_A11Y_FLAG_DISABLED, "enabled", true);
++            tell_state(a, n->id, e->n.flags, n->flags, UI_A11Y_FLAG_DISABLED, "sensitive", true);
++            if (n->role == UI_A11Y_ROLE_TEXT_FIELD) {
++                if (!same_text(e->value, value)) tell_edit(a, n->id, e->value, value);
++                if (n->pos_in_set != e->n.pos_in_set || !same_text(e->value, value)) tell(a, n->id, TOLD_CARET, true, 0, 0, NULL);
++                if ((n->pos_in_set != n->set_size) || (e->n.pos_in_set != e->n.set_size)) tell(a, n->id, TOLD_PICKED, true, 0, 0, NULL);
+             }
+-            ix = (int32_t)a->len++;
+-            a->entries[ix] = (UiLinuxA11yEntry){ 0 };
+-            added = true;
++            else if (!same_text(e->label, label) || (!label && !same_text(e->value, value))) tell(a, n->id, TOLD_NAME, true, 0, 0, NULL);
+         }
+-        UiLinuxA11yEntry *e = &a->entries[ix];
+-        // A switch reports AT-SPI's check box role; its checked state rides the existing
+-        // StateChanged signal (the same path as focus) because this adapter has no action path.
+-        bool was_checked = !added && (e->node.flags & UI_A11Y_FLAG_CHECKED) != 0u;
+-        bool was_mixed = !added && !was_checked && e->value && strcmp(e->value, "mixed") == 0;
+-        bool is_checked = (n->flags & UI_A11Y_FLAG_CHECKED) != 0u;
+         free(e->label);
+         free(e->value);
+-        e->node = *n;
+-        e->label = dup_utf8_slice(text_bytes, text_len, n->label_at, n->label_len);
+-        e->value = dup_utf8_slice(text_bytes, text_len, n->value_at, n->value_len);
+-        bool is_mixed = !is_checked && e->value && strcmp(e->value, "mixed") == 0;
+-        if (added) {
+-            format_node_path(path, sizeof(path), n->parent);
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "add", (dbus_int32_t)ix, 0);
+-        } else {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "PropertyChange", atspi_role_name(n->role), 0, 0);
+-        }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added || was_checked != is_checked)) {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "checked", is_checked ? 1 : 0, 0);
++        e->n = *n;
++        e->label = label;
++        e->value = value;
++        e->came = on && fresh;
++        if (e->came) tell(a, n->id, TOLD_CAME, true, 0, 0, NULL);
++    }
++    a->settled = a->settled && node_count == 0u && a->len == was_len && !moved;
++    if (focus_changed && a->focus != focus_id) {
++        if (on && a->focus) tell(a, a->focus, TOLD_STATE, false, 0, 0, "focused");
++        a->focus = focus_id;
++        if (on && focus_id) tell(a, focus_id, TOLD_STATE, true, 0, 0, "focused");
++        a->settled = false;
++    }
++    bool news = a->told_n > 0u;
++    pthread_mutex_unlock(&a->mu);
++    if (news) poke(a);
++    return ok;
++}
++
++bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
++    if (!a || !text || text_len == 0u) { if (!a) errno = ENOSYS; return false; }
++    if (!atomic_load(&a->on)) return false;
++    char *msg = dup_utf8_slice(text, text_len, 0u, (uint32_t)(text_len > 4096uLL ? ui_utf8_clamp(text, 4096u, 4096u) : text_len));
++    if (!msg) return false;
++    pthread_mutex_lock(&a->mu);
++    tell(a, 0u, TOLD_SAY, polite, 0, 0, msg);
++    pthread_mutex_unlock(&a->mu);
++    free(msg);
++    poke(a);
++    return true;
++}
++
++void ui_linux_a11y_active(UiLinuxA11y *a, bool active) {
++    if (!a) return;
++    pthread_mutex_lock(&a->mu);
++    if (a->active != active) {
++        a->active = active;
++        if (atomic_load(&a->on)) tell(a, 0u, TOLD_WINDOW, active, 0, 0, NULL);
++    }
++    pthread_mutex_unlock(&a->mu);
++    poke(a);
++}
++
++// ---- what is asked ----
++
++typedef enum { IS_NOTHING, IS_PROGRAM, IS_WINDOW, IS_NODE } What;
++typedef struct { What what; uint32_t ix; } Thing;
++
++static Thing thing_at(const UiLinuxA11y *a, const char *path) {
++    if (!path || strncmp(path, ROOT, sizeof(ROOT) - 1u) != 0) return (Thing){ IS_NOTHING, NONE };
++    const char *name = path + sizeof(ROOT) - 1u;
++    if (strcmp(name, "root") == 0) return (Thing){ IS_PROGRAM, NONE };
++    if (strcmp(name, "window") == 0) return (Thing){ IS_WINDOW, NONE };
++    char *end = NULL;
++    uint32_t ix = find_node(a, strtoull(name, &end, 10));
++    return end && *end == '\0' && ix != NONE && a->list[ix].told ? (Thing){ IS_NODE, ix } : (Thing){ IS_NOTHING, NONE };
++}
++
++static void path_of(const UiLinuxA11y *a, Thing t, char *out, size_t cap) {
++    if (t.what == IS_NODE) snprintf(out, cap, ROOT "%llu", (unsigned long long)a->list[t.ix].n.id);
++    else snprintf(out, cap, "%s", t.what == IS_PROGRAM ? ROOT "root" : t.what == IS_WINDOW ? ROOT "window" : NOWHERE);
++}
++
++static uint32_t role_of(const Node *e) {
++    switch (e->n.role) {
++        case UI_A11Y_ROLE_GRID:        return ROLE_TABLE;
++        case UI_A11Y_ROLE_SCROLL_VIEW: return ROLE_SCROLL_PANE;
++        case UI_A11Y_ROLE_LIST:        return ROLE_LIST;
++        case UI_A11Y_ROLE_LIST_ITEM:   return ROLE_LIST_ITEM;
++        case UI_A11Y_ROLE_HEADING:     return ROLE_HEADING;
++        case UI_A11Y_ROLE_LABEL:       return ROLE_LABEL;
++        case UI_A11Y_ROLE_BUTTON:      return ROLE_BUTTON;
++        case UI_A11Y_ROLE_TEXT_FIELD:  return ROLE_ENTRY;
++        case UI_A11Y_ROLE_SWITCH:      return ROLE_TOGGLE;
++        case UI_A11Y_ROLE_DIALOG:      return ROLE_DIALOG;
++        case UI_A11Y_ROLE_EMBED:       return ROLE_EMBEDDED;
++        default:                       return is_passage(e) ? ROLE_PARAGRAPH : e->painted ? ROLE_LABEL : ROLE_PANEL;
++    }
++}
++
++static const char *role_name(uint32_t role) {
++    switch (role) {
++        case ROLE_DIALOG: return "dialog";
++        case ROLE_FRAME: return "frame";
++        case ROLE_LABEL: return "label";
++        case ROLE_LIST: return "list";
++        case ROLE_LIST_ITEM: return "list item";
++        case ROLE_SCROLL_PANE: return "scroll pane";
++        case ROLE_TABLE: return "table";
++        case ROLE_TOGGLE: return "toggle button";
++        case ROLE_BUTTON: return "button";
++        case ROLE_PARAGRAPH: return "paragraph";
++        case ROLE_APPLICATION: return "application";
++        case ROLE_EMBEDDED: return "embedded";
++        case ROLE_ENTRY: return "entry";
++        case ROLE_HEADING: return "heading";
++        default: return "panel";
++    }
++}
++
++// A label, a passage and a field have text that can be read a word at a time.
++static bool has_text(const Node *e) { return e->n.role == UI_A11Y_ROLE_TEXT_FIELD || e->n.role == UI_A11Y_ROLE_LABEL || e->n.role == UI_A11Y_ROLE_HEADING || e->painted || is_passage(e); }
++static const char *text_of(const Node *e) {
++    const char *t = e->n.role == UI_A11Y_ROLE_TEXT_FIELD || e->painted || is_passage(e) ? e->value : e->label;
++    return e->painted ? plain(t) : t ? t : "";
++}
++static const char *name_of(const Node *e) {
++    if (e->label) return e->label;
++    return e->n.role != UI_A11Y_ROLE_TEXT_FIELD && e->n.role != UI_A11Y_ROLE_SWITCH ? plain(e->value) : "";
++}
++// What more there is to say of it: a value, or a tooltip that says more than its name.
++static const char *about(const Node *e) {
++    if (!e->label || !e->value || e->n.role == UI_A11Y_ROLE_TEXT_FIELD || e->n.role == UI_A11Y_ROLE_SWITCH || is_passage(e) || same_text(plain(e->value), e->label)) return "";
++    return plain(e->value);
++}
++
++static uint64_t states_of(const UiLinuxA11y *a, Thing t) {
++#define S(bit) (1uLL << (bit))
++    uint64_t s = S(ST_VISIBLE) | S(ST_SHOWING) | S(ST_ENABLED) | S(ST_SENSITIVE);
++    if (t.what == IS_WINDOW) return s | (a->active ? S(ST_ACTIVE) : 0u);
++    if (t.what != IS_NODE) return t.what == IS_PROGRAM ? s : S(ST_DEFUNCT);
++    const Node *e = &a->list[t.ix];
++    uint8_t f = e->n.flags;
++    if (f & UI_A11Y_FLAG_DISABLED) s &= ~(S(ST_ENABLED) | S(ST_SENSITIVE));
++    if (!e->seen) s &= ~S(ST_SHOWING);
++    if (is_control(e) && !(f & UI_A11Y_FLAG_DISABLED)) s |= S(ST_FOCUSABLE);
++    if (e->n.id == a->focus) s |= S(ST_FOCUSABLE) | S(ST_FOCUSED);
++    if (e->n.role == UI_A11Y_ROLE_SWITCH) s |= S(ST_CHECKABLE);
++    if (f & UI_A11Y_FLAG_CHECKED) s |= S(ST_CHECKABLE) | S(ST_CHECKED);
++    else if (e->n.role == UI_A11Y_ROLE_SWITCH && e->value && strcmp(e->value, "mixed") == 0) s |= S(ST_INDETERMINATE);
++    if (f & UI_A11Y_FLAG_EXPANDED) s |= S(ST_EXPANDABLE) | S(ST_EXPANDED);
++    if (f & (UI_A11Y_FLAG_SELECTED | UI_A11Y_FLAG_SELECTABLE)) s |= S(ST_SELECTABLE);
++    if (f & UI_A11Y_FLAG_SELECTED) s |= S(ST_SELECTED);
++    if (e->n.role == UI_A11Y_ROLE_DIALOG) s |= S(ST_MODAL);
++    if (e->n.role == UI_A11Y_ROLE_TEXT_FIELD) s |= (f & UI_A11Y_FLAG_READ_ONLY ? S(ST_READ_ONLY) : S(ST_EDITABLE)) | ((f & UI_A11Y_FLAG_LINES) || (e->value && strchr(e->value, '\n')) ? S(ST_MULTI_LINE) : S(ST_SINGLE_LINE));
++    return s;
++#undef S
++}
++
++static void put(DBusMessageIter *to, int type, const void *value) { dbus_message_iter_append_basic(to, type, value); }
++
++static void put_ref(DBusMessageIter *to, const char *name, const char *path) {
++    DBusMessageIter pair;
++    dbus_message_iter_open_container(to, DBUS_TYPE_STRUCT, NULL, &pair);
++    put(&pair, DBUS_TYPE_STRING, &name);
++    put(&pair, DBUS_TYPE_OBJECT_PATH, &path);
++    dbus_message_iter_close_container(to, &pair);
++}
++
++static void put_thing(const UiLinuxA11y *a, DBusMessageIter *to, Thing t) {
++    char path[96];
++    path_of(a, t, path, sizeof(path));
++    put_ref(to, t.what == IS_NOTHING ? "" : a->me, path);
++}
++
++static Thing parent_of(const UiLinuxA11y *a, Thing t) {
++    if (t.what == IS_WINDOW) return (Thing){ IS_PROGRAM, NONE };
++    if (t.what == IS_NODE) return a->list[t.ix].up == NONE ? (Thing){ IS_WINDOW, NONE } : (Thing){ IS_NODE, a->list[t.ix].up };
++    return (Thing){ IS_NOTHING, NONE };
++}
++
++static Thing child_of(const UiLinuxA11y *a, Thing t, uint32_t place, uint32_t *count) {
++    if (t.what == IS_PROGRAM) { *count = 1u; return place == 0u ? (Thing){ IS_WINDOW, NONE } : (Thing){ IS_NOTHING, NONE }; }
++    if (t.what == IS_NOTHING) { *count = 0u; return t; }
++    uint32_t ix = child_at(a, t.what == IS_NODE ? t.ix : NONE, place, count);
++    return ix == NONE ? (Thing){ IS_NOTHING, NONE } : (Thing){ IS_NODE, ix };
++}
++
++// In the pixels of the screen (0), of the window (1), or from what is around it (2).
++static void extents(const UiLinuxA11y *a, Thing t, uint32_t of, dbus_int32_t r[4]) {
++    float scale = 1.0f, x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
++    int32_t left = 0, up = 0;
++    if (a->host.size) a->host.size(a->host.ctx, &w, &h);
++    if (a->host.place) a->host.place(a->host.ctx, &scale, of == 0u ? &left : NULL, of == 0u ? &up : NULL);
++    if (t.what == IS_NODE) { const Node *e = &a->list[t.ix]; x = e->x; y = e->y; w = e->n.w; h = e->n.h; }
++    if (of == 2u && t.what == IS_NODE && a->list[t.ix].up != NONE) { x -= a->list[a->list[t.ix].up].x; y -= a->list[a->list[t.ix].up].y; }
++    r[0] = (dbus_int32_t)lroundf(x * scale) + (of == 0u ? left : 0);
++    r[1] = (dbus_int32_t)lroundf(y * scale) + (of == 0u ? up : 0);
++    r[2] = (dbus_int32_t)lroundf(w * scale);
++    r[3] = (dbus_int32_t)lroundf(h * scale);
++}
++
++static Thing under(const UiLinuxA11y *a, Thing in, uint32_t of, int32_t x, int32_t y) {
++    // The last drawn is on top, and a thing comes after what it lies in.
++    for (uint32_t i = a->len; i > 0u; i--) {
++        const Node *e = &a->list[i - 1u];
++        if (!e->told || !e->seen) continue;
++        if (in.what == IS_NODE) {
++            uint32_t p = i - 1u;
++            while (p != NONE && p != in.ix) p = a->list[p].up;
++            if (p == NONE) continue;
+         }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added ? is_mixed : was_mixed != is_mixed)) {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "indeterminate", is_mixed ? 1 : 0, 0);
++        dbus_int32_t r[4];
++        extents(a, (Thing){ IS_NODE, i - 1u }, of == 2u ? 1u : of, r);
++        if (x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) return (Thing){ IS_NODE, i - 1u };
++    }
++    return in;
++}
++
++static bool interfaces(const UiLinuxA11y *a, Thing t, const char *list[8], int *n) {
++    *n = 0;
++    if (t.what == IS_NOTHING) return false;
++    list[(*n)++] = FACE("Accessible");
++    if (t.what == IS_PROGRAM) { list[(*n)++] = FACE("Application"); return true; }
++    list[(*n)++] = FACE("Component");
++    if (t.what != IS_NODE) return true;
++    const Node *e = &a->list[t.ix];
++    if (is_control(e)) list[(*n)++] = FACE("Action");
++    if (has_text(e)) list[(*n)++] = FACE("Text");
++    return true;
++}
++
++// ---- text, by letters ----
++
++static size_t byte_at(const char *s, int32_t letter) {
++    size_t i = 0;
++    while (s[i] && letter > 0) { i++; while (((uint8_t)s[i] & 0xC0u) == 0x80u) i++; letter--; }
++    return i;
++}
++
++static bool is_gap(char c) { return c == ' ' || c == '\n' || c == '\t'; }
++
++// The letter, word, line or paragraph around letter `at`, as bytes `from..to`. A word has the blanks after it.
++static void stretch(const char *s, int32_t at, uint32_t by, size_t *from, size_t *to) {
++    size_t n = strlen(s), i = byte_at(s, at < 0 ? 0 : at);
++    *from = *to = i;
++    if (i >= n && by != 0u) i = n > 0u ? n - 1u : 0u;
++    if (i >= n) return;
++    if (by == 0u) { *to = byte_at(s, at + 1); return; }
++    size_t a = i, b = i;
++    if (by == 1u) {
++        while (a > 0u && is_gap(s[a]) && is_gap(s[a - 1u])) a--;
++        while (a > 0u && !is_gap(s[a - 1u])) a--;
++        while (b < n && !is_gap(s[b])) b++;
++        while (b < n && is_gap(s[b])) b++;
++    } else {
++        while (a > 0u && s[a - 1u] != '\n') a--;
++        while (b < n && s[b] != '\n') b++;
++        if (b < n) b++;
++    }
++    *from = a;
++    *to = b;
++}
++
++static DBusMessage *reply_text(DBusMessage *ask, const char *s, size_t from, size_t to, bool where) {
++    DBusMessage *out = dbus_message_new_method_return(ask);
++    char *part = strndup(s + from, to - from);
++    const char *text = part ? part : "";
++    dbus_int32_t a = letters(s, from), b = letters(s, to);
++    if (where) dbus_message_append_args(out, DBUS_TYPE_STRING, &text, DBUS_TYPE_INT32, &a, DBUS_TYPE_INT32, &b, DBUS_TYPE_INVALID);
++    else dbus_message_append_args(out, DBUS_TYPE_STRING, &text, DBUS_TYPE_INVALID);
++    free(part);
++    return out;
++}
++
++// ---- answers ----
++
++static DBusMessage *answer(DBusMessage *ask, int type, const void *value) {
++    DBusMessage *out = dbus_message_new_method_return(ask);
++    if (out) dbus_message_append_args(out, type, value, DBUS_TYPE_INVALID);
++    return out;
++}
++
++static DBusMessage *answer_ref(const UiLinuxA11y *a, DBusMessage *ask, Thing t) {
++    DBusMessage *out = dbus_message_new_method_return(ask);
++    DBusMessageIter it;
++    dbus_message_iter_init_append(out, &it);
++    put_thing(a, &it, t);
++    return out;
++}
++
++static DBusMessage *ask_accessible(UiLinuxA11y *a, DBusMessage *ask, const char *member, Thing t) {
++    uint32_t count = 0u, role = t.what == IS_PROGRAM ? ROLE_APPLICATION : t.what == IS_WINDOW ? ROLE_FRAME : role_of(&a->list[t.ix]);
++    const char *name = role_name(role);
++    if (strcmp(member, "GetRole") == 0) return answer(ask, DBUS_TYPE_UINT32, &role);
++    if (strcmp(member, "GetRoleName") == 0 || strcmp(member, "GetLocalizedRoleName") == 0) return answer(ask, DBUS_TYPE_STRING, &name);
++    if (strcmp(member, "GetChildAtIndex") == 0) {
++        dbus_int32_t at = -1;
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &at, DBUS_TYPE_INVALID)) return NULL;
++        return answer_ref(a, ask, at < 0 ? (Thing){ IS_NOTHING, NONE } : child_of(a, t, (uint32_t)at, &count));
++    }
++    if (strcmp(member, "GetIndexInParent") == 0) {
++        dbus_int32_t at = t.what == IS_NODE ? (dbus_int32_t)a->list[t.ix].place : t.what == IS_WINDOW ? 0 : -1;
++        return answer(ask, DBUS_TYPE_INT32, &at);
++    }
++    if (strcmp(member, "GetApplication") == 0) return answer_ref(a, ask, (Thing){ IS_PROGRAM, NONE });
++    DBusMessage *out = dbus_message_new_method_return(ask);
++    DBusMessageIter it, list, item;
++    dbus_message_iter_init_append(out, &it);
++    if (strcmp(member, "GetChildren") == 0) {
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(so)", &list);
++        if (t.what == IS_PROGRAM) put_thing(a, &list, (Thing){ IS_WINDOW, NONE });
++        else if (t.what == IS_NODE) for (uint32_t i = a->list[t.ix].first; i != NONE; i = a->list[i].next) put_thing(a, &list, (Thing){ IS_NODE, i });
++        else for (uint32_t i = 0; i < a->len; i++) if (a->list[i].told && a->list[i].up == NONE) put_thing(a, &list, (Thing){ IS_NODE, i });
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    if (strcmp(member, "GetState") == 0) {
++        uint64_t s = states_of(a, t);
++        dbus_uint32_t half[2] = { (dbus_uint32_t)s, (dbus_uint32_t)(s >> 32) };
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "u", &list);
++        put(&list, DBUS_TYPE_UINT32, &half[0]);
++        put(&list, DBUS_TYPE_UINT32, &half[1]);
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    if (strcmp(member, "GetInterfaces") == 0) {
++        const char *faces[8];
++        int n = 0;
++        (void)interfaces(a, t, faces, &n);
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &list);
++        for (int i = 0; i < n; i++) put(&list, DBUS_TYPE_STRING, &faces[i]);
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    if (strcmp(member, "GetAttributes") == 0) {
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{ss}", &list);
++        if (t.what == IS_NODE && a->list[t.ix].n.set_size > 0u && a->list[t.ix].n.role != UI_A11Y_ROLE_TEXT_FIELD) {
++            uint32_t v[2] = { a->list[t.ix].n.pos_in_set, a->list[t.ix].n.set_size };
++            const char *k[2] = { "posinset", "setsize" };
++            for (int i = 0; i < 2; i++) {
++                char num[16];
++                snprintf(num, sizeof(num), "%u", v[i]);
++                const char *p = num;
++                dbus_message_iter_open_container(&list, DBUS_TYPE_DICT_ENTRY, NULL, &item);
++                put(&item, DBUS_TYPE_STRING, &k[i]);
++                put(&item, DBUS_TYPE_STRING, &p);
++                dbus_message_iter_close_container(&list, &item);
++            }
+         }
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    if (strcmp(member, "GetRelationSet") == 0) {
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(ua(so))", &list);
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    dbus_message_unref(out);
++    return NULL;
++}
++
++static DBusMessage *ask_component(UiLinuxA11y *a, DBusMessage *ask, const char *member, Thing t) {
++    dbus_int32_t x = 0, y = 0, r[4];
++    dbus_uint32_t of = 0u;
++    if (strcmp(member, "GetExtents") == 0 || strcmp(member, "GetPosition") == 0) {
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_UINT32, &of, DBUS_TYPE_INVALID)) return NULL;
++        extents(a, t, of, r);
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        if (member[3] == 'P') { dbus_message_append_args(out, DBUS_TYPE_INT32, &r[0], DBUS_TYPE_INT32, &r[1], DBUS_TYPE_INVALID); return out; }
++        DBusMessageIter it, box;
++        dbus_message_iter_init_append(out, &it);
++        dbus_message_iter_open_container(&it, DBUS_TYPE_STRUCT, NULL, &box);
++        for (int i = 0; i < 4; i++) put(&box, DBUS_TYPE_INT32, &r[i]);
++        dbus_message_iter_close_container(&it, &box);
++        return out;
++    }
++    if (strcmp(member, "GetSize") == 0) {
++        extents(a, t, 1u, r);
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        dbus_message_append_args(out, DBUS_TYPE_INT32, &r[2], DBUS_TYPE_INT32, &r[3], DBUS_TYPE_INVALID);
++        return out;
++    }
++    bool holds = strcmp(member, "Contains") == 0;
++    if (holds || strcmp(member, "GetAccessibleAtPoint") == 0) {
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &x, DBUS_TYPE_INT32, &y, DBUS_TYPE_UINT32, &of, DBUS_TYPE_INVALID)) return NULL;
++        if (!holds) return answer_ref(a, ask, under(a, t, of, x, y));
++        extents(a, t, of, r);
++        dbus_bool_t in = x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
++        return answer(ask, DBUS_TYPE_BOOLEAN, &in);
++    }
++    if (strcmp(member, "GetLayer") == 0) { dbus_uint32_t layer = t.what == IS_WINDOW ? 7u : 3u; return answer(ask, DBUS_TYPE_UINT32, &layer); }
++    if (strcmp(member, "GetMDIZOrder") == 0) { dbus_int16_t z = 0; return answer(ask, DBUS_TYPE_INT16, &z); }
++    if (strcmp(member, "GetAlpha") == 0) { double one = 1.0; return answer(ask, DBUS_TYPE_DOUBLE, &one); }
++    if (strcmp(member, "GrabFocus") == 0) {
++        dbus_bool_t ok = t.what == IS_NODE && a->host.act && is_control(&a->list[t.ix]);
++        if (ok) a->host.act(a->host.ctx, UI_A11Y_ACT_FOCUS, a->list[t.ix].n.id);
++        return answer(ask, DBUS_TYPE_BOOLEAN, &ok);
++    }
++    if (strcmp(member, "ScrollTo") == 0 || strcmp(member, "ScrollToPoint") == 0) { dbus_bool_t no = FALSE; return answer(ask, DBUS_TYPE_BOOLEAN, &no); }
++    return NULL;
++}
++
++static DBusMessage *ask_action(UiLinuxA11y *a, DBusMessage *ask, const char *member, const Node *e) {
++    const char *click = e->n.role == UI_A11Y_ROLE_TEXT_FIELD ? "activate" : "click", *none = "";
++    if (strcmp(member, "GetActions") == 0) {
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        DBusMessageIter it, list, item;
++        dbus_message_iter_init_append(out, &it);
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(sss)", &list);
++        dbus_message_iter_open_container(&list, DBUS_TYPE_STRUCT, NULL, &item);
++        put(&item, DBUS_TYPE_STRING, &click);
++        put(&item, DBUS_TYPE_STRING, &none);
++        put(&item, DBUS_TYPE_STRING, &none);
++        dbus_message_iter_close_container(&list, &item);
++        dbus_message_iter_close_container(&it, &list);
++        return out;
++    }
++    dbus_int32_t at = -1;
++    if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &at, DBUS_TYPE_INVALID)) return NULL;
++    if (strcmp(member, "GetName") == 0 || strcmp(member, "GetLocalizedName") == 0) return answer(ask, DBUS_TYPE_STRING, at == 0 ? &click : &none);
++    if (strcmp(member, "GetDescription") == 0 || strcmp(member, "GetKeyBinding") == 0) return answer(ask, DBUS_TYPE_STRING, &none);
++    if (strcmp(member, "DoAction") == 0) {
++        dbus_bool_t ok = at == 0 && a->host.act && !(e->n.flags & UI_A11Y_FLAG_DISABLED);
++        if (ok) a->host.act(a->host.ctx, e->n.role == UI_A11Y_ROLE_TEXT_FIELD ? UI_A11Y_ACT_FOCUS : UI_A11Y_ACT_PRESS, e->n.id);
++        return answer(ask, DBUS_TYPE_BOOLEAN, &ok);
++    }
++    return NULL;
++}
++
++// A field tells the bytes its caret (pos_in_set) and the other end of what is selected (set_size) are at, from 1. One that
++// does not is taken to be written at its end.
++static int32_t letter_of(const Node *e, uint32_t byte) {
++    size_t n = strlen(text_of(e));
++    return letters(text_of(e), byte == 0u || byte - 1u > n ? n : byte - 1u);
++}
++static int32_t caret_of(const Node *e) { return e->n.role == UI_A11Y_ROLE_TEXT_FIELD ? letter_of(e, e->n.pos_in_set) : 0; }
++static bool selected_of(const Node *e, dbus_int32_t *from, dbus_int32_t *to) {
++    *from = *to = 0;
++    if (e->n.role != UI_A11Y_ROLE_TEXT_FIELD || e->n.pos_in_set == 0u || e->n.set_size == 0u || e->n.pos_in_set == e->n.set_size) return false;
++    int32_t a = letter_of(e, e->n.pos_in_set), b = letter_of(e, e->n.set_size);
++    *from = a < b ? a : b;
++    *to = a < b ? b : a;
++    return true;
++}
++
++static DBusMessage *ask_text(UiLinuxA11y *a, DBusMessage *ask, const char *member, Thing t) {
++    const Node *e = &a->list[t.ix];
++    const char *s = text_of(e);
++    dbus_int32_t at = 0, to = 0, zero = 0, caret = caret_of(e);
++    dbus_uint32_t by = 0u;
++    if (strcmp(member, "GetText") == 0) {
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &at, DBUS_TYPE_INT32, &to, DBUS_TYPE_INVALID)) return NULL;
++        size_t from = byte_at(s, at < 0 ? 0 : at), end = to < 0 ? strlen(s) : byte_at(s, to);
++        return reply_text(ask, s, from, end < from ? from : end, false);
++    }
++    if (strcmp(member, "GetCaretOffset") == 0) return answer(ask, DBUS_TYPE_INT32, &caret);
++    if (strcmp(member, "GetStringAtOffset") == 0 || strncmp(member, "GetText", 7) == 0) {
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &at, DBUS_TYPE_UINT32, &by, DBUS_TYPE_INVALID)) return NULL;
++        // GetTextAtOffset counts a boundary's kinds in pairs: a letter 0, a word 1 and 2, a sentence 3 and 4, a line 5 and 6.
++        if (member[3] == 'T') by = by == 0u ? 0u : by <= 2u ? 1u : 3u;
++        else if (by == 2u) by = 3u;
++        size_t from = 0, end = 0;
++        stretch(s, at, by, &from, &end);
++        if (strcmp(member, "GetTextBeforeOffset") == 0) { if (from == 0u) end = 0u; else stretch(s, letters(s, from) - 1, by, &from, &end); }
++        if (strcmp(member, "GetTextAfterOffset") == 0) { if (s[end] == '\0') from = end; else stretch(s, letters(s, end), by, &from, &end); }
++        return reply_text(ask, s, from, end, true);
++    }
++    if (strcmp(member, "GetCharacterAtOffset") == 0) {
++        if (!dbus_message_get_args(ask, NULL, DBUS_TYPE_INT32, &at, DBUS_TYPE_INVALID)) return NULL;
++        const uint8_t *p = (const uint8_t *)s + byte_at(s, at < 0 ? 0 : at);
++        dbus_int32_t c = p[0] < 0x80u ? p[0] : p[0] < 0xE0u ? (p[0] & 0x1F) << 6 | (p[1] & 0x3F) : p[0] < 0xF0u ? (p[0] & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F) : (p[0] & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F);
++        return answer(ask, DBUS_TYPE_INT32, &c);
++    }
++    if (strcmp(member, "GetNSelections") == 0) { dbus_int32_t n = selected_of(e, &at, &to) ? 1 : 0; return answer(ask, DBUS_TYPE_INT32, &n); }
++    if (strcmp(member, "GetSelection") == 0) {
++        (void)selected_of(e, &at, &to);
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        dbus_message_append_args(out, DBUS_TYPE_INT32, &at, DBUS_TYPE_INT32, &to, DBUS_TYPE_INVALID);
++        return out;
++    }
++    if (strcmp(member, "GetCharacterExtents") == 0 || strcmp(member, "GetRangeExtents") == 0) {
++        // The toolkit does not say where a letter is; the text it is in has a place.
++        dbus_int32_t r[4];
++        extents(a, t, 0u, r);
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        dbus_message_append_args(out, DBUS_TYPE_INT32, &r[0], DBUS_TYPE_INT32, &r[1], DBUS_TYPE_INT32, &r[2], DBUS_TYPE_INT32, &r[3], DBUS_TYPE_INVALID);
++        return out;
++    }
++    if (strcmp(member, "GetAttributes") == 0 || strcmp(member, "GetAttributeRun") == 0 || strcmp(member, "GetDefaultAttributes") == 0 || strcmp(member, "GetDefaultAttributeSet") == 0) {
++        DBusMessage *out = dbus_message_new_method_return(ask);
++        DBusMessageIter it, list;
++        dbus_message_iter_init_append(out, &it);
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{ss}", &list);
++        dbus_message_iter_close_container(&it, &list);
++        dbus_int32_t end = letters(s, strlen(s));
++        if (member[3] == 'A') { put(&it, DBUS_TYPE_INT32, &zero); put(&it, DBUS_TYPE_INT32, &end); }
++        return out;
+     }
+-    if (focus_changed && a->focus_id != focus_id) {
+-        if (a->focus_id != 0uLL) {
+-            format_node_path(path, sizeof(path), a->focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 0, 0);
++    if (strcmp(member, "SetCaretOffset") == 0 || strcmp(member, "AddSelection") == 0 || strcmp(member, "RemoveSelection") == 0 || strcmp(member, "SetSelection") == 0) { dbus_bool_t no = FALSE; return answer(ask, DBUS_TYPE_BOOLEAN, &no); }
++    return NULL;
++}
++
++// One property as a variant; false when the thing has none of that name.
++static bool put_property(UiLinuxA11y *a, DBusMessageIter *to, const char *face, const char *name, Thing t) {
++    const Node *e = t.what == IS_NODE ? &a->list[t.ix] : NULL;
++    const char *text = NULL;
++    dbus_int32_t num = 0;
++    DBusMessageIter v;
++    if (strcmp(face, FACE("Accessible")) == 0) {
++        if (strcmp(name, "Name") == 0) text = e ? name_of(e) : t.what == IS_PROGRAM ? program_invocation_short_name : a->title;
++        else if (strcmp(name, "Description") == 0) text = e ? about(e) : "";
++        else if (strcmp(name, "Locale") == 0 || strcmp(name, "AccessibleId") == 0 || strcmp(name, "HelpText") == 0) text = "";
++        else if (strcmp(name, "ChildCount") == 0) { uint32_t n = 0u; (void)child_of(a, t, NONE, &n); num = (dbus_int32_t)n; }
++        else if (strcmp(name, "Parent") == 0) {
++            dbus_message_iter_open_container(to, DBUS_TYPE_VARIANT, "(so)", &v);
++            if (t.what == IS_PROGRAM) put_ref(&v, a->up_name, a->up_path[0] ? a->up_path : NOWHERE);
++            else put_thing(a, &v, parent_of(a, t));
++            dbus_message_iter_close_container(to, &v);
++            return true;
++        } else return false;
++    } else if (strcmp(face, FACE("Application")) == 0 && t.what == IS_PROGRAM) {
++        if (strcmp(name, "ToolkitName") == 0) text = "blood-ui";
++        else if (strcmp(name, "Version") == 0 || strcmp(name, "ToolkitVersion") == 0) text = "0";
++        else if (strcmp(name, "AtspiVersion") == 0 || strcmp(name, "InterfaceVersion") == 0) text = "2.1";
++        else if (strcmp(name, "Id") == 0) num = a->id;
++        else return false;
++    } else if (strcmp(face, FACE("Action")) == 0 && e && is_control(e) && strcmp(name, "NActions") == 0) num = 1;
++    else if (strcmp(face, FACE("Text")) == 0 && e && has_text(e)) {
++        if (strcmp(name, "CharacterCount") == 0) num = letters(text_of(e), strlen(text_of(e)));
++        else if (strcmp(name, "CaretOffset") == 0) num = caret_of(e);
++        else return false;
++    } else return false;
++    dbus_message_iter_open_container(to, DBUS_TYPE_VARIANT, text ? "s" : "i", &v);
++    if (text) put(&v, DBUS_TYPE_STRING, &text);
++    else put(&v, DBUS_TYPE_INT32, &num);
++    dbus_message_iter_close_container(to, &v);
++    return true;
++}
++
++static DBusMessage *ask_properties(UiLinuxA11y *a, DBusMessage *ask, const char *member, Thing t) {
++    static const char *const all[][2] = {
++        { FACE("Accessible"), "Name" }, { FACE("Accessible"), "Description" }, { FACE("Accessible"), "Parent" }, { FACE("Accessible"), "ChildCount" }, { FACE("Accessible"), "Locale" },
++        { FACE("Accessible"), "AccessibleId" }, { FACE("Accessible"), "HelpText" }, { FACE("Application"), "ToolkitName" }, { FACE("Application"), "Version" },
++        { FACE("Application"), "ToolkitVersion" }, { FACE("Application"), "AtspiVersion" }, { FACE("Application"), "InterfaceVersion" }, { FACE("Application"), "Id" },
++        { FACE("Action"), "NActions" }, { FACE("Text"), "CharacterCount" }, { FACE("Text"), "CaretOffset" },
++    };
++    const char *face = NULL, *name = NULL;
++    DBusMessageIter in;
++    if (!dbus_message_iter_init(ask, &in) || dbus_message_iter_get_arg_type(&in) != DBUS_TYPE_STRING) return NULL;
++    dbus_message_iter_get_basic(&in, &face);
++    if (strcmp(member, "GetAll") != 0) {
++        if (!dbus_message_iter_next(&in) || dbus_message_iter_get_arg_type(&in) != DBUS_TYPE_STRING) return NULL;
++        dbus_message_iter_get_basic(&in, &name);
++    }
++    if (strcmp(member, "Set") == 0) {
++        // The registry numbers the programs it knows.
++        DBusMessageIter v;
++        if (strcmp(name, "Id") != 0 || !dbus_message_iter_next(&in) || dbus_message_iter_get_arg_type(&in) != DBUS_TYPE_VARIANT) return NULL;
++        dbus_message_iter_recurse(&in, &v);
++        if (dbus_message_iter_get_arg_type(&v) == DBUS_TYPE_INT32) { dbus_int32_t id = 0; dbus_message_iter_get_basic(&v, &id); a->id = id; }
++        return dbus_message_new_method_return(ask);
++    }
++    DBusMessage *out = dbus_message_new_method_return(ask);
++    DBusMessageIter it, list, item;
++    dbus_message_iter_init_append(out, &it);
++    if (strcmp(member, "Get") == 0) {
++        if (put_property(a, &it, face, name, t)) return out;
++        dbus_message_unref(out);
++        return dbus_message_new_error(ask, "org.freedesktop.DBus.Error.UnknownProperty", name);
++    }
++    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &list);
++    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
++        if (strcmp(all[i][0], face) != 0) continue;
++        // Asked first whether there is one: an entry that was begun cannot be taken back.
++        bool has = strcmp(face, FACE("Accessible")) == 0 || (strcmp(face, FACE("Application")) == 0 && t.what == IS_PROGRAM)
++            || (t.what == IS_NODE && ((strcmp(face, FACE("Action")) == 0 && is_control(&a->list[t.ix])) || (strcmp(face, FACE("Text")) == 0 && has_text(&a->list[t.ix]))));
++        if (!has) continue;
++        dbus_message_iter_open_container(&list, DBUS_TYPE_DICT_ENTRY, NULL, &item);
++        put(&item, DBUS_TYPE_STRING, &all[i][1]);
++        (void)put_property(a, &item, face, all[i][1], t);
++        dbus_message_iter_close_container(&list, &item);
++    }
++    dbus_message_iter_close_container(&it, &list);
++    return out;
++}
++
++static DBusHandlerResult asked(DBusConnection *bus, DBusMessage *ask, void *ctx) {
++    UiLinuxA11y *a = ctx;
++    if (dbus_message_get_type(ask) != DBUS_MESSAGE_TYPE_METHOD_CALL) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    const char *face = dbus_message_get_interface(ask), *member = dbus_message_get_member(ask);
++    if (!member) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    if (!face) face = "";
++    DBusMessage *out = NULL;
++    pthread_mutex_lock(&a->mu);
++    settle(a);
++    Thing t = thing_at(a, dbus_message_get_path(ask));
++    if (t.what == IS_NOTHING) out = dbus_message_new_error(ask, "org.freedesktop.DBus.Error.UnknownObject", "gone");
++    else if (strcmp(face, "org.freedesktop.DBus.Properties") == 0) out = ask_properties(a, ask, member, t);
++    else if (strcmp(face, FACE("Accessible")) == 0) out = ask_accessible(a, ask, member, t);
++    else if (strcmp(face, FACE("Component")) == 0 && t.what != IS_PROGRAM) out = ask_component(a, ask, member, t);
++    else if (strcmp(face, FACE("Action")) == 0 && t.what == IS_NODE && is_control(&a->list[t.ix])) out = ask_action(a, ask, member, &a->list[t.ix]);
++    else if (strcmp(face, FACE("Text")) == 0 && t.what == IS_NODE && has_text(&a->list[t.ix])) out = ask_text(a, ask, member, t);
++    else if (strcmp(face, FACE("Application")) == 0 && t.what == IS_PROGRAM && strcmp(member, "GetLocale") == 0) { const char *l = getenv("LANG"); if (!l) l = ""; out = answer(ask, DBUS_TYPE_STRING, &l); }
++    pthread_mutex_unlock(&a->mu);
++    if (!out) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    dbus_connection_send(bus, out, NULL);
++    dbus_message_unref(out);
++    return DBUS_HANDLER_RESULT_HANDLED;
++}
++
++// ---- what is told ----
++
++// The event `member` of what is at `path`; about `text`, about the thing at `other`, or about nothing more.
++static void say_of(UiLinuxA11y *a, const char *path, const char *face, const char *member, const char *detail, dbus_int32_t one, dbus_int32_t two, const char *text, const char *other) {
++    DBusMessage *m = dbus_message_new_signal(path, face, member);
++    if (!m) return;
++    DBusMessageIter it, v, more;
++    dbus_message_iter_init_append(m, &it);
++    put(&it, DBUS_TYPE_STRING, &detail);
++    put(&it, DBUS_TYPE_INT32, &one);
++    put(&it, DBUS_TYPE_INT32, &two);
++    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, text ? "s" : other ? "(so)" : "i", &v);
++    dbus_int32_t zero = 0;
++    if (text) put(&v, DBUS_TYPE_STRING, &text);
++    else if (other) put_ref(&v, a->me, other);
++    else put(&v, DBUS_TYPE_INT32, &zero);
++    dbus_message_iter_close_container(&it, &v);
++    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &more);
++    dbus_message_iter_close_container(&it, &more);
++    dbus_connection_send(a->bus, m, NULL);
++    dbus_message_unref(m);
++}
++
++static void say(UiLinuxA11y *a, Thing t, const char *face, const char *member, const char *detail, dbus_int32_t one, dbus_int32_t two, const char *text, Thing about) {
++    char path[96], other[96];
++    path_of(a, t, path, sizeof(path));
++    path_of(a, about, other, sizeof(other));
++    say_of(a, path, face, member, detail, one, two, text, about.what == IS_NOTHING ? NULL : other);
++}
++
++#define EV_OBJECT FACE("Event.Object")
++#define EV_WINDOW FACE("Event.Window")
++
++// The child at `place` of `t` is no more; it was at `path`.
++static void gone(UiLinuxA11y *a, Thing t, int32_t place, const char *path) {
++    char up[96];
++    if (!path) return;
++    path_of(a, t, up, sizeof(up));
++    say_of(a, up, EV_OBJECT, "ChildrenChanged", "remove", place, 0, NULL, path);
++    say_of(a, path, EV_OBJECT, "StateChanged", "defunct", 1, 0, NULL, NULL);
++}
++
++static void say_all(UiLinuxA11y *a) {
++    const Thing window = { IS_WINDOW, NONE }, none = { IS_NOTHING, NONE };
++    pthread_mutex_lock(&a->mu);
++    settle(a);
++    for (uint32_t i = 0; i < a->told_n; i++) {
++        Told *x = &a->told[i];
++        uint32_t ix = find_node(a, x->id);
++        Thing t = x->id == 0u ? window : ix != NONE && a->list[ix].told ? (Thing){ IS_NODE, ix } : none;
++        if (a->bus && t.what != IS_NOTHING) switch (x->kind) {
++            case TOLD_STATE: say(a, t, EV_OBJECT, "StateChanged", x->text, x->on, 0, NULL, none); break;
++            case TOLD_NAME:
++                say(a, t, EV_OBJECT, "PropertyChange", "accessible-name", 0, 0, t.what == IS_NODE ? name_of(&a->list[ix]) : a->title, none);
++                break;
++            // What lies in something new came with it.
++            case TOLD_CAME: if (a->list[ix].up == NONE || !a->list[a->list[ix].up].came) say(a, parent_of(a, t), EV_OBJECT, "ChildrenChanged", "add", (dbus_int32_t)a->list[ix].place, 0, NULL, t); break;
++            case TOLD_LEFT: gone(a, t, x->at, x->text); break;
++            case TOLD_CUT: say(a, t, EV_OBJECT, "TextChanged", "delete", x->at, x->len, x->text ? x->text : "", none); break;
++            case TOLD_TYPED: say(a, t, EV_OBJECT, "TextChanged", "insert", x->at, x->len, x->text ? x->text : "", none); break;
++            case TOLD_CARET: say(a, t, EV_OBJECT, "TextCaretMoved", "", caret_of(&a->list[ix]), 0, NULL, none); break;
++            case TOLD_PICKED: say(a, t, EV_OBJECT, "TextSelectionChanged", "", 0, 0, NULL, none); break;
++            case TOLD_WINDOW:
++                say(a, window, EV_WINDOW, x->on ? "Activate" : "Deactivate", "", 0, 0, a->title, none);
++                say(a, window, EV_OBJECT, "StateChanged", "active", x->on, 0, NULL, none);
++                break;
++            case TOLD_SAY: say(a, window, EV_OBJECT, "Announcement", "", x->on ? 1 : 2, 0, x->text, none); break;
++            default: break;
+         }
+-        a->focus_id = focus_id;
+-        if (focus_id != 0uLL) {
+-            format_node_path(path, sizeof(path), focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 1, 0);
++        free(x->text);
++    }
++    if (a->told_n > 0u) for (uint32_t i = 0; i < a->len; i++) a->list[i].came = false;
++    a->told_n = 0u;
++    pthread_mutex_unlock(&a->mu);
++    if (a->bus) dbus_connection_flush(a->bus);
++}
++
++// ---- the thread ----
++
++// Waits for one of its two buses or for the window, `ms` at most, and answers what has come.
++static void turn(UiLinuxA11y *a, int ms) {
++    struct pollfd fds[3] = { { .fd = a->wake, .events = POLLIN }, { .fd = -1, .events = POLLIN }, { .fd = -1, .events = POLLIN } };
++    DBusConnection *on[2] = { a->session, a->bus };
++    for (int i = 0; i < 2; i++) {
++        int fd = -1;
++        if (on[i] && dbus_connection_get_unix_fd(on[i], &fd)) fds[i + 1].fd = fd;
++        if (on[i] && dbus_connection_get_dispatch_status(on[i]) == DBUS_DISPATCH_DATA_REMAINS) ms = 0;
++        if (on[i] && dbus_connection_has_messages_to_send(on[i])) fds[i + 1].events |= POLLOUT;
++    }
++    if (poll(fds, 3, ms) < 0 && errno != EINTR) return;
++    uint64_t n;
++    if (fds[0].revents && read(a->wake, &n, sizeof(n)) < 0) { /* another took it */ }
++    for (int i = 0; i < 2; i++) {
++        if (!on[i]) continue;
++        (void)dbus_connection_read_write(on[i], 0);
++        while (dbus_connection_dispatch(on[i]) == DBUS_DISPATCH_DATA_REMAINS) { }
++    }
++}
++
++// Asks and goes on answering meanwhile: the other side may ask back before it answers.
++static DBusMessage *ask(UiLinuxA11y *a, DBusConnection *bus, DBusMessage *m, int ms) {
++    DBusPendingCall *wait = NULL;
++    DBusMessage *got = NULL;
++    if (m && dbus_connection_send_with_reply(bus, m, &wait, ms) && wait) {
++        while (!dbus_pending_call_get_completed(wait) && !atomic_load(&a->stop) && dbus_connection_get_is_connected(bus)) turn(a, 100);
++        if (dbus_pending_call_get_completed(wait)) got = dbus_pending_call_steal_reply(wait);
++        else dbus_pending_call_cancel(wait);
++        dbus_pending_call_unref(wait);
++    }
++    if (m) dbus_message_unref(m);
++    if (got && dbus_message_get_type(got) == DBUS_MESSAGE_TYPE_ERROR) { dbus_message_unref(got); got = NULL; }
++    return got;
++}
++
++static bool reader_is_on(UiLinuxA11y *a) {
++    const char *face = "org.a11y.Status", *names[2] = { "IsEnabled", "ScreenReaderEnabled" };
++    for (int i = 0; i < 2; i++) {
++        DBusMessage *m = dbus_message_new_method_call("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get");
++        if (m) dbus_message_append_args(m, DBUS_TYPE_STRING, &face, DBUS_TYPE_STRING, &names[i], DBUS_TYPE_INVALID);
++        DBusMessage *got = ask(a, a->session, m, 5000);
++        DBusMessageIter it, v;
++        dbus_bool_t on = FALSE;
++        if (got && dbus_message_iter_init(got, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
++            dbus_message_iter_recurse(&it, &v);
++            if (dbus_message_iter_get_arg_type(&v) == DBUS_TYPE_BOOLEAN) dbus_message_iter_get_basic(&v, &on);
+         }
++        if (got) dbus_message_unref(got);
++        if (on) return true;
+     }
+-    dbus_connection_flush(a->bus);
+-    return true;
++    return false;
+ }
+ 
+-bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+-    if (!a || !a->bus || !text || text_len == 0u) {
+-        if (!a || !a->bus) errno = ENOSYS;
++static void leave(UiLinuxA11y *a) {
++    if (!a->bus) return;
++    pthread_mutex_lock(&a->mu);
++    atomic_store(&a->on, false);
++    pthread_mutex_unlock(&a->mu);
++    dbus_connection_close(a->bus);
++    dbus_connection_unref(a->bus);
++    a->bus = NULL;
++}
++
++static bool join(UiLinuxA11y *a) {
++    char address[512] = { 0 };
++    const char *env = getenv("AT_SPI_BUS_ADDRESS"), *got = NULL;
++    if (env && env[0]) snprintf(address, sizeof(address), "%s", env);
++    else if (a->session) {
++        DBusMessage *m = ask(a, a->session, dbus_message_new_method_call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress"), 5000);
++        if (m && dbus_message_get_args(m, NULL, DBUS_TYPE_STRING, &got, DBUS_TYPE_INVALID)) snprintf(address, sizeof(address), "%s", got);
++        if (m) dbus_message_unref(m);
++    }
++    if (!address[0]) return false;
++    DBusConnection *bus = dbus_connection_open_private(address, NULL);
++    if (!bus) return false;
++    dbus_connection_set_exit_on_disconnect(bus, FALSE);
++    static const DBusObjectPathVTable face = { .message_function = asked };
++    if (!dbus_bus_register(bus, NULL) || !dbus_connection_register_fallback(bus, "/org/a11y/atspi/accessible", &face, a)) {
++        dbus_connection_close(bus);
++        dbus_connection_unref(bus);
+         return false;
+     }
+-    size_t max_len = text_len > 4096uLL ? 4096u : (size_t)text_len;
+-    const uint8_t *nul = memchr(text, 0, max_len);
+-    if (nul) max_len = (size_t)(nul - text);
+-    size_t clamped = ui_utf8_clamp(text, max_len, max_len);
+-    if (clamped == 0u) return false;
+-    char *msg = dup_utf8_slice(text, (uint64_t)clamped, 0u, (uint32_t)clamped);
+-    if (!msg) return false;
+-    bool sent = emit_atspi_signal(a->bus, "/org/a11y/atspi/accessible/root", "Announcement", msg, polite ? 1 : 2, 0);
+-    if (sent) dbus_connection_flush(a->bus);
+-    free(msg);
+-    return sent;
++    pthread_mutex_lock(&a->mu);
++    a->bus = bus;
++    snprintf(a->me, sizeof(a->me), "%s", dbus_bus_get_unique_name(bus));
++    a->settled = false;
++    atomic_store(&a->on, true);
++    pthread_mutex_unlock(&a->mu);
++    DBusMessage *m = dbus_message_new_method_call(FACE("Registry"), ROOT "root", FACE("Socket"), "Embed");
++    DBusMessageIter it, pair;
++    if (m) { dbus_message_iter_init_append(m, &it); put_ref(&it, a->me, ROOT "root"); }
++    DBusMessage *home = ask(a, bus, m, 10000);
++    if (home && dbus_message_iter_init(home, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRUCT) {
++        const char *name = NULL, *path = NULL;
++        dbus_message_iter_recurse(&it, &pair);
++        if (dbus_message_iter_get_arg_type(&pair) == DBUS_TYPE_STRING) dbus_message_iter_get_basic(&pair, &name);
++        if (dbus_message_iter_next(&pair) && dbus_message_iter_get_arg_type(&pair) == DBUS_TYPE_OBJECT_PATH) dbus_message_iter_get_basic(&pair, &path);
++        snprintf(a->up_name, sizeof(a->up_name), "%s", name ? name : "");
++        snprintf(a->up_path, sizeof(a->up_path), "%s", path ? path : "");
++    }
++    if (home) dbus_message_unref(home);
++    // A window that has the keyboard already is not told of again by itself.
++    pthread_mutex_lock(&a->mu);
++    if (a->active) tell(a, 0u, TOLD_WINDOW, true, 0, 0, NULL);
++    if (a->focus) tell(a, a->focus, TOLD_STATE, true, 0, 0, "focused");
++    pthread_mutex_unlock(&a->mu);
++    return true;
+ }
+ 
+-void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+-    if (!a) return;
+-    for (uint32_t i = 0; i < a->len; i++) {
+-        free(a->entries[i].label);
+-        free(a->entries[i].value);
++static DBusHandlerResult turned_on_or_off(DBusConnection *bus, DBusMessage *m, void *ctx) {
++    (void)bus;
++    if (dbus_message_is_signal(m, "org.freedesktop.DBus.Properties", "PropertiesChanged") && dbus_message_has_path(m, "/org/a11y/bus")) *(bool *)ctx = true;
++    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++}
++
++static void *listen_to_readers(void *ctx) {
++    UiLinuxA11y *a = ctx;
++    const char *env = getenv("AT_SPI_BUS_ADDRESS");
++    bool look = true, fixed = env && env[0];
++    if (!fixed) {
++        a->session = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
++        if (!a->session) return NULL;
++        dbus_connection_set_exit_on_disconnect(a->session, FALSE);
++        (void)dbus_connection_add_filter(a->session, turned_on_or_off, &look, NULL);
++        dbus_bus_add_match(a->session, "type='signal',interface='org.freedesktop.DBus.Properties',path='/org/a11y/bus',arg0='org.a11y.Status'", NULL);
+     }
+-    free(a->entries);
+-    if (a->bus) dbus_connection_unref(a->bus);
+-    free(a);
++    while (!atomic_load(&a->stop)) {
++        if (look) {
++            look = false;
++            bool on = fixed || reader_is_on(a);
++            if (on && !a->bus) (void)join(a);
++            else if (!on) leave(a);
++        }
++        say_all(a);
++        if (a->bus && !dbus_connection_get_is_connected(a->bus)) leave(a);
++        if (a->session && !dbus_connection_get_is_connected(a->session)) break;
++        turn(a, -1);
++    }
++    leave(a);
++    if (a->session) { dbus_connection_close(a->session); dbus_connection_unref(a->session); a->session = NULL; }
++    return NULL;
+ }
+ 
+ #else
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    (void)title;
++UiLinuxA11y *ui_linux_a11y_create(const char *title, UiLinuxA11yHost host) {
++    (void)title; (void)host;
+     errno = ENOSYS;
+     return NULL;
+ }
+@@ -262,6 +1255,8 @@ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_l
+     return false;
+ }
+ 
++void ui_linux_a11y_active(UiLinuxA11y *a, bool active) { (void)a; (void)active; }
++
+ void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+     (void)a;
+ }
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 129f051..14980c4 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -281,6 +281,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+     if (s->focused == on) return;
+     s->focused = on;
+     if (s->kind == UI_SURFACE_XCB) ui_linux_ime_focus(s, on);
++#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++    ui_linux_a11y_active(s->a11y, on);
++#endif
+     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
+ }
+ 
+@@ -1295,8 +1298,7 @@ uint64_t blood_ui_capabilities(void) {
+ #endif
+ #if UI_LINUX_HAS_WGPU
+     uint64_t caps = UI_CAP_UI_SCALE;
+-    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
+-    // registration and siiva{sv} signals is wired (UI_LINUX_A11Y_ENABLED == 0).
++    // What a reader finds is told over AT-SPI (a11y_linux.c), where D-Bus is built in.
+ #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+     caps |= UI_CAP_A11Y;
+ #endif
+@@ -1739,6 +1741,28 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
+ uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+     (void)host; (void)msg_out; (void)msg_cap; return 0u;
+ }
++#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++static void a11y_act(void *ctx, uint32_t what, uint64_t id) {
++    LinuxShell *s = ctx;
++    pthread_mutex_lock(&s->mu);
++    (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_A11Y_ACTION, .mods = what, .a = (int32_t)(uint32_t)id, .b = (int32_t)(uint32_t)(id >> 32), .t_ns = mono_ns() });
++    pthread_mutex_unlock(&s->mu);
++    signal_wake(s);
++}
++static void a11y_size(void *ctx, float *w, float *h) { const LinuxShell *s = ctx; *w = (float)s->w_pt; *h = (float)s->h_pt; }
++static void a11y_place(void *ctx, float *scale, int32_t *x, int32_t *y) {
++    LinuxShell *s = ctx;
++    // On Wayland a window does not learn where it is, and counts in the desktop's points.
++    *scale = s->kind == UI_SURFACE_XCB ? effective_scale(s) : ui_scale_of(s);
++    if (x && y && s->kind == UI_SURFACE_XCB) x11_root_place(s, x, y);
++}
++static UiLinuxA11y *a11y_of(LinuxShell *s) {
++    // A window nobody sees is nothing for a reader.
++    if (!s->a11y && s->kind != UI_SURFACE_HEADLESS) s->a11y = ui_linux_a11y_create(s->title, (UiLinuxA11yHost){ .ctx = s, .act = a11y_act, .size = a11y_size, .place = a11y_place, .active = s->focused });
++    return s->a11y;
++}
++#endif
++
+ uint64_t blood_ui_a11y_update(
+     uint64_t host,
+     const UiA11yNode *nodes, uint64_t node_count,
+@@ -1750,9 +1774,8 @@ uint64_t blood_ui_a11y_update(
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
+-    uint64_t ok = 0u;
+-    if (s->a11y) {
++    uint64_t ok = s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
++    if (a11y_of(s)) {
+         ok = ui_linux_a11y_update(
+             s->a11y, nodes, node_count, removed, removed_count, text_bytes, text_len,
+             focus_id, focus_changed != 0uLL
+@@ -1773,9 +1796,8 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !text || text_len == 0u) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
+     uint64_t ok = 0u;
+-    if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
++    if (a11y_of(s)) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+     return ok;
+ #endif
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index bfd7c41..4f1b8ff 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -131,8 +131,21 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ #define UI_NO_CLIP      0xFFFFFFFFu
+ 
+ // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
++#if UI_LINUX_HAS_ATSPI
++#  define UI_LINUX_A11Y_ENABLED 1
++#endif
+ typedef struct UiLinuxA11y UiLinuxA11y;
+-UiLinuxA11y *ui_linux_a11y_create(const char *title);
++// What a reader asks of the window, from a thread of its own: UI_A11Y_ACT_* on a node, how large the window is in points,
++// and how many pixels a point has and where the window is on the screen (0, 0 where nobody may know).
++typedef struct UiLinuxA11yHost {
++    void *ctx;
++    void (*act)(void *ctx, uint32_t what, uint64_t id);
++    void (*size)(void *ctx, float *w, float *h);
++    void (*place)(void *ctx, float *scale, int32_t *x, int32_t *y);
++    bool active;
++} UiLinuxA11yHost;
++UiLinuxA11y *ui_linux_a11y_create(const char *title, UiLinuxA11yHost host);
++void         ui_linux_a11y_active(UiLinuxA11y *a, bool active);
+ bool         ui_linux_a11y_update(
+     UiLinuxA11y *a,
+     const UiA11yNode *nodes, uint64_t node_count,
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index ab328fc..bf5e54e 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -298,7 +298,7 @@ test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _S
+         assert h.contains("UI_LINUX_HAS_ATSPI") && h.contains("UI_LINUX_HAS_TEXT_INPUT")
+         assert wl.contains("zwp_text_input_manager_v3_interface")
+         assert wl.contains("zwp_text_input_v3_set_cursor_rectangle")
+-        assert ax.contains("org.a11y.atspi.Event.Object")
++        assert ax.contains("FACE(\"Event.Object\")")
+         assert ax.contains("UI_LINUX_DEP_LIB(\"dbus-1\");")
+         assert !ax.contains("blood_mac_") && !ax.contains("Knife") && !ax.contains("knife")
+         assert p.contains("UI_LINUX_HAS_TEXT_INPUT")
+@@ -492,7 +492,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
+         assert c.contains("s->wl_comp_ver >= 3u")
+         assert wl.contains("fstat(fd, &st)")
+         assert c.contains("snap_pt_for_buffer_scale(")
+-        assert ax.contains("dbus_connection_set_exit_on_disconnect(conn, FALSE);")
++        assert ax.contains("dbus_connection_set_exit_on_disconnect(bus, FALSE);")
+         assert h.contains("%0x6fff4c04")
+         for opt in [
+             "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
+diff --git a/pkg/ui/mac/a11y_mac.m b/pkg/ui/mac/a11y_mac.m
+index 4a3964e..819afcb 100644
+--- a/pkg/ui/mac/a11y_mac.m
++++ b/pkg/ui/mac/a11y_mac.m
+@@ -678,8 +678,9 @@ bool ui_mac_a11y_update(
+             el.relY = n->y;
+             el.relW = n->w;
+             el.relH = n->h;
+-            el.posInSet = n->pos_in_set;
+-            el.setSize = n->set_size;
++            // A field says its caret there, which is no place in a list.
++            el.posInSet = n->role == UI_A11Y_ROLE_TEXT_FIELD ? 0u : n->pos_in_set;
++            el.setSize = n->role == UI_A11Y_ROLE_TEXT_FIELD ? 0u : n->set_size;
+             el.labelText = next_label;
+             el.valueText = next_value;
+         }
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index 31c5e38..fc79ee0 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -134,6 +134,8 @@
+ #define UI_A11Y_FLAG_DISABLED 8u
+ #define UI_A11Y_FLAG_SELECTABLE 16u
+ #define UI_A11Y_FLAG_READ_ONLY 32u
++// Of a field: more than one line. A field's pos_in_set and set_size are its caret and the other end of what is selected.
++#define UI_A11Y_FLAG_LINES 128u
+ 
+ // Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
+ #ifndef UI_IME_BUF_CAP
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 77c17aa..ae0a6eb 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2752,6 +2752,11 @@ pub struct Mark {
+     multiline_field: bool = false
+     field_label: Option<(u32, u32)> = Option.None
+     decorative: bool = false
++    /// Words an app edits itself, by their name (`View.describe_field`), with where the caret and the other end of what is
++    /// selected are, as bytes of the value.
++    text: Option<(u32, u32)> = Option.None
++    caret: u32 = 0u32
++    anchor: u32 = 0u32
+     draggable: bool = false
+     input_handler: bool = false
+     flags: u8
+@@ -2761,15 +2766,28 @@ pub struct Mark {
+ 
+ namespace ui
+ 
+-/// Omit the last node and its paint-only subtree from accessibility hit testing and
++/// What `View.describe` and `View.decorative` speak of: the node or container declared last, or the container just opened
++/// while nothing is in it yet, as for `View.on_input`.
++@budget(max_heap_allocs: 0)
++priv fn last_told_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
++    if v.last_closed != ui.NO_NODE && v.last_closed.to_u64() >= v.msg_floor && v.last_closed.to_u64() < v.decl.len() { .Some(v.last_closed) } else { last_scoped_node(v) }
++}
++
++/// Adds a mark where the marks of its node are: they are read along with the nodes.
++priv fn push_mark<Msg>(mut v: ui.View<Msg>, m: ui.engine.Mark) {
++    let k = v.decl.marks.len()
++    v.decl.marks.push(m)
++    while k > 0u64 && v.decl.marks[k - 1u64].node > m.node { v.decl.marks[k] = v.decl.marks[k - 1u64]; k -= 1u64 }
++    v.decl.marks[k] = m
++    v.edit_gen = v.edit_gen.wrapping_add(1u64)
++}
++
++/// Omit the last node or container and its paint-only subtree from accessibility hit testing and
+ /// `lint_layout` pill-padding and sibling-overlap checks.
+ /// Use for ornaments over a control that already owns the name and action.
+ pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
+-    let .Some(node) = last_scoped_node(v) else { return }
+-    v.decl.marks.push(ui.engine.Mark {
+-        node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32
+-    })
+-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
++    let .Some(node) = last_told_node(v) else { return }
++    push_mark(mut v, ui.engine.Mark { node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+ }
+ 
+ /// Declare the last button's state. Off is distinct from a plain push button.
+@@ -2784,15 +2802,29 @@ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
+ }
+ 
+ priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value_at: u32, value_len: u32) {
+-    v.decl.marks.push(ui.engine.Mark { node, flags, value_at, value_len })
+-    v.edit_gen = v.edit_gen.wrapping_add(1u64)
++    push_mark(mut v, ui.engine.Mark { node, flags, value_at, value_len })
+ }
+ 
+-/// Tells a screen reader more about the node declared last: its `flags` (`CHECKED`,
+-/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`) and its `value`, such as a field's text.
++/// Tells a screen reader that the node or container declared last is a field of its own: words the app paints and edits
++/// itself through `View.on_input`. `label` is what it is called, `value` what is written in it, `caret` and `anchor` the two
++/// ends of what is selected, as bytes of it, the same where nothing is. `flags` as for `View.describe`, `LINES` with them for
++/// one that takes more than a line.
++pub fn View.describe_field<Msg>(mut v: ui.View<Msg>, label: str, value: str, caret: u32, anchor: u32, flags: u8 = 0u8) {
++    let .Some(node) = last_told_node(v) else { return }
++    let at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, label)
++    let value_at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, value)
++    push_mark(mut v, ui.engine.Mark { node, flags, value_at, value_len: value.len().to_u32(), text: .Some((at, label.len().to_u32())), caret, anchor })
++}
++
++/// Tells a screen reader more about the node or container declared last: its `flags` (`CHECKED`,
++/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`, `HEADING`) and its `value`, such as a
++/// field's text. With `PASSED` the Tab key goes past it and `value` is not told: a name an app gives a
++/// node to find it by.
+ /// Appends `value` in a single bulk copy into `Decl.bytes`.
+ pub fn View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str) {
+-    let .Some(node) = last_scoped_node(v) else { return }
++    let .Some(node) = last_told_node(v) else { return }
+     let at = v.decl.bytes.len().to_u32()
+     std.buf.push_str(mut v.decl.bytes.items, value)
+     push_describe_mark(mut v, node, flags, at, value.len().to_u32())
+@@ -2800,7 +2832,7 @@ pub fn View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str) {
+ 
+ /// Like `View.describe`, copying a UTF-8 byte slice directly into `Decl.bytes` in bulk.
+ pub fn View.describe_bytes<Msg>(mut v: ui.View<Msg>, flags: u8, value: [u8]) {
+-    let .Some(node) = last_scoped_node(v) else { return }
++    let .Some(node) = last_told_node(v) else { return }
+     let at = v.decl.bytes.len().to_u32()
+     v.decl.bytes.push_bytes(value)
+     push_describe_mark(mut v, node, flags, at, value.len().to_u32())
+@@ -2809,7 +2841,7 @@ pub fn View.describe_bytes<Msg>(mut v: ui.View<Msg>, flags: u8, value: [u8]) {
+ /// Like `View.describe`, formatting `value` in base 10 via a stack buffer so numeric
+ /// accessibility values never allocate a temporary `str`.
+ pub fn View.describe_u64<Msg>(mut v: ui.View<Msg>, flags: u8, value: u64) {
+-    let .Some(node) = last_scoped_node(v) else { return }
++    let .Some(node) = last_told_node(v) else { return }
+     let digits: [u8; 24] = [0u8; 24]
+     let len = std.text.write_decimal(mut digits, 0u64, value)
+     let at = v.decl.bytes.len().to_u32()

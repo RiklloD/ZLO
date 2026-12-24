@@ -523,6 +523,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, h: f32) {
             // Now is taken hold of and pulled ahead.
             v.col("now", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: w * NOW - GRIP * 0.5, top: FELT_HIGH - felt } }) { mut v =>
                 v.rect("grip", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: GRIP }, h: .Fill })
+                v.describe(0, "Pull now ahead for quiet")
                 let left = w * NOW - GRIP * 0.5
                 v.on_drag { e => .Some(zlo.mission.quiet.msg(.Pull { x: left + e.x - e.rect.x, done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel })) }
                 v.on_input { move e => match e.kind {

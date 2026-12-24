@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""xdrive OUT.png BIN [--size WxH] [--env K=V]... [--args "..."] [--keep] -- STEP...
+"""xdrive OUT.png BIN [--size WxH] [--env K=V]... [--args "..."] [--keep] [--reader] -- STEP...
 Runs BIN in its own off-screen X server (software Vulkan) and performs steps:
   sleep:S  move:X,Y  click:X,Y  rclick:X,Y  dbl:X,Y  down:X,Y  up:X,Y  type:TEXT  key:KEYSYM
   wheel:N (N>0 down)  shot:FILE  sh:COMMAND (in a shell on the same screen and bus, waited for)
+  heard[:FILE] (with --reader: what a screen reader finds in the window, printed or written: dev/heard)
+  press:NAME (with --reader: what is called that is pressed as a screen reader does)
   quit (asks the window to close, as its frame's button does, and waits for the program to end)
 Prints the program's stderr/stdout tail.
 The program gets a message bus and a runtime folder of its own: through the person's it would open file
-dialogs, notices and windows on their desktop."""
+dialogs, notices and windows on their desktop. --reader puts the accessibility service on that bus, as if a
+screen reader were running there."""
 import atexit, os, shutil, signal, subprocess, sys, tempfile, time, random
 a=sys.argv[1:]; out=a.pop(0); binp=os.path.abspath(a.pop(0))
-size="1440x900"; env=dict(os.environ); args=[]; steps=[]; keep=False
+size="1440x900"; env=dict(os.environ); args=[]; steps=[]; keep=reader=False
 while a:
     x=a.pop(0)
     if x=="--size": size=a.pop(0)
     elif x=="--env": k,v=a.pop(0).split("=",1); env[k]=v
     elif x=="--args": args=a.pop(0).split()
     elif x=="--keep": keep=True
+    elif x=="--reader": reader=True
     elif x=="--": steps=a; break
 W,H=size.split("x")
 d=random.randint(100,900)
@@ -35,12 +39,22 @@ if shutil.which("dbus-daemon"):
     bus=subprocess.Popen(["dbus-daemon","--nofork","--nopidfile",f"--config-file={run}/bus.conf"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     env["DBUS_SESSION_BUS_ADDRESS"]=f"unix:path={run}/bus"
 def clean():
-    for q in (p,bus,wm,xv):
+    for q in (p,reg,a11y,bus,wm,xv):
         if q and q.poll() is None: q.terminate()
     shutil.rmtree(run,ignore_errors=True)
-wm=p=None
+wm=p=a11y=reg=None
 atexit.register(clean); signal.signal(signal.SIGTERM,lambda *_: sys.exit("cut short"))
 wm=subprocess.Popen(["openbox"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) if env.get("XD_WM") else None
+if reader:
+    # Its settings live in memory: the person's are neither read nor written. It ends with its bus.
+    a11y=subprocess.Popen(["/usr/libexec/at-spi-bus-launcher","--launch-immediately"],env={**env,"GSETTINGS_BACKEND":"memory","HOME":run},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    for name in ("IsEnabled","ScreenReaderEnabled"):
+        for _ in range(20):
+            if subprocess.run(["busctl",f"--address={env['DBUS_SESSION_BUS_ADDRESS']}","set-property","org.a11y.Bus","/org/a11y/bus","org.a11y.Status",name,"b","true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0: break
+            time.sleep(.1)
+    # Nothing starts by itself on a bus of our own, not the registry either.
+    reg=subprocess.Popen(["/usr/libexec/at-spi2-registryd"],env={**env,"HOME":run},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    time.sleep(.3)
 log=open(out+".log","w")
 try: p=subprocess.Popen([binp]+args,env=env,stdout=log,stderr=log)
 except OSError as e:
@@ -65,6 +79,8 @@ for s in steps:
         n=int(v); x("click","--repeat",abs(n),"--delay",20,5 if n>0 else 4)
     elif k=="shot": time.sleep(.35); shot(v)
     elif k=="sh": subprocess.run(v,shell=True,env={**os.environ,"DISPLAY":env["DISPLAY"],"DBUS_SESSION_BUS_ADDRESS":env["DBUS_SESSION_BUS_ADDRESS"]})
+    elif k=="heard": subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),"heard")]+([v] if v else []),env=env)
+    elif k=="press": subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),"heard"),"--press",v],env=env)
     elif k=="quit":
         x("search","--onlyvisible","--name",".","windowquit")
         try: p.wait(5)

@@ -66,7 +66,7 @@ fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, size: f32, 
 
 /// Lays `body` in a box `w` wide whose top left corner is at `x`, `y`; none of it left of the page.
 @inline
-fn put(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, w: f32, align: ui.Align, body: |mut ui.View<zlo.Msg>| -> ()) {
+fn put(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, w: f32, align: ui.Align, said: bool, body: |mut ui.View<zlo.Msg>| -> ()) {
     // Off the left edge a centred box gives way on both sides, so that its middle stays.
     let over = std.f32.max(-x, 0.0)
     let wide = w - over * (if align is .Center { 2.0 } else { 1.0 })
@@ -74,6 +74,8 @@ fn put(mut v: ui.View<zlo.Msg>, key: str, x: f32, y: f32, w: f32, align: ui.Alig
     v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x + over, top: y } }) { mut v =>
         v.col("b", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 1.0, align }) { mut v => body(mut v) }
     }
+    // A button that is there says them.
+    if said { v.decorative() }
 }
 
 /// A button for the keyboard and for who is read to, on the body itself.
@@ -100,7 +102,7 @@ fn planet(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64) {
     let w = zlo.mission.orrery.NAME_W
     // A quiet planet has nothing to add to its name.
     let said = zlo.mission.words.under(x.tally, f)
-    put(mut v, "mc-name-${x.profile_id}", t.name[0] + w / 2.0 * (1.0 - t.k), t.name[1], w * t.k, .Center) { mut v =>
+    put(mut v, "mc-name-${x.profile_id}", t.name[0] + w / 2.0 * (1.0 - t.k), t.name[1], w * t.k, .Center, true) { mut v =>
         v.row("name", ui.Box { w: .Fixed { pt: t.room * t.k }, h: .Hug, justify: .Center }) { mut v => line(s, mut v, "t", f.display_name, 14.0 * t.k, zlo.kit.SANS_SEMIBOLD, p.text, t.ink) }
         if !said.is_empty() {
             v.row("said", ui.Box { w: .Hug, h: .Hug, gap: 5.0 * t.k }) { mut v =>
@@ -113,13 +115,13 @@ fn planet(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64) {
     }
 }
 
-/// A moon's or a pebble's name and one line, on the side the rig chose.
-fn beside(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, title: str, sub: Option<str>, sign: zlo.mission.sky.Sign, pebble: bool) {
+/// A moon's or a pebble's name and one line, on the side the rig chose; `button` where one says them.
+fn beside(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, title: str, sub: Option<str>, sign: zlo.mission.sky.Sign, pebble: bool, button: bool) {
     if t.ink <= 0.01 { return }
     let p = s.l.p
     let w = zlo.mission.orrery.NAME_W
     let most = if pebble { zlo.mission.orrery.PEBBLE_W } else { t.room }
-    put(mut v, "mc-name-${id.key()}", if t.left { t.name[0] + w - most } else { t.name[0] }, t.name[1], most, if t.left { .End } else { .Start }) { mut v =>
+    put(mut v, "mc-name-${id.key()}", if t.left { t.name[0] + w - most } else { t.name[0] }, t.name[1], most, if t.left { .End } else { .Start }, button) { mut v =>
         line(s, mut v, "title", title, if pebble { 12.5 } else { 13.5 }, zlo.kit.SANS_MEDIUM, if sign is .Still { p.muted } else { p.text }, t.ink)
         if sub is .Some(x) { line(s, mut v, "sub", x, 11.5, zlo.kit.SANS, if sign is .News { p.muted } else { zlo.mission.words.sign_ink(p, sign) }, t.ink) }
     }
@@ -138,14 +140,14 @@ fn moon(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64, x: zlo.mission.sky.Moo
     let map = s.mission.store.map
     let sub = zlo.mission.words.project_line(map, p, x.sign, s.wall_ms)
     if here { button(mut v, .Project(x.project_id.clone()), t, spoken(p.title, sub)) }
-    beside(s, mut v, .Project(x.project_id.clone()), t, p.title, sub, x.sign, false)
+    beside(s, mut v, .Project(x.project_id.clone()), t, p.title, sub, x.sign, false, here)
     if !here { return }
     for c in x.pebbles {
         let .Some(tag) = s.mission.rig.crumb_tag(j, c.thread_id) else { continue }
         let .Some(task) = s.mission.store.task(c.thread_id) else { continue }
         let line = zlo.mission.words.task_line(map, task, s.wall_ms)
         button(mut v, .Task(c.thread_id.clone()), tag, spoken(task.title, line))
-        beside(s, mut v, .Task(c.thread_id.clone()), tag, task.title, line, c.sign, true)
+        beside(s, mut v, .Task(c.thread_id.clone()), tag, task.title, line, c.sign, true, true)
     }
 }
 

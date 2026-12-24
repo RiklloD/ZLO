@@ -41,7 +41,7 @@ pub fn check_h(l: zlo.kit.Look, detail: bool) -> f32 { std.num.max<f32>(30.0, l.
 pub fn check(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, detail: str, on: bool, move msg: zlo.Msg) {
     let p = l.p
     let h = check_h(l, !detail.is_empty())
-    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: label.clone(), h, on: .Some(zlo.kit.list_fill(p)) }, move msg) { mut v =>
+    zlo.kit.row(mut v, l, key, zlo.kit.Row { label: label.clone(), h, on: .Some(zlo.kit.list_fill(p)), told: .Ticked(on) }, move msg) { mut v =>
         v.col("box", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
             let st = v.style(ui.Style { bg: .Some(if on { p.accent } else { ui.Color.clear() }), border_w: 1.0, border: .Some(if on { p.accent } else { p.border_strong.on(zlo.kit.list_fill(p)) }), radius: 4.0, corners: .Squircle })
             v.row("b", ui.Box { style: st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
@@ -53,7 +53,6 @@ pub fn check(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, label: str, det
             if !detail.is_empty() { zlo.kit.line_fill(mut v, l, "d", detail, l.xs().tint(p.faint)) }
         }
     }
-    v.describe(if on { ui.CHECKED } else { 0 }, "")
 }
 
 /// A quiet line at the foot of a popover.

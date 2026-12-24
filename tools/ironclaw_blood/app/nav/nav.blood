@@ -215,7 +215,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.col("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => zlo.kit.para(mut v, s.l, "t", "No setting matches \u{201c}$query\u{201d}.", s.l.sm().tint(p.muted)) }
         }
         for (name, hits) in found {
-            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs().medium()) }
+            v.row("h-$name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => zlo.kit.line(mut v, s.l, "t", name, s.l.xs().medium()); v.describe(ui.HEADING, "") }
             for hit in hits { page_row(s, mut v, hit) }
         }
     }
