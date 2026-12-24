@@ -44,9 +44,9 @@ test "a right press offers to copy what is selected, or the word under it" {
     assert h.text(d) == "dusk" && acts.len() == 3
     // The same for a line of its own.
     let e = zlo.kit.Editor.of("zlo serve now")
-    zlo.pages.offer.on_words(mut e, mut acts, 6, point.x, point.y)
+    zlo.pages.offer.on_words(mut e, mut acts, 6, point)
     assert acts[3] is .Offer { text: word, .. } && word == "serve" && !e.dragging
     let _ = e.apply(.SelectAll)
-    zlo.pages.offer.on_words(mut e, mut acts, 6, point.x, point.y)
+    zlo.pages.offer.on_words(mut e, mut acts, 6, point)
     assert acts[4] is .Offer { text: all, .. } && all == "zlo serve now"
 }
