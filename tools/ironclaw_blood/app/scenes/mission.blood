@@ -43,6 +43,16 @@ fn planets(mut s: zlo.State) {
     zlo.mission.set_map(mut s, zlo.scenes.data.map(move profiles, []))
 }
 
+/// The same garden with a ring round every planet, turned so that one of the outer ones hangs low in front, where its
+/// name would reach into Nova's words.
+fn ringed(mut s: zlo.State) {
+    planets(mut s)
+    for i in 0u64..10 { s.prefs.mission_dials.insert("glaze-$i", zlo.mission.orrery.RINGED) }
+    zlo.mission.set_map(mut s, s.mission.store.map.clone())
+    s.mission.rig.face(s.mission.sky.planets[8].angle)
+    s.mission.rig.still()
+}
+
 /// Sixty projects in one profile with a long name, and the drawer of those past its moons.
 fn drawer(mut s: zlo.State) {
     let map = zlo.scenes.data.day()
@@ -115,6 +125,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-empty" => { scene(mut s, zlo.scenes.data.empty()); zlo.mission.bar.focus(mut s, ""); s.mission.rig.still() }
         "mission-many" => scene(mut s, zlo.scenes.data.crowd())
         "mission-planets" => planets(mut s)
+        "mission-ringed" => ringed(mut s)
         "mission-drawer" => drawer(mut s)
         "mission-broken" => broken(mut s)
         "mission-plain" => { let _ = zlo.scenes.pane.set(mut s, "mission-sheet-decision"); s.prefs.frosted_menus = false }

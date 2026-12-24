@@ -9,6 +9,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "operator-setup" => setup(mut s)
         "operator-config" => config(mut s)
         "operator-extensions" => extensions(mut s)
+        "operator-extensions-refused" => {
+            extensions(mut s)
+            for i in 0..s.operator.extensions.groups.len() { s.operator.extensions.groups[i].wrong = "The client secret is not one of this Slack app's." }
+        }
         "operator-logs" => logs(mut s)
         "operator-inspector" => inspector(mut s)
         _ => return false

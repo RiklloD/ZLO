@@ -46,7 +46,8 @@ the talk with Nova. What is under the eye stays where it is. A quiet line at the
 
 `app/mission/orrery/labels.blood`. The place Nova's words take is given away before any planet's name is, so a name that would hang
 into them stands beside or over its planet. The garden does not move for it. The same goes for a line that passes over the talk
-("Settled …"). The Rune app writes a name over the sentence when a planet with a ring comes to the front.
+("Settled …"). The Rune app writes a name over the sentence when a planet with a ring comes to the front. Scene: `mission-ringed`,
+with `-light`.
 
 ## Quiet for a while
 
