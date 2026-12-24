@@ -1,7 +1,7 @@
 # Where the port stands
 
-2026-12-23. **The port of the new interface is complete on Linux; it has not replaced the Rune app.** That is the user's
-step ([handover.md](handover.md)). Statuses: *done* (built, merged, tested, looked at), *open*. Feature by feature:
+2026-12-24. **The port of the new interface is complete on Linux and macOS, and it has replaced the Rune app**
+([handover.md](handover.md)). Statuses: *done* (built, merged, tested, looked at), *open*. Feature by feature:
 [feature-inventory.md](feature-inventory.md).
 
 **Reference: the Rune app and the engine at `7c5f9287b`** (2026-12-23 10:35, `t3/redesign-zlo-graph-nova`, also
@@ -14,17 +14,17 @@ and short lines, results told by the titles' model, and a question that outlives
 |---|---|---|
 | Toolchain, bootstrap, build from an empty folder | done | `blood-desktop` |
 | Gateway client: every route the new interface needs, streams, transcript reducer | done | `blood-desktop` |
-| https through the system's TLS library | done on Linux | `blood-desktop` |
+| https through the system's TLS library | done | `blood-desktop` |
 | Design system: palette, type, icons, controls, Markdown, editor, menus, long lists, differences | done | `blood-desktop` |
-| Window, loop, workers, preferences | done on Linux/X11 | `blood-desktop` |
+| Window, loop, workers, preferences | done | `blood-desktop` |
 | Frame, settings navigation, command menu, shortcuts, connection, updates | done | merged |
 | Mission Control: garden, desk, right pane, Nova, questions, history, rounds | done | merged |
 | A thread's transcript, approvals, questions, sign-in | done | merged |
 | Composer, model picker, queue and steering | done | merged |
 | Settings | done | merged |
-| Several computers: pairing, links, sync, moving work | done on Linux | merged |
-| Installer beside the Rune app (Linux) | done, tried in a throwaway home | `blood-desktop` |
-| First day, starting and keeping the engine, charts, notes, diagrams, formulas, picture viewer | done on Linux | merged |
+| Several computers: pairing, links, sync, moving work | done | merged |
+| Installers, `zlo update`, CI: this app in the Rune app's place | done, tried whole in throwaway homes on both systems | `blood/cutover` |
+| First day, starting and keeping the engine, charts, notes, diagrams, formulas, picture viewer | done | merged |
 | Voice: rules, controls, talk mode, the Voice page | done, tried live with a scripted engine | merged |
 | Voice: the speech engine for macOS | built and checked without a microphone | merged |
 | Motion, blur; dropping files, pinch and input methods on Linux | done, but for the few in [known-gaps.md](known-gaps.md) | merged |

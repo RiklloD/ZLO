@@ -1,72 +1,62 @@
 # Handover
 
-For whoever takes the Blood app over from here. State of 2026-12-23. Nothing was cut over: the Rune app is what is
-installed, what starts and what ships. Nothing was pushed to GitHub.
+For whoever goes on with ZLO's desktop app. State of 2026-12-24.
+
+The app in Rust with Rune was ZLO's desktop app until that day. Its person asked for the Blood app to take its place "as soon as
+100 % parity is done", for the old one to be archived and its builds to be cleared away. This is how it was proven, what
+changed hands, and the way back.
 
 ## Revisions
 
 | What | Commit |
 |---|---|
-| The Rune app and engine this is measured against: the last commit of the redesign, nothing uncommitted beside it | `7c5f9287b` |
-| The Blood app | the tip of `blood-desktop`, which contains `7c5f9287b` unchanged |
+| The Rune app and engine this was measured against, and the last commit at which it was the official app | `7c5f9287b` |
+| The Blood app | `main` since the commit "the Blood app is ZLO's desktop app; the Rune app is archived" |
 | Blood | 0.0.19, `2d107f137191b2c89b36998034017627a48fbf34`, with `tools/ironclaw_blood/patches/` over its `ui` |
-
-`git diff 7c5f9287b blood-desktop --stat -- . ':!tools/ironclaw_blood' ':!docs/internal/blood-desktop'` is empty: engine,
-web interface and Rune app are byte for byte what they were.
 
 ## What it is
 
 All of the new interface, as decided on 2026-12-22: Mission Control and what is reached from it. Not Classic. Which
 features, where they live in both apps and how each was checked: [feature-inventory.md](feature-inventory.md).
-What is missing or different: [known-gaps.md](known-gaps.md).
+What is missing or different: [known-gaps.md](known-gaps.md). What is new and never was in the Rune app:
+[beyond-rune.md](beyond-rune.md).
 
-After the port was handed over, five readers compared how the two apps *behave*, file by file, and found about 95 differences the
-pictures had not shown. They are listed with their places in both sources in [parity-audit.md](parity-audit.md); all are
-mended or kept on purpose. Since then the app also has things the Rune app never had: [beyond-rune.md](beyond-rune.md).
+## How parity was proven
 
-## Try it
+- 565 features, each either compared with the Rune app side by side or held by a test; none is left as only built.
+- Five readers compared how the two apps behave, file by file ([parity-audit.md](parity-audit.md)); two more used every feature that
+  had not been tried, live against an engine of the same commit.
+- 284 pictures of the same scenes in both apps, mean difference 0.047 ([visual-parity.md](visual-parity.md)).
+- 45 minutes of use without a pause, a conversation of 3,000 messages, engines killed and lines cut
+  ([performance.md](performance.md)).
+- All of it on Linux (Wayland and X11) and on macOS ([macos.md](inventory/macos.md)), and a build from nothing on Ubuntu 24.04.
 
-Beside the Rune app, under a name of its own, "ZLO (Blood)". It uses the same token, talks to the engine that is
-running and shares the Rune app's preferences: a change made in one is there in the other. A save touches only the keys
-that changed and keeps every key it does not know.
+## What changed hands
 
-```sh
-cd tools/ironclaw_blood
-./bootstrap.sh --install      # once
-./install-linux.sh            # or ./bundle.sh on a Mac
-./install-linux.sh --remove   # takes away only what it installed
-```
+| | |
+|---|---|
+| Names | bundle id `com.numoh.desktop`, `ZLO.app`, `zlo.desktop`, the login item, the Keychain service `ZLO`, the socket and the log |
+| Files of the person | `prefs.json`, `window.json`, `snapshots.json`, `folder-access.json`, `environments.json`, `device-tokens.json`, `drafts/` are read and written in the form they had. A save touches only the keys that changed and keeps every key it does not know |
+| Installers | `bundle.sh` (with `install_app.sh`, `running.sh`) on macOS, `install-linux.sh` on Linux |
+| Updates | `zlo update` builds and installs this app: `crates/app/ironclaw_cli/src/commands/update/job.rs` |
+| CI | `.github/workflows/desktop-app.yml` |
 
-With data of its own, away from the real profile: `ZLO_HOME=/some/empty/folder build/zlo`.
+A Mac whose ZLO is older goes over by itself with its next update: `tools/ironclaw_rune/bundle.sh` is the bridge its updater
+runs. On a Linux desktop the older updater cannot; there `install-linux.sh` is run once by hand
+([updates.md](../../../tools/ironclaw_blood/docs/updates.md)).
 
-On a Mac `bundle.sh` builds the engine of the same commit into the app, or takes `ZLO_BACKEND=/path/to/zlo`.
-On Linux the app brings no engine and uses the installed one.
+## The way back
 
-## Last checks, 2026-12-23
+`archive/ironclaw_rune/install-linux.sh` (or `bundle.sh` on a Mac) builds the old window and the present engine and installs both over
+the app. Nothing has to be converted: both apps read the same files and the same engine. Then turn updates off (`zlo update
+disable`), or the next one brings the Blood app back.
 
-**macOS was checked again after the parity work and under the official names** on 2026-12-24: [macos.md](inventory/macos.md). What
-had changed there since the last look compiled and passed as it was.
+An engine never goes back over a newer database: `7c5f9287b` and everything after it use version 9 of the orchestrator's tables,
+which engines before it refuse. Whoever wants an older engine needs the data folder as it was before.
 
-| | Linux, after the parity work | macOS, after it (2026-12-24) |
-|---|---|---|
-| `./check.sh`, whole | exit 0: client 430, app 1170, kit 43, speech 6, TLS cases, TLS stress, lint | exit 0: client 430, app 1173, kit 44, speech 6, with the keychain and window code |
-| Pictures against the Rune app | 284 of 284, mean 0.047 | 284 of 285, mean 0.048 |
-| In a real window | on Wayland (`dev/waydesk`): 100 % and 125 %, the scale changed while open, tiled, full screen, maximised, moved, the hands, the corners in both themes, the day, the quiet | behind the lock screen: its frame, its lights, 20 ms of processor time in 4 s at rest |
-| Live | on an engine built from the reference, with a scripted model: the garden, Nova asked and answered, a result, settings; after the parity work Nova, the day and the quiet once more | engine 15 of 15, first day 10 of 10, Nova, a thread with a tool, Stop, a second computer paired and worked on, all on the engine of the same commit |
-| Installing | installed, started and removed in a throwaway home | `dev/bundle-check` 23 of 23: signed as the installed app is, installed over older and running apps between throwaway folders; `dev/takeover-check` 4 of 4 |
-
-## What a person has to look at
+## What only a person can look at
 
 1. On a Mac: [mac-by-hand.md](mac-by-hand.md), ten minutes. Microphone, folder panel, notifications, a SnapShot, the
    see-through window, full screen and VoiceOver were never tried by anyone.
-2. A day of real work on Linux beside the Rune app.
-
-## The cutover, when it is wanted
-
-It is not prepared as a switch on purpose. It would take: the installer's name and icon, "Open at login", the updater's
-download (`app/updates/`) and the release workflow. Until then going back means starting the Rune app again; there is
-nothing to convert either way.
-
-## Found in the Rune app on the way
-
-Three bugs, not touched there: the last section but one of [known-gaps.md](known-gaps.md).
+2. Real accounts, pressed once each: a provider's sign-in, Supermemory, Slack, Google; a real second computer over the tailnet.
+3. Days of real work.
