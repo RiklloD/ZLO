@@ -26,7 +26,7 @@ PARITY_VERIFIED (compared with the Rust picture or driven live), BLOCKED.
 | ID | Feature | Rune source | Dependencies | Blood implementation | Status | Tests | Visual verification | Platform | Remaining gaps |
 |---|---|---|---|---|---|---|---|---|---|
 | F1 | The left bar: folds with a spring, its width dragged and kept (220 to 520) | `workspace/shell/sidebar.rs`, `sidebar_pane.rs` | prefs | `frame/frame.blood`, `frame/view.blood` | TESTED | `frame_tests` | `settings-nav` | Linux | — |
-| F2 | Folded, it peeks from the window's left edge or its button | `sidebar_pane.rs` | — | `view.peek` | PARITY_VERIFIED | `frame_tests` (three) | live in both apps, over the garden and over its button | Linux | without the 40 ms pause before it opens |
+| F2 | Folded, it peeks from the window's left edge | `sidebar_pane.rs` | — | `view.peek` | PARITY_VERIFIED | `frame_tests` (three) | live in both apps, over the garden | Linux | without the 40 ms pause before it opens. Over its button neither app peeks: it says "Show sidebar" |
 | F3 | Settings: their own bar, groups, search over every single setting, count of notices | `workspace/settings_nav.rs` | — | `nav/nav.blood` | PARITY_VERIFIED | `nav_tests` | `settings-nav`, `settings-search` within 2 px | Linux | — |
 | F4 | A setting found by search opens its page at that row | `settings_nav.rs` `open`, `anchors` | rows keyed by name | `nav.open`, `loop.seek` | PARITY_VERIFIED | `nav_tests` | live: "reduce motion", "import terminal" | Linux | pages without setting rows open at their top, as in Rust |
 | F5 | Back and Escape lead from the settings to the garden; Escape clears a search first | `settings_nav.rs` | — | `frame.on` | TESTED | `nav_tests` | live | Linux | — |
