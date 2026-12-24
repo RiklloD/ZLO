@@ -7,8 +7,8 @@
 #   ~/.local/bin/zlo-desktop             link to the window, for a terminal
 #   ~/.local/share/applications/zlo.desktop and its icon, for the app menu
 #
-# The backend is also copied to ~/.zlo/bin/zlo (the `zlo` CLI: `zlo service`,
-# `zlo pair`, `zlo remote ...`) unless one is already there.
+# ~/.zlo/bin/zlo (the `zlo` CLI: `zlo update`, `zlo pair`, `zlo remote ...`)
+# becomes a link to the backend, as on macOS, unless something is there.
 #
 #   sh tools/ironclaw_blood/install-linux.sh              build and install
 #   sh tools/ironclaw_blood/install-linux.sh --light      the window only, for a
@@ -167,8 +167,8 @@ put zlo
 
 if [ -z "$light" ] && [ ! -e "$HOME/.zlo/bin/zlo" ]; then
   mkdir -p "$HOME/.zlo/bin"
-  install -m 0755 "$dest/zlo-backend" "$HOME/.zlo/bin/zlo"
-  echo "Installed the zlo CLI to ~/.zlo/bin/zlo (add ~/.zlo/bin to PATH)."
+  ln -sf "$dest/zlo-backend" "$HOME/.zlo/bin/zlo"
+  echo "Linked the zlo CLI as ~/.zlo/bin/zlo (add ~/.zlo/bin to PATH)."
 fi
 
 icons="$share/icons/hicolor/scalable/apps"

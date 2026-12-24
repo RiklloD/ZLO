@@ -1134,7 +1134,7 @@ fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
     ));
 
     // `~/.zlo/bin/zlo` linked to the install's backend updates the install;
-    // a copy there (what `install-linux.sh` leaves) stays a plain binary.
+    // a copy there (what `install-linux.sh` left before December 2026) stays a plain binary.
     let cli = root.path().join("home/.zlo/bin/zlo");
     std::fs::create_dir_all(cli.parent().expect("bin")).expect("bin");
     std::os::unix::fs::symlink(&backend, &cli).expect("cli link");
