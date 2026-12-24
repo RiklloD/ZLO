@@ -36,7 +36,8 @@ env.update(XDG_RUNTIME_DIR=run,DBUS_SESSION_BUS_ADDRESS="disabled:",GTK_USE_PORT
 os.makedirs(run+"/bin")
 with open(run+"/bin/tailscale","w") as f: f.write("""#!/bin/sh\n[ "$1" = status ] && echo '{"BackendState":"Stopped"}' && exit 0\nexit 1\n""")
 os.chmod(run+"/bin/tailscale",0o755)
-env["PATH"]=run+"/bin:"+env.get("PATH","/usr/bin:/bin")
+# (`dev/tailnet` has brought one that plays its part.)
+if "TAILNET" not in env: env["PATH"]=run+"/bin:"+env.get("PATH","/usr/bin:/bin")
 bus=None
 if shutil.which("dbus-daemon"):
     # No service folders: nothing is started through this bus.

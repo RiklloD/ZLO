@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dev/long-thread N "WORDS" [--out build/long-thread] [--soft]: how the app bears one very long conversation, off-screen
 (`dev/waydesk`), against isolated engine N. WORDS are found in one of its first messages, so opening it from the command
-menu reads the whole of it back and shows it whole. It is opened, scrolled by wheel, taken to both ends and searched. For each
+menu reads the whole of it back and shows it whole. It is opened, scrolled by wheel, taken to both ends, read further back from its end and searched. For each
 part it prints the frames that were shown and the time between them (from what goes over the wire), the longest work of
 the window's thread between two waits, and how long a key took to show in the next picture.
 
@@ -66,6 +66,10 @@ do_step("click:1340,480"); time.sleep(.5)  # beside the text: the keys are the c
 part("to its beginning","key:Home"); do_step("shot:"+out+"/beginning.png")
 part("wheel down from there, 4 s",*["wheel:3"]*24)
 part("to its end","key:End"); do_step("shot:"+out+"/end.png")
+# At its end only the newest messages are kept: from here on they are read again, page by page.
+part("read back by the wheel, 600 notches",*["wheel:-12"]*50); do_step("shot:"+out+"/read-back.png")
+part("read back to its beginning","key:Home",after=4); do_step("shot:"+out+"/read-beginning.png")
+part("to its end again","key:End",after=2)
 part("the search opened","key:ctrl+f")
 part("typed into it","type:station 23"); do_step("shot:"+out+"/typed.png")
 part("ten matches on",*["key:Return"]*10); do_step("shot:"+out+"/match.png")
