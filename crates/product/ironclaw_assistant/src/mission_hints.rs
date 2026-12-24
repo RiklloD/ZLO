@@ -165,10 +165,16 @@ impl LiveVerbEntry {
         self.again = 0;
     }
 
-    fn makes(&mut self, call: &AgentCall) {
-        if self.seen.contains(&call.id) {
-            return;
+    /// `calls` in the order they were made; those up to the last one known
+    /// were told of before.
+    fn makes_all(&mut self, calls: &[AgentCall]) {
+        let known = calls.iter().rposition(|call| self.seen.contains(&call.id));
+        for call in &calls[known.map_or(0, |at| at + 1)..] {
+            self.makes(call);
         }
+    }
+
+    fn makes(&mut self, call: &AgentCall) {
         push_bounded(&mut self.seen, call.id.clone(), CALLS_SEEN);
         let AgentCallKind::Asks(what) = call.kind else {
             self.moved_on();
@@ -374,29 +380,32 @@ impl MissionHintBus {
         thread_id: String,
         verb: impl AsRef<str>,
     ) {
-        self.notify_doing(tenant_id, user_id, thread_id, verb, None);
+        self.notify_doing(tenant_id, user_id, thread_id, Some(verb.as_ref()), &[]);
     }
 
-    /// [`Self::notify_activity`], with the call it makes for it.
+    /// [`Self::notify_activity`], with the calls it made, in order (those told
+    /// of before may be among them). No words: it is between two things, and
+    /// the last ones stand.
     pub fn notify_doing(
         &self,
         tenant_id: TenantId,
         user_id: Option<UserId>,
         thread_id: String,
-        verb: impl AsRef<str>,
-        call: Option<AgentCall>,
+        verb: Option<&str>,
+        calls: &[AgentCall],
     ) {
-        let clean = truncate_verb(verb.as_ref());
-        if clean.is_empty() {
+        let clean = verb.map(truncate_verb).filter(|verb| !verb.is_empty());
+        if clean.is_none() && self.live_verb(&thread_id).is_none() {
             return;
         }
         self.tell(tenant_id, user_id, thread_id, |entry| {
             let was = entry.again;
-            if let Some(call) = &call {
-                entry.makes(call);
+            entry.makes_all(calls);
+            let mut news = (was == 0) != (entry.again == 0);
+            if let Some(clean) = clean {
+                news |= entry.verb != clean;
+                entry.verb = clean;
             }
-            let news = entry.verb != clean || (was == 0) != (entry.again == 0);
-            entry.verb = clean;
             news
         });
     }
@@ -975,13 +984,8 @@ mod tests {
             // Each is told of twice while it runs.
             for _ in 0..2 {
                 let tenant = TenantId::new("t1").unwrap();
-                bus.notify_doing(
-                    tenant,
-                    None,
-                    "th-1".into(),
-                    "Running the tests",
-                    Some(call(n.get())),
-                );
+                let words = Some("Running the tests");
+                bus.notify_doing(tenant, None, "th-1".into(), words, &[call(n.get())]);
             }
             bus.live_pulse("th-1").unwrap().again
         };
@@ -999,6 +1003,19 @@ mod tests {
         }
         assert_eq!(makes(AgentCallKind::Asks(1)), CIRCLE_CALLS as u32);
         assert_eq!(makes(AgentCallKind::Asks(2)), CIRCLE_CALLS as u32 + 1);
+        // A reply brings all its calls each time: what is known counts once.
+        let all: Vec<AgentCall> = (1..=n.get() + 2)
+            .map(|id| AgentCall {
+                id: format!("call-{id}"),
+                kind: AgentCallKind::Asks(1),
+            })
+            .collect();
+        for _ in 0..3 {
+            let tenant = TenantId::new("t1").unwrap();
+            bus.notify_doing(tenant, None, "th-1".into(), None, &all);
+        }
+        let again = bus.live_pulse("th-1").unwrap().again;
+        assert_eq!(again, CIRCLE_CALLS as u32 + 3);
         // A step done, or something else to do, and it gets on again.
         let tenant = TenantId::new("t1").unwrap();
         bus.notify_plan(tenant, None, "th-1".into(), plan(1, 3, 0));

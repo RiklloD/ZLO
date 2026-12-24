@@ -645,3 +645,25 @@ test "a change on a computer that went away says why it is not undone or read" {
         assert s.mission.reader.open is .Some(r) && r.page is .Failed(why) && why == "Fedora isn't answering."
     }
 }
+
+/// An agent that ran three turns while nobody looked said three things, and only the last could be read.
+test "a sheet tells what came out on the way to the last result" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("mission-way")
+        let w = zlo.hand.window(mut s)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "On the way") && zlo.hand.shows(w, "Yesterday")
+        // Opened, it is seen: the next map says no more of it, and the sheet still does.
+        let map = s.mission.store.map.clone()
+        map.revision += 1
+        for f in mut map.profiles { for p in mut f.projects { p.earlier.clear() } }
+        zlo.mission.set_map(mut s, move map)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "On the way")
+        // Opened again, there is nothing new to tell.
+        let _ = zlo.mission.sheet.close(mut s)
+        zlo.mission.open_node(mut s, .Project("thesis-ch3"))
+        zlo.hand.look(mut s, mut w)
+        assert !zlo.hand.shows(w, "On the way")
+    }
+}

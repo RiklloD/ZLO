@@ -95,3 +95,14 @@ say: what is holding you up, and stop there and tell me what you have.
   two clocks come apart.
 - Reading one file in parts and tools that do not say what they are about are not counted as repeats.
 - Scenes: `mission-ember`, `-planet`, `-sheet`, each with `-light`.
+
+## On the way
+
+An agent that ran several turns while nobody looked said several things, and its sheet showed the last. What came out before that
+stands above it now, under "On the way", with its time, the first of it first. Read once, it is gone; "Show the work" has all of it.
+Nova reads the same of a project (`mission_read`).
+
+- The engine keeps one line for every finished turn already (`orch_outcomes`). The map carries what is newer than the person's last look,
+  six at most and how many more there are (`earlier`, `earlier_more`), from the last 30 days. It used to read every line ever written to
+  find the last of each thread; now it reads those last ones and what is newer than 30 days.
+- Scene: `mission-way`, with `-light`.

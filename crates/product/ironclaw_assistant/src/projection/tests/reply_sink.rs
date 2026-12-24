@@ -298,6 +298,52 @@ async fn how_far_an_agent_is_is_read_from_the_plan_in_its_reply() {
     }
 }
 
+/// Calls of a few milliseconds are over before a revision tells of them, and
+/// many come in one: an agent in circles was seen to make none.
+#[tokio::test]
+async fn an_agent_in_circles_is_seen_by_the_calls_its_reply_lists() {
+    let fixture = sink_fixture("reply-sink-circles");
+    let mut document = ReplyDocument::default();
+    document.note_phase(ReplyPhase::Working);
+    let mut calls = 0;
+    let mut make = |document: &mut ReplyDocument, tool: &str, about: &str| {
+        calls += 1;
+        let item = format!("{calls:08}-0000-4000-8000-000000000000");
+        let item = ReplyItemId::new(item).unwrap();
+        let about = ReplyDisplayPreview::new(format!("command: {about}")).unwrap();
+        document.activity_started(item.clone(), text(tool), Some(about));
+        document.activity_finished(item, ReplyActivityState::Completed, None, None);
+    };
+    let again = || {
+        let hints = fixture.services.mission_hints();
+        hints
+            .live_pulse(fixture.scope.thread_id.as_str())
+            .unwrap()
+            .again
+    };
+    let mut checkpoint = None;
+    let mut revision = 0;
+    let mut publish = async |document: &ReplyDocument| {
+        revision += 1;
+        let request = fixture.request(revision, document.clone(), checkpoint.take());
+        let report = fixture.sink.reconcile(request, &NoEgress).await.unwrap();
+        checkpoint = report.checkpoint;
+    };
+    document.append_answer("Let me look.");
+    for _ in 0..7 {
+        make(&mut document, "builtin.shell", "grep -c gap readings.csv");
+        make(&mut document, "builtin.shell", "wc -l readings.csv");
+    }
+    publish(&document).await;
+    assert_eq!(again(), 14);
+    // The same list once more is no more calls.
+    publish(&document).await;
+    assert_eq!(again(), 14);
+    make(&mut document, "builtin.write_file", "notes.md");
+    publish(&document).await;
+    assert_eq!(again(), 0);
+}
+
 #[tokio::test]
 async fn projection_reply_sink_repeats_nothing_for_a_repeated_revision() {
     let fixture = sink_fixture("reply-sink-idempotent");

@@ -21,6 +21,10 @@ pub struct Sheet {
     pub full: bool = false
     /// It was read from the history: what the map no longer says of it.
     pub past: Option<zlo.client.mission.MissionLedgerRow> = .None
+    /// What came out before the last result that the person had not seen when they opened it: opened, the map
+    /// tells of it no more.
+    missed: Vec<zlo.client.mission.EarlierResult> = []
+    missed_more: u32 = 0
 }
 
 pub struct Part {
@@ -166,7 +170,8 @@ priv fn show(mut s: zlo.State, thread_id: str, title: str, past: Option<zlo.clie
     leave_draft(mut s)
     let _ = zlo.mission.reader.close(mut s)
     s.mission.drawer = .None
-    s.mission.sheet.open = .Some(Sheet { thread: thread_id.clone(), title: title.clone(), past: past.clone() })
+    let (missed, missed_more): (Vec<zlo.client.mission.EarlierResult>, u32) = if s.mission.store.project(thread_id) is .Some(p) { (p.earlier.clone(), p.earlier_more) } else { ([], 0) }
+    s.mission.sheet.open = .Some(Sheet { thread: thread_id.clone(), title: title.clone(), past: past.clone(), missed, missed_more })
     // The sheet has a line of its own: the one at the foot of the garden, open for something
     // else, is put away with what is on it.
     zlo.mission.bar.rest(mut s)
@@ -676,10 +681,11 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
     let change = changed(s, x)
     let gives = f.doing.is_empty() && (files is .Some(_) || change is .Some(_))
     let nothing = asked is .None && f.decided.is_empty() && answer is .None && !outcome && waiting.is_empty() && f.doing.is_empty()
-    if asked is .Some(_) || !f.decided.is_empty() || answer is .Some(_) || outcome || nothing {
+    if asked is .Some(_) || !x.missed.is_empty() || !f.decided.is_empty() || answer is .Some(_) || outcome || nothing {
         v.col("mc-sheet-story", ui.Box { gap: 14.0, ..hung }) { mut v =>
             if asked is .Some(words) { let _ = zlo.kit.told(mut v, s.l, "mc-sheet-asked", "“${words.trim()}”", zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w, 3) }
             if !f.decided.is_empty() { v.col("mc-sheet-decided", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 3.0 }) { mut v => for i in 0..f.decided.len() { zlo.mission.story.settled(s, mut v, "d$i", f.decided[f.decided.len() - 1 - i], w) } } }
+            if !x.missed.is_empty() { zlo.mission.story.on_the_way(s, mut v, x.missed, x.missed_more, w) }
             if !first.is_empty() { v.col("mc-sheet-short", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { bottom: 6.0 } }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", first, zlo.mission.optics.lead(p), w) } }
             if answer is .Some(key) {
                 v.col("mc-sheet-answer", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>

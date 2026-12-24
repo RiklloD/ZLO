@@ -54,6 +54,25 @@ pub fn of(rows: [zlo.client.transcript.Row], decided: [zlo.client.mission.Settle
     out
 }
 
+/// The room of a time before what came out then.
+priv const TIME_W: f32 = 74.0
+
+/// What came out on the way to where it is now, the first of it first: who was away reads it in one go,
+/// instead of finding only the last word.
+pub fn on_the_way(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [zlo.client.mission.EarlierResult], more: u32, w: f32) {
+    let p = s.l.p
+    v.col("mc-sheet-way", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 6.0 }) { mut v =>
+        zlo.kit.line(mut v, s.l, "over", if more == 0 { "On the way" } else { "On the way, after $more more" }, zlo.mission.optics.small(p).tint(p.faint))
+        for i in 0..all.len() {
+            let one = all[all.len() - 1 - i]
+            v.row_at("way", i, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+                v.col("at", ui.Box { w: .Fixed { pt: TIME_W }, h: .Hug, pad: ui.Insets { top: 1.5 } }) { mut v => zlo.kit.line(mut v, s.l, "t", zlo.mission.desk.lately.when(s.zone, one.at, s.wall_ms), zlo.mission.optics.small(p).tint(p.faint)) }
+                v.col("said", ui.Box { w: .Fill, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "w", zlo.mission.words.gist(one.text), zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(p) }.tint(p.muted), w - TIME_W, 2) }
+            }
+        }
+    }
+}
+
 /// A question it asked, and the person's answer in full ink.
 pub fn settled(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, d: zlo.client.mission.SettledQuestion, w: f32) {
     let t = zlo.kit.Type { line: 19.0, ..zlo.mission.optics.line(s.l.p) }

@@ -129,6 +129,10 @@ pub struct MapTask {
     pub heat: Option<TaskHeat> = .None
 }
 
+/// What came of a turn that others followed.
+@derive(std.Json, std.Eq)
+pub struct EarlierResult { pub text: str, pub at: i64 }
+
 /// One project inside a profile; `project_id` is its lead thread's id.
 @derive(std.Json, std.Eq)
 pub struct MapProject {
@@ -141,6 +145,10 @@ pub struct MapProject {
     pub state: zlo.client.Maybe<MapProjectState>
     pub outcome: Option<str> = .None
     pub outcome_source: Option<zlo.client.Maybe<OutcomeSource>> = .None
+    /// What came of its turns before `outcome` that the person has not seen, the latest first, and how many more
+    /// there are. While it works, `outcome` is among them.
+    pub earlier: Vec<EarlierResult> = []
+    pub earlier_more: u32 = 0
     /// What the person would most likely ask for now.
     pub next: Vec<str> = []
     /// What the person settled in it when they were asked, the latest first.

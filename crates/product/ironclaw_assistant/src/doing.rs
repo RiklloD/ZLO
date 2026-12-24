@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ironclaw_cli_providers::bridge::{CliBridge, LiveEvent, ToolState};
-use ironclaw_extension_contracts::reply::{ReplyActivityState, ReplyDocument};
+use ironclaw_extension_contracts::reply::{ReplyActivity, ReplyActivityState, ReplyDocument};
 use ironclaw_host_api::agent_plan::AgentPlan;
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::store::Store;
@@ -29,7 +29,7 @@ const OWNERS_KEPT: usize = 512;
 
 /// What the agent behind `document` is doing; `None` where the document does
 /// not say (between two steps, waiting, done), so the last words stand.
-pub(crate) fn of_reply(document: &ReplyDocument) -> Option<(String, Option<AgentCall>)> {
+pub(crate) fn of_reply(document: &ReplyDocument) -> Option<String> {
     if document.phase.is_terminal() || document.attention.is_some() || document.answer.finalized {
         return None;
     }
@@ -40,13 +40,48 @@ pub(crate) fn of_reply(document: &ReplyDocument) -> Option<(String, Option<Agent
         .find(|a| matches!(a.state, ReplyActivityState::Started));
     if let Some(activity) = running {
         let detail = activity.detail.as_ref().map(|d| d.as_str());
-        let (title, id) = (activity.title.as_str(), activity.id.as_str());
-        return Some((with_tool(title, detail), call_of(id, title, detail)));
+        return Some(with_tool(activity.title.as_str(), detail));
     }
     if !document.answer.text.as_str().trim().is_empty() {
-        return Some((WRITING.into(), None));
+        return Some(WRITING.into());
     }
-    document.reasoning_open.then(|| (THINKING.into(), None))
+    document.reasoning_open.then(|| THINKING.into())
+}
+
+/// The calls the agent behind `document` made this turn, in order: quick ones
+/// are over before a reply tells of them. A plan that says something new is a
+/// change like any other. None once the turn is over.
+pub(crate) fn calls_of_reply(document: &ReplyDocument) -> Vec<AgentCall> {
+    if document.phase.is_terminal() || document.answer.finalized {
+        return Vec::new();
+    }
+    let mut calls = Vec::new();
+    let mut steps = None;
+    for activity in &document.activities {
+        let (id, title) = (activity.id.as_str(), activity.title.as_str());
+        let detail = activity.detail.as_ref().map(|d| d.as_str());
+        if let Some(plan) = plan_of_activity(activity) {
+            if steps.as_ref() != Some(&plan.entries) {
+                calls.push(AgentCall {
+                    id: id.to_string(),
+                    kind: AgentCallKind::Changes,
+                });
+            }
+            steps = Some(plan.entries);
+        } else if let Some(call) = call_of(id, title, detail) {
+            calls.push(call);
+        }
+    }
+    calls
+}
+
+/// The plan `activity` set; `None` for anything else, and for one cut short.
+fn plan_of_activity(activity: &ReplyActivity) -> Option<AgentPlan> {
+    let set = matches!(activity.state, ReplyActivityState::Completed)
+        && matches!(Tool::of(activity.title.as_str()).kind(), Kind::Plan);
+    // Another tool's `todo` list is not ours to read.
+    let made = activity.output_preview.as_ref().filter(|_| set)?;
+    serde_json::from_str(made.as_str()).ok()
 }
 
 /// The call as what tells an agent in circles; `None` for one that says too
@@ -84,9 +119,7 @@ pub(crate) fn plan_of_reply(document: &ReplyDocument) -> Option<WorkPlan> {
         matches!(a.state, ReplyActivityState::Completed)
             && matches!(Tool::of(a.title.as_str()).kind(), Kind::Plan)
     })?;
-    // Another tool's `todo` list is not ours to read.
-    let plan: AgentPlan = serde_json::from_str(made.output_preview.as_ref()?.as_str()).ok()?;
-    WorkPlan::of(&plan)
+    WorkPlan::of(&plan_of_activity(made)?)
 }
 
 /// A tool call in words. `about` is what it is about: a command, a path, a
@@ -360,7 +393,8 @@ pub(crate) fn follow_cli_turns(
             match words {
                 Some(words) => {
                     let (tenant, user) = (tenant.clone(), Some(user.clone()));
-                    hints.notify_doing(tenant, user, id.clone(), words, call);
+                    let calls = call.as_slice();
+                    hints.notify_doing(tenant, user, id.clone(), Some(&words), calls);
                 }
                 // Each word of an answer is a sign of life.
                 None => hints.heard(tenant, Some(user), &id),

@@ -16,6 +16,7 @@
 //!   own message, or the proposal they confirmed), and then run at their
 //!   profile's own access mode, like one the person starts.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::inbox::{InboxRecord, InboxThread, classify};
 use ironclaw_orchestrator::mission_reads::MissionTaskEdge;
 use ironclaw_orchestrator::model::{Millis, ProfileId, TaskStatus, now_ms};
+use ironclaw_orchestrator::outcomes::OutcomeRecord;
 use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::rules::RuleRecord;
 use ironclaw_product_contracts::inbox::{InboxEngine, InboxState, InboxStatus};
@@ -53,6 +55,8 @@ const DEFAULT_PARK_IDLE_MS: Millis = 48 * 60 * 60 * 1000;
 const DECIDED_FOR_MS: Millis = 30 * 24 * 3_600_000;
 const DECIDED_MAX: u32 = 200;
 const DECIDED_SHOWN: usize = 3;
+/// How far back results nobody has seen are told of, besides each last one.
+const EARLIER_FOR_MS: Millis = 30 * 24 * 3_600_000;
 /// Window for profile core notches (14 days).
 const NOTCH_WINDOW_MS: Millis = 14 * 24 * 60 * 60 * 1000;
 /// Context-fill percentage threshold that raises a static warm heat ring.
@@ -355,10 +359,21 @@ pub(in crate::orchestration) async fn mission_map(
         .all_goals_for_owner(&owner)
         .await
         .map_err(map_orch_error)?;
-    let outcomes = store
-        .latest_outcomes_for_owner(&owner)
-        .await
-        .map_err(map_orch_error)?;
+    // The last of each thread, and what came before it: newest first.
+    let mut outcomes: HashMap<String, OutcomeRecord> = HashMap::new();
+    let mut earlier: HashMap<String, Vec<OutcomeRecord>> = HashMap::new();
+    let recent = store.outcomes_since(&owner, now - EARLIER_FOR_MS).await;
+    for outcome in recent.map_err(map_orch_error)? {
+        match outcomes.entry(outcome.thread_id.to_string()) {
+            Entry::Vacant(last) => {
+                last.insert(outcome);
+            }
+            Entry::Occupied(last) => {
+                let before = earlier.entry(last.key().clone()).or_default();
+                before.push(outcome);
+            }
+        }
+    }
     let since = now - ahead::DECIDED_FOR;
     let decisions = store
         .decisions(&owner, None, since, DECIDED_MAX)
@@ -732,6 +747,14 @@ pub(in crate::orchestration) async fn mission_map(
         };
 
         let outcome = outcomes.get(tid);
+        // At work again, its last result is one of those on the way.
+        let running = thread.facts.running;
+        let on_the_way = outcome.filter(|_| running).into_iter();
+        let before = earlier.get(tid).map(Vec::as_slice).unwrap_or_default();
+        let unseen: Vec<&OutcomeRecord> = on_the_way
+            .chain(before)
+            .filter(|o| o.created_at > seen_cutoff)
+            .collect();
         let (live_verb, activity_seq) = mission_hints
             .live_verb(tid)
             .map_or((None, 0), |(v, seq)| (Some(v), seq));
@@ -751,6 +774,16 @@ pub(in crate::orchestration) async fn mission_map(
             state: project_state,
             outcome: outcome.map(in_words),
             outcome_source: outcome.map(|o| o.source),
+            earlier: unseen
+                .iter()
+                .take(MAX_EARLIER_RESULTS)
+                .map(|o| EarlierResult {
+                    text: in_words(o),
+                    at: o.created_at,
+                })
+                .collect(),
+            earlier_more: u32::try_from(unseen.len().saturating_sub(MAX_EARLIER_RESULTS))
+                .unwrap_or(u32::MAX),
             next: outcome.map(|o| o.next.clone()).unwrap_or_default(),
             decided: decisions
                 .iter()

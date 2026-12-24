@@ -157,6 +157,24 @@ fn result(mut s: zlo.State) {
     ])
 }
 
+/// A project that ran several turns while nobody looked.
+fn on_the_way(mut s: zlo.State) {
+    let map = zlo.scenes.data.day()
+    for i in 0..map.profiles.len() { for k in 0..map.profiles[i].projects.len() {
+        if map.profiles[i].projects[k].project_id != "thesis-ch3" { continue }
+        map.profiles[i].projects[k].earlier = [
+            zlo.client.mission.EarlierResult { text: "The three figures are drawn; the second needed the raw data again.", at: zlo.scenes.data.NOW - 50 * zlo.scenes.data.MINUTE }
+            zlo.client.mission.EarlierResult { text: "The method is written, with the sampling step before the model.", at: zlo.scenes.data.NOW - 3 * zlo.scenes.data.HOUR }
+            zlo.client.mission.EarlierResult { text: "22 papers are read and 9 are worth citing. Two contradict each other on the sample size, which the text now says.", at: zlo.scenes.data.NOW - zlo.scenes.data.DAY }
+        ]
+    } }
+    scene(mut s, move map)
+    sheet_on(mut s, .Project("thesis-ch3"), [
+        asked("Draft chapter 3 from the outline: related work first, then the method, with the three figures.")
+        told("Chapter 3 is drafted, 4,100 words with all three figures. Two citations still need page numbers, marked `TODO`.")
+    ])
+}
+
 /// A long report, and what it comes to before it.
 fn sheet_long(mut s: zlo.State) {
     let map = zlo.scenes.data.day()
@@ -495,6 +513,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-sheet-decision" => decision(mut s)
         "mission-sheet-result" => result(mut s)
         "mission-sheet-long" => sheet_long(mut s)
+        "mission-way" => on_the_way(mut s)
         "mission-sheet-picture" => picture(mut s)
         "mission-work" => { result(mut s); zlo.mission.sheet.on(mut s, .Work) }
         "mission-full" => full(mut s)

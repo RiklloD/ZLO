@@ -576,6 +576,44 @@ async fn nova_knows_what_the_person_came_from() {
     }
 }
 
+/// An agent that ran three turns while nobody looked said three things: only
+/// the last was ever shown.
+#[tokio::test]
+async fn what_came_out_unseen_is_told_with_the_last_result() {
+    let here = house().await;
+    here.profile("flats", "Flats", |_| {}).await;
+    here.project(FLATS, "flats", "Compare the three flats")
+        .await;
+    for said in [
+        "Read the listings.",
+        "The second has no lift.",
+        "Take the third.",
+    ] {
+        here.finished(FLATS, said).await;
+    }
+    let project = async || {
+        let map = here.map().await;
+        desk::projects(&map).next().unwrap().1.clone()
+    };
+    let now = project().await;
+    let earlier: Vec<&str> = now.earlier.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(now.outcome.as_deref(), Some("Take the third."));
+    assert_eq!(earlier, ["The second has no lift.", "Read the listings."]);
+    let read = json!({"what": "project", "project": "97fe1a5b"});
+    let read = here.said(MISSION_READ_TOOL, read).await;
+    assert!(read.contains("not seen by the person yet"), "{read}");
+    assert!(read.contains(": The second has no lift."), "{read}");
+
+    // At work again, the last one is on the way too, with nothing to show
+    // for it yet.
+    here.works(FLATS).await;
+    assert_eq!(project().await.earlier.len(), 3);
+
+    let seen = json!({"thread_id": FLATS});
+    here.invoke(MISSION_MARK_READ_COMMAND_ID, seen).await;
+    assert_eq!(project().await.earlier, []);
+}
+
 /// Only Nova's thread is briefed, and nothing of it is in her conversation.
 #[tokio::test]
 async fn no_other_thread_is_briefed() {

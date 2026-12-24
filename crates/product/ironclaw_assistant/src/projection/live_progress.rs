@@ -497,16 +497,15 @@ impl LiveProjectionPublisher {
         let run_id = target.run_id;
         let thread = scope.thread_id.as_str().to_string();
         let (tenant, user) = (scope.tenant_id.clone(), owner.cloned());
-        match crate::doing::of_reply(document) {
-            Some((doing, call)) => {
-                let (tenant, user, thread) = (tenant.clone(), user.clone(), thread.clone());
-                self.mission_hints
-                    .notify_doing(tenant, user, thread, doing, call);
-            }
-            None => self.mission_hints.heard(&tenant, user.as_ref(), &thread),
-        }
+        // Its plan first: the calls say themselves which of them came after.
         let plan = crate::doing::plan_of_reply(document);
-        self.mission_hints.notify_plan(tenant, user, thread, plan);
+        let whose = (tenant.clone(), user.clone(), thread.clone());
+        self.mission_hints
+            .notify_plan(whose.0, whose.1, whose.2, plan);
+        let doing = crate::doing::of_reply(document);
+        let calls = crate::doing::calls_of_reply(document);
+        self.mission_hints
+            .notify_doing(tenant, user, thread, doing.as_deref(), &calls);
 
         // Closed segments publish once with their final text; the open tail
         // republishes (under its stable per-segment id, so the browser

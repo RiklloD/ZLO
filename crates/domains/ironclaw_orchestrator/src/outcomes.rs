@@ -431,25 +431,38 @@ impl Store {
         &self,
         owner: &crate::profiles::ProfileOwner,
     ) -> Result<HashMap<String, OutcomeRecord>> {
-        let rows = self
-            .rows(
-                &format!(
-                    "SELECT {COLUMNS} {FROM} \
-                     JOIN orch_threads t ON t.thread_id = o.thread_id \
-                     WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
-                     ORDER BY o.created_at DESC, o.rowid DESC"
-                ),
-                vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
-                read_outcome,
-            )
-            .await?;
-        let mut latest = HashMap::new();
-        for row in rows {
-            latest
-                .entry(row.thread_id.as_str().to_string())
-                .or_insert(row);
-        }
-        Ok(latest)
+        let rows = self.outcomes_since(owner, Millis::MAX).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.thread_id.as_str().to_string(), row))
+            .collect())
+    }
+
+    /// What came of the turns of `owner`'s threads, the newest first: the
+    /// last of every thread, and every one written after `since`.
+    pub async fn outcomes_since(
+        &self,
+        owner: &crate::profiles::ProfileOwner,
+        since: Millis,
+    ) -> Result<Vec<OutcomeRecord>> {
+        self.rows(
+            &format!(
+                "SELECT {COLUMNS} {FROM} \
+                 JOIN orch_threads t ON t.thread_id = o.thread_id \
+                 WHERE t.tenant_id = ?1 AND t.user_id = ?2 AND (o.created_at > ?3 \
+                   OR NOT EXISTS (SELECT 1 FROM orch_outcomes n WHERE n.thread_id = o.thread_id \
+                     AND (n.created_at > o.created_at \
+                       OR (n.created_at = o.created_at AND n.rowid > o.rowid)))) \
+                 ORDER BY o.created_at DESC, o.rowid DESC"
+            ),
+            vec![
+                s(owner.tenant_id.as_str()),
+                s(owner.user_id.as_str()),
+                since.into(),
+            ],
+            read_outcome,
+        )
+        .await
     }
 }
 
@@ -575,6 +588,49 @@ mod tests {
         let latest = store.latest_outcome(&thread).await.unwrap().unwrap();
         assert_eq!(latest.run_id, "run-2");
         assert_eq!(latest.source, OutcomeSource::Error);
+    }
+
+    #[tokio::test]
+    async fn the_last_of_each_thread_comes_with_all_since_a_moment() {
+        let h = harness().await;
+        let store = h.engine.store();
+        for thread in ["a", "b"] {
+            let scope = crate::tests::scope();
+            h.engine
+                .ensure_thread(&tid(thread), &scope, None)
+                .await
+                .unwrap();
+        }
+        let row = |thread: &str, run: &str, at| OutcomeRecord {
+            thread_id: tid(thread),
+            run_id: run.into(),
+            text: format!("{thread} {run}"),
+            source: OutcomeSource::Excerpt,
+            created_at: at,
+            made: None,
+            changed: None,
+            next: Vec::new(),
+        };
+        for record in [
+            row("a", "r1", 10),
+            row("a", "r2", 20),
+            row("b", "r1", 5),
+            // Two of one moment: the later written is the last.
+            row("a", "r3", 30),
+            row("a", "r4", 30),
+        ] {
+            assert!(store.record_outcome(&record).await.unwrap());
+        }
+        let owner = crate::profiles::ProfileOwner::from(&crate::tests::scope());
+        let since = async |at| -> Vec<String> {
+            let rows = store.outcomes_since(&owner, at).await.unwrap();
+            rows.into_iter().map(|o| o.text).collect()
+        };
+        assert_eq!(since(Millis::MAX).await, ["a r4", "b r1"]);
+        assert_eq!(since(15).await, ["a r4", "a r3", "a r2", "b r1"]);
+        let latest = store.latest_outcomes_for_owner(&owner).await.unwrap();
+        assert_eq!(latest["a"].text, "a r4");
+        assert_eq!(latest.len(), 2);
     }
 
     /// Rows from before documents were kept say so by having none at all: they

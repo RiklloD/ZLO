@@ -345,6 +345,18 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             }
         }
     }
+    let earlier = view.project.as_ref().map(|p| p.earlier.as_slice());
+    if let Some(earlier) = earlier.filter(|list| !list.is_empty()) {
+        out.push_str("\nCame out before that, not seen by the person yet, newest first:");
+        for result in earlier {
+            let (when, said) = (ago(result.at, now), line(&result.text, 200));
+            out.push_str(&format!("\n- {when}: {said}"));
+        }
+        let more = view.project.as_ref().map_or(0, |p| p.earlier_more);
+        if more > 0 {
+            out.push_str(&format!("\n- and {more} more"));
+        }
+    }
     if let Some(plan) = view.project.as_ref().and_then(|p| p.plan.as_ref()) {
         out.push_str("\nIts steps:");
         for step in &plan.steps {

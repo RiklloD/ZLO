@@ -19,6 +19,9 @@ use crate::inbox::{GoalRecord, InboxEngine};
 /// Maximum UTF-8 character length of a stored outcome summary.
 pub const MAX_OUTCOME_CHARS: usize = 280;
 
+/// Most results from before the last that a project tells of.
+pub const MAX_EARLIER_RESULTS: usize = 6;
+
 /// Maximum number of documents one finished turn is said to hand over.
 pub const MAX_MADE_FILES: usize = 3;
 
@@ -276,6 +279,14 @@ pub struct MapProject {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_source: Option<OutcomeSource>,
+    /// What came of its turns before `outcome` that the person has not seen,
+    /// the latest first (at most [`MAX_EARLIER_RESULTS`]); while it works,
+    /// `outcome` is among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierResult>,
+    /// How many more there are.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub earlier_more: u32,
     /// What the person would most likely ask for now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<String>,
@@ -317,6 +328,13 @@ pub struct MapProject {
     pub heat: Option<TaskHeat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<MapTask>,
+}
+
+/// What came of a turn that others followed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierResult {
+    pub text: String,
+    pub at: i64,
 }
 
 /// A question an agent asked and the person's answer.
@@ -966,6 +984,11 @@ mod tests {
                     state: MapProjectState::Open,
                     outcome: Some("Trimmed boot sequence by 640 ms.".into()),
                     outcome_source: Some(OutcomeSource::TaskModel),
+                    earlier: vec![EarlierResult {
+                        text: "The index is rebuilt on every start.".into(),
+                        at: 1_699_999_000_000,
+                    }],
+                    earlier_more: 2,
                     next: vec!["Measure it on the old phone too".into()],
                     decided: Vec::new(),
                     made: Vec::new(),
