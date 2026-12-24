@@ -1,0 +1,225 @@
+ui: the toolkit's own tests hold on Linux and with these patches
+
+Nine of them failed, so a tenth would have gone unseen. None pointed at a fault a person meets:
+
+- Two ask for fonts by name that a Mac or Debian has (Menlo, Helvetica, DejaVu): they take one that is there.
+- One asks for the system's glass, which macOS alone has.
+- One reads how far a rounded clip covers from the alpha of a picture; Linux draws pictures on an opaque ground, so it
+  reads that from the colour there. The corners themselves were right.
+- One found that the place of the caret was told to a window without an input method again with every frame. A picture
+  has none: the host says now that it is told. Windows were not affected.
+- Four pin numbers the patches before this one changed: the size of a style (0004 and on), and how many measured words are
+  kept and wait at a time (0002, 0009).
+
+Test: `blood test pkg/ui`, 1627 of 1627.
+
+diff --git a/pkg/ui/engine_layout_tests.blood b/pkg/ui/engine_layout_tests.blood
+index 5ad0fc1..c26aee1 100644
+--- a/pkg/ui/engine_layout_tests.blood
++++ b/pkg/ui/engine_layout_tests.blood
+@@ -110,15 +110,16 @@ test "a host change invalidates cached measurements and mutable font slots alway
+ 
+         let face = ui.FACE_USER
+         label(mut v, s, ui.Font.sized(14.0, face))
+-        let first = sh.font(face, "Menlo", 0)
++        // One that comes with the system, and has letters of one width.
++        let first = sh.font(face, if std.os.target() is .MacOs { "Menlo" } else { "Liberation Mono" }, 0) || sh.font(face, "DejaVu Sans Mono", 0)
+         assert first
+         ui.engine.place_host(v.decl, 400.0, 100.0, sh, mut l)
+-        // Width under the Menlo binding, cached across steady-state frames until rebound.
++        // Width under the first binding, cached across steady-state frames until rebound.
+         let mono = l.line[1]
+         assert l.all_probes() == 1 && mono > 0.0
+         ui.engine.place_host(v.decl, 400.0, 100.0, sh, mut l)
+         assert l.all_probes() == 0 && l.line[1] == mono
+-        let second = sh.font(face, "Helvetica", 0)
++        let second = sh.font(face, "Helvetica", 0) || sh.font(face, "Liberation Sans", 0) || sh.font(face, "DejaVu Sans", 0)
+         assert second
+         ui.engine.place_host(v.decl, 400.0, 100.0, sh, mut l)
+         let sans = l.line[1]
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 14980c4..c902182 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1826,7 +1826,8 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+ #if UI_LINUX_HAS_TEXT_INPUT
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
+ #endif
+-    return 0u;
++    // No input method writes into a picture; told once, that is.
++    return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
+ }
+ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     BORROW_SHELL(s, host);
+diff --git a/pkg/ui/linux/smoke_linux.c b/pkg/ui/linux/smoke_linux.c
+index 47b6400..345d1e0 100644
+--- a/pkg/ui/linux/smoke_linux.c
++++ b/pkg/ui/linux/smoke_linux.c
+@@ -366,11 +366,16 @@ int main(int argc, char **argv) {
+ 
+     unsigned passes = 0;
+     if (!blood_linux_post_next(host, count_pass, &passes)) return 2;
+-    static const char family[] = "DejaVu Serif";
+-    const char *file = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf";
+-    if (access(file, R_OK) != 0) file = "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf";
++    static const char *const families[] = { "DejaVu Serif", "Liberation Serif", "Noto Serif" };
++    static const char *const files[] = {
++        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
++        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf", "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Bold.ttf",
++    };
++    const char *file = files[0];
++    for (size_t i = 0; i < sizeof(files) / sizeof(*files); i++) if (access(files[i], R_OK) == 0) { file = files[i]; break; }
+     static const char missing[] = "No Such Family Anywhere";
+-    uint64_t fam_ok = blood_linux_font(host, 16, (const uint8_t *)family, sizeof(family) - 1, 2);
++    uint64_t fam_ok = 0;
++    for (size_t i = 0; i < sizeof(families) / sizeof(*families) && !fam_ok; i++) fam_ok = blood_linux_font(host, 16, (const uint8_t *)families[i], strlen(families[i]), 2);
+     uint64_t file_ok = blood_linux_font(host, 17, (const uint8_t *)file, strlen(file), 0);
+     uint64_t miss_ok = blood_linux_font(host, 18, (const uint8_t *)missing, sizeof(missing) - 1, 0);
+ 
+diff --git a/pkg/ui/mac_shell_tests.blood b/pkg/ui/mac_shell_tests.blood
+index ee60227..2619965 100644
+--- a/pkg/ui/mac_shell_tests.blood
++++ b/pkg/ui/mac_shell_tests.blood
+@@ -731,6 +731,8 @@ test "macOS shell syncs NSWindow appearance and keeps standard windows opaque wi
+         assert sh.set_theme(ui.tokens.Theme.Light)
+         assert ui.WindowHost.set_theme(sh.host_handle(), 2u64) == 0u64
+         assert ui.WindowHost.set_theme(0u64, 1u64) == 0u64
++        // Glass is the system's own there and nowhere else.
++        if std.os.target_os() != 1u8 { sh.close(); return }
+         assert sh.set_glass(ui.GlassKnobs {
+             glass_opacity: 0.0, frost_opacity: 1.0,
+             tint_alpha: 0.0, corner_radius: 0.0,
+diff --git a/pkg/ui/measure_text_tests.blood b/pkg/ui/measure_text_tests.blood
+index 1108384..44e5790 100644
+--- a/pkg/ui/measure_text_tests.blood
++++ b/pkg/ui/measure_text_tests.blood
+@@ -570,22 +570,22 @@ test "cache evicts stale cross-frame entries without thrashing current-frame sat
+     c.sync_host(ui.engine.HostText { handle: 3u64, fallback_adv: 7.8, fontset_rev: 0u64 })
+ 
+     provide { MockMeasureHost(cfg_box) } {
+-        // Fill all 1024 slots in frame 1 across 4 batches of 256.
+-        for batch in 0u64..4u64 {
+-            for j in 0u64..256u64 {
+-                let k = "a_${batch * 256u64 + j}"
++        // Fill every slot in frame 1, a batch of as many as may wait at a time.
++        for batch in 0u64..ui.engine.MAX_MEASURE_ENTRIES / ui.engine.MAX_MEASURE_PENDING {
++            for j in 0u64..ui.engine.MAX_MEASURE_PENDING {
++                let k = "a_${batch * ui.engine.MAX_MEASURE_PENDING + j}"
+                 let (_w, missed) = c.lookup_or_queue(k, 13.0, 1.0, ui.FACE_REGULAR)
+                 assert missed
+             }
+-            assert c.resolve_pending() == 256u64
++            assert c.resolve_pending() == ui.engine.MAX_MEASURE_PENDING
+         }
+-        // A 1025th entry in the SAME frame must NOT evict any current-frame entry.
++        // One entry more in the SAME frame must NOT evict any current-frame entry.
+         let (_ow, om) = c.lookup_or_queue("overflow_same_frame", 13.0, 1.0, ui.FACE_REGULAR)
+         assert om && c.resolve_pending() == 0u64
+         let (w0, m0) = c.lookup_or_queue("a_0", 13.0, 1.0, ui.FACE_REGULAR)
+         assert !m0 && near(w0, 15.0, 0.001)
+ 
+-        // Advance to frame 2, touch only "a_0", then insert 10 new entries -> stale a_1..a_1023 evicted, a_0 kept!
++        // Advance to frame 2, touch only "a_0", then insert 10 new entries -> the stale ones evicted, a_0 kept!
+         c.advance_frame()
+         let (_wk, mk) = c.lookup_or_queue("a_0", 13.0, 1.0, ui.FACE_REGULAR)
+         assert !mk
+@@ -937,7 +937,8 @@ test "Cmds.send two-draft chain bumps drop_rev so col_rev memo misses and resolv
+     }
+ }
+ 
+-test "col_rev with 800 unique labels settles after pass cap and resolves remaining 32 on next invalidate via drop_rev" {
++test "col_rev with more unique labels than its passes resolve settles after pass cap and resolves the remaining 32 on next invalidate via drop_rev" {
++    let reached = 3u64 * ui.engine.MAX_MEASURE_PENDING
+     let cfg_box = std.hot.box_new<MockHostCfg>(MockHostCfg { per_byte: 10.0 })
+     defer std.hot.box_drop<MockHostCfg>(cfg_box)
+     let memo_runs = std.hot.box_new<u64>(0u64)
+@@ -948,34 +949,34 @@ test "col_rev with 800 unique labels settles after pass cap and resolves remaini
+     w.prefer(.Instant)
+     let sh = ui.FakeShell {}
+     let ht = ui.engine.HostText { handle: 22u64, fallback_adv: 7.8, fontset_rev: 0u64 }
+-    let app = BulkMemoApp { memo_runs_box: memo_runs, cold_runs_box: cold_runs, count: 800u64 }
++    let app = BulkMemoApp { memo_runs_box: memo_runs, cold_runs_box: cold_runs, count: reached + 32u64 }
+     let last_id = ui.key("root").child("bulk").child("last")
+ 
+     provide { ui.WindowHost, MockMeasureHost(cfg_box) } {
+-        // Frame 0: 4 passes resolve 3 * 256 = 768 labels; remaining 32 stay fallback (5 * 7.8 = 39.0)
++        // Frame 0: 4 passes resolve three batches of labels; remaining 32 stay fallback ("k_12319": 7 * 7.8 = 54.6)
+         // and are dropped on pass cap (bumping drop_rev without spinning).
+         let _ = w.step_host_text_measured_with(app, mut sh, ht, bulk_memo_app_draw)
+         assert sh.presented == 1u64
+         assert read_counter(memo_runs) == 4u64 && read_counter(cold_runs) == 1u64
+-        assert read_cfg(cfg_box).calls == 768u64
+-        assert near(node_width(w, last_id), 39.0, 0.001)
++        assert read_cfg(cfg_box).calls == reached
++        assert near(node_width(w, last_id), 54.6, 0.001)
+ 
+         // Idle step must NOT spin even though drop_rev bumped.
+         let ki = w.step_host_text_measured_with(app, mut sh, ht, bulk_memo_app_draw)
+-        assert ki is ui.engine.FrameKind.Idle && read_counter(memo_runs) == 4u64 && read_cfg(cfg_box).calls == 768u64
++        assert ki is ui.engine.FrameKind.Idle && read_counter(memo_runs) == 4u64 && read_cfg(cfg_box).calls == reached
+ 
+-        // Explicit invalidate re-runs the memo because drop_rev bumped, resolving the last 32 ("k_799" = 50.0).
++        // Explicit invalidate re-runs the memo because drop_rev bumped, resolving the last 32 ("k_12319" = 70.0).
+         w.invalidate()
+         let _ = w.step_host_text_measured_with(app, mut sh, ht, bulk_memo_app_draw)
+         assert sh.presented == 2u64
+-        assert read_cfg(cfg_box).calls == 800u64 && read_counter(cold_runs) == 1u64
+-        assert near(node_width(w, last_id), 50.0, 0.001)
++        assert read_cfg(cfg_box).calls == reached + 32u64 && read_counter(cold_runs) == 1u64
++        assert near(node_width(w, last_id), 70.0, 0.001)
+         let runs_done = read_counter(memo_runs)
+ 
+         // Next invalidate hits the now-exact memo with 0 re-runs and 0 extra host calls.
+         w.invalidate()
+         let _ = w.step_host_text_measured_with(app, mut sh, ht, bulk_memo_app_draw)
+-        assert read_counter(memo_runs) == runs_done && read_cfg(cfg_box).calls == 800u64 && read_counter(cold_runs) == 1u64
++        assert read_counter(memo_runs) == runs_done && read_cfg(cfg_box).calls == reached + 32u64 && read_counter(cold_runs) == 1u64
+     }
+ }
+ 
+diff --git a/pkg/ui/phase0_contract_tests.blood b/pkg/ui/phase0_contract_tests.blood
+index 351d9d4..8891562 100644
+--- a/pkg/ui/phase0_contract_tests.blood
++++ b/pkg/ui/phase0_contract_tests.blood
+@@ -705,5 +705,5 @@ test "phase0: core struct sizes remain pinned" {
+     assert std.mem.size_of<ui.Histo>() == 64u64
+     assert std.mem.size_of<ui.LayoutLintConfig>() == 64u64
+     assert std.mem.size_of<ui.Metrics>() == 512u64
+-    assert std.mem.size_of<ui.Style>() == 424u64
++    assert std.mem.size_of<ui.Style>() == 616u64
+ }
+diff --git a/pkg/ui/rounded_clip_tests.blood b/pkg/ui/rounded_clip_tests.blood
+index 72a86dc..166ea7e 100644
+--- a/pkg/ui/rounded_clip_tests.blood
++++ b/pkg/ui/rounded_clip_tests.blood
+@@ -32,8 +32,17 @@ priv fn read_frame(mut gsh: ui.Window, mut px: buf<u8>, nbytes: u64) -> u64 need
+     gsh.read_pixels(mut dst)
+ }
+ 
++priv fn light(c: u8) -> f32 { std.f32.pow(c.to_f32() / 255.0, 2.2) }
++
++/// The colour at a place, and how much of it something covers. Linux draws a picture on an opaque ground (22, 22, 24)
++/// and mixes the two as light: there that is how far the red has come from the ground's to 240.
+ priv fn px_rgba(bgra: buf<u8>, w: u64, x: u64, y: u64) -> (u8, u8, u8, u8) {
+     let base = (y * w + x) * 4u64
++    if std.os.target_os() == 0u8 {
++        let red = bgra[base + 2u64]
++        let over = std.num.clamp<f32>((light(red) - light(22u8)) / (light(240u8) - light(22u8)), 0.0, 1.0)
++        return (if over == 0.0 { 0u8 } else { red }, bgra[base + 1u64], bgra[base], std.f32.round(over * 255.0).to_u8())
++    }
+     (bgra[base + 2u64], bgra[base + 1u64], bgra[base], bgra[base + 3u64])
+ }
+ 
+diff --git a/pkg/ui/slab_tests.blood b/pkg/ui/slab_tests.blood
+index a63509f..aee0754 100644
+--- a/pkg/ui/slab_tests.blood
++++ b/pkg/ui/slab_tests.blood
+@@ -1422,7 +1422,7 @@ test "Style.with_* chains preserve base immutability, Insets.unset, literal equa
+     let san_nan = v.lookup_style(v.style(ui.Style { hover_opacity: .Some(nan_bits), pressed_opacity: .Some(nan_bits) }))
+     assert san_nan.hover_opacity == .Some(0.0) && san_nan.pressed_opacity == .Some(0.0)
+     assert v.style(ui.Style {}).is_none()
+-    assert std.mem.size_of<ui.Style>() == 424u64 && std.mem.size_of<ui.StyleId>() == 4u64
++    assert std.mem.size_of<ui.Style>() == 616u64 && std.mem.size_of<ui.StyleId>() == 4u64
+ }
+ 
+ test "OpacityWindow maps presence opacity, guards degenerate bounds, and interns distinct StyleIds" {
