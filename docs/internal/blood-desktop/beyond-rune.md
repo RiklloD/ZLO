@@ -25,6 +25,29 @@ longest. A planet under the pointer keeps its lights and the others dim.
 - It is in every picture of the garden at rest, so their numbers in [visual-parity.md](visual-parity.md) are a little above what differs otherwise.
 - Scenes: `mission-day`, `-open`, `-ahead`, `-planet`, each with `-light`.
 
+## Reading a conversation from its end to its beginning
+
+`app/chat/past.blood`, `client/transcript/pages.blood`. The Rune app shows the newest 200 messages, and older ones only when a search
+leads there. Here the page before is read as the person comes near the top of what is there: in the sheet, the whole conversation and
+the talk with Nova. What is under the eye stays where it is. A quiet line at the top says that it reads, that it could not
+("Try again"), or "This is where it began".
+
+- **Home** reads as far as the first message and stands there; End on the way turns back. A search result reads back to its
+  message. Find in a conversation goes on reading while it is open, and its count has a `+` until it has been through all of it.
+- **What is far from the reader is let go** and read again when they come back: at most 4,000 messages are held, at the end of a
+  conversation 1,200. Between what is held around the reader and the newest messages may be a place with "Reading the messages
+  between".
+- **A fork is cut where it was pressed** in a conversation that is only partly read: the prompts before are counted first. The
+  Rune app counts from the oldest message it shows.
+- Selected text is never let go, and nothing is while a search is on its way.
+- Scenes: `chat-past`, `-failed`, `-began`, `-gap`, `mission-talk-past`, each with `-light`. [performance.md](performance.md) has the numbers.
+
+## Names keep off Nova's words
+
+`app/mission/orrery/labels.blood`. The place Nova's words take is given away before any planet's name is, so a name that would hang
+into them stands beside or over its planet. The garden does not move for it. The same goes for a line that passes over the talk
+("Settled …"). The Rune app writes a name over the sentence when a planet with a ring comes to the front.
+
 ## Quiet for a while
 
 `app/mission/quiet.blood`, `Q`. Until a time the person names no notification comes, and nothing left waiting is sent after them. The

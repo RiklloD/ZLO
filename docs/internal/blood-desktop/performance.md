@@ -66,20 +66,25 @@ its own work.
 ## One conversation of 3,000 messages (2026-12-24)
 
 `dev/long-thread 5 "Answer 13:"`: 1,500 prompts and their answers, some with a list, a table or code. Opening it by a search
-result reads all of it; opened by its name it shows the newest 200, as in the Rune app. The same window and chip as above, the
-computer at rest. The time between frames is from the wire, the work is processor time of the window's thread.
+result reads all of it; opened by its name it shows the newest 200 and reads the others as the person scrolls back
+([beyond-rune.md](beyond-rune.md)). The same window and chip as above. The computer was compiling for others now and then (load 7 to
+20 on 20 cores). The time between frames is from the wire, the work is processor time of the window's thread.
 
 | What | Frames | Between two of them, ms: middle, 95 %, most | Longest work, ms | The key shows after, ms |
 |---|---|---|---|---|
-| Opened by a search result, all 3,000 read | 128 | 16.6, 18.2, 394 | 17 | 1 |
-| Wheel up and down, 4 s each | 247, 264 | 16.7, 19.3, 21.8 | 17 | |
-| To its beginning | 23 | 16.7, 17.6, 18.1 | 3 | 3 |
-| To its end | 66 | 16.7, 17.9, 21.9 | 47 | 8 |
-| "station 23" typed into the search, 39 found | 48 | 16.5, 19.2, 29.0 | 9 | 7 |
-| Ten matches on | 75 | 16.8, 17.5, 17.7 | 18 | 7 |
+| Opened by a search result, all 3,000 read | 126 | 16.7, 17.7, 249 | 21 | 17 |
+| Wheel up and down, 4 s each | 244, 263 | 16.7, 17.3, 17.9 | 19 | |
+| To its beginning | 22 | 16.7, 17.3, 17.8 | 2 | 4 |
+| To its end, where the old messages are let go | 65 | 16.7, 19.2, 27.0 | 72 | 4 |
+| Read back from there by the wheel, 600 notches, page by page | 1330 | 16.7, 18.0, 87.0 | 19 | |
+| Home from there: the rest read, and the beginning shown | 104 | 16.7, 17.9, 52.6 | 19 | 5 |
+| To its end again | 79 | 16.6, 17.4, 18.5 | 12 | 5 |
+| "station 23" typed into the search | 91 | 16.7, 17.2, 18.9 | 21 | 6 |
+| Ten matches on | 74 | 16.7, 17.9, 20.0 | 14 | 9 |
 
-The one gap of 394 ms is the wait for the engine, with nothing to draw. Resident memory goes from 153 MB with the garden alone to 193 MB with the
-conversation and 205 MB at the end. On the busy computer the middle was 17 to 47 ms and the longest work 89 ms.
+The one gap of 249 ms is the wait for the engine, with nothing to draw. Before pages were read one by one the same parts took the same
+time (16.6 to 16.8 ms in the middle, 47 ms of work at the most). Resident memory goes from 156 MB with the garden alone to 195 MB with the
+conversation and 209 MB at the end, after all of it was read twice.
 
 These runs found three faults, now mended: Ctrl+F over the garden gave the keys to nobody the first time, so what was typed was sent as a
 message; a slow pull away from the end was undone by the next frame; and the scripted person saw the tailnet of the one whose

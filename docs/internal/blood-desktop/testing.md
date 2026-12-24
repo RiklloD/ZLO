@@ -36,7 +36,7 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | Live, on a tailnet that is played | `dev/tailnet OUT.png [--both] [--fresh] -- STEPS` | Tailscale access on and off, computers found nearby, one-click pairing, a computer asleep, setup on a new engine, starting the engine beside the app. A stand-in answers for `tailscale`, and what it serves stands behind https with the login a tailnet names. Pages are written down instead of opened |
 | Services that are played | `dev/alone CMD...`, `dev/plays` | A network of its own (Linux, no root) in which nothing reaches another machine. In it Supermemory, Trace Commons and the engine's plugin route are scripted: keys that work, are refused, a service that is down |
 | Live, for long | `dev/long-use N --minutes 45` | A scripted person uses the app without a pause on Wayland; memory, files, threads, processor and stalls every 30 s, and it ends with 1 when the app hangs or goes. `--plot FILE.csv` sums it up |
-| Live, one very long conversation | `dev/long-thread N "WORDS"` | Opens it by a search result, scrolls it, goes to both ends, searches it; the time between the frames shown and the longest work of the window's thread for each |
+| Live, one very long conversation | `dev/long-thread N "WORDS"` | Opens it by a search result, scrolls it, goes to both ends, reads it back page by page from its end, searches it; the time between the frames shown and the longest work of the window's thread for each |
 | X11 under a window manager | `dev/waydesk LOG --x11 -- PROGRAM -- STEPS` | The same desktop, spoken to over Xwayland: the desktop's scale, corners at an edge, see-through ones |
 | Pictures of somebody else | `dev/picture-check` (part of `./check.sh`) | What the picture process reads and refuses, under the address checker |
 | Screen readers on Linux | `dev/reader-check` (part of `./check.sh`), `dev/xdrive OUT.png build/zlo --reader --env ZLO_HOME=.. --args "--scene NAME" -- heard` | The first asks the native half over a bus of its own. The second puts the accessibility service on the bus of an off-screen window: `heard` prints what a reader finds (role, name, state, text, caret), `press:NAME` presses it. Needs python3-gi. `dev/heard` refuses any other bus |
@@ -44,7 +44,8 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | The toolkit's own tests | `blood test pkg/ui` in a copy of Blood with `patches/` applied | All 1627 pass on Linux (2026-12-24) |
 
 The programs of `dev/xdrive` and `dev/waydesk` find a `tailscale` that is stopped before the person's own on the `PATH`:
-an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up.
+an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up. In
+`dev/tailnet` the one it plays stands there.
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
 its own port and a scripted model (see `AGENTS.md`). `refback` runs the engine named by `ENGINE`, and without it the one that is

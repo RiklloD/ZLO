@@ -116,6 +116,16 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **The sheet of a project** also shows what went wrong in its thread, and has the voice pill beside its writing line.
 - A refused certificate is named instead of "isn't answering" ([security-review.md](security-review.md)).
 
+## Conversations of great length
+
+- **A fork is cut at one of its messages only in a conversation of up to 2,000.** The engine counts turns in the newest 2,000
+  messages (`HISTORY_LIMIT` in `ironclaw_orchestrator`), so in a longer one it would cut somewhere else. The app says so and
+  makes none.
+- **What a fork shows of the conversation it came from** is at most its newest 200 messages, 500 with a CLI agent (`rows_of` in
+  `client/orchestration.blood`), and the same goes for what was merged into one.
+- **A conversation with a CLI agent that went on in several sessions** ends 2,000 messages back: the engine puts no more of
+  them together (`MAX_LOOP_ITEMS` in `stitched.rs`). The line "This is where it began" stands there then.
+
 ## Found in the Rune app, and not changed there
 
 - **The reminder of a day ahead rarely comes.** `mission::herald::remind` runs only when the unread count is
@@ -123,18 +133,7 @@ What is missing or different and known to be, for the whole app. A feature's own
   always. Here it has a wake of its own.
 - **Nova's long answer runs on to its end** although the source and its own test say that the view stops once the
   question is at the top. Here it does.
-- **The name of the planet in front lies over the resting sentence** when that planet has a ring and the window is
-  1440 x 900. Here too: the layout is the same.
-- **Neither app reads further back than the newest 200 messages** by scrolling. Older ones come only with a search
-  result ("In messages" of the command menu).
-- **Talk mode refuses its own message** (read in the source, not tried).
 - **"Read replies aloud" reads an old answer out again** when a conversation is opened.
-- **Tailscale access that was turned off still shows as on** until the engine restarts, in both apps: the engine names the
-  address it had at its start. The line under the switch says "Remote access is off." The place to mend it is the engine.
-- **A computer in use that does not answer is offered twice**, in both apps: "Use fedora" and "Use this computer" are the same
-  when this computer's own engine is up.
-- **What went wrong with Operator's extension settings** is said at the top of the page, out of sight of the Save that was pressed,
-  in both apps.
 
 ## Not tested yet
 
