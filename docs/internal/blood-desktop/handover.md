@@ -39,7 +39,7 @@ What is missing or different: [known-gaps.md](known-gaps.md). What is new and ne
 | Files of the person | `prefs.json`, `window.json`, `snapshots.json`, `folder-access.json`, `environments.json`, `device-tokens.json`, `drafts/` are read and written in the form they had. A save touches only the keys that changed and keeps every key it does not know |
 | Installers | `bundle.sh` (with `install_app.sh`, `running.sh`) on macOS, `install-linux.sh` on Linux |
 | Updates | `zlo update` builds and installs this app: `crates/app/ironclaw_cli/src/commands/update/job.rs` |
-| CI | `.github/workflows/desktop-app.yml` |
+| CI | written, and waiting for its place: `tools/ironclaw_blood/ci/` |
 
 A Mac whose ZLO is older goes over by itself with its next update: `tools/ironclaw_rune/bundle.sh` is the bridge its updater
 runs. On a Linux desktop the older updater cannot; there `install-linux.sh` is run once by hand

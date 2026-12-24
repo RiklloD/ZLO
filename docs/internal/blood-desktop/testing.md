@@ -46,7 +46,8 @@ its own port and a scripted model (see `AGENTS.md`). `refback` runs the engine n
 installed: always name one from `~/.cache/zlo-ref`. A page test looks at the window with `zlo.hand`: `tap` presses what says a
 word, `shows` asks whether a line stands there, `look` gives moving things a second.
 
-In public CI `.github/workflows/desktop-app.yml` runs the parts of `./check.sh` on Linux, all but `tls`, and builds the app on macOS.
+The CI job is written and not in place yet: `tools/ironclaw_blood/ci/desktop-app.yml` runs the parts of `./check.sh` on Linux, all but `tls`,
+and builds the app on macOS. Until then `./check.sh` is the gate, on a developer's machine.
 
 `dev/window-page` drives the bundled app through the accessibility interface: the desk's Browser opens a page, goes on
 and back, hides it under the command menu, closes it. `dev/garden-cost` measures the garden on the screen. Both wait
