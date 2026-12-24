@@ -128,6 +128,8 @@ def do_step(s):
             if re.search(v,line): print("  ",re.sub(r"^\[[^]]*\] *(\{[^}]*\} *)?","",line)[:200])
     elif k=="play": exec(compile(open(v).read(),v,"exec"),dict(globals()))
     time.sleep(.05)
+# The first event of a keyboard and of a pointer only brings them to the desktop; the program does not hear it.
+key(0xffe1,True); key(0xffe1,False); do("NotifyPointerMotionRelative","(dd)",0.5,0.0); time.sleep(.1)
 for s in steps:
     do_step(s)
     if p.poll() is not None: print(f"ended with {p.returncode} at {s}"); break
