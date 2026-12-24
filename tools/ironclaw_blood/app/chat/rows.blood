@@ -193,14 +193,14 @@ priv fn file(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, key: str, chip: zlo
 
 /// Copy, and on a stopped turn's answer "Fork from here": shown while the pointer is over the
 /// message, and while the check of a copy stands.
-pub fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, mine: bool, fork: Option<u64>, on: ui.Color) {
+pub fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, key: str, mine: bool, fork: Option<zlo.chat.flow.Cut>, on: ui.Color) {
     let c = s.chat.talks[i]
     let no = c.no
     let copied = c.copied == key
     let st = v.style(ui.Style { opacity: if copied || c.over == key { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0) })
     v.row("acts", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.0 }, gap: 2.0, align: .Center, justify: if mine { .End } else { .Start } }) { mut v =>
         glyph(s, mut v, "copy", if copied { "Copied" } else { "Copy message" }, if copied { "Copied" } else { "Copy" }, if copied { zlo.kit.glyphs.CHECK } else { zlo.kit.glyphs.COPY }, on, .Chat(.At { no, say: .Read(.CopyMessage { key: key.clone() }) }))
-        if fork is .Some(run) { glyph(s, mut v, "fork", "Fork from this message", "Fork from here", zlo.kit.glyphs.GIT_FORK, on, .Chat(.At { no, say: .Work(.Fork { run: .Some(run.to_u32()) }) })) }
+        if fork is .Some(at) { glyph(s, mut v, "fork", "Fork from this message", "Fork from here", zlo.kit.glyphs.GIT_FORK, on, .Chat(.At { no, say: .Work(.Fork { at }) })) }
     }
 }
 

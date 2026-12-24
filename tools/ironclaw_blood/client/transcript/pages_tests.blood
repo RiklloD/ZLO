@@ -262,3 +262,23 @@ test "a fork shows its source above its first message only" {
     while back_once(mut t, all, 10)? {}
     assert shape(t).starts_with("user:from the source\nsystem:Forked here\nuser:ask 0")
 }
+
+priv fn one_message(n: u64, kind: str, words: str) -> str { "{\"message_id\":\"m$n\",\"sequence\":$n,\"kind\":\"$kind\",\"status\":\"finalized\",\"content\":\"$words\"}" }
+priv fn one_page(next: str, all: Vec<str>) -> str { "{\"thread\":{\"thread_id\":\"t\"},\"next_cursor\":$next,\"messages\":[${std.text.join(all, ",")}]}" }
+
+test "the prompts before a place are counted page by page" {
+    provide { zlo.client.scripted.Live } {
+        let s = zlo.client.scripted.server([
+            zlo.client.scripted.route("cursor=c5", 200u16, one_page("\"c2\"", [one_message(3, "user", "Go on"), one_message(4, "assistant", "Done")])),
+            zlo.client.scripted.route("cursor=c2", 200u16, one_page("null", [one_message(1, "user", "Begin"), one_message(2, "user", "Delegated work finished. All of it")])),
+        ])
+        defer zlo.client.scripted.close(move s)
+        scope {
+            let t = fork { zlo.client.scripted.run(s) }
+            defer zlo.client.scripted.stop(s, move t)
+            let c = zlo.client.scripted.client(zlo.client.scripted.url(s))?
+            assert prompts_before(c, "t", .Some("c5"))? == (2, 4)
+            assert prompts_before(c, "t", .None)? == (0, 0)
+        }
+    }
+}

@@ -240,7 +240,7 @@ fn bars(rows: Vec<zlo.client.transcript.Row>, live: bool = false) -> str {
     let items = zlo.chat.flow.fold(rows, zlo.chat.flow.Reading { live }, Map.new(), toggles)
     let marks = zlo.chat.flow.answers(rows, items)
     let out: Vec<str> = []
-    for i in 0..items.len() { if marks[i] is .Some(a) { out.push("${items[i].key()}:${a.fork ?? 0}") } }
+    for i in 0..items.len() { if marks[i] is .Some(a) { out.push("${items[i].key()}:${if a.fork is .Some(x) { "${x.run}${if x.gap { " after the gap" } else { "" }}" } else { "0" }}") } }
     std.text.join(out, " ")
 }
 
@@ -250,6 +250,13 @@ test "only a stopped run's answer offers a fork" {
     rows.append_move([user("p2"), answer("p2-look"), tool("w3", "cli.bash"), answer("p2-mid")])
     assert bars(rows, true) == "src:a:0 p1-answer:1"
     assert bars(rows) == "src:a:0 p1-answer:1 p2-mid:2"
+}
+
+test "after missing messages a fork is counted from there" {
+    let rows: Vec<zlo.client.transcript.Row> = [user("p1"), answer("a1"), .Gap { key: zlo.client.transcript.GAP.clone() }, answer("cut"), user("p8"), answer("a8"), user("p9"), answer("a9")]
+    // Whether the turn before them went on is not known, and what comes before the first prompt after them answers one
+    // that is not held.
+    assert bars(rows) == "cut:0 a8:1 after the gap a9:2 after the gap"
 }
 
 test "a steer stays inside its run's fork" {

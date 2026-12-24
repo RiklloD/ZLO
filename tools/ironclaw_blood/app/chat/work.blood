@@ -37,8 +37,8 @@ pub enum Say {
     Poll
     Cancel { task_id: str }
     Cancelled { task: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> }
-    /// A new conversation with the history up to run `run`, or all of it.
-    Fork { run: Option<u32> }
+    /// A new conversation with the history up to `at`.
+    Fork { at: zlo.chat.flow.Cut }
     Forked { fork: Result<zlo.client.orchestration.Forked, zlo.client.Failure> }
     MergeBack
     Merged { back: Result<zlo.client.orchestration.MergedBack, zlo.client.Failure> }
@@ -50,12 +50,17 @@ pub enum Say {
     GoThere { key: str, label: str, thread_id: str }
 }
 
+/// How many of a thread's newest messages the engine reads to fork it, and counts its turns in
+/// (`HISTORY_LIMIT` in `ironclaw_orchestrator`).
+priv const COUNTED_FROM: u64 = 2_000
+
 pub enum Job {
     Read { lineage: bool }
     Prefix
     Merges
     Cancel { task_id: str }
-    Fork { run: Option<u32> }
+    /// After `run` more turns than the messages before `before` have. `held`: how many messages come after those.
+    Fork { run: u64, before: Option<str>, held: u64 }
     MergeBack
     Queue { action: zlo.client.orchestration.QueueAction }
 }
@@ -92,7 +97,7 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
             }
             .Err(f) => zlo.chat.failed(mut s, i, f)
         }
-        .Fork { run } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = true; ask(mut s, i, .Fork { run }) }
+        .Fork { at } => if !s.chat.talks[i].work.busy { s.chat.talks[i].work.busy = true; ask(mut s, i, .Fork { run: at.run, before: s.chat.talks[i].t.missing_before(at.gap), held: s.chat.talks[i].t.held() }) }
         .Forked { fork } => {
             s.chat.talks[i].work.busy = false
             match move fork { .Ok(f) => zlo.chat.go_to(mut s, f.fork_thread_id), .Err(f) => zlo.chat.failed(mut s, i, f) }
@@ -276,8 +281,13 @@ pub fn run(move job: Job, no: u64, thread_id: str, c: zlo.client.Client, msgs: s
             let task: Result<zlo.client.orchestration.TaskView, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.cancel_task(c, task_id)?) } catch { f => .Err(f) }
             .Cancelled { task }
         }
-        .Fork { run } => {
-            let fork: Result<zlo.client.orchestration.Forked, zlo.client.Failure> = try { .Ok(zlo.client.orchestration.fork_thread(c, thread_id, zlo.client.orchestration.ForkOptions { run })?) } catch { f => .Err(f) }
+        .Fork { run, before, held } => {
+            let fork: Result<zlo.client.orchestration.Forked, zlo.client.Failure> = try {
+                let (turns, messages) = zlo.client.transcript.prompts_before(c, thread_id, before)?
+                // It would count from another message than the first, and cut somewhere else.
+                if messages + held > COUNTED_FROM { fail zlo.client.Failure { kind: .Decode, message: "This conversation has more than 2,000 messages, so it can't be forked from one of them." } }
+                .Ok(zlo.client.orchestration.fork_thread(c, thread_id, zlo.client.orchestration.ForkOptions { run: .Some((run + turns).to_u32()) })?)
+            } catch { f => .Err(f) }
             .Forked { fork }
         }
         .MergeBack => {

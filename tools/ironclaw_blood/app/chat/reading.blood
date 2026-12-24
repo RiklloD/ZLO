@@ -214,7 +214,7 @@ fn lines(c: zlo.chat.Talk, key: str) -> Vec<(zlo.kit.Item, Say)> {
 }
 
 /// The run "Fork from here" cuts after, when the message is a stopped turn's answer.
-fn fork_of(c: zlo.chat.Talk, key: str) -> Option<u64> {
+fn fork_of(c: zlo.chat.Talk, key: str) -> Option<zlo.chat.flow.Cut> {
     let .Some(i) = c.index_of(key) else { return .None }
     if i < c.answers.len() && c.answers[i] is .Some(a) { a.fork } else { .None }
 }
@@ -231,5 +231,5 @@ pub fn picked(mut s: zlo.State, no: u64, key: str, ix: u64) {
     let .Some(i) = s.chat.talks.find_index({ c => c.no == no }) else { return }
     let all = lines(s.chat.talks[i], key)
     if ix < all.len() { on(mut s, i, all[ix].1.clone()); return }
-    if fork_of(s.chat.talks[i], key) is .Some(run) { zlo.chat.work.on(mut s, i, .Fork { run: .Some(run.to_u32()) }) }
+    if fork_of(s.chat.talks[i], key) is .Some(at) { zlo.chat.work.on(mut s, i, .Fork { at }) }
 }

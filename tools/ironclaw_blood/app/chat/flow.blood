@@ -293,31 +293,40 @@ pub fn top_gap(rows: [zlo.client.transcript.Row], items: [Item], at: u64) -> f32
     if is_work_line(rows, prev) && is_work_line(rows, item) { 2.0 } else { 8.0 }
 }
 
+/// The run "Fork from here" cuts after, counted from 1 by prompts and steers as the backend counts its user messages.
+/// Only those of the stretch the answer is in: how many come before it is for whoever reads them to say.
+@derive(Copy, Eq, Show)
+pub struct Cut {
+    pub run: u64
+    /// It comes after a place where messages are missing.
+    pub gap: bool = false
+}
+
 /// A finished turn's answer, the only reply that carries the copy and fork bar.
 @derive(Copy, Eq, Show)
 pub struct Answer {
-    /// The run "Fork from here" cuts after, counted from 1 by prompts and steers as the backend
-    /// counts its user messages; none on a reply borrowed from another thread.
-    pub fork: Option<u64>
+    /// None on a reply borrowed from another thread.
+    pub fork: Option<Cut>
 }
 
 /// Which items are a finished turn's answer. Words the agent says between steps get no bar, and
 /// nothing of a turn still working does. A steer stays inside its turn.
 pub fn answers(rows: [zlo.client.transcript.Row], items: [Item]) -> Vec<Option<Answer>> {
     let out: Vec<Option<Answer>> = Vec.filled(items.len(), .None)
-    let run: u64 = 0
+    let (run, gap): (u64, bool) = (0, false)
     let last: Option<(u64, bool)> = .None
     let working = false
     for at in 0..items.len() + 1 {
         let prompt = at < items.len() && is_prompt(rows, items[at])
         if (prompt || at == items.len()) && last is .Some((ix, borrowed)) {
-            if !working { out[ix] = .Some(Answer { fork: if !borrowed && run > 0 { .Some(run) } else { .None } }) }
+            if !working { out[ix] = .Some(Answer { fork: if !borrowed && run > 0 { .Some(Cut { run, gap }) } else { .None } }) }
         }
         if at == items.len() { break }
         if prompt { last = .None; working = false }
         match items[at] {
             .Row { key, ix } => {
                 let borrowed = key.starts_with(zlo.client.transcript.PREFIX_KEY)
+                if rows[ix] is .Gap { .. } { run = 0; gap = true; last = .None; working = false }
                 if rows[ix] is .User { .. } && !borrowed { run += 1 }
                 if rows[ix] is .Assistant { .. } { last = .Some((at, borrowed)) }
             }

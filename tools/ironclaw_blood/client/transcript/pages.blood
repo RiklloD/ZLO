@@ -33,6 +33,31 @@ pub fn Transcript.between(t: Transcript) -> Option<str> {
     t.leaves[k].cursor.clone()
 }
 
+/// The cursor that reads what is missing before the messages held: before all of them, or before those after the hole.
+pub fn Transcript.missing_before(t: Transcript, gap: bool) -> Option<str> {
+    let k = newest_from(t)
+    if gap && k > 0 { t.leaves[k - 1].cursor.clone() } else { t.earlier() }
+}
+
+/// Reads no more than this many pages to count what they hold, for an engine that never ends.
+priv const COUNTED: u64 = 500
+
+/// How many prompts and steers come before `cursor` in `thread_id`, counted as the rows are, and how many messages in
+/// all; without a cursor, none.
+pub fn prompts_before(c: zlo.client.Client, thread_id: str, cursor: Option<str>) -> (u64, u64) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    if cursor is .None { return (0, 0) }
+    let n: u64 = 0
+    let all: u64 = 0
+    let reads = zlo.client.history.walk(cursor, .Start, COUNTED, 1) { at =>
+        let page = zlo.client.history.timeline_page(c, thread_id, zlo.client.history.PAGE, at)?
+        all += page.messages.len()
+        for m in page.messages { if m.kind is .Known(.User) && m.is_visible() && !is_delegated_result(shown_text(m)) { n += 1 } }
+        page
+    }?
+    if reads.len() == COUNTED { fail zlo.client.Failure { kind: .Decode, message: "This conversation has no beginning." } }
+    (n, all)
+}
+
 /// Whether it shows its source's messages before its own.
 pub fn Transcript.is_borrowed(t: Transcript) -> bool { !t.prefix.is_empty() }
 

@@ -246,3 +246,30 @@ test "what is far away is let go, and read again on the way back" {
         assert standing(s).any({ x => x.0 == "msg:m4599" })
     }
 }
+
+/// The fork that waits to be made: how many prompts it counts, and what else is to be counted first.
+fn forks(mut s: zlo.State) -> Option<(u64, Option<str>)> {
+    let last: Option<(u64, Option<str>)> = .None
+    for j in s.jobs { if j.job is .Chat(.Work { job, .. }) && job is .Fork { run, before, .. } { last = .Some((run, before.clone())) } }
+    s.jobs.clear()
+    s.chat.talks[0].work.busy = false
+    last
+}
+
+test "a fork is cut at its message, whatever lies before it is held or not" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(130, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        s.jobs.clear()
+        // Messages 90 to 129 are held: 97 answers the fourth prompt of them, the 49th of all.
+        let no = s.chat.talks[0].no
+        zlo.chat.reading.picked(mut s, no, "msg:m97", 1)
+        assert forks(mut s) == .Some((4, .Some("90")))
+        // Once all of it is read nothing else is to be counted.
+        while up_till_asked(mut s, mut w) is .Some(a) { answer(mut s, mut w, a, 130, 40) }
+        zlo.chat.reading.picked(mut s, no, "msg:m97", 1)
+        assert forks(mut s) == .Some((49, .None))
+    }
+}
