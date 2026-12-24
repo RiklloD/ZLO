@@ -20,7 +20,7 @@ the ✕: "Turn on" and "Connect" there would be real, for your own Tailscale and
 | 3 | The red button; then its icon in the Dock; then ⌘Q | The window goes and comes back as it was. ⌘Q ends it within a second. Open it again with `dev/by-hand`: it stands where it was |
 | 4 | Settings, Voice, **Allow** | Two questions, one after the other, in the name of ZLO, or none if ZLO may already. The microphone's dot in the menu bar does not come on |
 | 5 | Back in the garden press `/`, then the mic, and speak; press it again | Words within a second, the newest underlined. The second press keeps them and the orange dot goes out at once. Then hold the **right ⌥** and speak: the same, until you let go |
-| 6 | Press `L`, open "Look at site" | The garden shines through the pane, blurred and dark, and goes on moving behind it |
+| 6 | Press `T`, open "Look at site" | The garden shines through the pane, blurred and dark, and goes on moving behind it |
 | 7 | **Open full thread**, scroll it; drag a file from Finder over it and let go; then the paper clip | The words thin out at the ends, without a hard edge. The conversation takes a tint while the file is over it, and the file is in the draft. The clip opens macOS's file dialog **in front of** the window, ready for the keyboard |
 | 8 | Settings, Permissions, **Add folder…**, pick one in Documents; then **Restart ZLO's backend** | A panel slides out of the window. The folder is in the list, and the page comes back after the restart. No other question about Documents |
 | 9 | Settings, Appearance, **Translucent window**; ⌘Q; `dev/by-hand` | The desktop shows blurred through the sidebar, and every word is easy to read, dark and light |
