@@ -37,7 +37,7 @@ test "a long way back keeps the messages at its end only" {
     assert ids(walk(.None, .Start, 10, 1, { cursor => stored(cursor)? })?) == "(m5 2) (m3 2) m1+m2"
     // An engine whose cursor stands still is not asked for ever.
     let asked: u64 = 0
-    let same = walk(.None, .Start, 10, 10, { cursor => asked += 1; page("m5", "m6", "c1")? })?
+    let same = walk(.None, .Start, 10, 10, { _ => asked += 1; page("m5", "m6", "c1")? })?
     assert asked == 2 && same.len() == 2
 }
 
