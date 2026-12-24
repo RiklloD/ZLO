@@ -4,7 +4,8 @@ namespace zlo.images
 const DRAWING: str = "<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'><rect width='320' height='200' fill='#102030'/></svg>"
 
 /// What only the system's library knows of a drawing: a style sheet, a dashed line, a clip path and a radial gradient.
-const WHOLE: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 60'><style>.a { fill: #102030 }</style><defs><clipPath id='c'><rect x='50' width='25' height='60'/></clipPath><radialGradient id='g'><stop stop-color='#ff0000'/><stop offset='1' stop-color='#ff0000'/></radialGradient></defs><rect class='a' width='50' height='60'/><g clip-path='url(#c)'><rect x='50' width='50' height='60' fill='url(#g)'/></g><path d='M0 30H50' stroke='#ffffff' stroke-width='10' stroke-dasharray='10'/></svg>"
+/// The gradient is no pure red: macOS keeps gradients in a smaller space of colours, where that comes out as #ff2600.
+const WHOLE: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 60'><style>rect.a { fill: #102030 }</style><defs><clipPath id='c'><rect x='50' width='25' height='60'/></clipPath><radialGradient id='g'><stop stop-color='#b8431f'/><stop offset='1' stop-color='#b8431f'/></radialGradient></defs><rect class='a' width='50' height='60'/><g clip-path='url(#c)'><rect x='50' width='50' height='60' fill='url(#g)'/></g><path d='M0 30H50' stroke='#ffffff' stroke-width='10' stroke-dasharray='10'/></svg>"
 
 /// `dev/pictures/small.avif`: 96 by 64, orange at the top and green at the foot.
 const PHOTO: str = "00000020667479706176696600000000617669666d6966316d6961664d413141000000f96d657461000000000000002f68646c720000000000000000706963740000000000000000000000005069637475726548616e646c6572000000000e7069746d0000000000010000001e696c6f63000000004400000100010000000100000121000000610000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72000000006a697072700000004b6970636f0000001469737065000000000000006000000040000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c78000200020001800000001769706d61000000000000000100010401028304000000696d6461740a0938196ffeda0404032032541180000020000ff0d70b9d97e075cbf726b7dda28e77eaf20b0bf828b1812f0fc4ea58911e12afc4f699c09804443038e9d12206c09d8c5745f9614d3824d81ae8e089a6018b71966b0046b1c67766a16e36a480"
@@ -47,7 +48,7 @@ test "a drawing is drawn whole where the system has a library for it" {
         assert p.own == .Some((100, 60))
         // The style sheet's colour, a dash and the gap after it, inside the clip and outside it.
         assert is(p, 20, 10, [0x10, 0x20, 0x30, 255]) && is(p, 10, 60, [255, 255, 255, 255]) && is(p, 30, 60, [0x10, 0x20, 0x30, 255])
-        assert is(p, 120, 60, [255, 0, 0, 255]) && is(p, 180, 60, [0, 0, 0, 0])
+        assert is(p, 120, 60, [0xb8, 0x43, 0x1f, 255]) && is(p, 180, 60, [0, 0, 0, 0])
         // Blood's own drawing stands in for what no library reads.
         let .Some(own) = drawn_here(std.bytes.of_str(DRAWING), 4096) else { assert false; return }
         assert own.w == 320 && own.own is .None

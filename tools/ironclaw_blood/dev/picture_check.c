@@ -12,11 +12,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#define MAC true
+#else
+#define MAC false
+#endif
 
 uint64_t zlo_picture_begin(void);
 uint64_t zlo_picture_serve(void);
@@ -78,12 +84,14 @@ static void *draws_many(void *x) { (void)x; first_got = draws(many); return NULL
 static void *draws_clouds(void *x) { (void)x; second_got = draws(clouds); return NULL; }
 
 // What the reader may no longer do, tried in a process of its own: each bit is something that still works.
-static int still_can(void) {
+static int still_can(struct sockaddr_in to) {
   pid_t pid = fork();
   if (pid == 0) {
     char name[] = "/tmp/zlo-picture-check";
     zlo_picture_shed();
-    int can = socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 1 : 0;
+    // macOS gives it a socket and refuses it the connection.
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int can = s >= 0 && (!MAC || connect(s, (struct sockaddr *)&to, sizeof to) == 0) ? 1 : 0;
     if (open(name, O_WRONLY | O_CREAT, 0600) >= 0) { can |= 2; unlink(name); }
     if (open("/etc/hostname", O_RDONLY) < 0 && open("/etc/hosts", O_RDONLY) < 0) can |= 4;
     execl("/bin/sh", "sh", "-c", "exit 8", (char *)NULL);
@@ -125,11 +133,33 @@ int main(int argc, char **argv) {
   g = draws(SVG "width='1e6' height='10'><rect width='1e6' height='10' fill='red'/></svg>");
   says("a very long one", g.came == 0 && g.w == 4096 && g.h == 1, g);
 
+  // A style sheet reaches the elements it is for: each of these paints the whole square blue.
+  static const char *styled[][2] = {
+    { "a type and a class", "<style>rect.a{fill:#336699}</style><rect class='b a' width='20' height='20' fill='red'/>" },
+    { "two classes over one, wherever they stand", "<style>.a.b{fill:#336699}.a{fill:red}</style><rect class='a b' width='20' height='20'/>" },
+    { "an id over a class", "<style>#i{fill:#336699}.a{fill:red}</style><rect id='i' class='a' width='20' height='20'/>" },
+    { "a child, one deeper, the next one", "<style>svg g>rect+rect{fill:#336699} g > rect{fill:red} svg g rect{fill:red}</style><g><rect width='1' height='1'/><rect width='20' height='20'/></g>" },
+    { "an attribute, a place in the row", "<style>rect[data-k=\"a b\"]:last-child{fill:#336699}rect:nth-child(2){fill:red}</style><rect data-k='a b' width='20' height='20'/>" },
+    { "a list, a comment, a rule for print", "<style>/* x{ */circle , rect{fill:#336699}@media print{rect{fill:red}}</style><rect width='20' height='20'/>" },
+    { "what is important over the element's own", "<style>rect{fill:#336699!important}</style><rect width='20' height='20' style='fill:red'/>" },
+    { "the element's own over the sheet", "<style>rect.a{fill:red}</style><rect class='a' width='20' height='20' style='fill:#336699'/>" },
+    { "a rule nobody knows is for nobody", "<style>rect:hover{fill:red}rect::before{fill:red}rect{fill:#336699}</style><rect width='20' height='20'/>" },
+    { "what a group is given, its children have", "<style>g.a{fill:#336699}</style><g class='a'><rect width='20' height='20'/></g>" },
+  };
+  for (size_t i = 0; i < sizeof styled / sizeof *styled; i++) {
+    snprintf(text, sizeof text, SVG "width='20' height='20'>%s</svg>", styled[i][1]);
+    g = draws(text);
+    says(styled[i][0], g.came == 0 && is(g, 20, 20, 0x33, 0x66, 0x99, 255), g);
+  }
+
   // A picture in the picture is drawn when it is inside the file, and no other file or computer is asked.
   snprintf(text, sizeof text, SVG "width='20' height='20'><rect width='20' height='20' fill='#00ff00'/><image width='20' height='20' xlink:href='file://%s/red.png'/>"
            "<image width='20' height='20' href='%s/red.png'/></svg>", argv[2], argv[2]);
   g = draws(text);
   says("another file is not read", g.came == 0 && is(g, 20, 20, 0, 255, 0, 255), g);
+  g = draws(SVG "width='20' height='20'><style>rect.a{fill:red}</style><image width='20' height='20' href='data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYPj/HwADAgH/OSkZvgAAAABJRU5ErkJggg=='/></svg>");
+  says("one inside the file is", g.came == 0 && is(g, 20, 20, 0, 0, 255, 255), g);
   int at = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in here = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
   socklen_t n = sizeof here;
@@ -145,6 +175,32 @@ int main(int argc, char **argv) {
   snprintf(text, sizeof text, "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>" SVG "width='20' height='20'><rect width='20' height='20' fill='#00ff00'/><text>&x;</text></svg>");
   g = draws(text);
   says("nor an entity of another file", g.came == ZLO_PIC_REFUSED || is(g, 20, 20, 0, 255, 0, 255), g);
+
+  // Two short files that stand for gigabytes: entities of entities, and a long rule for many.
+  size_t e = (size_t)sprintf(text, "<!DOCTYPE svg [<!ENTITY a 'aaaaaaaaaa'>");
+  for (char c = 'b'; c < 'k'; c++) {
+    e += (size_t)sprintf(text + e, "<!ENTITY %c '", c);
+    for (int i = 0; i < 10; i++) e += (size_t)sprintf(text + e, "&%c;", c - 1);
+    e += (size_t)sprintf(text + e, "'>");
+  }
+  sprintf(text + e, "]>" SVG "width='20' height='20'><style>.a{fill:red}</style><text>&j;</text></svg>");
+  g = draws(text);
+  says("entities of entities", g.took < 5.0, g);
+  char *wide = malloc(1 << 20);
+  e = (size_t)sprintf(wide, SVG "width='20' height='20'><style>rect{");
+  for (int i = 0; i < 40000; i++) e += (size_t)sprintf(wide + e, "fill:#00ff00;");
+  e += (size_t)sprintf(wide + e, "}</style>");
+  for (int i = 0; i < 4000; i++) e += (size_t)sprintf(wide + e, "<rect width='20' height='20'/>");
+  sprintf(wide + e, "</svg>");
+  g = draws(wide);
+  says("a long rule for many", g.took < 15.0, g);
+  free(wide);
+  struct rusage most;
+  getrusage(argc < 4 || strcmp(argv[3], "--here") ? RUSAGE_CHILDREN : RUSAGE_SELF, &most);
+  // Bytes on macOS, kilobytes on Linux.
+  long mb = most.ru_maxrss / (MAC ? 1 << 20 : 1 << 10);
+  if (mb > 2000) wrong = 1;
+  printf("%s none of them took more than %ld MB\n", mb > 2000 ? "WRONG " : "ok    ", mb);
 
   // What is no picture.
   g = draws("<svg");
@@ -185,8 +241,9 @@ int main(int argc, char **argv) {
     pthread_join(a, NULL);
     pthread_join(b, NULL);
     says("figures of figures of figures", first_got.came == ZLO_PIC_TOO_MUCH && first_got.took < 22.0, first_got);
-    says("clouds upon clouds", second_got.came != ZLO_PIC_READ && second_got.took < 22.0, second_got);
-    int can = still_can();
+    // macOS's drawer makes no clouds, so it is done with them at once.
+    says("clouds upon clouds", (MAC || second_got.came != ZLO_PIC_READ) && second_got.took < 22.0, second_got);
+    int can = still_can(here);
     if (can) wrong = 1;
     printf("%s the reader connects, writes and starts nothing, and still reads (%d)\n", can ? "WRONG " : "ok    ", can);
   }
@@ -200,7 +257,8 @@ int main(int argc, char **argv) {
 #endif
   int left = 0;
   for (int fd = 3; fd < 200; fd++) if (fcntl(fd, F_GETFD) >= 0) left++;
-  if (left > 1 + 3) { printf("WRONG  %d descriptors are left open\n", left); wrong = 1; }
+  // In one process macOS's libraries keep files of their own open; in ZLO that process ends with its picture.
+  if (left > 1 + 3 && !(MAC && argc > 3)) { printf("WRONG  %d descriptors are left open\n", left); wrong = 1; }
   puts(wrong ? "something is wrong" : "every picture was read or refused as it should be");
   return wrong;
 }
