@@ -598,7 +598,7 @@ priv fn hand(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, name: str, word: s
     let quiet = sign is .Still
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 } }) { mut v =>
         if send is .Some(m) {
-            let wash = zlo.mission.optics.wash(p).on(on)
+            let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
             v.button_box("hit", "$name, $word", .Fill, .Fill, v.style(ui.Style {
                 bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle
                 font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
@@ -727,7 +727,7 @@ pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Co
     let p = s.l.p
     let h = field_height(s, mut v, w)
     if h <= 0.0 { return }
-    let fill = zlo.mission.optics.wash(p).on(on)
+    let fill = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
     let ready = !s.mission.sheet.reply.text.trim().is_empty()
     v.stack("mc-sheet-field", ui.Box { style: v.style(ui.Style { bg: .Some(fill), radius: 14.0, corners: .Squircle }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let clear = ui.Color.clear()
@@ -736,7 +736,7 @@ pub fn field(s: zlo.State, mut v: ui.View<zlo.Msg>, hint: str, w: f32, on: ui.Co
             v.col("mc-sheet-input", ui.Box { w: .Fixed { pt: w - BESIDE }, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                 zlo.kit.named(mut v, FIELD)
                 zlo.kit.editor(mut v, s.l, "field", s.mission.sheet.reply, zlo.kit.EditorLook {
-                    label: "Message", placeholder: hint.clone(), width: w - BESIDE, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(fill), ghost: .Some(p.faint)
+                    label: "Message", placeholder: hint.clone(), width: w - BESIDE, max_lines: FIELD_LINES, pt: FIELD_PT, line_h: FIELD_LINE, on: .Some(zlo.mission.optics.wash(p).on(on)), ghost: .Some(p.faint)
                 }, false, { move say => msg(.Say(move say)) })
             }
             v.stack("mc-sheet-send", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>

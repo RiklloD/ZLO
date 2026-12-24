@@ -62,13 +62,15 @@ pub struct Press {
     pub above: f32 = 7.0
     /// How far its words are set in, past `HANG`.
     pub set_in: f32 = 0.0
+    /// The planet its work is at: it answers as if the pointer were over it there.
+    pub at: Option<str> = .None
 }
 
 /// A row that is pressed: its wash hangs past the words, which stay on the column's line.
 @inline
 pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
-    let wash = zlo.mission.optics.wash(p).on(ground(s))
+    let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), ground(s), p)
     v.stack(key, ui.Box { h: .Hug, style: v.style(s.l.listed(ui.Style { press_scale: s.l.press_card() })) }) { mut v =>
         // The row owns the hover of all it holds (`on_hover`); the button in it is the one Tab stops at.
         v.on_click(x.send.clone())
@@ -76,10 +78,21 @@ pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: 
             bg: .Some(if x.lit { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 1.0, corners: .Squircle, inherit_hover: true
             font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
         }), x.send.clone())
+        if x.at is .Some(whose) {
+            let here = s.mission.hover == .Some(zlo.mission.model.NodeId.Profile(whose.clone()))
+            v.on_input { move e => match e.kind {
+                .Move => if here { .Pass } else { over(whose, true) }
+                // The button that stands in the row is of the row.
+                .Leave => if e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h { .Pass } else { over(whose, false) }
+                _ => .Pass
+            } }
+        }
         zlo.kit.tip(mut v, x.tip)
         v.row("body", ui.Box { h: .Hug, gap: GAP, pad: ui.Insets { left: HANG + x.set_in, right: HANG, top: x.above, bottom: x.above } }) { mut v => body(mut v) }
     }
 }
+
+priv fn over(whose: str, inside: bool) -> ui.Reply<zlo.Msg> { .Send(.Mission(.Desk(.Activity(.Over { profile_id: whose.clone(), inside })))) }
 
 /// Whether the sheet of `thread` is open beside the garden.
 pub fn is_open(s: zlo.State, thread: str) -> bool { if zlo.mission.sheet.thread(s) is .Some(t) { t == thread } else { false } }
@@ -178,7 +191,7 @@ pub fn act(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, label: str, move sen
     let p = s.l.p
     let on = zlo.mission.optics.wash(p).on(ground(s))
     let word = zlo.mission.optics.word(p)
-    let lit = zlo.mission.optics.wash(p).on(on)
+    let lit = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
     v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: std.f32.ceil(v.measure_text(label, s.l.font(word))) + 1.0 + 2.0 * HANG }, h: .Fixed { pt: 20.0 } }) { mut v =>
         v.on_click(send.clone())
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)

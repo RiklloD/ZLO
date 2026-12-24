@@ -22,23 +22,23 @@ A row is only as good as the check behind it, so a status never rises because so
 `dev/inventory --write` counts the tables into this page.
 
 <!-- sums: dev/inventory --write -->
-| Area | Features | PARITY_VERIFIED | TESTED | IMPLEMENTED |
-|---|---|---|---|---|
-| [agent-pages](inventory/agent-pages.md) | 45 | 22 | 23 |  |
-| [chat](inventory/chat.md) | 39 | 18 | 10 | 11 |
-| [compose](inventory/compose.md) | 39 | 14 | 23 | 2 |
-| [computers](inventory/computers.md) | 36 | 10 | 26 |  |
-| [feel](inventory/feel.md) | 23 | 19 | 4 |  |
-| [first-day-engine-rich](inventory/first-day-engine-rich.md) | 53 | 23 | 27 | 3 |
-| [inbox-and-frame](inventory/inbox-and-frame.md) | 40 | 24 | 13 | 3 |
-| [macos](inventory/macos.md) | 29 | 3 | 26 |  |
-| [mission-desk](inventory/mission-desk.md) | 48 | 31 | 17 |  |
-| [mission-garden](inventory/mission-garden.md) | 34 | 8 | 23 | 3 |
-| [mission-pane](inventory/mission-pane.md) | 65 | 35 | 25 | 5 |
-| [settings](inventory/settings.md) | 46 | 22 | 24 |  |
-| [voice](inventory/voice.md) | 23 | 5 | 18 |  |
-| [work-pages](inventory/work-pages.md) | 45 | 19 | 26 |  |
-| **All** | **565** | **253** | **285** | **27** |
+| Area | Features | PARITY_VERIFIED | TESTED |
+|---|---|---|---|
+| [agent-pages](inventory/agent-pages.md) | 45 | 22 | 23 |
+| [chat](inventory/chat.md) | 39 | 28 | 11 |
+| [compose](inventory/compose.md) | 39 | 15 | 24 |
+| [computers](inventory/computers.md) | 36 | 10 | 26 |
+| [feel](inventory/feel.md) | 23 | 19 | 4 |
+| [first-day-engine-rich](inventory/first-day-engine-rich.md) | 53 | 26 | 27 |
+| [inbox-and-frame](inventory/inbox-and-frame.md) | 40 | 27 | 13 |
+| [macos](inventory/macos.md) | 29 | 3 | 26 |
+| [mission-desk](inventory/mission-desk.md) | 48 | 31 | 17 |
+| [mission-garden](inventory/mission-garden.md) | 34 | 10 | 24 |
+| [mission-pane](inventory/mission-pane.md) | 65 | 37 | 28 |
+| [settings](inventory/settings.md) | 46 | 22 | 24 |
+| [voice](inventory/voice.md) | 23 | 5 | 18 |
+| [work-pages](inventory/work-pages.md) | 45 | 19 | 26 |
+| **All** | **565** | **274** | **291** |
 <!-- end of sums -->
 
 What concerns the whole app, instead of one feature, is in [known-gaps.md](known-gaps.md); pictures side by

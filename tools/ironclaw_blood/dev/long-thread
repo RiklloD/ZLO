@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""dev/long-thread N "WORDS" [--out build/long-thread] [--soft]: how the app bears one very long conversation, off-screen
+(`dev/waydesk`), against isolated engine N. WORDS are found in one of its first messages, so opening it from the command
+menu reads the whole of it back and shows it whole. It is opened, scrolled by wheel, taken to both ends and searched. For each
+part it prints the frames that were shown and the time between them (from what goes over the wire), the longest work of
+the window's thread between two waits, and how long a key took to show in the next picture.
+
+  dev/long-thread 5 "Answer 13:"        # a conversation of 1,500 prompts and answers"""
+import os, sys
+if "hand" not in globals():
+    a=sys.argv[1:]; here=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if len(a)<2: sys.exit(__doc__)
+    n,words=a[0],a[1]; a=a[2:]; out=here+"/build/long-thread"; soft=False
+    while a:
+        x=a.pop(0)
+        if x=="--out": out=os.path.abspath(a.pop(0))
+        elif x=="--soft": soft=True
+    os.makedirs(out,exist_ok=True); ref=os.environ.get("ZLO_REF",os.path.expanduser("~/.cache/zlo-ref"))
+    if not os.path.isdir(f"{ref}/home{n}"): sys.exit(f"no engine {n}")
+    os.environ.update(LONG_WORDS=words,LONG_OUT=out)
+    icd=[] if soft else ["--env","VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json"]
+    os.execv(here+"/dev/waydesk",["waydesk",out+"/wire.log","--size","1440x900",*icd,"--env",f"ZLO_HOME={ref}/home{n}","--",
+        os.environ.get("ZLO_BIN",here+"/build/zlo"),"--size","1440x900","--","play:"+os.path.abspath(__file__)])
+
+import re, threading, time
+out,wire,pid=os.environ["LONG_OUT"],log,p.pid; over=False; bursts=[]
+def proc(name):
+    with open(f"/proc/{pid}/{name}") as f: return f.read()
+def work():
+    """The processor time of the window's thread between two waits of its own accord, longest first when asked."""
+    at=lambda: (proc(f"task/{pid}/status").split("voluntary_ctxt_switches:")[1].split()[0],int(proc(f"task/{pid}/schedstat").split()[0]))
+    waits,ran=at(); last=ran
+    while not over:
+        try: w,r=at()
+        except OSError: return
+        if w!=waits: bursts.append((last-ran)/1e6); waits,ran=w,r
+        last=r; time.sleep(.002)
+threading.Thread(target=work,daemon=True).start()
+def mb(): return round(int(re.search(r"VmRSS:\s+(\d+)",proc("status")).group(1))/1024)
+def part(name,*steps,after=1.0):
+    """Performs the steps, waits, and says what was shown meanwhile."""
+    bursts.clear(); start=os.path.getsize(wire); t=time.time()
+    for s in steps: do_step(s)
+    time.sleep(after)
+    with open(wire,errors="replace") as f: f.seek(start); lines=f.read().splitlines()
+    shown=[]; pressed=None; answer=None
+    for l in lines:
+        m=re.match(r"\[(\d+):(\d+):([\d.]+)\]",l)
+        if not m: continue
+        at=(int(m[1])*3600+int(m[2])*60+float(m[3]))*1000
+        if re.search(r"wl_keyboard[#@]\d+\.key\(.*, 1\)",l) and "->" not in l: pressed,answer=at,None
+        elif "->" in l and re.search(r"wl_surface[#@]\d+\.commit\(",l):
+            shown.append(at)
+            if pressed is not None and answer is None: answer=at-pressed
+    gaps=sorted(b-a for a,b in zip(shown,shown[1:]) if b-a<400)
+    pick=lambda q: gaps[min(len(gaps)-1,int(len(gaps)*q))] if gaps else 0
+    print(f"{name:34} {len(shown):4} frames, {pick(.5):5.1f} ms apart ({pick(.95):5.1f} for 95 %, at most {max(gaps or [0]):5.1f}); longest work {max(bursts or [0]):5.0f} ms"+(f"; last key shown after {answer:4.0f} ms" if answer is not None else "")+f"; {mb()} MB",flush=True)
+time.sleep(2.5); do_step("move:700,500"); time.sleep(1)
+part("the garden alone")
+do_step("key:ctrl+k"); time.sleep(.5); do_step("type:"+os.environ["LONG_WORDS"]); time.sleep(1.2); do_step("shot:"+out+"/found.png")
+part("opened from the search, all of it","key:Down","key:Return",after=6)
+do_step("shot:"+out+"/opened.png")
+do_step("move:860,500")
+part("wheel up, 4 s",*["wheel:-1"]*48); part("wheel down, 4 s",*["wheel:1"]*48)
+do_step("click:1340,480"); time.sleep(.5)  # beside the text: the keys are the conversation's, not the message's
+part("to its beginning","key:Home"); do_step("shot:"+out+"/beginning.png")
+part("wheel down from there, 4 s",*["wheel:3"]*24)
+part("to its end","key:End"); do_step("shot:"+out+"/end.png")
+part("the search opened","key:ctrl+f")
+part("typed into it","type:station 23"); do_step("shot:"+out+"/typed.png")
+part("ten matches on",*["key:Return"]*10); do_step("shot:"+out+"/match.png")
+part("the search closed","key:Escape")
+part("at rest, 5 s",after=5)
+over=True

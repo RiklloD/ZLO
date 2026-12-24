@@ -21,3 +21,22 @@ test "the conversation scrolls under the pointer on a chart and on a diagram" {
         }
     }
 }
+
+/// Down to three quarters it is all there; past that its middle is, and the sides fade.
+test "a diagram wider than its card shows its middle, one that fits is whole" {
+    provide { std.sys.Random.Fixed } {
+        let s = scene("rich-wide")
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let cut = w.rect_of(zlo.hand.find(w, ["cut", "figure"])) ?? ui.Rect.zero()
+        let from = w.rect_of(zlo.hand.find(w, ["cut", "sides", "from"])) ?? ui.Rect.zero()
+        let to = w.rect_of(zlo.hand.find(w, ["cut", "sides", "to"])) ?? ui.Rect.zero()
+        assert cut.w > 600.0 && from.w == 20.0 && to.w == 20.0
+        assert (from.x - cut.x).abs() < 1.0 && (to.right() - cut.right()).abs() < 1.0
+        let whole = scene("chat-diagram")
+        let v = zlo.hand.window(mut whole)
+        defer v.close()
+        assert v.slab.v.decl.id.any({ d => v.slab.v.decl.find(d.child("figure")) is .Some(_) })
+        assert !v.slab.v.decl.id.any({ d => v.slab.v.decl.find(d.child("cut")) is .Some(_) })
+    }
+}

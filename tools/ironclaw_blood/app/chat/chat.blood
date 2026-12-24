@@ -66,6 +66,8 @@ pub enum Say {
     /// The keys that say yes to the newest open approval.
     Approve { always: bool }
     Show { page: zlo.Page }
+    /// Settings → Plugins, with that plugin's setup open.
+    SetUp { plugin: str }
     /// A sent file was pressed.
     File { chip: zlo.client.transcript.AttachmentChip }
     Fetched { id: str, path: Result<str, str> }
@@ -396,6 +398,7 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
         }
         .Approve { always } => approve(mut s, s.chat.talks[i].thread_id.clone(), always)
         .Show { page } => zlo.on(mut s, .Frame(.Show { page }))
+        .SetUp { plugin } => { zlo.on(mut s, .Frame(.Show { page: .Extensions })); zlo.plugins.on(mut s, .OpenSetup { id: plugin }) }
         .File { chip } => {
             // A path the engine names is on its computer: only this one's own opens by it, a picture here.
             let far = zlo.computers.focus.remote(s)

@@ -118,6 +118,11 @@ fn Morph.gone(m: Morph, now_ns: u64, brief: bool) -> f32 {
     1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
 }
 
+/// A control the keyboard was given to. One that comes with the same message does not have it before it is
+/// drawn; until then nobody else takes it, and where the window lost the request it is made again.
+@derive(Copy)
+struct Owed { id: ui.Id, until_ns: u64 }
+
 /// A control to bring into sight in the scroller `within`.
 @derive(Copy)
 pub struct Reveal {
@@ -165,6 +170,8 @@ pub struct State {
     pub resting: Resting = Resting {}
     /// The control to give the keyboard to once this message is handled.
     pub focus: Option<ui.Id> = .None
+    /// The control that was given it and does not have it yet, and until when it is asked for.
+    owed: Option<Owed> = .None
     /// The control its scrolling page is on the way to (`zlo.pages.place.show`).
     pub reveal: Option<Reveal> = .None
     /// The colours are on their way from one theme to another.

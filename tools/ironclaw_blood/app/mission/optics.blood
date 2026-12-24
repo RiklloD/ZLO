@@ -46,6 +46,10 @@ pub fn glass_ink(p: zlo.kit.Palette) -> ui.Color {
     zlo.kit.mix(smoke(p), zlo.kit.BLACK, if p.light { 0.012 } else { 0.13 })
 }
 
+/// A wash laid on `on`. On the bare garden and on a pane that lets it through, what is behind goes on showing
+/// through the wash too; on a solid ground it is mixed here, as the design's numbers were chosen.
+pub fn laid(w: zlo.kit.Wash, on: ui.Color, p: zlo.kit.Palette) -> ui.Color { if on == p.bg || p.clear && on == glass_ink(p) { w.through(on) } else { w.on(on) } }
+
 /// The hues a profile's name can pick, in degrees; the first is the one grey. The same table as the
 /// inbox's marks.
 priv const HUES: [f32; 18] = [261.325, 22.216, 55.934, 84.429, 91.936, 128.850, 151.711, 163.223, 181.912, 211.530, 232.661, 254.624, 276.935, 293.541, 305.504, 322.160, 349.761, 13.428]

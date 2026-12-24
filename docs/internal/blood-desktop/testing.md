@@ -35,6 +35,11 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | Live, two computers | `dev/two OUT.png -- STEPS` | The same beside a second isolated gateway behind https, saved as "Studio": switching, starting work there, both in one garden. On macOS it pairs "Studio" on the Computers page each time, over plain http to this computer |
 | Live, on a tailnet that is played | `dev/tailnet OUT.png [--both] [--fresh] -- STEPS` | Tailscale access on and off, computers found nearby, one-click pairing, a computer asleep, setup on a new engine, starting the engine beside the app. A stand-in answers for `tailscale`, and what it serves stands behind https with the login a tailnet names. Pages are written down instead of opened |
 | Services that are played | `dev/alone CMD...`, `dev/plays` | A network of its own (Linux, no root) in which nothing reaches another machine. In it Supermemory, Trace Commons and the engine's plugin route are scripted: keys that work, are refused, a service that is down |
+| Live, for long | `dev/long-use N --minutes 45` | A scripted person uses the app without a pause on Wayland; memory, files, threads, processor and stalls every 30 s, and it ends with 1 when the app hangs or goes. `--plot FILE.csv` sums it up |
+| Live, one very long conversation | `dev/long-thread N "WORDS"` | Opens it by a search result, scrolls it, goes to both ends, searches it; the time between the frames shown and the longest work of the window's thread for each |
+
+The programs of `dev/xdrive` and `dev/waydesk` find a `tailscale` that is stopped before the person's own on the `PATH`:
+an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up.
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
 its own port and a scripted model (see `AGENTS.md`). `refback` runs the engine named by `ENGINE`, and without it the one that is

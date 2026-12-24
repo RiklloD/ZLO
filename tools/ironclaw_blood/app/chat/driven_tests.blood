@@ -46,7 +46,7 @@ pub fn rest(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
 pub fn give(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, move what: ui.Input) {
     w.input_with(mut s, what, { s, mut v => draw(s, mut v) }, { mut s, move m, move c =>
         zlo.on(mut s, move m)
-        if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        zlo.app.hand_keys(mut s, mut c)
         c
     })
 }
@@ -161,6 +161,53 @@ test "a table wider than the column goes to the side under the wheel, and the li
         assert leftmost(s) == end && end < x - 100.0
         for _ in 0..60 { give(mut s, mut w, .Wheel { x: px, y: py, dy: 0.0, dx: -90.0, precise: true }); rest(mut s, mut w) }
         assert (leftmost(s) - x).abs() < 0.6
+    }
+}
+
+test "a line of output longer than its well ends in an ellipsis and is copied whole" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(1)
+        let no = s.chat.talks[0].no
+        let long = "reading ${std.text.repeat("and on ", 40)}to its end"
+        for item in ["{'capability_activity':{'invocation_id':'6f1c1c0e-0000-4000-8000-0000000000aa','turn_run_id':'$RUN','thread_id':'t1','capability_id':'cli.shell','status':'running','input_summary':'tail -f log','updated_at':'2026-12-23T22:30:00Z'}}", "{'cli_detail':{'id':'o','run_id':'$RUN','kind':'tool_output','invocation_id':'6f1c1c0e-0000-4000-8000-0000000000aa','body':'one\\n$long\\nthree','truncated':false}}"] {
+            let ev = zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':[$item]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
+            zlo.on(mut s, .Chat(.At { no, say: .Frame { frame: .Event(ev) } }))
+        }
+        zlo.on(mut s, .Chat(.At { no, say: .Fold }))
+        let group = work_of(s)
+        zlo.on(mut s, .Chat(.At { no, say: .Toggle { key: group.0.clone(), open: true } }))
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        let out = zlo.hand.find(w, ["well", "lines", "out"])
+        let (Some(at), Some(end)) = (w.rect_of(out), w.rect_of(zlo.hand.find(w, ["well", "lines", "ends", "e1"]))) else { assert false; return }
+        // The ellipsis stands where the words end, on the long line alone.
+        assert end.x >= at.right() - 0.5 && (end.y - at.y - 15.0).abs() < 1.0
+        assert zlo.chat.lines.passages(s.chat.talks[0], group.0, group.1, true).any({ p => p.text == "one\n$long\nthree" })
+    }
+}
+
+/// The first group of work in the conversation: its key and its rows.
+priv fn work_of(s: zlo.State) -> (str, Vec<u64>) {
+    for i in s.chat.talks[0].items { if i is .Activity { key, rows, .. } { return (key.clone(), rows.clone()) } }
+    ("", [])
+}
+
+test "a slow pull away from the end is not undone, and one back to it follows it again" {
+    provide { std.sys.Random.Fixed } {
+        let rows: Vec<zlo.client.transcript.Row> = []
+        for k in 0..60 { rows.push(said("a$k", "Paragraph $k of a long conversation.")) }
+        let s = state(move rows)
+        let w = window()
+        defer w.close()
+        rest(mut s, mut w)
+        assert s.chat.talks[0].feed.stick && s.chat.talks[0].feed.below() < 1.0
+        // A touchpad says one point at a time, and the window is laid out after each.
+        for _ in 0..12 { give(mut s, mut w, .Wheel { x: 400.0, y: 200.0, dy: -1.0, dx: 0.0, precise: true }); rest(mut s, mut w) }
+        assert (s.chat.talks[0].feed.below() - 12.0).abs() < 1.0
+        assert !s.chat.talks[0].feed.stick
+        for _ in 0..12 { give(mut s, mut w, .Wheel { x: 400.0, y: 200.0, dy: 1.0, dx: 0.0, precise: true }); rest(mut s, mut w) }
+        assert s.chat.talks[0].feed.stick
     }
 }
 
@@ -296,4 +343,101 @@ priv fn strip(w: ui.Scene<zlo.Msg>, n: u64) -> (ui.Rect, Vec<ui.Rect>) {
     let out: Vec<ui.Rect> = []
     for i in 0..n { for l in 0..n { if w.rect_of(card.child("in").child("thumbs").child("rows").child("l$l").child("t-p$i")) is .Some(r) { out.push(r) } } }
     (w.rect_of(card) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), out)
+}
+
+/// All that is read in the conversation, a line a passage.
+priv fn read_out(s: zlo.State) -> str {
+    let out = ""
+    for i in 0..s.chat.talks[0].items.len() { for p in zlo.chat.passages(s.chat.talks[0], i) { out.push(p.text); out.push("\n") } }
+    out
+}
+
+priv fn paragraphs(n: u64) -> str { std.text.join(["Paragraph $k of the reply." for k in 0..n], "\\n\\n") }
+
+/// An answer that is `n` paragraphs long by now.
+priv fn writing(n: u64) -> str { "{'run_status':{'run_id':'$RUN','status':'running'}},{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'${paragraphs(n)}','narration':false}}" }
+
+priv fn frame_of(mut s: zlo.State, kind: str, items: str) {
+    let ev = zlo.client.wire.read_event("{'cursor':'c','type':'$kind','state':{'thread_id':'t1','items':[$items]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Frame { frame: .Event(ev) } }))
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Fold }))
+}
+
+/// Lets what was heard be written out to its end.
+priv fn written(mut s: zlo.State) {
+    for _ in 0..400 {
+        s.now_ns += 16_000_000
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Pace }))
+    }
+}
+
+priv fn line_is(mut s: zlo.State, status: zlo.client.StreamStatus) { zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Status { status } })) }
+
+/// The gateway sends the whole answer again to a stream that comes back: it goes on where it was.
+test "an answer whose line was cut goes on where it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(0)
+        line_is(mut s, .Live)
+        frame_of(mut s, "projection_update", writing(3))
+        written(mut s)
+        let before = read_out(s)
+        assert before.contains("Paragraph 2") && before.contains("Port the page")
+        line_is(mut s, .Reconnecting { attempt: 1, delay_secs: 1 })
+        written(mut s)
+        // What was read stays to be read.
+        assert read_out(s) == before
+        let asked = s.chat.talks[0].asked
+        line_is(mut s, .Live)
+        // What was said meanwhile is in the stored messages.
+        assert s.chat.talks[0].asked == asked + 1
+        frame_of(mut s, "projection_snapshot", writing(5))
+        written(mut s)
+        assert read_out(s) == "$before${std.text.join(["Paragraph $k of the reply.\n" for k in 3..5], "")}"
+    }
+}
+
+test "an answer that was finished while the line was cut stands there once, whole" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(3)
+        written(mut s)
+        line_is(mut s, .Live)
+        line_is(mut s, .Reconnecting { attempt: 1, delay_secs: 1 })
+        line_is(mut s, .Live)
+        let page = zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'submitted','turn_run_id':'$RUN','content':'Port the page'},{'message_id':'m2','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'${paragraphs(5)}'}]}".replace("'", "\""))
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Loaded { asked: s.chat.talks[0].asked, floor: "", page: .Ok(page) } }))
+        // The stream tells of the end after the stored messages do.
+        frame_of(mut s, "projection_snapshot", "{'run_status':{'run_id':'$RUN','status':'completed'}},{'text':{'id':'m2','run_id':'$RUN','body':'${paragraphs(5)}','finalized':true}}")
+        written(mut s)
+        assert read_out(s) == "Port the page\n${std.text.join(["Paragraph $k of the reply.\n" for k in 0..5], "")}"
+        assert !s.chat.talks[0].t.is_running()
+    }
+}
+
+/// How many pasted tokens are on their way.
+priv fn tokens(s: zlo.State) -> u64 { let n: u64 = 0; for t in s.jobs { if t.job is .Chat(.Token { .. }) { n += 1 } }; n }
+
+test "a pasted token goes once and is kept nowhere, and one that was refused is said and asked for again" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(0)
+        s.fixture = false
+        let no = s.chat.talks[0].no
+        frame_of(mut s, "projection_update", "{'run_status':{'run_id':'$RUN','status':'blocked_auth'}},{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'g1','headline':'Connect','auth_context':{'challenge_kind':'manual_token','provider':'github'}}}")
+        s.jobs.clear()
+        let gate = zlo.client.auth.TokenGate { thread_id: "t1", run_id: RUN, gate_ref: "g1", provider: "github" }
+        let paste = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: " ghp_x " }
+        // An empty field sends nothing.
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 0
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.Paste { run: RUN, gate_ref: "g1", change: paste.clone() }) }))
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 1 && s.chat.talks[0].gates.token is .None
+        // Enter pressed twice.
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 1
+        zlo.on(mut s, .Chat(.At { no, say: .Did { of: .Gate { gate_ref: "g1" }, why: .Some(zlo.client.Failure { kind: .Api, status: 400, message: "That token was turned down." }) } }))
+        assert s.chat.talks[0].error.contains("That token was turned down.")
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.Paste { run: RUN, gate_ref: "g1", change: paste.clone() }) }))
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 2
+    }
 }

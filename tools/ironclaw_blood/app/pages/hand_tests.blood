@@ -21,7 +21,7 @@ pub fn wake(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) {
         let steps: Vec<ui.Input> = [.Tick { now_ns: s.now_ns }, .Key { key: .Char { ch: F35 }, mods: ui.Mods {} }]
         let _ = ui.Tape { steps }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v); v.key(.Char { ch: F35 }, ui.Mods {}, .Wake) }, { mut s, move msg, move c =>
             zlo.on(mut s, move msg)
-            if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+            zlo.app.hand_keys(mut s, mut c)
             c
         })
     }
@@ -58,7 +58,7 @@ fn frame(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, step: ui.Input) {
     let sh = ui.FakeShell {}
     let _ = ui.Tape { steps: [step.clone()] }.run_with(mut w, mut s, mut sh, ui.OutlineText {}, { s, mut v => zlo.frame.draw(s, mut v) }, { mut s, move msg, move c =>
         zlo.on(mut s, move msg)
-        if s.focus is .Some(id) { c.focus(id); s.focus = .None }
+        zlo.app.hand_keys(mut s, mut c)
         c
     })
 }

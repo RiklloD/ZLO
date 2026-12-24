@@ -140,9 +140,9 @@ pub fn slip(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, label: s
     let more = if quiet.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(quiet, s.l.font(t))) + 7.0 }
     let w = std.num.min<f32>(std.f32.ceil(v.measure_text(words, s.l.font(t))) + 1.0, std.num.max<f32>(most - 34.0 - more, 20.0))
     v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l, true), w: .Fixed { pt: w + more + 34.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
-        let lit = zlo.mission.optics.wash_hover(p).on(on)
+        let lit = zlo.mission.optics.laid(zlo.mission.optics.wash_hover(p), on, p)
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
-            bg: .Some(zlo.mission.optics.wash(p).on(on)), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius: 8.0, corners: .Squircle
+            bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius: 8.0, corners: .Squircle
             font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
         }), move send)
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, right: 9.0 } }) { mut v =>

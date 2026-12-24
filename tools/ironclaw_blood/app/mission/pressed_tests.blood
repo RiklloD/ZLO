@@ -108,3 +108,150 @@ test "a press on work of another computer goes on once the app is there" {
         assert opened(s) == 1
     }
 }
+
+test "a garden whose shader is refused is drawn flat, with every name and hand of the lit one" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let id = zlo.hand.find(w, ["mc-caption"])
+        assert !w.slab.v.decl.id.any({ d => w.slab.v.decl.find(d.child("flat")) is .Some(_) })
+        let names = w.node_count()
+        s.mission.picture.asked = true
+        s.mission.picture.state = .Refused
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 1_000_000 }])
+        assert w.slab.v.decl.id.any({ d => w.slab.v.decl.find(d.child("flat")) is .Some(_) })
+        assert w.rect_of(id) is .Some(_) && w.node_count() > names
+    }
+}
+
+test "the search of a whole conversation over the garden takes the keys, and gives them back" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let id = "thesis-ch3"
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        zlo.mission.sheet.widen(mut s, id)
+        zlo.hand.wake(mut s, mut w)
+        assert zlo.mission.sheet.full(s)
+        zlo.hand.key(mut s, mut w, .Char { ch: 'f' }, ui.Mods { cmd: true })
+        zlo.hand.types(mut s, mut w, "sta")
+        let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+        let .Some(f) = s.chat.talks[i].find.clone() else { assert false; return }
+        assert f.text == "sta"
+        assert zlo.compose.draft_of(s, id) == ""
+        zlo.hand.key(mut s, mut w, .Escape)
+        assert s.chat.talks[i].find is .None && zlo.mission.sheet.full(s)
+        zlo.hand.types(mut s, mut w, "ok")
+        assert zlo.compose.draft_of(s, id) == "ok"
+    }
+}
+
+test "the garden does not take the keys a field was given and has not got yet" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        let id = "thesis-ch3"
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        zlo.mission.sheet.widen(mut s, id)
+        zlo.hand.wake(mut s, mut w)
+        let .Some(i) = zlo.chat.find(s, id) else { assert false; return }
+        let field = zlo.chat.pins.field_id(zlo.hand.find(w, ["mc-sheet-chat", "chat"]))
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[i].no, say: .Read(.Find { field }) }))
+        // The composer has let go, the field is not drawn yet.
+        let lost = ui.Cmds.new<zlo.Msg>()
+        lost.focus(ui.Id.none())
+        zlo.app.hand_keys(mut s, mut lost)
+        zlo.hand.act(mut s, mut w, [.Focus { id: ui.Id.none() }])
+        assert w.focused() == field
+        // Once it had them, they go on as ever.
+        zlo.hand.act(mut s, mut w, [.Focus { id: ui.Id.none() }])
+        assert w.focused() == zlo.mission.stage.viewport()
+    }
+}
+
+test "a row of the bar lights the planet its work is at" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        s.frame.sidebar_open = true
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let id = zlo.hand.find(w, ["mc-now-mc-t-club-mobile", "row", "hit"])
+        let r = w.rect_of(id) ?? ui.Rect.zero()
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        // One quick move from the garden to the row, and back.
+        zlo.hand.act(mut s, mut w, [.Move { x: 868.0, y: 500.0 }, .Move { x, y }])
+        assert s.mission.hover == .Some(zlo.mission.model.NodeId.Profile("club"))
+        zlo.hand.act(mut s, mut w, [.Move { x: 868.0, y: 500.0 }])
+        assert s.mission.hover != .Some(zlo.mission.model.NodeId.Profile("club"))
+        // Its check mark is of the row.
+        zlo.hand.act(mut s, mut w, [.Move { x, y }, .Move { x: r.x + r.w - 14.0, y: r.y + 14.0 }])
+        assert s.mission.hover == .Some(zlo.mission.model.NodeId.Profile("club"))
+    }
+}
+
+/// A long answer ran on to its end, and the person had to go back up to where it starts before they could read it.
+test "a long answer of novas is read from its beginning, and whoever goes to its end stays with it" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-talk")
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        writes(mut s, mut w, 2)
+        assert s.mission.talk.feed.below() <= 1.0
+        for n in 3..30 { writes(mut s, mut w, n) }
+        // Its question stands at the top, under the fade, and the rest is further down.
+        let f = s.mission.talk.feed
+        assert f.keys.len() >= 2
+        let at = f.keys.len() - 2
+        assert (f.row_top(at) - 56.0).abs() < 2.0 && f.below() > 100.0
+        s.mission.talk.feed.to_end()
+        writes(mut s, mut w, 31)
+        writes(mut s, mut w, 32)
+        assert s.mission.talk.feed.below() <= 1.0
+    }
+}
+
+/// Nova's answer is `n` paragraphs long by now.
+fn writes(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, n: u64) {
+    let said = std.text.join(["The engine keeps every run, so what an agent did can be read again later." for _ in 0..n], "\n\n")
+    let id = zlo.mission.talk.thread(s)
+    zlo.scenes.pane.fill(mut s, id, [zlo.scenes.pane.asked("Is anything late?"), zlo.scenes.pane.told("One thing."), zlo.scenes.pane.asked("Explain it all to me."), zlo.scenes.pane.told(said)], true)
+    w.invalidate()
+    zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 16_000_000 }])
+}
+
+test "the document beside the garden opens in its app, and its field asks for something different" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-read")
+        zlo.mission.driving.land(mut s)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        s.acts.clear()
+        s.fixture = false
+        let app = zlo.hand.find(w, ["mc-read-app", "hit"])
+        zlo.hand.press(mut s, mut w, app)
+        assert s.acts.any({ a => a is .OpenFile { path } && path.ends_with("Field notes.md") }) || s.jobs.any({ t => t.job is .Mission(_) | .Chat(_) })
+        s.fixture = true
+        s.mission.live.sent.clear()
+        assert zlo.mission.sheet.write(mut s, "")
+        zlo.hand.wake(mut s, mut w)
+        zlo.hand.types(mut s, mut w, "shorter")
+        zlo.hand.key(mut s, mut w, .Enter)
+        assert zlo.mission.driving.last(s) is .Message { text, thread_id, .. } && text == "shorter" && thread_id == "thesis-ch3"
+    }
+}
+
+test "a wash on glass lets through what the glass does, and is solid on a solid ground" {
+    let p = zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false))
+    let (wash, on) = (zlo.mission.optics.wash(p), zlo.mission.optics.glass_ink(p))
+    p.clear = false
+    assert zlo.mission.optics.laid(wash, on, p) == wash.on(on)
+    p.clear = true
+    let through = zlo.mission.optics.laid(wash, on, p)
+    assert through.a > 0.0 && through.a < 0.2
+    // The sidebar is no glass.
+    assert zlo.mission.optics.laid(wash, p.surface, p) == wash.on(p.surface)
+}

@@ -369,3 +369,38 @@ test "a press on work of another computer that left the map goes to that compute
         assert s.computers.focus.key == studio && zlo.mission.sheet.thread(s) == .Some("box-bench")
     }
 }
+
+fn note(id: str, thread: str) -> zlo.client.pages.ProductNotification {
+    zlo.client.pages.ProductNotification {
+        id: id.clone(), kind: .Known(.RunCompleted), severity: .Known(.Info), action: .Known(.OpenThread { thread_id: thread.clone() }), thread_id: .Some(thread.clone())
+        created_at: zlo.client.Stamp { ms: 0 }, updated_at: zlo.client.Stamp { ms: 0 }
+    }
+}
+
+/// Whether the gateway's notice `id` went out in its own words.
+fn as_it_is(s: zlo.State, id: str) -> bool { s.alerts.system.kept.any({ k => k.tag.ends_with(":$id") }) }
+
+test "the gateway's own notice waits for the garden's better words, and is told as it is where there are none" {
+    provide { std.sys.Random.Fixed } {
+        let s = away()
+        // The garden hears of what happens there as it happens.
+        for k in 0..s.mission.live.sources.len() { s.mission.live.sources[k].stream = true }
+        let here = s.link.computer.clone()
+        zlo.alerts.landed(mut s, here, [])
+        s.jobs.clear()
+        zlo.alerts.landed(mut s, here, [note("n1", "club-sponsors")])
+        assert s.mission.herald.notices.len() == 1 && !as_it_is(s, "n1")
+        next(mut s, { mut map => zlo.mission.driving.done(mut map, "club-sponsors", .Some("All **twelve** emails are drafted.")) })
+        zlo.mission.driving.pass(mut s, 9_000)
+        // Told once, by the garden.
+        assert s.mission.herald.told.len() == 1 && s.mission.herald.told[0].body == "All twelve emails are drafted."
+        assert s.mission.herald.notices.is_empty() && !as_it_is(s, "n1")
+        // A thread that is on no map has only the gateway's words.
+        zlo.alerts.landed(mut s, here, [note("n1", "club-sponsors"), note("n2", "nowhere")])
+        assert !as_it_is(s, "n2")
+        zlo.mission.driving.pass(mut s, 9_000)
+        assert s.mission.herald.notices.len() == 0
+        assert s.mission.herald.told.len() == 1
+        assert as_it_is(s, "n2")
+    }
+}

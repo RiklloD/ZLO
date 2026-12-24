@@ -20,7 +20,7 @@ fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, w: f32, on: ui.Color) {
     let map = s.mission.store.map
     let sign = zlo.mission.sky.sign_of(map, x)
     let said = zlo.mission.words.project_line(map, x, sign, s.wall_ms)
-    let wash = zlo.mission.optics.wash(p).on(on)
+    let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
     let out = s.mission.store.can_settle(id)
     v.stack("mc-drawer-$id", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if said is .Some(_) { 54.0 } else { 44.0 } } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") })

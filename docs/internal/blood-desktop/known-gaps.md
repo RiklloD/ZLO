@@ -28,6 +28,8 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **An enlarged picture** is cut off at the edge of its room, where the Rune app's fades out over the last 12 pt. The
   pointer over it stays an arrow: an open and a closed hand need a cursor the host does not offer (G10).
 - **Selected text has no "Copy" on a right press** on macOS; the keys copy it.
+- **The breathing sign of work on a pane of glass** stands in a faintly darker square: what dims it is a veil in the
+  glass's colour, as the toolkit cannot fade a sign by itself without a layer of its own.
 
 ## Setup, the engine and what answers hold
 
@@ -84,6 +86,11 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **A folder of wallpapers set to "New chat"** moves on when a project is started, since there is no screen for a
   new chat.
 - **The garden's menu on a moon** also has "Continue on …": Classic had that line, and without it nothing here sends work to another computer.
+- **HTML in an answer** is shown as the words it is. The Rune app drops every tag, and with them text such as
+  `Vec<String>`; a `<br>` in a table is gone there and stands as written here.
+- **The sheet lets a growing answer out word by word** and makes a path in it a link once it is written to its end; the
+  Rune app shows both at once.
+- **A prompt with files** is quoted in the sheet with their names, where the Rune app has `{{attachment:0}}`.
 - **The day and the quiet** are new here: [beyond-rune.md](beyond-rune.md).
 - **On X11** a window set against an edge keeps its round corners, since nothing says so there, and what lies outside
   the corners is filled dark. On Wayland the desktop shows there (`patches/0027-ui-linux-see-through-corners.patch`).
@@ -99,6 +106,12 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **The reminder of a day ahead rarely comes.** `mission::herald::remind` runs only when the unread count is
   polled (`workspace/polling.rs`), and that poll stands still while the inbox's stream is open, which is nearly
   always. Here it has a wake of its own.
+- **Nova's long answer runs on to its end** although the source and its own test say that the view stops once the
+  question is at the top. Here it does.
+- **The name of the planet in front lies over the resting sentence** when that planet has a ring and the window is
+  1440 x 900. Here too: the layout is the same.
+- **Neither app reads further back than the newest 200 messages** by scrolling. Older ones come only with a search
+  result ("In messages" of the command menu).
 - **Talk mode refuses its own message** (read in the source, not tried).
 - **"Read replies aloud" reads an old answer out again** when a conversation is opened.
 - **Tailscale access that was turned off still shows as on** until the engine restarts, in both apps: the engine names the
@@ -116,4 +129,5 @@ What is missing or different and known to be, for the whole app. A feature's own
   this computer's Intel one and the software renderer.
 - An X11 window manager other than openbox, two monitors, a Wayland screen at 200 %.
 - arm64 Linux. A machine other than the one it was built on.
-- A long day of real use: memory growth, thousands of messages in one thread.
+- A whole day of real use. 45 minutes without a pause and a conversation of 3,000 messages were measured
+  ([performance.md](performance.md)).

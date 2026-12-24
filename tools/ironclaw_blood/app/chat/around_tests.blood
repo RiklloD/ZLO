@@ -135,6 +135,36 @@ test "the computers to pick from go on under each other in the card, the one tha
     }
 }
 
+test "a new link asks for the access the agent named, else the one picked for new links" {
+    provide { std.sys.Random.Fixed } {
+        for (named, picked, want) in [("", zlo.client.environment_access.PeerLinkAccess.ReadOnly, zlo.client.environment_access.PeerLinkAccess.ReadOnly), (",\"access\":\"full\"", .ReadOnly, .Full)] {
+            let s = state()
+            s.computers.linked.access = picked
+            zlo.chat.asks.take(mut s, [asked("\"kind\":\"environment_link\"$named")])
+            s.jobs.clear()
+            zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+            assert answer(mut s) is .None && s.chat.asks.errors.lookup("r1") == .Some("Enter the other computer's address and a link code made there.")
+            zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\nurl", text: " https://studio.example " })))
+            zlo.on(mut s, .Chat(.Asks(.Plain { key: "r1\ncode", text: "7KQ2-M9XD-4TRA" })))
+            zlo.on(mut s, .Chat(.Asks(.LinkNew { id: "r1" })))
+            assert answer(mut s) == .Some(.Link { url: .Some("https://studio.example"), pairing_code: .Some("7KQ2-M9XD-4TRA"), access: want })
+        }
+    }
+}
+
+test "the remedy under a failed call leads to that plugin's own setup" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.chat.driven.state([.FixIt { key: "f1", run_id: "r1", text: "Gmail isn't connected. Connect it in Settings, then try again.", extension: .Some("gmail") }])
+        s.conn = .Ready
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let button = zlo.hand.find(w, ["fix", "words", "acts", "open", "hit"])
+        zlo.hand.press(mut s, mut w, button)
+        assert s.page is .Extensions
+        assert s.plugins.setup is .Some(x) && x.id == "gmail"
+    }
+}
+
 // --- the files replies name ---
 
 /// The paths the disk is asked for now.
@@ -208,5 +238,55 @@ test "a task on a linked computer opens there, or says why it cannot" {
         // One that runs here opens here, and one nobody knows the thread of nowhere.
         assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { child_thread_id: .Some("near"), ..task.clone() }) is .Some(.Go { thread_id }) && thread_id == "near"
         assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { remote_thread_id: .None, ..task.clone() }) is .None
+    }
+}
+
+// --- what a slash command answers ---
+
+test "a slash command's answer stands in the conversation, and why one was not carried out" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.chat.driven.state([])
+        // What is said and answered, not a made-up list.
+        s.chat.talks[0].staged = false
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.show_command(mut s, ID, "/status", .Ok(zlo.computers.tests.read("{\"command\":\"status\",\"result\":{\"title\":\"Status\",\"fields\":[{\"label\":\"State\",\"value\":\"idle\"}],\"lines\":[\"The last task completed.\"]}}")))
+        zlo.chat.show_command(mut s, ID, "/extension_install nope", .Err(zlo.client.Failure { kind: .Api, status: 400, message: "Validation (HTTP 400)" }))
+        zlo.chat.driven.rest(mut s, mut w)
+        assert zlo.hand.shows(w, "State")
+        let cards: u64 = 0
+        for d in w.slab.v.decl.id { if w.slab.v.decl.find(d.child("command")) is .Some(_) { cards += 1 } }
+        assert cards == 2
+        let rows = s.chat.talks[0].list.rows
+        assert rows[0] is .Command { input, title, lines, failed, .. } && input == "/status" && title == "Status" && lines == ["The last task completed."] && !failed
+        assert rows[1] is .Command { input: line, lines: why, failed: bad, .. } && line == "/extension_install nope" && why == ["Validation (HTTP 400)"] && bad
+    }
+}
+
+// --- the slow poll ---
+
+test "tasks are asked after only while something moves and the window is in front" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let no = s.chat.talks[0].no
+        // Nothing moves.
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert !s.chat.talks[0].work.polling
+        s.chat.talks[0].work.tasks = [zlo.client.orchestration.TaskView { task_id: "k1", child_thread_id: .Some("t2"), status: .Known(.Running) }]
+        s.window.active = false
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert !s.chat.talks[0].work.polling
+        s.window.active = true
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert s.chat.talks[0].work.polling
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.At { no, say: .Work(.Poll) }))
+        assert s.jobs.any({ t => t.job is .Chat(_) }) && s.chat.talks[0].work.polling
+        // Gone to the back it stops by itself.
+        s.window.active = false
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.At { no, say: .Work(.Poll) }))
+        assert s.jobs.is_empty() && !s.chat.talks[0].work.polling
     }
 }

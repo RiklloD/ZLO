@@ -118,7 +118,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Move { x, y, w, h } => moved(mut s, x, y, w, h)
         .Up { x, y } => let_go(mut s, x, y)
         .Cancel => { s.mission.hand.down = .None; if s.mission.hand.dragging { s.mission.hand.dragging = false; s.mission.rig.coast(0.0) } }
-        .Leave => { s.mission.hand.at = .None; if s.mission.hover is .Some(_) { s.mission.hover = .None } }
+        // What the pointer went to may have lit a planet already: only what it was on here goes out.
+        .Leave => {
+            if s.mission.hand.at is .Some(at) && under(s, at[0], at[1]) is .Body { id } && s.mission.hover == .Some(id) { s.mission.hover = .None }
+            s.mission.hand.at = .None
+        }
         // The camera goes in and out with the hand and no further; a turn of the garden runs out by itself.
         .Wheel { dx, dy, precise, gliding } => if gliding { if s.mission.hand.round == .Some(true) { round(mut s, -dx) } } else { wheel(mut s, -dx, -dy, precise) }
         .Pinch { by } => pinched(mut s, by)
@@ -298,7 +302,8 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         if size.w != s.mission.size.w || size.h != s.mission.size.h { s.mission.size = size; s.mission.rig.still() }
     }
     // With no line to write on the garden has the keys: they never fall to whichever button was pressed last.
-    if s.conn is .Ready && s.focus is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
+    // A line that was just given them and is not drawn yet is still to get them.
+    if s.conn is .Ready && s.focus is .None && s.owed is .None && s.over.pop is .None && !s.command.open && !keeps_keys(scene) {
         s.focus = .Some(viewport())
         // It is given with the next message.
         s.later("mission-hands", 0, .Wake)

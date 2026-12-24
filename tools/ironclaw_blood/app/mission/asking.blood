@@ -316,7 +316,7 @@ pub fn foot(s: zlo.State, mut v: ui.View<zlo.Msg>, at: Option<(u64, u64)>) {
 @derive(Copy, Eq, Show) pub enum Weight { Primary, Plain, Quiet }
 
 /// On the bare page the garden lies behind a plate, and its sand shows through.
-fn laid(w: zlo.kit.Wash, on: ui.Color, p: zlo.kit.Palette) -> ui.Color { if on == p.bg { w.through(on) } else { w.on(on) } }
+fn laid(w: zlo.kit.Wash, on: ui.Color, p: zlo.kit.Palette) -> ui.Color { zlo.mission.optics.laid(w, on, p) }
 
 /// One answer as a plate on `on`: its number, its words, and with `about` what it would mean.
 /// The open sheet and Nova offer the same ones. `wide` fills the row it stands in.

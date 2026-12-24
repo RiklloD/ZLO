@@ -89,10 +89,11 @@ pub fn Feed.is_at_end(f: Feed) -> bool {
     f.list.offset() + f.list.view + 128 >= f.list.rows.total()
 }
 
-/// Points the person scrolled: a feed that leaves its end stops following it.
+/// Points the person scrolled: a feed that leaves its end stops following it, by however little it was pulled. One
+/// that still counted as at its end would be put back there by the next layout, and a slow pull never got away.
 pub fn Feed.scroll(mut f: Feed, dy: f32) {
-    let _ = f.list.scroll_by(dy)
-    f.stick = f.follows && f.is_at_end()
+    let away = f.list.scroll_by(dy) && dy < 0.0
+    f.stick = f.follows && !away && f.is_at_end()
     f.came = []
 }
 
