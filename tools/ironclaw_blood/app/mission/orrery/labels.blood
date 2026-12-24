@@ -16,6 +16,10 @@ const WORTH_MOVING: f32 = 2.5
 const FACE: f32 = 0.6
 const FACE_UP_CLOSE: f32 = 0.95
 const UP_CLOSE: f32 = 80.0
+/// How far a name may reach below the stage, whose foot keeps a little more than that clear of Nova's words,
+/// and how wide those stand at the most.
+const BELOW: f32 = 8.0
+const WORDS_W: f32 = 640.0
 
 fn overlaps(a: Place, b: Place) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
 
@@ -69,6 +73,9 @@ fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
         for i in 0..r.moons[j].pebbles.len() { r.moons[j].pebbles[i].tag.fade.to = 0.0; r.moons[j].pebbles[i].tag.worn = false }
     }
     let (left, top, right) = (r.stage[0].to, r.stage[1].to - 8.0, look.w - r.stage[2].to)
+    // Where Nova's words stand is taken before any name is: one that would hang into them goes elsewhere.
+    let middle = (r.stage[0].to + look.w - r.stage[2].to) / 2.0
+    set.taken.push(Place { x0: middle - WORDS_W / 2.0, y0: look.h - r.stage[3].to + BELOW, x1: middle + WORDS_W / 2.0, y1: look.h })
     let resting = r.yaw.x == r.yaw.to && r.depth.x == r.depth.to
     for ix in 0..set.names.len() {
         let n = set.names[ix]
