@@ -107,7 +107,7 @@ fn Rig.follow(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap: b
         if rested { r.yaw.to = r.unhidden(r.yaw.to) }
         moving = true
     }
-    if r.pulled is .None { if go(mut r.depth, snap, dt, FLIGHT, 0.0005) { moving = true } }
+    if go(mut r.depth, snap, dt, if r.pulled is .None { FLIGHT } else { FOLLOW }, 0.0005) { moving = true }
     if go(mut r.yaw, snap, dt, TURN, 0.0004) { moving = true }
     if go(mut r.heading, snap, dt, TURN, 0.0004) { moving = true }
     if go(mut r.ring, snap, dt, TURN, 0.0005) { moving = true }
@@ -254,10 +254,13 @@ fn Rig.populate(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap:
         }
     }
     r.moons.retain { m => m.show.x > 0.003 || m.show.to > 0.0 }
-    if busy && look.ambient {
-        r.drift = std.f32.fract(r.drift + dt * 0.3)
-        r.flow = std.f32.fract(r.flow + dt * 0.32)
-        r.spin = std.f32.fract(r.spin + dt * 0.012)
+    r.pace.to = if busy && look.ambient { 1.0 } else { 0.0 }
+    if go(mut r.pace, snap || !look.ambient, dt, 1.2, 0.004) { moving = true }
+    if r.pace.x > 0.0 {
+        let gone = dt * r.pace.x
+        r.drift = std.f32.fract(r.drift + gone * 0.3)
+        r.flow = std.f32.fract(r.flow + gone * 0.32)
+        r.spin = std.f32.fract(r.spin + gone * 0.012)
         moving = true
     }
     moving

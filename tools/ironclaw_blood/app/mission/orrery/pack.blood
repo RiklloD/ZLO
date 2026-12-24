@@ -71,8 +71,6 @@ pub struct Body {
     pub reach: f32 = 0.0
     /// 1 as itself, 0 gone into the dark.
     pub presence: f32 = 0.0
-    /// Its own turn, 0 to 1 of a circle.
-    pub spin: f32 = 0.0
     /// How far out the rings raked round it go, in its own radii.
     pub rake: f32 = 0.0
     pub inlay: Inlay = .None
@@ -182,7 +180,7 @@ pub fn Sheet.pack(mut s: Sheet, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, l
         s.number(n + 1, b.pos[1])
         s.number(n + 2, b.pos[2])
         s.number(n + 3, b.r)
-        s.put(n + 4, b.matter.byte(), b.seed, byte(b.spin))
+        s.put(n + 4, b.matter.byte(), b.seed, 0)
         s.colour(n + 5, b.tint)
         s.colour(n + 6, b.second)
         s.colour(n + 7, b.glow)

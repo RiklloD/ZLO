@@ -31,13 +31,15 @@ pub struct Air {
     pub ring: f32
     /// How far the light running along the inlays has come.
     pub flow: f32
+    /// How far the planets have turned about themselves, 0 to 1.
+    pub spin: f32
     pub light: bool
 }
 
 /// What one painting of the garden needs: the numbers, and the vectors as `prelude.wgsl` names them.
 pub struct Scene {
     pub sheet: Sheet = Sheet {}
-    /// Twelve vectors, then the page's size and its pixels per point, then a vector the shader finds the
+    /// Twelve vectors, then the page's size, its pixels per point and the planets' own turn, then a vector the shader finds the
     /// picture's corner in (always the first texel).
     pub block: Vec<f32> = []
     /// Counts every writing: what was painted last is told from what is due by it.
@@ -63,7 +65,7 @@ pub fn Scene.write(mut s: Scene, bodies: Vec<Body>, lens: Lens, w: f32, h: f32, 
     s.with(air.beam, air.foot)
     s.row(air.orbits[0], air.orbits[1], air.orbits[2], air.orbits[3])
     s.row(air.rake, air.haze, air.flow, air.ring)
-    s.row(w, h, 1.0, 0.0)
+    s.row(w, h, 1.0, air.spin)
     s.row(0.0, 0.0, 0.0, 0.0)
     s.written += 1
 }

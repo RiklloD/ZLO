@@ -8,7 +8,9 @@ struct RuneShaderUniforms {
     // The page in points, and its pixels per point.
     size: vec2<f32>,
     scale: f32,
-    _pad: f32,
+    // How far the planets have turned about themselves, 0 to 1. One number for all of them: a byte in a body's own
+    // would turn them by jerks one can see.
+    spin: f32,
     tex: array<RuneShaderTex, 1>,
 };
 struct RuneShaderIn {

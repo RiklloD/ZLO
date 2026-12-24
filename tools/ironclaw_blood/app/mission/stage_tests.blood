@@ -102,6 +102,63 @@ test "one pull is one level however long it is" {
     }
 }
 
+/// How large the planet `id` is on the page, on the scale the eye judges a zoom by: equal steps look equally fast.
+fn nearness(s: zlo.State, id: str) -> f32 { std.f32.ln(at_planet(s, id)[2]) }
+
+/// The hand's part of the way and the camera's own used to be two flights with a halt between them.
+test "a scroll in or out is one movement" {
+    for (each, n) in [(20.0f32, 10u64), (4.0, 40), (60.0, 5)] {
+        let s = calm()
+        let front = s.mission.rig.nearest() ?? ""
+        for way in [1.0f32, -1.0] {
+            let last = nearness(s, front)
+            let (speed, most, halted) = (0.0f32, 0.0f32, false)
+            for i in 0u64..150 {
+                if i < n { on(mut s, .Wheel { dx: 0.0, dy: -each * way, precise: true }) }
+                let _ = frames(mut s, 1)
+                let now = nearness(s, front)
+                speed = (now - last) * way
+                last = now
+                // Once it slows down it only slows down, and it never turns back.
+                assert speed > -0.0005
+                if speed < most * 0.7 { halted = true }
+                if halted { assert speed < most * 0.8 }
+                if speed > most { assert !halted; most = speed }
+            }
+            assert (focus(s) != "") == (way > 0.0)
+        }
+    }
+}
+
+test "a large garden is painted in time while the camera flies and sharp when it is there" {
+    let s = calm()
+    s.window.scale = 1.0
+    zlo.mission.focus_profile(mut s, "zlo")
+    let _ = frames(mut s, 5)
+    assert sharpness(s, 1280.0, 820.0) == 1.0
+    s.window.scale = 2.0
+    let less = sharpness(s, 1280.0, 820.0)
+    assert less == 2.0 || (less < 1.8 && less >= 1.0 && !std.os.macos())
+    assert std.os.macos() || less < 2.0
+    land(mut s)
+    assert sharpness(s, 1280.0, 820.0) == 2.0
+}
+
+/// A planet's own turn went to the shader in 256 steps, three a second.
+test "a planet at work turns a little with every frame" {
+    let s = calm()
+    s.window.active = true
+    land(mut s)
+    let last = s.mission.rig.scene.block[51]
+    for _ in 0u64..60 {
+        let _ = frames(mut s, 1)
+        let now = s.mission.rig.scene.block[51]
+        let by = std.f32.fract(now - last + 1.0)
+        assert by > 0.0001 && by < 0.0004
+        last = now
+    }
+}
+
 test "two fingers opening go in as a pull does, and closing go back out" {
     let s = calm()
     for _ in 0u64..20 { on(mut s, .Pinch { by: 1.06 }); let _ = frames(mut s, 1) }

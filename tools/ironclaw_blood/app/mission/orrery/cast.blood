@@ -283,7 +283,6 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
         tint: r.globes[i].tint
         second: r.globes[i].second
         presence: show
-        spin: r.spin
         rake: mix(2.5, 3.4, open)
         inlay: match sign { .Still => .Quiet, .Working => .Working, .News => .News, .Broken => .Broken, .Asks => .Asks }
         // Up close the garden's other lines step back. (At launch the light draws the line out ahead of it.)
@@ -594,6 +593,6 @@ fn Rig.write(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, lens: Lens, bodie
         ground: look.ground, garden, beam: [bx, by, beam * 0.55], foot: 0.7, orbits: sky.orbits, rake: 1.0
         haze: if light { 0.5 } else { 0.62 }
         // Up close names stand over it.
-        ring: mix(1.0, 0.32, inside), flow: r.flow, light
+        ring: mix(1.0, 0.32, inside), flow: r.flow, spin: r.spin, light
     })
 }

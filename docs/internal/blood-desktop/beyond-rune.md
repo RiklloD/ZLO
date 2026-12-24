@@ -34,6 +34,16 @@ but the garden, one sentence and two quiet words.**
 - The Rune app has the history alone in this place, and up to three next steps in Nova's words, at rest and at a planet.
 - Scenes: `mission-time`, `-planet`, `-search`, `mission-could-come`, each with `-light`; `mission-ledger`, `-all`.
 
+## One movement
+
+- **A scroll or a pinch goes on by itself** once it has gone three tenths of the way (`COMMIT`), at the speed it has. Until 2026-12-24
+  the camera stood still for an eighth of a second to see whether the hand had let go, and then flew the rest: a zoom in two halves. It
+  follows the hand through a short spring, so the steps a scroll comes in are not seen. Less than that far, it still goes back.
+- **A planet's own turn** is one number for the shader (`u_rune.spin`), not a byte of each body: 256 steps were three jerks a second. What
+  moves because of work begins and ends softly (`pace`).
+- **On Linux a large garden is painted with fewer pixels while the camera flies** (`sharpness`): 21 to 28 ms at 2880x1800 on an Intel
+  Arrow Lake chip is more than a sixtieth of a second. It is sharp again as it arrives.
+
 ## Reading a conversation from its end to its beginning
 
 `app/chat/past.blood`, `client/transcript/pages.blood`. The Rune app shows the newest 200 messages, and older ones only when a search

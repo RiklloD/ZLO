@@ -22,7 +22,7 @@ namespace zlo.mission.orrery
 /// reads as far.
 const FOCAL: f32 = 1600.0
 /// Seconds a flight takes to all but arrive.
-const FLIGHT: f32 = 0.62
+const FLIGHT: f32 = 0.72
 const TURN: f32 = 0.7
 const SETTLE: f32 = 0.5
 /// How far behind an opened moon its planet stands, in radians: at the least, and where the stage is too
@@ -37,6 +37,10 @@ const WAKE: f32 = 0.9
 const FILL: f32 = 0.9
 /// A pull that has rested this long lets go.
 const LET_GO: f64 = 0.12
+/// The camera follows a hand's pull this closely: a scroll comes in steps, and none of them is seen.
+const FOLLOW: f32 = 0.2
+/// Pulled this much of the way it goes the rest by itself, at the speed it has.
+const COMMIT: f32 = 0.3
 /// Where Nova's lantern stands, and its radius.
 pub const LAMP_Y: f32 = 118.0
 pub const LAMP_R: f32 = 43.0
@@ -270,6 +274,8 @@ pub struct Rig {
     flow: f32 = 0.35
     /// How far the planets have turned about themselves.
     spin: f32 = 0.0
+    /// How much of its pace all that has: work begins and ends softly.
+    pace: Glide = Glide {}
     beam: Glide = Glide {}
     beam_at: Glide = Glide {}
     /// The planet nearest the person: what a scroll goes into.
@@ -354,7 +360,7 @@ pub fn Rig.at_planet(r: Rig) -> Option<str> { r.entered.clone() }
 
 /// Pulls the camera in (or out) by hand. `towards` is the planet it goes to when it leaves the overview.
 pub fn Rig.pull(mut r: Rig, by: f32, towards: Option<str>, clock: f64) {
-    if r.pulled is .None { r.pulled_from = std.f32.round(r.depth.to) }
+    if r.pulled is .None { r.pulled_from = std.f32.round(r.depth.to); r.depth.to = r.depth.x }
     if r.pulled_from < 0.5 && r.depth.x < 0.04 && towards is .Some(id) {
         if !same(r.entered, id) {
             r.entered = .Some(id.clone())
@@ -368,21 +374,25 @@ pub fn Rig.pull(mut r: Rig, by: f32, towards: Option<str>, clock: f64) {
     // less.
     let lo = std.f32.max(r.pulled_from - 1.0, 0.0)
     let hi = std.f32.max(r.pulled_from, 1.0)
-    let past = std.f32.max(std.f32.max(r.depth.x - hi, lo - r.depth.x), 0.0)
-    r.depth.x += by * std.f32.max(1.0 - past * 5.0, 0.04)
-    r.depth.v = 0.0
-    r.depth.to = r.depth.x
+    let past = std.f32.max(std.f32.max(r.depth.to - hi, lo - r.depth.to), 0.0)
+    r.depth.to += by * std.f32.max(1.0 - past * 5.0, 0.04)
     r.pulled = .Some(clock)
 }
 
-/// The hand let go (`now`), or its pull has rested: the level the camera goes on to.
+/// The hand let go (`now`), its pull has rested, or it has come far enough to mean it: the level the camera goes on to.
+/// It never waits for the hand on the way: that would be two flights with a halt between them.
 pub fn Rig.released(mut r: Rig, clock: f64, now: bool) -> Option<u64> {
     let .Some(at) = r.pulled else { return .None }
-    if !now && clock - at <= LET_GO { return .None }
+    let moved = r.depth.to - r.pulled_from
+    let on = r.pulled_from + std.f32.signum(moved)
+    let meant = std.f32.abs(moved) > COMMIT && on >= 0.0 && on <= std.f32.max(r.pulled_from, 1.0)
+    if !now && !meant && clock - at <= LET_GO { return .None }
     r.pulled = .None
-    let moved = r.depth.x - r.pulled_from
     let level = if std.f32.abs(moved) > 0.12 { r.pulled_from + std.f32.signum(moved) } else { r.pulled_from }
     r.depth.to = level
+    // A flick arrives like any other flight: it does not shoot past.
+    let most = 4.6 / FLIGHT * std.f32.abs(level - r.depth.x)
+    r.depth.v = clamp(r.depth.v, -most, most)
     .Some(std.f32.round(clamp(level, 0.0, std.f32.max(r.pulled_from, 1.0))).to_u64())
 }
 

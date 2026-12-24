@@ -568,7 +568,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             let n1 = normalize(edge - d * sqrt(radius * radius - inside * inside));
             let p = b.xyz + n1 * radius;
             // Its own turn, about a leaning axis.
-            let a = (info.z / 255.0) * TAU + info.y;
+            let a = select(0.0, u_rune.spin, info.x < 9.5) * TAU + info.y;
             let ca = cos(a);
             let sa = sin(a);
             var q = vec3<f32>(n1.x * ca + n1.z * sa, n1.y, -n1.x * sa + n1.z * ca);
