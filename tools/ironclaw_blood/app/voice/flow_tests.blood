@@ -578,6 +578,51 @@ test "words go to the field under the sheet and follow when it is widened" {
     }
 }
 
+/// "ship it" was said in talk mode to the thread `id`: the send that flies carries its claim, and the answer is spoken.
+fn answered_in(mut m: Mac, mut s: zlo.State, id: str) {
+    assert zlo.voice.status(s) is .Thinking && notice(s).is_empty()
+    assert s.compose.flying.len() == 1 && s.compose.flying[0].thread == id && s.compose.flying[0].text == "ship it" && s.compose.flying[0].claim is .Some(_)
+    land(mut s, "{\"outcome\":\"submitted\",\"thread_id\":\"$id\",\"run_id\":\"r1\"}")
+    let i = zlo.chat.find(s, id) ?? 0
+    s.chat.talks[i].stage([asked("ship it"), said("It is out.")], false, s.wall_ms)
+    zlo.voice.run_ended(mut s, id, .Some("r1"), true)
+    m.turn(mut s)
+    assert m.spoken == ["It is out."]
+}
+
+test "talk mode sends from the field under the sheet" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = zlo.mission.driving.garden(zlo.scenes.pane.calm())
+        assert zlo.scenes.pane.set(mut s, "mission-sheet-result")
+        let .Some(id) = zlo.mission.sheet.thread(s) else { assert false; return }
+        s.fixture = false
+        s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+        s.mac_parts = true
+        zlo.voice.start(mut s, "/c", quiet())
+        m.turn(mut s)
+        s.mission.sheet.reply.set("")
+        m.press(mut s, .Talk, .Chat { thread: id.clone() })
+        m.hears(mut s, "ship it")
+        m.pass(mut s, 2_500)
+        answered_in(mut m, mut s, id)
+    }
+}
+
+test "the first words to Nova wait for her thread and are answered aloud" {
+    provide { std.sys.Random.Fixed } {
+        let m = Mac {}
+        let s = garden(mut m, quiet())
+        s.mission.store.map.nova_thread_id = .None
+        m.press(mut s, .Talk, .Line)
+        m.hears(mut s, "ship it")
+        m.pass(mut s, 2_500)
+        assert zlo.voice.status(s) is .Thinking && s.compose.flying.is_empty()
+        zlo.mission.talk.arrived(mut s, "nova")
+        answered_in(mut m, mut s, "nova")
+    }
+}
+
 // ── replies read aloud ───────────────────────────────────────────────────
 
 test "replies are read where the person chose it" {
