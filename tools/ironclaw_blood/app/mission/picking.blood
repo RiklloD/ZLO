@@ -33,7 +33,7 @@ pub fn on(mut s: zlo.State, what: What, move say: zlo.pages.passage.Say) {
         if !text.is_empty() { s.acts.push(.Copy { text }) }
         return
     }
-    if say is .Press { .. } {
+    if say is .Press { .. } | .Offer { .. } {
         if s.mission.pane.picks.what != .Some(what.clone()) { s.mission.pane.picks.held.picked = .None }
         s.mission.pane.picks.what = .Some(what.clone())
         // As with any press beside them, the lines a person writes in give the keys back.
@@ -43,6 +43,10 @@ pub fn on(mut s: zlo.State, what: What, move say: zlo.pages.passage.Say) {
         s.focus = .Some(zlo.mission.stage.viewport())
     }
     if s.mission.pane.picks.what != .Some(what.clone()) { return }
+    if say is .Offer { at, point } {
+        if at is .Some(t) { zlo.pages.passage.aim(mut s.mission.pane.picks.held, t); let words = text(s); zlo.pages.offer.ask(mut s.acts, words, point) }
+        return
+    }
     zlo.pages.passage.apply(mut s.mission.pane.picks.held, zlo.kit.Doc { blocks: [] }, mut s.acts, move say)
 }
 
@@ -99,6 +103,7 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
         let whose = what.clone()
         v.on_input { move e => match e.kind {
             .Down { button: .Left, clicks } => .Send(says(whose, .Press { at: r.touch, clicks, extend: e.mods.shift }))
+            .Down { button: .Right, .. } => if zlo.pages.offer.here() { .Send(says(whose, .Offer { at: r.touch, point: zlo.kit.at_point(e.rect.x + e.x, e.rect.y + e.y) })) } else { .Pass }
             // The pane under it counts a move of the person's as reading.
             .Move => if dragging { .Send(says(whose, .Drag { at: r.touch })) } else if to is .Talk { .Pass } else { .Send(.Mission(.Pane(.Moved { x: e.rect.x + e.x, y: e.rect.y + e.y }))) }
             .Up { .. } | .Cancel => if dragging { .Send(says(whose, .Release)) } else { .Pass }

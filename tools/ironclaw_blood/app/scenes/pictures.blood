@@ -1,0 +1,48 @@
+/// The large picture over the window with files the system's libraries read: a drawing that uses what an agent's chart
+/// uses (a style sheet, dashes, gradients, clips, masks, a blur, words), and an AVIF. The Rune app has no such scenes.
+namespace zlo.scenes.pictures
+
+/// `dev/pictures/whole.svg`.
+const DRAWING: str = """
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="480" height="300" viewBox="0 0 480 300">
+  <style>.bar { fill: #2f6f5e } .bar.last { fill: #d0683a } text { font-family: sans-serif; fill: #26231f } .axis { stroke: #26231f; stroke-dasharray: 6 4 }</style>
+  <defs>
+    <radialGradient id="sun" cx="35%" cy="35%" r="70%"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#b8431f"/></radialGradient>
+    <clipPath id="round"><circle cx="400" cy="80" r="50"/></clipPath>
+    <mask id="fades"><linearGradient id="g"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><rect x="40" y="250" width="400" height="30" fill="url(#g)"/></mask>
+    <pattern id="lines" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="#4b7fb5"/></pattern>
+    <filter id="soft"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs>
+  <rect width="480" height="300" rx="16" fill="#f6f1e7"/>
+  <text x="40" y="44" font-size="22" font-weight="bold">Umsatz im Quartal</text>
+  <rect class="bar" x="50" y="150" width="40" height="70"/><rect class="bar" x="110" y="120" width="40" height="100"/>
+  <rect class="bar" x="170" y="90" width="40" height="130"/><rect class="bar last" x="230" y="70" width="40" height="150"/>
+  <line class="axis" x1="40" y1="220" x2="300" y2="220" stroke-width="2"/>
+  <circle cx="400" cy="80" r="50" fill="url(#sun)"/>
+  <g clip-path="url(#round)"><rect x="350" y="80" width="100" height="60" fill="url(#lines)"/></g>
+  <rect x="340" y="170" width="100" height="40" fill="#26231f" opacity=".5" filter="url(#soft)"/>
+  <rect x="340" y="164" width="100" height="40" rx="8" fill="#fff"/>
+  <text x="390" y="189" font-size="14" text-anchor="middle">+18 %</text>
+  <rect x="40" y="250" width="400" height="30" fill="#7a3fa0" mask="url(#fades)"/>
+</svg>
+"""
+
+/// `dev/pictures/small.avif`.
+const PHOTO: str = "00000020667479706176696600000000617669666d6966316d6961664d413141000000f96d657461000000000000002f68646c720000000000000000706963740000000000000000000000005069637475726548616e646c6572000000000e7069746d0000000000010000001e696c6f63000000004400000100010000000100000121000000610000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72000000006a697072700000004b6970636f0000001469737065000000000000006000000040000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c78000200020001800000001769706d61000000000000000100010401028304000000696d6461740a0938196ffeda0404032032541180000020000ff0d70b9d97e075cbf726b7dda28e77eaf20b0bf828b1812f0fc4ea58911e12afc4f699c09804443038e9d12206c09d8c5745f9614d3824d81ae8e089a6018b71966b0046b1c67766a16e36a480"
+
+pub fn set(mut s: zlo.State, name: str) -> bool {
+    let light = name.ends_with("-light")
+    let (file, data): (str, Vec<u8>) = match if light { name[0..name.len() - 6] } else { name[..] } {
+        "mission-look-drawing" => ("Umsatz.svg", std.bytes.of_str(DRAWING))
+        "mission-look-opened" => ("Umsatz.svg", std.bytes.of_str(DRAWING))
+        "mission-look-avif" => ("Verlauf.avif", std.enc.hex_decode_vec(PHOTO) ?? [])
+        _ => return false
+    }
+    if !zlo.scenes.pane.set(mut s, if light { "mission-look-light" } else { "mission-look" }) { return false }
+    let made = zlo.scenes.data.file(file)
+    zlo.mission.pictures.put_file(mut s, "thesis-ch3", made, move data)
+    zlo.mission.pictures.look(mut s, "thesis-ch3", made)
+    // So large that it reaches past the room on every side but the left.
+    if name.starts_with("mission-look-opened") { zlo.mission.pictures.open_to(mut s, 3.2, 150.0, 40.0) }
+    true
+}

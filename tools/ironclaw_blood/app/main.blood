@@ -3,6 +3,7 @@
 /// `--thread` fills the window with one conversation, to work on the chat by itself. `--voice` offers
 /// voice where there is no engine for it, to work on its controls. `--retina`
 /// makes the picture at two pixels a point, as the Rune app's are on macOS.
+/// `zlo --picture`: what a running ZLO starts to read one picture (`host/pictures.c`).
 /// `zlo --drive OUT.png [--size WxH] -- STEP...`: the app off-screen, driven by a script (`zlo.drive`).
 ///
 /// A build that is not installed never opens the person's own data by accident: it wants a `ZLO_HOME`
@@ -17,8 +18,11 @@ priv const ALL: [Page; 20] = [
     .Permissions, .Traces, .Voice, .Providers, .Operator, .Usage, .Memory, .Keys, .Hooks, .Computers
 ]
 
-fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
+fn start() -> u8 needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.speech.Native, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     let args = std.os.args()
+    // Reads one picture for the ZLO that started this, and ends here (`zlo.host.picture`).
+    if args.len() == 1 && args[0] == "--picture" { let _ = zlo.host.Pictures.serve() }
+    let _ = zlo.host.Pictures.begin()
     let scene = ""
     let snap = ""
     let page = ""
@@ -161,7 +165,7 @@ fn from_file(mut s: zlo.State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, zlo.client.keychain.Login, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.speech.Native, http.DnsLookup, zlo.tls.Native, zlo.tls.System } {
         start() ?? 3
     }
 }

@@ -86,6 +86,8 @@ pub const CURSOR: u64 = 0x200
 /// The closed hand of something that is held and turned, and the end of it.
 pub const HELD: u64 = 0x210
 pub const HELD_NO_MORE: u64 = 0x211
+/// The open hand over what can be held (`patches/0031-ui-linux-x11-as-the-desktop-says.patch`).
+pub const TO_HOLD: u64 = 0x220
 /// Scrolling glides on after the hand, as it does from the start; with 1 more it stops where the hand does
 /// (reduced motion). macOS settles that itself.
 pub const GLIDING: u64 = 0x400

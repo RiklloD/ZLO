@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# What `zlo.host.Pictures` reads and refuses, with the native half alone under clang's address checker: a whole
+# drawing, an AVIF, links to other files and computers, broken files, and small files that ask for hours of work.
+# A quarter of a minute. `dev/picture-check --keep` leaves the drawing in build/pictures/whole.png to look at.
+set -u; cd "$(dirname "$0")/.."
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+if [ "$(uname)" = Darwin ]; then with="host/pictures_mac.m -fobjc-arc -framework AppKit -framework ImageIO"; else with="-std=gnu11 -lm -ldl -lpthread"; fi
+# On Linux dev/picture_check.c takes host/pictures_linux.c into itself.
+# The reader's memory is bounded, which the address checker's own reserve does not fit in: it reads in one process here ..
+clang -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra dev/picture_check.c host/pictures.c $with -o "$d/checked" || exit 1
+clang -g -O2 -Wall -Wextra dev/picture_check.c host/pictures.c $with -o "$d/plain" || exit 1
+magick -size 20x20 xc:red "$d/red.png" 2>/dev/null || python3 -c "from PIL import Image; Image.new('RGB', (20, 20), 'red').save('$d/red.png')" || exit 1
+(echo "in one process, under the address checker"; ASAN_OPTIONS=detect_leaks=0 "$d/checked" dev/pictures "$d" --here) >"$d/first" 2>&1 & one=$!
+# .. and in two, as it does in ZLO, here.
+echo "in a process of its own"; "$d/plain" dev/pictures "$d"; two=$?
+wait $one; one=$?; cat "$d/first"
+[ "${1:-}" = --keep ] && mkdir -p build/pictures && magick -size 960x600 -depth 8 "rgba:$d/whole.rgba" build/pictures/whole.png
+[ $one = 0 ] && [ $two = 0 ]

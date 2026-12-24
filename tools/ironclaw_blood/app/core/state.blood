@@ -65,6 +65,8 @@ pub enum Act {
     /// A file on this computer, in the app the person has for it.
     OpenFile { path: str }
     Copy { text: str }
+    /// A right press on words that are selected: a menu at `at` that copies them.
+    Offer { text: str, at: ui.Rect }
     /// Looks for the engine's address and key; the answer is `zlo.link.Msg.Found`.
     Discover { turn: u64 }
     /// The same for the computers area, which has a use for it beside the one in use; the answer

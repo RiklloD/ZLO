@@ -1,0 +1,24 @@
+/// "Copy" on a right press on words that can be selected, as macOS has it under any text. A press inside what is
+/// selected keeps it, one beside it takes the word there first.
+namespace zlo.pages.offer
+
+/// The menu, and what it copies.
+@derive(Eq, Show) pub enum Menu { Copy { text: str } }
+
+/// Elsewhere a right press on text does nothing, as in the Rune app.
+pub fn here() -> bool { std.os.target() is .MacOs }
+
+/// Asks for the menu at `at`, a point of the window (`zlo.kit.at_point`): the loop opens it.
+pub fn ask(mut acts: Vec<zlo.Act>, move text: str, at: ui.Rect) { if !text.is_empty() { acts.push(.Offer { text, at }) } }
+
+pub fn open(mut s: zlo.State, move text: str, at: ui.Rect) { zlo.pop.open(mut s, zlo.pop.Pop { what: .Text(.Copy { text }), at, w: 120.0 }) }
+
+pub fn items(_m: Menu) -> Vec<zlo.kit.Item> { [zlo.kit.Item.new("Copy")] }
+
+pub fn picked(mut s: zlo.State, m: Menu, _ix: u64) { match m { .Copy { text } => s.acts.push(.Copy { text: text.clone() }) } }
+
+/// The same for words an `Editor` holds, pressed on byte `byte` of them.
+pub fn on_words(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, byte: u32, at: ui.Rect) {
+    let _ = e.apply(.Aside { at: byte, point: at })
+    if move e.apply(.Copy) is .Copy { text } { ask(mut acts, move text, at) }
+}

@@ -11,7 +11,7 @@ priv const TIP_AFTER_NS: u64 = 500_000_000
 /// Runs the app in one window until it closes. Answers the exit code. `door` is where later
 /// launches of the app knock.
 pub fn run(mut s: zlo.State, assets: str, shot: Option<Shot>, move door: Option<std.os.Fd>) -> u8
-    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
+    needs { ui.WindowHost, zlo.client.Wire, zlo.client.keychain.Login, std.sys.Env, std.sys.Fs, zlo.client.file_index.Names, zlo.host.Pipe, zlo.host.Window, zlo.host.Mac, zlo.host.Shader, zlo.host.Pictures, zlo.speech.Native, std.sys.Process, std.sys.Signals, std.sys.Unix, std.sys.Stdio } fails { std.os.Errno } {
     defer shut(move door)
     // The connection to the engine in use; a try to connect finds it anew (`Act.Discover`), a
     // move to another computer brings its own (`Act.Use`).
@@ -332,10 +332,10 @@ fn rest(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State) needs { ui.WindowHo
     let held = !lw.session.scene.pressed().is_none()
     let id = if held { ui.Id.none() } else { lw.session.scene.hovered() }
     // A drag keeps the pointer it began with.
-    let look = if s.mission.hand.dragging { zlo.host.HELD } else if held { s.window.cursor } else if zlo.mission.day.on_now(s) { zlo.host.CURSOR | 8 } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
+    let look = if s.mission.hand.dragging { zlo.host.HELD } else if zlo.mission.pictures.hand(s, lw.session.scene) is .Some(hand) { hand } else if held { s.window.cursor } else if zlo.mission.day.on_now(s) { zlo.host.CURSOR | 8 } else { zlo.mission.stage.cursor(s, id) ?? pointer(lw.session.scene, id) }
     if look != s.window.cursor {
-        // The toolkit was never told of the closed hand, so on macOS it would not take it back.
-        if s.window.cursor == zlo.host.HELD && std.os.macos() { let _ = zlo.host.Window.act(host, zlo.host.HELD_NO_MORE) }
+        // The toolkit was never told of either hand, so on macOS it would not take it back.
+        if (s.window.cursor == zlo.host.HELD || s.window.cursor == zlo.host.TO_HOLD) && std.os.macos() { let _ = zlo.host.Window.act(host, zlo.host.HELD_NO_MORE) }
         s.window.cursor = look
         let _ = if look >= zlo.host.CURSOR { zlo.host.Window.act(host, look) } else { ui.WindowHost.set_cursor(host, look.to_u32()) }
     }
@@ -505,6 +505,7 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
     let host = r.window_handle(0)
     match move act {
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text) }
+        .Offer { text, at } => { zlo.pages.offer.open(mut s, text, at); r.invalidate(0) }
         .Paste { to } => {
             zlo.on(mut s, .Pasted { to, text: ui.engine.host_clipboard_read(host) ?? "" })
             r.invalidate(0)
@@ -525,7 +526,8 @@ fn perform(mut r: ui.app.Runner<u8, zlo.Msg>, mut s: zlo.State, move act: zlo.Ac
         .Upload { key, picture } => {
             let id = ui.ImageId.none()
             let _ = r.with_window(0) { mut w => id = w.upload_image(picture.rgba, picture.w, picture.h) }
-            zlo.on(mut s, .Images(.Uploaded { key, id, w: picture.w, h: picture.h }))
+            let (w, h) = picture.own ?? (picture.w, picture.h)
+            zlo.on(mut s, .Images(.Uploaded { key, id, w, h }))
             r.invalidate(0)
         }
         .Voice(ask) => if zlo.voice.machine.do(ask) is .Some(m) { zlo.on(mut s, .Voice(move m)); r.invalidate(0) }

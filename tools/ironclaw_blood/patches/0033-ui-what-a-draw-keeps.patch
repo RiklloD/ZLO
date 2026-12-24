@@ -1,0 +1,157 @@
+ui: a draw can keep a text and some numbers for the next one
+
+`draw` cannot remember anything, so a label could not tell which of its letters are new. `View.keep` keeps a `ui.Note` under a
+name, `View.kept` gives what the draw before this one kept there. It lives beside the springs (`motion/book.blood`) and goes
+by their rules: the first of a draw counts, a draw that is thrown away or only looks for who answers an input kept nothing,
+and what a draw no longer keeps is forgotten.
+
+Cost: nothing for a draw that keeps nothing.
+Test: `spring_book_tests.blood`; what it is for is `kit/rolling.blood` of ZLO.
+
+diff --git a/pkg/ui/motion/book.blood b/pkg/ui/motion/book.blood
+index 3fe359e..ba63269 100644
+--- a/pkg/ui/motion/book.blood
++++ b/pkg/ui/motion/book.blood
+@@ -13,8 +13,19 @@ struct NamedSpring {
+     seen: u64 = 0
+ }
+ 
++/// What `draw` keeps under a name until it draws again (`View.keep`).
++struct NamedNote {
++    id: ui.Id
++    note: ui.Note
++    /// `note` before the last draw that kept one, or `.None` if that draw was the first.
++    before: Option<ui.Note> = .None
++    /// The last draw that kept one.
++    seen: u64 = 0
++}
++
+ pub struct SpringBook {
+     items: Vec<ui.engine.NamedSpring> = []
++    notes: Vec<ui.engine.NamedNote> = []
+     pref: ui.MotionPref = ui.MotionPref.Full
+     /// This draw only looks for who answers an input: it retargets nothing, and nothing it adds stays.
+     probing: bool = false
+@@ -61,11 +72,31 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
+     b.items[i].track.sample(now_ns).x
+ }
+ 
++/// What the draw before this one kept as `id`.
++fn SpringBook.kept(b: ui.engine.SpringBook, id: ui.Id) -> Option<ui.Note> {
++    for n in b.notes { if n.id == id { return if n.seen == b.draw { n.before.clone() } else { .Some(n.note.clone()) } } }
++    .None
++}
++
++/// Keeps `note` as `id` for the next draw. The first of a draw counts.
++fn SpringBook.keep(mut b: ui.engine.SpringBook, id: ui.Id, move note: ui.Note) {
++    if b.probing { return }
++    for i in 0..b.notes.len() {
++        if b.notes[i].id != id { continue }
++        if b.notes[i].seen == b.draw { return }
++        b.notes[i].seen = b.draw
++        b.notes[i].before = .Some(std.mem.replace(mut b.notes[i].note, move note))
++        return
++    }
++    b.notes.push(ui.engine.NamedNote { id, note: move note, seen: b.draw })
++}
++
+ /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
+ @budget(max_heap_allocs: 0)
+ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
+     let draw = b.draw
+     b.items.retain { s => s.seen == draw }
++    b.notes.retain { n => n.seen == draw }
+     b.moved = b.moved || b.moving
+     b.moving = false
+     for s in b.items {
+@@ -97,6 +128,11 @@ fn SpringBook.undo(mut b: ui.engine.SpringBook) {
+     let draw = b.draw
+     b.items.retain { s => s.seen != draw || s.before is .Some(_) }
+     for s in mut b.items { if s.seen == draw && s.before is .Some(track) { s.track = track } }
++    b.notes.retain { n => n.seen != draw || n.before is .Some(_) }
++    for i in 0..b.notes.len() {
++        if b.notes[i].seen != draw { continue }
++        if std.mem.replace(mut b.notes[i].before, .None) is .Some(note) { b.notes[i].note = move note }
++    }
+     // Only once.
+     b.begin()
+ }
+diff --git a/pkg/ui/spring_book_tests.blood b/pkg/ui/spring_book_tests.blood
+index 43317a3..ecd9e6a 100644
+--- a/pkg/ui/spring_book_tests.blood
++++ b/pkg/ui/spring_book_tests.blood
+@@ -846,3 +846,46 @@ test "dragging something else mid-slide neither loses the spring nor nudges it"
+     assert still > 0.0 && still < 100.0
+     assert bar_after_five(true) == still
+ }
++
++// ── what a draw keeps for the next one (`View.keep`) ──
++
++@derive(Copy)
++struct Label { step: u32 = 0, keeps: bool = true }
++
++/// The number the draw before kept, or 99 when it kept nothing.
++fn mark<M>(v: ui.View<M>) -> u32 { match v.kept("label") { .Some(n) => n.marks[0], .None => 99 } }
++
++fn draw_label(s: Label, mut v: ui.View<Say>) {
++    let was = mark(v)
++    if s.keeps {
++        v.keep("label", ui.Note { text: "step ${s.step}", marks: [s.step] })
++        // Only the first of a draw counts, and what was before stays what it was.
++        v.keep("label", ui.Note { text: "again", marks: [77] })
++        assert mark(v) == was
++    }
++    v.row("root", ui.Box { h: .Fixed(40.0) }) { mut v => v.spacer("saw", .Fixed(was.to_f32()), .Fixed(40.0)) }
++}
++
++fn update_label(mut s: Label, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
++    match msg { .Bump => s.step += 1, .Hide => s.keeps = !s.keeps, _ => {} }
++    move cmds
++}
++
++test "a draw knows what the one before it kept, and one that kept nothing leaves nothing" {
++    let (w, s) = (opened(), Label {})
++    let sh = ui.FakeShell {}
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
++    assert side(w) == 99.0
++    ui.dispatch_with(mut w, mut s, .Bump, draw_label, update_label)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
++    assert side(w) == 0.0
++    ui.dispatch_with(mut w, mut s, .Bump, draw_label, update_label)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
++    assert side(w) == 1.0
++    ui.dispatch_with(mut w, mut s, .Hide, draw_label, update_label)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
++    assert side(w) == 2.0
++    ui.dispatch_with(mut w, mut s, .Hide, draw_label, update_label)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_label)
++    assert side(w) == 99.0
++}
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 768d169..77c17aa 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2427,6 +2427,23 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.m
+     v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
+ }
+ 
++/// What `draw` keeps for itself from one time to the next (`View.keep`): a text, and a number for each part of it.
++@derive(Eq)
++pub struct Note { pub text: str = "", pub marks: Vec<u32> = [] }
++
++/// Keeps `note` under `name`, for a `draw` that has to know what it showed last: which letters of a label
++/// are new, which have gone. It is forgotten once a draw stops keeping it; one that is thrown away kept nothing.
++/// Names belong to the scope or container they are used in, as those of `View.spring` do.
++pub fn View.keep<Msg>(mut v: ui.View<Msg>, name: str, move note: ui.Note) {
++    // Inside a memo nothing would be kept.
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    v.springs.keep(scope_id(v).child(name), move note)
++}
++
++/// What the draw before this one kept under `name`.
++pub fn View.kept<Msg>(v: ui.View<Msg>, name: str) -> Option<ui.Note> { v.springs.kept(scope_id(v).child(name)) }
++
+ /// Interpolate the fixed width and/or height of the last node before placement.
+ /// Fill and Hug remain constraints. Use the style's transition, or REFLOW by default.
+ @budget(max_heap_allocs: 0)

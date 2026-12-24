@@ -1,0 +1,44 @@
+/// Drawings and photographs the system's libraries read for ZLO: SVG whole, AVIF, and HEIC where the computer has
+/// it. Each is read by a second process of this program with a bounded time and memory (`pictures.c`).
+namespace zlo.host
+
+pub shareable extern service Pictures {
+    /// This program answers `--picture`. Said once, before the first `read`; a program that did not say so reads
+    /// pictures itself.
+    fn begin() -> u64 = "zlo_picture_begin";
+    /// `zlo --picture`, whole: reads one from its standard input and ends the program.
+    fn serve() -> u64 = "zlo_picture_serve";
+    fn read(kind: u64, most: u64, data: [u8], mut size: [u64]) -> i64 = "zlo_picture_read";
+    fn take(held: u64, mut to: [u8]) -> u64 = "zlo_picture_take";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Drawing, Photo }
+
+/// Straight RGBA, `w * h * 4` bytes. `own` is how large a drawing says it is, in points; it is drawn twice as large.
+pub struct Read { pub w: u64, pub h: u64, pub own: Option<(f32, f32)>, pub rgba: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub enum Unread {
+    /// Nothing on this computer reads such a file.
+    NoLibrary
+    /// It is no such file, or a broken one, or too large.
+    Refused
+    /// It asked for more time or memory than a picture is worth.
+    TooMuch
+}
+
+/// The picture in `data`; the longer side of a drawing has no more than `most` pixels.
+pub fn picture(kind: Kind, data: [u8], most: u64) -> Read needs { Pictures } fails { Unread } {
+    let size: [u64; 5] = [0, 0, 0, 0, 0]
+    match Pictures.read(if kind is .Drawing { 1 } else { 2 }, most, data, mut size) {
+        0 => {}
+        1 => fail Unread.NoLibrary
+        2 => fail Unread.Refused
+        _ => fail Unread.TooMuch
+    }
+    let (w, h) = (size[0], size[1])
+    let rgba = Vec.zeroed_u8(w * h * 4)
+    let _ = Pictures.take(size[4], mut rgba)
+    Read { w, h, own: if size[2] > 0 && size[3] > 0 { .Some((size[2].to_f32() / 1000.0, size[3].to_f32() / 1000.0)) } else { .None }, rgba }
+}

@@ -10,3 +10,86 @@ test "words wrap only where a line had to be turned" {
     assert !laid(3).wraps([span("a\nb"), span("\nc")])
     assert laid(4).wraps([span("a\nb"), span("\nc")])
 }
+
+enum Nothing { Never }
+
+// Hebrew here: without a host every character is as wide as any other, and the joiner the caret of a joined script is
+// measured with would count. What the host does with Arabic is in the toolkit's own test (`runs_linux_test.c`).
+
+/// The words of a line as they are seen, from the left.
+fn seen(o: zlo.kit.Laid, spans: [zlo.kit.Span], line: u32) -> str {
+    let on: Vec<zlo.kit.Frag> = [f for f in o.frags if f.line == line]
+    on.sort_by { a, b => a.x.to_i32().cmp(b.x.to_i32()) }
+    let out = ""
+    for f in on {
+        if !out.is_empty() { out.push("|") }
+        out.push(spans[f.span.to_u64()].text[f.from.to_u64()..f.to.to_u64()])
+    }
+    out
+}
+
+test "a line that runs from right to left stands in the order it is read in, and at the right" {
+    let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
+        let text = "שלום ZLO יום"
+        let one = [span(text)]
+        let o = zlo.kit.lay(mut v, l, one, 0.0, 22.0)
+        assert o.turned && o.lines == 1
+        // Latin letters keep their own direction, and what comes after them stands to their left.
+        assert seen(o, one, 0) == " יום|ZLO|שלום "
+        // At the right of the room it is given, and only there when it is.
+        let wide = zlo.kit.lay(mut v, l, one, 300.0, 22.0, true)
+        let (from, to) = wide.spread()[0]
+        assert std.f32.abs(to - 300.0) < 0.1 && std.f32.abs(to - from - o.w) < 0.1
+        // Words of another direction inside a line that runs from left to right do not move it.
+        let mixed = [span("say שלום יום now")]
+        let m = zlo.kit.lay(mut v, l, mixed, 300.0, 22.0, true)
+        assert seen(m, mixed, 0) == "say |שלום יום| now" && m.spread()[0].0 == 0.0
+        // Without such a script nothing is turned.
+        assert !zlo.kit.lay(mut v, l, [span("plain — 한국어 🎉")], 300.0, 22.0, true).turned
+    }
+}
+
+test "a press finds the letter the caret would stand at, whichever way the line runs" {
+    let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
+        for text in ["שלום ZLO יום", "say שלום יום now", "שלום 42 עולם\nוגם", "plain"] {
+            let spans = [span(text)]
+            let o = zlo.kit.lay(mut v, l, spans, 300.0, 22.0, true)
+            let at: u64 = 0
+            while at < text.len() {
+                let (line, x) = o.place(mut v, spans, at.to_u32())
+                let hit = o.hit(mut v, spans, x, line.to_f32() * 22.0 + 11.0)
+                // Where two directions meet one place on the screen is two in the text.
+                let (again, there) = o.place(mut v, spans, hit)
+                assert again == line && std.f32.abs(there - x) < 0.6
+                at = std.text.next_grapheme(text, at)
+            }
+        }
+    }
+}
+
+test "the caret walks from right to left through such words, and each step is one letter" {
+    let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
+        let text = "שלום"
+        let spans = [span(text)]
+        let o = zlo.kit.lay(mut v, l, spans, 300.0, 22.0, true)
+        let last: f32 = 300.1
+        for at in [0u32, 2u32, 4u32, 6u32, 8u32] {
+            let (_, x) = o.place(mut v, spans, at)
+            assert x < last
+            last = x
+        }
+        assert std.f32.abs(last - o.spread()[0].0) < 0.1
+    }
+}

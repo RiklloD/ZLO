@@ -83,7 +83,7 @@ pub fn Look.spans(l: Look, runs: [Inline], pt: f32, ink: ui.Color, strong: bool 
 
 /// Lays out and paints one paragraph, with its links pressable. Answers its height.
 pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str], width: f32, line_h: f32, on: ui.Color, mut r: Reader, say: |move DocSay| -> M, growing: bool = false) -> f32 {
-    let laid = lay(mut v, l, spans, width, line_h)
+    let laid = lay(mut v, l, spans, width, line_h, true)
     let h = laid.height()
     let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid)
     let linked = false

@@ -38,8 +38,8 @@ pub fn pill(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, narrow: bool, on
     zlo.compose.card.pill(s, mut v, "model", "Model: $full", if narrow && !open { full } else { "" }, open, on, .Compose(.Model(.Toggle { thread: thread.clone() }))) { mut v =>
         zlo.brands.logo(s, mut v, "logo", current_ids(p), 14.0, on)
         if !narrow {
-            zlo.kit.rolled(mut v, l, "name", name, l.sm())
-            if level is .Some(t) { zlo.kit.rolled(mut v, l, "level", "· $t", l.sm().tint(c.faint)) }
+            zlo.kit.rolling(mut v, l, "name", name, l.sm())
+            if level is .Some(t) { zlo.kit.rolling(mut v, l, "level", "· $t", l.sm().tint(c.faint)) }
         }
         if p.busy { zlo.kit.spinner(mut v, "busy", 12.0, c.muted) }
         else if !narrow { zlo.kit.icon(mut v, "turn", if open { zlo.kit.glyphs.CHEVRON_UP } else { zlo.kit.glyphs.CHEVRON_DOWN }, 12.0, if open { c.text } else { c.muted }) }
@@ -211,7 +211,7 @@ priv fn thinking(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pic
     v.col("thinking", ui.Box { w: .Fill, h: .Fixed { pt: THINKING }, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 10.0 } }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 15.0 }, align: .Center }) { mut v =>
             zlo.kit.line_fill(mut v, l, "t", "Thinking", zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.faint) })
-            zlo.kit.line(mut v, l, "level", zlo.compose.model.level_name(all[shown]), zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.text) })
+            zlo.kit.rolling(mut v, l, "level", zlo.compose.model.level_name(all[shown]), zlo.kit.Type { line: 15.0, ..l.xs().medium().tint(c.text) })
         }
         let wide = w - 24.0
         let st = v.style(ui.Style { bg: .Some(c.bg), border_w: 1.0, border: .Some(c.border.on(c.bg)), radius: 8.0, corners: .Squircle })

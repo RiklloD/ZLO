@@ -25,6 +25,7 @@ pub enum What {
     Command(zlo.command.Menu)
     Welcome(zlo.welcome.Menu)
     Voice(zlo.voice.Menu)
+    Text(zlo.pages.offer.Menu)
 }
 
 /// The open menu, and the control it hangs from.
@@ -178,6 +179,7 @@ fn items(s: zlo.State, what: What) -> Vec<zlo.kit.Item> {
         .Command(m) => zlo.command.items(s, m)
         .Welcome(m) => zlo.welcome.items(s, m)
         .Voice(m) => zlo.voice.items(s, m)
+        .Text(m) => zlo.pages.offer.items(m)
     }
 }
 
@@ -202,13 +204,14 @@ fn picked(mut s: zlo.State, what: What, ix: u64) {
         .Command(m) => zlo.command.picked(mut s, m, ix)
         .Welcome(m) => zlo.welcome.picked(mut s, m, ix)
         .Voice(m) => zlo.voice.picked(mut s, m, ix)
+        .Text(m) => zlo.pages.offer.picked(mut s, m, ix)
     }
 }
 
 /// Draws a popover that is more than a menu.
 fn body(s: zlo.State, mut v: ui.View<zlo.Msg>, what: What) {
     match what {
-        .Chat(_) => {}
+        .Chat(_) | .Text(_) => {}
         .Compose(m) => zlo.compose.body(s, mut v, m)
         .General(m) => zlo.general.body(s, mut v, m)
         .Providers(m) => zlo.providers.body(s, mut v, m)

@@ -31,9 +31,9 @@ pub struct Span {
 }
 
 /// A run as painted: bytes `from..to` of span `span`, on line `line`, from `x`. A `tab` is room
-/// only: no face has a glyph for it.
+/// only: no face has a glyph for it. One that is `rtl` runs from right to left, so its first letter stands at `x + w`.
 @derive(Copy)
-pub struct Frag { pub span: u32, pub from: u32, pub to: u32, pub at: u32, pub line: u32, pub x: f32, pub w: f32, priv tab: bool = false }
+pub struct Frag { pub span: u32, pub from: u32, pub to: u32, pub at: u32, pub line: u32, pub x: f32, pub w: f32, priv tab: bool = false, pub rtl: bool = false }
 
 pub struct Laid {
     pub frags: Vec<Frag> = []
@@ -41,6 +41,8 @@ pub struct Laid {
     pub line_h: f32
     /// The widest line.
     pub w: f32 = 0.0
+    /// Letters that run from right to left are among it, so its frags do not stand in the order of the text.
+    pub turned: bool = false
 }
 
 pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
@@ -172,8 +174,9 @@ pub fn longest<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> f32 {
     out + 0.1
 }
 
-/// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps.
-pub fn lay<M>(mut v: ui.View<M>, l: Look, spans: [Span], width: f32, line_h: f32) -> Laid {
+/// Breaks `spans` into lines no wider than `width`; `width` 0 never wraps. A paragraph that runs from right to left
+/// stands at the right of the widest line, or with `fill` of the whole width.
+pub fn lay<M>(mut v: ui.View<M>, l: Look, spans: [Span], width: f32, line_h: f32, fill: bool = false) -> Laid {
     let toks = tokens(mut v, l, spans)
     let out = Laid { line_h }
     let (line, x): (u32, f32) = (0, 0.0)
@@ -228,6 +231,148 @@ pub fn lay<M>(mut v: ui.View<M>, l: Look, spans: [Span], width: f32, line_h: f32
         i = end
     }
     out.lines = line + 1
+    if turns(spans) { turn(mut v, spans, mut out, if fill && width > 0.0 { width } else { out.w }) }
+    out
+}
+
+/// Whether letters of `spans` run from right to left.
+priv fn turns(spans: [Span]) -> bool {
+    for sp in spans {
+        let s: view str = sp.text
+        let i: u64 = 0
+        while i < s.len() {
+            // Hebrew is the first such script, and its letters begin with 0xD6.
+            if s.byte(i) >= 0xd6 && (ui.bidi_class(std.text.scalar_at(s, i)) is 1 | 2 | 4) { return true }
+            i += 1
+        }
+    }
+    false
+}
+
+/// A letter as the order of a line sees it, or a chip or a tab, which are one: of which frag, and which bytes of its span.
+@derive(Copy) priv struct Unit { frag: u64, from: u32, to: u32 }
+
+/// Puts the frags of every line in the order they are read in where some of it runs from right to left (UAX #9), each cut
+/// where the direction changes. `width` is where the right of a paragraph is that runs so as a whole.
+priv fn turn<M>(mut v: ui.View<M>, spans: [Span], mut o: Laid, width: f32) {
+    let was = std.mem.take(mut o.frags)
+    o.turned = true
+    let first: u64 = 0
+    while first < was.len() {
+        // A paragraph: up to its line end, and with it.
+        let end = first
+        while end < was.len() && !was[end].ends(spans) { end += 1 }
+        if end < was.len() { end += 1 }
+        let units: Vec<Unit> = []
+        let text: Vec<u8> = []
+        let stops: Vec<u64> = [0]
+        for i in first..end {
+            let f = was[i]
+            let sp = spans[f.span.to_u64()]
+            if is_chip(sp) || f.tab || f.ends(spans) {
+                units.push(Unit { frag: i, from: f.from, to: f.to })
+                // One neutral thing.
+                if is_chip(sp) { text.push_str("\u{FFFD}") } else { text.push_str(" ") }
+                stops.push(text.len())
+                continue
+            }
+            let at = f.from.to_u64()
+            while at < f.to.to_u64() {
+                let next = std.num.min<u64>(std.text.next_grapheme(sp.text, at), f.to.to_u64())
+                units.push(Unit { frag: i, from: at.to_u32(), to: next.to_u32() })
+                text.push_str(sp.text[at..next])
+                stops.push(text.len())
+                at = next
+            }
+        }
+        let base: u8 = direction(text)
+        let level = ui.bidi_levels(text, stops, base)
+        let a: u64 = 0
+        while a < units.len() {
+            let line = was[units[a].frag].line
+            let b = a
+            while b < units.len() && was[units[b].frag].line == line { b += 1 }
+            // The white space at the end of a line stands where the line ends.
+            let e = b
+            while e > a && blank(was, spans, units[e - 1]) { e -= 1; level[e] = base }
+            o.set_line(mut v, spans, was, units[a..b], level[a..b], base, width)
+            a = b
+        }
+        first = end
+    }
+}
+
+/// 1 when the first letter of `text` that has a direction runs from right to left.
+priv fn direction(text: Vec<u8>) -> u8 {
+    let s = std.text.from_utf8_lossy(text)
+    for c in s.chars() { match ui.bidi_class(c) { 0 => return 0, 1 | 2 => return 1, _ => {} } }
+    0
+}
+
+priv fn Frag.ends(f: Frag, spans: [Span]) -> bool { f.from < f.to && !is_chip(spans[f.span.to_u64()]) && spans[f.span.to_u64()].text.byte(f.from.to_u64()) == '\n' }
+
+priv fn blank(was: Vec<Frag>, spans: [Span], u: Unit) -> bool {
+    let sp = spans[was[u.frag].span.to_u64()]
+    if is_chip(sp) { return false }
+    let b = sp.text.byte(u.from.to_u64())
+    b == ' ' || b == '\t' || b == '\n'
+}
+
+/// One line, in the order of the text in `units`, as it is seen.
+priv fn Laid.set_line<M>(mut o: Laid, mut v: ui.View<M>, spans: [Span], was: Vec<Frag>, units: [Unit], level: [u8], base: u8, width: f32) {
+    // Its pieces of one frag and one direction, in the order of the text, and the room before and after each.
+    let at = o.frags.len()
+    let levels: Vec<u8> = []
+    let lead: Vec<f32> = []
+    let trail: Vec<f32> = []
+    let total: f32 = 0.0
+    let i: u64 = 0
+    while i < units.len() {
+        let j = i + 1
+        while j < units.len() && units[j].frag == units[i].frag && level[j] == level[i] { j += 1 }
+        let f = was[units[i].frag]
+        let sp = spans[f.span.to_u64()]
+        let (from, to) = (units[i].from, units[j - 1].to)
+        let rtl = level[i] % 2 == 1
+        let w = if from == f.from && to == f.to { f.w } else { v.measure_text(sp.text[from.to_u64()..to.to_u64()], ui.Font.sized(sp.pt, sp.face)) }
+        let pad: f32 = if sp.deco is .Code { CODE_PAD } else { 0.0 }
+        lead.push(if is_chip(sp) { chip_lead(sp) } else if from == 0 { pad } else { 0.0 })
+        trail.push(if is_chip(sp) { chip_trail(sp) } else if to.to_u64() == sp.text.len() { pad } else { 0.0 })
+        total += w + lead[lead.len() - 1] + trail[trail.len() - 1]
+        o.frags.push(Frag { from, to, at: f.at + (from - f.from), x: 0.0, w, rtl: rtl && !is_chip(sp), ..f })
+        levels.push(level[i])
+        i = j
+    }
+    // From the highest level down every stretch at or above it is turned round.
+    let order: Vec<u64> = [k for k in 0..levels.len()]
+    for lv in [2u8, 1u8] {
+        let a: u64 = 0
+        while a < order.len() {
+            if levels[order[a]] < lv { a += 1; continue }
+            let b = a + 1
+            while b < order.len() && levels[order[b]] >= lv { b += 1 }
+            let (p, q) = (a, b - 1)
+            while p < q { order.swap(p, q); p += 1; q -= 1 }
+            a = b
+        }
+    }
+    let x: f32 = if base == 1 { width - total } else { 0.0 }
+    for k in order {
+        let f = o.frags[at + k]
+        // A chip's own parts stand as they always do.
+        let (before, after) = if f.rtl { (trail[k], lead[k]) } else { (lead[k], trail[k]) }
+        o.frags[at + k] = Frag { x: x + before, ..f }
+        x += before + f.w + after
+    }
+}
+
+/// Where the lines of it begin and end, from the left. Spaces that hang past an end count.
+pub fn Laid.spread(o: Laid) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = [(1.0e9, 0.0) for _ in 0..o.lines]
+    for f in o.frags {
+        let i = f.line.to_u64()
+        if i < out.len() { out[i] = (std.num.min<f32>(out[i].0, f.x), std.num.max<f32>(out[i].1, f.x + f.w)) }
+    }
     out
 }
 
@@ -244,13 +389,28 @@ priv fn Laid.put(mut o: Laid, t: Token, from: u32, to: u32, line: u32, x: f32, w
     o.frags.push(Frag { span: t.span, from, to, at: t.at + (from - t.from), line, x, w, tab: t.tab })
 }
 
-/// The part of a frag's width taken by its first `upto` bytes.
+/// How far from its left a frag's caret stands before byte `upto`: the width of what comes before it, or in one that
+/// runs from right to left what is left of it.
 fn advance<M>(mut v: ui.View<M>, sp: Span, f: Frag, upto: u32) -> f32 {
+    let w = taken(mut v, sp, f, upto)
+    if f.rtl { f.w - w } else { w }
+}
+
+/// The part of a frag's width taken by its first `upto` bytes.
+priv fn taken<M>(mut v: ui.View<M>, sp: Span, f: Frag, upto: u32) -> f32 {
     if upto <= f.from { return 0.0 }
     if f.tab { return f.w * (upto - f.from).to_f32() / (f.to - f.from).to_f32() }
     if upto >= f.to { return f.w }
-    v.measure_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.Font.sized(sp.pt, sp.face))
+    let (a, b) = (f.from.to_u64(), upto.to_u64())
+    let font = ui.Font.sized(sp.pt, sp.face)
+    // Cut off inside a word whose letters join, the last one keeps the form it has there: a joiner says that more follows.
+    let w = if f.rtl && b > a && joined(sp.text, b) { v.measure_text("${sp.text[a..b]}\u{200D}", font) } else { v.measure_text(sp.text[a..b], font) }
+    std.num.min<f32>(w, f.w)
 }
+
+/// Whether the letters on both sides of byte `at` are of a script whose letters join.
+priv fn joined(s: str, at: u64) -> bool { binds(std.text.scalar_at(s, at)) && binds(std.text.scalar_at(s, std.text.char_start_before(s, at))) }
+priv fn binds(c: u32) -> bool { c >= 0x620 && c <= 0x8ff && !(c >= 0x660 && c <= 0x66d) || c >= 0xfb50 && c <= 0xfefc }
 
 /// Where byte `at` of the block stands: its line and x.
 pub fn Laid.place<M>(o: Laid, mut v: ui.View<M>, spans: [Span], at: u32) -> (u32, f32) {
@@ -275,6 +435,7 @@ pub fn Laid.place<M>(o: Laid, mut v: ui.View<M>, spans: [Span], at: u32) -> (u32
 /// The byte of the block nearest to a point in it.
 pub fn Laid.hit<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) -> u32 {
     if o.frags.is_empty() { return 0 }
+    if o.turned { return o.hit_turned(mut v, spans, x, y) }
     let want = std.num.clamp<f32>(std.f32.floor(y / o.line_h), 0.0, o.lines.to_f32() - 1.0).to_u32()
     let last: u32 = 0
     for f in o.frags {
@@ -304,6 +465,40 @@ pub fn Laid.hit<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) ->
         last = f.at + (f.to - f.from)
     }
     last
+}
+
+/// The same where the frags of a line do not stand in the order of the text: the one under the point, or the nearest.
+priv fn Laid.hit_turned<M>(o: Laid, mut v: ui.View<M>, spans: [Span], x: f32, y: f32) -> u32 {
+    let want = std.num.clamp<f32>(std.f32.floor(y / o.line_h), 0.0, o.lines.to_f32() - 1.0).to_u32()
+    let best: Option<Frag> = .None
+    let far: f32 = 1.0e9
+    let last: u32 = 0
+    for f in o.frags {
+        if f.line < want { last = f.at + (f.to - f.from) }
+        if f.line != want { continue }
+        let off = if x < f.x { f.x - x } else if x > f.x + f.w { x - f.x - f.w } else { 0.0 }
+        // What is nowhere to be seen, like a line end, is only taken when there is nothing else.
+        let off = if f.w <= 0.0 { off + 1.0e6 } else { off }
+        if off < far { far = off; best = .Some(f) }
+    }
+    let .Some(f) = best else { return last }
+    let sp = spans[f.span.to_u64()]
+    let n = f.to - f.from
+    if f.w <= 0.0 { return f.at }
+    let into = std.num.clamp<f32>(if f.rtl { f.x + f.w - x } else { x - f.x }, 0.0, f.w)
+    if is_chip(sp) || f.tab { return if into > f.w * 0.5 { f.at + n } else { f.at } }
+    if into >= f.w { return f.at + n }
+    // The caret place nearest to it.
+    let (at, was): (u64, f32) = (f.from.to_u64(), 0.0)
+    while at < f.to.to_u64() {
+        let next = std.num.min<u64>(std.text.next_grapheme(sp.text, at), f.to.to_u64())
+        let now = taken(mut v, sp, f, next.to_u32())
+        if into < (was + now) * 0.5 { return f.at + (at.to_u32() - f.from) }
+        if into <= now { return f.at + (next.to_u32() - f.from) }
+        at = next
+        was = now
+    }
+    f.at + n
 }
 
 /// The link under a point, or 0.
@@ -355,8 +550,9 @@ priv fn fresh_words<M>(mut v: ui.View<M>, sp: Span, f: Frag, from: u32, line_h: 
         if text.byte(i) == ' ' { i += 1; continue }
         let to = i
         while to < end && text.byte(to) != ' ' { to += 1 }
-        let x = f.x + advance(mut v, sp, f, i.to_u32())
-        let w = f.x + advance(mut v, sp, f, to.to_u32()) - x
+        let (p, q) = (advance(mut v, sp, f, i.to_u32()), advance(mut v, sp, f, to.to_u32()))
+        let x = f.x + std.num.min<f32>(p, q)
+        let w = std.f32.abs(q - p)
         v.col("w${f.at.to_u64() + i - f.from.to_u64()}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: f.line.to_f32() * line_h } }) { mut v =>
             v.text_box("t", text[i..to], .Fixed { pt: w + 4.0 }, .Fixed { pt: line_h }, st)
         }
@@ -388,9 +584,10 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         for t in tints {
             let end = f.at + (f.to - f.from)
             if t.to <= f.at || t.from >= end { continue }
-            let a = if t.from <= f.at { 0.0 } else { advance(mut v, sp, f, f.from + (t.from - f.at)) }
-            let b = if t.to >= end { f.w } else { advance(mut v, sp, f, f.from + (t.to - f.at)) }
-            let w = if f.w == 0.0 { 4.0 } else { b - a }
+            let p = advance(mut v, sp, f, if t.from <= f.at { f.from } else { f.from + (t.from - f.at) })
+            let q = advance(mut v, sp, f, if t.to >= end { f.to } else { f.from + (t.to - f.at) })
+            let a = std.num.min<f32>(p, q)
+            let w = if f.w == 0.0 { 4.0 } else { std.f32.abs(q - p) }
             if t.line > 0.0 {
                 let foot = std.f32.round(top + (o.line_h + sp.pt * 1.3) * 0.5)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x + a, foot - t.line, w, t.line), fill: t.fill })
@@ -405,9 +602,13 @@ pub fn Laid.paint<M>(o: Laid, mut v: ui.View<M>, spans: [Span], code_fill: ui.Co
         let top = dy + f.line.to_f32() * o.line_h
         if sp.formula is .Some(x) { x.paint(mut v, dx + f.x, top + o.line_h * 0.5 + BASE * sp.pt, sp.pt * FORMULA, sp.ink); continue }
         let upto = std.num.min<u32>(f.to, f.from + settled.saturating_sub(f.at))
-        if upto > f.from { let _ = v.paint_text(sp.text[f.from.to_u64()..upto.to_u64()], ui.PaintText {
-            at: ui.Rect.new(dx + f.x, top, f.w + 4.0, o.line_h), color: sp.ink, font: ui.Font.sized(sp.pt, sp.face)
-        }) }
+        if upto > f.from {
+            let words: view str = sp.text[f.from.to_u64()..upto.to_u64()]
+            let left = if f.rtl { advance(mut v, sp, f, upto) } else { 0.0 }
+            let how = ui.PaintText { at: ui.Rect.new(dx + f.x + left, top, f.w + 4.0, o.line_h), color: sp.ink, font: ui.Font.sized(sp.pt, sp.face) }
+            // Marks alone run from right to left only behind a sign that says so.
+            let _ = if f.rtl { v.paint_text("\u{200F}$words", how) } else { v.paint_text(words, how) }
+        }
         if sp.deco is .Strike | .Underline {
             let y = if sp.deco is .Strike { o.line_h * 0.5 } else { o.line_h * 0.5 + sp.pt * 0.52 }
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx + f.x, top + y, f.w, 1.0), fill: sp.rule ?? sp.ink })

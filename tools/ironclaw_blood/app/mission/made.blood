@@ -115,7 +115,7 @@ pub fn short(name: str) -> str {
 
 priv fn glyph(name: str) -> str {
     match kind_of(name) {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "svg" => zlo.kit.glyphs.IMAGE.clone()
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "heic" | "svg" => zlo.kit.glyphs.IMAGE.clone()
         "html" | "htm" => zlo.kit.glyphs.GLOBE.clone()
         _ => zlo.kit.glyphs.FILE_TEXT.clone()
     }

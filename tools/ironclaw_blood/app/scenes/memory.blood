@@ -6,6 +6,12 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
     match name {
         "memory" => local(mut s)
         "memory-draft" => draft(mut s)
+        // A right press on words that are selected, on macOS.
+        "memory-copy" => {
+            local(mut s)
+            s.memory.held.picked = .Some(zlo.pages.passage.Picked { from: zlo.kit.Mark { row: 0, block: 1, at: 4 }, to: zlo.kit.Mark { row: 0, block: 2, at: 21 } })
+            zlo.pages.offer.open(mut s, "copied", zlo.kit.at_point(640.0, 762.0))
+        }
         "memory-remove" => { local(mut s); s.memory.confirm_archive = true }
         "memory-supermemory" => remote(mut s)
         _ => return false
