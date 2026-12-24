@@ -611,6 +611,10 @@ pub(in crate::orchestration) async fn dispatch_command(
             encode_mission_output(MissionAck::default())?
         }
         MISSION_NOVA_THREAD_COMMAND_ID => {
+            let req: MissionNovaThreadRequest = decode_mission_input(input)?;
+            if let Some(place) = req.from {
+                mission_hints.turned_to_nova(caller, place, now_ms());
+            }
             encode_mission_output(ensure_nova_thread(surface, engine, caller).await?)?
         }
         MISSION_PRESENT_COMMAND_ID => {

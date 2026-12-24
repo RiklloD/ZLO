@@ -39,7 +39,7 @@ priv fn line_h(pt: f32) -> f32 { std.f32.round(pt * 1.45) }
 
 /// Whether the line says who it is for: always, except where it goes without saying (in the
 /// conversation, and under a question).
-priv fn says_to(s: zlo.State, to: zlo.mission.bar.Address) -> bool { match to { .Nova => !zlo.mission.talk.showing(s), .Answer { .. } => false, _ => true } }
+priv fn says_to(s: zlo.State, to: zlo.mission.bar.Address) -> bool { match to { .Nova => !zlo.mission.talk.showing(s) || s.mission.talk.about is .Some(_), .Answer { .. } => false, _ => true } }
 
 /// How tall the writing line and what belongs to it stand.
 pub fn height(s: zlo.State, width: f32) -> f32 {
@@ -75,6 +75,13 @@ priv fn part(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, before: str, name:
 }
 
 priv fn to_line(s: zlo.State, mut v: ui.View<zlo.Msg>, to: zlo.mission.bar.Address) {
+    if to is .Nova && zlo.mission.talk.showing(s) {
+        // What "this" is in what they say. One press, and it is about everything.
+        if s.mission.talk.about is .Some(x) { v.row("mc-bar-about", ui.Box { w: .Hug, h: .Fixed { pt: TO_H }, align: .Center }) { mut v =>
+            part(s, mut v, "mc-bar-this", "About", x.title, "About ${x.title}. Talk about everything instead", "Talk about everything instead", .Mission(.Talk(.Whole)))
+        } }
+        return
+    }
     let name = to.label()
     if name.starts_with("@") { name = name[1..].clone() }
     v.row("mc-bar-for", ui.Box { w: .Hug, h: .Fixed { pt: TO_H }, gap: 5.0, align: .Center }) { mut v =>
@@ -157,7 +164,7 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
     // The keys' words, not their edges, stand on the column's edge.
     let hang = if column { zlo.mission.nova.ACTION_PAD } else { 0.0 }
     v.col("mc-listening", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width + 2.0 * hang }, h: .Hug, align: if column { .Start } else { .Center } }) { mut v =>
-        if says_to(s, to) { to_line(s, mut v, to) }
+        if says_to(s, to) { v.row("for", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: hang } }) { mut v => to_line(s, mut v, to) } }
         v.col("mc-bar-input", ui.Box { w: .Fixed { pt: width + hang }, h: .Hug, pad: ui.Insets { left: hang } }) { mut v =>
             zlo.kit.named(mut v, FIELD)
             zlo.kit.editor(mut v, s.l, "field", s.mission.bar.input, zlo.kit.EditorLook {

@@ -24,6 +24,9 @@ const SEARCH_PAGES: usize = 10;
 /// Take every word of a private profile out of `map`, and its decisions.
 fn strip_private(map: &mut MissionMap) {
     let private = private_profiles(map);
+    if came_from_private(map) {
+        map.looked_at = None;
+    }
     for profile in map.profiles.iter_mut().filter(|p| p.private_to_nova) {
         profile.standing = None;
         profile.dates.clear();
@@ -47,6 +50,17 @@ fn strip_private(map: &mut MissionMap) {
         }
     }
     map.attention.retain(|a| !private.contains(&a.profile_id));
+}
+
+/// Whether the person came from a private profile, or from work in one.
+fn came_from_private(map: &MissionMap) -> bool {
+    let Some(LookedAt { place, .. }) = &map.looked_at else {
+        return false;
+    };
+    let profile = place.profile_id.as_deref();
+    let within = |id: &str| projects(map).any(|(f, p)| f.private_to_nova && holds(p, id));
+    let named = |f: &&MapProfile| f.private_to_nova && Some(f.profile_id.as_str()) == profile;
+    map.profiles.iter().any(|f| named(&f)) || place.thread_id.as_deref().is_some_and(within)
 }
 
 fn private_profiles(map: &MissionMap) -> HashSet<String> {

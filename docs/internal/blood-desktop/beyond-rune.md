@@ -62,3 +62,16 @@ a long list the part it is at. Nova knows it too: "3 of 7 steps done, for 4 min 
 Hints that come within a quarter of a second go out as one frame. It used to carry the words of only the last thread, and its number
 looked to the app as if some had been missed, so with several agents at work the whole map was read again and again. A frame now says
 which revisions it stands for (`from`) and what every thread in it did (`also`).
+
+## "This", said to Nova
+
+Turning to Nova (`/`, the lantern, her key, or words addressed to her) takes the camera out to the whole garden, and what the person
+had before them went with it: "how is this going?" was a question about nothing. She is now told what they came from: the open sheet's
+project or task, else the project or planet the camera was at. The writing line says it, "About Map layout engine"; one press makes it
+about everything again. It is gone when the talk closes.
+
+- It goes with `mission/nova/thread` (`from`), is held by the engine in memory for half an hour, and stands in what Nova reads before
+  each message ("THE PERSON CAME TO YOU FROM"). Work on a linked computer is found there. Nothing is said of a profile that is private
+  to her, nor in a run the person did not start.
+- An older engine ignores it; an older app says nothing of a place.
+- Scene: `mission-talk-about`, with `-light`.

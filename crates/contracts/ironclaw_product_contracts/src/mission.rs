@@ -489,6 +489,28 @@ pub struct MissionMap {
     pub attention: Vec<AttentionItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nova_thread_id: Option<String>,
+    /// What the person had before them when they last turned to Nova.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked_at: Option<LookedAt>,
+}
+
+/// A place in the garden: a project or task (`thread_id`), else a profile;
+/// neither is the whole of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GardenPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+/// What the person had before them as they turned to Nova: what "this" is.
+/// Held in memory only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookedAt {
+    #[serde(flatten)]
+    pub place: GardenPlace,
+    pub at: i64,
 }
 
 /// Response of `mission.attention`.
@@ -771,6 +793,15 @@ pub struct MissionStartResponse {
     pub confirmation_reason: Option<String>,
 }
 
+/// Turning to Nova: makes her thread if there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionNovaThreadRequest {
+    /// From where, as far as the app says: then what was known of it before
+    /// is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<GardenPlace>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionNovaThreadResponse {
     pub thread_id: String,
@@ -844,7 +875,7 @@ pub const MISSION_START_COMMAND: ProductSurfaceCommandDescriptor<
 
 pub const MISSION_NOVA_THREAD_COMMAND_ID: &str = "mission.nova.thread";
 pub const MISSION_NOVA_THREAD_COMMAND: ProductSurfaceCommandDescriptor<
-    serde_json::Value,
+    MissionNovaThreadRequest,
     MissionNovaThreadResponse,
 > = ProductSurfaceCommandDescriptor::new(MISSION_NOVA_THREAD_COMMAND_ID);
 
@@ -974,6 +1005,13 @@ mod tests {
                 approval: None,
             }],
             nova_thread_id: Some("nova-root".into()),
+            looked_at: Some(LookedAt {
+                place: GardenPlace {
+                    profile_id: Some("zlo".into()),
+                    thread_id: Some("t-1".into()),
+                },
+                at: 1_700_000_005_000,
+            }),
         };
 
         let json = serde_json::to_string(&map).expect("serialize MissionMap");

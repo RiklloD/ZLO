@@ -265,7 +265,10 @@ pub fn submit(mut s: zlo.State) {
     if to is .Nova {
         // The line stays open under the conversation, ready for more.
         let claim = zlo.voice.take_submission(mut s, .Line)
+        zlo.mission.talk.turn_from_here(mut s)
+        let about = s.mission.talk.about.clone()
         zlo.mission.overview(mut s)
+        s.mission.talk.about = move about
         zlo.mission.talk.say(mut s, words, claim)
         focus(mut s, "")
         return

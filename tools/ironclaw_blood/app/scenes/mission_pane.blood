@@ -518,6 +518,15 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         }
         "mission-nova" => nova(mut s)
         "mission-talk" => talking(mut s, zlo.scenes.data.day(), exchange(), false)
+        "mission-talk-about" => {
+            let map = zlo.scenes.data.under_way()
+            map.nova_thread_id = .Some(NOVA.clone())
+            scene(mut s, move map)
+            zlo.mission.open_node(mut s, .Task("zlo-layout"))
+            zlo.mission.talk.open(mut s)
+            fill(mut s, NOVA, [asked("How far is this, and will it be done tonight?"), told("Three of seven steps. It has been testing the hits on the moons for four minutes; the measuring with 200 projects is the long one after that. I would expect it before ten.")], false)
+            s.mission.rig.still()
+        }
         "mission-talk-busy" => { let all = exchange(); all.push(asked("Yes, start it, and tell me what Research is stuck on.")); talking(mut s, zlo.scenes.data.day(), all, true) }
         "mission-talk-first" => { scene(mut s, zlo.scenes.data.day()); zlo.mission.talk.open(mut s); s.mission.rig.still() }
         "mission-talk-no-account" => no_account(mut s)

@@ -40,6 +40,8 @@ pub enum Request {
     Start { on: str, start: zlo.client.mission.MissionStartRequest }
     /// Make sure Nova's thread exists, and show it.
     NovaThread
+    /// The person turned to Nova from here: what "this" is to her.
+    TurnedToNova(zlo.client.mission.GardenPlace)
     /// A message to Nova (its thread is made first if need be).
     NovaMessage(str)
     /// A page of the settled work one computer holds; `asked` numbers the query.
@@ -787,8 +789,8 @@ fn answered(mut s: zlo.State, who: str, move request: Request, move got: Result<
     }
     let unanswered = if failed is .Some(f) { zlo.mission.phrase.is_unanswered(f) } else { false }
     match request {
-        // A mark changes nothing the map has not already drawn.
-        .MarkAttention(_) => {}
+        // A mark changes nothing the map has not already drawn; and what Nova was not told she asks for.
+        .MarkAttention(_) | .TurnedToNova(_) => {}
         .Start { start, .. } => {
             let id = start.client_action_id ?? ""
             if unanswered && !who.is_empty() {
@@ -861,6 +863,7 @@ fn ask(c: zlo.client.Client, channel: str, request: Request) -> Reply needs { zl
         .Kept { change, .. } => { let _ = zlo.client.mission.keep(c, change)? }
         .Start { start, .. } => return .Started(zlo.client.mission.start(c, start)?)
         .NovaThread => return .Nova { thread_id: zlo.client.mission.nova_thread(c)?.thread_id }
+        .TurnedToNova(place) => { let _ = zlo.client.mission.nova_thread(c, .Some(place.clone()))? }
         .NovaMessage(text) => {
             let nova = zlo.client.mission.nova_thread(c)?
             let _ = zlo.client.threads.send_message(c, channel, nova.thread_id, text, [])?

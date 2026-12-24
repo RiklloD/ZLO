@@ -17,7 +17,8 @@ use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_orchestrator::engine::TurnCompletedListener;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::mission::{
-    MissionHintEvent, MissionHintKind, MissionLiveVerb, MissionPresentDirective, WorkPlan,
+    GardenPlace, LookedAt, MissionHintEvent, MissionHintKind, MissionLiveVerb,
+    MissionPresentDirective, WorkPlan,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceEventSubscription, ProductSurfaceStreamResponse,
@@ -36,6 +37,13 @@ const MAX_HINT_THREAD_IDS: usize = 16;
 const MAX_HINT_VERBS: usize = 64;
 const MAX_LIVE_VERBS: usize = 2_048;
 const MAX_VERB_CHARS: usize = 96;
+/// How long after they turned to Nova "this" still is what the person had
+/// before them then.
+const LOOKED_AT_MS: i64 = 30 * 60 * 1000;
+/// Most people whose place is remembered; past it all begin anew.
+const MAX_PLACES: usize = 1_024;
+/// Longer than any id: a place that says so is none.
+const MAX_ID_BYTES: usize = 256;
 const STARTING: &str = "Starting";
 const WORKING: &str = "Working";
 
@@ -82,6 +90,8 @@ pub struct MissionHintBus {
     coalesce_window: Duration,
     revision: Arc<AtomicU64>,
     live_verbs: Arc<StdMutex<HashMap<String, LiveVerbEntry>>>,
+    /// What each person had before them as they turned to Nova.
+    places: Arc<StdMutex<HashMap<(TenantId, UserId), LookedAt>>>,
 }
 
 impl Default for MissionHintBus {
@@ -112,7 +122,34 @@ impl MissionHintBus {
             coalesce_window,
             revision: Arc::new(AtomicU64::new(1)),
             live_verbs: Arc::new(StdMutex::new(HashMap::new())),
+            places: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// `caller` turned to Nova from `place` at `now`.
+    pub fn turned_to_nova(&self, caller: &ProductSurfaceCaller, place: GardenPlace, now: i64) {
+        let who = (caller.tenant_id.clone(), caller.user_id.clone());
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let named = place.profile_id.is_some() || place.thread_id.is_some();
+        let ids = [&place.profile_id, &place.thread_id];
+        let fits = ids.into_iter().flatten().all(|id| id.len() <= MAX_ID_BYTES);
+        if !named || !fits {
+            places.remove(&who);
+            return;
+        }
+        if places.len() >= MAX_PLACES && !places.contains_key(&who) {
+            places.clear();
+        }
+        places.insert(who, LookedAt { place, at: now });
+    }
+
+    /// What `caller` had before them as they last turned to Nova, while it is
+    /// not too long ago to be what they mean.
+    pub fn looked_at(&self, caller: &ProductSurfaceCaller, now: i64) -> Option<LookedAt> {
+        let who = (caller.tenant_id.clone(), caller.user_id.clone());
+        let places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = places.get(&who)?;
+        (now - held.at < LOOKED_AT_MS).then(|| held.clone())
     }
 
     pub fn revision(&self) -> u64 {
@@ -750,6 +787,26 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), 40);
+    }
+
+    #[test]
+    fn where_the_person_came_from_is_their_own_and_soon_over() {
+        let bus = MissionHintBus::new();
+        let caller = |user: &str| {
+            let (tenant, user) = (TenantId::new("t1").unwrap(), UserId::new(user).unwrap());
+            ProductSurfaceCaller::new(tenant, user, None, None)
+        };
+        let at = |id: &str| GardenPlace {
+            profile_id: None,
+            thread_id: Some(id.into()),
+        };
+        bus.turned_to_nova(&caller("u1"), at("th-1"), 1_000);
+        assert_eq!(bus.looked_at(&caller("u2"), 1_000), None);
+        let held = bus.looked_at(&caller("u1"), 2_000).unwrap();
+        assert_eq!((held.place, held.at), (at("th-1"), 1_000));
+        assert_eq!(bus.looked_at(&caller("u1"), 1_000 + LOOKED_AT_MS), None);
+        bus.turned_to_nova(&caller("u1"), at(&"x".repeat(MAX_ID_BYTES + 1)), 1_000);
+        assert_eq!(bus.looked_at(&caller("u1"), 2_000), None);
     }
 
     /// An approved command ran, and its agent was said to be thinking.

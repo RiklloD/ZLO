@@ -31,8 +31,14 @@ pub struct Fold {
 /// in `parts` instead of `doc`.
 struct Read { len: u64, streaming: bool, print: u64, parts: Vec<zlo.chat.reply.Part>, doc: zlo.kit.Doc }
 
+/// What the person had before them as they turned to Nova: "this", in what they say to her.
+pub struct About { pub place: zlo.client.mission.GardenPlace, pub title: str }
+
 pub struct Part {
     pub open: bool = false
+    pub about: Option<About> = .None
+    /// The place Nova was last told, when, and on which connection.
+    told: Option<(zlo.client.mission.GardenPlace, i64, u64)> = .None
     /// Words on their way to Nova before its conversation shows them.
     pub waiting: str = ""
     /// The connection Nova's thread is being asked for on.
@@ -58,6 +64,8 @@ pub enum Msg {
     Open
     Close
     Stop
+    /// What is said is about the whole garden after all.
+    Whole
     Scroll { dy: f32 }
     /// "Try again" under words that got no answer.
     Again { retry: Retry }
@@ -87,6 +95,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
         .Open => open(mut s)
         .Close => zlo.mission.bar.dismiss(mut s)
         .Stop => stop(mut s)
+        .Whole => turned(mut s, .None)
         .Scroll { dy } => s.mission.talk.feed.scroll(dy)
         .Again { retry } => again(mut s, retry)
         .Doc { key, say } => match move say {
@@ -126,9 +135,46 @@ pub fn has_words(s: zlo.State) -> bool {
     if zlo.mission.thread.rows(s, id) is .Some(rows) { !rows.is_empty() || !zlo.mission.thread.trouble(s, id).is_empty() } else { false }
 }
 
+/// What the person has before them: the open sheet's work, else the project or planet the camera is at. Work
+/// that was put away is no place in the garden.
+fn before_them(s: zlo.State) -> Option<About> {
+    let id: Option<zlo.mission.model.NodeId> = if zlo.mission.sheet.thread(s) is .Some(thread) { zlo.mission.live.node_for(s, thread) } else if s.mission.selected is .Some(x) { .Some(x.clone()) } else if s.mission.focus is .Some(f) { .Some(.Profile(f.clone())) } else { .None }
+    let .Some(at) = id else { return .None }
+    let home = zlo.mission.home(s, at)
+    match at {
+        .Project(x) => if s.mission.store.project(x) is .Some(p) { .Some(About { place: zlo.client.mission.GardenPlace { profile_id: home, thread_id: .Some(p.lead_thread_id.clone()) }, title: p.title.clone() }) } else { .None }
+        .Task(x) => if s.mission.store.task(x) is .Some(t) { .Some(About { place: zlo.client.mission.GardenPlace { profile_id: home, thread_id: .Some(x.clone()) }, title: t.title.clone() }) } else { .None }
+        .Profile(x) => if zlo.mission.profile_name(s, x) is .Some(name) { .Some(About { place: zlo.client.mission.GardenPlace { profile_id: .Some(x.clone()) }, title: name }) } else { .None }
+        .More(_) => .None
+    }
+}
+
+/// How old what Nova was told may be before she is told again: her engine forgets it after half an hour.
+priv const TOLD_FOR: i64 = 10 * 60_000
+
+/// Nova is turned to from `about`; she is told when that is news to her.
+fn turned(mut s: zlo.State, move about: Option<About>) {
+    let place = if about is .Some(x) { x.place.clone() } else { zlo.client.mission.GardenPlace {} }
+    s.mission.talk.about = move about
+    let on = s.link.turn
+    let known = if s.mission.talk.told is .Some(x) { x.0 == place && x.2 == on && (place == zlo.client.mission.GardenPlace {} || s.wall_ms - x.1 < TOLD_FOR) } else { place == zlo.client.mission.GardenPlace {} }
+    if known { return }
+    s.mission.talk.told = .Some((place.clone(), s.wall_ms, on))
+    zlo.mission.live.send(mut s, .TurnedToNova(place))
+}
+
+/// The person turns to Nova from where they are. Before the camera leaves it.
+pub fn turn_from_here(mut s: zlo.State) {
+    if showing(s) { return }
+    let about = before_them(s)
+    turned(mut s, about)
+}
+
 /// Opens it (the lantern, `/`, "Ask Nova"). The camera comes back out, for Nova speaks about the
-/// whole garden. A long answer is read from the question down, not from its end.
+/// whole garden; what the person came from is what "this" is to her. A long answer is read from the question
+/// down, not from its end.
 pub fn open(mut s: zlo.State) {
+    turn_from_here(mut s)
     zlo.mission.bar.put_answer_away(mut s)
     zlo.mission.overview(mut s)
     s.mission.talk.open = true
@@ -156,6 +202,7 @@ pub fn toggle(mut s: zlo.State) { if showing(s) { zlo.mission.bar.dismiss(mut s)
 pub fn close(mut s: zlo.State) -> bool {
     let was = showing(s)
     if was && zlo.mission.nova.thinking(s) { s.mission.talk.owed = true }
+    if was { s.mission.talk.about = .None }
     s.mission.talk.open = false
     was
 }

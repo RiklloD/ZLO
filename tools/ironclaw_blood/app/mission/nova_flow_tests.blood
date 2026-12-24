@@ -61,6 +61,58 @@ test "slash opens the conversation and escape or the sand closes it" {
     }
 }
 
+fn told(s: zlo.State) -> Vec<zlo.client.mission.GardenPlace> {
+    let out: Vec<zlo.client.mission.GardenPlace> = []
+    for r in s.mission.live.sent { if r is .TurnedToNova(p) { out.push(p.clone()) } }
+    out
+}
+fn about(s: zlo.State) -> str { if s.mission.talk.about is .Some(x) { x.title.clone() } else { "" } }
+
+/// "How is this going?" was a question about nothing: the camera left what the person had before them, and Nova
+/// never heard of it.
+test "nova hears what the person had before them" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        s.mission.store.map.nova_thread_id = .Some("nova")
+        // From the whole garden there is nothing to tell.
+        zlo.mission.talk.open(mut s)
+        assert told(s).is_empty() && about(s) == ""
+        let _ = zlo.mission.back(mut s)
+
+        zlo.mission.open_node(mut s, .Task("zlo-layout"))
+        zlo.mission.talk.open(mut s)
+        let layout = zlo.client.mission.GardenPlace { profile_id: .Some("zlo"), thread_id: .Some("zlo-layout") }
+        assert told(s) == [layout.clone()] && about(s) == "Map layout engine"
+        // The line says so, and a press on it makes it about everything again.
+        let w = zlo.hand.window(mut s)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "About") && zlo.hand.shows(w, "Map layout engine")
+        zlo.hand.tap(mut s, mut w, "About")
+        assert about(s) == "" && !zlo.hand.shows(w, "About") && zlo.mission.talk.showing(s)
+        assert told(s) == [layout.clone(), zlo.client.mission.GardenPlace {}]
+
+        // From a planet, with the words written there for her.
+        let _ = zlo.mission.back(mut s)
+        zlo.mission.focus_profile(mut s, "thesis")
+        zlo.mission.bar.pick(mut s, zlo.mission.bar.NOVA)
+        s.mission.bar.input.set("How is this going?")
+        zlo.mission.bar.submit(mut s)
+        assert about(s) == "Thesis" && told(s).len() == 3
+        assert zlo.mission.talk.showing(s) && s.mission.focus is .None
+        // Said once is enough for a while; closed, the line forgets it.
+        zlo.mission.bar.dismiss(mut s)
+        assert about(s) == ""
+        zlo.mission.focus_profile(mut s, "thesis")
+        zlo.mission.talk.open(mut s)
+        assert about(s) == "Thesis" && told(s).len() == 3
+        zlo.mission.bar.dismiss(mut s)
+        s.wall_ms += 11 * 60_000
+        zlo.mission.focus_profile(mut s, "thesis")
+        zlo.mission.talk.open(mut s)
+        assert told(s).len() == 4
+    }
+}
+
 test "words to nova open the conversation and wait there" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-rest")
@@ -604,6 +656,20 @@ test "a planet pointed at says what it does right now" {
             s.mission.hover = .Some(.Profile("zlo"))
             assert resting(s) == says
         }
+        // How far it is, where it says; and at rest where it is the only one at work.
+        let map = zlo.scenes.pane.still()
+        let p = zlo.scenes.data.project("t1", "Port the ledger", .Open, [])
+        p.working_since = .Some(zlo.scenes.data.NOW)
+        p.plan = .Some(zlo.scenes.data.plan(["Read", "Write", "Test"], 2, 0))
+        map.profiles[0].projects = [p.clone()]
+        let s = zlo.mission.driving.garden(map.clone())
+        assert resting(s).starts_with("ZLO is working, 2 of 3 steps in.")
+        s.mission.hover = .Some(.Profile("zlo"))
+        assert resting(s) == "ZLO is working on Port the ledger, 2 of 3 steps in."
+        p.project_id = "t2"
+        p.lead_thread_id = "t2"
+        map.profiles[0].projects.push(move p)
+        assert !resting(zlo.mission.driving.garden(move map)).contains("steps")
     }
 }
 

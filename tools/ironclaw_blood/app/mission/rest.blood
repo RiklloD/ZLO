@@ -294,11 +294,32 @@ priv fn at_work(s: zlo.State, mut into: Sentence) {
         busy.push((s.mission.store.map.profiles[p.index].display_name.clone(), .To(.Profile(p.profile_id.clone()))))
     }
     if busy.is_empty() { return }
-    if busy.len() < 4 { into.list(busy); into.plain(if busy.len() == 1 { " is working." } else { " are working." }); return }
+    if busy.len() == 1 { into.list(busy); into.plain(" is working${only_one(s)}."); return }
+    if busy.len() < 4 { into.list(busy); into.plain(" are working."); return }
     into.way(busy[0].0, busy[0].1)
     into.plain(", ")
     into.way(busy[1].0, busy[1].1)
     into.plain(" and ${zlo.mission.phrase.count(busy.len() - 2)} more are working.")
+}
+
+/// Whether an agent of `p` is at it now.
+fn is_at_it(p: zlo.client.mission.MapProject) -> bool { p.working_since is .Some(_) || p.tasks.any({ t => zlo.mission.model.task_state(t) is .Working }) }
+
+/// ", 3 of 7 steps in", ", 2 of 5 tasks done"; nothing where nobody can say.
+fn so_far(p: zlo.client.mission.MapProject) -> str {
+    let f = zlo.mission.sky.far_of(p)
+    if f.total == 0 || f.done == 0 { "" } else if f.tasks { ", ${f.done} of ${f.total} tasks done" } else { ", ${f.done} of ${f.total} steps in" }
+}
+
+/// How far the one project at work is, where there is only one.
+fn only_one(s: zlo.State) -> str {
+    let said = ""
+    let n: u64 = 0
+    for i in 0..s.mission.store.map.profiles.len() {
+        if !zlo.mission.in_section(s, i) { continue }
+        for p in s.mission.store.map.profiles[i].projects { if is_at_it(p) { n += 1; said = so_far(p) } }
+    }
+    if n == 1 { said } else { "" }
 }
 
 /// The planet under the pointer, in a line: what matters most there.
@@ -317,15 +338,16 @@ fn pointed(s: zlo.State) -> Option<(str, str)> {
     let .Some(f) = s.mission.store.profile(at) else { return .None }
     let first = ""
     let doing = ""
+    let far = ""
     let n: u64 = 0
     for p in f.projects {
-        if p.working_since is .None && !p.tasks.any({ t => zlo.mission.model.task_state(t) is .Working }) { continue }
+        if !is_at_it(p) { continue }
         n += 1
-        if n == 1 { first = p.title.clone(); doing = if zlo.mission.words.live_verb(p) is .Some(verb) { zlo.mission.words.doing(verb) } else { "" } }
+        if n == 1 { first = p.title.clone(); far = so_far(p); doing = if zlo.mission.words.live_verb(p) is .Some(verb) { zlo.mission.words.doing(verb) } else { "" } }
     }
     let words = if n == 0 { if f.projects.is_empty() && f.settled_count == 0 { "$name has nothing to do yet." } else if f.standing is .Some(x) { "$name: ${zlo.mission.words.told(x.text).0}" } else { "Nothing is running in $name." } }
         else if n > 1 { "$name is working on $first and ${zlo.mission.phrase.count(n - 1)} more." }
-        else if doing.is_empty() { "$name is working on $first." } else { "$name is working on $first. $doing." }
+        else if doing.is_empty() { "$name is working on $first$far." } else { "$name is working on $first$far. $doing." }
     .Some((at.clone(), words))
 }
 

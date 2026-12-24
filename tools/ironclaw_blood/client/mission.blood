@@ -517,6 +517,16 @@ pub struct MissionStartResponse {
 }
 
 @derive(std.Json, std.Eq, std.Show)
+pub struct MissionNovaThreadRequest { @std.Json(omit_empty: true) pub from: Option<GardenPlace> = .None }
+
+/// A project or task in the garden (by its thread), else a profile; neither is the whole of it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct GardenPlace {
+    @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub thread_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
 pub struct MissionNovaThreadResponse {
     pub thread_id: str
     pub profile_id: str
@@ -584,10 +594,10 @@ pub fn start(c: zlo.client.Client, req: MissionStartRequest) -> MissionStartResp
     zlo.client.post_document(c, "${zlo.client.V2}/mission/start", req)?
 }
 
-/// Nova's thread, made on the first call with its hidden profile.
-pub fn nova_thread(c: zlo.client.Client) -> MissionNovaThreadResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    let bytes = c.call(.Post, "${zlo.client.V2}/mission/nova/thread", "{}")?
-    zlo.client.document(bytes)?
+/// Nova's thread, made on the first call with its hidden profile. `from` is what the person has before them as
+/// they turn to her; none says nothing of it, an empty place that it is the whole garden.
+pub fn nova_thread(c: zlo.client.Client, from: Option<GardenPlace> = .None) -> MissionNovaThreadResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_document(c, "${zlo.client.V2}/mission/nova/thread", MissionNovaThreadRequest { from: from.clone() })?
 }
 
 /// Sends a directive over the event stream to every open app.

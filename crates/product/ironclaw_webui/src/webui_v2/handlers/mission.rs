@@ -243,15 +243,12 @@ pub async fn mission_start(
 pub async fn mission_nova_thread(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
+    body: Option<Json<MissionNovaThreadRequest>>,
 ) -> Result<Json<MissionNovaThreadResponse>, WebUiV2HttpError> {
+    // An app that sends no body says nothing of where the person is.
+    let body = body.map_or_else(MissionNovaThreadRequest::default, |Json(body)| body);
     Ok(Json(
-        invoke_product_command(
-            state.services(),
-            caller,
-            MISSION_NOVA_THREAD_COMMAND,
-            serde_json::json!({}),
-        )
-        .await?,
+        invoke_product_command(state.services(), caller, MISSION_NOVA_THREAD_COMMAND, body).await?,
     ))
 }
 

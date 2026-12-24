@@ -16,7 +16,7 @@ use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
 use super::NovaSurfaceHandle;
-use super::desk::{is_gate, projects};
+use super::desk::{holds, is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
 use super::words::{
     ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, span, word_ref,
@@ -157,6 +157,7 @@ impl Page<'_> {
             );
         }
         self.write_computers(&mut out);
+        self.write_looked_at(&mut out);
         let (away, near): (Vec<&Computer>, Vec<&Computer>) = self
             .computers
             .iter()
@@ -280,6 +281,59 @@ impl Page<'_> {
                 said.join(", ")
             ));
         }
+    }
+
+    /// What the person had before them as they turned to Nova: "how is this
+    /// going?" is about that.
+    fn write_looked_at(&self, out: &mut String) {
+        let here = self.computers.iter().find(|c| c.is_here());
+        let Some(looked) = here
+            .and_then(|c| c.state())
+            .and_then(|state| state.map.looked_at.as_ref())
+            .filter(|_| !self.unattended)
+        else {
+            return;
+        };
+        let Some(what) = self.named(&looked.place) else {
+            return;
+        };
+        let when = match self.now - looked.at {
+            ms if ms < 2 * 60_000 => String::new(),
+            _ => format!(" ({})", ago(looked.at, self.now)),
+        };
+        out.push_str(&format!(
+            "\nTHE PERSON CAME TO YOU FROM{when}: {what}. \"This\", \"it\", \"here\" or \"that one\" \
+             in their message, with no other name to it, means that.\n"
+        ));
+    }
+
+    /// `place` in words, wherever it runs; `None` where nothing is known of it.
+    fn named(&self, place: &GardenPlace) -> Option<String> {
+        let known = |c: &'_ Computer| -> Option<String> {
+            let map = &c.state()?.map;
+            let Some(id) = place.thread_id.as_deref() else {
+                let profile = place.profile_id.as_deref()?;
+                let profile = map.profiles.iter().find(|p| p.profile_id == profile)?;
+                return (!profile.private_to_nova)
+                    .then(|| format!("the profile {}", line(&profile.display_name, 40)));
+            };
+            let (profile, project) = projects(map).find(|(_, p)| holds(p, id))?;
+            if profile.private_to_nova {
+                return None;
+            }
+            let mut text = format!(
+                "{} · {} [{}]",
+                line(&profile.display_name, 40),
+                line(&project.title, 80),
+                c.reference(&project.lead_thread_id)
+            );
+            if let Some(task) = project.tasks.iter().find(|t| t.thread_id == id) {
+                let (title, at) = (line(&task.title, 80), c.reference(&task.thread_id));
+                text.push_str(&format!(", its task {title} [{at}]"));
+            }
+            Some(text)
+        };
+        self.computers.iter().find_map(known)
     }
 
     /// The work of a computer that is away, apart from what is so now.

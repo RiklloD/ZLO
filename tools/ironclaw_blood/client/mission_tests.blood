@@ -96,7 +96,7 @@ test "the mission calls hit their routes" {
             assert (settle(c, MissionSettleRequest { thread_ids: ["t"], settle: true }) ?? MissionAck { revision: 0 }).revision == 26
             assert (keep(c, .Drop { id: "w-1" }) ?? MissionAck { revision: 0 }).revision == 26
             assert (start(c, MissionStartRequest { profile_id: "default", prompt: "Hi", origin: .Nova }) ?? MissionStartResponse { profile_id: "" }).needs_confirmation
-            assert (nova_thread(c) ?? MissionNovaThreadResponse { thread_id: "", profile_id: "" }).profile_id == "nova"
+            assert (nova_thread(c, .Some(GardenPlace { thread_id: .Some("t") })) ?? MissionNovaThreadResponse { thread_id: "", profile_id: "" }).profile_id == "nova"
             assert (present(c, MissionPresentDirective { action: .Known(.CatchUp) }) ?? MissionAck { revision: 0 }).revision == 26
             zlo.client.fake.stop(c)
             std.tasks.Task.join_ok(move t)
@@ -114,6 +114,6 @@ test "the mission calls hit their routes" {
             "POST /api/webchat/v2/mission/nova/thread",
             "POST /api/webchat/v2/mission/present",
         ]
-        assert seen[5].body == r#"{"thread_ids":["t"],"settle":true}"# && seen[6].body == r#"{"action":"drop","id":"w-1"}"# && seen[8].body == "{}" && seen[9].body == r#"{"action":"catch_up"}"#
+        assert seen[5].body == r#"{"thread_ids":["t"],"settle":true}"# && seen[6].body == r#"{"action":"drop","id":"w-1"}"# && seen[8].body == r#"{"from":{"thread_id":"t"}}"# && std.json.encode(MissionNovaThreadRequest {}) == "{}" && seen[9].body == r#"{"action":"catch_up"}"#
     }
 }
