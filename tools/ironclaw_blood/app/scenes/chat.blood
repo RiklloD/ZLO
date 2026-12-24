@@ -32,6 +32,10 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "orchestration" => orchestration(mut s)
         "chat-find" => find(mut s)
         "chat-command" => show(mut s, command(), false)
+        "chat-past" | "chat-past-light" => past(mut s, .Reading, false)
+        "chat-past-failed" | "chat-past-failed-light" => past(mut s, .Failed, false)
+        "chat-past-began" | "chat-past-began-light" => past(mut s, .Began, false)
+        "chat-past-gap" | "chat-past-gap-light" => past(mut s, .Reading, true)
         _ => return false
     }
     if name.ends_with("-light") || name.ends_with("-light-theme") { s.prefs.scheme = "light" }
@@ -226,6 +230,38 @@ priv fn command() -> Vec<zlo.client.transcript.Row> {
         .Command { key: "c2", input: "/compact", title: "", lines: ["There is nothing to summarize yet."], failed: true, fields: [] }
         .FixIt { key: "f1", run_id: "r1", text: "Gmail isn't connected. Connect it in Settings, then try again.", extension: .Some("gmail") }
     ]
+}
+
+/// The top of what was read of a long conversation, or a place in it where messages were let go.
+priv fn past(mut s: zlo.State, sign: zlo.chat.past.Sign, gap: bool) {
+    show(mut s, [], false)
+    s.chat.talks[0].staged = false
+    s.chat.talks[0].loaded = true
+    s.chat.talks[0].past.tall = true
+    if sign is .Failed { s.chat.talks[0].past.failed = .Some(.Earlier) }
+    let newest = turns([("Which of the three beds gets the tomatoes?", "The one by the south wall. It has sun from nine to five, and beans stood there last year."), ("Then put the order for the seedlings together.", "Twelve plants, three sorts, for the week after the last frost. The list is in **garden.md**.")], 40)
+    if !gap { s.chat.talks[0].t.take_newest([read_of(.None, if sign is .Began { .None } else { .Some("c1") }, newest)], s.wall_ms); return }
+    s.chat.talks[0].t.take_newest([read_of(.None, .Some("c2"), newest)], s.wall_ms)
+    let first = turns([("Plan the garden for the spring.", "Three beds, one path, and the shed stays where it is."), ("What has to happen before March?", "Prune the roses, turn the compost, and order seeds.")], 0)
+    let between = zlo.client.history.TimelineRead { messages: .None, ..read_of(.Some("c2"), .Some("c1"), turns([("x", "y")], 20)) }
+    let _ = s.chat.talks[0].t.take_earlier([move between, read_of(.Some("c1"), .None, first)], s.wall_ms)
+}
+
+/// Prompts and their answers as the engine stores them, numbered from `from` on.
+priv fn turns(all: [(str, str)], from: u64) -> str {
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let n = from + 2 * i
+        out.push("{'message_id':'p$n','sequence':$n,'kind':'user','status':'accepted','turn_run_id':'r$n','content':'${all[i].0}'}")
+        out.push("{'message_id':'p${n + 1}','sequence':${n + 1},'kind':'assistant','status':'finalized','turn_run_id':'r$n','content':'${all[i].1}'}")
+    }
+    "[${std.text.join(out, ",")}]".replace("'", "\"")
+}
+
+priv fn read_of(cursor: Option<str>, next: Option<str>, messages: str) -> zlo.client.history.TimelineRead {
+    let page = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"$THREAD\"},\"messages\":$messages}") catch { std.json.Bad { .. } => zlo.client.wire.TimelinePage { thread: zlo.client.wire.ThreadSummary { thread_id: THREAD.clone(), title: .None, created_at: .None, updated_at: .None, metadata_json: .None }, messages: [], next_cursor: .None } }
+    page.next_cursor = next.clone()
+    zlo.client.history.TimelineRead.of(cursor.clone(), page)
 }
 
 /// The open search with matches in two rows.

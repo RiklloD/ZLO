@@ -17,7 +17,7 @@
 ///   run's activity before it renders above it, the rest below.
 ///
 /// What is where: `state.blood` the state and its questions, `timeline.blood`
-/// stored messages and sends, `frames.blood` live frames, `gates.blood` which
+/// stored messages and sends, `pages.blood` which of them are held, `frames.blood` live frames, `gates.blood` which
 /// park a gate belongs to, `order.blood` the order of the rows,
 /// `subagents.blood` where delegated tasks go, `draw.blood` the rows themselves.
 namespace zlo.client.transcript
@@ -83,6 +83,8 @@ priv struct Entry {
     rev: u64
     /// A call read back from a CLI agent's stored history.
     journal: bool
+    /// The leaf that holds its stored row; 0 while only the stream told of it.
+    leaf: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -105,6 +107,8 @@ priv struct Stored {
     delegated: bool
     key: str
     rev: u64
+    /// The read it came with (`pages.blood`).
+    leaf: u64
 }
 
 /// A message sent from this view that the timeline does not show yet.
@@ -149,6 +153,13 @@ priv struct CliDetails {
 
 pub struct Transcript {
     priv stored: Vec<Stored> = []
+    /// The reads those came with, and what else is known of the timeline (`pages.blood`).
+    priv leaves: Vec<Leaf> = []
+    priv last_leaf: u64 = 0
+    /// What reads the messages before the oldest leaf; none when it begins the conversation.
+    priv earlier: Option<str> = .None
+    /// Where in `stored` the newest stretch begins, when messages before it were let go.
+    priv gap: Option<u64> = .None
     /// Live items in the order they first appeared.
     priv live: Vec<Entry> = []
     /// Where each live key is in `live`.

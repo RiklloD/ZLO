@@ -103,7 +103,7 @@ pub fn prompt(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64) {
 pub fn field_id(scope: ui.Id) -> ui.Id { scope.child("find").child("bar").child("text").child("in") }
 
 /// The search bar at the top right. The keys stay in its field while its arrows are pressed.
-pub fn find_bar(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, f: zlo.chat.find.Find) {
+pub fn find_bar(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, f: zlo.chat.find.Find, more: bool) {
     let l = s.l
     let p = l.p
     let some = f.total() > 0
@@ -122,7 +122,7 @@ pub fn find_bar(s: zlo.State, mut v: ui.View<zlo.Msg>, no: u64, f: zlo.chat.find
                 v.on_key(.Enter, ui.Mods { shift: true }, .Chat(.At { no, say: .Read(.FindStep { forward: false }) }))
                 v.on_key(.Escape, ui.Mods {}, .Chat(.At { no, say: .Read(.FindClose) }))
             }
-            let count = f.count()
+            let count = f.count(more)
             if !count.is_empty() { zlo.kit.line(mut v, l, "count", count, small(p.faint)) }
             step(s, mut v, "prev", "Previous", back, zlo.kit.glyphs.CHEVRON_UP, some, .Chat(.At { no, say: .Read(.FindStep { forward: false }) }))
             step(s, mut v, "next", "Next", ahead, zlo.kit.glyphs.CHEVRON_DOWN, some, .Chat(.At { no, say: .Read(.FindStep { forward: true }) }))

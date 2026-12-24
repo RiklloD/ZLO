@@ -8,6 +8,8 @@ namespace zlo.chat.flow
 
 @derive(std.Eq)
 pub enum Item {
+    /// What stands over the oldest message held (`zlo.chat.past`).
+    Past
     /// Row `ix` of the transcript's list.
     Row { key: str, ix: u64 }
     /// Consecutive activity rows, keyed by the first one.
@@ -31,12 +33,16 @@ pub enum Item {
 }
 
 pub const RESERVE: str = "~reserve"
+/// The folds of a turn whose beginning is not held: at the top, and after messages that are missing.
+pub const CUT: str = "fold-~cut"
+priv const CUT_LATE: str = "fold-~cut-late"
 
 pub fn Item.key(i: Item) -> view str from { i } {
     match i {
         .Row { key, .. } => key
         .Activity { key, .. } => key
         .TurnFold { key, .. } => key
+        .Past => "~past"
         .Working { .. } => "~working"
         .Pending { .. } => "~pending"
         .Tail => "~tail"
@@ -55,6 +61,9 @@ pub struct Reading {
     /// The running turn's prompt is among the rows; not so while a run started elsewhere waits
     /// for its prompt, and then the newest prompt is not taken for the live turn's.
     pub prompt_shown: bool = true
+    /// A line stands over the oldest message; that message is not the conversation's first.
+    pub sign: bool = false
+    pub cut: bool = false
 }
 
 /// Rows that fold into a group. A settled approval is part of the work it unblocked; an open one
@@ -95,7 +104,17 @@ pub fn fold(rows: [zlo.client.transcript.Row], c: Reading, spans: Map<str, i64>,
     close_group(rows, mut group, mut grouped, c.live)
     let working = c.live || c.stopping
     let asks = !c.stopping && grouped.find_index({ i => i is .Row { ix, .. } && waits(rows[ix]) }) is .Some(_)
-    let items = fold_turns(rows, grouped, working, asks, c.prompt_shown, spans, toggles)
+    let items: Vec<Item> = if c.sign { [.Past] } else { [] }
+    // Where messages are missing the turn before them and the one after are not told as one.
+    let from: u64 = 0
+    for i in 0..grouped.len() + 1 {
+        let end = i == grouped.len()
+        if !end && !(grouped[i] is .Row { ix, .. } && rows[ix] is .Gap { .. }) { continue }
+        let cut = if from > 0 { CUT_LATE } else if c.cut { CUT } else { "" }
+        fold_turns(rows, grouped[from..i], working && end, asks, c.prompt_shown, cut, spans, toggles, mut items)
+        if !end { items.push(grouped[i].clone()) }
+        from = i + 1
+    }
     // The delegated-result marker only tells the fold where a turn's subagents end.
     items.retain { i => !(i is .Row { ix, .. } && rows[ix] is .Delegated { .. }) }
     // The thinking line closes the live turn, unless its trailing group already shows the step at
@@ -118,18 +137,18 @@ priv fn close_group(rows: [zlo.client.transcript.Row], mut group: Vec<u64>, mut 
 }
 
 /// Splits the items into turns at each prompt: the live (newest) turn gets its working line,
-/// every settled turn folds its work.
+/// every settled turn folds its work. One whose beginning is not held folds under the key `cut`.
 priv fn fold_turns(
-    rows: [zlo.client.transcript.Row], items: Vec<Item>, working: bool, asks: bool, prompt_shown: bool, spans: Map<str, i64>, toggles: Map<str, bool>,
-) -> Vec<Item> {
+    rows: [zlo.client.transcript.Row], items: [Item], working: bool, asks: bool, prompt_shown: bool, cut: str, spans: Map<str, i64>, toggles: Map<str, bool>, mut out: Vec<Item>,
+) {
     let starts: Vec<u64> = []
     for i in 0..items.len() { if is_prompt(rows, items[i]) { starts.push(i) } }
     if starts.is_empty() {
-        let out = items.clone()
+        if !cut.is_empty() && !working { fold_turn(rows, "", cut, items, spans, toggles, mut out) } else { for i in items { out.push(i.clone()) } }
         if working { out.push(.Working { waits: asks }) }
-        return out
+        return
     }
-    let out: Vec<Item> = [i.clone() for i in items[..starts[0]]]
+    if cut.is_empty() { for i in items[..starts[0]] { out.push(i.clone()) } } else { fold_turn(rows, "", cut, items[..starts[0]], spans, toggles, mut out) }
     for n in 0..starts.len() {
         let end = if n + 1 < starts.len() { starts[n + 1] } else { items.len() }
         out.push(items[starts[n]].clone())
@@ -137,9 +156,15 @@ priv fn fold_turns(
         if working && prompt_shown && n + 1 == starts.len() {
             out.push(.Working { waits: asks })
             for i in body { out.push(i.clone()) }
-        } else { fold_turn(rows, items[starts[n]].key(), body, spans, toggles, mut out) }
+        } else { let prompt = items[starts[n]].key(); fold_turn(rows, prompt, "fold-$prompt", body, spans, toggles, mut out) }
     }
     if working && !prompt_shown { out.push(.Working { waits: asks }) }
+}
+
+/// The shut folds that hide one of `keys`.
+pub fn hiding(items: [Item], keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items { if i is .TurnFold { key, open: false, hidden, .. } { if keys.find_index({ k => hidden.contains(k) }) is .Some(_) { out.push(key.clone()) } } }
     out
 }
 
@@ -147,7 +172,7 @@ priv fn fold_turns(
 /// fold, and so does finished work after it. The work after each steer folds on its own, so the
 /// steer stays between the work it split. A run that failed or was stopped keeps everything in
 /// view, as do open cards.
-priv fn fold_turn(rows: [zlo.client.transcript.Row], prompt: str, body: [Item], spans: Map<str, i64>, toggles: Map<str, bool>, mut out: Vec<Item>) {
+priv fn fold_turn(rows: [zlo.client.transcript.Row], prompt: str, first: str, body: [Item], spans: Map<str, i64>, toggles: Map<str, bool>, mut out: Vec<Item>) {
     for i in body { if i is .Row { ix, .. } && rows[ix] is .RunNotice { .. } { for j in body { out.push(j.clone()) }; return } }
     // A turn with no answer row keeps its last words in view as the answer.
     let answer: Option<u64> = .None
@@ -164,7 +189,7 @@ priv fn fold_turn(rows: [zlo.client.transcript.Row], prompt: str, body: [Item], 
         .Some(ms) => if duration(ms) == "0s" { "Worked for a moment" } else { "Worked for ${duration(ms)}" }
         .None => "Worked"
     }
-    let fold_key = "fold-$prompt"
+    let fold_key = first.clone()
     for at in 0..body.len() + 1 {
         let steer: Option<Option<i64>> = .None
         if at < body.len() && body[at] is .Row { ix, .. } && rows[ix] is .User { steer: .Some(mark), .. } { steer = .Some(mark.continued_ms) }
@@ -253,7 +278,10 @@ priv fn is_work_line(rows: [zlo.client.transcript.Row], i: Item) -> bool {
 pub fn top_gap(rows: [zlo.client.transcript.Row], items: [Item], at: u64) -> f32 {
     if at == 0 { return 16.0 }
     let item = items[at]
+    // Under the line at the top a row stands as it will under what is read above it.
+    if at == 1 && items[0] is .Past && item is .Row { ix, .. } && rows[ix] is .Assistant { .. } { return 12.0 }
     match item {
+        .Past => return 16.0
         .Reserve => return 0.0
         .Row { ix, .. } => if rows[ix] is .User { .. } { return 24.0 }
         .Pending { .. } | .Working { .. } | .TurnFold { .. } => return 8.0

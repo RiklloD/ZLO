@@ -224,7 +224,7 @@ priv const RUN: str = "6f1c1c0e-0000-4000-8000-000000000001"
 priv fn told(mut s: zlo.State, n: u64) {
     let no = s.chat.talks[0].no
     let page = zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'accepted','turn_run_id':'$RUN','content':'Port the page'}]}".replace("'", "\""))
-    zlo.on(mut s, .Chat(.At { no, say: .Loaded { asked: s.chat.talks[0].shown + 1, floor: "", page: .Ok(page) } }))
+    zlo.on(mut s, .Chat(.At { no, say: .Loaded { asked: s.chat.talks[0].shown + 1, reads: .Ok([zlo.client.history.TimelineRead.of(.None, page.clone())]) } }))
     let reply = std.text.join(["Paragraph $k of the reply, long enough to stand on a line of its own." for k in 0..n], "\\n\\n")
     for item in ["{'run_status':{'run_id':'$RUN','status':'running'}}", "{'text':{'id':'text:$RUN:0','run_id':'$RUN','body':'$reply','narration':false}}"] {
         let ev = zlo.client.wire.read_event("{'cursor':'c','type':'projection_update','state':{'thread_id':'t1','items':[$item]}}".replace("'", "\"")) catch { std.json.Bad { .. } => { assert false; return } }
@@ -404,7 +404,7 @@ test "an answer that was finished while the line was cut stands there once, whol
         line_is(mut s, .Reconnecting { attempt: 1, delay_secs: 1 })
         line_is(mut s, .Live)
         let page = zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'messages':[{'message_id':'m1','sequence':1,'kind':'user','status':'submitted','turn_run_id':'$RUN','content':'Port the page'},{'message_id':'m2','sequence':2,'kind':'assistant','status':'finalized','turn_run_id':'$RUN','content':'${paragraphs(5)}'}]}".replace("'", "\""))
-        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Loaded { asked: s.chat.talks[0].asked, floor: "", page: .Ok(page) } }))
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Loaded { asked: s.chat.talks[0].asked, reads: .Ok([zlo.client.history.TimelineRead.of(.None, page.clone())]) } }))
         // The stream tells of the end after the stored messages do.
         frame_of(mut s, "projection_snapshot", "{'run_status':{'run_id':'$RUN','status':'completed'}},{'text':{'id':'m2','run_id':'$RUN','body':'${paragraphs(5)}','finalized':true}}")
         written(mut s)

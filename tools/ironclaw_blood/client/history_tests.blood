@@ -13,22 +13,38 @@ priv fn stored(cursor: Option<str>) -> zlo.client.wire.TimelinePage fails { std.
     page("m5", "m6", "c1")?
 }
 
+priv fn ids(reads: Vec<TimelineRead>) -> str {
+    let out: Vec<str> = []
+    for r in reads { out.push(if r.messages is .Some(all) { std.text.join([m.message_id.clone() for m in all], "+") } else { "(${r.first} ${r.count})" }) }
+    std.text.join(out, " ")
+}
+
 test "older_pages_are_read_until_the_message_is_in" {
     let asked: u64 = 0
-    let merged = pages_until("m3", 10, { cursor => asked += 1; stored(cursor)? })?
-    let ids: Vec<str> = []
-    for m in merged.messages { ids.push(m.message_id.clone()) }
-    assert ids == ["m5", "m6", "m3", "m4"]
-    // Stops once the message is loaded, with the older page's cursor.
-    assert asked == 2 && (merged.next_cursor ?? "") == "c2"
+    let to_it = walk(.None, .Message { id: "m3" }, 10, 10, { cursor => asked += 1; stored(cursor)? })?
+    // Stops once the message is there, and knows where the next one goes on.
+    assert ids(to_it) == "m5+m6 m3+m4" && asked == 2
+    assert to_it[1].cursor == .Some("c1") && to_it[1].next == .Some("c2")
     // Missing everywhere: reads to the oldest page and stops.
-    asked = 0
-    let all = pages_until("gone", 10, { cursor => asked += 1; stored(cursor)? })?
-    assert all.messages.len() == 6 && asked == 3
+    let all = walk(.None, .Message { id: "gone" }, 10, 10, { cursor => stored(cursor)? })?
+    assert ids(all) == "m5+m6 m3+m4 m1+m2" && all[2].next is .None
     // The page budget bounds the reads.
-    asked = 0
-    let some = pages_until("gone", 2, { cursor => asked += 1; stored(cursor)? })?
-    assert some.messages.len() == 4 && asked == 2
+    assert ids(walk(.None, .Message { id: "gone" }, 2, 10, { cursor => stored(cursor)? })?) == "m5+m6 m3+m4"
+    assert ids(walk(.Some("c1"), .Once, 10, 10, { cursor => stored(cursor)? })?) == "m3+m4"
+}
+
+test "a long way back keeps the messages at its end only" {
+    assert ids(walk(.None, .Start, 10, 1, { cursor => stored(cursor)? })?) == "(m5 2) (m3 2) m1+m2"
+    // An engine whose cursor stands still is not asked for ever.
+    let asked: u64 = 0
+    let same = walk(.None, .Start, 10, 10, { cursor => asked += 1; page("m5", "m6", "c1")? })?
+    assert asked == 2 && same.len() == 2
+}
+
+test "what is known already ends the way back" {
+    assert ids(walk(.None, .Known { id: "m4", sequence: 0 }, 10, 10, { cursor => stored(cursor)? })?) == "m5+m6 m3+m4"
+    // The message itself is gone: its place is enough.
+    assert ids(walk(.None, .Known { id: "gone", sequence: 2 }, 10, 10, { cursor => stored(cursor)? })?) == "m5+m6"
 }
 
 test "query_encodes_only_the_set_fields" {

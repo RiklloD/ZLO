@@ -73,13 +73,9 @@ test "find steps over the matches of every message" {
 
 test "only the newest read of the stored messages is shown" {
     let c = Talk.new(1, "t1")
-    assert c.accepts(2, "")
+    assert c.accepts(2)
     // An earlier read answered later.
-    assert !c.accepts(1, "")
-    assert c.accepts(3, "")
-    // A search went further back meanwhile.
-    c.floor = "m9"
-    assert !c.accepts(4, "") && c.accepts(5, "m9")
+    assert !c.accepts(1) && c.accepts(3)
 }
 
 test "two conversations are followed at once, the one opened longest ago gives up its lane" {

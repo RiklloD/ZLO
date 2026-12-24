@@ -7,6 +7,7 @@
 /// match across bold or a link still counts.
 namespace zlo.chat.find
 
+/// Messages further back are read while it is open (`zlo.chat.past`).
 /// The matches of one row.
 pub struct Hits { pub key: str, pub at: Vec<zlo.kit.Found> }
 
@@ -37,13 +38,20 @@ pub fn Find.place(f: Find) -> Option<(str, u64)> {
 }
 
 /// Takes the matches as they are now. The current one keeps its number when the list only grew;
-/// a new query starts at the first.
+/// a new query starts at the first. Older messages may have come in above it: it is known by its place in its row.
 pub fn Find.take(mut f: Find, query: str, move hits: Vec<Hits>) {
     let fresh = query != f.query
+    let was: Option<(str, u64)> = if fresh { .None } else { f.place() }
     f.query = query.clone()
     f.hits = move hits
     let n = f.total()
     if fresh { f.current = 0 } else if f.current >= n { f.current = n.saturating_sub(1) }
+    let .Some((key, nth)) = was else { return }
+    let before: u64 = 0
+    for h in f.hits {
+        if h.key == key && nth < h.at.len() { f.current = before + nth; return }
+        before += h.at.len()
+    }
 }
 
 /// The next match, or the one before, around the ends. False when there is none.
@@ -68,9 +76,9 @@ pub fn Find.lit(f: Find, key: str) -> Vec<zlo.kit.Found> {
     []
 }
 
-/// The bar's count.
-pub fn Find.count(f: Find) -> str {
-    if f.query.is_empty() { "" } else if f.total() == 0 { "No matches" } else { "${f.current + 1} of ${f.total()}" }
+/// The bar's count. `more`: there are messages it has not been through.
+pub fn Find.count(f: Find, more: bool = false) -> str {
+    if f.query.is_empty() { "" } else if f.total() == 0 { if more { "None so far" } else { "No matches" } } else { "${f.current + 1} of ${f.total()}${if more { "+" } else { "" }}" }
 }
 
 /// Every match of `query` in the blocks of a row, whatever its case.

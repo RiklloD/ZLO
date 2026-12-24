@@ -1,0 +1,248 @@
+/// Reading further back, as a person does it: with the wheel and the keys, in a window nobody sees, against an
+/// engine that hands out one page at a time.
+namespace zlo.chat.further
+
+/// Message `k` of the conversation, counted from 0: a prompt and its answer in turn, some longer than others.
+fn message(k: u64) -> str {
+    let run = "00000000-0000-4000-8000-${std.text.repeat("0", 12 - "${k / 2}".len())}${k / 2}"
+    let more = std.text.repeat(" It goes on for a while, so that not all of them are of one height.", k * 7 % 5)
+    "{'message_id':'m$k','sequence':${k + 1},'kind':'${if k % 2 == 0 { "user" } else { "assistant" }}','status':'finalized','turn_run_id':'$run','content':'This is message $k.$more'}"
+}
+
+/// What the engine answers of `total` messages: the `limit` before the place the cursor names.
+fn page(total: u64, cursor: Option<str>, limit: u64) -> zlo.client.wire.TimelinePage {
+    let end = if cursor is .Some(c) { std.text.parse_u64(c) ?? 0 } else { total }
+    let from = end.saturating_sub(limit)
+    let next = if from > 0 { "'$from'" } else { "null" }
+    zlo.computers.tests.read<zlo.client.wire.TimelinePage>("{'thread':{'thread_id':'t1'},'next_cursor':$next,'messages':[${std.text.join([message(k) for k in from..end], ",")}]}".replace("'", "\""))
+}
+
+/// The conversation just opened, `limit` of its `total` messages read.
+fn opened(total: u64, limit: u64) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.chat.driven.state([])
+    s.fixture = false
+    s.chat.talks[0].staged = false
+    s.window.active = true
+    s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+    s.jobs.clear()
+    zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Loaded { asked: s.chat.talks[0].shown + 1, reads: .Ok([zlo.client.history.TimelineRead.of(.None, page(total, .None, limit))]) } }))
+    s
+}
+
+/// What is being read further back, taken out of the work that waits.
+struct Asked { no: u64, turn: u64, what: zlo.chat.past.What, cursor: Option<str> }
+
+fn asked(mut s: zlo.State) -> Option<Asked> {
+    let last: Option<Asked> = .None
+    for j in s.jobs { if j.job is .Chat(.Past { no, turn, what, cursor, .. }) { last = .Some(Asked { no, turn, what: what.clone(), cursor: cursor.clone() }) } }
+    s.jobs.clear()
+    last
+}
+
+/// The engine answers it.
+fn answer(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, a: Asked, total: u64, limit: u64) {
+    let until: zlo.client.history.Until = match a.what { .Earlier | .Between => .Once, .Start => .Start, .Message { id } => .Message { id: id.clone() } }
+    let reads = zlo.client.history.walk(a.cursor, until, 500, 15) { at => page(total, at, limit) }
+    zlo.on(mut s, .Chat(.At { no: a.no, say: .Past(.Got { turn: a.turn, what: a.what.clone(), reads: .Ok(move reads) }) }))
+    zlo.chat.driven.rest(mut s, mut w)
+}
+
+fn wheel(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, dy: f32) {
+    zlo.chat.driven.give(mut s, mut w, .Wheel { x: 400.0, y: 200.0, dy, dx: 0.0, precise: true })
+    zlo.chat.driven.rest(mut s, mut w)
+}
+
+/// The rows of messages in the window, and where each stands.
+fn standing(s: zlo.State) -> Vec<(str, f32)> {
+    let f = s.chat.talks[0].feed
+    [(f.keys[k].clone(), f.row_top(k)) for k in 0..f.keys.len() if f.row_top(k) + f.row_height(k) > 0.0 && f.row_top(k) < f.room() && !f.keys[k].starts_with("~")]
+}
+
+/// How far what was in the window has moved.
+fn moved(s: zlo.State, was: Vec<(str, f32)>) -> f32 {
+    let f = s.chat.talks[0].feed
+    let most: f32 = 0.0
+    let found = false
+    for x in was {
+        for k in 0..f.keys.len() { if f.keys[k] == x.0 { found = true; most = std.num.max<f32>(most, (f.row_top(k) - x.1).abs()) } }
+    }
+    assert found
+    most
+}
+
+/// Scrolls up until something is asked for.
+fn up_till_asked(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>) -> Option<Asked> {
+    for _ in 0..200 {
+        if asked(mut s) is .Some(a) { return .Some(a) }
+        if s.chat.talks[0].feed.top().0 == 0 && s.chat.talks[0].feed.top().1 == 0.0 { return .None }
+        wheel(mut s, mut w, -300.0)
+    }
+    .None
+}
+
+test "scrolling up reads page after page, down to the first message, and nothing under the eye moves" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(130, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        assert s.chat.talks[0].feed.stick && asked(mut s) is .None
+        let reads: u64 = 0
+        while up_till_asked(mut s, mut w) is .Some(a) {
+            assert a.what == .Earlier
+            reads += 1
+            // It reads before the end is in sight, and asks once.
+            assert zlo.chat.past.sign(s.chat.talks[0]) == .Some(.Reading)
+            wheel(mut s, mut w, -40.0)
+            assert asked(mut s) is .None
+            let was = standing(s)
+            assert !was.is_empty()
+            let above = s.chat.talks[0].feed.keys.len()
+            answer(mut s, mut w, a, 130, 40)
+            assert s.chat.talks[0].feed.keys.len() > above
+            assert moved(s, was) < 0.5
+        }
+        assert reads == 3
+        assert s.chat.talks[0].t.began() && s.chat.talks[0].t.held() == 130
+        assert zlo.hand.shows(w, "This is where it began") && zlo.hand.shows(w, "This is message 0.")
+    }
+}
+
+test "a page that could not be read says so at the top, and one press reads it" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(60, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(a) = up_till_asked(mut s, mut w) else { assert false; return }
+        for _ in 0..40 { wheel(mut s, mut w, -300.0) }
+        assert zlo.hand.shows(w, "Reading earlier messages")
+        let was = standing(s)
+        zlo.on(mut s, .Chat(.At { no: a.no, say: .Past(.Got { turn: a.turn, what: a.what.clone(), reads: .Err(zlo.client.Failure { kind: .Api, message: "The store is busy", status: 503u16, code: "" }) }) }))
+        zlo.chat.driven.rest(mut s, mut w)
+        assert moved(s, was) < 0.5
+        assert zlo.hand.shows(w, "The earlier messages couldn't be read.") && !zlo.hand.shows(w, "Reading earlier messages")
+        // It waits for the person: scrolling does not ask again and again.
+        wheel(mut s, mut w, 20.0)
+        wheel(mut s, mut w, -40.0)
+        assert asked(mut s) is .None
+        let r = w.rect_of(zlo.hand.said(w, "Try again")) ?? ui.Rect.zero()
+        zlo.chat.driven.give(mut s, mut w, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+        zlo.chat.driven.give(mut s, mut w, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+        zlo.chat.driven.give(mut s, mut w, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(again) = asked(mut s) else { assert false; return }
+        assert again.what == .Earlier && again.cursor == a.cursor && again.turn != a.turn
+        // An answer to the first ask that comes now is nobody's.
+        let held = s.chat.talks[0].t.held()
+        answer(mut s, mut w, a, 60, 40)
+        assert s.chat.talks[0].t.held() == held
+        answer(mut s, mut w, again, 60, 40)
+        assert s.chat.talks[0].t.began()
+    }
+}
+
+test "Home reads back to the first message and stands there, End turns back on the way" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(300, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.driven.give(mut s, mut w, .Down { x: 400.0, y: 300.0 })
+        zlo.chat.driven.give(mut s, mut w, .Up { x: 400.0, y: 300.0 })
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .Home })
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(a) = asked(mut s) else { assert false; return }
+        assert a.what == .Start
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .End })
+        zlo.chat.driven.rest(mut s, mut w)
+        assert s.chat.talks[0].past.asking is .None
+        s.jobs.clear()
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .Home })
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(b) = asked(mut s) else { assert false; return }
+        answer(mut s, mut w, b, 300, 40)
+        assert s.chat.talks[0].t.began() && s.chat.talks[0].feed.top().0 == 0
+        assert zlo.hand.shows(w, "This is message 0.") && !s.chat.talks[0].feed.stick
+    }
+}
+
+test "a search leads to a message long before those read" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(300, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.reading.reveal(mut s, "t1", "m25")
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(a) = asked(mut s) else { assert false; return }
+        assert a.what == .Message { id: "m25" }
+        answer(mut s, mut w, a, 300, 40)
+        assert s.chat.talks[0].reveal.is_empty()
+        assert standing(s).any({ x => x.0 == "msg:m25" })
+        // One that is nowhere ends the looking.
+        zlo.chat.reading.reveal(mut s, "t1", "gone")
+        for _ in 0..4 { zlo.chat.driven.rest(mut s, mut w); if asked(mut s) is .Some(b) { answer(mut s, mut w, b, 300, 40) } }
+        assert s.chat.talks[0].past.asking is .None
+    }
+}
+
+test "finding goes through all of the conversation, and says so while it does" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(120, 40)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.driven.types(mut s, mut w, "message 3.")
+        let .Some(a) = asked(mut s) else { assert false; return }
+        assert zlo.hand.shows(w, "None so far")
+        answer(mut s, mut w, a, 120, 40)
+        let .Some(b) = asked(mut s) else { assert false; return }
+        answer(mut s, mut w, b, 120, 40)
+        assert s.chat.talks[0].find is .Some(f) && f.count(false) == "1 of 1"
+        assert zlo.hand.shows(w, "1 of 1") && asked(mut s) is .None
+    }
+}
+
+test "what is far away is let go, and read again on the way back" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened(4_600, 200)
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.driven.give(mut s, mut w, .Down { x: 400.0, y: 300.0 })
+        zlo.chat.driven.give(mut s, mut w, .Up { x: 400.0, y: 300.0 })
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .Home })
+        zlo.chat.driven.rest(mut s, mut w)
+        let .Some(a) = asked(mut s) else { assert false; return }
+        answer(mut s, mut w, a, 4_600, 200)
+        // The first ones and the newest ones, and a line where some are missing between them.
+        assert s.chat.talks[0].t.began() && s.chat.talks[0].t.broken() && s.chat.talks[0].t.held() <= 4_000
+        assert zlo.hand.shows(w, "This is message 0.")
+        let gap: Option<u64> = .None
+        for k in 0..s.chat.talks[0].feed.keys.len() { if s.chat.talks[0].feed.keys[k] == zlo.client.transcript.GAP { gap = .Some(k) } }
+        let .Some(k) = gap else { assert false; return }
+        s.jobs.clear()
+        wheel(mut s, mut w, s.chat.talks[0].feed.row_top(k) - 900.0)
+        let .Some(b) = asked(mut s) else { assert false; return }
+        assert b.what == .Between
+        let was = standing(s)
+        let last = was[0].0.clone()
+        answer(mut s, mut w, b, 4_600, 200)
+        assert moved(s, was) < 0.5
+        assert s.chat.talks[0].index_of(last) is .Some(_)
+        // At the end again, a conversation is as light as one that was just opened.
+        zlo.chat.driven.give(mut s, mut w, .Key { key: .End })
+        for _ in 0..200 {
+            zlo.chat.driven.rest(mut s, mut w)
+            if s.chat.talks[0].climb is .None { break }
+            s.now_ns += 16_000_000
+            zlo.on(mut s, .Chat(.At { no: s.chat.talks[0].no, say: .Read(.Glide) }))
+        }
+        zlo.chat.driven.rest(mut s, mut w)
+        assert s.chat.talks[0].feed.stick && s.chat.talks[0].t.held() <= 1_200 && !s.chat.talks[0].t.broken()
+        assert standing(s).any({ x => x.0 == "msg:m4599" })
+    }
+}

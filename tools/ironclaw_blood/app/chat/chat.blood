@@ -27,8 +27,8 @@ pub fn Chats.new(move lanes: Vec<zlo.client.thread_stream.StreamLane>) -> Chats 
 
 /// Conversations kept in memory: the newest ones opened.
 priv const KEPT: u64 = 4
-/// How many stored messages an opened conversation reads.
-priv const PAGE: u64 = 200
+/// Reads the newest messages may take to reach back to what is held already.
+priv const REACH: u64 = 25
 /// One step of a glide, and the part of the way each takes: about 0.56 s in all.
 priv const GLIDE_MS: u64 = 16
 priv const GLIDE_SECS: f64 = 0.11
@@ -45,7 +45,9 @@ pub enum Msg {
 }
 
 pub enum Say {
-    Loaded { asked: u64, floor: str, page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> }
+    /// The newest messages, read back to what was held.
+    Loaded { asked: u64, reads: Result<Vec<zlo.client.history.TimelineRead>, zlo.client.Failure> }
+    Past(zlo.chat.past.Say)
     Status { status: zlo.client.StreamStatus }
     Frame { frame: zlo.client.thread_stream.ThreadFrame }
     Ended { end: zlo.client.StreamEnd }
@@ -92,7 +94,9 @@ pub enum Act {
 pub enum Of { Stop, Retry, Gate { gate_ref: str }, Question { gate_ref: str }, Other }
 
 pub enum Job {
-    Load { no: u64, thread_id: str, asked: u64, floor: str }
+    /// The newest messages, back to `known`: the newest one held, by id and place.
+    Load { no: u64, thread_id: str, asked: u64, known: Option<(str, u64)> }
+    Past { no: u64, thread_id: str, turn: u64, what: zlo.chat.past.What, cursor: Option<str> }
     Watch { no: u64, sub: zlo.client.thread_stream.Subscription }
     Do { no: u64, thread_id: str, act: Act }
     Token { no: u64, gate: zlo.client.auth.TokenGate, token: zlo.client.auth.PastedSecret }
@@ -137,13 +141,14 @@ pub fn open(mut s: zlo.State, thread_id: str) {
 pub fn close(mut s: zlo.State, thread_id: str) {
     let .Some(i) = find(s, thread_id) else { return }
     if s.chat.talks[i].lane is .Some(n) { s.stop("chat-stream-$n") }
+    zlo.chat.past.end(mut s, i)
     let no = s.chat.talks[i].no
     for name in ["fold", "pace", "clock", "glide", "poll", "copied", "pull"] { s.forget("chat-$name-$no") }
     let _ = s.chat.talks.remove(i) catch { std.NotFound { .. } => return }
 }
 
 /// The same engine answers at another address: the streams open there and what was missed is read.
-pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { follow(mut s, i); load(mut s, i) } } }
+pub fn rejoin(mut s: zlo.State) { for i in 0..s.chat.talks.len() { if s.chat.talks[i].lane is .Some(_) { zlo.chat.past.anew(mut s, i); follow(mut s, i); load(mut s, i) } } }
 
 /// Another computer comes into use: nothing of these conversations stays.
 pub fn forget_computer(mut s: zlo.State) {
@@ -171,11 +176,11 @@ pub fn follow(mut s: zlo.State, i: u64) {
     s.run("chat-stream-$n", .Chat(.Watch { no: s.chat.talks[i].no, sub }))
 }
 
-/// Reads the stored messages, back to the message a search asked for if there is one.
+/// Reads the newest stored messages.
 pub fn load(mut s: zlo.State, i: u64) {
     s.chat.talks[i].asked += 1
     let c = s.chat.talks[i]
-    s.run("", .Chat(.Load { no: c.no, thread_id: c.thread_id.clone(), asked: c.asked, floor: c.floor.clone() }))
+    s.run("", .Chat(.Load { no: c.no, thread_id: c.thread_id.clone(), asked: c.asked, known: c.t.newest_stored() }))
 }
 
 pub fn act(mut s: zlo.State, i: u64, move what: Act) { s.run("", .Chat(.Do { no: s.chat.talks[i].no, thread_id: s.chat.talks[i].thread_id.clone(), act: what })) }
@@ -241,6 +246,7 @@ pub fn back_in_touch(mut s: zlo.State) {
         s.chat.talks[i].error_reading = false
         if s.chat.talks[i].error_silence { s.chat.talks[i].error_silence = false; s.chat.talks[i].error = "" }
         if s.chat.talks[i].lane is .Some(_) { follow(mut s, i) }
+        zlo.chat.past.anew(mut s, i)
         if unread || !s.chat.talks[i].loaded { load(mut s, i) }
     }
 }
@@ -324,7 +330,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
     let no = s.chat.talks[i].no
     match move say {
-        .Loaded { asked, floor, page } => loaded(mut s, i, asked, floor, move page)
+        .Loaded { asked, reads } => loaded(mut s, i, asked, move reads)
+        .Past(m) => zlo.chat.past.on(mut s, i, move m)
         .Status { status } => {
             let back = status is .Live && s.chat.talks[i].live is .Reconnecting { .. }
             s.chat.talks[i].live = status
@@ -423,30 +430,27 @@ priv fn heard(mut s: zlo.State, i: u64, move say: Say) {
     }
 }
 
-priv fn loaded(mut s: zlo.State, i: u64, asked: u64, floor: str, move page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure>) {
-    // Only the read that went back that far settles it.
-    if s.chat.talks[i].floor == floor { s.chat.talks[i].floor_pending = false }
-    let moved = s.chat.talks[i].floor != floor
-    match move page {
-        .Ok(p) => {
-            if !s.chat.talks[i].accepts(asked, floor) { return }
+priv fn loaded(mut s: zlo.State, i: u64, asked: u64, move reads: Result<Vec<zlo.client.history.TimelineRead>, zlo.client.Failure>) {
+    match move reads {
+        .Ok(all) => {
+            if !s.chat.talks[i].accepts(asked) { return }
             forgive(mut s.chat.talks[i], true)
-            s.chat.talks[i].t.set_timeline(move p, s.wall_ms)
+            s.chat.talks[i].t.take_newest(move all, s.wall_ms)
             s.chat.talks[i].loaded = true
             refold(mut s, i)
         }
         // The newer read decides.
-        .Err(f) => if !moved && asked == s.chat.talks[i].asked {
+        .Err(f) => if asked == s.chat.talks[i].asked {
             failed(mut s, i, f)
             s.chat.talks[i].error_reading = true
         }
     }
 }
 
-/// Whether the page asked for as read `asked`, back to `floor`, may take the place of what is
-/// shown: not when a search went further back since, nor when a later read already landed.
-pub fn Talk.accepts(mut c: Talk, asked: u64, floor: str) -> bool {
-    if c.floor != floor || asked < c.shown { return false }
+/// Whether what was asked for as read `asked` may take the place of what is shown: not when a later
+/// read already landed.
+pub fn Talk.accepts(mut c: Talk, asked: u64) -> bool {
+    if asked < c.shown { return false }
     c.shown = asked
     true
 }
@@ -533,11 +537,14 @@ pub fn glide(mut s: zlo.State, i: u64) {
 /// Runs on a worker; answers with messages.
 pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe, std.sys.Fs } {
     match move job {
-        .Load { no, thread_id, asked, floor } => {
-            let page: Result<zlo.client.wire.TimelinePage, zlo.client.Failure> = try {
-                .Ok(if floor.is_empty() { zlo.client.threads.timeline(c, thread_id, PAGE)? } else { zlo.client.history.timeline_through(c, thread_id, floor)? })
-            } catch { f => .Err(f) }
-            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Loaded { asked, floor, page } }))
+        .Load { no, thread_id, asked, known } => {
+            let until: zlo.client.history.Until = if known is .Some((id, sequence)) { .Known { id: id.clone(), sequence } } else { .Once }
+            let reads = zlo.chat.past.back(c, thread_id, .None, until, REACH, REACH, cancel)
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Loaded { asked, reads } }))
+        }
+        .Past { no, thread_id, turn, what, cursor } => {
+            let reads = zlo.chat.past.run(thread_id, what, cursor, c, cancel)
+            let _ = zlo.crew.tell(msgs, wake, .Chat(.At { no, say: .Past(.Got { turn, what, reads }) }))
         }
         .Watch { no, sub } => {
             let end = zlo.client.thread_stream.watch(c, sub, cancel,

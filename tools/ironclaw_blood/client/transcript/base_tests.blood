@@ -68,6 +68,7 @@ priv fn line_of(r: Row) -> str {
         .Plan { plan, .. } => "plan:${plan.progress().0}/${plan.progress().1}"
         .Question { gate_ref, .. } => "question:$gate_ref"
         .Subagent { task, .. } => "subagent:${task.task_id}"
+        .Gap { .. } => "…"
     }
 }
 

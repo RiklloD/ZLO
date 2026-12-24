@@ -49,7 +49,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
         zlo.chat.pins.jump(s, mut v, i, on)
         if look is .Full {
             zlo.chat.pins.prompt(s, mut v, i)
-            if c.find is .Some(f) { zlo.chat.pins.find_bar(s, mut v, no, f) }
+            if c.find is .Some(f) { zlo.chat.pins.find_bar(s, mut v, no, f, zlo.chat.past.unsearched(c)) }
             page_keys(mut v, c, zlo.chat.pins.field_id(v.scope_id()))
         }
         // What its agent does on the computer.
@@ -157,6 +157,7 @@ priv fn page_keys(mut v: ui.View<zlo.Msg>, c: Talk, field: ui.Id) {
 priv fn item(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, k: u64, w: f32, on: ui.Color, look: Look, mut r: zlo.kit.Reader) {
     let c = s.chat.talks[i]
     match c.items[k] {
+        .Past => if zlo.chat.past.sign(c) is .Some(sign) { zlo.chat.past.line(s, mut v, i, sign, false, on) }
         .Row { ix, .. } => row(s, mut v, i, ix, if k < c.answers.len() { c.answers[k] } else { .None }, w, on, mut r)
         .Activity { key, rows, live } => zlo.chat.lines.activity(s, mut v, i, key, rows, live, w, on, c.feed.row_top(k), mut r)
         .Working { waits } => zlo.chat.lines.working(s, mut v, i, waits, on)
@@ -192,6 +193,7 @@ priv fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, ix: u64, answer: Opti
         .FixIt { text, extension, .. } => zlo.chat.rows.fix_it(s, mut v, no, text, extension, w, on, mut r)
         .Plan { key, plan } => zlo.chat.lines.tasks(s, mut v, i, key, plan, w, on)
         .Subagent { key, task, preview } => zlo.chat.delegates.row(s, mut v, i, key, task.task_id, preview, on)
+        .Gap { .. } => zlo.chat.past.line(s, mut v, i, zlo.chat.past.gap_sign(c), true, on)
         // Work folds into groups, and a delegation's marker is never drawn.
         .Thinking { .. } | .Tool { .. } | .Skills { .. } | .WorkSummary { .. } | .Delegated { .. } => {}
     }
@@ -228,6 +230,7 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     for i in 0..s.chat.talks.len() {
         let .Some(id) = list_of(scene, holder(s.chat.talks[i].no)) else { continue }
         if s.chat.talks[i].feed.measure(scene, id) { again = true; continue }
+        if zlo.chat.past.attend(mut s, i, zlo.chat.past.place(s.chat.talks[i].feed)) { again = true; continue }
         if s.chat.talks[i].seek > 0 {
             s.chat.talks[i].seek -= 1
             if bring_match(mut s.chat.talks[i], scene) { again = true }

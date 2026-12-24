@@ -53,9 +53,8 @@ pub struct Talk {
     /// Reads of the stored messages, numbered as asked: the last one asked, the newest one shown.
     pub asked: u64 = 0
     pub shown: u64 = 0
-    /// Loaded back to this message (an older search hit was opened): later reads page back to it.
-    pub floor: str = ""
-    pub floor_pending: bool = false
+    /// What is read of the messages before them, and what of them is held.
+    pub past: zlo.chat.past.Past = zlo.chat.past.Past {}
     /// A message to scroll to once it is in the list.
     pub reveal: str = ""
 
@@ -175,13 +174,32 @@ pub fn Talk.refold(mut c: Talk, now: Now, since: Option<i64>, tail: bool, mut kn
             _ => {}
         }
     }
-    c.items = zlo.chat.flow.fold(c.list.rows, zlo.chat.flow.Reading {
+    if changed && c.read.len() > 2 * c.list.rows.len() + SPARE { c.forget_gone() }
+    let reading = zlo.chat.flow.Reading {
         live: run is .Some(_), stopping, tail, reserve: c.reserve, prompt_shown: c.t.shows_running_prompt()
-    }, c.spans, c.toggles)
+        sign: zlo.chat.past.sign(c) is .Some(_), cut: !c.staged && c.t.earlier() is .Some(_)
+    }
+    c.items = zlo.chat.flow.fold(c.list.rows, reading, c.spans, c.toggles)
+    // What was read above the window must not fold away what is in it.
+    let seen = std.mem.take(mut c.past.seen)
+    if changed && !seen.is_empty() {
+        let shut = zlo.chat.flow.hiding(c.items, seen)
+        for key in shut { c.toggles.insert(key.clone(), true) }
+        if !shut.is_empty() { c.items = zlo.chat.flow.fold(c.list.rows, reading, c.spans, c.toggles) }
+    } else { c.past.seen = move seen }
     c.answers = zlo.chat.flow.answers(c.list.rows, c.items)
     let keys: Vec<str> = [i.key().to_owned() for i in c.items]
     c.feed.sync(keys)
     c.search()
+}
+
+/// Texts kept beyond twice those in the list before the ones of rows that went are dropped.
+priv const SPARE: u64 = 200
+
+priv fn Talk.forget_gone(mut c: Talk) {
+    let here: std.Set<str> = std.Set.new()
+    for r in c.list.rows { let _ = here.insert(r.key().to_owned()) }
+    c.read.retain { key, _ => here.contains(key) }
 }
 
 /// Reads `text` again when it, or how much of it shows, changed.

@@ -118,7 +118,12 @@ pub enum Row {
         /// Its one-line preview, worked out once.
         preview: Option<str>
     }
+    /// Messages were let go here: they are read again when the person comes near.
+    Gap { key: str }
 }
+
+/// The key of a [[Row]]`.Gap`; there is one at most.
+pub const GAP: str = "~gap"
 
 /// A steer's marker on its row.
 @derive(Copy, Eq, Show)
@@ -163,6 +168,7 @@ pub fn Row.key(r: Row) -> view str from { r } {
         .Plan { key, .. } => key
         .Question { key, .. } => key
         .Subagent { key, .. } => key
+        .Gap { key } => key
     }
 }
 

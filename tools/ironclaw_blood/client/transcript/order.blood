@@ -25,6 +25,8 @@ priv enum Src {
     Noted(u64)
     Sending(u64)
     Task(u64)
+    /// Messages were let go here.
+    Gap
 }
 
 priv struct Slot { src: Src, steer: Option<SteerMark> = .None }
@@ -156,7 +158,8 @@ priv fn survey(t: Transcript) -> Order {
 priv fn order_rows(t: Transcript) -> Vec<Slot> {
     let o = survey(t)
     let active = active_no(t)
-    for i in 0..t.prefix.len() { o.slots.push(Slot { src: .Prefix(i) }) }
+    // The fork's source comes before its first message, once that is there.
+    if t.earlier.is_none() { for i in 0..t.prefix.len() { o.slots.push(Slot { src: .Prefix(i) }) } }
     // Notices a Stop left on a run's last row (stored or not) show after the
     // last row drawn at or before it.
     let owed: Vec<Slot> = []
@@ -164,6 +167,15 @@ priv fn order_rows(t: Transcript) -> Vec<Slot> {
     let merge: u64 = 0
     for ix in 0..t.stored.len() {
         let s = t.stored[ix]
+        if ix == 0 && t.earlier.is_some() || t.gap == .Some(ix) {
+            // What stands among the messages missing here waits for them.
+            while note < t.notes.len() && t.notes[note].after < s.msg.sequence { note += 1 }
+            while merge < t.merges.len() && t.merges[merge].at < (s.at ?? std.i64.MIN) { merge += 1 }
+        }
+        if t.gap == .Some(ix) {
+            o.slots.append_move(std.mem.take(mut owed))
+            order_gap(t, ix, active, mut o)
+        }
         if t.hide_before_ms is .Some(cutoff) { if (s.at ?? cutoff) < cutoff { continue } }
         if !s.visible {
             owe(s, ix, mut owed)
@@ -311,6 +323,29 @@ priv fn order_user(t: Transcript, ix: u64, active: Option<u64>, mut o: Order) {
             push_ended(t, r, mut o)
         }
     }
+}
+
+/// Messages are missing before stored message `ix`: the work done before them stands above, for the reply it
+/// belongs to may be among them.
+priv fn order_gap(t: Transcript, ix: u64, active: Option<u64>, mut o: Order) {
+    let until: Option<i64> = .None
+    for i in 0..ix { if t.stored[i].at is .Some(at) { until = .Some(std.num.max<i64>(until ?? at, at)) } }
+    let older: std.Set<u64> = std.Set.new()
+    for l in t.leaves { if !l.held { break }; let _ = older.insert(l.no) }
+    let goes_on: Vec<bool> = Vec.filled(t.runs.len(), false)
+    for s in t.stored[ix..] { if s.run is .Some(no) { goes_on[no] = true } }
+    for g in 0..o.groups.len() {
+        let .Some(r) = o.groups[g].run else { continue }
+        if o.done[r] { continue }
+        let before: Vec<u64> = []
+        for i in undrawn(t, o, g, .None) {
+            let e = t.live[i]
+            if if e.leaf != 0 { older.contains(e.leaf) } else { until is .Some(at) && e.at <= at } { before.push(i) }
+        }
+        if !before.is_empty() { order_work(t, before, .Elsewhere, mut o) }
+        if !goes_on[r] && active != .Some(r) { o.done[r] = true }
+    }
+    o.slots.push(Slot { src: .Gap })
 }
 
 /// How long the turn of steer `ix` kept working after it, once that turn ended.

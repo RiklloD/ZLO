@@ -101,8 +101,9 @@ pub struct Said { mine: bool, text: str }
 pub fn asked(text: str) -> Said { Said { mine: true, text: text.clone() } }
 pub fn told(text: str) -> Said { Said { mine: false, text: text.clone() } }
 
-/// Fills the open conversation of `thread` with `all`, the last of it still at work when `live`.
-pub fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool) {
+/// Fills the open conversation of `thread` with `all`, the last of it still at work when `live`. `next`: the cursor of what
+/// comes before them, when something does.
+pub fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool, next: str = "") {
     let .Some(i) = zlo.chat.find(s, thread) else { return }
     let rows = ""
     for n in 0..all.len() {
@@ -110,7 +111,7 @@ pub fn fill(mut s: zlo.State, thread: str, all: [Said], live: bool) {
         let mine = all[n].mine
         rows.push("{\"message_id\":\"m$n\",\"sequence\":$n,\"kind\":\"${if mine { "user" } else { "assistant" }}\",\"status\":\"${if mine { "accepted" } else { "finalized" }}\",\"turn_run_id\":\"run-${n / 2}\",\"content\":${std.json.encode(all[n].text)}}")
     }
-    let page = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"$thread\"},\"messages\":[$rows]}") catch { std.json.Bad { .. } => return }
+    let page = std.json.decode<zlo.client.wire.TimelinePage>("{\"thread\":{\"thread_id\":\"$thread\"},\"messages\":[$rows]${if next.is_empty() { "" } else { ",\"next_cursor\":\"$next\"" }}}") catch { std.json.Bad { .. } => return }
     s.chat.talks[i].t.set_timeline(move page, s.wall_ms)
     s.chat.talks[i].loaded = true
     if live { status(mut s, i, "run-${all.len() / 2}", "running") }
@@ -338,11 +339,11 @@ fn stopped() -> zlo.client.mission.MissionMap {
 }
 
 /// The conversation with Nova open over `map`.
-fn talking(mut s: zlo.State, move map: zlo.client.mission.MissionMap, all: [Said], live: bool) {
+fn talking(mut s: zlo.State, move map: zlo.client.mission.MissionMap, all: [Said], live: bool, next: str = "") {
     map.nova_thread_id = .Some(NOVA.clone())
     scene(mut s, move map)
     zlo.mission.talk.open(mut s)
-    fill(mut s, NOVA, all, live)
+    fill(mut s, NOVA, all, live, next)
     s.mission.rig.still()
 }
 
@@ -547,6 +548,11 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             s.mission.rig.still()
         }
         "mission-talk-busy" => { let all = exchange(); all.push(asked("Yes, start it, and tell me what Research is stuck on.")); talking(mut s, zlo.scenes.data.day(), all, true) }
+        // Read back as far as its newest messages go, and what comes before them could not be had.
+        "mission-talk-past" | "mission-talk-past-light" => {
+            talking(mut s, zlo.scenes.data.day(), exchange(), false, "c1")
+            if zlo.chat.find(s, NOVA) is .Some(i) { s.chat.talks[i].past.failed = .Some(.Earlier); zlo.chat.refold(mut s, i) }
+        }
         "mission-talk-first" => { scene(mut s, zlo.scenes.data.day()); zlo.mission.talk.open(mut s); s.mission.rig.still() }
         "mission-talk-no-account" => no_account(mut s)
         "mission-talk-fold" => { talking(mut s, zlo.scenes.data.day(), exchange(), false); zlo.mission.talk.go(mut s, .Profile("thesis"), zlo.mission.talk.line_naming(s, BRIEFING, .Profile("thesis"))); s.mission.rig.still() }

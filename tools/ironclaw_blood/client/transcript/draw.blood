@@ -43,6 +43,7 @@ priv fn print_of(t: Transcript, slot: Slot) -> Print {
         .Noted(ix) => Print { kind: 13, of: ix }
         .Sending(ix) => Print { kind: 14, of: t.pending[ix].id, steer: slot.steer, flag: t.pending[ix].acked }
         .Task(ix) => Print { kind: 15, of: t.task_revs[ix] }
+        .Gap => Print { kind: 16, of: 0 }
     }
 }
 
@@ -146,6 +147,7 @@ priv fn row_of(t: Transcript, slot: Slot) -> Row {
             let task = t.tasks[ix]
             .Subagent { key: subagent_key(task.task_id), task: task.clone(), preview: subagent_preview(task) }
         }
+        .Gap => .Gap { key: GAP }
     }
 }
 
@@ -199,6 +201,8 @@ pub struct RowList {
     /// Beside each row, a number that moves when its content does: what a layout
     /// or a parsed text is kept under, together with the row's key.
     pub revs: Vec<u64> = []
+    /// Beside each row, the read of the timeline it came with ([[Transcript.let_go]]); 0 for one that came another way.
+    pub leaves: Vec<u64> = []
     priv prints: Vec<Print> = []
     priv seen: Option<u64> = .None
     priv last_rev: u64 = 0
@@ -224,6 +228,7 @@ pub fn RowList.refresh(mut list: RowList, t: Transcript) -> Refreshed {
     if list.seen == .Some(t.shown_rev) { return Refreshed { first: list.rows.len() } }
     list.seen = .Some(t.shown_rev)
     let slots = order_rows(t)
+    list.leaves = [leaf_of(t, slot) for slot in slots]
     let same: u64 = 0
     while same < slots.len() && same < list.rows.len() {
         if print_of(t, slots[same]) != list.prints[same] { break }
@@ -272,6 +277,17 @@ pub fn RowList.refresh(mut list: RowList, t: Transcript) -> Refreshed {
         list.push_kept(move row, list.last_rev, print)
     }
     Refreshed { first: same, rebuilt, changed: true }
+}
+
+priv fn leaf_of(t: Transcript, slot: Slot) -> u64 {
+    match slot.src {
+        .Said { ix, .. } => t.stored[ix].leaf
+        .NotDelivered(ix) => t.stored[ix].leaf
+        .Notice { ix, .. } => t.stored[ix].leaf
+        .Work { ix, .. } => t.live[ix].leaf
+        .Planned { first, .. } => t.live[first].leaf
+        _ => 0
+    }
 }
 
 priv fn RowList.push_kept(mut list: RowList, move row: Row, rev: u64, print: Print) {

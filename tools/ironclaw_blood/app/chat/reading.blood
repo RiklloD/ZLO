@@ -44,16 +44,17 @@ pub fn on(mut s: zlo.State, i: u64, move say: Say) {
     let no = s.chat.talks[i].no
     match move say {
         .Scroll { dy } => {
+            if dy > 0.0 { zlo.chat.past.turned_back(mut s, i) }
             s.chat.talks[i].climb = .None
             s.chat.talks[i].feed.scroll(dy)
         }
-        .ToEnd => { s.chat.talks[i].reserve = false; zlo.chat.refold(mut s, i); zlo.chat.climb(mut s, i) }
+        .ToEnd => { zlo.chat.past.turned_back(mut s, i); s.chat.talks[i].reserve = false; zlo.chat.refold(mut s, i); zlo.chat.climb(mut s, i) }
         .Glide => zlo.chat.glide(mut s, i)
         .Page { down } => {
             let by = s.chat.talks[i].feed.room() * 0.9
             on(mut s, i, .Scroll { dy: if down { by } else { 0.0 - by } })
         }
-        .Home => if !s.chat.talks[i].items.is_empty() { s.chat.talks[i].climb = .None; s.chat.talks[i].feed.show(s.chat.talks[i].items[0].key().to_owned()) }
+        .Home => if !s.chat.talks[i].items.is_empty() { zlo.chat.past.to_start(mut s, i) }
         .Over { key } => s.chat.talks[i].over = key
         .Press { at, clicks, extend } => match move at {
             .None => s.chat.talks[i].picked = .None
@@ -176,6 +177,7 @@ pub fn message_text(c: zlo.chat.Talk, key: str) -> str {
 pub fn reveal(mut s: zlo.State, thread_id: str, message_id: str) {
     let .Some(i) = zlo.chat.find(s, thread_id) else { return }
     s.chat.talks[i].reveal = message_id.clone()
+    zlo.chat.past.forget_sought(mut s.chat.talks[i])
     s.chat.talks[i].climb = .None
     try_reveal(mut s, i)
 }
@@ -197,14 +199,8 @@ pub fn try_reveal(mut s: zlo.State, i: u64) {
         }
         .None => {
             if !s.chat.talks[i].loaded { return }
-            if s.chat.talks[i].floor == want {
-                // Even the older pages do not hold it.
-                if !s.chat.talks[i].floor_pending { s.chat.talks[i].reveal = "" }
-                return
-            }
-            s.chat.talks[i].floor = want
-            s.chat.talks[i].floor_pending = true
-            zlo.chat.load(mut s, i)
+            // Even the older messages do not hold it.
+            if !zlo.chat.past.seek(mut s, i, want) { s.chat.talks[i].reveal = "" }
         }
     }
 }

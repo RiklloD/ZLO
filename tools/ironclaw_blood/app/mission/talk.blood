@@ -517,13 +517,15 @@ enum Line {
     Card { key: str }
     /// At work, nothing to read yet.
     Busy(str)
+    /// Where the messages held end (`zlo.chat.past`): over the oldest, or where some between are missing.
+    Past { sign: zlo.chat.past.Sign, gap: bool }
     /// Did not get through, or stopped. `retry`: how to go on; none once the conversation did.
     /// `accounts`: no AI account could answer, and this is the way to them.
     Failed { key: str, words: str, retry: Option<Retry>, accounts: bool }
 }
 
 fn Line.key(x: Line) -> str {
-    match x { .Said { key, .. } => key.clone(), .Failed { key, .. } => key.clone(), .Told { key, .. } => key.clone(), .Card { key, .. } => key.clone(), .Busy(_) => "busy" }
+    match x { .Said { key, .. } => key.clone(), .Failed { key, .. } => key.clone(), .Told { key, .. } => key.clone(), .Card { key, .. } => key.clone(), .Busy(_) => "busy", .Past { gap, .. } => if gap { zlo.client.transcript.GAP } else { "~past" } }
 }
 
 /// The whole conversation, first to last. What Nova did on the way (its steps, its reasoning)
@@ -538,8 +540,10 @@ fn lines(s: zlo.State) -> Vec<Line> {
             let item = items[n]
             // The turn's last group of work stays live between two steps of it.
             if item is .Activity { live, .. } { if live { steps = true } }
+            if item is .Past && zlo.chat.find(s, id) is .Some(i) && zlo.chat.past.sign(s.chat.talks[i]) is .Some(sign) { out.push(.Past { sign, gap: false }) }
             let .Row { ix, .. } = item else { continue }
             match rows[ix] {
+                .Gap { .. } => if zlo.chat.find(s, id) is .Some(i) { out.push(.Past { sign: zlo.chat.past.gap_sign(s.chat.talks[i]), gap: true }) }
                 .User { key, text, attachments, scheduled, .. } => { steps = false; out.push(.Said { key: key.clone(), words: zlo.client.transcript.readable(text, attachments), by: scheduled.clone() }) }
                 .Assistant { key, text, .. } => if !text.trim().is_empty() { out.push(.Told { key: key.clone() }) }
                 .RunNotice { run_id, text, failed, retryable, .. } => if failed {
@@ -582,7 +586,7 @@ pub fn passages(s: zlo.State, key: str) -> Vec<zlo.kit.Passage> {
             .Said { words, by, .. } => [zlo.kit.Passage { text: (by ?? words).clone() }]
             .Failed { words, .. } => [zlo.kit.Passage { text: words.clone() }]
             .Told { .. } => if s.mission.talk.docs.get_view(key) is .Some(d) { if d.parts.is_empty() { d.doc.pieces() } else { zlo.chat.reply.passages(d.parts) } } else { [] }
-            .Card { .. } | .Busy(_) => []
+            .Card { .. } | .Busy(_) | .Past { .. } => []
         }
     }
     []
@@ -608,7 +612,10 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
     let all = lines(s)
     let keys = [x.key() for x in all]
     s.mission.talk.feed.sync(keys)
-    if zlo.kit.find_described(scene, LIST) is .Some(at) { if s.mission.talk.feed.measure(scene, at.child("rows")) { changed = true } }
+    let laid = false
+    if zlo.kit.find_described(scene, LIST) is .Some(at) { laid = !s.mission.talk.feed.measure(scene, at.child("rows")); if !laid { changed = true } }
+    // Near its top the messages before are read, as in any conversation.
+    if laid && zlo.chat.find(s, thread(s)) is .Some(i) && zlo.chat.past.attend(mut s, i, zlo.chat.past.place(s.mission.talk.feed)) { return true }
     if s.mission.talk.held { return changed }
     let asked: Option<u64> = .None
     for i in 0..all.len() { if all[i] is .Said { .. } { asked = .Some(i) } }
@@ -628,7 +635,14 @@ fn read(mut s: zlo.State) -> bool {
     let all = names(s.mission.store.map)
     let print = print_of(all)
     let due: Vec<(str, str, bool)> = []
+    let gone: Vec<str> = []
     if zlo.mission.thread.rows(s, thread(s)) is .Some(rows) {
+        // Answers that were let go take what was made of them along.
+        if s.mission.talk.docs.len() > 2 * rows.len() + 100 {
+            let here: std.Set<str> = std.Set.new()
+            for i in 0..rows.len() { let _ = here.insert(rows[i].key().to_owned()) }
+            for k in s.mission.talk.docs.keys() { if !here.contains(k) { gone.push(k.clone()) } }
+        }
         for i in 0..rows.len() {
             if rows[i] is .Assistant { key, text, streaming } {
                 let known = s.mission.talk.docs.get_view(key) is .Some(d) && d.len == text.len() && d.streaming == streaming && d.print == print
@@ -636,6 +650,7 @@ fn read(mut s: zlo.State) -> bool {
             }
         }
     }
+    for k in gone { let _ = s.mission.talk.docs.remove(k); let _ = s.mission.talk.names.remove(k) }
     for (key, text, streaming) in due {
         let hits = found(all, text)
         if hits.is_empty() { let _ = s.mission.talk.names.remove(key) } else { s.mission.talk.names.insert(key.clone(), hits[hits.len() - 1].id.clone()) }
@@ -681,6 +696,11 @@ priv fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, all: [Line], ix: u64, width:
             }
             .Card { key } => { let id = thread(s); zlo.mission.picking.area(s, mut v, "card", .Row { thread: id.clone(), key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.chat.card(s, mut v, id, key, width, p.bg, mut r) } }
             .Busy(words) => zlo.kit.line(mut v, s.l, "busy", words, reading.tint(p.faint))
+            .Past { sign, gap } => v.row("past", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                if sign is .Reading { zlo.kit.pulse_dots(mut v, "dots", p.faint) }
+                zlo.kit.line(mut v, s.l, "t", zlo.chat.past.words(sign, gap), zlo.mission.optics.small(p).tint(if sign is .Failed { p.muted } else { p.faint }))
+                if sign is .Failed && zlo.chat.find(s, thread(s)) is .Some(i) { zlo.mission.nova.action(s, mut v, "mc-talk-past-again", "Try again", "", zlo.chat.past.again(s.chat.talks[i])) }
+            }
             .Failed { key, words, retry, accounts } => {
                 let ways = retry is .Some(_) || accounts
                 zlo.mission.picking.area(s, mut v, "why", .Line { key: key.clone() }, .Talk) { mut v, mut r => let _ = zlo.kit.words(mut v, s.l, "t", words, reading.tint(if ways { p.text } else { p.muted }), width, mut r) }

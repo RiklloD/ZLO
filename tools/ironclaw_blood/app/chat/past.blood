@@ -1,0 +1,312 @@
+/// Reading further back. An opened conversation has its newest messages; near the top of the list the ones before
+/// them are read, page by page, and the text under the eye stays where it is. What lies far from where the person
+/// reads is let go again, and read again when they come back to it: `zlo.client.transcript` knows which stretches
+/// are held, this decides when to read and what may go. Whatever pane shows the conversation tells it, after each
+/// layout, where in the list the person is (`place`, `attend`).
+namespace zlo.chat.past
+
+/// Read when no more than this lies between the window and where the messages held end.
+priv const NEAR: f32 = 1_400.0
+/// Reads one ask for the first message, or one that was searched for, may take, and how many of them bring their
+/// messages along. The first is a bound for an engine that never ends.
+priv const READS: u64 = 500
+priv const BROUGHT: u64 = 15
+/// Stored messages a conversation may hold, down to how many the far ones go when there are more, and how many stay
+/// either side of the window whatever is held.
+priv const MOST: u64 = 4_000
+priv const LOW: u64 = 3_000
+priv const AROUND: u64 = 1_000
+/// The same for one whose end the person is at.
+priv const MOST_AT_END: u64 = 1_200
+priv const LOW_AT_END: u64 = 600
+priv const AROUND_AT_END: u64 = 400
+
+/// What is asked for.
+@derive(Eq, Show) pub enum What {
+    /// The page before the oldest message held.
+    Earlier
+    /// The page that goes on where messages were let go.
+    Between
+    /// Everything back to the first message, and there.
+    Start
+    /// Back to a message a search found.
+    Message { id: str }
+}
+
+pub struct Past {
+    /// What is being read.
+    pub asking: Option<What> = .None
+    /// What could not be read. It waits for the person, or for the engine to answer again.
+    pub failed: Option<What> = .None
+    /// The list is taller than its pane, so where it began is worth saying.
+    pub tall: bool = false
+    /// Asks are numbered: a late answer finds nothing.
+    turn: u64 = 0
+    /// The message that was looked for last, wherever it was found.
+    sought: str = ""
+    /// The rows in the window: none of them may be folded away by what is read above it.
+    pub seen: Vec<str> = []
+    /// Where nothing could go when it was last tried.
+    tried: (u64, u64, bool) = NOWHERE
+}
+
+priv const NOWHERE: (u64, u64, bool) = (0, 0, false)
+
+pub enum Say {
+    Got { turn: u64, what: What, reads: Result<Vec<zlo.client.history.TimelineRead>, zlo.client.Failure> }
+    /// "Try again" where a read failed.
+    Again
+}
+
+/// What stands where the messages held end.
+@derive(Copy, Eq, Show) pub enum Sign { Reading, Failed, Began }
+
+/// The line at the top of the list; none when there is nothing to say.
+pub fn sign(c: zlo.chat.Talk) -> Option<Sign> {
+    if c.staged { return .None }
+    if c.t.earlier() is .Some(_) { return .Some(if c.past.failed is .Some(w) && w != .Between { .Failed } else { .Reading }) }
+    // A fork says "Forked here" where it began.
+    if c.t.began() && c.t.held() > 0 && !c.t.is_borrowed() && (c.past.tall || c.t.reads() > 1) { .Some(.Began) } else { .None }
+}
+
+/// The line where messages between are missing.
+pub fn gap_sign(c: zlo.chat.Talk) -> Sign { if c.past.failed == .Some(.Between) { .Failed } else { .Reading } }
+
+pub fn ask(mut s: zlo.State, i: u64, what: What) {
+    let c = s.chat.talks[i]
+    let cursor = if what == .Between { c.t.between() } else { c.t.earlier() }
+    if cursor is .None { return }
+    let (no, thread_id, turn) = (c.no, c.thread_id.clone(), c.past.turn + 1)
+    s.chat.talks[i].past.turn = turn
+    s.chat.talks[i].past.failed = .None
+    s.chat.talks[i].past.asking = .Some(what.clone())
+    s.run("chat-past-$no", .Chat(.Past { no, thread_id, turn, what: what.clone(), cursor }))
+}
+
+/// Ends what is being read.
+pub fn end(mut s: zlo.State, i: u64) {
+    if s.chat.talks[i].past.asking is .None { return }
+    s.chat.talks[i].past.asking = .None
+    s.chat.talks[i].past.turn += 1
+    s.stop("chat-past-${s.chat.talks[i].no}")
+}
+
+/// The engine answers again, or at another address: what was asked before is asked anew.
+pub fn anew(mut s: zlo.State, i: u64) {
+    end(mut s, i)
+    s.chat.talks[i].past.failed = .None
+}
+
+/// Goes to the first message, once it is read.
+pub fn to_start(mut s: zlo.State, i: u64) {
+    s.chat.talks[i].climb = .None
+    s.chat.talks[i].feed.to_start()
+    if s.chat.talks[i].t.earlier() is .Some(_) { ask(mut s, i, .Start) }
+}
+
+/// The person turned back on the way to the first message.
+pub fn turned_back(mut s: zlo.State, i: u64) { if s.chat.talks[i].past.asking == .Some(.Start) { end(mut s, i) } }
+
+/// Reads back to message `id`, which is not among the ones held. False when it was looked for already.
+pub fn seek(mut s: zlo.State, i: u64, id: str) -> bool {
+    if s.chat.talks[i].past.asking == .Some(.Message { id: id.clone() }) { return true }
+    if s.chat.talks[i].past.sought == id { return false }
+    s.chat.talks[i].past.sought = id.clone()
+    // It may be among those let go between: what comes before the newest is read as one stretch then.
+    s.chat.talks[i].t.keep_newest()
+    if s.chat.talks[i].t.earlier() is .None { return false }
+    ask(mut s, i, .Message { id: id.clone() })
+    true
+}
+
+/// A search leads somewhere again, maybe to the same message.
+pub fn forget_sought(mut c: zlo.chat.Talk) { c.past.sought = "" }
+
+pub fn on(mut s: zlo.State, i: u64, move say: Say) {
+    match move say {
+        .Again => if s.chat.talks[i].past.failed.clone() is .Some(what) {
+            if what is .Message { id } { s.chat.talks[i].reveal = id.clone() }
+            ask(mut s, i, what)
+        }
+        .Got { turn, what, reads } => {
+            if turn != s.chat.talks[i].past.turn { return }
+            s.chat.talks[i].past.asking = .None
+            match move reads {
+                .Ok(all) => {
+                    let taken = if what == .Between { all.reverse(); if all.try_pop() is .Some(r) { s.chat.talks[i].t.take_between(move r, s.wall_ms) } else { false } }
+                        else { s.chat.talks[i].t.take_earlier(move all, s.wall_ms) }
+                    // What was cut off at the top has a fold of its own no longer.
+                    s.chat.talks[i].toggles.remove(zlo.chat.flow.CUT)
+                    zlo.chat.refold(mut s, i)
+                    if what == .Start {
+                        // The way back is longer than one ask, or began somewhere else meanwhile.
+                        if !s.chat.talks[i].t.began() { ask(mut s, i, .Start) } else { s.chat.talks[i].feed.to_start() }
+                    } else if !taken && what is .Message { id } { s.chat.talks[i].past.sought = ""; if s.chat.talks[i].reveal == id { let _ = seek(mut s, i, id) } }
+                }
+                .Err(f) => {
+                    s.chat.talks[i].past.failed = .Some(what.clone())
+                    zlo.link.listen(mut s, f)
+                    // Whoever searched is not at the top, where the line says so.
+                    if what is .Message { .. } {
+                        s.chat.talks[i].reveal = ""
+                        s.chat.talks[i].past.sought = ""
+                        zlo.chat.failed(mut s, i, f)
+                        s.chat.talks[i].error_reading = true
+                    }
+                    zlo.chat.refold(mut s, i)
+                }
+            }
+        }
+    }
+}
+
+// ── where the person reads ───────────────────────────────────────────────
+
+/// What a list says of where the person is in it.
+pub struct Place {
+    /// Points of the list over the window, and in all; the window's own height.
+    above: f32
+    all: f32
+    room: f32
+    /// Where messages are missing, from the window's top.
+    gap: Option<(f32, f32)>
+    end: bool
+    /// The rows in the window.
+    seen: Vec<str>
+}
+
+pub fn place(f: zlo.kit.Feed) -> Place {
+    let seen: Vec<str> = []
+    let gap: Option<(f32, f32)> = .None
+    for i in 0..f.keys.len() { if f.keys[i] == zlo.client.transcript.GAP { gap = .Some((f.row_top(i), f.row_top(i) + f.row_height(i))) } }
+    if f.row_at(0.0) is .Some(k) {
+        let n = k
+        while n < f.keys.len() && f.row_top(n) < f.room() { seen.push(f.keys[n].clone()); n += 1 }
+    }
+    Place { above: if f.keys.is_empty() { 0.0 } else { 0.0 - f.row_top(0) }, all: f.total(), room: f.room(), gap, end: f.stick || f.is_at_end(), seen }
+}
+
+/// The person reads at `p` in conversation `i`, whose list was just laid out: reads what comes before the window or
+/// after it, and lets go what is far from it. True when something must be drawn again.
+pub fn attend(mut s: zlo.State, i: u64, move p: Place) -> bool {
+    if s.fixture || s.chat.talks[i].staged || !s.chat.talks[i].loaded || p.seen.is_empty() { return false }
+    let again = false
+    if !s.chat.talks[i].past.tall && p.all > p.room + 1.0 {
+        s.chat.talks[i].past.tall = true
+        if sign(s.chat.talks[i]) == .Some(.Began) { zlo.chat.refold(mut s, i); again = true }
+    }
+    // Somewhere else is being gone to.
+    if s.chat.talks[i].climb is .Some(_) || !s.chat.talks[i].reveal.is_empty() { return again }
+    if let_go(mut s, i, p) { return true }
+    s.chat.talks[i].past.seen = if s.chat.talks[i].past.asking is .None { [] } else { p.seen.clone() }
+    let c = s.chat.talks[i]
+    if c.past.asking is .Some(_) || c.past.failed is .Some(_) { return again }
+    let on_to = if p.gap is .Some((top, foot)) { foot > 0.0 && top < p.room + NEAR } else { false }
+    let what: What = if on_to { .Between } else if c.t.earlier() is .Some(_) && (p.above < NEAR || searched(c)) { .Earlier } else { return again }
+    ask(mut s, i, what)
+    s.chat.talks[i].past.seen = move p.seen
+    true
+}
+
+/// A search in the conversation goes through all of it, as far as that may be held.
+priv fn searched(c: zlo.chat.Talk) -> bool { c.find is .Some(f) && !f.query.is_empty() && c.t.held() < LOW }
+
+/// Whether an open search has not been through all of the conversation.
+pub fn unsearched(c: zlo.chat.Talk) -> bool { !c.staged && (c.t.earlier() is .Some(_) || c.t.broken()) }
+
+priv fn let_go(mut s: zlo.State, i: u64, p: Place) -> bool {
+    let c = s.chat.talks[i]
+    // Selected text is copied from the rows it is in.
+    if c.picked is .Some(k) && (k.dragging || k.from != k.to) { return false }
+    let end = p.end && c.find is .None
+    let beyond = c.t.broken() && p.gap is .Some((_, foot)) && foot <= 0.0
+    if !beyond && c.t.held() <= (if end { MOST_AT_END } else { MOST }) { return false }
+    let .Some((from, to)) = leaves(c, p.seen) else { return false }
+    let at = (from, c.t.held(), end)
+    if !beyond && c.past.tried == at { return false }
+    let gone = s.chat.talks[i].t.let_go(from, to, if end { AROUND_AT_END } else { AROUND }, if end { LOW_AT_END } else { LOW })
+    if !gone { s.chat.talks[i].past.tried = at; return false }
+    zlo.chat.refold(mut s, i)
+    true
+}
+
+/// The reads the first and the last of `seen` came with. A fold has none itself: then what stands before it and
+/// after it counts.
+priv fn leaves(c: zlo.chat.Talk, seen: [str]) -> Option<(u64, u64)> {
+    let first: Option<u64> = .None
+    let last: Option<u64> = .None
+    for key in seen { if c.index_of(key) is .Some(k) { if first is .None { first = .Some(k) }; last = .Some(k) } }
+    let (.Some(a), .Some(b)) = (first, last) else { return .None }
+    let lo: u64 = 0
+    let k = a + 1
+    while k > 0 { k -= 1; if rows_at(c, k) is .Some((r, _)) { lo = r; break } }
+    let hi = c.list.rows.len()
+    for n in b..c.items.len() { if rows_at(c, n) is .Some((_, r)) { hi = r + 1; break } }
+    let from: Option<u64> = .None
+    let to: Option<u64> = .None
+    for r in lo..std.num.min<u64>(hi, c.list.leaves.len()) {
+        if c.list.leaves[r] == 0 { continue }
+        if from is .None { from = .Some(c.list.leaves[r]) }
+        to = .Some(c.list.leaves[r])
+    }
+    // Nothing stored in the window: it is the turn at work, after what is stored last.
+    if from is .None {
+        let r = std.num.min<u64>(lo, c.list.leaves.len())
+        while r > 0 { r -= 1; if c.list.leaves[r] != 0 { from = .Some(c.list.leaves[r]); to = from; break } }
+    }
+    let (.Some(x), .Some(y)) = (from, to) else { return .None }
+    .Some((x, y))
+}
+
+/// The first and the last row in item `k`.
+priv fn rows_at(c: zlo.chat.Talk, k: u64) -> Option<(u64, u64)> {
+    if k >= c.items.len() { return .None }
+    match c.items[k] {
+        .Row { ix, .. } => .Some((ix, ix))
+        .Activity { rows, .. } => if rows.is_empty() { .None } else { .Some((rows[0], rows[rows.len() - 1])) }
+        _ => .None
+    }
+}
+
+// ── the line ─────────────────────────────────────────────────────────────
+
+/// How tall the line is, whatever it says: nothing moves when that changes.
+pub const LINE: f32 = 24.0
+
+/// What the line says.
+pub fn words(sign: Sign, gap: bool) -> str {
+    match sign {
+        .Reading => if gap { "Reading the messages between" } else { "Reading earlier messages" }
+        .Failed => if gap { "The messages between couldn't be read." } else { "The earlier messages couldn't be read." }
+        .Began => "This is where it began"
+    }
+}
+
+pub fn again(c: zlo.chat.Talk) -> zlo.Msg { .Chat(.At { no: c.no, say: .Past(.Again) }) }
+
+pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, sign: Sign, gap: bool, on: ui.Color) {
+    let p = s.l.p
+    v.row("past", ui.Box { w: .Fill, h: .Fixed { pt: LINE }, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        if sign is .Reading { zlo.kit.pulse_dots(mut v, "dots", p.faint) }
+        zlo.kit.line(mut v, s.l, "t", words(sign, gap), zlo.kit.Type { pt: 12.0, ink: if sign is .Failed { p.muted } else { p.faint }, line: 16.0 })
+        if sign is .Failed { zlo.kit.plain.button(mut v, s.l, "again", zlo.kit.plain.Push { on: .Some(on), small: true, ..zlo.kit.plain.Push.new("Try again", .Secondary) }, again(s.chat.talks[i])) }
+    }
+}
+
+// ── on a worker ──────────────────────────────────────────────────────────
+
+pub fn run(thread_id: str, what: What, cursor: Option<str>, c: zlo.client.Client, cancel: std.tasks.CancelToken) -> Result<Vec<zlo.client.history.TimelineRead>, zlo.client.Failure> needs { zlo.client.Wire } {
+    let until: zlo.client.history.Until = match what { .Earlier | .Between => .Once, .Start => .Start, .Message { id } => .Message { id: id.clone() } }
+    back(c, thread_id, cursor, until, READS, BROUGHT, cancel)
+}
+
+/// Reads `thread_id`'s messages back from `cursor`.
+pub fn back(c: zlo.client.Client, thread_id: str, cursor: Option<str>, until: zlo.client.history.Until, most: u64, hold: u64, cancel: std.tasks.CancelToken) -> Result<Vec<zlo.client.history.TimelineRead>, zlo.client.Failure> needs { zlo.client.Wire } {
+    try {
+        .Ok(zlo.client.history.walk(cursor, until, most, hold) { at =>
+            // Nobody waits for the answer any more.
+            if cancel.is_cancelled() { fail zlo.client.Failure { kind: .CutOff, message: "Reading was stopped" } }
+            zlo.client.history.timeline_page(c, thread_id, zlo.client.history.PAGE, at)?
+        }?)
+    } catch { f => .Err(f) }
+}

@@ -50,49 +50,8 @@ priv fn failed_status(error_kind: Option<str>) -> ToolStatus {
     if kind == "auth_required" { .Stopped } else { .Failed }
 }
 
-/// Replaces the stored part of the transcript with a freshly read page.
-pub fn Transcript.set_timeline(mut t: Transcript, move page: zlo.client.wire.TimelinePage, now_ms: i64) {
-    let zlo.client.wire.TimelinePage { messages, steer_marks, .. } = move page
-    // The typed marks win over the rows' own fields.
-    for mark in steer_marks {
-        let at = messages.find_index({ m => m.message_id == mark.message_id }) ?? continue
-        if mark.steer.is_some() { messages[at].steer = mark.steer.clone() }
-        if !mark.notices.is_empty() { messages[at].steer_notices = mark.notices.clone() }
-    }
-    messages.sort_by { a, b => a.sequence.cmp(b.sequence) }
-    // The backend renumbers a steer when the model reads it; show it when it
-    // was sent instead, if every row carries its send time.
-    if messages.all({ m => m.created_at.is_some() }) {
-        messages.sort_by { a, b => (a.at() ?? 0).cmp(b.at() ?? 0) }
-    }
-    for m in messages { if m.kind is .Known(.CapabilityDisplayPreview) { seed_tool(mut t, m, now_ms) } }
-    for m in messages { if m.kind is .Known(.ToolResultReference) { seed_fix(mut t, m, now_ms) } }
-
-    let before = std.mem.take(mut t.stored)
-    let was: std.Map<str, u64> = std.Map.with_capacity(before.len())
-    for i in 0..before.len() { was.insert(before[i].msg.message_id.clone(), i) }
-    t.stored.reserve(messages.len())
-    for m in move messages { t.stored.push(stored_of(mut t, move m)) }
-    reconcile_pending(mut t)
-    // A message that did not change keeps its revision, so its row stays.
-    let changed = before.len() != t.stored.len()
-    for i in 0..t.stored.len() {
-        t.stored[i].key = key_for(t, t.stored[i].msg.message_id)
-        let old = was.lookup_str(t.stored[i].msg.message_id)
-        if old is .Some(o) {
-            if before[o].key == t.stored[i].key && before[o].msg == t.stored[i].msg {
-                t.stored[i].rev = before[o].rev
-                if o != i { changed = true }
-                continue
-            }
-        }
-        t.stored[i].rev = fresh_rev(mut t)
-        changed = true
-    }
-    if changed { touch(mut t) }
-}
-
-priv fn stored_of(mut t: Transcript, move m: zlo.client.wire.TimelineMessage) -> Stored {
+/// `rev` 0 until `name_rows` gave the row its key.
+priv fn stored_of(mut t: Transcript, move m: zlo.client.wire.TimelineMessage, leaf: u64) -> Stored {
     let role: Role = match m.kind {
         .Known(.User) => .User
         .Known(.Assistant) => .Assistant
@@ -102,7 +61,7 @@ priv fn stored_of(mut t: Transcript, move m: zlo.client.wire.TimelineMessage) ->
     let run = run_no_of(mut t, m.turn_run_id)
     let s = Stored {
         role, run, at: m.at(), visible: m.is_visible(), shown: .None, placed: .None, chips: [], scheduled: .None,
-        delegated: false, key: "", rev: 0, msg: move m,
+        delegated: false, key: "", rev: 0, leaf, msg: move m,
     }
     if role is .Hidden || !s.visible { return s }
     let shown = shown_text(s.msg)
@@ -140,7 +99,7 @@ priv fn placed_words(s: Stored) -> view str from { s } {
 
 /// A stored tool preview becomes a tool card, unless the live stream already
 /// drew it.
-priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms: i64) {
+priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, leaf: u64, now_ms: i64) {
     let .Some(content) = m.content else { return }
     let v = try { std.json.decode<StoredPreview>(content)? } catch { std.json.Bad { .. } => return }
     let .Some(named) = v.invocation_id else { return }
@@ -155,6 +114,7 @@ priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms:
     let capability: str = v.capability_id ?? ""
     if preview_plan(capability, v.output_kind, v.output_preview) is .Some(plan) {
         let at = place(mut t, "plan:$invocation", run, .Plan(plan.clone()), now_ms)
+        t.live[at].leaf = leaf
         set_entry_time(mut t, at, m.at())
         return
     }
@@ -175,6 +135,7 @@ priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms:
     // the stream missed the completion. The stream may have brought it late: it
     // ran no later than it was stored.
     if entry_at(t, key) is .Some(at) {
+        t.live[at].leaf = leaf
         if m.at() is .Some(ms) { set_entry_time(mut t, at, .Some(std.num.min<i64>(t.live[at].at, ms))) }
         if status is .Running { return }
         let .Tool { title, detail: old_detail, status: old_status } = t.live[at].item else { return }
@@ -191,6 +152,7 @@ priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms:
     }
     let title = v.title.clone() ?? (v.capability_id.clone() ?? "tool")
     let at = place_tool(mut t, invocation, run, title, move detail, status, now_ms)
+    t.live[at].leaf = leaf
     set_entry_time(mut t, at, m.at())
 }
 
@@ -201,7 +163,7 @@ priv fn seed_tool(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms:
 /// certain. The line points at a plugin only when it cannot be the wrong one:
 /// every failed call of the run went to the same, known extension. Otherwise it
 /// shows the remedy without a button.
-priv fn seed_fix(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms: i64) {
+priv fn seed_fix(mut t: Transcript, m: zlo.client.wire.TimelineMessage, leaf: u64, now_ms: i64) {
     let .Some(content) = m.content else { return }
     let text = host_remediation(content) ?? return
     let run = run_no_of(mut t, m.turn_run_id)
@@ -219,6 +181,7 @@ priv fn seed_fix(mut t: Transcript, m: zlo.client.wire.TimelineMessage, now_ms: 
         }
     }
     let at = place(mut t, "fix:${m.message_id}", run, .FixIt { text, extension }, now_ms)
+    t.live[at].leaf = leaf
     set_entry_time(mut t, at, m.at())
 }
 
@@ -454,6 +417,8 @@ pub fn Transcript.turn_spans(t: Transcript) -> std.Map<str, i64> {
     let active = active_no(t)
     let started: Vec<bool> = Vec.filled(t.runs.len(), false)
     let spans: std.Map<str, i64> = std.Map.new()
+    // Nor has one that goes on in messages that were let go.
+    let cut: Option<u64> = match t.gap { .Some(g) => if g > 0 { t.stored[g - 1].run } else { .None }, .None => .None }
     for s in t.stored {
         if !(s.role is .User) || !s.visible { continue }
         let .Some(no) = s.run else { continue }
@@ -461,7 +426,7 @@ pub fn Transcript.turn_spans(t: Transcript) -> std.Map<str, i64> {
         // from the prompt that started it.
         let steer = started[no]
         started[no] = true
-        if steer || active == .Some(no) { continue }
+        if steer || active == .Some(no) || cut == .Some(no) { continue }
         let .Some(sent) = s.at else { continue }
         let end = if (stored[no] ?? sent) > sent { stored[no] } else { seen[no] }
         if (end ?? sent) > sent { spans.insert(s.key.clone(), (end ?? sent) - sent) }

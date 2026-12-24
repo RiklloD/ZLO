@@ -1,7 +1,7 @@
 /// History search across past chats (`GET /history/search`): discover (a query),
 /// scroll (a thread and an anchor message), read (a thread) and browse (nothing).
 /// Results are the signed-in person's own threads. Also reading a thread's
-/// timeline back to a message a search found.
+/// timeline back, page by page.
 namespace zlo.client.history
 
 /// What to search for; which fields are set picks the mode.
@@ -117,28 +117,77 @@ pub fn search(c: zlo.client.Client, request: HistorySearchRequest) -> HistorySea
     c.get<HistorySearchResponse>("${zlo.client.V2}/history/search$mark$query")?
 }
 
-/// Rows asked for per timeline page while looking for a message.
-priv const REVEAL_PAGE: u64 = 500
-/// Pages read before giving up on finding the message.
-priv const REVEAL_MAX_PAGES: u64 = 40
+/// Messages one read of a timeline asks for: the most an engine gives of ZLO's own conversations.
+pub const PAGE: u64 = 200
 
-/// Reads timeline pages, newest first, until one holds `message_id`, there are no
-/// older pages, or `max_pages` were read; the pages merge into one (the oldest
-/// page's cursor kept).
-priv fn pages_until(
-    message_id: str, max_pages: u64, fetch: Option<str> -> zlo.client.wire.TimelinePage fails E,
-) -> zlo.client.wire.TimelinePage fails E {
-    let merged = fetch(.None)?
-    for _ in 1..max_pages {
-        if merged.messages.find_index({ m => m.message_id == message_id }).is_some() { break }
-        if merged.next_cursor.is_none() { break }
-        let older = fetch(merged.next_cursor)?
-        let zlo.client.wire.TimelinePage { messages, next_cursor, steer_marks, .. } = move older
-        merged.next_cursor = move next_cursor
-        merged.messages.append_move(move messages)
-        merged.steer_marks.append_move(move steer_marks)
+/// One read of a timeline: the messages before `cursor` (none: the newest), oldest first.
+pub struct TimelineRead {
+    pub cursor: Option<str>
+    /// What reads the messages before these; none when these begin the conversation.
+    pub next: Option<str>
+    /// Its oldest message.
+    pub first: str
+    pub first_sequence: u64
+    pub count: u64
+    /// None when they were let go again on the way: only where they stand is known.
+    pub messages: Option<Vec<zlo.client.wire.TimelineMessage>>
+}
+
+pub fn TimelineRead.of(move cursor: Option<str>, move page: zlo.client.wire.TimelinePage) -> TimelineRead {
+    let zlo.client.wire.TimelinePage { messages, next_cursor, steer_marks, .. } = move page
+    // The typed marks win over the rows' own fields.
+    for mark in steer_marks {
+        let at = messages.find_index({ m => m.message_id == mark.message_id }) ?? continue
+        if mark.steer.is_some() { messages[at].steer = mark.steer.clone() }
+        if !mark.notices.is_empty() { messages[at].steer_notices = mark.notices.clone() }
     }
-    merged
+    messages.sort_by { a, b => a.sequence.cmp(b.sequence) }
+    let some = !messages.is_empty()
+    TimelineRead {
+        cursor, next: next_cursor, first: if some { messages[0].message_id.clone() } else { "" }
+        first_sequence: if some { messages[0].sequence } else { 0 }, count: messages.len(), messages: .Some(messages)
+    }
+}
+
+/// How far back to read.
+pub enum Until {
+    /// One read.
+    Once
+    /// To the message with this id.
+    Message { id: str }
+    /// To where these messages are known from: that one, or any before its place.
+    Known { id: str, sequence: u64 }
+    /// To the first message.
+    Start
+}
+
+/// Reads a timeline back from `cursor`, the newest read first, until `until`, its beginning, or `most`
+/// reads. Of more than `hold` reads only the last ones keep their messages.
+pub fn walk(
+    cursor: Option<str>, until: Until, most: u64, hold: u64, fetch: Option<str> -> zlo.client.wire.TimelinePage fails E,
+) -> Vec<TimelineRead> fails E {
+    let out: Vec<TimelineRead> = []
+    let at = cursor.clone()
+    while out.len() < most {
+        let read = TimelineRead.of(at.clone(), fetch(at)?)
+        let there = match until {
+            .Once => true
+            .Message { id } => holds(read, id)
+            .Known { id, sequence } => read.first_sequence < sequence || holds(read, id)
+            .Start => false
+        }
+        // A cursor that leads nowhere new would be followed for ever.
+        let stuck = read.next == at
+        at = read.next.clone()
+        out.push(move read)
+        if out.len() > hold { let k = out.len() - hold - 1; out[k].messages = .None }
+        if there || stuck || at is .None { break }
+    }
+    out
+}
+
+priv fn holds(r: TimelineRead, id: str) -> bool {
+    if r.messages is .Some(all) { all.find_index({ m => m.message_id == id }).is_some() } else { false }
 }
 
 /// One timeline page, older than `cursor` when given.
@@ -147,11 +196,4 @@ pub fn timeline_page(c: zlo.client.Client, thread_id: str, limit: u64, cursor: O
     let path = "${zlo.client.V2}/threads/${zlo.client.seg(thread_id)}/timeline?limit=$limit"
     if cursor is .Some(at) { path.push("&cursor=${zlo.client.seg(at)}") }
     c.get<zlo.client.wire.TimelinePage>(path)?
-}
-
-/// The thread's timeline back to (at least) `message_id`, so a search hit older
-/// than the latest page can be shown.
-pub fn timeline_through(c: zlo.client.Client, thread_id: str, message_id: str) -> zlo.client.wire.TimelinePage
-    needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    pages_until(message_id, REVEAL_MAX_PAGES, { cursor => timeline_page(c, thread_id, REVEAL_PAGE, cursor)? })?
 }

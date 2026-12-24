@@ -1,0 +1,264 @@
+/// A conversation read page by page, let go and read again, against the same one read whole.
+namespace zlo.client.transcript
+
+/// Turn `i`: a prompt, two calls with something said between them, and the answer. Every fifth has a steer that the
+/// backend numbered after the second call though it was sent before it.
+priv fn turn_of(i: u64, mut n: u64, mut out: Vec<str>) {
+    let run = "00000000-0000-4000-8000-${std.text.repeat("0", 12 - "$i".len())}$i"
+    let steered = i % 5 == 3
+    let base = i * 10
+    out.push(stored_as(mut n, "user", run, "ask $i", base))
+    out.push(stored_as(mut n, "capability_display_preview", run, read_call("a$i"), base + 1))
+    out.push(stored_as(mut n, "assistant", run, "So far $i", base + 2, ",'commentary':true"))
+    out.push(stored_as(mut n, "capability_display_preview", run, read_call("b$i"), base + 5))
+    if steered { out.push(stored_as(mut n, "user", run, "steer $i", base + 4)) }
+    out.push(stored_as(mut n, "assistant", run, "answer $i", base + 6))
+}
+
+priv fn read_call(id: str) -> str { "{'invocation_id':'$id','capability_id':'builtin.read_file','status':'completed','title':'Read $id'}".replace("'", "\\'") }
+
+priv fn stored_as(mut n: u64, kind: str, run: str, content: str, minute: u64, rest: str = "") -> str {
+    n += 1
+    let (h, m) = (minute / 60, minute % 60)
+    let day = 1 + h / 24
+    let two = [if x < 10 { "0$x" } else { "$x" } for x in [day, h % 24, m]]
+    "{'message_id':'m$n','sequence':$n,'kind':'$kind','status':'finalized','turn_run_id':'$run','created_at':'2026-10-${two[0]}T${two[1]}:${two[2]}:00Z','content':'$content'$rest}"
+}
+
+/// The stored messages of `turns` turns, oldest first.
+priv fn stored_turns(turns: u64) -> Vec<zlo.client.wire.TimelineMessage> fails { std.json.Bad } {
+    let (n, out): (u64, Vec<str>) = (0, [])
+    for i in 0..turns { turn_of(i, mut n, mut out) }
+    page("[${std.text.join(out, ",")}]")?.messages
+}
+
+/// Its first `n` messages.
+priv fn early(all: Vec<zlo.client.wire.TimelineMessage>, n: u64) -> Vec<zlo.client.wire.TimelineMessage> { [m.clone() for m in all[..n]] }
+
+/// What the engine answers: at most `limit` messages before the place a cursor names.
+priv fn answered(all: Vec<zlo.client.wire.TimelineMessage>, cursor: Option<str>, limit: u64) -> zlo.client.wire.TimelinePage fails { std.json.Bad } {
+    let end = if cursor is .Some(c) { std.num.min<u64>(std.text.parse_u64(c[1..]) ?? 0, all.len()) } else { all.len() }
+    let from = end.saturating_sub(limit)
+    let p = page("[]")?
+    p.messages = [m.clone() for m in all[from..end]]
+    p.next_cursor = if from > 0 { .Some("s$from") } else { .None }
+    p
+}
+
+priv fn reads_of(all: Vec<zlo.client.wire.TimelineMessage>, cursor: Option<str>, until: zlo.client.history.Until, limit: u64, hold: u64 = 1_000) -> Vec<zlo.client.history.TimelineRead> fails { std.json.Bad } {
+    zlo.client.history.walk(cursor, until, 1_000, hold, { at => answered(all, at, limit)? })?
+}
+
+/// The conversation with its newest `limit` messages.
+priv fn opened(all: Vec<zlo.client.wire.TimelineMessage>, limit: u64) -> Transcript fails { std.json.Bad } {
+    let t = Transcript.new()
+    t.take_newest(reads_of(all, .None, .Once, limit)?, NOW)
+    t
+}
+
+priv fn back_once(mut t: Transcript, all: Vec<zlo.client.wire.TimelineMessage>, limit: u64) -> bool fails { std.json.Bad } { t.take_earlier(reads_of(all, t.earlier(), .Once, limit)?, NOW) }
+
+priv fn on_once(mut t: Transcript, all: Vec<zlo.client.wire.TimelineMessage>, limit: u64) -> bool fails { std.json.Bad } {
+    let reads = reads_of(all, t.between(), .Once, limit)?
+    let r = move reads.try_pop() ?? return false
+    t.take_between(move r, NOW)
+}
+
+/// The conversation as if it had come in one piece.
+priv fn whole(all: Vec<zlo.client.wire.TimelineMessage>) -> str fails { std.json.Bad } { shape(opened(all, 100_000)?) }
+
+/// The leaf the row that says `line` came with.
+priv fn leaf_with(t: Transcript, line: str) -> u64 {
+    let list = RowList.new()
+    let _ = list.refresh(t)
+    for i in 0..list.rows.len() { if line_of(list.rows[i]) == line { return list.leaves[i] } }
+    0
+}
+
+test "a conversation read back page by page is the one that is read at once" {
+    let all = stored_turns(23)?
+    for limit in [1u64, 3, 7, 40] {
+        let t = opened(all, limit)?
+        assert !t.began() && t.held() == limit
+        let n: u64 = 0
+        while back_once(mut t, all, limit)? { n += 1; assert n < 200 }
+        assert t.began() && t.held() == all.len() && !t.broken()
+        assert shape(t) == whole(all)?
+        // Nothing comes before the first message.
+        assert t.earlier() is .None && !back_once(mut t, all, limit)?
+    }
+}
+
+test "what was read before stays when the newest messages are read again" {
+    let all = stored_turns(12)?
+    let some = early(all, 40)
+    let t = opened(some, 9)?
+    let _ = back_once(mut t, some, 9)?
+    let _ = back_once(mut t, some, 9)?
+    let first = shape(t).split("\n")[0].clone()
+    // Five more messages, then twenty: the read goes back until it meets what is held.
+    for end in [45u64, 47, all.len()] {
+        let now = early(all, end)
+        let (id, sequence) = t.newest_stored() ?? ("", 0)
+        t.take_newest(reads_of(now, .None, .Known { id, sequence }, 9)?, NOW)
+        assert !t.broken() && t.held() == end - 13
+        assert shape(t).split("\n")[0] == first && whole(now)?.ends_with(shape(t))
+    }
+    // Read back from there it is whole again, whatever became of the pages' ends.
+    while back_once(mut t, all, 9)? {}
+    assert t.began() && shape(t) == whole(all)?
+    // The same once more changes nothing a view shows.
+    let rev = t.rev()
+    t.take_newest(reads_of(all, .None, .Once, 100_000)?, NOW)
+    let again = t.rev()
+    t.take_newest(reads_of(all, .None, .Once, 100_000)?, NOW)
+    assert shape(t) == whole(all)? && t.rev() == again && again >= rev
+}
+
+test "newest messages that do not reach back to what is held stand alone" {
+    let all = stored_turns(12)?
+    let t = opened(early(all, 10), 6)?
+    t.take_newest(reads_of(all, .None, .Once, 6)?, NOW)
+    assert t.held() == 6 && t.reads() == 1 && !t.broken()
+    assert whole(all)?.ends_with(shape(t))
+    while back_once(mut t, all, 6)? {}
+    assert shape(t) == whole(all)?
+}
+
+test "messages far from the reader are let go and read again" {
+    let all = stored_turns(40)?
+    let t = opened(all, 10)?
+    while back_once(mut t, all, 10)? {}
+    let full = whole(all)?
+    // Somebody reads near the beginning.
+    let here = leaf_with(t, "user:ask 6")
+    assert t.let_go(here, here, 25, 60)
+    assert t.broken() && t.began() && t.held() < 80
+    let parts = shape(t).split("\n…\n")
+    assert parts.len() == 2 && full.starts_with(parts[0]) && full.ends_with(parts[1])
+    assert parts[0].contains("answer 8") && parts[1].contains("answer 39") && !shape(t).contains("answer 20")
+    // The rows say where they came from, the gap from nowhere.
+    let list = RowList.new()
+    let _ = list.refresh(t)
+    let gap = list.rows.find_index({ r => r is .Gap { .. } }) ?? 0
+    assert list.leaves.len() == list.rows.len() && list.leaves[gap] == 0 && list.leaves[0] != 0
+    // The newest messages change meanwhile, and what is held elsewhere stays.
+    let more = stored_turns(41)?
+    let (id, sequence) = t.newest_stored() ?? ("", 0)
+    t.take_newest(reads_of(more, .None, .Known { id, sequence }, 10)?, NOW)
+    assert t.broken() && shape(t).starts_with(parts[0]) && shape(t).ends_with("reply:answer 40")
+    // Read on from there until it is whole.
+    let n: u64 = 0
+    while on_once(mut t, more, 10)? { n += 1; assert n < 100 }
+    assert !t.broken() && n > 5 && shape(t) == whole(more)?
+}
+
+test "at the end the oldest go, and past the hole what is before it" {
+    let all = stored_turns(40)?
+    let t = opened(all, 10)?
+    while back_once(mut t, all, 10)? {}
+    let last = leaf_with(t, "reply:answer 39")
+    assert t.let_go(last, last, 20, 50)
+    assert !t.broken() && !t.began() && t.held() <= 50 && whole(all)?.ends_with(shape(t))
+    while back_once(mut t, all, 10)? {}
+    assert shape(t) == whole(all)?
+    // From the beginning, the end is far; from the end, the beginning is.
+    let first = leaf_with(t, "user:ask 0")
+    assert t.let_go(first, first, 20, 40) && t.broken()
+    let end = leaf_with(t, "reply:answer 39")
+    assert t.let_go(end, end, 20, 1_000) && !t.broken() && !t.began()
+    assert whole(all)?.ends_with(shape(t))
+    while back_once(mut t, all, 10)? {}
+    assert shape(t) == whole(all)?
+}
+
+test "the first message is reached without holding all that lies between" {
+    let all = stored_turns(60)?
+    let t = opened(all, 10)?
+    let _ = back_once(mut t, all, 10)?
+    assert t.take_earlier(reads_of(all, t.earlier(), .Start, 10, 3)?, NOW)
+    assert t.began() && t.broken() && t.held() <= 50
+    let parts = shape(t).split("\n…\n")
+    assert whole(all)?.starts_with(parts[0]) && whole(all)?.ends_with(parts[1])
+    // Once more from a place with a hole already: there is one at most.
+    let first = leaf_with(t, "user:ask 0")
+    let _ = t.let_go(first, first, 0, 0)
+    t.keep_newest()
+    assert !t.broken() && !t.began()
+    assert t.take_earlier(reads_of(all, t.earlier(), .Message { id: "m31" }, 10, 2)?, NOW)
+    assert t.broken() && t.message_text("m31") is .Some(_)
+    assert t.take_earlier(reads_of(all, t.earlier(), .Start, 10, 1)?, NOW)
+    assert t.began() && shape(t).split("\n…\n").len() == 2
+    while on_once(mut t, all, 10)? {}
+    assert shape(t) == whole(all)?
+}
+
+test "an answer to an ask that is over is not taken" {
+    let all = stored_turns(20)?
+    let t = opened(all, 10)?
+    let late = reads_of(all, t.earlier(), .Once, 10)?
+    let again = reads_of(all, t.earlier(), .Once, 10)?
+    assert t.take_earlier(move late, NOW)
+    let held = t.held()
+    assert !t.take_earlier(move again, NOW) && t.held() == held
+    assert !on_once(mut t, all, 10)?
+}
+
+/// Thinking and gates are known from the stream alone. Of a run whose messages went they used to be drawn at the end.
+test "what only the stream told of a run goes with its messages" {
+    let all = stored_turns(30)?
+    let run = all[0].turn_run_id ?? ""
+    let t = opened(early(all, 5), 100)?
+    let _ = feed(mut t, "[{'thinking':{'id':'th','run_id':'$run','body':'Hm.'}}]")?
+    assert count_rows(t, "thinking") == 1
+    for end in [60u64, 100, all.len()] {
+        let (id, sequence) = t.newest_stored() ?? ("", 0)
+        t.take_newest(reads_of(early(all, end), .None, .Known { id, sequence }, 10)?, NOW)
+        assert t.held() == end && shape(t).ends_with(line_of(t.rows()[t.rows().len() - 1])) && !line_of(t.rows()[t.rows().len() - 1]).starts_with("thinking")
+    }
+    let last = leaf_with(t, "reply:answer 29")
+    assert t.let_go(last, last, 20, 50)
+    assert count_rows(t, "thinking") == 0 && whole(all)?.ends_with(shape(t))
+}
+
+test "a run at work keeps what the stream told, however much of it is let go" {
+    let all = stored_turns(30)?
+    let t = opened(all, 100_000)?
+    let _ = status(mut t, "running")?
+    let _ = text_update(mut t, "On it.", false, 1)?
+    let last = leaf_with(t, "reply:answer 29")
+    // One read holds all of it here, so there is nothing to let go.
+    assert !t.let_go(last, last, 0, 0)
+    let p = opened(all, 10)?
+    while back_once(mut p, all, 10)? {}
+    let _ = status(mut p, "running")?
+    let _ = text_update(mut p, "On it.", false, 1)?
+    let end = leaf_with(p, "reply:answer 29")
+    assert p.let_go(end, end, 10, 20) && shape(p).ends_with("reply:answer 29\nreply:On it.")
+}
+
+test "a turn that goes on where messages are missing has no length" {
+    let all = stored_turns(30)?
+    let t = opened(all, 7)?
+    while back_once(mut t, all, 7)? {}
+    let full = t.turn_spans().len()
+    let here = leaf_with(t, "user:ask 2")
+    assert full == 30 && t.let_go(here, here, 10, 20) && t.broken()
+    let spans = t.turn_spans()
+    // The one before the hole is cut unless a page happened to end with its answer.
+    let rows = t.rows()
+    let gap = rows.find_index({ r => r is .Gap { .. } }) ?? 0
+    let prompt = ""
+    for i in 0..gap { if rows[i] is .User { key, steer: .None, .. } { prompt = key.clone() } }
+    let whole_turn = line_of(rows[gap - 1]).starts_with("reply:")
+    assert spans.contains_str(prompt) == whole_turn && spans.contains_str("msg:m1")
+}
+
+test "a fork shows its source above its first message only" {
+    let all = stored_turns(6)?
+    let t = opened(all, 10)?
+    t.set_prefix(page("[${msg("s1", 1, "user", "", "from the source", "")}]")?.messages)
+    assert count_rows(t, "user:from the source") == 0
+    while back_once(mut t, all, 10)? {}
+    assert shape(t).starts_with("user:from the source\nsystem:Forked here\nuser:ask 0")
+}

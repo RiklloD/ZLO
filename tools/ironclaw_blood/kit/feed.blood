@@ -28,6 +28,8 @@ pub fn Feed.from_top() -> Feed { Feed { stick: false, follows: false, ..Feed.new
 
 priv const OVER: f32 = 500.0
 priv const GUESS: f32 = 60.0
+/// Heights kept beyond twice the rows there are.
+priv const SPARE: u64 = 4_000
 
 /// Takes the rows as they are now. Cheap when nothing moved.
 pub fn Feed.sync(mut f: Feed, keys: [str]) {
@@ -37,8 +39,7 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
         if same { return }
     }
     f.note_new(keys)
-    // The row at the top of the window, to put back where it was.
-    let held: Option<(str, i64)> = if !f.stick && f.list.anchor.row < f.keys.len() { .Some((f.keys[f.list.anchor.row].clone(), f.list.anchor.within)) } else { .None }
+    let held: Option<(u64, i64)> = if f.stick { .None } else { f.held(keys) }
     let heights: Vec<i64> = []
     let heads: Vec<bool> = []
     for k in keys {
@@ -47,13 +48,44 @@ pub fn Feed.sync(mut f: Feed, keys: [str]) {
     }
     let l = ui.VList.from(keys.len() + 8, 4, heights, heads, f.view, OVER)
     f.keys = [k.clone() for k in keys]
-    if held is .Some(at) {
-        let (key, within) = at
-        for i in 0..keys.len() { if keys[i] == key { l.anchor = ui.Anchor { row: i, within } } }
-    }
+    // The rows above it may turn out taller than they are taken to be: it stands where it stood all the same.
+    if held is .Some((row, top)) { l.anchor = ui.Anchor { row, within: 0 - top } }
     f.list = move l
+    // Heights of rows that went long ago are dropped, those of ones that may come back stay.
+    if f.known.len() > 2 * keys.len() + SPARE {
+        let here: std.Set<str> = std.Set.new()
+        for k in keys { let _ = here.insert(k.clone()) }
+        f.known.retain { k, _ => here.contains(k) }
+    }
     f.settled = false
     if f.stick { f.to_end() }
+}
+
+/// The row that keeps its place in the window when the rows become `keys`: which one it is then, and how far under the
+/// window's top it stands. The first in the window whose neighbour above stays as well, for what stands over a row can
+/// change the room it leaves to it (a key that begins with `~` is of one that comes and goes: never that); else the first that is still there, else the nearest one outside.
+priv fn Feed.held(f: Feed, keys: [str]) -> Option<(u64, i64)> {
+    if f.keys.is_empty() { return .None }
+    let at: Map<str, u64> = Map.with_capacity(keys.len())
+    for i in 0..keys.len() { at.insert(keys[i].clone(), i) }
+    let off = f.list.offset()
+    let from = f.list.rows.seek(off).row
+    let stays: Option<(u64, i64)> = .None
+    for i in from..f.keys.len() {
+        let top = f.list.rows.top(i) - off
+        if stays is .Some(_) && top >= f.list.view { break }
+        if f.keys[i].starts_with("~") { continue }
+        let .Some(n) = at.lookup(f.keys[i]) else { continue }
+        if if i == 0 { n == 0 } else { n > 0 && keys[n - 1] == f.keys[i - 1] } { return .Some((n, top)) }
+        if stays is .None { stays = .Some((n, top)) }
+    }
+    if stays is .Some(_) { return stays }
+    let i = from
+    while i > 0 {
+        i -= 1
+        if at.lookup(f.keys[i]) is .Some(n) { return .Some((n, f.list.rows.top(i) - off)) }
+    }
+    .None
 }
 
 /// Notes which of `keys` stand after all that were there; of a list that was empty none is new.

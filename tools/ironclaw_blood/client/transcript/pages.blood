@@ -1,0 +1,380 @@
+/// Which stretches of a long conversation are held, and what reads the others.
+///
+/// A timeline is read back page by page. Each read is a leaf: its messages may be let go once
+/// nobody reads near them, and its cursor reads them again. The newest messages always stay, so at
+/// most one stretch is missing between messages that are held:
+///
+///     … earlier …  [held][held]  [let go][let go]  [held][held, the newest]
+///
+/// What comes before the oldest leaf is known by a cursor only, whether it was ever read or not.
+namespace zlo.client.transcript
+
+/// One read, oldest first in `Transcript.leaves`.
+priv struct Leaf {
+    no: u64
+    /// What reads it: it lies right before this cursor. None for the newest messages.
+    cursor: Option<str>
+    /// Its oldest message.
+    first: str
+    count: u64
+    held: bool
+}
+
+/// The cursor that reads the messages before the oldest ones held, if there are any.
+pub fn Transcript.earlier(t: Transcript) -> Option<str> { t.earlier.clone() }
+
+/// Whether the first message of the conversation is held.
+pub fn Transcript.began(t: Transcript) -> bool { !t.leaves.is_empty() && t.earlier.is_none() }
+
+/// Whether messages between the ones held are missing, and the cursor that reads on from the older ones.
+pub fn Transcript.broken(t: Transcript) -> bool { hole(t).is_some() }
+pub fn Transcript.between(t: Transcript) -> Option<str> {
+    let .Some(k) = hole(t) else { return .None }
+    t.leaves[k].cursor.clone()
+}
+
+/// Whether it shows its source's messages before its own.
+pub fn Transcript.is_borrowed(t: Transcript) -> bool { !t.prefix.is_empty() }
+
+/// How many stored messages are held, and how many reads of the timeline are known.
+pub fn Transcript.held(t: Transcript) -> u64 { t.stored.len() }
+pub fn Transcript.reads(t: Transcript) -> u64 { t.leaves.len() }
+
+/// The newest stored message held, by id and place: how far back the next read of the newest messages has to
+/// reach, so that nothing is missing between.
+pub fn Transcript.newest_stored(t: Transcript) -> Option<(str, u64)> {
+    let best: Option<u64> = .None
+    for i in 0..t.stored.len() {
+        if best is .Some(b) { if t.stored[i].msg.sequence < t.stored[b].msg.sequence { continue } }
+        best = .Some(i)
+    }
+    let .Some(b) = best else { return .None }
+    .Some((t.stored[b].msg.message_id.clone(), t.stored[b].msg.sequence))
+}
+
+/// The first leaf that was let go.
+priv fn hole(t: Transcript) -> Option<u64> { t.leaves.find_index { l => !l.held } }
+
+/// The first leaf of the newest stretch.
+priv fn newest_from(t: Transcript) -> u64 {
+    let k = t.leaves.len()
+    while k > 0 && t.leaves[k - 1].held { k -= 1 }
+    k
+}
+
+priv fn leaf_at(t: Transcript, no: u64) -> Option<u64> { t.leaves.find_index { l => l.no == no } }
+
+priv fn new_leaf(mut t: Transcript) -> u64 {
+    t.last_leaf += 1
+    t.last_leaf
+}
+
+/// Replaces the newest messages with a page read just now.
+pub fn Transcript.set_timeline(mut t: Transcript, move page: zlo.client.wire.TimelinePage, now_ms: i64) {
+    t.take_newest([zlo.client.history.TimelineRead.of(.None, move page)], now_ms)
+}
+
+/// Takes the newest messages as they were read just now: the newest read first, the others going on back
+/// from it. Older ones that are held stay when the reads reach back to them; else messages nobody knows of
+/// would be missing between, and the older ones go.
+pub fn Transcript.take_newest(mut t: Transcript, move reads: Vec<zlo.client.history.TimelineRead>, now_ms: i64) {
+    if reads.is_empty() { return }
+    let last = reads.len() - 1
+    let next = reads[last].next.clone()
+    let (first, first_at) = (reads[last].first.clone(), reads[last].first_sequence)
+    let (revs, shape) = (revs_of(t), shape_of(t))
+
+    // The older messages of the newest stretch stay, unless this is the whole conversation.
+    let from = newest_from(t)
+    let newest: std.Set<u64> = std.Set.new()
+    for k in from..t.leaves.len() { let _ = newest.insert(t.leaves[k].no) }
+    let reaches = false
+    for s in t.stored { if newest.contains(s.leaf) && (s.msg.message_id == first || s.msg.sequence >= first_at) { reaches = true } }
+    let fresh: std.Set<str> = std.Set.new()
+    for r in reads { if r.messages is .Some(all) { for m in all { let _ = fresh.insert(m.message_id.clone()) } } }
+    let rows: Vec<Stored> = []
+    let known: Map<str, u64> = Map.new()
+    let old: Vec<Option<Stored>> = []
+    let lost: Vec<Stored> = []
+    for s in move std.mem.take(mut t.stored) {
+        if fresh.contains(s.msg.message_id) { known.insert(s.msg.message_id.clone(), old.len()); old.push(.Some(move s)) }
+        else if next.is_none() { continue }
+        else if !reaches { lost.push(move s) }
+        else if !newest.contains(s.leaf) || s.msg.sequence <= first_at { rows.push(move s) }
+    }
+    // The read that brings what the last one brought stays the same leaf.
+    let same: Option<u64> = .None
+    if last == 0 && !t.leaves.is_empty() && from < t.leaves.len() && t.leaves[t.leaves.len() - 1].first == first { same = .Some(t.leaves[t.leaves.len() - 1].no) }
+    if next.is_none() || !reaches { t.leaves = [] } else { shorten(mut t, mut rows, from, next) }
+    if t.leaves.is_empty() { t.earlier = next.clone() }
+
+    let back = move reads
+    back.reverse()
+    for r in move back {
+        let zlo.client.history.TimelineRead { cursor, first: oldest, count, messages, .. } = move r
+        let no = if same is .Some(n) { n } else { new_leaf(mut t) }
+        t.leaves.push(Leaf { no, cursor, first: oldest, count, held: true })
+        let .Some(all) = move messages else { continue }
+        seed(mut t, all, no, now_ms)
+        for m in move all {
+            let was: Option<Stored> = if known.lookup(m.message_id) is .Some(k) { std.mem.replace(mut old[k], .None) } else { .None }
+            match move was {
+                .Some(s) => if s.msg == m { rows.push(Stored { leaf: no, ..move s }) } else { rows.push(stored_of(mut t, move m, no)) }
+                .None => rows.push(stored_of(mut t, move m, no))
+            }
+        }
+    }
+    t.stored = move rows
+    arrange(mut t)
+    if !lost.is_empty() { forget_work(mut t, lost) }
+    reconcile_pending(mut t)
+    name_rows(mut t)
+    if revs_of(t) != revs || shape_of(t) != shape { touch(mut t) }
+}
+
+/// Takes the messages before the oldest ones held, the newest read first. Where some of them were let go on the
+/// way, the last ones are where the person goes, and what was held before keeps its newest stretch only.
+/// False when they are not the ones that come next: something else was read meanwhile.
+pub fn Transcript.take_earlier(mut t: Transcript, move reads: Vec<zlo.client.history.TimelineRead>, now_ms: i64) -> bool {
+    if reads.is_empty() || t.leaves.is_empty() || t.earlier.is_none() || reads[0].cursor != t.earlier { return false }
+    let skipped = reads.find_index({ r => r.messages.is_none() }).is_some()
+    if skipped && t.broken() {
+        let k: u64 = 0
+        while t.leaves[k].held { drop_leaf(mut t, k); k += 1 }
+    }
+    t.earlier = reads[reads.len() - 1].next.clone()
+    let held = ids_held(t)
+    let front: Vec<Stored> = []
+    let leaves: Vec<Leaf> = []
+    let back = move reads
+    back.reverse()
+    for r in move back {
+        let zlo.client.history.TimelineRead { cursor, first, count, messages, .. } = move r
+        let no = new_leaf(mut t)
+        leaves.push(Leaf { no, cursor, first, count, held: messages.is_some() })
+        let .Some(all) = move messages else { continue }
+        seed(mut t, all, no, now_ms)
+        for m in move all { if !held.contains(m.message_id) { front.push(stored_of(mut t, move m, no)) } }
+    }
+    leaves.append_move(std.mem.take(mut t.leaves))
+    t.leaves = move leaves
+    front.append_move(std.mem.take(mut t.stored))
+    t.stored = move front
+    after_reading(mut t)
+    true
+}
+
+/// Takes the messages that go on where the older ones held end. False when they are not those.
+pub fn Transcript.take_between(mut t: Transcript, move read: zlo.client.history.TimelineRead, now_ms: i64) -> bool {
+    let .Some(k) = hole(t) else { return false }
+    if read.cursor != t.leaves[k].cursor { return false }
+    let .Some(all) = move read.messages else { return false }
+    let held = ids_held(t)
+    // One read may bring more than was let go: what lies before is held already, or no part of this leaf.
+    let start = all.find_index({ m => m.message_id == t.leaves[k].first }) ?? 0
+    let no = t.leaves[k].no
+    let mine: Vec<zlo.client.wire.TimelineMessage> = []
+    let n: u64 = 0
+    for m in move all { if n >= start && !held.contains(m.message_id) { mine.push(move m) }; n += 1 }
+    t.leaves[k].held = true
+    t.leaves[k].count = mine.len()
+    seed(mut t, mine, no, now_ms)
+    // They come before the first message of a later leaf.
+    let later: std.Set<u64> = std.Set.new()
+    for i in k + 1..t.leaves.len() { let _ = later.insert(t.leaves[i].no) }
+    let rows: Vec<Stored> = []
+    let rest: Vec<Stored> = []
+    for s in move std.mem.take(mut t.stored) { if later.contains(s.leaf) { rest.push(move s) } else { rows.push(move s) } }
+    for m in move mine { rows.push(stored_of(mut t, move m, no)) }
+    rows.append_move(move rest)
+    t.stored = move rows
+    after_reading(mut t)
+    true
+}
+
+/// Lets messages go until `low` are held, the farthest from the person first. `from` and `to` are the leaves
+/// the first and the last row in the window belong to ([[RowList]]`.leaves`); within `near` messages of
+/// them nothing goes, nor do the newest. A person who reads past the hole has left the older ones: those go
+/// whatever is held. True when some went.
+pub fn Transcript.let_go(mut t: Transcript, from: u64, to: u64, near: u64, low: u64) -> bool {
+    let .Some(i) = leaf_at(t, from) else { return false }
+    let .Some(j) = leaf_at(t, to) else { return false }
+    let gone = false
+    if hole(t) is .Some(h) {
+        if i > h {
+            t.keep_newest()
+            return true
+        }
+        // What is held past the hole is far away: only the newest leaf stays.
+        for k in newest_from(t)..t.leaves.len() - 1 { if t.leaves[k].held { drop_leaf(mut t, k); gone = true } }
+    }
+    // Where the person reads, once leaves before it are gone.
+    let (at, end) = (i, j)
+    while t.stored.len() > low {
+        let above: u64 = 0
+        for k in 1..at { above += t.leaves[k].count }
+        let last = (hole(t) ?? t.leaves.len() - 1).saturating_sub(1)
+        let below: u64 = 0
+        for k in end + 1..last { below += t.leaves[k].count }
+        let top = at > 0 && above >= near
+        let foot = last > end && below >= near
+        if !top && !foot { break }
+        gone = true
+        if top && (!foot || above >= below) { drop_first(mut t); at -= 1; end -= 1 } else { drop_leaf(mut t, last) }
+    }
+    if gone { settle_leaves(mut t) }
+    gone
+}
+
+/// Lets go what is held past the hole, so that what comes before the newest messages is read as one stretch.
+pub fn Transcript.keep_newest(mut t: Transcript) {
+    if hole(t) is .None { return }
+    let past = newest_from(t)
+    for _ in 0..past { drop_first(mut t) }
+    settle_leaves(mut t)
+}
+
+/// Lets the oldest leaf go: from here on its cursor says what comes earlier.
+priv fn drop_first(mut t: Transcript) {
+    if t.leaves[0].held { drop_leaf(mut t, 0) }
+    let l = t.leaves.remove(0) catch { std.NotFound { .. } => return }
+    t.earlier = l.cursor.clone()
+}
+
+/// Lets the messages of leaf `k` go, and keeps where they were.
+priv fn drop_leaf(mut t: Transcript, k: u64) {
+    let no = t.leaves[k].no
+    t.leaves[k].held = false
+    let stays: Vec<Stored> = []
+    let lost: Vec<Stored> = []
+    for s in move std.mem.take(mut t.stored) { if s.leaf == no { lost.push(move s) } else { stays.push(move s) } }
+    t.stored = move stays
+    forget_work(mut t, lost)
+}
+
+priv fn settle_leaves(mut t: Transcript) {
+    arrange(mut t)
+    touch(mut t)
+}
+
+priv fn after_reading(mut t: Transcript) {
+    order_work_read(mut t)
+    arrange(mut t)
+    reconcile_pending(mut t)
+    name_rows(mut t)
+    touch(mut t)
+}
+
+/// The newest stretch keeps `rows` of the messages it had, and is read again from where `next` begins. Leaves
+/// that have none left go; the last two become one when a single read brings both.
+priv fn shorten(mut t: Transcript, mut rows: Vec<Stored>, from: u64, next: Option<str>) {
+    let left: Map<u64, u64> = Map.new()
+    for s in rows { left.insert(s.leaf, (left.lookup(s.leaf) ?? 0) + 1) }
+    let k = t.leaves.len()
+    while k > from {
+        k -= 1
+        let n = left.lookup(t.leaves[k].no) ?? 0
+        if n == 0 { let _ = t.leaves.remove(k) catch { std.NotFound { .. } => return } } else { t.leaves[k].count = n }
+    }
+    let n = t.leaves.len()
+    if n <= from { return }
+    t.leaves[n - 1].cursor = next.clone()
+    if n - from < 2 || t.leaves[n - 1].count + t.leaves[n - 2].count > zlo.client.history.PAGE { return }
+    let (into, gone) = (t.leaves[n - 2].no, t.leaves[n - 1].no)
+    t.leaves[n - 2].cursor = next.clone()
+    t.leaves[n - 2].count += t.leaves[n - 1].count
+    let _ = t.leaves.try_pop()
+    for i in 0..rows.len() { if rows[i].leaf == gone { rows[i].leaf = into } }
+    for i in 0..t.live.len() { if t.live[i].leaf == gone { t.live[i].leaf = into } }
+}
+
+/// What the stream and the stored previews told of runs whose messages went goes with them: without a message
+/// to stand at it would be drawn at the end. A run that still works keeps what only the stream told.
+priv fn forget_work(mut t: Transcript, lost: [Stored]) {
+    let leaves: std.Set<u64> = std.Set.new()
+    for l in t.leaves { if l.held { let _ = leaves.insert(l.no) } }
+    let runs: std.Set<u64> = std.Set.new()
+    let active = active_no(t)
+    for s in lost { if s.run is .Some(no) { if active != .Some(no) { let _ = runs.insert(no) } } }
+    let old = std.mem.take(mut t.live)
+    for e in move old {
+        let goes = if e.leaf != 0 { !leaves.contains(e.leaf) } else if e.run is .Some(no) { runs.contains(no) } else { false }
+        if !goes { t.live.push(move e) }
+    }
+    index_live(mut t)
+}
+
+priv fn index_live(mut t: Transcript) {
+    t.live_at.clear()
+    for i in 0..t.live.len() { t.live_at.insert(t.live[i].key.clone(), i) }
+}
+
+/// Puts the work of each run in the order of the leaves it was read with: older leaves are read later. What only the
+/// stream told stays before what followed it.
+priv fn order_work_read(mut t: Transcript) {
+    let rank: Map<u64, u64> = Map.new()
+    for k in 0..t.leaves.len() { rank.insert(t.leaves[k].no, k) }
+    let last = t.leaves.len()
+    let ahead: Vec<u64> = Vec.filled(t.runs.len() + 1, last)
+    let place: Map<u64, u64> = Map.with_capacity(t.live.len())
+    let i = t.live.len()
+    while i > 0 {
+        i -= 1
+        let run = by_run(t.live[i].run, t)
+        if t.live[i].leaf != 0 { ahead[run] = rank.lookup(t.live[i].leaf) ?? last }
+        place.insert(t.live[i].id, ahead[run])
+    }
+    t.live.sort_by { a, b => (place.lookup(a.id) ?? last).cmp(place.lookup(b.id) ?? last) }
+    index_live(mut t)
+}
+
+/// Orders each stretch, and finds where the newest one begins when something is missing before it. The backend
+/// renumbers a steer when the model reads it; it stands where it was sent instead, if every message says when it was.
+priv fn arrange(mut t: Transcript) {
+    t.gap = .None
+    if hole(t).is_some() {
+        let late: std.Set<u64> = std.Set.new()
+        for k in newest_from(t)..t.leaves.len() { let _ = late.insert(t.leaves[k].no) }
+        t.gap = t.stored.find_index { s => late.contains(s.leaf) }
+    }
+    let newer: Vec<Stored> = []
+    if t.gap is .Some(g) {
+        let all = std.mem.take(mut t.stored)
+        for s in move all { if t.stored.len() < g { t.stored.push(move s) } else { newer.push(move s) } }
+        by_time(mut newer)
+    }
+    by_time(mut t.stored)
+    t.stored.append_move(move newer)
+}
+
+priv fn by_time(mut all: Vec<Stored>) { if all.all({ s => s.at.is_some() }) { all.sort_by { a, b => (a.at ?? 0).cmp(b.at ?? 0) } } }
+
+priv fn ids_held(t: Transcript) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for s in t.stored { let _ = out.insert(s.msg.message_id.clone()) }
+    out
+}
+
+/// A message sent from here has its bubble's key, which may be known only now.
+priv fn name_rows(mut t: Transcript) {
+    for i in 0..t.stored.len() {
+        let key = key_for(t, t.stored[i].msg.message_id)
+        if t.stored[i].rev != 0 && t.stored[i].key == key { continue }
+        t.stored[i].key = key
+        t.stored[i].rev = fresh_rev(mut t)
+    }
+}
+
+/// What tells one set of stored messages from another, and one set of leaves.
+priv fn revs_of(t: Transcript) -> Vec<u64> { [s.rev for s in t.stored] }
+priv fn shape_of(t: Transcript) -> Vec<u64> {
+    let out: Vec<u64> = [if t.earlier.is_some() { 1 } else { 0 }]
+    for l in t.leaves { out.push(l.no); out.push(if l.held { 1 } else { 0 }) }
+    out
+}
+
+/// The stored calls of a run become its cards.
+priv fn seed(mut t: Transcript, messages: [zlo.client.wire.TimelineMessage], leaf: u64, now_ms: i64) {
+    for m in messages { if m.kind is .Known(.CapabilityDisplayPreview) { seed_tool(mut t, m, leaf, now_ms) } }
+    for m in messages { if m.kind is .Known(.ToolResultReference) { seed_fix(mut t, m, leaf, now_ms) } }
+}
