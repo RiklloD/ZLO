@@ -19,6 +19,6 @@ pub fn picked(mut s: zlo.State, m: Menu, _ix: u64) { match m { .Copy { text } =>
 
 /// The same for words an `Editor` holds, pressed on byte `byte` of them.
 pub fn on_words(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, byte: u32, at: ui.Rect) {
-    let _ = e.apply(.Aside { at: byte, point: at })
+    let _ = e.apply(.Aside { at: byte, x: at.x, y: at.y })
     if move e.apply(.Copy) is .Copy { text } { ask(mut acts, move text, at) }
 }

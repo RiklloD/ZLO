@@ -14,7 +14,7 @@ pub fn on(mut s: zlo.State, move x: Say) {
     if edit is .Focus { on: false } { if s.words.id == id { s.words = Marked {} }; return }
     if s.words.id != id || s.words.text.text != text { s.words = Marked { id, text: zlo.kit.Editor.of(text) } }
     if w > 0.0 { s.words.w = w }
-    if edit is .Aside { at, point } { zlo.pages.offer.on_words(mut s.words.text, mut s.acts, at, point); return }
+    if edit is .Aside { at, x, y } { zlo.pages.offer.on_words(mut s.words.text, mut s.acts, at, zlo.kit.at_point(x, y)); return }
     if move s.words.text.apply(move edit) is .Copy { text: picked } { s.acts.push(.Copy { text: picked }) }
 }
 
@@ -52,7 +52,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, id: str, text: str,
     v.on_input { move e =>
         let edit: Option<zlo.kit.Edit> = match e.kind {
             .Down { button: .Left, clicks } => .Some(if clicks > 1 { .Around { at, whole_line: clicks > 2 } } else { .To { at, extend: e.mods.shift, goal: .None } })
-            .Down { button: .Right, .. } => if zlo.pages.offer.here() { .Some(.Aside { at, point: zlo.kit.at_point(e.rect.x + e.x, e.rect.y + e.y) }) } else { .None }
+            .Down { button: .Right, .. } => if zlo.pages.offer.here() { .Some(.Aside { at, x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .None }
             .Move => if dragging { .Some(.To { at, extend: true, goal: .None }) } else { .None }
             .Up { .. } | .Cancel => if dragging { .Some(.Release) } else { .None }
             .Blur => .Some(.Focus { on: false })

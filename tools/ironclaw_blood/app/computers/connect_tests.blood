@@ -56,7 +56,7 @@ fn ask(move routes: Vec<zlo.client.scripted.Route>, may_repair: bool) -> Told ne
 fn asked_for(t: Told, what: str) -> u64 { let n: u64 = 0; for x in t.saw { if x.line.contains(what) { n += 1 } }; n }
 
 test "a turned down token is replaced once by tailnet identity, and the new one is used and kept" {
-    provide { zlo.client.scripted.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, zlo.host.Pipe, zlo.client.keychain.Login, zlo.client.file_index.Names } {
+    provide { zlo.client.scripted.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, zlo.host.Pipe, zlo.host.Pictures, zlo.client.keychain.Login, zlo.client.file_index.Names } {
         let answers = zlo.client.scripted.script("/session", [(401u16, "{\"error\":\"unauthorized\"}"), (200u16, SESSION.clone())])
         let t = ask(turning_down(ONE_CLICK, [zlo.client.scripted.route("/api/auth/pair/tailnet", 200u16, paired_as(STUDIO)), move answers]), true)?
         assert t.reached && t.repaired && t.token == "icd_new"

@@ -5,7 +5,7 @@ namespace zlo.pages.reading
 /// Applies what the box reports; whatever would change the text does nothing.
 pub fn apply(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, move say: zlo.kit.EditorSay) {
     let .Edit(edit) = move say else { return }
-    if edit is .Aside { at, point } { zlo.pages.offer.on_words(mut e, mut acts, at, point); return }
+    if edit is .Aside { at, x, y } { zlo.pages.offer.on_words(mut e, mut acts, at, zlo.kit.at_point(x, y)); return }
     let safe = match edit { .To { .. } | .Around { .. } | .Move { .. } | .SelectAll | .Release | .Scroll { .. } | .Focus { .. } | .Copy => true, _ => false }
     if !safe { return }
     if move e.apply(move edit) is .Copy { text } { acts.push(.Copy { text }) }
