@@ -32,7 +32,9 @@ test "a line that runs from right to left stands in the order it is read in, and
     let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
     defer w.close()
     let shell = ui.FakeShell {}
+    let drawn = false
     let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        drawn = true
         let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
         let text = "שלום ZLO יום"
         let one = [span(text)]
@@ -51,13 +53,16 @@ test "a line that runs from right to left stands in the order it is read in, and
         // Without such a script nothing is turned.
         assert !zlo.kit.lay(mut v, l, [span("plain — 한국어 🎉")], 300.0, 22.0, true).turned
     }
+    assert drawn
 }
 
 test "a press finds the letter the caret would stand at, whichever way the line runs" {
     let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
     defer w.close()
     let shell = ui.FakeShell {}
+    let drawn = false
     let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        drawn = true
         let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
         for text in ["שלום ZLO יום", "say שלום יום now", "שלום 42 עולם\nוגם", "plain"] {
             let spans = [span(text)]
@@ -73,13 +78,16 @@ test "a press finds the letter the caret would stand at, whichever way the line 
             }
         }
     }
+    assert drawn
 }
 
 test "the caret walks from right to left through such words, and each step is one letter" {
     let w = ui.Scene.open<Nothing>(64, 400.0, 200.0)
     defer w.close()
     let shell = ui.FakeShell {}
+    let drawn = false
     let _ = w.step_with(0u8, mut shell, ui.OutlineText {}) { _, mut v =>
+        drawn = true
         let l = zlo.kit.Look { p: zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false)) }
         let text = "שלום"
         let spans = [span(text)]
@@ -92,4 +100,5 @@ test "the caret walks from right to left through such words, and each step is on
         }
         assert std.f32.abs(last - o.spread()[0].0) < 0.1
     }
+    assert drawn
 }
