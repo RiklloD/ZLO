@@ -84,6 +84,14 @@ async fn listeners(
     root: &Arc<InMemoryBackend>,
     remote: Option<RemoteAccessPolicy>,
 ) -> (Listeners, Arc<dyn EnvironmentAccessService>) {
+    listeners_asking(root, Arc::new(move || remote.clone())).await
+}
+
+/// The same, where `remote` is asked how remote access stands on every request.
+async fn listeners_asking(
+    root: &Arc<InMemoryBackend>,
+    remote: Arc<dyn Fn() -> Option<RemoteAccessPolicy> + Send + Sync>,
+) -> (Listeners, Arc<dyn EnvironmentAccessService>) {
     let service = open_environment_access_for_test(Arc::clone(root), "Studio")
         .await
         .expect("environment access opens");
@@ -597,6 +605,64 @@ async fn tailnet_pairing_only_for_owners_on_the_identity_listener() {
         (status, body["error"].clone()),
         (StatusCode::FORBIDDEN, json!("tailnet_pairing_disabled"))
     );
+}
+
+/// Turned off while the backend runs, remote access is gone from the very
+/// next answer on: no address, no one-click pairing. Turned on again it is
+/// back, all without a restart.
+#[tokio::test]
+async fn remote_access_that_is_turned_off_is_off_at_once() {
+    let root = Arc::new(InMemoryBackend::default());
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let asked = Arc::clone(&on);
+    let (listeners, _) = listeners_asking(
+        &root,
+        Arc::new(move || {
+            asked
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| one_click(true))
+                .flatten()
+        }),
+    )
+    .await;
+    let descriptor = || {
+        request(
+            Method::GET,
+            "/.well-known/ironclaw/environment",
+            None,
+            None,
+            [10, 0, 0, 1],
+        )
+    };
+    let pair = || {
+        let mut request = request(
+            Method::POST,
+            "/api/auth/pair/tailnet",
+            None,
+            Some(json!({ "client": client() })),
+            [127, 0, 0, 1],
+        );
+        request
+            .headers_mut()
+            .insert("tailscale-user-login", OWNER.parse().expect("header"));
+        request
+    };
+    let (_, before) = send(&listeners.main, descriptor()).await;
+    assert_eq!(before["tailnet_url"], "https://studio.tailabc123.ts.net");
+
+    on.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_, off) = send(&listeners.main, descriptor()).await;
+    assert_eq!(off["tailnet_url"], Value::Null, "{off}");
+    assert_eq!(off["pairing"], json!(["one_time_code"]));
+    let (status, body) = send(&listeners.identity, pair()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "tailnet_pairing_disabled");
+
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, again) = send(&listeners.main, descriptor()).await;
+    assert_eq!(again["tailnet_url"], before["tailnet_url"]);
+    let (status, body) = send(&listeners.identity, pair()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 async fn mint_with(router: &Router, bearer: &str, body: Value) -> (StatusCode, Value) {

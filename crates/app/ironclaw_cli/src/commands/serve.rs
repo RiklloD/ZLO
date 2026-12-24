@@ -400,8 +400,10 @@ impl ServeCommand {
         // `[remote]`: resolved before the runtime so the local-account check
         // runs once per start. `None` keeps the backend loopback-only with no
         // identity listener.
-        let remote_plan =
-            crate::commands::serve_remote::RemoteServePlan::from_config(config_file.as_ref());
+        let remote_plan = crate::commands::serve_remote::RemoteServePlan::from_config(
+            config_file.as_ref(),
+            &boot_config.home().config_file_path(),
+        );
         // `[update]`: the self-update routes and the descriptor's
         // `self_update` flag. Records live under `<home>/update/`; a job this
         // backend starts runs detached and survives its restart.

@@ -92,8 +92,9 @@ pub struct EnvironmentAccessRouteConfig {
     pub service: Arc<dyn EnvironmentAccessService>,
     /// The backend build, reported as `server_version`.
     pub server_version: String,
-    /// `Some` while `[remote] enabled`.
-    pub remote: Option<RemoteAccessPolicy>,
+    /// `Some` while `[remote] enabled`. Asked on every request: remote
+    /// access is turned off (and on again) while the backend runs.
+    pub remote: Arc<dyn Fn() -> Option<RemoteAccessPolicy> + Send + Sync>,
     /// The commit the backend was built from, reported as `build_commit`.
     pub build_commit: Option<String>,
     /// Whether `[update]` is set up right now, reported as `self_update`.
@@ -110,7 +111,7 @@ pub struct EnvironmentAccessRouteConfig {
 struct RouteState {
     service: Arc<dyn EnvironmentAccessService>,
     server_version: String,
-    remote: Option<RemoteAccessPolicy>,
+    remote: Arc<dyn Fn() -> Option<RemoteAccessPolicy> + Send + Sync>,
     build_commit: Option<String>,
     self_update: Arc<dyn Fn() -> bool + Send + Sync>,
     addresses: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -314,17 +315,14 @@ fn is_operator(capabilities: Option<Extension<WebUiV2Capabilities>>) -> bool {
     capabilities.is_some_and(|Extension(caps)| caps.operator_webui_config)
 }
 
-fn one_click_allowed(remote: Option<&RemoteAccessPolicy>) -> bool {
-    remote.is_some_and(|remote| remote.one_click)
-}
-
 async fn get_descriptor(State(state): State<Arc<RouteState>>) -> Response {
     let identity = match state.service.environment().await {
         Ok(identity) => identity,
         Err(error) => return service_error(error),
     };
+    let remote = (state.remote)();
     let mut pairing = vec![PairingMethod::OneTimeCode];
-    if one_click_allowed(state.remote.as_ref()) {
+    if remote.as_ref().is_some_and(|remote| remote.one_click) {
         pairing.push(PairingMethod::TailnetIdentity);
     }
     Json(EnvironmentDescriptor {
@@ -333,10 +331,7 @@ async fn get_descriptor(State(state): State<Arc<RouteState>>) -> Response {
         server_version: state.server_version.clone(),
         protocol_version: ENVIRONMENT_PROTOCOL_VERSION,
         pairing,
-        tailnet_url: state
-            .remote
-            .as_ref()
-            .map(|remote| remote.tailnet_url.clone()),
+        tailnet_url: remote.map(|remote| remote.tailnet_url),
         build_commit: state.build_commit.clone(),
         self_update: (state.self_update)(),
         addresses: (state.addresses)(),
@@ -374,7 +369,7 @@ async fn pair_tailnet(
     let Some(Extension(caller)) = caller else {
         return not_found();
     };
-    let Some(remote) = state.remote.as_ref().filter(|remote| remote.one_click) else {
+    let Some(remote) = (state.remote)().filter(|remote| remote.one_click) else {
         return pairing_error(PairingErrorCode::TailnetPairingDisabled);
     };
     let Some(login) = caller.login.filter(|login| {

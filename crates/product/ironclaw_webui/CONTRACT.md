@@ -139,6 +139,10 @@ Invariants:
 - Tailscale identity headers are trusted only through
   `identity_listener_router`; the handler reads the extension it inserts,
   never the raw header, and `main_listener_router` strips the headers.
+- How `[remote]` stands is asked on every request (`EnvironmentAccessRouteConfig::remote`): once
+  `zlo remote disable` wrote it, the descriptor names no tailnet URL and no private address, and
+  one-click pairing is refused, without a restart. An address is named only while this backend
+  listens on the identity port it leads to.
 - Both listeners bind loopback. `ironclaw serve` binds the identity
   listener on `127.0.0.1:[remote].identity_port` only while `[remote]
   enabled = true`; `reject_non_loopback_privileged_local_runtime` is

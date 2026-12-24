@@ -9,6 +9,7 @@
 //! listener keeps `serve`'s own loopback rule unchanged.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -22,9 +23,13 @@ use ironclaw_webui::{
 };
 
 /// `[remote]` resolved for this start, with the local-account check done.
+#[derive(Clone)]
 pub(crate) struct RemoteServePlan {
     settings: RemoteSettings,
-    one_click: bool,
+    other_accounts: bool,
+    /// Where `[remote]` is read again: `remote disable` and `remote enable`
+    /// write it while this backend runs.
+    config_path: PathBuf,
 }
 
 impl RemoteServePlan {
@@ -32,7 +37,10 @@ impl RemoteServePlan {
     /// checked on every start (one created after `remote enable` still turns
     /// one-click pairing off); when the check itself fails, one-click stays
     /// off rather than trusting an unknown machine.
-    pub(crate) fn from_config(config_file: Option<&RebornConfigFile>) -> Option<Self> {
+    pub(crate) fn from_config(
+        config_file: Option<&RebornConfigFile>,
+        config_path: &Path,
+    ) -> Option<Self> {
         let settings = config_file
             .and_then(|file| file.remote.as_ref())
             .and_then(|remote| remote.resolve())?;
@@ -48,17 +56,33 @@ impl RemoteServePlan {
             }
         };
         Some(Self {
-            one_click: settings.one_click(other_accounts),
             settings,
+            other_accounts,
+            config_path: config_path.to_path_buf(),
         })
     }
 
-    fn policy(&self) -> RemoteAccessPolicy {
-        RemoteAccessPolicy {
-            tailnet_url: self.settings.tailnet_url.clone(),
-            owner_logins: self.settings.owner_logins.clone(),
-            one_click: self.one_click,
-        }
+    /// How `[remote]` stands now. `None` once it was turned off, and while it
+    /// names another identity port than the one this backend listens on: the
+    /// tailnet address leads nowhere then until the next start.
+    fn policy(&self) -> Option<RemoteAccessPolicy> {
+        let file = match RebornConfigFile::load(&self.config_path) {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::debug!(
+                    target: "ironclaw::reborn::cli::serve",
+                    %error,
+                    "config.toml unreadable; remote access reads as off"
+                );
+                None
+            }
+        };
+        let settings = file?.remote?.resolve()?;
+        (settings.identity_port == self.settings.identity_port).then(|| RemoteAccessPolicy {
+            one_click: settings.one_click(self.other_accounts),
+            tailnet_url: settings.tailnet_url,
+            owner_logins: settings.owner_logins,
+        })
     }
 
     fn identity_addr(&self) -> SocketAddr {
@@ -80,6 +104,8 @@ pub(crate) fn device_token_authenticator(
 /// The descriptor, pairing and device routes. The descriptor also says
 /// which commit this build is, whether `[update]` is set up, the private
 /// listener's tailnet addresses, and whether peer links are answered.
+/// Without a `plan` nothing listens for the tailnet until the next start,
+/// whatever `[remote]` says meanwhile.
 pub(crate) fn route_mount(
     service: Arc<dyn EnvironmentAccessService>,
     plan: Option<&RemoteServePlan>,
@@ -87,16 +113,23 @@ pub(crate) fn route_mount(
     addresses: AdvertisedAddresses,
     peer_links: bool,
 ) -> SplitRouteMount {
+    let plan = plan.cloned();
+    let policy = Arc::new(move || plan.as_ref().and_then(RemoteServePlan::policy));
     environment_access_route_mount(EnvironmentAccessRouteConfig {
         service,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
-        remote: plan.map(RemoteServePlan::policy),
+        remote: Arc::clone(&policy) as _,
         build_commit: crate::commands::update::current_build().commit,
         self_update: {
             let self_update = Arc::clone(self_update);
             Arc::new(move || self_update.configured())
         },
-        addresses: Arc::new(move || addresses.current()),
+        // Turned off, the private listener ends with this backend too: no
+        // client is to learn an address that is about to go.
+        addresses: Arc::new(move || match policy() {
+            Some(_) => addresses.current(),
+            None => Vec::new(),
+        }),
         peer_links,
     })
 }
@@ -196,5 +229,52 @@ pub(crate) async fn finish_identity_listener(
         Err(join) => Err(anyhow::anyhow!(
             "remote identity listener task panicked: {join}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironclaw_config::{RemoteSection, write_remote_section};
+
+    fn section(enabled: bool, identity_port: u16) -> RemoteSection {
+        RemoteSection {
+            enabled: Some(enabled),
+            identity_port: Some(identity_port),
+            owner_logins: Some(vec!["owner@example.com".into()]),
+            trust_local_users: Some(true),
+            tailnet_url: Some("https://studio.tailabc123.ts.net".into()),
+            https_port: Some(443),
+            private_port: None,
+        }
+    }
+
+    /// `remote disable` and `remote enable` only write `config.toml`; the
+    /// backend that runs has to say what stands there, not what stood there
+    /// when it started.
+    #[test]
+    fn policy_follows_the_config_while_the_backend_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[webui]\nlisten_port = 3000\n").expect("seed");
+        write_remote_section(&path, &section(true, 3001)).expect("enable");
+        let file = RebornConfigFile::load(&path).expect("load");
+        let plan = RemoteServePlan::from_config(file.as_ref(), &path).expect("enabled at start");
+        let policy = plan.policy().expect("on");
+        assert_eq!(policy.tailnet_url, "https://studio.tailabc123.ts.net");
+        assert!(policy.one_click);
+
+        write_remote_section(&path, &section(false, 3001)).expect("disable");
+        assert!(plan.policy().is_none(), "off without a restart");
+
+        write_remote_section(&path, &section(true, 3001)).expect("enable again");
+        assert!(plan.policy().is_some(), "on again without a restart");
+
+        // Another port is served now, and nothing of this backend is behind it.
+        write_remote_section(&path, &section(true, 3002)).expect("move");
+        assert!(plan.policy().is_none());
+
+        std::fs::write(&path, "[remote").expect("break");
+        assert!(plan.policy().is_none(), "unreadable reads as off");
     }
 }
