@@ -53,14 +53,14 @@ fn wheel(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, dy: f32) {
 }
 
 /// The rows of messages in the window, and where each stands.
-fn standing(s: zlo.State) -> Vec<(str, f32)> {
-    let f = s.chat.talks[0].feed
+fn standing(s: zlo.State) -> Vec<(str, f32)> { standing_in(s.chat.talks[0].feed) }
+fn standing_in(f: zlo.kit.Feed) -> Vec<(str, f32)> {
     [(f.keys[k].clone(), f.row_top(k)) for k in 0..f.keys.len() if f.row_top(k) + f.row_height(k) > 0.0 && f.row_top(k) < f.room() && !f.keys[k].starts_with("~")]
 }
 
 /// How far what was in the window has moved.
-fn moved(s: zlo.State, was: Vec<(str, f32)>) -> f32 {
-    let f = s.chat.talks[0].feed
+fn moved(s: zlo.State, was: Vec<(str, f32)>) -> f32 { moved_in(s.chat.talks[0].feed, was) }
+fn moved_in(f: zlo.kit.Feed, was: Vec<(str, f32)>) -> f32 {
     let most: f32 = 0.0
     let found = false
     for x in was {
@@ -271,5 +271,42 @@ test "a fork is cut at its message, whatever lies before it is held or not" {
         while up_till_asked(mut s, mut w) is .Some(a) { answer(mut s, mut w, a, 130, 40) }
         zlo.chat.reading.picked(mut s, no, "msg:m97", 1)
         assert forks(mut s) == .Some((49, .None))
+    }
+}
+
+test "the talk with Nova is read further back too, a refused page with one press" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        s.fixture = false
+        s.link.session = .Some(zlo.client.wire.SessionInfo { tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app") })
+        s.mission.store.map.nova_thread_id = .Some("nova")
+        zlo.mission.talk.open(mut s)
+        let .Some(i) = zlo.chat.find(s, "nova") else { assert false; return }
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.At { no: s.chat.talks[i].no, say: .Loaded { asked: s.chat.talks[i].shown + 1, reads: .Ok([zlo.client.history.TimelineRead.of(.None, page(90, .None, 40))]) } }))
+        zlo.mission.driving.land(mut s)
+        let w = ui.Scene.new<zlo.Msg>(1280.0, 820.0)
+        defer w.close()
+        zlo.hand.look(mut s, mut w)
+        let asks: Vec<Asked> = []
+        for _ in 0..200 {
+            if asked(mut s) is .Some(a) { asks.push(a); break }
+            zlo.hand.act(mut s, mut w, [.Wheel { x: 640.0, y: 600.0, dy: -200.0, dx: 0.0, precise: true }])
+        }
+        assert asks.len() == 1 && asks[0].what == .Earlier
+        for _ in 0..40 { zlo.hand.act(mut s, mut w, [.Wheel { x: 640.0, y: 600.0, dy: -300.0, dx: 0.0, precise: true }]) }
+        assert zlo.hand.shows(w, "Reading earlier messages") && asked(mut s) is .None
+        zlo.on(mut s, .Chat(.At { no: asks[0].no, say: .Past(.Got { turn: asks[0].turn, what: asks[0].what.clone(), reads: .Err(zlo.client.Failure { kind: .Api, message: "The store is busy", status: 503u16, code: "" }) }) }))
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "The earlier messages couldn't be read.")
+        zlo.hand.tap(mut s, mut w, "Try again")
+        let .Some(a) = asked(mut s) else { assert false; return }
+        assert a.cursor == asks[0].cursor
+        let was = standing_in(s.mission.talk.feed)
+        assert !was.is_empty()
+        let reads = zlo.client.history.walk(a.cursor, .Once, 1, 1) { at => page(90, at, 40) }
+        zlo.on(mut s, .Chat(.At { no: a.no, say: .Past(.Got { turn: a.turn, what: a.what.clone(), reads: .Ok(move reads) }) }))
+        zlo.hand.look(mut s, mut w)
+        assert s.chat.talks[i].t.held() == 80 && moved_in(s.mission.talk.feed, was) < 0.5
     }
 }
