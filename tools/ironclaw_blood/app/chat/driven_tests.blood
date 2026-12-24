@@ -412,3 +412,32 @@ test "an answer that was finished while the line was cut stands there once, whol
         assert !s.chat.talks[0].t.is_running()
     }
 }
+
+/// How many pasted tokens are on their way.
+priv fn tokens(s: zlo.State) -> u64 { let n: u64 = 0; for t in s.jobs { if t.job is .Chat(.Token { .. }) { n += 1 } }; n }
+
+test "a pasted token goes once and is kept nowhere, and one that was refused is said and asked for again" {
+    provide { std.sys.Random.Fixed } {
+        let s = working(0)
+        s.fixture = false
+        let no = s.chat.talks[0].no
+        frame_of(mut s, "projection_update", "{'run_status':{'run_id':'$RUN','status':'blocked_auth'}},{'gate':{'run_id':'$RUN','gate_kind':'auth','gate_ref':'g1','headline':'Connect','auth_context':{'challenge_kind':'manual_token','provider':'github'}}}")
+        s.jobs.clear()
+        let gate = zlo.client.auth.TokenGate { thread_id: "t1", run_id: RUN, gate_ref: "g1", provider: "github" }
+        let paste = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: " ghp_x " }
+        // An empty field sends nothing.
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 0
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.Paste { run: RUN, gate_ref: "g1", change: paste.clone() }) }))
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 1 && s.chat.talks[0].gates.token is .None
+        // Enter pressed twice.
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 1
+        zlo.on(mut s, .Chat(.At { no, say: .Did { of: .Gate { gate_ref: "g1" }, why: .Some(zlo.client.Failure { kind: .Api, status: 400, message: "That token was turned down." }) } }))
+        assert s.chat.talks[0].error.contains("That token was turned down.")
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.Paste { run: RUN, gate_ref: "g1", change: paste.clone() }) }))
+        zlo.on(mut s, .Chat(.At { no, say: .Gate(.PasteSend { gate: gate.clone() }) }))
+        assert tokens(s) == 2
+    }
+}

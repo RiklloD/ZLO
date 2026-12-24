@@ -46,3 +46,18 @@ test "and when the stored reply takes the live one's place at the same moment" {
     for i in 0..c.items.len() { for p in passages(c, i) { words.push(p.text); words.push("|") } }
     assert words == "hi|It stays under one percent.|"
 }
+
+test "a fetched file is kept whole in a folder of its own, or not at all" {
+    provide { std.sys.MemFs } {
+        let data = std.bytes.of_str("Station;Hours\nA;12\n")
+        let path = keep("/tmp/zlo/attachment-1", "hours.csv", data.clone())?
+        assert path == "/tmp/zlo/attachment-1/hours.csv" && std.sys.Fs.read(path)? == data
+        // Fetched again it is written over, never added to.
+        let _ = keep("/tmp/zlo/attachment-1", "hours.csv", std.bytes.of_str("A"))?
+        assert std.sys.Fs.read(path)? == std.bytes.of_str("A")
+        // Where it cannot be written there is no half of it.
+        std.sys.Fs.write_atomic("/tmp/plain", std.bytes.of_str("x"))?
+        let failed = try { let _ = keep("/tmp/plain/attachment-2", "hours.csv", data.clone())?; false } catch { std.sys.IoError { .. } => true }
+        assert failed
+    }
+}

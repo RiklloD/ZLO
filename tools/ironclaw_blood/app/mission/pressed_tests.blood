@@ -243,3 +243,15 @@ test "the document beside the garden opens in its app, and its field asks for so
         assert zlo.mission.driving.last(s) is .Message { text, thread_id, .. } && text == "shorter" && thread_id == "thesis-ch3"
     }
 }
+
+test "a wash on glass lets through what the glass does, and is solid on a solid ground" {
+    let p = zlo.kit.Palette.from_seed(zlo.kit.theme_for("", false))
+    let (wash, on) = (zlo.mission.optics.wash(p), zlo.mission.optics.glass_ink(p))
+    p.clear = false
+    assert zlo.mission.optics.laid(wash, on, p) == wash.on(on)
+    p.clear = true
+    let through = zlo.mission.optics.laid(wash, on, p)
+    assert through.a > 0.0 && through.a < 0.2
+    // The sidebar is no glass.
+    assert zlo.mission.optics.laid(wash, p.surface, p) == wash.on(p.surface)
+}
