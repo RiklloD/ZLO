@@ -302,6 +302,31 @@ test "a long name is cut and never left out" {
     }
 }
 
+/// The line under a name that stood over its planet lay on the planet's own ring, grey on grey.
+test "a name does not lie on the ring its own planet wears" {
+    let read: u64 = 0
+    let over: u64 = 0
+    for size in [(W, H), (1280.0f32, 800.0f32), (1440.0, 900.0)] {
+        let sky = placed(zlo.scenes.data.day_busy())
+        let look = page(.None, size.0, size.1)
+        for i in 0..sky.planets.len() { sky.planets[i].dial = RINGED }
+        let r = standing(sky, look)
+        let lens = r.pose(sky, look).lens()
+        for i in 0..r.globes.len() {
+            let t = r.globes[i].tag
+            if t.ink < 0.05 { continue }
+            read += 1
+            let (at, radius) = r.globe_at(i)
+            if t.words[3] < saw(lens, at).at[1] { over += 1 }
+            for step in 0u64..48 {
+                let on = saw(lens, rim(at, 0.98 * radius, std.f32.TAU * step.to_f32() / 48.0)).at
+                assert !(on[0] > t.words[0] && on[0] < t.words[2] && on[1] > t.words[1] && on[1] < t.words[3])
+            }
+        }
+    }
+    assert read > 12 && over > 0
+}
+
 /// "1 waits on you" lay across the ring under Nova and the line that ran to it, and another name on its
 /// neighbour's ring, with free sand beside both.
 test "a name is not written across a line with free sand beside it" {

@@ -57,6 +57,8 @@ const ON_A_LINE: f32 = 1.0
 /// The same for the ring every inlay starts from, and for a planet's own.
 const RING_MARKS: u64 = 28
 const ON_A_RING: f32 = 5.0
+/// The edge of a planet's own ring is looked at in so many places.
+const RIM_MARKS: u64 = 20
 /// A moon seen from afar.
 const ON_A_MOON: f32 = 2.0
 
@@ -127,9 +129,10 @@ struct Round {
     seen: Seen
     lamp: Option<Seen>
     inside: f32
-    /// The planet's radius on the page, and with its own ring.
+    /// The planet's radius on the page.
     rs: f32
-    ringed: f32
+    /// How far it reaches to the sides, as a share of that: more than 1 with a ring of its own.
+    wide: f32
     k: f32
     tall: f32
     /// How wide the name and the line under it are.
@@ -160,7 +163,7 @@ fn Round.place(a: Round, top: f32, half: f32) -> Place {
 
 /// Beside it, `side` of it and `down` from level with it.
 fn Round.beside(a: Round, side: f32, down: f32, half: f32) -> Place {
-    let x = a.seen.at[0] + side * (a.rs * a.ringed + 8.0 + half)
+    let x = a.seen.at[0] + side * (a.rs * a.wide + 8.0 + half)
     let y = a.seen.at[1] - a.tall / 2.0 + down
     Place { x0: x - half, y0: y, x1: x + half, y1: y + a.tall }
 }
@@ -248,6 +251,26 @@ fn Rig.set_out(mut r: Rig, mut set: Set, look: Look, lens: Lens, garden: f32, sn
     }
 }
 
+/// A point of the outer edge of a ring that a planet of size `r` at `at` wears: a disc of two radii that lies across
+/// (0.34, 0.9, 0.24), as `orrery.wgsl` draws it.
+fn rim(at: [f32; 3], r: f32, turn: f32) -> [f32; 3] {
+    let (sin, cos) = std.f32.sin_cos(turn)
+    [at[0] + 2.0 * r * (0.9355 * cos + 0.0855 * sin), at[1] + 2.0 * r * (0.2264 * sin - 0.3534 * cos), at[2] - 2.0 * r * 0.9703 * sin]
+}
+
+/// How far that ring reaches on the page, up, down and to the sides, in radii of the planet.
+fn ring_reach(lens: Lens, at: [f32; 3], r: f32, seen: Seen) -> (f32, f32, f32) {
+    let (up, down, side): (f32, f32, f32) = (1.0, 1.0, 1.0)
+    let rs = std.f32.max(r * seen.scale, 0.01)
+    for n in 0..RIM_MARKS {
+        let .Some(on) = lens.see(rim(at, r, std.f32.TAU * n.to_f32() / RIM_MARKS.to_f32())) else { continue }
+        up = std.f32.max(up, (seen.at[1] - on.at[1]) / rs)
+        down = std.f32.max(down, (on.at[1] - seen.at[1]) / rs)
+        side = std.f32.max(side, std.f32.abs(on.at[0] - seen.at[0]) / rs)
+    }
+    (up, down, side)
+}
+
 /// One planet, its inlay and its name.
 fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: [f32; 3], size: f32, swell: f32, lamp: Option<Seen>, middle: f32, inside: f32, mine: bool, snap: bool) {
     let .Some(seen) = lens.see(at) else { return }
@@ -287,8 +310,10 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
     // Its name hangs under it, larger the nearer the person is.
     let near = ease(0.62, 1.12, seen.scale / middle)
     let k = mix(mix(0.92, 1.06, near), 1.62, open)
-    let ringed: f32 = if dial == RINGED { 1.25 } else { 1.0 }
-    let under = seen.at[1] + rs * ringed + mix(9.0, 12.0, open)
+    // Up close its name may stand on the ring, which is as wide as the stage there.
+    let reach: (f32, f32, f32) = if dial == RINGED && show > 0.0 { ring_reach(lens, at, size, seen) } else { (1.0, 1.0, 1.0) }
+    let part = if dial == RINGED { open } else { 0.0 }
+    let under = seen.at[1] + rs * mix(reach.1, 1.25, part) + mix(9.0, 12.0, open)
     // One line when it has nothing to say, two when it has.
     let tall = (if sign is .Still { 18.0 } else { 34.0 }) * k
     // Past the moons that go close round it, where no word meets one.
@@ -298,8 +323,8 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
     if past > 0.0 { if lens.see([at[0], 7.0, at[2] + past]) is .Some(edge) { low = std.f32.max(under, edge.at[1] + 9.0) } }
     let name = across(r.globes[i].letters)
     let around = Round {
-        seen, lamp, inside, rs, ringed, k, tall, name, said: std.f32.min(across(r.globes[i].said), NAME_W)
-        under, over: seen.at[1] - rs - 7.0 - tall, low
+        seen, lamp, inside, rs, wide: mix(reach.2, 1.25, part), k, tall, name, said: std.f32.min(across(r.globes[i].said), NAME_W)
+        under, over: seen.at[1] - rs * mix(reach.0, 1.25, part) - 7.0 - tall, low
         outer: if lamp is .Some(l) { if seen.at[0] < l.at[0] { -1.0 } else { 1.0 } } else { 1.0 }
     }
     let tag = r.globes[i].tag
