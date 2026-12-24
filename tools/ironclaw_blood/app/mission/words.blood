@@ -131,7 +131,7 @@ pub fn status(t: zlo.mission.sky.Tally, f: zlo.client.mission.MapProfile) -> Vec
     if t.news > 0 { out.push(Said { words: "${t.news} new", sign: .News }) }
     if t.working > 0 { out.push(Said { words: "${t.working} working", sign: .Working }) }
     if t.idle > 0 { out.push(Said { words: "${t.idle} idle", sign: .Still }) }
-    if out.is_empty() { out.push(Said { words: if !f.projects.is_empty() { "All read" } else if f.settled_count == 0 { "No goal yet" } else { "Quiet" }, sign: .Still }) }
+    if out.is_empty() { out.push(Said { words: if !f.projects.is_empty() { "All read" } else if f.settled_count == 0 { "No projects yet" } else { "Quiet" }, sign: .Still }) }
     out
 }
 

@@ -516,7 +516,7 @@ priv fn offers(s: zlo.State, remedy: Remedy) -> Vec<Offer> {
         .Wait | .None => {}
     }
     if remedy is .None | .Reread {
-        let label = match zlo.mission.bar.address(s) { .Profile { name, .. } => "Give $name a goal", .Task { .. } => "Reply", _ => "Ask Nova" }
+        let label = match zlo.mission.bar.address(s) { .Profile { name, .. } => "Start a project in $name", .Task { .. } => "Reply", _ => "Ask Nova" }
         all.push(Offer { key: "mc-nova-write", label, hint: "/", send: msg(.Write) })
     }
     if s.mission.focus is .None && s.mission.talk.owed && zlo.mission.nova.thinking(s) { all.push(Offer { key: "mc-nova-stop", label: "Stop", send: .Mission(.Talk(.Stop)) }) }
