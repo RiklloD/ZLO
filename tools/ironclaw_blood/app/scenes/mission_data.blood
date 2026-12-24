@@ -169,6 +169,42 @@ pub fn many(count: u64) -> zlo.client.mission.MissionMap {
     map(move profiles, [])
 }
 
+/// The steps of an agent's plan, `done` of them done and the next one under way since `minutes`.
+pub fn plan(steps: [str], done: u64, minutes: i64) -> zlo.client.mission.WorkPlan {
+    let out: Vec<zlo.client.mission.WorkStep> = []
+    for i in 0..steps.len() { out.push(zlo.client.mission.WorkStep { what: steps[i].clone(), status: .Known(if i < done { .Completed } else if i == done { .InProgress } else { .Pending }) }) }
+    zlo.client.mission.WorkPlan {
+        done: done.to_u32(), total: steps.len().to_u32(), now: if done < steps.len() { .Some(steps[done].clone()) } else { .None }
+        since: if done < steps.len() { .Some(NOW - minutes * MINUTE) } else { .None }, steps: move out
+    }
+}
+
+/// The working day with agents that say how far they are.
+pub fn under_way() -> zlo.client.mission.MissionMap {
+    let out = day_busy()
+    let drafts: Vec<str> = []
+    for n in 1u64..13 { drafts.push("Write draft $n of 12") }
+    let layout = ["Read the old layout", "Write down the rules", "Seat the planets", "Test the hits on the moons", "Keep every seat across a restart", "Measure it with 200 projects", "Write it up"]
+    let parts: [str; 11] = ["Load the prices", "Check the gaps", "Split the months", "Run 2024", "Run 2025", "Compare the two", "Plot the errors", "Look at the outliers", "Repeat without them", "Write the table", "Write the summary"]
+    for f in mut out.profiles {
+        for p in mut f.projects {
+            if p.project_id == "zlo-ledger" { p.plan = .Some(plan(["Read the old ledger", "Split it into tasks", "Hand them out", "Check what comes back"], 1, 2)) }
+            for t in mut p.tasks {
+                match t.thread_id {
+                    "zlo-layout" => { t.plan = .Some(plan(layout, 3, 4)) }
+                    "zlo-feed" => { t.plan = .Some(plan(layout[0..6], 5, 1)) }
+                    "mob-push" => { t.plan = .Some(plan(layout[0..3], 2, 6)) }
+                    "club-drafts" => { t.plan = .Some(plan(drafts, 7, 3)) }
+                    "res-backtest" => { t.plan = .Some(plan(parts, 4, 38)) }
+                    "res-coverage" => { t.plan = .Some(plan(layout[0..2], 0, 7)) }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The working day with a stack on top: three shell approvals from one project, which are asked as one.
 pub fn day_busy() -> zlo.client.mission.MissionMap {
     let out = day()

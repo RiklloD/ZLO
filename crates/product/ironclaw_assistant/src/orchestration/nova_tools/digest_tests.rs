@@ -152,6 +152,26 @@ fn an_agents_words_stay_inside_their_line() {
     assert!(!turn.contains("\nThe person says"), "{turn}");
 }
 
+/// Asked how it goes, Nova knows how far: the steps an agent set itself.
+#[test]
+fn a_plan_says_how_far_its_project_is() {
+    let mut garden = computer(1, 1);
+    if let View::Seen(state, _) = &mut garden.view {
+        state.map.profiles[0].projects[0].plan = Some(WorkPlan {
+            done: 3,
+            total: 7,
+            now: Some("Writing the parser".into()),
+            since: Some(NOW - 4 * 60_000),
+            before: 0,
+            steps: Vec::new(),
+        });
+    }
+    let turn = written(&[garden], TURN_BYTES);
+    let said =
+        "Running the whole test suite again. 3 of 7 steps done, for 4 min at: Writing the parser";
+    assert!(turn.contains(said), "{turn}");
+}
+
 /// Quiet is said, not left to be guessed from empty parts.
 #[test]
 fn an_idle_garden_says_so() {

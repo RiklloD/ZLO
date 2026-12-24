@@ -254,6 +254,50 @@ async fn projection_reply_sink_publishes_each_facet_as_the_live_items_the_browse
     );
 }
 
+/// ZLO's own agents say how far they are by the plan in their reply. A list
+/// cut short would count too few steps, so it is no plan at all.
+#[tokio::test]
+async fn how_far_an_agent_is_is_read_from_the_plan_in_its_reply() {
+    use ironclaw_host_api::agent_plan::{AgentPlan, PlanEntry, PlanEntryStatus};
+    let fixture = sink_fixture("reply-sink-plan");
+    let mut document = ReplyDocument::default();
+    document.note_phase(ReplyPhase::Thinking);
+    let planned = |document: &mut ReplyDocument, id: u32, done: usize, cut: bool| {
+        let item = ReplyItemId::new(format!("0000000{id}-0000-4000-8000-000000000000")).unwrap();
+        document.activity_started(item.clone(), text("builtin.plan_update"), None);
+        let steps = (0..4).map(|i| {
+            let status = match i < done {
+                true => PlanEntryStatus::Completed,
+                false => PlanEntryStatus::Pending,
+            };
+            PlanEntry::new(format!("Step {i}"), status)
+        });
+        let mut list = serde_json::to_string(&AgentPlan::new(steps, None, chrono::Utc::now()));
+        if cut {
+            list.as_mut().unwrap().truncate(60);
+        }
+        let made = ReplyDisplayPreview::new(&list.unwrap()).unwrap();
+        document.activity_finished(item, ReplyActivityState::Completed, Some(made), None);
+    };
+    let far = || {
+        let hints = fixture.services.mission_hints();
+        let plan = hints.live_plan(fixture.scope.thread_id.as_str());
+        plan.map(|plan| (plan.done, plan.total))
+    };
+    let mut checkpoint = None;
+    for (at, done, cut, says) in [
+        (1, 1, false, Some((1, 4))),
+        (2, 3, false, Some((3, 4))),
+        (3, 4, true, None),
+    ] {
+        planned(&mut document, at, done, cut);
+        let request = fixture.request(at.into(), document.clone(), checkpoint);
+        let report = fixture.sink.reconcile(request, &NoEgress).await.unwrap();
+        checkpoint = report.checkpoint;
+        assert_eq!(far(), says);
+    }
+}
+
 #[tokio::test]
 async fn projection_reply_sink_repeats_nothing_for_a_repeated_revision() {
     let fixture = sink_fixture("reply-sink-idempotent");

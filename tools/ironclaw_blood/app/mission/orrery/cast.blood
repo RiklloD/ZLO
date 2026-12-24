@@ -90,11 +90,25 @@ pub struct Set {
     bodies: Vec<Body> = []
     names: Vec<Named> = []
     shades: Vec<Shade> = []
+    /// The large ones alone: what a ring can be behind.
+    discs: Vec<Shade> = []
     /// Names already given their room.
     taken: Vec<Place> = []
 }
 
 fn Set.shade(mut set: Set, on: Seen, r: f32, cost: Option<f32>) { set.shades.push(Shade { at: on.at, r, depth: on.depth, cost }) }
+
+fn Set.disc(mut set: Set, on: Seen, r: f32) { set.discs.push(Shade { at: on.at, r, depth: on.depth }) }
+
+/// How much of a ring `r` round `on` nothing larger stands before.
+fn Set.clear_of(set: Set, on: Seen, r: f32) -> f32 {
+    let left: f32 = 1.0
+    for d in set.discs {
+        if d.depth >= on.depth { continue }
+        left = std.f32.min(left, ease(d.r + r * 0.3, d.r + r, std.f32.hypot(d.at[0] - on.at[0], d.at[1] - on.at[1])))
+    }
+    left
+}
 
 /// A planet's name and what it steps round.
 @derive(Copy)
@@ -159,7 +173,9 @@ fn Rig.set_out(mut r: Rig, mut set: Set, look: Look, lens: Lens, garden: f32, sn
     set.bodies.clear()
     set.names.clear()
     set.shades.clear()
+    set.discs.clear()
     r.links.clear()
+    r.dials.clear()
     let depth = r.depth.x
     let inside = clamp(depth, 0.0, 1.0)
     let entered: Option<u64> = if r.entered is .Some(id) { r.globe_ix(id) } else { .None }
@@ -175,7 +191,7 @@ fn Rig.set_out(mut r: Rig, mut set: Set, look: Look, lens: Lens, garden: f32, sn
     let beside_moon = r.depth.to > 1.5
     let (sin, cos) = std.f32.sin_cos(r.heading.to + r.ring.to)
     let lamp = lens.see(lantern())
-    if lamp is .Some(seen) { set.shade(seen, LAMP_R * seen.scale, .None) }
+    if lamp is .Some(seen) { set.shade(seen, LAMP_R * seen.scale, .None); set.disc(seen, LAMP_R * seen.scale) }
     // How near a body is, is judged against the garden's own middle, so a small window dims nobody.
     let middle = mix(if lens.see([0.0, 0.0, 0.0]) is .Some(s) { std.f32.max(s.scale, 0.01) } else { 1.0 }, 1.0, inside)
     if inside < 0.5 {
@@ -243,6 +259,7 @@ fn Rig.set_planet(mut r: Rig, mut set: Set, look: Look, lens: Lens, i: u64, at: 
     let rs = size * seen.scale
     if show > 0.35 {
         set.shade(seen, rs, .None)
+        set.disc(seen, rs)
         if dial == RINGED { set.shade(seen, rs * 1.7, .Some(ON_A_RING)) }
         // Its inlay, which a name had better not be written across.
         if inside < 0.5 {
@@ -355,11 +372,16 @@ fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j
     r.set_crumbs(mut set, look, lens, j, body.pos, size, show)
 
     let rs = size * seen.scale
+    // How far it is: a ring that closes round it.
+    let far = r.moons[j].far
+    let ring = (rs + mix(4.5, 7.0, open)) * mix(0.8, 1.0, far.show.x)
+    if far.show.x > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * far.show.x * set.clear_of(seen, ring), sign }) }
+    let ringed = mix(rs, ring + 2.0, far.show.x)
     let (middle, globe) = r.globe_at(home)
     let center = lens.see(middle)
     // Its pebbles go close round it: the name starts past them.
     let past: f32 = if crumbs == 0 { 0.0 } else { 6.4 }
-    if center is .Some(c) && open > 0.02 { r.tie(c.at, globe * c.scale * 1.02 + 5.0, seen.at, rs + 5.0, show * ease(0.25, 1.0, open), sign) }
+    if center is .Some(c) && open > 0.02 { r.tie(c.at, globe * c.scale * 1.02 + 5.0, seen.at, std.f32.max(rs + 5.0, ringed + 2.0), show * ease(0.25, 1.0, open), sign) }
     // From afar it is named while it is pointed at, where that hides the least. Left again, it goes where it
     // stands.
     let afar = open <= IN_REACH
@@ -367,7 +389,7 @@ fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j
     let tag = r.moons[j].tag
     let (side, room, drop) = (r.rests_beside(r.moons[j].angle.x + r.ring.x), NAME_W, 0.0f32)
     if pointed || (afar && tag.fade.x >= 0.01) {
-        let (a, b, c) = r.clearest(look, lens, seen, center, rs + 9.0)
+        let (a, b, c) = r.clearest(look, lens, seen, center, ringed + 9.0)
         side = a
         room = b
         drop = c
@@ -380,7 +402,7 @@ fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j
     let turned = (side < 0.0) != tag.left
     let wide = std.f32.min(std.num.clamp<u64>(r.moons[j].letters, 8, 30).to_f32() * 6.9 + 8.0, room)
     let round = if crumbs == 0 { 0.0 } else { (size + past) * seen.scale * ease(0.35, 1.0, open) }
-    let gap = if drop == 0.0 { std.f32.max(rs, round) + 9.0 } else { -OVER }
+    let gap = if drop == 0.0 { std.f32.max(ringed, round) + 9.0 } else { -OVER }
     let y = seen.at[1] - 10.0 + drop
     tag.name = [if tag.left { seen.at[0] - gap - NAME_W } else { seen.at[0] + gap }, y]
     tag.k = 1.0
@@ -462,11 +484,17 @@ fn Rig.set_crumbs(mut r: Rig, mut set: Set, look: Look, lens: Lens, j: u64, at: 
         set.bodies.push(body)
         let .Some(seen) = lens.see(pos) else { continue }
         let rs = small * seen.scale
-        if moon is .Some(m) { r.tie(m.at, size * m.scale + 3.0, seen.at, rs + 3.0, show * near * mix(0.7, 1.0, chosen), sign) }
+        let far = r.moons[j].pebbles[i].far
+        // Close round its moon a pebble is too small to wear one.
+        let worn = far.show.x * ease(0.4, 1.0, chosen)
+        let ring = (rs + 6.0) * mix(0.8, 1.0, worn)
+        if worn > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * near * worn * set.clear_of(seen, ring), sign }) }
+        let ringed = mix(rs, ring + 2.0, worn)
+        if moon is .Some(m) { r.tie(m.at, size * m.scale + 3.0, seen.at, ringed + 3.0, show * near * mix(0.7, 1.0, chosen), sign) }
         let left = r.rests_beside(angle + r.ring.x * 0.4) < 0.0
         let tag = r.moons[j].pebbles[i].tag
         if tag.left != left && (tag.fade.x < 0.02 || !tag.met) { tag.left = left }
-        let gap = rs + 9.0
+        let gap = ringed + 9.0
         let y = seen.at[1] - 10.0
         tag.name = [if tag.left { seen.at[0] - gap - NAME_W } else { seen.at[0] + gap }, y]
         tag.k = 1.0

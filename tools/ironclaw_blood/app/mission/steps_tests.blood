@@ -1,0 +1,43 @@
+/// The steps in a sheet: which of a long list are shown, and where it is.
+namespace zlo.mission.steps
+
+test "a long list shows the part it is at" {
+    assert shown(4, 0) == (0, 4)
+    assert shown(MOST, 8) == (0, MOST)
+    assert shown(20, 0) == (0, MOST)
+    assert shown(20, 10) == (10 - BEHIND, 10 - BEHIND + MOST)
+    // One left out would take as much room as itself.
+    assert shown(11, 4) == (0, 11)
+    // At its end the last ones, never less than there is room for.
+    assert shown(20, 19) == (20 - MOST, 20)
+    assert shown(20, 20) == (20 - MOST, 20)
+}
+
+test "between two steps it is at the first that is not done" {
+    let p = zlo.scenes.data.plan(["Read", "Write", "Test"], 1, 0)
+    assert at(p) == 1
+    p.steps[1].status = .Known(.Pending)
+    assert at(p) == 1
+    for x in mut p.steps { x.status = .Known(.Completed) }
+    assert at(p) == 3
+}
+
+test "the sheet of work at hand lists its steps" {
+    let s = zlo.mission.stage.calm()
+    let map = zlo.scenes.data.under_way()
+    map.attention.clear()
+    let names: Vec<str> = []
+    for n in 1u64..21 { names.push("Part $n") }
+    for f in mut map.profiles { for p in mut f.projects { for t in mut p.tasks { if t.thread_id == "res-backtest" { t.plan = .Some(zlo.scenes.data.plan(names, 7, 38)) } } } }
+    zlo.mission.set_map(mut s, move map)
+    zlo.mission.open_node(mut s, .Task("res-backtest"))
+    let w = zlo.hand.window(mut s)
+    zlo.hand.look(mut s, mut w)
+    for words in ["7 of 20 steps done", "4 earlier", "Part 5", "Part 8", "38 min", "Part 13", "7 more"] { assert zlo.hand.shows(w, words) }
+    assert !zlo.hand.shows(w, "Part 4") && !zlo.hand.shows(w, "Part 14")
+    // It hears of the next step as it happens, without a read.
+    let on = zlo.scenes.data.plan(["Load", "Check", "Write"], 2, 0)
+    let _ = s.mission.store.set_live_verb(zlo.client.mission.MissionLiveVerb { thread_id: "res-backtest", verb: "Writing table.md", activity_seq: 9, plan: .Some(on) })
+    zlo.hand.look(mut s, mut w)
+    assert zlo.hand.shows(w, "2 of 3 steps done")
+}

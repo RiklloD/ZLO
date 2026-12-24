@@ -4,8 +4,8 @@
 //! Mirrors [`crate::inbox_hints::InboxHintBus`] with typed [`MissionHintEvent`]
 //! frames (`structure`, `attention`, `outcome`, `activity`, `present`), a
 //! monotonically increasing `revision` so clients detect gaps and refetch, and
-//! a rate-limited (1/sec/thread) in-memory verb cache that never touches the
-//! database.
+//! a rate-limited (1/sec/thread) in-memory cache of what each thread does and
+//! how far its plan is, which never touches the database.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +17,7 @@ use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_orchestrator::engine::TurnCompletedListener;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::mission::{
-    MissionHintEvent, MissionHintKind, MissionLiveVerb, MissionPresentDirective,
+    MissionHintEvent, MissionHintKind, MissionLiveVerb, MissionPresentDirective, WorkPlan,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceEventSubscription, ProductSurfaceStreamResponse,
@@ -32,13 +32,18 @@ const BUS_CAPACITY: usize = 256;
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(250);
 const ACTIVITY_RATE_LIMIT: Duration = Duration::from_secs(1);
 const MAX_HINT_THREAD_IDS: usize = 16;
+/// Most threads whose doing one frame carries besides the newest.
+const MAX_HINT_VERBS: usize = 64;
 const MAX_LIVE_VERBS: usize = 2_048;
 const MAX_VERB_CHARS: usize = 96;
 const STARTING: &str = "Starting";
+const WORKING: &str = "Working";
 
 #[derive(Debug, Clone)]
 struct LiveVerbEntry {
     verb: String,
+    /// The steps its agent set itself this turn.
+    plan: Option<WorkPlan>,
     activity_seq: u64,
     emitted_at: Instant,
     /// The newest words came too soon after the last that were sent, and go
@@ -131,7 +136,12 @@ impl MissionHintBus {
             .map(|e| (e.verb.clone(), e.activity_seq))
     }
 
-    /// Remove a thread's ephemeral live verb when its turn ends.
+    /// How far the turn `thread_id` is in is, if its agent made a plan.
+    pub fn live_plan(&self, thread_id: &str) -> Option<WorkPlan> {
+        self.verbs().get(thread_id)?.plan.clone()
+    }
+
+    /// Remove a thread's ephemeral live verb and plan when its turn ends.
     pub fn clear_live_verb(&self, thread_id: &str) {
         self.verbs().remove(thread_id);
     }
@@ -196,6 +206,50 @@ impl MissionHintBus {
         if clean.is_empty() {
             return;
         }
+        self.tell(tenant_id, user_id, thread_id, |entry| {
+            let news = entry.verb != clean;
+            entry.verb = clean;
+            news
+        });
+    }
+
+    /// Record the plan `thread_id` works by, in memory, and tell the apps as
+    /// [`Self::notify_activity`] does. `None`: it has none any more.
+    pub fn notify_plan(
+        &self,
+        tenant_id: TenantId,
+        user_id: Option<UserId>,
+        thread_id: String,
+        plan: Option<WorkPlan>,
+    ) {
+        if plan.is_none() && self.live_plan(&thread_id).is_none() {
+            return;
+        }
+        self.tell(tenant_id, user_id, thread_id, |entry| {
+            let mut plan = plan;
+            // An agent sends its whole list each time: the step it is still
+            // at was not begun anew.
+            if let (Some(plan), Some(held)) = (&mut plan, &entry.plan)
+                && plan.now.is_some()
+                && plan.now == held.now
+            {
+                plan.since = held.since;
+            }
+            let news = entry.plan != plan;
+            entry.plan = plan;
+            news
+        });
+    }
+
+    /// Change what is held of `thread_id`, and tell the apps where `change`
+    /// says there is news.
+    fn tell(
+        &self,
+        tenant_id: TenantId,
+        user_id: Option<UserId>,
+        thread_id: String,
+        change: impl FnOnce(&mut LiveVerbEntry) -> bool,
+    ) {
         let now = Instant::now();
         let wait = {
             let mut map = self.verbs();
@@ -210,9 +264,10 @@ impl MissionHintBus {
                 }
             }
             match map.get_mut(&thread_id) {
-                Some(entry) if entry.verb == clean => return,
                 Some(entry) => {
-                    entry.verb = clean;
+                    if !change(entry) {
+                        return;
+                    }
                     entry.activity_seq = entry.activity_seq.saturating_add(1);
                     if entry.held_back {
                         return;
@@ -222,13 +277,15 @@ impl MissionHintBus {
                     ACTIVITY_RATE_LIMIT.saturating_sub(since)
                 }
                 None => {
-                    let entry = LiveVerbEntry {
-                        verb: clean,
+                    let mut entry = LiveVerbEntry {
+                        verb: WORKING.into(),
+                        plan: None,
                         activity_seq: 1,
                         emitted_at: now,
                         held_back: false,
                         held_at: None,
                     };
+                    change(&mut entry);
                     map.insert(thread_id.clone(), entry);
                     Duration::ZERO
                 }
@@ -253,7 +310,7 @@ impl MissionHintBus {
         let entry = map.get_mut(thread_id);
         if matches!(now, TurnEventKind::Resumed) {
             let step = entry.and_then(|entry| entry.held_at.take());
-            return Some(step.unwrap_or_else(|| "Working".into()));
+            return Some(step.unwrap_or_else(|| WORKING.into()));
         }
         let begins = entry.is_none_or(|entry| entry.verb == STARTING);
         begins.then(|| "Thinking".into())
@@ -261,14 +318,19 @@ impl MissionHintBus {
 
     /// Send the words held for `thread_id`; nothing once its turn is over.
     fn send_activity(&self, tenant_id: TenantId, user_id: Option<UserId>, thread_id: String) {
-        let (verb, activity_seq) = {
+        let live_verb = {
             let mut map = self.verbs();
             let Some(entry) = map.get_mut(&thread_id) else {
                 return;
             };
             entry.held_back = false;
             entry.emitted_at = Instant::now();
-            (entry.verb.clone(), entry.activity_seq)
+            MissionLiveVerb {
+                thread_id: thread_id.clone(),
+                verb: entry.verb.clone(),
+                activity_seq: entry.activity_seq,
+                plan: entry.plan.clone(),
+            }
         };
         let revision = self.next_revision();
         self.send_raw(RawMissionHint {
@@ -276,12 +338,8 @@ impl MissionHintBus {
             user_id,
             revision,
             kind: MissionHintKind::Activity,
-            thread_id: Some(thread_id.clone()),
-            live_verb: Some(MissionLiveVerb {
-                thread_id,
-                verb,
-                activity_seq,
-            }),
+            thread_id: Some(thread_id),
+            live_verb: Some(live_verb),
             present: None,
         });
     }
@@ -454,9 +512,11 @@ impl MissionHintBus {
                                 // Coalesce lag into a broad structure refetch hint.
                                 pending = Some(MissionHintEvent {
                                     revision: revision_counter.load(Ordering::SeqCst),
+                                    from: None,
                                     kind: MissionHintKind::Structure,
                                     thread_ids: Vec::new(),
                                     live_verb: None,
+                                    also: Vec::new(),
                                     present: None,
                                 });
                             }
@@ -485,13 +545,17 @@ fn merge_pending(existing: Option<MissionHintEvent>, incoming: RawMissionHint) -
     match existing {
         None => MissionHintEvent {
             revision: incoming.revision,
+            from: None,
             kind: incoming.kind,
             thread_ids: incoming.thread_id.into_iter().collect(),
             live_verb: incoming.live_verb,
+            also: Vec::new(),
             present: incoming.present,
         },
         Some(mut prev) => {
+            let first = prev.from.unwrap_or(prev.revision).min(incoming.revision);
             prev.revision = prev.revision.max(incoming.revision);
+            prev.from = Some(first);
             if kind_priority(incoming.kind) >= kind_priority(prev.kind) {
                 prev.kind = incoming.kind;
             }
@@ -501,8 +565,13 @@ fn merge_pending(existing: Option<MissionHintEvent>, incoming: RawMissionHint) -
             {
                 prev.thread_ids.push(id);
             }
-            if incoming.live_verb.is_some() {
-                prev.live_verb = incoming.live_verb;
+            if let Some(newest) = incoming.live_verb {
+                prev.also.extend(prev.live_verb.take());
+                prev.also.retain(|v| v.thread_id != newest.thread_id);
+                if prev.also.len() > MAX_HINT_VERBS {
+                    prev.also.remove(0);
+                }
+                prev.live_verb = Some(newest);
             }
             if incoming.present.is_some() {
                 prev.present = incoming.present;
@@ -592,6 +661,95 @@ mod tests {
             retryable: None,
             detail: None,
         }
+    }
+
+    fn plan(done: usize, of: usize, at: i64) -> Option<WorkPlan> {
+        use ironclaw_host_api::agent_plan::{AgentPlan, PlanEntry, PlanEntryStatus};
+        let steps = (0..of).map(|i| {
+            let status = match i.cmp(&done) {
+                std::cmp::Ordering::Less => PlanEntryStatus::Completed,
+                std::cmp::Ordering::Equal => PlanEntryStatus::InProgress,
+                std::cmp::Ordering::Greater => PlanEntryStatus::Pending,
+            };
+            PlanEntry::new(format!("Step {i}"), status)
+        });
+        let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
+        WorkPlan::of(&AgentPlan::new(steps, None, at))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn how_far_a_thread_is_goes_with_what_it_does_until_its_turn_ends() {
+        let bus = MissionHintBus::new();
+        let mut told = bus.sender.subscribe();
+        let far = |plan: Option<WorkPlan>| {
+            bus.notify_plan(TenantId::new("t1").unwrap(), None, "th-1".into(), plan);
+        };
+        let held = || bus.live_plan("th-1");
+        // Without a plan there is no news in having none.
+        far(None);
+        assert!(told.try_recv().is_err());
+        assert_eq!(bus.live_verb("th-1"), None);
+
+        far(plan(1, 3, 1_000));
+        let hint = told.recv().await.unwrap().live_verb.unwrap();
+        assert_eq!((hint.verb.as_str(), &hint.plan), ("Working", &held()));
+        assert_eq!(held().unwrap().since, Some(1_000));
+
+        // The same list again is no news, and its step began when it did.
+        far(plan(1, 3, 9_000));
+        assert_eq!(bus.live_verb("th-1"), Some(("Working".into(), 1)));
+        // Told what it does, a thread still says how far it is.
+        let tenant = TenantId::new("t1").unwrap();
+        bus.notify_activity(tenant, None, "th-1".into(), "Running cargo test");
+        far(plan(2, 3, 20_000));
+        let hint = tokio::time::timeout(ACTIVITY_RATE_LIMIT * 2, told.recv()).await;
+        let hint = hint.unwrap().unwrap().live_verb.unwrap();
+        assert_eq!(hint.verb, "Running cargo test");
+        assert_eq!(
+            hint.plan.as_ref().map(|p| (p.done, p.since)),
+            Some((2, Some(20_000)))
+        );
+
+        bus.notify_turn_event(&turn_event(TurnEventKind::Blocked));
+        assert!(held().is_some(), "it waits at the step it is at");
+        bus.notify_turn_event(&turn_event(TurnEventKind::Completed));
+        assert_eq!(held(), None);
+    }
+
+    /// Of all that worked within a moment only the last was told, and the
+    /// others' revisions were taken for missed ones: the app read the whole
+    /// map again.
+    #[tokio::test(start_paused = true)]
+    async fn many_at_work_at_once_are_each_told_of_in_one_frame() {
+        let bus = MissionHintBus::new();
+        let user = UserId::new("u1").unwrap();
+        let caller = ProductSurfaceCaller::new(TenantId::new("t1").unwrap(), user, None, None);
+        let frames = bus.subscribe_for_caller(&caller);
+        let before = bus.revision();
+        let does = |thread: &str, verb: &str| {
+            let (tenant, user) = (caller.tenant_id.clone(), caller.user_id.clone());
+            bus.notify_activity(tenant, Some(user), thread.into(), verb);
+        };
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut have = before;
+        for i in 0..40 {
+            does(&format!("th-{i}"), "Thinking");
+        }
+        while seen.len() < 40 {
+            let frame = frames.next().await.unwrap().unwrap();
+            let hint: MissionHintEvent = serde_json::from_value(frame.events[0].clone()).unwrap();
+            assert_eq!(
+                hint.from.unwrap_or(hint.revision),
+                have + 1,
+                "none is missed"
+            );
+            have = hint.revision;
+            let told = hint.also.into_iter().chain(hint.live_verb);
+            seen.extend(told.map(|v| (v.thread_id, v.verb)));
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 40);
     }
 
     /// An approved command ran, and its agent was said to be thinking.

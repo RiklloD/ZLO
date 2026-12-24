@@ -1,6 +1,7 @@
 //! What a working agent is doing at this moment, in the few words its moon
 //! in Mission Control carries: "Running cargo test", "Reading flow.rs",
-//! "Writing to you". ZLO's own agents are read from the reply as it is
+//! "Writing to you"; and how far it is, by the steps it set itself. ZLO's
+//! own agents are read from the reply as it is
 //! published, coding agents from their live turn ([`follow_cli_turns`]);
 //! both are told to the [`MissionHintBus`], which keeps them in memory only.
 
@@ -9,9 +10,10 @@ use std::sync::Arc;
 
 use ironclaw_cli_providers::bridge::{CliBridge, LiveEvent, ToolState};
 use ironclaw_extension_contracts::reply::{ReplyActivityState, ReplyDocument};
+use ironclaw_host_api::agent_plan::AgentPlan;
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::store::Store;
-use ironclaw_product_contracts::mission::MissionHintKind;
+use ironclaw_product_contracts::mission::{MissionHintKind, WorkPlan};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::inbox_hints::InboxHintBus;
@@ -44,6 +46,21 @@ pub(crate) fn of_reply(document: &ReplyDocument) -> Option<String> {
         return Some(WRITING.into());
     }
     document.reasoning_open.then(|| THINKING.into())
+}
+
+/// The plan the agent behind `document` works by: its latest. One too long
+/// to be kept whole in a reply is none: half a list would say it is done.
+pub(crate) fn plan_of_reply(document: &ReplyDocument) -> Option<WorkPlan> {
+    if document.phase.is_terminal() || document.answer.finalized {
+        return None;
+    }
+    let made = document.activities.iter().rev().find(|a| {
+        matches!(a.state, ReplyActivityState::Completed)
+            && matches!(Tool::of(a.title.as_str()).kind(), Kind::Plan)
+    })?;
+    // Another tool's `todo` list is not ours to read.
+    let plan: AgentPlan = serde_json::from_str(made.output_preview.as_ref()?.as_str()).ok()?;
+    WorkPlan::of(&plan)
 }
 
 /// A tool call in words. `about` is what it is about: a command, a path, a
@@ -285,7 +302,11 @@ pub(crate) fn follow_cli_turns(
             let news = news(&event);
             let held = hints.live_verb(thread.as_str()).map(|(held, _)| held);
             let words = of_event(&event).filter(|words| held.as_ref() != Some(words));
-            if news.is_none() && words.is_none() {
+            let plan = match &event {
+                LiveEvent::Plan { plan, .. } => Some(WorkPlan::of(plan)),
+                _ => None,
+            };
+            if news.is_none() && words.is_none() && plan.is_none() {
                 continue;
             }
             if !owners.contains_key(thread) {
@@ -308,6 +329,9 @@ pub(crate) fn follow_cli_turns(
             let id = thread.as_str().to_string();
             if let Some(words) = words {
                 hints.notify_activity(tenant.clone(), Some(user.clone()), id.clone(), words);
+            }
+            if let Some(plan) = plan {
+                hints.notify_plan(tenant.clone(), Some(user.clone()), id.clone(), plan);
             }
             if let Some(kind) = news {
                 hints.notify_kind(tenant.clone(), Some(user.clone()), kind, Some(id.clone()));

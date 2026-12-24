@@ -229,10 +229,17 @@ pub fn pulse_for(mut s: zlo.State, thread_id: str) {
     if s.mission.store.home_of(thread_id) is .Some(id) { s.mission.rig.report(id) }
 }
 
+/// The store was told what `thread_id` is doing: its moon closes its ring a little further, and a light goes
+/// to Nova.
+pub fn does(mut s: zlo.State, thread_id: str) {
+    if s.mission.store.project_of(thread_id) is .Some(p) { s.mission.sky.went_on(p) }
+    pulse_for(mut s, thread_id)
+}
+
 /// Takes a stream hint. True: the map must be read again.
 pub fn apply_hint(mut s: zlo.State, hint: zlo.client.mission.MissionHintEvent) -> bool {
     let again = s.mission.store.apply_hint(hint)
-    if hint.live_verb is .Some(verb) { pulse_for(mut s, verb.thread_id) }
+    for verb in hint.verbs() { does(mut s, verb.thread_id) }
     again
 }
 

@@ -356,9 +356,11 @@ async fn mission_events_stream_delivers_typed_mission_hint_and_checks_auth() {
 
     let event = MissionHintEvent {
         revision: 9,
+        from: None,
         kind: MissionHintKind::Attention,
         thread_ids: vec!["proj-9".into()],
         live_verb: None,
+        also: Vec::new(),
         present: None,
     };
     tx.send(Ok(ProductSurfaceStreamResponse {

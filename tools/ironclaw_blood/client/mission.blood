@@ -72,6 +72,23 @@ pub struct TaskHeat {
     pub reason: str
 }
 
+/// How far a working thread is, by the steps it set itself. It lives as long as the turn that made it.
+@derive(std.Json, std.Eq)
+pub struct WorkPlan {
+    pub done: u32
+    pub total: u32
+    /// The step under way, as it reads while it runs, and when it was begun.
+    pub now: Option<str> = .None
+    pub since: Option<i64> = .None
+    /// How many steps come before the first in `steps`.
+    pub before: u32 = 0
+    /// The part of the list it is at: all of it, unless it is very long.
+    pub steps: Vec<WorkStep> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct WorkStep { pub what: str, pub status: zlo.client.Maybe<zlo.client.wire.PlanEntryStatus> }
+
 /// One delegated task inside a project.
 @derive(std.Json, std.Eq)
 pub struct MapTask {
@@ -86,6 +103,7 @@ pub struct MapTask {
     pub made: Vec<MadeFile> = []
     pub changed: Option<CodeChange> = .None
     pub live_verb: Option<str> = .None
+    pub plan: Option<WorkPlan> = .None
     pub engine: zlo.client.inbox.InboxEngine
     pub runs_on: Option<MapEnvironment> = .None
     pub worktree_branch: Option<str> = .None
@@ -114,6 +132,8 @@ pub struct MapProject {
     pub made: Vec<MadeFile> = []
     pub changed: Option<CodeChange> = .None
     pub live_verb: Option<str> = .None
+    /// The project's own thread's; its tasks have theirs.
+    pub plan: Option<WorkPlan> = .None
     pub working_since: Option<i64> = .None
     pub last_activity_at: i64
     pub last_ended_at: Option<i64> = .None
@@ -300,12 +320,14 @@ pub enum MissionPresenceMode { Here, Away, Quiet }
 @derive(std.Json, Copy, Eq, Show)
 pub enum MissionHintKind { Structure, Attention, Outcome, Activity, Present }
 
-/// What a working thread is doing right now; never stored.
-@derive(std.Json, std.Eq, std.Show)
+/// What a working thread is doing right now and how far it is; never stored.
+@derive(std.Json, std.Eq)
 pub struct MissionLiveVerb {
     pub thread_id: str
     pub verb: str
     pub activity_seq: u64
+    /// None: it has no plan, or no longer one.
+    pub plan: Option<WorkPlan> = .None
 }
 
 /// Where Nova asks the app to go, or what to confirm.
@@ -370,10 +392,24 @@ pub struct MissionPresentDirective {
 @derive(std.Json, std.Eq)
 pub struct MissionHintEvent {
     pub revision: u64
+    /// The first revision it stands for, where several came within a moment and went out as one.
+    pub from: Option<u64> = .None
     pub kind: zlo.client.Maybe<MissionHintKind>
     pub thread_ids: Vec<str> = []
+    /// The newest, and what other threads did in the same moment, one of each.
     pub live_verb: Option<MissionLiveVerb> = .None
+    pub also: Vec<MissionLiveVerb> = []
     pub present: Option<MissionPresentDirective> = .None
+}
+
+/// Whether something came between `have` and this frame that nobody told of.
+pub fn MissionHintEvent.skips(h: MissionHintEvent, have: u64) -> bool { (h.from ?? h.revision) > have.saturating_add(1) }
+
+/// Everything it says of what threads are doing, the newest last.
+pub fn MissionHintEvent.verbs(h: MissionHintEvent) -> Vec<MissionLiveVerb> {
+    let all = h.also.clone()
+    if h.live_verb is .Some(v) { all.push(v.clone()) }
+    all
 }
 
 /// One settled project in the history.

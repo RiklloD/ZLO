@@ -232,6 +232,7 @@ fn Rig.populate(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap:
             r.moons[at].parked = m.parked
             r.moons[at].away = m.away
             r.moons[at].letters = m.letters
+            r.moons[at].far.aim(m.far)
             if near { crumbs(mut r.moons[at].pebbles, m.pebbles) }
             r.moons[at].chosen.to = if same(r.chosen, m.project_id) { clamp(r.depth.x - 1.0, 0.0, 1.0) } else { 0.0 }
         }
@@ -244,6 +245,8 @@ fn Rig.populate(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap:
         if go(mut r.moons[i].lit, snap, dt, SETTLE, 0.004) { moving = true }
         if go(mut r.moons[i].chosen, snap, dt, 0.16, 0.001) { moving = true }
         if go(mut r.moons[i].held, snap, dt, HOLD, 0.003) { moving = true }
+        if r.moons[i].far.step(snap, dt) { moving = true }
+        for c in mut r.moons[i].pebbles { if c.far.step(snap, dt) { moving = true } }
     }
     r.moons.retain { m => m.show.x > 0.003 || m.show.to > 0.0 }
     if busy && look.ambient {
@@ -307,14 +310,15 @@ fn crumbs(mut have: Vec<Crumb>, want: Vec<zlo.mission.sky.Pebble>) {
     let alike = have.len() == want.len()
     if alike { for i in 0..want.len() { if have[i].id != want[i].thread_id { alike = false; break } } }
     if alike {
-        for i in 0..want.len() { have[i].sign = want[i].sign; have[i].angle = want[i].angle }
+        for i in 0..want.len() { have[i].sign = want[i].sign; have[i].angle = want[i].angle; have[i].far.aim(want[i].far) }
         return
     }
     let next: Vec<Crumb> = []
     for p in want {
-        let tag = Tag {}
-        for c in have { if c.id == p.thread_id { tag = c.tag } }
-        next.push(Crumb { id: p.thread_id.clone(), tag, sign: p.sign, angle: p.angle })
+        let (tag, far) = (Tag {}, Way {})
+        for c in have { if c.id == p.thread_id { tag = c.tag; far = c.far } }
+        far.aim(p.far)
+        next.push(Crumb { id: p.thread_id.clone(), tag, sign: p.sign, angle: p.angle, far })
     }
     have = move next
 }

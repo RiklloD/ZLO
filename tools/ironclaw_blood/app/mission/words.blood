@@ -90,7 +90,9 @@ fn for_since(what: str, since: Option<i64>, now: i64) -> str { if since is .Some
 
 pub fn task_label(t: zlo.client.mission.MapTask) -> str {
     let state = zlo.mission.model.task_state(t)
-    if state is .Queued && away(t.runs_on) { "Away" } else { task_state_label(state) }
+    if state is .Queued && away(t.runs_on) { return "Away" }
+    let far = zlo.mission.sky.far_of_task(t)
+    if state is .Working && far.total > 0 { how_far(far) } else { task_state_label(state) }
 }
 
 fn task_state_label(state: zlo.client.mission.MapTaskState) -> str {
@@ -159,8 +161,15 @@ pub fn live_verb(p: zlo.client.mission.MapProject) -> Option<str> {
     if best is .Some(b) { p.tasks[b].live_verb.clone() } else { .None }
 }
 
-fn working(verb: Option<str>, since: Option<i64>, now: i64) -> str {
-    if verb is .Some(v) { return doing(v) }
+/// "3 of 7", "2 of 5 tasks"; nothing where nobody can say.
+pub fn how_far(f: zlo.mission.sky.Far) -> str { if f.total == 0 { "" } else if f.tasks { "${f.done} of ${f.total} tasks" } else { "${f.done} of ${f.total}" } }
+
+/// How far something is, and what it is doing.
+pub fn at_it(f: zlo.mission.sky.Far, words: str) -> str { if f.total == 0 { words.clone() } else { "${how_far(f)} · $words" } }
+
+fn working(f: zlo.mission.sky.Far, verb: Option<str>, since: Option<i64>, now: i64) -> str {
+    if verb is .Some(v) { return at_it(f, doing(v)) }
+    if f.total > 0 { return how_far(f) }
     if since is .Some(at) { "Working, ${elapsed(at, now)}" } else { "Working" }
 }
 
@@ -170,7 +179,7 @@ fn filled(words: str) -> Option<str> { if words.is_empty() { .None } else { .Som
 pub fn task_line(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTask, now: i64) -> Option<str> {
     let state = zlo.mission.model.task_state(t)
     let line: Option<str> = match state {
-        .Working => .Some(working(t.live_verb, t.working_since, now))
+        .Working => .Some(working(zlo.mission.sky.far_of_task(t), t.live_verb, t.working_since, now))
         .NeedsYou => {
             let asked = "Waiting on you"
             for a in map.attention { if a.thread_id == t.thread_id { let q = brief(a.question); if !q.is_empty() { asked = q }; break } }
@@ -196,7 +205,7 @@ pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.Ma
             let said = if p.outcome is .Some(o) { brief(o) } else { "" }
             .Some(if said.is_empty() { "New result" } else { said })
         }
-        .Working => .Some(working(live_verb(p), first_start(p), now))
+        .Working => .Some(working(zlo.mission.sky.far_of(p), live_verb(p), first_start(p), now))
         .Still => if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
     }
     on(move line, p.runs_on)

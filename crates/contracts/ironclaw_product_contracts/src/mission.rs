@@ -10,6 +10,7 @@
 //! recent core notches) and lives in the paginated searchable ledger
 //! (`MISSION_LEDGER_VIEW`).
 
+use ironclaw_host_api::agent_plan::{AgentPlan, PlanEntryStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
@@ -26,6 +27,92 @@ pub const MAX_RECENT_SETTLED_NOTCHES: usize = 18;
 
 /// Maximum UTF-8 character length returned by `mission.read_answer`.
 pub const MAX_READ_ANSWER_CHARS: usize = 4_000;
+
+/// Most steps of a plan the map lists; the counts are of all of them.
+pub const MAX_PLAN_STEPS: usize = 24;
+
+/// Maximum UTF-8 character length of one listed step.
+pub const MAX_PLAN_STEP_CHARS: usize = 120;
+
+/// How far a working thread is, by the steps it set itself. Lives as long as
+/// the turn that made it, in memory only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkPlan {
+    pub done: u32,
+    pub total: u32,
+    /// The step under way, as it reads while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    /// When the step under way was begun, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// How many steps come before the first in `steps`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub before: u32,
+    /// At most [`MAX_PLAN_STEPS`], the one under way among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<WorkStep>,
+}
+
+/// One step of a [`WorkPlan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkStep {
+    pub what: String,
+    pub status: PlanEntryStatus,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+impl WorkPlan {
+    /// `plan` as the map shows it; `None` for one without steps.
+    pub fn of(plan: &AgentPlan) -> Option<Self> {
+        let (done, total) = plan.progress();
+        if total == 0 {
+            return None;
+        }
+        let under_way = plan
+            .entries
+            .iter()
+            .position(|e| e.status == PlanEntryStatus::InProgress);
+        // Where the list is longer than what is shown, what is done goes first.
+        let at = under_way.unwrap_or(done);
+        let before = at
+            .saturating_sub(MAX_PLAN_STEPS / 2)
+            .min(total.saturating_sub(MAX_PLAN_STEPS));
+        let steps = plan.entries.iter().skip(before).take(MAX_PLAN_STEPS);
+        let now = under_way.and_then(|at| plan.entries.get(at));
+        Some(Self {
+            done: count(done),
+            total: count(total),
+            now: now.map(|e| step_words(e.active_form.as_deref().unwrap_or(&e.content))),
+            since: now.map(|_| plan.updated_at.timestamp_millis()),
+            before: count(before),
+            steps: steps
+                .map(|e| WorkStep {
+                    what: step_words(&e.content),
+                    status: e.status,
+                })
+                .collect(),
+        })
+    }
+}
+
+fn count(of: usize) -> u32 {
+    u32::try_from(of).unwrap_or(u32::MAX)
+}
+
+/// One line of at most [`MAX_PLAN_STEP_CHARS`].
+fn step_words(raw: &str) -> String {
+    let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_PLAN_STEP_CHARS {
+        return line;
+    }
+    let mut out: String = line.chars().take(MAX_PLAN_STEP_CHARS - 1).collect();
+    out.push('…');
+    out
+}
 
 /// How an outcome summary was produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,6 +221,8 @@ pub struct MapTask {
     pub changed: Option<CodeChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_verb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<WorkPlan>,
     pub engine: InboxEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<MapEnvironment>,
@@ -177,6 +266,9 @@ pub struct MapProject {
     pub changed: Option<CodeChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_verb: Option<String>,
+    /// The project's own thread's; its tasks have theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<WorkPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_since: Option<i64>,
     pub last_activity_at: i64,
@@ -428,12 +520,16 @@ pub enum MissionHintKind {
     Present,
 }
 
-/// Ephemeral in-memory verb for a working thread (never written to DB).
+/// What a working thread is doing and how far it is, held in memory only
+/// (never written to DB).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionLiveVerb {
     pub thread_id: String,
     pub verb: String,
     pub activity_seq: u64,
+    /// None: it has no plan (or no longer one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<WorkPlan>,
 }
 
 /// Navigation or confirmation directive emitted by Nova's `mission.present`.
@@ -521,11 +617,19 @@ pub struct MissionPresentDirective {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionHintEvent {
     pub revision: u64,
+    /// The first revision this frame stands for, where several came within a
+    /// moment and went out as one: only what lies before it was missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
     pub kind: MissionHintKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_ids: Vec<String>,
+    /// The newest of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_verb: Option<MissionLiveVerb>,
+    /// What other threads were doing in the same frame, one of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<MissionLiveVerb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub present: Option<MissionPresentDirective>,
 }
@@ -754,6 +858,8 @@ pub const MISSION_READ_ANSWER_COMMAND_ID: &str = "mission.read_answer";
 
 #[cfg(test)]
 mod tests {
+    use ironclaw_host_api::agent_plan::PlanEntry;
+
     use super::*;
 
     #[test]
@@ -788,7 +894,7 @@ mod tests {
                 }],
                 holds: Vec::new(),
                 git_branch: Some("main".into()),
-                folder: Some("/Users/lorik/ironclaw".into()),
+                folder: Some("/home/sam/zlo".into()),
                 last_activity_at: Some(1_700_000_000_000),
                 settled_count: 14,
                 last_settled_at: Some(1_699_900_000_000),
@@ -814,6 +920,11 @@ mod tests {
                         undone: false,
                     }),
                     live_verb: Some("Running cargo test".into()),
+                    plan: WorkPlan::of(&plan(&[
+                        ("Trace the start", PlanEntryStatus::Completed),
+                        ("Cache the index", PlanEntryStatus::InProgress),
+                        ("Measure again", PlanEntryStatus::Pending),
+                    ])),
                     working_since: Some(1_700_000_000_000),
                     last_activity_at: 1_700_000_005_000,
                     last_ended_at: None,
@@ -892,17 +1003,78 @@ mod tests {
     fn mission_hint_event_round_trips() {
         let hint = MissionHintEvent {
             revision: 7,
+            from: Some(6),
             kind: MissionHintKind::Activity,
-            thread_ids: vec!["t-1".into()],
+            thread_ids: vec!["t-1".into(), "t-2".into()],
             live_verb: Some(MissionLiveVerb {
                 thread_id: "t-1".into(),
                 verb: "Reading 3 files".into(),
                 activity_seq: 11,
+                plan: WorkPlan::of(&plan(&[("Read them", PlanEntryStatus::InProgress)])),
             }),
+            also: vec![MissionLiveVerb {
+                thread_id: "t-2".into(),
+                verb: "Thinking".into(),
+                activity_seq: 2,
+                plan: None,
+            }],
             present: None,
         };
         let json = serde_json::to_string(&hint).expect("serialize hint");
         let back: MissionHintEvent = serde_json::from_str(&json).expect("deserialize hint");
         assert_eq!(back, hint);
+        // One from an engine that knows neither plans nor merged frames.
+        let old: MissionHintEvent = serde_json::from_value(serde_json::json!({
+            "revision": 3, "kind": "activity",
+            "live_verb": {"thread_id": "t-1", "verb": "Thinking", "activity_seq": 1}
+        }))
+        .expect("an older frame");
+        assert_eq!((old.from, old.also.len()), (None, 0));
+        assert!(old.live_verb.is_some_and(|verb| verb.plan.is_none()));
+    }
+
+    fn plan(steps: &[(&str, PlanEntryStatus)]) -> AgentPlan {
+        let at = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).expect("a time");
+        let steps = steps
+            .iter()
+            .map(|(what, status)| PlanEntry::new(*what, *status));
+        AgentPlan::new(steps, None, at)
+    }
+
+    #[test]
+    fn a_plan_says_how_far_its_work_is() {
+        use PlanEntryStatus::{Completed, InProgress, Pending};
+        assert_eq!(WorkPlan::of(&plan(&[])), None);
+
+        let mut agents = plan(&[
+            ("Read", Completed),
+            ("Write", InProgress),
+            ("Test", Pending),
+        ]);
+        agents.entries[1].active_form = Some("Writing  the\nparser".into());
+        let work = WorkPlan::of(&agents).expect("steps");
+        assert_eq!((work.done, work.total, work.before), (1, 3, 0));
+        assert_eq!(work.now.as_deref(), Some("Writing the parser"));
+        assert_eq!(work.since, Some(1_700_000_000_000));
+        assert_eq!(work.steps[1].what, "Write");
+
+        // Between two steps nothing is under way.
+        let between = WorkPlan::of(&plan(&[("Read", Completed), ("Write", Pending)]));
+        let between = between.expect("steps");
+        assert_eq!((between.now, between.since), (None, None));
+
+        // A long one lists the part it is at, and counts all of it.
+        let long: Vec<(&str, PlanEntryStatus)> = (0..60)
+            .map(|i| match i {
+                0..40 => ("Done", Completed),
+                40 => ("This one", InProgress),
+                _ => ("Later", Pending),
+            })
+            .collect();
+        let long = WorkPlan::of(&plan(&long)).expect("steps");
+        assert_eq!((long.done, long.total), (40, 60));
+        assert_eq!(long.steps.len(), MAX_PLAN_STEPS);
+        assert_eq!(long.before, 28);
+        assert_eq!(long.steps[12].what, "This one");
     }
 }

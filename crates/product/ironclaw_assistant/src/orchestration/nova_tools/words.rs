@@ -3,7 +3,7 @@
 
 use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
-use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile};
+use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile, WorkPlan};
 use sha2::{Digest, Sha256};
 
 const MINUTE: Millis = 60_000;
@@ -96,6 +96,20 @@ pub(super) fn span(ms: Millis) -> String {
         ms if ms < 2 * DAY => format!("{} h", ms / HOUR),
         ms => format!("{} d", ms / DAY),
     }
+}
+
+/// How far work is by the steps its agent set itself: `3 of 7 steps done,
+/// for 4 min at: Writing the parser`.
+pub(super) fn how_far(plan: &WorkPlan, now: Millis, chars: usize) -> String {
+    let mut text = format!("{} of {} steps done", plan.done, plan.total);
+    if let Some(step) = &plan.now {
+        text.push_str(", ");
+        if let Some(since) = plan.since.filter(|since| now - since >= MINUTE) {
+            text.push_str(&format!("for {} ", span(now - since)));
+        }
+        text.push_str(&format!("at: {}", line(step, chars)));
+    }
+    text
 }
 
 /// [`span`] since `at`, as `… ago`.

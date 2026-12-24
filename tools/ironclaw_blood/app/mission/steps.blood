@@ -1,0 +1,68 @@
+/// The steps an agent set itself, in the sheet of its work: what is done, what it is at and for how long, and
+/// what is still to come.
+namespace zlo.mission.steps
+
+const ROW: f32 = 27.0
+/// The signs before the steps, and the words after them.
+const SIGNS: f32 = 26.0
+/// The most that stand there; a longer list shows the part it is at.
+const MOST: u64 = 9
+/// Of those, how many before the one it is at.
+const BEHIND: u64 = 3
+
+/// Which of `n` steps are shown while it is at the `at`th: from, and up to. A single one is never left out: the
+/// line that says so would take its room.
+pub fn shown(n: u64, at: u64) -> (u64, u64) {
+    if n <= MOST { return (0, n) }
+    let from = std.num.min<u64>(at.saturating_sub(BEHIND), n - MOST)
+    (if from == 1 { 0 } else { from }, if from + MOST + 1 == n { n } else { from + MOST })
+}
+
+/// Where in the list it is: the step under way, else the first that is not done.
+pub fn at(p: zlo.client.mission.WorkPlan) -> u64 {
+    let next: Option<u64> = .None
+    for i in 0..p.steps.len() {
+        match p.steps[i].status.known() {
+            .Some(.InProgress) => return i
+            .Some(.Completed) => {}
+            _ => if next is .None { next = .Some(i) }
+        }
+    }
+    next ?? p.steps.len()
+}
+
+/// A line that stands for the steps not listed.
+fn rest(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, words: str, w: f32) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: SIGNS } }) { mut v => zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.small(s.l.p).tint(s.l.p.faint)) }
+}
+
+pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, plan: zlo.client.mission.WorkPlan, w: f32) {
+    if plan.steps.is_empty() { return }
+    let p = s.l.p
+    let here = at(plan)
+    let (from, to) = shown(plan.steps.len(), here)
+    v.col("mc-steps", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+        v.col("over", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 4.0 } }) { mut v => zlo.kit.line(mut v, s.l, "heading", "${plan.done} of ${plan.total} steps done", zlo.mission.optics.small(p).tint(p.faint)) }
+        let before = plan.before.to_u64() + from
+        if before > 0 { rest(s, mut v, "before", "$before earlier", w) }
+        for i in from..to {
+            let step = plan.steps[i]
+            let now = i == here && step.status is .Known(.InProgress)
+            let done = step.status is .Known(.Completed)
+            v.row_at("step", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: ROW }, align: .Center }) { mut v =>
+                v.row("sign", ui.Box { w: .Fixed { pt: SIGNS }, h: .Fill, align: .Center }) { mut v =>
+                    if now { zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CIRCLE_DASHED, 14.0, p.text) }
+                    else if done { zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CHECK, 14.0, p.muted) }
+                    else { zlo.kit.icon(mut v, "i", zlo.kit.glyphs.CIRCLE, 14.0, p.faint) }
+                }
+                let words = if now { (plan.now ?? step.what).clone() } else { step.what.clone() }
+                zlo.kit.line_fill(mut v, s.l, "what", words, if now { zlo.mission.optics.name(p) } else { zlo.mission.optics.line(p).tint(if done { p.muted } else { p.faint }) })
+                // Longer than a minute at one step is worth knowing.
+                if now && plan.since is .Some(since) { if s.wall_ms - since >= 60_000 { zlo.kit.line(mut v, s.l, "since", zlo.mission.words.since(since, s.wall_ms), zlo.mission.optics.small(p).tint(p.faint)) } }
+            }
+            v.describe(0, "${if done { "Done" } else if now { "Under way" } else { "To come" }}: ${step.what}")
+        }
+        let after = plan.total.to_u64().saturating_sub(plan.before.to_u64() + to)
+        if after > 0 { rest(s, mut v, "after", "$after more", w) }
+    }
+}

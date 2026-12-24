@@ -17,7 +17,11 @@ fn a_step_is_said_in_plain_words() {
             "Running the tests",
         ),
         ("Bash", None, "Running a command"),
-        ("Bash", Some("cat [redacted] | head"), "Looking through files"),
+        (
+            "Bash",
+            Some("cat [redacted] | head"),
+            "Looking through files",
+        ),
         (
             "builtin.read_file",
             Some("path: /workspace/src/flow.rs\noffset: 40"),
@@ -160,6 +164,31 @@ async fn what_a_coding_agent_does_reaches_its_moon() {
         told(3).await;
     };
     tokio::join!(asked, answered);
+
+    // The steps it set itself are told with what it does.
+    use ironclaw_host_api::agent_plan::{AgentPlan, PlanEntry, PlanEntryStatus};
+    let steps = [
+        PlanEntry::new("Read", PlanEntryStatus::Completed),
+        PlanEntry::new("Write", PlanEntryStatus::InProgress),
+    ];
+    bridge.plan_updated(
+        &thread,
+        &run,
+        AgentPlan::new(steps, None, chrono::Utc::now()),
+    );
+    let far = async {
+        loop {
+            if let Some(plan) = hints.live_plan(thread.as_str()) {
+                break (plan.done, plan.total, plan.now);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    };
+    let far = tokio::time::timeout(std::time::Duration::from_secs(5), far).await;
+    assert_eq!(far.unwrap(), (1, 2, Some("Write".into())));
+    says(&hints, &thread, Some("Running the tests")).await;
+
     bridge.turn_ended(&thread, &run, "completed", None);
     says(&hints, &thread, None).await;
+    assert_eq!(hints.live_plan(thread.as_str()), None);
 }

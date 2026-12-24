@@ -143,3 +143,46 @@ test "only a stop the gateway lists is red" {
     assert u.broken == 1 && u.sign() is .Broken
     assert stopped is .Broken
 }
+
+fn far(id: str, m: zlo.client.mission.MissionMap) -> Far {
+    for f in m.profiles { for p in f.projects { if p.project_id == id { return far_of(p) } } }
+    Far {}
+}
+
+/// A project is as far as the steps of its own agent; where that has none left, as far as the tasks it gave out.
+test "how far a project is comes from its steps and then from its tasks" {
+    let map = zlo.scenes.data.under_way()
+
+    assert far("zlo-ledger", map) == Far { done: 1, total: 4 }
+    // Two of five tasks are done, and the next waits for the person.
+    assert far("zlo-start", map) == Far { done: 2, total: 5, tasks: true }
+    // One task is no measure of itself, and what is over says nothing.
+    assert far("club-sponsors", map) == Far {}
+    assert far("thesis-ch3", map) == Far {}
+    // Through with its own list while its tasks go on.
+    let p = zlo.scenes.data.project("a", "A", .Open, [zlo.scenes.data.task("t1", "T", .Done), zlo.scenes.data.task("t2", "T", .Working)])
+    p.plan = .Some(zlo.scenes.data.plan(["Read", "Hand out"], 2, 0))
+    assert far_of(p) == Far { done: 1, total: 2, tasks: true }
+    // What a task has done of its own steps counts for its part.
+    p.tasks[1].plan = .Some(zlo.scenes.data.plan(["Read", "Write"], 1, 0))
+    assert far_of(p).done == 1 && far_of(p).part() == 0.75
+    // Nothing is under way where one broke and the others are done.
+    p.plan = .None
+    p.tasks[1].state = .Known(.Broken)
+    assert far_of(p) == Far {}
+    p.plan = .Some(zlo.scenes.data.plan(["Read", "Hand out"], 2, 0))
+    p.tasks.clear()
+    assert far_of(p) == Far { done: 2, total: 2 }
+
+    // A step done moves the ring and nothing else.
+    let k = place(map, Kept {})
+    let was = k.planets[0].angle
+    let .Some(at) = k.pebble("zlo-layout") else { assert false; return }
+    for f in map.profiles { for q in f.projects { if q.project_id == "zlo-map" {
+        let on = q.clone()
+        on.tasks[0].plan = .Some(zlo.scenes.data.plan(["Read", "Write", "Test"], 2, 0))
+        k.went_on(on)
+    } } }
+    assert k.planets[at.planet].moons[at.moon].pebbles[at.pebble].far == Far { done: 2, total: 3 }
+    assert k.planets[0].angle == was
+}

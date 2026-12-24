@@ -353,7 +353,7 @@ fn current(s: zlo.State, who: str, generation: u64) -> bool {
 pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintEvent) {
     let ix = source(mut s, who)
     let was = s.mission.live.sources[ix].revision
-    let again = was != 0 && hint.revision > was.saturating_add(1)
+    let again = was != 0 && hint.skips(was)
     s.mission.live.sources[ix].revision = std.num.max<u64>(was, hint.revision)
     let kind = hint.kind.known()
     if who.is_empty() {
@@ -362,9 +362,9 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
     } else {
         // A linked computer's revisions are its own: only its verbs land.
         match kind {
-            .Some(.Activity) => if hint.live_verb is .Some(verb) {
+            .Some(.Activity) => for verb in hint.verbs() {
                 let _ = s.mission.store.set_live_verb(verb)
-                zlo.mission.pulse_for(mut s, verb.thread_id)
+                zlo.mission.does(mut s, verb.thread_id)
             }
             .Some(.Present) => {}
             _ => again = true

@@ -116,3 +116,28 @@ test "a verb lands in place and everything else asks for the map" {
     st.replace(zlo.client.mission.MissionMap { revision: 1 })
     assert st.map.profiles.is_empty()
 }
+
+/// Ten agents at work send ten hints within a moment. They come as one frame, which is no gap, and each one's
+/// words and steps land.
+test "a frame that stands for several hints lands each of them" {
+    let st = holding(zlo.scenes.data.day())
+    let frame = verb(6, 5, "Testing")
+    frame.from = .Some(2)
+    frame.also = [zlo.client.mission.MissionLiveVerb { thread_id: "zlo-feed", verb: "Thinking", activity_seq: 3, plan: .Some(zlo.scenes.data.plan(["Read", "Write", "Test"], 1, 0)) }]
+    assert !st.apply_hint(frame)
+    assert st.map.revision == 6
+    assert doing(st) == "Testing"
+    let .Some(t) = st.task("zlo-feed") else { assert false; return }
+    assert t.live_verb == .Some("Thinking")
+    assert t.plan is .Some(p) && p.done == 1 && p.total == 3
+    // It ends its list: the ring goes.
+    let over = verb(7, 4, "")
+    over.live_verb = .Some(zlo.client.mission.MissionLiveVerb { thread_id: "zlo-feed", verb: "Writing to you", activity_seq: 4 })
+    let _ = st.apply_hint(over)
+    let .Some(u) = st.task("zlo-feed") else { assert false; return }
+    assert u.plan is .None
+    // One that begins past what was heard is a gap, however far it reaches.
+    let later = verb(12, 9, "Testing")
+    later.from = .Some(9)
+    assert st.apply_hint(later)
+}

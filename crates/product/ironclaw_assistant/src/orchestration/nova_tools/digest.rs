@@ -19,7 +19,7 @@ use super::NovaSurfaceHandle;
 use super::desk::{is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, span, word_ref,
+    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, span, word_ref,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -453,6 +453,10 @@ impl Page<'_> {
             .or_else(|| project.tasks.iter().find_map(|t| t.live_verb.as_deref()));
         if let Some(verb) = verb {
             text.push_str(&format!(": {}", line(verb, chars)));
+        }
+        // Of its own work; what its tasks are at is counted below.
+        if let Some(plan) = &project.plan {
+            text.push_str(&format!(". {}", how_far(plan, self.now, chars.min(80))));
         }
         if !project.tasks.is_empty() {
             let done = project

@@ -86,3 +86,22 @@ test "a cut keeps the earliest sentence that is long enough" {
     assert gist("$first ${std.text.repeat("Bb", 200)}") == first
     assert gist("${std.text.repeat("a", 54)}. ${std.text.repeat("Bb", 200)}").ends_with("…")
 }
+
+fn line_of(map: zlo.client.mission.MissionMap, id: str) -> str {
+    for f in map.profiles { for p in f.projects {
+        if p.project_id == id { return project_line(map, p, .Working, zlo.scenes.data.NOW) ?? "" }
+        for t in p.tasks { if t.thread_id == id { return task_line(map, t, zlo.scenes.data.NOW) ?? "" } }
+    } }
+    ""
+}
+
+test "what is at work says how far it is before what it does" {
+    let map = zlo.scenes.data.under_way()
+    assert line_of(map, "zlo-layout") == "3 of 7 · Running cargo test"
+    assert line_of(map, "zlo-ledger") == "1 of 4 · Working out the tasks"
+    assert line_of(map, "zlo-start") == "2 of 5 tasks"
+    // In its project's sheet a task says only that.
+    for f in map.profiles { for p in f.projects { for t in p.tasks { if t.thread_id == "zlo-layout" { assert task_label(t) == "3 of 7" } } } }
+    // Of what it asks it says only the question.
+    assert !line_of(map, "zlo-build").contains(" of ")
+}

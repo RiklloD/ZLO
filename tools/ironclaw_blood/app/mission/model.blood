@@ -108,10 +108,10 @@ pub fn Store.replace(mut st: Store, move map: zlo.client.mission.MissionMap) {
 /// structure, attention or outcomes, or a revision was skipped. An activity hint lands here
 /// and needs no read.
 pub fn Store.apply_hint(mut st: Store, hint: zlo.client.mission.MissionHintEvent) -> bool {
-    let gap = hint.revision > st.map.revision.saturating_add(1)
+    let gap = hint.skips(st.map.revision)
     match hint.kind.known() {
         .Some(.Activity) => {
-            if hint.live_verb is .Some(verb) { let _ = st.set_live_verb(verb) }
+            for verb in hint.verbs() { let _ = st.set_live_verb(verb) }
             if !gap && hint.revision > st.map.revision { st.map.revision = hint.revision }
             gap
         }
@@ -120,13 +120,14 @@ pub fn Store.apply_hint(mut st: Store, hint: zlo.client.mission.MissionHintEvent
     }
 }
 
-/// What a working thread is doing right now. Held in memory only.
+/// What a working thread is doing right now, and how far it is. Held in memory only.
 pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVerb) -> bool {
     for f in mut st.map.profiles {
         for p in mut f.projects {
             if p.lead_thread_id == verb.thread_id {
                 if verb.activity_seq < p.activity_seq { return false }
                 p.live_verb = .Some(verb.verb.clone())
+                p.plan = verb.plan.clone()
                 p.activity_seq = verb.activity_seq
                 return true
             }
@@ -134,6 +135,7 @@ pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVe
                 if t.thread_id == verb.thread_id {
                     if verb.activity_seq < t.activity_seq { return false }
                     t.live_verb = .Some(verb.verb.clone())
+                    t.plan = verb.plan.clone()
                     t.activity_seq = verb.activity_seq
                     return true
                 }
@@ -477,9 +479,11 @@ fn join(mut ours: zlo.client.mission.MapProfile, move theirs: zlo.client.mission
 fn quieten(mut p: zlo.client.mission.MapProject) {
     p.working_since = .None
     p.live_verb = .None
+    p.plan = .None
     if p.state is .Known(.Planning) { p.state = .Known(.Open) }
     for t in mut p.tasks {
         t.live_verb = .None
+        t.plan = .None
         if t.state is .Known(.Working) || t.state is .Known(.NeedsYou) { t.state = .Known(.Queued) }
     }
 }
@@ -524,6 +528,7 @@ fn fold_handed_over(mut map: zlo.client.mission.MissionMap) {
                     if asks.contains(t.thread_id) { t.state = .Known(.NeedsYou) }
                     t.engine = own.engine.clone()
                     t.live_verb = own.live_verb.clone()
+                    t.plan = own.plan.clone()
                     t.heat = own.heat.clone()
                     t.activity_seq = own.activity_seq
                     t.live_subagents = own.live_subagents

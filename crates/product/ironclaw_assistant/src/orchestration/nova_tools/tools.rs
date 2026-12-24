@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use ironclaw_host_api::agent_plan::PlanEntryStatus;
 use ironclaw_orchestrator::model::{Millis, now_ms};
 use ironclaw_product_contracts::mission::*;
 use serde::Deserialize;
@@ -20,7 +21,8 @@ use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, kind_word, line, quote, span, word_ref,
+    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, quote, span,
+    word_ref,
 };
 use super::{
     MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
@@ -279,6 +281,9 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             if let Some(verb) = &p.live_verb {
                 out.push_str(&format!(": {}", line(verb, 160)));
             }
+            if let Some(plan) = &p.plan {
+                out.push_str(&format!(". {}", how_far(plan, now, 120)));
+            }
         }
         Some(p) if p.state == MapProjectState::Parked => out.push_str("Idle or stopped"),
         Some(_) => out.push_str("Not working"),
@@ -328,6 +333,20 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             if let Some(said) = task.outcome.as_ref().or(task.live_verb.as_ref()) {
                 out.push_str(&format!(": {}", line(said, 160)));
             }
+            if let Some(plan) = &task.plan {
+                out.push_str(&format!(" ({})", how_far(plan, now, 120)));
+            }
+        }
+    }
+    if let Some(plan) = view.project.as_ref().and_then(|p| p.plan.as_ref()) {
+        out.push_str("\nIts steps:");
+        for step in &plan.steps {
+            let state = match step.status {
+                PlanEntryStatus::Completed => "done",
+                PlanEntryStatus::InProgress => "under way",
+                PlanEntryStatus::Pending => "to come",
+            };
+            out.push_str(&format!("\n- {}, {state}", line(&step.what, 120)));
         }
     }
     if let Some(changed) = view.changed {

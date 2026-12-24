@@ -673,6 +673,10 @@ pub(in crate::orchestration) async fn mission_map(
                     made: made_of(outcome),
                     changed: outcome.and_then(|o| o.changed),
                     live_verb: if child_working { live_verb } else { None },
+                    // Held at a question, it is still as far as it is.
+                    plan: (child_working || child_needs_you)
+                        .then(|| mission_hints.live_plan(child_tid))
+                        .flatten(),
                     engine: InboxEngine {
                         runtime_id: edge.runtime_id.clone(),
                         provider: edge.provider.clone(),
@@ -766,6 +770,9 @@ pub(in crate::orchestration) async fn mission_map(
             } else {
                 None
             },
+            plan: (thread.facts.running || has_attention)
+                .then(|| mission_hints.live_plan(tid))
+                .flatten(),
             working_since: thread.facts.working_since,
             last_activity_at: thread.facts.last_activity_at,
             last_ended_at: thread.facts.last_ended_at,

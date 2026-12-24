@@ -41,6 +41,7 @@ fn strip_private(map: &mut MissionMap) {
             project.made.clear();
             project.changed = None;
             project.live_verb = None;
+            project.plan = None;
             project.worktree_branch = None;
             project.tasks.clear();
         }

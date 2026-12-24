@@ -151,11 +151,39 @@ fn moon(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64, x: zlo.mission.sky.Moo
     }
 }
 
+/// Less of a step than this, in points along a ring, is not set apart from the next.
+const STEP_LEAST: f32 = 11.0
+
+/// The rings that say how far work is: a faint one all round, and over it what is done, a piece for every
+/// step where there is room to tell them apart.
+fn dials(s: zlo.State, mut c: ui.canvas.Ctx) {
+    let p = s.l.p
+    let (track, lit) = if p.light { (zlo.kit.rgb(0x4a4238), zlo.kit.rgb(0x96601a)) } else { (zlo.kit.rgb(0xe9ddcb), zlo.kit.rgb(0xffdca6)) }
+    for d in s.mission.rig.dials {
+        if d.ink < 0.01 || d.r < 2.0 { continue }
+        let ink = match d.sign { .Asks => zlo.mission.optics.orange(p), .Broken => zlo.mission.optics.crimson(p), _ => lit }
+        let wide = std.num.clamp<f32>(d.r * 0.075, 1.5, 2.25)
+        let (n, gap) = if d.steps > 1 && std.f32.TAU * d.r / d.steps.to_f32() >= STEP_LEAST { (d.steps, 3.0 / d.r) } else { (1u32, 0.0f32) }
+        let mid = ui.canvas.Pt { x: d.at[0], y: d.at[1] }
+        let each = std.f32.TAU / n.to_f32()
+        let quiet = ui.canvas.StrokeStyle { width: wide, ink: faded(p.bg, track, (if p.light { 0.22 } else { 0.20 }) * d.ink) }
+        let done = ui.canvas.StrokeStyle { width: wide, ink: faded(p.bg, ink, d.ink) }
+        for i in 0..n {
+            // From the top round, like a clock.
+            let from = each * i.to_f32() - std.f32.HALF_PI + gap / 2.0
+            let long = each - gap
+            let full = std.num.clamp<f32>(d.part * n.to_f32() - i.to_f32(), 0.0, 1.0)
+            if full < 1.0 { c.arc(mid, d.r, from + long * full, from + long, quiet) }
+            if full > 0.0 { c.arc(mid, d.r, from, from + long * full, done) }
+        }
+    }
+}
+
 /// Everything in the garden that has a name or takes a press.
 pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     let p = s.l.p
     let rig = s.mission.rig
-    if !rig.links.is_empty() {
+    if !rig.links.is_empty() || !rig.dials.is_empty() {
         let (plain, much) = if p.light { (zlo.kit.rgb(0x4a4238), 0.42f32) } else { (zlo.kit.rgb(0xe9ddcb), 0.30f32) }
         let (asks, broken) = (zlo.mission.optics.orange(p), zlo.mission.optics.crimson(p))
         v.canvas_static("links", ui.Size { w, h }) { mut c =>
@@ -163,6 +191,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
                 let (ink, a) = match k.sign { .Asks => (asks, 0.7f32), .Broken => (broken, 0.75f32), _ => (plain, much) }
                 c.line(ui.canvas.Pt { x: k.a[0], y: k.a[1] }, ui.canvas.Pt { x: k.b[0], y: k.b[1] }, ui.canvas.StrokeStyle { width: 1.0, ink: faded(p.bg, ink, a * k.ink), caps: ui.CAP_ROUND })
             }
+            dials(s, mut c)
         }
         v.decorative()
     }

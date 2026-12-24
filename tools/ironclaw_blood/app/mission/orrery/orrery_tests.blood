@@ -445,3 +445,36 @@ test "a slow computers garden opens in its time" {
     let _ = r.frame(sky, entered, clock + 60.0)
     assert r.depth.x < 0.01
 }
+
+fn ring(r: Rig, id: str) -> Option<Dial> {
+    let .Some(j) = r.moon_ix(id) else { return .None }
+    for d in r.dials { if d.at == r.moons[j].tag.at && d.ink > 0.5 { return .Some(d) } }
+    .None
+}
+
+/// The ring round what is at work: there for what says how far it is, closed by as much as is done, and gone where
+/// something stands before it.
+test "a ring closes as the steps are done" {
+    let map = zlo.scenes.data.under_way()
+    let sky = placed(map)
+    let look = page(.Some("zlo"), 1440.0, 900.0)
+    let r = standing(sky, look)
+
+    let .Some(d) = ring(r, "zlo-ledger") else { assert false; return }
+    assert d.steps == 4 && std.f32.abs(d.part - 0.25) < 0.001
+    // Idle work has none.
+    assert ring(r, "zlo-old-1") is .None
+    // A step more: it closes there over some frames, from where it was.
+    for i in 0..sky.planets.len() { for m in mut sky.planets[i].moons { if m.project_id == "zlo-ledger" { m.far.done = 2 } } }
+    assert r.frame(sky, look, 4.02)
+    let .Some(e) = ring(r, "zlo-ledger") else { assert false; return }
+    assert e.part >= 0.25 && e.part < 0.3
+    for i in 0u64..200 { let _ = r.frame(sky, look, 4.02 + (i + 1).to_f64() * 0.02) }
+    let .Some(f) = ring(r, "zlo-ledger") else { assert false; return }
+    assert std.f32.abs(f.part - 0.5) < 0.001
+    // Its turn over, the ring goes.
+    for i in 0..sky.planets.len() { for m in mut sky.planets[i].moons { m.far = zlo.mission.sky.Far {} } }
+    for i in 0u64..200 { let _ = r.frame(sky, look, 9.0 + i.to_f64() * 0.02) }
+    assert ring(r, "zlo-ledger") is .None
+    assert !r.frame(sky, look, 13.1)
+}

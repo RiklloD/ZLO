@@ -33,6 +33,8 @@ const BEHIND_MOST: f32 = 1.2
 const HOLD: f32 = 0.34
 /// Seconds the garden takes to light up when it is come to.
 const WAKE: f32 = 0.9
+/// And for a ring to close by a step.
+const FILL: f32 = 0.9
 /// A pull that has rested this long lets go.
 const LET_GO: f64 = 0.12
 /// Where Nova's lantern stands, and its radius.
@@ -167,11 +169,32 @@ pub struct Satellite {
     /// On a computer that is away: a pale one, that says nothing new.
     away: bool
     letters: u64
+    far: Way = Way {}
     pub pebbles: Vec<Crumb> = []
 }
 
 /// A task beside its moon.
-pub struct Crumb { pub id: str, pub tag: Tag = Tag {}, sign: zlo.mission.sky.Sign, angle: f32 }
+pub struct Crumb { pub id: str, pub tag: Tag = Tag {}, sign: zlo.mission.sky.Sign, angle: f32, far: Way = Way {} }
+
+/// How far a body's work is: the part done, in how many steps, and how much of its ring shows.
+@derive(Copy)
+struct Way { part: Glide = Glide {}, steps: u32 = 0, show: Glide = Glide {} }
+
+fn Way.aim(mut w: Way, far: zlo.mission.sky.Far) {
+    w.show.to = if far.total > 0 { 1.0 } else { 0.0 }
+    // Over, it goes as it stood.
+    if far.total == 0 { return }
+    w.part.to = far.part()
+    // A new list is not run back to: it begins where it is.
+    if w.show.x < 0.01 { w.part.snap() }
+    w.steps = far.total
+}
+
+fn Way.step(mut w: Way, snap: bool, dt: f32) -> bool {
+    let a = go(mut w.part, snap, dt, FILL, 0.0008)
+    let b = go(mut w.show, snap, dt, SETTLE, 0.004)
+    a || b
+}
 
 const NOWHERE: u64 = 18446744073709551615
 
@@ -181,6 +204,10 @@ struct Spark { planet: str, back: bool, t: f32 }
 /// A line between two bodies, limb to limb.
 @derive(Copy)
 pub struct Link { pub a: [f32; 2], pub b: [f32; 2], pub ink: f32, pub sign: zlo.mission.sky.Sign }
+
+/// The ring round what is at work, which closes as its steps are done.
+@derive(Copy)
+pub struct Dial { pub at: [f32; 2], pub r: f32, pub part: f32, pub steps: u32, pub ink: f32, pub sign: zlo.mission.sky.Sign }
 
 pub struct Rig {
     pub scene: Scene = Scene {}
@@ -229,6 +256,7 @@ pub struct Rig {
     moon_of: Vec<u64> = []
     pub lamp: Tag = Tag {}
     pub links: Vec<Link> = []
+    pub dials: Vec<Dial> = []
     flare: Glide = Glide {}
     sparks: Vec<Spark> = []
     drift: f32 = 0.0

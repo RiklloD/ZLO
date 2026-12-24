@@ -413,6 +413,8 @@ struct Facts {
     /// The computer it runs on, when that is another one.
     computer: str = ""
     doing: str = ""
+    /// The steps it set itself, while it is at them.
+    plan: Option<zlo.client.mission.WorkPlan> = .None
     /// Why a long run may want a look.
     heat: str = ""
     outcome: str = ""
@@ -468,6 +470,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         runs_on = t.runs_on.clone()
         branch = t.worktree_branch.clone()
         doing = (t.live_verb ?? "").clone()
+        out.plan = t.plan.clone()
         heat = if t.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (t.outcome ?? "").clone()
         out.short = zlo.mission.story.in_words(t.outcome, t.outcome_source)
@@ -480,6 +483,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         runs_on = project.runs_on.clone()
         branch = project.worktree_branch.clone()
         doing = (project.live_verb ?? "").clone()
+        out.plan = project.plan.clone()
         heat = if project.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (project.outcome ?? "").clone()
         out.short = zlo.mission.story.in_words(project.outcome, project.outcome_source)
@@ -492,6 +496,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
     }
     if branch is .Some(b) { out.also.push(b.clone()) }
     if out.sign is .Working { out.doing = doing.clone(); out.heat = heat.clone(); out.short = "" }
+    if !(out.sign is .Working | .Asks) { out.plan = .None }
     out.outcome = zlo.mission.words.gist(outcome)
     out
 }
@@ -663,6 +668,7 @@ priv fn brief(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Sheet, f: Facts, w: f32,
             if !f.heat.is_empty() { let _ = zlo.kit.told(mut v, s.l, "why", f.heat, zlo.mission.optics.reading(p).tint(p.muted), w) }
         }
     }
+    if f.plan is .Some(plan) { v.col("mc-sheet-steps", hung) { mut v => zlo.mission.steps.view(s, mut v, plan, w) } }
     // Why it stopped stands above already, with what can be done.
     let known = waiting.any({ stack => stack.any({ a => a.why == .Some(f.outcome.clone()) }) })
     let outcome = answer is .None && !f.outcome.is_empty() && !known

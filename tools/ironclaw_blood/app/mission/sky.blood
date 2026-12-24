@@ -47,6 +47,43 @@ pub fn Sign.of_task(state: zlo.client.mission.MapTaskState) -> Sign {
     }
 }
 
+/// How far work is: steps (or tasks) done, of how many. None at all where nobody can say.
+@derive(Copy, Eq, Show)
+pub struct Far {
+    pub done: u32 = 0
+    pub total: u32 = 0
+    pub tasks: bool = false
+    /// What the unfinished tasks have done of theirs, in tasks.
+    pub more: f32 = 0.0
+}
+
+pub fn Far.part(f: Far) -> f32 { if f.total == 0 { 0.0 } else { std.f32.min((f.done.to_f32() + f.more) / f.total.to_f32(), 1.0) } }
+
+/// By the steps an agent set itself, while it is at them.
+pub fn far_of_task(t: zlo.client.mission.MapTask) -> Far {
+    if !(t.state is .Known(.Working | .NeedsYou)) { return Far {} }
+    if t.plan is .Some(x) { Far { done: x.done, total: x.total } } else { Far {} }
+}
+
+/// By the steps of its own agent; where that made none, or is through with them, by the tasks it gave out.
+/// Work that rests is as far as it is, and says nothing.
+pub fn far_of(p: zlo.client.mission.MapProject) -> Far {
+    if p.plan is .Some(x) { if x.done < x.total { return Far { done: x.done, total: x.total } } }
+    let done: u32 = 0
+    let more: f32 = 0.0
+    let live = false
+    for t in p.tasks {
+        match t.state.known() {
+            .Some(.Done | .NewResult) => done += 1
+            // One that broke is no work under way: it stays broken long after the person has seen it.
+            .Some(.Working | .NeedsYou) => { live = true; more += far_of_task(t).part() }
+            _ => {}
+        }
+    }
+    if live && p.tasks.len() > 1 { return Far { done, total: p.tasks.len().to_u32(), tasks: true, more } }
+    if p.plan is .Some(x) { Far { done: x.done, total: x.total } } else { Far {} }
+}
+
 /// Whose turn is first: what asks, broke, works now, came in, and what is still.
 pub fn Sign.calls(s: Sign) -> u64 { match s { .Asks => 0, .Broken => 1, .Working => 2, .News => 3, .Still => 4 } }
 
@@ -102,11 +139,12 @@ pub struct Moon {
     /// On a computer that is away.
     pub away: bool
     pub letters: u64
+    pub far: Far
     pub pebbles: Vec<Pebble>
 }
 
 @derive(std.Eq)
-pub struct Pebble { pub thread_id: str, pub sign: Sign, pub angle: f32 }
+pub struct Pebble { pub thread_id: str, pub sign: Sign, pub angle: f32, pub far: Far }
 
 /// What `place` reads besides the map: the stored seats, slots and glazes.
 pub struct Kept {
@@ -275,14 +313,14 @@ fn moons(map: zlo.client.mission.MissionMap, f: zlo.client.mission.MapProfile, s
         let away = if p.runs_on is .Some(e) { !e.reachable } else { false }
         out.push(Moon {
             project_id: p.project_id.clone(), sign: c.sign, ring: on[i].1, angle: round(n, i), parked: is_parked(f, c.at)
-            away, letters: zlo.client.words.char_count(p.title), pebbles: pebbles(map, p)
+            away, letters: zlo.client.words.char_count(p.title), far: if away { Far {} } else { far_of(p) }, pebbles: pebbles(map, p)
         })
     }
     (out, more)
 }
 
 fn pebbles(map: zlo.client.mission.MissionMap, p: zlo.client.mission.MapProject) -> Vec<Pebble> {
-    let all: Vec<Pebble> = [Pebble { thread_id: t.thread_id.clone(), sign: sign_of_task(map, t), angle: 0.0 } for t in p.tasks]
+    let all: Vec<Pebble> = [Pebble { thread_id: t.thread_id.clone(), sign: sign_of_task(map, t), angle: 0.0, far: far_of_task(t) } for t in p.tasks]
     all.sort_by { a, b => b.sign.cmp(a.sign).then(std.text.cmp(a.thread_id, b.thread_id)) }
     all.truncate(std.num.min<u64>(all.len(), MAX_PEBBLES))
     all.sort_by { a, b => std.text.cmp(a.thread_id, b.thread_id) }
@@ -394,6 +432,15 @@ pub fn Sky.planet(k: Sky, profile_id: str) -> Option<view Planet> from { k } {
 /// Places in `planets`, its `moons` and its `pebbles`.
 @derive(Copy, Eq, Show)
 pub struct Spot { pub planet: u64, pub moon: u64 = 0, pub pebble: u64 = 0 }
+
+/// How far `p` and its tasks are now. Nothing moves for it.
+pub fn Sky.went_on(mut k: Sky, p: zlo.client.mission.MapProject) {
+    let .Some(at) = k.moon(p.project_id) else { return }
+    k.planets[at.planet].moons[at.moon].far = far_of(p)
+    for x in mut k.planets[at.planet].moons[at.moon].pebbles {
+        for t in p.tasks { if t.thread_id == x.thread_id { x.far = far_of_task(t); break } }
+    }
+}
 
 /// The planet and moon of a project.
 pub fn Sky.moon(k: Sky, project_id: str) -> Option<Spot> {

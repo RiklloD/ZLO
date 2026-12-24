@@ -39,3 +39,26 @@ is said when nothing came in or when the person is there anyway.
   computer or the phone knows nothing of it.
 - It is "Stay quiet" of the bell's panel with an end: both go through `zlo.mission.presence`.
 - Scenes: `mission-quiet`, `-choosing`, `-now`, `-bell`, each with `-light`.
+
+## How far it is
+
+An agent that writes itself a list of steps (Claude's to-dos, Codex's plan, ZLO's own `plan_update`) says by it how far it is. Its
+moon wears a ring that closes as the steps are done, a piece for every step where there is room to tell them apart. A project whose
+own agent has no list, or is through with it, is as far as the tasks it gave out. The ring has the lantern's light; lime where the
+work waits on the person at that step, red where something in it broke. What says nothing of itself has no ring.
+
+The line under the name says it first: "3 of 7 · Running cargo test", "2 of 5 tasks". The same words stand under Working in the side
+panel and on the page of agents. The sheet lists the steps (`app/mission/steps.blood`): done, under way and for how long, to come; of
+a long list the part it is at. Nova knows it too: "3 of 7 steps done, for 4 min at: Writing the parser".
+
+- The engine keeps it in memory for as long as the turn lasts and stores nothing (`WorkPlan` in `mission.rs`, `MissionHintBus`); it
+  travels in the map and with each hint of what a thread does. An older engine sends none, and nothing is drawn.
+- A plan of more than 4 KB from one of ZLO's own agents is not shown: its reply keeps only the beginning, and half a list would say
+  it is nearly done.
+- Scenes: `mission-far`, `-planet`, `-moon`, `-sheet`, each with `-light`.
+
+## Many at once
+
+Hints that come within a quarter of a second go out as one frame. It used to carry the words of only the last thread, and its number
+looked to the app as if some had been missed, so with several agents at work the whole map was read again and again. A frame now says
+which revisions it stands for (`from`) and what every thread in it did (`also`).
