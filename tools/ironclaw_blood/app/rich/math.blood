@@ -3,7 +3,8 @@
 /// mathematical face the app brings (`math_table`); one that cannot be read stays as it was written.
 namespace zlo.rich.math
 
-struct Face {}
+/// The face's measures, and those of the `parts` that lie in the formula as one character each (`math_parts`).
+struct Face { parts: Vec<zlo.kit.Formula> = [] }
 
 fn glyph_of(code: u32) -> u16 {
     let (lo, hi): (u64, u64) = (0, zlo.rich.math_table.RUNS.len())
@@ -27,12 +28,20 @@ fn grows(glyph: u16) -> Option<u64> {
     .None
 }
 
+/// Small Greek is slanted as the letters are; `math.tex` leaves it upright.
+fn slanted(code: u32) -> u32 {
+    if code >= 0x3B1 && code <= 0x3C9 { return 0x1D6FC + code - 0x3B1 }
+    match code { 0x3F5 => 0x1D716, 0x3D1 => 0x1D717, 0x3F0 => 0x1D718, 0x3D5 => 0x1D719, 0x3F1 => 0x1D71A, 0x3D6 => 0x1D71B, 0x2202 => 0x1D715, _ => code }
+}
+
 impl math.tex.MathMetrics for Face {
     fn constants(m: Self) -> math.tex.MathConstants { let _ = m; zlo.rich.math_table.constants() }
-    fn glyph_metrics(m: Self, codepoint: u32) -> math.tex.GlyphMetrics { m.glyph_metrics_by_id(glyph_of(codepoint), codepoint) }
+    fn glyph_metrics(m: Self, codepoint: u32) -> math.tex.GlyphMetrics { m.glyph_metrics_by_id(glyph_of(slanted(codepoint)), codepoint) }
     fn glyph_metrics_by_id(m: Self, glyph_id: u16, fallback_cp: u32) -> math.tex.GlyphMetrics {
-        let _ = m
-        let _ = fallback_cp
+        if fallback_cp >= PART && (fallback_cp - PART).to_u64() < m.parts.len() {
+            let p = m.parts[(fallback_cp - PART).to_u64()]
+            return math.tex.GlyphMetrics { glyph_id: 0, advance: p.w, ascent: p.up, descent: p.down, italic_correction: 0.0, accent_attachment: p.w * 0.5, has_exact_extents: true }
+        }
         let (wide, up, down) = zlo.rich.math_table.SIZES[std.num.min<u64>(glyph_id.to_u64(), zlo.rich.math_table.SIZES.len() - 1)]
         let advance = wide.to_f32() / 1000.0
         let top = advance * 0.5
@@ -41,7 +50,7 @@ impl math.tex.MathMetrics for Face {
     }
     fn text_metrics(m: Self, text: str) -> math.tex.TextMetrics {
         let w: f32 = 0.0
-        for c in text.chars() { w += m.glyph_metrics(c).advance }
+        for c in text.chars() { w += m.glyph_metrics_by_id(glyph_of(c), c).advance }
         math.tex.TextMetrics { width: w, ascent: 0.7, descent: 0.2 }
     }
     fn min_connector_overlap(m: Self) -> f32 { let _ = m; zlo.rich.math_table.OVERLAP }
@@ -77,12 +86,20 @@ const SIZE: f32 = 100.0
 /// `tex` set as a formula, or nothing when it says something that cannot be read.
 pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
     if tex.trim().is_empty() || tex.len() > 8_000 { return .None }
+    formula_of(tex, display, 0)
+}
+
+fn formula_of(tex: str, display: bool, deep: u32) -> Option<zlo.kit.Formula> {
+    let j = Job { deep, display }
+    let said = j.read(tex, false)
+    if j.lost { return .None }
     let how = if display { math.tex.LayoutOptions.display(SIZE) } else { math.tex.LayoutOptions.inline(SIZE) }
-    let set = math.tex.typeset_with(plain(tex), how, Face {}) catch { math.tex.Error.Parse { .. } | math.tex.Error.Layout { .. } => return .None }
+    let face = Face { parts: std.mem.replace(mut j.parts, []) }
+    let set = math.tex.typeset_with(said, how, face) catch { math.tex.Error.Parse { .. } | math.tex.Error.Layout { .. } => return .None }
     let f = zlo.kit.Formula { w: set.width / SIZE, up: set.height / SIZE, down: set.depth / SIZE }
     for x in set.items {
         match x {
-            .Glyph { x: at, y, size, codepoint, glyph_id } => f.signs.push(zlo.kit.Sign { code: if glyph_id != 0 { PRIVATE + glyph_id.to_u32() } else { codepoint }, x: at / SIZE, y: y / SIZE, pt: size / SIZE })
+            .Glyph { x: at, y, size, codepoint, glyph_id } => if codepoint >= PART && (codepoint - PART).to_u64() < face.parts.len() { lay(mut f, face.parts[(codepoint - PART).to_u64()], at / SIZE, y / SIZE, size / SIZE) } else { f.signs.push(zlo.kit.Sign { code: if glyph_id != 0 { PRIVATE + glyph_id.to_u32() } else { codepoint }, x: at / SIZE, y: y / SIZE, pt: size / SIZE }) }
             .Rule { x: at, y, width, height } => f.bars.push(zlo.kit.Bar { x: at / SIZE, y: y / SIZE, w: width / SIZE, h: height / SIZE })
             .Text { x: at, y, size, byte_off, byte_len } => {
                 let words = set.text_at(byte_off, byte_len) ?? ""
@@ -90,7 +107,7 @@ pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
                 for c in words.chars() {
                     let g = glyph_of(c)
                     if g != 0 { f.signs.push(zlo.kit.Sign { code: PRIVATE + g.to_u32(), x: pen, y: y / SIZE, pt: size / SIZE }) } else { f.words.push(zlo.kit.Said { text: std.text.from_scalar(c), x: pen, y: y / SIZE, pt: size / SIZE * 0.85 }) }
-                    pen += Face {}.glyph_metrics(c).advance * size / SIZE
+                    pen += face.glyph_metrics_by_id(g, c).advance * size / SIZE
                 }
             }
         }
@@ -101,14 +118,13 @@ pub fn typeset(tex: str, display: bool) -> Option<zlo.kit.Formula> {
 // --- commands the package does not know, said with ones it does ---
 
 /// Drawn the same by another command.
-const SAME: [(str, str); 40] = [
-    ("operatorname*", "mathrm"), ("operatorname", "mathrm"), ("boldsymbol", "mathbf"), ("bm", "mathbf"), ("pmb", "mathbf"), ("mathsf", "mathrm"), ("mathtt", "mathrm"), ("textnormal", "text"), ("textbf", "text"), ("textit", "text")
-    ("mbox", "text"), ("widehat", "hat"), ("widetilde", "tilde"), ("overrightarrow", "vec"), ("leqslant", "leq"), ("geqslant", "geq"), ("longrightarrow", "rightarrow"), ("longleftarrow", "leftarrow"), ("Longrightarrow", "Rightarrow"), ("Longleftarrow", "Leftarrow")
-    ("longmapsto", "mapsto"), ("Longleftrightarrow", "Leftrightarrow"), ("longleftrightarrow", "leftrightarrow"), ("lbrace", "{"), ("rbrace", "}"), ("dotsc", "ldots"), ("dotsb", "cdots"), ("dotsm", "cdots"), ("dotso", "ldots"), ("lbrack", "["), ("rbrack", "]"), ("bigsqcap", "bigsqcup")
-    ("thinspace", ","), ("medspace", ":"), ("thickspace", ";"), ("enspace", ";"), ("degree", "circ"), ("hslash", "hbar"), ("epsilon", "epsilon"), ("complement", "neg"),
+const SAME: [(str, str); 30] = [
+    ("operatorname*", "mathrm"), ("operatorname", "mathrm"), ("textnormal", "text"), ("textbf", "text"), ("textit", "text"), ("mbox", "text"), ("lbrace", "{"), ("rbrace", "}"), ("dotsc", "ldots"), ("dotsb", "cdots"),
+    ("dotsm", "cdots"), ("dotso", "ldots"), ("lbrack", "["), ("rbrack", "]"), ("thinspace", ","), ("medspace", ":"), ("thickspace", ";"), ("enspace", ";"), ("cfrac", "dfrac"), ("mathbbm", "mathbb"),
+    ("Bbb", "mathbb"), ("intop", "int"), ("varlimsup", "limsup"), ("varliminf", "liminf"), ("dotsi", "cdots"), ("lt", "<"), ("gt", ">"), ("textup", "text"), ("textmd", "text"), ("emph", "text"),
 ]
-/// Commands that only say how large or of what kind the next thing is.
-const DROPPED: [str; 24] = ["big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr", "bigm", "Bigm", "mathbin", "mathrel", "mathop", "mathord", "mathopen", "mathclose", "nonumber", "notag", "mathstrut", "hfill"]
+/// Commands that only say of what kind the next thing is, or nothing that shows here.
+const DROPPED: [str; 14] = ["mathbin", "mathrel", "mathop", "mathord", "mathopen", "mathclose", "mathpunct", "mathinner", "nonumber", "notag", "mathstrut", "strut", "hfill", "allowbreak"]
 
 /// The end of the group that opens at `at`.
 fn group_end(s: str, at: u64) -> Option<u64> {
@@ -123,42 +139,68 @@ fn group_end(s: str, at: u64) -> Option<u64> {
     .None
 }
 
-/// The argument after `at`: what is in braces, or one character, and where it ends.
+/// The argument after `at`: what is in braces, a command, or one character, and where it ends.
 fn argument(s: str, from: u64) -> Option<(str, u64)> {
     let at = from
-    while at < s.len() && s.byte(at) == ' ' { at += 1 }
-    if at >= s.len() { return .None }
+    while at < s.len() && (s.byte(at) == ' ' || s.byte(at) == '\n') { at += 1 }
+    if at >= s.len() || s.byte(at) == '}' { return .None }
     if s.byte(at) == '{' { let end = group_end(s, at) ?? return .None; return .Some((s[at + 1..end].clone(), end + 1)) }
     let next = std.text.next_grapheme(s, at)
+    if s.byte(at) == '\\' {
+        // With what it takes itself: `\hat\mathbf{x}`.
+        next = command(s, at).1
+        while next < s.len() && s.byte(next) == '{' { next = (group_end(s, next) ?? break) + 1 }
+    }
     .Some((s[at..next].clone(), next))
 }
 
-pub fn plain(tex: str) -> str {
+/// `tex` in the words `math.tex` knows, with a character for each part that is set here. `small`: it is a script, where
+/// relations keep no room.
+fn Job.read(mut j: Job, tex: str, small: bool) -> str {
     let s = tex.clone()
-    for (from, to) in [("align*", "aligned"), ("align", "aligned"), ("gather*", "aligned"), ("gather", "aligned"), ("gathered", "aligned"), ("split", "aligned"), ("alignat", "aligned")] {
+    for (from, to) in [("align*", "aligned"), ("align", "aligned"), ("gather*", "aligned"), ("gather", "aligned"), ("gathered", "aligned"), ("multline*", "aligned"), ("multline", "aligned"), ("split", "aligned"), ("alignat", "aligned")] {
         s = s.replace("\\begin{$from}", "\\begin{$to}").replace("\\end{$from}", "\\end{$to}")
     }
     for name in ["equation*", "equation", "displaymath"] { s = s.replace("\\begin{$name}", "").replace("\\end{$name}", "") }
     for (name, open, shut) in [("vmatrix", "|", "|"), ("Vmatrix", "\\|", "\\|"), ("Bmatrix", "\\{", "\\}"), ("smallmatrix", ".", ".")] { s = s.replace("\\begin{$name}", "\\left$open\\begin{matrix}").replace("\\end{$name}", "\\end{matrix}\\right$shut") }
     let out = ""
     let i: u64 = 0
-    while i < s.len() {
+    while i < s.len() && !j.lost {
         let b = s.byte(i)
+        if (b == '_' || b == '^') && i + 1 < s.len() && s.byte(i + 1) == '{' {
+            let .Some((a, next)) = argument(s, i + 1) else { out.push(s[i..]); break }
+            let was = j.display
+            j.display = false
+            let inner = j.read(a, true)
+            j.display = was
+            out.push(s[i..i + 1])
+            out.push("{$inner}")
+            i = next
+            continue
+        }
+        if b == '~' { out.push("\\ "); i += 1; continue }
         if b != '\\' { let next = std.text.next_grapheme(s, i); out.push(s[i..next]); i = next; continue }
-        let end = i + 1
-        while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { end += 1 }
-        if end == i + 1 { let next = if end < s.len() { std.text.next_grapheme(s, end) } else { end }; out.push(s[i..next]); i = next; continue }
-        let name = s[i + 1..end].clone()
+        let (name, end) = command(s, i)
+        if name.is_empty() || !std.text.is_ascii_alpha(name.byte(0)) {
+            out.push(s[i..end])
+            i = if name == "\\" { after_break(s, end) } else { end }
+            continue
+        }
         if name == "operatorname" && end < s.len() && s.byte(end) == '*' { end += 1 }
         i = end
         let quiet = false
         for x in DROPPED { if x == name { quiet = true } }
         if quiet { continue }
+        if j.known(s, name, i, small || out.ends_with("^") || out.ends_with("_")) is .Some((words, next)) {
+            out.push(words)
+            i = next
+            continue
+        }
         match name {
             "binom" | "dbinom" | "tbinom" => {
                 let .Some((a, next)) = argument(s, i) else { out.push("\\$name"); continue }
                 let .Some((c, last)) = argument(s, next) else { out.push("\\$name"); continue }
-                out.push("\\left(\\begin{matrix}${plain(a)}\\\\${plain(c)}\\end{matrix}\\right)")
+                out.push("\\left(\\begin{matrix}${j.read(a, small)}\\\\${j.read(c, small)}\\end{matrix}\\right)")
                 i = last
             }
             "mathcal" | "mathscr" | "mathfrak" => {
@@ -169,12 +211,15 @@ pub fn plain(tex: str) -> str {
             "label" => { if argument(s, i) is .Some((_, next)) { i = next } }
             "tag" => { if argument(s, i) is .Some((a, next)) { out.push("\\qquad\\text{($a)}"); i = next } }
             "not" => {
-                let rest = s[i..].trim_start()
-                if rest.starts_with("=") { out.push("\\neq "); i = s.len() - rest.len() + 1 } else if rest.starts_with("\\in") { out.push("\\notin "); i = s.len() - rest.len() + 3 } else { out.push("\\not") }
+                let struck: Option<(u32, u64)> = .None
+                if argument(s, i) is .Some((a, next)) { for (what, code) in STRUCK { if a == what { struck = .Some((code, next)) } } }
+                if struck is .Some((code, next)) { out.push(spaced(std.text.from_scalar(code), .Rel, small)); i = next } else { out.push("\\not") }
             }
             _ => {
                 let to = name.clone()
                 for (a, c) in SAME { if a == name { to = c.clone() } }
+                // A sign that is written as it is.
+                if to == "<" || to == ">" { out.push(to); continue }
                 out.push("\\$to")
                 // A command that became a sign does not take the letters after it with it.
                 if to.len() == 1 && std.text.is_ascii_alpha(to.byte(0)) { out.push(" ") }

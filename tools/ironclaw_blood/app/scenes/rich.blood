@@ -22,6 +22,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "rich-c4" | "rich-c4-light" => zlo.scenes.chat.answered(mut s, "The system.", SYSTEM)
         "rich-shapes" | "rich-shapes-light" => zlo.scenes.chat.answered(mut s, "Every shape.", SHAPES)
         "rich-math" | "rich-math-light" => zlo.scenes.chat.answered(mut s, "The formulas.", MATH)
+        "rich-math-more" | "rich-math-more-light" => zlo.scenes.chat.answered(mut s, "And the rest.", MATH_MORE)
         "chat-viewer" => {
             let _ = zlo.scenes.chat.set(mut s, "chat")
             // A made-up scene has no crew at work; the picture is the scene's own.
@@ -291,6 +292,29 @@ f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}
 ```
 
 - In a list, $$E = mc^2$$ too.
+"""
+
+/// What `math.tex` does not know and the app sets itself (`rich/math_parts`).
+const MATH_MORE: str = """
+$$$$\\hat{x},\\ \\dot{A},\\ \\tilde{x},\\ \\vec{v},\\ \\check{a},\\ \\acute{b},\\ \\dddot{x},\\ \\widetilde{ABC}$$$$
+
+The motion $$\\dot{x} = v$$, $$\\ddot{\\theta}^2$$, a vector $$\\boldsymbol{\\theta}^\\top \\bm{x}$$ and $$\\widehat{ABC} + \\overrightarrow{AB}$$ in a line, $$a \\lesssim b \\pmod{n}$$.
+
+$$$$
+\\underbrace{x_1 + x_2 + \\dots + x_n}_{n \\text{ terms}} \\le \\overbrace{\\int_0^1 f(t)\\,dt}^{\\text{area}} \\stackrel{\\text{def}}{=} \\textcolor{red}{A} + \\textcolor{#3b82f6}{\\frac{B}{2}}
+$$$$
+
+$$$$
+\\left[ \\begin{array}{cc|r} 1 & 0 & -3 \\\\ 0 & 1 & 42 \\end{array} \\right] \\xrightarrow{R_2 - 2R_1} \\begin{array}{|l|c|} \\hline \\text{name} & n \\\\ \\hline \\alpha & 12 \\\\ \\beta & 7 \\\\ \\hline \\end{array}
+$$$$
+
+$$$$
+f(x) = \\left\\{ \\begin{array}{ll} 0 & x < 0 \\\\ \\frac{1}{2} & x = 0 \\\\ 1 & x > 0 \\end{array} \\right. \\qquad \\sum_{\\substack{1 \\le i \\le n \\\\ i \\ne j}} a_{ij}
+$$$$
+
+$$$$
+\\boxed{E = mc^2} \\quad \\frac{\\cancel{x}\\,y}{\\cancel{x}\\,z} \\quad P\\left(A \\,\\middle|\\, \\frac{B}{C}\\right) \\quad \\Bigl( \\bigl( a \\bigr) \\Bigr) \\quad \\underset{x \\in X}{\\operatorname{argmin}}\\, f(x) \\quad \\underline{u} \\quad \\colorbox{gold}{note}
+$$$$
 """
 
 const BROKEN: str = """

@@ -188,3 +188,63 @@ test "the pointer lights a things lines, or one line" {
 }
 
 fn middle(r: ui.Rect) -> zlo.rich.figure.Pt { zlo.rich.figure.Pt { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }
+
+test "what the package does not know is set here: accents, braces, tables, colours, arrows" {
+    for tex in [
+        "\\dot{x} + \\ddot{\\theta} + \\dddot{y} + \\acute e", "\\widehat{ABC} \\widetilde{xyz}", "\\underbrace{a + b + c}_{n \\text{ terms}} = \\overbrace{x}^{y}"
+        "\\begin{array}{l|cr} a & b & c \\\\[2pt] \\hline 1 & 2 & 3 \\end{array}", "f(x) = \\left\\{ \\begin{array}{ll} 0 & x < 0 \\\\ 1 & x \\ge 0 \\end{array} \\right."
+        "\\color{red} a + b", "\\textcolor{#1a73e8}{x^2} + \\textcolor{green}{y}", "A \\xrightarrow[k \\to \\infty]{f} B", "a \\overset{!}{=} b \\stackrel{\\text{def}}{=} c", "\\underset{x \\in X}{\\operatorname{argmin}} f"
+        "\\sum_{\\substack{i < n \\\\ j \\ne i}} a_{ij}", "\\boxed{E = mc^2}", "\\cancel{x} \\bcancel{y} \\xcancel{z}", "\\bigl( \\Bigl[ \\biggl\\{ \\Biggl| x \\Biggr| \\biggr\\} \\Bigr] \\bigr)", "P\\left(A \\middle| B\\right)"
+        "a \\equiv b \\pmod{n}", "x \\hspace{1em} y \\kern-2pt z", "\\boldsymbol{\\theta}^\\top \\bm{x}", "A \\nsubseteq B \\rightleftharpoons C \\lesssim D \\therefore E", "a \\not\\in B \\not= c"
+        "\\begin{dcases} 1 & a \\\\ 0 & b \\end{dcases}", "\\begin{pmatrix*}[r] -1 & 2 \\\\ 3 & -4 \\end{pmatrix*}", "\\overrightarrow{AB} \\underline{x}", "\\phantom{x} \\vphantom{\\int} \\smash{y}", "\\colorbox{yellow}{hi} \\fcolorbox{red}{#fff}{x}"
+        "\\begin{aligned} a &= b \\\\[4pt] &= \\underbrace{c}_{d} \\end{aligned}", "\\mathsf{T} \\mathtt{x1}", "\\begin{array}{@{}*{3}{c}@{}} 1 & 2 & 3 \\end{array}"
+    ] { assert (if zlo.rich.math.typeset(tex, true) is .None { tex } else { "" }) == "" }
+    // What nobody knows still stays as it was written, however deep it lies.
+    for tex in ["\\underbrace{\\nosuch{x}}_{n}", "\\color{nosuchink} x", "\\begin{array}{cc} \\nosuch \\end{array}", "\\begin{array}{c} 1", "\\dot"] { assert zlo.rich.math.typeset(tex, true) is .None }
+}
+
+fn formula(tex: str) -> zlo.kit.Formula { if zlo.rich.math.typeset(tex, true) is .Some(f) { f.clone() } else { zlo.kit.Formula {} } }
+
+test "a part is as large as what is in it and stands where it belongs" {
+    // Scripts sit on a letter with a dot as on the letter.
+    let (bare, dotted) = (formula("x^2"), formula("\\dot{x}^2"))
+    assert bare.signs.len() == 2 && dotted.signs.len() == 3 && std.f32.abs(dotted.signs[2].y - bare.signs[1].y) < 0.001 && dotted.up >= bare.up
+    // The dot takes no room and lies before its pen, so it is painted round it.
+    assert dotted.signs[1].hangs && !dotted.signs[0].hangs && dotted.w == formula("x^2").w
+    // The brace is as wide as what it is under, its words small and in the middle.
+    let (sum, held) = (formula("a + b + c"), formula("\\underbrace{a + b + c}_{n}"))
+    assert std.f32.abs(held.w - sum.w) < 0.2 && held.down > sum.down + 0.5 && std.f32.abs(held.up - sum.up) < 0.001
+    let last = held.signs[held.signs.len() - 1]
+    assert std.f32.abs(last.pt - 0.7) < 0.001 && last.y < -0.7 && last.x > held.w * 0.4 && last.x < held.w * 0.6
+    // Columns as they were asked for: the right one ends in one line, the rules go through.
+    let grid = formula("\\begin{array}{c|r} a & 1 \\\\ \\hline b & 222 \\end{array}")
+    assert grid.bars.len() == 2 && grid.signs.len() == 6
+    let (one, two) = (grid.signs[1], grid.signs[5])
+    assert std.f32.abs(one.x - two.x) < 0.001 && one.y > two.y && grid.bars[0].w > 1.0 && std.f32.abs(grid.bars[1].h - grid.up - grid.down) < 0.01
+    // A colour is of what it was given to and of nothing beside it.
+    let ink = formula("a + \\textcolor{red}{b + \\textcolor{blue}{c}} + d")
+    let of: Vec<u32> = [if x.ink is .Some(c) { if c == zlo.kit.rgb(0xFF0000) { 1 } else if c == zlo.kit.rgb(0x0000FF) { 2 } else { 3 } } else { 0 } for x in ink.signs]
+    assert of == [0, 0, 1, 1, 2, 0, 0]
+    let rest = formula("a {b \\color{red} c} d")
+    let red: Vec<bool> = [x.ink is .Some(_) for x in rest.signs]
+    assert red == [false, false, true, false]
+    // A relation keeps its room, in a script none.
+    assert formula("a \\lesssim b").w - formula("a \\mathbin{} b").w > 1.2 && formula("x_{a \\lesssim b}").w < formula("a \\lesssim b").w
+}
+
+test "small Greek is slanted as letters are, in words it is not" {
+    let (greek, word) = (formula("\\alpha"), formula("\\text{α}"))
+    assert greek.signs.len() == 1 && word.signs.len() == 1 && greek.signs[0].code != word.signs[0].code && greek.signs[0].code == formula("\u{1D6FC}").signs[0].code
+}
+
+test "a formula made to be endless is given back as it was written" {
+    let deep = "x"
+    for _ in 0..60 { deep = "\\underbrace{$deep}_{y}" }
+    assert zlo.rich.math.typeset(deep, true) is .None
+    let many = ""
+    for _ in 0..700 { many.push("\\dot x") }
+    assert zlo.rich.math.typeset(many, true) is .None
+    let wide = "\\begin{array}{c}"
+    for _ in 0..1_100 { wide.push("1&") }
+    assert zlo.rich.math.typeset("$wide 1\\end{array}", true) is .None
+}

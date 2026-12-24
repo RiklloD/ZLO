@@ -3,13 +3,16 @@
 namespace zlo.kit
 
 /// A character at its pen's start on the baseline, `y` over the formula's own.
-@derive(Copy) pub struct Sign { pub code: u32, pub x: f32, pub y: f32, pub pt: f32 }
+@derive(Copy) pub struct Sign { pub code: u32, pub x: f32, pub y: f32, pub pt: f32, pub ink: Option<ui.Color> = .None, pub hangs: bool = false }
 
-/// A fraction's line, a root's roof: its lower left corner over the baseline.
-@derive(Copy) pub struct Bar { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+/// A fraction's line, a root's roof, a table's line, the ground of a box: its lower left corner over the baseline.
+@derive(Copy) pub struct Bar { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub ink: Option<ui.Color> = .None }
+
+/// A line across something struck out: where it begins over the baseline, and how far it goes to the right and up.
+@derive(Copy) pub struct Slant { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub ink: Option<ui.Color> = .None }
 
 /// Words inside a formula (`\text{…}`), in the interface's face.
-pub struct Said { pub text: str, pub x: f32, pub y: f32, pub pt: f32 }
+pub struct Said { pub text: str, pub x: f32, pub y: f32, pub pt: f32, pub ink: Option<ui.Color> = .None }
 
 pub struct Formula {
     pub w: f32 = 0.0
@@ -19,6 +22,7 @@ pub struct Formula {
     pub signs: Vec<Sign> = []
     pub bars: Vec<Bar> = []
     pub words: Vec<Said> = []
+    pub slants: Vec<Slant> = []
 }
 
 /// Where the baseline of the interface's face stands under the middle of its line, in sizes.
@@ -27,18 +31,42 @@ pub const BASE: f32 = 0.35
 /// How high a capital of the mathematical face is, in sizes (`sCapHeight` in its file).
 const CAPITAL: f32 = 0.683
 
+/// What is thinner than this is a line and no ground.
+const THIN: f32 = 0.1
+
 /// Paints `f` at size `pt`, its left end at `x` and its baseline at `y` in the open container.
 pub fn Formula.paint<M>(f: Formula, mut v: ui.View<M>, x: f32, y: f32, pt: f32, ink: ui.Color) {
-    // Whole points: a line thinner than one, or between two, is hardly there.
-    for b in f.bars { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + b.x * pt, std.f32.round(y - (b.y + b.h * 0.5) * pt - 0.5), b.w * pt, std.num.max<f32>(std.f32.round(b.h * pt), 1.0)), fill: ink }) }
+    for b in f.bars {
+        let (left, top, w, h) = (x + b.x * pt, y - (b.y + b.h) * pt, b.w * pt, b.h * pt)
+        // Whole points: a line thinner than one, or between two, is hardly there.
+        let at = if h <= w && b.h < THIN { ui.Rect.new(left, std.f32.round(y - (b.y + b.h * 0.5) * pt - 0.5), w, std.num.max<f32>(std.f32.round(h), 1.0)) }
+            else if b.w < THIN {
+                // From the line across its upper end to the one across its lower end.
+                let from = std.f32.round(top + w * 0.5 - 0.5)
+                ui.Rect.new(std.f32.round(left), from, std.num.max<f32>(std.f32.round(w), 1.0), std.f32.round(top + h - w * 0.5 - 0.5) + 1.0 - from)
+            }
+            else { ui.Rect.new(left, top, w, h) }
+        let _ = v.paint_rect(ui.PaintRect { at, fill: b.ink ?? ink })
+    }
     for g in f.signs {
         let d = g.pt * pt
         // A sign is cut to the box it is painted in, and stands with half a capital's height over the
-        // middle of it: a box this high holds the tallest sign of the face.
-        let _ = v.paint_text(std.text.from_scalar(g.code), ui.PaintText { at: ui.Rect.new(x + g.x * pt, y - g.y * pt - (CAPITAL * 0.5 + 4.0) * d, d * 4.0, d * 8.0), color: ink, font: ui.Font.sized(d, MATH), trim_cap: true })
+        // middle of it: a box this high holds the tallest sign of the face. An accent takes no room and lies
+        // before its pen, which is the middle of its box.
+        let (from, side): (f32, ui.TextAlign) = if g.hangs { (2.0, .Center) } else { (0.0, .Left) }
+        let _ = v.paint_text(std.text.from_scalar(g.code), ui.PaintText { at: ui.Rect.new(x + g.x * pt - from * d, y - g.y * pt - (CAPITAL * 0.5 + 4.0) * d, d * 4.0, d * 8.0), color: g.ink ?? ink, font: ui.Font.aligned(d, MATH, side), trim_cap: true })
     }
     for w in f.words {
         let d = w.pt * pt
-        let _ = v.paint_text(w.text, ui.PaintText { at: ui.Rect.new(x + w.x * pt, y - w.y * pt - (0.5 + BASE) * d, d * w.text.len().to_f32() + 8.0, d), color: ink, font: ui.Font.sized(d, SANS) })
+        let _ = v.paint_text(w.text, ui.PaintText { at: ui.Rect.new(x + w.x * pt, y - w.y * pt - (0.5 + BASE) * d, d * w.text.len().to_f32() + 8.0, d), color: w.ink ?? ink, font: ui.Font.sized(d, SANS) })
+    }
+    for t in f.slants {
+        let (x0, y0, x1, y1) = (x + t.x * pt, y - t.y * pt, x + (t.x + t.w) * pt, y - (t.y + t.h) * pt)
+        let long = std.num.max<f32>(std.f32.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)), 0.01)
+        let half = std.num.max<f32>(pt * 0.045, 1.0) * 0.5
+        let (nx, ny) = ((y0 - y1) / long * half, (x1 - x0) / long * half)
+        let c = t.ink ?? ink
+        v.tri(ui.engine.tri_inst(x0 - nx, y0 - ny, x1 - nx, y1 - ny, x1 + nx, y1 + ny, c, c, c, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+        v.tri(ui.engine.tri_inst(x0 - nx, y0 - ny, x1 + nx, y1 + ny, x0 + nx, y0 + ny, c, c, c, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
     }
 }

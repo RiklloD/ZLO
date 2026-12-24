@@ -1,0 +1,787 @@
+/// What Blood's `math.tex` does not know: accents, braces, tables with columns of their own, colours, arrows
+/// with words on them. Each is set here and handed to it as one sign: its layout asks the face how large every
+/// character is, so a character can stand for anything (`PART`).
+namespace zlo.rich.math
+
+/// The characters that stand for parts: this one is the first.
+const PART: u32 = 0xF0000
+/// How deep parts may lie in each other, and how many a formula may have of them.
+const DEEP: u32 = 12
+const MOST: u64 = 600
+
+/// What a sign is to the ones beside it, which says how far they stand apart.
+@derive(Copy, Eq) enum Kind { Ord, Bin, Rel }
+
+/// A formula while it is read: its parts so far, and whether something in it cannot be set.
+struct Job { parts: Vec<zlo.kit.Formula> = [], deep: u32 = 0, display: bool = false, lost: bool = false }
+
+/// Signs `math.tex` has no name for, by name.
+const SIGNS: [(str, u32, Kind); 159] = [
+    ("Box", 0x25A1, .Ord), ("Bumpeq", 0x224E, .Rel), ("Cap", 0x22D2, .Bin), ("Cup", 0x22D3, .Bin), ("Diamond", 0x25CA, .Ord), ("Downarrow", 0x21D3, .Rel), ("Join", 0x22C8, .Rel)
+    ("Longleftarrow", 0x27F8, .Rel), ("Longleftrightarrow", 0x27FA, .Rel), ("Longrightarrow", 0x27F9, .Rel), ("Subset", 0x22D0, .Rel), ("Supset", 0x22D1, .Rel), ("Uparrow", 0x21D1, .Rel), ("Updownarrow", 0x21D5, .Rel)
+    ("Vdash", 0x22A9, .Rel), ("Vvdash", 0x22AA, .Rel), ("approxeq", 0x224A, .Rel), ("backprime", 0x2035, .Ord), ("backsim", 0x223D, .Rel), ("barwedge", 0x22BC, .Bin), ("because", 0x2235, .Rel)
+    ("beth", 0x2136, .Ord), ("between", 0x226C, .Rel), ("bigcirc", 0x25EF, .Bin), ("blacktriangle", 0x25B2, .Ord), ("bowtie", 0x22C8, .Rel), ("boxdot", 0x22A1, .Bin), ("boxminus", 0x229F, .Bin)
+    ("boxplus", 0x229E, .Bin), ("boxtimes", 0x22A0, .Bin), ("bumpeq", 0x224F, .Rel), ("centerdot", 0x22C5, .Bin), ("circlearrowleft", 0x21BA, .Rel), ("circlearrowright", 0x21BB, .Rel), ("circledast", 0x229B, .Bin)
+    ("circledcirc", 0x229A, .Bin), ("circleddash", 0x229D, .Bin), ("clubsuit", 0x2663, .Ord), ("coloneqq", 0x2254, .Rel), ("complement", 0x2201, .Ord), ("curlyvee", 0x22CE, .Bin), ("curlywedge", 0x22CF, .Bin)
+    ("curvearrowleft", 0x21B6, .Rel), ("curvearrowright", 0x21B7, .Rel), ("daleth", 0x2138, .Ord), ("dashv", 0x22A3, .Rel), ("degree", 0xB0, .Ord), ("diamondsuit", 0x2662, .Ord), ("divideontimes", 0x22C7, .Bin)
+    ("dotplus", 0x2214, .Bin), ("downharpoonleft", 0x21C3, .Rel), ("downharpoonright", 0x21C2, .Rel), ("eqqcolon", 0x2255, .Rel), ("fallingdotseq", 0x2252, .Rel), ("geqq", 0x2267, .Rel), ("geqslant", 0x2A7E, .Rel)
+    ("ggg", 0x22D9, .Rel), ("gimel", 0x2137, .Ord), ("gtrless", 0x2277, .Rel), ("gtrsim", 0x2273, .Rel), ("heartsuit", 0x2661, .Ord), ("hslash", 0x210F, .Ord), ("iddots", 0x22F0, .Ord)
+    ("intercal", 0x22BA, .Bin), ("leadsto", 0x21DD, .Rel), ("leftarrowtail", 0x21A2, .Rel), ("leftharpoondown", 0x21BD, .Rel), ("leftharpoonup", 0x21BC, .Rel), ("leftleftarrows", 0x21C7, .Rel), ("leftrightarrows", 0x21C6, .Rel)
+    ("leftrightharpoons", 0x21CB, .Rel), ("leftrightsquigarrow", 0x21AD, .Rel), ("leqq", 0x2266, .Rel), ("leqslant", 0x2A7D, .Rel), ("lessgtr", 0x2276, .Rel), ("lesssim", 0x2272, .Rel), ("lgroup", 0x27EE, .Ord)
+    ("llbracket", 0x27E6, .Ord), ("lll", 0x22D8, .Rel), ("longleftarrow", 0x27F5, .Rel), ("longleftrightarrow", 0x27F7, .Rel), ("longmapsto", 0x27FC, .Rel), ("longrightarrow", 0x27F6, .Rel), ("lozenge", 0x25CA, .Ord)
+    ("ltimes", 0x22C9, .Bin), ("measuredangle", 0x2221, .Ord), ("mho", 0x2127, .Ord), ("multimap", 0x22B8, .Rel), ("nLeftarrow", 0x21CD, .Rel), ("nLeftrightarrow", 0x21CE, .Rel), ("nRightarrow", 0x21CF, .Rel)
+    ("ncong", 0x2247, .Rel), ("nearrow", 0x2197, .Rel), ("ngeq", 0x2271, .Rel), ("ngtr", 0x226F, .Rel), ("nleftarrow", 0x219A, .Rel), ("nleftrightarrow", 0x21AE, .Rel), ("nleq", 0x2270, .Rel)
+    ("nless", 0x226E, .Rel), ("nmid", 0x2224, .Rel), ("nparallel", 0x2226, .Rel), ("nprec", 0x2280, .Rel), ("nrightarrow", 0x219B, .Rel), ("nsim", 0x2241, .Rel), ("nsubseteq", 0x2288, .Rel)
+    ("nsucc", 0x2281, .Rel), ("nsupseteq", 0x2289, .Rel), ("nvDash", 0x22AD, .Rel), ("nvdash", 0x22AC, .Rel), ("nwarrow", 0x2196, .Rel), ("oiiint", 0x2230, .Ord), ("oiint", 0x222F, .Ord)
+    ("oslash", 0x2298, .Bin), ("preccurlyeq", 0x227C, .Rel), ("precsim", 0x227E, .Rel), ("restriction", 0x21BE, .Rel), ("rgroup", 0x27EF, .Ord), ("rightarrowtail", 0x21A3, .Rel), ("rightharpoondown", 0x21C1, .Rel)
+    ("rightharpoonup", 0x21C0, .Rel), ("rightleftarrows", 0x21C4, .Rel), ("rightleftharpoons", 0x21CC, .Rel), ("rightrightarrows", 0x21C9, .Rel), ("rightsquigarrow", 0x21DD, .Rel), ("risingdotseq", 0x2253, .Rel), ("rrbracket", 0x27E7, .Ord)
+    ("rtimes", 0x22CA, .Bin), ("searrow", 0x2198, .Rel), ("smallsetminus", 0x2216, .Bin), ("spadesuit", 0x2660, .Ord), ("sphericalangle", 0x2222, .Ord), ("sqcap", 0x2293, .Bin), ("sqcup", 0x2294, .Bin)
+    ("sqsubset", 0x228F, .Rel), ("sqsubseteq", 0x2291, .Rel), ("sqsupset", 0x2290, .Rel), ("sqsupseteq", 0x2292, .Rel), ("subsetneq", 0x228A, .Rel), ("succcurlyeq", 0x227D, .Rel), ("succsim", 0x227F, .Rel)
+    ("supsetneq", 0x228B, .Rel), ("swarrow", 0x2199, .Rel), ("therefore", 0x2234, .Rel), ("triangledown", 0x25BD, .Ord), ("trianglelefteq", 0x22B4, .Rel), ("triangleq", 0x225C, .Rel), ("trianglerighteq", 0x22B5, .Rel)
+    ("twoheadleftarrow", 0x219E, .Rel), ("twoheadrightarrow", 0x21A0, .Rel), ("updownarrow", 0x2195, .Rel), ("upharpoonleft", 0x21BF, .Rel), ("upharpoonright", 0x21BE, .Rel), ("uplus", 0x228E, .Bin), ("vDash", 0x22A8, .Rel)
+    ("varkappa", 0x3F0, .Ord), ("vartriangle", 0x25B3, .Ord), ("vartriangleleft", 0x22B2, .Rel), ("vartriangleright", 0x22B3, .Rel), ("veebar", 0x22BB, .Bin)
+]
+/// Greek in bold, and what stands with a stroke through it.
+const BOLD: [(str, u32); 42] = [
+    ("alpha", 0x1D736), ("beta", 0x1D737), ("gamma", 0x1D738), ("delta", 0x1D739), ("epsilon", 0x1D750), ("varepsilon", 0x1D73A), ("zeta", 0x1D73B), ("eta", 0x1D73C)
+    ("theta", 0x1D73D), ("vartheta", 0x1D751), ("iota", 0x1D73E), ("kappa", 0x1D73F), ("lambda", 0x1D740), ("mu", 0x1D741), ("nu", 0x1D742), ("xi", 0x1D743)
+    ("pi", 0x1D745), ("varpi", 0x1D755), ("rho", 0x1D746), ("varrho", 0x1D754), ("varsigma", 0x1D747), ("sigma", 0x1D748), ("tau", 0x1D749), ("upsilon", 0x1D74A)
+    ("varphi", 0x1D74B), ("phi", 0x1D753), ("chi", 0x1D74C), ("psi", 0x1D74D), ("omega", 0x1D74E), ("Gamma", 0x1D71E), ("Delta", 0x1D71F), ("Theta", 0x1D723)
+    ("Lambda", 0x1D726), ("Xi", 0x1D729), ("Pi", 0x1D72B), ("Sigma", 0x1D72E), ("Upsilon", 0x1D730), ("Phi", 0x1D731), ("Psi", 0x1D733), ("Omega", 0x1D734)
+    ("nabla", 0x1D735), ("partial", 0x1D74F)
+]
+const STRUCK: [(str, u32); 28] = [
+    ("=", 0x2260), ("<", 0x226E), (">", 0x226F), ("\\in", 0x2209), ("\\ni", 0x220C), ("\\subset", 0x2284), ("\\supset", 0x2285), ("\\subseteq", 0x2288), ("\\supseteq", 0x2289), ("\\equiv", 0x2262), ("\\sim", 0x2241), ("\\simeq", 0x2244), ("\\cong", 0x2247), ("\\approx", 0x2249), ("\\leq", 0x2270), ("\\le", 0x2270), ("\\geq", 0x2271), ("\\ge", 0x2271), ("\\mid", 0x2224), ("\\parallel", 0x2226), ("\\exists", 0x2204), ("\\to", 0x219B), ("\\rightarrow", 0x219B), ("\\Rightarrow", 0x21CF), ("\\prec", 0x2280), ("\\succ", 0x2281), ("\\vdash", 0x22AC), ("\\models", 0x22AD)
+]
+const INKS: [(str, u32); 48] = [
+    ("black", 0x000000), ("white", 0xFFFFFF), ("red", 0xFF0000), ("green", 0x008000), ("blue", 0x0000FF), ("yellow", 0xFFFF00), ("orange", 0xFFA500), ("purple", 0x800080)
+    ("violet", 0xEE82EE), ("magenta", 0xFF00FF), ("cyan", 0x00FFFF), ("teal", 0x008080), ("gray", 0x808080), ("grey", 0x808080), ("lightgray", 0xD3D3D3), ("darkgray", 0xA9A9A9)
+    ("brown", 0xA52A2A), ("pink", 0xFFC0CB), ("lime", 0x00FF00), ("olive", 0x808000), ("navy", 0x000080), ("maroon", 0x800000), ("gold", 0xFFD700), ("crimson", 0xDC143C)
+    ("tomato", 0xFF6347), ("coral", 0xFF7F50), ("salmon", 0xFA8072), ("indigo", 0x4B0082), ("turquoise", 0x40E0D0), ("skyblue", 0x87CEEB), ("steelblue", 0x4682B4), ("royalblue", 0x4169E1)
+    ("dodgerblue", 0x1E90FF), ("darkblue", 0x00008B), ("lightblue", 0xADD8E6), ("seagreen", 0x2E8B57), ("forestgreen", 0x228B22), ("darkgreen", 0x006400), ("limegreen", 0x32CD32), ("lightgreen", 0x90EE90)
+    ("darkred", 0x8B0000), ("darkorange", 0xFF8C00), ("firebrick", 0xB22222), ("chocolate", 0xD2691E), ("plum", 0xDDA0DD), ("orchid", 0xDA70D6), ("slateblue", 0x6A5ACD), ("slategray", 0x708090)
+]
+/// Accents over one thing: the character, and how often it stands there.
+const ACCENTS: [(str, u32, u32); 12] = [("hat", 0x302, 1), ("tilde", 0x303, 1), ("vec", 0x20D7, 1), ("dot", 0x307, 1), ("ddot", 0x308, 1), ("dddot", 0x307, 3), ("ddddot", 0x307, 4), ("acute", 0x301, 1), ("grave", 0x300, 1), ("breve", 0x306, 1), ("check", 0x30C, 1), ("mathring", 0x30A, 1)]
+/// Arrows that grow with the words on them.
+const ARROWS: [(str, u32); 14] = [
+    ("xrightarrow", 0x2192), ("xleftarrow", 0x2190), ("xleftrightarrow", 0x2194), ("xRightarrow", 0x21D2), ("xLeftarrow", 0x21D0), ("xLeftrightarrow", 0x21D4), ("xmapsto", 0x21A6)
+    ("xhookrightarrow", 0x21AA), ("xhookleftarrow", 0x21A9), ("xrightharpoonup", 0x21C0), ("xrightharpoondown", 0x21C1), ("xleftharpoonup", 0x21BC), ("xrightleftharpoons", 0x21CC), ("xtwoheadrightarrow", 0x21A0)
+]
+/// Brackets of a size of their own: how high the four are.
+const SIZED: [(str, f32); 4] = [("big", 1.2), ("Big", 1.8), ("bigg", 2.4), ("Bigg", 3.0)]
+const FENCES: [(str, u32); 22] = [
+    ("(", 0x28), (")", 0x29), ("[", 0x5B), ("]", 0x5D), ("|", 0x7C), ("/", 0x2F), ("\\{", 0x7B), ("\\}", 0x7D), ("\\|", 0x2016), ("\\lbrace", 0x7B), ("\\rbrace", 0x7D)
+    ("\\vert", 0x7C), ("\\Vert", 0x2016), ("\\lvert", 0x7C), ("\\rvert", 0x7C), ("\\langle", 0x27E8), ("\\rangle", 0x27E9), ("\\lfloor", 0x230A), ("\\rfloor", 0x230B), ("\\lceil", 0x2308), ("\\rceil", 0x2309), ("\\backslash", 0x5C)
+]
+const RELATIONS: str = " = < > : \\le \\leq \\ge \\geq \\ne \\neq \\approx \\equiv \\sim \\simeq \\cong \\to \\rightarrow \\leftarrow \\Rightarrow \\Leftarrow \\iff \\implies \\in \\notin \\ni \\subset \\subseteq \\supset \\supseteq \\propto \\perp \\parallel \\mid \\models \\vdash \\ll \\gg \\prec \\succ \\asymp \\doteq \\mapsto "
+const BINARY: str = " + - * \\pm \\mp \\times \\cdot \\div \\cup \\cap \\land \\lor \\wedge \\vee \\oplus \\ominus \\otimes \\odot \\circ \\setminus \\ast \\star \\bullet "
+
+/// How high the middle of a fraction's line stands, how thick a line is, and how large what stands over or under is.
+const AXIS: f32 = 0.25
+const LINE: f32 = 0.04
+const SMALL: f32 = 0.7
+
+fn kind_of(text: str) -> Kind {
+    let t = text.trim()
+    while t.len() > 2 && t.starts_with("{") && group_end(t, 0) == .Some(t.len() - 1) { t = t[1..t.len() - 1].trim().clone() }
+    if t.is_empty() || t.contains(" ") { return .Ord }
+    if RELATIONS.contains(" $t ") { return .Rel }
+    if BINARY.contains(" $t ") { return .Bin }
+    if t.starts_with("\\") { for (name, _, kind) in SIGNS { if t[1..] == name { return kind } } }
+    .Ord
+}
+
+/// `body` with the room `kind` asks for; none in a script, where TeX leaves none.
+fn spaced(body: str, kind: Kind, small: bool) -> str {
+    if small { return body.clone() }
+    match kind { .Ord => body.clone(), .Bin => "\\:$body\\:", .Rel => "\\;$body\\;" }
+}
+
+/// Takes `f` in and gives the character that stands for it. `alone`: scripts sit on it as on a letter, not
+/// as on a box.
+fn Job.put(mut j: Job, move f: zlo.kit.Formula, alone: bool = false) -> str {
+    if j.parts.len() >= MOST { j.lost = true; return "" }
+    let c = std.text.from_scalar(PART + j.parts.len().to_u32())
+    j.parts.push(move f)
+    if alone { c } else { "{\\!\\,$c}" }
+}
+
+/// `text` set by itself, one deeper.
+fn Job.set(mut j: Job, text: str, display: bool) -> zlo.kit.Formula {
+    if text.trim().is_empty() { return zlo.kit.Formula {} }
+    if j.deep >= DEEP || j.lost { j.lost = true; return zlo.kit.Formula {} }
+    if formula_of(text, display, j.deep + 1) is .Some(f) { return f.clone() }
+    j.lost = true
+    zlo.kit.Formula {}
+}
+
+// --- putting parts together ---
+
+/// Lays `g` into `f`, its left end at `x` and its baseline `y` over the other's, `k` times as large.
+fn lay(mut f: zlo.kit.Formula, g: zlo.kit.Formula, x: f32, y: f32, k: f32 = 1.0) {
+    for s in g.signs { f.signs.push(zlo.kit.Sign { x: x + s.x * k, y: y + s.y * k, pt: s.pt * k, ..s }) }
+    for b in g.bars { f.bars.push(zlo.kit.Bar { x: x + b.x * k, y: y + b.y * k, w: b.w * k, h: b.h * k, ..b }) }
+    for t in g.words { f.words.push(zlo.kit.Said { text: t.text.clone(), x: x + t.x * k, y: y + t.y * k, pt: t.pt * k, ink: t.ink }) }
+    for t in g.slants { f.slants.push(zlo.kit.Slant { x: x + t.x * k, y: y + t.y * k, w: t.w * k, h: t.h * k, ..t }) }
+    f.w = std.num.max<f32>(f.w, x + g.w * k)
+    f.up = std.num.max<f32>(f.up, y + g.up * k)
+    f.down = std.num.max<f32>(f.down, g.down * k - y)
+}
+
+fn sized(glyph: u16) -> (f32, f32, f32) {
+    let (wide, up, down) = zlo.rich.math_table.SIZES[std.num.min<u64>(glyph.to_u64(), zlo.rich.math_table.SIZES.len() - 1)]
+    (wide.to_f32() / 1000.0, up.to_f32() / 1000.0, down.to_f32() / 1000.0)
+}
+fn top_of(glyph: u16) -> f32 {
+    for (g, v) in zlo.rich.math_table.TOPS { if g == glyph { return v.to_f32() / 1000.0 } }
+    sized(glyph).0 * 0.5
+}
+fn sign(glyph: u16, x: f32, y: f32) -> zlo.kit.Sign { zlo.kit.Sign { code: PRIVATE + glyph.to_u32(), x, y, pt: 1.0, hangs: sized(glyph).0 == 0.0 } }
+/// One glyph as a part.
+fn one(glyph: u16) -> zlo.kit.Formula {
+    let (w, up, down) = sized(glyph)
+    zlo.kit.Formula { w, up, down, signs: [sign(glyph, 0.0, 0.0)] }
+}
+
+/// The glyph of `code` at least `w` wide: a wider form of it, or one put together. With `within` the widest that is
+/// no wider than `w`.
+fn wide(code: u32, w: f32, within: bool = false) -> zlo.kit.Formula {
+    let glyph = glyph_of(code)
+    for (g, from, count, _, first, pieces) in zlo.rich.math_table.WIDENS {
+        if g != glyph { continue }
+        let best = glyph
+        let had = false
+        for i in from.to_u64()..from.to_u64() + count.to_u64() {
+            let (form, len) = zlo.rich.math_table.LARGER[i]
+            if within { if len.to_f32() / 1000.0 <= w { best = form }; continue }
+            best = form
+            if len.to_f32() / 1000.0 >= w { had = true; break }
+        }
+        if within || had || pieces == 0 { return one(best) }
+        return joined(first.to_u64(), pieces.to_u64(), w)
+    }
+    one(glyph)
+}
+
+/// Pieces laid end to end, the ones that repeat as often as `w` needs; what is too much goes into their overlaps.
+fn joined(first: u64, count: u64, w: f32) -> zlo.kit.Formula {
+    let least = zlo.rich.math_table.OVERLAP
+    let line: Vec<(u16, f32, f32, f32)> = []
+    let len: f32 = 0.0
+    for times in 1u64..300 {
+        line = []
+        for i in first..first + count {
+            let (g, a, b, long, again) = zlo.rich.math_table.PIECES[i]
+            for _ in 0..if again == 1 { times } else { 1 } { line.push((g, a.to_f32() / 1000.0, b.to_f32() / 1000.0, long.to_f32() / 1000.0)) }
+        }
+        len = 0.0
+        for p in line { len += p.3 }
+        len -= least * (line.len() - 1).to_f32()
+        if len >= w { break }
+    }
+    let more = if line.len() > 1 { std.num.max<f32>(len - w, 0.0) / (line.len() - 1).to_f32() } else { 0.0 }
+    let f = zlo.kit.Formula {}
+    let x: f32 = 0.0
+    for i in 0..line.len() {
+        if i > 0 { x -= std.num.min<f32>(least + more, std.num.max<f32>(std.num.min<f32>(line[i - 1].2, line[i].1), least)) }
+        let (_, up, down) = sized(line[i].0)
+        f.signs.push(sign(line[i].0, x, 0.0))
+        f.up = std.num.max<f32>(f.up, up)
+        f.down = if i == 0 { down } else { std.num.max<f32>(f.down, down) }
+        x += line[i].3
+    }
+    f.w = x
+    f
+}
+
+/// The bracket `code` at least `h` high, its middle on the axis.
+fn tall(code: u32, h: f32) -> zlo.kit.Formula {
+    let glyph = glyph_of(code)
+    if grows(glyph) is .Some(i) {
+        let (_, from, count, _, _, _) = zlo.rich.math_table.GROWS[i]
+        for k in from.to_u64()..from.to_u64() + count.to_u64() {
+            let (form, len) = zlo.rich.math_table.LARGER[k]
+            glyph = form
+            if len.to_f32() / 1000.0 >= h - 0.01 { break }
+        }
+    }
+    let f = one(glyph)
+    let out = zlo.kit.Formula {}
+    lay(mut out, f, 0.0, AXIS - (f.up - f.down) * 0.5)
+    out
+}
+
+/// `base` with `over` and `under` it, both small and in its middle.
+fn stacked(base: zlo.kit.Formula, over: Option<zlo.kit.Formula>, under: Option<zlo.kit.Formula>) -> zlo.kit.Formula {
+    let c = zlo.rich.math_table.constants()
+    let w = base.w
+    if over is .Some(a) { w = std.num.max<f32>(w, a.w * SMALL) }
+    if under is .Some(a) { w = std.num.max<f32>(w, a.w * SMALL) }
+    let f = zlo.kit.Formula {}
+    lay(mut f, base, (w - base.w) * 0.5, 0.0)
+    if over is .Some(a) { lay(mut f, a, (w - a.w * SMALL) * 0.5, base.up + std.num.max<f32>(c.upper_limit_gap_min + a.down * SMALL, c.upper_limit_baseline_rise_min), SMALL) }
+    if under is .Some(a) { lay(mut f, a, (w - a.w * SMALL) * 0.5, 0.0 - base.down - std.num.max<f32>(c.lower_limit_gap_min + a.up * SMALL, c.lower_limit_baseline_drop_min), SMALL) }
+    f.w = w
+    f
+}
+
+/// Where an accent sits on `f`: over the lean of a letter, else in the middle.
+fn seat(f: zlo.kit.Formula) -> f32 {
+    if f.signs.len() == 1 && f.bars.is_empty() && f.words.is_empty() && f.signs[0].code >= PRIVATE && f.signs[0].code < PRIVATE + 0x1900 { f.signs[0].x + top_of((f.signs[0].code - PRIVATE).to_u16()) * f.signs[0].pt } else { f.w * 0.5 }
+}
+
+fn accented(base: zlo.kit.Formula, code: u32, times: u32) -> zlo.kit.Formula {
+    let f = base.clone()
+    let glyph = glyph_of(code)
+    let up = std.num.max<f32>(base.up - zlo.rich.math_table.constants().accent_base_height, 0.0)
+    for i in 0..times { f.signs.push(sign(glyph, seat(base) - top_of(glyph) + (i.to_f32() - (times - 1).to_f32() * 0.5) * 0.22, up)) }
+    f.up = std.num.max<f32>(f.up, up + sized(glyph).1)
+    f
+}
+
+/// A hat or a tilde as broad as `base`.
+fn hatted(base: zlo.kit.Formula, code: u32) -> zlo.kit.Formula {
+    let glyph = glyph_of(code)
+    let best = wide(code, base.w, true)
+    if best.signs.is_empty() || best.signs[0].code == PRIVATE + glyph.to_u32() { return accented(base, code, 1) }
+    let f = base.clone()
+    let up = std.num.max<f32>(base.up - zlo.rich.math_table.constants().accent_base_height, 0.0)
+    let g = (best.signs[0].code - PRIVATE).to_u16()
+    f.signs.push(sign(g, base.w * 0.5 - top_of(g), up))
+    f.up = std.num.max<f32>(f.up, up + sized(g).1)
+    f
+}
+
+/// `mark`, as wide as `base`, over or under it with a little room.
+fn marked(base: zlo.kit.Formula, mark: zlo.kit.Formula, over: bool, room: f32) -> zlo.kit.Formula {
+    let w = std.num.max<f32>(base.w, mark.w)
+    let f = zlo.kit.Formula {}
+    lay(mut f, base, (w - base.w) * 0.5, 0.0)
+    let y = if over { base.up + room + mark.down } else { 0.0 - base.down - room - mark.up }
+    let (up, down) = (f.up, f.down)
+    lay(mut f, mark, (w - mark.w) * 0.5, y)
+    f.up = if over { base.up + room + mark.up + mark.down } else { up }
+    f.down = if over { down } else { base.down + room + mark.up + mark.down }
+    f.w = w
+    f
+}
+
+fn tinted(move f: zlo.kit.Formula, ink: ui.Color) -> zlo.kit.Formula {
+    for i in 0..f.signs.len() { if f.signs[i].ink is .None { f.signs[i].ink = .Some(ink) } }
+    for i in 0..f.bars.len() { if f.bars[i].ink is .None { f.bars[i].ink = .Some(ink) } }
+    for i in 0..f.words.len() { if f.words[i].ink is .None { f.words[i].ink = .Some(ink) } }
+    for i in 0..f.slants.len() { if f.slants[i].ink is .None { f.slants[i].ink = .Some(ink) } }
+    f
+}
+
+/// A box round `f`: its lines in `edge`, its ground in `fill`.
+fn boxed(f: zlo.kit.Formula, lined: bool, edge: Option<ui.Color>, fill: Option<ui.Color>) -> zlo.kit.Formula {
+    let pad: f32 = 0.3
+    let out = zlo.kit.Formula {}
+    let (w, up, down) = (f.w + 2.0 * pad, f.up + pad, f.down + pad)
+    if fill is .Some(c) { out.bars.push(zlo.kit.Bar { x: 0.0, y: 0.0 - down, w, h: up + down, ink: .Some(c) }) }
+    if lined {
+        out.bars.push(zlo.kit.Bar { x: 0.0, y: up - LINE, w, h: LINE, ink: edge })
+        out.bars.push(zlo.kit.Bar { x: 0.0, y: 0.0 - down, w, h: LINE, ink: edge })
+        out.bars.push(zlo.kit.Bar { x: 0.0, y: 0.0 - down, w: LINE, h: up + down, ink: edge })
+        out.bars.push(zlo.kit.Bar { x: w - LINE, y: 0.0 - down, w: LINE, h: up + down, ink: edge })
+    }
+    lay(mut out, f, pad, 0.0)
+    out.w = w
+    out.up = up
+    out.down = down
+    out
+}
+
+/// `#rgb`, `#rrggbb` or a name.
+fn ink_of(name: str) -> Option<ui.Color> {
+    let t = std.text.ascii_lower_str(name.trim())
+    for (n, v) in INKS { if n == t { return .Some(zlo.kit.rgb(v)) } }
+    if t.starts_with("#") { t = t[1..].clone() }
+    if t.len() == 3 { let long = ""; for c in t.chars() { long.push(std.text.from_scalar(c)); long.push(std.text.from_scalar(c)) }; t = long }
+    if t.len() != 6 { return .None }
+    let v: u32 = 0
+    for b in std.bytes.of_str(t) {
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else { return .None }
+        v = v * 16 + d
+    }
+    .Some(zlo.kit.rgb(v))
+}
+
+// --- tables ---
+
+@derive(Copy, Eq) enum Side { Left, Middle, Right }
+/// A table's columns: how each stands, and how many upright lines are before it (and after the last).
+struct Plan { sides: Vec<Side> = [], lines: Vec<u32> = [0] }
+
+fn plan_of(spec: str) -> Plan {
+    let p = Plan {}
+    let i: u64 = 0
+    while i < spec.len() && p.sides.len() < 64 {
+        let b = spec.byte(i)
+        if b == 'l' || b == 'c' || b == 'r' || b == 'p' || b == 'm' || b == 'b' {
+            p.sides.push(if b == 'c' { .Middle } else if b == 'r' { .Right } else { .Left })
+            p.lines.push(0)
+            i = if b == 'p' || b == 'm' || b == 'b' { if argument(spec, i + 1) is .Some((_, next)) { next } else { i + 1 } } else { i + 1 }
+        } else if b == '|' { p.lines[p.lines.len() - 1] += 1; i += 1 }
+        else if b == '@' || b == '!' || b == '>' || b == '<' { i = if argument(spec, i + 1) is .Some((_, next)) { next } else { i + 1 } }
+        else if b == '*' {
+            // `*{3}{c}`: three times what follows.
+            let .Some((n, next)) = argument(spec, i + 1) else { break }
+            let .Some((what, last)) = argument(spec, next) else { break }
+            let inner = plan_of(if what.contains("*") { "" } else { what })
+            for _ in 0..std.num.min<u64>(std.num.parse_u64(n.trim()) ?? 0, 64) {
+                for k in 0..inner.sides.len() { p.lines[p.lines.len() - 1] += inner.lines[k]; p.sides.push(inner.sides[k]); p.lines.push(0) }
+                p.lines[p.lines.len() - 1] += inner.lines[inner.lines.len() - 1]
+            }
+            i = last
+        } else { i += 1 }
+    }
+    p
+}
+
+/// The rows and cells of a table's text, and how many lines lie over each row (and under the last).
+fn cells_of(body: str) -> (Vec<Vec<str>>, Vec<u32>) {
+    let rows: Vec<Vec<str>> = [[]]
+    let lines: Vec<u32> = [0]
+    let cell = ""
+    let (depth, inside): (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        let bare = depth == 0 && inside == 0
+        if b == '&' && bare { rows[rows.len() - 1].push(std.mem.replace(mut cell, "")); i += 1; continue }
+        if b != '\\' {
+            if b == '{' { depth += 1 } else if b == '}' && depth > 0 { depth -= 1 }
+            let next = std.text.next_grapheme(body, i)
+            cell.push(body[i..next])
+            i = next
+            continue
+        }
+        let (name, next) = command(body, i)
+        if bare && (name == "\\" || name == "cr") {
+            rows[rows.len() - 1].push(std.mem.replace(mut cell, ""))
+            rows.push([])
+            lines.push(0)
+            i = after_break(body, next)
+            continue
+        }
+        if bare && (name == "hline" || name == "toprule" || name == "midrule" || name == "bottomrule") && cell.trim().is_empty() && rows[rows.len() - 1].is_empty() { lines[lines.len() - 1] += 1; i = next; continue }
+        if name == "begin" { inside += 1 } else if name == "end" && inside > 0 { inside -= 1 }
+        cell.push(body[i..next])
+        i = next
+    }
+    if cell.trim().is_empty() && rows[rows.len() - 1].is_empty() { rows.truncate(rows.len() - 1) } else { rows[rows.len() - 1].push(move cell); lines.push(0) }
+    (rows, lines)
+}
+
+/// What a row's end takes with it: a star, and a room of its own in brackets.
+fn after_break(s: str, at: u64) -> u64 {
+    let i = at
+    if i < s.len() && s.byte(i) == '*' { i += 1 }
+    let j = i
+    while j < s.len() && s.byte(j) == ' ' { j += 1 }
+    if j < s.len() && s.byte(j) == '[' {
+        let k = j + 1
+        while k < s.len() && s.byte(k) != ']' { k += 1 }
+        // `[2pt]`, and not the first bracket of the next row.
+        if k < s.len() && length(s[j + 1..k]) is .Some(_) { return k + 1 }
+    }
+    i
+}
+
+/// A length in sizes: `1em`, `3mu`, `10pt`.
+fn length(text: str) -> Option<f32> {
+    let t = text.trim()
+    let n = t.len()
+    while n > 0 && std.text.is_ascii_alpha(t.byte(n - 1)) { n -= 1 }
+    let v = std.num.parse_f32(t[..n].trim()) ?? return .None
+    let one: f32 = match t[n..] { "em" => 1.0, "ex" => 0.43, "mu" => 1.0 / 18.0, "pt" | "px" => 0.1, "cm" => 2.85, "mm" => 0.285, "in" => 7.2, _ => return .None }
+    .Some(std.num.clamp<f32>(v * one, -20.0, 20.0))
+}
+
+/// A table. `apart`: how far a column keeps from its edges; `tight`: rows as close as their words.
+fn table(mut j: Job, body: str, plan: Plan, display: bool, apart: f32, outer: bool, tight: bool) -> zlo.kit.Formula {
+    let (rows, lines) = cells_of(body)
+    let cols = plan.sides.len()
+    for r in rows { cols = std.num.max<u64>(cols, r.len()) }
+    if rows.is_empty() || rows.len() * cols > 1_024 { j.lost = j.lost || !rows.is_empty(); return zlo.kit.Formula {} }
+    let set: Vec<Vec<zlo.kit.Formula>> = []
+    let wide: Vec<f32> = [0.0 for _ in 0..cols]
+    let high: Vec<(f32, f32)> = []
+    let h = LINE
+    for r in rows {
+        let line: Vec<zlo.kit.Formula> = []
+        let (up, down): (f32, f32) = if tight { (0.75, 0.32) } else { (0.84, 0.36) }
+        for i in 0..r.len() {
+            let f = j.set(r[i], display)
+            wide[i] = std.num.max<f32>(wide[i], f.w)
+            up = std.num.max<f32>(up, f.up)
+            down = std.num.max<f32>(down, f.down)
+            line.push(move f)
+        }
+        set.push(move line)
+        high.push((up, down))
+        h += up + down
+    }
+    let out = zlo.kit.Formula {}
+    let edge = if outer { apart } else { 0.0 }
+    // Where each column begins, after the lines before it.
+    let at: Vec<f32> = []
+    let x: f32 = 0.0
+    let uprights: Vec<f32> = []
+    for c in 0..cols {
+        for k in 0..if c < plan.lines.len() { plan.lines[c] } else { 0 } { uprights.push(x + k.to_f32() * 0.2); if k > 0 { x += 0.2 } }
+        x += if c == 0 { edge } else { apart }
+        at.push(x)
+        x += wide[c] + if c + 1 == cols { edge } else { apart }
+    }
+    for k in 0..if cols < plan.lines.len() { plan.lines[cols] } else { 0 } { if k > 0 { x += 0.2 }; uprights.push(x - LINE) }
+    let top = h * 0.5 + AXIS
+    let y = top
+    for r in 0..set.len() {
+        if r < lines.len() { for k in 0..lines[r] { out.bars.push(zlo.kit.Bar { x: 0.0, y: y - k.to_f32() * 0.12 - LINE, w: x, h: LINE }) } }
+        let base = y - high[r].0
+        for c in 0..set[r].len() {
+            let room = wide[c] - set[r][c].w
+            lay(mut out, set[r][c], at[c] + match if c < plan.sides.len() { plan.sides[c] } else { Side.Middle } { .Left => 0.0, .Middle => room * 0.5, .Right => room }, base)
+        }
+        y = base - high[r].1
+    }
+    if lines.len() > set.len() { for k in 0..lines[set.len()] { out.bars.push(zlo.kit.Bar { x: 0.0, y: y + k.to_f32() * 0.12 - LINE, w: x, h: LINE }) } }
+    for u in uprights { out.bars.push(zlo.kit.Bar { x: u, y: top - h, w: LINE, h }) }
+    out.w = x
+    out.up = top
+    out.down = h - top
+    out
+}
+
+// --- reading ---
+
+/// The command at `at`, which is a backslash: its name and where it ends.
+fn command(s: str, at: u64) -> (str, u64) {
+    let end = at + 1
+    while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { end += 1 }
+    if end == at + 1 && end < s.len() { end = std.text.next_grapheme(s, end) }
+    (s[at + 1..end].clone(), end)
+}
+
+/// The `[…]` at `at`, if there is one.
+fn option_at(s: str, at: u64) -> Option<(str, u64)> {
+    let i = at
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i >= s.len() || s.byte(i) != '[' { return .None }
+    let k = i + 1
+    let depth: u64 = 0
+    while k < s.len() {
+        let b = s.byte(k)
+        if b == '\\' { k += 2; continue }
+        if b == '{' { depth += 1 } else if b == '}' && depth > 0 { depth -= 1 } else if b == ']' && depth == 0 { return .Some((s[i + 1..k].clone(), k + 1)) }
+        k += 1
+    }
+    .None
+}
+
+/// The `_…` and `^…` after `at`, in either order, and where they end.
+fn scripts(s: str, at: u64) -> (Option<str>, Option<str>, u64) {
+    let under: Option<str> = .None
+    let over: Option<str> = .None
+    let i = at
+    loop {
+        let k = i
+        while k < s.len() && (s.byte(k) == ' ' || s.byte(k) == '\n') { k += 1 }
+        if k >= s.len() { break }
+        let b = s.byte(k)
+        if b == '_' && under is .None { let .Some((a, next)) = argument(s, k + 1) else { break }; under = .Some(a); i = next }
+        else if b == '^' && over is .None { let .Some((a, next)) = argument(s, k + 1) else { break }; over = .Some(a); i = next }
+        else { break }
+    }
+    (under, over, i)
+}
+
+/// Where the text that begins at `from` stops: before the brace that closes its group, the end of its cell or of
+/// what `\left` opened.
+fn rest_of(s: str, from: u64) -> u64 {
+    let (depth, inside): (u64, u64) = (0, 0)
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '{' { depth += 1 } else if b == '}' { if depth == 0 { return i }; depth -= 1 }
+        else if b == '&' && depth == 0 && inside == 0 { return i }
+        if b != '\\' { i = std.text.next_grapheme(s, i); continue }
+        let (name, next) = command(s, i)
+        if depth == 0 && (name == "begin" || name == "left") { inside += 1 }
+        else if depth == 0 && (name == "end" || name == "right") { if inside == 0 { return i }; inside -= 1 }
+        else if depth == 0 && inside == 0 && (name == "\\" || name == "middle") { return i }
+        i = next
+    }
+    i
+}
+
+/// The bracket at `at`, for `\big` and `\middle`: its character, or nothing for `.`, and where it ends.
+fn fence(s: str, at: u64) -> Option<(Option<u32>, u64)> {
+    let i = at
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i >= s.len() { return .None }
+    let end = if s.byte(i) == '\\' { command(s, i).1 } else { std.text.next_grapheme(s, i) }
+    if s[i..end] == "." { return .Some((.None, end)) }
+    for (name, code) in FENCES { if s[i..end] == name { return .Some((.Some(code), end)) } }
+    .None
+}
+
+/// `\left … \middle … \right`, which `math.tex` knows without the middle: `from` is after `\left`.
+fn Job.fenced(mut j: Job, s: str, from: u64) -> Option<(str, u64)> {
+    let (open, i) = fence(s, from) ?? return .None
+    let marks: Vec<Option<u32>> = [open]
+    let parts: Vec<str> = []
+    loop {
+        let end = rest_of(s, i)
+        if end >= s.len() || s.byte(end) != '\\' { return .None }
+        let (name, next) = command(s, end)
+        if name != "middle" && name != "right" { return .None }
+        if name == "right" && marks.len() == 1 { return .None }
+        let (mark, after) = fence(s, next) ?? return .None
+        parts.push(s[i..end].clone())
+        marks.push(mark)
+        i = after
+        if name == "right" { break }
+    }
+    let set = [j.set(p, j.display) for p in parts]
+    let h: f32 = 1.0
+    for f in set { h = std.num.max<f32>(h, 1.8 * std.num.max<f32>(f.up - AXIS, f.down + AXIS)) }
+    let out = zlo.kit.Formula {}
+    for k in 0..marks.len() {
+        if marks[k] is .Some(code) { let at = out.w; lay(mut out, tall(code, h), at, 0.0) } else { out.w += 0.12 }
+        if k < set.len() { let at = out.w; lay(mut out, set[k], at, 0.0) }
+    }
+    .Some((j.put(out), i))
+}
+
+/// The commands this file sets, for the reader in `math.blood`: what stands for `name` with its arguments from `at`, and
+/// where they end. Nothing for one that is not known here.
+fn Job.known(mut j: Job, s: str, name: str, at: u64, small: bool) -> Option<(str, u64)> {
+    for (n, code, kind) in SIGNS { if n == name { return .Some((spaced(std.text.from_scalar(code), kind, small), at)) } }
+    for (n, code, times) in ACCENTS {
+        if n != name { continue }
+        let (a, next) = argument(s, at) ?? return .None
+        let f = accented(j.set(a, j.display), code, times)
+        let alone = f.signs.len() <= 1 + times.to_u64()
+        return .Some((j.put(f, alone), next))
+    }
+    for (n, code) in ARROWS {
+        if n != name { continue }
+        let under: Option<zlo.kit.Formula> = .None
+        let i = at
+        if option_at(s, at) is .Some((a, next)) { under = .Some(j.set(a, false)); i = next }
+        let (a, next) = argument(s, i) ?? return .None
+        let over = j.set(a, false)
+        let w = std.num.max<f32>(over.w, if under is .Some(u) { u.w } else { 0.0 }) * SMALL + 0.9
+        let f = stacked(wide(code, w), .Some(over), under)
+        return .Some((spaced(j.put(f), .Rel, small), next))
+    }
+    for (n, h) in SIZED {
+        if !name.starts_with(n) || name.len() > n.len() + 1 { continue }
+        let last = name[n.len()..]
+        if !(last.is_empty() || last == "l" || last == "r" || last == "m") { continue }
+        let (code, next) = fence(s, at) ?? return .None
+        let .Some(c) = code else { return .Some(("", next)) }
+        return .Some((spaced(j.put(tall(c, h)), if last == "m" { .Rel } else { .Ord }, small), next))
+    }
+    match name {
+        "widehat" | "widetilde" | "widecheck" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let f = hatted(j.set(a, j.display), match name { "widehat" => 0x302, "widetilde" => 0x303, _ => 0x30C })
+            .Some((j.put(f), next))
+        }
+        "overbrace" | "underbrace" | "overrightarrow" | "overleftarrow" | "overleftrightarrow" | "underrightarrow" | "underleftarrow" | "underleftrightarrow" | "overgroup" | "undergroup" | "overbracket" | "underbracket" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let base = j.set(a, j.display)
+            let over = name.starts_with("over")
+            let code: u32 = if name.ends_with("brace") { if over { 0x23DE } else { 0x23DF } } else if name.ends_with("group") { if over { 0x23E0 } else { 0x23E1 } } else if name.ends_with("bracket") { if over { 0x23B4 } else { 0x23B5 } }
+                else if name.ends_with("leftrightarrow") { 0x2194 } else if name.ends_with("rightarrow") { 0x2192 } else { 0x2190 }
+            if glyph_of(code) == 0 { return .None }
+            let f = marked(base, wide(code, base.w), over, if name.ends_with("arrow") { 0.06 } else { 0.1 })
+            // What is written at a brace stands in its middle, and so does it at nothing else.
+            if name.ends_with("arrow") { return .Some((j.put(f), next)) }
+            let (under, above, end) = scripts(s, next)
+            let u: Option<zlo.kit.Formula> = if under is .Some(t) { .Some(j.set(t, false)) } else { .None }
+            let o: Option<zlo.kit.Formula> = if above is .Some(t) { .Some(j.set(t, false)) } else { .None }
+            .Some((j.put(stacked(f, o, u)), end))
+        }
+        "underline" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let f = j.set(a, j.display)
+            f.bars.push(zlo.kit.Bar { x: 0.0, y: 0.0 - f.down - 0.16, w: f.w, h: LINE })
+            f.down += 0.2
+            .Some((j.put(f), next))
+        }
+        "overset" | "stackrel" | "underset" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let (b, last) = argument(s, next) ?? return .None
+            let small_one = j.set(a, false)
+            let base = j.set(b, j.display)
+            let kind = if name == "stackrel" { Kind.Rel } else { kind_of(b) }
+            let f = if name == "underset" { stacked(base, .None, .Some(small_one)) } else { stacked(base, .Some(small_one), .None) }
+            .Some((spaced(j.put(f), kind, small), last))
+        }
+        "substack" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let f = table(mut j, a, Plan { sides: [.Middle], lines: [0, 0] }, false, 0.0, false, true)
+            .Some((j.put(f), next))
+        }
+        "boxed" | "fbox" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let f = boxed(j.set(if name == "fbox" { "\\text{$a}" } else { a }, j.display), true, .None, .None)
+            .Some((j.put(f), next))
+        }
+        "colorbox" => {
+            let (c, next) = argument(s, at) ?? return .None
+            let (a, last) = argument(s, next) ?? return .None
+            let ink = ink_of(c) ?? return .None
+            let f = boxed(j.set("\\text{$a}", false), false, .None, .Some(ink))
+            .Some((j.put(f), last))
+        }
+        "fcolorbox" => {
+            let (e, one) = argument(s, at) ?? return .None
+            let (c, next) = argument(s, one) ?? return .None
+            let (a, last) = argument(s, next) ?? return .None
+            let (edge, ink) = (ink_of(e) ?? return .None, ink_of(c) ?? return .None)
+            let f = boxed(j.set("\\text{$a}", false), true, .Some(edge), .Some(ink))
+            .Some((j.put(f), last))
+        }
+        "color" => {
+            let (c, next) = argument(s, at) ?? return .None
+            let ink = ink_of(c) ?? return .None
+            let end = rest_of(s, next)
+            let f = tinted(j.set(s[next..end], j.display), ink)
+            .Some((j.put(f), end))
+        }
+        "textcolor" => {
+            let (c, next) = argument(s, at) ?? return .None
+            let (a, last) = argument(s, next) ?? return .None
+            let ink = ink_of(c) ?? return .None
+            let f = tinted(j.set(a, j.display), ink)
+            let alone = f.signs.len() == 1
+            .Some((spaced(j.put(f, alone), kind_of(a), small), last))
+        }
+        "cancel" | "bcancel" | "xcancel" | "sout" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let f = j.set(a, j.display)
+            let (low, h) = (0.0 - f.down - 0.08, f.up + f.down + 0.16)
+            if name == "sout" { f.bars.push(zlo.kit.Bar { x: 0.0, y: AXIS - LINE * 0.5, w: f.w, h: LINE }) }
+            if name == "cancel" || name == "xcancel" { f.slants.push(zlo.kit.Slant { x: 0.0, y: low, w: f.w, h }) }
+            if name == "bcancel" || name == "xcancel" { f.slants.push(zlo.kit.Slant { x: 0.0, y: low + h, w: f.w, h: 0.0 - h }) }
+            .Some((j.put(f), next))
+        }
+        "phantom" | "hphantom" | "vphantom" | "smash" => {
+            let i = if option_at(s, at) is .Some((_, next)) { next } else { at }
+            let (a, next) = argument(s, i) ?? return .None
+            let f = j.set(a, j.display)
+            if name != "smash" { f = zlo.kit.Formula { w: f.w, up: f.up, down: f.down } }
+            if name == "smash" || name == "hphantom" { f.up = 0.0; f.down = 0.0 }
+            if name == "vphantom" { f.w = 0.0 }
+            .Some((j.put(f), next))
+        }
+        "pmod" | "pod" | "mod" => {
+            let (a, next) = argument(s, at) ?? return .None
+            let inner = j.read(a, small)
+            let word = if name == "pod" { "" } else { "\\mathrm{mod}\\;" }
+            .Some((if name == "mod" { "\\;\\;$word$inner" } else { "\\;\\;($word$inner)" }, next))
+        }
+        "hspace" | "kern" | "mkern" | "hskip" | "mskip" | "mspace" => {
+            let i = at
+            if i < s.len() && s.byte(i) == '*' { i += 1 }
+            let text = ""
+            if name == "hspace" || i < s.len() && s.byte(i) == '{' { let (a, next) = argument(s, i) ?? return .None; text = a; i = next } else {
+                let from = i
+                while i < s.len() && !std.text.is_ascii_alpha(s.byte(i)) { i += 1 }
+                i = std.num.min<u64>(i + 2, s.len())
+                text = s[from..i].clone()
+            }
+            let w = length(text) ?? return .None
+            // Less than nothing: what comes next moves back over it.
+            .Some((if w >= 0.0 { j.put(zlo.kit.Formula { w }) } else { let back = ""; for _ in 0..std.f32.round(0.0 - w * 6.0).to_u64() { back.push("\\!") }; back }, i))
+        }
+        "boldsymbol" | "bm" | "pmb" | "mathsf" | "textsf" | "mathtt" | "texttt" => {
+            let (a, next) = argument(s, at) ?? return .None
+            if name == "textsf" || name == "texttt" { return .Some(("\\text{$a}", next)) }
+            .Some(("{${j.read(faced(a, name), small)}}", next))
+        }
+        "checkmark" | "S" | "P" | "copyright" | "pounds" | "yen" | "bigstar" => {
+            let text: str = match name { "checkmark" => "✓", "S" => "§", "P" => "¶", "copyright" => "©", "pounds" => "£", "yen" => "¥", _ => "★" }
+            let w: f32 = if name == "S" || name == "P" || name == "pounds" || name == "yen" { 0.62 } else { 0.85 }
+            .Some((j.put(zlo.kit.Formula { w, up: 0.7, down: 0.05, words: [zlo.kit.Said { text, x: 0.0, y: 0.0, pt: 1.0 }] }), at))
+        }
+        "left" => j.fenced(s, at)
+        "begin" => {
+            let (env, next) = argument(s, at) ?? return .None
+            let bare = if env.ends_with("*") { env[..env.len() - 1].clone() } else { env.clone() }
+            if !(bare == "array" || bare == "darray" || bare == "subarray" || bare == "rcases" || bare == "dcases" || bare == "drcases" || (env.ends_with("matrix*"))) { return .None }
+            let (end, last) = env_end(s, next) ?? return .None
+            let from = next
+            let plan = Plan { sides: [.Left, .Left], lines: [0, 0, 0] }
+            if bare == "array" || bare == "darray" || bare == "subarray" {
+                if option_at(s, from) is .Some((_, i)) { from = i }
+                let (spec, i) = argument(s, from) ?? return .None
+                plan = plan_of(spec)
+                from = i
+            }
+            if env.ends_with("matrix*") {
+                let one = if option_at(s, from) is .Some((spec, i)) { from = i; plan_of(spec) } else { plan_of("c") }
+                let side = if one.sides.is_empty() { Side.Middle } else { one.sides[0] }
+                plan = Plan { sides: [side for _ in 0..64], lines: [0] }
+            }
+            if from > end { return .None }
+            let cases = bare.ends_with("cases")
+            // A list of columns longer than the rows are takes no room of its own.
+            if env.ends_with("matrix*") { let n: u64 = 1; for r in cells_of(s[from..end]).0 { n = std.num.max<u64>(n, r.len()) }; plan.sides.truncate(n) }
+            let f = table(mut j, s[from..end], plan, bare.starts_with("d"), if bare == "subarray" { 0.0 } else { 0.5 }, bare == "array" || bare == "darray", bare == "subarray")
+            let body = j.put(f)
+            let (open, shut): (str, str) = if cases { if bare == "dcases" { ("\\{", ".") } else { (".", "\\}") } } else {
+                match bare { "pmatrix" => ("(", ")"), "bmatrix" => ("[", "]"), "vmatrix" => ("|", "|"), "Vmatrix" => ("\\|", "\\|"), "Bmatrix" => ("\\{", "\\}"), _ => ("", "") }
+            }
+            .Some((if open.is_empty() { body } else { "\\left$open$body\\right$shut" }, last))
+        }
+        _ => .None
+    }
+}
+
+/// The body's end and the end of `\end{…}` of an environment whose text begins at `from`.
+fn env_end(s: str, from: u64) -> Option<(u64, u64)> {
+    let inside: u64 = 0
+    let i = from
+    while i < s.len() {
+        if s.byte(i) != '\\' { i = std.text.next_grapheme(s, i); continue }
+        let (name, next) = command(s, i)
+        if name == "begin" { inside += 1 }
+        if name == "end" {
+            if inside == 0 { let (_, last) = argument(s, next) ?? return .None; return .Some((i, last)) }
+            inside -= 1
+        }
+        i = next
+    }
+    .None
+}
+
+/// Letters, figures and Greek in another face of the mathematical alphabets, by their own characters.
+fn faced(text: str, name: str) -> str {
+    let (upper, lower, figure): (u32, u32, u32) = match name { "mathsf" => (0x1D5A0, 0x1D5BA, 0x1D7E2), "mathtt" => (0x1D670, 0x1D68A, 0x1D7F6), _ => (0x1D468, 0x1D482, 0x1D7CE) }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\\' {
+            let (word, next) = command(text, i)
+            let code: u32 = 0
+            if name != "mathsf" && name != "mathtt" { for (n, c) in BOLD { if n == word { code = c } } }
+            out.push(if code != 0 { std.text.from_scalar(code) } else { text[i..next].clone() })
+            i = next
+            continue
+        }
+        let next = std.text.next_grapheme(text, i)
+        out.push(if b >= 'A' && b <= 'Z' { std.text.from_scalar(upper + (b - 'A').to_u32()) } else if b >= 'a' && b <= 'z' { std.text.from_scalar(lower + (b - 'a').to_u32()) } else if b >= '0' && b <= '9' { std.text.from_scalar(figure + (b - '0').to_u32()) } else { text[i..next].clone() })
+        i = next
+    }
+    out
+}

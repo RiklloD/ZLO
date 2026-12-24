@@ -104,14 +104,15 @@ def metrics(path):
     ital = pairs(info.MathItalicsCorrectionInfo.Coverage, info.MathItalicsCorrectionInfo.ItalicsCorrection)
     top = pairs(info.MathTopAccentAttachment.TopAccentCoverage, info.MathTopAccentAttachment.TopAccentAttachment)
     var = math.MathVariants
-    grow, sizes, parts = [], [], []
-    for g, c in sorted(zip(var.VertGlyphCoverage.glyphs, var.VertGlyphConstruction), key=lambda x: at[x[0]]):
-        a = c.GlyphAssembly
-        mine = [(at[r.VariantGlyph], k(r.AdvanceMeasurement)) for r in c.MathGlyphVariantRecord]
-        them = [(at[p.glyph], k(p.StartConnectorLength), k(p.EndConnectorLength), k(p.FullAdvance), p.PartFlags & 1) for p in a.PartRecords] if a else []
-        grow.append((at[g], len(sizes), len(mine), k(a.ItalicsCorrection.Value) if a else 0, len(parts), len(them)))
-        sizes += mine
-        parts += them
+    grow, wide, sizes, parts = [], [], [], []
+    for rows_, cov, made in ((grow, var.VertGlyphCoverage, var.VertGlyphConstruction), (wide, var.HorizGlyphCoverage, var.HorizGlyphConstruction)):
+        for g, c in sorted(zip(cov.glyphs, made), key=lambda x: at[x[0]]):
+            a = c.GlyphAssembly
+            mine = [(at[r.VariantGlyph], k(r.AdvanceMeasurement)) for r in c.MathGlyphVariantRecord]
+            them = [(at[p.glyph], k(p.StartConnectorLength), k(p.EndConnectorLength), k(p.FullAdvance), p.PartFlags & 1) for p in a.PartRecords] if a else []
+            rows_.append((at[g], len(sizes), len(mine), k(a.ItalicsCorrection.Value) if a else 0, len(parts), len(them)))
+            sizes += mine
+            parts += them
     runs = []
     for c, n in sorted((c, at[n]) for c, n in f.getBestCmap().items() if not PRIVATE <= c < PRIVATE + 0x1900):
         if runs and runs[-1][1] + 1 == c and runs[-1][2] + (c - runs[-1][0]) == n:
@@ -158,6 +159,10 @@ pub const TOPS: [(u16, i16); {len(top)}] = [
 pub const GROWS: [(u16, u16, u16, i16, u16, u16); {len(grow)}] = [
 {rows(tup(grow), 8)}
 ]
+/// The same of what grows to the side: a brace over a term, an arrow under words, a broad hat.
+pub const WIDENS: [(u16, u16, u16, i16, u16, u16); {len(wide)}] = [
+{rows(tup(wide), 8)}
+]
 pub const LARGER: [(u16, i16); {len(sizes)}] = [
 {rows(tup(sizes), 14)}
 ]
@@ -174,7 +179,7 @@ pub fn constants() -> math.tex.MathConstants {{
 }}
 '''
     (HERE.parent.parent / "app/rich/math_table.blood").write_text(out)
-    print(len(size), "sizes", len(grow), "grow", len(sizes), "larger", len(parts), "pieces")
+    print(len(size), "sizes", len(grow), "grow", len(wide), "widen", len(sizes), "larger", len(parts), "pieces")
 
 
 if sys.argv[1] == "--measures":
