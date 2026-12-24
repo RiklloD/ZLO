@@ -30,7 +30,12 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | macOS | `dev/host-check`, `dev/keychain-check`, `dev/window-check`, `dev/garden-cost` | The window code in a hidden window; a throwaway token; the real window and what the garden costs in it, only when nobody is at the Mac |
 | Live | `dev/live OUT.png N -- STEPS` | The real app against an isolated gateway, driven by mouse and keys in its own X server; on macOS off-screen (`zlo --drive`), with `dev/mac-backend start N` |
 | Live, on Wayland | `dev/waydesk LOG --scale 1.25 -- PROGRAM -- STEPS` | A desktop of its own (headless mutter) at any scale, driven by mouse and keys: tiling, full screen, moving, pointers, corners. `shot:` takes what the desktop shows, `wire:` prints what was said over the wire |
+| Live, for long | `dev/long-use N --minutes 45` | A scripted person uses the app without a pause on Wayland; memory, files, threads, processor and stalls every 30 s, and it ends with 1 when the app hangs or goes. `--plot FILE.csv` sums it up |
+| Live, one very long conversation | `dev/long-thread N "WORDS"` | Opens it by a search result, scrolls it, goes to both ends, searches it; the time between the frames shown and the longest work of the window's thread for each |
 | Live, two computers | `dev/two OUT.png -- STEPS` | The same beside a second isolated gateway behind https, saved as "Studio": switching, starting work there, both in one garden |
+
+The programs of `dev/xdrive` and `dev/waydesk` find a `tailscale` that is stopped before the person's own on the `PATH`:
+an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up.
 
 Tests and live runs never use a person's own data: `refback start N` makes a gateway with its own data folder,
 its own port and a scripted model (see `AGENTS.md`).

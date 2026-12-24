@@ -15,8 +15,7 @@ many times slower than any real chip.
 | Program | 6 MB at the first slice; see the installer for the present size | |
 | Building the program from nothing | up to 6.6 GB of memory, 1 to 4 minutes on a busy machine | |
 
-Not measured: a long day of use, threads with thousands of messages, the time from start to first picture on a
-real desktop, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
+Not measured: a whole day of use, the time from start to first picture on a real desktop, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
 bench window and are not directly comparable.
 
 ## Under use (2026-12-23)
@@ -24,7 +23,67 @@ bench window and are not directly comparable.
 The whole app against an isolated engine, driven without a pause for 80 s: eight rounds of four settings pages, a
 planet, Nova's line with something typed and taken back, and the history opened and closed. Resident memory went
 from 201 MB to 209 MB in the first two rounds and stayed there to the end; threads (74) and open files (38) stayed
-the same. So nothing grows with use over that time. A whole day has not been measured.
+the same. So nothing grows with use over that time.
+
+## Long use (2026-12-23)
+
+`dev/long-use 6 --minutes 45`: the app on Wayland (GNOME Shell, headless), 1440x900, the Intel chip, against an isolated
+engine with a scripted model. A scripted person never rests for more than two seconds: planets, turning and zooming the
+garden, sheets, whole conversations scrolled and written in, the history searched, four settings pages, three places of the
+bar, a question to Nova, the theme changed and changed back. 43 rounds of that. A line is written every
+30 s; here the mean of each seventh of the run.
+
+| Minutes | 0-7 | 7-14 | 14-20 | 20-26 | 26-33 | 33-39 | 39-45 | Most |
+|---|---|---|---|---|---|---|---|---|
+| Resident memory, MB | 183 | 178 | 179 | 180 | 180 | 181 | 181 | 186 |
+| Of it the app's own, MB | 86.6 | 88.8 | 89.9 | 90.7 | 91.9 | 93.1 | 94.3 | 94.4 |
+| Held on the graphics chip, MB | 115 | 121 | 115 | 121 | 118 | 118 | 121 | 127 |
+| Open files | 58 | 55 | 54 | 54 | 54 | 54 | 54 | 61 |
+| Threads | 35 | 35 | 35 | 35 | 35 | 35 | 35 | 35 |
+| Processor, % of a core | 13 | 12 | 13 | 12 | 12 | 13 | 16 | 19 |
+
+It did not crash or hang: every five minutes a picture is taken before and after a page is opened, and they differed to
+the end. Resident memory, files, threads and the graphics chip level off. The app's own memory goes on by 0.2 MB a minute,
+so each thing was done alone, over and over, and what it leaves was measured (the second half of the repeats, build of
+2026-12-24):
+
+| Again and again | Times | Left by each |
+|---|---|---|
+| Doing nothing, turning the garden, the history | 24 to 44 | under 0.5 KB |
+| A sheet, a whole conversation, the command menu | 12 to 36 | 2 to 9 KB, falling |
+| The places of the bar | 24 | 14 KB |
+| A settings page | 156 | about 2 MB in the first 50, then 5 KB and falling |
+| A prompt and its answer | 60 | 25 KB |
+
+So nothing leaks that a person would meet: what stays is the conversation itself (3,000 messages take 40 MB) and what the
+allocator and the glyph cache take until every page was seen once.
+
+**Stalls.** The computer compiled for others during those 45 minutes (load 25 to 40 on 20 cores), so the window's thread
+often waited for a processor: up to 3.3 s once. Its own work between two waits was never more than 154 ms. The same person again for eight minutes on
+2026-12-24, with the computer at rest: 40 to 60 ms at the longest in most half minutes, 122 ms once, and never more than 26 ms of
+its own work.
+
+## One conversation of 3,000 messages (2026-12-24)
+
+`dev/long-thread 5 "Answer 13:"`: 1,500 prompts and their answers, some with a list, a table or code. Opening it by a search
+result reads all of it; opened by its name it shows the newest 200, as in the Rune app. The same window and chip as above, the
+computer at rest. The time between frames is from the wire, the work is processor time of the window's thread.
+
+| What | Frames | Between two of them, ms: middle, 95 %, most | Longest work, ms | The key shows after, ms |
+|---|---|---|---|---|
+| Opened by a search result, all 3,000 read | 128 | 16.6, 18.2, 394 | 17 | 1 |
+| Wheel up and down, 4 s each | 247, 264 | 16.7, 19.3, 21.8 | 17 | |
+| To its beginning | 23 | 16.7, 17.6, 18.1 | 3 | 3 |
+| To its end | 66 | 16.7, 17.9, 21.9 | 47 | 8 |
+| "station 23" typed into the search, 39 found | 48 | 16.5, 19.2, 29.0 | 9 | 7 |
+| Ten matches on | 75 | 16.8, 17.5, 17.7 | 18 | 7 |
+
+The one gap of 394 ms is the wait for the engine, with nothing to draw. Resident memory goes from 153 MB with the garden alone to 193 MB with the
+conversation and 205 MB at the end. On the busy computer the middle was 17 to 47 ms and the longest work 89 ms.
+
+These runs found three faults, now mended: Ctrl+F over the garden gave the keys to nobody the first time, so what was typed was sent as a
+message; a slow pull away from the end was undone by the next frame; and the scripted person saw the tailnet of the one whose
+computer it is ([testing.md](testing.md)).
 
 ## What the feel costs (2026-12-23)
 
