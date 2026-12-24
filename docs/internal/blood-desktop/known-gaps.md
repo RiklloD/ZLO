@@ -54,9 +54,12 @@ What is missing or different and known to be, for the whole app. A feature's own
 
 ## macOS
 
-- **Written on Linux on 2026-12-24 and never compiled or seen on a Mac:** `host/pictures_mac.m` (SVG by AppKit, AVIF and HEIC by
-  ImageIO), the open hand over an enlarged picture (`host/host_mac.m`), its fading edges in the Metal shaders (patch 0030),
-  "Copy" on a right press on selected text, and a field's caret for VoiceOver (`a11y_mac.m`, patch 0035).
+- **Written on Linux and only compiled on a Mac:** the open hand over an enlarged picture (`host/host_mac.m`) and a field's caret
+  for VoiceOver (`a11y_mac.m`, patch 0035). Nobody has seen the one or heard the other.
+- **SVG by macOS's own drawer** differs in three ways: the purest colours of a gradient come out a little off (`#ff0000` as
+  `#ff2600`; ordinary ones are exact), it makes no clouds (`feTurbulence`), and it refuses a drawing of some ten thousand
+  elements, which Blood's `svg` then draws. In a drawing that names entities its style sheet stays as macOS reads it, without
+  `rect.bar`, `.bar.last` and `g > rect`.
 - Everything that needs a hand, a voice or an unlocked screen is untried. [mac-by-hand.md](mac-by-hand.md) is ten
   minutes of it for a person, with `dev/by-hand`.
 - **Nobody has spoken to voice on macOS yet**: microphone, recognizer and loudspeaker were left out of every check.

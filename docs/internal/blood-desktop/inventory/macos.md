@@ -63,6 +63,10 @@ and its light twin (0.025 to 0.089, two keys more: the day and the quiet), and e
 in pairs, that found two differences no number showed, both mended: what a search in the settings found stood as large as the
 page's name with the icon between the lines, and names in code had colours of their own.
 
+Later that day what had been written on Linux ran here for the first time: rings, embers, "On the way" and the fading edges in
+Metal, reading a long conversation back, "Copy" on a right press, SVG and AVIF. Only SVG had to be mended: macOS's drawer
+reads a style sheet in part and paints a red box for a picture that is not inside the file (`host/pictures_mac.m`).
+
 ## Taking over from the Rune app
 
 The same bundle id, signed by the same identity, gives the same signing requirement, letter for letter, for the window and for the engine.

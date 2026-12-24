@@ -251,6 +251,8 @@ when you have driven it live against an isolated backend. Say what does not matc
 - What only macOS has goes through `zlo.host.Mac` (`host/mac.h`, one `.m` a subject, `mac_none.c` elsewhere) and the
   area `app/mac`. Its calls run on the window's thread, as an `Act.Mac`; what takes time comes back as an event
   (`zlo.mac.heard`). `dev/host-check` runs all of them without showing a window.
+- macOS's own SVG drawer passes over `rect.bar`, `.bar.last`, `g > rect` and `!important` without a word: `host/pictures_mac.m`
+  writes a style sheet into the elements first. A second parser there must be bounded by hand: macOS limits no process's memory.
 - CoreText adds a font's leading to a line height that already has it. A wrapped text that is a little too tall is
   not to be given room; its paragraph style is to be told so (patch 0012).
 - Replacing one of Apple's methods at run time does not keep macOS from asking its question: a check that must not ask

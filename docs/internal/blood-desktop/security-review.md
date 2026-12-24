@@ -46,6 +46,9 @@ type system is no argument here, only the behaviour that was tested is.
   and addresses are not followed. What comes back is pixels, at most as many as any other picture may have.
   Reading files stays allowed in it, for fonts and the libraries themselves: a hole in one of them could read a file of the
   person's, and has no way to send it anywhere but into the picture.
+  macOS bounds no memory, so what ZLO does itself there before the drawer (`in_order` in `host/pictures_mac.m`, which writes a style
+  sheet into the elements and takes out links to pictures elsewhere) is bounded by hand: no file the drawer refuses, none that names
+  entities, and a limit on what a sheet may write.
   `dev/picture-check` runs the native half under clang's address checker with links out, broken files and endless ones.
 - **Formulas** are bounded in length, in how deep they lie in each other, in the number of their parts and in a table's cells.
   What goes beyond stays as it was written.
