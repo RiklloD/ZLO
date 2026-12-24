@@ -1,7 +1,7 @@
 # macOS
 
 What the app does differently on macOS (Apple silicon), checked on macOS 27.2 on 2026-12-24, after
-the parity work and under the official names. Rust paths are below `archive/ironclaw_rune/`, Blood paths below `tools/ironclaw_blood/`. "Host check" is `dev/host-check`: the
+the parity work and under the official names. Rust paths are below `tools/ironclaw_rune/` at `7c5f9287b`, Blood paths below `tools/ironclaw_blood/`. "Host check" is `dev/host-check`: the
 real window code in a window that is never shown.
 
 | ID | Feature | Rune source | Blood implementation | Status | Tests | Visual verification | Remaining gaps |

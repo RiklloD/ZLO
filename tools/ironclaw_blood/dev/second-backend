@@ -2,12 +2,12 @@
 # Run an isolated second real ZLO backend for testing multi-computer support.
 #
 # Usage:
-#   sh tools/ironclaw_rune/dev/second-backend.sh start [--linux] [--port N]
-#   sh tools/ironclaw_rune/dev/second-backend.sh status
-#   sh tools/ironclaw_rune/dev/second-backend.sh smoke
-#   sh tools/ironclaw_rune/dev/second-backend.sh pair
-#   sh tools/ironclaw_rune/dev/second-backend.sh stop
-#   sh tools/ironclaw_rune/dev/second-backend.sh clean
+#   tools/ironclaw_blood/dev/second-backend start [--linux] [--port N]
+#   tools/ironclaw_blood/dev/second-backend status
+#   tools/ironclaw_blood/dev/second-backend smoke
+#   tools/ironclaw_blood/dev/second-backend pair
+#   tools/ironclaw_blood/dev/second-backend stop
+#   tools/ironclaw_blood/dev/second-backend clean
 #
 # Environment:
 #   ZLO_SECOND_HOME   Data folder (default: ${TMPDIR:-/tmp}/zlo-second-backend)
@@ -69,7 +69,7 @@ die() {
 
 usage() {
   cat <<'EOF'
-Usage: second-backend.sh <command> [options]
+Usage: second-backend <command> [options]
 
 Commands:
   start [--linux] [--port N]  Start an isolated second ZLO backend (default port: 3310)

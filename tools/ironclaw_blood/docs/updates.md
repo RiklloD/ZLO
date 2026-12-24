@@ -125,7 +125,7 @@ A remote update runs as a separate process that outlives the backend's restart. 
 
 **The first update after the rename, on a machine that runs the backend on its own.** A pre-rename `ironclaw update` builds the new code but then looks for `target/release/ironclaw`, which the build no longer produces. Update such a machine once by hand: `git pull && cargo build --release -p ironclaw`, `mkdir -p ~/.zlo/bin && cp target/release/zlo ~/.zlo/bin/`, then `~/.zlo/bin/zlo service install`. That installs the `zlo` service and retires the old `ironclaw` one; later updates work from ZLO again. ZLO on a Mac needs nothing: its update runs `bundle.sh`, which knows the new name.
 
-**The first update to the app of December 2026, on Linux.** Since then the desktop app is another program (`tools/ironclaw_blood`), and the updater of an older ZLO on a Linux desktop looks for the old one: it stops with "tools/ironclaw_rune is missing from the source" and changes nothing. Install it once by hand: `git pull && sh tools/ironclaw_blood/install-linux.sh`, then quit ZLO and open it again. A Mac, and a backend on its own, go over by themselves.
+**The first update to the app of December 2026.** Since then the desktop app is another program (`tools/ironclaw_blood`), and the updater of an older ZLO, on a Mac or a Linux desktop, looks for the old one: it stops with a message that `tools/ironclaw_rune` is missing from the source, and changes nothing. Install it once by hand: `git pull`, then `sh tools/ironclaw_blood/bundle.sh` on a Mac or `sh tools/ironclaw_blood/install-linux.sh` on Linux, then quit ZLO and open it again. A backend on its own goes over by itself.
 
 ## What an update refuses to do
 

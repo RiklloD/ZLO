@@ -41,14 +41,15 @@ What is missing or different: [known-gaps.md](known-gaps.md). What is new and ne
 | Updates | `zlo update` builds and installs this app: `crates/app/ironclaw_cli/src/commands/update/job.rs` |
 | CI | written, and waiting for its place: `tools/ironclaw_blood/ci/` |
 
-A Mac whose ZLO is older goes over by itself with its next update: `tools/ironclaw_rune/bundle.sh` is the bridge its updater
-runs. On a Linux desktop the older updater cannot; there `install-linux.sh` is run once by hand
+Both of the person's computers went over that day, so the bridge for older updaters is gone too. A ZLO that is still the old
+app cannot update itself: `bundle.sh` or `install-linux.sh` is run there once by hand
 ([updates.md](../../../tools/ironclaw_blood/docs/updates.md)).
 
 ## The way back
 
-`archive/ironclaw_rune/install-linux.sh` (or `bundle.sh` on a Mac) builds the old window and the present engine and installs both over
-the app. Nothing has to be converted: both apps read the same files and the same engine. Then turn updates off (`zlo update
+The Rune app left the repository on 2026-12-24. `git checkout 280ca12f8 -- archive/ironclaw_rune` brings its folder back into a
+checkout; `archive/ironclaw_rune/install-linux.sh` (or `bundle.sh` on a Mac) then builds the old window and the present engine and
+installs both over the app. Nothing has to be converted: both apps read the same files and the same engine. Then turn updates off (`zlo update
 disable`), or the next one brings the Blood app back.
 
 An engine never goes back over a newer database: `7c5f9287b` and everything after it use version 9 of the orchestrator's tables,

@@ -2,9 +2,9 @@
 
 This folder is ZLO's desktop app, written in Blood: what `bundle.sh` (macOS),
 `install-linux.sh` and `zlo update` build and install. It took over from the
-app in Rust with Rune, which lies in `archive/ironclaw_rune` and which these
-documents call "the Rune app". Everything that app did in Mission Control was
-carried over, wording and look included; where the two differ on purpose,
+app in Rust with Rune, which is no longer in the repository (its last commit
+as the official app is `7c5f9287b`) and which these documents call "the Rune
+app". Everything that app did in Mission Control was carried over, wording and look included; where the two differ on purpose,
 `docs/internal/blood-desktop/known-gaps.md` and `beyond-rune.md` say so. From
 here on this app is its own measure, and new work goes only here.
 
@@ -381,7 +381,7 @@ Never test against the person's own ZLO (`~/.zlo`, port 3000). An isolated one
 with a scripted model runs with the helpers in `~/.cache/zlo-ref/tools`
 on the machine this was built on (`refback start 3`, `N=3 api GET /inbox`; use a number of
 your own, and `refback stop 3` when done; 2 to 13 are taken), or with
-`../../archive/ironclaw_rune/dev/second-backend.sh` anywhere:
+`dev/second-backend` anywhere:
 
 ```sh
 ZLO_HOME=~/.cache/zlo-ref/home0 ./build/zlo-probe 'do: shell {"command":"echo hi"} ;; say done'

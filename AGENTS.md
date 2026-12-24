@@ -158,7 +158,7 @@ tools/ironclaw_blood/       # the desktop app (ZLO.app, `zlo-desktop`), in Blood
 archive/                    # replaced code, never built or updated (archive/README.md)
 ```
 
-The workspace root (`Cargo.toml`, package `ironclaw_integration_tests`) hosts only the integration test suite; its `exclude` list names the Rust that is not part of it (`tools/ironclaw_silk_decoder`, `archive/ironclaw_rune`).
+The workspace root (`Cargo.toml`, package `ironclaw_integration_tests`) hosts only the integration test suite; the one workspace `exclude` is `tools/ironclaw_silk_decoder`.
 
 `docs/` is the public Mintlify site plus fenced internal material. All new
 internal engineering docs (design notes, research, plans, QA maps) go under

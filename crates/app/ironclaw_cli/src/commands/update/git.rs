@@ -100,14 +100,7 @@ pub(crate) enum Scope {
 /// are; the desktop app's sources are not part of a plain backend. Anything
 /// not named here counts, so an unknown path means "rebuild".
 pub(crate) fn rebuild_needed(scope: Scope, paths: &[String]) -> bool {
-    const NEVER_BUILT: [&str; 6] = [
-        "docs/",
-        "openwiki/",
-        ".github/",
-        ".claude/",
-        "tests/",
-        "archive/",
-    ];
+    const NEVER_BUILT: [&str; 5] = ["docs/", "openwiki/", ".github/", ".claude/", "tests/"];
     /// In the desktop app's own folder: its guides and its checks.
     const APP_NOT_BUILT: [&str; 2] = ["tools/ironclaw_blood/docs/", "tools/ironclaw_blood/dev/"];
     const GUIDANCE: [&str; 4] = ["README.md", "AGENTS.md", "CLAUDE.md", "CONTRACT.md"];

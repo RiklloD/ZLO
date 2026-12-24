@@ -16,8 +16,8 @@ Both scripts download what they need of the Blood toolchain, pinned and checked 
 `~/.local/blood-<version>/`. Nothing needs `sudo`; on Linux `install-linux.sh` first says which of the system's
 packages are missing.
 
-The app before this one was written in Rust with Rune. It lies in [`archive/ironclaw_rune`](../../archive/ironclaw_rune),
-for reference; nothing builds or updates it.
+The app before this one was written in Rust with Rune. It is no longer here; the last commit at which
+it was the official app is `7c5f9287b`.
 
 ## Linux
 

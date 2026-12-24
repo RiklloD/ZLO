@@ -4,7 +4,7 @@ Dictation, replies read aloud, talk mode and the wake word, feature by feature, 
 The Rune app has voice on macOS only: it shows nothing of it elsewhere (its commit `a1a6ebf62`), and so does this
 one.
 
-Paths: Rune under `archive/ironclaw_rune/app/src/voice/`, Blood under `tools/ironclaw_blood/app/voice/`, unless a
+Paths: Rune under `tools/ironclaw_rune/app/src/voice/` at `7c5f9287b`, Blood under `tools/ironclaw_blood/app/voice/`, unless a
 folder is named. "Picture" means the scene was drawn at 1440x900 and compared by eye with the Rune app's picture of
 the same name; scenes marked * have no Rune picture. "Live" means the running app, driven with the pointer and the
 keyboard against an isolated engine with a scripted model on 2026-12-23, with a scripted speech engine in place of

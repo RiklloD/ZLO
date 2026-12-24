@@ -5,7 +5,7 @@
 Rust gateway over HTTP and server-sent events; the backend is unchanged and stays the only authority.
 
 **State: this is ZLO's desktop app since 2026-12-24.** `bundle.sh`, `install-linux.sh` and `zlo update` build it. The app
-before it, in Rust with Rune, lies in `archive/ironclaw_rune/`; these documents call it "the Rune app" and compare with it
+before it, in Rust with Rune, left the repository the same day; these documents call it "the Rune app" and compare with it
 as it was at `7c5f9287b`. Start with [handover.md](handover.md); [migration-status.md](migration-status.md) says what
 was checked and [known-gaps.md](known-gaps.md) what is missing or different.
 

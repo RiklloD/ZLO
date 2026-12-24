@@ -87,9 +87,6 @@ members = [
 ]
 default-members = ["crates/app/ironclaw_cli"]
 exclude = [
-    # The desktop app ZLO had before `tools/ironclaw_blood` (Rust, Rune): its
-    # own workspace, archived and never built here.
-    "archive/ironclaw_rune",
     # Standalone helper binary, `[workspace]`-rooted and never built here (it
     # needs libclang + a C toolchain). Its §5 home is `tools/`, beside the
     # stress harness — WS7 relocated it out of `crates/`, which after the
