@@ -295,7 +295,7 @@ fn editor(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box) {
     let thread = b.thread
     v.stack("goal-editor", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.rect("under", ui.Box { w: .Fill, h: .Fill })
-        v.describe(0, name_of(thread))
+        v.describe(ui.PASSED, name_of(thread))
         v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             zlo.kit.icon(mut v, "i", if e.check { zlo.kit.glyphs.SQUARE_TERMINAL } else { zlo.kit.glyphs.TARGET }, 12.0, l.p.muted)
             let hint = if e.check { "Command that verifies the goal, e.g. cargo test (empty removes the check)" } else { "What should this thread achieve?" }

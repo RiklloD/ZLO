@@ -66,6 +66,7 @@ fn heading(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, blurb: str) {
     let words = if blurb.is_empty() { blurb_of(title) } else { blurb.clone() }
     v.col("words", ui.Box { gap: 4.0 }) { mut v =>
         zlo.kit.line_fill(mut v, l, "title", title, l.sm().sized(20.0).medium())
+        v.describe(ui.HEADING, "")
         if !words.is_empty() { zlo.kit.para(mut v, l, "blurb", words, l.sm().tint(l.p.muted)) }
     }
 }
@@ -104,6 +105,7 @@ pub fn blurb_of(title: str) -> str {
 pub fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str, note: str = "") {
     v.col("group-$title", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets { top: 32.0, bottom: 8.0 } }) { mut v =>
         zlo.kit.line_fill(mut v, l, "t", title, zlo.kit.Type { line: 22.0, ..l.sm().sized(16.0).semibold() })
+        v.describe(ui.HEADING, "")
         if !note.is_empty() { zlo.kit.para(mut v, l, "n", note, l.xs()) }
     }
 }

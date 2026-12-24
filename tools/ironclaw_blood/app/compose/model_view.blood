@@ -69,7 +69,7 @@ fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str) {
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("find", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
                 zlo.kit.gap_w(mut v, "lead", 8.0)
-                v.describe(0, search_name(thread))
+                v.describe(ui.PASSED, search_name(thread))
                 zlo.kit.icon(mut v, "glass", zlo.kit.glyphs.SEARCH, 14.0, c.muted)
                 zlo.kit.field(mut v, s.l, "search", zlo.kit.Field { label: "Search models", bare: true, h: 28.0, pt: 13.0, pad: 6.0 }, p.search, { move text => .Compose(.Model(.Search { thread: thread.clone(), text })) })
             }
@@ -220,7 +220,7 @@ priv fn thinking(s: zlo.State, mut v: ui.View<zlo.Msg>, p: zlo.compose.model.Pic
             marks(mut v, c, wide, part, all.len(), shown, p.drag.is_some())
             let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0 })
             v.rect("pad", ui.Box { style: clear, w: .Fill, h: .Fill })
-            v.describe(0, "Thinking")
+            v.describe(0, "Thinking: ${zlo.compose.model.level_name(all[shown])}")
             v.on_drag { e => .Some(.Compose(.Model(.Knob { thread: thread.clone(), at: (e.x - e.rect.x - INSET) / (wide - 2.0 * INSET), done: e.kind is .End | .Cancel, cancelled: e.kind is .Cancel }))) }
         }
     }

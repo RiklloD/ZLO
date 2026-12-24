@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# What a screen reader on Linux is told of a window, asked over a message bus of its own under clang's address checker
+# (dev/reader_check.c), never the person's. With `--app` also in ZLO itself: a few scenes on an off-screen window with the
+# accessibility service on, for which `python3-gi` and at-spi2 must be there (`dev/xdrive --reader`).
+set -u; cd "$(dirname "$0")/.."
+[ "$(uname)" = Linux ] || { echo "nothing to check here: macOS has its own"; exit 0; }
+d=$(mktemp -d); trap 'kill $broker 2>/dev/null; rm -rf "$d"' EXIT; broker=
+command -v dbus-daemon >/dev/null || { echo "skipped: there is no dbus-daemon"; exit 0; }
+cat >"$d/bus.conf" <<X
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path=$d/bus</listen><auth>EXTERNAL</auth><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+X
+dbus-daemon --nofork --nopidfile --config-file="$d/bus.conf" & broker=$!
+for _ in $(seq 50); do [ -S "$d/bus" ] && break; sleep .05; done
+cc=$(command -v clang || command -v clang-23) || { echo "there is no clang"; exit 1; }
+ui=vendor/blood/pkg/ui
+$cc -g -O1 -std=gnu23 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -I$ui -I$ui/linux $(pkg-config --cflags dbus-1 wayland-client xkbcommon freetype2 harfbuzz fontconfig) dev/reader_check.c -o "$d/check" $(pkg-config --libs dbus-1) -lm -lpthread || exit 1
+env -u DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS="unix:path=$d/bus" ASAN_OPTIONS=detect_leaks=1 timeout 60 "$d/check"

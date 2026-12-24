@@ -123,7 +123,7 @@ pub fn places_of<M>(scene: ui.Scene<M>) -> Map<u64, ui.Rect> {
     let d = scene.slab.v.decl
     let shown = scene.slab.shown
     for m in d.marks {
-        if m.flags != ui.READ_ONLY { continue }
+        if m.flags != ui.READ_ONLY || m.text is .Some(_) { continue }
         let i = m.node.to_u64()
         if i >= d.id.len() || i >= shown.presented.len() || i >= shown.id.len() || shown.id[i] != d.id[i] { continue }
         out.insert(d.id[i].bits, shown.presented[i])

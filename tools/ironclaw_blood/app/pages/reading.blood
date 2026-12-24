@@ -15,7 +15,6 @@ pub fn apply(mut e: zlo.kit.Editor, mut acts: Vec<zlo.Act>, move say: zlo.kit.Ed
 pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, e: zlo.kit.Editor, label: str, w: f32, lines: u32, on: ui.Color, send: |move zlo.kit.EditorSay| -> zlo.Msg, ink: Option<ui.Color> = .None) {
     let look = zlo.kit.EditorLook { label: label.clone(), width: w, min_lines: 1, max_lines: lines, pt: 12.0, line_h: LINE, mono: true, on: .Some(on), ink, still: true, aside: zlo.pages.offer.here() }
     zlo.kit.editor(mut v, l, key, e, look, false, send)
-    v.describe(ui.READ_ONLY, label)
 }
 
 /// `text` with nothing selected, read from its first line.

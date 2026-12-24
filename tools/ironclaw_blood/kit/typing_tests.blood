@@ -70,3 +70,46 @@ test "what an input method composes shows at the caret and is written once it is
     w.input_with(mut s, .Commit { text: "한" }, { s, mut v => note_draw(s, mut v) }, { mut s, move m, move c => note_on(mut s, move m); c })
     assert s.composing.is_empty() && s.text == "a한b" && s.caret == 4
 }
+
+// ── what a screen reader is told ──
+
+struct Spoken { editor: Editor, secret: zlo.kit.secret.Secret }
+
+priv fn spoken_draw(s: Spoken, mut v: ui.View<EditorSay>) {
+    let l = Look { p: Palette.from_seed(theme_for("", false)) }
+    v.col("all", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug }) { mut v =>
+        editor(mut v, l, "note", s.editor, EditorLook { label: "Note", placeholder: "Anything", width: 300.0 }, false) { move say => move say }
+        editor(mut v, l, "line", Editor.of(""), EditorLook { label: "", placeholder: "One line", width: 300.0, single: true, still: true }, false) { move say => move say }
+        zlo.kit.secret.field(mut v, l, "key", zlo.kit.plain.Input { hint: "Value", name: "Key" }, s.secret, .None) { move _c => .Escape }
+        row(mut v, l, "here", Row { label: "Appearance", active: true }, .Escape) { mut v => line(mut v, l, "t", "Appearance", l.sm()) }
+        row(mut v, l, "lit", Row { label: "Copy", active: true, told: .Is(0) }, .Escape) { mut v => line(mut v, l, "t", "Copy", l.sm()) }
+        row(mut v, l, "tick", Row { label: "files.read", told: .Ticked(true) }, .Escape) { mut v => line(mut v, l, "t", "files.read", l.sm()) }
+        button(mut v, l, "send", Button.glyph("Send", glyphs.SEARCH), .Escape)
+    }
+}
+
+priv fn flags_of(w: ui.Scene<EditorSay>, id: ui.Id) -> u8 { if w.a11y.node(id) is .Some(n) { n.flags } else { 255 } }
+
+test "a screen reader hears what a field holds and where its caret is, what is selected, and never a secret" {
+    let s = Spoken { editor: Editor.of("great day"), secret: zlo.kit.secret.Secret.new() }
+    let _ = s.editor.apply(.To { at: 4, extend: false, goal: .None })
+    s.secret.apply(ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "hunter22" })
+    assert s.secret.peek() == "hunter22"
+    let w = ui.Scene.open<EditorSay>(64, 400.0, 400.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => spoken_draw(s, mut v) }
+    let all = ui.Id.root().child("all")
+    let .Some(note) = w.a11y.node(all.child("note")) else { assert false; return }
+    assert note.role is .TextField && note.flags == ui.LINES && note.pos_in_set == 5 && note.set_size == 5
+    assert w.a11y.speak(all.child("note")).contains("great day") && w.a11y.speak(all.child("note")).contains("Note")
+    // What is typed is the field's own, not words that lie in it.
+    assert w.a11y.node(all.child("note").child("text")) is .None
+    let .Some(one) = w.a11y.node(all.child("line")) else { assert false; return }
+    assert one.flags == ui.READ_ONLY && w.a11y.speak(all.child("line")).contains("One line")
+    for n in w.a11y.curr.nodes { assert !w.a11y.speak(n.id).contains("hunter22") }
+    // Chosen, only pointed at by the keyboard, and ticked.
+    assert flags_of(w, all.child("here").child("hit")) == ui.SELECTED && flags_of(w, all.child("lit").child("hit")) == 0 && flags_of(w, all.child("tick").child("hit")) == ui.CHECKED
+    assert w.a11y.node(all.child("tick").child("hit")) is .Some(t) && t.role is .Switch
+    assert w.a11y.node(all.child("send").child("face")) is .None && w.a11y.speak(all.child("send").child("hit")).starts_with("Send, button")
+}

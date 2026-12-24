@@ -99,6 +99,13 @@ pub fn shows(w: ui.Scene<zlo.Msg>, words: str) -> bool {
         let (at, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
         if n == words.len() && std.text.from_utf8_lossy(d.bytes[at..at + n]) == words { return true }
     }
+    // A figure that rolls stands there letter by letter; a screen reader is told it whole.
+    let (nodes, removed, bytes): (Vec<ui.engine.A11yNode>, Vec<u64>, Vec<u8>) = ([], [], [])
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    for x in nodes {
+        let (at, n) = (x.label_at.to_u64(), x.label_len.to_u64())
+        if n == words.len() && std.text.from_utf8_lossy(bytes[at..at + n]) == words { return true }
+    }
     false
 }
 

@@ -73,7 +73,7 @@ priv fn card(s: zlo.State, mut v: ui.View<zlo.Msg>, b: zlo.compose.Box, w: f32) 
     let st = v.style(ui.Style { shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: if p.light { 0.06 } else { 0.28 }, ..plate(p, b.edit.focused) })
     v.stack("card", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v =>
         v.rect("plate", ui.Box { style: st, w: .Fill, h: .Fill })
-        v.describe(0, name(thread))
+        v.describe(ui.PASSED, name(thread))
         // Its own layer: what is described shows its name under the pointer.
         v.rect("ground", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
         v.on_click(.Compose(.Focus { thread: thread.clone() }))
