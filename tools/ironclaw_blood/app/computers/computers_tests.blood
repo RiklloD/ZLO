@@ -705,7 +705,7 @@ test "the old file stays while its computer is not in the list" {
 /// The window over `s`, and which of `words` it says.
 fn says(mut s: zlo.State, words: [str]) -> Vec<str> { let w = zlo.hand.window(mut s); [x.clone() for x in words if zlo.hand.shows(w, x)] }
 
-const WAYS: [str; 6] = ["Try again", "Run ZLO on this computer", "Use Studio", "Use this computer", "Triage", "Logs"]
+const WAYS: [str; 7] = ["Try again", "Run ZLO on this computer", "Use Studio", "Use this computer", "Use this computer (Fedora)", "Triage", "Logs"]
 
 test "a computer that cannot be reached leaves a way on, and only the one that makes sense" {
     if std.os.macos() { return }
@@ -729,10 +729,19 @@ test "a computer that cannot be reached leaves a way on, and only the one that m
         // A saved computer that is away: back to this one, which keeps it saved.
         s.computers.peers = []
         s.conn = .Failed { message: "x", retry_in: .None }
-        assert says(mut s, WAYS) == ["Try again", "Use this computer", "Logs"]
+        assert says(mut s, WAYS) == ["Try again", "Use this computer (Fedora)", "Logs"]
         let w = zlo.hand.window(mut s)
-        zlo.hand.tap(mut s, mut w, "Use this computer")
+        zlo.hand.tap(mut s, mut w, "Use this computer (Fedora)")
         assert !zlo.computers.focus.remote(s) && s.computers.registry.active is .ThisMac && s.computers.registry.get(STUDIO) is .Some(_) && !(s.conn is .Failed { .. })
+        // Its engine is up: it is offered once, by name, and takes over at once.
+        let s = two()
+        zlo.computers.focus.go(mut s, STUDIO)
+        s.conn = .Failed { message: "x", retry_in: .None }
+        assert conn(s, zlo.peers.THIS) == "Conn.Ready"
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Use this computer (Fedora)") && !zlo.hand.shows(w, "Use Fedora") && !zlo.hand.shows(w, "Use Studio")
+        zlo.hand.tap(mut s, mut w, "Use this computer (Fedora)")
+        assert !zlo.computers.focus.remote(s) && s.conn is .Ready && s.computers.focus.label == "Fedora"
         // A list that cannot be read is set aside, never overwritten.
         let s = state()
         s.computers.registry_error = "ZLO could not read its list of computers"

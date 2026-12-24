@@ -52,6 +52,12 @@ priv fn loading(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
     }
 }
 
+/// "this computer (fedora)": by name too, for the others are called by theirs.
+fn here_by_name(s: zlo.State) -> str {
+    let (here, name) = (zlo.client.os_words.THIS_COMPUTER, zlo.computers.here_label(s))
+    if name.is_empty() || std.text.lower(name) == std.text.lower(here) { here.clone() } else { "$here ($name)" }
+}
+
 priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Option<u64>) {
     // An app without an engine of its own and no computer yet: nothing failed.
     if zlo.computers.needs_computer(s) { zlo.computers.add_view.first(s, mut v); return }
@@ -71,12 +77,16 @@ priv fn failed(s: zlo.State, mut v: ui.View<zlo.Msg>, message: str, retry_in: Op
             zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "Try again", look: .Primary, on }, .Link(.Again))
             // Its engine was switched off (Settings → Computers, which this screen covers).
             if own && !c.registry.run_local_backend { zlo.pages.button(mut v, l, "run-here", zlo.pages.Press { label: "Run ZLO on $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Turn $here's backend back on", on }, .Computers(.RunHere { on: true })) }
-            // Computers already connected in the background: one press away.
+            // Computers already connected in the background: one press away. This one is offered below, once.
             for q in c.peers {
-                if q.conn is .Ready { zlo.pages.button(mut v, l, "use-${q.key}", zlo.pages.Press { label: "Use ${q.label}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on ${q.label}, which is connected", on }, .Computers(.Focus(.To { key: q.key.clone() }))) }
+                if q.conn is .Ready && q.key != zlo.peers.THIS { zlo.pages.button(mut v, l, "use-${q.key}", zlo.pages.Press { label: "Use ${q.label}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on ${q.label}, which is connected", on }, .Computers(.Focus(.To { key: q.key.clone() }))) }
             }
             // The way back to this computer, never taken by itself.
-            if (remote || !c.registry_error.is_empty()) && !c.app_only { zlo.pages.button(mut v, l, "use-this", zlo.pages.Press { label: "Use $here", icon: zlo.kit.glyphs.MONITOR.clone(), tip: "Work on $here instead of ${zlo.computers.focus.label(s)} (it stays saved)", on }, .Computers(.UseThis)) }
+            if (remote || !c.registry_error.is_empty()) && !c.app_only {
+                let instead = "instead of ${zlo.computers.focus.label(s)} (it stays saved)"
+                let up = zlo.computers.peers.at(s, zlo.peers.THIS) is .Some(i) && c.peers[i].conn is .Ready
+                zlo.pages.button(mut v, l, "use-this", zlo.pages.Press { label: "Use ${here_by_name(s)}", icon: zlo.kit.glyphs.MONITOR.clone(), tip: if up { "Work on $here, which is connected, $instead" } else { "Work on $here $instead" }, on }, .Computers(.UseThis))
+            }
             // Its engine is down, and with it the triage inside the app: `zlo triage` in a terminal needs neither.
             if own {
                 zlo.pages.button(mut v, l, "triage", zlo.pages.Press { label: "Triage", icon: zlo.kit.glyphs.SQUARE_TERMINAL.clone(), tip: zlo.client.os_words.mac_or("Open Terminal with a coding agent that looks into what went wrong", "Open a terminal with a coding agent that looks into what went wrong"), on }, .Link(.Triage))
