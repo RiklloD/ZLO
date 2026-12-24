@@ -41,7 +41,7 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 - [x] P5 "Another model" opens the thread with the picker open. R mission/queue.rs:206-210, chat/model_picker.rs:430-446. B mission/sheet.blood:226.
 - [x] P6 A file link inside an answer opens the file in the pane or viewer. R chat/side.rs:909-930, mission/sheet.rs:197, mission/talk.rs:867-870. B chat/chat.blood:414-464, mission/talk.blood:93-96, mission/sheet.blood:82.
 - [x] P7 The picture viewer: Cmd/Ctrl + - 0 and plain 0, the wheel pans, zoom about the pointer, never below fit, clamped, gliding. R chat/viewer.rs, rune-kit image_zoom/mod.rs:243-380. B mission/pictures.blood:253-272,366-387.
-- [x] P8 An SVG an agent made opens; AVIF too if the toolkit can. R chat/viewer.rs:32,104. B mission/pictures.blood:89,391, images/images.blood:89-100. SVG opens. AVIF stays open: Blood's packages have no AV1 decoder, so such a file opens in its own app (known-gaps.md).
+- [x] P8 An SVG an agent made opens; AVIF too if the toolkit can. R chat/viewer.rs:32,104. B mission/pictures.blood:89,391, images/images.blood:89-100. Both open, read by the system's libraries in a process of their own (`host/pictures.c`); the Rune app reads no AVIF. Without the libraries an SVG is drawn by Blood's `svg` and an AVIF opens in its own app.
 - [x] P9 "While you were away, …" is put away on coming back to the whole garden (it is inverted). R mission/mod.rs:657-669, nova_flow_tests.rs:832. B mission/rest.blood:130-133.
 - [x] P10 Nova's waiting line stays "Looking into it" between two tools. R mission/talk.rs:681,725-731. B mission/talk.blood:499,517.
 - [x] P11 The history across a clock change: the offset of that day, not of today. R mission/ledger.rs:111-125,360-367. B mission/ledger.blood:157-168,262,290,313,490, mission/words.blood:36-39,407-421, core/words.blood:32 and its other callers (use `s.zone`).
@@ -129,6 +129,6 @@ Status: `[ ]` open, `[x]` fixed, `[=]` kept different on purpose (then it is in 
 
 - [x] K1 A change of theme crosses over instead of jumping.
 - [x] K2 A list pulled past its end gives like rubber.
-- [x] K3 A changed model name rolls over.
+- [x] K3 Of a changed model name the letters that changed roll over.
 - [x] K4 Colour emoji on Linux: `patches/0024-ui-linux-emoji.patch`, scene `rich-emoji`.
 - [x] K5 A desktop scaled by a fraction (125 %) is sharp: `patches/0026-ui-linux-fractional-scale.patch`, `dev/waydesk`.

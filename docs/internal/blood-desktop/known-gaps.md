@@ -1,33 +1,42 @@
 # Known gaps and differences
 
 What is missing or different and known to be, for the whole app. A feature's own gaps are in its row under
-`inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-23.
+`inventory/`; `dev/inventory --open` lists every feature that is not done. State of 2026-12-24.
 
 ## Blood and its toolkit
 
 - **Blood is pre-alpha** (0.0.19, pinned). Its authors advise against production use.
-- **Screen readers:** Blood's Linux host exposes little to them, and only since D-Bus is really built in
-  (`patches/0009-linux-input-methods.patch`); no reader was tried. macOS has more: every control on thirty screens has a name (`names_tests`), VoiceOver itself was not listened to.
+- **Screen readers on Linux** find the window, its fields with what is typed in them and the caret, headings, buttons,
+  states and what changes (`patches/0035-ui-linux-screen-readers.patch`). Looked at in about 50 scenes with an AT-SPI
+  client (`dev/xdrive --reader`); nobody has used it with Orca yet. Unlike the Rune app's: no landmarks, no tool bar and no
+  separator; a select is a button with its value as the description, and a choice of several a selected button, not a radio
+  button. No extents of single letters, so a magnifier follows the field and not the caret. Copy buttons that come under
+  the pointer are there only then.
+- **Screen readers on macOS** have Blood's own half, which now hears the same names, headings and fields: every control on
+  thirty screens has a name (`names_tests`), VoiceOver itself was not listened to.
 - **No see-through window on Linux.** Neither has the Rune app; there the setting is macOS only.
-- **What fades out loses its pictures and drawn lines at once;** its boxes and words fade as they should.
-- **Letters of scripts that join** (Arabic, the Indic ones) stand apart when they come from a fallback font. Colour
-  emoji are drawn (`patches/0024-ui-linux-emoji.patch`), without a shadow.
+- **A picture taken off the graphics card in the moment it fades out** is gone at once. Everything else that fades out keeps
+  its pictures and drawn lines (`patches/0034-ui-what-fades-out-stays-whole.patch`).
+- **Scripts whose letters join** (Arabic, the Indic ones) are shaped, ordered and edited as they are read
+  (`patches/0032-ui-linux-letters-that-join.patch`). What is not there: marks inside a text that force a direction, and the
+  whole window laid out from right to left, which the Rune app does not do either.
+- Colour emoji are drawn (`patches/0024-ui-linux-emoji.patch`), without a shadow.
 - A streamed line above 1 MiB is not readable; the app reads the timeline instead.
 - Text painted over a plate that is not its parent takes its weight from the parent's brightness. Where that
   matters the text is a node of its own.
 
-- **Of the motion:** a changed model name rolls over as a whole; in the Rune app only the letters that changed do.
-- **A desktop scaled by a fraction on X11** gets the window at 100 %. On Wayland it is drawn at the very scale
-  (`patches/0026-ui-linux-fractional-scale.patch`, checked with `dev/waydesk`).
+- **X11 without `Xft.dpi`:** the desktop's scale is taken from that resource, which GNOME, KDE and Xfce write
+  (`patches/0031-ui-linux-x11-as-the-desktop-says.patch`). A desktop that does not gets the window at 100 %; the size a
+  screen claims to have in millimetres is often wrong, and nothing is guessed from it. Wayland says its scale itself
+  (`patches/0026-ui-linux-fractional-scale.patch`).
 - **Glass on Linux** has no "reduce transparency" to follow: the desktops there offer no such setting to read. The
   app's own switch in Appearance is the way.
-- **Two of the toolkit's own tests fail** on Linux with our patches and without them.
-- **No AVIF:** Blood's packages decode no AV1, so an AVIF picture opens in its own app and has no preview.
-- **Of an SVG** Blood draws no dashed strokes, clip paths, masks, radial gradients or `<style>` sheets. Words inside one are
-  drawn by neither app.
-- **An enlarged picture** is cut off at the edge of its room, where the Rune app's fades out over the last 12 pt. The
-  pointer over it stays an arrow: an open and a closed hand need a cursor the host does not offer (G10).
-- **Selected text has no "Copy" on a right press** on macOS; the keys copy it.
+- **SVG, AVIF and HEIC come from the system's libraries**, read in a process of their own (`host/pictures.c`): librsvg with
+  Cairo, and libheif or libavif. All are optional and never fetched. Without librsvg an SVG is drawn by Blood's `svg`, which
+  knows no dashed strokes, clip paths, masks, radial gradients or `<style>` sheets; without the others such a photo opens in
+  its own app. Whether libheif reads HEIC depends on the distribution: many leave that decoder out. The Rune app reads neither.
+- **Cut, Copy and Paste on a right press in a field** are not there on macOS, where the Rune app has them. The keys do it, and
+  selected text in an answer or a page has its "Copy".
 - **The breathing sign of work on a pane of glass** stands in a faintly darker square: what dims it is a veil in the
   glass's colour, as the toolkit cannot fade a sign by itself without a layer of its own.
 
@@ -36,13 +45,18 @@ What is missing or different and known to be, for the whole app. A feature's own
 - **A diagram that is still arriving** glides from one layout to the next, with its lines, where it is made of things
   and lines between them (flowcharts, states, classes, entities, requirements, C4). The other kinds stand in their new
   place at once. The Rune app also holds each layout to the one before, so a thing never changes sides.
-- **Formulas** Blood's `math.tex` does not know stay as they were written: `\underbrace`, `\dot`, an `array` with columns
-  of its own, colours.
+- **Formulas:** what Blood's `math.tex` does not know the app sets itself (`app/rich/math_parts.blood`). Of what the Rune app's
+  engine knows, `\genfrac`, `{a \over b}`, `{n \choose k}`, `CD` diagrams, `\rule`, `\raisebox`, `\href` and macros of one's own
+  (`\newcommand`) still stay as they were written, and so do about twenty rare signs the formulas' face has no glyph for.
+  Chemistry (`\ce`) neither app draws.
 - **The mark of setup's current step** fades from one to the next where the Rune app's glides.
 - **The opening at launch** (`launch-*`) is Classic's and is not here; the garden opens with its own.
 
 ## macOS
 
+- **Written on Linux on 2026-12-24 and never compiled or seen on a Mac:** `host/pictures_mac.m` (SVG by AppKit, AVIF and HEIC by
+  ImageIO), the open hand over an enlarged picture (`host/host_mac.m`), its fading edges in the Metal shaders (patch 0030),
+  "Copy" on a right press on selected text, and a field's caret for VoiceOver (`a11y_mac.m`, patch 0035).
 - Everything that needs a hand, a voice or an unlocked screen is untried. [mac-by-hand.md](mac-by-hand.md) is ten
   minutes of it for a person, with `dev/by-hand`.
 - **Nobody has spoken to voice on macOS yet**: microphone, recognizer and loudspeaker were left out of every check.
@@ -92,8 +106,9 @@ What is missing or different and known to be, for the whole app. A feature's own
   Rune app shows both at once.
 - **A prompt with files** is quoted in the sheet with their names, where the Rune app has `{{attachment:0}}`.
 - **The day and the quiet** are new here: [beyond-rune.md](beyond-rune.md).
-- **On X11** a window set against an edge keeps its round corners, since nothing says so there, and what lies outside
-  the corners is filled dark. On Wayland the desktop shows there (`patches/0027-ui-linux-see-through-corners.patch`).
+- **On X11** a window set against an edge has square corners there, and the desktop shows through the round ones, as on Wayland.
+  Two exceptions: without a compositor nothing can be seen through, and what lies outside the corners is filled; and a window
+  manager that says nothing about the edge leaves them round.
 - **The desk's Browser on macOS holds web pages only.** An address that is not http or https goes to the program the
   system has for it, and a page that leads to one stays where it is. The Rune app hands every address to its web
   view.

@@ -39,6 +39,16 @@ type system is no argument here, only the behaviour that was tested is.
   computer's engine names is fetched through the gateway and the copy opens. Names and ids from the gateway are
   never used as a path.
 - Panels and pages that plugins describe are data for a fixed set of controls.
+- **Pictures** in a format that needs a large library of the system (SVG, AVIF, HEIC) are read by a second, short-lived process of
+  this program, `zlo --picture`. A small file can ask such a library for hours of work or all of the memory; there it costs
+  that process and nothing else. It has bounded processor time, bounded memory (Linux) and a time by which it is ended; it may not open a
+  connection, start a program or write a file (seccomp on Linux, a sandbox profile on macOS). An SVG's links to other files
+  and addresses are not followed. What comes back is pixels, at most as many as any other picture may have.
+  Reading files stays allowed in it, for fonts and the libraries themselves: a hole in one of them could read a file of the
+  person's, and has no way to send it anywhere but into the picture.
+  `dev/picture-check` runs the native half under clang's address checker with links out, broken files and endless ones.
+- **Formulas** are bounded in length, in how deep they lie in each other, in the number of their parts and in a table's cells.
+  What goes beyond stays as it was written.
 
 ## Native code
 
@@ -57,6 +67,13 @@ the table without its lock, two threads let into one connection) were each repor
 
 An authority to trust besides the system's exists only in the command-line probe, for `dev/tls-check`: on macOS
 `probe/anchor.c` overrides a weak function that answers "none" in the app.
+
+## The accessibility bus
+
+On Linux the window asks its session whether a screen reader is on and says nothing before one is. Then every program on that
+bus can read what the window shows and press its buttons, as in every other app, the Rune one included. Fields for keys and
+tokens hold only dots there. `a11y_linux.c` answers questions from outside, so `dev/reader-check` asks it wrongly too, with
+numbers out of range and things that are not there, under clang's address and undefined behaviour checkers.
 
 ## The microphone
 

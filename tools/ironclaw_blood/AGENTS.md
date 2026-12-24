@@ -39,7 +39,7 @@ repository root.
 | `tls/` | `zlo.tls` | `http.Tls` over the system's own TLS library (a small C shim), for computers reached by https. `dev/tls-check` proves what it refuses. | `http` |
 | `speech/` | `zlo.speech` | Apple's speech engines and the push-to-talk key behind a narrow C interface; elsewhere a stand-in that says there is none. Its words for a person are in `app/voice/machine.blood`. | `std` |
 | `app/` | `zlo` | State, messages, screens, the window and the job crew. | all of the above |
-| `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`). | `zlo.kit` |
+| `gallery/` | `zlo.gallery` | Every control in one window, to check by eye (`--snap OUT.png`, `--page text`, `--film N`). | `zlo.kit` |
 | `probe/` | `zlo.probe` | A command-line check of the client against a running gateway. | `zlo.client` |
 | `vendor/` | (made by `bootstrap.sh`, git-ignored) | Blood's `ui` with `patches/` applied. Never edit it: change the patch. | |
 
@@ -259,8 +259,9 @@ when you have driven it live against an isolated backend. Say what does not matc
 - An engine started for a check gets its own `HOME` besides its own `ZLO_HOME`, or it reads the person's Keychain.
 - A spring over a width that was just measured starts from the wrong one: spring the index and multiply.
 - Scripts run under bash 3.2 and BSD tools on macOS: `sed -i.bak`, no `timeout`, no `sha256sum`.
-- `ui`: `describe` and `on_click` apply to the node declared last, not to the container just closed; `describe` on
-  a text field replaces its text for the toolkit and scrambles fast typing. A one-shot timer declared again with
+- `ui`: `on_click` applies to the node declared last, not to the container just closed; `describe`, `decorative` and
+  `on_input` do apply to that container (patch 0035). `describe` on a text field replaces its text for the toolkit and
+  scrambles fast typing. A one-shot timer declared again with
   the same name and deadline never fires. Negative `ui.Insets` do nothing. Transparent fills blend linearly: put
   opaque tints (`zlo.kit.tint`, `Wash.on`) under text. `with_value_mut` cannot forward a block parameter.
 - `fail` is a keyword. `f(x) { ..` in the head of an `if` or `match` is read as a trailing closure: `let` first.
@@ -293,7 +294,7 @@ when you have driven it live against an isolated backend. Say what does not matc
   clean quit.
 - `inherit_hover` follows the nearest container that takes input: a row without its own lights up the whole list. A
   nested `on_input` that answers `.Pass` does not hand the event to the outer one: forward the wheel, and never
-  wrap selectable text this way. `describe` marks the innermost node: name a container from inside.
+  wrap selectable text this way.
 - Space arrives as `KeyIn.Space`, never as text. Keyboard focus moves one turn late: fast typing can reach the old
   control.
 - The engine records what a result changed only if the profile's folder is a git repository with an identity.
@@ -326,7 +327,7 @@ when you have driven it live against an isolated backend. Say what does not matc
   a type on the `let`. `"""` must be followed by a line break.
 - Within one layer everything of a kind is painted together: boxes, then triangles, then strokes, then text. A stroke
   that must go under a box is cut where the box lies (`Figure.path`); a wash over text needs `overlay: true` in its
-  style. Text is clipped to the box it is painted in. A hairline between two whole points is twice as wide and pale.
+  style. Text is clipped to the box it is painted in, also to the left: a sign without a width that lies before its pen (an accent) needs its box round it (`Sign.hangs`). A hairline between two whole points is twice as wide and pale.
 - `opacity` is blended in linear light and for every child by itself: half of a pale ink is still a bright one. A
   control that takes no press is mixed with `zlo.kit.pale`.
 - **Never `.Take` a wheel on a pane.** The wheel goes to the topmost `on_input` area under the pointer before any `v.scroll`,
@@ -344,7 +345,12 @@ when you have driven it live against an isolated backend. Say what does not matc
 - `transition: .Curve(..)` also makes a node glide to a new place, as `animate` does: leave it out where the place
   must follow at once. A mark that moves between places is one node with the same `v.shared(tag)`
   (`Row.glides`), not a spring over measured positions.
-- What fades out is a ghost of its boxes and text. Pictures and canvas strokes in it are gone at once.
+- What fades out is a ghost of its boxes, text, pictures and strokes. A picture released in the same moment is gone at once.
+- A name a node is only found by (`find_described`) is described with `ui.PASSED`, or a screen reader reads it out. A field an
+  app paints says so with `v.describe_field`; a section's title is a `ui.HEADING`; a `Row` that is a tick or only lit by the
+  keyboard says so in `told`. Listen to a new screen once: `dev/xdrive --reader .. -- heard`.
+- Never start `build/zlo` by hand to try an option: whatever it does not know it passes over, and without `--scene`,
+  `--drive` or a `ZLO_HOME` of its own it opens on the person's desktop with their data.
 - Never paint a gradient of the ground's colour over a list's end: it is a dark patch on glass. `zlo.kit.soft` and
   `soft_feed` let the words themselves thin out.
 - A blur of what lies under a box (`frost`) needs no overlay on Linux, and its fill is mixed as the eye sees (sRGB),
