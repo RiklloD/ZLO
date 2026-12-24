@@ -35,7 +35,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     v.stack("mc-desk-tabs", ui.Box { h: .Fixed { pt: H + 4.0 }, pad: ui.Insets { left: INSET, right: INSET, top: 4.0 } }) { mut v =>
         if shown > 0.01 {
             v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: mark * w } }) { mut v =>
-                v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash_hover(p).on(on)), corners: .Capsule, opacity: shown }), w: .Fixed { pt: w }, h: .Fixed { pt: H } })
+                v.rect("w", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash_hover(p), on, p)), corners: .Capsule, opacity: shown }), w: .Fixed { pt: w }, h: .Fixed { pt: H } })
             }
             v.decorative()
         }

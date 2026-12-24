@@ -219,10 +219,10 @@ pub fn word_width(s: zlo.State, mut v: ui.View<zlo.Msg>, label: str) -> f32 { st
 pub fn word(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Word, on: ui.Color, plate: bool = false) {
     let p = s.l.p
     let w = word_width(s, mut v, x.label) + if plate { 14.0 } else { 0.0 }
-    let wash = zlo.mission.optics.wash(p).on(on)
+    let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
     v.stack(x.key, ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: w }, h: .Fixed { pt: if plate { 38.0 } else { 28.0 } } }) { mut v =>
         v.button_box("hit", x.label, .Fill, .Fill, v.style(ui.Style {
-            bg: .Some(if plate { wash } else { ui.Color.clear() }), hover_bg: .Some(if plate { zlo.mission.optics.wash_hover(p).on(on) } else { wash }), pressed_bg: .Some(zlo.mission.optics.wash_hover(p).on(on))
+            bg: .Some(if plate { wash } else { ui.Color.clear() }), hover_bg: .Some(if plate { zlo.mission.optics.laid(zlo.mission.optics.wash_hover(p), on, p) } else { wash }), pressed_bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash_hover(p), on, p))
             radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
         }), x.send.clone())
         zlo.kit.tip(mut v, x.tip)
@@ -245,7 +245,7 @@ pub fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, all: [Word], right
 pub fn sign_button(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, sign: str, label: str, on: ui.Color, move send: zlo.Msg) {
     let p = s.l.p
     v.stack(key, ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
-        let wash = zlo.mission.optics.wash(p).on(on)
+        let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
         v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), corners: .Circle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), move send)
         zlo.kit.tip(mut v, label)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.icon(mut v, "i", sign, 16.0, p.muted, .Some(p.text)) }
@@ -286,7 +286,7 @@ priv fn runs(s: zlo.State, mut v: ui.View<zlo.Msg>, on: ui.Color) {
     let p = s.l.p
     let name = zlo.computers.focus.label(s)
     let w = runs_width(s, mut v)
-    let wash = zlo.mission.optics.wash(p).on(on)
+    let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
     v.stack("mc-sheet-runs", ui.Box { style: zlo.kit.sinks(mut v, s.l), w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
         let from = v.scope_id().child("hit")
         v.button_box("hit", "Run context: $name", .Fill, .Fill, v.style(ui.Style {

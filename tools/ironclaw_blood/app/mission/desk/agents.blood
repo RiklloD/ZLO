@@ -107,7 +107,7 @@ fn end_of(s: zlo.State, mut v: ui.View<zlo.Msg>, computer: str, a: zlo.mission.d
     if s.mission.desk.stops.armed == .Some(a.id.clone()) {
         v.row("armed", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: .End, pad: ui.Insets { right: -zlo.mission.desk.parts.HANG } }) { mut v =>
             zlo.mission.desk.parts.deed(mut v, "press", send.clone()) { mut v =>
-                v.rect("plate", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash_hover(s.l.p).on(on)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fill, h: .Fill })
+                v.rect("plate", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash_hover(s.l.p), on, s.l.p)), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle }), w: .Fill, h: .Fill })
                 zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "stop", label: "Stop it?", send: send.clone() }, zlo.mission.optics.wash_hover(s.l.p).on(on))
             }
         }

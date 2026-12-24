@@ -200,8 +200,8 @@ fn act(s: zlo.State, mut v: ui.View<zlo.Msg>, m: zlo.mission.desk.fleet.Machine)
     }
     let w = zlo.mission.pane.word_width(s, mut v, label)
     v.stack("step", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
-        let wash = zlo.mission.optics.wash_hover(p).on(on)
-        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(on)), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Step { key: m.key.clone(), step }))
+        let wash = zlo.mission.optics.laid(zlo.mission.optics.wash_hover(p), on, p)
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit") }), msg(.Step { key: m.key.clone(), step }))
         zlo.kit.tip(mut v, tip)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", label, zlo.mission.optics.word(p).tint(p.muted).lit(p.text)) }
         v.decorative()

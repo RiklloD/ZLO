@@ -194,3 +194,24 @@ test "a list pulled past its end gives, and springs back" {
         for k in w.routing.displayed.scrolls { assert w.eph.scroll_at(ui.Id { bits: k.key }, w.now_ns).x.abs() < 0.5 }
     }
 }
+
+test "the pointer says what a press does: a hand, a bar in a field, arrows on an edge" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        s.frame.sidebar_open = true
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert zlo.app.pointer(w, ui.Id.none()) == 0
+        assert zlo.app.pointer(w, zlo.hand.find(w, ["mc-now-mc-t-club-mobile", "row", "hit"])) == 1
+        zlo.hand.key(mut s, mut w, .Char { ch: 'k' }, ui.Mods { cmd: true })
+        assert s.command.open
+        assert zlo.app.pointer(w, w.focused()) == 2
+        zlo.hand.key(mut s, mut w, .Escape)
+        assert !s.command.open
+        // The bar's own edge, which is dragged.
+        let edge = s.window.w * 0.0 + s.frame.sidebar_w
+        zlo.hand.act(mut s, mut w, [.Move { x: edge, y: 500.0 }])
+        assert zlo.app.pointer(w, w.hovered()) == zlo.host.CURSOR | (zlo.frame.edge_at(w.hovered()) ?? 0u32).to_u64()
+        assert zlo.app.pointer(w, w.hovered()) > zlo.host.CURSOR
+    }
+}

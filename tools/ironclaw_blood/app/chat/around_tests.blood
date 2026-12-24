@@ -219,3 +219,53 @@ test "a task on a linked computer opens there, or says why it cannot" {
         assert zlo.chat.delegates.way(zlo.client.orchestration.TaskView { remote_thread_id: .None, ..task.clone() }) is .None
     }
 }
+
+// --- what a slash command answers ---
+
+test "a slash command's answer stands in the conversation, and why one was not carried out" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.chat.driven.state([])
+        // What is said and answered, not a made-up list.
+        s.chat.talks[0].staged = false
+        let w = zlo.chat.driven.window()
+        defer w.close()
+        zlo.chat.driven.rest(mut s, mut w)
+        zlo.chat.show_command(mut s, ID, "/status", .Ok(zlo.computers.tests.read("{\"command\":\"status\",\"result\":{\"title\":\"Status\",\"fields\":[{\"label\":\"State\",\"value\":\"idle\"}],\"lines\":[\"The last task completed.\"]}}")))
+        zlo.chat.show_command(mut s, ID, "/extension_install nope", .Err(zlo.client.Failure { kind: .Api, status: 400, message: "Validation (HTTP 400)" }))
+        zlo.chat.driven.rest(mut s, mut w)
+        assert zlo.hand.shows(w, "State")
+        let cards: u64 = 0
+        for d in w.slab.v.decl.id { if w.slab.v.decl.find(d.child("command")) is .Some(_) { cards += 1 } }
+        assert cards == 2
+        let rows = s.chat.talks[0].list.rows
+        assert rows[0] is .Command { input, title, lines, failed, .. } && input == "/status" && title == "Status" && lines == ["The last task completed."] && !failed
+        assert rows[1] is .Command { input: line, lines: why, failed: bad, .. } && line == "/extension_install nope" && why == ["Validation (HTTP 400)"] && bad
+    }
+}
+
+// --- the slow poll ---
+
+test "tasks are asked after only while something moves and the window is in front" {
+    provide { std.sys.Random.Fixed } {
+        let s = state()
+        let no = s.chat.talks[0].no
+        // Nothing moves.
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert !s.chat.talks[0].work.polling
+        s.chat.talks[0].work.tasks = [zlo.client.orchestration.TaskView { task_id: "k1", child_thread_id: .Some("t2"), status: .Known(.Running) }]
+        s.window.active = false
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert !s.chat.talks[0].work.polling
+        s.window.active = true
+        zlo.chat.work.ensure_poll(mut s, 0)
+        assert s.chat.talks[0].work.polling
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.At { no, say: .Work(.Poll) }))
+        assert s.jobs.any({ t => t.job is .Chat(_) }) && s.chat.talks[0].work.polling
+        // Gone to the back it stops by itself.
+        s.window.active = false
+        s.jobs.clear()
+        zlo.on(mut s, .Chat(.At { no, say: .Work(.Poll) }))
+        assert s.jobs.is_empty() && !s.chat.talks[0].work.polling
+    }
+}

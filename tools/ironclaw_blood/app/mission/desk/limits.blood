@@ -39,7 +39,7 @@ fn window(s: zlo.State, mut v: ui.View<zlo.Msg>, w: zlo.client.usage.UsageWindow
             zlo.kit.line(mut v, s.l, "used", "${std.text.fmt_f64_fixed_ties_even(used, 0)}%", zlo.mission.optics.lead(p).tint(if near { p.text } else { zlo.kit.mix(p.text, p.muted, 0.4) }))
         }
         v.stack("bar", ui.Box { h: .Fixed { pt: BAR + 6.0 } }) { mut v =>
-            v.col("ground", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("g", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.wash(p).on(on)), radius: BAR / 2.0 }), h: .Fixed { pt: BAR } }) }
+            v.col("ground", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("g", ui.Box { style: v.style(ui.Style { bg: .Some(zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)), radius: BAR / 2.0 }), h: .Fixed { pt: BAR } }) }
             let fill = v.spring("fill", if used > 0.0 { std.num.max<f32>(long, BAR) } else { 0.0 }, ui.motion.SETTLE)
             if fill > 0.2 { v.col("fill", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("f", ui.Box { style: v.style(ui.Style { bg: .Some(if near { p.text } else { zlo.kit.tint(on, p.text, 0.5) }), radius: BAR / 2.0 }), w: .Fixed { pt: fill }, h: .Fixed { pt: BAR } }) } }
             if gone(w, s.wall_ms) is .Some(g) { v.row("gone", ui.Box { h: .Fill, pad: ui.Insets { left: room * g.to_f32() } }) { mut v => v.rect("tick", ui.Box { style: v.style(ui.Style { bg: .Some(p.faint), radius: 1.0 }), w: .Fixed { pt: 1.5 }, h: .Fill }) } }
