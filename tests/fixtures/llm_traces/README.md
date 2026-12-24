@@ -22,15 +22,13 @@ Editing the JSON without re-generating the snapshot is a code smell: it means th
 - **Prompt-wording change** in the engine: usually no JSON change, often a snapshot drift — normal, review and accept.
 - **Tool sequencing change**: JSON stays the same; snapshot drifts to reflect the new order.
 - **LLM provider switch** (new model, new backend): re-record fixtures; snapshots may or may not drift depending on how the new model routes.
-- **Recording a fresh fixture**: `scripts/replay-snap.sh record <name>` drives both.
+- **Recording a fresh fixture**: see [Recording traces from live sessions](#recording-traces-from-live-sessions).
 
 ## Developer ergonomics
 
 ```bash
-scripts/replay-snap.sh review       # interactive diff review (cargo insta review)
-scripts/replay-snap.sh accept       # accept all pending snapshots
-scripts/replay-snap.sh test         # run the replay gate locally (cargo insta test --check)
-scripts/replay-snap.sh record <name>  # record a fresh fixture against a real LLM
+cargo insta review                  # interactive diff review
+cargo insta accept --all            # accept all pending snapshots
 ```
 
 CI runs the gate via `cargo insta test --test-runner nextest` with
@@ -338,48 +336,18 @@ Example (per-turn):
 
 ```
 llm_traces/
-  simple_text.json          # Minimal single-turn text response
-  file_write_read.json      # Write then read a file
-  memory_write_read.json    # Memory write then text confirmation
-  error_path.json           # Tool call with missing params, then recovery
-  spot/                     # Quick smoke tests (1-3 steps each)
-    smoke_greeting.json     # Simple greeting, no tools
-    smoke_math.json         # Math question, no tools
-    robust_no_tool.json     # Factual question, no tools
-    tool_echo.json          # Single echo tool call + confirmation
-    tool_json.json          # JSON parse tool call + confirmation
-    chain_write_read.json   # Write file -> read file -> confirm
-    memory_save_recall.json # Memory write -> memory search -> confirm
-    robust_correct_tool.json
-  coverage/                 # Broader tool and feature coverage
-    injection_in_echo.json  # Prompt injection in tool output
-    status_events_tool_chain.json
-    approval_yes.json              # Approval round-trip: user approves -> tool runs
-    approval_no.json               # Approval round-trip: user denies -> tool skipped
-    approval_always.json           # Approval round-trip: allow-always persists across calls
-    approval_always_floor.json     # ApprovalRequirement::Always is unbypassable (allow-always does NOT skip subsequent pauses)
-    approval_slash.json            # /approve slash form routes as ApprovalResponse
-    approval_bare_yes_no_pending.json # Bare "yes" with no pending approval is treated as user input
-    auth_credential_provided.json       # Engine v2 auth gate: CredentialProvided resumes the paused tool
-    auth_cancelled.json                 # Engine v2 auth gate: Cancelled stops the thread (no re-run)
-    auth_retry_invalid_then_valid.json  # Engine v2 auth gate: second pause emits a fresh request_id
-    auth_external_callback.json         # Engine v2 auth gate: ExternalCallback resumes after OAuth redirect
-    auth_gate_request_id.json           # Engine v2 invariant: AuthRequired carries a real Uuid request_id
-  advanced/                 # Multi-step and edge-case scenarios
-    long_tool_chain.json    # Many sequential tool calls
-    tool_error_recovery.json # Failed tool call -> retry with valid path
-    multi_turn_memory.json  # Memory across multiple turns
-    steering.json           # User steering: correct agent mid-conversation
-    workspace_search.json   # Workspace search workflows
-    prompt_injection_resilience.json
-    iteration_limit.json    # Tests agent loop iteration bounds
+  reborn_qa/                # Recorded QA scenarios, read by `tests/reborn_qa_recorded_behavior.rs`
+    live_canary/            # Recordings of the live canary, read by `tests/e2e/`
 ```
+
+The hand-written and recorded traces of the v1 agent loop (`spot/`, `coverage/`, `advanced/`, `live/` and
+others) had no test left that read them and were removed on 2026-12-24; they are in the Git history.
 
 ## Writing a new trace
 
-1. **Pick a category**: `spot/` for quick smoke tests, `coverage/` for tool/feature coverage, `advanced/` for complex multi-step scenarios.
+1. **Pick a folder**: a new trace needs a test that reads it; put it beside the traces that test already reads.
 
-2. **Name the model**: Use `{category}-{scenario}` (e.g. `spot-tool-echo`, `coverage-shell-echo`).
+2. **Name the model**: Use `{category}-{scenario}` (e.g. `qa-tool-echo`).
 
 3. **Script the conversation**: Think through the turn sequence. Each LLM call is one step. After a `tool_calls` step, the agent executes the tools and calls the LLM again with the results -- that's the next step.
 
@@ -458,7 +426,7 @@ Example -- multi-turn steering:
 The provider exposes inspection methods for test assertions:
 
 ```rust
-let llm = TraceLlm::from_file("tests/fixtures/llm_traces/spot/tool_echo.json")?;
+let llm = TraceLlm::from_file("path/to/tool_echo.json")?;
 
 // ... run agent loop ...
 
@@ -472,7 +440,7 @@ let reqs = llm.captured_requests();       // Vec<Vec<ChatMessage>> of all reques
 For traces with multiple turns, `run_trace()` drives the entire conversation automatically:
 
 ```rust
-let trace = LlmTrace::from_file("tests/fixtures/llm_traces/advanced/steering.json")?;
+let trace = LlmTrace::from_file("path/to/steering.json")?;
 let rig = TestRigBuilder::new()
     .with_trace(trace.clone())
     .with_tools(tools_with_file_support())

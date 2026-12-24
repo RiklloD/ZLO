@@ -9,7 +9,6 @@ This document describes the target shape. It does not mean every Reborn-specific
 Current replay assets include:
 
 - `tests/fixtures/llm_traces/README.md`;
-- `scripts/replay-snap.sh`;
 - `.github/workflows/reborn-tests.yml` (the `Reborn QA recorded fixtures` job
   + `scripts/ci/check-reborn-qa-fixtures.sh`) — the Reborn recorded-fixture
   gate that replaced the v1 `replay-gate.yml`;

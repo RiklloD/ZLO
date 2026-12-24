@@ -74,7 +74,6 @@ If a topic is not covered there yet, use the crate-local `CLAUDE.md` files, publ
 
 Reborn should reuse the existing IronClaw harness where possible:
 
-- `scripts/replay-snap.sh`
 - `tests/fixtures/llm_traces/README.md`
 - `.github/workflows/reborn-tests.yml` (Reborn crate/root/integration/QA gates)
 - `.github/workflows/reborn-e2e.yml`
