@@ -1282,9 +1282,7 @@ impl UpdateHost for SystemUpdateHost {
                 let backend_status = backend_child
                     .wait()
                     .context("wait for cargo build (backend)")?;
-                let window_status = window_child
-                    .wait()
-                    .context("wait for install-linux.sh")?;
+                let window_status = window_child.wait().context("wait for install-linux.sh")?;
                 if !backend_status.success() {
                     anyhow::bail!("cargo build (backend) exited with {backend_status}");
                 }

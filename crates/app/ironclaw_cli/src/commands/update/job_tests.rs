@@ -1297,7 +1297,6 @@ fn builds_use_the_committed_lockfile() {
             "zlo"
         ]
     );
-
 }
 
 /// The MacBook case: an install replaced the app, but the backend that was
