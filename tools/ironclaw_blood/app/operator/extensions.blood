@@ -5,6 +5,7 @@ namespace zlo.operator.extensions
 pub struct Part {
     pub groups: Vec<Group> = []
     pub loaded: bool = false
+    /// Why the groups could not be read.
     pub error: str = ""
 }
 
@@ -15,6 +16,10 @@ pub struct Group {
     pub secrets: Vec<zlo.kit.secret.Secret>
     pub saving: bool = false
     pub saved: bool = false
+    /// Why the last save did not go through: said at the button that was pressed.
+    pub wrong: str = ""
+    /// That save took a secret along, which its field has forgotten since.
+    secret_sent: bool = false
 }
 
 pub fn Group.of(g: zlo.client.operator.AdminConfigGroup) -> Group {
@@ -51,8 +56,11 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 s.operator.extensions.error = ""
             }
             .Err(f) => {
-                for i in 0..s.operator.extensions.groups.len() { if s.operator.extensions.groups[i].group.group_id == id { s.operator.extensions.groups[i].saving = false } }
-                s.operator.extensions.error = if f.status == 409u16 { "Someone saved this group in the meantime. Refresh and try again." } else { f.message.clone() }
+                let i = s.operator.extensions.groups.find_index({ g => g.group.group_id == id }) ?? return
+                let why = if f.status == 409u16 { "Someone saved this group in the meantime. Refresh and try again." } else { f.message.clone() }
+                if s.operator.extensions.groups[i].secret_sent { why = if why.ends_with(".") { "$why Type the secret again." } else { "$why. Type the secret again." } }
+                s.operator.extensions.groups[i].saving = false
+                s.operator.extensions.groups[i].wrong = why
             }
         }
     }
@@ -67,6 +75,9 @@ fn save(mut s: zlo.State, ix: u64) {
         let value = if s.operator.extensions.groups[ix].group.fields[i].secret { s.operator.extensions.groups[ix].secrets[i].take() } else { s.operator.extensions.groups[ix].texts[i].trim() }
         values.push(zlo.client.operator.AdminConfigValue { handle, value })
     }
+    s.operator.extensions.groups[ix].secret_sent = false
+    for i in 0..values.len() { if s.operator.extensions.groups[ix].group.fields[i].secret && !values[i].value.is_empty() { s.operator.extensions.groups[ix].secret_sent = true } }
+    s.operator.extensions.groups[ix].wrong = ""
     s.operator.extensions.groups[ix].saving = true
     s.operator.extensions.groups[ix].saved = false
     let (id, revision) = (s.operator.extensions.groups[ix].group.group_id.clone(), s.operator.extensions.groups[ix].group.revision)
@@ -124,6 +135,7 @@ fn group(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, ix: u64, g: Group) {
         }
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
             if g.saved { zlo.kit.line(mut v, l, "saved", "Saved.", l.xs()) }
+            zlo.operator.wrong(mut v, l, g.wrong)
             zlo.pages.button(mut v, l, "save", zlo.pages.Press { label: "Save", look: .Primary, loading: g.saving, on: .Some(on) }, .Operator(.Extensions(.Save { group: ix })))
         }
     }

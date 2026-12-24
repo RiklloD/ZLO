@@ -140,10 +140,60 @@ test "an extension's settings are saved as a group, and a secret left blank keep
         zlo.operator.extensions.on(mut s, .Save { group: 0 })
         assert saves(mut s).is_empty()
         zlo.operator.extensions.on(mut s, .Saved { id: "google", got: .Err(zlo.client.Failure { kind: .Api, message: "conflict", status: 409u16 }) })
-        assert s.operator.extensions.error == "Someone saved this group in the meantime. Refresh and try again." && !s.operator.extensions.groups[0].saving
+        assert s.operator.extensions.groups[0].wrong == "Someone saved this group in the meantime. Refresh and try again. Type the secret again." && !s.operator.extensions.groups[0].saving
         zlo.operator.extensions.on(mut s, .Saved { id: "google", got: .Ok(google(5, "id-1", true)) })
-        assert s.operator.extensions.groups[0].saved && s.operator.extensions.error.is_empty() && s.operator.extensions.groups[0].texts[0] == "id-1"
+        assert s.operator.extensions.groups[0].saved && s.operator.extensions.groups[0].wrong.is_empty() && s.operator.extensions.groups[0].texts[0] == "id-1"
         zlo.operator.extensions.on(mut s, .Save { group: 0 })
         assert saves(mut s) == "5 id=id-1 secret="
+    }
+}
+
+/// How far `words` stand from the button `label` of the group `key`.
+fn beside(w: ui.Scene<zlo.Msg>, words: str, key: str) -> f32 {
+    let said = w.rect_of(zlo.hand.said(w, words)) ?? ui.Rect.zero()
+    let save = w.rect_of(zlo.hand.find(w, [key.clone(), "foot", "save"])) ?? ui.Rect.zero()
+    std.f32.abs(said.y + said.h * 0.5 - save.y - save.h * 0.5)
+}
+
+/// It was said at the top of the page, out of sight of a Save further down.
+test "what went wrong with an extension's settings is said at the Save that was pressed" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Operator
+        s.operator.tab = .Extensions
+        let many = google(4, "id", true)
+        for i in 0..6 { let g = many.groups[0].clone(); g.group_id = "other-$i"; g.display_name = "Other $i"; many.groups.push(g) }
+        zlo.operator.extensions.on(mut s, .Read(.Ok(many)))
+        zlo.operator.extensions.on(mut s, .Save { group: 6 })
+        zlo.operator.extensions.on(mut s, .Saved { id: "other-5", got: .Err(zlo.client.Failure { kind: .Api, message: "The client ID was refused", status: 400u16 }) })
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "The client ID was refused") && beside(w, "The client ID was refused", "group-other-5") < 12.0
+        // Pressed again, it is gone until the answer.
+        zlo.operator.extensions.on(mut s, .Save { group: 6 })
+        zlo.hand.look(mut s, mut w)
+        assert !zlo.hand.shows(w, "The client ID was refused")
+    }
+}
+
+test "what came of a changed key is said at that key" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.live()
+        s.page = .Operator
+        s.operator.tab = .Config
+        let entry = "{\"key\":\"agent.depth\",\"value\":3,\"source\":\"file\",\"redacted\":false,\"mutable\":true}"
+        let other = entry.replace("agent.depth", "agent.name")
+        zlo.operator.config.on(mut s, .Read(.Ok(zlo.computers.tests.read("{\"entries\":[$other,$entry]}"))))
+        zlo.operator.config.on(mut s, .Fresh { key: "agent.depth", got: .Ok(zlo.computers.tests.read("{\"entry\":$entry}")) })
+        zlo.operator.config.on(mut s, .Typed { text: "{" })
+        zlo.operator.config.on(mut s, .Ask)
+        assert s.operator.config.said is .Some(x) && x.key == "agent.depth" && x.wrong && x.words.starts_with("Not valid JSON") && s.operator.config.error.is_empty()
+        zlo.operator.config.on(mut s, .Typed { text: "4" })
+        zlo.operator.config.on(mut s, .Ask)
+        zlo.operator.config.on(mut s, .Save)
+        zlo.operator.config.on(mut s, .Saved(.Err(zlo.client.Failure { kind: .Api, message: "It has to be 3", status: 400u16 })))
+        let w = zlo.hand.window(mut s)
+        let said = w.rect_of(zlo.hand.said(w, "It has to be 3")) ?? ui.Rect.zero()
+        let row = w.rect_of(zlo.hand.find(w, ["config-agent.depth"])) ?? ui.Rect.zero()
+        assert said.h > 0.0 && said.y >= row.y && said.bottom() <= row.bottom() + 0.5
     }
 }

@@ -61,7 +61,7 @@ priv fn config(mut s: zlo.State) {
         {"key":"approvals.default","value":{"state":"ask_each_time"},"source":"default","redacted":false,"mutable":true},
         {"key":"llm.anthropic.api_key","value":null,"source":"secrets","redacted":true,"mutable":false}
     ],"precedence":["env","settings","default"],"diagnostics":[FOUND]}"#.replace("FOUND", finding("info", "agent.max_iterations", "Higher than the default of 25.")))
-    s.operator.config.notice = "Saved agent.max_iterations"
+    s.operator.config.said = .Some(zlo.operator.config.Said { key: "agent.max_iterations", words: "Saved." })
     s.operator.config.editor = .Some(zlo.operator.config.Editor { key: "approvals.default", text: "{\"state\":\"always_allow\"}", confirming: true })
 }
 

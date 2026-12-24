@@ -147,6 +147,12 @@ pub fn confirm(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str, yes: str, u
     }
 }
 
+/// Why what was pressed did not work, beside its button or right under it.
+pub fn wrong(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, words: str) {
+    if words.is_empty() { return }
+    v.col("wrong", ui.Box { w: .Fill, h: .Hug, style: v.style(l.wipe(ui.Style {})) }) { mut v => zlo.kit.para(mut v, l, "t", words, l.sm().sized(13.0).tint(l.p.danger)) }
+}
+
 /// Something the engine found, and what to do about it.
 pub fn finding(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, d: zlo.client.operator.RebornOperatorConfigDiagnostic) {
     let (glyph, ink) = match d.severity.known() {
