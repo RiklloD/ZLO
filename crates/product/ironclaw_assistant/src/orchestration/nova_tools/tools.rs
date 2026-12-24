@@ -21,8 +21,8 @@ use super::garden::{AWAY, Computer, Garden, Refusal, View};
 use super::kept;
 use super::routines::{RoutineAction, RoutineChange, RoutineList, RoutineRow};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, quote, span,
-    word_ref,
+    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, may_hang,
+    quote, span, word_ref,
 };
 use super::{
     MISSION_KEEP_TOOL, MISSION_PRESENT_TOOL, MISSION_READ_TOOL, MISSION_SCHEDULE_TOOL,
@@ -284,6 +284,9 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             if let Some(plan) = &p.plan {
                 out.push_str(&format!(". {}", how_far(plan, now, 120)));
             }
+            if let Some(why) = may_hang(p.live_verb.as_deref(), p.pulse, p.plan.as_ref(), now) {
+                out.push_str(&format!(". It may be stuck: {why}"));
+            }
         }
         Some(p) if p.state == MapProjectState::Parked => out.push_str("Idle or stopped"),
         Some(_) => out.push_str("Not working"),
@@ -335,6 +338,10 @@ fn project_text(computer: &Computer, view: &ProjectView, now: Millis) -> String 
             }
             if let Some(plan) = &task.plan {
                 out.push_str(&format!(" ({})", how_far(plan, now, 120)));
+            }
+            let verb = task.live_verb.as_deref();
+            if let Some(why) = may_hang(verb, task.pulse, task.plan.as_ref(), now) {
+                out.push_str(&format!(". It may be stuck: {why}"));
             }
         }
     }

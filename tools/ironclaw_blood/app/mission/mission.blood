@@ -107,7 +107,25 @@ pub fn relayout(mut s: zlo.State) {
     }
     s.mission.rig.wear(sky.planets, worn)
     s.mission.sky = move sky
+    let _ = embers(mut s)
 }
+
+/// Two readings of the clocks this far apart from each other, and the computer slept in between.
+const SLEPT_MS: i64 = 90_000
+
+/// The clock on the wall went on while the one that counts frames stood still: the computer slept. What was
+/// heard before is no older for it.
+fn mind_sleep(mut s: zlo.State) {
+    let (wall, awake) = (s.wall_ms, (s.now_ns / 1_000_000).to_i64())
+    if s.mission.clocks is .Some(was) {
+        let by = (wall - was.0) - (awake - was.1)
+        if by >= SLEPT_MS { s.mission.store.slept(by) }
+    }
+    s.mission.clocks = .Some((wall, awake))
+}
+
+/// Time went by, or something was heard: which work may hang now. True where that changed.
+fn embers(mut s: zlo.State) -> bool { s.mission.sky.glow(s.mission.store.map, s.wall_ms) }
 
 /// What the open sheet is about, where the camera is at its planet.
 fn open_on(s: zlo.State) -> Option<zlo.mission.model.NodeId> {
@@ -233,6 +251,7 @@ pub fn pulse_for(mut s: zlo.State, thread_id: str) {
 /// to Nova.
 pub fn does(mut s: zlo.State, thread_id: str) {
     if s.mission.store.project_of(thread_id) is .Some(p) { s.mission.sky.went_on(p) }
+    let _ = embers(mut s)
     pulse_for(mut s, thread_id)
 }
 
@@ -412,6 +431,7 @@ pub fn returned(mut s: zlo.State) {
 /// After every turn: what is due, once. One wake at the next deadline; none when nothing is. True when
 /// something must be drawn again.
 pub fn poll(mut s: zlo.State) -> bool {
+    mind_sleep(mut s)
     let changed = zlo.mission.live.sync(mut s)
     zlo.mission.quiet.poll(mut s)
     zlo.mission.herald.poll(mut s)
@@ -430,9 +450,9 @@ pub fn poll(mut s: zlo.State) -> bool {
         changed = true
     }
     // The times under the names of what works, while they can be read, and the day's line, which moves with them.
-    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s) || zlo.mission.day.shows(s)) {
+    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s) || zlo.mission.day.shows(s) || s.mission.store.map.profiles.any({ f => zlo.mission.model.runs(f) })) {
         let minute = now / 60_000
-        if minute != s.mission.minute { s.mission.minute = minute; zlo.mission.desk.minute(mut s); changed = true }
+        if minute != s.mission.minute { s.mission.minute = minute; zlo.mission.desk.minute(mut s); let _ = embers(mut s); changed = true }
         let turn = (minute + 1) * 60_000
         next = .Some(std.num.min<i64>(next ?? turn, turn))
     }

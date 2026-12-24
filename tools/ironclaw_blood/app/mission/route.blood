@@ -53,6 +53,8 @@ pub struct Part {
     /// The deadline a wake was asked for, and the minute the working times were last drawn for.
     pub wake_at: Option<i64> = .None
     pub minute: i64 = 0
+    /// The clock on the wall and the one that counts frames, read together (milliseconds): how a sleep is told.
+    pub clocks: Option<(i64, i64)> = .None
 
     pub bar: zlo.mission.bar.Bar = zlo.mission.bar.Bar {}
     pub desk: zlo.mission.desk.Part = zlo.mission.desk.Part {}

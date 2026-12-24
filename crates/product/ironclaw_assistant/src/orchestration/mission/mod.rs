@@ -677,6 +677,9 @@ pub(in crate::orchestration) async fn mission_map(
                     plan: (child_working || child_needs_you)
                         .then(|| mission_hints.live_plan(child_tid))
                         .flatten(),
+                    pulse: child_working
+                        .then(|| mission_hints.live_pulse(child_tid))
+                        .flatten(),
                     engine: InboxEngine {
                         runtime_id: edge.runtime_id.clone(),
                         provider: edge.provider.clone(),
@@ -772,6 +775,11 @@ pub(in crate::orchestration) async fn mission_map(
             },
             plan: (thread.facts.running || has_attention)
                 .then(|| mission_hints.live_plan(tid))
+                .flatten(),
+            pulse: thread
+                .facts
+                .running
+                .then(|| mission_hints.live_pulse(tid))
                 .flatten(),
             working_since: thread.facts.working_since,
             last_activity_at: thread.facts.last_activity_at,

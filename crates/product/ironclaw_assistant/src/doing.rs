@@ -17,7 +17,7 @@ use ironclaw_product_contracts::mission::{MissionHintKind, WorkPlan};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::inbox_hints::InboxHintBus;
-use crate::mission_hints::MissionHintBus;
+use crate::mission_hints::{AgentCall, AgentCallKind, MissionHintBus};
 
 mod command;
 
@@ -29,7 +29,7 @@ const OWNERS_KEPT: usize = 512;
 
 /// What the agent behind `document` is doing; `None` where the document does
 /// not say (between two steps, waiting, done), so the last words stand.
-pub(crate) fn of_reply(document: &ReplyDocument) -> Option<String> {
+pub(crate) fn of_reply(document: &ReplyDocument) -> Option<(String, Option<AgentCall>)> {
     if document.phase.is_terminal() || document.attention.is_some() || document.answer.finalized {
         return None;
     }
@@ -40,12 +40,38 @@ pub(crate) fn of_reply(document: &ReplyDocument) -> Option<String> {
         .find(|a| matches!(a.state, ReplyActivityState::Started));
     if let Some(activity) = running {
         let detail = activity.detail.as_ref().map(|d| d.as_str());
-        return Some(with_tool(activity.title.as_str(), detail));
+        let (title, id) = (activity.title.as_str(), activity.id.as_str());
+        return Some((with_tool(title, detail), call_of(id, title, detail)));
     }
     if !document.answer.text.as_str().trim().is_empty() {
-        return Some(WRITING.into());
+        return Some((WRITING.into(), None));
     }
-    document.reasoning_open.then(|| THINKING.into())
+    document.reasoning_open.then(|| (THINKING.into(), None))
+}
+
+/// The call as what tells an agent in circles; `None` for one that says too
+/// little of itself (a file read in parts is no repeat, nor is a tool that
+/// does not say what about) or waits for something on purpose.
+fn call_of(id: &str, name: &str, about: Option<&str>) -> Option<AgentCall> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let kind = match Tool::of(name).kind() {
+        Kind::Write | Kind::Edit => AgentCallKind::Changes,
+        Kind::Command | Kind::Find | Kind::Web | Kind::Page => {
+            let about = about.filter(|about| !about.trim().is_empty())?;
+            if ["sleep ", "watch ", "wait "]
+                .iter()
+                .any(|w| about.contains(w))
+            {
+                return None;
+            }
+            let mut hash = DefaultHasher::new();
+            (name, about).hash(&mut hash);
+            AgentCallKind::Asks(hash.finish())
+        }
+        _ => return None,
+    };
+    let id = id.to_string();
+    Some(AgentCall { id, kind })
 }
 
 /// The plan the agent behind `document` works by: its latest. One too long
@@ -300,13 +326,17 @@ pub(crate) fn follow_cli_turns(
             }
             let thread = event.thread();
             let news = news(&event);
+            // A call is told of even where its words are the same as before:
+            // that it is made again is what counts.
             let held = hints.live_verb(thread.as_str()).map(|(held, _)| held);
-            let words = of_event(&event).filter(|words| held.as_ref() != Some(words));
+            let call = call_of_event(&event);
+            let words =
+                of_event(&event).filter(|words| call.is_some() || held.as_ref() != Some(words));
             let plan = match &event {
                 LiveEvent::Plan { plan, .. } => Some(WorkPlan::of(plan)),
                 _ => None,
             };
-            if news.is_none() && words.is_none() && plan.is_none() {
+            if news.is_none() && words.is_none() && plan.is_none() && held.is_none() {
                 continue;
             }
             if !owners.contains_key(thread) {
@@ -327,8 +357,13 @@ pub(crate) fn follow_cli_turns(
                 continue;
             };
             let id = thread.as_str().to_string();
-            if let Some(words) = words {
-                hints.notify_activity(tenant.clone(), Some(user.clone()), id.clone(), words);
+            match words {
+                Some(words) => {
+                    let (tenant, user) = (tenant.clone(), Some(user.clone()));
+                    hints.notify_doing(tenant, user, id.clone(), words, call);
+                }
+                // Each word of an answer is a sign of life.
+                None => hints.heard(tenant, Some(user), &id),
             }
             if let Some(plan) = plan {
                 hints.notify_plan(tenant.clone(), Some(user.clone()), id.clone(), plan);
@@ -353,6 +388,15 @@ fn of_event(event: &LiveEvent) -> Option<String> {
         LiveEvent::GateClosed { .. } | LiveEvent::QuestionClosed { .. } => WORKING.into(),
         _ => return None,
     })
+}
+
+fn call_of_event(event: &LiveEvent) -> Option<AgentCall> {
+    match event {
+        LiveEvent::Tool { tool, .. } if tool.state == ToolState::Running => {
+            call_of(&tool.invocation, &tool.tool_name, tool.subject.as_deref())
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

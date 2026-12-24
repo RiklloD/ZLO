@@ -33,6 +33,9 @@ pub fn crimson(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).danger) }
 /// Pale lime by night, deep olive-lime by day: it waits on the person, and nothing else.
 pub fn orange(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(studio(p).warning) }
 
+/// An ember: work that runs and may hang, and nothing else.
+pub fn ember(p: zlo.kit.Palette) -> ui.Color { zlo.kit.rgb(if p.light { 0x9c5a0c } else { 0xf2a94b }) }
+
 /// The plain wash of a control on glass, at rest and under the pointer.
 pub fn wash(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.055 } else { 0.075 } } }
 pub fn wash_hover(p: zlo.kit.Palette) -> zlo.kit.Wash { zlo.kit.Wash { ink: p.text, alpha: if p.light { 0.10 } else { 0.14 } } }

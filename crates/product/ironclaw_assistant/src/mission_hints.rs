@@ -7,7 +7,7 @@
 //! a rate-limited (1/sec/thread) in-memory cache of what each thread does and
 //! how far its plan is, which never touches the database.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
@@ -15,10 +15,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_orchestrator::engine::TurnCompletedListener;
-use ironclaw_orchestrator::model::ThreadRecord;
+use ironclaw_orchestrator::model::{ThreadRecord, now_ms};
 use ironclaw_product_contracts::mission::{
     GardenPlace, LookedAt, MissionHintEvent, MissionHintKind, MissionLiveVerb,
-    MissionPresentDirective, WorkPlan,
+    MissionPresentDirective, WorkPlan, WorkPulse,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurfaceCaller, ProductSurfaceEventSubscription, ProductSurfaceStreamResponse,
@@ -32,6 +32,15 @@ use tokio::time::Instant;
 const BUS_CAPACITY: usize = 256;
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(250);
 const ACTIVITY_RATE_LIMIT: Duration = Duration::from_secs(1);
+/// An agent that goes on with the same is told of this often, so that its
+/// silence means something.
+const STILL_THERE: Duration = Duration::from_secs(60);
+/// So many calls in a row that are only so few different ones, and an agent
+/// goes in circles.
+const CIRCLE_CALLS: usize = 12;
+const CIRCLE_OF: usize = 3;
+/// Calls under way at once that are told apart.
+const CALLS_SEEN: usize = 32;
 const MAX_HINT_THREAD_IDS: usize = 16;
 /// Most threads whose doing one frame carries besides the newest.
 const MAX_HINT_VERBS: usize = 64;
@@ -47,11 +56,70 @@ const MAX_ID_BYTES: usize = 256;
 const STARTING: &str = "Starting";
 const WORKING: &str = "Working";
 
+/// A call an agent makes, for telling one that goes in circles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCall {
+    /// Of this very call: it is told of several times while it runs.
+    pub id: String,
+    pub kind: AgentCallKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentCallKind {
+    /// It writes or edits: what it then does again it does for a reason.
+    Changes,
+    /// Anything else, by what exactly it asks for.
+    Asks(u64),
+}
+
+/// When something happened, by a clock that stands still while the computer
+/// sleeps: an agent that slept with it all night was not silent.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    wall: i64,
+    at: Instant,
+}
+
+/// Two clocks read one after the other differ by less.
+const CLOCKS_APART_MS: i64 = 5_000;
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            wall: now_ms(),
+            at: Instant::now(),
+        }
+    }
+
+    /// In milliseconds, as the apps' own clocks have it: the time slept since
+    /// is left out.
+    fn shown(&self) -> i64 {
+        self.shown_at(now_ms(), self.at.elapsed())
+    }
+
+    fn shown_at(&self, now: i64, awake: Duration) -> i64 {
+        let awake = i64::try_from(awake.as_millis()).unwrap_or(i64::MAX);
+        let slept = now.saturating_sub(self.wall).saturating_sub(awake);
+        match slept > CLOCKS_APART_MS {
+            true => self.wall + slept,
+            false => self.wall,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LiveVerbEntry {
     verb: String,
-    /// The steps its agent set itself this turn.
+    /// When anything last came from it.
+    heard: Moment,
+    /// Its last calls since something changed, and the ids they had.
+    calls: VecDeque<u64>,
+    seen: VecDeque<String>,
+    again: u32,
+    /// The steps its agent set itself this turn, and when the one under way
+    /// was begun.
     plan: Option<WorkPlan>,
+    step: Option<Moment>,
     activity_seq: u64,
     emitted_at: Instant,
     /// The newest words came too soon after the last that were sent, and go
@@ -59,6 +127,68 @@ struct LiveVerbEntry {
     held_back: bool,
     /// What it was about to do when it had to wait.
     held_at: Option<String>,
+}
+
+impl LiveVerbEntry {
+    fn new(now: Instant) -> Self {
+        Self {
+            verb: WORKING.into(),
+            heard: Moment::now(),
+            calls: VecDeque::new(),
+            seen: VecDeque::new(),
+            again: 0,
+            plan: None,
+            step: None,
+            activity_seq: 1,
+            emitted_at: now,
+            held_back: false,
+            held_at: None,
+        }
+    }
+
+    fn pulse(&self) -> WorkPulse {
+        WorkPulse {
+            heard_at: self.heard.shown(),
+            again: self.again,
+        }
+    }
+
+    fn plan(&self) -> Option<WorkPlan> {
+        let mut plan = self.plan.clone()?;
+        plan.since = self.step.map(|step| step.shown());
+        Some(plan)
+    }
+
+    /// Something changed: what it does again now is not the same any more.
+    fn moved_on(&mut self) {
+        self.calls.clear();
+        self.again = 0;
+    }
+
+    fn makes(&mut self, call: &AgentCall) {
+        if self.seen.contains(&call.id) {
+            return;
+        }
+        push_bounded(&mut self.seen, call.id.clone(), CALLS_SEEN);
+        let AgentCallKind::Asks(what) = call.kind else {
+            self.moved_on();
+            return;
+        };
+        push_bounded(&mut self.calls, what, CIRCLE_CALLS);
+        let different: HashSet<&u64> = self.calls.iter().collect();
+        self.again = match (self.calls.len(), different.len(), self.again) {
+            (CIRCLE_CALLS, ..=CIRCLE_OF, 0) => CIRCLE_CALLS as u32,
+            (CIRCLE_CALLS, ..=CIRCLE_OF, again) => again.saturating_add(1),
+            _ => 0,
+        };
+    }
+}
+
+fn push_bounded<T>(list: &mut VecDeque<T>, one: T, most: usize) {
+    if list.len() >= most {
+        list.pop_front();
+    }
+    list.push_back(one);
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +305,12 @@ impl MissionHintBus {
 
     /// How far the turn `thread_id` is in is, if its agent made a plan.
     pub fn live_plan(&self, thread_id: &str) -> Option<WorkPlan> {
-        self.verbs().get(thread_id)?.plan.clone()
+        self.verbs().get(thread_id)?.plan()
+    }
+
+    /// What tells whether the turn `thread_id` is in goes on or hangs.
+    pub fn live_pulse(&self, thread_id: &str) -> Option<WorkPulse> {
+        self.verbs().get(thread_id).map(LiveVerbEntry::pulse)
     }
 
     /// Remove a thread's ephemeral live verb and plan when its turn ends.
@@ -239,15 +374,47 @@ impl MissionHintBus {
         thread_id: String,
         verb: impl AsRef<str>,
     ) {
+        self.notify_doing(tenant_id, user_id, thread_id, verb, None);
+    }
+
+    /// [`Self::notify_activity`], with the call it makes for it.
+    pub fn notify_doing(
+        &self,
+        tenant_id: TenantId,
+        user_id: Option<UserId>,
+        thread_id: String,
+        verb: impl AsRef<str>,
+        call: Option<AgentCall>,
+    ) {
         let clean = truncate_verb(verb.as_ref());
         if clean.is_empty() {
             return;
         }
         self.tell(tenant_id, user_id, thread_id, |entry| {
-            let news = entry.verb != clean;
+            let was = entry.again;
+            if let Some(call) = &call {
+                entry.makes(call);
+            }
+            let news = entry.verb != clean || (was == 0) != (entry.again == 0);
             entry.verb = clean;
             news
         });
+    }
+
+    /// Something came from `thread_id` that is no news by itself; nothing
+    /// for one that is not at work.
+    pub fn heard(&self, tenant_id: &TenantId, user_id: Option<&UserId>, thread_id: &str) {
+        let due = {
+            let mut map = self.verbs();
+            let Some(entry) = map.get_mut(thread_id) else {
+                return;
+            };
+            entry.heard = Moment::now();
+            !entry.held_back && entry.emitted_at.elapsed() >= STILL_THERE
+        };
+        if due {
+            self.send_activity(tenant_id.clone(), user_id.cloned(), thread_id.to_string());
+        }
     }
 
     /// Record the plan `thread_id` works by, in memory, and tell the apps as
@@ -263,18 +430,24 @@ impl MissionHintBus {
             return;
         }
         self.tell(tenant_id, user_id, thread_id, |entry| {
-            let mut plan = plan;
+            // When its step began is kept beside it.
+            let plan = plan.map(|plan| WorkPlan {
+                since: None,
+                ..plan
+            });
+            if entry.plan == plan {
+                return false;
+            }
             // An agent sends its whole list each time: the step it is still
             // at was not begun anew.
-            if let (Some(plan), Some(held)) = (&mut plan, &entry.plan)
-                && plan.now.is_some()
-                && plan.now == held.now
-            {
-                plan.since = held.since;
+            let step = |plan: &Option<WorkPlan>| plan.as_ref().and_then(|p| p.now.clone());
+            let now = step(&plan);
+            if now.is_none() || now != step(&entry.plan) {
+                entry.step = now.map(|_| Moment::now());
             }
-            let news = entry.plan != plan;
+            entry.moved_on();
             entry.plan = plan;
-            news
+            true
         });
     }
 
@@ -302,10 +475,12 @@ impl MissionHintBus {
             }
             match map.get_mut(&thread_id) {
                 Some(entry) => {
-                    if !change(entry) {
+                    entry.heard = Moment::now();
+                    if change(entry) {
+                        entry.activity_seq = entry.activity_seq.saturating_add(1);
+                    } else if now.duration_since(entry.emitted_at) < STILL_THERE {
                         return;
                     }
-                    entry.activity_seq = entry.activity_seq.saturating_add(1);
                     if entry.held_back {
                         return;
                     }
@@ -314,14 +489,7 @@ impl MissionHintBus {
                     ACTIVITY_RATE_LIMIT.saturating_sub(since)
                 }
                 None => {
-                    let mut entry = LiveVerbEntry {
-                        verb: WORKING.into(),
-                        plan: None,
-                        activity_seq: 1,
-                        emitted_at: now,
-                        held_back: false,
-                        held_at: None,
-                    };
+                    let mut entry = LiveVerbEntry::new(now);
                     change(&mut entry);
                     map.insert(thread_id.clone(), entry);
                     Duration::ZERO
@@ -366,7 +534,8 @@ impl MissionHintBus {
                 thread_id: thread_id.clone(),
                 verb: entry.verb.clone(),
                 activity_seq: entry.activity_seq,
-                plan: entry.plan.clone(),
+                plan: entry.plan(),
+                pulse: Some(entry.pulse()),
             }
         };
         let revision = self.next_revision();
@@ -727,14 +896,17 @@ mod tests {
         assert!(told.try_recv().is_err());
         assert_eq!(bus.live_verb("th-1"), None);
 
+        let before = now_ms();
         far(plan(1, 3, 1_000));
         let hint = told.recv().await.unwrap().live_verb.unwrap();
         assert_eq!((hint.verb.as_str(), &hint.plan), ("Working", &held()));
-        assert_eq!(held().unwrap().since, Some(1_000));
+        let since = held().unwrap().since.unwrap();
+        assert!((before..=now_ms()).contains(&since));
 
         // The same list again is no news, and its step began when it did.
         far(plan(1, 3, 9_000));
         assert_eq!(bus.live_verb("th-1"), Some(("Working".into(), 1)));
+        assert_eq!(held().unwrap().since, Some(since));
         // Told what it does, a thread still says how far it is.
         let tenant = TenantId::new("t1").unwrap();
         bus.notify_activity(tenant, None, "th-1".into(), "Running cargo test");
@@ -742,10 +914,9 @@ mod tests {
         let hint = tokio::time::timeout(ACTIVITY_RATE_LIMIT * 2, told.recv()).await;
         let hint = hint.unwrap().unwrap().live_verb.unwrap();
         assert_eq!(hint.verb, "Running cargo test");
-        assert_eq!(
-            hint.plan.as_ref().map(|p| (p.done, p.since)),
-            Some((2, Some(20_000)))
-        );
+        let plan = hint.plan.unwrap();
+        assert_eq!(plan.done, 2);
+        assert!(plan.since.unwrap() >= since);
 
         bus.notify_turn_event(&turn_event(TurnEventKind::Blocked));
         assert!(held().is_some(), "it waits at the step it is at");
@@ -787,6 +958,99 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), 40);
+    }
+
+    /// Testing, reading and testing again is work; the same two calls a dozen
+    /// times with nothing changed is not.
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_in_circles_is_told_from_one_that_works() {
+        let bus = MissionHintBus::new();
+        let n = std::cell::Cell::new(0);
+        let makes = |kind: AgentCallKind| {
+            n.set(n.get() + 1);
+            let call = |id: i32| AgentCall {
+                id: format!("call-{id}"),
+                kind,
+            };
+            // Each is told of twice while it runs.
+            for _ in 0..2 {
+                let tenant = TenantId::new("t1").unwrap();
+                bus.notify_doing(
+                    tenant,
+                    None,
+                    "th-1".into(),
+                    "Running the tests",
+                    Some(call(n.get())),
+                );
+            }
+            bus.live_pulse("th-1").unwrap().again
+        };
+        for round in 0..10 {
+            assert_eq!(makes(AgentCallKind::Asks(1)), 0);
+            assert_eq!(makes(AgentCallKind::Asks(100 + round)), 0);
+        }
+        for _ in 0..30 {
+            assert_eq!(makes(AgentCallKind::Changes), 0);
+            assert_eq!(makes(AgentCallKind::Asks(1)), 0);
+        }
+        for _ in 0..5 {
+            assert_eq!(makes(AgentCallKind::Asks(1)), 0);
+            assert_eq!(makes(AgentCallKind::Asks(2)), 0);
+        }
+        assert_eq!(makes(AgentCallKind::Asks(1)), CIRCLE_CALLS as u32);
+        assert_eq!(makes(AgentCallKind::Asks(2)), CIRCLE_CALLS as u32 + 1);
+        // A step done, or something else to do, and it gets on again.
+        let tenant = TenantId::new("t1").unwrap();
+        bus.notify_plan(tenant, None, "th-1".into(), plan(1, 3, 0));
+        assert_eq!(bus.live_pulse("th-1").unwrap().again, 0);
+    }
+
+    #[test]
+    fn a_night_asleep_is_no_silence() {
+        let hour = 3_600_000;
+        let heard = Moment {
+            wall: 1_000,
+            at: Instant::now(),
+        };
+        let awake = Duration::from_secs(60);
+        assert_eq!(heard.shown_at(61_000, awake), 1_000);
+        // The computer slept eight hours of the time since.
+        assert_eq!(heard.shown_at(61_000 + 8 * hour, awake), 1_000 + 8 * hour);
+        // A clock that was set back makes nobody heard in the future.
+        assert_eq!(heard.shown_at(0, awake), 1_000);
+    }
+
+    /// Words that stay the same for long are told again now and then: else an
+    /// agent that writes for ten minutes looks like one that hangs.
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_goes_on_with_the_same_is_still_heard() {
+        let bus = MissionHintBus::new();
+        let mut told = bus.sender.subscribe();
+        let (tenant, user) = (TenantId::new("t1").unwrap(), UserId::new("u1").unwrap());
+        let heard = || bus.heard(&tenant, Some(&user), "th-1");
+        heard();
+        assert_eq!(bus.live_pulse("th-1"), None, "nobody is at work there");
+        let writes = || {
+            bus.notify_activity(
+                tenant.clone(),
+                Some(user.clone()),
+                "th-1".into(),
+                "Writing to you",
+            );
+        };
+        writes();
+        let first = told.recv().await.unwrap().live_verb.unwrap();
+        heard();
+        writes();
+        assert!(told.try_recv().is_err());
+        tokio::time::advance(STILL_THERE).await;
+        heard();
+        let again = told.recv().await.unwrap().live_verb.unwrap();
+        assert_eq!(again.activity_seq, first.activity_seq);
+        assert!(again.pulse.unwrap().heard_at >= first.pulse.unwrap().heard_at);
+        tokio::time::advance(STILL_THERE).await;
+        writes();
+        assert!(told.recv().await.unwrap().live_verb.is_some());
     }
 
     #[test]

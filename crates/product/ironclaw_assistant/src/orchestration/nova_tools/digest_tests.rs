@@ -172,6 +172,43 @@ fn a_plan_says_how_far_its_project_is() {
     assert!(turn.contains(said), "{turn}");
 }
 
+/// Work that hangs looks like work that runs, unless somebody says so.
+#[test]
+fn work_that_may_hang_is_marked() {
+    const MIN: i64 = 60_000;
+    let said = |verb: &str, quiet: i64, again: u32, step: i64| {
+        let mut garden = computer(1, 1);
+        if let View::Seen(state, _) = &mut garden.view {
+            let project = &mut state.map.profiles[0].projects[0];
+            project.live_verb = Some(verb.into());
+            let heard_at = NOW - quiet;
+            project.pulse = Some(WorkPulse { heard_at, again });
+            project.plan = Some(WorkPlan {
+                done: 1,
+                total: 2,
+                now: Some("Test".into()),
+                since: Some(NOW - step),
+                before: 0,
+                steps: Vec::new(),
+            });
+        }
+        let turn = written(&[garden], TURN_BYTES);
+        let marked = turn.split("MAY BE STUCK: ").nth(1);
+        marked.map(|rest| rest.lines().next().unwrap().to_string())
+    };
+    // A model that is silent hangs; a tool may take its time; who waits, waits.
+    assert_eq!(said("Thinking", 4 * MIN, 0, MIN), None);
+    let silent = Some("nothing has come from it for 6 min".to_string());
+    assert_eq!(said("Thinking", 6 * MIN, 0, MIN), silent);
+    assert_eq!(said("Running cargo build", 19 * MIN, 0, 19 * MIN), None);
+    assert!(said("Running cargo build", 20 * MIN, 0, MIN).is_some());
+    assert_eq!(said("Waiting for approval", 90 * MIN, 0, 90 * MIN), None);
+    let circles = said("Running the tests", 0, 14, MIN).unwrap();
+    assert!(circles.starts_with("its last 14 calls were the same few"));
+    let step = Some("at the same step for 1 h".to_string());
+    assert_eq!(said("Running the tests", 0, 0, 70 * MIN), step);
+}
+
 /// Quiet is said, not left to be guessed from empty parts.
 #[test]
 fn an_idle_garden_says_so() {

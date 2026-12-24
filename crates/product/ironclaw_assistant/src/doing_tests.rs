@@ -102,6 +102,27 @@ fn a_step_is_said_in_plain_words() {
     }
 }
 
+#[test]
+fn what_an_agent_asks_for_again_is_known_by_what_it_asks() {
+    use crate::mission_hints::AgentCallKind::{Asks, Changes};
+    let kind = |name: &str, about: Option<&str>| call_of("1", name, about).map(|call| call.kind);
+    let tests = kind("Bash", Some("cargo test"));
+    assert!(matches!(tests, Some(Asks(_))));
+    assert_eq!(tests, kind("Bash", Some("cargo test")));
+    assert_ne!(tests, kind("Bash", Some("cargo test -p b")));
+    assert_eq!(kind("Edit", Some("src/a.rs")), Some(Changes));
+    // One file in parts, a tool that does not say what about, and waiting on
+    // purpose are no repeats.
+    for (name, about) in [
+        ("Read", Some("src/a.rs")),
+        ("Bash", None),
+        ("mcp__notes__find", Some("boats")),
+        ("Bash", Some("sleep 30; gh run view 41")),
+    ] {
+        assert_eq!(kind(name, about), None, "{name} {about:?}");
+    }
+}
+
 /// Wait until the bus says `words` of `thread`.
 async fn says(hints: &MissionHintBus, thread: &ThreadId, words: Option<&str>) {
     let held = async {

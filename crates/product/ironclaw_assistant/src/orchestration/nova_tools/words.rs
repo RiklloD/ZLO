@@ -3,7 +3,10 @@
 
 use crate::orchestration::ahead::DECIDED;
 use ironclaw_orchestrator::model::Millis;
-use ironclaw_product_contracts::mission::{AttentionKind, CodeChange, MadeFile, WorkPlan};
+use ironclaw_product_contracts::mission::{
+    AttentionKind, CodeChange, LONG_STEP_MS, MadeFile, QUIET_MODEL_MS, QUIET_TOOL_MS, WorkPlan,
+    WorkPulse,
+};
 use sha2::{Digest, Sha256};
 
 const MINUTE: Millis = 60_000;
@@ -110,6 +113,38 @@ pub(super) fn how_far(plan: &WorkPlan, now: Millis, chars: usize) -> String {
         text.push_str(&format!("at: {}", line(step, chars)));
     }
     text
+}
+
+/// Why work that runs may hang; `None` while it gets on.
+pub(super) fn may_hang(
+    verb: Option<&str>,
+    pulse: Option<WorkPulse>,
+    plan: Option<&WorkPlan>,
+    now: Millis,
+) -> Option<String> {
+    let verb = verb.unwrap_or_default();
+    // It waits for somebody else, on purpose.
+    let waits = verb.starts_with("Waiting");
+    if let Some(pulse) = pulse.filter(|_| !waits) {
+        let quiet = now - pulse.heard_at;
+        let thinks = matches!(verb, "Thinking" | "Writing to you" | "Working" | "Starting");
+        let long = if thinks {
+            QUIET_MODEL_MS
+        } else {
+            QUIET_TOOL_MS
+        };
+        if quiet >= long {
+            return Some(format!("nothing has come from it for {}", span(quiet)));
+        }
+        if pulse.again > 0 {
+            return Some(format!(
+                "its last {} calls were the same few over and over, with nothing changed",
+                pulse.again
+            ));
+        }
+    }
+    let since = plan.and_then(|p| p.since).filter(|_| !waits)?;
+    (now - since >= LONG_STEP_MS).then(|| format!("at the same step for {}", span(now - since)))
 }
 
 /// [`span`] since `at`, as `… ago`.

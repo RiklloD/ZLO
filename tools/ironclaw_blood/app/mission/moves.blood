@@ -7,10 +7,16 @@ pub enum Msg { Take { id: zlo.mission.model.NodeId, nth: u64 } }
 
 pub fn on(mut s: zlo.State, move m: Msg) { match move m { .Take { id, nth } => { let _ = take(mut s, id, nth) } } }
 
-/// What could follow what came of `id`, while it rests and asks nothing.
+/// What there is to say to work that may hang.
+fn to_what_hangs() -> Vec<str> { ["What is holding you up? Say it in a sentence, then try another way.", "Stop there and tell me what you have so far."] }
+
+/// What could follow what came of `id`, while it rests and asks nothing; and what there is to say to one that
+/// may hang.
 pub fn of(s: zlo.State, id: zlo.mission.model.NodeId) -> Vec<str> {
+    if id is .Task(task) { return if s.mission.store.task(task) is .Some(t) { if zlo.mission.words.task_snag(t, s.wall_ms) is .Some(_) { to_what_hangs() } else { [] } } else { [] } }
     let .Project(project) = id else { return [] }
     let .Some(p) = s.mission.store.project(project) else { return [] }
+    if zlo.mission.words.own_snag(p, s.wall_ms) is .Some(_) { return to_what_hangs() }
     if !(zlo.mission.model.project_state(p) is .CompleteUnread | .CompleteRead) { return [] }
     if s.mission.store.map.attention.any({ a => a.root_thread_id == p.project_id }) { return [] }
     p.next.clone()

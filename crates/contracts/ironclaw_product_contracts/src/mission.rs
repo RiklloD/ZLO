@@ -54,6 +54,26 @@ pub struct WorkPlan {
     pub steps: Vec<WorkStep>,
 }
 
+/// What tells work that goes on from work that hangs, held in memory only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkPulse {
+    /// When anything last came from its agent.
+    pub heard_at: i64,
+    /// How many of its last calls were the same few over and over, without
+    /// changing anything or finishing a step; 0 while it gets on.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub again: u32,
+}
+
+/// Nothing from an agent that thinks or writes for this long: its model
+/// hangs. (The desktop app judges by the same numbers.)
+pub const QUIET_MODEL_MS: i64 = 5 * 60_000;
+/// Nothing while a tool runs: some take their time.
+pub const QUIET_TOOL_MS: i64 = 20 * 60_000;
+
+/// So long at one step is worth a look.
+pub const LONG_STEP_MS: i64 = 60 * 60_000;
+
 /// One step of a [`WorkPlan`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkStep {
@@ -223,6 +243,8 @@ pub struct MapTask {
     pub live_verb: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<WorkPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<WorkPulse>,
     pub engine: InboxEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<MapEnvironment>,
@@ -269,6 +291,8 @@ pub struct MapProject {
     /// The project's own thread's; its tasks have theirs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<WorkPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<WorkPulse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_since: Option<i64>,
     pub last_activity_at: i64,
@@ -552,6 +576,8 @@ pub struct MissionLiveVerb {
     /// None: it has no plan (or no longer one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<WorkPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<WorkPulse>,
 }
 
 /// Navigation or confirmation directive emitted by Nova's `mission.present`.
@@ -956,6 +982,10 @@ mod tests {
                         ("Cache the index", PlanEntryStatus::InProgress),
                         ("Measure again", PlanEntryStatus::Pending),
                     ])),
+                    pulse: Some(WorkPulse {
+                        heard_at: 1_700_000_004_000,
+                        again: 0,
+                    }),
                     working_since: Some(1_700_000_000_000),
                     last_activity_at: 1_700_000_005_000,
                     last_ended_at: None,
@@ -1049,12 +1079,17 @@ mod tests {
                 verb: "Reading 3 files".into(),
                 activity_seq: 11,
                 plan: WorkPlan::of(&plan(&[("Read them", PlanEntryStatus::InProgress)])),
+                pulse: Some(WorkPulse {
+                    heard_at: 1_700_000_000_000,
+                    again: 3,
+                }),
             }),
             also: vec![MissionLiveVerb {
                 thread_id: "t-2".into(),
                 verb: "Thinking".into(),
                 activity_seq: 2,
                 plan: None,
+                pulse: None,
             }],
             present: None,
         };

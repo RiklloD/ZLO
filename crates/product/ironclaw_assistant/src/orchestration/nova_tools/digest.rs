@@ -19,7 +19,8 @@ use super::NovaSurfaceHandle;
 use super::desk::{holds, is_gate, projects};
 use super::garden::{Computer, Garden, Sight, View};
 use super::words::{
-    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, span, word_ref,
+    ago, changed_code, date_ref, decision_ref, file_names, how_far, kind_word, line, may_hang,
+    span, word_ref,
 };
 use crate::orchestration::ahead;
 use crate::orchestration::made::handed_over;
@@ -511,6 +512,26 @@ impl Page<'_> {
         // Of its own work; what its tasks are at is counted below.
         if let Some(plan) = &project.plan {
             text.push_str(&format!(". {}", how_far(plan, self.now, chars.min(80))));
+        }
+        let own = (
+            &project.title,
+            may_hang(
+                project.live_verb.as_deref(),
+                project.pulse,
+                project.plan.as_ref(),
+                self.now,
+            ),
+        );
+        let tasks = project.tasks.iter().map(|t| {
+            let verb = t.live_verb.as_deref();
+            (&t.title, may_hang(verb, t.pulse, t.plan.as_ref(), self.now))
+        });
+        let hangs = std::iter::once(own).chain(tasks);
+        if let Some((title, why)) = hangs.filter_map(|(t, why)| Some((t, why?))).next() {
+            text.push_str(&match title == &project.title {
+                true => format!(". MAY BE STUCK: {why}"),
+                false => format!(". MAY BE STUCK, task {}: {why}", line(title, 60)),
+            });
         }
         if !project.tasks.is_empty() {
             let done = project

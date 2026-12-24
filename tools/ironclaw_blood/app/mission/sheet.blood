@@ -471,7 +471,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         branch = t.worktree_branch.clone()
         doing = (t.live_verb ?? "").clone()
         out.plan = t.plan.clone()
-        heat = if t.heat is .Some(h) { h.reason.clone() } else { "" }
+        heat = if zlo.mission.words.task_snag(t, now) is .Some(x) { x.full } else if t.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (t.outcome ?? "").clone()
         out.short = zlo.mission.story.in_words(t.outcome, t.outcome_source)
     } else {
@@ -484,7 +484,7 @@ fn facts(s: zlo.State, x: Sheet) -> Facts {
         branch = project.worktree_branch.clone()
         doing = (project.live_verb ?? "").clone()
         out.plan = project.plan.clone()
-        heat = if project.heat is .Some(h) { h.reason.clone() } else { "" }
+        heat = if zlo.mission.words.own_snag(project, now) is .Some(x) { x.full } else if project.heat is .Some(h) { h.reason.clone() } else { "" }
         outcome = (project.outcome ?? "").clone()
         out.short = zlo.mission.story.in_words(project.outcome, project.outcome_source)
         // A task's own is told with its project.

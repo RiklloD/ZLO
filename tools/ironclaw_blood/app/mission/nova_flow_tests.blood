@@ -673,6 +673,60 @@ test "a planet pointed at says what it does right now" {
     }
 }
 
+/// Work that hangs looked like work that runs: an agent could be silent all night and nobody was told.
+test "nova names the work that may hang and says what to tell it" {
+    provide { std.sys.Random.Fixed } {
+        let map = zlo.scenes.data.hanging()
+        map.attention.clear()
+        for f in mut map.profiles { for p in mut f.projects { if p.state is .Known(.CompleteUnread) { p.state = .Known(.CompleteRead) }; for t in mut p.tasks { if t.state is .Known(.NewResult | .NeedsYou) { t.state = .Known(.Done) } } } }
+        let s = zlo.mission.driving.garden(map.clone())
+        assert resting(s) == "Live event feed is going in circles."
+        let .Some(at) = s.mission.sky.pebble("zlo-feed") else { assert false; return }
+        assert s.mission.sky.planets[at.planet].moons[at.moon].ember
+        let .Some(quiet) = s.mission.sky.pebble("zlo-layout") else { assert false; return }
+        assert !s.mission.sky.planets[quiet.planet].moons[quiet.moon].pebbles[quiet.pebble].ember
+
+        // In the side panel they stand before what gets on, however long that has run.
+        for g in zlo.mission.desk.going.groups(s) { if g.sign is .Working {
+            let first = [x.ember for x in g.things]
+            assert first[0] && first[1] && !first[2] && g.things.len() > 2
+        } }
+
+        zlo.mission.open_node(mut s, .Task("zlo-feed"))
+        let w = zlo.hand.window(mut s)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Its last 14 calls were the same few over and over, and nothing changed.")
+        zlo.hand.tap(mut s, mut w, "Stop there and tell me what you have so far.")
+        assert s.mission.sheet.reply.text == "Stop there and tell me what you have so far."
+
+        // Something else is heard of it, and it gets on.
+        let on = zlo.client.mission.MissionLiveVerb { thread_id: "zlo-feed", verb: "Editing feed.rs", activity_seq: 9, pulse: .Some(zlo.client.mission.WorkPulse { heard_at: s.wall_ms }) }
+        let _ = zlo.mission.apply_hint(mut s, zlo.client.mission.MissionHintEvent { revision: map.revision + 1, kind: .Known(.Activity), live_verb: .Some(on) })
+        assert !s.mission.sky.planets[at.planet].moons[at.moon].ember
+    }
+}
+
+test "a night asleep makes nobody silent" {
+    provide { std.sys.Random.Fixed } {
+        let map = zlo.scenes.data.under_way()
+        for f in mut map.profiles { for p in mut f.projects { for t in mut p.tasks { if t.state is .Known(.Working) { t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: zlo.scenes.data.NOW }) } } } }
+        let s = zlo.mission.driving.garden(move map)
+        zlo.mission.mind_sleep(mut s)
+        // Eight hours on the wall, a second for the frames.
+        s.wall_ms += 8 * 3_600_000
+        s.now_ns += 1_000_000_000
+        zlo.mission.mind_sleep(mut s)
+        let .Some(t) = s.mission.store.task("zlo-layout") else { assert false; return }
+        assert zlo.mission.words.task_snag(t, s.wall_ms) is .None
+        // Eight hours awake are eight hours.
+        s.wall_ms += 8 * 3_600_000
+        s.now_ns += 8 * 3_600_000_000_000
+        zlo.mission.mind_sleep(mut s)
+        let .Some(u) = s.mission.store.task("zlo-layout") else { assert false; return }
+        assert zlo.mission.words.task_snag(u, s.wall_ms) is .Some(_)
+    }
+}
+
 test "a title too long to say is told by its place" {
     provide { std.sys.Random.Fixed } {
         let map = zlo.scenes.pane.still()

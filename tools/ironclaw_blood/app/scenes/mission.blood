@@ -104,6 +104,9 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-profile" => focused_on(mut s, "zlo")
         "mission-research" => focused_on(mut s, "research")
         "mission-far" => { scene(mut s, zlo.scenes.data.under_way()); dock(mut s) }
+        "mission-ember" => { let map = zlo.scenes.data.hanging(); map.attention.clear(); scene(mut s, move map); dock(mut s) }
+        "mission-ember-planet" => { scene(mut s, zlo.scenes.data.hanging()); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
+        "mission-ember-sheet" => { scene(mut s, zlo.scenes.data.hanging()); zlo.scenes.pane.sheet_on(mut s, .Task("zlo-feed"), [zlo.scenes.pane.asked("Make every hint of the engine land in the garden as it happens.")]) }
         "mission-far-planet" => { scene(mut s, zlo.scenes.data.under_way()); zlo.mission.focus_profile(mut s, "zlo"); s.mission.rig.still() }
         "mission-far-moon" => { scene(mut s, zlo.scenes.data.under_way()); zlo.scenes.pane.sheet_on(mut s, .Project("zlo-map"), [zlo.scenes.pane.asked("Draw the garden so that nothing has to move when something new comes in.")]) }
         "mission-far-sheet" => { scene(mut s, zlo.scenes.data.under_way()); zlo.scenes.pane.sheet_on(mut s, .Task("res-backtest"), [zlo.scenes.pane.asked("Backtest the last 12 months and tell me where the forecast is off.")]) }

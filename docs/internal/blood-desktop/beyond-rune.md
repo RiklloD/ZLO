@@ -75,3 +75,23 @@ about everything again. It is gone when the talk closes.
   to her, nor in a run the person did not start.
 - An older engine ignores it; an older app says nothing of a place.
 - Scene: `mission-talk-about`, with `-light`.
+
+## Work that may hang
+
+An agent that is stuck looks like one that works: it was only found by opening it. It is now an ember in the garden, its line says why,
+and Nova names it at rest ("Backtest 12 months has been silent for 24 min") and in her answers. Three things count:
+
+- nothing came from it for 5 minutes while it thinks or writes, or for 20 while a tool runs;
+- its last twelve calls were the same three or fewer, with nothing written, edited or finished in between;
+- it has been at one step of its plan for an hour.
+
+Waiting on purpose is none of these (for the person, for helpers, a command that sleeps). Its sheet offers the two things there are to
+say: what is holding you up, and stop there and tell me what you have.
+
+- The engine keeps when each agent was last heard and its last calls, in memory (`WorkPulse`, `MissionHintBus`), and tells of an agent that
+  goes on with the same once a minute. App and Nova judge by the same numbers (`QUIET_MODEL_MS`, `QUIET_TOOL_MS`, `LONG_STEP_MS` in
+  `mission.rs`, repeated in `client/mission.blood`).
+- A night asleep is no silence: the engine counts by a clock that stops with the computer, and the app moves what it heard when its own
+  two clocks come apart.
+- Reading one file in parts and tools that do not say what they are about are not counted as repeats.
+- Scenes: `mission-ember`, `-planet`, `-sheet`, each with `-light`.

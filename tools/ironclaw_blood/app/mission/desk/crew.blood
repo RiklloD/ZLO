@@ -57,16 +57,18 @@ fn is_running(st: Option<zlo.client.inbox.InboxStatus>) -> bool { st is .Some(.W
 
 fn doing_now(s: zlo.State, thread_id: str) -> Option<str> {
     let store = s.mission.store
-    if store.task(thread_id) is .Some(t) { return task_does(t) }
-    if store.project_of(thread_id) is .Some(p) { return project_does(p) }
+    if store.task(thread_id) is .Some(t) { return task_does(t, s.wall_ms) }
+    if store.project_of(thread_id) is .Some(p) { return project_does(p, s.wall_ms) }
     .None
 }
 
-fn task_does(t: zlo.client.mission.MapTask) -> Option<str> {
+fn task_does(t: zlo.client.mission.MapTask, now: i64) -> Option<str> {
+    if zlo.mission.words.task_snag(t, now) is .Some(x) { return .Some(zlo.mission.words.at_it(zlo.mission.sky.far_of_task(t), x.brief)) }
     if t.live_verb is .Some(x) { .Some(zlo.mission.words.at_it(zlo.mission.sky.far_of_task(t), zlo.mission.words.doing(x))) } else { .None }
 }
 
-fn project_does(p: zlo.client.mission.MapProject) -> Option<str> {
+fn project_does(p: zlo.client.mission.MapProject, now: i64) -> Option<str> {
+    if zlo.mission.words.own_snag(p, now) is .Some(x) { return .Some(zlo.mission.words.at_it(zlo.mission.sky.far_of(p), x.brief)) }
     if p.live_verb is .Some(x) { .Some(zlo.mission.words.at_it(zlo.mission.sky.far_of(p), zlo.mission.words.doing(x))) } else { .None }
 }
 
@@ -156,7 +158,7 @@ fn on_the_map(s: zlo.State) -> Vec<Mapped> {
         for p in f.projects {
             let leads = p.working_since is .Some(_) || p.state is .Known(.Planning)
             if leads {
-                out.push(Mapped { env: p.runs_on.clone(), agent: Agent { id: p.lead_thread_id.clone(), title: p.title.clone(), profile_id: f.profile_id.clone(), engine: engine(p.engine), doing: project_does(p), since: p.working_since, sign: .Working } })
+                out.push(Mapped { env: p.runs_on.clone(), agent: Agent { id: p.lead_thread_id.clone(), title: p.title.clone(), profile_id: f.profile_id.clone(), engine: engine(p.engine), doing: project_does(p, s.wall_ms), since: p.working_since, sign: .Working } })
             }
             for t in p.tasks {
                 let asks = t.state is .Known(.NeedsYou)
@@ -164,7 +166,7 @@ fn on_the_map(s: zlo.State) -> Vec<Mapped> {
                 let doing: Option<str> = .None
                 let since = t.working_since
                 if asks { since = .None; if asked(s, t.thread_id) is .Some(a) { doing = .Some(zlo.mission.words.brief(a.question)); since = .Some(a.raised_at) } }
-                else { doing = task_does(t) }
+                else { doing = task_does(t, s.wall_ms) }
                 out.push(Mapped { env: t.runs_on.clone(), agent: Agent {
                     id: t.thread_id.clone(), title: t.title.clone(), profile_id: f.profile_id.clone(), parent: .Some(p.lead_thread_id.clone())
                     depth: if leads { 1 } else { 0 }, engine: engine(t.engine), doing, since, sign: if asks { .Asks } else { .Working }

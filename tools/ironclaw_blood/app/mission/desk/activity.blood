@@ -68,7 +68,7 @@ fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zl
         let key = "mc-now-${x.id.key()}"
         let ground = zlo.mission.desk.parts.ground(s)
         if x.made is .Some(by) { zlo.mission.made.slips(s, mut v, key, by.thread, by.files, x.changed, room, ground) } else { zlo.mission.made.slips(s, mut v, key, "", [], x.changed, room, ground) }
-    } else { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: (x.said ?? x.profile).clone(), ink: p.muted }]) }
+    } else { zlo.mission.desk.parts.under(s, mut v, [zlo.mission.desk.parts.Said { words: (x.said ?? x.profile).clone(), ink: if x.ember { zlo.mission.optics.ember(p) } else { p.muted } }]) }
 }
 
 fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, sign: zlo.mission.sky.Sign, x: zlo.mission.desk.going.Thing) {

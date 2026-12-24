@@ -105,3 +105,30 @@ test "what is at work says how far it is before what it does" {
     // Of what it asks it says only the question.
     assert !line_of(map, "zlo-build").contains(" of ")
 }
+
+test "work that may hang is told from work that takes its time" {
+    let now = zlo.scenes.data.NOW
+    let min = zlo.scenes.data.MINUTE
+    let t = zlo.scenes.data.verb("t", "Backtest", "Thinking", 0)
+    t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: now - 4 * min })
+    assert task_snag(t, now) is .None
+    t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: now - 6 * min })
+    assert task_snag(t, now) is .Some(x) && x.brief == "Silent for 6 min" && x.told == "has been silent for 6 min"
+    // A tool may take its time, and who waits for somebody waits on purpose.
+    t.live_verb = .Some("Running cargo build")
+    assert task_snag(t, now) is .None
+    t.live_verb = .Some("Waiting on subagents")
+    t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: now - 90 * min })
+    assert task_snag(t, now) is .None
+    t.live_verb = .Some("Running the tests")
+    t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: now, again: 14 })
+    assert task_snag(t, now) is .Some(x) && x.brief == "Going in circles"
+    t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: now })
+    t.plan = .Some(zlo.scenes.data.plan(["Read", "Test"], 1, 59))
+    assert task_snag(t, now) is .None
+    t.plan = .Some(zlo.scenes.data.plan(["Read", "Test"], 1, 65))
+    assert task_snag(t, now) is .Some(x) && x.full == "It has been at this step for 1 h 5 min."
+    // Over, it hangs no more.
+    t.state = .Known(.Done)
+    assert task_snag(t, now) is .None
+}

@@ -86,6 +86,21 @@ pub struct WorkPlan {
     pub steps: Vec<WorkStep> = []
 }
 
+/// What tells work that goes on from work that hangs.
+@derive(std.Json, Copy, Eq, Show)
+pub struct WorkPulse {
+    /// When anything last came from its agent.
+    pub heard_at: i64
+    /// How many of its last calls were the same few over and over; 0 while it gets on.
+    pub again: u32 = 0
+}
+
+/// Nothing from an agent that thinks or writes for this long, or while a tool runs, and it may hang; and so
+/// long at one step is worth a look. The engine's numbers (`mission.rs`): Nova judges by the same.
+pub const QUIET_MODEL_MS: i64 = 300_000
+pub const QUIET_TOOL_MS: i64 = 1_200_000
+pub const LONG_STEP_MS: i64 = 3_600_000
+
 @derive(std.Json, std.Eq)
 pub struct WorkStep { pub what: str, pub status: zlo.client.Maybe<zlo.client.wire.PlanEntryStatus> }
 
@@ -104,6 +119,7 @@ pub struct MapTask {
     pub changed: Option<CodeChange> = .None
     pub live_verb: Option<str> = .None
     pub plan: Option<WorkPlan> = .None
+    pub pulse: Option<WorkPulse> = .None
     pub engine: zlo.client.inbox.InboxEngine
     pub runs_on: Option<MapEnvironment> = .None
     pub worktree_branch: Option<str> = .None
@@ -134,6 +150,7 @@ pub struct MapProject {
     pub live_verb: Option<str> = .None
     /// The project's own thread's; its tasks have theirs.
     pub plan: Option<WorkPlan> = .None
+    pub pulse: Option<WorkPulse> = .None
     pub working_since: Option<i64> = .None
     pub last_activity_at: i64
     pub last_ended_at: Option<i64> = .None
@@ -328,6 +345,7 @@ pub struct MissionLiveVerb {
     pub activity_seq: u64
     /// None: it has no plan, or no longer one.
     pub plan: Option<WorkPlan> = .None
+    pub pulse: Option<WorkPulse> = .None
 }
 
 /// Where Nova asks the app to go, or what to confirm.

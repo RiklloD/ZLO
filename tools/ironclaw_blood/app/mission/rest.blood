@@ -302,6 +302,23 @@ priv fn at_work(s: zlo.State, mut into: Sentence) {
     into.plain(" and ${zlo.mission.phrase.count(busy.len() - 2)} more are working.")
 }
 
+/// "Backtest 12 months has been silent for 24 min.": the first of the work at hand that may hang. False where
+/// all of it gets on.
+priv fn hangs(s: zlo.State, mut into: Sentence) -> bool {
+    for i in 0..s.mission.store.map.profiles.len() {
+        if !zlo.mission.in_section(s, i) { continue }
+        let f = s.mission.store.map.profiles[i]
+        for p in f.projects {
+            if zlo.mission.words.own_snag(p, s.wall_ms) is .Some(x) { into.way(short(p.title, f.display_name), .To(.Project(p.project_id.clone()))); into.plain(" ${x.told}."); return true }
+            for t in p.tasks { if zlo.mission.words.task_snag(t, s.wall_ms) is .Some(x) { into.way(short(t.title, f.display_name), .To(.Task(t.thread_id.clone()))); into.plain(" ${x.told}."); return true } }
+        }
+    }
+    false
+}
+
+/// A name that can be said in a sentence, else whose work it is.
+fn short(title: str, profile: str) -> str { if zlo.client.words.char_count(title) <= SAYABLE { title.clone() } else { "Work in $profile" } }
+
 /// Whether an agent of `p` is at it now.
 fn is_at_it(p: zlo.client.mission.MapProject) -> bool { p.working_since is .Some(_) || p.tasks.any({ t => zlo.mission.model.task_state(t) is .Working }) }
 
@@ -412,7 +429,8 @@ fn sentence(s: zlo.State) -> (Sentence, Remedy) {
         }
     }
     // What broke, else what runs; then what is there to read.
-    if broke.is_empty() { at_work(s, mut say) } else { trouble(s, mut say, broke) }
+    let stuck = false
+    if !broke.is_empty() { trouble(s, mut say, broke) } else { stuck = hangs(s, mut say); if !stuck { at_work(s, mut say) } }
     let quiet = say.words.is_empty()
     if !quiet { say.plain(" ") }
     if !fresh.is_empty() { news(s, mut say, fresh) }
@@ -420,7 +438,7 @@ fn sentence(s: zlo.State) -> (Sentence, Remedy) {
     else if quiet && zlo.mission.setup.mute(s) { say.plain("Your agents have nothing to think with yet."); return (say, .Connect) }
     else if quiet && untouched(s) { say.plain("All set. Ask Nova for the first thing.") }
     else if quiet { say.plain("All quiet. "); coming(s, mut say) }
-    else { say.plain("Nothing needs you.") }
+    else if !stuck { say.plain("Nothing needs you.") }
     say.words = say.words.trim_end()
     (say, .None)
 }

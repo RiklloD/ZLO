@@ -116,14 +116,14 @@ fn planet(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64) {
 }
 
 /// A moon's or a pebble's name and one line, on the side the rig chose; `button` where one says them.
-fn beside(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, title: str, sub: Option<str>, sign: zlo.mission.sky.Sign, pebble: bool, button: bool) {
+fn beside(s: zlo.State, mut v: ui.View<zlo.Msg>, id: zlo.mission.model.NodeId, t: zlo.mission.orrery.Tag, title: str, sub: Option<str>, sign: zlo.mission.sky.Sign, ember: bool, pebble: bool, button: bool) {
     if t.ink <= 0.01 { return }
     let p = s.l.p
     let w = zlo.mission.orrery.NAME_W
     let most = if pebble { zlo.mission.orrery.PEBBLE_W } else { t.room }
     put(mut v, "mc-name-${id.key()}", if t.left { t.name[0] + w - most } else { t.name[0] }, t.name[1], most, if t.left { .End } else { .Start }, button) { mut v =>
         line(s, mut v, "title", title, if pebble { 12.5 } else { 13.5 }, zlo.kit.SANS_MEDIUM, if sign is .Still { p.muted } else { p.text }, t.ink)
-        if sub is .Some(x) { line(s, mut v, "sub", x, 11.5, zlo.kit.SANS, if sign is .News { p.muted } else { zlo.mission.words.sign_ink(p, sign) }, t.ink) }
+        if sub is .Some(x) { line(s, mut v, "sub", x, 11.5, zlo.kit.SANS, if sign is .News { p.muted } else if ember && sign is .Working { zlo.mission.optics.ember(p) } else { zlo.mission.words.sign_ink(p, sign) }, t.ink) }
     }
 }
 
@@ -140,14 +140,14 @@ fn moon(s: zlo.State, mut v: ui.View<zlo.Msg>, near: u64, x: zlo.mission.sky.Moo
     let map = s.mission.store.map
     let sub = zlo.mission.words.project_line(map, p, x.sign, s.wall_ms)
     if here { button(mut v, .Project(x.project_id.clone()), t, spoken(p.title, sub)) }
-    beside(s, mut v, .Project(x.project_id.clone()), t, p.title, sub, x.sign, false, here)
+    beside(s, mut v, .Project(x.project_id.clone()), t, p.title, sub, x.sign, x.ember, false, here)
     if !here { return }
     for c in x.pebbles {
         let .Some(tag) = s.mission.rig.crumb_tag(j, c.thread_id) else { continue }
         let .Some(task) = s.mission.store.task(c.thread_id) else { continue }
         let line = zlo.mission.words.task_line(map, task, s.wall_ms)
         button(mut v, .Task(c.thread_id.clone()), tag, spoken(task.title, line))
-        beside(s, mut v, .Task(c.thread_id.clone()), tag, task.title, line, c.sign, true, true)
+        beside(s, mut v, .Task(c.thread_id.clone()), tag, task.title, line, c.sign, c.ember, true, true)
     }
 }
 
@@ -161,7 +161,7 @@ fn dials(s: zlo.State, mut c: ui.canvas.Ctx) {
     let (track, lit) = if p.light { (zlo.kit.rgb(0x4a4238), zlo.kit.rgb(0x96601a)) } else { (zlo.kit.rgb(0xe9ddcb), zlo.kit.rgb(0xffdca6)) }
     for d in s.mission.rig.dials {
         if d.ink < 0.01 || d.r < 2.0 { continue }
-        let ink = match d.sign { .Asks => zlo.mission.optics.orange(p), .Broken => zlo.mission.optics.crimson(p), _ => lit }
+        let ink = match d.sign { .Asks => zlo.mission.optics.orange(p), .Broken => zlo.mission.optics.crimson(p), _ => if d.ember > 0.01 { zlo.kit.mix(lit, zlo.mission.optics.ember(p), d.ember) } else { lit } }
         let wide = std.num.clamp<f32>(d.r * 0.075, 1.5, 2.25)
         let (n, gap) = if d.steps > 1 && std.f32.TAU * d.r / d.steps.to_f32() >= STEP_LEAST { (d.steps, 3.0 / d.r) } else { (1u32, 0.0f32) }
         let mid = ui.canvas.Pt { x: d.at[0], y: d.at[1] }

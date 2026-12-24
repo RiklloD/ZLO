@@ -167,7 +167,44 @@ pub fn how_far(f: zlo.mission.sky.Far) -> str { if f.total == 0 { "" } else if f
 /// How far something is, and what it is doing.
 pub fn at_it(f: zlo.mission.sky.Far, words: str) -> str { if f.total == 0 { words.clone() } else { "${how_far(f)} · $words" } }
 
-fn working(f: zlo.mission.sky.Far, verb: Option<str>, since: Option<i64>, now: i64) -> str {
+/// Why work that runs may hang: in a line under its name, after its name in a sentence, and as a sentence of
+/// its own in its sheet.
+pub struct Snag { pub brief: str, pub told: str, pub full: str }
+
+/// None while it gets on.
+fn snag(verb: Option<str>, pulse: Option<zlo.client.mission.WorkPulse>, plan: Option<zlo.client.mission.WorkPlan>, now: i64) -> Option<Snag> {
+    let does = (verb ?? "").clone()
+    // It waits for somebody else, on purpose.
+    if does.starts_with("Waiting") { return .None }
+    if pulse is .Some(p) {
+        let thinks = does == "Thinking" || does == "Writing to you" || does == "Working" || does == "Starting" || does.is_empty()
+        if now - p.heard_at >= (if thinks { zlo.client.mission.QUIET_MODEL_MS } else { zlo.client.mission.QUIET_TOOL_MS }) {
+            let long = span(p.heard_at, now)
+            return .Some(Snag { brief: "Silent for $long", told: "has been silent for $long", full: "Nothing has come from it for $long." })
+        }
+        if p.again > 0 { return .Some(Snag { brief: "Going in circles", told: "is going in circles", full: "Its last ${p.again} calls were the same few over and over, and nothing changed." }) }
+    }
+    if plan is .Some(x) && x.since is .Some(at) {
+        if now - at >= zlo.client.mission.LONG_STEP_MS { let long = span(at, now); return .Some(Snag { brief: "One step for $long", told: "has been at one step for $long", full: "It has been at this step for $long." }) }
+    }
+    .None
+}
+
+pub fn task_snag(t: zlo.client.mission.MapTask, now: i64) -> Option<Snag> { if t.state is .Known(.Working) { snag(t.live_verb, t.pulse, t.plan, now) } else { .None } }
+
+/// The project's own agent, not one of its tasks.
+pub fn own_snag(p: zlo.client.mission.MapProject, now: i64) -> Option<Snag> { if p.working_since is .Some(_) { snag(p.live_verb, p.pulse, p.plan, now) } else { .None } }
+
+/// Its own, else that of a task that hangs.
+pub fn project_snag(p: zlo.client.mission.MapProject, now: i64) -> Option<Snag> {
+    let own = own_snag(p, now)
+    if own is .Some(_) { return own }
+    for t in p.tasks { let its = task_snag(t, now); if its is .Some(_) { return its } }
+    .None
+}
+
+fn working(f: zlo.mission.sky.Far, verb: Option<str>, since: Option<i64>, snag: Option<Snag>, now: i64) -> str {
+    if snag is .Some(x) { return at_it(f, x.brief) }
     if verb is .Some(v) { return at_it(f, doing(v)) }
     if f.total > 0 { return how_far(f) }
     if since is .Some(at) { "Working, ${elapsed(at, now)}" } else { "Working" }
@@ -179,7 +216,7 @@ fn filled(words: str) -> Option<str> { if words.is_empty() { .None } else { .Som
 pub fn task_line(map: zlo.client.mission.MissionMap, t: zlo.client.mission.MapTask, now: i64) -> Option<str> {
     let state = zlo.mission.model.task_state(t)
     let line: Option<str> = match state {
-        .Working => .Some(working(zlo.mission.sky.far_of_task(t), t.live_verb, t.working_since, now))
+        .Working => .Some(working(zlo.mission.sky.far_of_task(t), t.live_verb, t.working_since, task_snag(t, now), now))
         .NeedsYou => {
             let asked = "Waiting on you"
             for a in map.attention { if a.thread_id == t.thread_id { let q = brief(a.question); if !q.is_empty() { asked = q }; break } }
@@ -205,7 +242,7 @@ pub fn project_line(map: zlo.client.mission.MissionMap, p: zlo.client.mission.Ma
             let said = if p.outcome is .Some(o) { brief(o) } else { "" }
             .Some(if said.is_empty() { "New result" } else { said })
         }
-        .Working => .Some(working(zlo.mission.sky.far_of(p), live_verb(p), first_start(p), now))
+        .Working => .Some(working(zlo.mission.sky.far_of(p), live_verb(p), first_start(p), project_snag(p, now), now))
         .Still => if zlo.mission.model.project_state(p) is .Parked { .Some("Idle") } else if p.outcome is .Some(o) { filled(brief(o)) } else { .None }
     }
     on(move line, p.runs_on)

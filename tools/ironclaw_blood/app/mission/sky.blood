@@ -140,11 +140,13 @@ pub struct Moon {
     pub away: bool
     pub letters: u64
     pub far: Far
+    /// It runs, and may hang: by the clock, so `glow` says it and not `place`.
+    pub ember: bool = false
     pub pebbles: Vec<Pebble>
 }
 
 @derive(std.Eq)
-pub struct Pebble { pub thread_id: str, pub sign: Sign, pub angle: f32, pub far: Far }
+pub struct Pebble { pub thread_id: str, pub sign: Sign, pub angle: f32, pub far: Far, pub ember: bool = false }
 
 /// What `place` reads besides the map: the stored seats, slots and glazes.
 pub struct Kept {
@@ -440,6 +442,25 @@ pub fn Sky.went_on(mut k: Sky, p: zlo.client.mission.MapProject) {
     for x in mut k.planets[at.planet].moons[at.moon].pebbles {
         for t in p.tasks { if t.thread_id == x.thread_id { x.far = far_of_task(t); break } }
     }
+}
+
+/// Which work may hang at `now`. Answers whether that is something new.
+pub fn Sky.glow(mut k: Sky, map: zlo.client.mission.MissionMap, now: i64) -> bool {
+    let news = false
+    for p in mut k.planets {
+        if p.index >= map.profiles.len() { continue }
+        for m in mut p.moons {
+            if m.away { continue }
+            for q in map.profiles[p.index].projects {
+                if q.project_id != m.project_id { continue }
+                let hangs = zlo.mission.words.project_snag(q, now) is .Some(_)
+                if m.ember != hangs { m.ember = hangs; news = true }
+                for x in mut m.pebbles { for t in q.tasks { if t.thread_id == x.thread_id { x.ember = zlo.mission.words.task_snag(t, now) is .Some(_); break } } }
+                break
+            }
+        }
+    }
+    news
 }
 
 /// The planet and moon of a project.

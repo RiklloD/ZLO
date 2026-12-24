@@ -128,6 +128,7 @@ pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVe
                 if verb.activity_seq < p.activity_seq { return false }
                 p.live_verb = .Some(verb.verb.clone())
                 p.plan = verb.plan.clone()
+                p.pulse = verb.pulse
                 p.activity_seq = verb.activity_seq
                 return true
             }
@@ -136,6 +137,7 @@ pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVe
                     if verb.activity_seq < t.activity_seq { return false }
                     t.live_verb = .Some(verb.verb.clone())
                     t.plan = verb.plan.clone()
+                    t.pulse = verb.pulse
                     t.activity_seq = verb.activity_seq
                     return true
                 }
@@ -143,6 +145,29 @@ pub fn Store.set_live_verb(mut st: Store, verb: zlo.client.mission.MissionLiveVe
         }
     }
     false
+}
+
+/// Whether anybody of the profile is at work.
+pub fn runs(f: zlo.client.mission.MapProfile) -> bool { f.projects.any({ p => p.working_since is .Some(_) || p.tasks.any({ t => t.state is .Known(.Working) }) }) }
+
+/// This computer slept for `by`: nobody was silent for that long, or at one step.
+pub fn Store.slept(mut st: Store, by: i64) {
+    for f in mut st.map.profiles { for p in mut f.projects {
+        p.pulse = heard_later(p.pulse, by)
+        p.plan = begun_later(p.plan, by)
+        for t in mut p.tasks { t.pulse = heard_later(t.pulse, by); t.plan = begun_later(t.plan, by) }
+    } }
+}
+
+fn heard_later(pulse: Option<zlo.client.mission.WorkPulse>, by: i64) -> Option<zlo.client.mission.WorkPulse> {
+    if pulse is .Some(p) { .Some(zlo.client.mission.WorkPulse { heard_at: p.heard_at + by, again: p.again }) } else { .None }
+}
+
+fn begun_later(plan: Option<zlo.client.mission.WorkPlan>, by: i64) -> Option<zlo.client.mission.WorkPlan> {
+    let .Some(p) = plan else { return .None }
+    let on = p.clone()
+    if p.since is .Some(at) { on.since = .Some(at + by) }
+    .Some(on)
 }
 
 /// The person looked at an attention item: its ping stops. A kind this version does not
@@ -480,10 +505,12 @@ fn quieten(mut p: zlo.client.mission.MapProject) {
     p.working_since = .None
     p.live_verb = .None
     p.plan = .None
+    p.pulse = .None
     if p.state is .Known(.Planning) { p.state = .Known(.Open) }
     for t in mut p.tasks {
         t.live_verb = .None
         t.plan = .None
+        t.pulse = .None
         if t.state is .Known(.Working) || t.state is .Known(.NeedsYou) { t.state = .Known(.Queued) }
     }
 }
@@ -529,6 +556,7 @@ fn fold_handed_over(mut map: zlo.client.mission.MissionMap) {
                     t.engine = own.engine.clone()
                     t.live_verb = own.live_verb.clone()
                     t.plan = own.plan.clone()
+                    t.pulse = own.pulse
                     t.heat = own.heat.clone()
                     t.activity_seq = own.activity_seq
                     t.live_subagents = own.live_subagents

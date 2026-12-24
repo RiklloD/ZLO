@@ -24,6 +24,17 @@ fn glow(sign: zlo.mission.sky.Sign, light: bool) -> [f32; 3] {
     }
 }
 
+/// Work that may hang: a coal that breathes, `much` of one. Nothing for work that gets on.
+fn Rig.coal(r: Rig, mut body: Body, much: f32, light: bool) {
+    if much <= 0.01 { return }
+    let breath = 0.82 + 0.18 * std.f32.sin(r.drift * std.f32.TAU)
+    let hot: [f32; 3] = if light { [0.95, 0.60, 0.07] } else { [1.0, 0.66, 0.11] }
+    body.matter = .Lamp
+    body.glow = mix3([body.tint[0] * 0.5, body.tint[1] * 0.5, body.tint[2] * 0.5], [hot[0] * breath, hot[1] * breath, hot[2] * breath], much)
+    body.spill = 0.55 * much
+    body.reach = 7.0 * much
+}
+
 /// What is new to read: a pearl, white in the dark garden and black on the white one, where a white one was
 /// lost against the sand.
 fn pearl(light: bool) -> [f32; 3] { if light { [0.13, 0.125, 0.12] } else { [0.95, 0.94, 0.91] } }
@@ -351,7 +362,7 @@ fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j
                 body.reach = mix(9.0, 7.0, open)
             }
             .News => { body.matter = .Porcelain; body.tint = pearl(light) }
-            .Working => body.tint = if light { [0.36, 0.34, 0.32] } else { [0.82, 0.78, 0.71] }
+            .Working => { body.tint = if light { [0.36, 0.34, 0.32] } else { [0.82, 0.78, 0.71] }; r.coal(mut body, r.moons[j].ember.x, light) }
             .Still => body.tint = if light { [0.62, 0.59, 0.54] } else { [0.47, 0.43, 0.38] }
         }
     }
@@ -375,7 +386,7 @@ fn Rig.set_moon(mut r: Rig, mut set: Set, look: Look, lens: Lens, inside: f32, j
     // How far it is: a ring that closes round it.
     let far = r.moons[j].far
     let ring = (rs + mix(4.5, 7.0, open)) * mix(0.8, 1.0, far.show.x)
-    if far.show.x > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * far.show.x * set.clear_of(seen, ring), sign }) }
+    if far.show.x > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * far.show.x * set.clear_of(seen, ring), sign, ember: r.moons[j].ember.x }) }
     let ringed = mix(rs, ring + 2.0, far.show.x)
     let (middle, globe) = r.globe_at(home)
     let center = lens.see(middle)
@@ -478,7 +489,7 @@ fn Rig.set_crumbs(mut r: Rig, mut set: Set, look: Look, lens: Lens, j: u64, at: 
         match sign {
             .Asks | .Broken => { body.matter = .Lamp; body.glow = glow(sign, light); body.spill = 0.6; body.reach = 5.0 }
             .News => { body.matter = .Porcelain; body.tint = pearl(light) }
-            .Working => body.tint = if light { [0.3, 0.28, 0.26] } else { [0.86, 0.82, 0.75] }
+            .Working => { body.tint = if light { [0.3, 0.28, 0.26] } else { [0.86, 0.82, 0.75] }; r.coal(mut body, r.moons[j].pebbles[i].ember.x, light) }
             .Still => {}
         }
         set.bodies.push(body)
@@ -488,7 +499,7 @@ fn Rig.set_crumbs(mut r: Rig, mut set: Set, look: Look, lens: Lens, j: u64, at: 
         // Close round its moon a pebble is too small to wear one.
         let worn = far.show.x * ease(0.4, 1.0, chosen)
         let ring = (rs + 6.0) * mix(0.8, 1.0, worn)
-        if worn > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * near * worn * set.clear_of(seen, ring), sign }) }
+        if worn > 0.0 { r.dials.push(Dial { at: seen.at, r: ring, part: far.part.x, steps: far.steps, ink: show * near * worn * set.clear_of(seen, ring), sign, ember: r.moons[j].pebbles[i].ember.x }) }
         let ringed = mix(rs, ring + 2.0, worn)
         if moon is .Some(m) { r.tie(m.at, size * m.scale + 3.0, seen.at, ringed + 3.0, show * near * mix(0.7, 1.0, chosen), sign) }
         let left = r.rests_beside(angle + r.ring.x * 0.4) < 0.0

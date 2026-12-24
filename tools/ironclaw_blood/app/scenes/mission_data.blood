@@ -205,6 +205,16 @@ pub fn under_way() -> zlo.client.mission.MissionMap {
     out
 }
 
+/// The same with two that may hang: one is silent, one goes in circles.
+pub fn hanging() -> zlo.client.mission.MissionMap {
+    let out = under_way()
+    for f in mut out.profiles { for p in mut f.projects { for t in mut p.tasks {
+        if t.thread_id == "club-drafts" { t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: NOW - 24 * MINUTE }) }
+        if t.thread_id == "zlo-feed" { t.pulse = .Some(zlo.client.mission.WorkPulse { heard_at: NOW, again: 14 }) }
+    } } }
+    out
+}
+
 /// The working day with a stack on top: three shell approvals from one project, which are asked as one.
 pub fn day_busy() -> zlo.client.mission.MissionMap {
     let out = day()

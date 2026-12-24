@@ -170,11 +170,13 @@ pub struct Satellite {
     away: bool
     letters: u64
     far: Way = Way {}
+    /// How far it glows: it runs, and may hang.
+    ember: Glide = Glide {}
     pub pebbles: Vec<Crumb> = []
 }
 
 /// A task beside its moon.
-pub struct Crumb { pub id: str, pub tag: Tag = Tag {}, sign: zlo.mission.sky.Sign, angle: f32, far: Way = Way {} }
+pub struct Crumb { pub id: str, pub tag: Tag = Tag {}, sign: zlo.mission.sky.Sign, angle: f32, far: Way = Way {}, ember: Glide = Glide {} }
 
 /// How far a body's work is: the part done, in how many steps, and how much of its ring shows.
 @derive(Copy)
@@ -207,7 +209,7 @@ pub struct Link { pub a: [f32; 2], pub b: [f32; 2], pub ink: f32, pub sign: zlo.
 
 /// The ring round what is at work, which closes as its steps are done.
 @derive(Copy)
-pub struct Dial { pub at: [f32; 2], pub r: f32, pub part: f32, pub steps: u32, pub ink: f32, pub sign: zlo.mission.sky.Sign }
+pub struct Dial { pub at: [f32; 2], pub r: f32, pub part: f32, pub steps: u32, pub ink: f32, pub sign: zlo.mission.sky.Sign, pub ember: f32 }
 
 pub struct Rig {
     pub scene: Scene = Scene {}
