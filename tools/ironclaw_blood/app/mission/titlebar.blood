@@ -1,5 +1,5 @@
 /// Mission Control's part of the title bar: where the camera is, and at the right end every key and the
-/// history. It is type on the garden itself: nothing is boxed and nothing is coloured, and the ground deepens
+/// timeline. It is type on the garden itself: nothing is boxed and nothing is coloured, and the ground deepens
 /// a little behind it so it stays legible when the lantern passes under.
 namespace zlo.mission.titlebar
 
@@ -109,20 +109,19 @@ fn sections(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     }
 }
 
-/// The history's sign: the pane's frame with a column in its middle, wider while it is open.
-fn history_glyph(mut v: ui.View<zlo.Msg>, open: bool, ink: ui.Color, lit: ui.Color) {
+/// The timeline's sign: the pane's frame with a column in its middle, wider while it is open.
+fn timeline_glyph(mut v: ui.View<zlo.Msg>, open: bool, ink: ui.Color, lit: ui.Color) {
     let u = 17.0 / 24.0
     let box = v.style(ui.Style { border_w: 1.75 * u, border: .Some(ink), hover_border: .Some(lit), radius: 4.875 * u, inherit_hover: true })
     v.row("frame", ui.Box { style: box, w: .Fixed { pt: 19.75 * u }, h: .Fixed { pt: 17.75 * u }, align: .Center, justify: .Center }) { mut v =>
         let column = v.style(ui.Style { bg: .Some(ink), hover_bg: .Some(lit), radius: 0.875 * u, inherit_hover: true })
-        v.rect("column", ui.Box { style: column, w: .Fixed { pt: v.spring("mc-history-sign", if open { 5.5 } else { 2.0 }, ui.motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
+        v.rect("column", ui.Box { style: column, w: .Fixed { pt: v.spring("mc-timeline-sign", if open { 5.5 } else { 2.0 }, ui.motion.GLIDE) * u }, h: .Fixed { pt: 9.0 * u } })
     }
 }
 
-/// Every key, and the history.
+/// Every key, and the timeline.
 fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let p = s.l.p
-    let mac = std.os.target() is .MacOs
     v.row("mc-titlebar", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
         v.stack("mc-keys-toggle", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
             press(mut v, "Keys", 7.0, zlo.mission.optics.wash(p).on(p.bg), .Mission(.Keys))
@@ -131,12 +130,12 @@ fn actions(s: zlo.State, mut v: ui.View<zlo.Msg>) {
             v.decorative()
         }
         if !s.mission.store.map.profiles.is_empty() {
-            let open = zlo.mission.pane.history(s)
-            let label = "${if open { "Hide" } else { "Show" }} history  ${if mac { "⌘J" } else { "Ctrl+J" }}"
+            let open = zlo.mission.pane.timeline(s)
+            let label = "${if open { "Hide" } else { "Show" }} the timeline  T"
             v.stack("mc-work-toggle", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
-                press(mut v, label, 7.0, p.wash(p.bg, 0.09, 0.07), .Mission(.History))
+                press(mut v, label, 7.0, p.wash(p.bg, 0.09, 0.07), .Mission(.Timeline))
                 zlo.kit.tip(mut v, label)
-                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => history_glyph(mut v, open, if open { p.text } else { p.muted }, p.text) }
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => timeline_glyph(mut v, open, if open { p.text } else { p.muted }, p.text) }
                 v.decorative()
             }
         }

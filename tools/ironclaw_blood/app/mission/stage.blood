@@ -196,7 +196,7 @@ fn let_go(mut s: zlo.State, x: f32, y: f32) {
         .Body { id } => zlo.mission.names.press(mut s, id)
         .Lantern => zlo.mission.talk.toggle(mut s)
         // A press on bare sand steps one place back.
-        .Sand => { let _ = zlo.mission.back(mut s) }
+        .Sand => { let _ = zlo.mission.out(mut s) }
     }
 }
 
@@ -236,7 +236,7 @@ fn wheel(mut s: zlo.State, dx: f32, dy: f32, precise: bool) {
             s.mission.rig.let_go()
         } else if dy != 0.0 && now - s.mission.hand.notched > NOTCH_REST {
             s.mission.hand.notched = now
-            if dy < 0.0 { let _ = zlo.mission.back(mut s) }
+            if dy < 0.0 { let _ = zlo.mission.out(mut s) }
             else if s.mission.focus is .None { if towards(s) is .Some(id) { zlo.mission.focus_profile(mut s, id) } }
         }
         return
@@ -474,7 +474,6 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         zlo.mission.pane.draw(s, mut v, w, h)
         zlo.mission.drawer.draw(s, mut v, w, h)
         zlo.mission.nova.draw(s, mut v, w, h)
-        zlo.mission.day.draw(s, mut v, h)
         zlo.mission.keys.draw(s, mut v, w, h)
         zlo.mission.titlebar.draw(s, mut v, w)
     }

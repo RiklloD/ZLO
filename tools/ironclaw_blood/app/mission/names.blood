@@ -225,8 +225,8 @@ pub fn press(mut s: zlo.State, id: zlo.mission.model.NodeId) {
     } else if s.mission.selected is .Some(_) || zlo.mission.sheet.shown(s) {
         zlo.mission.close_panels(mut s)
     } else {
-        // Its own history is what is left to look at up close.
-        zlo.mission.ledger.open(mut s, .Some(profile_id.clone()))
+        // What came of its work is what is left to look at up close.
+        if zlo.mission.ledger.whose(s) != .Some(profile_id.clone()) { zlo.mission.ledger.open(mut s, .Some(profile_id.clone())) }
     }
 }
 

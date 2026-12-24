@@ -4,26 +4,35 @@ Until the evening of 2026-12-23 the Blood app was to be the Rune app in another 
 Control goes on. What is new stands here, so that nobody takes it for a mistake of the port. Differences that are no
 additions are in [known-gaps.md](known-gaps.md).
 
-## The day
+## The timeline
 
-`app/mission/day.blood`, `T`. A hairline along the foot of the garden with now on it. Behind now lies what came in, each result
-a light where it came: read (its planet's colour), new (white), waiting on the person (lime), broken (red). Ahead of it lie
-the days to keep (rings) and what runs by itself (strokes). The way back grows shorter the further it goes, so the last hours
-have most of the line and a week still ends on it. The stretch the person was last away for is lit.
+`app/mission/timeline.blood`, `ledger.blood`, `day.blood`; `T`, `⌘J`, or the sign at the title bar's right end. One pane beside the garden
+holds all there is to say of time, from top to bottom:
 
-At rest it takes no room. Under the pointer, or with `T`, it rises, and Nova's place tells of the nearest light; a press or
-`Enter` goes there, the arrows go from light to light. With `T` it begins at the first thing that came in while the person was
-away. Up close it speaks of that planet alone. The garden does not move for it.
+1. **What could come next:** one step in each profile where nothing goes on, three at first; at a planet all of its own. A press writes it
+   on the line, addressed. "Not this" sends it away for good.
+2. **Coming up:** the person's next three days to keep and the next run of a routine, the nearest one lowest, next to now.
+3. **Now**, with what is at work, three of it before the whole garden, and quiet for a while.
+4. **What came in**, the newest first: what is still in the garden (new white, waiting lime, broken red) in one list with all settled
+   work, back to the first, read a page at a time and searched there.
 
-Over the risen line lies what is at work, a bar in its planet's colour from when it began until now, the four that have been at it
-longest. A planet under the pointer keeps its lights and the others dim.
+A fine rail runs down it with a sign for each thing. The stretch the person was last away for is lit; with `T` the pane opens on the
+first thing in it that is not read. Up and Down go along the list and `Enter` opens what they are on; the planet of it answers in the garden.
 
-`T` and `Q` are also first letters: another letter within a second makes them the beginning of what is written to Nova.
+It is a sidebar, not a sheet: it stays while the person goes from planet to planet and tells of the one they are at, a sheet lies over it,
+and Nova goes on speaking beside it. `T`, the sign, the cross or Escape puts it away; bare sand and the wheel only step back in the garden.
+In a narrow window, where it covers the garden, going anywhere puts it away.
 
-- It needs a week of put-away work: each computer's ledger is read on a connection, 40 rows, and again when something was
-  put away.
-- It is in every picture of the garden at rest, so their numbers in [visual-parity.md](visual-parity.md) are a little above what differs otherwise.
-- Scenes: `mission-day`, `-open`, `-ahead`, `-planet`, each with `-light`.
+It took the place of three things on 2026-12-24, after the person had used the app for a morning: the history, a line of lights along the
+foot of the garden, and the next steps under Nova's resting sentence. The line rose under the pointer, and at that edge of the screen a hand
+is on its way to the Dock or the taskbar. **So nothing of the garden's may answer at the window's lower edge, and at rest there is nothing
+but the garden, one sentence and two quiet words.**
+
+`T` waits 160 ms, and like `Q` it is also a first letter: another one within a second makes the two the beginning of what is written to Nova.
+
+- A row says when its work came in, not when it was put away. A computer with more to tell is known only down to its oldest row, as before.
+- The Rune app has the history alone in this place, and up to three next steps in Nova's words, at rest and at a planet.
+- Scenes: `mission-time`, `-planet`, `-search`, `mission-could-come`, each with `-light`; `mission-ledger`, `-all`.
 
 ## Reading a conversation from its end to its beginning
 
@@ -52,8 +61,8 @@ with `-light`.
 ## Quiet for a while
 
 `app/mission/quiet.blood`, `Q`. Until a time the person names no notification comes, and nothing left waiting is sent after them. The
-end is chosen on the day's line: now is pulled ahead with the pointer, or `Q`, the arrows and `Enter`. The command menu has "Quiet for
-an hour" and "Quiet until tomorrow morning"; the bell's panel shows it and ends it, and so does a second `Q`. The lantern
+end is chosen in Nova's place: `Q`, or a press on it beside now in the timeline, then the arrows and `Enter` or the words under it. The
+command menu has "Quiet for an hour" and "Quiet until tomorrow morning"; the bell's panel shows it and ends it, and so does a second `Q`. The lantern
 is turned low while it lasts and the title bar says until when. Everything is still shown in the garden.
 
 When the time is up, one notification says what came in and what waits, and a press on it sets out on the walk through it. Nothing
@@ -62,7 +71,7 @@ is said when nothing came in or when the person is there anyway.
 - It is this app's own, kept in its preferences (`mission_quiet_from`, `mission_quiet_until`), so it outlives a restart. Another
   computer or the phone knows nothing of it.
 - It is "Stay quiet" of the bell's panel with an end: both go through `zlo.mission.presence`.
-- Scenes: `mission-quiet`, `-choosing`, `-now`, `-bell`, each with `-light`.
+- Scenes: `mission-quiet`, `-choosing`, `-bell`, each with `-light`.
 
 ## How far it is
 

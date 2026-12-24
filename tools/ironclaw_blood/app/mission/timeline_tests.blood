@@ -1,0 +1,293 @@
+/// The timeline beside the garden: what stands on it and in what order, how it comes and goes, and that the resting
+/// garden is left alone.
+namespace zlo.mission.timeline
+
+const HOUR: i64 = zlo.local.HOUR
+
+/// Back after four hours, with a week behind, days and routines ahead and next steps, before the whole garden.
+fn after_four_hours() -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+    s.window.w = 1440.0
+    s.window.h = 900.0
+    zlo.scenes.desk.filled(mut s)
+    zlo.mission.driving.land(mut s)
+    s
+}
+
+/// The same with the timeline up and its first page read.
+fn opened_up() -> zlo.State needs { std.sys.Random } {
+    let s = after_four_hours()
+    zlo.mission.pane.toggle_timeline(mut s)
+    zlo.scenes.pane.page(mut s)
+    s
+}
+
+fn rows(s: zlo.State) -> Vec<str> { if s.mission.ledger.open is .Some(x) { x.feed.keys.clone() } else { [] } }
+fn at_row(s: zlo.State, key: str) -> u64 { rows(s).find_index({ k => k == key }) ?? 9_999 }
+fn up(s: zlo.State) -> bool { zlo.mission.pane.timeline(s) }
+
+/// `t`, and the moment it waits for a second letter.
+fn t(mut s: zlo.State) { zlo.mission.driving.typed(mut s, "t"); zlo.mission.driving.pass(mut s, 200) }
+
+test "the resting garden offers nothing and leaves the window's lower edge alone" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
+        s.window.w = 1440.0
+        s.window.h = 900.0
+        zlo.scenes.pane.with(mut s, zlo.scenes.pane.noted(zlo.scenes.pane.still()))
+        assert !could_come(s, .None).is_empty()
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert zlo.hand.shows(w, "Timeline") && !zlo.hand.shows(w, "Could come next")
+        for x in could_come(s, .None) { assert !zlo.hand.shows(w, x.step) }
+        // A hand on its way to the dock or the taskbar brings nothing up.
+        let hover = s.mission.hover.clone()
+        for x in [300.0f32, 720.0, 1100.0] { for y in [880.0f32, 893.0, 899.0] { zlo.hand.act(mut s, mut w, [.Move { x, y }]); zlo.mission.driving.pass(mut s, 400) } }
+        assert s.mission.hover == hover && !up(s) && s.mission.quiet.pick is .None
+        assert !zlo.mission.pane.open(s)
+    }
+}
+
+test "time runs down it: next steps, days to come, now, what is at work, what came in" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        let top = x.top
+        assert !top.next.is_empty() && !top.coming.is_empty() && !top.works.is_empty() && !top.came.is_empty()
+        // What is nearest to now stands next to it, on both sides.
+        for i in 1..top.coming.len() { assert top.coming[i].at <= top.coming[i - 1].at }
+        for i in 1..top.works.len() { assert top.works[i].at <= top.works[i - 1].at }
+        for i in 1..top.came.len() { assert top.came[i].at <= top.came[i - 1].at }
+        let now = at_row(s, "now")
+        assert at_row(s, "head-next") == 0 && at_row(s, "next-${top.next[0].at}-${top.next[0].step}") < at_row(s, "head-coming")
+        assert at_row(s, top.coming[top.coming.len() - 1].key) == now - 1 && at_row(s, top.works[0].key) == now + 1
+        assert at_row(s, top.came[0].key) > at_row(s, top.works[top.works.len() - 1].key)
+        // Settled work and what is still in the garden are one list, by when it came in.
+        let last = s.wall_ms
+        let both = (false, false)
+        for l in x.lines {
+            let at = match l { .Came(i) => { both.0 = true; top.came[i].at }, .Row(i) => { both.1 = true; zlo.mission.ledger.came(x.rows[i]) }, _ => continue }
+            assert at <= last
+            last = at
+        }
+        assert both.0 && both.1
+        // What waits and what stopped is there once, and not again as its project's result.
+        for a in s.mission.store.map.attention { assert !top.came.any({ l => l.key == "p-${a.root_thread_id}" }) }
+        assert top.came.any({ l => l.kind is .Asks }) && top.came.any({ l => l.kind is .New })
+        // No thing stands there twice.
+        let seen: Set<str> = Set.new()
+        for k in rows(s) { assert seen.insert(k.clone()) }
+    }
+}
+
+test "it looks the same until something changes" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        assert !zlo.mission.ledger.refresh(mut s)
+        s.wall_ms += 20_000
+        assert !zlo.mission.ledger.refresh(mut s)
+        // Something came in: it is there, and what the person looks at stays where it is.
+        let before = rows(s).len()
+        zlo.mission.driving.remap(mut s) { mut map => zlo.mission.driving.done(mut map, "zlo-map", .Some("The map stands.")) }
+        let _ = zlo.mission.ledger.refresh(mut s)
+        assert rows(s).contains("p-zlo-map") && !rows(s).contains("w-zlo-map") && rows(s).len() >= before - 1
+    }
+}
+
+test "t brings it up on the first thing that came while the person was away, and puts it away" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let .Some(gone) = s.mission.rest.gone else { assert false; return }
+        zlo.mission.driving.typed(mut s, "t")
+        // It waits a moment: a word may follow.
+        assert !up(s)
+        zlo.mission.driving.pass(mut s, 200)
+        assert up(s) && s.mission.focus is .None
+        let .Some(key) = zlo.mission.ledger.chosen(s) else { assert false; return }
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        let .Some(first) = x.top.came.find({ l => l.key == key }) else { assert false; return }
+        assert first.at >= gone.0 && first.at <= gone.1 && !(first.kind is .Read)
+        for l in x.top.came { assert l.at >= first.at || l.at < gone.0 || l.kind is .Read }
+        // Its planet answers in the garden, and the stretch is said once, over its latest thing.
+        assert s.mission.hover == .Some(.Profile(first.profile_id.clone()))
+        assert x.lines.find_index({ l => l is .Gone }) is .Some(_)
+        t(mut s)
+        assert !up(s) && s.page is .Mission
+        // Nobody was away: nothing is picked for them.
+        s.mission.rest.gone = .None
+        t(mut s)
+        assert up(s) && zlo.mission.ledger.chosen(s) is .None && !rows(s).contains("~gone")
+    }
+}
+
+test "the arrows go along it and enter opens what they are on" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        let work = x.top.works[0].key.clone()
+        let ahead = x.top.coming[x.top.coming.len() - 1].key.clone()
+        let first = x.top.next[0].step.clone()
+        zlo.mission.driving.key(mut s, .Down)
+        assert zlo.mission.ledger.chosen(s) == .Some(work)
+        zlo.mission.driving.key(mut s, .Up)
+        assert zlo.mission.ledger.chosen(s) == .Some(ahead)
+        for _ in 0..40 { zlo.mission.driving.key(mut s, .Up) }
+        // The first of all is a next step: enter writes it on the line, and sends nothing.
+        s.mission.live.sent.clear()
+        zlo.mission.driving.key(mut s, .Enter)
+        assert s.mission.bar.input.text == first && s.mission.live.sent.is_empty() && up(s)
+        let t = opened_up()
+        for _ in 0..200 { zlo.mission.driving.key(mut t, .Down) }
+        assert zlo.mission.ledger.chosen(t) is .Some(_)
+        zlo.mission.driving.key(mut t, .Enter)
+        assert zlo.mission.sheet.shown(t)
+        // Closed, the timeline stands where it stood.
+        zlo.mission.driving.key(mut t, .Escape)
+        assert up(t) && zlo.mission.ledger.chosen(t) is .Some(_)
+    }
+}
+
+test "it stays beside the garden and goes with the person" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        assert zlo.mission.ledger.whose(s) is .None
+        // Nova goes on speaking beside it.
+        assert !zlo.mission.queue.folded(s)
+        zlo.mission.names.press(mut s, .Profile("zlo"))
+        assert up(s) && zlo.mission.ledger.whose(s) == .Some("zlo")
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        for l in x.top.came { assert l.profile_id == "zlo" }
+        for l in x.top.works { assert l.profile_id == "zlo" }
+        assert !x.top.coming.any({ l => l.kind is .Runs })
+        zlo.mission.driving.key(mut s, .Right)
+        assert up(s) && s.mission.focus != .Some("zlo") && zlo.mission.ledger.whose(s) == s.mission.focus
+        // A sheet lies over it.
+        zlo.mission.names.press(mut s, .Project("thesis-ch3"))
+        assert zlo.mission.sheet.shown(s) && !up(s) && zlo.mission.ledger.shown(s)
+        zlo.mission.driving.key(mut s, .Escape)
+        assert up(s)
+        zlo.mission.overview(mut s)
+        assert up(s) && zlo.mission.ledger.whose(s) is .None
+        // Bare sand and a notch of the wheel step out of the planet, and never put it away.
+        for wheel in [false, true] {
+            zlo.mission.names.press(mut s, .Profile("zlo"))
+            for _ in 0u64..2 {
+                s.now_ns += 2_000_000_000
+                if wheel { zlo.mission.stage.on(mut s, .Wheel { dx: 0.0, dy: 40.0, precise: false }) }
+                    else { zlo.mission.stage.on(mut s, .Down { x: 2.0, y: 300.0 }); zlo.mission.stage.on(mut s, .Up { x: 2.0, y: 300.0 }) }
+                assert up(s) && s.mission.focus is .None
+            }
+        }
+        // The talk with Nova goes on beside it, and catching up too.
+        zlo.mission.talk.open(mut s)
+        assert zlo.mission.talk.showing(s) && up(s)
+        let c = opened_up()
+        zlo.mission.driving.key(mut c, .Space)
+        assert zlo.mission.round.going(c) && up(c)
+        zlo.mission.driving.key(mut c, .Escape)
+        assert !zlo.mission.round.going(c) && up(c)
+        let u = opened_up()
+        zlo.mission.driving.key(mut u, .Escape)
+        assert !zlo.mission.ledger.shown(u)
+    }
+}
+
+test "in a narrow window it makes way for the garden" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        s.window.w = 700.0
+        s.mission.size.w = 700.0
+        assert zlo.mission.pane.covers(s) && zlo.mission.queue.folded(s)
+        zlo.mission.focus_profile(mut s, "zlo")
+        assert !zlo.mission.ledger.shown(s)
+        zlo.mission.pane.toggle_timeline(mut s)
+        zlo.mission.talk.open(mut s)
+        assert zlo.mission.talk.showing(s) && !zlo.mission.ledger.shown(s)
+    }
+}
+
+test "a sentence that begins with its letter is a sentence, and the timeline is as it was" {
+    provide { std.sys.Random.Fixed } {
+        for (words, open) in [("the date is fixed", false), ("the date is fixed", true), ("quickly now", false), ("quickly now", true)] {
+            let s = if open { opened_up() } else { after_four_hours() }
+            for c in words.chars() { let _ = zlo.mission.input.typed(mut s, std.text.from_scalar(c)) }
+            zlo.mission.driving.pass(mut s, 400)
+            assert s.mission.bar.input.text == words && zlo.mission.ledger.shown(s) == open && s.mission.quiet.pick is .None
+            // Slower than it waits: it moved, and moves back.
+            let t = if open { opened_up() } else { after_four_hours() }
+            for c in words.chars() { let _ = zlo.mission.input.typed(mut t, std.text.from_scalar(c)); zlo.mission.driving.pass(mut t, 250) }
+            assert t.mission.bar.input.text == words && zlo.mission.ledger.shown(t) == open
+        }
+        // On a sheet every letter is said there.
+        let s = after_four_hours()
+        zlo.mission.names.press(mut s, .Project("thesis-ch3"))
+        for c in "try again".chars() { let _ = if c == ' ' { zlo.mission.input.key(mut s, .Space, ui.Mods {}) } else { zlo.mission.input.typed(mut s, std.text.from_scalar(c)) } }
+        zlo.mission.driving.pass(mut s, 400)
+        assert s.mission.sheet.reply.text == "try again" && !zlo.mission.ledger.shown(s)
+    }
+}
+
+test "what is searched for is found in the garden too, and nothing stands over it" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        // The person has read on.
+        zlo.mission.ledger.on(mut s, .Scroll { dy: 500.0 })
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        let .Some(fresh) = x.top.came.find({ l => l.kind is .New }) else { assert false; return }
+        zlo.mission.ledger.on(mut s, .Pasted { text: fresh.title.clone() })
+        zlo.scenes.pane.page(mut s)
+        assert rows(s).contains(fresh.key)
+        if s.mission.ledger.open is .Some(y) { assert y.feed.top() == (0, 0.0) } else { assert false }
+        for k in ["now", "head-next", "head-coming", "~gone"] { assert !rows(s).contains(k) }
+        zlo.mission.ledger.on(mut s, .Pasted { text: " xyzzy" })
+        zlo.scenes.pane.page(mut s)
+        assert rows(s).is_empty()
+    }
+}
+
+test "what is in the garden and in the history at once stands there once" {
+    provide { std.sys.Random.Fixed } {
+        let s = opened_up()
+        let .Some(x) = s.mission.ledger.open else { assert false; return }
+        let .Some(l) = x.top.came.find({ l => l.key.starts_with("p-") }) else { assert false; return }
+        let id = l.key[2..l.key.len()].clone()
+        let page = zlo.scenes.data.ledger_page(.None, "")
+        page.rows[0].thread_id = id.clone()
+        zlo.mission.ledger.landed(mut s, "", x.asked, false, .Ok(move page))
+        assert !rows(s).contains(id) && rows(s).contains(l.key)
+    }
+}
+
+test "every profile has one next step there, a few at first, and a planet has all of its own" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let map = s.mission.store.map.clone()
+        for f in mut map.profiles {
+            f.projects.clear()
+            f.standing = .Some(zlo.client.mission.ProfileStanding { text: "Fine.", next: ["First in ${f.profile_id}", "Second in ${f.profile_id}"], written_at: s.wall_ms - HOUR })
+        }
+        map.attention.clear()
+        let n = map.profiles.len()
+        zlo.mission.set_map(mut s, move map)
+        assert could_come(s, .None).len() == n && could_come(s, .Some("zlo")).len() == 2
+        let all = top(s, .None, false)
+        assert all.next.len() == STEPS && all.next_more == n - STEPS && top(s, .None, true).next.len() == n
+        zlo.mission.pane.toggle_timeline(mut s)
+        assert rows(s).contains("~every")
+        zlo.mission.ledger.on(mut s, .Every)
+        assert !rows(s).contains("~every") && rows(s).filter({ k => k.starts_with("next-") }).len() == n
+    }
+}
+
+test "times to come are said as a person would" {
+    provide { std.sys.Random.Fixed } {
+        let s = after_four_hours()
+        let l = zlo.mission.day.Light { key: "x", at: s.wall_ms + 24 * HOUR, kind: .Runs, profile_id: "zlo", title: "x", way: .Calendar }
+        assert zlo.mission.day.when(s, l) == "Tomorrow, ${s.zone.say(l.at, "%H:%M")}"
+        // A day to keep has no hour.
+        l.kind = .Date
+        assert zlo.mission.day.when(s, l) == "Tomorrow"
+        l.at = s.wall_ms + 40 * 24 * HOUR
+        assert !zlo.mission.day.when(s, l).contains(":")
+    }
+}

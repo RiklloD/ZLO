@@ -167,21 +167,26 @@ fn whom(s: zlo.State) -> str { if zlo.mission.bar.address(s) is .Profile { id, .
 
 /// Back at a profile after days, the person reads where it stands, and gives it what could come next without
 /// thinking up the words.
-test "a planet says where it stands and takes the next step from there" {
+test "a planet says where it stands, and its timeline takes the next step from there" {
     provide { std.sys.Random.Fixed } {
         let s = told("mission-stands")
         let .Some(x) = zlo.mission.rest.introduction(s) else { assert false; return }
-        assert x.lead.starts_with("Chapter 3 is drafted") && x.under == "Written 25 min ago." && x.next.len() == 3
+        assert x.lead.starts_with("Chapter 3 is drafted") && x.under == "Written 25 min ago."
         let w = zlo.hand.window(mut s)
         defer w.close()
         let step = "Draw the three figures of the method chapter"
-        assert zlo.mission.driving.press(mut s, mut w, ["mc-intro", "steps", "mc-next-thesis-$step", "face", "step"])
+        assert !zlo.hand.shows(w, step)
+        let _ = zlo.mission.input.typed(mut s, "t")
+        zlo.mission.driving.pass(mut s, 300)
+        zlo.hand.look(mut s, mut w)
+        assert zlo.hand.shows(w, "Could come next")
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["mc-time-next-thesis-$step", "at", "hit"]))
         // It can be said better first.
         assert s.mission.bar.input.focused && s.mission.bar.input.text == step
         assert whom(s) == "thesis"
         // Put aside, a word on the line is not lost to another press.
         zlo.mission.bar.rest(mut s)
-        zlo.hand.act(mut s, mut w, [.Tick { now_ns: 2_000_000_000 }])
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 2_000_000_000 }])
         zlo.mission.rest.on(mut s, .Step { to: .None, words: "Ask the supervisor for a date in February" })
         assert s.mission.bar.input.text.lines().len() == 2
 
@@ -191,29 +196,28 @@ test "a planet says where it stands and takes the next step from there" {
     }
 }
 
-fn offered(s: zlo.State) -> str { std.text.join(["${x.at}: ${x.step}" for x in zlo.mission.rest.could_come(s)], " | ") }
+fn offered(s: zlo.State) -> str { std.text.join(["${x.at}: ${x.step}" for x in zlo.mission.timeline.could_come(s, .None)], " | ") }
 
-/// With several things side by side, a quiet moment offers one next step in each: a press writes it, addressed
-/// there, and what is not wanted goes for good.
-test "a quiet garden offers what could come next across profiles" {
+/// With several things side by side, the timeline offers one next step in each: a press writes it, addressed there, and
+/// what is not wanted goes for good.
+test "the timeline offers what could come next across profiles" {
     provide { std.sys.Random.Fixed } {
         let s = told("mission-could-come")
         // One each, where there is one.
         assert offered(s) == "club: Write to the three speakers for the open evening | thesis: Draw the three figures of the method chapter"
         let w = zlo.hand.window(mut s)
         defer w.close()
-        let first = "mc-next-thesis-Draw the three figures of the method chapter"
-        assert zlo.mission.driving.press(mut s, mut w, ["mc-could-come", first, "face", "not", "press"])
-        // Only that: the row under it was not pressed with it.
+        assert zlo.hand.shows(w, "Draw the three figures of the method chapter")
+        zlo.mission.rest.on(mut s, .NotThis { at: "thesis", step: "Draw the three figures of the method chapter" })
+        zlo.hand.look(mut s, mut w)
         assert s.mission.bar.input.text.is_empty() && s.prefs.mission_declined == ["thesis: Draw the three figures of the method chapter"]
         assert offered(s).ends_with("| thesis: Prepare the questions for the January interviews")
-        assert zlo.mission.driving.drawn(w, ["mc-could-come", "mc-next-thesis-Prepare the questions for the January interviews"])
+        assert zlo.hand.shows(w, "Prepare the questions for the January interviews") && !zlo.hand.shows(w, "Draw the three figures of the method chapter")
 
         let speakers = "Write to the three speakers for the open evening"
-        assert zlo.mission.driving.press(mut s, mut w, ["mc-could-come", "mc-next-club-$speakers", "face", "step"])
+        zlo.hand.press(mut s, mut w, zlo.hand.find(w, ["mc-time-next-club-$speakers", "at", "hit"]))
         assert whom(s) == "club" && s.mission.bar.input.text == speakers
-        // Something new, or an old note, and there is nothing to offer.
-        assert offered(told("mission-stands")).is_empty()
+        // An old note, and there is nothing to offer.
         let old = told("mission-could-come")
         old.wall_ms += 15 * 86_400_000
         assert offered(old).is_empty()

@@ -10,11 +10,12 @@
 ///   take the answer with that number while Nova asks, the result with that number while many are told as one,
 ///   and what could follow a result with that number; else they go to a planet. `Enter` takes the
 ///   recommended answer of a decision the person walked to, where the rules allow one (`queue.enter`).
-/// - `t` brings up the day (`day`): `Left` and `Right` go from light to light on it, `Enter` goes there.
-/// - `q` chooses on that line until when it is quiet (`quiet`): the arrows move the end, `Enter` keeps it, and
-///   `q` once more ends the quiet there is.
-/// - `r` reads the next result, `e` settles the open (or selected) read project, `l` opens the planet's
-///   history, `mod+z` takes back what was done last, `mod+n` opens Nova.
+/// - `t` brings up the timeline and puts it away (`timeline`); while it is up, `Up` and `Down` go along it and `Enter`
+///   opens what they are on.
+/// - `q` chooses until when it is quiet (`quiet`): the arrows move the end, `Enter` keeps it, and `q` once more ends
+///   the quiet there is.
+/// - `r` reads the next result, `e` settles the open (or selected) read project, `mod+z` takes back what was done
+///   last, `mod+n` opens Nova.
 /// - `?` lays all of these over the garden (`keys`).
 /// - Over the whole conversation of a thread none of them count: letters go into its message (`whole`).
 ///
@@ -95,17 +96,21 @@ fn on_its_way(mut s: zlo.State, move say: zlo.kit.EditorSay) -> bool {
     true
 }
 
-/// A letter that brought up the day's line, and when.
+/// A letter that did something and may have been the first of a word, and when.
 pub struct Begun { letter: str, at_ns: u64 }
 
 /// Another letter this shortly after it, and it was no key but the first letter of "tell me" or "quickly".
 const WORD_NS: u64 = 1_000_000_000
+/// `t` waits this long before the timeline moves, so that it does not come and go under somebody who types.
+const HELD_MS: u64 = 160
 
 fn words_after_all(mut s: zlo.State, t: str) -> bool {
     let .Some(b) = std.mem.replace(mut s.mission.begun, .None) else { return false }
     // Twice the same is the key again.
-    if t == b.letter || !s.mission.day.open || s.now_ns.saturating_sub(b.at_ns) > WORD_NS || !std.text.is_alphanumeric(std.text.decode_char(t, 0).c) { return false }
-    zlo.mission.day.shut(mut s)
+    if t == b.letter || s.now_ns.saturating_sub(b.at_ns) > WORD_NS || !std.text.is_alphanumeric(std.text.decode_char(t, 0).c) { return false }
+    if b.letter == "q" { if !zlo.mission.quiet.back(mut s) { return false } }
+    // It moved already: it goes back to how it was.
+    else if s.waits_for("mission-timeline") { s.forget("mission-timeline") } else { zlo.mission.pane.toggle_timeline(mut s) }
     let both = "${b.letter}$t"
     if !zlo.mission.sheet.write(mut s, both) { zlo.mission.bar.focus(mut s, both) }
     true
@@ -138,16 +143,6 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
         }
         if took { return true }
     }
-    if zlo.mission.day.told_of(s) {
-        let took = match k {
-            .Left => zlo.mission.day.step(mut s, false)
-            .Right => zlo.mission.day.step(mut s, true)
-            .Enter => zlo.mission.day.enter(mut s)
-            .Escape => zlo.mission.day.back(mut s)
-            _ => false
-        }
-        if took { return true }
-    }
     if zlo.mission.round.hears(s) {
         let took = match k {
             .Left => zlo.mission.round.step(mut s, false)
@@ -157,6 +152,13 @@ pub fn key(mut s: zlo.State, k: ui.KeyIn, mods: ui.Mods) -> bool {
         }
         if took { return true }
     }
+    let along = match k {
+        .Down => zlo.mission.ledger.step(mut s, true)
+        .Up => zlo.mission.ledger.step(mut s, false)
+        .Enter => zlo.mission.ledger.enter(mut s)
+        _ => false
+    }
+    if along { return true }
     match k {
         // What the column's foot opened, then the garden, a step at a time.
         .Escape => zlo.mission.desk.back(mut s) || zlo.mission.back(mut s)
@@ -198,7 +200,7 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
     match t {
         " " => return zlo.mission.round.next(mut s)
         "?" => { s.mission.keys = true; return true }
-        "0" => return zlo.mission.back(mut s)
+        "0" => return zlo.mission.out(mut s)
         "@" => { zlo.mission.bar.focus(mut s, "@"); return true }
         // `/` puts the caret in the open sheet, else opens the conversation, or up close the line to the
         // profile there.
@@ -208,12 +210,17 @@ pub fn typed(mut s: zlo.State, t: str) -> bool {
             return true
         }
         "r" => return zlo.mission.rest.read_next(mut s)
-        "t" | "q" => {
-            let brought = if t == "t" { zlo.mission.day.toggle(mut s) } else { zlo.mission.quiet.toggle(mut s) }
-            if brought { if s.mission.day.open { s.mission.begun = .Some(Begun { letter: t.clone(), at_ns: s.now_ns }) }; return true }
+        // On a sheet a letter is the first of what is said there.
+        "t" => if zlo.mission.timeline.can(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.reader.shown(s) {
+            s.later("mission-timeline", HELD_MS, .Mission(.TimelineKey))
+            s.mission.begun = .Some(Begun { letter: "t", at_ns: s.now_ns })
+            return true
+        }
+        "q" => if zlo.mission.quiet.toggle(mut s) {
+            if zlo.mission.quiet.choosing(s) { s.mission.begun = .Some(Begun { letter: "q", at_ns: s.now_ns }) }
+            return true
         }
         "e" => if settle_target(s) is .Some(id) { zlo.mission.settling.settle(mut s, id); return true }
-        "l" => if s.mission.focus is .Some(_) && !zlo.mission.sheet.shown(s) { let at = s.mission.focus.clone(); zlo.mission.ledger.open(mut s, at); return true }
         _ => {}
     }
     if t.len() == 1 && t.byte(0) >= '1' && t.byte(0) <= '9' {
@@ -246,8 +253,8 @@ pub fn bind(s: zlo.State, mut v: ui.View<zlo.Msg>) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'z' }, cmd, .Mission(.Undo))
     v.key(.Char { ch: 'n' }, cmd, .Mission(.Speak))
-    v.key(.Char { ch: 'j' }, cmd, .Mission(.History))
-    v.key(.Char { ch: 'e' }, cmd, .Mission(.History))
+    v.key(.Char { ch: 'j' }, cmd, .Mission(.Timeline))
+    v.key(.Char { ch: 'e' }, cmd, .Mission(.Timeline))
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .Mission(.Desk(.ToggleActivity)))
     if s.over.pop is .None && !s.command.open { v.key(.Escape, ui.Mods {}, .Mission(.Field { key: .Escape })) }
 }

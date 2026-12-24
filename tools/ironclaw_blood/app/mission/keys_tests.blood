@@ -94,15 +94,8 @@ test "every key on the sheet does what the sheet says" {
                 press(mut s, .Enter)
                 first > s.wall_ms && later > first && zlo.mission.quiet.until(s) == .Some(later)
             }
-            "The day, from light to light" => {
-                types(mut s, "t")
-                let first = (s.mission.day.at ?? "").clone()
-                press(mut s, .Left)
-                let before = (s.mission.day.at ?? "").clone()
-                press(mut s, .Escape)
-                !first.is_empty() && !before.is_empty() && first != before && !s.mission.day.open
-            }
-            "What was done before" => { zlo.mission.on(mut s, .History); zlo.mission.ledger.shown(s) }
+            "The timeline, and put it away" => { types(mut s, "t"); zlo.mission.driving.pass(mut s, 200); zlo.mission.ledger.shown(s) }
+            "Along the timeline" => { zlo.mission.on(mut s, .Timeline); press(mut s, .Down); zlo.mission.ledger.chosen(s) is .Some(_) }
             "These keys" => { types(mut s, "?"); s.mission.keys }
             _ => false
         }

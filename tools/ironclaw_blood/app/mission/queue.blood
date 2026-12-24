@@ -290,10 +290,10 @@ pub fn Signal.profile_id(x: Signal) -> str {
     match x { .Start(c) => c.start.profile_id.clone(), .Decision(stack) => if stack.is_empty() { "" } else { stack[0].profile_id.clone() } }
 }
 
-/// A sheet or the ledger is open: the person is reading one thing, and what else waits folds
-/// to Nova's count so the panel and the map keep their room.
+/// A sheet or a page is open: the person is reading one thing, and what else waits folds to Nova's count so the panel
+/// and the map keep their room. The timeline only stands beside the garden, but in a narrow window, where it covers it.
 pub fn folded(s: zlo.State) -> bool {
-    zlo.mission.sheet.shown(s) || zlo.mission.ledger.shown(s) || zlo.mission.reader.shown(s)
+    zlo.mission.sheet.shown(s) || zlo.mission.reader.shown(s) || zlo.mission.ledger.shown(s) && zlo.mission.pane.covers(s)
 }
 
 /// Everything Nova could ask, first to last: its own proposed start, then the decisions. What

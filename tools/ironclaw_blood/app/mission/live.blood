@@ -436,7 +436,7 @@ pub fn present(mut s: zlo.State, d: zlo.client.mission.MissionPresentDirective) 
         .HoldWords | .HoldStart => {}
     }
     // A page Nova opened takes the talk's place: what it goes on to say about it is read under the garden.
-    if action is .OpenSheet | .OpenFile | .OpenChange | .OpenHistory && answers && zlo.mission.queue.folded(s) { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
+    if action is .OpenSheet | .OpenFile | .OpenChange | .OpenHistory && answers && (zlo.mission.queue.folded(s) || s.mission.focus is .Some(_)) { zlo.mission.talk.led(mut s, s.mission.focus.clone()) }
 }
 
 /// Brings a decision forward. Nova's word on a question sits beside the agent's own; on an approval, sign-in,

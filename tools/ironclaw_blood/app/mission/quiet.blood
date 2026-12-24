@@ -2,8 +2,9 @@
 /// nothing left waiting is sent after them; the garden lies in the dusk, its lantern turned low, and shows
 /// everything as it always does. When the time is up, one notification says what came in and what waits.
 ///
-/// The time is chosen on the day's line (`day`): now is pulled ahead, or `q` and the arrows. The bell's panel and
-/// the command menu have it too. It is kept with the preferences, so it outlives a restart.
+/// The time is chosen in Nova's place: `q`, or a press on it in the timeline or the title bar, then the arrows or the
+/// words under it. The bell's panel and the command menu have it too. It is kept with the preferences, so it outlives a
+/// restart.
 ///
 /// "Stay quiet" in the bell's panel is the same without an end.
 namespace zlo.mission.quiet
@@ -16,17 +17,19 @@ const MORNING: i64 = 8 * HOUR
 const MORNINGS: i64 = 7
 
 pub struct Part {
-    /// The end being chosen, on the day's line.
+    /// The end being chosen.
     pub pick: Option<i64> = .None
     /// Nova's answer that came meanwhile, in short.
     nova: Option<str> = .None
 }
 
 pub enum Msg {
-    /// Now is pulled along the line, `x` along it; `done` when it is let go.
-    Pull { x: f32, done: bool, cancelled: bool }
-    /// `q`, and a press on now or on the title bar's word.
+    /// `q`, and a press on its word in the timeline or the title bar.
     Toggle
+    /// An earlier end, or a later one; the one chosen is taken, or none is.
+    Step { later: bool }
+    Take
+    Leave
     Begin { until: i64 }
     End
 }
@@ -35,8 +38,10 @@ pub fn msg(move m: Msg) -> zlo.Msg { .Mission(.Quiet(move m)) }
 
 pub fn on(mut s: zlo.State, move m: Msg) {
     match m {
-        .Pull { x, done, cancelled } => pull(mut s, x, done, cancelled)
         .Toggle => { let _ = toggle(mut s) }
+        .Step { later } => { let _ = step(mut s, later) }
+        .Take => { let _ = enter(mut s) }
+        .Leave => { let _ = back(mut s) }
         .Begin { until } => begin(mut s, until)
         .End => end(mut s)
     }
@@ -106,46 +111,22 @@ pub fn offers(s: zlo.State) -> Vec<(str, i64)> {
     out
 }
 
-/// What a pull to `x` on a line `w` long names; none while it is still at now.
-fn pulled_to(s: zlo.State, x: f32, w: f32) -> Option<i64> {
-    let all = stops(s)
-    if all.is_empty() || x <= (zlo.mission.day.along(0, w) + zlo.mission.day.along(all[0] - s.wall_ms, w)) * 0.5 { return .None }
-    let best: Option<i64> = .None
-    let least: f32 = std.f32.INFINITY
-    for at in all { let d = std.f32.abs(zlo.mission.day.along(at - s.wall_ms, w) - x); if d < least { least = d; best = .Some(at) } }
-    best
+/// Whether an end can be chosen: Nova's place is free for it, with nothing written there.
+fn can(s: zlo.State) -> bool {
+    zlo.mission.timeline.can(s) && !s.mission.rig.hushed() && !s.mission.keys && !zlo.mission.talk.showing(s) && !s.mission.bar.commanding() && !zlo.voice.busy_in(s, .Line)
+        && !(zlo.mission.pane.open(s) && zlo.mission.pane.covers(s)) && !zlo.mission.sheet.full(s)
 }
-
-fn pull(mut s: zlo.State, x: f32, done: bool, cancelled: bool) {
-    if cancelled { rest(mut s); return }
-    let to = pulled_to(s, x, zlo.mission.day.length(s))
-    if !done {
-        if to is .None && s.mission.quiet.pick is .None && !s.mission.day.open { return }
-        zlo.mission.day.hold(mut s)
-        s.mission.quiet.pick = to
-        s.mission.toast = .None
-        dim(mut s)
-        return
-    }
-    // Let go where it was: a press.
-    if to is .None && s.mission.quiet.pick is .None && !(s.mission.day.open && is_on(s)) { let _ = toggle(mut s); return }
-    rest(mut s)
-    if to is .Some(at) { begin(mut s, at) } else if is_on(s) { end(mut s) }
-}
-
-/// The line went down under the choice.
-pub fn dropped(mut s: zlo.State) { s.mission.quiet.pick = .None; dim(mut s) }
 
 /// Whether an end is being chosen: the arrows, `Enter` and Escape are then for it.
-pub fn choosing(s: zlo.State) -> bool { s.mission.quiet.pick is .Some(_) && zlo.mission.day.told_of(s) }
+pub fn choosing(s: zlo.State) -> bool { s.mission.quiet.pick is .Some(_) && can(s) }
 
 /// `q`: chooses, an hour to begin with. Once more it ends the quiet there is, or lets the choice go.
 pub fn toggle(mut s: zlo.State) -> bool {
     if choosing(s) { rest(mut s); if is_on(s) { end(mut s) }; return true }
-    if !zlo.mission.day.shows(s) { return false }
+    zlo.mission.clear_way(mut s)
+    if !can(s) { return false }
     s.mission.quiet.pick = near(s, until(s) ?? s.wall_ms + HOUR)
     s.mission.toast = .None
-    zlo.mission.day.hold(mut s)
     dim(mut s)
     true
 }
@@ -169,10 +150,7 @@ pub fn enter(mut s: zlo.State) -> bool {
 
 pub fn back(mut s: zlo.State) -> bool { if choosing(s) { rest(mut s); true } else { false } }
 
-fn rest(mut s: zlo.State) {
-    dropped(mut s)
-    zlo.mission.day.shut(mut s)
-}
+fn rest(mut s: zlo.State) { s.mission.quiet.pick = .None; dim(mut s) }
 
 // ── it begins and ends ───────────────────────────────────────────────────
 
@@ -216,7 +194,7 @@ fn turn(mut s: zlo.State) {
     let from = s.prefs.mission_quiet_from
     let nova = s.mission.quiet.nova.clone()
     off(mut s)
-    // The day has the stretch lit, as after an absence.
+    // The timeline has the stretch lit, as after an absence.
     if from > 0 && from < at { s.mission.rest.gone = .Some((from, at)) }
     zlo.mission.herald.quiet_over(mut s, from, nova)
 }
@@ -226,38 +204,32 @@ pub fn hold_nova(mut s: zlo.State, said: str) { s.mission.quiet.nova = .Some(sai
 
 // ── how it looks ─────────────────────────────────────────────────────────
 
-/// Its ink on the line: neither the lamp's nor any planet's.
-fn ink(p: zlo.kit.Palette, much: f32) -> ui.Color { zlo.kit.tint(p.bg, p.text, much) }
+/// What the choice takes at the foot of the garden: the words, and what can be done under them.
+pub const CHOICE_H: f32 = 118.0
 
-/// The end on the line, chosen or kept.
-pub fn end_shown(s: zlo.State) -> Option<i64> { if s.mission.quiet.pick is .Some(at) { .Some(at) } else { until(s) } }
-
-/// The stretch it lasts, as a band from now on, with its end.
-pub fn band(mut c: ui.canvas.Ctx, s: zlo.State, from: f32, to: f32, y: f32, open: f32) {
+/// Nova's place while the end is chosen.
+pub fn choice(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
+    let .Some(at) = s.mission.quiet.pick else { return }
     let p = s.l.p
-    let much = if s.mission.quiet.pick is .Some(_) { 0.34 } else { 0.22 }
-    let (a, b) = (ui.canvas.Pt { x: from + 4.0, y }, ui.canvas.Pt { x: to, y })
-    if to > from + 5.0 { c.line(a, b, ui.canvas.StrokeStyle { width: 4.0 + 3.0 * open, ink: ink(p, much), caps: ui.CAP_ROUND }) }
-    c.line(ui.canvas.Pt { x: to, y: y - 4.5 - 3.5 * open }, ui.canvas.Pt { x: to, y: y + 4.5 + 3.5 * open }, ui.canvas.StrokeStyle { width: 1.5, ink: ink(p, 0.9), caps: ui.CAP_ROUND })
+    v.col("mc-quiet-choice", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Fixed { pt: width }, h: .Fixed { pt: CHOICE_H }, align: .Center }) { mut v =>
+        v.row("for", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", zlo.mission.phrase.capital(long(at - s.wall_ms)), zlo.mission.optics.line(p).tint(p.muted)) }
+        one(s, mut v, "title", "Quiet until ${told(s, at)}", zlo.mission.optics.lead(p), width)
+        zlo.kit.gap_h(mut v, "over-said", 4.0)
+        one(s, mut v, "said", "Nothing interrupts you. What came in is told then, in one piece.", zlo.mission.optics.reading(p).tint(p.muted), width)
+        zlo.kit.push(mut v, "over-deeds")
+        v.row("deeds", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            zlo.mission.nova.action(s, mut v, "mc-quiet-less", "Earlier", "←", msg(.Step { later: false }))
+            zlo.mission.nova.action(s, mut v, "mc-quiet-more", "Later", "→", msg(.Step { later: true }))
+            zlo.mission.nova.action(s, mut v, "mc-quiet-take", "Be quiet", "Enter", msg(.Take))
+            if is_on(s) { zlo.mission.nova.action(s, mut v, "mc-quiet-end", "End it now", "Q", msg(.Toggle)) } else { zlo.mission.nova.action(s, mut v, "mc-quiet-leave", "Leave it", "Esc", msg(.Leave)) }
+        }
+    }
 }
 
-/// What Nova's place says while the end is chosen.
-pub fn words(s: zlo.State, mut v: ui.View<zlo.Msg>, at: i64, width: f32) {
-    let p = s.l.p
-    v.row("for", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", zlo.mission.phrase.capital(long(at - s.wall_ms)), zlo.mission.optics.line(p).tint(p.muted)) }
-    zlo.mission.day.one(s, mut v, "title", "Quiet until ${told(s, at)}", zlo.mission.optics.lead(p), width)
-    zlo.kit.gap_h(mut v, "over-said", 4.0)
-    zlo.mission.day.one(s, mut v, "said", if is_on(s) { "Press Q to end it now." } else { "Nothing interrupts you. What came in is told then, in one piece." }, zlo.mission.optics.reading(p).tint(p.muted), width)
-}
-
-/// What it says with the pointer on now.
-pub fn offer(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
-    let p = s.l.p
-    let (title, said) = if until(s) is .Some(at) { ("Quiet until ${told(s, at)}", "Pull it further, or back to now to end it.") } else { (s.zone.say(s.wall_ms, "%H:%M"), "Pull now ahead, and nothing interrupts you until then.") }
-    v.row("for", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => zlo.kit.line(mut v, s.l, "t", "Now", zlo.mission.optics.line(p).tint(p.muted)) }
-    zlo.mission.day.one(s, mut v, "title", title, zlo.mission.optics.lead(p), width)
-    zlo.kit.gap_h(mut v, "over-said", 4.0)
-    zlo.mission.day.one(s, mut v, "said", said, zlo.mission.optics.reading(p).tint(p.muted), width)
+/// One line in the middle, cut where the room ends.
+fn one(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, text: str, t: zlo.kit.Type, width: f32) {
+    let w = std.f32.min(std.f32.ceil(v.measure_text(text, s.l.font(t))) + 1.0, width)
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", text, t) }
 }
 
 fn sign_type(p: zlo.kit.Palette) -> zlo.kit.Type { zlo.mission.optics.word(p).tint(p.muted).lit(p.text) }

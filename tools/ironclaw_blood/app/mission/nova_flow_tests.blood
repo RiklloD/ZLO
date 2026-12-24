@@ -228,12 +228,12 @@ test "what nova says of a page she opened is read beside it" {
     provide { std.sys.Random.Fixed } {
         let s = scene("mission-talk")
         zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
-        assert zlo.mission.ledger.shown(s) && !zlo.mission.talk.showing(s)
-        assert s.mission.focus is .None
+        // Everybody's stands beside the talk, which goes on.
+        assert zlo.mission.ledger.shown(s) && zlo.mission.talk.showing(s) && s.mission.focus is .None
+        // One planet's is beside that planet, and what she says of it is read under it.
+        zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory), profile_id: .Some("zlo") })
+        assert zlo.mission.ledger.whose(s) == .Some("zlo") && !zlo.mission.talk.showing(s)
         assert zlo.mission.talk.fold(s) is .Some(_)
-        zlo.mission.driving.key(mut s, .Escape)
-        assert !zlo.mission.ledger.shown(s)
-        assert zlo.mission.talk.fold(s) is .None
     }
 }
 
@@ -480,11 +480,11 @@ test "nova moves nothing behind a settings page in front" {
         let s = only([question()])
         zlo.frame.show(mut s, .Usage)
         zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
-        assert !zlo.mission.pane.history(s)
+        assert !zlo.mission.pane.timeline(s)
         // From another window it is what the person comes back to.
         s.window.active = false
         zlo.mission.live.present(mut s, zlo.client.mission.MissionPresentDirective { action: .Known(.OpenHistory) })
-        assert zlo.mission.pane.history(s)
+        assert zlo.mission.pane.timeline(s)
     }
 }
 

@@ -13,7 +13,7 @@ pub fn lines() -> Vec<Line> {
         Line { title: "Talk to Nova", key: 'n' }
         Line { title: "Toggle Sidebar", key: 'b' }
         Line { title: "Toggle Activity", key: 'b', alt: true }
-        Line { title: "Toggle History", key: 'j' }
+        Line { title: "Toggle Timeline", key: 'j' }
         Line { title: "Command Menu…", key: 'k' }
         Line { title: "Find in Thread…", key: 'f' }
         Line { title: "Model Picker…", key: 'm', shift: true }

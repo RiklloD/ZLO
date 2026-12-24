@@ -160,7 +160,7 @@ pub fn set_map(mut s: zlo.State, move map: zlo.client.mission.MissionMap) {
         }
     }
     if s.mission.hover is .Some(id) { if !s.mission.sky.has(id) { s.mission.hover = .None } }
-    if zlo.mission.ledger.whose(s) is .Some(id) { if s.mission.sky.planet(id) is .None { let _ = zlo.mission.ledger.close(mut s) } }
+    if zlo.mission.ledger.whose(s) is .Some(id) { if s.mission.sky.planet(id) is .None { zlo.mission.ledger.follow(mut s, .None) } }
     if s.mission.selected is .Some(id) { if !s.mission.sky.has(id) { s.mission.selected = .None } }
     // Between two turns a project can be off the map for a moment: back on it, the camera is with it again
     // while its sheet is open.
@@ -283,19 +283,23 @@ pub fn focus_profile(mut s: zlo.State, profile_id: str) {
     s.mission.hover = .None
     zlo.mission.rest.moved(mut s, false)
     s.mission.bar.picked = .None
-    // Another profile's history does not follow the camera.
-    if zlo.mission.ledger.whose(s) is .Some(id) { if id != profile_id { let _ = zlo.mission.ledger.close(mut s) } }
+    clear_way(mut s)
+    zlo.mission.ledger.follow(mut s, .Some(profile_id.clone()))
     s.mission.cursor = .Some(.Profile(profile_id.clone()))
 }
 
-/// Closes the sheet, the history and any drawer. Nothing about a run changes.
+/// Closes the sheet and any drawer. Nothing about a run changes. The timeline stays beside the garden until the person
+/// puts it away.
 pub fn close_panels(mut s: zlo.State) {
     let _ = zlo.mission.reader.close(mut s)
     let _ = zlo.mission.sheet.close(mut s)
-    let _ = zlo.mission.ledger.close(mut s)
+    clear_way(mut s)
     s.mission.drawer = .None
     s.mission.selected = .None
 }
+
+/// In a narrow window the timeline lies over the garden: going anywhere in it puts it away.
+pub fn clear_way(mut s: zlo.State) { if zlo.mission.pane.covers(s) { let _ = zlo.mission.ledger.close(mut s) } }
 
 /// Back to all profiles.
 pub fn overview(mut s: zlo.State) {
@@ -306,24 +310,31 @@ pub fn overview(mut s: zlo.State) {
     let _ = zlo.mission.talk.close(mut s)
     s.mission.focus = .None
     s.mission.hover = .None
+    zlo.mission.ledger.follow(mut s, .None)
     zlo.mission.talk.unfold(mut s)
     zlo.mission.rest.moved(mut s, true)
 }
 
-/// One level out: a drawer, the history or the sheet closes, then the profile lets go. False when there was
+/// One level out: a drawer, the sheet or the timeline closes, then the profile lets go. False when there was
 /// nothing to back out of.
-pub fn back(mut s: zlo.State) -> bool {
+pub fn back(mut s: zlo.State) -> bool { step_back(mut s, true) }
+
+/// The same by the garden itself: a press on bare sand, a notch of the wheel. The person moves around there, and the
+/// timeline beside it stays.
+pub fn out(mut s: zlo.State) -> bool { step_back(mut s, zlo.mission.pane.covers(s)) }
+
+fn step_back(mut s: zlo.State, timeline: bool) -> bool {
     if zlo.mission.pictures.back(mut s) || zlo.mission.nova.hush(mut s) { return true }
     if zlo.mission.reader.close(mut s) { zlo.mission.round.resume(mut s); return true }
     // The whole conversation gives the garden back before its sheet closes.
     if zlo.mission.sheet.narrow(mut s) { return true }
     if zlo.mission.round.going(s) {
         // What was opened from it closes to it; then it ends.
-        if zlo.mission.ledger.close(mut s) || zlo.mission.sheet.close(mut s) { zlo.mission.round.resume(mut s); return true }
+        if zlo.mission.sheet.close(mut s) { zlo.mission.round.resume(mut s); return true }
         return zlo.mission.round.end(mut s)
     }
     if s.mission.drawer is .Some(_) { s.mission.drawer = .None; return true }
-    if zlo.mission.sheet.close(mut s) || zlo.mission.ledger.close(mut s) || s.mission.selected is .Some(_) {
+    if zlo.mission.sheet.close(mut s) || timeline && zlo.mission.ledger.close(mut s) || s.mission.selected is .Some(_) {
         s.mission.selected = .None
         zlo.mission.stage.hand_over(mut s)
         return true
@@ -449,8 +460,8 @@ pub fn poll(mut s: zlo.State) -> bool {
         if !zlo.mission.settling.settle_due(mut s, id) { break }
         changed = true
     }
-    // The times under the names of what works, while they can be read, and the day's line, which moves with them.
-    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s) || zlo.mission.day.shows(s) || s.mission.store.map.profiles.any({ f => zlo.mission.model.runs(f) })) {
+    // The times under the names of what works, while they can be read, and the timeline's.
+    if lively(s) && (s.mission.focus is .Some(_) || zlo.mission.desk.appears(s) || zlo.mission.ledger.shown(s) || s.mission.store.map.profiles.any({ f => zlo.mission.model.runs(f) })) {
         let minute = now / 60_000
         if minute != s.mission.minute { s.mission.minute = minute; zlo.mission.desk.minute(mut s); let _ = embers(mut s); changed = true }
         let turn = (minute + 1) * 60_000

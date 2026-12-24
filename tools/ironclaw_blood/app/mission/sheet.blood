@@ -125,9 +125,10 @@ fn called(s: zlo.State, x: Sheet) -> str {
 /// It stands over the garden as the whole conversation.
 pub fn full(s: zlo.State) -> bool { if s.mission.sheet.open is .Some(x) { x.full } else { false } }
 
-/// Opens a thread's sheet. One on a linked computer is asked there for its last turns.
+/// Opens a thread's sheet, over the timeline where that is up. One on a linked computer is asked there for its last
+/// turns.
 pub fn open(mut s: zlo.State, thread_id: str, title: str) {
-    let _ = zlo.mission.ledger.close(mut s)
+    zlo.mission.ledger.rest(mut s)
     show(mut s, thread_id, title, .None)
 }
 

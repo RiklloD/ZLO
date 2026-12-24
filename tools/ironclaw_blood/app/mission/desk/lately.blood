@@ -4,10 +4,9 @@
 namespace zlo.mission.desk.lately
 
 const BALL: f32 = 14.0
-/// How many are listed, and how many of each computer's settled work are asked for: the day (`mission.day`) lays
-/// out a week of it.
+/// How many are listed, and how many of each computer's settled work are asked for.
 const SHOWN: u64 = 6
-const PAGE: u32 = 40
+const PAGE: u32 = 12
 /// How far back lately goes.
 const SPAN_MS: i64 = 691_200_000
 

@@ -576,7 +576,7 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
         "mission-rest-point" => { with(mut s, calm()); s.mission.hover = .Some(.Profile("zlo")) }
         "mission-stands" => { with(mut s, standing()); zlo.mission.focus_profile(mut s, "thesis"); s.mission.rig.still() }
         "mission-stands-point" => { with(mut s, standing()); s.mission.hover = .Some(.Profile("homelab")) }
-        "mission-could-come" => with(mut s, noted(still()))
+        "mission-could-come" => { with(mut s, noted(still())); zlo.mission.pane.toggle_timeline(mut s); page(mut s); s.mission.rig.still() }
         "mission-rest-still" => with(mut s, still())
         "mission-rest-next" => { with(mut s, still()); zlo.scenes.desk.routines(mut s) }
         "mission-rest-away" => { with(mut s, calm()); s.mission.rest.back = .Some([]) }

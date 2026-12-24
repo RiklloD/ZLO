@@ -1,4 +1,4 @@
-/// What lies beside the garden: the sheet, the history, a document, a change, and the walk through
+/// What lies beside the garden: the sheet, the timeline, a document, a change, and the walk through
 /// what is new. Each opens on its own thing and `Esc` closes one of them at a time.
 namespace zlo.mission.pane_tests
 
@@ -19,7 +19,8 @@ test "escape closes one thing at a time and never leaves the page" {
         zlo.mission.driving.key(mut s, .Escape)
         assert !zlo.mission.sheet.shown(s) && s.mission.selected is .None
         assert s.mission.focus == .Some("zlo")
-        zlo.mission.driving.typed(mut s, "l")
+        zlo.mission.driving.typed(mut s, "t")
+        zlo.mission.driving.pass(mut s, 200)
         assert zlo.mission.ledger.shown(s)
         zlo.mission.driving.key(mut s, .Escape)
         assert !zlo.mission.ledger.shown(s) && s.mission.focus == .Some("zlo")
@@ -109,19 +110,19 @@ test "history in the garden is everybodys and waits behind what is opened" {
         let all = x.rows.clone()
         for i in 1..all.len() { assert all[i - 1].settled_at >= all[i].settled_at }
         zlo.mission.sheet.open_past(mut s, all[0])
-        assert zlo.mission.sheet.shown(s) && !zlo.mission.pane.history(s)
+        assert zlo.mission.sheet.shown(s) && !zlo.mission.pane.timeline(s)
         zlo.mission.driving.key(mut s, .Escape)
-        assert !zlo.mission.sheet.shown(s) && zlo.mission.pane.history(s)
+        assert !zlo.mission.sheet.shown(s) && zlo.mission.pane.timeline(s)
         // Kept from there: it comes back, and stays.
         s.mission.live.sent.clear()
         zlo.mission.ledger.keep(mut s, all[0].thread_id)
         assert s.mission.live.sent.len() == 2
         assert s.mission.live.sent[0] is .Settle(_) && s.mission.live.sent[1] is .Keep { keep: true, .. }
-        zlo.mission.pane.toggle_history(mut s)
+        zlo.mission.pane.toggle_timeline(mut s)
         assert !zlo.mission.ledger.shown(s)
         // At a planet it is that planet's.
         zlo.mission.focus_profile(mut s, "zlo")
-        zlo.mission.pane.toggle_history(mut s)
+        zlo.mission.pane.toggle_timeline(mut s)
         assert zlo.mission.ledger.whose(s) == .Some("zlo")
     }
 }
@@ -611,7 +612,7 @@ test "the history tells a time by the clock of its own day" {
         page.rows[0].settled_at = at
         zlo.mission.ledger.landed(mut s, "", asked, false, .Ok(move page))
         let .Some(x) = s.mission.ledger.open else { assert false; return }
-        assert x.lines[0] is .Day(d) && d == "Saturday, 25 October"
+        assert x.lines.find({ l => l is .Day(_) }) is .Some(.Day(d)) && d == "Saturday, 25 October"
         assert zlo.mission.ledger.clock(at, s.zone) == "00:30"
         assert zlo.words.when(at, s.zone.at(at)) == "25.10. 00:30"
     }

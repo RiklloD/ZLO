@@ -126,7 +126,7 @@ pub fn thread(s: zlo.State) -> str { (s.mission.store.map.nova_thread_id ?? "").
 fn held(s: zlo.State) -> bool { zlo.mission.thread.held(s, thread(s)) }
 
 /// The conversation is what the page's lower half shows.
-pub fn showing(s: zlo.State) -> bool { s.mission.talk.open && s.mission.focus is .None && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s) }
+pub fn showing(s: zlo.State) -> bool { s.mission.talk.open && s.mission.focus is .None && !zlo.mission.sheet.shown(s) && !(zlo.mission.ledger.shown(s) && zlo.mission.pane.covers(s)) }
 
 /// Whether there is anything to read back: words said, on their way, or still being fetched.
 pub fn has_words(s: zlo.State) -> bool {

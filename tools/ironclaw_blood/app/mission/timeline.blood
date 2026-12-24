@@ -1,0 +1,373 @@
+/// The timeline in the right pane, over the settled work the history reads (`ledger`): what could come next, what is
+/// coming, now with what is at work, and what came in. One fine rail runs down it with a sign for each thing where it
+/// stands in time; the stretch the person was away for is lit, so what happened meanwhile is seen before a word of it
+/// is read.
+///
+/// It is brought up and put away like a sidebar (`t`, the title bar) and stays while the person goes about the garden:
+/// at a planet it is that planet's, before the whole garden everybody's.
+namespace zlo.mission.timeline
+
+/// The sign at a row's start, and the room to its words.
+const SIGN: f32 = 14.0
+const GAP: f32 = 12.0
+const LINE: f32 = 19.0
+/// Room at the end of a row's first line: the time, or what can be done.
+pub const END_W: f32 = 62.0
+/// How many next steps are offered before the person asks for all of them.
+const STEPS: u64 = 3
+/// How many of the person's days and of the runs to come are listed; the calendar has them all.
+const DAYS: u64 = 3
+const RUNS: u64 = 1
+/// How much of what is at work across the garden stands before what came in.
+const WORKS: u64 = 3
+/// A note on where a profile stands older than this says little about today.
+const FRESH_MS: i64 = 1_209_600_000
+pub const NOW_H: f32 = 40.0
+const AHEAD_AIR: f32 = 7.0
+pub const AHEAD_H: f32 = LINE + 2.0 * AHEAD_AIR
+
+/// One thing that could come next: whose it is, by id and name, and what.
+@derive(std.Eq)
+pub struct Could { pub at: str, pub name: str, pub step: str }
+
+/// All that stands over the history, as it is now.
+@derive(std.Eq)
+pub struct Top {
+    pub next: Vec<Could> = []
+    /// How many more there are.
+    pub next_more: u64 = 0
+    /// The furthest first: time runs down the list, into the past.
+    pub coming: Vec<zlo.mission.day.Light> = []
+    pub coming_more: bool = false
+    pub works: Vec<zlo.mission.day.Light> = []
+    pub works_more: u64 = 0
+    pub came: Vec<zlo.mission.day.Light> = []
+    /// From when to when the person was away last.
+    pub gone: Option<(i64, i64)> = .None
+    /// The day it is: the headings go by it.
+    pub today: i64 = 0
+}
+
+/// The garden has something to say of time: somebody was asked for something, or a day is known.
+pub fn can(s: zlo.State) -> bool { s.mission.loaded && !s.mission.store.map.profiles.is_empty() && !zlo.mission.setup.in_front(s) }
+
+/// What could come next in `f`, without what is there already and what the person turned down.
+fn steps(s: zlo.State, f: zlo.client.mission.MapProfile) -> Vec<str> {
+    let .Some(x) = f.standing else { return [] }
+    if s.wall_ms - x.written_at >= FRESH_MS { return [] }
+    [step.clone() for step in x.next if !f.projects.any({ p => std.text.eq_ignore_ascii_case(p.title, step) }) && !s.prefs.mission_declined.contains(zlo.mission.rest.declined(f.profile_id, step))]
+}
+
+/// Of one planet all that could come next there; of the whole garden one thing in each profile where nothing goes on,
+/// the latest used first.
+pub fn could_come(s: zlo.State, whose: Option<str>) -> Vec<Could> {
+    let out: Vec<Could> = []
+    if whose is .Some(id) {
+        if s.mission.store.profile(id) is .Some(f) { for x in steps(s, f) { out.push(Could { at: id.clone(), name: f.display_name.clone(), step: x.clone() }) } }
+        return out
+    }
+    let idle: Vec<(i64, u64)> = []
+    for p in s.mission.sky.planets {
+        if p.tally.working > 0 || !zlo.mission.in_section(s, p.index) || p.index >= s.mission.store.map.profiles.len() { continue }
+        idle.push((s.mission.store.map.profiles[p.index].last_activity_at ?? 0, p.index))
+    }
+    idle.sort_by { a, b => b.0.cmp(a.0) }
+    for x in idle {
+        let f = s.mission.store.map.profiles[x.1]
+        let all = steps(s, f)
+        if !all.is_empty() { out.push(Could { at: f.profile_id.clone(), name: f.display_name.clone(), step: all[0].clone() }) }
+    }
+    out
+}
+
+/// What stands over the history of `whose` now; `every` step where the person asked for all.
+pub fn top(s: zlo.State, whose: Option<str>, every: bool) -> Top {
+    let next = could_come(s, whose)
+    let all = next.len()
+    if !every { next.truncate(STEPS) }
+    // The nearest of the person's own days and of what runs by itself.
+    let ahead = zlo.mission.day.coming(s, whose)
+    let (days, runs): (u64, u64) = (0, 0)
+    let coming: Vec<zlo.mission.day.Light> = []
+    for x in ahead {
+        if x.kind is .Date { days += 1; if days > DAYS { continue } } else { runs += 1; if runs > RUNS { continue } }
+        coming.push(x.clone())
+    }
+    let coming_more = coming.len() < ahead.len()
+    coming.reverse()
+    // One planet's is why the person went there.
+    let works = zlo.mission.day.at_work(s, whose)
+    let busy = works.len()
+    if whose is .None && busy > WORKS + 1 { works.truncate(WORKS) }
+    Top {
+        next_more: all - next.len(), next, coming, coming_more, works_more: busy - works.len(), works, came: zlo.mission.day.came(s, whose)
+        gone: s.mission.rest.gone, today: s.zone.day(s.wall_ms)
+    }
+}
+
+/// Whether something that happened at `at` did so while the person was away.
+pub fn Top.meanwhile(t: Top, at: i64) -> bool { if t.gone is .Some(g) { at >= g.0 && at <= g.1 } else { false } }
+
+/// The first thing that came in while they were away and is not read yet, by its row.
+pub fn Top.first_news(t: Top) -> Option<str> {
+    let first: Option<str> = .None
+    for l in t.came { if !(l.kind is .Read) && t.meanwhile(l.at) { first = .Some(l.key.clone()) } }
+    first
+}
+
+// ── a row ────────────────────────────────────────────────────────────────
+
+/// The rail beside a row.
+@derive(Copy, Eq)
+pub enum Rail {
+    /// None: what could come next has no time yet.
+    None
+    /// Ahead of now, fainter.
+    Ahead
+    Past
+    /// While the person was away.
+    Gone
+}
+
+/// The lamp's own light, for now and for the stretch the person was away.
+fn lamplight(p: zlo.kit.Palette, on: ui.Color, much: f32) -> ui.Color { zlo.kit.tint(on, zlo.kit.rgb(if p.light { 0x9a6a2c } else { 0xffd9a0 }), much) }
+
+/// The rail behind what is drawn after it in the same stack: from the top (or from its middle) to the foot.
+pub fn rail(s: zlo.State, mut v: ui.View<zlo.Msg>, of: Rail, on: ui.Color, from: f32 = 0.0) {
+    let p = s.l.p
+    let (ink, wide): (ui.Color, f32) = match of {
+        .None => return
+        .Ahead => (zlo.kit.tint(on, p.text, 0.10), 1.0)
+        .Past => (zlo.kit.tint(on, p.text, 0.17), 1.0)
+        .Gone => (lamplight(p, on, 0.62), 2.0)
+    }
+    v.row("rail", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.mission.pane.GUTTER + (SIGN - wide) * 0.5, top: from } }) { mut v =>
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(ink) }), w: .Fixed { pt: wide }, h: .Fill })
+    }
+    v.decorative()
+}
+
+pub struct Row {
+    /// Its row in the list, which the arrows go by.
+    pub key: str
+    /// What it is and says, for a screen reader.
+    pub spoken: str
+    pub send: zlo.Msg
+    /// The planet its work is at: it answers in the garden while the pointer is on the row.
+    pub at: str = ""
+    pub rail: Rail = .Past
+    pub tip: str = ""
+    /// Over and under its words.
+    pub air: f32 = 10.0
+    /// Something can be done with it but open it: that takes the place of what stands at its end.
+    pub deeds: bool = true
+}
+
+/// One thing on the timeline, pressed whole, `w` wide with its pads. `sign` stands on the rail, `body` gets the room for
+/// its words; `end` is what stands at its first line's end and `deed` what takes its place under the pointer.
+@inline
+pub fn row(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Row, w: f32, on: ui.Color, sign: |mut ui.View<zlo.Msg>| -> (), body: |mut ui.View<zlo.Msg>, f32| -> (), end: |mut ui.View<zlo.Msg>| -> (), deed: |mut ui.View<zlo.Msg>, ui.Color| -> ()) {
+    let p = s.l.p
+    let pad = zlo.mission.pane.WORD_PAD
+    let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), on, p)
+    let chosen = zlo.mission.ledger.chosen(s) == .Some(x.key.clone())
+    v.stack("mc-time-${x.key}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: zlo.mission.pane.GUTTER - pad } }) { mut v =>
+            v.button_box("hit", x.spoken, .Fixed { pt: w }, .Fill, v.style(ui.Style {
+                bg: .Some(if chosen { wash } else { ui.Color.clear() }), hover_bg: .Some(wash), pressed_bg: .Some(wash), inherit_hover: true, radius: zlo.mission.optics.CONTROL_RADIUS + 2.0, corners: .Squircle
+                font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
+            }), x.send.clone())
+            zlo.kit.tip(mut v, x.tip)
+        }
+        rail(s, mut v, x.rail, on)
+        v.row("in", ui.Box { w: .Fill, h: .Hug, gap: GAP, pad: ui.Insets { left: zlo.mission.pane.GUTTER, top: x.air, bottom: x.air } }) { mut v =>
+            v.row("sign", ui.Box { w: .Fixed { pt: SIGN }, h: .Fixed { pt: LINE }, align: .Center, justify: .Center }) { mut v => sign(mut v) }
+            let room = w - 2.0 * pad - SIGN - GAP
+            v.col("words", ui.Box { w: .Fixed { pt: room }, h: .Hug, gap: 3.0 }) { mut v => body(mut v, room) }
+        }
+        let right = zlo.mission.pane.GUTTER - pad
+        // What stands at its end gives way to what can be done while the pointer is on the row.
+        let still = if x.deeds { v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), pressed_opacity: .Some(0.0), inherit_hover: true }) } else { v.style(ui.Style {}) }
+        v.row("end", ui.Box { style: still, w: .Fixed { pt: w + right }, h: .Fixed { pt: LINE + x.air }, justify: .End, align: .Center, pad: ui.Insets { top: x.air, right: pad } }) { mut v => end(mut v) }
+        if x.deeds {
+            let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
+            v.row("deed", ui.Box { style: lit, w: .Fixed { pt: w + right }, h: .Fixed { pt: LINE + 2.0 * x.air - 6.0 }, justify: .End, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v => deed(mut v, wash) }
+        }
+    }
+    // The row owns the hover of all it holds, and hands the wheel on to its list.
+    let whose = x.at.clone()
+    let here = s.mission.hover == .Some(zlo.mission.model.NodeId.Profile(whose.clone()))
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.Mission(.Ledger(.Scroll { dy })))
+        .Move => if whose.is_empty() || here { .Pass } else { .Send(over(whose, true)) }
+        .Leave => if whose.is_empty() || e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h { .Pass } else { .Send(over(whose, false)) }
+        _ => .Pass
+    } }
+}
+
+fn over(whose: str, inside: bool) -> zlo.Msg { .Mission(.Desk(.Activity(.Over { profile_id: whose.clone(), inside }))) }
+
+/// A time at a row's end.
+pub fn time(s: zlo.State, mut v: ui.View<zlo.Msg>, words: str) { zlo.kit.line(mut v, s.l, "t", words, zlo.mission.optics.small(s.l.p).tint(s.l.p.faint)) }
+
+/// The line under a row's name: whose it is, how it stands in its own ink, and what is to say.
+fn under(s: zlo.State, mut v: ui.View<zlo.Msg>, name: str, how: str, ink: ui.Color, said: str, said_ink: ui.Color) {
+    let p = s.l.p
+    if name.is_empty() && how.is_empty() && said.is_empty() { return }
+    v.row("told", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        if !name.is_empty() { zlo.kit.line(mut v, s.l, "who", name, zlo.mission.optics.word(p).tint(p.muted)) }
+        if !how.is_empty() { zlo.kit.line(mut v, s.l, "how", how, zlo.mission.optics.word(p).tint(ink)) }
+        if !said.is_empty() { zlo.kit.line_fill(mut v, s.l, "said", said, zlo.mission.optics.line(p).tint(said_ink)) }
+    }
+}
+
+// ── the signs ────────────────────────────────────────────────────────────
+
+/// What a thing is, on the rail: what was read is its planet; what is new shines, what waits is lime, what broke is red;
+/// what is at work closes a ring as it goes on; a day to keep is a ring, a routine a stroke.
+fn sign(s: zlo.State, mut v: ui.View<zlo.Msg>, l: zlo.mission.day.Light, on: ui.Color) {
+    let p = s.l.p
+    if l.kind is .Read { zlo.mission.pane.ball(s, mut v, "ball", l.profile_id, SIGN - 2.0); return }
+    let hue = zlo.mission.optics.profile_hue(zlo.mission.profile_name(s, l.profile_id) ?? "")
+    let own = zlo.kit.mix(zlo.mission.optics.tint(hue.0, hue.1), p.text, if p.light { 0.0 } else { 0.12 })
+    let part = if l.kind is .Works { if s.mission.store.project(l.project_id) is .Some(q) { zlo.mission.sky.far_of(q).part() } else { 0.0 } } else { 0.0 }
+    let kind = l.kind
+    v.canvas_static("light", ui.Size { w: SIGN, h: LINE }) { mut c =>
+        let mid = ui.canvas.Pt { x: SIGN * 0.5, y: LINE * 0.5 }
+        match kind {
+            .New => { dot(mut c, mid, 7.0, zlo.kit.tint(on, p.text, 0.14)); dot(mut c, mid, 4.0, p.text) }
+            .Asks => { let ink = zlo.mission.optics.orange(p); dot(mut c, mid, 7.0, zlo.kit.tint(on, ink, 0.20)); dot(mut c, mid, 4.0, ink) }
+            .Broken => { let ink = zlo.mission.optics.crimson(p); dot(mut c, mid, 7.0, zlo.kit.tint(on, ink, 0.20)); dot(mut c, mid, 4.0, ink) }
+            .Works => {
+                dot(mut c, mid, 6.5, on)
+                let top = -std.f32.HALF_PI
+                c.arc(mid, 5.0, top, top + std.f32.TAU, ui.canvas.StrokeStyle { width: 1.75, ink: zlo.kit.tint(on, p.text, 0.24) })
+                if part > 0.0 { c.arc(mid, 5.0, top, top + std.f32.TAU * part, ui.canvas.StrokeStyle { width: 1.75, ink: lamplight(p, on, 0.95) }) }
+            }
+            .Date => { dot(mut c, mid, 5.0, own); dot(mut c, mid, 3.2, on) }
+            .Runs => {
+                dot(mut c, mid, 5.0, on)
+                c.line(ui.canvas.Pt { x: mid.x - 4.0, y: mid.y }, ui.canvas.Pt { x: mid.x + 4.0, y: mid.y }, ui.canvas.StrokeStyle { width: 1.5, ink: zlo.kit.tint(on, p.text, 0.45), caps: ui.CAP_ROUND })
+            }
+            .Read => {}
+        }
+    }
+}
+
+fn dot(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, ink: ui.Color) { c.line(ui.canvas.Pt { x: at.x - 0.01, y: at.y }, ui.canvas.Pt { x: at.x + 0.01, y: at.y }, ui.canvas.StrokeStyle { width: 2.0 * r, ink, caps: ui.CAP_ROUND }) }
+
+// ── what stands there ────────────────────────────────────────────────────
+
+/// A name over a part of it, `h` tall, and a word at its end.
+pub fn heading(s: zlo.State, mut v: ui.View<zlo.Msg>, text: str, h: f32, of: Rail, on: ui.Color, act: Option<zlo.mission.pane.Word> = .None) {
+    let g = zlo.mission.pane.GUTTER
+    let lead: f32 = if of is .None { 0.0 } else { SIGN + GAP }
+    v.stack("day", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        rail(s, mut v, of, on)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: g + lead, right: g - zlo.mission.pane.WORD_PAD, bottom: 6.0 } }) { mut v =>
+            zlo.kit.line(mut v, s.l, "t", text, zlo.mission.optics.word(s.l.p).tint(s.l.p.faint))
+            zlo.kit.push(mut v, "between")
+            if act is .Some(word) { v.row("act", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v => zlo.mission.pane.word(s, mut v, word, on) } }
+        }
+    }
+}
+
+/// One thing that could come next: a press writes it on the line, addressed, and the person sends it or says it better
+/// first. Turned down it does not return.
+pub fn step(s: zlo.State, mut v: ui.View<zlo.Msg>, x: Could, everybody: bool, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let gone: zlo.Msg = .Mission(.Rest(.NotThis { at: x.at.clone(), step: x.step.clone() }))
+    row(s, mut v, Row { key: "next-${x.at}-${x.step}", spoken: "Give ${x.name} this: ${x.step}", send: sent(x), at: x.at.clone(), rail: .None }, w, on
+        { mut v => if everybody { zlo.mission.pane.ball(s, mut v, "ball", x.at, SIGN - 2.0) } else { zlo.kit.icon(mut v, "plus", zlo.kit.glyphs.PLUS, SIGN, p.faint, .Some(p.text)) } }
+        { mut v, room =>
+            let _ = zlo.kit.told(mut v, s.l, "step", x.step, zlo.mission.optics.name(p), room - 28.0, 3)
+            if everybody { under(s, mut v, x.name, "", p.muted, "", p.muted) }
+        }
+        { mut v => v.space() }
+        { mut v, wash => zlo.mission.pane.sign_button(s, mut v, "mc-next-not", zlo.kit.glyphs.CLOSE, "Not this", wash, gone.clone()) })
+}
+
+pub fn sent(x: Could) -> zlo.Msg { .Mission(.Rest(.Step { to: .Some(x.at.clone()), words: x.step.clone() })) }
+
+/// A day to keep, or the next run of a routine: on one line, so that now is not far down.
+pub fn ahead(s: zlo.State, mut v: ui.View<zlo.Msg>, l: zlo.mission.day.Light, everybody: bool, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let when = zlo.mission.day.when(s, l)
+    // What is today or tomorrow is in full ink.
+    let ink = if s.zone.day(l.at) - s.zone.day(s.wall_ms) <= 1 { p.text } else { p.muted }
+    let whose = if l.kind is .Runs { l.said.clone() } else if everybody { zlo.mission.profile_name(s, l.profile_id) ?? "" } else { "" }
+    row(s, mut v, Row { key: l.key.clone(), spoken: "${l.title}, $when", send: opened(l), at: l.profile_id.clone(), rail: .Ahead, air: AHEAD_AIR, deeds: false }, w, on
+        { mut v => sign(s, mut v, l, on) }
+        { mut v, room =>
+            let left = room - zlo.mission.nova.wide(s, mut v, when, zlo.mission.optics.small(p)) - 12.0
+            let title = zlo.mission.nova.wide(s, mut v, l.title, zlo.mission.optics.name(p))
+            v.row("first", ui.Box { w: .Fixed { pt: left }, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                // Whose it is gives way to what it is.
+                if title + 48.0 > left { zlo.kit.line_fill(mut v, s.l, "title", l.title, zlo.mission.optics.name(p)) }
+                else { zlo.kit.line(mut v, s.l, "title", l.title, zlo.mission.optics.name(p)); zlo.kit.line_fill(mut v, s.l, "whose", whose, zlo.mission.optics.line(p).tint(p.muted)) }
+            }
+        }
+        { mut v => zlo.kit.line(mut v, s.l, "when", when, zlo.mission.optics.small(p).tint(ink)) }
+        { mut v, _ => v.space() })
+}
+
+pub fn opened(l: zlo.mission.day.Light) -> zlo.Msg { .Mission(.Ledger(.Go { of: l.clone() })) }
+
+/// Now: what lies over it is to come, what lies under it was. Quiet for a while begins here.
+pub fn now(s: zlo.State, mut v: ui.View<zlo.Msg>, first: bool, on: ui.Color) {
+    let p = s.l.p
+    let g = zlo.mission.pane.GUTTER
+    let quiet = if zlo.mission.quiet.until(s) is .Some(at) { "Quiet until ${zlo.mission.quiet.told(s, at)}" } else { "Quiet for a while" }
+    v.stack("mc-time-now", ui.Box { w: .Fill, h: .Fixed { pt: NOW_H } }) { mut v =>
+        if !first { v.col("before", ui.Box { w: .Fill, h: .Fixed { pt: NOW_H * 0.5 } }) { mut v => rail(s, mut v, .Ahead, on) } }
+        rail(s, mut v, .Past, on, NOW_H * 0.5)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: GAP, align: .Center, pad: ui.Insets { left: g, right: g - zlo.mission.pane.WORD_PAD } }) { mut v =>
+            v.canvas_static("mark", ui.Size { w: SIGN, h: LINE }) { mut c =>
+                c.line(ui.canvas.Pt { x: 1.5, y: LINE * 0.5 }, ui.canvas.Pt { x: SIGN - 1.5, y: LINE * 0.5 }, ui.canvas.StrokeStyle { width: 2.0, ink: lamplight(p, on, 0.95), caps: ui.CAP_ROUND })
+            }
+            v.row("says", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, s.l, "now", "Now", zlo.mission.optics.word(p).tint(lamplight(p, on, 0.92)))
+                zlo.kit.line(mut v, s.l, "time", s.zone.say(s.wall_ms, "%H:%M"), zlo.mission.optics.line(p).tint(p.muted))
+            }
+            zlo.kit.push(mut v, "between")
+            zlo.mission.pane.word(s, mut v, zlo.mission.pane.Word { key: "mc-time-quiet", label: quiet, send: zlo.mission.quiet.msg(.Toggle), tip: "Nothing interrupts you until then  Q" }, on)
+        }
+    }
+}
+
+/// While the person was away, over the first thing of that stretch.
+pub fn away(s: zlo.State, mut v: ui.View<zlo.Msg>, gone: (i64, i64), h: f32, on: ui.Color) {
+    let days = s.zone.day(gone.1) - s.zone.day(gone.0)
+    let from = s.zone.say(gone.0, "%H:%M")
+    let words = if days == 0 { "While you were away, from $from" } else if days == 1 { "While you were away, since yesterday, $from" } else { "While you were away, for ${zlo.mission.words.span(gone.0, gone.1)}" }
+    v.stack("mc-time-gone", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        rail(s, mut v, .Gone, on)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: zlo.mission.pane.GUTTER + SIGN + GAP, right: zlo.mission.pane.GUTTER } }) { mut v =>
+            zlo.kit.line_fill(mut v, s.l, "t", words, zlo.mission.optics.line(s.l.p).tint(lamplight(s.l.p, on, 0.85)))
+        }
+    }
+}
+
+/// What is at work, or something that came in and is still in the garden.
+pub fn light(s: zlo.State, mut v: ui.View<zlo.Msg>, l: zlo.mission.day.Light, everybody: bool, of: Rail, w: f32, on: ui.Color) {
+    let p = s.l.p
+    let name = if everybody { zlo.mission.profile_name(s, l.profile_id) ?? "" } else { "" }
+    let (how, ink): (str, ui.Color) = match l.kind {
+        .New => ("New", p.text)
+        .Asks => ("Waits on you", zlo.mission.optics.orange(p))
+        .Broken => ("Stopped", zlo.mission.optics.crimson(p))
+        _ => ("", p.muted)
+    }
+    let hangs = l.kind is .Works && s.mission.store.project(l.project_id) is .Some(q) && zlo.mission.words.project_snag(q, s.wall_ms) is .Some(_)
+    let at_end = if l.kind is .Works { zlo.mission.words.since(l.at, s.wall_ms) } else { zlo.mission.ledger.clock(l.at, s.zone) }
+    let changed: Option<zlo.mission.changes.By> = if l.changed is .Some(c) { .Some(zlo.mission.changes.By { thread: l.thread.clone(), change: c }) } else { .None }
+    row(s, mut v, Row { key: l.key.clone(), spoken: if name.is_empty() { "Open ${l.title}" } else { "Open ${l.title}, $name" }, send: opened(l), at: l.profile_id.clone(), rail: of, deeds: false }, w, on
+        { mut v => sign(s, mut v, l, on) }
+        { mut v, room =>
+            let _ = zlo.kit.told(mut v, s.l, "title", l.title, zlo.mission.optics.name(p), room - END_W, 2)
+            under(s, mut v, name, how, ink, l.said, if hangs { zlo.mission.optics.ember(p) } else { p.muted })
+            zlo.mission.made.slips(s, mut v, "mc-time-${l.key}", l.thread, l.made, changed, room, on)
+        }
+        { mut v => time(s, mut v, at_end) }
+        { mut v, _ => v.space() })
+}

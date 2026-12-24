@@ -69,7 +69,6 @@ pub struct Part {
     pub herald: zlo.mission.herald.Part = zlo.mission.herald.Part {}
     pub held: zlo.mission.held.Part = zlo.mission.held.Part {}
     pub rest: zlo.mission.rest.Part = zlo.mission.rest.Part {}
-    pub day: zlo.mission.day.Part = zlo.mission.day.Part {}
     pub quiet: zlo.mission.quiet.Part = zlo.mission.quiet.Part {}
     /// The letter that may have been the first of a word (`input`).
     pub begun: Option<zlo.mission.input.Begun> = .None
@@ -105,7 +104,9 @@ pub enum Msg {
     Back
     Overview
     ClosePanels
-    History
+    Timeline
+    /// `t`, once it is no word's first letter.
+    TimelineKey
     Keys
     /// A key of the garden's while a field has the keyboard: `Escape` puts the field away.
     Field { key: ui.KeyIn }
@@ -126,7 +127,6 @@ pub enum Msg {
     Herald(zlo.mission.herald.Msg)
     Held(zlo.mission.held.Msg)
     Rest(zlo.mission.rest.Msg)
-    Day(zlo.mission.day.Msg)
     Quiet(zlo.mission.quiet.Msg)
     Made(zlo.mission.made.Msg)
     Changes(zlo.mission.changes.Msg)
@@ -179,7 +179,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Back => { let _ = back(mut s) }
         .Overview => overview(mut s)
         .ClosePanels => close_panels(mut s)
-        .History => { s.mission.keys = false; zlo.mission.pane.toggle_history(mut s) }
+        .TimelineKey => { zlo.mission.pane.toggle_timeline(mut s); zlo.mission.ledger.at_news(mut s) }
+        .Timeline => { s.mission.keys = false; zlo.mission.pane.toggle_timeline(mut s) }
         .Keys => s.mission.keys = !s.mission.keys
         .Field { key } => { let _ = zlo.mission.input.field(mut s, key) }
         .CloseDrawer => s.mission.drawer = .None
@@ -198,7 +199,6 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
         .Herald(m) => zlo.mission.herald.on(mut s, move m)
         .Held(m) => zlo.mission.held.on(mut s, move m)
         .Rest(m) => zlo.mission.rest.on(mut s, move m)
-        .Day(m) => zlo.mission.day.on(mut s, move m)
         .Quiet(m) => zlo.mission.quiet.on(mut s, move m)
         .Made(m) => zlo.mission.made.on(mut s, move m)
         .Changes(m) => zlo.mission.changes.on(mut s, move m)

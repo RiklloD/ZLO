@@ -1,5 +1,6 @@
 /// What Nova says when nobody asked: one sentence about the day, its nouns the way there, and at
-/// most three quiet things to do next.
+/// most three quiet words under it. What could come next is on the timeline (`timeline`), not here: the resting garden
+/// says only how things stand.
 namespace zlo.mission.rest
 
 /// An absence shorter than this is not one worth reporting on.
@@ -10,16 +11,8 @@ priv const SAYABLE: u64 = 32
 priv const PATH_MAX: u64 = 40
 /// Between where a profile stands and what is under it.
 priv const INTRO_GAP: f32 = 5.0
-/// A note older than this says little about today.
-priv const FRESH_MS: i64 = 1_209_600_000
 /// Steps turned down that are remembered.
 priv const DECLINED_KEPT: u64 = 200
-/// What the hidden "Not this" at the end of each step takes: the words stand in the middle without it.
-priv const NOT_THIS: f32 = 24.0
-/// Between the sentence and what could come next.
-priv const OVER_STEPS: f32 = 8.0
-/// The most a profile's name takes before its step.
-priv const NAME_MAX: f32 = 180.0
 
 /// When the person left, and what had already stopped or come in by then, so that what happened
 /// since can be told apart.
@@ -30,7 +23,7 @@ pub struct Part {
     /// Back from an absence: what was known before it. The next look around the garden puts it
     /// away.
     pub back: Option<Vec<str>> = .None
-    /// From when to when the person was away last: the day (`day`) has that stretch lit.
+    /// From when to when the person was away last: the timeline has that stretch lit.
     pub gone: Option<(i64, i64)> = .None
     /// The pointer is on a word of the sentence: the planet that lights is the one it names, and
     /// the sentence stays.
@@ -61,7 +54,7 @@ pub enum Msg {
     Write
     ReadNext
     More { profile_id: str }
-    History { profile_id: Option<str> }
+    Timeline
     /// One thing that could come next goes on the line, for `to` or for the profile the person is at.
     Step { to: Option<str>, words: str }
     /// It is not wanted, and does not return.
@@ -88,7 +81,7 @@ pub fn on(mut s: zlo.State, move m: Msg) {
             let id: zlo.mission.model.NodeId = .More(profile_id)
             s.mission.drawer = if s.mission.drawer == .Some(id.clone()) { .None } else { .Some(id) }
         }
-        .History { profile_id } => zlo.mission.ledger.open(mut s, profile_id)
+        .Timeline => zlo.mission.pane.toggle_timeline(mut s)
         .Step { to, words } => write_step(mut s, to, words)
         .NotThis { at, step } => {
             let before = s.prefs.keys()
@@ -467,7 +460,7 @@ priv fn broken(words: str, pt: f32, width: f32) -> str {
 /// How tall the sentence stands, for the room the garden gives it.
 pub fn height(s: zlo.State, width: f32) -> f32 {
     let t = zlo.mission.optics.lead(s.l.p)
-    zlo.mission.measure.lines(broken(sentence(s).0.words, t.pt, width), t.pt, width).to_f32() * t.line + could_come_height(s)
+    zlo.mission.measure.lines(broken(sentence(s).0.words, t.pt, width), t.pt, width).to_f32() * t.line
 }
 
 /// Draws the sentence, each of its ways a press.
@@ -537,10 +530,8 @@ priv fn offers(s: zlo.State, remedy: Remedy) -> Vec<Offer> {
     }
     else if !fresh.is_empty() { all.push(Offer { key: "mc-nova-read", label: "Read next", hint: "R", send: msg(.ReadNext) }) }
     let .Some(id) = s.mission.focus else {
-        // With nothing new, what was done before is what there is to read.
-        let past = s.mission.store.map.profiles.any({ f => f.settled_count > 0 })
-        if past && remedy is .None && waiting == 0 && fresh.is_empty() { all.push(Offer { key: "mc-nova-history", label: "History", hint: "L", send: msg(.History { profile_id: .None }) }) }
         all.truncate(3)
+        if remedy is .None && all.len() < 3 && !untouched(s) { timeline(s, mut all) }
         return all
     }
     if !zlo.mission.queue.folded(s) {
@@ -548,11 +539,16 @@ priv fn offers(s: zlo.State, remedy: Remedy) -> Vec<Offer> {
         if more > 0 { all.push(Offer { key: "mc-nova-more", label: "$more more projects", send: msg(.More { profile_id: id.clone() }) }) }
         let n = s.mission.store.settleable(id).len()
         if n > 0 { all.push(Offer { key: "mc-nova-settle", label: "Settle $n read", send: .Mission(.SettleAllRead { profile_id: id.clone() }) }) }
-        if s.mission.store.profile(id) is .Some(f) && f.settled_count > 0 { all.push(Offer { key: "mc-nova-history", label: "History", hint: "L", send: msg(.History { profile_id: .Some(id.clone()) }) }) }
+        timeline(s, mut all)
         all.push(Offer { key: "mc-nova-settings", label: "Settings", send: msg(.Profile { id: .Some(id.clone()) }) })
         all.truncate(4)
     }
     all
+}
+
+/// The way to what came in, what is coming and what could come next, while that is not beside the garden already.
+fn timeline(s: zlo.State, mut all: Vec<Offer>) {
+    if !zlo.mission.ledger.shown(s) && zlo.mission.timeline.can(s) { all.push(Offer { key: "mc-nova-timeline", label: "Timeline", hint: "T", send: msg(.Timeline) }) }
 }
 
 /// What is said of the profile the person stands before.
@@ -560,21 +556,17 @@ struct Intro {
     /// Where it stands, else what it is for.
     lead: str = ""
     under: str
-    /// What could come next: a press writes it on the line, to be sent.
-    next: Vec<str> = []
 }
 
-/// The profile the person stands before, in its own terms: where it stands and what could come
-/// next, else what it is for, where it works and when it last did.
+/// The profile the person stands before, in its own terms: where it stands, else what it is for, where it works and when
+/// it last did.
 fn introduction(s: zlo.State) -> Option<Intro> {
     let .Some(at) = s.mission.focus else { return .None }
     let .Some(f) = s.mission.store.profile(at) else { return .None }
     let ahead = if zlo.mission.ahead.next_of(s, at) is .Some(x) { "${x.what} is ${x.told()}." } else { "" }
     if f.standing is .Some(x) {
         let written = "Written ${zlo.mission.words.while_ago(x.written_at, s.wall_ms, s.zone)}."
-        let next = steps(s, f)
-        next.truncate(if s.mission.size.h < zlo.mission.nova.LOW { 1 } else { 3 })
-        return .Some(Intro { lead: x.text.clone(), under: if ahead.is_empty() { written } else { "$ahead $written" }, next })
+        return .Some(Intro { lead: x.text.clone(), under: if ahead.is_empty() { written } else { "$ahead $written" } })
     }
     let about = (f.about ?? "").trim()
     let under: Vec<str> = []
@@ -605,8 +597,7 @@ fn workplace(folder: str, home: str) -> str {
 pub fn introduction_height(s: zlo.State, width: f32) -> f32 {
     let .Some(x) = introduction(s) else { return 0.0 }
     let t = zlo.mission.optics.lead(s.l.p)
-    let next: f32 = if x.next.is_empty() { 0.0 } else { INTRO_GAP + x.next.len().to_f32() * zlo.mission.nova.STEP_H }
-    zlo.mission.optics.line(s.l.p).line + next + if x.lead.is_empty() { 0.0 } else { zlo.mission.measure.lines(x.lead, t.pt, width).to_f32() * t.line + INTRO_GAP }
+    zlo.mission.optics.line(s.l.p).line + if x.lead.is_empty() { 0.0 } else { zlo.mission.measure.lines(x.lead, t.pt, width).to_f32() * t.line + INTRO_GAP }
 }
 
 priv fn introduce(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
@@ -616,80 +607,11 @@ priv fn introduce(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         let t = zlo.mission.optics.lead(p)
         if !x.lead.is_empty() { let _ = zlo.kit.told(mut v, s.l, "mc-intro-about", x.lead, t.centered(), zlo.mission.measure.balanced(x.lead, t.pt, width)) }
         let _ = zlo.kit.told(mut v, s.l, "mc-intro-under", x.under, zlo.mission.optics.line(p).tint(p.muted).centered(), width, 1)
-        // One under the other from the same edge.
-        if !x.next.is_empty() { v.col("steps", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: NOT_THIS } }) { mut v => for step in x.next { next_step(s, mut v, .None, step, width - NOT_THIS) } } }
     }
 }
 
-/// One thing that could come next, in the profile the person stands before or in `of` (its id and
-/// name). Turned down, it does not return.
-priv fn next_step(s: zlo.State, mut v: ui.View<zlo.Msg>, of: Option<(str, str)>, step: str, width: f32) {
-    let p = s.l.p
-    let at = if of is .Some(x) { x.0.clone() } else if s.mission.focus is .Some(id) { id.clone() } else { "" }
-    let name = if of is .Some(x) { x.1.clone() } else { "" }
-    let word = zlo.mission.optics.word(p)
-    let what = zlo.mission.optics.line(p).tint(p.muted).lit(p.text)
-    let sign: f32 = if of is .Some(_) { 12.0 } else { 13.0 }
-    let name_w = if name.is_empty() { 0.0 } else { std.num.min<f32>(zlo.mission.nova.wide(s, mut v, name, word), NAME_MAX) }
-    let around = 10.0 + sign + 8.0 + if name.is_empty() { 0.0 } else { name_w + 8.0 } + 8.0 + 28.0 + 4.0
-    let w = around + std.num.min<f32>(zlo.mission.nova.wide(s, mut v, step, what), width - around)
-    let wash = zlo.mission.asking.laid(zlo.mission.optics.wash(p), p.bg, p)
-    let send = msg(.Step { to: if of is .Some(_) { .Some(at.clone()) } else { .None }, words: step.clone() })
-    v.stack("mc-next-$at-$step", ui.Box { style: zlo.kit.sinks(mut v, s.l), ..ui.Box.fixed(w, zlo.mission.nova.STEP_H) }) { mut v =>
-        // It owns the hover of all it holds: "Not this" comes with the pointer.
-        v.on_click(send.clone())
-        v.button_box("hit", if name.is_empty() { "Give it this: $step" } else { "Give $name this: $step" }, .Fill, .Fill, v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: zlo.mission.optics.CONTROL_RADIUS, corners: .Squircle, inherit_hover: true
-            font: ui.Font.sized(0.0, zlo.kit.SANS), pad: ui.Insets.zero(), focus_for: v.scope_id().child("hit")
-        }), send.clone())
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0 } }) { mut v =>
-            if of is .Some(_) { zlo.mission.pane.ball(s, mut v, "ball", at, sign) } else { zlo.kit.icon(mut v, "plus", zlo.kit.glyphs.PLUS, sign, p.faint, .Some(p.text)) }
-            if !name.is_empty() { v.row("name", ui.Box { w: .Fixed { pt: name_w }, h: .Hug }) { mut v => zlo.kit.line_fill(mut v, s.l, "t", name, word) } }
-            zlo.kit.line_fill(mut v, s.l, "step", step, what)
-            v.row("not", ui.Box { style: v.style(zlo.mission.desk.parts.on_hover(s, true)), w: .Hug, h: .Hug }) { mut v =>
-                let gone = msg(.NotThis { at: at.clone(), step: step.clone() })
-                zlo.mission.desk.parts.deed(mut v, "press", gone.clone()) { mut v => zlo.mission.pane.sign_button(s, mut v, "mc-next-not-$at-$step", zlo.kit.glyphs.CLOSE, "Not this", wash, gone.clone()) }
-            }
-        }
-    }
-}
-
-priv fn declined(profile_id: str, step: str) -> str { "$profile_id: $step" }
-
-/// What could come next in `f`, without what is there already and what the person turned down.
-priv fn steps(s: zlo.State, f: zlo.client.mission.MapProfile) -> Vec<str> {
-    let .Some(x) = f.standing else { return [] }
-    [step.clone() for step in x.next if !f.projects.any({ p => std.text.eq_ignore_ascii_case(p.title, step) }) && !s.prefs.mission_declined.contains(declined(f.profile_id, step))]
-}
-
-/// One thing that could come next: whose it is, by id and name, and what.
-struct Could { at: str, name: str, step: str }
-
-/// With nothing new and nobody asking: one thing that could come next in each of a few profiles
-/// where nothing goes on, the latest used first.
-fn could_come(s: zlo.State) -> Vec<Could> {
-    if s.mission.focus is .Some(_) || !s.mission.loaded || s.mission.talk.owed || s.mission.size.h < zlo.mission.nova.LOW { return [] }
-    if s.mission.live.trouble is .Some(_) || zlo.mission.round.waiting(s) > 0 || !unread(s).is_empty() { return [] }
-    let idle: Vec<(i64, u64)> = []
-    for p in s.mission.sky.planets {
-        if p.tally.working > 0 || !zlo.mission.in_section(s, p.index) || p.index >= s.mission.store.map.profiles.len() { continue }
-        let f = s.mission.store.map.profiles[p.index]
-        if f.standing is .Some(x) && s.wall_ms - x.written_at < FRESH_MS { idle.push((f.last_activity_at ?? 0, p.index)) }
-    }
-    idle.sort_by { a, b => b.0.cmp(a.0) }
-    let out: Vec<Could> = []
-    for x in idle {
-        let f = s.mission.store.map.profiles[x.1]
-        let all = steps(s, f)
-        if out.len() < 3 && !all.is_empty() { out.push(Could { at: f.profile_id.clone(), name: f.display_name.clone(), step: all[0].clone() }) }
-    }
-    out
-}
-
-priv fn could_come_height(s: zlo.State) -> f32 {
-    let n = could_come(s).len()
-    if n == 0 { 0.0 } else { OVER_STEPS + n.to_f32() * zlo.mission.nova.STEP_H }
-}
+/// How a step the person turned down is remembered.
+pub fn declined(profile_id: str, step: str) -> str { "$profile_id: $step" }
 
 /// The resting caption, top line first.
 pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
@@ -703,11 +625,6 @@ pub fn view(s: zlo.State, mut v: ui.View<zlo.Msg>, width: f32) {
         if s.mission.toast is .Some(toast) { zlo.mission.nova.passing(s, mut v, toast, width, true) }
         else if what is .None && pointed(s) is .Some(x) { v.row("mc-said-of-${x.0}", ui.Box { style: v.style(s.l.fade(ui.Style {})), w: .Hug, h: .Hug }) { mut v => let _ = zlo.kit.told(mut v, s.l, "t", x.1, zlo.mission.optics.lead(s.l.p).tint(s.l.p.muted), width, 1) } }
         else { set(s, mut v, said, width) }
-        let next = could_come(s)
-        if !next.is_empty() {
-            zlo.kit.gap_h(mut v, "over-steps", OVER_STEPS)
-            v.col("mc-could-come", ui.Box { style: v.style(zlo.mission.nova.rise(s.l)), w: .Hug, h: .Hug, pad: ui.Insets { left: NOT_THIS } }) { mut v => for x in next { next_step(s, mut v, .Some((x.at.clone(), x.name.clone())), x.step, width - NOT_THIS) } }
-        }
     } else { introduce(s, mut v, width) }
     let all = offers(s, remedy)
     // The room over them is there without them too: the sentence keeps its place.

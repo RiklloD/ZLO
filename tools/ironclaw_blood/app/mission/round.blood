@@ -304,14 +304,14 @@ priv fn stand(mut s: zlo.State) {
 priv fn go_to(mut s: zlo.State, profile_id: str) {
     let _ = zlo.mission.reader.close(mut s)
     let _ = zlo.mission.sheet.close(mut s)
-    let _ = zlo.mission.ledger.close(mut s)
+    zlo.mission.clear_way(mut s)
     s.mission.drawer = .None
     zlo.mission.stand_at(mut s, profile_id)
     s.mission.hover = .None
 }
 
 /// A sheet opened from the round was closed: be where the round is.
-pub fn resume(mut s: zlo.State) { if going(s) && !zlo.mission.sheet.shown(s) && !zlo.mission.ledger.shown(s) { stand(mut s) } }
+pub fn resume(mut s: zlo.State) { if going(s) && !zlo.mission.sheet.shown(s) { stand(mut s) } }
 
 /// What the round is at was answered, here or elsewhere, or is gone: go on.
 pub fn tidy(mut s: zlo.State) {

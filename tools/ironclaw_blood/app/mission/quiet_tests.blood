@@ -4,7 +4,7 @@ namespace zlo.mission.quiet
 
 fn garden() -> zlo.State needs { std.sys.Random } {
     let s = zlo.mission.driving.garden(zlo.mission.driving.calm())
-    let _ = zlo.scenes.desk.set(mut s, "mission-day")
+    zlo.scenes.desk.filled(mut s)
     zlo.mission.driving.land(mut s)
     s
 }
@@ -38,9 +38,6 @@ test "it can end at the clock's own quarters, then hours, then mornings" {
         for x in all { assert std.i64.rem_floor(x, 15 * MINUTE) == 0 }
         let last = all[all.len() - 1]
         assert s.zone.say(last, "%H:%M") == "08:00" && s.zone.day(last) - s.zone.day(s.wall_ms) == MORNINGS
-        // Between two that follow each other there is room on the line for a hand.
-        let w = zlo.mission.day.length(s)
-        for i in 1..all.len() { assert zlo.mission.day.along(all[i] - s.wall_ms, w) - zlo.mission.day.along(all[i - 1] - s.wall_ms, w) > 2.0 }
     }
 }
 
@@ -58,10 +55,10 @@ test "q, the arrows and enter name the end, and q once more takes it back" {
         assert s.mission.quiet.pick == .Some(stops(s)[0])
         // Escape leaves it as it was.
         zlo.mission.driving.key(mut s, .Escape)
-        assert !choosing(s) && !s.mission.day.open && until(s) is .None
+        assert !choosing(s) && until(s) is .None
         zlo.mission.driving.typed(mut s, "q")
         zlo.mission.driving.key(mut s, .Enter)
-        assert until(s) == .Some(first) && !s.mission.day.open
+        assert until(s) == .Some(first) && !choosing(s)
         assert zlo.mission.presence(s) is .Quiet
         // Made longer it is the same quiet, begun when it was.
         let from = s.prefs.mission_quiet_from
@@ -73,37 +70,50 @@ test "q, the arrows and enter name the end, and q once more takes it back" {
         assert until(s) == .Some(later) && s.prefs.mission_quiet_from == from
         zlo.mission.driving.typed(mut s, "q")
         zlo.mission.driving.typed(mut s, "q")
-        assert until(s) is .None && !s.mission.day.open && !(zlo.mission.presence(s) is .Quiet)
+        assert until(s) is .None && !choosing(s) && !(zlo.mission.presence(s) is .Quiet)
     }
 }
 
-test "now is pulled ahead by hand, and back to end it" {
+/// Presses the word `key`.
+fn does(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, key: str) { zlo.hand.press(mut s, mut w, zlo.hand.find(w, [key.clone(), "hit"])) }
+
+test "without a key it is chosen by its words, from the timeline or the title bar" {
     provide { std.sys.Random.Fixed } {
         let s = garden()
-        let w = zlo.mission.day.length(s)
-        let now = zlo.mission.day.along(0, w)
-        on(mut s, .Pull { x: now + 1.0, done: false, cancelled: false })
-        assert !choosing(s)
-        on(mut s, .Pull { x: zlo.mission.day.along(2 * HOUR, w), done: false, cancelled: false })
+        s.window.w = 1440.0
+        s.window.h = 900.0
+        zlo.mission.pane.toggle_timeline(mut s)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        zlo.hand.look(mut s, mut w)
+        does(mut s, mut w, "mc-time-quiet")
         assert choosing(s) && until(s) is .None
-        // The pointer passes over lights on its way, and they stay unsaid.
-        zlo.mission.day.on(mut s, .Over { x: now + 40.0 })
-        assert choosing(s) && s.mission.day.at is .None
-        on(mut s, .Pull { x: zlo.mission.day.along(2 * HOUR, w), done: true, cancelled: false })
+        let first = s.mission.quiet.pick ?? 0
+        does(mut s, mut w, "mc-quiet-more")
+        assert s.mission.quiet.pick == .Some(first + 15 * MINUTE)
+        does(mut s, mut w, "mc-quiet-less")
+        assert s.mission.quiet.pick == .Some(first)
+        does(mut s, mut w, "mc-quiet-leave")
+        assert !choosing(s) && until(s) is .None
+        does(mut s, mut w, "mc-time-quiet")
+        does(mut s, mut w, "mc-quiet-take")
         let .Some(at) = until(s) else { assert false; return }
-        assert std.i64.abs(at - s.wall_ms - 2 * HOUR) <= 8 * MINUTE && !s.mission.day.open
-        // Pulled and let go of by the system, nothing changes.
-        on(mut s, .Pull { x: zlo.mission.day.along(9 * HOUR, w), done: false, cancelled: false })
-        on(mut s, .Pull { x: zlo.mission.day.along(9 * HOUR, w), done: true, cancelled: true })
-        assert until(s) == .Some(at)
-        // Back to now.
-        on(mut s, .Pull { x: zlo.mission.day.along(HOUR, w), done: false, cancelled: false })
-        on(mut s, .Pull { x: now, done: false, cancelled: false })
-        on(mut s, .Pull { x: now, done: true, cancelled: false })
-        assert until(s) is .None
-        // A press on now without a pull is `q`.
-        on(mut s, .Pull { x: now, done: true, cancelled: false })
+        assert at == first && !choosing(s)
+        // It is said where it began, and ended there.
+        does(mut s, mut w, "mc-quiet")
         assert choosing(s)
+        does(mut s, mut w, "mc-quiet-end")
+        assert until(s) is .None && !choosing(s)
+    }
+}
+
+test "the garden does not move while an end is chosen where there is room" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden()
+        s.mission.size.h = 900.0
+        let before = zlo.mission.nova.room(s)
+        zlo.mission.driving.typed(mut s, "q")
+        assert choosing(s) && zlo.mission.nova.room(s) == before
     }
 }
 
@@ -125,7 +135,7 @@ test "nothing is told until the time is up, then all of it at once" {
         turn(mut s)
         assert !is_on(s) && s.prefs.mission_quiet_until == 0
         assert posts(s).len() == 2 && posts(s)[1] == "It is no longer quiet | Two things wait on you\nTech Club"
-        // The day has the stretch lit, and it is told once.
+        // The timeline has the stretch lit, and it is told once.
         assert s.mission.rest.gone == .Some((s.wall_ms - HOUR, s.wall_ms))
         turn(mut s)
         assert posts(s).len() == 2
