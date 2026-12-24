@@ -53,3 +53,30 @@ test "no name lies over the resting sentence in a window of 1280 by 800" { provi
 test "no name lies over the resting sentence in a window of 1440 by 900" { provide { std.sys.Random.Fixed } { clear_at(1440.0, 900.0) } }
 test "no name lies over the resting sentence in a window of 1920 by 1080" { provide { std.sys.Random.Fixed } { clear_at(1920.0, 1080.0) } }
 test "no name lies over the resting sentence in a window of 2560 by 1440" { provide { std.sys.Random.Fixed } { clear_at(2560.0, 1440.0) } }
+
+test "a line that passes over the talk with Nova lies on no name, and the garden stays" {
+    provide { std.sys.Random.Fixed } {
+        for size in [(1180.0f32, 740.0f32), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let s = zlo.mission.stage.garden_of(zlo.scenes.data.day(), size.0, size.1)
+            assert zlo.scenes.pane.set(mut s, "mission-talk")
+            zlo.mission.stage.land(mut s)
+            let w = ui.Scene.new<zlo.Msg>(size.0, size.1)
+            defer w.close()
+            let planet = s.mission.sky.planets[0].profile_id.clone()
+            let .Some(was) = s.mission.rig.planet_tag(0, planet) else { assert false; return }
+            s.mission.toast = .Some(zlo.mission.Toast { text: "Settled 'Read me'", undo: true })
+            zlo.mission.stage.land(mut s)
+            zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 16_000_000 }])
+            let line = w.rect_of(zlo.hand.find(w, ["mc-toast-Settled 'Read me'"])) ?? ui.Rect.zero()
+            assert line.y > 100.0
+            let read: u64 = 0
+            for k in 0..s.mission.sky.planets.len() {
+                let .Some(t) = s.mission.rig.planet_tag(k, s.mission.sky.planets[k].profile_id) else { continue }
+                if t.ink > 0.02 { read += 1; assert t.words[3] <= line.y || t.words[2] < line.x || t.words[0] > line.x + line.w }
+            }
+            assert read > 0
+            let .Some(now) = s.mission.rig.planet_tag(0, planet) else { assert false; return }
+            assert now.at == was.at
+        }
+    }
+}

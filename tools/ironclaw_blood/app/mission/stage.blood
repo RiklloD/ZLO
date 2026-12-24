@@ -364,7 +364,7 @@ fn look(s: zlo.State) -> zlo.mission.orrery.Look {
     let right = zlo.mission.pane.room(s)
     let hidden: Vec<bool> = if s.mission.section is .None { [] } else { [!zlo.mission.in_section(s, x.index) for x in s.mission.sky.planets] }
     zlo.mission.orrery.Look {
-        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)]
+        w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)], over: zlo.mission.nova.over_room(s)
         focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
         hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
         thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s)

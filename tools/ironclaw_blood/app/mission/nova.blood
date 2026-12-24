@@ -130,6 +130,15 @@ pub fn room(s: zlo.State) -> f32 {
     std.num.min<f32>(caption, most)
 }
 
+/// What a passing line over the talk covers of the garden, which does not move for it: no name stands there.
+pub fn over_room(s: zlo.State) -> f32 {
+    let .Some(toast) = s.mission.toast else { return 0.0 }
+    if !(now(s) is .Talking) || !zlo.mission.talk.has_words(s) { return 0.0 }
+    let t = zlo.mission.optics.line(s.l.p)
+    // The garden's near rim reaches a little into the talk's faded top (`room`), and a name a little below that.
+    22.0 + std.num.max<f32>(zlo.mission.measure.lines(toast.text, t.pt, width(s) * 0.8).to_f32() * t.line, STEP_H)
+}
+
 /// A press on a planet while the person writes says who the words are for; a second press on it
 /// goes there. False when the press is the garden's.
 pub fn pressed(mut s: zlo.State, id: zlo.mission.model.NodeId) -> bool {

@@ -60,6 +60,8 @@ pub struct Look {
     pub h: f32
     /// What the panels and Nova's words leave: left, top, right, bottom.
     pub stage: [f32; 4]
+    /// How much more words cover at the foot for a while, which only the names keep clear of.
+    pub over: f32 = 0.0
     pub focus: Option<str> = .None
     pub selected: Option<zlo.mission.model.NodeId> = .None
     pub hover: Option<zlo.mission.model.NodeId> = .None

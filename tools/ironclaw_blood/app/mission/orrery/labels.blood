@@ -75,7 +75,7 @@ fn Rig.name(mut r: Rig, look: Look, mut set: Set, dt: f32, snap: bool) -> bool {
     let (left, top, right) = (r.stage[0].to, r.stage[1].to - 8.0, look.w - r.stage[2].to)
     // Where Nova's words stand is taken before any name is: one that would hang into them goes elsewhere.
     let middle = (r.stage[0].to + look.w - r.stage[2].to) / 2.0
-    set.taken.push(Place { x0: middle - WORDS_W / 2.0, y0: look.h - r.stage[3].to + BELOW, x1: middle + WORDS_W / 2.0, y1: look.h })
+    set.taken.push(Place { x0: middle - WORDS_W / 2.0, y0: look.h - r.stage[3].to - look.over + BELOW, x1: middle + WORDS_W / 2.0, y1: look.h })
     let resting = r.yaw.x == r.yaw.to && r.depth.x == r.depth.to
     for ix in 0..set.names.len() {
         let n = set.names[ix]
