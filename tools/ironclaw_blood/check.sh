@@ -8,6 +8,9 @@
 #
 #   ./check.sh              everything
 #   ./check.sh app kit      only these parts: lint client app (garden, pages) kit speech tls shim pictures reader
+#   ./check.sh --changed    only the parts that what differs from origin/main can break (`dev/parts-for` decides)
+#
+# The lint goes first and alone: what it refuses costs no test run.
 set -uo pipefail
 cd "$(dirname "$0")"
 # `~/.local/blood` may be a wrapper that lets only so many runs at once; the pinned folder is for a
@@ -16,6 +19,16 @@ export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.19:$PATH"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+
+if [ "${1:-}" = --changed ]; then
+  # What was committed since origin/main, what was not yet, and files git does not know.
+  base=$(git merge-base HEAD origin/main) || exit 1
+  parts=$({ git diff --name-only --relative "$base" -- . && git ls-files --others --exclude-standard; } | dev/parts-for) || exit 1
+  [ -n "$parts" ] || { echo "nothing here that a check covers has changed"; exit 0; }
+  echo "changed: $parts"
+  # shellcheck disable=SC2086  # a list of words
+  set -- $parts
+fi
 
 ./bootstrap.sh || exit 1
 blood check || exit 1
@@ -28,6 +41,7 @@ part() { # name, command...
   case "$wanted" in *" $name "*) ;; *) return ;; esac
   ( t=$SECONDS; "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.code"; echo $((SECONDS - t)) >"$out/$name.took" ) &
   [ "$(uname)" != Darwin ] || wait
+  [ "$name" != lint ] || { wait; [ "$(cat "$out/lint.code")" = 0 ] || { echo "FAILED lint (nothing else was run)"; tail -40 "$out/lint"; exit 1; }; }
 }
 [ "$(uname)" != Darwin ] || renice -n 10 $$ >/dev/null
 stores=.blood/check

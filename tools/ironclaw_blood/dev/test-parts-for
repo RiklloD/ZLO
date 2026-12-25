@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Self-test for dev/parts-for: which checks a change asks for, and that nothing unknown is left out.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+all="lint client app kit speech tls shim pictures reader"
+bad=0
+is() { # files, parts
+  local got; got=$(tr ' ' '\n' <<<"$1" | dev/parts-for)
+  [ "$got" = "$2" ] || { echo "FAILED: $1 asks for '$got', not '$2'"; bad=1; }
+}
+is "README.md docs/a.png" ""
+is "app/mission/stage.blood" "lint app"
+is "kit/look.blood app/a.blood" "lint app kit"
+is "client/a.blood" "lint client app tls"
+is "tls/tls_shim.c" "lint app tls shim"
+is "dev/picture_check.c" "pictures"
+is "app/a.blood patches/0001-x.patch" "$all"
+for f in check.sh bootstrap.sh package.lock workspace.blood vendor/x dev/parts-for dev/new-tool some/new/file; do is "$f" "$all"; done
+# A folder of the workspace that has no line there would be checked whole each time: say so here.
+for d in */package.blood; do
+  grep -q "^      ${d%/*}/\*)" dev/parts-for || { echo "FAILED: ${d%/*}/ has no line of its own in dev/parts-for"; bad=1; }
+done
+[ $bad = 0 ] && echo "ok"
+exit $bad
