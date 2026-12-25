@@ -110,63 +110,9 @@ webui:
 serve *ARGS:
     RUST_LOG=ironclaw=debug cargo run -p ironclaw -- serve {{ARGS}}
 
-# Reclaim disk space: dry-run by default; pass `--apply` to remove idle target/ dirs in other worktrees
+# Reclaim disk space: dry-run by default; pass `--apply` to remove idle target/ dirs and Blood stores in other worktrees
 gc *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    APPLY=0
-    for arg in {{ARGS}}; do
-        case "$arg" in
-            --apply) APPLY=1 ;;
-            --dry-run) APPLY=0 ;;
-            *) echo "Usage: just gc [--dry-run | --apply]" >&2; exit 2 ;;
-        esac
-    done
-    CUR="$(git rev-parse --show-toplevel)"
-    if [ "$APPLY" -eq 1 ]; then
-        git worktree prune -v
-        echo "==> Cleaning idle target/ directories in other worktrees (keeping $CUR)"
-    else
-        git worktree prune --dry-run -v
-        echo "==> Dry run (pass 'just gc --apply' to delete idle targets; keeping $CUR)"
-    fi
-    if [ "$APPLY" -eq 1 ] && ! command -v lsof >/dev/null 2>&1; then
-        echo "ERROR: lsof is required for 'just gc --apply' to verify no active Cargo builds hold target locks." >&2
-        exit 1
-    fi
-    git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r wt; do
-        [ "$wt" = "$CUR" ] && continue
-        for t in "$wt/target" "$wt/tools/ironclaw_silk_decoder/target"; do
-            [ -d "$t" ] || continue
-            active=0
-            if command -v lsof >/dev/null 2>&1; then
-                shopt -s nullglob
-                for lock in "$t"/.cargo-lock "$t"/*/.cargo-lock "$t"/*/.cargo-build-lock; do
-                    if lsof "$lock" >/dev/null 2>&1; then
-                        active=1
-                        break
-                    fi
-                done
-                shopt -u nullglob
-            fi
-            if [ "$active" -eq 1 ]; then
-                echo "  skip (active cargo build): $t"
-                continue
-            fi
-            size="$(du -sh "$t" | cut -f1)"
-            if [ "$APPLY" -eq 1 ]; then
-                echo "  removing $t ($size)"
-                rm -rf "$t"
-            else
-                echo "  would remove $t ($size)"
-            fi
-        done
-    done
-    if command -v sccache >/dev/null 2>&1; then
-        echo "==> sccache stats:"
-        sccache --show-stats | sed -n '1,12p'
-    fi
-    df -h /
+    scripts/dev/gc.sh {{ARGS}}
 
 # Cut a release using the canonical release script
 release-cut *ARGS:
