@@ -6,7 +6,8 @@
 ///
 /// The garden is a picture painted by a shader (`zlo.host.Shader`). After every turn `settle` steps the rig
 /// while anything in it moves, `paint` paints the picture when its numbers changed, and the view is drawn
-/// again with the names where the rig put them. At rest, or while nobody can see the window, none of it runs.
+/// again with the names where the rig put them. At rest, or while nobody can see the window, none of it runs; under
+/// a whole conversation or a picture, only what has an end does (`covered`).
 namespace zlo.mission.stage
 
 /// A drag shorter than this is a click.
@@ -29,6 +30,9 @@ const STEERED_NS: u64 = 2_000_000_000
 const PACE_MS: u64 = 15
 /// What a small graphics chip paints within a sixtieth of a second, up close, in pixels.
 const IN_TIME: f32 = 2_200_000.0
+/// What covers the garden has come all the way (`l.reveal`, a picture's flight), and what was under way in the
+/// garden has arrived. Until then it moves as ever.
+const COVERED_NS: u64 = 1_000_000_000
 /// The shader's place among the host's.
 const SLOT: u64 = 0
 
@@ -75,6 +79,8 @@ pub struct Picture {
     px: Vec<u8> = []
     /// Nobody can see the window: nothing moves.
     unseen: bool = false
+    /// Since when something stands over all of the garden.
+    over_ns: Option<u64> = .None
     /// When the garden last took a step.
     stepped_ns: u64 = 0
     /// Paintings so far.
@@ -338,6 +344,16 @@ fn keeps_keys(scene: ui.Scene<zlo.Msg>) -> bool {
     false
 }
 
+/// Something lies over the whole garden, or is on its way there: a whole conversation, any pane in a narrow
+/// window, a picture that is looked at. Once it begins to leave, the garden is in view again.
+fn overlaid(s: zlo.State) -> bool { zlo.mission.pane.hides(s) || s.mission.pictures.open is .Some(_) }
+
+/// Nothing of the garden is there to be watched: what moves in it without end can wait.
+pub fn covered(s: zlo.State) -> bool {
+    if !overlaid(s) { return false }
+    if s.mission.picture.over_ns is .Some(since) { s.now_ns >= since + COVERED_NS } else { false }
+}
+
 /// What the page tells the rig this frame, and what the rig did. True while it moves.
 fn frame(mut s: zlo.State) -> bool {
     let now = clock(s)
@@ -352,6 +368,7 @@ fn frame(mut s: zlo.State) -> bool {
     // A window that opens behind another saves its battery later: the opening is short, and only the person's own
     // wish does without it.
     if s.motion_unwanted() { s.mission.rig.hurry_dawn() }
+    if !overlaid(s) { s.mission.picture.over_ns = .None } else if s.mission.picture.over_ns is .None { s.mission.picture.over_ns = .Some(s.now_ns) }
     let look = look(s)
     let sky = std.mem.replace(mut s.mission.sky, zlo.mission.sky.Sky {})
     let moving = s.mission.rig.frame(sky, look, now)
@@ -371,7 +388,7 @@ fn look(s: zlo.State) -> zlo.mission.orrery.Look {
         w, h, stage: [24.0, zlo.frame.BAND + 6.0, right + 24.0, zlo.mission.nova.room(s)], over: zlo.mission.nova.over_room(s)
         focus: s.mission.focus.clone(), selected: s.mission.selected.clone(), hover: s.mission.hover.clone()
         hidden: move hidden, leaving: s.mission.settling.clone(), attends: zlo.mission.nova.attends(s)
-        thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s)
+        thinking: zlo.mission.nova.thinking(s) && zlo.mission.lively(s), ambient: zlo.mission.ambient(s), covered: covered(s)
         light: p.light, ground: [p.bg.r, p.bg.g, p.bg.b]
     }
 }
