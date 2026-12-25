@@ -34,7 +34,7 @@ fi
 blood check || exit 1
 
 wanted=" ${*:-lint client app kit speech tls shim pictures reader} "
-# The app's tests in one run take more than 12 GB: Mission Control's (garden) and all the others (pages).
+# The app's tests: Mission Control's (garden) and all the others (pages).
 wanted=${wanted/ app / garden pages }
 part() { # name, command...
   local name=$1; shift
@@ -60,10 +60,29 @@ speech() {
   blood test speech --db "$stores/speech" || return 1
   [ "$(uname)" != Darwin ] || dev/speech-check
 }
+# The tests in the files named on stdin, in pieces of about a hundred and with four jobs: the compiler takes
+# up to 10 GB for one, and more than 12 for all of them at once.
+pieces() { # store
+  local f n sum=0 bad=0 files=()
+  piece() {
+    [ ${#files[@]} -gt 0 ] || return 0
+    BLOOD_JOBS=${BLOOD_JOBS:-4} blood test "${files[@]}" --db "$stores/$1" </dev/null || bad=1
+    files=() sum=0
+  }
+  while read -r f; do
+    n=$(grep -c '^test ' "$f")
+    [ $((sum + n)) -le 110 ] || piece "$1"
+    files+=("$f") sum=$((sum + n))
+  done
+  piece "$1"
+  return $bad
+}
+garden() { grep -rl '^test ' app/mission --include='*.blood' | sort | pieces app; }
+pages() { grep -rl '^test ' app --include='*.blood' | grep -v '^app/mission/' | sort | pieces pages; }
 part lint lint
 part client blood test client --db "$stores/client"
-part garden blood test app/mission --db "$stores/app"
-part pages blood test $(find app -mindepth 1 -maxdepth 1 -type d ! -name mission ! -name '.*' | sort) --db "$stores/pages"
+part garden garden
+part pages pages
 part kit blood test kit --db "$stores/kit"
 part speech speech
 part tls tls
