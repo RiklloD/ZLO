@@ -938,13 +938,6 @@ fn reborn_struct_member_scanner_self_test() {
             #[expect(dead_code, reason = "fixture")]
             fn reserved_accessor(&self) {}
         }
-
-        #[cfg(test)]
-        #[cfg(any(testing))]
-        struct NearMatch {
-            #[allow(dead_code_extra)]
-            field: usize,
-        }
     "#;
     let got: Vec<(String, &'static str, &'static str)> =
         scan_member_occurrences(source, "self-test fixture")

@@ -60,7 +60,7 @@ load-bearing clusters:
 ## Invariants
 
 - **Never product, operator, the extension host, or any transport** as a
-  dependency — allowlist plus a `BoundaryRule` naming the most damaging edges.
+  dependency, held by an allowlist.
 - **Ports declared here are implemented by exactly the crate that owns the
   behavior** — product, operator, extension host, extension manager,
   composition, identity — never by this crate, never by two.
