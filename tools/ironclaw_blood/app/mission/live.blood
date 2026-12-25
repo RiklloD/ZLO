@@ -372,6 +372,8 @@ pub fn on_hint(mut s: zlo.State, who: str, hint: zlo.client.mission.MissionHintE
             _ => again = true
         }
     }
+    // Only the engine in use asks what this app looks like, not every linked computer.
+    if who.is_empty() && hint.app_settings is .Some(ask) { zlo.asked.asked(mut s, ask) }
     if kind is .Some(.Present) && hint.present is .Some(d) {
         // Nova of the computer in use, not of every linked one: each keeps what she was asked to leave herself.
         if who.is_empty() && d.action is .Known(.HoldWords) { zlo.mission.held.leave(mut s, hint.revision, d) }

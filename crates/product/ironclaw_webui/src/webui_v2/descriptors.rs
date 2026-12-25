@@ -375,6 +375,8 @@ pub const WEBUI_V2_ROUTE_MISSION_KEEP: &str = "webui.v2.mission.keep";
 pub const WEBUI_V2_ROUTE_MISSION_START: &str = "webui.v2.mission.start";
 pub const WEBUI_V2_ROUTE_MISSION_NOVA_THREAD: &str = "webui.v2.mission.nova_thread";
 pub const WEBUI_V2_ROUTE_MISSION_PRESENT: &str = "webui.v2.mission.present";
+pub const WEBUI_V2_ROUTE_APP_SETTINGS_ANSWER: &str = "webui.v2.app.settings_answer";
+pub const WEBUI_V2_PATTERN_APP_SETTINGS_ANSWER: &str = "/api/webchat/v2/app/settings/answer";
 pub const WEBUI_V2_PATTERN_MISSION_MAP: &str = "/api/webchat/v2/mission/map";
 pub const WEBUI_V2_PATTERN_MISSION_ATTENTION: &str = "/api/webchat/v2/mission/attention";
 pub const WEBUI_V2_PATTERN_MISSION_LEDGER: &str = "/api/webchat/v2/mission/ledger";
@@ -911,6 +913,11 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_MISSION_PRESENT,
             NetworkMethod::Post,
             WEBUI_V2_PATTERN_MISSION_PRESENT,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_APP_SETTINGS_ANSWER,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_APP_SETTINGS_ANSWER,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_SESSION_IMPORT_STATUS,

@@ -20,8 +20,14 @@ use ironclaw_product_contracts::task_models::{
     TASK_MODELS_GET_COMMAND_ID, TASK_MODELS_SET_COMMAND_ID,
 };
 
+use ironclaw_product_contracts::app_settings::{
+    APP_SETTINGS_ANSWER_COMMAND, AppSetting, AppSettingsAnswer,
+};
+use ironclaw_product_contracts::mission::MissionHintEvent;
+
 use super::keys::PROFILE_FIELDS;
 use super::*;
+use crate::mission_hints::MissionHintBus;
 use crate::orchestration::cli_manager_bridge::tests::{Route, engine, thread};
 use crate::orchestration::nova_bridge::tests::Loop;
 use crate::orchestration::{OrchestratedProductSurface, ProfileHome};
@@ -79,7 +85,9 @@ impl ProductSurface for Inner {
 
 struct Rig {
     _dir: tempfile::TempDir,
-    _surface: Arc<dyn ProductSurface>,
+    surface: Arc<dyn ProductSurface>,
+    hints: Arc<MissionHintBus>,
+    config: PathBuf,
     inner: Arc<Inner>,
     route: Route,
     thread: ThreadId,
@@ -110,23 +118,29 @@ async fn rig(user: &str, owner: &str) -> Rig {
     store.set_thread_profile(&thread, &work).await.unwrap();
 
     let inner = Arc::new(Inner::default());
+    let hints = Arc::new(MissionHintBus::new());
     let surface: Arc<dyn ProductSurface> = Arc::new(
         OrchestratedProductSurface::new(
             Arc::clone(&inner) as Arc<dyn ProductSurface>,
             Arc::clone(&engine),
             None,
         )
-        .with_home(ProfileHome::new(dir.path().to_path_buf())),
+        .with_home(ProfileHome::new(dir.path().to_path_buf()))
+        .with_mission_hints(Arc::clone(&hints)),
     );
     let handle = Arc::new(NovaSurfaceHandle::owned_by(UserId::new(owner).unwrap()));
     handle.bind(&surface);
+    let config = dir.path().join("config.toml");
+    handle.keeps_config_at(config.clone());
     let bridge = CliBridge::new(Duration::from_secs(10));
     bridge.record_to(engine.store().clone());
     bridge.turn_started(&thread, "r");
     register_settings_bridge_tools(&bridge, &engine, &handle);
     Rig {
         _dir: dir,
-        _surface: surface,
+        surface,
+        hints,
+        config,
         inner,
         route: Route::new(bridge, engine, &thread),
         thread,
@@ -274,6 +288,95 @@ async fn shared_settings_are_the_operators_alone() {
     assert!(guest.inner.asked.lock().unwrap().is_empty());
 }
 
+/// A field of `config.toml` is written to the file, and the agent hears that
+/// it waits for a restart; what could keep ZLO from starting is not taken.
+#[tokio::test]
+async fn config_fields_are_written_and_wait_for_a_restart() {
+    let rig = rig("u", "u").await;
+    let key = "config.runner.worker_count";
+    let (failed, said) = rig.change(key, json!(8)).await;
+    assert!(!failed, "{said}");
+    assert_eq!(
+        (&said["before"], &said["now"]),
+        (&json!(null), &json!(8)),
+        "{said}"
+    );
+    assert!(said["takes_effect"].is_string(), "{said}");
+    let file = std::fs::read_to_string(&rig.config).unwrap();
+    assert!(file.contains("worker_count = 8"), "{file}");
+    for (key, value, code) in [
+        (key, json!(1_000_000), "invalid_value"),
+        ("config.storage.backend", json!("postgres"), "by_hand"),
+        ("config.budget.user_daily_usd", json!(0), "by_hand"),
+    ] {
+        let (_, said) = rig.change(key, value).await;
+        assert_eq!(said["error"], json!(code), "{key}: {said}");
+    }
+    assert_eq!(std::fs::read_to_string(&rig.config).unwrap(), file);
+    let (_, said) = self::rig("guest", "u").await.change(key, json!(8)).await;
+    assert_eq!(said["error"], json!("operator_only"), "{said}");
+}
+
+/// The open app makes the change itself and says what it has then. Closed,
+/// or with a value it does not take, nothing changed and the agent is told.
+#[tokio::test]
+async fn app_preferences_are_changed_by_the_open_app() {
+    let rig = rig("u", "u").await;
+    let key = "app.scheme";
+    let (_, said) = rig.change(key, json!("light")).await;
+    assert_eq!(said["error"], json!("app_not_open"), "{said}");
+
+    let caller = ProductSurfaceCaller::new(
+        TenantId::new("t").unwrap(),
+        UserId::new("u").unwrap(),
+        None,
+        None,
+    );
+    let told = rig.hints.subscribe_for_caller(&caller);
+    let surface = BoundProductSurface::new(Arc::clone(&rig.surface), caller);
+    let app = tokio::spawn(async move {
+        let mut scheme = json!("dark");
+        while let Some(Ok(frame)) = told.next().await {
+            for event in frame.events {
+                let hint: MissionHintEvent = serde_json::from_value(event).unwrap();
+                let Some(ask) = hint.app_settings else {
+                    continue;
+                };
+                let mut problem = None;
+                match ask.change {
+                    Some(change) if change.value == json!("light") => scheme = change.value,
+                    Some(_) => problem = Some("It is light or dark.".to_string()),
+                    None => {}
+                }
+                let answer = AppSettingsAnswer {
+                    ask_id: ask.ask_id,
+                    settings: vec![AppSetting {
+                        key: "app.scheme".into(),
+                        value: scheme.clone(),
+                        about: "Color scheme".into(),
+                        options: vec![json!("light"), json!("dark")],
+                    }],
+                    problem,
+                };
+                APP_SETTINGS_ANSWER_COMMAND
+                    .invoke_on(&surface, answer, ironclaw_host_api::ids::ActivityId::new())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let (failed, said) = rig.change(key, json!("light")).await;
+    assert!(!failed, "{said}");
+    assert_eq!(
+        (&said["before"], &said["now"]),
+        (&json!("dark"), &json!("light")),
+        "{said}"
+    );
+    let (_, said) = rig.change(key, json!("plaid")).await;
+    assert_eq!(said["message"], json!("It is light or dark."), "{said}");
+    app.abort();
+}
+
 /// Refused with a reason and without asking anybody.
 #[tokio::test]
 async fn what_cannot_be_changed_is_refused_before_anybody_is_asked() {
@@ -411,6 +514,8 @@ fn keys_read_back_and_know_whether_they_always_ask() {
         ("skill.pdf.listing", false),
         ("extension.weather.notify.on_failure", false),
         ("notifications.channels", false),
+        ("config.trigger_poller.enabled", false),
+        ("app.dark_theme", false),
     ] {
         let key = Key::parse(raw).unwrap();
         assert_eq!(key.to_string(), raw);

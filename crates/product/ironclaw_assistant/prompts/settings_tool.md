@@ -14,5 +14,7 @@ Keys:
 - `skills.auto_activate_learned`: true or false. `skill.<name>.auto_activate`: true or false. `skill.<name>.listing`: `full`, `name_only`, `off`, or null to let use decide.
 - `extension.<id>.<setting>`: a plugin's own setting; its options come with it.
 - `notifications.channels`: a list of target ids.
+- `config.<section>.<field>`: what ZLO reads from config.toml as it starts: how much runs at once, how often it looks for automations, when it tidies memory. null goes back to the default. A change waits for ZLO to be started again. Parts of the file that are not listed are for the person to edit.
+- `app.<name>`: the open ZLO app's look and behavior (scheme, themes, accent, wallpaper, text size, layout, motion, follow-ups, spoken replies). It changes at once. The app must be open.
 
 To change one, use `zlo_settings_change`. API keys and sign-ins are never shown here and cannot be set by an agent: ask the person to open Settings. For a thread's provider or model, use the thread tools instead.

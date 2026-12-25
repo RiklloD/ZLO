@@ -1,0 +1,45 @@
+namespace zlo.asked
+
+fn say(mut s: zlo.State, key: str, value: str) -> Option<str> {
+    let change = zlo.client.app_settings.AppSettingChange { key: key.clone(), value: zlo.client.Json { text: value.clone() } }
+    match pressed(s, change) {
+        .Ok(msg) => { zlo.on(mut s, move msg); .None }
+        .Err(why) => .Some(why)
+    }
+}
+
+fn now(s: zlo.State, key: str) -> str {
+    for x in all(s) { if x.key == key { return x.value.text.clone() } }
+    ""
+}
+
+test "every value a preference offers is taken, and is what it says then" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        let there = all(s)
+        assert there.len() > 20
+        for x in there {
+            for o in x.options {
+                assert say(mut s, x.key, o.text) is .None
+                assert now(s, x.key) == o.text
+            }
+        }
+    }
+}
+
+test "a wallpaper is a painted sky or a file, and what does not fit changes nothing" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.testing.state()
+        for value in [r#""dusk""#, r#"{"image":"/home/sam/a.png"}"#, r#"{"folder":"/home/sam/Pictures"}"#, r#""none""#] {
+            assert say(mut s, "app.wallpaper", value) is .None
+            assert now(s, "app.wallpaper") == value
+        }
+        // These would open a file picker, or name nothing.
+        for value in [r#""image""#, r#""plaid""#, r#"{"image":"a.png"}"#, "3"] { assert say(mut s, "app.wallpaper", value) is .Some(_) }
+        assert now(s, "app.wallpaper") == r#""none""#
+        assert say(mut s, "app.scheme", r#""plaid""#) is .Some(why) && why.contains("light")
+        assert say(mut s, "app.nothing", "true") is .Some(_)
+        // A light theme does not go to the dark side.
+        assert say(mut s, "app.dark_theme", r#""github-light""#) is .Some(_)
+    }
+}

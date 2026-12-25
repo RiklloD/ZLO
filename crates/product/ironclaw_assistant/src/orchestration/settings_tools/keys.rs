@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use ironclaw_config::{SettableField, SettableValue};
+use ironclaw_product_contracts::app_settings::AppSettingChange;
 use ironclaw_product_contracts::extension_settings::ExtensionSettingSetRequest;
 use ironclaw_product_contracts::operator_llm::{SetActiveLlmRequest, SetUserModelPolicyRequest};
 use ironclaw_product_contracts::product_wire::{
@@ -62,7 +64,10 @@ pub(super) const PROFILE_FIELDS: [ProfileField; 13] = [
 pub(super) enum Key {
     AutoApprove,
     Tool(String),
-    Profile { id: String, field: ProfileField },
+    Profile {
+        id: String,
+        field: ProfileField,
+    },
     DefaultModel,
     Provider(String),
     ModelPolicy,
@@ -71,9 +76,20 @@ pub(super) enum Key {
     SkillsLearned,
     SkillAutoActivate(String),
     SkillListing(String),
-    Extension { extension: String, setting: String },
+    Extension {
+        extension: String,
+        setting: String,
+    },
     NotificationChannels,
+    /// A field of `config.toml`, read when the engine starts.
+    Config(SettableField),
+    /// A preference of the open app, by the name the app gives it.
+    App(String),
 }
+
+/// What the keys of the app's preferences begin with, here and in the app
+/// (`tools/ironclaw_blood/app/general/asked.blood`).
+const APP: &str = "app";
 
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -92,6 +108,8 @@ impl fmt::Display for Key {
             Self::SkillListing(name) => write!(f, "skill.{name}.listing"),
             Self::Extension { extension, setting } => write!(f, "extension.{extension}.{setting}"),
             Self::NotificationChannels => f.write_str("notifications.channels"),
+            Self::Config(field) => write!(f, "config.{}.{}", field.section, field.name),
+            Self::App(name) => write!(f, "{APP}.{name}"),
         }
     }
 }
@@ -104,6 +122,13 @@ impl Key {
             return Err(refuse("invalid_key", "That is not a setting's key."));
         }
         Self::known(raw).ok_or_else(|| {
+            if raw.starts_with("config.") {
+                return refuse(
+                    "by_hand",
+                    "An agent cannot change this part of config.toml: a wrong value there can keep \
+                     ZLO from starting, or it has no effect. The person can edit the file.",
+                );
+            }
             refuse(
                 "unknown_setting",
                 format!("There is no setting `{raw}`. zlo_settings lists the ones there are."),
@@ -141,6 +166,11 @@ impl Key {
                         (name, "listing") => Self::SkillListing(named(name)?),
                         _ => return None,
                     },
+                    "config" => {
+                        let (section, name) = rest.split_once('.')?;
+                        Self::Config(SettableField::find(section, name)?)
+                    }
+                    APP => Self::App(named(rest)?),
                     // So may a setting's; an extension's id has none.
                     "extension" => {
                         let (extension, setting) = rest.split_once('.')?;
@@ -160,7 +190,11 @@ impl Key {
     pub(super) fn operator_only(&self) -> bool {
         matches!(
             self,
-            Self::DefaultModel | Self::Provider(_) | Self::ModelPolicy | Self::TaskModel(_)
+            Self::DefaultModel
+                | Self::Provider(_)
+                | Self::ModelPolicy
+                | Self::TaskModel(_)
+                | Self::Config(_)
         )
     }
 
@@ -178,8 +212,15 @@ impl Key {
             | Self::SkillAutoActivate(_)
             | Self::SkillListing(_)
             | Self::Extension { .. }
-            | Self::NotificationChannels => false,
+            | Self::NotificationChannels
+            | Self::Config(_)
+            | Self::App(_) => false,
         }
+    }
+
+    /// A change shows only once the engine has started again.
+    pub(super) fn needs_restart(&self) -> bool {
+        matches!(self, Self::Config(_))
     }
 }
 
@@ -229,6 +270,8 @@ pub(super) enum Edit {
     SkillListing(RebornSkillListingPinRequest),
     Extension(ExtensionSettingSetRequest),
     NotificationChannels(RebornSetNotificationChannelsRequest),
+    Config(SettableField, Option<SettableValue>),
+    App(AppSettingChange),
 }
 
 /// One change an agent asks for.
@@ -291,6 +334,7 @@ impl Change {
                 Some("Your messages and the key kept for this provider are sent to that address.")
             }
             Edit::RemoveProvider(_) => Some("The key kept for this provider is deleted too."),
+            Edit::Config(..) => Some("Takes effect when ZLO is started again."),
             _ => None,
         }
     }
@@ -400,5 +444,19 @@ fn edit(key: &Key, value: &Value) -> Result<Edit, Refusal> {
             let target_ids = shaped(key, value, "a list of target ids")?;
             Edit::NotificationChannels(RebornSetNotificationChannelsRequest { target_ids })
         }
+        Key::Config(field) => {
+            let wanted: Option<SettableValue> = shaped(key, value, &field.wants())?;
+            if let Some(wanted) = wanted {
+                field
+                    .check(wanted)
+                    .map_err(|error| refuse("invalid_value", error.to_string()))?;
+            }
+            Edit::Config(*field, wanted)
+        }
+        // The app knows what fits, and says so.
+        Key::App(_) => Edit::App(AppSettingChange {
+            key: key.to_string(),
+            value: value.clone(),
+        }),
     })
 }

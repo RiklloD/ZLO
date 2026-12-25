@@ -1,0 +1,33 @@
+/// The app's own preferences, asked for by the engine for an agent
+/// (`ironclaw_product_contracts::app_settings`). The question comes on the mission stream
+/// (`MissionHintEvent.app_settings`); the answer goes back on a route of its own.
+namespace zlo.client.app_settings
+
+@derive(std.Json, Eq)
+pub struct AppSettingChange { pub key: str, pub value: zlo.client.Json = zlo.client.Json {} }
+
+/// What the engine asks; no change: only what there is.
+@derive(std.Json, Eq)
+pub struct AppSettingsAsk { pub ask_id: str, pub change: Option<AppSettingChange> = .None }
+
+/// One preference as it is now.
+@derive(std.Json, Eq)
+pub struct AppSetting {
+    pub key: str
+    pub value: zlo.client.Json = zlo.client.Json {}
+    pub about: str = ""
+    /// The values it may have; none: `about` says what it may be.
+    pub options: Vec<zlo.client.Json> = []
+}
+
+@derive(std.Json, Eq)
+pub struct AppSettingsAnswer {
+    pub ask_id: str
+    pub settings: Vec<AppSetting> = []
+    /// Why the change was not made, in plain words.
+    @std.Json(omit_empty: true) pub problem: Option<str> = .None
+}
+
+pub fn answer(c: zlo.client.Client, said: AppSettingsAnswer) needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let _ = zlo.client.post_document<AppSettingsAnswer, zlo.client.mission.MissionAck>(c, "${zlo.client.V2}/app/settings/answer", said)?
+}

@@ -13,6 +13,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
+use ironclaw_product_contracts::app_settings::{APP_SETTINGS_ANSWER_COMMAND, AppSettingsAnswer};
 use ironclaw_product_contracts::mission::*;
 use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceCaller, ProductSurfaceStreamRequest,
@@ -260,5 +261,16 @@ pub async fn mission_present(
 ) -> Result<Json<MissionAck>, WebUiV2HttpError> {
     Ok(Json(
         invoke_product_command(state.services(), caller, MISSION_PRESENT_COMMAND, body).await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/app/settings/answer`
+pub async fn app_settings_answer(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Json(body): Json<AppSettingsAnswer>,
+) -> Result<Json<MissionAck>, WebUiV2HttpError> {
+    Ok(Json(
+        invoke_product_command(state.services(), caller, APP_SETTINGS_ANSWER_COMMAND, body).await?,
     ))
 }

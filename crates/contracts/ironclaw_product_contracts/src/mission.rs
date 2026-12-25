@@ -640,6 +640,9 @@ pub struct MissionHintEvent {
     pub also: Vec<MissionLiveVerb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub present: Option<MissionPresentDirective>,
+    /// A question about the app's own preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<crate::app_settings::AppSettingsAsk>,
 }
 
 /// Paginated settled history row (`mission.ledger`).
@@ -1068,6 +1071,7 @@ mod tests {
                 pulse: None,
             }],
             present: None,
+            app_settings: None,
         };
         let json = serde_json::to_string(&hint).expect("serialize hint");
         let back: MissionHintEvent = serde_json::from_str(&json).expect("deserialize hint");

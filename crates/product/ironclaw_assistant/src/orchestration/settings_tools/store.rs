@@ -2,8 +2,16 @@
 //! use, on the composed product surface: their checks, stores and live
 //! reload are the same ones.
 
+use std::path::Path;
+
+use ironclaw_config::{
+    SettableError, SettableField, SettableValue, read_settable_fields, update_settable_field,
+};
 use ironclaw_host_api::ids::ActivityId;
 use ironclaw_host_api::resolution::Resolution;
+use ironclaw_product_contracts::app_settings::{
+    APP_SETTINGS_ASK_COMMAND, AppSettingChange, AppSettingsRequest,
+};
 use ironclaw_product_contracts::descriptors::ProductCapabilityDescriptor;
 use ironclaw_product_contracts::extension_settings::{
     EXTENSION_SETTING_SET_COMMAND, EXTENSION_SETTINGS_VIEW, ExtensionSettingSetOutcome,
@@ -35,7 +43,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::keys::{Edit, Key, PROFILE_FIELDS, ProviderEdit, TaskPick};
-use super::refuse;
+use super::{Desk, refuse};
 use crate::orchestration::nova_tools::Refusal;
 use crate::reborn_services::{
     EXTENSIONS_VIEW, LLM_ACTIVE_SET_CAPABILITY, LLM_CONFIG_VIEW, LLM_PROVIDER_DELETE_CAPABILITY,
@@ -450,27 +458,89 @@ async fn channels(surface: &BoundProductSurface) -> Entries {
     ])
 }
 
-/// Every setting `surface`'s caller has, and the areas that did not answer.
-pub(super) async fn every(
-    surface: &BoundProductSurface,
-    operator: bool,
-) -> (Vec<Entry>, Vec<&'static str>) {
+/// What the boot reads from `config.toml`, as the file has it now.
+async fn config(desk: &Desk) -> Entries {
+    // Without a file of its own (an embedded engine) there is nothing to set.
+    let Some(path) = desk.config_file.clone() else {
+        return Ok(Vec::new());
+    };
+    let fields = on_disk(move || read_settable_fields(&path)).await?;
+    Ok(fields
+        .into_iter()
+        .map(|(field, value)| Entry::new(Key::Config(field), json!(value)).about(field.about))
+        .collect())
+}
+
+/// File work, off the threads the engine runs on: it waits for a file lock.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, SettableError> + Send + 'static,
+) -> Result<T, Refusal> {
+    let done = tokio::task::spawn_blocking(work)
+        .await
+        .map_err(unreadable)?;
+    done.map_err(|error| match error {
+        SettableError::Refused(why) => refuse("invalid_value", why),
+        error => {
+            tracing::debug!(%error, "settings tool: config.toml");
+            refuse(
+                "unavailable",
+                "config.toml could not be read or written. The person can look at it.",
+            )
+        }
+    })
+}
+
+/// Ask the open app, after `change` if there is one.
+async fn ask_app(surface: &BoundProductSurface, change: Option<AppSettingChange>) -> Entries {
+    let request = AppSettingsRequest { change };
+    let answer = APP_SETTINGS_ASK_COMMAND
+        .invoke_on(surface, request, ActivityId::new())
+        .await
+        .map_err(|error| match error.code {
+            ProductSurfaceErrorCode::Unavailable => refuse(
+                "app_not_open",
+                "The ZLO app did not answer: it has to be open on this ZLO, and up to date.",
+            ),
+            _ => told(error),
+        })?;
+    if let Some(problem) = answer.problem {
+        return Err(refuse("invalid_value", problem));
+    }
+    Ok(answer
+        .settings
+        .into_iter()
+        .filter_map(|setting| {
+            let key = Key::parse(&setting.key).ok()?; // silent-ok: a key only a newer app knows
+            let entry = Entry::new(key, setting.value).about(setting.about);
+            Some(if setting.options.is_empty() {
+                entry
+            } else {
+                entry.options(json!(setting.options))
+            })
+        })
+        .collect())
+}
+
+/// Every setting the desk's person has, and the areas that did not answer.
+pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
+    let (surface, operator) = (&desk.surface, desk.operator);
     let shared = async {
         if operator {
-            tokio::join!(models(surface), tasks(surface))
+            tokio::join!(models(surface), tasks(surface), config(desk))
         } else {
-            (Ok(Vec::new()), Ok(Vec::new()))
+            (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()))
         }
     };
     let (
         permissions,
         profiles,
-        (models, tasks),
+        (models, tasks, config),
         preference,
         skills,
         listings,
         extensions,
         channels,
+        app,
     ) = tokio::join!(
         permissions(surface),
         profiles(surface),
@@ -480,6 +550,7 @@ pub(super) async fn every(
         listings(surface),
         extensions(surface),
         channels(surface),
+        ask_app(surface, None),
     );
     let mut entries = Vec::new();
     let mut silent = Vec::new();
@@ -493,6 +564,8 @@ pub(super) async fn every(
         ("skill listing", listings),
         ("extension", extensions),
         ("notifications", channels),
+        ("config", config),
+        ("app (its preferences: the app is not open)", app),
     ] {
         match found {
             Ok(found) => entries.extend(found),
@@ -506,10 +579,8 @@ pub(super) async fn every(
 }
 
 /// One setting, `None` when there is no such one.
-pub(super) async fn one(
-    surface: &BoundProductSurface,
-    key: &Key,
-) -> Result<Option<Entry>, Refusal> {
+pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal> {
+    let surface = &desk.surface;
     let entries = match key {
         Key::AutoApprove | Key::Tool(_) => permissions(surface).await?,
         Key::Profile { id, .. } => profile_entries(&profile(surface, id).await?)?,
@@ -520,6 +591,8 @@ pub(super) async fn one(
         Key::SkillListing(_) => listings(surface).await?,
         Key::Extension { extension: id, .. } => extension(surface, id).await?,
         Key::NotificationChannels => channels(surface).await?,
+        Key::Config(_) => config(desk).await?,
+        Key::App(_) => ask_app(surface, None).await?,
     };
     Ok(entries.into_iter().find(|entry| entry.key == *key))
 }
@@ -527,7 +600,8 @@ pub(super) async fn one(
 // --- writing ---
 
 /// Make one change the person asked for and allowed.
-pub(super) async fn apply(surface: &BoundProductSurface, edit: Edit) -> Result<(), Refusal> {
+pub(super) async fn apply(desk: &Desk, edit: Edit) -> Result<(), Refusal> {
+    let surface = &desk.surface;
     match edit {
         Edit::AutoApprove(enabled) => {
             let input = json!({"enabled": enabled});
@@ -606,7 +680,20 @@ pub(super) async fn apply(surface: &BoundProductSurface, edit: Edit) -> Result<(
             .await
             .map(|_| ())
             .map_err(told),
+        Edit::Config(field, value) => save_config(desk.config_file.as_deref(), field, value).await,
+        Edit::App(change) => ask_app(surface, Some(change)).await.map(|_| ()),
     }
+}
+
+async fn save_config(
+    path: Option<&Path>,
+    field: SettableField,
+    value: Option<SettableValue>,
+) -> Result<(), Refusal> {
+    let Some(path) = path.map(Path::to_path_buf) else {
+        return Err(refuse("unavailable", "This ZLO has no config.toml."));
+    };
+    on_disk(move || update_settable_field(&path, field, value)).await
 }
 
 /// A profile is saved whole: its other fields go back as they are now.

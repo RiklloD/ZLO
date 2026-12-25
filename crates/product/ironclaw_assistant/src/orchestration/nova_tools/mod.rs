@@ -30,7 +30,8 @@ mod routines;
 mod tools;
 pub(super) mod words;
 
-use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError, Weak};
 
 use async_trait::async_trait;
 use ironclaw_host_api::{
@@ -78,6 +79,8 @@ pub struct NovaSurfaceHandle {
     /// its person is the operator, so the settings only an operator may
     /// change compare with this. `None`: nobody is.
     operator: Option<UserId>,
+    /// This installation's `config.toml`, once composition has said where.
+    config_file: OnceLock<PathBuf>,
 }
 
 impl NovaSurfaceHandle {
@@ -91,6 +94,17 @@ impl NovaSurfaceHandle {
             operator: Some(operator),
             ..Self::default()
         }
+    }
+
+    /// The settings tools read and change the `config.toml` at `path`.
+    pub fn keeps_config_at(&self, path: PathBuf) {
+        if self.config_file.set(path).is_err() {
+            tracing::debug!("the config file's place was said before");
+        }
+    }
+
+    pub(super) fn config_file(&self) -> Option<&PathBuf> {
+        self.config_file.get()
     }
 
     pub(super) fn is_operator(&self, user: &UserId) -> bool {

@@ -99,6 +99,8 @@ pub enum Job {
     Updates(zlo.updates.Job)
     Wallpaper(zlo.wallpaper.Job)
     PickPicture { folder: bool, home: str }
+    /// What the engine asked of the preferences.
+    Answer { said: zlo.client.app_settings.AppSettingsAnswer }
     /// Follows what the desktop prefers (dark, less motion) for as long as the app runs.
     Watch
 }
@@ -237,6 +239,11 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
         .Tools(j) => if c is .Some(on_it) { zlo.tools.run(j, on_it) } else { return }
         .Traces(j) => if c is .Some(on_it) { zlo.traces.run(j, on_it) } else { return }
         .Running(j) => if c is .Some(on_it) { zlo.running.run(move j, on_it) } else { return }
+        .Answer { said } => {
+            // The engine gives up waiting by itself and tells the agent so: nothing for the person here.
+            if c is .Some(on_it) { zlo.client.app_settings.answer(on_it, said) catch { zlo.client.Failure { .. } => return } }
+            return
+        }
     }
     let _ = zlo.crew.tell(msgs, wake, .General(move told))
 }

@@ -490,6 +490,7 @@ closed (`500`) if that layer is missing (locked by
 | `webui.v2.mission.start` | POST | `/api/webchat/v2/mission/start` | — | `ProductSurface` |
 | `webui.v2.mission.nova_thread` | POST | `/api/webchat/v2/mission/nova/thread` | — | `ProductSurface` |
 | `webui.v2.mission.present` | POST | `/api/webchat/v2/mission/present` | — | `ProductSurface` |
+| `webui.v2.app.settings_answer` | POST | `/api/webchat/v2/app/settings/answer` | — | `ProductSurface` |
 | `webui.v2.session_import.status` | GET | `/api/webchat/v2/session-imports` | — | `ProductSurface` |
 | `webui.v2.session_import.run` | POST | `/api/webchat/v2/session-imports` | — | `ProductSurface` |
 | `webui.v2.history.search` | GET | `/api/webchat/v2/history/search` | `?query=&thread_id=&around_message_id=&around_sequence=&limit=&window=&from_sequence=` | `ProductSurface` |

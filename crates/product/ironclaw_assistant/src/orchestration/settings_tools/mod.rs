@@ -16,12 +16,16 @@
 //! - Settings everybody here shares are the operator's alone
 //!   ([`NovaSurfaceHandle::is_operator`]); a thread carries no such right,
 //!   so it is checked here and not assumed.
+//! - What a wrong value could keep from starting is not offered
+//!   (`ironclaw_config::SETTABLE_FIELDS`), and the open app's preferences are
+//!   asked of the app, which alone has them.
 //! - A run nobody started by hand may read, and changes nothing.
 
 mod bridge;
 mod keys;
 mod store;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -120,6 +124,7 @@ struct ReadArgs {
 struct Desk {
     surface: BoundProductSurface,
     operator: bool,
+    config_file: Option<PathBuf>,
 }
 
 impl Desk {
@@ -131,6 +136,7 @@ impl Desk {
         Ok(Self {
             surface: BoundProductSurface::new(surface, caller.with_operator_config(operator)),
             operator,
+            config_file: handle.config_file().cloned(),
         })
     }
 
@@ -155,9 +161,7 @@ impl Desk {
                     .ok_or_else(|| refuse("invalid_arguments", "action=get needs a `key`."))?;
                 let key = Key::parse(&raw)?;
                 self.allows(&key)?;
-                let entry = store::one(&self.surface, &key)
-                    .await?
-                    .ok_or_else(|| missing(&key))?;
+                let entry = store::one(self, &key).await?.ok_or_else(|| missing(&key))?;
                 let mut answer = said(&entry);
                 answer["ok"] = json!(true);
                 Ok(answer)
@@ -167,7 +171,7 @@ impl Desk {
 
     async fn list(&self, query: &str) -> Value {
         let query = query.trim().to_lowercase();
-        let (entries, silent) = store::every(&self.surface, self.operator).await;
+        let (entries, silent) = store::every(self).await;
         let mut tools = 0usize;
         let mut settings = Vec::new();
         for entry in &entries {
@@ -217,7 +221,7 @@ impl Desk {
 
     /// The setting's value now, for the person to compare with.
     async fn now(&self, key: &Key) -> Option<Value> {
-        match store::one(&self.surface, key).await {
+        match store::one(self, key).await {
             Ok(entry) => entry.map(|entry| entry.value),
             Err(refusal) => {
                 tracing::debug!(%key, code = %refusal.code, "settings tool: value not read");
@@ -230,14 +234,17 @@ impl Desk {
     async fn change(&self, change: Change) -> Result<Value, Refusal> {
         self.allows(&change.key)?;
         let before = self.now(&change.key).await;
-        store::apply(&self.surface, change.edit).await?;
+        store::apply(self, change.edit).await?;
         let mut answer = json!({"ok": true, "key": change.key.to_string(), "before": before});
-        match store::one(&self.surface, &change.key).await {
+        match store::one(self, &change.key).await {
             Ok(entry) => answer["now"] = json!(entry.map(|entry| entry.value)),
             Err(refusal) => {
                 answer["unverified"] =
                     json!(format!("Saved, but not read back: {}", refusal.message));
             }
+        }
+        if change.key.needs_restart() {
+            answer["takes_effect"] = json!("When ZLO is started again: tell the person.");
         }
         Ok(answer)
     }
@@ -257,6 +264,9 @@ fn said(entry: &Entry) -> Value {
     }
     if entry.key.always_asks() {
         said["always_asks"] = json!(true);
+    }
+    if entry.key.needs_restart() {
+        said["needs_restart"] = json!(true);
     }
     said
 }
