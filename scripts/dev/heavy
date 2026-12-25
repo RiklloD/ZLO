@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# heavy CMD...: runs a big build or test run when there is room for it, one at a time.
+#
+#   scripts/dev/heavy cargo test --lib -p ironclaw_assistant
+#   JOBS=4 scripts/dev/heavy cargo build -p ironclaw
+#
+# Several agents work on one computer, each in a worktree of its own, and Cargo knows nothing of
+# the others: two builds beside each other, or one beside the Blood compiler (up to 10 GB a run),
+# use up all memory, and the kernel ends one of them, whose work is then done again.
+#
+#   * One `heavy` command at a time, for all worktrees of this user.
+#   * It starts once HEAVY_NEED_MB (6000) is free, beyond what Blood runs under way will still
+#     take. After HEAVY_WAIT_S (600) it starts all the same, with two jobs.
+#   * As many jobs as the free memory allows (JOBS, or CARGO_BUILD_JOBS, decides instead).
+#   * With systemd it has a ceiling, HEAVY_MAX (14G): should it be ended, nothing else is.
+#
+# Exits as the command does. Where there is no /proc/meminfo or flock (macOS) it just runs it.
+set -euo pipefail
+
+[ $# -gt 0 ] || { sed -n '2,5p' "$0" | cut -c3- >&2; exit 2; }
+meminfo=${HEAVY_MEMINFO:-/proc/meminfo}
+# Inside another `heavy` the place in line is already held.
+if [ -n "${ZLO_HEAVY:-}" ] || [ ! -r "$meminfo" ] || ! command -v flock >/dev/null; then exec "$@"; fi
+
+BLOOD_PEAK_MB=10000
+owed_mb() { # what Blood runs under way will still take before they are at their peak
+  local p rss sum=0
+  for p in $(pgrep -x blood || true); do
+    rss=$(awk '/^VmRSS/{print int($2/1024)}' "/proc/$p/status" 2>/dev/null || true)
+    [ -n "$rss" ] && [ "$rss" -lt $BLOOD_PEAK_MB ] && sum=$((sum + BLOOD_PEAK_MB - rss))
+  done
+  echo "$sum"
+}
+room_mb() { echo $(($(awk '/^MemAvailable/{print int($2/1024)}' "$meminfo") - $(owed_mb))); }
+
+exec 9>>"${HEAVY_LOCK:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zlo-heavy.$(id -u).lock}"
+flock -n 9 || { echo "heavy: waiting for another heavy command to end" >&2; flock 9; }
+
+need=${HEAVY_NEED_MB:-6000} until=$((SECONDS + ${HEAVY_WAIT_S:-600})) told=
+while room=$(room_mb); [ "$room" -lt "$need" ] && [ $SECONDS -lt $until ]; do
+  [ -n "$told" ] || echo "heavy: waiting for memory: $room MB to spare, $need needed" >&2
+  told=1; sleep 2
+done
+# A compiler or linker of this workspace takes about 1.2 GB.
+jobs=$((room / 1200)) cores=$(nproc)
+[ $jobs -le "$cores" ] || jobs=$cores
+[ $jobs -ge 2 ] || jobs=2
+[ "$room" -ge "$need" ] || echo "heavy: still short of memory; starting with $jobs jobs" >&2
+export CARGO_BUILD_JOBS="${JOBS:-${CARGO_BUILD_JOBS:-$jobs}}" ZLO_HEAVY=1
+
+run=("$@")
+if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true 2>/dev/null 9>&-; then
+  run=(systemd-run --user --scope --quiet --collect -p "MemoryMax=${HEAVY_MAX:-14G}" -p MemorySwapMax=1G "$@")
+fi
+# The lock stays with this script: a daemon the command leaves behind must not hold it.
+code=0
+"${run[@]}" 9>&- || code=$?
+exit $code
