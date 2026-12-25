@@ -22,6 +22,9 @@ namespace zlo.chat
     pub still: bool
 }
 
+/// A tall block of the last layout: its row's key, and where in the row it starts.
+@derive(Eq) pub struct Tall { pub row: str, pub at: zlo.kit.Tall }
+
 pub struct Talk {
     /// Never given twice, so a late answer for a conversation that was closed finds nothing.
     pub no: u64
@@ -82,6 +85,8 @@ pub struct Talk {
     pub find: Option<zlo.chat.find.Find> = .None
     /// Turns left to bring the current match itself into the window: its row mounts first.
     pub seek: u32 = 0
+    /// Where in their rows the tall blocks on screen lie (`zlo.kit.Reader.tall`).
+    pub tall: Vec<Tall> = []
     /// Sent files being fetched to open, by id.
     pub fetching: Vec<str> = []
 
@@ -209,7 +214,7 @@ priv fn reread(mut read: Map<str, zlo.chat.reply.Parsed>, key: str, text: str, s
     // Half a reply is no place to look for files.
     let live = streaming || upto < text.len()
     let parts = zlo.chat.reply.read(text[..upto].clone(), live, mut known)
-    if read.get_view(key) is .Some(p) { zlo.chat.reply.hold(mut parts, p.parts, live) }
+    if read.get_view(key) is .Some(p) { zlo.chat.reply.hold(mut parts, p.parts, live); zlo.chat.reply.lex(mut parts, p.parts) } else { zlo.chat.reply.lex(mut parts, []) }
     read.insert(key.clone(), zlo.chat.reply.Parsed { rev, shown: upto, live, parts })
 }
 

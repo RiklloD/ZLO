@@ -168,3 +168,19 @@ five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer co
 | `mission-ember` | 128 | 42 |
 
 So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.
+
+## Long code and long tables (2026-12-26)
+
+One answer fills the window (1440x900, the Intel chip, nothing else running), the wheel turned up for 3 s at 30 notches a second.
+Processor time of the window's thread for each frame shown, and its longest stall; the middle of five runs.
+
+| Answer | Before | Now |
+|---|---|---|
+| Code, 420 lines | 326 ms, 824 ms | 28 ms, 59 ms |
+| Code, 3,000 lines | 569 ms, 1,475 ms | 27 ms, 45 ms |
+| Table, 300 rows of 7 | 302 ms, 950 ms | 32 ms, 74 ms |
+| Table, 2,000 rows of 4 | 423 ms, 1,033 ms | 33 ms, 67 ms |
+
+Of code with more than 60 lines and tables with more than 40 rows only what is near the window is drawn (`zlo.kit.Reader.near`); the
+app notes after each layout where such blocks lie. What a lexer made of code stands in the document (`kit/lexed.blood`), and what a
+table's cells measured is kept from draw to draw. A frame then costs the same at any length; most of what is left is the desk.

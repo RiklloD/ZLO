@@ -372,6 +372,7 @@ fn inline(s: str, mut all: Vec<Lifted>) -> str {
 pub fn place(mut d: zlo.kit.Doc, all: [Lifted]) {
     if all.is_empty() { return }
     for i in 0..d.blocks.len() {
+        if d.blocks[i].kind is .Code { text, .. } && text.contains(HOLD) { d.blocks[i].code = .None }
         d.blocks[i].kind = match std.mem.replace(mut d.blocks[i].kind, zlo.kit.Kind.Rule) {
             .Text { runs } => .Text { runs: filled(runs, all) }
             .Heading { level, runs } => .Heading { level, runs: filled(runs, all) }
