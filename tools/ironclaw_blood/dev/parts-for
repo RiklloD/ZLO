@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Which parts of `./check.sh` can be broken by a change to the files named on stdin (relative to this app's
+# folder). A file it does not know asks for every part: it may cost time, never leave a test out.
+#
+#   git diff --name-only --relative origin/main -- . | dev/parts-for
+# `dev/test-parts-for` checks it.
+set -euo pipefail
+all="lint client app kit speech tls shim pictures reader"
+
+parts_for() {
+  local f want=" "
+  while read -r f; do
+    case "$f" in
+      *.md | docs/* | ci/* | .gitignore) ;;
+      # Who uses whom is in each folder's package.blood: the app everything, the gallery the kit, the probe client and tls.
+      app/*) want+="lint app " ;;
+      gallery/*) want+="lint " ;;
+      kit/*) want+="lint kit app " ;;
+      client/*) want+="lint client app tls " ;;
+      speech/*) want+="lint speech app " ;;
+      probe/*) want+="lint tls " ;;
+      tls/*) want+="lint tls shim app " ;;
+      host/*) want+="lint app pictures reader " ;;
+      assets/*) want+="lint app kit " ;;
+      dev/tls-check | dev/tls_stress.c) want+="tls shim " ;;
+      dev/picture-check | dev/picture_check.c | dev/pictures/*) want+="pictures " ;;
+      dev/reader-check | dev/reader_check.c) want+="reader " ;;
+      dev/speech-check | dev/speech_check.m | dev/speech_script.c) want+="speech " ;;
+      *) echo "$all"; return ;;
+    esac
+  done
+  for f in $all; do case "$want" in *" $f "*) printf '%s ' "$f" ;; esac; done | sed 's/ $//'
+}
+
+parts_for

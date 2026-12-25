@@ -49,7 +49,9 @@ repository root.
 ./bootstrap.sh                         # vendor/ for the pinned compiler (--install installs that too)
 export PATH="$HOME/.local/blood:$PATH"
 blood test client -k "words in names"  # a package's tests, or a file's
-./check.sh app kit                    # before a commit: check, lint, tests (all parts without names)
+./check.sh --changed                  # before a commit: check, lint, and the tests your change can break
+./check.sh                            # before a merge: everything
+blood test app/chat -k words          # while iterating: one folder or file, not `blood test app`
 blood build zlo.main -o build/zlo      # about five seconds
 ```
 
