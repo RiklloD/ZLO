@@ -4,6 +4,7 @@
 //! `tests/integration/unattended_surface.rs`.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ironclaw_cli_providers::bridge::{CliBridge, GateAnswer, GateView};
@@ -33,11 +34,12 @@ use crate::orchestration::nova_bridge::tests::Loop;
 use crate::orchestration::{OrchestratedProductSurface, ProfileHome};
 
 /// The product behind the orchestrator: keeps the task models, records what
-/// it was asked, and answers nothing else.
+/// it was asked, says how the change tool is set, and answers nothing else.
 #[derive(Default)]
 struct Inner {
     tasks: Mutex<Value>,
     asked: Mutex<Vec<(String, bool)>>,
+    tool_off: AtomicBool,
 }
 
 #[async_trait]
@@ -69,8 +71,16 @@ impl ProductSurface for Inner {
     async fn query(
         &self,
         _: ProductSurfaceCaller,
-        _: ProductSurfaceQueryRequest,
+        request: ProductSurfaceQueryRequest,
     ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        if request.input == json!({"key": "tool.builtin.zlo_settings_change"}) {
+            let off = self.tool_off.load(Ordering::SeqCst);
+            let state = if off { "disabled" } else { "default" };
+            return Ok(ProductSurfaceQueryPage {
+                items: vec![json!({"entry": {"value": {"state": state}}})],
+                next_cursor: None,
+            });
+        }
         Err(ProductSurfaceError::service_unavailable(false))
     }
 
@@ -230,6 +240,22 @@ async fn full_access_covers_a_name_and_never_the_permissions() {
     assert_eq!(said["now"], json!("Work"), "{said}");
 }
 
+/// Switched off by the person, the tool does nothing for a CLI either, on
+/// Full access and for what always asks, and nobody is asked.
+#[tokio::test]
+async fn a_disabled_tool_changes_nothing() {
+    let rig = rig("u", "u").await;
+    rig.inner.tool_off.store(true, Ordering::SeqCst);
+    for (key, value) in [
+        ("profile.work.display_name", json!("Job")),
+        ("profile.work.approval_mode", json!("ask_first")),
+    ] {
+        let (_, said) = rig.change(key, value).await;
+        assert_eq!(said["error"], json!("disabled"), "{said}");
+    }
+    assert_eq!(rig.value("profile.work.display_name").await, json!("Work"));
+}
+
 /// The person reads one line per thing: a value cannot write lines of its own.
 #[tokio::test]
 async fn a_value_cannot_pose_as_part_of_the_card() {
@@ -285,6 +311,10 @@ async fn shared_settings_are_the_operators_alone() {
         .call(SETTINGS_TOOL_NAME, json!({"action": "list"}))
         .await;
     assert!(!all["settings"].to_string().contains("llm.task"), "{all}");
+    let (_, said) = guest
+        .change("skills.auto_activate_learned", json!(false))
+        .await;
+    assert_eq!(said["error"], json!("operator_only"), "{said}");
     assert!(guest.inner.asked.lock().unwrap().is_empty());
 }
 
@@ -501,6 +531,7 @@ fn keys_read_back_and_know_whether_they_always_ask() {
         ("llm.provider.acme", true),
         ("profile.work.approval_mode", true),
         ("profile.work.soul", true),
+        ("profile.work.hidden_skills", true),
         ("profile.work.working_folder", true),
         ("profile.work.allowed_capabilities", true),
         ("profile.work.default_model", false),

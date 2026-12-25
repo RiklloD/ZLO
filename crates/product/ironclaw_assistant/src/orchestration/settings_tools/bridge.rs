@@ -16,7 +16,9 @@ use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde_json::{Value, json};
 
 use super::keys::Change;
-use super::{Desk, SETTINGS_CHANGE_TOOL_NAME, SETTINGS_TOOL_NAME, refuse, refused, run, specs};
+use super::{
+    Desk, SETTINGS_CHANGE_TOOL_NAME, SETTINGS_TOOL_NAME, refuse, refused, run, specs, store,
+};
 use crate::orchestration::cli_manager_bridge::tool_answer;
 use crate::orchestration::nova_tools::{NovaSurfaceHandle, Refusal};
 
@@ -84,6 +86,14 @@ impl SettingsBridgeTools {
                 "nobody_here",
                 "Nobody started this run by hand, so it cannot change settings. Say what you \
                  would change, and the person decides.",
+            ));
+        }
+        // The bridge's own gate knows nothing of the per-tool setting; the
+        // loop's refuses such a call before it gets here.
+        if store::is_disabled(&desk, SETTINGS_CHANGE_TOOL_NAME).await? {
+            return Err(refuse(
+                "disabled",
+                "The person switched this tool off in Settings → Permissions.",
             ));
         }
         let now = desk.now(&change.key).await;

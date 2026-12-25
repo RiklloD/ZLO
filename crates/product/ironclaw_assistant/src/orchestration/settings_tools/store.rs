@@ -24,7 +24,7 @@ use ironclaw_product_contracts::operator_llm::{
 };
 use ironclaw_product_contracts::product_wire::{
     RebornNotificationChannelsResponse, RebornOperatorConfigListResponse,
-    RebornOperatorConfigSetProductRequest, RebornSkillListResponse,
+    RebornOperatorConfigSetProductRequest, RebornSkillListResponse, SettingsToolPermissionState,
 };
 use ironclaw_product_contracts::profiles::{
     PROFILE_UPDATE_COMMAND, PROFILE_VIEW, PROFILES_VIEW, ProfileInfo, ProfileListResponse,
@@ -48,8 +48,9 @@ use crate::orchestration::nova_tools::Refusal;
 use crate::reborn_services::{
     EXTENSIONS_VIEW, LLM_ACTIVE_SET_CAPABILITY, LLM_CONFIG_VIEW, LLM_PROVIDER_DELETE_CAPABILITY,
     LLM_PROVIDER_UPSERT_CAPABILITY, NOTIFICATION_CHANNELS_SET_COMMAND, NOTIFICATION_CHANNELS_VIEW,
-    OPERATOR_CONFIG_LIST_VIEW, OPERATOR_CONFIG_SET_AUTO_APPROVE_CAPABILITY,
-    OPERATOR_CONFIG_SET_KEY_COMMAND, OUTBOUND_DELIVERY_TARGETS_VIEW, RebornExtensionListResponse,
+    OPERATOR_CONFIG_KEY_VIEW, OPERATOR_CONFIG_LIST_VIEW,
+    OPERATOR_CONFIG_SET_AUTO_APPROVE_CAPABILITY, OPERATOR_CONFIG_SET_KEY_COMMAND,
+    OUTBOUND_DELIVERY_TARGETS_VIEW, RebornExtensionListResponse,
     SKILL_AUTO_ACTIVATE_LEARNED_SET_CAPABILITY, SKILL_AUTO_ACTIVATE_SET_CAPABILITY,
     SKILL_LISTING_PIN_SET_CAPABILITY, SKILL_LISTING_VIEW, SKILLS_VIEW,
 };
@@ -234,6 +235,22 @@ async fn permissions(surface: &BoundProductSurface) -> Entries {
         .collect())
 }
 
+/// Whether the person switched `tool` off for their agents. One that cannot
+/// be read is an error, never "on".
+pub(super) async fn is_disabled(desk: &Desk, tool: &str) -> Result<bool, Refusal> {
+    let key = Key::Tool(format!("builtin.{tool}")).to_string();
+    let found: Value = view(
+        &desk.surface,
+        OPERATOR_CONFIG_KEY_VIEW.id,
+        json!({"key": key}),
+    )
+    .await?;
+    let state = &found["entry"]["value"]["state"];
+    let state: SettingsToolPermissionState =
+        serde_json::from_value(state.clone()).map_err(unreadable)?;
+    Ok(state == SettingsToolPermissionState::Disabled)
+}
+
 /// Each field of one profile; what is not set is null.
 fn profile_entries(profile: &ProfileInfo) -> Entries {
     let settings = serde_json::to_value(&profile.settings).map_err(unreadable)?;
@@ -349,12 +366,15 @@ async fn preference(surface: &BoundProductSurface) -> Entries {
     ])
 }
 
-async fn skills(surface: &BoundProductSurface) -> Entries {
+async fn skills(surface: &BoundProductSurface, operator: bool) -> Entries {
     let list: RebornSkillListResponse = view(surface, SKILLS_VIEW.id, json!({})).await?;
-    let mut entries = vec![
-        Entry::new(Key::SkillsLearned, json!(list.auto_activate_learned))
-            .about("Whether skills start by themselves when a request matches"),
-    ];
+    let mut entries = Vec::new();
+    if operator {
+        entries.push(
+            Entry::new(Key::SkillsLearned, json!(list.auto_activate_learned))
+                .about("Whether skills start by themselves when a request matches"),
+        );
+    }
     entries.extend(list.skills.into_iter().map(|skill| {
         Entry::new(
             Key::SkillAutoActivate(skill.name),
@@ -546,7 +566,7 @@ pub(super) async fn every(desk: &Desk) -> (Vec<Entry>, Vec<&'static str>) {
         profiles(surface),
         shared,
         preference(surface),
-        skills(surface),
+        skills(surface, operator),
         listings(surface),
         extensions(surface),
         channels(surface),
@@ -587,7 +607,7 @@ pub(super) async fn one(desk: &Desk, key: &Key) -> Result<Option<Entry>, Refusal
         Key::DefaultModel | Key::ModelPolicy | Key::Provider(_) => models(surface).await?,
         Key::TaskModel(_) => tasks(surface).await?,
         Key::ModelPreference => preference(surface).await?,
-        Key::SkillsLearned | Key::SkillAutoActivate(_) => skills(surface).await?,
+        Key::SkillsLearned | Key::SkillAutoActivate(_) => skills(surface, desk.operator).await?,
         Key::SkillListing(_) => listings(surface).await?,
         Key::Extension { extension: id, .. } => extension(surface, id).await?,
         Key::NotificationChannels => channels(surface).await?,

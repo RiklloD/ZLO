@@ -49,7 +49,7 @@ pub(super) const PROFILE_FIELDS: [ProfileField; 13] = [
     field("about", true),
     field("default_provider", true),
     field("default_model", true),
-    field("hidden_skills", true),
+    field("hidden_skills", false),
     field("soul", false),
     field("allowed_capabilities", false),
     field("enabled_mcp_servers", false),
@@ -194,6 +194,8 @@ impl Key {
                 | Self::Provider(_)
                 | Self::ModelPolicy
                 | Self::TaskModel(_)
+                // One switch for every person's turns.
+                | Self::SkillsLearned
                 | Self::Config(_)
         )
     }

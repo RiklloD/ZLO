@@ -994,18 +994,22 @@ async fn the_agent_changes_a_setting_and_its_own_permissions_only_when_allowed()
     let runtime = fixture.runtime(false).await?;
     // Held as a server holds it: the settings tools act on this surface.
     let surface = fixture.surface(&runtime)?;
-    let switch = async || -> HarnessResult<serde_json::Value> {
+    let config = async |key: &str| -> HarnessResult<serde_json::Value> {
         let page = surface
             // safety: test read via ProductSurface::query
             .query(ProductSurfaceQueryRequest {
                 view_id: OPERATOR_CONFIG_KEY_VIEW.id.to_string(),
-                input: json!({"key": SWITCH}),
+                input: json!({"key": key}),
                 cursor: None,
                 limit: None,
             })
             .await?;
         Ok(page.items[0]["entry"]["value"].clone())
     };
+    let switch = async || config(SWITCH).await;
+    // The CLI agents' half refuses when this does not read.
+    let tool = config("tool.builtin.zlo_settings_change").await?;
+    assert!(tool["state"].is_string(), "{tool}");
     let act = || Some(uuid::Uuid::new_v4().to_string());
     let activity = ironclaw_host_api::ids::ActivityId::new;
     assert_eq!(switch().await?, json!(true), "control: the default");
