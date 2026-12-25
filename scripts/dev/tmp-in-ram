@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Finds what can be rebuilt but sits in memory, because /tmp is a tmpfs.
+
+    scripts/dev/tmp-in-ram                  # say what is there; changes nothing
+    scripts/dev/tmp-in-ram --apply          # remove what can be rebuilt and has been idle
+    scripts/dev/tmp-in-ram --idle-hours 24  # leave alone what was written in the last day
+
+On most Linux desktops /tmp is a tmpfs: every file in it takes RAM (or swap) until it
+is deleted. Agents work in scratch folders below it and leave Cargo targets, Python
+environments, node_modules and Rust toolchains behind when their session ends.
+
+Only four kinds of folder are ever removed, each recognised by what is in it and not by
+its name alone, only when they are the caller's own, nothing in them was written for
+--idle-hours, and no process works in them or holds one of their files. Everything else
+(notes, films, logs, sources) is neither touched nor shown.
+"""
+import argparse
+import os
+import shutil
+import sys
+import time
+
+CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+
+
+def kind_of(path, dirs, files):
+    """What sort of rebuildable folder `path` is, or None."""
+    if "CACHEDIR.TAG" in files:
+        try:
+            with open(os.path.join(path, "CACHEDIR.TAG"), "rb") as tag:
+                if tag.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE:
+                    return "build cache"
+        except OSError:
+            return None
+    if "pyvenv.cfg" in files:
+        return "Python environment"
+    name = os.path.basename(path)
+    if name == "node_modules":
+        return "node_modules"
+    if name == "toolchains" and any(
+        os.path.isdir(os.path.join(path, d, "lib", "rustlib")) for d in dirs
+    ):
+        return "Rust toolchains"
+    return None
+
+
+def measure(path):
+    """Bytes on the file system below `path`, and when it was last written."""
+    total, newest = 0, 0.0
+    for folder, _, files in os.walk(path):
+        for name in [".", *files]:
+            try:
+                at = os.lstat(os.path.join(folder, name))
+            except OSError:
+                continue
+            newest = max(newest, at.st_mtime)
+            if name != ".":
+                total += at.st_blocks * 512
+    return total, newest
+
+
+def find(root, uid):
+    """Yields (path, kind) for the caller's own rebuildable folders, outermost only."""
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(folder, d))]
+        if folder == root:
+            continue
+        kind = kind_of(folder, dirs, files)
+        if kind:
+            dirs[:] = []
+            if os.lstat(folder).st_uid == uid:
+                yield folder, kind
+
+
+def paths_in_use(proc="/proc"):
+    """Every path a process of this user works in, runs, maps or holds open."""
+    used = set()
+    for pid in filter(str.isdigit, os.listdir(proc)):
+        base = os.path.join(proc, pid)
+        links = [os.path.join(base, "cwd"), os.path.join(base, "exe")]
+        try:
+            links += [os.path.join(base, "fd", n) for n in os.listdir(os.path.join(base, "fd"))]
+        except OSError:
+            pass
+        for link in links:
+            try:
+                used.add(os.readlink(link))
+            except OSError:
+                pass
+        try:
+            with open(os.path.join(base, "maps"), errors="replace") as maps:
+                used.update(line.split(None, 5)[5].rstrip("\n") for line in maps if "/" in line)
+        except OSError:
+            pass
+    return used
+
+
+def in_use(path, used):
+    return any(p == path or p.startswith(path + os.sep) for p in used)
+
+
+def is_tmpfs(root, mounts="/proc/self/mounts"):
+    """Whether the mount that holds `root` keeps its files in memory."""
+    best, kind = "", ""
+    try:
+        with open(mounts) as lines:
+            for line in lines:
+                _, at, fs, *_ = line.split()
+                if (root == at or root.startswith(at.rstrip("/") + "/")) and len(at) >= len(best):
+                    best, kind = at, fs
+    except OSError:
+        return False
+    return kind in ("tmpfs", "ramfs")
+
+
+def human(n):
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def main(argv=None):
+    ask = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ask.add_argument("--root", default="/tmp")
+    ask.add_argument("--apply", action="store_true", help="remove; without it nothing changes")
+    ask.add_argument("--idle-hours", type=float, default=12)
+    ask.add_argument("--even-on-disk", action="store_true", help="look even when --root is no tmpfs")
+    to = ask.parse_args(argv)
+    root = os.path.realpath(to.root)
+    if not to.even_on_disk and not is_tmpfs(root):
+        print(f"{root} is not kept in memory here; nothing to do")
+        return 0
+
+    used, now = paths_in_use(), time.time()
+    freed = kept = failed = 0
+    found = sorted(((*measure(p), p, k) for p, k in find(root, os.getuid())), reverse=True)
+    for size, newest, path, kind in found:
+        idle = (now - newest) / 3600
+        why = None
+        if in_use(path, used):
+            why = "in use"
+        elif idle < to.idle_hours:
+            why = f"written {idle:.0f} h ago"
+        if why:
+            kept += size
+            print(f"  keep    {human(size):>8}  {kind}: {path} ({why})")
+            continue
+        if to.apply:
+            try:
+                shutil.rmtree(path)
+            except OSError as e:
+                failed += 1
+                print(f"  FAILED  {human(size):>8}  {path}: {e}", file=sys.stderr)
+                continue
+        freed += size
+        print(f"  {'removed' if to.apply else 'would  '} {human(size):>8}  {kind}: {path}")
+    whole = shutil.disk_usage(root)
+    print(f"{root}: {human(whole.used)} in memory; {human(freed)} {'freed' if to.apply else 'can be freed'}, "
+          f"{human(kept)} rebuildable but kept")
+    if freed and not to.apply:
+        print("run again with --apply to remove them")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
