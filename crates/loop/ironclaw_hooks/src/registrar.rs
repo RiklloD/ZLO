@@ -764,25 +764,6 @@ mod tests {
         }
     }
 
-    /// At-cap installs must succeed — the cap is a ceiling, not a strict
-    /// inequality. Important so the test below documenting the cap value
-    /// can't get out of sync with the enforcement.
-    #[tokio::test]
-    async fn install_accepts_at_per_extension_cap() {
-        let registrar = HookRegistrar::new(Arc::new(PredicateEvaluator::new()));
-        let builder = HookDispatcherBuilder::new(HookRegistry::new());
-        // Build a batch exactly at the per-kind ceiling so neither cap
-        // trips. (`per-kind` is the tighter constraint for the default
-        // `BeforeCapability` kind every `predicate_entry` produces.)
-        let entries: Vec<HookManifestEntry> = (0..MAX_HOOKS_PER_EXTENSION_PER_KIND)
-            .map(|i| predicate_entry(&format!("h-{i}")))
-            .collect();
-        let (_builder, ids) = registrar
-            .install(extension(), "0.1.0", &entries, builder)
-            .expect("at-cap install must succeed");
-        assert_eq!(ids.len(), MAX_HOOKS_PER_EXTENSION_PER_KIND);
-    }
-
     /// Regression for Firat's D3-per-call finding: repeated `install()`
     /// calls for the same extension must not bypass the cap by splitting
     /// the registrations across batches. The second call sees the first

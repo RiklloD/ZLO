@@ -15,10 +15,9 @@
 //! `ironclaw_turns`, and what downstream SSE / audit / replay consumers parse
 //! and key on. Changing the encoding (e.g. switching to base32, adding a
 //! prefix, uppercasing) is a wire-format break and **requires bumping a
-//! contract version** so consumers can migrate. The pinning tests
-//! `hook_id_hex_format_is_stable_64_lowercase_chars` (in this module) and
-//! `hook_id_string_serialization_matches_to_hex` (in `telemetry::tests`) are
-//! the regression guards for that invariant.
+//! contract version** so consumers can migrate. The pinning test
+//! `hook_id_hex_format_is_stable_64_lowercase_chars` (in this module) is the
+//! regression guard for that invariant.
 
 use std::fmt;
 
