@@ -5,7 +5,7 @@ cd tools/ironclaw_blood && ./check.sh
 ```
 
 checks every package, lints, runs all tests and proves the TLS layer, in two to five minutes. Its parts run
-beside each other, after the lint: what that refuses costs no test run. While working, `./check.sh --changed` runs only the
+beside each other; when the lint refuses something, the others are stopped. While working, `./check.sh --changed` runs only the
 parts that your change can break (`dev/parts-for` decides; a file it does not know asks for all of them), and before a
 merge `./check.sh` runs them all. Run it once at a time in a folder: a second run cancels the first. Trust its exit code, not the last
 lines of its output.
