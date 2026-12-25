@@ -226,7 +226,7 @@ pub(super) fn nova_tool_specs() -> [(&'static str, &'static str, Value); 8] {
         ),
         (
             MISSION_SCHEDULE_TOOL,
-            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one.",
+            "Routines: work a profile does by itself, again and again, at set times. list them, create one, pause, resume, run_now or remove one. create wakes an agent for every run: only for work that takes thought each time. To watch or check something, have a project make a script automation instead (mission_start or mission_tell); those are listed here too, and paused, resumed, run or removed the same way.",
             json!({
                 "type": "object",
                 "properties": {

@@ -68,6 +68,7 @@ If a task needs to change one of those answers, it is not implementation work; i
 - [`runtime-workflows.md`](runtime-workflows.md)
 - [`wasm.md`](wasm.md)
 - [`scripts.md`](scripts.md)
+- [`blood-scripts.md`](blood-scripts.md)
 - [`mcp.md`](mcp.md)
 - [`processes.md`](processes.md)
 - [`filesystem.md`](filesystem.md)

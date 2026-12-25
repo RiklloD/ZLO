@@ -251,6 +251,7 @@ async fn standalone_oauth_turn_gate_callback_resumes_default_turn_coordinator() 
             },
             initial_state: NotificationInitialState::Open,
             occurred_at: Utc::now(),
+            note: None,
         })
         .await
         .expect("seed durable auth notification");
@@ -514,6 +515,7 @@ async fn production_libsql_oauth_callback_fans_out_to_all_owner_provider_blocked
                 },
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
+                note: None,
             })
             .await
             .expect("seed fan-out auth notification");

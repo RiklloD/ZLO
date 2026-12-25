@@ -131,6 +131,7 @@ impl ApprovalAsk {
             "t3 delegate" | "spawn subagent" => format!("Hand {this} task to a helper?"),
             "t3 thread" if shown => "Send this to another thread?".to_string(),
             "t3 schedule" | "trigger create" if shown => "Put this on a schedule?".to_string(),
+            "zlo script" => format!("Run {this} program?"),
             "extension install" | "ironhub install" => format!("Install {this} plugin?"),
             "extension remove" => format!("Remove {this} plugin?"),
             "extension register hosted mcp" => "Add an MCP server?".to_string(),
@@ -216,6 +217,25 @@ fn tool_words(tool: &str) -> (Option<String>, String) {
     }
 }
 
+/// The longest reason a prompt's context carries, in bytes. A program can be
+/// longer: it stands whole in [`ApprovalAsk::exactly`], and the context, which
+/// also goes to channels, gets its beginning.
+const CONTEXT_REASON_MAX_BYTES: usize = 2 * 1024;
+
+fn context_reason(reason: &str) -> String {
+    const MORE: &str = "\n[more in ZLO]";
+    let reason = reason.trim();
+    if reason.len() <= CONTEXT_REASON_MAX_BYTES {
+        return reason.to_string();
+    }
+    let mut end = CONTEXT_REASON_MAX_BYTES - MORE.len();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = &reason[..end]; // safety: moved back to a char boundary just above
+    format!("{}{MORE}", kept.trim_end())
+}
+
 pub fn approval_prompt_context_for_request(
     request: &ApprovalRequest,
 ) -> Option<ApprovalPromptContextView> {
@@ -233,7 +253,7 @@ pub fn approval_prompt_context_for_request(
             request.reusable_scope.is_some(),
         )
         .ok()?,
-        Some(reason.trim().to_string()).filter(|reason| !reason.is_empty()),
+        Some(context_reason(reason)).filter(|reason| !reason.is_empty()),
         destination,
         details,
     )

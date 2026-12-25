@@ -37,6 +37,8 @@ pub enum ProductNotificationKind {
     RunFailed,
     RunCompleted,
     DeliveryFailed,
+    /// Words the person's own automation script wrote ([`ProductNotificationNote`]).
+    AutomationNote,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,15 @@ pub enum ProductNotificationAction {
     OpenThread { thread_id: String },
 }
 
+/// What an automation's script says to the person: a title of at most 120
+/// characters and a body of at most 500, empty when there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductNotificationNote {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProductNotification {
     pub id: String,
@@ -63,6 +74,9 @@ pub struct ProductNotification {
     pub action: ProductNotificationAction,
     pub thread_id: Option<String>,
     pub turn_run_id: Option<String>,
+    /// Only on [`ProductNotificationKind::AutomationNote`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<ProductNotificationNote>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub read_at: Option<DateTime<Utc>>,

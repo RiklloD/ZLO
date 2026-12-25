@@ -53,6 +53,7 @@ fn seed_in(tenant_id: &str, user: &str, id: &str) -> PublishNotificationRequest 
             credential_providers: Vec::new(),
         },
         action: NotificationAction::OpenThread { thread_id },
+        note: None,
         initial_state: NotificationInitialState::Open,
         occurred_at: Utc.timestamp_opt(1_700_000_001, 0).single().expect("time"),
     }

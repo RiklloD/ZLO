@@ -1,0 +1,130 @@
+/// The program's side of the line protocol: one JSON object a line, calls out
+/// on stdout, answers in on stdin.
+namespace runner
+
+/// The first line ZLO sends.
+@derive(std.Json)
+priv struct Opening { input: zlo.Json }
+
+@derive(std.Json)
+priv struct Fault { code: str = "failed", message: str = "" }
+
+/// The line that answers a call: one of the two is there.
+@derive(std.Json)
+priv struct Answer { ok: Option<zlo.Json>, err: Option<Fault> }
+
+priv struct Wire {
+    /// Bytes read past the last line.
+    left: std.bytes.Bytes
+    /// The number of the last call.
+    last: u64
+    /// What `zlo.say` said so far.
+    said: str
+}
+
+priv fn cut_off() -> zlo.Failed {
+    zlo.Failed { code: "disconnected", message: "ZLO stopped answering this script" }
+}
+
+/// Reads until `left` holds a whole line; answers where the line ends.
+priv fn fill(mut left: std.bytes.Bytes) -> u64 needs { std.sys.Stdio } fails { zlo.Failed } {
+    // Searched up to here already, so a line of megabytes is searched once.
+    let seen: u64 = 0
+    loop {
+        let size: u64 = left.len()
+        let end: u64 = std.bytes.find_byte(left.view_of(), seen, size, '\n')
+        if end < size { return end }
+        seen = size
+        let got: u64 = std.sys.Stdio.read_in(mut left) catch { std.sys.IoError { .. } => fail cut_off() }
+        if got == 0 { fail cut_off() }
+    }
+}
+
+/// The next line as `T`, taken off `left`.
+priv fn next<T: std.Json>(mut left: std.bytes.Bytes) -> T needs { std.sys.Stdio } fails { zlo.Failed } {
+    let end: u64 = fill(mut left)?
+    let line: T = std.json.decode_bytes<T>(left.view_range(0, end)) catch {
+        std.json.Bad { .. } => fail zlo.Failed { code: "bad_answer", message: "ZLO sent something this script cannot read" }
+    }
+    left.consume(end + 1)
+    line
+}
+
+priv fn asked(id: u64, op: str, args: zlo.Json, mut left: std.bytes.Bytes) -> Answer needs { std.sys.Stdio } fails { zlo.Failed } {
+    let line = "{\"id\":${id},\"op\":${std.json.encode(op)},\"args\":${args.to_text()}}\n"
+    std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => fail cut_off() }
+    next<Answer>(mut left)?
+}
+
+/// A line that has no answer. Should nobody read it, the next call says so.
+priv fn tell(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(line) ?? ()
+}
+
+/// A layer's `let` step takes a plain call only, so the state is made here.
+priv fn wired(move start: std.bytes.Bytes) -> std.sync.Shared<std.sync.Mutex<Wire>> {
+    std.sync.Shared.new_mutex<Wire>(Wire { left: move start, last: 0, said: "" })
+}
+
+/// `zlo.Host` over the program's stdin and stdout.
+layer Pipe(move given: zlo.Json, move start: std.bytes.Bytes): zlo.Host needs { std.sys.Stdio } {
+    let state: std.sync.Shared<std.sync.Mutex<Wire>> = wired(move start)
+
+    fn input() -> zlo.Json { given.clone() }
+    fn call(op: str, args: zlo.Json) -> zlo.Json fails { zlo.Failed } {
+        let id: u64 = std.sync.Shared.with_mutex<Wire, u64>(state, |mut w: Wire| -> u64 {
+            w.last += 1
+            w.last
+        })
+        let left: std.bytes.Bytes = std.sync.Shared.with_mutex<Wire, std.bytes.Bytes>(state, |mut w: Wire| -> std.bytes.Bytes {
+            std.mem.replace(mut w.left, std.bytes.Bytes.new())
+        })
+        let answer: Answer = asked(id, op, args, mut left)?
+        std.sync.Shared.with_mutex<Wire, ()>(state, |mut w: Wire| { std.mem.swap(mut w.left, mut left) })
+        if answer.err is .Some(e) { fail zlo.Failed { code: e.code.clone(), message: e.message.clone() } }
+        match answer.ok {
+            .Some(value) => value.clone(),
+            .None => zlo.null(),
+        }
+    }
+    fn out(value: zlo.Json) { tell("{\"out\":${value.to_text()}}\n") }
+    fn say(text: str) {
+        let all: str = std.sync.Shared.with_mutex<Wire, str>(state, |mut w: Wire| -> str {
+            if !w.said.is_empty() { w.said.push("\n") }
+            w.said.push(text)
+            w.said.clone()
+        })
+        tell("{\"out\":${std.json.encode(all)}}\n")
+    }
+    fn log(text: str) { tell("{\"log\":${std.json.encode(text)}}\n") }
+}
+
+/// The program with every failure it may have. A full file may name fewer than
+/// these, and `main` must still name each one.
+priv fn whole() needs { zlo.Host } fails { zlo.Failed, std.NotFound, std.Malformed, std.Overflow, std.DivByZero, std.json.Bad } {
+    script.run()?
+}
+
+priv fn gave_up(code: str, message: str) -> u8 needs { std.sys.Stdio } {
+    tell("{\"fail\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}\n")
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let left = std.bytes.Bytes.new()
+    let .Ok(first) = try next<Opening>(mut left) else {
+        std.sys.Stdio.eprintln("a ZLO script is started by ZLO: it reads its input from there")
+        return 2
+    }
+    let given: zlo.Json = first.input.clone()
+    provide { Pipe(move given, move left) } {
+        try { whole()?; 0 } catch {
+            zlo.Failed { code, message } => gave_up(code, message),
+            std.NotFound { .. } => gave_up("not_found", "a `?` found nothing: a get, find, pop, split_once or strip_prefix without a match"),
+            std.Malformed { at } => gave_up("malformed", "a `?` could not read a text (byte ${at})"),
+            std.Overflow { .. } => gave_up("overflow", "a number was too large"),
+            std.DivByZero { .. } => gave_up("division_by_zero", "a division by zero"),
+            std.json.Bad { at, expected, .. } => gave_up("bad_json", "expected ${expected} at byte ${at}"),
+        }
+    }
+}

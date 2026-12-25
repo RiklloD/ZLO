@@ -41,7 +41,7 @@ pub use thread_repo::{thread_console, thread_console_control, thread_git, thread
 mod schedules;
 pub use schedules::{
     schedule_create, schedule_delete, schedule_preview, schedule_rotate_secret, schedule_run,
-    schedule_secret, schedule_update, schedules_list,
+    schedule_runs, schedule_secret, schedule_update, schedules_list,
 };
 pub use usage::{usage_history, usage_report};
 mod memory;

@@ -22,7 +22,7 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32, h: f32) {
         }
         if !a.schedules.is_empty() {
             zlo.kit.plain.section(mut v, l, "Schedules and webhooks", 16.0)
-            v.col("schedules", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for x in a.schedules { schedule(s, mut v, x) } }
+            v.col("schedules", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for x in a.schedules { schedule(s, mut v, x, zlo.pages.column(w) - 24.0) } }
         }
         if !a.items.is_empty() {
             zlo.kit.plain.section(mut v, l, "Routines (made in a chat)", 16.0)
@@ -78,6 +78,8 @@ fn facts(s: zlo.State, x: zlo.client.schedules.ScheduleInfo, now: i64) -> Vec<st
     let there: Vec<str> = if x.enabled { [] } else { runs_on(s, x.id) }
     if !there.is_empty() { out.push("Runs on ${std.text.join(there, " and ")}") }
     else { out.push(zlo.timetable.last_run(x, thread_status(s, x.last_run_thread_id ?? x.thread_id), now) ?? "Never run") }
+    // A script asks no agent unless it wakes one.
+    if x.is_script() && !x.uses.any({ u => u == "wake" }) { return out }
     let who = profile_name(s, x.profile_id ?? "default")
     out.push(if x.model is .Some(m) { "$who · ${zlo.providers.catalog.pretty_model(m)}" } else { who })
     if !x.bind_to_current_thread { out.push("New thread each run") }
@@ -96,15 +98,21 @@ fn fact_line(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, all: [str], thread: str) 
     zlo.pages.cover.draw(mut v, "facts", "Open the last run", .Fill, 0.0, .None, .Automations(.OpenThread { id: thread.clone() }), 1.0) { mut v => zlo.kit.para(mut v, l, "t", words, l.xs()) }
 }
 
-fn schedule(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo) {
+fn schedule(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo, room: f32) {
     let l = s.l
     let id = x.id.clone()
     let busy = schedule_busy(s, id)
     // The thread of the last run, else the schedule's own.
     let thread = (x.last_run_thread_id ?? x.thread_id).clone()
+    let script = x.is_script()
+    let open = script && s.automations.runs.open == id
     zlo.pages.card(mut v, l, "schedule-$id", l.p.bg) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            name_line(mut v, l, "open", "Open the last run of ${x.title}", x.title, .OpenThread { id: thread.clone() })
+            if script {
+                zlo.kit.icon(mut v, "script-sign", zlo.kit.glyphs.CODE, 16.0, l.p.muted)
+                name_line(mut v, l, "open", "Show the script and the runs of ${x.title}", x.title, .Runs(.Toggle { id: id.clone() }))
+                zlo.pages.tag(mut v, l, "script", "Runs a script", .Quiet, .Some(plate(l)))
+            } else { name_line(mut v, l, "open", "Open the last run of ${x.title}", x.title, .OpenThread { id: thread.clone() }) }
             if x.is_webhook() { zlo.pages.tag(mut v, l, "webhook", "Webhook", .Quiet, .Some(plate(l))) }
             if !x.enabled { zlo.pages.tag(mut v, l, "paused", "Paused", .Quiet, .Some(plate(l))) }
             v.row("does", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
@@ -116,10 +124,26 @@ fn schedule(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.Sched
                 else { sign(mut v, l, "delete", zlo.kit.glyphs.TRASH_2, "Delete automation", busy, .AskDeleteSchedule { id: id.clone() }) }
             }
         }
-        fact_line(mut v, l, facts(s, x, s.wall_ms), thread)
-        if x.last_error is .Some(why) { told(mut v, l, "last-error", zlo.kit.glyphs.CIRCLE_ALERT, why, l.p.danger) }
+        fact_line(mut v, l, facts(s, x, s.wall_ms), if script { "" } else { thread })
+        if x.gave_up() { zlo.kit.para(mut v, l, "gave-up", "It paused itself after ${x.script_failures} failures in a row. Put the script right, then resume it.", l.xs().tint(l.p.warning)) }
+        let why = trouble(x)
+        if !why.is_empty() { told(mut v, l, "last-error", zlo.kit.glyphs.CIRCLE_ALERT, why, l.p.danger) }
         if x.is_webhook() { webhook(s, mut v, x) }
+        if script {
+            v.row("detail-row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                zlo.pages.button(mut v, l, "detail-toggle", zlo.pages.Press { label: if open { "Hide script and runs" } else { "Script and runs" }, look: .Ghost, small: true, on: .Some(plate(l)) }, .Automations(.Runs(.Toggle { id: id.clone() })))
+            }
+        }
+        if open { zlo.automation_runs.draw(s, mut v, x, room, plate(l)) }
     }
+}
+
+/// Why its last run did not go: the engine's words, or the script's own. One line.
+fn trouble(x: zlo.client.schedules.ScheduleInfo) -> str {
+    if x.last_error is .Some(why) { return zlo.client.words.one_line(why) }
+    if !x.is_script() { return "" }
+    let .Some(r) = x.latest() else { return "" }
+    if r.error is .Some(e) { zlo.client.words.one_line(e.message) } else { "" }
 }
 
 priv const MASK: str = "••••••••••••••••"

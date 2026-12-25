@@ -3834,6 +3834,7 @@ dependencies = [
  "ironclaw_runtime_policy",
  "ironclaw_safety",
  "ironclaw_sandbox",
+ "ironclaw_script",
  "ironclaw_secrets",
  "ironclaw_skills",
  "ironclaw_slack_extension",
@@ -4974,6 +4975,24 @@ dependencies = [
  "uuid",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "ironclaw_script"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "ironclaw_host_api",
+ "ironclaw_network",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

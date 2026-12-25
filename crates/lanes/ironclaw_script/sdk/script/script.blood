@@ -1,0 +1,6 @@
+namespace script
+
+/// A placeholder: ZLO writes the program here.
+pub fn run() needs { zlo.Host } fails { zlo.Failed, std.NotFound, std.Malformed, std.Overflow, std.DivByZero, std.json.Bad } {
+    return
+}

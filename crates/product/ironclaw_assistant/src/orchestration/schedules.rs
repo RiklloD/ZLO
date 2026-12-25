@@ -10,9 +10,11 @@ use ironclaw_orchestrator::error::OrchestratorError;
 use ironclaw_orchestrator::model::{Millis, ScheduleId, ThreadScope};
 use ironclaw_orchestrator::schedules::SchedulePlanner;
 use ironclaw_product_contracts::orchestration::{
-    ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW, ORCHESTRATOR_SCHEDULE_SECRET_VIEW,
-    ORCHESTRATOR_SCHEDULES_VIEW, OrchestratorScheduleAction, OrchestratorScheduleMutationRequest,
-    OrchestratorSchedulePreviewRequest, OrchestratorScheduleRequest,
+    ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW, ORCHESTRATOR_SCHEDULE_RUNS_VIEW,
+    ORCHESTRATOR_SCHEDULE_SECRET_VIEW, ORCHESTRATOR_SCHEDULES_VIEW, OrchestratorScheduleAction,
+    OrchestratorScheduleMutationRequest, OrchestratorSchedulePreviewRequest,
+    OrchestratorScheduleRequest, OrchestratorScheduleRunsRequest, SCHEDULE_RUNS_DEFAULT_LIMIT,
+    SCHEDULE_RUNS_MAX_LIMIT,
 };
 use ironclaw_product_contracts::surface::ProductSurfaceError;
 use ironclaw_triggers::{TriggerError, TriggerSchedule, validate_unattended_prompt};
@@ -21,6 +23,8 @@ use serde_json::{Value, json};
 use super::surface::{answer, decode};
 
 const MIN_INTERVAL_MS: i64 = 60_000;
+/// Who a script is checked for before its schedule has a thread.
+const PREVIEW_THREAD: &str = "schedule-preview";
 const DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 pub struct RoutineSchedulePlanner {
@@ -147,7 +151,8 @@ impl SchedulePlanner for RoutineSchedulePlanner {
                 Ok(spec)
             }
             _ => Err(invalid(
-                "schedule.type must be 'interval', 'fixed_time', 'cron' or 'webhook'",
+                "schedule.type must be 'interval', 'fixed_time', 'cron', 'webhook', 'manual' or \
+                 'event'",
             )),
         }
     }
@@ -237,6 +242,7 @@ pub(super) fn is_view(id: &str) -> bool {
     [
         ORCHESTRATOR_SCHEDULES_VIEW.id,
         ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW.id,
+        ORCHESTRATOR_SCHEDULE_RUNS_VIEW.id,
         ORCHESTRATOR_SCHEDULE_SECRET_VIEW.id,
     ]
     .contains(&id)
@@ -251,7 +257,21 @@ pub(super) async fn view(
     match id {
         v if v == ORCHESTRATOR_SCHEDULE_PREVIEW_VIEW.id => {
             let req: OrchestratorSchedulePreviewRequest = decode(input)?;
-            answer(engine.schedule_preview(&req.schedule, req.prompt.as_deref()))
+            preview(engine, req, scope).await
+        }
+        v if v == ORCHESTRATOR_SCHEDULE_RUNS_VIEW.id => {
+            let req: OrchestratorScheduleRunsRequest = decode(input)?;
+            let limit = req
+                .limit
+                .unwrap_or(SCHEDULE_RUNS_DEFAULT_LIMIT)
+                .clamp(1, SCHEDULE_RUNS_MAX_LIMIT);
+            answer(
+                async {
+                    let id = ScheduleId::new(req.schedule_id)?;
+                    engine.schedule_runs(scope, &id, limit as usize).await
+                }
+                .await,
+            )
         }
         v if v == ORCHESTRATOR_SCHEDULE_SECRET_VIEW.id => {
             let req: OrchestratorScheduleRequest = decode(input)?;
@@ -265,6 +285,48 @@ pub(super) async fn view(
         }
         _ => answer(engine.schedule_list_for(scope).await),
     }
+}
+
+/// The schedule's own answer, and with a script what compiling it said:
+/// `uses` and `diagnostics`, and its refusal in place of `ok: true`.
+async fn preview(
+    engine: &Engine,
+    req: OrchestratorSchedulePreviewRequest,
+    scope: &ThreadScope,
+) -> Result<Value, ProductSurfaceError> {
+    let mut shown = answer(engine.schedule_preview(&req.schedule, req.prompt.as_deref()))?;
+    let Some(script) = req.script else {
+        return Ok(shown);
+    };
+    if shown["ok"] == Value::Bool(false) {
+        return Ok(shown);
+    }
+    let checked = answer(
+        async {
+            let ctx = CallContext {
+                // Nothing is stored yet, so there is no thread to name.
+                thread_id: ThreadId::new(PREVIEW_THREAD)?,
+                scope: scope.clone(),
+                provider: None,
+                model: None,
+                run_id: None,
+                unattended: false,
+            };
+            engine.script_check(&ctx, &script, req.uses).await
+        }
+        .await,
+    )?;
+    if let (Some(shown), Value::Object(checked)) = (shown.as_object_mut(), checked) {
+        for (key, value) in checked {
+            if matches!(
+                key.as_str(),
+                "ok" | "error" | "message" | "hint" | "uses" | "diagnostics"
+            ) {
+                shown.insert(key, value);
+            }
+        }
+    }
+    Ok(shown)
 }
 
 /// `orchestrator.schedule_mutate`: the `t3_schedule` actions plus secret
@@ -338,6 +400,9 @@ pub(super) async fn mutate(
                 "id": req.schedule_id,
                 "title": req.title,
                 "prompt": req.prompt,
+                "script": req.script,
+                "uses": req.uses,
+                "input": req.input,
                 "schedule": req.schedule,
                 "bind_to_current_thread": req.bind_to_current_thread,
                 "enabled": req.enabled,

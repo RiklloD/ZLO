@@ -1,6 +1,7 @@
 # Notification Inbox contract
 
-The notification Inbox is durable, metadata-only product state. Record grammar,
+The notification Inbox is durable product state: metadata only, with one
+exception (automation notes, below). Record grammar,
 recipient isolation, bounded retention, pagination, and orthogonal read,
 resolved, and archived timestamps are owned by `ironclaw_notifications`.
 Product eligibility and production belong to `ironclaw_assistant`; external
@@ -26,6 +27,22 @@ delivery attempts remain owned by `ironclaw_outbound`.
   therefore converge on the same record.
 - Records are retained. Lifecycle cleanup means resolving or archiving, never
   deleting history.
+
+## Automation notes
+
+`automation_note` is the one kind that carries words: a title (at most 120
+characters) and a body (at most 500), written by the person's own automation
+script with `zlo.notify` (`docs/internal/plans/2026-12-25-blood-scripts.md`).
+It is produced by `ironclaw_assistant::orchestration` for the script's thread
+and always opens that thread. No other producer may use it, and no other kind
+may carry a note.
+
+- A reader from before the kind refuses an unknown one for the whole Inbox, so
+  a note is stored as `run_completed` with the additive fields `kind_v2` and
+  `note`, and its id ends in `:note`. After an older ZLO rewrote the Inbox the
+  words are gone and the kind is recovered from the id.
+- Unarchived notes fill at most half of the Inbox; publishing one more fails,
+  so a talkative script never keeps an approval out.
 
 ## Verification
 

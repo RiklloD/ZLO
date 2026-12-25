@@ -54,13 +54,7 @@ pub fn orchestrator_capabilities(
                     tool.name,
                     tool.description,
                     (tool.schema)(),
-                    SyntheticCapabilityEffect::Mutating(SyntheticApproval::new(
-                        APPROVAL_SUMMARY,
-                        format!(
-                            "Run the T3 orchestrator tool {} (it can start, message, or stop threads)",
-                            tool.name
-                        ),
-                    )),
+                    SyntheticCapabilityEffect::Mutating(approval(tool.name)),
                 )?,
                 Arc::new(OrchestratorToolHandler {
                     name: tool.name,
@@ -75,6 +69,38 @@ pub fn orchestrator_capabilities(
 
 /// Fixed, interpolation-free approval gate text.
 const APPROVAL_SUMMARY: &str = "this orchestrator action requires approval";
+const SCRIPT_APPROVAL_SUMMARY: &str = "running this program requires approval";
+
+/// How a call of `tool` asks. The program of a script stands whole in the
+/// request (`ironclaw_capabilities::add_capability_input_display_hint`): the
+/// person approves what they can read.
+fn approval(tool: &str) -> SyntheticApproval {
+    if tool == "zlo_script" {
+        return SyntheticApproval::new(
+            SCRIPT_APPROVAL_SUMMARY,
+            "Run a program that uses the tools it names",
+        )
+        .except_reading(|input| {
+            matches!(
+                input.get("action").and_then(serde_json::Value::as_str),
+                Some("guide" | "tools" | "check")
+            )
+        });
+    }
+    let name = tool.to_string();
+    SyntheticApproval::with_input_reason(APPROVAL_SUMMARY, move |input| {
+        let programs = ["script", "uses", "input"]
+            .iter()
+            .any(|field| input.get(field).is_some_and(|given| !given.is_null()));
+        if name == "t3_schedule" && programs {
+            "Keep a program that runs by itself, with nobody present".to_string()
+        } else {
+            format!(
+                "Run the T3 orchestrator tool {name} (it can start, message, or stop threads)"
+            )
+        }
+    })
+}
 
 struct OrchestratorToolHandler {
     name: &'static str,

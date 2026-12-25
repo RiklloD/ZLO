@@ -11,6 +11,12 @@ impl CallClaim {
         self.call_id = call_id;
         self
     }
+
+    /// The CLI shows this call itself (a gate held on ZLO's own route).
+    pub(crate) fn already_drawn(mut self) -> Self {
+        self.drawn = true;
+        self
+    }
 }
 
 impl CliBridge {

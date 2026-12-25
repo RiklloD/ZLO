@@ -1154,6 +1154,12 @@ fn routine_text(computer: &Computer, r: &RoutineRow, now: Millis) -> String {
         computer.reference(&r.id),
         line(&r.when, 80)
     );
+    if r.script {
+        out.push_str(", runs a script without an agent");
+        if !r.uses.is_empty() {
+            out.push_str(&format!(" (may use {})", line(&r.uses.join(", "), 120)));
+        }
+    }
     if !r.enabled {
         out.push_str(", paused");
     } else if let Some(at) = r

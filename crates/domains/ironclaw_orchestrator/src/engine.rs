@@ -1,3 +1,4 @@
+// arch-exempt: large_file, only the hooks into scripts/ (state, stop, boot, turn end); the engine awaits a split by area, plan #25
 //! The process-wide orchestration engine. It owns every orchestrated thread:
 //! turn admission for automatic turns, the delegation tree, the durable
 //! queue, forks and merge-back, Stop propagation, restart continuation and
@@ -143,6 +144,8 @@ pub struct Engine {
     pub(crate) code_watch: crate::code_changes::CodeWatches,
     /// Operator consoles of threads (`crate::console`).
     pub(crate) consoles: crate::console::Consoles,
+    /// Programs agents and automations run (`crate::scripts`).
+    pub(crate) scripts: crate::scripts::Scripts,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
     /// Mission Control (`crate::mission_desk`), plugged in by the host.
@@ -259,6 +262,7 @@ impl Engine {
             git_checkpoints: StdMutex::new(HashMap::new()),
             code_watch: Default::default(),
             consoles: Default::default(),
+            scripts: Default::default(),
             peer_links: OnceLock::new(),
             peer_liveness: Default::default(),
             secret_vault: OnceLock::new(),
@@ -546,6 +550,8 @@ impl Engine {
         self.abort_goal_checks();
         // Console commands end with the backend, with their process trees.
         self.consoles.stop_all();
+        // So do the scripts of automations; their runs are marked cut at boot.
+        self.scripts.stop_all();
         let mine: Vec<_> = self
             .store
             .live_work()
@@ -1002,6 +1008,7 @@ impl Engine {
         // Claims a crash left behind settle before anything drains.
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
+        self.store.cut_script_runs(self.started_at).await?;
         self.skip_link_parent_results().await?;
         self.recover_cut_work().await
     }
@@ -1369,6 +1376,12 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        // Asked before the mark is put down below, and of an end that was
+        // reported before: event automations never follow such a turn.
+        let unattended = self.unattended.run_unattended(thread_id, run_id.as_deref())
+            || self
+                .unattended
+                .last_run_surely_unattended(thread_id, run_id.as_deref());
         // Its unattended mark no longer counts for a run-less caller.
         self.unattended.finished(thread_id, run_id.as_deref());
         self.save_unattended_later().await;
@@ -1482,11 +1495,13 @@ impl TurnEventSink for Engine {
                 for listener in self.turn_listeners() {
                     listener.turn_completed(&thread);
                 }
+                self.fire_turn_event(&thread, run_id.as_deref(), true, unattended);
             }
             Ok(Some((thread, false))) => {
                 for listener in self.turn_listeners() {
                     listener.turn_stopped(&thread);
                 }
+                self.fire_turn_event(&thread, run_id.as_deref(), false, unattended);
             }
             other => {
                 log_step("turn finished", other.map(|_| ()));

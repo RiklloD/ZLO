@@ -75,6 +75,8 @@ pub struct SyntheticApproval {
     summary: &'static str,
     /// What the person is asked to approve, from the call's input.
     reason: Arc<dyn Fn(&Value) -> String + Send + Sync>,
+    /// Calls that change nothing, told by their input: they do not ask.
+    reads_only: Arc<dyn Fn(&Value) -> bool + Send + Sync>,
     global_auto_approve: bool,
     lasts_for_task: bool,
     attended_only: bool,
@@ -111,11 +113,23 @@ impl SyntheticApproval {
         Self {
             summary,
             reason: Arc::new(reason),
+            reads_only: Arc::new(|_| false),
             global_auto_approve: true,
             lasts_for_task: false,
             attended_only: false,
             always_asks: None,
         }
+    }
+
+    /// Calls whose input says they only read (a tool with reading and acting
+    /// actions) run without asking. The person's own setting for the tool
+    /// still rules: Disabled refuses and `Ask each time` asks.
+    pub fn except_reading(
+        mut self,
+        reads_only: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.reads_only = Arc::new(reads_only);
+        self
     }
 
     pub fn honors_global_auto_approve(&self) -> bool {
@@ -258,7 +272,7 @@ impl SyntheticApprovalGate {
                 // A private read never asks on its own: only the person's
                 // `Ask each time` for the tool makes it (Disabled and
                 // unreadable settings still refuse, ahead of this).
-                exempt_from_approval: !asks_by_default,
+                exempt_from_approval: !asks_by_default || (approval.reads_only)(input),
                 global_auto_approve_eligible: approval.global_auto_approve,
                 // A Full access the thread only inherits from the global
                 // switch is global auto-approve by another name.

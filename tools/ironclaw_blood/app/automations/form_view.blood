@@ -29,20 +29,30 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, w: f32) {
         field(mut v, l, "Name") { mut v =>
             zlo.pages.note.draw(mut v, l, "name", f.name, zlo.pages.note.Note { label: "Name", hint: "Name, e.g. Morning inbox digest", w: room, min: 1, max: 1, mono: false, on: .Some(plate(l)) }, { move say => tell(.Name(move say)) })
         }
-        field(mut v, l, "Prompt") { mut v =>
+        // Offered where the engine knows scripts. What it does is fixed once it is made.
+        if s.automations.scripts || f.runs_script {
+            field(mut v, l, "Does") { mut v =>
+                zlo.pages.segments(mut v, l, "what", ["Ask an agent", "Run a script"], if f.runs_script { 1 } else { 0 }, f.editing.is_some(), { i => tell(.Does { script: i == 1 }) }, .Some(plate(l)))
+            }
+        }
+        if f.runs_script { field(mut v, l, "Script") { mut v => zlo.automation_script.draw(mut v, l, f, room, plate(l)) } }
+        else { field(mut v, l, "Prompt") { mut v =>
             zlo.pages.note.draw(mut v, l, "prompt", f.prompt, zlo.pages.note.Note {
                 label: "Prompt", w: room, min: 1, max: 12, mono: false, on: .Some(plate(l))
                 hint: "What should it do each time? Webhooks can quote the request: {{body}}, {{body.field}}, {{headers.name}}, {{query.name}}"
             }, { move say => tell(.Prompt(move say)) })
             wrong(mut v, l, f.error_prompt)
+        } }
+        field(mut v, l, if f.runs_script { "Its agent" } else { "Runs on" }) { mut v =>
+            who(s, mut v, f, room)
+            if f.runs_script { zlo.kit.para(mut v, l, "d", "Asked only when the script wakes it. Until then a run costs nothing.", l.xs()) }
         }
-        field(mut v, l, "Runs on") { mut v => who(s, mut v, f, room) }
         field(mut v, l, "Trigger") { mut v =>
             zlo.pages.segments(mut v, l, "kind", ["Clock", "Webhook"], if f.webhook { 1 } else { 0 }, f.editing.is_some(), { i => tell(.Webhook { on: i == 1 }) }, .Some(plate(l)))
         }
         if !f.webhook {
             field(mut v, l, "When") { mut v => when(s, mut v, f, room) }
-            if f.preset != .EveryHours { field(mut v, l, "Time zone") { mut v => zone(mut v, l, f) } }
+            if f.preset is .Daily | .Weekdays | .Weekly | .Cron { field(mut v, l, "Time zone") { mut v => zone(mut v, l, f) } }
         } else {
             field(mut v, l, "Signing") { mut v =>
                 v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -56,9 +66,9 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, w: f32) {
                 chip(mut v, l, "same", "Same thread each run", !f.fresh_thread, .Fresh { on: false })
                 chip(mut v, l, "new", "New thread each run", f.fresh_thread, .Fresh { on: true })
             }
-            zlo.kit.para(mut v, l, "d", "Each run's reply lands in that thread, listed in your inbox. One thread keeps earlier runs as context; a new thread each run starts clean.", l.xs())
+            zlo.kit.para(mut v, l, "d", if f.runs_script { "Where its agent answers when the script wakes it. One thread keeps what was said before; a new thread each time starts clean." } else { "Each run's reply lands in that thread, listed in your inbox. One thread keeps earlier runs as context; a new thread each run starts clean." }, l.xs())
         }
-        field(mut v, l, "Screen") { mut v => screen(s, mut v, f) }
+        if !f.runs_script { field(mut v, l, "Screen") { mut v => screen(s, mut v, f) } }
         field(mut v, l, "Enabled") { mut v => zlo.pages.toggle(mut v, l, "enabled", "Enabled", f.enabled, tell(.Enabled), false, .Some(plate(l))) }
         if !f.error_save.is_empty() { zlo.kit.para(mut v, l, "save-error", f.error_save, l.sm().tint(l.p.danger)) }
         v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
@@ -111,7 +121,9 @@ fn small_input(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, key: str, hint: str, na
 
 fn when(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
     let l = s.l
-    let presets = zlo.client.schedules.Preset.all()
+    let presets = zlo.client.schedules.Preset.offered(f.runs_script, s.automations.scripts)
+    // One made by an agent can have a kind that is not offered for it.
+    if !presets.any({ p => p == f.preset }) { presets.push(f.preset) }
     let all: Vec<zlo.pages.Press> = []
     for p in presets { all.push(zlo.pages.press.choice(p.label(), p == f.preset, plate(l))) }
     v.col("when", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -134,6 +146,13 @@ fn when(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
                 small_input(mut v, l, "hours", "4", "Hours", f.hours, 80.0, { move text => tell(.Hours { text }) })
                 quiet(mut v, l, "u", "hours")
             }
+            .EverySeconds => v.row("every", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                quiet(mut v, l, "t", "every")
+                small_input(mut v, l, "seconds", "30", "Seconds", f.seconds, 80.0, { move text => tell(.Seconds { text }) })
+                quiet(mut v, l, "u", "seconds")
+            }
+            .Manual => zlo.kit.para(mut v, l, "manual", if f.runs_script { "It starts when you press Run now, and again later when the script asks for that itself." } else { "It starts when you press Run now." }, l.xs())
+            .Event => event(s, mut v, f)
             .Cron => v.col("cron", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 small_input(mut v, l, "line", "0 9 * * MON-FRI", "Cron line", f.cron, room, { move text => tell(.Cron { text }) })
                 zlo.kit.para(mut v, l, "d", "minute hour day-of-month month day-of-week, e.g. 30 8 * * MON-FRI (use day names: numbers count from 1 = Sunday)", l.xs())
@@ -143,8 +162,26 @@ fn when(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form, room: f32) {
         match f.preview {
             .None => {}
             .Some(.Err(words)) => zlo.kit.para(mut v, l, "preview", words, l.xs().tint(l.p.danger))
-            .Some(.Ok(p)) => zlo.kit.para(mut v, l, "preview", said(p, s.automations.zone), l.xs())
+            // About a script with a mistake in it the engine says only that.
+            .Some(.Ok(p)) => if p.diagnostics.is_empty() { zlo.kit.para(mut v, l, "preview", said(p, s.automations.zone), l.xs()) }
         }
+    }
+}
+
+/// Which end of a turn it waits for, and in which conversation.
+fn event(s: zlo.State, mut v: ui.View<zlo.Msg>, f: Form) {
+    let l = s.l
+    v.col("event", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.row("which", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            chip(mut v, l, "done", "It finished", f.event is .TurnCompleted, .Event { event: .TurnCompleted })
+            chip(mut v, l, "stopped", "It was stopped", f.event is .TurnStopped, .Event { event: .TurnStopped })
+        }
+        if f.event_thread is .Some(id) {
+            v.row("where", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                zlo.kit.line(mut v, l, "t", "Only in “${zlo.titles.get(s, id) ?? "one conversation"}”", l.xs())
+                zlo.pages.button(mut v, l, "any", zlo.pages.Press { label: "In any", look: .Ghost, small: true, on: .Some(plate(l)) }, tell(.AnyThread))
+            }
+        } else { zlo.kit.para(mut v, l, "d", "In any conversation, after a turn you started yourself.", l.xs()) }
     }
 }
 

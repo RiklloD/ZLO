@@ -19,7 +19,7 @@ use crate::{
     LifecycleRef, ListNotificationsRequest, MarkAllNotificationsReadRequest,
     NOTIFICATION_INBOX_MAX_RECORDS, NOTIFICATION_PAGE_LIMIT_MAX, NotificationAction,
     NotificationId, NotificationInboxError, NotificationInboxStorePort, NotificationKind,
-    NotificationMutationOutcome, NotificationMutationRequest, NotificationPage,
+    NotificationMutationOutcome, NotificationMutationRequest, NotificationNote, NotificationPage,
     NotificationRecipient, NotificationRecord, NotificationSeverity, NotificationSource,
     PublishNotificationRequest,
 };
@@ -63,7 +63,15 @@ struct PersistedNotificationInboxSnapshotV1 {
 struct PersistedNotificationRecordV1 {
     id: NotificationId,
     recipient: NotificationRecipient,
+    /// The kind as every schema-v1 reader knows it; see `kind_v2`.
     kind: NotificationKind,
+    /// The real kind when it is younger than schema v1's readers. They refuse
+    /// the whole inbox over an unknown kind, so `kind` then holds the nearest
+    /// one they know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind_v2: Option<NotificationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<NotificationNote>,
     severity: NotificationSeverity,
     source: PersistedNotificationSourceV1,
     action: NotificationAction,
@@ -153,6 +161,7 @@ where
     ) -> Result<NotificationRecord, NotificationInboxError> {
         validate_new_notification_action(&request.source, &request.action)?;
         validate_notification_source(request.kind, &request.source)?;
+        validate_notification_note(&request)?;
         let scope = notification_resource_scope(&request.recipient);
         let path = notification_inbox_path()?;
         let recipient = request.recipient.clone();
@@ -194,6 +203,7 @@ where
                             || !same_source_identity
                             || !provider_metadata_is_compatible
                             || existing.action != request.action
+                            || (existing.note.is_some() && existing.note != request.note)
                         {
                             return Err(NotificationInboxError::InvalidRequest {
                                 reason: "notification id conflicts with an existing event",
@@ -231,6 +241,13 @@ where
                         let record = existing.clone();
                         return Ok(CasApply::no_op(snapshot, record));
                     }
+                    if request.kind == NotificationKind::AutomationNote
+                        && open_note_count(&snapshot) >= note_capacity(capacity)
+                    {
+                        return Err(NotificationInboxError::InvalidRequest {
+                            reason: "too many automation notes wait in the inbox",
+                        });
+                    }
                     // Drain to the active bound rather than shedding one record
                     // per call: a bound that was lowered while records already
                     // existed has to actually take effect, and reads never reject
@@ -251,6 +268,7 @@ where
                         severity: request.severity,
                         source: request.source,
                         action: request.action,
+                        note: request.note,
                         created_at: request.occurred_at,
                         updated_at: request.occurred_at,
                         read_at: None,
@@ -566,6 +584,76 @@ fn validate_notification_source(
     Ok(())
 }
 
+/// Words belong to an automation's note and to nothing else. A note always
+/// opens the automation's thread, so an older reader is never given a
+/// placeholder link for one.
+fn validate_notification_note(
+    request: &PublishNotificationRequest,
+) -> Result<(), NotificationInboxError> {
+    let is_note = request.kind == NotificationKind::AutomationNote;
+    if is_note != request.note.is_some() {
+        return Err(NotificationInboxError::InvalidRequest {
+            reason: "a note is required for an automation note and refused for every other kind",
+        });
+    }
+    if is_note && matches!(request.action, NotificationAction::None) {
+        return Err(NotificationInboxError::InvalidRequest {
+            reason: "an automation note opens the automation's thread",
+        });
+    }
+    Ok(())
+}
+
+/// The share of the inbox notes may hold until the person archives some. A
+/// script can write one every few seconds; the rest of the inbox stays free
+/// for approvals, which are never evicted to make room.
+fn note_capacity(capacity: usize) -> usize {
+    (capacity / 2).max(1)
+}
+
+fn open_note_count(snapshot: &NotificationInboxSnapshot) -> usize {
+    snapshot
+        .notifications
+        .iter()
+        .filter(|record| {
+            record.kind == NotificationKind::AutomationNote && record.archived_at.is_none()
+        })
+        .count()
+}
+
+/// The kind a schema-v1 reader is given, and the real one beside it when that
+/// reader does not know it. A note reads there as a finished run of its
+/// thread, which is what an automation's run is to it.
+fn persisted_kind(kind: NotificationKind) -> (NotificationKind, Option<NotificationKind>) {
+    match kind {
+        NotificationKind::AutomationNote => (NotificationKind::RunCompleted, Some(kind)),
+        NotificationKind::ApprovalRequired
+        | NotificationKind::AuthenticationRequired
+        | NotificationKind::RunBlocked
+        | NotificationKind::RunFailed
+        | NotificationKind::RunCompleted
+        | NotificationKind::DeliveryFailed => (kind, None),
+    }
+}
+
+/// The real kind of a stored record. After an older writer dropped `kind_v2`,
+/// the id still tells a note by its kind segment.
+fn restored_kind(record: &PersistedNotificationRecordV1) -> NotificationKind {
+    if let Some(kind) = record.kind_v2 {
+        return kind;
+    }
+    let id_names_a_note = record
+        .id
+        .as_str()
+        .rsplit_once(':')
+        .is_some_and(|(_, segment)| segment == NotificationKind::AutomationNote.stable_key());
+    if record.kind == NotificationKind::RunCompleted && id_names_a_note {
+        NotificationKind::AutomationNote
+    } else {
+        record.kind
+    }
+}
+
 fn validate_snapshot(
     snapshot: &NotificationInboxSnapshot,
     recipient: &NotificationRecipient,
@@ -676,10 +764,13 @@ fn notification_record_to_persisted_v1(
             None,
         ),
     };
+    let (kind, kind_v2) = persisted_kind(record.kind);
     Ok(PersistedNotificationRecordV1 {
         id: record.id.clone(),
         recipient: record.recipient.clone(),
-        kind: record.kind,
+        kind,
+        kind_v2,
+        note: record.note.clone(),
         severity: record.severity,
         source: PersistedNotificationSourceV1 {
             thread_id: legacy_thread_id,
@@ -709,6 +800,7 @@ fn notification_record_from_persisted_v1(
     record: PersistedNotificationRecordV1,
 ) -> NotificationRecord {
     let compatibility_placeholder = is_legacy_no_thread_compatibility_record(&record);
+    let kind = restored_kind(&record);
     let source_thread_id = record.source_v2.map_or_else(
         || {
             if compatibility_placeholder || matches!(&record.action, NotificationAction::None) {
@@ -736,7 +828,7 @@ fn notification_record_from_persisted_v1(
     NotificationRecord {
         id: record.id,
         recipient: record.recipient,
-        kind: record.kind,
+        kind,
         severity: record.severity,
         source: NotificationSource {
             thread_id: source_thread_id,
@@ -745,6 +837,7 @@ fn notification_record_from_persisted_v1(
             credential_providers: record.source.credential_providers,
         },
         action,
+        note: record.note,
         created_at: record.created_at,
         updated_at: record.updated_at,
         read_at: record.read_at,
@@ -964,6 +1057,7 @@ mod tests {
                 severity: NotificationSeverity::Error,
                 source,
                 action: NotificationAction::None,
+                note: None,
                 initial_state: crate::NotificationInitialState::Resolved,
                 occurred_at: Utc::now(),
             })
@@ -1051,6 +1145,7 @@ mod tests {
                     credential_providers: Vec::new(),
                 },
                 action: NotificationAction::None,
+                note: None,
                 created_at: occurred_at,
                 updated_at: occurred_at,
                 read_at: None,
@@ -1227,6 +1322,7 @@ mod tests {
                     credential_providers: Vec::new(),
                 },
                 action: NotificationAction::OpenThread { thread_id },
+                note: None,
                 initial_state: crate::NotificationInitialState::Resolved,
                 occurred_at: Utc
                     .timestamp_opt(1_700_000_100 + index as i64, 0)

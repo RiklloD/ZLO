@@ -1,0 +1,223 @@
+/// `zlo.Json`: any JSON value, with reads that never fail and builders that
+/// take any value. Everything it hands out is owned, so a script never meets a
+/// borrow.
+namespace zlo
+
+@derive(std.Eq)
+pub struct Json { priv v: std.json.Value }
+
+impl std.Json for Json {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.v, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let v: std.json.Value = std.Json.from_json_at(bytes, mut at, depth)?
+        Json { v }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Json { v: std.json.Value.Null } }
+}
+
+/// In `"${value}"`: a text without quotes, anything else as JSON.
+impl std.Show for Json {
+    fn show(x: Self, mut s: str) { s.push(words_of(x.v)) }
+}
+
+// ---- making one
+
+/// An empty object: `zlo.obj().set("name", "Ada").set("age", 36i64)`.
+pub fn obj() -> Json { Json { v: std.json.object().finish() } }
+
+/// An empty list: `let l = zlo.list()`, then `l.push(x)`.
+pub fn list() -> Json {
+    Json { v: std.json.Value.List { items: std.buf.new<std.json.Value>() } }
+}
+
+pub fn null() -> Json { Json { v: std.json.Value.Null } }
+
+/// Any value as JSON: a text, a number, a bool, a `Vec`, an `Option`, a struct
+/// with `@derive(std.Json)`.
+pub fn json<T: std.Json>(value: T) -> Json { Json { v: value_of<T>(value) } }
+
+/// Reads JSON text.
+pub fn parse(text: str) -> Json fails { Failed } {
+    let v: std.json.Value = std.json.decode<std.json.Value>(text) catch {
+        std.json.Bad { at, .. } => fail Failed { code: "not_json", message: "this is not JSON (byte ${at}): ${short(text, 200)}" }
+    }
+    Json { v }
+}
+
+/// The object with `key` set, for chains.
+pub fn Json.set<T: std.Json>(move j: Json, key: str, value: T) -> Json {
+    let out: Json = move j
+    out.put(key, value)
+    out
+}
+
+/// Sets `key` in place.
+pub fn Json.put<T: std.Json>(mut j: Json, key: str, value: T) {
+    let item: std.json.Value = value_of<T>(value)
+    let old: std.json.Value = std.mem.replace(mut j.v, std.json.Value.Null)
+    let o: std.json.ObjectBuilder = match move old {
+        .Object { keys, values } => std.json.ObjectBuilder { keys, values },
+        _ => std.json.object(),
+    }
+    let count: u64 = o.keys.len()
+    let spot: u64 = count
+    for i in 0..count {
+        if o.keys.get(i) == key { spot = i }
+    }
+    if spot < count { o.values.set(spot, item.clone()) } else { o.push(key, item) }
+    j.v = o.finish()
+}
+
+/// The list with `value` at its end, for chains.
+pub fn Json.add<T: std.Json>(move j: Json, value: T) -> Json {
+    let out: Json = move j
+    out.push(value)
+    out
+}
+
+/// Adds `value` to the end of the list, in place.
+pub fn Json.push<T: std.Json>(mut j: Json, value: T) {
+    let item: std.json.Value = value_of<T>(value)
+    let old: std.json.Value = std.mem.replace(mut j.v, std.json.Value.Null)
+    let items: buf<std.json.Value> = match move old {
+        .List { items: before } => before,
+        _ => std.buf.new<std.json.Value>(),
+    }
+    items.push(move item)
+    j.v = std.json.Value.List { items: move items }
+}
+
+// ---- reading a field: nothing here fails
+
+/// The value under `key`; null when there is none.
+pub fn Json.at(j: Json, key: str) -> Json { Json { v: j.v.get(key) ?? std.json.Value.Null } }
+
+/// The text under `key`, `""` when there is none. A number or a bool comes as
+/// its text, an object or a list as JSON.
+pub fn Json.str(j: Json, key: str) -> str {
+    if j.v.get_view(key) is .Some(x) { words_of(x) } else { "" }
+}
+
+/// The whole number under `key`, 0 when there is none.
+pub fn Json.int(j: Json, key: str) -> i64 {
+    if j.v.get_view(key) is .Some(x) { whole_of(x) } else { 0 }
+}
+
+/// The number under `key`, 0.0 when there is none.
+pub fn Json.num(j: Json, key: str) -> f64 {
+    if j.v.get_view(key) is .Some(x) { number_of(x) } else { 0.0 }
+}
+
+/// The bool under `key`, false when there is none.
+pub fn Json.bool(j: Json, key: str) -> bool {
+    if j.v.get_view(key) is .Some(x) { truth_of(x) } else { false }
+}
+
+/// Whether there is something other than null under `key`.
+pub fn Json.has(j: Json, key: str) -> bool {
+    if j.v.get_view(key) is .Some(x) { !x.is_null() } else { false }
+}
+
+/// The value under `key`, or a failure that names the key.
+pub fn Json.need(j: Json, key: str) -> Json fails { Failed } {
+    if !j.has(key) {
+        fail Failed { code: "missing", message: "there is no `${key}` in ${short(j.to_text(), 200)}" }
+    }
+    j.at(key)
+}
+
+// ---- reading the value itself
+
+/// The items of a list; empty for anything else.
+pub fn Json.items(j: Json) -> Vec<Json> {
+    let out: Vec<Json> = []
+    if j.v.is_array() {
+        for i in 0..j.v.len() { out.push(Json { v: j.v.at(i) ?? std.json.Value.Null }) }
+    }
+    out
+}
+
+/// Item `i` of a list; null when there is none.
+pub fn Json.nth(j: Json, i: u64) -> Json { Json { v: j.v.at(i) ?? std.json.Value.Null } }
+
+/// The keys of an object, in the order they were written.
+pub fn Json.keys(j: Json) -> Vec<str> {
+    let out: Vec<str> = []
+    match j.v {
+        .Object { keys, .. } => { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+        _ => {}
+    }
+    out
+}
+
+/// How many items a list has, or keys an object.
+pub fn Json.len(j: Json) -> u64 { if j.v.is_str() { 0 } else { j.v.len() } }
+
+pub fn Json.is_null(j: Json) -> bool { j.v.is_null() }
+
+pub fn Json.as_str(j: Json) -> str { words_of(j.v) }
+
+pub fn Json.as_int(j: Json) -> i64 { whole_of(j.v) }
+
+pub fn Json.as_num(j: Json) -> f64 { number_of(j.v) }
+
+pub fn Json.as_bool(j: Json) -> bool { truth_of(j.v) }
+
+/// The value as a type with `@derive(std.Json)`.
+pub fn Json.read<T: std.Json>(j: Json) -> T fails { std.json.Bad } {
+    std.json.decode<T>(j.to_text())?
+}
+
+/// As JSON text, on one line.
+pub fn Json.to_text(j: Json) -> str { std.json.encode(j.v) }
+
+// ---- inside
+
+priv fn value_of<T: std.Json>(value: T) -> std.json.Value {
+    // What `encode` wrote always reads back.
+    std.json.decode<std.json.Value>(std.json.encode<T>(value)) ?? std.json.Value.Null
+}
+
+priv fn words_of(v: std.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Number { value } => value.text.clone(),
+        .Str { value } => value.clone(),
+        .List { .. } | .Object { .. } => std.json.encode(v),
+    }
+}
+
+priv fn whole_of(v: std.json.Value) -> i64 {
+    match v {
+        .Number { .. } => v.as_i64() ?? number_of(v).to_i64(),
+        .Str { value } => std.num.parse_i64(value) ?? number_of(v).to_i64(),
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => 0,
+    }
+}
+
+priv fn number_of(v: std.json.Value) -> f64 {
+    match v {
+        .Number { .. } => v.as_f64() ?? 0.0,
+        .Str { value } => std.num.parse_f64(value) ?? 0.0,
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => 0.0,
+    }
+}
+
+priv fn truth_of(v: std.json.Value) -> bool {
+    match v {
+        .Bool { value } => value,
+        .Str { value } => value == "true",
+        .Null | .Number { .. } | .List { .. } | .Object { .. } => false,
+    }
+}
+
+/// The start of `text`, at most `max` bytes of it.
+priv fn short(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let end: u64 = text.floor_char_boundary(max)
+    "${text[0..end]}..."
+}

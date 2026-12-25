@@ -32,9 +32,57 @@ pub fn set(mut s: zlo.State, name: str) -> bool {
             s.automations.form = .Some(move f)
             s.focus = .None
         }
+        "automations-script" => { page(mut s); scripts(mut s) }
+        "automation-form-script" => {
+            page(mut s)
+            scripts(mut s)
+            zlo.automations.on(mut s, .Form(.Open { editing: .None }))
+            let taken = std.mem.replace(mut s.automations.form, .None)
+            let .Some(f) = move taken else { return false }
+            f.name = zlo.kit.Editor.of("Red pull requests")
+            f.runs_script = true
+            f.script = zlo.kit.Editor.of(PROGRAM)
+            f.preset = .EverySeconds
+            f.checking = false
+            f.profiles = [profile("default", "Default"), profile("work", "Work")]
+            f.preview = .Some(.Ok(zlo.client.schedules.SchedulePreview { diagnostics: [zlo.client.schedules.ScriptDiagnostic { line: .Some(3u32), column: .Some(5u32), code: "unbound_name", message: "unknown name `rde`", hint: .Some("did you mean `red`?") }] }))
+            s.automations.form = .Some(move f)
+            s.focus = .None
+        }
         _ => return false
     }
     true
+}
+
+priv const PROGRAM: str = r#"// Tells me when one of my pull requests turns red.
+let prs = zlo.sh_json("gh pr list --author @me --json number,title,statusCheckRollup")?
+let red = zlo.list()
+for pr in prs.items() {
+    let bad = pr.at("statusCheckRollup").items().filter { c => c.str("conclusion") == "FAILURE" }
+    if bad.len() > 0 { red.push(pr.int("number")) }
+}
+if red.len() > 0 { zlo.wake("These pull requests are red: put them right.")? }
+"#
+
+/// Two automations that run a script: one whose runs are open, one that gave up.
+priv fn scripts(mut s: zlo.State) {
+    s.automations.scripts = true
+    let minute: i64 = 60_000
+    s.automations.schedules.push(zlo.client.schedules.ScheduleInfo {
+        id: "sch_3", title: "Red pull requests", prompt: "", kind: "script", script: .Some(PROGRAM.clone()), uses: ["sh", "wake"], schedule: zlo.client.Json { text: r#"{"type":"interval","everyMs":30000}"# }
+        describe: "every 30 seconds", enabled: true, thread_id: "t1", next_run_at: .Some(stamp(NOW + 20_000)), last_run_at: .Some(stamp(NOW - 10_000)), last_run_thread_id: .Some("t1"), profile_id: .Some("work")
+        last_run: zlo.client.Json { text: "{\"id\":\"r1\",\"trigger\":\"interval\",\"startedAt\":${NOW - 21 * minute},\"endedAt\":${NOW - 10_000},\"status\":\"completed\",\"output\":null,\"error\":null,\"log\":[],\"calls\":1,\"runMs\":840,\"quietCount\":42,\"woke\":false}" }
+    })
+    s.automations.schedules.push(zlo.client.schedules.ScheduleInfo {
+        id: "sch_4", title: "Release page", prompt: "", kind: "script", script: .Some("zlo.out(zlo.get(\"https://example.com/releases\")?.body)"), uses: ["http:example.com", "notify"], schedule: zlo.client.Json { text: r#"{"type":"interval","everyMs":3600000}"# }
+        describe: "every hour", enabled: false, thread_id: "t2", last_run_at: .Some(stamp(NOW - 3 * HOUR)), script_failures: 3
+        last_run: zlo.client.Json { text: "{\"id\":\"r9\",\"trigger\":\"interval\",\"startedAt\":${NOW - 3 * HOUR},\"endedAt\":${NOW - 3 * HOUR + 2_000},\"status\":\"failed\",\"error\":{\"code\":\"http\",\"message\":\"example.com did not answer in time\"}}" }
+    })
+    s.automations.runs = zlo.automation_runs.Part { open: "sch_3", loaded: true, source: zlo.pages.reading.of(PROGRAM), runs: [
+        zlo.client.schedules.ScheduleRun { id: "r1", trigger: "interval", started_at: stamp(NOW - 21 * minute), ended_at: .Some(stamp(NOW - 10_000)), status: .Known(.Completed), run_ms: .Some(840), quiet_count: 42 }
+        zlo.client.schedules.ScheduleRun { id: "r2", trigger: "interval", started_at: stamp(NOW - 22 * minute), ended_at: .Some(stamp(NOW - 22 * minute + 1_200)), status: .Known(.Completed), run_ms: .Some(1_200), woke: true, output: zlo.client.Json { text: "[412]" }, log: ["412 failed in Tests (Linux)"] }
+        zlo.client.schedules.ScheduleRun { id: "r3", trigger: "manual", started_at: stamp(NOW - 2 * HOUR), ended_at: .Some(stamp(NOW - 2 * HOUR + 400)), status: .Known(.Failed), run_ms: .Some(400), error: .Some(zlo.client.schedules.RunError { code: "sh_failed", message: "gh: not signed in. Run gh auth login first." }) }
+    ] }
 }
 
 pub fn profile(id: str, name: str) -> zlo.client.profile.ProfileInfo {

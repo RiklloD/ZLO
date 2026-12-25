@@ -791,6 +791,7 @@ mod tests {
                         .collect(),
                 },
                 action: NotificationAction::OpenThread { thread_id },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
             })
@@ -1110,6 +1111,7 @@ mod tests {
                 action: NotificationAction::OpenThread {
                     thread_id: waiting_thread_id,
                 },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
             })

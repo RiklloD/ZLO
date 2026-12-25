@@ -629,6 +629,7 @@ mod tests {
                 action: NotificationAction::OpenThread {
                     thread_id: ThreadId::new("t-notif").expect("thread"),
                 },
+                note: None,
                 initial_state: NotificationInitialState::Open,
                 occurred_at: Utc::now(),
             })

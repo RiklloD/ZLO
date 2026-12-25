@@ -5,7 +5,8 @@
 //! - Below `Full` access the orchestrator tools go through the peer-link
 //!   path ([`PeerToolHandler`]), fenced exactly as before: read-only devices
 //!   list and read, operating devices act only on threads they started, and
-//!   nothing names another environment.
+//!   nothing names another environment. None of them gets to run or store a
+//!   script: that is running commands here.
 //! - At `Full` (the operator's master token, or a device with every scope)
 //!   the agent is one of this machine's own: every orchestrator tool with
 //!   its `environment` argument, run as the session thread.
@@ -116,7 +117,9 @@ impl OutsideAgentHost {
 
     fn orchestrator_tools(&self, caller: &OutsideAgentCaller) -> Vec<PeerToolSpec> {
         if caller.access < PeerLinkAccess::Full {
-            return self.fenced.tool_catalog();
+            let mut tools = self.fenced.tool_catalog();
+            tools.retain(|tool| tool.name != crate::script_approval::SCRIPT_TOOL);
+            return tools;
         }
         ironclaw_orchestrator::tools::TOOLS
             .iter()
@@ -141,7 +144,18 @@ impl OutsideAgentHost {
         name: &str,
         arguments: Value,
     ) -> Value {
-        let answer = if caller.access < PeerLinkAccess::Full {
+        let fenced = caller.access < PeerLinkAccess::Full;
+        if fenced && crate::script_approval::carries_program(name, &arguments) {
+            return refusal(
+                "access_refused",
+                &format!(
+                    "Scripts run commands on this computer, and this agent's {} access here does \
+                     not allow that.",
+                    caller.access.as_str()
+                ),
+            );
+        }
+        let answer = if fenced {
             let peer = PeerCaller {
                 device_id: caller.device_id.clone(),
                 label: caller.label.clone(),

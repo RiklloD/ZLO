@@ -1,0 +1,216 @@
+/// The open card of an automation that runs a script: the program, what it may reach, and its
+/// runs, newest first. They are read when it opens, with the page, and again while one is running.
+namespace zlo.automation_runs
+
+pub struct Part {
+    /// The schedule whose script and runs show; one at a time.
+    pub open: str = ""
+    pub runs: Vec<zlo.client.schedules.ScheduleRun> = []
+    pub loaded: bool = false
+    pub error: str = ""
+    /// Its program, to read and copy.
+    pub source: zlo.kit.Editor = zlo.kit.Editor.of("")
+}
+
+pub enum Msg {
+    /// Opens the card of `id`, or closes it.
+    Toggle { id: str }
+    Read
+    Got { id: str, got: Result<Vec<zlo.client.schedules.ScheduleRun>, zlo.client.Failure> }
+    Source(zlo.kit.EditorSay)
+}
+
+pub enum Job { Read { id: str } }
+
+/// How many runs are shown.
+priv const LIMIT: u64 = 50
+/// How long after an answer with a run still going the next one is asked for.
+priv const AGAIN_MS: u64 = 2_000
+/// The most characters and the most lines of its log shown of one run.
+priv const MOST_CHARS: u64 = 2_000
+priv const MOST_LINES: u64 = 20
+/// The program is shown this many lines at a time.
+priv const SOURCE_LINES: u32 = 24
+
+fn tell(move msg: Msg) -> zlo.Msg { .Automations(.Runs(move msg)) }
+
+fn stored(s: zlo.State, id: str) -> Option<zlo.client.schedules.ScheduleInfo> {
+    for x in s.automations.schedules { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// Shows the script and the runs of `id`, when it runs a script.
+pub fn open(mut s: zlo.State, id: str) {
+    let .Some(x) = stored(s, id) else { return }
+    if !x.is_script() { return }
+    s.automations.runs = Part { open: id.clone(), source: zlo.pages.reading.of(x.script ?? "") }
+    read(mut s)
+}
+
+fn close(mut s: zlo.State) {
+    s.automations.runs = Part {}
+    s.stop("automations-runs")
+    s.forget("automations-runs")
+}
+
+/// Reads the runs of the open one again.
+pub fn read(mut s: zlo.State) {
+    let id = s.automations.runs.open.clone()
+    if !id.is_empty() { s.run("automations-runs", .Automations(.Runs(.Read { id }))) }
+}
+
+/// Once more in a moment: a run that was just asked for may not be listed yet.
+pub fn soon(mut s: zlo.State) { if !s.automations.runs.open.is_empty() { s.later("automations-runs", AGAIN_MS, tell(.Read)) } }
+
+/// The schedules were read: the open one may have another program, or be gone.
+pub fn follow(mut s: zlo.State) {
+    let id = s.automations.runs.open.clone()
+    if id.is_empty() { return }
+    let .Some(x) = stored(s, id) else { close(mut s); return }
+    let text = (x.script ?? "").clone()
+    if s.automations.runs.source.text != text { s.automations.runs.source = zlo.pages.reading.of(text) }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Toggle { id } => if s.automations.runs.open == id { close(mut s) } else { open(mut s, id) }
+        // Nobody looks at it any more; coming back to the page reads it.
+        .Read => if s.page is .Automations { read(mut s) }
+        .Got { id, got } => {
+            if id != s.automations.runs.open { return }
+            s.automations.runs.loaded = true
+            match move got {
+                .Ok(list) => {
+                    let was = s.automations.runs.runs.any({ r => r.is_running() })
+                    let still = list.any({ r => r.is_running() })
+                    s.automations.runs.runs = move list
+                    s.automations.runs.error = ""
+                    // Once it is through, the card has to say how it went.
+                    if still { soon(mut s) } else if was { s.run("automations-schedules", .Automations(.Schedules)) }
+                }
+                .Err(f) => s.automations.runs.error = f.message.clone()
+            }
+        }
+        .Source(say) => zlo.pages.reading.apply(mut s.automations.runs.source, mut s.acts, move say)
+    }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake) needs { zlo.crew.Hands } {
+    let .Read { id } = move job
+    let got: Result<Vec<zlo.client.schedules.ScheduleRun>, zlo.client.Failure> = try { .Ok(zlo.client.schedules.runs(c, id, LIMIT)?) } catch { f => .Err(f) }
+    let _ = zlo.crew.tell(msgs, wake, tell(.Got { id, got }))
+}
+
+// --- in words ---
+
+/// What started a run, where that is worth a word: its clock is what is expected. Without a clock
+/// "manual" is also a run the script asked for itself.
+fn trigger_words(trigger: str, clocked: bool) -> str {
+    match trigger {
+        "manual" => if clocked { "run by hand" } else { "" }
+        "webhook" => "called by a request"
+        "event" => "after a turn"
+        _ => ""
+    }
+}
+
+/// What stands beside the time of a run: "failed · 1.2 s · run by hand". `clocked`: its automation
+/// runs by the clock.
+pub fn facts(r: zlo.client.schedules.ScheduleRun, clocked: bool) -> str {
+    if r.is_quiet() { return if r.quiet_count > 1 { "looked ${r.quiet_count} times, nothing to report" } else { "nothing to report" } }
+    let out: Vec<str> = []
+    match r.status {
+        .Known(.Running) => out.push("running now")
+        .Known(.Failed) => out.push("failed")
+        .Known(.TimedOut) => out.push("took too long and was stopped")
+        .Known(.Cut) => out.push("cut off when ZLO stopped")
+        .Known(.Completed) => out.push("went well")
+        .Unknown { .. } => {}
+    }
+    if !r.is_running() { if r.run_ms is .Some(ms) { out.push(zlo.timetable.took(ms)) } }
+    let by = trigger_words(r.trigger, clocked)
+    if !by.is_empty() { out.push(by) }
+    if r.woke { out.push("woke its agent") }
+    std.text.join(out, " · ")
+}
+
+fn cut(text: str) -> str {
+    let at = zlo.client.words.char_start(text, MOST_CHARS) ?? return text.clone()
+    "${text[0..at]}…"
+}
+
+/// What it handed over, as text.
+fn output_words(x: zlo.client.Json) -> str { if x.is_null() { "" } else { cut((x.read<str>() ?? x.text).trim()) } }
+
+/// The end of its log, which says how it came to its end.
+fn log_words(log: [str]) -> str {
+    let from = if log.len() > MOST_LINES { log.len() - MOST_LINES } else { 0 }
+    let last: Vec<str> = [log[i].clone() for i in from..log.len()]
+    let text = cut(std.text.join(last, "\n"))
+    if from > 0 { "($from earlier lines)\n$text" } else { text }
+}
+
+// --- drawing ---
+
+/// What the open card of `x` shows under its facts, `room` wide on `on`.
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.client.schedules.ScheduleInfo, room: f32, on: ui.Color) {
+    let l = s.l
+    let part = s.automations.runs
+    let fill = l.p.wash(on, 0.045, 0.045)
+    let clocked = x.spec() is .Some(.Interval { .. } | .FixedTime { .. } | .Cron { .. })
+    v.col("detail", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
+        titled(mut v, l, "What it may reach")
+        zlo.kit.para(mut v, l, "reach", zlo.automation_script.reach(x.uses), l.xs())
+        titled(mut v, l, "Script")
+        v.col("source", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(fill), radius: zlo.kit.CONTROL_RADIUS, corners: .Squircle }) }) { mut v =>
+            zlo.pages.reading.draw(mut v, l, "text", part.source, "Script", room - 16.0, SOURCE_LINES, fill, { move say => tell(.Source(move say)) })
+        }
+        v.row("runs-head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => titled(mut v, l, "Runs") }
+            // The thread it wakes its agent in.
+            if x.last_run_thread_id is .Some(id) {
+                zlo.pages.button(mut v, l, "talk", zlo.pages.Press { label: "Open its conversation", look: .Ghost, small: true, on: .Some(on) }, .Automations(.OpenThread { id: id.clone() }))
+            }
+        }
+        if !part.error.is_empty() { zlo.kit.para(mut v, l, "error", part.error, l.xs().tint(l.p.danger)) }
+        if !part.loaded { zlo.pages.spinner_line(mut v, l, "reading", "Reading its runs") }
+        else if part.runs.is_empty() && part.error.is_empty() { zlo.kit.para(mut v, l, "none", "It has not run yet.", l.xs()) }
+        v.col("runs", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => for r in part.runs { line(s, mut v, r, clocked, on) } }
+    }
+}
+
+fn titled(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, title: str) { zlo.kit.line_fill(mut v, l, "title-$title", title, l.xs().medium().tint(l.p.text)) }
+
+fn sign(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, r: zlo.client.schedules.ScheduleRun) {
+    match r.status {
+        .Known(.Running) => zlo.kit.spinner(mut v, "g", 12.0, l.p.muted)
+        .Known(.Failed) | .Known(.TimedOut) => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CIRCLE_X, 12.0, l.p.danger)
+        .Known(.Completed) => if r.is_quiet() { zlo.kit.icon(mut v, "g", zlo.kit.glyphs.MINUS, 12.0, l.p.muted) } else { zlo.kit.icon(mut v, "g", zlo.kit.glyphs.CIRCLE_CHECK, 12.0, l.p.success) }
+        .Known(.Cut) | .Unknown { .. } => zlo.kit.icon(mut v, "g", zlo.kit.glyphs.MINUS, 12.0, l.p.muted)
+    }
+}
+
+fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, r: zlo.client.schedules.ScheduleRun, clocked: bool, on: ui.Color) {
+    let l = s.l
+    // A row that stands for many looks says when the last one was.
+    let at = if r.is_quiet() { r.ended_at ?? r.started_at } else { r.started_at }
+    let when = zlo.words.ago(at.ms, s.wall_ms, s.automations.zone.at(at.ms))
+    let mono = zlo.kit.Type { pt: 12.0, ..l.mono() }
+    v.col("run-${r.id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: v.style(l.listed(ui.Style {})) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            sign(mut v, l, r)
+            zlo.kit.line(mut v, l, "when", when, l.xs().tint(l.p.text))
+            zlo.kit.line_fill(mut v, l, "how", facts(r, clocked), l.xs())
+        }
+        v.col("said", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 18.0 } }) { mut v =>
+            if r.error is .Some(e) { said(s, mut v, r.id, "error", if e.message.is_empty() { e.code } else { e.message }, l.xs().tint(l.p.danger), on) }
+            said(s, mut v, r.id, "output", output_words(r.output), mono, on)
+            said(s, mut v, r.id, "log", log_words(r.log), mono.tint(l.p.muted), on)
+        }
+    }
+}
+
+/// Words of a run that can be selected and copied; nothing for none.
+fn said(s: zlo.State, mut v: ui.View<zlo.Msg>, run: str, what: str, words: str, t: zlo.kit.Type, on: ui.Color) {
+    if !words.is_empty() { zlo.pages.words.draw(s, mut v, what, "script-run-$run-$what", words, t, false, on) }
+}

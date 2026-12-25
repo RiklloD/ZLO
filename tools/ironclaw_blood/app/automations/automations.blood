@@ -1,6 +1,7 @@
 /// Automations: schedules (by the clock or a webhook, made here or by an agent) with a form to
 /// make and change them, and routines (triggers made in a chat). Each says when it runs next and
-/// how its last run went; pressing it opens the thread of that run.
+/// how its last run went; pressing it opens the thread of that run. A schedule that runs a script
+/// has no such thread: pressing it shows the script and its runs (`runs.blood`).
 namespace zlo.automations
 
 /// What this area remembers. Lives in `State.automations`.
@@ -20,6 +21,9 @@ pub struct Part {
     /// declares; nothing while none is attached.
     pub computer_use: Option<zlo.client.schedules.ComputerUseReads> = .None
     pub form: Option<zlo.automation_form.Form> = .None
+    /// The engine knows automations that run a script; one from before is not offered them.
+    pub scripts: bool = false
+    pub runs: zlo.automation_runs.Part = zlo.automation_runs.Part {}
     pub confirm_delete_schedule: str = ""
     pub confirm_rotate: str = ""
     /// Addresses and secrets the person asked to see, by schedule. Only while shown; a refresh
@@ -42,6 +46,9 @@ pub enum Msg {
     Schedules(Result<zlo.client.schedules.ScheduleList, zlo.client.Failure>)
     Routines(Result<zlo.client.pages.RebornListAutomationsResponse, zlo.client.Failure>)
     Zone(zlo.timetable.Zone)
+    /// Whether the engine knows scripts.
+    Scripts { on: bool }
+    Runs(zlo.automation_runs.Msg)
     /// The schedules switched on on the other computer `label`.
     There { label: str, ids: Vec<str> }
     /// Does `what` to a routine; a deletion only once it was asked about.
@@ -74,6 +81,8 @@ pub enum Job {
     Zone { now: i64 }
     There { label: str, client: zlo.client.Client }
     Schedules
+    Scripts
+    Runs(zlo.automation_runs.Job)
     Routines
     Routine { id: str, what: Act }
     Rename { id: str, name: str }
@@ -98,6 +107,8 @@ fn load(mut s: zlo.State) {
     s.automations.revealed = Map.new()
     s.run("automations-schedules", .Automations(.Schedules))
     s.run("automations-routines", .Automations(.Routines))
+    if !s.automations.scripts { s.run("automations-scripts", .Automations(.Scripts)) }
+    zlo.automation_runs.read(mut s)
     // The other computers say which of the schedules kept here they run.
     let there: Vec<(str, str, zlo.client.Client)> = []
     for p in s.inbox.peers { if p.client is .Some(c) { there.push((p.key.clone(), p.label.clone(), c.clone())) } }
@@ -118,6 +129,8 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
     match move msg {
         .Refresh => load(mut s)
         .Zone(z) => s.automations.zone = move z
+        .Scripts { on: known } => s.automations.scripts = known
+        .Runs(m) => zlo.automation_runs.on(mut s, move m)
         .There { label, ids } => {
             s.automations.elsewhere.retain { x => x.0 != label }
             if !ids.is_empty() { s.automations.elsewhere.push((label, ids)) }
@@ -127,6 +140,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
                 let zlo.client.schedules.ScheduleList { schedules, computer_use } = move list
                 s.automations.schedules = move schedules
                 s.automations.computer_use = computer_use
+                zlo.automation_runs.follow(mut s)
             }
             // A gateway without the orchestrator lists routines only.
             .Err(f) => if f.is_not_found() { s.automations.schedules = []; s.automations.computer_use = .None } else { s.automations.error = f.message.clone() }
@@ -175,11 +189,13 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if !take(mut s, schedule_key(id)) { return }
             s.automations.confirm_delete_schedule = ""
             s.automations.confirm_rotate = ""
+            // What a script's run comes to shows in its open card.
+            if what is .RunNow && s.automations.runs.open != id { zlo.automation_runs.open(mut s, id) }
             s.run("", .Automations(.Schedule { id, what }))
         }
         .ScheduleDone { id, why } => {
             release(mut s, schedule_key(id))
-            match move why { .None => { s.automations.error = ""; load(mut s) }, .Some(words) => s.automations.error = words }
+            match move why { .None => { s.automations.error = ""; load(mut s); zlo.automation_runs.soon(mut s) }, .Some(words) => s.automations.error = words }
         }
         .AskDeleteSchedule { id } => s.automations.confirm_delete_schedule = id
         .AskRotate { id } => s.automations.confirm_rotate = id
@@ -239,6 +255,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     let _ = cancel
     match move job {
         .Zone { .. } | .There { .. } => {}
+        .Scripts => { let _ = zlo.crew.tell(msgs, wake, .Automations(.Scripts { on: zlo.client.schedules.knows_scripts(client) })) }
+        .Runs(j) => zlo.automation_runs.run(move j, client, msgs, wake)
         .Schedules => {
             let got: Result<zlo.client.schedules.ScheduleList, zlo.client.Failure> = try { .Ok(zlo.client.schedules.list(client)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Automations(.Schedules(move got)))

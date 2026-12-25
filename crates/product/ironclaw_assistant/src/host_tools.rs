@@ -44,7 +44,11 @@ const HOST_TOOLS: &[(&str, &str)] = &[
     ),
     (
         "builtin.t3_schedule",
-        "Make, change, run and delete schedules and webhooks.",
+        "Make, change, run and delete schedules and webhooks, also ones that run a program.",
+    ),
+    (
+        "builtin.zlo_script",
+        "Run a short program that uses its tools and gives back only the answer.",
     ),
     (
         "builtin.t3_files",

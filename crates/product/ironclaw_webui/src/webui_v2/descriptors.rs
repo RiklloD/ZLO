@@ -257,6 +257,7 @@ pub const WEBUI_V2_ROUTE_SCHEDULE_DELETE: &str = "webui.v2.schedules.delete";
 pub const WEBUI_V2_ROUTE_SCHEDULE_RUN: &str = "webui.v2.schedules.run";
 pub const WEBUI_V2_ROUTE_SCHEDULE_ROTATE_SECRET: &str = "webui.v2.schedules.rotate_secret";
 pub const WEBUI_V2_ROUTE_SCHEDULE_SECRET: &str = "webui.v2.schedules.secret";
+pub const WEBUI_V2_ROUTE_SCHEDULE_RUNS: &str = "webui.v2.schedules.runs";
 pub const WEBUI_V2_PATTERN_SCHEDULES: &str = "/api/webchat/v2/schedules";
 pub const WEBUI_V2_PATTERN_SCHEDULE_PREVIEW: &str = "/api/webchat/v2/schedules/preview";
 pub const WEBUI_V2_PATTERN_SCHEDULE: &str = "/api/webchat/v2/schedules/{schedule_id}";
@@ -264,6 +265,7 @@ pub const WEBUI_V2_PATTERN_SCHEDULE_RUN: &str = "/api/webchat/v2/schedules/{sche
 pub const WEBUI_V2_PATTERN_SCHEDULE_ROTATE_SECRET: &str =
     "/api/webchat/v2/schedules/{schedule_id}/rotate-secret";
 pub const WEBUI_V2_PATTERN_SCHEDULE_SECRET: &str = "/api/webchat/v2/schedules/{schedule_id}/secret";
+pub const WEBUI_V2_PATTERN_SCHEDULE_RUNS: &str = "/api/webchat/v2/schedules/{schedule_id}/runs";
 pub const WEBUI_V2_ROUTE_PROFILES_LIST: &str = "webui.v2.profiles.list";
 pub const WEBUI_V2_ROUTE_PROFILE_CREATE: &str = "webui.v2.profiles.create";
 pub const WEBUI_V2_ROUTE_PROFILE_GET: &str = "webui.v2.profiles.get";
@@ -667,6 +669,11 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_ROUTE_SCHEDULE_SECRET,
             NetworkMethod::Get,
             WEBUI_V2_PATTERN_SCHEDULE_SECRET,
+        ),
+        profile_route_descriptor(
+            WEBUI_V2_ROUTE_SCHEDULE_RUNS,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_SCHEDULE_RUNS,
         ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_PROFILES_LIST,
@@ -2036,7 +2043,9 @@ fn orchestrator_task_cancel_descriptor() -> IngressRouteDescriptor {
 
 /// Profile and schedule routes: reads on the read policy; writes carry
 /// SOUL.md (at most 24 KiB) or a schedule prompt (at most 32 KiB), escaped as
-/// JSON, so 64 KiB bodies.
+/// JSON, so 64 KiB bodies. The three schedule writes that take a script (at
+/// most 64 KiB, up to twice that escaped) with its input (at most 256 KiB) get
+/// 512 KiB.
 fn profile_route_descriptor(
     route_id: &'static str,
     method: NetworkMethod,
@@ -2050,7 +2059,12 @@ fn profile_route_descriptor(
             StreamingMode::None,
         ),
         _ => mutation_policy(
-            body_limit_kib(64),
+            body_limit_kib(match route_id {
+                WEBUI_V2_ROUTE_SCHEDULE_CREATE
+                | WEBUI_V2_ROUTE_SCHEDULE_UPDATE
+                | WEBUI_V2_ROUTE_SCHEDULE_PREVIEW => 512,
+                _ => 64,
+            }),
             mutation_rate_limit(),
             AuditTraceClass::UserAction,
             AllowedEffectPath::ProductSurface,

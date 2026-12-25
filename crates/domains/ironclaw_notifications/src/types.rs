@@ -12,6 +12,10 @@ pub const NOTIFICATION_PAGE_LIMIT_MAX: usize = 100;
 pub const NOTIFICATION_INBOX_MAX_RECORDS: usize = 1_000;
 pub(crate) const NOTIFICATION_ID_MAX_BYTES: usize = 256;
 const LIFECYCLE_REF_MAX_BYTES: usize = 512;
+/// The longest title of a [`NotificationNote`], in characters.
+pub const NOTIFICATION_NOTE_TITLE_MAX_CHARS: usize = 120;
+/// The longest body of a [`NotificationNote`], in characters.
+pub const NOTIFICATION_NOTE_BODY_MAX_CHARS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -127,6 +131,9 @@ pub enum NotificationKind {
     RunFailed,
     RunCompleted,
     DeliveryFailed,
+    /// Words the person's own automation script wrote for them
+    /// ([`NotificationNote`]); the only kind that carries text.
+    AutomationNote,
 }
 
 impl NotificationKind {
@@ -142,6 +149,7 @@ impl NotificationKind {
             Self::RunFailed => "failed",
             Self::RunCompleted => "completed",
             Self::DeliveryFailed => "delivery-failed",
+            Self::AutomationNote => "note",
         }
     }
 }
@@ -189,6 +197,74 @@ pub struct NotificationSource {
     pub credential_providers: Vec<VendorId>,
 }
 
+/// The words of an [`NotificationKind::AutomationNote`]: a title of one line
+/// and an optional body (empty when there is none).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "NotificationNoteWire")]
+pub struct NotificationNote {
+    title: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct NotificationNoteWire {
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+impl NotificationNote {
+    /// Control characters are removed (the body keeps its newlines) and the
+    /// ends trimmed; an empty title or text over the bounds is refused.
+    pub fn new(
+        title: impl AsRef<str>,
+        body: impl AsRef<str>,
+    ) -> Result<Self, NotificationInboxError> {
+        let title: String = title.as_ref().chars().filter(|c| !c.is_control()).collect();
+        let body: String = body
+            .as_ref()
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
+        let (title, body) = (title.trim(), body.trim());
+        if title.is_empty() {
+            return Err(NotificationInboxError::InvalidRequest {
+                reason: "a note needs a title",
+            });
+        }
+        if title.chars().count() > NOTIFICATION_NOTE_TITLE_MAX_CHARS {
+            return Err(NotificationInboxError::InvalidRequest {
+                reason: "a note's title is at most 120 characters",
+            });
+        }
+        if body.chars().count() > NOTIFICATION_NOTE_BODY_MAX_CHARS {
+            return Err(NotificationInboxError::InvalidRequest {
+                reason: "a note's body is at most 500 characters",
+            });
+        }
+        Ok(Self {
+            title: title.to_string(),
+            body: body.to_string(),
+        })
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+}
+
+impl TryFrom<NotificationNoteWire> for NotificationNote {
+    type Error = NotificationInboxError;
+
+    fn try_from(value: NotificationNoteWire) -> Result<Self, Self::Error> {
+        Self::new(value.title, value.body)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationRecord {
     pub id: NotificationId,
@@ -197,6 +273,10 @@ pub struct NotificationRecord {
     pub severity: NotificationSeverity,
     pub source: NotificationSource,
     pub action: NotificationAction,
+    /// Only on [`NotificationKind::AutomationNote`]. Absent there when an
+    /// older ZLO rewrote the inbox and dropped the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<NotificationNote>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub read_at: Option<DateTime<Utc>>,
@@ -212,6 +292,9 @@ pub struct PublishNotificationRequest {
     pub severity: NotificationSeverity,
     pub source: NotificationSource,
     pub action: NotificationAction,
+    /// Required for [`NotificationKind::AutomationNote`], refused for every
+    /// other kind.
+    pub note: Option<NotificationNote>,
     pub initial_state: NotificationInitialState,
     pub occurred_at: DateTime<Utc>,
 }
@@ -396,6 +479,7 @@ mod tests {
             (NotificationKind::RunFailed, "failed"),
             (NotificationKind::RunCompleted, "completed"),
             (NotificationKind::DeliveryFailed, "delivery-failed"),
+            (NotificationKind::AutomationNote, "note"),
         ];
         let unique = keys
             .iter()

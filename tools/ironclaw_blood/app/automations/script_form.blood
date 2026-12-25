@@ -1,0 +1,89 @@
+/// The script half of the form: the program, what is wrong with it, and what it may reach in a
+/// person's words. The engine compiles it for the form's preview and says all of that.
+namespace zlo.automation_script
+
+/// What a new script begins with. It works as it is.
+pub const STARTER: str = r#"// Tells you when the disk is fuller or emptier than at the last look.
+let full = zlo.sh_ok("df -h / | tail -1 | awk '{print $$5}'")?
+if zlo.changed("full", full)? {
+    zlo.notify("The disk is ${full} full", "It was not when I last looked.")?
+}
+"#
+
+/// How many mistakes are listed; the first one often makes the rest.
+priv const SHOWN: u64 = 5
+
+/// Which of `uses` the text of `script` does not show, so that only whoever stored it knew: any
+/// website, a tool whose name the program works out. They outlive a change of the text.
+pub fn extra(script: str, uses: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    // Hosts are kept in small letters. A tool is found by its name as it is written.
+    let text = "$script\n${std.text.lower(script)}"
+    for u in uses {
+        // An address counts as shown only where it is written as one; `*` never is.
+        if u.starts_with("http:") {
+            let host = u.strip_prefix("http:") ?? ""
+            if !text.contains("http://$host") && !text.contains("https://$host") { out.push(u.clone()) }
+            continue
+        }
+        let name = u.strip_prefix("tool:") ?? ""
+        // `zlo.ask` hands a task over without naming the tool.
+        if name.is_empty() || name == "t3_delegate" && script.contains("zlo.ask") { continue }
+        if !text.contains(name) { out.push(u.clone()) }
+    }
+    out
+}
+
+/// `uses` and what is in `extra` besides.
+pub fn with_extra(uses: [str], extra: [str]) -> Vec<str> {
+    let out: Vec<str> = [u.clone() for u in uses]
+    for e in extra { if !out.any({ u => u == e }) { out.push(e.clone()) } }
+    out
+}
+
+/// A tool as Permissions names it; a plugin's by its id.
+fn tool_name(id: str) -> str {
+    if zlo.tool_words.of("builtin.$id") is .Some((name, _)) { return name.clone() }
+    id.clone()
+}
+
+/// What a script may reach, on one line: "Runs commands · api.github.com · your inbox".
+pub fn reach(uses: [str]) -> str {
+    let (first, hosts, tools, last): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    for u in uses {
+        match u {
+            "sh" => first.push("Runs commands")
+            "http:*" => hosts.push("any website")
+            "inbox" => last.push("your inbox")
+            "notify" => last.push("notifies you")
+            "wake" => last.push("wakes its agent")
+            _ => {
+                let host = u.strip_prefix("http:") ?? ""
+                let tool = u.strip_prefix("tool:") ?? ""
+                if !host.is_empty() { hosts.push(host) } else { tools.push(tool_name(if tool.is_empty() { u.clone() } else { tool })) }
+            }
+        }
+    }
+    first.append_move(move hosts)
+    first.append_move(move tools)
+    first.append_move(move last)
+    if first.is_empty() { "Reaches nothing outside itself" } else { std.text.join(first, " · ") }
+}
+
+/// The program and what the engine says about it, `room` wide on `on`.
+pub fn draw(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, f: zlo.automation_form.Form, room: f32, on: ui.Color) {
+    zlo.pages.note.draw(mut v, l, "script", f.script, zlo.pages.note.Note { label: "Script", hint: "A short program in Blood", w: room, min: 8, max: 24, on: .Some(on) }, { move say => .Automations(.Form(.Script(move say))) })
+    if !f.error_script.is_empty() { zlo.kit.para(mut v, l, "wrong", f.error_script, l.xs().tint(l.p.danger)) }
+    if f.checking { zlo.kit.line_fill(mut v, l, "checking", "Checking the script…", l.xs()) }
+    let .Some(.Ok(p)) = f.preview else { return }
+    if !p.diagnostics.is_empty() { mistakes(mut v, l, p.diagnostics); return }
+    if !f.checking && f.program().is_some() { zlo.kit.para(mut v, l, "reach", reach(with_extra(p.uses, f.extra)), l.xs()) }
+}
+
+fn mistakes(mut v: ui.View<zlo.Msg>, l: zlo.kit.Look, all: [zlo.client.schedules.ScriptDiagnostic]) {
+    let n = std.num.min<u64>(all.len(), SHOWN)
+    v.col("mistakes", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        for i in 0..n { zlo.kit.para(mut v, l, "m$i", all[i].words(), l.xs().tint(l.p.danger)) }
+        if all.len() > n { zlo.kit.line_fill(mut v, l, "more", "${all.len() - n} more", l.xs()) }
+    }
+}
