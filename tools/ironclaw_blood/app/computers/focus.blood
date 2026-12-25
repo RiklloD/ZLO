@@ -281,7 +281,7 @@ fn hand_over(mut s: zlo.State, key: str) -> bool {
     if !(p.conn is .Ready) { return false }
     let (.Some(client), .Some(session), .Some(inbox)) = (p.client.clone(), p.session.clone(), p.inbox.clone()) else { return false }
     let readiness = p.readiness.clone()
-    let r = zlo.computers.connect.Reached { client, descriptor: p.descriptor.clone(), rank: p.rank, tunnel: p.tunnel.clone(), session, inbox, notices: p.notices.clone(), unread: p.unread }
+    let r = zlo.computers.connect.Reached { client, descriptor: p.descriptor.clone(), rank: p.rank, tunnel: p.tunnel.clone(), session, inbox, tag: p.tag.clone(), notices: p.notices.clone(), unread: p.unread }
     cancel(mut s)
     land(mut s, key, move r, .Switch)
     s.computers.focus.readiness = readiness
@@ -308,7 +308,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     let old = s.computers.focus.key.clone()
     let moved = old != key
     if moved { demote(mut s); reset(mut s, key) }
-    let zlo.computers.connect.Reached { client, descriptor, rank, tunnel, session, inbox, unread, .. } = move r
+    let zlo.computers.connect.Reached { client, descriptor, rank, tunnel, session, inbox, tag, unread, .. } = move r
     let name = if descriptor is .Some(d) { d.label.clone() } else { zlo.computers.peers.label_of(s, key) }
     if key == zlo.peers.THIS && descriptor is .Some(d) { s.computers.here_name = d.label.clone() }
     let _ = s.computers.problems.shift_remove(key)
@@ -328,7 +328,7 @@ fn land(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached, mode:
     s.acts.push(.Use { client: move client })
     if mode is .Refresh { zlo.link.heard(mut s); zlo.inbox.follow(mut s); zlo.computers.route_changed(mut s) }
     else {
-        zlo.link.connected(mut s, zlo.link.Opened { session: move session, inbox: move inbox, label: name })
+        zlo.link.connected(mut s, zlo.link.Opened { session: move session, inbox: zlo.client.Tagged { tag, got: .Some(move inbox) }, label: name })
         s.link.unread_here = unread
     }
     after(mut s)

@@ -336,6 +336,62 @@ fn linked(conn: zlo.computers.peers.Conn) -> zlo.State {
     s
 }
 
+/// The read that is out: what it says it has, and its number.
+fn reading(mut s: zlo.State, who: str) -> Option<(str, u64)> {
+    let out: Option<(str, u64)> = .None
+    for j in s.jobs { if j.job is .Mission(.Live(.Read { at, asked, have })) { if at.key == who { out = .Some((have.clone(), asked)) } } }
+    s.jobs.clear()
+    out
+}
+
+fn answer(mut s: zlo.State, who: str, asked: u64, tag: str, move got: Option<zlo.client.mission.MissionMap>) {
+    let at = s.mission.live.at(who) ?? 0
+    on(mut s, .Read { who: who.clone(), generation: s.mission.live.sources[at].generation, asked, got: .Ok(zlo.client.Tagged { tag: tag.clone(), got: move got }) })
+}
+
+/// A read that is due now, whatever the least time between two is.
+fn again(mut s: zlo.State, who: str) -> (str, u64) { s.now_ns += 10_000_000_000; schedule(mut s, who); reading(mut s, who) ?? ("nothing was asked", 0) }
+
+test "a map that has not changed is not sent again, and stands as the engine has it" {
+    let s = linked(.Ready)
+    s.jobs.clear()
+    for x in 0..s.mission.live.sources.len() { s.mission.live.sources[x].fetching = false }
+    let first = again(mut s, "")
+    assert first.0.is_empty()
+    answer(mut s, "", first.1, "\"m1\"", .Some(calm_map()))
+    let second = again(mut s, "")
+    assert second.0 == "\"m1\""
+    // Shown ahead of the engine, which did not take it: the map that still stands puts it back.
+    let verb = zlo.client.mission.MissionLiveVerb { thread_id: "zlo-layout", verb: "Only shown here", activity_seq: 9 }
+    let _ = s.mission.store.set_live_verb(verb)
+    answer(mut s, "", second.1, "\"m1\"", .None)
+    assert doing(s, "zlo-layout") != "Only shown here" && !s.mission.store.map.profiles.is_empty()
+    assert reading(mut s, "") is .None
+    // Changed here while the read was out: "still the same" is no longer about what is held.
+    let third = again(mut s, "")
+    forget_word(mut s, "", "any")
+    answer(mut s, "", third.1, "\"m1\"", .None)
+    let whole = again(mut s, "")
+    assert whole.0.is_empty()
+    // An older engine names nothing, and is asked for the whole each time.
+    answer(mut s, "", whole.1, "", .Some(calm_map()))
+    assert again(mut s, "").0.is_empty()
+}
+
+test "a linked computer that comes back is asked only for what changed" {
+    let s = linked(.Ready)
+    stand_in(mut s, "fedora", "Fedora", false, theirs())
+    let ix = s.mission.live.at("fedora") ?? 0
+    s.mission.live.sources[ix].tag = "\"f1\""
+    s.mission.live.sources[ix].renew(8)
+    assert s.mission.live.sources[ix].held() == "\"f1\""
+    // The one in use may be another computer now.
+    let here = s.mission.live.at("") ?? 0
+    s.mission.live.sources[here].tag = "\"m1\""
+    s.mission.live.sources[here].renew(8)
+    assert s.mission.live.sources[here].held().is_empty()
+}
+
 test "a computer that sleeps as zlo starts shows what it last did and one unlinked leaves nothing" {
     let s = linked(.Asleep)
     assert s.jobs.any({ j => j.job is .Mission(.Recall { who, .. }) && who == "fedora" })

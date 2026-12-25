@@ -373,7 +373,7 @@ fn read(mut s: zlo.State, move got: Result<zlo.client.profile.ProfileListRespons
 /// Puts profile `id` in `section` (nothing: out of every section) on the server, keeping its other
 /// settings as the server has them. The pickers move it at once; a failed save reads them again.
 pub fn set_section(mut s: zlo.State, id: str, section: Option<str>) {
-    for i in 0..s.inbox.profiles.len() { if s.inbox.profiles[i].profile_id == id { s.inbox.profiles[i].section = section.clone() } }
+    for i in 0..s.inbox.profiles.len() { if s.inbox.profiles[i].profile_id == id { s.inbox.profiles[i].section = section.clone(); s.inbox.tag = "" } }
     s.run("", .Profiles(.SetSection { id: id.clone(), section: section.clone() }))
 }
 

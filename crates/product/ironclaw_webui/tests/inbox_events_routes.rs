@@ -15,10 +15,11 @@ use http_body_util::BodyExt;
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_product_contracts::environment_access::{DeviceGrant, DeviceId, DeviceScope};
 use ironclaw_product_contracts::inbox::{
-    INBOX_CHANGED_EVENT_KIND, INBOX_EVENTS_STREAM_ID, INBOX_VIEW, InboxChangedEvent,
+    INBOX_CHANGED_EVENT_KIND, INBOX_EVENTS_STREAM_ID, INBOX_MUTATE_COMMAND_ID, INBOX_VIEW,
+    InboxChangedEvent,
 };
 use ironclaw_product_contracts::mission::{
-    MISSION_EVENTS_STREAM_ID, MissionHintEvent, MissionHintKind,
+    MISSION_EVENTS_STREAM_ID, MISSION_MAP_VIEW, MissionHintEvent, MissionHintKind,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceEventSubscription,
@@ -78,14 +79,33 @@ struct WiredSurface {
     rx: tokio::sync::Mutex<Option<mpsc::Receiver<Hint>>>,
 }
 
+fn inbox_list() -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = (0..400)
+        .map(|i| {
+            serde_json::json!({
+                "thread_id": format!("thread-{i:04}"),
+                "state": "settled",
+                "profile_id": "default",
+                "last_activity_at": 1_797_517_927_796_i64 + i,
+            })
+        })
+        .collect();
+    serde_json::json!({ "rows": rows, "profiles": [] })
+}
+
 #[async_trait]
 impl ProductSurface for WiredSurface {
     async fn invoke(
         &self,
         _caller: ProductSurfaceCaller,
-        _request: ProductSurfaceInvokeRequest,
+        request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
+        if request.operation_id.as_str() != INBOX_MUTATE_COMMAND_ID {
+            return Err(ProductSurfaceError::not_found());
+        }
+        Ok(ProductSurfaceInvokeResponse {
+            output: inbox_list(),
+        })
     }
 
     async fn query(
@@ -93,21 +113,16 @@ impl ProductSurface for WiredSurface {
         _caller: ProductSurfaceCaller,
         request: ProductSurfaceQueryRequest,
     ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
-        if request.view_id != INBOX_VIEW.descriptor().id {
+        let item = if request.view_id == INBOX_VIEW.descriptor().id {
+            inbox_list()
+        } else if request.view_id == MISSION_MAP_VIEW.descriptor().id {
+            // Large and alike, as a real map is.
+            serde_json::json!({ "revision": 7, "profiles": inbox_list()["rows"] })
+        } else {
             return Err(ProductSurfaceError::not_found());
-        }
-        let rows: Vec<serde_json::Value> = (0..400)
-            .map(|i| {
-                serde_json::json!({
-                    "thread_id": format!("thread-{i:04}"),
-                    "state": "settled",
-                    "profile_id": "default",
-                    "last_activity_at": 1_797_517_927_796_i64 + i,
-                })
-            })
-            .collect();
+        };
         Ok(ProductSurfaceQueryPage {
-            items: vec![serde_json::json!({ "rows": rows, "profiles": [] })],
+            items: vec![item],
             next_cursor: None,
         })
     }
@@ -264,12 +279,21 @@ async fn query_token_shim_authenticates_inbox_events_stream() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// Phones re-read the whole inbox on every hint: it must travel gzipped and
-/// an unchanged list must cost a bodyless 304.
+/// Phones and windows re-read the whole inbox and the whole map on every hint:
+/// they must travel gzipped, and an unchanged one must cost a bodyless 304.
 #[tokio::test]
-async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
+async fn whole_reads_are_gzipped_and_answer_unchanged_with_304() {
+    for (uri, list) in [
+        ("/api/webchat/v2/inbox", "rows"),
+        ("/api/webchat/v2/mission/map", "profiles"),
+    ] {
+        gzipped_then_unchanged(uri, list).await;
+    }
+}
+
+async fn gzipped_then_unchanged(uri: &str, list: &str) {
     let (router, _tx) = app_with_stream();
-    let mut first = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    let mut first = req(uri, Some(READ_DEVICE_TOKEN));
     first
         .headers_mut()
         .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
@@ -283,7 +307,7 @@ async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
         .headers()
         .get(header::ETAG)
         .cloned()
-        .expect("inbox carries an etag");
+        .unwrap_or_else(|| panic!("{uri} carries an etag"));
     assert!(etag.to_str().expect("ascii").starts_with("\"sha256-"));
     let compressed = response
         .into_body()
@@ -295,7 +319,7 @@ async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
     let mut plain = Vec::new();
     std::io::Read::read_to_end(&mut decoder, &mut plain).expect("gunzip");
     let json: serde_json::Value = serde_json::from_slice(&plain).expect("json");
-    assert_eq!(json["rows"].as_array().map(Vec::len), Some(400));
+    assert_eq!(json[list].as_array().map(Vec::len), Some(400));
     assert!(
         compressed.len() * 4 < plain.len(),
         "gzip should shrink the list: {} -> {}",
@@ -303,7 +327,7 @@ async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
         compressed.len()
     );
 
-    let mut again = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    let mut again = req(uri, Some(READ_DEVICE_TOKEN));
     again
         .headers_mut()
         .insert(header::IF_NONE_MATCH, etag.clone());
@@ -318,13 +342,39 @@ async fn inbox_list_is_gzipped_and_answers_unchanged_reads_with_304() {
         .to_bytes();
     assert!(body.is_empty());
 
-    let mut stale = req("/api/webchat/v2/inbox", Some(READ_DEVICE_TOKEN));
+    let mut stale = req(uri, Some(READ_DEVICE_TOKEN));
     stale.headers_mut().insert(
         header::IF_NONE_MATCH,
         HeaderValue::from_static("\"sha256-outdated\""),
     );
     let response = router.oneshot(stale).await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// A mark answers with the list re-read, under the tag the list itself has: the
+/// read its own hint asks for right after then costs a bodyless 304.
+#[tokio::test]
+async fn a_mark_answers_with_the_tag_of_the_list_it_brings() {
+    let (router, _tx) = app_with_stream();
+    let mut mark = req("/api/webchat/v2/inbox/thread-0001", Some(OPERATOR_TOKEN));
+    *mark.method_mut() = Method::POST;
+    *mark.body_mut() = Body::from(r#"{"action":"visit"}"#);
+    mark.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    // A tag sent with a mark never turns its answer into a 304: a mark is not a read.
+    let read = router
+        .clone()
+        .oneshot(req("/api/webchat/v2/inbox", Some(OPERATOR_TOKEN)))
+        .await
+        .expect("response");
+    let listed = read.headers().get(header::ETAG).cloned().expect("etag");
+    mark.headers_mut()
+        .insert(header::IF_NONE_MATCH, listed.clone());
+    let response = router.oneshot(mark).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers().get(header::ETAG), Some(&listed));
 }
 
 /// The router-wide gzip layer must never buffer a live SSE stream.

@@ -9,7 +9,8 @@ orchestrator's routes). No route, field or behaviour was added for it.
 - **Where:** `IRONCLAW_DESKTOP_URL`, else the address in the data folder's `config.toml`, else
   `http://127.0.0.1:3000` (`client/connection.blood`, the same order as the Rune client).
 - **Who:** `Authorization: Bearer`, from the variable `[webui] env_token_var` names or `webui-token`.
-- **Limits:** connect 5 s, answer 30 s unless a call says otherwise, 64 MiB per answer.
+- **Limits:** connect 5 s; 30 s until an answer begins and between any two pieces of it, unless a call says otherwise, and none on the whole; 64 MiB per answer, unpacked.
+- **Bytes:** calls ask for gzip. `/inbox` and `/mission/map` answer with an `ETag`; the app names it on the next read (`If-None-Match`) and keeps what it shows on a 304. A mark (`POST /inbox/{thread_id}`) answers with the list under the list's own tag. An engine without the tag is read whole each time.
 - **429** is tried again up to 6 times, after `Retry-After` or a growing pause.
 - **Actions** that must happen once carry a `client_action_id`.
 - **Refusals with 200** (`{"ok": false, "error": code, "message": text}`) from the orchestrator's routes are

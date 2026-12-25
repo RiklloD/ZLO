@@ -81,3 +81,12 @@ test "what stopped and was put away is told by its reason alone" {
     assert zlo.mission.desk.lately.came(why, .Some(.Known(.Excerpt))) == why
     assert zlo.mission.desk.lately.came("", .None) == ""
 }
+
+test "nobody is told that nothing waits before anything was read" {
+    let s = zlo.mission.stage.calm()
+    assert zlo.mission.desk.activity.nothing(s).0 == "Nothing waits on you"
+    s.mission.loaded = false
+    assert zlo.mission.desk.activity.nothing(s).0 == "One moment"
+    s.mission.live.trouble = .Some("ZLO's engine took too long to answer.")
+    assert zlo.mission.desk.activity.nothing(s) == ("Your agents are out of reach", "ZLO's engine took too long to answer.")
+}

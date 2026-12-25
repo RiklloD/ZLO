@@ -65,7 +65,7 @@ fn said(s: zlo.State) -> Option<zlo.client.inbox.InboxStatus> { status_of(s.inbo
 fn listed(mut s: zlo.State, status: Option<zlo.client.inbox.InboxStatus>) {
     let r = zlo.testing.inbox_row("t1", "T")
     if status is .Some(x) { r.status = .Some(.Known(x)) }
-    zlo.on(mut s, .Inbox(.Listed { epoch: s.inbox.epoch, got: .Ok(zlo.client.inbox.InboxListResponse { rows: [r] }) }))
+    zlo.on(mut s, .Inbox(.Listed { epoch: s.inbox.epoch, got: .Ok(zlo.client.Tagged { got: .Some(zlo.client.inbox.InboxListResponse { rows: [r] }) }) }))
 }
 
 /// Its first seconds the engine lists nothing of the run: the conversation says so by itself.
@@ -102,6 +102,65 @@ test "a prompt that never went, or never began a run, stops being work" {
         s.now_ns += 31_000_000_000
         listed(mut s, .Some(.Done))
         assert said(s) == .Some(.Done) && running_on(s, zlo.peers.THIS) == 0
+    }
+}
+
+/// What the read that is out says it has.
+fn has(mut s: zlo.State) -> Option<str> {
+    let out: Option<str> = .None
+    for t in s.jobs { if t.job is .Inbox(.List { have, .. }) { out = .Some(have.clone()) } }
+    s.jobs.clear()
+    out
+}
+
+fn told(mut s: zlo.State, epoch: u64, tag: str, move got: Option<zlo.client.inbox.InboxListResponse>) { zlo.on(mut s, .Inbox(.Listed { epoch, got: .Ok(zlo.client.Tagged { tag: tag.clone(), got: move got }) })) }
+
+fn one(status: zlo.client.inbox.InboxStatus) -> Option<zlo.client.inbox.InboxListResponse> {
+    let r = zlo.testing.inbox_row("t1", "T")
+    r.status = .Some(.Known(status))
+    .Some(zlo.client.inbox.InboxListResponse { rows: [r], profiles: [with_logo("site", "")] })
+}
+
+test "a list that has not changed is not sent again, and what was sent is laid over it as before" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        s.fixture = false
+        s.conn = .Ready
+        told(mut s, s.inbox.epoch, "\"a\"", one(.Done))
+        zlo.compose.send.send(mut s, "t1", false)
+        s.jobs.clear()
+        on(mut s, .Refresh)
+        assert has(mut s) == .Some("\"a\"")
+        told(mut s, s.inbox.epoch, "\"a\"", .None)
+        assert said(s) == .Some(.Working)
+        // It never began a run: the same list says so once its time is up.
+        s.now_ns += 31_000_000_000
+        told(mut s, s.inbox.epoch, "\"a\"", .None)
+        assert said(s) == .Some(.Done) && s.inbox.sent.is_empty()
+        // A mark brings a list under a tag of its own; the read it overtook speaks of the one before.
+        on(mut s, .Marked { epoch: s.inbox.epoch, got: .Ok(zlo.client.Tagged { tag: "\"b\"", got: one(.Failed) }) })
+        on(mut s, .Refresh)
+        assert has(mut s) == .Some("\"b\"")
+        told(mut s, s.inbox.epoch, "\"a\"", .None)
+        assert has(mut s) == .Some("") && said(s) == .Some(.Failed)
+    }
+}
+
+test "profiles changed here are read whole again, also when the answer was on its way" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.compose.steer_tests.state(false)
+        s.fixture = false
+        s.conn = .Ready
+        told(mut s, s.inbox.epoch, "\"a\"", one(.Done))
+        on(mut s, .Refresh)
+        assert has(mut s) == .Some("\"a\"")
+        let before = s.inbox.epoch
+        profile_gone(mut s, "site")
+        told(mut s, before, "\"a\"", .None)
+        assert has(mut s) == .Some("") && s.inbox.profiles.is_empty()
+        // A whole list asked for before the change leaves the profiles alone, so it is not what its tag names.
+        told(mut s, before, "\"a\"", one(.Done))
+        assert s.inbox.tag.is_empty() && s.inbox.profiles.is_empty()
     }
 }
 

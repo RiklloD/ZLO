@@ -84,6 +84,11 @@ for the whole workspace, so keep the tree loading at all times. Never run
   `c.act(..)`; `zlo.client.seg(x)` encodes a path segment or query value;
   `zlo.client.V2` is the route prefix; `zlo.client.action_id()` makes a
   `client_action_id`.
+- Calls ask for gzip and unpack it; streams do not. A call gives up when nothing arrives for its `timeout_ms`, never
+  because the whole answer takes long.
+- `/inbox` and `/mission/map` are large and read on almost every hint: read them with `list_changed` and `map_changed`,
+  which name the `ETag` of what is held. `got: .None` means that it still stands. Whoever changes a held list or map by
+  hand empties its tag, or the engine's "not changed" is taken for the changed one.
 - Wire types keep the Rust contract's names and field names. Tests decode real
   answers (see "A backend to try things on").
 

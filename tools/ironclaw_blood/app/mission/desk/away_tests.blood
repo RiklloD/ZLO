@@ -154,7 +154,7 @@ test "the bell names a thread the inbox does not list, and one read on another c
         let i = zlo.computers.tests.need(zlo.computers.peers.at(s, STUDIO))
         let generation = s.computers.peers[i].generation
         let list = s.computers.peers[i].inbox.clone()
-        let fresh = zlo.computers.peers.Fresh { inbox: zlo.computers.tests.need(list.clone()), notices: .Some(([notice("m1", "there", 1_000)], 1)) }
+        let fresh = zlo.computers.peers.Fresh { inbox: zlo.client.Tagged { got: list.clone() }, notices: .Some(([notice("m1", "there", 1_000)], 1)) }
         zlo.on(mut s, .Computers(.Peer(.Read { key: STUDIO.clone(), generation, got: .Ok(fresh) })))
         let all = zlo.mission.desk.bell.entries(s)
         assert [e.item.id.clone() for e in all] == ["m1", "n1"]
@@ -171,7 +171,7 @@ test "the bell names a thread the inbox does not list, and one read on another c
         zlo.on(mut s, .Notices(.Changed { change: told.0.clone(), asked: told.1, why: .None }))
         assert asked(s, { j => j is .Computers(.Peer(.Read { .. })) }) == 1
         let read = zlo.client.pages.ProductNotification { read_at: .Some(zlo.client.Stamp { ms: NOW }), ..notice("m1", "there", 1_000) }
-        zlo.on(mut s, .Computers(.Peer(.Read { key: STUDIO.clone(), generation, got: .Ok(zlo.computers.peers.Fresh { inbox: zlo.computers.tests.need(list), notices: .Some(([read], 0)) }) })))
+        zlo.on(mut s, .Computers(.Peer(.Read { key: STUDIO.clone(), generation, got: .Ok(zlo.computers.peers.Fresh { inbox: zlo.client.Tagged { got: list }, notices: .Some(([read], 0)) }) })))
         assert s.link.unread == 0
     }
 }
