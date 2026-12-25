@@ -333,10 +333,6 @@ jobs:
           GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
           AUTH_BROWSER_GOOGLE_PASSWORD: ${{ secrets.AUTH_BROWSER_GOOGLE_PASSWORD }}
           AUTH_BROWSER_NOTION_PASSWORD: ${{ secrets.AUTH_BROWSER_NOTION_PASSWORD }}
-          # Github-OAuth and -password secrets removed: this lane no
-          # longer drives a GitHub OAuth flow (see env: block above for
-          # the BROWSER_CASES context). Re-add the secrets only when
-          # the github tool ships an OAuth flow.
         run: |
           set +x
           set -euo pipefail

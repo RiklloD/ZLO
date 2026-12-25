@@ -1,11 +1,5 @@
 name: Nightly Deep CI
 
-# The v1 legacy monolith (src/) and its deep suites (the former
-# .github/workflows/test.yml and .github/workflows/e2e.yml) were deleted
-# under Tier B ("Clean up old architecture" roadmap;
-# docs/internal/plans/2026-07-02-reborn-internal-module-refactor.md §8). Only the
-# Reborn suites remain, reused below.
-#
 # Cross-cutting platform and compatibility coverage is reused from
 # .github/workflows/platform-and-compat.yml:
 # - WASM/WIT compatibility checks
@@ -23,8 +17,6 @@ name: Nightly Deep CI
 #
 # Docker is intentionally excluded here because QA/release Docker images are
 # owned by the separate Docker pipeline and need release-team alignment.
-# Browser E2E runs against the Reborn WebChat surface via
-# .github/workflows/reborn-e2e.yml (reused below).
 
 on:
   schedule:

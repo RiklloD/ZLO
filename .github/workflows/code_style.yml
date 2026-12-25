@@ -235,14 +235,8 @@ jobs:
           python3 scripts/ci/test_cut_ironclaw_release.py
           scripts/ci/test-hermetic-test-process.sh
           scripts/ci/test-reborn-docker-entrypoint.sh
-          # #7144: this 204-test module had never been run by any lane, so five
-          # of its assertions had silently drifted out of sync with the code they
-          # gate — including the live-canary shard roster, which pinned a
-          # `reborn-e2e.yml` string that no longer existed.
           python3 -m unittest scripts.reborn_webui_v2_live_qa.test_run_live_qa
           bash .github/scripts/test-pr-labeler.sh
-          # Gate audit 2026-08 §2.3: self-tests no lane ran (the #7144 shape
-          # above). Wired 2026-11-11; each passed when wired.
           python3 scripts/test-import-reborn-run-artifact.py
           bash scripts/test-reset-extension-state.sh
           bash scripts/test-pre-commit-safety.sh
@@ -350,12 +344,6 @@ jobs:
       - name: Lint WebUI v2 JS
         working-directory: ${{ env.WEBUI_FRONTEND_DIR }}
         run: pnpm lint
-      # The full vitest suite (chat, extensions, telegram/slack panels, gate
-      # routing, channels tab, configure modal — the vm-tsx harness) previously
-      # never ran in CI: only the settings-scoped subset was wired elsewhere,
-      # so whole component suites could rot silently (the PR #5362 gap). The
-      # vm-tsx setup file is declared in vite.config.ts setupFiles; no extra
-      # CI configuration beyond node + pnpm is needed.
       - name: WebUI v2 frontend tests (vitest)
         working-directory: ${{ env.WEBUI_FRONTEND_DIR }}
         run: pnpm test

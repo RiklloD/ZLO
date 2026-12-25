@@ -233,12 +233,6 @@ jobs:
     needs: parse
     if: needs.parse.outputs.authorized == 'yes' && needs.parse.outputs.suite != ''
     runs-on: ubuntu-latest
-    # This job only *dispatches* the real run in nearai/benchmarks and
-    # returns — the benchmark itself (build/run/compare/PR comment) happens
-    # entirely inside that triggered run, on nearai/benchmarks' own compute
-    # and secrets. No id-token/pull-requests/issues writes needed here
-    # (those apply to the ambient GITHUB_TOKEN, which this step doesn't use
-    # for the privileged call — see BENCHMARKS_DISPATCH_TOKEN below).
     timeout-minutes: 5
     permissions:
       contents: read
@@ -252,11 +246,7 @@ jobs:
     steps:
       - name: Dispatch benchmark run in nearai/benchmarks
         env:
-          # Fine-grained PAT, `actions: write` scoped to nearai/benchmarks
-          # only — needed because GITHUB_TOKEN here can't write to another
-          # repo's Actions API, and (per the header comment) a private
-          # repo's cross-repo *reusable-workflow* access can't be opened to
-          # a public caller at all, so `uses:` is not an option regardless.
+          # PAT, see the file header.
           GH_TOKEN: ${{ secrets.BENCHMARKS_DISPATCH_TOKEN }}
           IRONCLAW_REV: ${{ needs.parse.outputs.head_sha }}
           PR_REPO: ${{ github.repository }}
