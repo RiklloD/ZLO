@@ -23,8 +23,8 @@ const SECOND_BREAKPOINT_DISTANCE: usize = 15;
 /// the system prompt, the last tool definition, and two in the conversation
 /// (four is the API's limit): the last block the next request will repeat,
 /// which is the one before the trailing host reminders, and one
-/// [`SECOND_BREAKPOINT_DISTANCE`] before it. The tool/system prefix and the
-/// growing conversation so cache independently. All markers carry the same
+/// [`SECOND_BREAKPOINT_DISTANCE`] before it. So the tool/system prefix and the
+/// growing conversation cache independently. All markers carry the same
 /// TTL, satisfying Anthropic's longer-TTL-first ordering rule. No-op when
 /// retention is `None` (plain-string system, no markers).
 pub(super) fn apply_cache_breakpoints(request: &mut AnthropicRequest, retention: CacheRetention) {
