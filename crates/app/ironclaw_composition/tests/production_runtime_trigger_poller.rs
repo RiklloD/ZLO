@@ -336,14 +336,6 @@ async fn production_runtime_trigger_poller_fires_due_scheduled_trigger() {
         "the settled once-schedule fire must clear its active run/fire claim — \
          record: {final_record:?}",
     );
-
-    // The model gateway is wired (so no real LLM is ever contacted) but is not
-    // asserted on: the fired trusted-ingress run terminates before the first
-    // model call in this minimal production harness. See the module docs — this
-    // is a turn-execution-environment limit, not a poller-wiring gap. The
-    // captured-request snapshot is read purely to keep the gateway on the run's
-    // wiring path.
-    let _captured_contents = recording_gateway.captured_message_contents().await;
 }
 
 /// Regression for #7873: production runtimes have no `local_runtime`, but a

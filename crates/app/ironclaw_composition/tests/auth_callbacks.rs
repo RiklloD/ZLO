@@ -62,28 +62,6 @@ impl RebornAuthContinuationDispatcher for RecordingContinuationDispatcher {
     }
 }
 
-struct FailingProviderClient {
-    error: AuthProductError,
-}
-
-#[async_trait]
-impl AuthProviderClient for FailingProviderClient {
-    async fn exchange_callback(
-        &self,
-        _context: OAuthProviderExchangeContext,
-        _request: OAuthProviderCallbackRequest,
-    ) -> Result<OAuthProviderExchange, AuthProductError> {
-        Err(self.error.clone())
-    }
-
-    async fn refresh_token(
-        &self,
-        _request: OAuthProviderRefreshRequest,
-    ) -> Result<OAuthProviderRefresh, AuthProductError> {
-        Err(self.error.clone())
-    }
-}
-
 #[derive(Default)]
 struct CountingProviderClient {
     calls: AtomicUsize,
@@ -801,10 +779,8 @@ async fn oauth_callback_handler_returns_sanitized_failures_without_dispatch() {
 #[tokio::test]
 async fn oauth_callback_handler_routes_exchange_failures_through_provider_boundary() {
     let dispatcher = Arc::new(RecordingContinuationDispatcher::default());
-    let services =
-        auth_services(dispatcher.clone()).with_provider_client(Arc::new(FailingProviderClient {
-            error: AuthProductError::TokenExchangeFailed,
-        }));
+    let services = auth_services(dispatcher.clone())
+        .with_provider_client(Arc::new(CountingProviderClient::default()));
     let owner = scope("alice");
     let flow_id = create_flow(&services, owner.clone()).await;
 

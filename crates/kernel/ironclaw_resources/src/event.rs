@@ -159,12 +159,6 @@ impl BroadcastBudgetEventSink {
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BudgetEvent> {
         self.sender.subscribe()
     }
-
-    /// Number of active subscribers — handy for tests asserting that
-    /// production composition wired through to the projection task.
-    pub fn subscriber_count(&self) -> usize {
-        self.sender.receiver_count()
-    }
 }
 
 impl Default for BroadcastBudgetEventSink {
