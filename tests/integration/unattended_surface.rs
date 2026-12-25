@@ -19,7 +19,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ironclaw_assistant::{AUTOMATION_RESUME_COMMAND, CREATE_THREAD_COMMAND, SUBMIT_TURN_COMMAND};
+use ironclaw_assistant::{
+    AUTOMATION_RESUME_COMMAND, CREATE_THREAD_COMMAND, OPERATOR_CONFIG_KEY_VIEW,
+    RESOLVE_GATE_COMMAND, SUBMIT_TURN_COMMAND,
+};
 use ironclaw_composition::{
     RebornRuntime, RebornRuntimeIdentity, RebornRuntimeInput, TriggerPollerSettings,
     build_reborn_runtime, standalone_runtime_policy,
@@ -37,8 +40,8 @@ use ironclaw_network::{
 };
 use ironclaw_product_contracts::computer_use::COMPUTER_USE_TOOL_NAME_PREFIX;
 use ironclaw_product_contracts::inbound_requests::{
-    ProductCreateThreadRequest, ProductSubmitTurnRequest, RebornSuggestionsGenerateRequest,
-    RebornSuggestionsListRequest,
+    ProductCreateThreadRequest, ProductResolveGateRequest, ProductSubmitTurnRequest,
+    RebornSuggestionsGenerateRequest, RebornSuggestionsListRequest,
 };
 use ironclaw_product_contracts::notification_inbox::{
     NOTIFICATIONS_VIEW, ProductListNotificationsResponse, ProductNotification,
@@ -95,6 +98,7 @@ fn mutating_synthetics_in(tools: &BTreeSet<String>) -> Vec<String> {
                 || name.as_str() == "builtin__project_create"
                 || name.as_str() == "builtin__notification_channels_set"
                 || name.as_str() == "builtin__skill_activate"
+                || name.as_str() == "zlo_settings_change"
         })
         .cloned()
         .collect()
@@ -694,7 +698,11 @@ async fn optional_mutating_synthetics_never_reach_an_unattended_run() -> Harness
     .await?;
     let attended = fixture.tools_at(2)?;
 
-    for wired in [SUPERMEMORY_WRITE_TOOL_NAME, "t3_delegate"] {
+    for wired in [
+        SUPERMEMORY_WRITE_TOOL_NAME,
+        "t3_delegate",
+        "zlo_settings_change",
+    ] {
         assert!(
             attended.contains(wired),
             "control: an attended chat run must be offered {wired}; got {attended:?}"
@@ -959,6 +967,132 @@ async fn attended_t3_delegate_waits_for_approval_when_auto_approve_is_off() -> H
         "the run must stop at the gate: no tool result reaches the model before approval"
     );
     runtime.shutdown().await?;
+    Ok(())
+}
+
+/// The agent changes ZLO's own settings through the real settings stores.
+/// With auto-approve on (the default) an ordinary one changes at once; the
+/// switch that lets agents act without asking still waits for the person,
+/// and changes once they allow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_changes_a_setting_and_its_own_permissions_only_when_allowed() -> HarnessResult<()>
+{
+    const SWITCH: &str = "agent.auto_approve_tools";
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call("zlo_settings", json!({"action": "list"})),
+        RebornScriptedReply::tool_call(
+            "zlo_settings_change",
+            json!({"key": "skills.auto_activate_learned", "value": false}),
+        ),
+        RebornScriptedReply::tool_call(
+            "zlo_settings_change",
+            json!({"key": SWITCH, "value": false}),
+        ),
+        RebornScriptedReply::text("Both are off."),
+    ])
+    .await?;
+    let runtime = fixture.runtime(false).await?;
+    // Held as a server holds it: the settings tools act on this surface.
+    let surface = fixture.surface(&runtime)?;
+    let switch = async || -> HarnessResult<serde_json::Value> {
+        let page = surface
+            // safety: test read via ProductSurface::query
+            .query(ProductSurfaceQueryRequest {
+                view_id: OPERATOR_CONFIG_KEY_VIEW.id.to_string(),
+                input: json!({"key": SWITCH}),
+                cursor: None,
+                limit: None,
+            })
+            .await?;
+        Ok(page.items[0]["entry"]["value"].clone())
+    };
+    let act = || Some(uuid::Uuid::new_v4().to_string());
+    let activity = ironclaw_host_api::ids::ActivityId::new;
+    assert_eq!(switch().await?, json!(true), "control: the default");
+
+    let thread = CREATE_THREAD_COMMAND
+        .invoke_on(
+            &surface,
+            ProductCreateThreadRequest {
+                client_action_id: act(),
+                ..ProductCreateThreadRequest::default()
+            },
+            activity(),
+        )
+        .await?
+        .thread;
+    let submitted = SUBMIT_TURN_COMMAND
+        .invoke_on(
+            &surface,
+            ProductSubmitTurnRequest {
+                client_action_id: act(),
+                thread_id: Some(thread.thread_id.to_string()),
+                content: Some("turn both off".to_string()),
+                ..ProductSubmitTurnRequest::default()
+            },
+            activity(),
+        )
+        .await?;
+    let RebornSubmitTurnResponse::Submitted {
+        thread_id, run_id, ..
+    } = submitted
+    else {
+        return Err(format!("not submitted: {submitted:?}").into());
+    };
+    let coordinator = runtime.product_turn_coordinator_for_test();
+    let scope = fixture.thread_scope(thread_id.clone());
+    let parked = wait_for_status(
+        &coordinator,
+        scope.clone(),
+        run_id,
+        TurnStatus::BlockedApproval,
+    )
+    .await?;
+    let gate = parked.gate_ref.ok_or("a blocked approval names its gate")?;
+    let results = || -> Vec<String> {
+        let calls = fixture.scripted_llm.captured_requests();
+        let last = calls.last().cloned().unwrap_or_default();
+        last.into_iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content)
+            .collect()
+    };
+    let before = results();
+    assert_eq!(before.len(), 2, "the list and the first change: {before:?}");
+    assert!(before[0].contains(SWITCH), "{}", before[0]);
+    assert!(
+        before[1].contains("skills.auto_activate_learned") && before[1].contains("before"),
+        "{}",
+        before[1]
+    );
+    assert_eq!(switch().await?, json!(true), "nothing before a yes");
+
+    RESOLVE_GATE_COMMAND
+        .invoke_on(
+            &surface,
+            ProductResolveGateRequest {
+                client_action_id: act(),
+                thread_id: Some(thread_id.to_string()),
+                run_id: Some(run_id.to_string()),
+                gate_ref: Some(gate.as_str().to_string()),
+                resolution: Some("approved".to_string()),
+                always: None,
+                credential_ref: None,
+                answer: None,
+                feedback: None,
+            },
+            activity(),
+        )
+        .await?;
+    wait_for_status(&coordinator, scope, run_id, TurnStatus::Completed).await?;
+    let after = switch().await?;
+    let told = results();
+    runtime.shutdown().await?;
+    assert_eq!(after, json!(false), "allowed, it is off: {told:?}");
+    assert!(
+        told[2].contains(SWITCH),
+        "the model reads it back: {told:?}"
+    );
     Ok(())
 }
 

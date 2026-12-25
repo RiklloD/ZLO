@@ -67,17 +67,34 @@ fn nova_capability_id(tool_name: &str) -> String {
     format!("builtin.{tool_name}")
 }
 
-/// Weak handle binding the composed `ProductSurface` into Nova's tools
-/// without creating an `Arc` cycle.
+/// Weak handle binding the composed `ProductSurface` into Nova's tools and
+/// the settings tools (`super::settings_tools`) without creating an `Arc`
+/// cycle.
 #[derive(Default)]
 pub struct NovaSurfaceHandle {
     slot: StdMutex<Option<Weak<dyn ProductSurface>>>,
     memory: Memory,
+    /// Whoever this installation belongs to. A thread does not say whether
+    /// its person is the operator, so the settings only an operator may
+    /// change compare with this. `None`: nobody is.
+    operator: Option<UserId>,
 }
 
 impl NovaSurfaceHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The handle of an installation that belongs to `operator`.
+    pub fn owned_by(operator: UserId) -> Self {
+        Self {
+            operator: Some(operator),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn is_operator(&self, user: &UserId) -> bool {
+        self.operator.as_ref() == Some(user)
     }
 
     pub fn bind(&self, surface: &Arc<dyn ProductSurface>) {
@@ -401,7 +418,7 @@ async fn is_nova_thread(engine: &Engine, thread_id: &ThreadId) -> bool {
 
 /// Build the synthetic capabilities for an orchestrated thread: Nova's scoped
 /// `mission_*` set when `thread_id` belongs to the Nova profile, or the
-/// ordinary `t3_*` orchestrator set otherwise.
+/// ordinary `t3_*` orchestrator set and the settings tools otherwise.
 pub async fn orchestrator_or_nova_capabilities(
     engine: Arc<Engine>,
     nova_surface: Option<&Arc<NovaSurfaceHandle>>,
@@ -417,7 +434,15 @@ pub async fn orchestrator_or_nova_capabilities(
             None => Ok(Vec::new()),
         }
     } else {
-        super::tools::orchestrator_capabilities(engine, fallback_user_id, unattended)
+        let mut tools =
+            super::tools::orchestrator_capabilities(engine, fallback_user_id.clone(), unattended)?;
+        if let Some(surface) = nova_surface {
+            tools.extend(super::settings_tools::settings_capabilities(
+                Arc::clone(surface),
+                fallback_user_id,
+            )?);
+        }
+        Ok(tools)
     }
 }
 

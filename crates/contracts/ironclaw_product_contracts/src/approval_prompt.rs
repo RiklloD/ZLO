@@ -138,6 +138,7 @@ impl ApprovalAsk {
             "skill remove" => format!("Remove {this} skill?"),
             "trigger remove" => "Delete a schedule?".to_string(),
             "outbound deliver" => "Send a message for you?".to_string(),
+            "zlo settings change" => format!("Change {this} ZLO setting?"),
             "" => "Go ahead?".to_string(),
             name => match from {
                 Some(from) => format!("Use {name} from {from}?"),

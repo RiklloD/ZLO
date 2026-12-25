@@ -58,6 +58,10 @@ const HOST_TOOLS: &[(&str, &str)] = &[
         "builtin.t3_environment_link",
         "Ask you to link another computer.",
     ),
+    (
+        "builtin.zlo_settings_change",
+        "Change ZLO's settings. What agents may do without asking is asked about every time, whatever is set here.",
+    ),
     (PROJECT_CREATE_CAPABILITY_ID, "Start a new project."),
     (
         SKILL_ACTIVATE_CAPABILITY_ID,

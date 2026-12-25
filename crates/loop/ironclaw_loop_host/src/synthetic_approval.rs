@@ -78,7 +78,11 @@ pub struct SyntheticApproval {
     global_auto_approve: bool,
     lasts_for_task: bool,
     attended_only: bool,
+    always_asks: Option<AlwaysAsks>,
 }
+
+/// Whether a call with this input asks whatever the settings say.
+type AlwaysAsks = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 
 impl std::fmt::Debug for SyntheticApproval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +91,7 @@ impl std::fmt::Debug for SyntheticApproval {
             .field("global_auto_approve", &self.global_auto_approve)
             .field("lasts_for_task", &self.lasts_for_task)
             .field("attended_only", &self.attended_only)
+            .field("may_always_ask", &self.always_asks.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -109,6 +114,7 @@ impl SyntheticApproval {
             global_auto_approve: true,
             lasts_for_task: false,
             attended_only: false,
+            always_asks: None,
         }
     }
 
@@ -148,6 +154,22 @@ impl SyntheticApproval {
 
     pub fn is_attended_only(&self) -> bool {
         self.attended_only
+    }
+
+    /// A call whose input `asks` picks out needs a fresh approval every time:
+    /// neither Full access, auto-approve, an always-allow nor an earlier
+    /// approval lets it run. For a call that changes those very settings, so
+    /// an agent cannot widen its own permissions unseen.
+    pub fn always_asking_when(
+        mut self,
+        asks: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.always_asks = Some(Arc::new(asks));
+        self
+    }
+
+    fn always_asks(&self, input: &Value) -> bool {
+        self.always_asks.as_ref().is_some_and(|asks| asks(input))
     }
 }
 
@@ -248,6 +270,13 @@ impl SyntheticApprovalGate {
             },
         )
         .await;
+        // Only this call's own approval stands for it.
+        let verdict = match verdict {
+            ApprovalGateVerdict::Allow if lease.is_err() && approval.always_asks(input) => {
+                ApprovalGateVerdict::RequireApproval
+            }
+            verdict => verdict,
+        };
         match verdict {
             // Disabled beats a one-shot approval: refused before the lease is
             // claimed, so the approval is not spent.

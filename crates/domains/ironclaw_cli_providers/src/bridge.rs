@@ -36,6 +36,7 @@ use ironclaw_product_contracts::approval_prompt::ApprovalAsk;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
+mod claim;
 mod detail;
 pub mod snapshot;
 use snapshot::{SegmentView, TurnEnd};
@@ -265,13 +266,9 @@ pub struct CallClaim {
     /// The CLI's own id for the call, when its protocol has one: its
     /// result finishes the call's row.
     call_id: Option<String>,
-}
-
-impl CallClaim {
-    pub fn with_call_id(mut self, call_id: Option<String>) -> Self {
-        self.call_id = call_id;
-        self
-    }
+    /// The owner is asked even on a "Full access" profile
+    /// ([`CliBridge::request_approval_always`]).
+    always_asks: bool,
 }
 
 /// What a session token stands for.
@@ -1010,7 +1007,7 @@ impl CliBridge {
                     let claim = CallClaim {
                         live: true,
                         said,
-                        call_id: None,
+                        ..CallClaim::default()
                     };
                     // An approval always cuts: its reason is the text
                     // since the last call, never an earlier call's.
@@ -1070,7 +1067,7 @@ impl CliBridge {
             );
         }
         let call_id = claim.call_id.clone();
-        if self.profile_full_access(thread).await {
+        if !claim.always_asks && self.profile_full_access(thread).await {
             // The profile lookup awaited: the turn may have ended meanwhile.
             let decision = if self.is_live(thread, run_id) {
                 self.tool_started(thread, run_id, tool_name, input, call_id);
