@@ -1,6 +1,5 @@
 use std::{future::Future, pin::Pin};
 
-use async_trait::async_trait;
 use ironclaw_loop_contracts::{AgentLoopDriverHost, LoopExit};
 use tracing::debug;
 
@@ -10,24 +9,15 @@ use crate::{
 };
 
 use super::{
-    AgentLoopExecutorError, COMPLETION_NUDGE_LIMIT, CancelCheck, CheckpointStage, ExecutorStage,
-    StageContext, scheduled_trigger_run,
+    AgentLoopExecutorError, COMPLETION_NUDGE_LIMIT, CancelCheck, CheckpointStage, StageContext,
+    scheduled_trigger_run,
 };
 
-/// Stop-stage helper for callers that can observe and decide back-to-back.
-///
-/// Reply-only executor paths that need to drain queued follow-up input before
-/// the terminal stop decision must call `observe`, perform the drain, then
-/// call `decide` instead of using the combined `process` entry point.
+/// Call `observe`, drain any queued follow-up input, then call `decide`.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct StopStage;
 
 pub(super) struct StopInput {
-    pub(super) state: LoopExecutionState,
-    pub(super) summary: TurnSummary,
-}
-
-pub(super) struct StopObservationInput {
     pub(super) state: LoopExecutionState,
     pub(super) summary: TurnSummary,
 }
@@ -49,40 +39,6 @@ pub(super) enum StopStep {
         kind: StopKind,
     },
     Exit(LoopExit),
-}
-
-#[async_trait]
-impl ExecutorStage<StopInput> for StopStage {
-    type Output = StopStep;
-
-    async fn process(
-        &self,
-        ctx: StageContext<'_>,
-        input: StopInput,
-    ) -> Result<StopStep, AgentLoopExecutorError> {
-        match self
-            .observe(
-                ctx,
-                StopObservationInput {
-                    state: input.state,
-                    summary: input.summary,
-                },
-            )
-            .await?
-        {
-            StopObservationStep::Continue { state, summary } => {
-                self.decide(
-                    ctx,
-                    StopInput {
-                        state: *state,
-                        summary,
-                    },
-                )
-                .await
-            }
-            StopObservationStep::Exit(exit) => Ok(StopStep::Exit(exit)),
-        }
-    }
 }
 
 impl StopStage {
@@ -127,7 +83,7 @@ impl StopStage {
     pub(super) fn observe(
         &self,
         ctx: StageContext<'_>,
-        input: StopObservationInput,
+        input: StopInput,
     ) -> Pin<Box<impl Future<Output = Result<StopObservationStep, AgentLoopExecutorError>>>> {
         Box::pin(async move {
             let mut state = input.state;

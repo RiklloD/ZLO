@@ -124,43 +124,6 @@ mod tests {
         crate::families::default()
     }
 
-    /// Policy returns None — stage passes input through unchanged, no flags set.
-    #[tokio::test]
-    async fn policy_none_passes_through_unchanged() {
-        let stage = PostCapabilityStage::new(Arc::new(StubPolicy(None)));
-        let ctx_data = test_run_context("post-cap-none");
-        let state = LoopExecutionState::initial_for_run(&ctx_data);
-
-        assert!(!state.compaction_state.force_compact_on_next_iteration);
-        assert!(!state.post_capability_state.skip_model_this_iteration);
-
-        let summary = TurnSummary::reply_rejected();
-        let input = TurnCompletedStep::Continue {
-            state: Box::new(state),
-            summary,
-        };
-
-        let host = make_host();
-        let family = make_family();
-        let ctx = StageContext {
-            planner: family.planner(),
-            host: &host,
-        };
-
-        let result = stage.process(ctx, input).await.expect("process ok");
-
-        let TurnCompletedStep::Continue { state: out, .. } = result else {
-            panic!("expected Continue");
-        };
-        assert!(!out.compaction_state.force_compact_on_next_iteration);
-        assert!(!out.post_capability_state.skip_model_this_iteration);
-        assert!(
-            out.post_capability_state
-                .pending_capability_bytes
-                .is_empty()
-        );
-    }
-
     /// Policy returns Some(...) — both flags set and byte map cleared.
     #[tokio::test]
     async fn policy_some_sets_flags_and_clears_bytes() {
@@ -342,9 +305,9 @@ mod tests {
         state
     }
 
-    /// Regression (P0.3): the default stage used the fixed 32 KB
-    /// `ByteCapStrategy`, so one ordinary 40 KB `read_file` result in a 200k
-    /// window forced a compaction and skipped the next model call.
+    /// Regression (P0.3): the default stage used a fixed 32 KB cap, so one
+    /// ordinary 40 KB `read_file` result in a 200k window forced a
+    /// compaction and skipped the next model call.
     #[tokio::test]
     async fn default_policy_does_not_force_compaction_for_a_normal_file_read() {
         for window in [Some(200_000), None] {

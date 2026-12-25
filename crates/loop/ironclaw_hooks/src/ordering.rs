@@ -167,9 +167,8 @@ mod tests {
         let a = key(HookPhase::Telemetry, 100, "alpha");
         let b = key(HookPhase::Telemetry, 100, "beta");
         let ordering = a.cmp(&b);
-        // Whichever way alpha vs beta sort, it must be deterministic.
+        // Whichever way alpha vs beta sort, they must not tie.
         assert_ne!(ordering, Ordering::Equal);
-        assert_eq!(a.cmp(&b), ordering);
     }
 
     #[test]

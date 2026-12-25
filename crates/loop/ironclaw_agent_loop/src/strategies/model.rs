@@ -24,8 +24,6 @@ pub(crate) trait ModelStrategy: Send + Sync {
     }
 }
 
-fn _assert_object_safe(_: &dyn ModelStrategy) {}
-
 /// Reference baseline `ModelStrategy`: track the executor-managed fallback
 /// index in `state.model_state.fallback_index`.
 ///
@@ -83,11 +81,10 @@ impl ModelStrategy for StructuredResultModelStrategy {
 /// Strategy hint to the host about which already-resolved route to use.
 ///
 /// `Fallback` selects a pre-resolved entry from the host's ordered chain.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ModelPreference {
     /// Route-chain index 0: the primary route.
-    #[default]
     Primary,
     Fallback {
         /// Deferred route-chain index from `ModelStrategyState::fallback_index`.
@@ -185,11 +182,6 @@ mod tests {
             },
         };
         LoopRunContext::new(scope, TurnId::new(), TurnRunId::new(), resolved_run_profile)
-    }
-
-    #[test]
-    fn default_preference_is_primary() {
-        assert_eq!(ModelPreference::default(), ModelPreference::Primary);
     }
 
     #[tokio::test]

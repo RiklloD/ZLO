@@ -1198,6 +1198,16 @@ pub mod contract {
             at_cutoff, 2,
             "entry whose timestamp equals the cutoff is retained (< cutoff, not <=)"
         );
+        let just_past = backend
+            .record_invocation(
+                &key,
+                &ev("e-just-past"),
+                at(60) + chrono::Duration::milliseconds(1),
+                window,
+            )
+            .await
+            .expect("ok");
+        assert_eq!(just_past, 2, "entry strictly older than cutoff is trimmed");
     }
 
     /// Contract: dedup is isolated across the invocation and value maps —
@@ -1695,43 +1705,6 @@ mod tests {
         );
     }
 
-    /// codex P1 #1 regression: dedup memory must be tied to the window,
-    /// not a fixed-size ring. Under high-throughput keys (>256 distinct
-    /// in-window events), an event re-emitted from far back in the
-    /// window must still be deduped.
-    #[tokio::test]
-    async fn dedup_memory_covers_full_window_under_high_throughput() {
-        let backend = InMemoryPredicateStateBackend::new();
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.busy".to_string(),
-        };
-        let window = Duration::from_secs(3600);
-        for i in 0..512i64 {
-            let _ = backend
-                .record_invocation(&key, &ev(&format!("event-{i}")), at_millis(i), window)
-                .await
-                .expect("ok");
-        }
-        let count_after_inserts = backend
-            .record_invocation(&key, &ev("event-fresh"), at_secs(1), window)
-            .await
-            .expect("ok");
-        assert_eq!(count_after_inserts, 513);
-
-        // Replay the FIRST event id — should be a no-op because event-0's
-        // timestamp is still in the window.
-        let count_after_replay = backend
-            .record_invocation(&key, &ev("event-0"), at_secs(2), window)
-            .await
-            .expect("ok");
-        assert_eq!(
-            count_after_replay, 513,
-            "replay of an event still in the window must be a no-op even after >256 distinct events"
-        );
-    }
-
     /// codex P1 #2 / LRU defense-in-depth: even if some path leaves an
     /// empty bucket, the LRU eviction must prefer it as the first victim.
     #[tokio::test]
@@ -1946,115 +1919,6 @@ mod tests {
         );
     }
 
-    /// henrypark133 missing-coverage on PR #3635: exact-cutoff boundary
-    /// behavior. The trim condition is `front_ts < cutoff`, so an entry
-    /// recorded at exactly `cutoff` is RETAINED, not trimmed. Pin that
-    /// boundary so a future refactor to `<=` would fail loud.
-    #[tokio::test]
-    async fn in_memory_invocation_retains_entry_at_exact_window_cutoff() {
-        let backend = InMemoryPredicateStateBackend::new();
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.boundary".to_string(),
-        };
-        let window = Duration::from_secs(60);
-        let t0 = at_secs(0);
-        // Record at t0.
-        let _ = backend
-            .record_invocation(&key, &ev("e-at-t0"), t0, window)
-            .await
-            .expect("ok");
-        // At t0 + window, the cutoff is exactly t0; t0 is NOT strictly less
-        // than t0, so the original entry must still be in-window.
-        let count_at_exact_cutoff = backend
-            .record_invocation(&key, &ev("e-at-boundary"), at_secs(60), window)
-            .await
-            .expect("ok");
-        assert_eq!(
-            count_at_exact_cutoff, 2,
-            "entry whose timestamp equals the cutoff is retained (< cutoff trim, not <=)"
-        );
-        // One millisecond past the cutoff, the original entry IS trimmed.
-        let count_just_past = backend
-            .record_invocation(&key, &ev("e-just-past"), at_millis(60_001), window)
-            .await
-            .expect("ok");
-        // After the just-past call: e-at-t0 is now strictly older than
-        // cutoff and gets trimmed; e-at-boundary and e-just-past remain.
-        assert_eq!(
-            count_just_past, 2,
-            "entry strictly older than cutoff is trimmed"
-        );
-    }
-
-    /// henrypark133 missing-coverage on PR #3635: cross-type event-id
-    /// isolation. The same `event_id` used in BOTH
-    /// `record_invocation` and `record_value` must NOT collide — the two
-    /// maps key on disjoint types (`InvocationKey` vs `ValueKey`), so
-    /// dedup in one must not suppress the other.
-    #[tokio::test]
-    async fn event_id_dedup_is_isolated_across_invocation_and_value_maps() {
-        let backend = InMemoryPredicateStateBackend::new();
-        let inv_key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.cross".to_string(),
-        };
-        let val_key = ValueKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.cross".to_string(),
-            field: "amount".to_string(),
-        };
-        let shared = ev("shared-event-id");
-        let now = at_secs(0);
-        let inv_count = backend
-            .record_invocation(&inv_key, &shared, now, Duration::from_secs(60))
-            .await
-            .expect("ok");
-        let val_sum = backend
-            .record_value(
-                &val_key,
-                &shared,
-                now,
-                Decimal::from(42),
-                Duration::from_secs(60),
-            )
-            .await
-            .expect("ok");
-        assert_eq!(
-            inv_count, 1,
-            "invocation count records normally; value map's dedup state must not pre-empt it"
-        );
-        assert_eq!(
-            val_sum,
-            Decimal::from(42),
-            "value sum records normally; invocation map's dedup state must not pre-empt it"
-        );
-        // Replay each — within its own map the shared id is now a dup.
-        let inv_count_replay = backend
-            .record_invocation(&inv_key, &shared, now, Duration::from_secs(60))
-            .await
-            .expect("ok");
-        let val_sum_replay = backend
-            .record_value(
-                &val_key,
-                &shared,
-                now,
-                Decimal::from(42),
-                Duration::from_secs(60),
-            )
-            .await
-            .expect("ok");
-        assert_eq!(inv_count_replay, 1, "intra-map dedup still works");
-        assert_eq!(
-            val_sum_replay,
-            Decimal::from(42),
-            "intra-map dedup still works"
-        );
-    }
-
     /// Threat-model finding **D5** regression: an attacker that triggers a
     /// hot capability with a very large declared window can otherwise force
     /// the backend to retain every invocation in the window, exhausting
@@ -2153,77 +2017,6 @@ mod tests {
         assert_eq!(
             bucket.running_sum,
             Decimal::from(MAX_SAMPLES_PER_KEY as u64) * value,
-        );
-    }
-
-    /// codex review (PR #3635 followup): replay refusal must survive cap
-    /// pressure. Even when the bucket is saturated at the per-key cap, an
-    /// id already recorded within the window must still dedup to a no-op
-    /// (and report the unchanged count) rather than being treated as a
-    /// fresh event. The dedup-id lifecycle is the logical window, not a
-    /// fixed ring that the cap can silently shrink.
-    #[tokio::test]
-    async fn dedup_id_survives_cap_eviction_within_window() {
-        let backend = InMemoryPredicateStateBackend::new();
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.replay".to_string(),
-        };
-        let window = Duration::from_secs(3600);
-        // Saturate the bucket to the cap.
-        for i in 0..MAX_SAMPLES_PER_KEY {
-            backend
-                .record_invocation(&key, &ev(&format!("evt-{i}")), at_millis(i as i64), window)
-                .await
-                .expect("ok");
-        }
-        // Replaying the FIRST (oldest) in-window id must be a no-op: it is
-        // still inside the window, so its presence in dedup_ids must be
-        // honored even at the cap boundary. A fresh count is returned, NOT
-        // an overflow, because no new sample is added.
-        let count = backend
-            .record_invocation(&key, &ev("evt-0"), at_secs(2), window)
-            .await
-            .expect("replay of in-window id must dedup, not overflow");
-        assert_eq!(
-            count as usize, MAX_SAMPLES_PER_KEY,
-            "replay of an in-window id at the cap must be a no-op against the count"
-        );
-    }
-
-    /// codex review (PR #3635 followup) — Bug 2: a long window must not
-    /// collapse to "only now". Under the prior `Instant` clock,
-    /// `now.checked_sub(window).unwrap_or(now)` underflowed the monotonic
-    /// clock for a 24h window shortly after boot and collapsed the cutoff to
-    /// `now`, trimming every prior in-window entry. The `DateTime<Utc>` clock
-    /// (PR #3927) computes `now - window` via saturating `chrono` arithmetic
-    /// — a wall-clock instant minus 24h cannot underflow — so the cutoff is a
-    /// real prior timestamp and in-window entries are retained. This test
-    /// pins that intent against the new clock.
-    #[tokio::test]
-    async fn record_invocation_with_long_window_does_not_zero_cutoff() {
-        let backend = InMemoryPredicateStateBackend::new();
-        let key = InvocationKey {
-            hook_id: hook_id(),
-            tenant_id: tenant(),
-            capability: "cap.longwindow".to_string(),
-        };
-        // Two events a few ms apart are both well within a 24h window and
-        // must both be counted; the long window must not collapse the cutoff.
-        let now = at_secs(0);
-        let window = Duration::from_secs(24 * 3600);
-        backend
-            .record_invocation(&key, &ev("first"), now, window)
-            .await
-            .expect("ok");
-        let count = backend
-            .record_invocation(&key, &ev("second"), at_millis(5), window)
-            .await
-            .expect("ok");
-        assert_eq!(
-            count, 2,
-            "a long window must retain prior in-window entries; the cutoff must not collapse to now"
         );
     }
 

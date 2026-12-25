@@ -11,8 +11,8 @@ use super::{
     AgentLoopExecutorError, AssistantReplyInput, BudgetInput, BudgetStep, CancelCheck,
     CapabilityInput, CheckpointStage, DefaultExecutorPipeline, DrainInput, ExecutorStage,
     ExitInput, InputStep, ModelInput, ModelStep, PromptInput, PromptStep, ReplyAdmissionInput,
-    ReplyAdmissionStep, StageContext, StopInput, StopObservationInput, StopObservationStep,
-    StopStep, TurnCompletedStep, UserFacingInputDrainMode, latency,
+    ReplyAdmissionStep, StageContext, StopInput, StopObservationStep, StopStep, TurnCompletedStep,
+    UserFacingInputDrainMode, latency,
 };
 
 impl DefaultExecutorPipeline {
@@ -229,7 +229,7 @@ impl DefaultExecutorPipeline {
                         next_state.iteration,
                         self.stop.observe(
                             ctx,
-                            StopObservationInput {
+                            StopInput {
                                 state: next_state,
                                 summary,
                             },
@@ -373,7 +373,7 @@ impl DefaultExecutorPipeline {
                         next_state.iteration,
                         self.stop.observe(
                             ctx,
-                            StopObservationInput {
+                            StopInput {
                                 state: next_state,
                                 summary,
                             },
@@ -450,7 +450,7 @@ impl DefaultExecutorPipeline {
                         skipped_state.iteration,
                         self.stop.observe(
                             ctx,
-                            StopObservationInput {
+                            StopInput {
                                 state: skipped_state,
                                 summary,
                             },
