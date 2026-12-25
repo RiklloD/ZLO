@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::{
     AuthFlowId, AuthProductError, CredentialAccountId, OAuthClientId, OAuthProviderCallbackRequest,
     OAuthProviderExchange, OAuthProviderExchangeContext, OAuthProviderIdentity,
-    OAuthProviderRefresh, OAuthProviderRefreshRequest, ProviderScope,
+    OAuthProviderRefresh, OAuthProviderRefreshRequest, OAuthRedirectUri, ProviderScope,
 };
 
 use super::AuthEngine;
@@ -29,6 +29,11 @@ pub(super) struct EffectiveOAuthClient {
     pub(super) client_secret: Option<SecretString>,
     pub(super) authorization_endpoint: String,
     pub(super) token_endpoint: String,
+    /// The callback this client is registered with; authorize and exchange
+    /// have to name the same one.
+    pub(super) redirect_uri: OAuthRedirectUri,
+    /// How a registered client authenticates, over the recipe's own method.
+    pub(super) exchange_auth: Option<TokenExchangeAuth>,
 }
 
 /// Minimal OAuth error body — only the stable `error` code is extracted; the
@@ -64,16 +69,12 @@ impl AuthEngine {
             .oauth_client_material(&scope, &vendor, &recipe, resource.as_deref(), None, false)
             .await
             .map_err(|_| AuthProductError::TokenExchangeFailed)?;
-        let redirect_uri = self
-            .callback_base
-            .redirect_uri_for(&vendor)
-            .map_err(|_| AuthProductError::TokenExchangeFailed)?;
 
         let (headers, body) = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
             form.append_pair("grant_type", "authorization_code")
                 .append_pair("code", request.authorization_code.expose_secret())
-                .append_pair("redirect_uri", redirect_uri.as_str());
+                .append_pair("redirect_uri", client.redirect_uri.as_str());
             if recipe.pkce == PkceMode::S256 {
                 form.append_pair("code_verifier", request.pkce_verifier.expose_secret());
             }
@@ -385,7 +386,7 @@ fn token_request_headers_and_body(
         ),
         ("accept".to_string(), "application/json".to_string()),
     ];
-    match recipe.exchange_auth {
+    match client.exchange_auth.unwrap_or(recipe.exchange_auth) {
         TokenExchangeAuth::PostBody => {
             form.append_pair("client_id", client.client_id.as_str());
             if let Some(secret) = &client.client_secret {

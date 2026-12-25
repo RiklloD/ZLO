@@ -1579,6 +1579,7 @@ mod tests {
     ) -> LifecycleSearchExtensionSummary {
         LifecycleSearchExtensionSummary {
             summary: LifecycleExtensionSummary {
+                category: None,
                 package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, id)
                     .expect("package ref"),
                 name: id.to_string(),

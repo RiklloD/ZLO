@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook trash_message",
+  "description": "Move a message to Deleted Items.",
+  "type": "object",
+  "required": [
+    "message_id"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "description": "The message's id.",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "additionalProperties": false
+}

@@ -603,6 +603,7 @@ mod tests {
                 payload: Some(LifecycleProductPayload::ExtensionList {
                     extensions: vec![LifecycleInstalledExtensionSummary {
                         summary: LifecycleExtensionSummary {
+                            category: None,
                             package_ref: package_ref.clone(),
                             name: "github".to_string(),
                             version: "1.0.0".to_string(),

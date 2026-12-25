@@ -1262,7 +1262,7 @@ impl ComputerUse {
             "OK".to_string()
         } else if !ocu {
             // One control exposed as a chain of identical nested rows
-            // (Outlook's search field) is shown once.
+            // (a mail app's search field) is shown once.
             crate::fold::fold_nested_rows(&text)
         } else if tool == "get_app_state" && !is_error {
             match flags.last_state.replace(text.clone()) {

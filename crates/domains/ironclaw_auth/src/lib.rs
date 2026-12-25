@@ -68,7 +68,8 @@ pub use engine::admission::{
     AdmissionClientProfile, AuthorizationServerAdmissionMetadata, AuthorizationServerMetadataFetch,
     EmptyOAuthClientProfileRegistry, OAuthClientProfileRegistry, OAuthRecipeAdmission,
     OAuthRecipeAdmissionRequest, ProtectedResourceAdmissionMetadata,
-    ProtectedResourceMetadataFetch, oauth_resource_matches_hosted_mcp_endpoint,
+    ProtectedResourceMetadataFetch, hosted_mcp_requested_scopes,
+    oauth_resource_matches_hosted_mcp_endpoint,
 };
 pub use engine::keepalive;
 pub use engine::keepalive::{
@@ -79,7 +80,8 @@ pub use engine::keepalive::{
 pub use engine::{
     AuthEngine, AuthEngineDeps, AuthRecipeResolver, DCR_CLIENT_HANDLE_PREFIX, EngineCallbackBase,
     EngineClientCredentialsSource, EngineOAuthClientMaterial, OAuthClientAvailability,
-    PrepareOAuthFlowRequest, PreparedOAuthFlow, ResolvedVendorAuthRecipe, StaticAuthRecipeResolver,
+    OAuthClientMetadataDocument, PrepareOAuthFlowRequest, PreparedOAuthFlow,
+    ResolvedVendorAuthRecipe, StaticAuthRecipeResolver,
 };
 pub use error::{AuthErrorCode, AuthProductError};
 #[cfg(any(test, feature = "test-support"))]

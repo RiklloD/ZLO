@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "lemlist"
+name = "lemlist"
+version = "0.1.0"
+description = "Find leads, and build and follow outreach campaigns in lemlist."
+category = "sales"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://app.lemlist.com/mcp"
+namespace = "lemlist"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_lemlist_access_token"
+vendor = "lemlist"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.lemlist]
+method = "oauth2_code"
+display_name = "lemlist account"
+authorization_endpoint = "https://app.lemlist.com/oauth/authorize"
+token_endpoint = "https://app.lemlist.com/oauth/token"
+scopes = ["full_access"]
+
+[auth.lemlist.refresh]
+rotates_refresh_token = true
+
+[auth.lemlist.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Microsoft Teams send_channel_message",
+  "description": "Post to a channel as the person.",
+  "type": "object",
+  "required": [
+    "team_id",
+    "channel_id",
+    "text"
+  ],
+  "properties": {
+    "team_id": {
+      "type": "string",
+      "description": "The team's id.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "channel_id": {
+      "type": "string",
+      "description": "The channel's id.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "text": {
+      "type": "string",
+      "description": "What to say, as plain text.",
+      "minLength": 1,
+      "maxLength": 25000
+    },
+    "reply_to": {
+      "type": "string",
+      "description": "The message to answer in its thread.",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "additionalProperties": false
+}

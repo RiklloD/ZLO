@@ -3,6 +3,7 @@ id = "google-docs"
 name = "Google Docs"
 version = "0.2.0"
 description = "Write, read, edit and format documents in Google Docs."
+category = "productivity"
 trust = "first_party_requested"
 
 [runtime]

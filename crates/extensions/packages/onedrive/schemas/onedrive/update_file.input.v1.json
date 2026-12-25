@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OneDrive update_file",
+  "description": "Rename or move a file or folder.",
+  "type": "object",
+  "required": [
+    "file_id"
+  ],
+  "properties": {
+    "file_id": {
+      "type": "string",
+      "description": "The id.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "name": {
+      "type": "string",
+      "description": "The new name.",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "folder_id": {
+      "type": "string",
+      "description": "The folder to move it to.",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "additionalProperties": false
+}

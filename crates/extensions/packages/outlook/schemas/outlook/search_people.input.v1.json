@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook search_people",
+  "description": "Find people the person writes to or works with, and their addresses.",
+  "type": "object",
+  "required": [
+    "query"
+  ],
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "A name or a part of one.",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "max_results": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "description": "How many. Default: 10."
+    }
+  },
+  "additionalProperties": false
+}

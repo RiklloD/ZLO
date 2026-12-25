@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook reply_to_message",
+  "description": "Answer a message as the person.",
+  "type": "object",
+  "required": [
+    "message_id",
+    "body"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "description": "The message to answer.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "body": {
+      "type": "string",
+      "description": "The text of the answer. The original is quoted under it.",
+      "maxLength": 1000000
+    },
+    "reply_all": {
+      "type": "boolean",
+      "description": "Answer everyone. Default: only the sender."
+    }
+  },
+  "additionalProperties": false
+}

@@ -262,6 +262,7 @@ mod tests {
         recipe: VendorAuthRecipe,
     ) -> ResolvedExtensionManifest {
         ResolvedExtensionManifest {
+            category: None,
             schema_version: "reborn.extension_manifest.v3".to_string(),
             id: ExtensionId::new(extension).expect("extension id"),
             name: extension.to_string(),

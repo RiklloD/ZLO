@@ -1075,6 +1075,10 @@ const UNRESOLVED_MODULE_EDGES: &[(&str, &str)] = &[
         r#"`include_bytes!(concat!("../../../packages/gmail/schemas/gmail/", $path))` is not a literal path"#,
     ),
     (
+        "crates/ironclaw_extension_support/src/packages/microsoft.rs",
+        r#"`include_bytes!(concat!("../../../packages/", $id, "/wasm/", $wasm))` is not a literal path"#,
+    ),
+    (
         "crates/ironclaw_extension_support/src/packages/nearai.rs",
         r#"`include_bytes!(concat!( "../../../packages/nearai-mcp/prompts/nearai/", $path ))` is not a literal path"#,
     ),

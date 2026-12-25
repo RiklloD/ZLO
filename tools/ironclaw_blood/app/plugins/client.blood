@@ -1,0 +1,40 @@
+/// A service that registers no apps itself wants one registered by hand, once: the form for it lies
+/// in the catalog, under the plugin that needs it, with the address the service has to be given.
+/// The form is the Operator page's; what is saved here is saved there.
+namespace zlo.plugins.client
+
+/// The group of values `name` waits for, while they are missing.
+pub fn wanted(s: zlo.State, name: str) -> Option<u64> {
+    let groups = s.operator.extensions.groups
+    for i in 0..groups.len() {
+        if groups[i].group.complete { continue }
+        for u in groups[i].group.used_by { if u.display_name == name { return .Some(i) } }
+    }
+    .None
+}
+
+/// The address the engine answers a service's browser at. Those whose text speaks of a redirect
+/// address have it under `localhost`, the only cleartext name they take (`localhost_callback` in
+/// their manifests); the others under the engine's own.
+///
+/// Empty for a group that is more than one sign-in's app: its own text says what goes where.
+fn address(g: zlo.client.operator.AdminConfigGroup, base: str) -> str {
+    if !g.group_id.starts_with("vendor.") { return "" }
+    let vendor = g.group_id[7..].clone()
+    let root = base.clone()
+    if g.description.contains("redirect address") && root.starts_with("http://127.0.0.1") { root = "http://localhost${root[16..]}" }
+    "$root/api/reborn/product-auth/oauth/$vendor/callback"
+}
+
+pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, ix: u64) {
+    let l = s.l
+    let url = address(s.operator.extensions.groups[ix].group, s.plugins.host.base)
+    v.col("client", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { top: 4.0, bottom: 12.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
+        if !url.is_empty() { v.row("address", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.kit.line(mut v, l, "t", "Redirect address", l.xs().medium().tint(l.p.text))
+            zlo.kit.line_fill(mut v, l, "url", url, zlo.kit.Type { pt: 12.0, ..l.mono().tint(l.p.muted) })
+            zlo.pages.button(mut v, l, "copy", zlo.pages.Press { label: "Copy", look: .Outline, on: .Some(l.p.bg) }, .Plugins(.Copy { text: url.clone() }))
+        } }
+        zlo.operator.extensions.group(mut v, l, ix, s.operator.extensions.groups[ix])
+    }
+}

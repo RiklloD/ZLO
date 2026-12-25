@@ -66,6 +66,7 @@ impl RecordingLifecycleService {
             return None;
         }
         let summary = LifecycleExtensionSummary {
+            category: None,
             package_ref: package_ref.clone(),
             name: package_ref.id.as_str().to_string(),
             version: "1.0.0".to_string(),

@@ -30,6 +30,7 @@ pub const RESERVED_AUTHORIZE_PARAMS: &[&str] = &[
     "response_type",
     "code",
     "scope",
+    "resource",
 ];
 
 /// Maximum reference-token depth of a [`BoundedJsonPointer`].
@@ -399,6 +400,11 @@ pub struct OAuth2CodeRecipe {
     /// behavior, implemented once by the host auth engine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_credentials: Option<RecipeClientCredentials>,
+    /// On a loopback host, the callback is spelled `localhost` instead of the
+    /// listener's address, for a vendor whose client registration takes only
+    /// that name. Dynamically registered clients always use it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub localhost_callback: bool,
     /// How client credentials are presented during token exchange.
     #[serde(default)]
     pub exchange_auth: TokenExchangeAuth,

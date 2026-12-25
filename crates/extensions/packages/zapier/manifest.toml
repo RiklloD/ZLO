@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "zapier"
+name = "Zapier"
+version = "0.1.0"
+description = "Reach thousands of other apps through the actions you choose in Zapier."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.zapier.com/api/v1/connect"
+namespace = "zapier"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_zapier_access_token"
+vendor = "zapier"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.zapier]
+method = "oauth2_code"
+display_name = "Zapier account"
+authorization_endpoint = "https://mcp.zapier.com/oauth/authorize"
+token_endpoint = "https://mcp.zapier.com/api/v1/oauth/token"
+scopes = ["openid", "profile", "email"]
+
+[auth.zapier.refresh]
+rotates_refresh_token = true
+
+[auth.zapier.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

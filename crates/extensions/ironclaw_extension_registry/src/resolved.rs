@@ -79,6 +79,9 @@ pub struct ResolvedExtensionManifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Where the catalog lists it (`category`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<ironclaw_extension_contracts::catalog::ExtensionCategory>,
     pub requested_trust: RequestedTrustClass,
     pub runtime: ExtensionRuntimeV2,
     /// Canonical package-root contract. Compatibility for the former
@@ -254,6 +257,7 @@ impl ResolvedExtensionManifest {
             })
             .collect();
         Self {
+            category: None,
             schema_version: manifest.schema_version.clone(),
             id: manifest.id.clone(),
             name: manifest.name.clone(),

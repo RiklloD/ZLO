@@ -1,0 +1,203 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "onedrive"
+name = "OneDrive"
+version = "0.1.0"
+description = "Find, read, upload, share and organize files in OneDrive. Works with personal and Microsoft 365 accounts."
+category = "files"
+trust = "first_party_requested"
+
+[runtime]
+kind = "wasm"
+module = "wasm/onedrive_tool.wasm"
+
+[admin_configuration]
+group_id = "vendor.microsoft"
+display_name = "Microsoft OAuth client credentials"
+description = "Register an app at entra.microsoft.com (App registrations, New registration) for accounts in any organizational directory and personal Microsoft accounts. Under Authentication, add the redirect address as a Web platform. Then copy the application ID and a client secret here."
+fields = [
+  { handle = "microsoft_oauth_client_id", label = "Application (client) ID", secret = false, required = true },
+  { handle = "microsoft_oauth_client_secret", label = "Client secret", secret = true, required = true },
+]
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.search_files"
+description = "Search files and folders by name and content."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/search_files.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/search_files.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.list_folder"
+description = "List what is in a folder."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/list_folder.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/list_folder.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.get_file"
+description = "Look at a file or folder without its content."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/get_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/get_file.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.download_file"
+description = "Read a file's content as text, documents such as PDF, DOCX, XLSX and PPTX included."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/download_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/download_file.md"
+# The content lies on storage hosts Graph redirects to, with a signed address.
+network_targets = [
+  { scheme = "https", host_pattern = "*.sharepoint.com" },
+  { scheme = "https", host_pattern = "*.1drv.com" },
+  { scheme = "https", host_pattern = "my.microsoftpersonalcontent.com" },
+]
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.upload_file"
+description = "Save text as a file."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/upload_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/upload_file.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.create_folder"
+description = "Create a folder."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/create_folder.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/create_folder.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.update_file"
+description = "Rename or move a file or folder."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/update_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/update_file.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.share_file"
+description = "Make a link to a file or folder."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/share_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/share_file.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "onedrive.delete_file"
+description = "Move a file or folder to the recycle bin."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/onedrive/delete_file.input.v1.json"
+prompt_doc_ref = "prompts/onedrive/delete_file.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Files.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[auth.microsoft]
+method = "oauth2_code"
+display_name = "Microsoft account"
+authorization_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+token_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+pkce = "s256"
+# Entra takes a cleartext callback on `localhost` only.
+localhost_callback = true
+scopes = ["Files.ReadWrite", "offline_access"]
+extra_authorize_params = { prompt = "select_account" }
+client_credentials = { client_id_handle = "microsoft_oauth_client_id", client_secret_handle = "microsoft_oauth_client_secret" }
+
+[auth.microsoft.refresh]
+rotates_refresh_token = true
+
+# Consent is all or nothing here, and the granted names come back without
+# offline_access and in another spelling for some accounts: what was asked for
+# is what was granted, so the answer's own list is not read.
+[auth.microsoft.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/granted_scope_not_reported", missing = "fallback_to_requested" }

@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "monday"
+name = "monday.com"
+version = "0.1.0"
+description = "Read and update boards, items and updates in monday.com."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.monday.com/mcp"
+namespace = "monday"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_monday_access_token"
+vendor = "monday"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.monday]
+method = "oauth2_code"
+display_name = "monday.com account"
+authorization_endpoint = "https://auth.monday.com/oauth2/authorize"
+token_endpoint = "https://auth.monday.com/oauth_ms/oauth/token"
+scopes = []
+
+[auth.monday.refresh]
+rotates_refresh_token = true
+
+[auth.monday.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

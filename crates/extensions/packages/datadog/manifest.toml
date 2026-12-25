@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "datadog"
+name = "Datadog"
+version = "0.1.0"
+description = "Query logs, metrics, traces, monitors and incidents in Datadog."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp"
+namespace = "datadog"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_datadog_access_token"
+vendor = "datadog"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.datadog]
+method = "oauth2_code"
+display_name = "Datadog account"
+authorization_endpoint = "https://app.datadoghq.com/oauth2/v1/authorize"
+token_endpoint = "https://app.datadoghq.com/api/v2/oauth2/token"
+scopes = []
+
+[auth.datadog.refresh]
+rotates_refresh_token = true
+
+[auth.datadog.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "prisma"
+name = "Prisma"
+version = "0.1.0"
+description = "Create and manage Prisma Postgres databases and run queries on them."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.prisma.io/mcp"
+namespace = "prisma"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_prisma_access_token"
+vendor = "prisma"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.prisma]
+method = "oauth2_code"
+display_name = "Prisma account"
+authorization_endpoint = "https://auth.prisma.io/authorize"
+token_endpoint = "https://auth.prisma.io/token"
+scopes = ["workspace:admin", "offline_access"]
+
+[auth.prisma.refresh]
+rotates_refresh_token = true
+
+[auth.prisma.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

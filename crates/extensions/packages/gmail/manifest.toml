@@ -3,6 +3,7 @@ id = "gmail"
 name = "Gmail"
 version = "0.2.0"
 description = "Read, send, draft, answer and trash mail in Gmail."
+category = "communication"
 trust = "first_party_requested"
 
 [runtime]

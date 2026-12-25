@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Microsoft Teams list_channels",
+  "description": "List the channels of a team.",
+  "type": "object",
+  "required": [
+    "team_id"
+  ],
+  "properties": {
+    "team_id": {
+      "type": "string",
+      "description": "The team's id.",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "additionalProperties": false
+}

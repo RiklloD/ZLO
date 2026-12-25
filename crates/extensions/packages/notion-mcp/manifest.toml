@@ -3,6 +3,7 @@ id = "notion"
 name = "Notion"
 version = "0.1.0"
 description = "Search, read, write and query pages and databases in Notion."
+category = "productivity"
 trust = "third_party"
 
 [mcp]

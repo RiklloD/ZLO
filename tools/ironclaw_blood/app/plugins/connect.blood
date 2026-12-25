@@ -1,0 +1,261 @@
+/// One press from "I use Linear" to its tools: installs the plugin when it is not here yet, asks the
+/// engine for the service's sign-in page, opens it in the browser and waits until the person is back.
+/// Several may be under way at once; each shows how it stands where its plugin is drawn.
+namespace zlo.plugins.connect
+
+pub enum Phase {
+    /// The engine installs it and asks the service for its page.
+    Preparing
+    /// The page is open in the browser.
+    Waiting { url: str, flow_id: str, invocation_id: str }
+    Failed { why: str }
+}
+
+pub struct Signing {
+    pub id: str
+    pub name: str
+    pub phase: Phase = .Preparing
+    /// It was not installed before; giving up takes it away again.
+    pub fresh: bool = false
+    /// When the engine forgets the sign-in, on this computer's clock.
+    pub until: i64 = 0
+    /// Tells this attempt from an earlier one at the same plugin.
+    pub turn: u64 = 0
+}
+
+/// What the engine made of the request.
+pub enum Begun {
+    Browser(zlo.client.connect.Started)
+    /// Nothing is missing.
+    Ready
+    /// It asks for something typed or scanned: its own setup goes on from here.
+    Form
+}
+
+pub enum Msg {
+    Start { id: str }
+    Began { id: str, turn: u64, got: Result<Begun, zlo.client.Failure> }
+    Look { id: str, turn: u64 }
+    Looked { id: str, turn: u64, got: Result<zlo.client.connect.Flow, zlo.client.Failure> }
+    /// The same page once more, when it was closed or never came up.
+    Again { id: str }
+    Cancel { id: str }
+    Undone { why: str }
+    /// Shows or hides the form for the app a service wants registered first.
+    ToggleClient { id: str }
+}
+
+pub enum Job {
+    Begin { id: str, turn: u64, install: Option<zlo.client.extension.LifecyclePackageRef>, until: i64 }
+    Look { id: str, turn: u64, flow_id: str, invocation_id: str }
+    Undo { id: str }
+}
+
+/// How often the engine is asked whether the person is back.
+priv const LOOK_MS: u64 = 1_500
+
+pub fn at(all: [Signing], id: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn at_turn(all: [Signing], id: str, turn: u64) -> Option<u64> {
+    let .Some(i) = at(all, id) else { return .None }
+    if all[i].turn == turn { .Some(i) } else { .None }
+}
+
+/// Being prepared or open in the browser.
+pub fn busy(all: [Signing], id: str) -> bool { if at(all, id) is .Some(i) { !(all[i].phase is .Failed { .. }) } else { false } }
+
+fn drop_one(mut s: zlo.State, id: str) {
+    let kept: Vec<Signing> = []
+    for x in std.mem.replace(mut s.plugins.signing, []) { if x.id != id { kept.push(x.clone()) } }
+    s.plugins.signing = move kept
+}
+
+fn broke(mut s: zlo.State, id: str, why: str) { if at(s.plugins.signing, id) is .Some(i) { s.plugins.signing[i].phase = .Failed { why: why.clone() } } }
+
+/// What a refusal means to the person who pressed Connect.
+fn words(f: zlo.client.Failure, name: str) -> str {
+    if f.status == 429u16 { return "That was a lot of sign-ins in a minute. Wait a moment, then try again." }
+    if f.status == 503u16 || f.status == 502u16 || f.status == 504u16 { return "$name's sign-in could not be reached. Try again in a moment." }
+    if f.message.is_empty() { "$name could not be connected." } else { f.message.clone() }
+}
+
+pub fn on(mut s: zlo.State, move msg: Msg) {
+    match move msg {
+        .Start { id } => start(mut s, id)
+        .Began { id, turn, got } => {
+            let .Some(i) = at_turn(s.plugins.signing, id, turn) else { return }
+            let name = s.plugins.signing[i].name.clone()
+            match move got {
+                .Ok(begun) => match move begun {
+                    .Browser(x) => {
+                        s.acts.push(.OpenUrl { url: x.authorization_url.clone() })
+                        s.plugins.signing[i].phase = .Waiting { url: x.authorization_url.clone(), flow_id: x.flow_id.clone(), invocation_id: x.callback_scope.invocation_id.clone() }
+                        s.later("plugin-sign-in-$id", LOOK_MS, .Plugins(.Connect(.Look { id, turn })))
+                    }
+                    .Ready => done(mut s, id, name)
+                    .Form => {
+                        drop_one(mut s, id)
+                        s.plugins.ask_after_install = id.clone()
+                        zlo.plugins.on(mut s, .OpenSetup { id })
+                        zlo.plugins.changed(mut s)
+                    }
+                }
+                .Err(f) => { broke(mut s, id, words(f, name)); zlo.plugins.changed(mut s) }
+            }
+        }
+        .Look { id, turn } => {
+            let .Some(i) = at_turn(s.plugins.signing, id, turn) else { return }
+            let .Waiting { flow_id, invocation_id, .. } = s.plugins.signing[i].phase else { return }
+            if s.wall_ms > s.plugins.signing[i].until { expired(mut s, id); return }
+            s.run("plugin-look-$id", .Plugins(.Connect(.Look { id: id.clone(), turn, flow_id: flow_id.clone(), invocation_id: invocation_id.clone() })))
+        }
+        .Looked { id, turn, got } => {
+            let .Some(i) = at_turn(s.plugins.signing, id, turn) else { return }
+            let name = s.plugins.signing[i].name.clone()
+            let again: zlo.Msg = .Plugins(.Connect(.Look { id: id.clone(), turn }))
+            match move got {
+                .Ok(flow) => match flow.status.known() {
+                    .Some(.Completed) => done(mut s, id, name)
+                    .Some(.Failed) => broke(mut s, id, "$name did not complete the sign-in.")
+                    .Some(.Canceled) => broke(mut s, id, "The sign-in to $name was cancelled.")
+                    .Some(.Expired) => expired(mut s, id)
+                    // The person is still in the browser, or the engine is fetching the tools.
+                    _ => s.later("plugin-sign-in-$id", LOOK_MS, move again)
+                }
+                // One question that went astray says nothing about the sign-in.
+                .Err(f) => if f.status == 404u16 { expired(mut s, id) } else { s.later("plugin-sign-in-$id", LOOK_MS * 2, move again) }
+            }
+        }
+        .Again { id } => {
+            let .Some(i) = at(s.plugins.signing, id) else { return }
+            if s.plugins.signing[i].phase is .Waiting { url, .. } { s.acts.push(.OpenUrl { url: url.clone() }) }
+        }
+        .Cancel { id } => {
+            let .Some(i) = at(s.plugins.signing, id) else { return }
+            let fresh = s.plugins.signing[i].fresh
+            s.forget("plugin-sign-in-$id")
+            s.stop("plugin-look-$id")
+            s.stop("plugin-connect-$id")
+            drop_one(mut s, id)
+            if fresh { s.run("", .Plugins(.Connect(.Undo { id }))) } else { zlo.plugins.changed(mut s) }
+        }
+        .Undone { why } => {
+            if !why.is_empty() { s.plugins.error = why }
+            zlo.plugins.changed(mut s)
+        }
+        .ToggleClient { id } => {
+            s.plugins.client = if s.plugins.client == id { "" } else { id.clone() }
+        }
+    }
+}
+
+priv fn start(mut s: zlo.State, id: str) {
+    if busy(s.plugins.signing, id) { return }
+    let install: Option<zlo.client.extension.LifecyclePackageRef> = .None
+    let name = id.clone()
+    if s.plugins.find(id) is .Some(i) { name = s.plugins.installed[i].display_name.clone() } else {
+        for e in s.plugins.catalog { if e.package_ref.id == id { name = e.display_name.clone(); if !e.installed { install = .Some(e.package_ref.clone()) } } }
+    }
+    if zlo.plugins.client.wanted(s, name) is .Some(_) {
+        // No sign-in can begin before the service knows an app: its form opens instead.
+        drop_one(mut s, id)
+        s.plugins.client = id.clone()
+        return
+    }
+    let fresh = install is .Some(_)
+    // A second try at one that this page installed is still that one's first connection.
+    if at(s.plugins.signing, id) is .Some(i) { if s.plugins.signing[i].fresh { fresh = true } }
+    drop_one(mut s, id)
+    s.plugins.signed_in += 1
+    let turn = s.plugins.signed_in
+    let until = s.wall_ms + zlo.client.connect.PATIENCE_MS
+    s.plugins.signing.push(Signing { id: id.clone(), name, fresh, until, turn })
+    if zlo.computers.focus.remote(s) {
+        // The service sends the browser back to this computer, where the other one's engine is not.
+        broke(mut s, id, "Sign in on ${zlo.computers.focus.label(s)} itself: the browser there reports back to its ZLO.")
+        s.plugins.signing[s.plugins.signing.len() - 1].fresh = false
+        return
+    }
+    s.plugins.notice = ""
+    s.plugins.error = ""
+    s.run("plugin-connect-$id", .Plugins(.Connect(.Begin { id: id.clone(), turn, install: move install, until })))
+}
+
+fn expired(mut s: zlo.State, id: str) {
+    let .Some(i) = at(s.plugins.signing, id) else { return }
+    let name = s.plugins.signing[i].name.clone()
+    broke(mut s, id, "The sign-in to $name took too long. Try again.")
+}
+
+fn done(mut s: zlo.State, id: str, name: str) {
+    drop_one(mut s, id)
+    s.plugins.setup = .None
+    s.plugins.notice = "$name is connected."
+    s.plugins.ask_after_install = id.clone()
+    zlo.plugins.changed(mut s)
+}
+
+/// Installs what is missing and asks for the sign-in page. A sign-in that is there already is made
+/// anew only when nothing else is missing: the person pressed for that.
+fn begin(c: zlo.client.Client, id: str, install: Option<zlo.client.extension.LifecyclePackageRef>, until: i64) -> Begun
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    let fresh = install is .Some(_)
+    if install is .Some(at) { let _ = zlo.client.settings.install_extension(c, at)? }
+    let view = zlo.client.settings.extension_setup(c, id)?
+    let missing = false
+    let pick: Option<u64> = .None
+    for i in 0..view.secrets.len() {
+        let x = view.secrets[i]
+        if x.setup is .Known(.OAuth { .. }) {
+            if !x.provided || pick is .None { pick = .Some(i) }
+        } else if !x.provided && !x.optional { missing = true }
+    }
+    if pick is .Some(i) {
+        let x = view.secrets[i]
+        let whole = view.phase is .Known(.Active)
+        if x.setup is .Known(.OAuth { invocation_id, .. }) && (!x.provided || !missing) && !(fresh && whole) {
+            return .Browser(zlo.client.connect.start(c, id, x.name, invocation_id, until)?)
+        }
+    }
+    if missing { .Form } else { .Ready }
+}
+
+pub fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire } {
+    match move job {
+        .Begin { id, turn, install, until } => {
+            let got: Result<Begun, zlo.client.Failure> = try { .Ok(begin(c, id, install, until)?) } catch { f => .Err(f) }
+            .Began { id, turn, got: move got }
+        }
+        .Look { id, turn, flow_id, invocation_id } => {
+            let got: Result<zlo.client.connect.Flow, zlo.client.Failure> = try { .Ok(zlo.client.connect.look(c, flow_id, invocation_id)?) } catch { f => .Err(f) }
+            .Looked { id, turn, got: move got }
+        }
+        .Undo { id } => {
+            let why = try { let _ = zlo.client.settings.remove_extension(c, id)?; "" } catch { zlo.client.Failure { message, .. } => message }
+            .Undone { why }
+        }
+    }
+}
+
+/// Under a plugin whose sign-in is open or went wrong.
+pub fn strip(s: zlo.State, mut v: ui.View<zlo.Msg>, id: str, on: ui.Color) {
+    let .Some(i) = at(s.plugins.signing, id) else { return }
+    let l = s.l
+    let x = s.plugins.signing[i]
+    match x.phase {
+        .Preparing => {}
+        .Waiting { .. } => v.row("signing", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0, bottom: 4.0 }, style: v.style(l.wipe(ui.Style {})) }) { mut v =>
+            zlo.kit.spinner(mut v, "spin", 14.0, l.p.muted)
+            zlo.kit.line_fill(mut v, l, "t", "Sign in to ${x.name} in your browser. This page goes on by itself.", l.xs())
+            zlo.pages.button(mut v, l, "again", zlo.pages.Press { label: "Open again", look: .Ghost, on: .Some(on) }, .Plugins(.Connect(.Again { id: id.clone() })))
+            zlo.pages.button(mut v, l, "cancel", zlo.pages.Press { label: "Cancel", look: .Ghost, on: .Some(on) }, .Plugins(.Connect(.Cancel { id: id.clone() })))
+        }
+        .Failed { why } => v.row("failed", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
+            zlo.kit.para(mut v, l, "t", why, l.xs().tint(l.p.danger))
+            zlo.kit.plain.glyph(mut v, l, "dismiss", zlo.kit.glyphs.CLOSE, "Dismiss", .Plugins(.Connect(.Cancel { id: id.clone() })), 20.0, false, .Some(on))
+        }
+    }
+}

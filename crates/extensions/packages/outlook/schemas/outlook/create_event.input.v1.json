@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook create_event",
+  "description": "Create a calendar event, and invite people to it.",
+  "type": "object",
+  "required": [
+    "subject",
+    "start",
+    "end"
+  ],
+  "properties": {
+    "subject": {
+      "type": "string",
+      "description": "The title.",
+      "maxLength": 998
+    },
+    "start": {
+      "type": "string",
+      "description": "When it starts, as a local time without offset: 2026-01-31T09:00:00.",
+      "minLength": 10,
+      "maxLength": 40
+    },
+    "end": {
+      "type": "string",
+      "description": "When it ends, in the same form.",
+      "minLength": 10,
+      "maxLength": 40
+    },
+    "time_zone": {
+      "type": "string",
+      "description": "IANA or Windows name of the zone start and end are in, such as Europe/Zurich. Default: UTC.",
+      "maxLength": 100
+    },
+    "body": {
+      "type": "string",
+      "description": "Notes, as plain text.",
+      "maxLength": 100000
+    },
+    "location": {
+      "type": "string",
+      "description": "Where it is.",
+      "maxLength": 1000
+    },
+    "attendees": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 320
+      },
+      "description": "Addresses to invite. They get an invitation."
+    },
+    "all_day": {
+      "type": "boolean",
+      "description": "The event takes whole days; start and end are then midnights."
+    },
+    "online_meeting": {
+      "type": "boolean",
+      "description": "Add a Teams link."
+    }
+  },
+  "additionalProperties": false
+}

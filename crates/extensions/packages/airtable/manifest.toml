@@ -1,0 +1,40 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "airtable"
+name = "Airtable"
+version = "0.1.0"
+description = "Search, read and write records, tables and bases in Airtable."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.airtable.com/mcp"
+oauth_resource = "https://mcp.airtable.com"
+namespace = "airtable"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_airtable_access_token"
+vendor = "airtable"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.airtable]
+method = "oauth2_code"
+display_name = "Airtable account"
+authorization_endpoint = "https://airtable.com/oauth2/v1/authorize"
+token_endpoint = "https://airtable.com/oauth2/v1/token"
+scopes = ["data.records:read", "data.records:write", "schema.bases:read", "schema.bases:write", "data.recordComments:read", "data.recordComments:write", "workspacesAndBases:read"]
+
+[auth.airtable.refresh]
+rotates_refresh_token = true
+
+[auth.airtable.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

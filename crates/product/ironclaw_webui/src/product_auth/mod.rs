@@ -91,6 +91,8 @@ pub(crate) const OAUTH_FLOW_RECONCILE_PATH: &str =
 /// (checklist AUTH-13).
 pub(crate) const VENDOR_OAUTH_CALLBACK_PATH: &str =
     "/api/reborn/product-auth/oauth/{provider}/callback";
+pub(crate) const VENDOR_OAUTH_CLIENT_METADATA_PATH: &str =
+    "/api/reborn/product-auth/oauth/{provider}/client-metadata.json";
 pub(crate) const EXTENSION_OAUTH_START_PATH: &str =
     "/api/webchat/v2/extensions/{package_id}/setup/oauth/start";
 pub(crate) const MANUAL_TOKEN_SUBMIT_PATH: &str = "/api/reborn/product-auth/manual-token/submit";
@@ -115,6 +117,7 @@ const OAUTH_CALLBACK_ROUTE_ID: &str = "product_auth.oauth.callback";
 const OAUTH_FLOW_STATUS_ROUTE_ID: &str = "product_auth.oauth.flow_status";
 const OAUTH_FLOW_RECONCILE_ROUTE_ID: &str = "product_auth.oauth.flow_reconcile";
 const VENDOR_OAUTH_CALLBACK_ROUTE_ID: &str = "product_auth.oauth.vendor.callback";
+const VENDOR_OAUTH_CLIENT_METADATA_ROUTE_ID: &str = "product_auth.oauth.vendor.client_metadata";
 const EXTENSION_OAUTH_START_ROUTE_ID: &str = "webui_v2.extensions.oauth.start";
 const MANUAL_TOKEN_SUBMIT_ROUTE_ID: &str = "product_auth.manual_token.submit";
 const MANUAL_TOKEN_SETUP_ROUTE_ID: &str = "product_auth.manual_token.setup";
@@ -681,6 +684,10 @@ pub fn product_auth_route_mount(state: ProductAuthRouteState) -> ProductAuthRout
         .route(
             VENDOR_OAUTH_CALLBACK_PATH,
             get(oauth::vendor_oauth_callback_handler),
+        )
+        .route(
+            VENDOR_OAUTH_CLIENT_METADATA_PATH,
+            get(oauth::vendor_oauth_client_metadata_handler),
         );
 
     ProductAuthRouteMount::new(
@@ -832,6 +839,18 @@ pub(crate) fn product_auth_route_descriptors() -> Vec<IngressRouteDescriptor> {
         NetworkMethod::Get,
         VENDOR_OAUTH_CALLBACK_PATH,
         callback_policy(),
+    ));
+    // The OAuth Client ID Metadata Document, read by a vendor's authorization
+    // server, which has no credential of ours to show. It repeats what every
+    // authorize request already shows.
+    descriptors.push(descriptor(
+        VENDOR_OAUTH_CLIENT_METADATA_ROUTE_ID,
+        NetworkMethod::Get,
+        VENDOR_OAUTH_CLIENT_METADATA_PATH,
+        crate::environment_access::public_policy(
+            BodyLimitPolicy::NoBody,
+            OAUTH_CALLBACK_MAX_REQUESTS,
+        ),
     ));
     descriptors
 }
@@ -1217,6 +1236,10 @@ impl ProductAuthRouteFailure {
 
     fn invalid_request() -> Self {
         Self::new(StatusCode::BAD_REQUEST, AuthErrorCode::InvalidRequest)
+    }
+
+    fn not_found() -> Self {
+        Self::new(StatusCode::NOT_FOUND, AuthErrorCode::InvalidRequest)
     }
 
     /// The requested extension is not in the caller's installed inventory —
@@ -2591,7 +2614,7 @@ mod tests {
             .find_map(|(name, value)| (name == "redirect_uri").then(|| value.into_owned()))
             .expect("redirect uri");
         assert_eq!(
-            redirect_uri, "http://127.0.0.1:3000/api/reborn/product-auth/oauth/vendorco/callback",
+            redirect_uri, "http://localhost:3000/api/reborn/product-auth/oauth/vendorco/callback",
             "the registered redirect is the static vendor callback path"
         );
     }

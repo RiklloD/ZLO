@@ -34,6 +34,14 @@ but the garden, one sentence and two quiet words.**
 - The Rune app has the history alone in this place, and up to three next steps in Nova's words, at rest and at a planet.
 - Scenes: `mission-time`, `-planet`, `-search`, `mission-could-come`, each with `-light`; `mission-ledger`, `-all`.
 
+## Connecting apps
+
+- **One press on Connect** installs a plugin, opens its service's sign-in page in the browser and waits until the person is back
+  (`app/plugins/connect.blood`). Giving up takes away what that press installed, and nothing else.
+- **The catalog has groups and a search**, with what most people look for first (`app/plugins/catalog.blood`).
+- **A service that wants an app registered first** says so in place: Connect opens the form with the redirect address to give it
+  (`app/plugins/client.blood`), both in the catalog and on an installed plugin.
+
 ## One movement
 
 - **A scroll or a pinch goes on by itself** once it has gone three tenths of the way (`COMMIT`), at the speed it has. Until 2026-12-24

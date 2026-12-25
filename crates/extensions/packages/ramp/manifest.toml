@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "ramp"
+name = "Ramp"
+version = "0.1.0"
+description = "Look at spend, cards, bills and reimbursements in Ramp."
+category = "finance"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.ramp.com/mcp"
+namespace = "ramp"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_ramp_access_token"
+vendor = "ramp"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.ramp]
+method = "oauth2_code"
+display_name = "Ramp account"
+authorization_endpoint = "https://mcp.ramp.com/oauth/authorize"
+token_endpoint = "https://api.ramp.com/developer/v1/token"
+scopes = ["transactions:read", "trips:read", "departments:read", "reimbursements:read", "budgets:read", "vendors:read", "spend_requests:read", "treasury:read", "accounting:read", "ai_spend:read", "applications:read", "approvals:read", "users:read", "workflows:read", "tasks:read", "business:read", "bills:read", "bank_accounts:read", "statements:read", "limits:read", "plugins:read", "purchase_orders:read", "receipts:read", "unified_requests:read", "cashbacks:read", "sourcing:read", "router:read", "memos:read", "invoices:read", "entities:read", "cards:read", "locations:read", "merchants:read", "ramp_data:read", "reporting:read", "agent_wallet_policy:read", "audit_logs:read", "agent_account_numbers:read", "receipts:write", "comments:write"]
+
+[auth.ramp.refresh]
+rotates_refresh_token = true
+
+[auth.ramp.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }
