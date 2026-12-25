@@ -43,3 +43,14 @@ test "a wallpaper is a painted sky or a file, and what does not fit changes noth
         assert say(mut s, "app.dark_theme", r#""github-light""#) is .Some(_)
     }
 }
+
+test "the engine in use and this computer's own are answered, another computer's is not" {
+    provide { std.sys.Random.Fixed } {
+        for (who, answers) in [("", true), (zlo.peers.THIS, true), ("fedora", false)] {
+            let s = zlo.testing.state()
+            let ask = zlo.client.app_settings.AppSettingsAsk { ask_id: "a", change: .Some(zlo.client.app_settings.AppSettingChange { key: "app.scheme", value: word("light") }) }
+            zlo.mission.live.on_hint(mut s, who, zlo.client.mission.MissionHintEvent { revision: 2, kind: .Known(.Activity), app_settings: .Some(ask) })
+            assert (s.prefs.scheme == "light") == answers
+        }
+    }
+}

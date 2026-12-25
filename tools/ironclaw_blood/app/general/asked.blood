@@ -140,8 +140,9 @@ fn paper(s: zlo.State, value: zlo.client.Json) -> Result<zlo.Msg, str> {
     .Err("`$WALLPAPER` takes the name of a painted sky, \"none\", or {\"image\": path} or {\"folder\": path} with a full path.")
 }
 
-/// The engine asks: make the change, if there is one, and say what there is now.
-pub fn asked(mut s: zlo.State, ask: zlo.client.app_settings.AppSettingsAsk) {
+/// The engine of `who` (empty: the one in use) asks: make the change, if there is one, and tell it what
+/// there is now.
+pub fn asked(mut s: zlo.State, who: str, ask: zlo.client.app_settings.AppSettingsAsk) {
     let problem: Option<str> = .None
     if ask.change is .Some(change) {
         match pressed(s, change) {
@@ -150,5 +151,6 @@ pub fn asked(mut s: zlo.State, ask: zlo.client.app_settings.AppSettingsAsk) {
         }
     }
     let said = zlo.client.app_settings.AppSettingsAnswer { ask_id: ask.ask_id.clone(), settings: all(s), problem }
-    s.run("", .General(.Answer { said }))
+    let to: Option<zlo.client.Client> = if zlo.mission.peers.at(s, who) is .Some(at) { at.client.clone() } else { .None }
+    s.run("", .General(.Answer { said, to }))
 }
