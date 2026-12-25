@@ -25,8 +25,8 @@ reason to be its own compilation unit.
 - `RebornHome` / `REBORN_HOME_ENV` (`home.rs`), `RebornProfile` /
   `REBORN_PROFILE_ENV` (`profile.rs`), `RebornBootConfig` (`boot.rs`).
 - `RebornConfigFile` + the `config.toml` schema (`config_file.rs`,
-  `deny_unknown_fields`), seeding (`config_seed.rs`), `RebornDoctorReport`
-  (`doctor.rs`), budget env defaults (`budget.rs`).
+  `deny_unknown_fields`), seeding (`config_seed.rs`), budget env defaults
+  (`budget.rs`).
 - `reject_inline_secret` / `InlineSecretError` (`secrets_guard.rs`) — the
   fail-closed refusal of raw secret values typed into the file, at any depth.
 - `RetiredSections` / `retired_config_key_guidance` (`retired_sections.rs`) —
@@ -75,7 +75,7 @@ reason to be its own compilation unit.
 ## Tests
 
 ```bash
-cargo test -p ironclaw_config          # incl. profile_contract, doctor_contract, home_contract
+cargo test -p ironclaw_config          # incl. profile_contract, home_contract
 cargo test -p ironclaw_architecture_tests
 ```
 

@@ -2,8 +2,6 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-// ─── Status ────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct StatusDto {
     pub version: String,
@@ -46,10 +44,6 @@ pub(crate) struct StatusDto {
 /// platforms where the state cannot be determined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-// The concrete states are constructed only by the resolver
-// (`status::resolve_service_state`); the enum stays whole on every build for
-// wire stability, so some variants can be legitimately unconstructed
-// (dead-code) in a given clippy lane.
 pub(crate) enum ServiceStateDto {
     Running,
     Stopped,
@@ -79,8 +73,6 @@ pub(crate) enum ComponentStatus {
     Initialized,
     Failed { reason: String },
 }
-
-// ─── Doctor ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DoctorDto {
@@ -117,8 +109,6 @@ pub(crate) struct DoctorSummary {
     pub fail: usize,
     pub skip: usize,
 }
-
-// ─── Config ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ConfigListDto {

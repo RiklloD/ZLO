@@ -298,26 +298,10 @@ mod tests {
     use super::*;
     use crate::context::RebornCliContext;
 
-    // The `DEFAULT_LLM_*`-vs-catalog drift check that used to live here moved
-    // to `ironclaw_architecture_tests`'s
-    // `reborn_provider_catalog_is_owned_by_its_crate`. It asserted these
-    // consts against the catalog by embedding it from five directories up —
-    // a repo-root reach-in. The catalog is now `ironclaw_llm`'s own asset
-    // (`crates/domains/ironclaw_llm/assets/providers.json`, CHECKLIST WS6), so the
-    // same `include_str!` would have become a *cross-crate* reach-in — the
-    // category §11.2.7's scanner turns into a hard failure. A cross-crate
-    // consistency rule belongs in the cross-crate suite, which reads both
-    // files from disk at runtime and needs no compile-time coupling at all.
-    // The assertions are unchanged and strictly stronger there (it also pins
-    // the base-url env and the catalog's location).
-
     /// `PROVIDERS_STUB` seeds exactly one overlay entry, and its id is the
     /// contract's `EXAMPLE_OVERLAY_PROVIDER_ID` — the id the operator's
     /// onboard menu filters out
     /// (`ironclaw_operator`'s `menu_entries_excludes_the_example_overlay_provider`).
-    /// This drift guard used to live in the operator crate and compile this
-    /// file in through a cross-crate `include_str!`; the owner of the stub now
-    /// pins it against the constant directly.
     #[test]
     fn providers_stub_seeds_exactly_the_example_overlay_provider() {
         let entries: Vec<serde_json::Value> =

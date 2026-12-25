@@ -38,8 +38,4 @@ impl RebornBootConfig {
     pub fn profile(&self) -> RebornProfile {
         self.profile
     }
-
-    pub fn into_parts(self) -> (RebornHome, RebornProfile) {
-        (self.home, self.profile)
-    }
 }

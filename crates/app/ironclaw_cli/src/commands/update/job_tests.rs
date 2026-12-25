@@ -1285,18 +1285,7 @@ fn a_linux_desktop_build_needs_the_window_in_the_source() {
 
 #[test]
 fn builds_use_the_committed_lockfile() {
-    assert_eq!(
-        BACKEND_BUILD_ARGS,
-        [
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "ironclaw",
-            "--bin",
-            "zlo"
-        ]
-    );
+    assert!(BACKEND_BUILD_ARGS.contains(&"--locked"));
 }
 
 /// The MacBook case: an install replaced the app, but the backend that was

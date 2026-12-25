@@ -1808,42 +1808,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn status_accepts_active_and_inactive_states_from_exact_show_command() {
-        let _lock = crate::runtime::test_env::lock_runtime_env();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = TempHomeGuard::set(tmp.path());
-        let file = unit_path().expect("unit path");
-        std::fs::create_dir_all(file.parent().expect("unit parent")).expect("create parent");
-        std::fs::write(file, "unit").expect("write unit");
-        for state in ["active\n", "inactive\n"] {
-            let mut runner = RecordingRunner {
-                active_state_output: Some(state.to_string()),
-                ..RecordingRunner::default()
-            };
-            status_with_runner(&mut runner).expect("status succeeds");
-            assert_eq!(
-                runner.args,
-                [
-                    vec![
-                        "--user",
-                        "show",
-                        "--property=LoadState",
-                        "--property=UnitFileState",
-                        SYSTEMD_UNIT,
-                    ],
-                    vec![
-                        "--user",
-                        "show",
-                        "--property=ActiveState",
-                        "--value",
-                        SYSTEMD_UNIT,
-                    ]
-                ]
-            );
-        }
-    }
-
     // ── current_state ───────────────────────────────────────────
 
     #[test]

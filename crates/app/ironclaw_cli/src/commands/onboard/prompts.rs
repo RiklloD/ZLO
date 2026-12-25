@@ -31,11 +31,6 @@ pub(crate) trait PromptSource {
     /// number, an exact provider id, or an alias (case-insensitive);
     /// invalid input re-prompts up to 3 attempts, then errors. Returns the
     /// selected entry's canonical provider id.
-    ///
-    /// Gated on `libsql`, the same cfg as
-    /// `ironclaw_product_contracts::operator_llm::ProviderMenuEntry` itself, matching
-    /// `provision_llm_credentials`'s own cfg split (see that function's
-    /// feature-off stub, which never calls this method).
     fn provider_menu(
         &mut self,
         entries: &[ironclaw_product_contracts::operator_llm::ProviderMenuEntry],
@@ -53,9 +48,6 @@ pub(crate) trait PromptSource {
     /// shown as the bracketed default; an empty/whitespace-only answer
     /// means "use the catalog default" (`Ok(None)`), any other answer is
     /// returned trimmed (`Ok(Some(..))`).
-    ///
-    /// Gated the same as [`Self::provider_menu`] — this trait's two
-    /// composition-DTO-touching methods share one cfg reason.
     fn model(
         &mut self,
         provider_id: &str,

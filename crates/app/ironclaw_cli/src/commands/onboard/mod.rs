@@ -63,7 +63,6 @@ impl OnboardCommand {
         let master_key_outcome = provision_master_key(context.boot_config())?;
         let mut prompts = StdinPromptSource;
         let llm_outcome = match provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,

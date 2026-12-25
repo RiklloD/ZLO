@@ -5,8 +5,6 @@
 
 use std::path::Path;
 
-use ironclaw_config::RebornHome;
-
 use super::prompts::{LlmCredentialPromptError, PromptSource};
 
 /// Outcome of onboard's LLM provider/API-key prompt step. Every variant is a
@@ -190,7 +188,6 @@ impl LlmProbe for LiveLlmProbe {
 /// slot and a since-changed environment is accepted, not re-detected;
 /// `--force` re-seeds from environment again.
 pub(crate) fn provision_llm_credentials(
-    _home: &RebornHome,
     boot: &ironclaw_config::RebornBootConfig,
     prompts: &mut dyn PromptSource,
     store_opener: &dyn LlmKeyStoreOpener,
@@ -578,6 +575,8 @@ fn provider_api_key_required(
 mod tests {
     use std::sync::Arc;
 
+    use ironclaw_config::RebornHome;
+
     use super::*;
     use crate::context::RebornCliContext;
 
@@ -648,7 +647,7 @@ mod tests {
         }
 
         fn api_key(&mut self, _provider: &str) -> Result<String, LlmCredentialPromptError> {
-            unreachable!("api_key must not be prompted once provider_menu() has already failed")
+            unreachable!("api_key() must not be called once is_interactive() is false")
         }
 
         fn model(
@@ -656,7 +655,7 @@ mod tests {
             _provider_id: &str,
             _default_model: &str,
         ) -> Result<Option<String>, LlmCredentialPromptError> {
-            unreachable!("model must not be prompted once provider_menu() has already failed")
+            unreachable!("model() must not be called once is_interactive() is false")
         }
 
         fn confirm(&mut self, _question: &str) -> Result<bool, LlmCredentialPromptError> {
@@ -1007,7 +1006,8 @@ mod tests {
     /// and answering `"sk-test-value"` must land the provider selection in
     /// `config.toml` and the key in the encrypted secret store, readable back
     /// through a *fresh* open of the same root — proving the opener and
-    /// `LlmKeyStore::put`/`read` agree on physical storage.
+    /// `LlmKeyStore::put`/`read` agree on physical storage. The empty model
+    /// answer (`None`) must land the catalog default, not a blank string.
     ///
     /// Also proves the idempotent-rerun guard for a key-requiring provider: a
     /// second call with `PanickingPromptSource` must return `AlreadyConfigured`
@@ -1027,7 +1027,6 @@ mod tests {
             model: None,
         };
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1077,7 +1076,6 @@ mod tests {
         // prompting entirely.
         let mut second_prompts = PanickingPromptSource;
         let second_outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut second_prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1102,6 +1100,9 @@ mod tests {
     /// `openai` — required-key prompt, live probe, store-then-config write,
     /// idempotent rerun via a stored key — with no nearai-specific
     /// behavior anywhere in `provision_via_menu`.
+    ///
+    /// Nothing is detected in this fresh interactive session: it must still
+    /// reach the menu, and never call `confirm()` (the fake panics on it).
     #[test]
     fn provision_llm_credentials_nearai_requires_and_stores_an_api_key_like_any_other_provider() {
         let _env_guard = crate::runtime::test_env::lock_runtime_env();
@@ -1117,7 +1118,6 @@ mod tests {
             model: None,
         };
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1159,7 +1159,6 @@ mod tests {
         // key makes a second run skip prompting entirely.
         let mut second_prompts = PanickingPromptSource;
         let second_outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut second_prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1202,7 +1201,6 @@ mod tests {
             model: None,
         };
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1236,7 +1234,6 @@ mod tests {
 
         let mut prompts = PanickingPromptSource;
         let error = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1263,7 +1260,6 @@ mod tests {
 
         let mut prompts = NonInteractivePromptSource;
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1307,7 +1303,6 @@ mod tests {
             model: None,
         };
         let error = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &FailingLlmKeyStoreOpener,
@@ -1343,7 +1338,6 @@ mod tests {
             model: None,
         };
         let error = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1380,7 +1374,6 @@ mod tests {
                 model: None,
             };
             let error = provision_llm_credentials(
-                home,
                 context.boot_config(),
                 &mut prompts,
                 &EncryptedLlmKeyStoreOpener,
@@ -1396,41 +1389,6 @@ mod tests {
                 "a rejected menu selection ({excluded_provider}) must leave config.toml untouched"
             );
         }
-    }
-
-    /// (iv) An empty model answer must land the catalog default in
-    /// `[llm.default].model`, not a blank string.
-    #[test]
-    fn provision_llm_credentials_empty_model_answer_uses_catalog_default() {
-        let _env_guard = crate::runtime::test_env::lock_runtime_env();
-        let _llm_env = mask_llm_env_for_test();
-        let (_tmp, context) = RebornCliContext::test_context();
-        let home = context.boot_config().home();
-        std::fs::create_dir_all(home.path()).expect("create reborn home");
-        seed_cached_master_key(home);
-
-        let mut prompts = FakePromptSource {
-            provider: "openai",
-            key: "sk-test-value",
-            model: None,
-        };
-        let outcome = provision_llm_credentials(
-            home,
-            context.boot_config(),
-            &mut prompts,
-            &EncryptedLlmKeyStoreOpener,
-            &StubOkProbe,
-            false,
-        )
-        .expect("provision must succeed");
-        assert_eq!(
-            outcome,
-            LlmCredentialProvisionOutcome::Configured {
-                provider_id: "openai".to_string(),
-                model: "gpt-5-mini".to_string(),
-            },
-            "an empty model answer must resolve to openai's catalog default model"
-        );
     }
 
     /// `PromptSource` that answers a fixed `confirm()` result and, if the
@@ -1491,39 +1449,6 @@ mod tests {
         }
     }
 
-    /// `PromptSource` whose `confirm()`/`provider_menu()` both panic if
-    /// called — used to prove the headless env-detect path never prompts.
-    struct HeadlessPromptSource;
-
-    impl PromptSource for HeadlessPromptSource {
-        fn is_interactive(&self) -> bool {
-            false
-        }
-
-        fn provider_menu(
-            &mut self,
-            _entries: &[ironclaw_product_contracts::operator_llm::ProviderMenuEntry],
-        ) -> Result<String, LlmCredentialPromptError> {
-            unreachable!("provider_menu() must not be called once is_interactive() is false")
-        }
-
-        fn api_key(&mut self, _provider: &str) -> Result<String, LlmCredentialPromptError> {
-            unreachable!("api_key() must not be called once is_interactive() is false")
-        }
-
-        fn model(
-            &mut self,
-            _provider_id: &str,
-            _default_model: &str,
-        ) -> Result<Option<String>, LlmCredentialPromptError> {
-            unreachable!("model() must not be called once is_interactive() is false")
-        }
-
-        fn confirm(&mut self, _question: &str) -> Result<bool, LlmCredentialPromptError> {
-            unreachable!("confirm() must not be called once is_interactive() is false")
-        }
-    }
-
     /// With a complete `openai` config in the environment (`OPENAI_API_KEY`
     /// set), an interactive session must ask to confirm using it, and "yes"
     /// must seed `[llm.default]` from the DETECTED provider/model via
@@ -1549,7 +1474,6 @@ mod tests {
             model: None,
         };
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1620,7 +1544,6 @@ mod tests {
             model: None,
         };
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1656,9 +1579,8 @@ mod tests {
         std::fs::create_dir_all(home.path()).expect("create reborn home");
         seed_cached_master_key(home);
 
-        let mut prompts = HeadlessPromptSource;
+        let mut prompts = NonInteractivePromptSource;
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1723,9 +1645,8 @@ mod tests {
         let home = context.boot_config().home();
         std::fs::create_dir_all(home.path()).expect("create reborn home");
 
-        let mut prompts = HeadlessPromptSource;
+        let mut prompts = NonInteractivePromptSource;
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1746,51 +1667,6 @@ mod tests {
         assert!(
             !home.config_file_path().exists(),
             "a partial env must leave config.toml untouched"
-        );
-    }
-
-    /// A fresh reborn home, interactive session, clean environment (no LLM
-    /// env vars) must still invoke the full numbered `provider_menu()` — an
-    /// interactive session with `Ok(None)` (nothing detected) must not be
-    /// treated as `SkippedNonInteractive`-shaped and skip the first-run menu.
-    /// `FakePromptSource` panics on `confirm()`, so this also fails loudly if
-    /// `confirm()` is spuriously invoked with nothing detected.
-    #[test]
-    fn fresh_home_interactive_with_clean_env_still_invokes_the_provider_menu() {
-        let _env_guard = crate::runtime::test_env::lock_runtime_env();
-        let _llm_env = mask_llm_env_for_test();
-        let (_tmp, context) = RebornCliContext::test_context();
-        let home = context.boot_config().home();
-        std::fs::create_dir_all(home.path()).expect("create reborn home");
-        seed_cached_master_key(home);
-        assert!(
-            !home.config_file_path().exists(),
-            "must start from a genuinely fresh home with no pre-existing config.toml"
-        );
-
-        let mut prompts = FakePromptSource {
-            provider: "nearai",
-            key: "session-test-value",
-            model: None,
-        };
-        let outcome = provision_llm_credentials(
-            home,
-            context.boot_config(),
-            &mut prompts,
-            &EncryptedLlmKeyStoreOpener,
-            &StubOkProbe,
-            false,
-        )
-        .expect("provision must succeed by falling through to the menu");
-        assert_eq!(
-            outcome,
-            LlmCredentialProvisionOutcome::Configured {
-                provider_id: "nearai".to_string(),
-                model: "deepseek-ai/DeepSeek-V4-Flash".to_string(),
-            },
-            "the numbered menu's own selection must land in config.toml, proving \
-             provider_menu() was actually invoked (FakePromptSource's provider_menu is the only \
-             path that can produce this outcome)"
         );
     }
 
@@ -1831,7 +1707,6 @@ mod tests {
             probe_outcome(true, vec![], ""),
         ]);
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1912,7 +1787,6 @@ mod tests {
             probe_outcome(false, vec![], "invalid api key"),
         ]);
         let error = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -1964,7 +1838,6 @@ mod tests {
             "could not reach openai with these settings",
         )]);
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
@@ -2031,7 +1904,6 @@ mod tests {
         };
         let probe = ScriptedProbe::new(vec![probe_outcome(true, vec!["gpt-5-mini", "gpt-5"], "")]);
         let outcome = provision_llm_credentials(
-            home,
             context.boot_config(),
             &mut prompts,
             &EncryptedLlmKeyStoreOpener,
