@@ -26,6 +26,7 @@ RUST_LOG=ironclaw=debug cargo run -p ironclaw -- serve          # run the serve 
 **Keep the check loop cheap.** These defaults override any broader "run the gate" habit:
 
 - While iterating, use `SKIP_FRONTEND_BUILD=1 cargo check -p <crate>` (not `cargo build`, `cargo test`, or `cargo clippy`) to confirm code compiles.
+- On Linux, put `scripts/dev/heavy` before any `cargo test`, `cargo build`, `cargo clippy` or multi-crate `cargo check` (`scripts/dev/heavy cargo test --lib -p <crate>`). It lets one such run through at a time across all worktrees, waits until there is memory for it, and picks the number of jobs. Give the command a long timeout; never start a second one because the first waits.
 - Run `cargo clippy` (or `just lint`) **once, at the end of a task** — never after every edit.
 - Run only the tests for the crate or module you changed: pass `SKIP_FRONTEND_BUILD=1` for backend tests (avoids rebuilding the WebUI Vite SPA in `ironclaw_webui/build.rs`), pass `--lib` for unit tests in `src/` (or `--test <bin>` for one integration binary so Cargo doesn't link every `tests/*.rs`), and combine multiple crates into a **single** `cargo nextest run` / `cargo test` call (e.g. `SKIP_FRONTEND_BUILD=1 cargo nextest run --lib -p crate_a -p crate_b -E 'test(foo) | test(bar)'`) instead of separate or parallel `-p` invocations (which thrash feature unification and serialize on `.cargo-lock`). Do not run the whole suite (`just test`, `just gate`, bare `cargo test`, `--workspace`) unless the user asks.
 
