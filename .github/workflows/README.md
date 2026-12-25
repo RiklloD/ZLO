@@ -365,7 +365,9 @@ available while the overall workflow reports failure for retry/repair. Release
 builds publish only `nearaidev/ironclaw`; they do not dispatch
 `nearai/ironclaw-dind` because the caller explicitly sets `trigger_dind: false`.
 The reusable `docker.yml` keeps its independent manual and hourly staging entry
-points, including their existing optional DIND dispatch. The manual
+points, including their existing optional DIND dispatch. The hourly schedule and
+the live canary's three-hourly one run only in `nearai/ironclaw`, which has the
+credentials they need; by hand both still start anywhere. The manual
 `reborn-release-compile.yml` preflight remains independent from publishing.
 
 ## Known accepted gaps (deliberate, revisit as needed)
