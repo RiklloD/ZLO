@@ -9,9 +9,10 @@ use ironclaw_composition::TriggerFireAccessPolicy;
 use ironclaw_composition::host_api::{AgentId, TenantId, UserId};
 use ironclaw_composition::hosted_single_tenant_runtime_policy;
 use ironclaw_composition::{
-    KeepaliveSweepSettings, OAuthClientConfig, PollSettings, RebornCompositionProfile,
-    RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput, RebornRuntimeProfileOptions,
-    TurnRunnerSettings, build_reborn_runtime, local_runtime_build_input_with_options,
+    DEFAULT_TURN_RUNNER_WORKER_COUNT, KeepaliveSweepSettings, OAuthClientConfig, PollSettings,
+    RebornCompositionProfile, RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput,
+    RebornRuntimeProfileOptions, TurnRunnerSettings, build_reborn_runtime,
+    local_runtime_build_input_with_options,
 };
 use ironclaw_config::{RebornBootConfig, RebornProfile, seed_default_config_file_if_missing};
 use ironclaw_extension_host::FirstPartyPackageBundle;
@@ -587,7 +588,10 @@ pub(crate) fn build_runtime_input_with_options(
 
     #[allow(unused_mut)]
     let mut runtime_input = RebornRuntimeInput::from_build_input(services_input)
-        .with_runner_settings(runner_settings(runtime_services.config_file.as_ref())?)
+        .with_runner_settings(runner_settings(
+            runtime_services.config_file.as_ref(),
+            runtime_services.profile,
+        )?)
         .with_trigger_poller_settings(trigger_poller_settings(
             runtime_services.config_file.as_ref(),
             caller,
@@ -1603,7 +1607,7 @@ fn reject_unsupported_runtime_sections(
 /// Resolve a `[runner]` concurrency cap against the in-effect default.
 ///
 /// - `None` (field absent from the file) → keep `current_default` (the value
-///   `TurnRunnerSettings::default()` already placed in `settings`).
+///   [`default_runner_settings`] already placed in `settings`).
 /// - `Some(0)` → explicit "unlimited" sentinel → `None`.
 /// - `Some(n)` → that cap.
 fn resolve_concurrency_cap(
@@ -1707,10 +1711,42 @@ fn apply_worker_count_env_override(
     Ok(())
 }
 
+/// Per-user cap of the profiles that serve one person on their own computer:
+/// the size of the default worker pool.
+///
+/// The shared default (3) keeps one user from taking a pool that others need.
+/// Here nobody else needs it, and 3 made a person's fourth conversation wait,
+/// without a sign, until one of the first three ended. The pool still bounds
+/// what runs, and this cap bounds it when `worker_count` is raised or
+/// unlimited.
+const SINGLE_USER_MAX_CONCURRENT_RUNS: std::num::NonZeroU32 =
+    match std::num::NonZeroU32::new(DEFAULT_TURN_RUNNER_WORKER_COUNT.get() as u32) {
+        Some(v) => v,
+        // The worker count is a non-zero constant, so this is never reached.
+        None => std::num::NonZeroU32::MIN,
+    };
+
+/// Runner defaults for `profile`; `[runner]` and the environment override them.
+fn default_runner_settings(profile: RebornProfile) -> TurnRunnerSettings {
+    let settings = TurnRunnerSettings::default();
+    match profile {
+        RebornProfile::Standalone | RebornProfile::StandaloneUnrestricted => {
+            settings.set_max_concurrent_runs_per_user(SINGLE_USER_MAX_CONCURRENT_RUNS)
+        }
+        RebornProfile::HostedSingleTenant
+        | RebornProfile::HostedSingleTenantVolume
+        | RebornProfile::HostedSingleTenantVolumeSandboxed
+        | RebornProfile::HostedSingleTenantVolumeSandboxedRailway
+        | RebornProfile::Production
+        | RebornProfile::MigrationDryRun => settings,
+    }
+}
+
 fn runner_settings(
     config_file: Option<&ironclaw_config::RebornConfigFile>,
+    profile: RebornProfile,
 ) -> anyhow::Result<TurnRunnerSettings> {
-    let mut settings = TurnRunnerSettings::default();
+    let mut settings = default_runner_settings(profile);
     if let Some(runner) = config_file.and_then(|file| file.runner.as_ref()) {
         if let Some(secs) = runner.heartbeat_interval_secs {
             if secs == 0 {
@@ -1809,7 +1845,7 @@ mod tests {
         KeepaliveSweepSettings, RebornCompositionProfile, RebornHostBindings, TurnStatus,
         test_support::assistant_reply_without_text_for_test,
     };
-    use ironclaw_config::RebornBootConfig;
+    use ironclaw_config::{RebornBootConfig, RebornProfile};
     use secrecy::SecretString;
 
     use super::apply_run_trigger_fire_access_policy;
@@ -1821,7 +1857,7 @@ mod tests {
         local_runtime_workspace_root, no_assistant_text_message, protect_reborn_log_filter,
         resolve_google_oauth_config, resolve_google_oauth_config_state,
         resolve_google_oauth_config_state_merged,
-        resolve_google_oauth_config_state_with_store_loader, runner_settings,
+        resolve_google_oauth_config_state_with_store_loader,
         with_binary_host_extension_bindings_from_bundles,
     };
     use ironclaw_config::GoogleSection;
@@ -1846,6 +1882,14 @@ mod tests {
             _resource_governor_singleton: resource_governor_singleton,
             _lock: lock,
         }
+    }
+
+    /// The layering cases run on the default profile; the profile case below
+    /// names each one.
+    fn runner_settings(
+        config_file: Option<&ironclaw_config::RebornConfigFile>,
+    ) -> anyhow::Result<ironclaw_composition::TurnRunnerSettings> {
+        super::runner_settings(config_file, RebornProfile::default())
     }
 
     fn parse_runner_section(toml: &str) -> ironclaw_config::RebornConfigFile {
@@ -1885,11 +1929,11 @@ mod tests {
             settings.worker_count.map(|v| v.get()),
             Some(DEFAULT_TURN_RUNNER_WORKER_COUNT.get())
         );
-        // Out-of-box: per-user + trigger caps protect live chat from a
-        // trigger storm; conversations stay uncapped.
+        // Out-of-box: the trigger cap protects live chat from a trigger storm;
+        // one person's conversations are bounded by the pool alone.
         assert_eq!(
             settings.max_concurrent_runs_per_user.map(|v| v.get()),
-            Some(3)
+            Some(16)
         );
         assert_eq!(
             settings.max_concurrent_trigger_runs.map(|v| v.get()),
@@ -1909,13 +1953,80 @@ mod tests {
         assert_eq!(settings.worker_count.map(|v| v.get()), Some(7));
         assert_eq!(
             settings.max_concurrent_runs_per_user.map(|v| v.get()),
-            Some(3)
+            Some(16)
         );
         assert_eq!(
             settings.max_concurrent_trigger_runs.map(|v| v.get()),
             Some(8)
         );
         assert!(settings.max_concurrent_conversation_runs.is_none());
+    }
+
+    #[test]
+    fn one_person_on_their_own_computer_may_fill_the_worker_pool() {
+        let _lock = lock_runtime_env();
+        let (_enabled, _interval) = clear_trigger_poller_env();
+        let _env = clear_runner_env();
+        let cap = |profile: Option<&str>, config_toml: &str| {
+            let temp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(temp.path().join("config.toml"), config_toml).expect("write config");
+            let config = RebornBootConfig::resolve_from_env_parts(
+                Some(temp.path().as_os_str().to_owned()),
+                None,
+                None,
+                profile.map(Into::into),
+            )
+            .expect("boot config");
+            let options = RuntimeInputOptions {
+                confirm_host_access: true,
+            };
+            let runner =
+                build_runtime_input_with_options(&config, RuntimeInputCaller::Run, options)
+                    .expect("runtime input")
+                    .inner
+                    .runner;
+            runner.max_concurrent_runs_per_user.map(|cap| cap.get())
+        };
+
+        let pool = u32::try_from(DEFAULT_TURN_RUNNER_WORKER_COUNT.get()).ok();
+        assert_eq!(cap(None, ""), pool);
+        assert_eq!(cap(Some("local-dev-yolo"), ""), pool);
+        // Automations and extractions, each at its own cap, leave the person room.
+        let shared = ironclaw_composition::TurnRunnerSettings::default();
+        let background = [
+            shared.max_concurrent_trigger_runs,
+            shared.max_concurrent_unbound_runs,
+        ];
+        assert!(
+            background
+                .iter()
+                .flatten()
+                .map(|cap| cap.get())
+                .sum::<u32>()
+                < 16
+        );
+        // Profiles that may serve more than one person keep the shared default,
+        // also when only the file names the profile.
+        assert_eq!(cap(Some("hosted-single-tenant-volume"), ""), Some(3));
+        let hosted = "[boot]\nprofile = \"hosted-single-tenant-volume\"\n";
+        assert_eq!(cap(None, hosted), Some(3));
+        for profile in RebornProfile::all() {
+            let local = matches!(
+                profile,
+                RebornProfile::Standalone | RebornProfile::StandaloneUnrestricted
+            );
+            let settings = super::runner_settings(None, *profile).expect("defaults");
+            assert_eq!(
+                settings.max_concurrent_runs_per_user.map(|cap| cap.get()),
+                if local { pool } else { Some(3) },
+                "{profile}"
+            );
+        }
+        // The file overrides the local default, the environment overrides both.
+        let file = "[runner]\nmax_concurrent_runs_per_user = 5\n";
+        assert_eq!(cap(None, file), Some(5));
+        let _env = EnvGuard::set("IRONCLAW_REBORN_RUNNER_MAX_CONCURRENT_RUNS_PER_USER", "2");
+        assert_eq!(cap(None, file), Some(2));
     }
 
     #[test]

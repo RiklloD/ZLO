@@ -104,7 +104,8 @@ pub const DEFAULT_MAX_CONCURRENT_UNBOUND_RUNS: std::num::NonZeroU32 =
     };
 
 /// Default per-`(tenant, owner user)` concurrency cap so a single user (or a
-/// thread-storm) cannot monopolise the shared scheduler pool.
+/// thread-storm) cannot monopolise the shared scheduler pool. The binary raises
+/// it for the local single-person profiles, where nobody shares the pool.
 pub const DEFAULT_MAX_CONCURRENT_RUNS_PER_USER: std::num::NonZeroU32 =
     match std::num::NonZeroU32::new(3) {
         Some(v) => v,

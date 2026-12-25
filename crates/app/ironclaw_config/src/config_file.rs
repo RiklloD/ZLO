@@ -329,7 +329,9 @@ pub struct RunnerSection {
     /// construction). Overridable at runtime by
     /// `IRONCLAW_REBORN_RUNNER_WORKER_COUNT`.
     pub worker_count: Option<usize>,
-    /// Max concurrent runs in `TurnStatus::Running` per (tenant_id, owner user_id). `None` or `0` = unlimited.
+    /// Max concurrent runs in `TurnStatus::Running` per (tenant_id, owner user_id).
+    /// `None` (absent) → the profile's default (16 on the local profiles, else
+    /// 3). `0` = unlimited.
     pub max_concurrent_runs_per_user: Option<u32>,
     /// Max concurrent runs in `TurnStatus::Running` for `ScheduledTrigger` origin. `None` or `0` = unlimited.
     pub max_concurrent_trigger_runs: Option<u32>,
