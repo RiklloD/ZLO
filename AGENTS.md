@@ -19,7 +19,7 @@ just test                                                       # nextest (when 
 just test-arch                                                  # architecture boundary & ratchet tests
 just gate                                                       # full local preflight gate (scripts/preflight-gates.sh)
 just deny                                                       # cargo deny check (advisories, licenses, bans, sources)
-just gc                                                         # reclaim disk from stale worktrees & target/ dirs
+just gc                                                         # reclaim disk: target/ dirs and Blood stores of other worktrees (scripts/dev/gc.sh)
 RUST_LOG=ironclaw=debug cargo run -p ironclaw -- serve          # run the serve binary, `zlo` (add tower_http=debug for HTTP logging)
 ```
 
