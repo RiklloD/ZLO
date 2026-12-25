@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use ironclaw_common::AttachmentRef;
 use ironclaw_host_api::ids::{AgentId, MissionId, ProjectId, TenantId, ThreadId, UserId};
@@ -848,6 +850,73 @@ pub struct ThreadHistory {
     pub thread: SessionThreadRecord,
     pub messages: Vec<ThreadMessageRecord>,
     pub summary_artifacts: Vec<SummaryArtifact>,
+}
+
+/// One page of a thread's history, counted from its newest message backwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadHistoryPageRequest {
+    pub scope: ThreadScope,
+    pub thread_id: ThreadId,
+    /// Only messages whose sequence is below this; `None` starts at the end.
+    pub before_sequence: Option<u64>,
+    /// At most this many messages (at least one).
+    pub limit: usize,
+}
+
+/// What [`ThreadHistory`] holds, with the messages cut to one page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadHistoryPage {
+    pub thread: SessionThreadRecord,
+    /// The page, oldest first.
+    pub messages: Vec<ThreadMessageRecord>,
+    /// The thread's summaries, not only those of the page.
+    pub summary_artifacts: Vec<SummaryArtifact>,
+    /// Whether the thread has messages older than this page.
+    pub has_older: bool,
+    /// Runs with a submitted user message in this page that also have one
+    /// before it: in those runs no message of the page is the first.
+    pub runs_submitted_earlier: HashSet<String>,
+}
+
+impl ThreadHistoryPage {
+    /// The page cut from a whole history.
+    pub fn from_history(
+        history: ThreadHistory,
+        before_sequence: Option<u64>,
+        limit: usize,
+    ) -> Self {
+        let mut messages = history.messages;
+        messages.sort_by_key(|message| message.sequence);
+        if let Some(before) = before_sequence {
+            messages.retain(|message| message.sequence < before);
+        }
+        let page = messages.split_off(messages.len().saturating_sub(limit.max(1)));
+        let mut runs_submitted_earlier = submitted_user_runs(&messages);
+        let in_page = submitted_user_runs(&page);
+        runs_submitted_earlier.retain(|run| in_page.contains(run));
+        Self {
+            thread: history.thread,
+            has_older: !messages.is_empty(),
+            messages: page,
+            summary_artifacts: history.summary_artifacts,
+            runs_submitted_earlier,
+        }
+    }
+}
+
+/// The run a user message was consumed by, once it was.
+pub(crate) fn submitted_user_run(message: &ThreadMessageRecord) -> Option<&str> {
+    (message.kind == MessageKind::User && message.status == MessageStatus::Submitted)
+        .then_some(message.turn_run_id.as_deref())
+        .flatten()
+}
+
+fn submitted_user_runs(messages: &[ThreadMessageRecord]) -> HashSet<String> {
+    messages
+        .iter()
+        .filter_map(submitted_user_run)
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

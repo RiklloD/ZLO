@@ -16,10 +16,11 @@ use crate::{
     PutStructuredFinalizationRequest, PutToolResultRecordRequest,
     ReadStructuredFinalizationRequest, ReadToolResultRecordRequest, RedactMessageRequest,
     ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    StructuredFinalizationRecord, SummaryArtifact, ThreadGoal, ThreadHistory, ThreadHistoryRequest,
-    ThreadMessageId, ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord,
-    ThreadScope, ToolResultRecordRead, UpdateAssistantDraftRequest, UpdateThreadGoalRequest,
-    UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    StructuredFinalizationRecord, SummaryArtifact, ThreadGoal, ThreadHistory, ThreadHistoryPage,
+    ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
+    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordRead,
+    UpdateAssistantDraftRequest, UpdateThreadGoalRequest, UpdateToolResultRecordRequest,
+    UpdateToolResultReferenceRequest,
 };
 use crate::{
     ExternalThreadSummary, ExternalTranscriptCursor, ExternalTranscriptCursorRequest,
@@ -347,6 +348,25 @@ pub trait SessionThreadService: Send + Sync {
         &self,
         request: ThreadHistoryRequest,
     ) -> Result<ThreadHistory, SessionThreadError>;
+
+    /// One page of what [`Self::list_thread_history`] returns. The default
+    /// cuts it from the whole history; durable backends read only the page.
+    async fn list_thread_history_page(
+        &self,
+        request: ThreadHistoryPageRequest,
+    ) -> Result<ThreadHistoryPage, SessionThreadError> {
+        let history = self
+            .list_thread_history(ThreadHistoryRequest {
+                scope: request.scope,
+                thread_id: request.thread_id,
+            })
+            .await?;
+        Ok(ThreadHistoryPage::from_history(
+            history,
+            request.before_sequence,
+            request.limit,
+        ))
+    }
 
     /// Load a complete history only when it fits the supplied export budget.
     ///
@@ -873,6 +893,13 @@ where
         request: ThreadHistoryRequest,
     ) -> Result<ThreadHistory, SessionThreadError> {
         self.as_ref().list_thread_history(request).await
+    }
+
+    async fn list_thread_history_page(
+        &self,
+        request: ThreadHistoryPageRequest,
+    ) -> Result<ThreadHistoryPage, SessionThreadError> {
+        self.as_ref().list_thread_history_page(request).await
     }
 
     async fn list_thread_messages_bounded(
