@@ -1,9 +1,13 @@
 version: 2
+# `rebase-strategy: disabled` everywhere: main moves many times a day here, and by default
+# Dependabot resolves and force-pushes every open PR again after it, which also starts the
+# whole pull-request CI again. Comment `@dependabot rebase` on a PR about to be merged.
 updates:
   - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
@@ -114,6 +118,7 @@ updates:
     directory: "/crates/product/ironclaw_webui/frontend"
     schedule:
       interval: weekly
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -137,6 +142,7 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
