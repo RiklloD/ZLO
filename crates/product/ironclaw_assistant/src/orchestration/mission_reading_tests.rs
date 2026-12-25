@@ -10,7 +10,7 @@ use ironclaw_orchestrator::profiles::ProfileOwner;
 use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnEventSink, TurnOutcome};
 use ironclaw_product_contracts::inbox::InboxAction;
 use ironclaw_product_contracts::mission::*;
-use ironclaw_product_contracts::profiles::ProfileSettings;
+use ironclaw_product_contracts::profiles::{PROFILE_VIEW, PROFILES_VIEW, ProfileSettings};
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
@@ -89,6 +89,44 @@ async fn reading_a_project_reads_its_tasks_that_have_no_thread_here() {
         .unwrap();
     let map = query_map(&surface).await;
     assert_eq!(states(&map)[1].1, news);
+}
+
+/// The app's main reads are asked for all the time, also while agents write:
+/// they answer although another connection holds the database's write lock.
+/// (The inbox: `inbox_cache_tests`.)
+#[tokio::test]
+async fn profile_and_mission_reads_answer_while_somebody_writes() {
+    let (dir, db, engine, _catalog, _hints, surface) = setup().await;
+    let home = crate::orchestration::ProfileHome::new(dir.path().to_path_buf());
+    let surface = surface.with_home(home);
+    let id = ThreadId::new("root").unwrap();
+    engine.ensure_thread(&id, &scope(), None).await.unwrap();
+    // The very first read makes the default profile.
+    query_map(&surface).await;
+
+    let writer = db.connect().unwrap();
+    // safety: takes the write lock of a test database; nothing is written
+    writer.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    for (view_id, input) in [
+        (PROFILES_VIEW.id, json!({})),
+        (PROFILE_VIEW.id, json!({ "profile_id": "default" })),
+        (MISSION_MAP_VIEW_ID, json!({})),
+        (MISSION_ATTENTION_VIEW_ID, json!({})),
+        (MISSION_LEDGER_VIEW_ID, json!({})),
+    ] {
+        let request = ProductSurfaceQueryRequest {
+            view_id: view_id.to_string(),
+            input,
+            cursor: None,
+            limit: None,
+        };
+        // safety: test read via ProductSurface::query
+        let page = surface.query(caller(), request).await;
+        let page = page.unwrap_or_else(|e| panic!("{view_id} with the write lock held: {e:?}"));
+        let answer = &page.items[0];
+        assert!(answer.get("error").is_none(), "{view_id}: {answer}");
+    }
+    writer.execute("ROLLBACK", ()).await.unwrap();
 }
 
 /// Asked for no profile, history is everybody's, newest first, and searched

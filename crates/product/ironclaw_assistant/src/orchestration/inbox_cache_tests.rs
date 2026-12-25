@@ -90,7 +90,7 @@ fn scope(user: &str) -> ThreadScope {
 }
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     engine: Arc<Engine>,
     sessions: Arc<Sessions>,
     hints: Arc<InboxHintBus>,
@@ -120,7 +120,7 @@ impl Rig {
         let surface = OrchestratedProductSurface::new(inner, Arc::clone(&engine), None)
             .with_inbox_hints(Arc::clone(&hints));
         Self {
-            _dir: dir,
+            dir,
             engine,
             sessions,
             hints,
@@ -264,6 +264,24 @@ async fn a_snooze_coming_due_ends_the_snapshot_it_is_in() {
     tokio::time::sleep(Duration::from_millis(450)).await;
     assert_ne!(state_of(&rig.list("u1").await, "chat"), InboxState::Snoozed);
     assert_eq!(rig.rebuilds(), built + 1);
+}
+
+/// Agents at work end the snapshot all the time, and that is when somebody
+/// writes: the rebuild answers although another connection holds the lock.
+#[tokio::test]
+async fn a_rebuild_does_not_wait_for_a_writer() {
+    let rig = Rig::new(1, Duration::ZERO).await;
+    // The very first read makes the default profile.
+    rig.list("u1").await;
+    let path = rig.dir.path().join("o.db");
+    let db = libsql::Builder::new_local(path).build().await.unwrap();
+    let writer = db.connect().unwrap();
+    // safety: takes the write lock of a test database; nothing is written
+    writer.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    rig.hints.notify_caller(&caller("u1"), None);
+    assert_eq!(rig.list("u1").await.profiles.len(), 1);
+    assert_eq!(rig.rebuilds(), 2, "the second read built the inbox anew");
+    writer.execute("ROLLBACK", ()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
