@@ -423,6 +423,7 @@ channel-delivery journeys (two-lane model):
 | The shipped Docker image has a usable runtime home and an in-worker public-key SSH shell | `dockerfile_runtime_home.rs` (21) |
 | Live GitHub API contracts still hold (ignored canary, needs a real PAT) | `reborn_live_github_pat_contract.rs` |
 | See the answer's first text over SSE before the run completes — a live `text:` item streams ahead of the terminal event and the finalized item names the same run, and the first text update reaches the stream while the model is still producing (composed runtime, crate tier) | `crates/app/ironclaw_composition/tests/webui_v2_e2e.rs::{webui_v2_sse_streams_assistant_text_before_terminal_completion,webui_v2_sse_streams_first_assistant_text_update_before_model_completion}` |
+| Watch an answer being written in a conversation longer than one projection page (300 stored events): open it, have the connection break in the middle of the answer, reopen and resume with `Last-Event-ID` — the words so far are there, the finished answer comes once, nothing is refused, and opening does not replay the finished runs (composed runtime, crate tier) | `crates/app/ironclaw_composition/tests/webui_v2_e2e.rs::webui_v2_sse_streams_a_running_turn_in_a_thread_of_300_stored_events` |
 
 **Scope isolation parity** — one bin per boundary; each proves data from one scope is
 unreachable from another: `reborn_agent_scope_isolation_parity.rs`,

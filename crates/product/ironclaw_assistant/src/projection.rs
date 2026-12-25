@@ -79,6 +79,20 @@ mod tests;
 
 const PRODUCT_PROJECTION_PAGE_LIMIT: usize = 256;
 const PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS: usize = PRODUCT_PROJECTION_PAGE_LIMIT + 1;
+/// Finished runs a baseline tells of, the newest ones. A subscriber reads
+/// finished turns from the thread timeline, so a baseline is about the runs
+/// still going; a run can end between that read and the baseline, though, and
+/// those must not fall between the two.
+const PRODUCT_BASELINE_FINISHED_RUNS: usize = 4;
+/// Slots of one durable item: its run state, and an activity and a preview
+/// for each activity of its window.
+const PRODUCT_RUNTIME_ITEM_MAX_SLOTS: usize = 1 + 2 * PRODUCT_PROJECTION_PAGE_LIMIT;
+/// What one batch of a subscription may hold: a whole durable item and the
+/// live items buffered behind it. A subscription goes on after its first
+/// batch, so an item cut short would end the stream just as it opened; the
+/// receiver's bounded channel is what paces it.
+const PRODUCT_SUBSCRIPTION_BATCH_MAX_PAYLOADS: usize =
+    PRODUCT_RUNTIME_ITEM_MAX_SLOTS + PRODUCT_PROJECTION_PAGE_LIMIT;
 const PRODUCT_PROJECTION_ADAPTER_ID: &str = "webui_v2";
 const PRODUCT_PROJECTION_INSTALLATION_ID: &str = "webui_v2.local";
 const TURN_EVENT_WAKE_BUFFER: usize = 256;
@@ -505,7 +519,7 @@ impl ProductRuntimeProjectionStream {
                 item
             }
         };
-        let mut batch = ProductSurfaceProjectionBatch::new(cursor.clone());
+        let mut batch = ProductSurfaceProjectionBatch::for_subscription(cursor.clone());
         let buffered = if is_resuming_runtime_payloads {
             Vec::new()
         } else {
@@ -565,7 +579,7 @@ impl ProductRuntimeProjectionStream {
                     let Some(item) = item else {
                         return;
                     };
-                    let mut batch = ProductSurfaceProjectionBatch::new(cursor.clone());
+                    let mut batch = ProductSurfaceProjectionBatch::for_subscription(cursor.clone());
                     keep_consuming = match push_runtime_item(
                         &mut batch,
                         item,
@@ -608,7 +622,7 @@ impl ProductRuntimeProjectionStream {
                         }
                     }
 
-                    let mut batch = ProductSurfaceProjectionBatch::new(cursor.clone());
+                    let mut batch = ProductSurfaceProjectionBatch::for_subscription(cursor.clone());
                     if let Err(error) = consume_buffered_runtime_items(
                         &mut subscription,
                         &mut batch,
@@ -931,6 +945,11 @@ fn envelope_has_terminal_run_status(envelope: &ProductProjectionEnvelope) -> boo
 
 struct ProductSurfaceProjectionBatch {
     cursor: ProductSurfaceProjectionCursor,
+    max_runtime_payloads: usize,
+    /// Whether consuming goes on behind a durable item that waits for the
+    /// preview of a tool still running. The cursor stays inside that item
+    /// either way, so a reconnect is given the preview.
+    consumes_past_pending_preview: bool,
     pending_runtime_cursor_advance: Option<EventProjectionCursor>,
     runtime_payloads_pushed: usize,
     payloads: Vec<(ProductSurfaceProjectionCursor, ProductOutboundPayload)>,
@@ -940,10 +959,25 @@ impl ProductSurfaceProjectionBatch {
     fn new(cursor: ProductSurfaceProjectionCursor) -> Self {
         Self {
             cursor,
+            max_runtime_payloads: PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS,
+            consumes_past_pending_preview: false,
             pending_runtime_cursor_advance: None,
             runtime_payloads_pushed: 0,
             payloads: Vec::new(),
         }
+    }
+
+    fn for_subscription(cursor: ProductSurfaceProjectionCursor) -> Self {
+        Self {
+            max_runtime_payloads: PRODUCT_SUBSCRIPTION_BATCH_MAX_PAYLOADS,
+            consumes_past_pending_preview: true,
+            ..Self::new(cursor)
+        }
+    }
+
+    fn remaining_runtime_capacity(&self) -> usize {
+        self.max_runtime_payloads
+            .saturating_sub(self.runtime_payloads_pushed)
     }
 
     fn cursor(&self) -> &ProductSurfaceProjectionCursor {
@@ -952,12 +986,16 @@ impl ProductSurfaceProjectionBatch {
 
     fn push_durable_runtime_payloads(
         &mut self,
-        final_cursor: EventProjectionCursor,
-        item_cursor: EventProjectionCursor,
-        payloads: Vec<DeliveredRuntimePayload>,
-        total: usize,
-        already_delivered: usize,
+        item: DurableRuntimePayloadItem,
     ) -> Result<bool, ProductAdapterError> {
+        let DurableRuntimePayloadItem {
+            final_cursor,
+            item_cursor,
+            payloads,
+            total,
+            already_delivered,
+            ends_in_pending_preview,
+        } = item;
         if total == 0 {
             return Ok(true);
         }
@@ -976,14 +1014,15 @@ impl ProductSurfaceProjectionBatch {
             return Ok(true);
         }
 
-        let remaining_capacity =
-            PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS.saturating_sub(self.runtime_payloads_pushed);
+        let remaining_capacity = self.remaining_runtime_capacity();
         if remaining_capacity == 0 {
             return Ok(false);
         }
 
+        let waits_for_preview = ends_in_pending_preview
+            && already_delivered + payloads.len().min(remaining_capacity) + 1 == total;
         if payloads.is_empty() {
-            return Ok(false);
+            return Ok(waits_for_preview && self.consumes_past_pending_preview);
         }
 
         for DeliveredRuntimePayload { delivered, payload } in
@@ -1003,7 +1042,8 @@ impl ProductSurfaceProjectionBatch {
             }
             self.push_runtime_or_live(payload);
         }
-        Ok(self.cursor.runtime_payloads_delivered == 0)
+        Ok(self.cursor.runtime_payloads_delivered == 0
+            || (waits_for_preview && self.consumes_past_pending_preview))
     }
 
     fn push_live_payload(
@@ -1061,8 +1101,7 @@ impl ProductSurfaceProjectionBatch {
         display_previews: &dyn CapabilityDisplayPreviewSource,
     ) -> Result<bool, ProductAdapterError> {
         let already_delivered = self.cursor.runtime_payloads_delivered;
-        let remaining_capacity =
-            PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS.saturating_sub(self.runtime_payloads_pushed);
+        let remaining_capacity = self.remaining_runtime_capacity();
         if let Some(runtime_item) = item_to_payloads(
             item,
             scope,
@@ -1076,14 +1115,7 @@ impl ProductSurfaceProjectionBatch {
         {
             match runtime_item {
                 RuntimePayloadItem::Durable(durable) => {
-                    let durable = *durable;
-                    return self.push_durable_runtime_payloads(
-                        durable.final_cursor,
-                        durable.item_cursor,
-                        durable.payloads,
-                        durable.total,
-                        durable.already_delivered,
-                    );
+                    return self.push_durable_runtime_payloads(*durable);
                 }
                 RuntimePayloadItem::Live { cursor, payload } => {
                     return Ok(self.push_live_payload(cursor, *payload));
@@ -1097,7 +1129,7 @@ impl ProductSurfaceProjectionBatch {
     }
 
     fn has_runtime_payload_capacity(&self) -> bool {
-        self.runtime_payloads_pushed < PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS
+        self.remaining_runtime_capacity() > 0
     }
 
     fn push_turn(&mut self, cursor: TurnEventProjectionCursor, payload: ProductOutboundPayload) {
@@ -1172,7 +1204,7 @@ fn parse_product_projection_cursor(
             || parsed.turn.is_some()
             || parsed.runtime_payloads_delivered > 0)
     {
-        if parsed.runtime_payloads_delivered > PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS + 1 {
+        if parsed.runtime_payloads_delivered > PRODUCT_RUNTIME_ITEM_MAX_SLOTS {
             return Err(ProductAdapterError::InvalidIdentifier {
                 kind: "projection_cursor",
                 reason: "runtime delivery offset exceeds runtime item payload limit".to_string(),
@@ -1333,6 +1365,7 @@ struct DurableRuntimePayloadItem {
     payloads: Vec<DeliveredRuntimePayload>,
     total: usize,
     already_delivered: usize,
+    ends_in_pending_preview: bool,
 }
 
 #[derive(Debug)]
@@ -1355,6 +1388,7 @@ fn durable_runtime_payload_item(
     payloads: Vec<DeliveredRuntimePayload>,
     total: usize,
     already_delivered: usize,
+    ends_in_pending_preview: bool,
 ) -> RuntimePayloadItem {
     RuntimePayloadItem::Durable(Box::new(DurableRuntimePayloadItem {
         final_cursor,
@@ -1362,6 +1396,7 @@ fn durable_runtime_payload_item(
         payloads,
         total,
         already_delivered,
+        ends_in_pending_preview,
     }))
 }
 
@@ -1387,6 +1422,7 @@ async fn snapshot_payloads(
         return Ok(Some(RuntimePayloadItem::CursorAdvance { cursor }));
     }
     let total = all_payloads.total();
+    let ends_in_pending_preview = all_payloads.ends_in_pending();
     let already_delivered =
         effective_runtime_payload_offset(already_delivered, expected_item, item_cursor.runtime);
     if already_delivered > total {
@@ -1402,6 +1438,7 @@ async fn snapshot_payloads(
         payloads,
         total,
         already_delivered,
+        ends_in_pending_preview,
     )))
 }
 
@@ -1427,6 +1464,7 @@ async fn replay_payloads(
         return Ok(Some(RuntimePayloadItem::CursorAdvance { cursor }));
     }
     let total = all_payloads.total();
+    let ends_in_pending_preview = all_payloads.ends_in_pending();
     let already_delivered =
         effective_runtime_payload_offset(already_delivered, expected_item, item_cursor.runtime);
     if already_delivered > total {
@@ -1442,6 +1480,7 @@ async fn replay_payloads(
         payloads,
         total,
         already_delivered,
+        ends_in_pending_preview,
     )))
 }
 
@@ -1491,6 +1530,7 @@ async fn runtime_payloads_for_item(
         return Ok(None);
     }
     let total = all_payloads.total();
+    let ends_in_pending_preview = all_payloads.ends_in_pending();
     let already_delivered =
         effective_runtime_payload_offset(already_delivered, expected_item, item_cursor.runtime);
     if already_delivered > total {
@@ -1506,6 +1546,7 @@ async fn runtime_payloads_for_item(
         payloads,
         total,
         already_delivered,
+        ends_in_pending_preview,
     }))
 }
 

@@ -1173,21 +1173,25 @@ fn decode_dependency_rows(
         .collect()
 }
 
+/// Which end of the journal a page is read from.
+#[derive(Clone, Copy)]
+pub(super) enum JournalPageStart {
+    /// The entries after this cursor, oldest first.
+    After(u64),
+    /// The last entries, newest first.
+    Head,
+}
+
 pub(super) async fn journal_page<F>(
     filesystem: &ScopedFilesystem<F>,
     scope: Option<&ResourceScope>,
     owner_user_id: Option<&UserId>,
-    after: u64,
+    start: JournalPageStart,
     limit: usize,
 ) -> Result<Vec<ProcessJournalEntry>, ProcessJournalStoreError>
 where
     F: RootFilesystem,
 {
-    let lower = i64::try_from(after.saturating_add(1)).map_err(|_| {
-        ProcessJournalStoreError::InvalidRequest(
-            "process journal cursor exceeds indexed integer range".to_string(),
-        )
-    })?;
     let prefix = scoped_path(&format!("{MATERIALIZED_PREFIX}/journal"))?;
     let (index, filter) = match (scope, owner_user_id) {
         (Some(scope), Some(owner_user_id)) => (
@@ -1221,12 +1225,25 @@ where
         index,
         index_key("cursor")?,
         index_key("process_id")?,
-        SortDirection::Ascending,
+        match start {
+            JournalPageStart::After(_) => SortDirection::Ascending,
+            JournalPageStart::Head => SortDirection::Descending,
+        },
         u32::try_from(limit).unwrap_or(Page::MAX_LIMIT),
     );
-    if after > 0 {
+    if let JournalPageStart::After(after) = start
+        && after > 0
+    {
+        let after = i64::try_from(after)
+            .ok()
+            .filter(|after| *after < i64::MAX)
+            .ok_or_else(|| {
+                ProcessJournalStoreError::InvalidRequest(
+                    "process journal cursor exceeds indexed integer range".to_string(),
+                )
+            })?;
         ordered_page = ordered_page.after(ironclaw_filesystem::OrderedQueryCursor {
-            value: IndexValue::I64(lower.saturating_sub(1)),
+            value: IndexValue::I64(after),
             tie_breaker: IndexValue::Text("~".to_string()),
         });
     }

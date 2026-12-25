@@ -633,6 +633,7 @@ where
         .expect("load edge after restart");
     assert_eq!(loaded.status, ProcessLifecycleStatus::Completed);
     assert_eq!(loaded.metadata, request.submission.metadata);
+    let request_after_restart = request.clone();
     restarted
         .submit_process_at_edge(request)
         .await
@@ -643,6 +644,38 @@ where
         .expect("read edge journal after restart");
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].kind, ProcessJournalKind::Completed);
+
+    // The same rows read from the end: the newest ones, oldest of them first.
+    for _ in 0..4 {
+        let mut next = request_after_restart.clone();
+        next.submission.process_id = ProcessId::new();
+        next.submission.operation_id = None;
+        restarted
+            .submit_process_at_edge(next)
+            .await
+            .expect("submit another terminal edge");
+    }
+    let owner = Some(&request_scope.user_id);
+    for owner in [None, owner] {
+        let all = restarted
+            .read_process_journal_after(&request_scope, owner, None, 16)
+            .await
+            .expect("read whole journal");
+        assert_eq!(all.entries.len(), 5);
+        let tail = restarted
+            .read_process_journal_tail(&request_scope, owner, 3)
+            .await
+            .expect("read journal tail");
+        assert_eq!(tail.entries, all.entries[2..]);
+        assert_eq!(tail.next_cursor, all.next_cursor);
+        assert!(tail.truncated, "older entries exist");
+        let whole = restarted
+            .read_process_journal_tail(&request_scope, owner, 5)
+            .await
+            .expect("read journal tail of its exact length");
+        assert_eq!(whole.entries, all.entries);
+        assert!(!whole.truncated);
+    }
 }
 
 fn postgres_test_url() -> Option<String> {

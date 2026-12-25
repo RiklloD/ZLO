@@ -1041,6 +1041,16 @@ pub trait ProcessJournalSource: Send + Sync {
         limit: usize,
     ) -> Result<ProcessJournalPage, Self::Error>;
 
+    /// The newest `limit` entries of one scope, oldest of them first, at a
+    /// cost that does not grow with the journal. `next_cursor` stands at the
+    /// scope's head; `truncated` says that older entries exist.
+    async fn read_process_journal_tail(
+        &self,
+        scope: &ResourceScope,
+        owner_user_id: Option<&UserId>,
+        limit: usize,
+    ) -> Result<ProcessJournalPage, Self::Error>;
+
     /// Read the authoritative process journal in global cursor order for
     /// host-owned durable projection consumers.
     async fn read_process_journal_log_after(

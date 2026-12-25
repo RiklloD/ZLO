@@ -474,6 +474,113 @@ async fn replay_projection_snapshot_reuses_run_state_checkpoints() {
     );
 }
 
+/// `runs` finished runs of three events each; `running` names the runs whose
+/// last two events have not happened.
+fn long_thread_events(
+    scope: &ResourceScope,
+    runs: usize,
+    running: &[usize],
+) -> Vec<EventLogEntry<RuntimeEvent>> {
+    let model = CapabilityId::new("loop.model").unwrap();
+    let mut entries = Vec::new();
+    for run in 0..runs {
+        let scope = ResourceScope {
+            invocation_id: InvocationId::new(),
+            ..scope.clone()
+        };
+        let mut events = vec![RuntimeEvent::model_started(scope.clone(), model.clone())];
+        if !running.contains(&run) {
+            events.push(RuntimeEvent::model_completed(scope.clone(), model.clone()));
+            events.push(RuntimeEvent::loop_completed(scope, model.clone()));
+        }
+        for record in events {
+            entries.push(EventLogEntry {
+                cursor: EventCursor::new(entries.len() as u64 + 1),
+                record,
+            });
+        }
+    }
+    entries
+}
+
+#[tokio::test]
+async fn snapshot_at_head_stands_at_the_head_of_a_stream_longer_than_a_page() {
+    let scope = scope_for_thread(ThreadId::new("thread-long").unwrap());
+    // 10,000 events; the third run never ended.
+    let entries = long_thread_events(&scope, 3_334, &[2]);
+    let head = entries.last().unwrap().cursor;
+    assert_eq!(head, EventCursor::new(10_000));
+    let still_running = entries[6].record.scope.invocation_id;
+    let newest = entries.last().unwrap().record.scope.invocation_id;
+    let log = Arc::new(CountingDurableEventLog::new(entries));
+    let service = ReplayEventProjectionService::new(Arc::clone(&log));
+    let request = ProjectionRequest {
+        scope: ProjectionScope::from_resource_scope(&scope),
+        after: None,
+        limit: 256,
+    };
+
+    let snapshot = service.snapshot_at_head(request.clone()).await.unwrap();
+
+    assert_eq!(snapshot.next_cursor.runtime, head);
+    assert!(!snapshot.truncated);
+    assert!(snapshot.timeline.entries.is_empty());
+    assert_eq!(snapshot.runs.len(), 256, "the state sent is bounded");
+    assert_eq!(snapshot.runs[0].invocation_id, newest, "newest first");
+    assert!(
+        snapshot
+            .runs
+            .iter()
+            .any(|run| run.invocation_id == still_running
+                && run.status == RunProjectionStatus::Running),
+        "a run still going is not crowded out by finished ones"
+    );
+    let cold_reads = log.reads().len();
+    assert_eq!(cold_reads, 41, "one pass over the stream, 256 at a time");
+
+    let again = service.snapshot_at_head(request).await.unwrap();
+    assert_eq!(again, snapshot);
+    assert_eq!(
+        log.reads()[cold_reads..],
+        [Some(head)],
+        "opening again reads only what is new, however long the stream"
+    );
+}
+
+#[tokio::test]
+async fn updates_to_head_replays_a_page_and_asks_for_a_rebase_beyond_it() {
+    let scope = scope_for_thread(ThreadId::new("thread-behind").unwrap());
+    let entries = long_thread_events(&scope, 100, &[]);
+    let log = Arc::new(CountingDurableEventLog::new(entries));
+    let service = ReplayEventProjectionService::new(Arc::clone(&log));
+    let projection_scope = ProjectionScope::from_resource_scope(&scope);
+    let after = |cursor| ProjectionRequest {
+        scope: projection_scope.clone(),
+        after: Some(ProjectionCursor::for_scope(
+            projection_scope.clone(),
+            EventCursor::new(cursor),
+        )),
+        limit: 256,
+    };
+
+    let error = service.updates_to_head(after(43)).await.unwrap_err();
+    assert!(
+        matches!(error, ProjectionError::RebaseRequired { ref requested, .. }
+            if requested.runtime == EventCursor::new(43)),
+        "257 events do not fit a page of 256: {error:?}"
+    );
+    assert_eq!(
+        log.reads().len(),
+        1,
+        "nothing is folded for a page nobody gets"
+    );
+
+    let replay = service.updates_to_head(after(44)).await.unwrap();
+    assert_eq!(replay.updates.len(), 256);
+    assert_eq!(replay.next_cursor.runtime, EventCursor::new(300));
+    assert!(!replay.truncated);
+}
+
 #[tokio::test]
 async fn replay_projection_updates_return_rebase_signal_for_foreign_or_stale_cursor() {
     let log = Arc::new(InMemoryDurableEventLog::new());

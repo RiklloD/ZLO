@@ -3,13 +3,13 @@ use std::{cmp::Ordering, collections::HashSet};
 use ironclaw_event_log::EventCursor;
 use ironclaw_event_projections::{
     CapabilityActivityProjection, CapabilityActivityStatus, ProjectionReplay, ProjectionSnapshot,
-    RunStatusProjection,
+    RunProjectionStatus, RunStatusProjection,
 };
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::product_adapter::ProductAdapterError;
 use ironclaw_product_contracts::outbound::ProductOutboundPayload;
 
-use super::PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS;
+use super::{PRODUCT_BASELINE_FINISHED_RUNS, PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS};
 
 pub enum RuntimePayloadCandidate {
     State { runs: Vec<RunStatusProjection> },
@@ -60,6 +60,12 @@ impl RuntimePayloads {
         self.slots.len()
     }
 
+    /// Whether every payload before the last slot is there and that slot waits
+    /// for a preview (nothing is resolved behind a pending slot).
+    pub fn ends_in_pending(&self) -> bool {
+        matches!(self.slots.last(), Some(RuntimePayloadSlot::Pending))
+    }
+
     pub fn deliver_after(
         self,
         already_delivered: usize,
@@ -88,11 +94,45 @@ pub struct DeliveredRuntimePayload {
 }
 
 pub fn snapshot_payload_candidates(snapshot: ProjectionSnapshot) -> Vec<RuntimePayloadCandidate> {
+    let (runs, capability_activities) = baseline_state(snapshot);
     runtime_payload_candidates(
-        snapshot.runs,
-        snapshot.capability_activities,
+        runs,
+        capability_activities,
         PRODUCT_RUNTIME_ITEM_MAX_PAYLOADS,
     )
+}
+
+/// What of a snapshot a subscriber cannot read from the thread timeline: the
+/// runs still going and the newest finished ones with their activity, and how
+/// the other runs ended that did not end well (the transcript does not say).
+fn baseline_state(
+    snapshot: ProjectionSnapshot,
+) -> (Vec<RunStatusProjection>, Vec<CapabilityActivityProjection>) {
+    let ProjectionSnapshot {
+        mut runs,
+        mut capability_activities,
+        ..
+    } = snapshot;
+    let mut finished = runs
+        .iter()
+        .filter(|run| run.status != RunProjectionStatus::Running)
+        .map(|run| (run.last_cursor, run.invocation_id))
+        .collect::<Vec<_>>();
+    finished.sort_by_key(|(last_cursor, _)| std::cmp::Reverse(*last_cursor));
+    let left_out = finished
+        .into_iter()
+        .skip(PRODUCT_BASELINE_FINISHED_RUNS)
+        .map(|(_, invocation_id)| invocation_id)
+        .collect::<HashSet<_>>();
+    runs.retain(|run| {
+        run.status != RunProjectionStatus::Completed || !left_out.contains(&run.invocation_id)
+    });
+    capability_activities.retain(|activity| {
+        activity
+            .run_id
+            .is_none_or(|run_id| !left_out.contains(&run_id))
+    });
+    (runs, capability_activities)
 }
 
 pub fn replay_payload_candidates(replay: &ProjectionReplay) -> Vec<RuntimePayloadCandidate> {

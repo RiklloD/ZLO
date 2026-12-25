@@ -1208,6 +1208,15 @@ mod tests {
             panic!("journal paging is not used by the current-state test")
         }
 
+        async fn read_process_journal_tail(
+            &self,
+            _scope: &ResourceScope,
+            _owner_user_id: Option<&UserId>,
+            _limit: usize,
+        ) -> Result<ProcessJournalPage, Self::Error> {
+            panic!("the journal tail is not used by the run outcome observer")
+        }
+
         async fn read_process_journal_log_after(
             &self,
             _after: Option<ProcessJournalCursor>,
@@ -1268,6 +1277,15 @@ mod tests {
                 truncated: false,
                 rebase_required: None,
             })
+        }
+
+        async fn read_process_journal_tail(
+            &self,
+            _scope: &ResourceScope,
+            _owner_user_id: Option<&UserId>,
+            _limit: usize,
+        ) -> Result<ProcessJournalPage, Self::Error> {
+            panic!("the journal tail is not used by the run outcome observer")
         }
 
         async fn read_process_journal_log_after(
