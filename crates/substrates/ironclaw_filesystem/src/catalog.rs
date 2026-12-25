@@ -7,8 +7,8 @@ use crate::backend::{EventRecord, StorageTxn};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, BackendId, BackendKind, Capability, CasExpectation,
     ContentKind, DirEntry, Entry, FileStat, FilesystemError, Filter, IndexPolicy, IndexSpec, Page,
-    RecordVersion, RootFilesystem, SeqNo, StorageClass, VersionedEntry, path_prefix_matches,
-    root::validate_atomic_subtree_entries,
+    RecordKind, RecordVersion, RootFilesystem, SeqNo, StorageClass, VersionedEntry,
+    path_prefix_matches, root::validate_atomic_subtree_entries,
 };
 
 /// Trusted catalog record for one virtual filesystem mount.
@@ -243,6 +243,17 @@ impl RootFilesystem for CompositeRootFilesystem {
         self.matching_mount(path)?
             .backend
             .query(path, filter, page)
+            .await
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        self.matching_mount(path)?
+            .backend
+            .record_paths(path, kind)
             .await
     }
 
