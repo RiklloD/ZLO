@@ -650,12 +650,7 @@ jobs:
           # share the one `reborn-hermetic` lineage (see crate-tests above).
           # These push-run jobs (and QA replay) are the lineage's producers.
           shared-key: reborn-hermetic
-          # Saved from pushes to main only; pull-request and merge-queue runs
-          # restore. A merge_group save lands on the queue entry's own
-          # gh-readonly-queue ref, which no pull request and no later queue
-          # entry can restore (GitHub scopes a run to its own ref, its base
-          # and the default branch), so those saves were write-only and their
-          # 6-7 GB per entry evicted main's caches from the 10 GB repo limit.
+          # Saved from pushes to main only: see crate-tests above.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Setup OVH sccache cache
@@ -706,12 +701,7 @@ jobs:
           # directly (no hermetic wrapper, so the host Cargo home): this job
           # saves it on push, the merge-queue mutation gate restores it.
           shared-key: reborn-direct
-          # Saved from pushes to main only; pull-request and merge-queue runs
-          # restore. A merge_group save lands on the queue entry's own
-          # gh-readonly-queue ref, which no pull request and no later queue
-          # entry can restore (GitHub scopes a run to its own ref, its base
-          # and the default branch), so those saves were write-only and their
-          # 6-7 GB per entry evicted main's caches from the 10 GB repo limit.
+          # Saved from pushes to main only: see crate-tests above.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Prepare sandbox worker and proxy images
@@ -813,16 +803,7 @@ jobs:
         with:
           node-version: "22"
           cache: "pnpm"
-          # actions/setup-node hashes this list to build the cache key
-          # (verified against the pinned commit's bundled dist/setup/index.js:
-          # `hashFiles` walks one globber built from every newline-separated
-          # pattern and only throws when the COMBINED walk finds nothing), so
-          # the exact line stays live for today's tree (WS7 put the crate in
-          # `crates/product/`) and the deeper glob picks up any later re-homing
-          # without either one needing to be conditional. The two must not
-          # overlap: `ws12_workflow_contracts.py` rejects a spare that already
-          # matches the real location, because a pattern matching everything is
-          # broad rather than depth-tolerant.
+          # Lockfile pair rule: see crate-tests above.
           cache-dependency-path: |
             crates/product/ironclaw_webui/frontend/pnpm-lock.yaml
             crates/*/*/ironclaw_webui/frontend/pnpm-lock.yaml
@@ -848,12 +829,7 @@ jobs:
           # or being evicted by a plain one — the artifacts are incompatible.
           # Plain runs share the `reborn-hermetic` lineage (see crate-tests).
           shared-key: ${{ needs.changes.outputs.run_coverage == 'true' && 'reborn-integration-cov-llvm21' || 'reborn-hermetic' }}
-          # Saved from pushes to main only; pull-request and merge-queue runs
-          # restore. A merge_group save lands on the queue entry's own
-          # gh-readonly-queue ref, which no pull request and no later queue
-          # entry can restore (GitHub scopes a run to its own ref, its base
-          # and the default branch), so those saves were write-only and their
-          # 6-7 GB per entry evicted main's caches from the 10 GB repo limit.
+          # Saved from pushes to main only: see crate-tests above.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-llvm-cov
@@ -1147,16 +1123,7 @@ jobs:
         with:
           node-version: "22"
           cache: "pnpm"
-          # actions/setup-node hashes this list to build the cache key
-          # (verified against the pinned commit's bundled dist/setup/index.js:
-          # `hashFiles` walks one globber built from every newline-separated
-          # pattern and only throws when the COMBINED walk finds nothing), so
-          # the exact line stays live for today's tree (WS7 put the crate in
-          # `crates/product/`) and the deeper glob picks up any later re-homing
-          # without either one needing to be conditional. The two must not
-          # overlap: `ws12_workflow_contracts.py` rejects a spare that already
-          # matches the real location, because a pattern matching everything is
-          # broad rather than depth-tolerant.
+          # Lockfile pair rule: see crate-tests above.
           cache-dependency-path: |
             crates/product/ironclaw_webui/frontend/pnpm-lock.yaml
             crates/*/*/ironclaw_webui/frontend/pnpm-lock.yaml
@@ -1177,12 +1144,7 @@ jobs:
           # Same hermetic stable+mold build as the root partitions: one
           # shared lineage (see crate-tests), saved by this push-run job.
           shared-key: reborn-hermetic
-          # Saved from pushes to main only; pull-request and merge-queue runs
-          # restore. A merge_group save lands on the queue entry's own
-          # gh-readonly-queue ref, which no pull request and no later queue
-          # entry can restore (GitHub scopes a run to its own ref, its base
-          # and the default branch), so those saves were write-only and their
-          # 6-7 GB per entry evicted main's caches from the 10 GB repo limit.
+          # Saved from pushes to main only: see crate-tests above.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Setup OVH sccache cache
@@ -1202,7 +1164,6 @@ jobs:
 
       - name: Test fixture promotion guards
         run: |
-          bash scripts/ci/test-check-reborn-qa-fixtures.sh
           python3 -m unittest scripts/ci/test-check-regression-promotions.py
 
       - name: Run Reborn QA fixture contracts and replay

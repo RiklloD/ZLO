@@ -2,8 +2,8 @@
 #
 # codebase-graph.sh — freshness status for the codebase-memory knowledge graph.
 #
-# The graph (.codebase-memory/graph.db.zst) is a committed bootstrap snapshot indexed
-# by the codebase-memory MCP server. Local artifact metadata remains git-ignored. This
+# The graph (.codebase-memory/graph.db.zst) is built locally on demand by the
+# codebase-memory MCP server and is git-ignored, like its artifact metadata. This
 # script only INSPECTS freshness; the actual (re)indexing is done through MCP tools:
 #   - build/refresh: index_repository(repo_path=".", persistence=true)
 #   - delta/impact: detect_changes(since="<indexed-commit>")

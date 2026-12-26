@@ -249,12 +249,6 @@ owned evidence and a green portable smoke must not be read as proof of them.
 
 ## Deep tier (nightly)
 
-`codebase-graph-refresh.yml` runs at 02:30 UTC, regenerates the committed
-`.codebase-memory/graph.db.zst` bootstrap snapshot from the default branch with
-a checksum-pinned `codebase-memory-mcp`, and opens or updates a normal review
-PR through the repository GitHub App. It never pushes generated state directly
-to `main`; required checks and human approval remain in the path.
-
 `nightly-deep-ci.yml` (04:00 UTC) reuses `platform-and-compat.yml`,
 `reborn-tests.yml`, and `reborn-e2e.yml` via `workflow_call` at full scope.
 `reborn-e2e.yml` owns the deterministic Reborn surface coverage used by pull
@@ -286,9 +280,7 @@ scheduled-live bindings to the exact `live-canary.yml` job, case id, and
 `covered`: a recorded trace or declared cron is never presented as a passing
 live result.
 
-The legacy v1 suite (`test.yml`) is deliberately not invoked — see the
-freeze note in `nightly-deep-ci.yml`. Two hard-won gotchas are encoded in
-the configuration:
+Two hard-won gotchas are encoded in the configuration:
 
 - **`github.event_name` in a reusable workflow is the caller's event** — it is
   never `workflow_call`. Conditions written as `github.event_name ==
@@ -311,8 +303,7 @@ the configuration:
 ### Nightly alerting
 
 One path only: `nightly-watchdog.yml` (08:00 UTC) checks the latest scheduled
-run of each nightly — Codebase Graph Refresh, Nightly Deep CI, Reborn
-Playwright, IronClaw Stress. A
+run of each nightly: Nightly Deep CI, Reborn Playwright, IronClaw Stress. A
 run that is missing, stale (>26h: the cron didn't fire),
 or concluded anything but success posts a failure line (workflow, conclusion,
 failed job names, run link) to the Slack channel behind
@@ -327,8 +318,8 @@ own run on a startup_failure and can never see a cron that didn't fire.
 
 `main-ci-slack-alerts.yml` watches completed `workflow_run` events for the
 current `push` to `main` and `merge_group` workflows: Code Style, Tests
-(Reborn), Reborn E2E, Platform & Compat, Replay Snapshot Gate, Code Coverage,
-nearai-bench dispatcher tests, and Release-plz. Any watched run that concludes
+(Reborn), Reborn E2E, Platform & Compat, Code Coverage, and nearai-bench
+dispatcher tests. Any watched run that concludes
 `failure`, `timed_out`, `action_required`, or `startup_failure` posts a Slack
 message with the workflow, conclusion, failed job and step names, available
 failure annotations, commit, actor, and run link. Merge-queue alerts also
@@ -378,16 +369,6 @@ points, including their existing optional DIND dispatch. The manual
 - **Benchmark compilation** (`cargo bench --no-run`) runs on push and nightly
   only, and the clippy lanes do not pass `--benches`. Bench targets exist only
   in `crates/substrates/ironclaw_safety` today.
-- **Replay Snapshot Gate** runs on push + via the nightly legacy suite; it
-  covers the retiring v1 engine.
-- **The legacy v1 suites are deliberately invoked nowhere** — v1 (`src/`) is
-  frozen pending removal. `test.yml` (the only place the root `ironclaw`
-  package's tests run) is no longer called by nightly, and the former
-  `nightly-e2e.yml` scheduler for the v1 browser suite (`e2e.yml` full mode)
-  is deleted — it had zero successful runs in retained history. Until `src/`
-  is deleted, a v1 bug fix that must land should temporarily restore the
-  `deterministic-deep-tests` call in `nightly-deep-ci.yml` (and/or dispatch
-  `e2e.yml` manually). Delete `test.yml` and `e2e.yml` together with `src/`.
 - **Broad full-path extension↔provider mutation coverage remains legacy-only**:
   `test_reborn_emulate_full_path.py` still boots the legacy binary. The Reborn
   E2E job now replays every harvested live-QA model trace against Emulate's

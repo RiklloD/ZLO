@@ -18,11 +18,6 @@
 #   reason = "why this whole crate is out of scope for this report"
 #   issue  = "https://github.com/nearai/ironclaw/issues/5657"   # required: tracking issue
 
-# The two crates below are v1-only (consumed exclusively by root `ironclaw`, no
-# crates/*/Cargo.toml dependents); already covered by .github/workflows/test.yml ("Tests (Legacy)"). Tracked by #5657.
-# (`ironclaw_embeddings` was the third; its crate was deleted in WS8, so its
-# exemption went with it.)
-
 # These public facade modules contain declarations and re-exports only. Rust
 # coverage therefore emits no LCOV source record for them; executable behavior
 # remains accounted for in the owned implementation modules. Tracked by #6524.
@@ -102,16 +97,6 @@ module = "crates/domains/ironclaw_llm/src/anthropic_oauth/tests.rs"
 reason = "Test-only module stored under src/ for private transport access; cargo-llvm-cov omits test harness source from production LCOV while the exercised anthropic_oauth.rs production lines remain coverage-gated."
 issue  = "https://github.com/nearai/ironclaw/issues/6984"
 
-[[exemption]]
-crate  = "ironclaw_gateway"
-reason = "v1-only: consumed only by root `ironclaw` (src/channels/web/platform/static_files.rs, src/channels/web/handlers/frontend.rs); no crates/* dependents. Covered by \"Tests (Legacy)\"."
-issue  = "https://github.com/nearai/ironclaw/issues/5657"
-
-[[exemption]]
-crate  = "ironclaw_tui"
-reason = "v1-only: consumed only by root `ironclaw` (src/main.rs, src/channels/tui.rs); no crates/* dependents. Crate's own doc comment confirms it bridges INTO v1, not Reborn. Covered by \"Tests (Legacy)\"."
-issue  = "https://github.com/nearai/ironclaw/issues/5657"
-
 # Declarative facades and vocabulary files do not contain LLVM-instrumentable
 # production statements. Their underlying modules are still included in both
 # crate coverage and the changed-production-line gate. Tracked as part of the
@@ -145,11 +130,6 @@ issue  = "https://github.com/nearai/ironclaw/issues/6524"
 [[exemption]]
 module = "crates/domains/ironclaw_outbound/src/lib.rs"
 reason = "Declarative crate facade: module declarations and re-exports only; executable outbound modules remain covered."
-issue  = "https://github.com/nearai/ironclaw/issues/6524"
-
-[[exemption]]
-module = "crates/product/ironclaw_assistant/src/lib.rs"
-reason = "Declarative crate facade: module declarations and re-exports only; executable product modules remain covered."
 issue  = "https://github.com/nearai/ironclaw/issues/6524"
 
 [[exemption]]
