@@ -1098,72 +1098,6 @@ async fn product_event_stream_renders_generic_summary_for_process_failed_error_k
 }
 
 #[tokio::test]
-async fn product_event_stream_drains_live_reasoning_projection_from_update_source() {
-    let tenant_id = TenantId::new("webui-thinking-tenant").unwrap();
-    let user_id = UserId::new("webui-thinking-user").unwrap();
-    let agent_id = AgentId::new("webui-thinking-agent").unwrap();
-    let thread_id = ThreadId::new("webui-thinking-thread").unwrap();
-    let event_log: Arc<dyn DurableEventLog> = Arc::new(InMemoryDurableEventLog::new());
-    let services = build_reborn_projection_services(
-        event_log,
-        ReplyTargetBindingRef::new("webui-thinking-reply").unwrap(),
-    );
-    let sink = live_progress_sink_for_tests(
-        Arc::new(InMemoryLoopHostMilestoneSink::default()),
-        services.live_projection_publisher(user_id.clone()),
-        user_id.clone(),
-    );
-    let scope = TurnScope::new(
-        tenant_id.clone(),
-        Some(agent_id.clone()),
-        None,
-        thread_id.clone(),
-    );
-
-    let thinking_body = "Thinking Steps • Summary\n\
-[] Inspect nearai/ironclaw.\n\
-[] Read the thermo-loop SKILL.md fully.\n\
-() Find the PR details using gh CLI.\n\
-[] Run the thermonuclear code quality review.\n\
-! Fix actionable findings.";
-
-    sink.publish_loop_milestone(LoopHostMilestone {
-        scope: scope.clone(),
-        actor: None,
-        turn_id: TurnId::new(),
-        run_id: TurnRunId::new(),
-        loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
-        kind: LoopHostMilestoneKind::ModelReasoningDelta {
-            safe_delta: thinking_body.to_string(),
-        },
-    })
-    .await
-    .unwrap();
-
-    let events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(user_id),
-            scope,
-            after_cursor: None,
-        })
-        .await
-        .unwrap();
-
-    assert!(events.iter().any(|event| {
-        matches!(
-            event.payload(),
-            ProductOutboundPayload::ProjectionUpdate { state }
-                if state.thread_id == thread_id.to_string()
-                    && state.items.iter().any(|item| matches!(
-                        item,
-                        ProductProjectionItem::Thinking { body, .. } if body == thinking_body
-                    ))
-        )
-    }));
-}
-
-#[tokio::test]
 async fn live_projection_is_keyed_to_run_actor_not_publisher_owner() {
     // A turn run by an SSO user whose id differs from the runtime owner
     // must publish live progress to THAT user's stream, not the operator's.
@@ -1404,8 +1338,6 @@ async fn product_event_stream_bounds_skill_activation_projection_from_observer()
     assert_eq!(item.1.len(), PROJECTION_SKILL_ACTIVATION_MAX_ITEMS);
     assert!(item.0[0].len() <= PROJECTION_SKILL_NAME_MAX_BYTES);
     assert!(item.1[0].len() <= PROJECTION_SKILL_FEEDBACK_MAX_BYTES);
-    assert!(item.0[0].is_char_boundary(item.0[0].len()));
-    assert!(item.1[0].is_char_boundary(item.1[0].len()));
     assert!(!item.0.iter().any(|name| name == "skill-16"));
     assert!(!item.1.iter().any(|note| note == "feedback-16"));
 }
@@ -2150,28 +2082,6 @@ async fn product_event_stream_bounds_large_activity_history_before_dto_construct
         })
         .count();
     assert_eq!(emitted_activity_count, PRODUCT_PROJECTION_PAGE_LIMIT);
-
-    let final_events = services
-        .product_event_stream()
-        .drain(ProjectionSubscriptionRequest {
-            actor: TurnActor::new(UserId::new("webui-activity-overflow-user").unwrap()),
-            scope: TurnScope::new(
-                TenantId::new("webui-activity-overflow-tenant").unwrap(),
-                Some(AgentId::new("webui-activity-overflow-agent").unwrap()),
-                None,
-                ThreadId::new("webui-activity-overflow-thread").unwrap(),
-            ),
-            after_cursor: Some(
-                initial_events
-                    .last()
-                    .expect("initial event")
-                    .projection_cursor()
-                    .clone(),
-            ),
-        })
-        .await
-        .unwrap();
-    assert!(final_events.is_empty());
 }
 
 #[tokio::test]

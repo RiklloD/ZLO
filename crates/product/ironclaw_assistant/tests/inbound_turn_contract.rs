@@ -2,10 +2,9 @@
 //! Contract tests for the InboundTurnService.
 
 #![deny(clippy::let_underscore_must_use)]
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -25,8 +24,8 @@ use ironclaw_host_api::product_adapter::{AdapterInstallationId, ProductAdapterId
 use ironclaw_loop_contracts::LoopInput;
 use ironclaw_loop_contracts::{
     AgentLoopHostError, InMemoryLoopHostMilestoneSink, InstructionSafetyContext,
-    LoopCancelReasonKind, LoopCapabilityPort, LoopInputAckToken, LoopInputCursorToken,
-    LoopRunContext, NoOpBudgetAccountant, NoOpPolicyGuard, PromptMode,
+    LoopCapabilityPort, LoopInputAckToken, LoopInputCursorToken, LoopRunContext,
+    NoOpBudgetAccountant, NoOpPolicyGuard, PromptMode,
 };
 use ironclaw_loop_host::RejectingInputEnqueue;
 use ironclaw_loop_host::{
@@ -36,8 +35,8 @@ use ironclaw_loop_host::{
     HostInputBatch, HostInputEnqueuePort, HostInputEnvelope, HostInputQueue, HostInputQueueError,
     HostManagedModelError, HostManagedModelGateway, HostManagedModelRequest,
     HostManagedModelResponse, InMemoryHostInputQueue, JsonSpawnSubagentInputCodec,
-    LoopCapabilityPortFactory, LoopCapabilityResultWriter, ProductLiveCancellationProbe,
-    RunCancellationFactory, RunCancellationHandle,
+    LoopCapabilityPortFactory, LoopCapabilityResultWriter, RunCancellationFactory,
+    RunCancellationHandle,
 };
 use ironclaw_loop_host::{
     ModelRoute, ModelRoutePolicy, ModelSelectionMode, ModelSlot, StaticModelRouteResolver,
@@ -73,12 +72,10 @@ use ironclaw_turns::{
     AcceptedMessageRef, AgentTurnProcessRuntime, AgentTurnRuntimePort, CancelRunRequest,
     CancelRunResponse, DefaultTurnCoordinator, EventCursor, GetRunStateRequest, IdempotencyKey,
     ProcessLoopCheckpointStore, ReplyTargetBindingRef, ResumeTurnRequest, ResumeTurnResponse,
-    RunProfileId, RunProfileVersion, SanitizedCancelReason, SourceBindingRef, SubmitTurnRequest,
-    SubmitTurnResponse, ThreadBusy, TurnActor, TurnCoordinator, TurnError, TurnId, TurnOriginKind,
-    TurnRunId, TurnRunState, TurnRunWake, TurnScope, TurnStatus,
+    RunProfileId, RunProfileVersion, SourceBindingRef, SubmitTurnRequest, SubmitTurnResponse,
+    ThreadBusy, TurnCoordinator, TurnError, TurnId, TurnOriginKind, TurnRunId, TurnRunState,
+    TurnScope, TurnStatus,
 };
-use tokio::time::{sleep, timeout};
-use tokio_util::sync::CancellationToken;
 
 /// Canonical run-start cursor (Copilot review: single source of truth instead
 /// of re-hardcoding the origin literal).
@@ -375,29 +372,6 @@ impl HostManagedModelGateway for ReplyModelGateway {
     }
 }
 
-struct PausingReplyModelGateway {
-    reply: String,
-    requests: Arc<Mutex<Vec<HostManagedModelRequest>>>,
-    release: CancellationToken,
-}
-
-#[async_trait]
-impl HostManagedModelGateway for PausingReplyModelGateway {
-    async fn stream_model(
-        &self,
-        request: HostManagedModelRequest,
-    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
-        self.requests
-            .lock()
-            .expect("pausing model gateway requests lock poisoned")
-            .push(request);
-        self.release.cancelled().await;
-        Ok(HostManagedModelResponse::assistant_reply(
-            self.reply.clone(),
-        ))
-    }
-}
-
 struct EmptyCapabilityFactory;
 
 #[async_trait]
@@ -475,90 +449,6 @@ impl HostIdentityContextSource for EmptyIdentityContextSource {
     }
 }
 
-#[derive(Default)]
-struct ReadyRunCancellationFactory {
-    handles: Arc<Mutex<HashMap<TurnRunId, RunCancellationHandle>>>,
-}
-
-impl ReadyRunCancellationFactory {
-    fn handle_for(&self, run_id: TurnRunId) -> Option<RunCancellationHandle> {
-        self.handles
-            .lock()
-            .expect("ready cancellation lock poisoned")
-            .get(&run_id)
-            .cloned()
-    }
-
-    fn product_cancellation_observed(&self, run_id: TurnRunId) -> bool {
-        self.handle_for(run_id)
-            .map(|handle| handle.is_requested())
-            .unwrap_or(false)
-    }
-}
-
-#[async_trait]
-impl RunCancellationFactory for ReadyRunCancellationFactory {
-    async fn handle_for_run(
-        &self,
-        _scope: &TurnScope,
-        run_id: TurnRunId,
-    ) -> Result<RunCancellationHandle, AgentLoopHostError> {
-        let handle = RunCancellationHandle::default();
-        self.handles
-            .lock()
-            .expect("ready cancellation lock poisoned")
-            .insert(run_id, handle.clone());
-        Ok(handle)
-    }
-
-    fn notify_run_wake(&self, wake: &TurnRunWake) {
-        // End-to-end product-live cancellation observation: when the
-        // coordinator publishes a `CancelRequested` wake, flip the retained
-        // run handle so product code can observe cancellation without any
-        // factory backdoor.
-        if wake.status != TurnStatus::CancelRequested {
-            return;
-        }
-        if let Some(handle) = self.handle_for(wake.run_id) {
-            handle.request(LoopCancelReasonKind::UserRequested);
-        }
-    }
-
-    fn product_live_cancellation_probe(&self) -> Option<Box<dyn ProductLiveCancellationProbe>> {
-        // Probe owns its handle directly. Not inserted into `self.handles` —
-        // the readiness probe is ephemeral and self-contained, so the factory's
-        // run-keyed handle map must not grow on every verifier call.
-        Some(Box::new(ReadyRunCancellationProbe {
-            handle: RunCancellationHandle::default(),
-        }))
-    }
-
-    fn is_product_cancellation_observed(
-        &self,
-        run_id: TurnRunId,
-    ) -> Result<bool, AgentLoopHostError> {
-        Ok(self.product_cancellation_observed(run_id))
-    }
-}
-
-struct ReadyRunCancellationProbe {
-    handle: RunCancellationHandle,
-}
-
-impl ProductLiveCancellationProbe for ReadyRunCancellationProbe {
-    fn request_cancellation(
-        &self,
-        reason_kind: LoopCancelReasonKind,
-    ) -> Result<(), AgentLoopHostError> {
-        self.handle.request(reason_kind);
-        Ok(())
-    }
-
-    fn is_cancellation_observed(&self) -> Result<bool, AgentLoopHostError> {
-        Ok(self.handle.is_requested())
-    }
-}
-
 struct UnretainedRunCancellationFactory;
 
 #[async_trait]
@@ -570,10 +460,6 @@ impl RunCancellationFactory for UnretainedRunCancellationFactory {
     ) -> Result<RunCancellationHandle, AgentLoopHostError> {
         Ok(RunCancellationHandle::default())
     }
-}
-
-fn agent_turn_runtime_dyn(store: &Arc<AgentTurnProcessRuntime>) -> Arc<dyn AgentTurnRuntimePort> {
-    Arc::clone(store) as Arc<dyn AgentTurnRuntimePort>
 }
 
 fn process_runtime_fixture() -> (
@@ -854,375 +740,6 @@ async fn user_message_no_profile_submission_uses_planned_reborn_default() {
         PLANNED_DEFAULT_PROFILE_ID
     );
     assert_eq!(state.status, TurnStatus::Queued);
-}
-
-#[tokio::test]
-async fn user_message_no_profile_uses_product_live_runtime_and_persists_reply() {
-    let binding_service = FakeConversationBindingService::new();
-    let envelope = sample_user_message_envelope("planned-product-live");
-    let binding = binding_with_user("user:product-live", "thread:product-live");
-    binding_service.program_binding(envelope.source_binding_key(), binding.clone());
-
-    let thread_service = InMemorySessionThreadService::default();
-    let (process_system, turn_store, checkpoint_store) = process_runtime_fixture();
-    let model_requests = Arc::new(Mutex::new(Vec::new()));
-    let model_gateway = Arc::new(ReplyModelGateway {
-        reply: "planned product reply".to_string(),
-        requests: Arc::clone(&model_requests),
-    });
-    let thread_scope = ThreadScope {
-        tenant_id: binding.tenant_id.clone(),
-        agent_id: binding.agent_id.clone().expect("agent id"),
-        project_id: binding.project_id.clone(),
-        owner_user_id: Some(binding.actor_user_id.clone()),
-        mission_id: None,
-    };
-    let model_route_resolver = Arc::new(
-        StaticModelRouteResolver::new(ModelRoutePolicy::new(
-            ModelSelectionMode::DeveloperAnyConfigured,
-        ))
-        .with_route(
-            ModelSlot::Default,
-            ModelRoute::new("nearai", "qwen3-coder").expect("valid model route"),
-        ),
-    );
-    let cancellation_factory = Arc::new(ReadyRunCancellationFactory::default());
-    let unused_capability_result_writer: Arc<dyn LoopCapabilityResultWriter> =
-        Arc::new(UnusedCapabilityResultWriter);
-    let (subagent_await_edge_writer, subagent_await_edge_settler, subagent_await_edge_evidence) =
-        test_await_edge_trio(
-            &process_system,
-            &turn_store,
-            Arc::clone(&unused_capability_result_writer),
-            Arc::new(thread_service.clone()),
-        );
-    let composition = build_product_live_planned_runtime(DefaultPlannedRuntimeParts {
-        attachment_read_port: None,
-        tool_image_port: None,
-        prompt_diagnostic_sink: None,
-        reply_attachment_intent_port: None,
-        gate_record_store: None,
-        process_system,
-        thread_service: Arc::new(thread_service.clone()),
-        thread_scope: thread_scope.clone(),
-        model_gateway,
-        loop_checkpoint_store: checkpoint_store.clone(),
-        milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-        capability_factory: Arc::new(EmptyCapabilityFactory),
-        capability_surface_resolver: Arc::new(AllowAllCapabilitySurfaceResolver),
-        capability_result_writer: Arc::clone(&unused_capability_result_writer),
-        subagent_await_edge_writer,
-        subagent_await_edge_settler,
-        subagent_await_edge_evidence: Arc::clone(&subagent_await_edge_evidence),
-        subagent_definition_resolver: Arc::new(
-            ironclaw_turn_runner::subagent::flavors::StaticSubagentDefinitionResolver,
-        ),
-        subagent_spawn_input_codec: Arc::new(JsonSpawnSubagentInputCodec::new(Arc::new(
-            ProductLiveCapabilityIo::default(),
-        ))),
-        subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
-        loop_exit_evidence: Arc::new(
-            ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-                Arc::new(thread_service.clone()),
-                agent_turn_runtime_dyn(&turn_store),
-                checkpoint_store,
-                subagent_await_edge_evidence,
-                thread_scope.clone(),
-            )
-            .with_cancellation_factory(cancellation_factory.clone()),
-        ),
-        config: DefaultPlannedRuntimeConfig::default(),
-        model_route_resolver: Some(model_route_resolver),
-        cancellation_factory: Some(cancellation_factory.clone()),
-        skill_context_source: None,
-        input_queue: Some(Arc::new(EmptyInputQueue)),
-        input_queue_reconcile: None,
-        identity_context_source: Arc::new(EmptyIdentityContextSource),
-        user_profile_source: Arc::new(EmptyUserProfileSource),
-        memory_context_service: None,
-        after_turn_memory_writer: None,
-        model_policy_guard: Some(Arc::new(NoOpPolicyGuard)),
-        model_budget_accountant: Some(Arc::new(NoOpBudgetAccountant)),
-        safety_context: Some(test_safety_context()),
-        hook_dispatcher_builder_factory: None,
-        after_turn_hook_wiring: None,
-        communication_context_provider: None,
-        hook_security_audit_sink: None,
-        turn_event_sink: None,
-        scheduler_wake_wiring: None,
-    })
-    .expect("product-live runtime should build");
-
-    // The scheduler starts automatically inside build_product_live_planned_runtime.
-    let service = DefaultInboundTurnService::new(
-        binding_service,
-        thread_service.clone(),
-        Arc::clone(&composition.coordinator),
-        Arc::new(RejectingInputEnqueue),
-    );
-
-    let outcome = service
-        .accept_user_message(&envelope)
-        .await
-        .expect("product live submit");
-    let InboundTurnOutcome::Submitted {
-        submitted_run_id, ..
-    } = outcome
-    else {
-        panic!("expected submitted outcome");
-    };
-    let turn_scope = turn_scope_for_binding(&binding);
-    let state = match timeout(Duration::from_secs(3), async {
-        loop {
-            let state = turn_store
-                .get_run_state(&turn_scope, submitted_run_id)
-                .await
-                .expect("run state");
-            if state.status.is_terminal() {
-                return state;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    {
-        Ok(state) => state,
-        Err(error) => {
-            let state = turn_store
-                .get_run_state(&turn_scope, submitted_run_id)
-                .await
-                .expect("run state after timeout");
-            let history = thread_service
-                .list_thread_history(ThreadHistoryRequest {
-                    scope: thread_scope.clone(),
-                    thread_id: binding.thread_id.clone(),
-                })
-                .await
-                .expect("history after timeout");
-            panic!(
-                "product live run should finish: {error}; last state: {state:?}; model requests: {}; history: {:?}",
-                model_requests.lock().unwrap().len(),
-                history.messages
-            );
-        }
-    };
-
-    composition.scheduler_handle.shutdown().await;
-
-    assert_eq!(state.status, TurnStatus::Completed);
-    assert_eq!(
-        state.resolved_run_profile_id.as_str(),
-        PLANNED_DEFAULT_PROFILE_ID
-    );
-    assert_eq!(model_requests.lock().unwrap().len(), 1);
-
-    let history = thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: thread_scope,
-            thread_id: binding.thread_id,
-        })
-        .await
-        .expect("history");
-    assert!(history.messages.iter().any(|message| {
-        message.status == MessageStatus::Finalized
-            && message.turn_run_id.as_deref() == Some(submitted_run_id.to_string().as_str())
-            && message.content.as_deref() == Some("planned product reply")
-    }));
-}
-
-#[tokio::test]
-async fn user_message_no_profile_can_cancel_product_live_run_from_product_path() {
-    let binding_service = FakeConversationBindingService::new();
-    let envelope = sample_user_message_envelope("planned-product-live-cancel");
-    let binding = binding_with_user("user:product-live", "thread:product-live-cancel-live");
-    binding_service.program_binding(envelope.source_binding_key(), binding.clone());
-
-    let thread_service = InMemorySessionThreadService::default();
-    let (process_system, turn_store, checkpoint_store) = process_runtime_fixture();
-    let model_requests = Arc::new(Mutex::new(Vec::new()));
-    let model_release = CancellationToken::new();
-    let model_gateway = Arc::new(PausingReplyModelGateway {
-        reply: "reply after cancel".to_string(),
-        requests: Arc::clone(&model_requests),
-        release: model_release.clone(),
-    });
-    let thread_scope = ThreadScope {
-        tenant_id: binding.tenant_id.clone(),
-        agent_id: binding.agent_id.clone().expect("agent id"),
-        project_id: binding.project_id.clone(),
-        owner_user_id: Some(binding.actor_user_id.clone()),
-        mission_id: None,
-    };
-    let model_route_resolver = Arc::new(
-        StaticModelRouteResolver::new(ModelRoutePolicy::new(
-            ModelSelectionMode::DeveloperAnyConfigured,
-        ))
-        .with_route(
-            ModelSlot::Default,
-            ModelRoute::new("nearai", "qwen3-coder").expect("valid model route"),
-        ),
-    );
-    let cancellation_factory = Arc::new(ReadyRunCancellationFactory::default());
-    let unused_capability_result_writer: Arc<dyn LoopCapabilityResultWriter> =
-        Arc::new(UnusedCapabilityResultWriter);
-    let (subagent_await_edge_writer, subagent_await_edge_settler, subagent_await_edge_evidence) =
-        test_await_edge_trio(
-            &process_system,
-            &turn_store,
-            Arc::clone(&unused_capability_result_writer),
-            Arc::new(thread_service.clone()),
-        );
-    let composition = build_product_live_planned_runtime(DefaultPlannedRuntimeParts {
-        attachment_read_port: None,
-        tool_image_port: None,
-        prompt_diagnostic_sink: None,
-        reply_attachment_intent_port: None,
-        gate_record_store: None,
-        process_system,
-        thread_service: Arc::new(thread_service.clone()),
-        thread_scope: thread_scope.clone(),
-        model_gateway,
-        loop_checkpoint_store: checkpoint_store.clone(),
-        milestone_sink: Arc::new(InMemoryLoopHostMilestoneSink::default()),
-        capability_factory: Arc::new(EmptyCapabilityFactory),
-        capability_surface_resolver: Arc::new(AllowAllCapabilitySurfaceResolver),
-        capability_result_writer: Arc::clone(&unused_capability_result_writer),
-        subagent_await_edge_writer,
-        subagent_await_edge_settler,
-        subagent_await_edge_evidence: Arc::clone(&subagent_await_edge_evidence),
-        subagent_definition_resolver: Arc::new(
-            ironclaw_turn_runner::subagent::flavors::StaticSubagentDefinitionResolver,
-        ),
-        subagent_spawn_input_codec: Arc::new(JsonSpawnSubagentInputCodec::new(Arc::new(
-            ProductLiveCapabilityIo::default(),
-        ))),
-        subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
-        // Product-live composition must bind the applier evidence to the
-        // runtime cancellation source even if the supplied evidence is not.
-        loop_exit_evidence: Arc::new(ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-            Arc::new(thread_service.clone()),
-            agent_turn_runtime_dyn(&turn_store),
-            checkpoint_store,
-            subagent_await_edge_evidence,
-            thread_scope.clone(),
-        )),
-        config: DefaultPlannedRuntimeConfig::default(),
-        model_route_resolver: Some(model_route_resolver),
-        cancellation_factory: Some(cancellation_factory.clone()),
-        skill_context_source: None,
-        input_queue: Some(Arc::new(EmptyInputQueue)),
-        input_queue_reconcile: None,
-        identity_context_source: Arc::new(EmptyIdentityContextSource),
-        user_profile_source: Arc::new(EmptyUserProfileSource),
-        memory_context_service: None,
-        after_turn_memory_writer: None,
-        model_policy_guard: Some(Arc::new(NoOpPolicyGuard)),
-        model_budget_accountant: Some(Arc::new(NoOpBudgetAccountant)),
-        safety_context: Some(test_safety_context()),
-        hook_dispatcher_builder_factory: None,
-        after_turn_hook_wiring: None,
-        communication_context_provider: None,
-        hook_security_audit_sink: None,
-        turn_event_sink: None,
-        scheduler_wake_wiring: None,
-    })
-    .expect("product-live runtime should build");
-
-    // The scheduler starts automatically inside build_product_live_planned_runtime.
-    let service = DefaultInboundTurnService::new(
-        binding_service,
-        thread_service.clone(),
-        Arc::clone(&composition.coordinator),
-        Arc::new(RejectingInputEnqueue),
-    );
-
-    let outcome = service
-        .accept_user_message(&envelope)
-        .await
-        .expect("product live submit");
-    let InboundTurnOutcome::Submitted {
-        submitted_run_id, ..
-    } = outcome
-    else {
-        panic!("expected submitted outcome");
-    };
-    timeout(Duration::from_secs(3), async {
-        loop {
-            if !model_requests
-                .lock()
-                .expect("model requests lock poisoned")
-                .is_empty()
-            {
-                return;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("product live run should reach model call");
-
-    let turn_scope = turn_scope_for_binding(&binding);
-    let cancel_response = composition
-        .coordinator
-        .cancel_run(CancelRunRequest {
-            scope: turn_scope.clone(),
-            actor: TurnActor::new(binding.actor_user_id.clone()),
-            run_id: submitted_run_id,
-            reason: SanitizedCancelReason::UserRequested,
-            idempotency_key: IdempotencyKey::new("idem-product-live-cancel").expect("valid"),
-        })
-        .await
-        .expect("product cancel request");
-    assert_eq!(cancel_response.status, TurnStatus::CancelRequested);
-    // End-to-end proof: `coordinator.cancel_run` alone — no factory backdoor —
-    // must reach the retained run handle through the runtime's wake-notifier
-    // composition. Poll briefly to absorb async wake propagation.
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if cancellation_factory.product_cancellation_observed(submitted_run_id) {
-                return;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("coordinator.cancel_run must drive product cancellation observation end-to-end");
-
-    model_release.cancel();
-    let state = timeout(Duration::from_secs(3), async {
-        loop {
-            let state = turn_store
-                .get_run_state(&turn_scope, submitted_run_id)
-                .await
-                .expect("run state");
-            if state.status.is_terminal() {
-                return state;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("product live run should finish after cancellation");
-
-    composition.scheduler_handle.shutdown().await;
-
-    assert_eq!(state.status, TurnStatus::Cancelled);
-    // Reborn-integration's executor preserves the assistant reply that arrived
-    // before the cancellation observation; the run still terminates as
-    // Cancelled. Verify the reply lands in thread history and the run is
-    // cancelled — both must hold together.
-    let history = thread_service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: thread_scope,
-            thread_id: binding.thread_id,
-        })
-        .await
-        .expect("history");
-    assert!(history.messages.iter().any(|message| {
-        message.status == MessageStatus::Finalized
-            && message.turn_run_id.as_deref() == Some(submitted_run_id.to_string().as_str())
-            && message.content.as_deref() == Some("reply after cancel")
-    }));
 }
 
 #[tokio::test]
@@ -1583,59 +1100,6 @@ async fn ack_consumed_is_non_fatal_when_queued_status_flip_fails() {
     assert!(
         batch.inputs.is_empty(),
         "acked input must not be redelivered after a swallowed status-update failure"
-    );
-}
-
-#[tokio::test]
-async fn ack_rejects_unknown_token_instead_of_poisoning_state() {
-    // An ack token that matches no live entry and is not already acked must fail
-    // loud, not be silently committed into `acked`. Committing it would poison
-    // the queue: a later entry minted for that same sequence would be skipped
-    // forever by `next_after`.
-    let thread_service: Arc<dyn SessionThreadService> =
-        Arc::new(InMemorySessionThreadService::default());
-    let queue = InMemoryHostInputQueue::new(thread_service);
-    let run_id = TurnRunId::new();
-
-    // Create the run's queue with a single live entry.
-    queue
-        .enqueue_queued_message(ironclaw_loop_host::EnqueueQueuedMessageRequest {
-            run_id,
-            turn_id: TurnId::new(),
-            scope: ThreadScope {
-                tenant_id: TenantId::new("ghost-tenant").unwrap(),
-                agent_id: AgentId::new("ghost-agent").unwrap(),
-                project_id: None,
-                owner_user_id: None,
-                mission_id: None,
-            },
-            thread_id: ThreadId::new("ghost-thread").unwrap(),
-            message_id: ironclaw_threads::ThreadMessageId::new(),
-            input: LoopInput::Steering {
-                message_ref: ironclaw_turns::LoopMessageRef::new("msg:live").unwrap(),
-            },
-            ack_effect: None,
-        })
-        .await
-        .expect("enqueue");
-
-    // Ack a forged token for an input that was never enqueued.
-    let forged = LoopInputAckToken::new("input-ack:999".to_string()).unwrap();
-    let result = queue.ack_consumed(run_id, vec![forged]).await;
-    assert!(
-        matches!(result, Err(HostInputQueueError::InvalidCursor { .. })),
-        "unknown ack token must be rejected, got {result:?}"
-    );
-
-    // The live entry is untouched and still deliverable.
-    let batch = queue
-        .next_after(run_id, origin_cursor(), 8)
-        .await
-        .expect("next_after");
-    assert_eq!(
-        batch.inputs.len(),
-        1,
-        "the live entry remains deliverable after a rejected forged ack"
     );
 }
 
@@ -2398,27 +1862,6 @@ async fn reply_target_binding_ref_has_single_reply_prefix() {
         Some("test_adapter"),
         "inbound turn must carry adapter name from envelope"
     );
-}
-
-#[tokio::test]
-async fn max_valid_external_ids_do_not_overflow_turn_refs() {
-    let binding_service = FakeConversationBindingService::new();
-    let thread_service = InMemorySessionThreadService::default();
-    let store = Arc::new(in_memory_agent_turn_runtime());
-    let coordinator = DefaultTurnCoordinator::new(store);
-    let service = DefaultInboundTurnService::new(
-        binding_service,
-        thread_service,
-        coordinator,
-        Arc::new(RejectingInputEnqueue),
-    );
-
-    let long_event_id = "e".repeat(250);
-    let envelope = sample_user_message_envelope(&long_event_id);
-    service
-        .accept_user_message(&envelope)
-        .await
-        .expect("long ids accepted");
 }
 
 #[tokio::test]

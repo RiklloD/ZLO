@@ -711,10 +711,6 @@ impl PostAdmissionObserver for CapturingForwardObserver {
     }
 }
 
-fn slack_agent() -> ironclaw_host_api::ids::AgentId {
-    ironclaw_host_api::ids::AgentId::new("slack-journey-agent").expect("agent id")
-}
-
 /// Parse + pre-resolve in one step: the shape the Slack-origin journey needs
 /// BEFORE it can register a scripted gateway for the run it is about to
 /// admit (`admit_slack_dm_message`, below, must run strictly after the
@@ -1344,7 +1340,6 @@ fn background_run_notifier(
             Arc::new(ironclaw_slack_extension::SlackPreferenceTargetCodec)
                 as Arc<dyn PreferenceTargetCodec>,
         ]) as Arc<dyn ActivePreferenceTargetCodecs>,
-        slack_agent(),
     )
 }
 
@@ -2042,7 +2037,6 @@ fn web_app_background_run_notifier(
             Arc::new(ironclaw_web_app_extension::WebAppPreferenceTargetCodec)
                 as Arc<dyn PreferenceTargetCodec>,
         ]) as Arc<dyn ActivePreferenceTargetCodecs>,
-        slack_agent(),
     )
 }
 

@@ -11,14 +11,9 @@ use ironclaw_filesystem::{
     IsolatedPostgresDatabase, IsolatedPostgresProvisioner, PostgresUnreachable,
 };
 
-/// WS5 collapsed the per-backend ledger newtypes onto the generic fabric form.
-/// These aliases keep the suite's two backend lanes named while proving both
-/// resolve to the same generic type.
 type RebornLibSqlIdempotencyLedger = RebornFilesystemIdempotencyLedger<LibSqlRootFilesystem>;
 type RebornPostgresIdempotencyLedger = RebornFilesystemIdempotencyLedger<PostgresRootFilesystem>;
 
-// Shared ledger test support was renamed on fold-in to avoid colliding with the
-// product_surface crate's own `tests/support/` module.
 use crate::durable_ledger_support as support;
 
 use support::*;

@@ -226,16 +226,8 @@ issue = "https://github.com/nearai/ironclaw/issues/6524"
 review_after = "2026-10-31"
 
 [[exemption]]
-path = "crates/product/ironclaw_assistant/src/approval_prompt.rs"
-lines = [58]
-owner = "@nearai/reborn"
-reason = "Line is unchanged except for the GateRef -> TurnGateRef type rename that retired the colliding ironclaw_turns alias; integration-tier coverage state is identical before and after."
-issue = "https://github.com/nearai/ironclaw/issues/6963"
-review_after = "2026-10-31"
-
-[[exemption]]
 path = "crates/product/ironclaw_assistant/src/auth_continuation.rs"
-lines = [411, 412, 413]
+lines = [408, 409, 410]
 owner = "@nearai/reborn"
 reason = "Lines are unchanged except for the GateRef -> TurnGateRef type rename that retired the colliding ironclaw_turns alias; integration-tier coverage state is identical before and after."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -743,7 +735,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/product/ironclaw_assistant/src/reborn_services.rs"
-lines = [1166]
+lines = [1164]
 owner = "@nearai/reborn"
 reason = "Pre-existing `map_err` arm whose only change is a repointed type path (`ironclaw_host_api::product_surface::ProductSurfaceError::internal()` -> `ironclaw_product_contracts::surface::...`). It fires only if `serde_json::to_value` fails on a value a typed capability handler just produced, which no integration scenario can force; the line was equally unreached before this PR and is flagged solely because the path on it moved."
 issue = "https://github.com/nearai/ironclaw/issues/6963"

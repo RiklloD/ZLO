@@ -703,6 +703,7 @@ async fn credential_provided_resumes_completed_auth_gate() {
         ResolveAuthInteractionResponse::Resumed(_)
     ));
     assert!(flow_manager.cancellations().is_empty());
+    assert!(coordinator.cancellations().is_empty());
     let resumes = coordinator.resumes();
     assert_eq!(resumes.len(), 1);
     assert_eq!(
@@ -1096,56 +1097,58 @@ async fn idempotent_auth_deny_replay_returns_same_resumed_response_as_first_deny
     // Simulate transition: run moved out of BlockedAuth, flow is now Canceled.
     coordinator.set_status(TurnStatus::Queued);
 
-    // ── Second call: replay with SAME idempotency key ─────────────────────────
-    // Use a separate fixture with the gate pre-set to Canceled flow status.
-    let canceled_flow = auth_flow(
-        AuthFlowStatus::Canceled,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        None,
-        setup_challenge(),
-    );
-    let (service2, _flow_manager2, coordinator2) = service_parts(
-        canceled_flow.clone(),
-        vec![canceled_flow],
-        actor.clone(),
-        gate_ref.clone(),
-    );
-    coordinator2.set_status(TurnStatus::Queued);
-    // Seed the cache with the first Deny's response.
-    coordinator2.seed_resume_cache(
-        run_id,
-        IdempotencyKey::new("idem-auth-deny").unwrap(),
-        ResumeTurnResponse {
+    for status in [TurnStatus::Queued, TurnStatus::Cancelled] {
+        // ── Second call: replay with SAME idempotency key ─────────────────────────
+        // Use a separate fixture with the gate pre-set to Canceled flow status.
+        let canceled_flow = auth_flow(
+            AuthFlowStatus::Canceled,
+            &scope,
+            &actor,
             run_id,
-            status: TurnStatus::Queued,
-            event_cursor: EventCursor(41),
-        },
-    );
+            &gate_ref,
+            None,
+            setup_challenge(),
+        );
+        let (service2, _flow_manager2, coordinator2) = service_parts(
+            canceled_flow.clone(),
+            vec![canceled_flow],
+            actor.clone(),
+            gate_ref.clone(),
+        );
+        coordinator2.set_status(status);
+        // Seed the cache with the first Deny's response.
+        coordinator2.seed_resume_cache(
+            run_id,
+            IdempotencyKey::new("idem-auth-deny").unwrap(),
+            ResumeTurnResponse {
+                run_id,
+                status: TurnStatus::Queued,
+                event_cursor: EventCursor(41),
+            },
+        );
 
-    let second_response = service2
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::Deny,
-            idempotency_key: IdempotencyKey::new("idem-auth-deny").unwrap(),
-        })
-        .await
-        .expect("idempotent auth replay must succeed");
+        let second_response = service2
+            .resolve(ResolveAuthInteractionRequest {
+                scope: scope.clone(),
+                actor: actor.clone(),
+                run_id_hint: Some(run_id),
+                gate_ref: gate_ref.clone(),
+                decision: AuthInteractionDecision::Deny,
+                idempotency_key: IdempotencyKey::new("idem-auth-deny").unwrap(),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("replay on a {status:?} run failed: {error:?}"));
 
-    let second_resumed = match &second_response {
-        ResolveAuthInteractionResponse::Resumed(r) => r.clone(),
-        other => panic!("expected Resumed, got {other:?}"),
-    };
-    // Must return the SAME full response as the first (same cached result).
-    assert_eq!(first_resumed, second_resumed);
-    // Replay went through resume_turn (cache hit), not cancel_run.
-    assert_eq!(coordinator2.resumes().len(), 1);
-    assert_eq!(coordinator2.cancellations().len(), 0);
+        let second_resumed = match &second_response {
+            ResolveAuthInteractionResponse::Resumed(r) => r.clone(),
+            other => panic!("expected Resumed, got {other:?}"),
+        };
+        // Must return the SAME full response as the first (same cached result).
+        assert_eq!(first_resumed, second_resumed, "run is {status:?}");
+        // Replay went through resume_turn (cache hit), not cancel_run.
+        assert_eq!(coordinator2.resumes().len(), 1, "run is {status:?}");
+        assert_eq!(coordinator2.cancellations().len(), 0, "run is {status:?}");
+    }
 }
 
 #[tokio::test]
@@ -1283,256 +1286,69 @@ async fn duplicate_completed_auth_resolution_replays_through_turn_coordinator() 
 }
 
 #[tokio::test]
-async fn duplicate_denied_auth_on_already_resumed_run_is_idempotent() {
-    // Scenario: first Deny already resolved the gate (flow=Canceled) and
-    // resumed the run (now Queued/Running).  A duplicate Deny (double-click,
-    // lost response, client retry) must NOT cancel the live resumed run.
-    // Expected: Resumed replay reflecting cached response, zero cancel_run calls.
-    let actor = TurnActor::new(UserId::new("alice").unwrap());
-    let scope = turn_scope("alice", "thread-a");
-    let run_id = TurnRunId::new();
-    let gate_ref = make_gate_ref("gate:auth-replay-denied");
-    let flow = auth_flow(
-        AuthFlowStatus::Canceled,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        None,
-        setup_challenge(),
-    );
-    // turn_gate_state will return NotParkedOnGate because the run is no
-    // longer BlockedAuth — the first Deny already resumed it.
-    let (service, _flow_manager, coordinator) =
-        service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
-    coordinator.set_status(TurnStatus::Queued);
-    // Pre-seed the idempotency cache with the response the first Deny produced.
-    // This models resume_turn returning the cached result for a repeated key
-    // without re-running the precondition check.
-    coordinator.seed_resume_cache(
-        run_id,
-        IdempotencyKey::new("auth-action-replay-denied").unwrap(),
-        ResumeTurnResponse {
-            run_id,
-            status: TurnStatus::Queued,
-            event_cursor: EventCursor(41),
-        },
-    );
-
-    let response = service
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::Deny,
-            idempotency_key: IdempotencyKey::new("auth-action-replay-denied").unwrap(),
-        })
-        .await
-        .expect("duplicate denied auth resolution must be idempotent");
-
-    // Must replay the denial outcome, not cancel the live run.
-    assert!(
-        matches!(response, ResolveAuthInteractionResponse::Resumed(_)),
-        "expected Resumed idempotent replay, got: {response:?}"
-    );
-    // The critical invariant: no new cancel_run call must have been issued.
-    assert_eq!(
-        coordinator.cancellations().len(),
-        0,
-        "duplicate Deny must not cancel the already-resumed run"
-    );
-    // The cache hit still counts as a resume_turn call — it returns the cached
-    // result instead of executing the precondition.
-    assert_eq!(
-        coordinator.resumes().len(),
-        1,
-        "replay_denied_auth calls resume_turn once (cache hit)"
-    );
-}
-
-#[tokio::test]
 async fn deny_on_canceled_flow_without_deny_marker_returns_stale_auth() {
-    // Scenario: NotParkedOnGate + Deny, flow=Canceled, run is non-terminal,
+    // Scenario: NotParkedOnGate + Deny, flow=Canceled, run queued or cancelled,
     // but NO idempotency cache entry — the flow was canceled by some other
     // path (not by our deny).  resume_turn fails precondition → StaleAuth.
-    let actor = TurnActor::new(UserId::new("alice").unwrap());
-    let scope = turn_scope("alice", "thread-a");
-    let run_id = TurnRunId::new();
-    let gate_ref = make_gate_ref("gate:auth-cancel-other-path");
-    let flow = auth_flow(
-        AuthFlowStatus::Canceled,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        None,
-        setup_challenge(),
-    );
-    // The run is non-terminal (Queued) and there is no cached response for this
-    // idempotency key — the flow was canceled by a path other than our Deny.
-    let (service, _flow_manager, coordinator) =
-        service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
-    coordinator.set_status(TurnStatus::Queued);
-    // Inject the error the real coordinator returns when the precondition fails
-    // (run is no longer BlockedAuth — it was resumed by some other path).
-    coordinator.set_resume_error(TurnError::InvalidRequest {
-        reason: "precondition BlockedAuthGate failed: run is Queued".to_string(),
-    });
-
-    let error = service
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::Deny,
-            idempotency_key: IdempotencyKey::new("auth-action-cancel-other-path").unwrap(),
-        })
-        .await
-        .expect_err("deny on other-path-canceled flow must be stale, not Resumed");
-
-    assert!(
-        matches!(
-            error,
-            ProductSurfaceFailure::AuthInteractionRejected {
-                kind: AuthInteractionRejectionKind::StaleAuth
-            }
-        ),
-        "expected StaleAuth (no idempotency cache entry), got: {error:?}"
-    );
-    // Must not issue a cancel_run — the run was not parked by us.
-    assert_eq!(
-        coordinator.cancellations().len(),
-        0,
-        "must not call cancel_run when the flow was canceled by another path"
-    );
-    // resume_turn IS called once (records the call, then returns the injected error).
-    assert_eq!(
-        coordinator.resumes().len(),
-        1,
-        "replay_denied_auth calls resume_turn once before precondition rejects"
-    );
-}
-
-#[tokio::test]
-async fn duplicate_denied_auth_on_cancelled_run_with_same_key_returns_resumed() {
-    // Scenario: flow=Canceled (first Deny already resolved the gate) but the
-    // run ended up Cancelled before our Deny could resume it.  A duplicate
-    // Deny with the SAME idempotency key as the first must return the cached
-    // Resumed response — no new cancel_run call.
-    let actor = TurnActor::new(UserId::new("alice").unwrap());
-    let scope = turn_scope("alice", "thread-a");
-    let run_id = TurnRunId::new();
-    let gate_ref = make_gate_ref("gate:auth-replay-denied-terminal");
-    let flow = auth_flow(
-        AuthFlowStatus::Canceled,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        None,
-        setup_challenge(),
-    );
-    let (service, _flow_manager, coordinator) =
-        service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
-    // Run is already in terminal Cancelled state.
-    coordinator.set_status(TurnStatus::Cancelled);
-    // Seed the cache: the first Deny produced this Resumed response before the
-    // run was cancelled.
-    coordinator.seed_resume_cache(
-        run_id,
-        IdempotencyKey::new("auth-action-replay-denied-terminal").unwrap(),
-        ResumeTurnResponse {
+    for status in [TurnStatus::Queued, TurnStatus::Cancelled] {
+        let actor = TurnActor::new(UserId::new("alice").unwrap());
+        let scope = turn_scope("alice", "thread-a");
+        let run_id = TurnRunId::new();
+        let gate_ref = make_gate_ref("gate:auth-cancel-other-path");
+        let flow = auth_flow(
+            AuthFlowStatus::Canceled,
+            &scope,
+            &actor,
             run_id,
-            status: TurnStatus::Queued,
-            event_cursor: EventCursor(41),
-        },
-    );
+            &gate_ref,
+            None,
+            setup_challenge(),
+        );
+        // The run is no longer parked and there is no cached response for this
+        // idempotency key: the flow was canceled by a path other than our Deny.
+        let (service, _flow_manager, coordinator) =
+            service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
+        coordinator.set_status(status);
+        // Inject the error the real coordinator returns when the precondition fails
+        // (run is no longer BlockedAuth: it was resumed by some other path).
+        coordinator.set_resume_error(TurnError::InvalidRequest {
+            reason: format!("precondition BlockedAuthGate failed: run is {status:?}"),
+        });
 
-    let response = service
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::Deny,
-            idempotency_key: IdempotencyKey::new("auth-action-replay-denied-terminal").unwrap(),
-        })
-        .await
-        .expect("duplicate denied auth with same key must return cached Resumed");
+        let error = service
+            .resolve(ResolveAuthInteractionRequest {
+                scope,
+                actor,
+                run_id_hint: Some(run_id),
+                gate_ref,
+                decision: AuthInteractionDecision::Deny,
+                idempotency_key: IdempotencyKey::new("auth-action-cancel-other-path").unwrap(),
+            })
+            .await
+            .expect_err("deny on other-path-canceled flow must be stale, not Resumed");
 
-    // The cached response from the first Deny is returned — Resumed, not Canceled.
-    assert!(
-        matches!(response, ResolveAuthInteractionResponse::Resumed(_)),
-        "expected Resumed (cache hit), got: {response:?}"
-    );
-    assert_eq!(
-        coordinator.cancellations().len(),
-        0,
-        "duplicate Deny must not call cancel_run"
-    );
-    assert_eq!(
-        coordinator.resumes().len(),
-        1,
-        "replay_denied_auth calls resume_turn once (cache hit)"
-    );
-}
-
-#[tokio::test]
-async fn deny_on_cancelled_run_with_fresh_key_returns_stale_auth() {
-    // Scenario: flow=Canceled + run=Cancelled, but using a fresh idempotency
-    // key (not the same as the first Deny).  No cache entry → resume_turn
-    // fails precondition → StaleAuth.
-    let actor = TurnActor::new(UserId::new("alice").unwrap());
-    let scope = turn_scope("alice", "thread-a");
-    let run_id = TurnRunId::new();
-    let gate_ref = make_gate_ref("gate:auth-replay-cancelled-fresh-key");
-    let flow = auth_flow(
-        AuthFlowStatus::Canceled,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        None,
-        setup_challenge(),
-    );
-    let (service, _flow_manager, coordinator) =
-        service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
-    coordinator.set_status(TurnStatus::Cancelled);
-    // Inject the error the real coordinator returns for a fresh key on a
-    // terminal run (precondition BlockedAuthGate fails).
-    coordinator.set_resume_error(TurnError::InvalidRequest {
-        reason: "precondition BlockedAuthGate failed: run is Cancelled".to_string(),
-    });
-
-    let error = service
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::Deny,
-            idempotency_key: IdempotencyKey::new("auth-action-cancelled-fresh-key").unwrap(),
-        })
-        .await
-        .expect_err("fresh key on Cancelled run must return StaleAuth");
-
-    assert!(
-        matches!(
-            error,
-            ProductSurfaceFailure::AuthInteractionRejected {
-                kind: AuthInteractionRejectionKind::StaleAuth
-            }
-        ),
-        "expected StaleAuth (fresh key, no cache), got: {error:?}"
-    );
-    assert_eq!(coordinator.cancellations().len(), 0);
-    assert_eq!(
-        coordinator.resumes().len(),
-        1,
-        "replay_denied_auth calls resume_turn once (precondition fails)"
-    );
+        assert!(
+            matches!(
+                error,
+                ProductSurfaceFailure::AuthInteractionRejected {
+                    kind: AuthInteractionRejectionKind::StaleAuth
+                }
+            ),
+            "expected StaleAuth on a {status:?} run (no idempotency cache entry), got: {error:?}"
+        );
+        // Must not issue a cancel_run: the run was not parked by us.
+        assert_eq!(
+            coordinator.cancellations().len(),
+            0,
+            "must not call cancel_run on a {status:?} run whose flow was canceled by another path"
+        );
+        // resume_turn IS called once (records the call, then returns the injected error).
+        assert_eq!(
+            coordinator.resumes().len(),
+            1,
+            "replay_denied_auth calls resume_turn once on a {status:?} run before precondition rejects"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1663,92 +1479,6 @@ async fn auth_resolution_rejects_run_state_actor_mismatch() {
     ));
     assert!(coordinator.resumes().is_empty());
     assert!(coordinator.cancellations().is_empty());
-}
-
-/// WebUI-path parity test (deliverable 3).
-///
-/// After a capability round-trips through approval and then hits an auth gate,
-/// the `AuthInteractionService` must resume with `BlockedAuthGate` — not
-/// `BlockedApproval`. Using the wrong precondition would bypass the
-/// executor-level guard and could allow a second re-dispatch loop.
-///
-/// Harness limitation: `auth_interaction_contract.rs` and
-/// `approval_interaction_contract.rs` are separate Rust test binaries and
-/// cannot share fakes. This test therefore cannot drive the full
-/// approval → auth two-service flow in a single binary. The cross-service
-/// loop is validated at the executor tier in
-/// `ironclaw_agent_loop::executor::tests::auth_resume_identity::
-///  auth_resume_after_approval_carries_resume_token_and_approval_request_id`.
-///
-/// The strongest assertion available at THIS tier: verify that
-/// `AuthInteractionService` always emits `BlockedAuthGate` — regardless of
-/// what the run's prior approval state was — and calls the coordinator
-/// exactly once with that precondition.
-#[tokio::test]
-async fn auth_resume_after_approval_uses_blocked_auth_gate_precondition() {
-    let actor = TurnActor::new(UserId::new("alice").unwrap());
-    let scope = turn_scope("alice", "thread-approval-auth");
-    let run_id = TurnRunId::new();
-    let gate_ref = make_gate_ref("gate:auth-after-approval");
-    let account_id = CredentialAccountId::new();
-
-    // Simulate the state AFTER approval resolved: the run is now BlockedAuth.
-    // `service_parts` wires `RecordingTurnCoordinator::blocked_auth`, which
-    // returns `TurnStatus::BlockedAuth` from `get_run_state`.
-    let flow = auth_flow(
-        AuthFlowStatus::Completed,
-        &scope,
-        &actor,
-        run_id,
-        &gate_ref,
-        Some(account_id),
-        setup_challenge(),
-    );
-    let (service, flow_manager, coordinator) =
-        service_parts(flow.clone(), vec![flow], actor.clone(), gate_ref.clone());
-
-    let response = service
-        .resolve(ResolveAuthInteractionRequest {
-            scope,
-            actor,
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: AuthInteractionDecision::CredentialProvided {
-                credential_ref: account_id,
-            },
-            idempotency_key: IdempotencyKey::new("auth-after-approval-1").unwrap(),
-        })
-        .await
-        .expect("auth resolve after approval");
-
-    // Auth resolution must succeed and resume the run.
-    assert!(matches!(
-        response,
-        ResolveAuthInteractionResponse::Resumed(_)
-    ));
-
-    // Coordinator must be called exactly ONCE with BlockedAuthGate.
-    // Any other precondition (e.g. BlockedApproval) would bypass the
-    // executor guard that breaks the re-approval loop.
-    let resumes = coordinator.resumes();
-    assert_eq!(resumes.len(), 1, "resume must be called exactly once");
-    assert_eq!(
-        resumes[0].precondition,
-        ResumeTurnPrecondition::BlockedAuthGate,
-        "auth resume must use BlockedAuthGate, not BlockedApproval"
-    );
-
-    // Auth resolution must not cancel the run.
-    assert!(
-        coordinator.cancellations().is_empty(),
-        "auth resume must not cancel the run"
-    );
-
-    // Auth resolution must not touch the flow's cancel path.
-    assert!(
-        flow_manager.cancellations().is_empty(),
-        "auth resume must not cancel the auth flow"
-    );
 }
 
 #[tokio::test]

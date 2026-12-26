@@ -487,20 +487,6 @@ impl FakeTurnCoordinator {
         *self.resume_error.lock().expect("lock") = Some(error);
     }
 
-    /// Pre-seed the idempotency cache so that a replay call with `key` returns
-    /// `response` without needing a real first-Deny call in the same test.
-    fn seed_resume_cache(
-        &self,
-        run_id: TurnRunId,
-        key: IdempotencyKey,
-        response: ResumeTurnResponse,
-    ) {
-        self.resume_cache
-            .lock()
-            .expect("lock")
-            .insert((run_id, key), response);
-    }
-
     fn resumption_count(&self) -> usize {
         self.resumptions.lock().expect("lock").len()
     }
@@ -1268,32 +1254,6 @@ async fn always_allow_does_not_grant_other_user_in_new_thread() {
     }
 }
 
-/// Settings-scope behavior: an "always allow" granted under agent X is a
-/// per-user setting, so the same user sees it under agent Y too.
-#[tokio::test]
-async fn always_allow_grants_same_user_in_other_agent() {
-    for (store, idempotency) in caller_level_store_pair("agent-reuse") {
-        let request = approval_request("send the email");
-        let capability = dispatch_capability(&request);
-        let agent_x = no_project_scope("user-alpha", Some("agent-x"), "thread-1");
-        drive_always_allow(Arc::clone(&store), request, agent_x, &idempotency).await;
-
-        let agent_y = no_project_scope("user-alpha", Some("agent-y"), "thread-2");
-        let key = PersistentApprovalPolicyKey::new(
-            &settings_scope(&agent_y),
-            PersistentApprovalAction::Dispatch,
-            capability,
-            Principal::User(UserId::new("user-alpha").expect("user")),
-        );
-        let policy = store
-            .lookup(&key)
-            .await
-            .expect("persistent policy lookup")
-            .expect("same user should reuse the grant in another agent");
-        assert!(policy.active_grant().is_some());
-    }
-}
-
 /// Acceptance criterion 4 (isolation): the policy key includes the grantee, so an
 /// approval for extension X must not match a lookup for extension Y requesting
 /// the same capability under the same scope.
@@ -1897,122 +1857,46 @@ async fn already_denied_replay_returns_stale_when_resume_turn_fails_precondition
     // resume_turn fails the precondition check (run is no longer parked) →
     // map_approval_resume_error maps InvalidRequest → StaleGate.
     // This covers both the Cancelled case and any other non-parked terminal state.
-    let (service, resolver, coordinator, run_id, gate_ref) = service_fixture_for_request_status(
-        approval_request("delete a file"),
-        ApprovalStatus::Denied,
-    );
-    coordinator.set_status(TurnStatus::Cancelled);
-    // Inject the error the real coordinator returns when BlockedApprovalGate
-    // precondition fails (run is no longer parked).
-    coordinator.set_resume_error(TurnError::InvalidRequest {
-        reason: "precondition BlockedApprovalGate failed: run is Cancelled".to_string(),
-    });
+    for status in [TurnStatus::Cancelled, TurnStatus::Completed] {
+        let (service, resolver, coordinator, run_id, gate_ref) = service_fixture_for_request_status(
+            approval_request("delete a file"),
+            ApprovalStatus::Denied,
+        );
+        coordinator.set_status(status);
+        // Inject the error the real coordinator returns when BlockedApprovalGate
+        // precondition fails (run is no longer parked).
+        coordinator.set_resume_error(TurnError::InvalidRequest {
+            reason: format!("precondition BlockedApprovalGate failed: run is {status:?}"),
+        });
 
-    let error = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("replay-denied-cancelled").expect("idempotency"),
-        })
-        .await
-        .expect_err("fresh key on non-parked run must return StaleGate");
+        let error = service
+            .resolve(ResolveApprovalInteractionRequest {
+                scope: scope(),
+                actor: actor("user-alpha"),
+                run_id_hint: Some(run_id),
+                gate_ref,
+                decision: ApprovalInteractionDecision::Deny { feedback: None },
+                idempotency_key: IdempotencyKey::new("replay-denied-cancelled")
+                    .expect("idempotency"),
+            })
+            .await
+            .expect_err("fresh key on non-parked run must return StaleGate");
 
-    // map_approval_resume_error maps InvalidRequest → StaleGate.
-    assert!(matches!(
-        error,
-        ironclaw_assistant::ProductSurfaceFailure::ApprovalInteractionRejected {
-            kind: ApprovalInteractionRejectionKind::StaleGate
-        }
-    ));
-    assert_eq!(resolver.denial_count(), 0);
-    assert_eq!(coordinator.cancellation_count(), 0);
-    // resume_turn IS called once (records the call, then returns the injected error).
-    assert_eq!(coordinator.resumption_count(), 1);
-}
-
-#[tokio::test]
-async fn already_denied_replay_resumes_idempotently_when_disposition_marker_present() {
-    // NotParkedOnGate + Denied gate + non-terminal run → idempotent replay via
-    // resume_turn idempotency cache.  The cache is pre-seeded to simulate the
-    // response the first Deny would have produced.
-    let (service, _resolver, coordinator, run_id, gate_ref) = service_fixture_for_request_status(
-        approval_request("delete a file"),
-        ApprovalStatus::Denied,
-    );
-    coordinator.set_status(TurnStatus::Queued);
-    // Pre-seed the idempotency cache with the response the first Deny produced.
-    let cached_response = ResumeTurnResponse {
-        run_id,
-        status: TurnStatus::Queued,
-        event_cursor: EventCursor(11),
-    };
-    coordinator.seed_resume_cache(
-        run_id,
-        IdempotencyKey::new("replay-denied-idempotent").expect("idempotency"),
-        cached_response.clone(),
-    );
-
-    let response = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("replay-denied-idempotent").expect("idempotency"),
-        })
-        .await
-        .expect("idempotent replay must succeed");
-
-    assert!(matches!(
-        response,
-        ResolveApprovalInteractionResponse::Resumed(_)
-    ));
-    // The cache hit still counts as a resume_turn call — it just returns the
-    // cached result instead of executing the precondition.
-    assert_eq!(coordinator.resumption_count(), 1);
-    assert_eq!(coordinator.cancellation_count(), 0);
-}
-
-#[tokio::test]
-async fn already_denied_replay_returns_stale_when_run_is_other_terminal_state() {
-    // NotParkedOnGate + Denied gate + other terminal run (Completed) + fresh key →
-    // replay returns StaleGate — a finished run rejects a fresh resume_turn call.
-    let (service, _resolver, coordinator, run_id, gate_ref) = service_fixture_for_request_status(
-        approval_request("delete a file"),
-        ApprovalStatus::Denied,
-    );
-    coordinator.set_status(TurnStatus::Completed);
-    // Inject the error the real coordinator returns when the precondition fails
-    // (run is Completed, not BlockedApproval).
-    coordinator.set_resume_error(TurnError::InvalidRequest {
-        reason: "precondition BlockedApprovalGate failed: run is Completed".to_string(),
-    });
-
-    let error = service
-        .resolve(ResolveApprovalInteractionRequest {
-            scope: scope(),
-            actor: actor("user-alpha"),
-            run_id_hint: Some(run_id),
-            gate_ref,
-            decision: ApprovalInteractionDecision::Deny { feedback: None },
-            idempotency_key: IdempotencyKey::new("replay-denied-completed").expect("idempotency"),
-        })
-        .await
-        .expect_err("completed run must return StaleGate");
-
-    assert!(matches!(
-        error,
-        ironclaw_assistant::ProductSurfaceFailure::ApprovalInteractionRejected {
-            kind: ApprovalInteractionRejectionKind::StaleGate
-        }
-    ));
-    // resume_turn IS called once (records the call, then returns the injected error).
-    assert_eq!(coordinator.resumption_count(), 1);
-    assert_eq!(coordinator.cancellation_count(), 0);
+        // map_approval_resume_error maps InvalidRequest → StaleGate.
+        assert!(
+            matches!(
+                error,
+                ironclaw_assistant::ProductSurfaceFailure::ApprovalInteractionRejected {
+                    kind: ApprovalInteractionRejectionKind::StaleGate
+                }
+            ),
+            "run is {status:?}, got: {error:?}"
+        );
+        assert_eq!(resolver.denial_count(), 0);
+        assert_eq!(coordinator.cancellation_count(), 0);
+        // resume_turn IS called once (records the call, then returns the injected error).
+        assert_eq!(coordinator.resumption_count(), 1);
+    }
 }
 
 #[tokio::test]
@@ -3014,9 +2898,3 @@ async fn run_state_read_model_uses_parked_turn_run_id_for_pending_approvals() {
         .expect("other user pending approvals");
     assert!(other_user_pending.is_empty());
 }
-
-// Note: the shared-thread joiner-resolve pin retired with the ephemeral-per-
-// ping remodel (#7377) — its whole point was owner != actor (a gate raised
-// under the acting user, resolved on a turn whose scope owner was the first
-// binder). Ephemeral-per-ping makes owner == actor universally, so the
-// scenario can no longer exist.

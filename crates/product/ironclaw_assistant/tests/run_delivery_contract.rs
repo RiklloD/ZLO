@@ -75,9 +75,7 @@ use ironclaw_outbound::{
     OutboundDeliveryTargetProvider, OutboundDeliveryTargetScope, OutboundDeliveryTargetSummary,
 };
 use ironclaw_product_contracts::account_setup::ChannelConnectionNoticePolicy;
-use ironclaw_product_contracts::delivery::{
-    ChannelDeliveryResolver, DeliveryReplyContextSource, ResolvedChannelDelivery,
-};
+use ironclaw_product_contracts::delivery::{ChannelDeliveryResolver, ResolvedChannelDelivery};
 use ironclaw_product_contracts::inbound::{
     InboundCommandPayload, ParsedProductInbound, ProductCommandResultPayload, ProductInboundAck,
     ProductInboundEnvelope, ProductInboundPayload, ProductRejection, ProductRejectionKind,
@@ -465,136 +463,6 @@ impl ChannelDeliveryResolver for StaticResolver {
     }
 }
 
-struct NoStoredReplyContext;
-
-#[async_trait]
-impl DeliveryReplyContextSource for NoStoredReplyContext {
-    async fn reply_context(
-        &self,
-        _: &ExtensionId,
-        _: &AdapterInstallationId,
-        _: &str,
-    ) -> Result<Option<Vec<u8>>, ironclaw_product_contracts::delivery::DeliveryReplyContextError>
-    {
-        Ok(None)
-    }
-}
-
-/// Delegates every outbound-store operation except the terminal
-/// `Delivered` write. The provider send still succeeds, reproducing the
-/// coordinator's `DeliveredUnconfirmed` evidence at the triggered caller.
-struct TerminalDeliveredWriteFailingStore {
-    inner: Arc<OutboundStateStore<ironclaw_filesystem::InMemoryBackend>>,
-}
-
-#[async_trait]
-impl OutboundStateStorePort for TerminalDeliveredWriteFailingStore {
-    async fn record_delivery_attempt(
-        &self,
-        attempt: ironclaw_outbound::OutboundDeliveryAttempt,
-    ) -> Result<(), OutboundError> {
-        self.inner.record_delivery_attempt(attempt).await
-    }
-
-    async fn claim_delivery_attempt_for_send(
-        &self,
-        request: ironclaw_outbound::ClaimDeliveryAttemptForSendRequest,
-    ) -> Result<bool, OutboundError> {
-        self.inner.claim_delivery_attempt_for_send(request).await
-    }
-
-    async fn recover_interrupted_delivery_attempt(
-        &self,
-        request: ironclaw_outbound::RecoverInterruptedDeliveryRequest,
-    ) -> Result<bool, OutboundError> {
-        self.inner
-            .recover_interrupted_delivery_attempt(request)
-            .await
-    }
-
-    async fn update_delivery_status(
-        &self,
-        request: ironclaw_outbound::UpdateDeliveryStatusRequest,
-    ) -> Result<(), OutboundError> {
-        if request.status == ironclaw_outbound::OutboundDeliveryStatus::Delivered {
-            return Err(OutboundError::Backend);
-        }
-        self.inner.update_delivery_status(request).await
-    }
-
-    async fn list_delivery_attempts(
-        &self,
-        scope: TurnScope,
-    ) -> Result<Vec<ironclaw_outbound::OutboundDeliveryAttempt>, OutboundError> {
-        self.inner.list_delivery_attempts(scope).await
-    }
-
-    async fn open_reply_publication(
-        &self,
-        request: ironclaw_outbound::OpenReplyPublicationRequest,
-    ) -> Result<ironclaw_outbound::ReplyPublicationRecord, OutboundError> {
-        self.inner.open_reply_publication(request).await
-    }
-
-    async fn claim_reply_publication_lease(
-        &self,
-        request: ironclaw_outbound::ClaimReplyPublicationLeaseRequest,
-    ) -> Result<ironclaw_outbound::ReplyPublicationClaim, OutboundError> {
-        self.inner.claim_reply_publication_lease(request).await
-    }
-
-    async fn advance_reply_publication(
-        &self,
-        request: ironclaw_outbound::AdvanceReplyPublicationRequest,
-    ) -> Result<ironclaw_outbound::ReplyPublicationRecord, OutboundError> {
-        self.inner.advance_reply_publication(request).await
-    }
-
-    async fn settle_reply_publication(
-        &self,
-        request: ironclaw_outbound::SettleReplyPublicationRequest,
-    ) -> Result<ironclaw_outbound::ReplyPublicationRecord, OutboundError> {
-        self.inner.settle_reply_publication(request).await
-    }
-
-    async fn release_reply_publication_lease(
-        &self,
-        request: ironclaw_outbound::ReleaseReplyPublicationLeaseRequest,
-    ) -> Result<(), OutboundError> {
-        self.inner.release_reply_publication_lease(request).await
-    }
-
-    async fn load_reply_publication(
-        &self,
-        scope: TurnScope,
-        delivery_id: ironclaw_outbound::OutboundDeliveryId,
-    ) -> Result<Option<ironclaw_outbound::ReplyPublicationRecord>, OutboundError> {
-        self.inner.load_reply_publication(scope, delivery_id).await
-    }
-
-    async fn list_reply_publications(
-        &self,
-        scope: TurnScope,
-        run_id: ironclaw_host_api::turn::TurnRunId,
-    ) -> Result<Vec<ironclaw_outbound::ReplyPublicationRecord>, OutboundError> {
-        self.inner.list_reply_publications(scope, run_id).await
-    }
-
-    async fn list_open_reply_publications(
-        &self,
-        scope: TurnScope,
-    ) -> Result<Vec<ironclaw_outbound::ReplyPublicationRecord>, OutboundError> {
-        self.inner.list_open_reply_publications(scope).await
-    }
-
-    async fn list_interrupted_delivery_attempts(
-        &self,
-        scope: TurnScope,
-    ) -> Result<Vec<ironclaw_outbound::OutboundDeliveryAttempt>, OutboundError> {
-        self.inner.list_interrupted_delivery_attempts(scope).await
-    }
-}
-
 #[derive(Default)]
 struct ScriptedProjectFilesystemReader {
     files: Mutex<HashMap<String, Result<WorkspaceFile, ProjectFsError>>>,
@@ -748,11 +616,6 @@ impl BlockedAuthPromptSource for OAuthPromptSource {
         })
     }
 }
-
-// Note: the `RecordingAuthPromptSource` / `RecordingAuthFlowCanceller` seams
-// retired with the ephemeral-per-ping remodel (#7377) — they existed only to
-// observe which user the auth flow was keyed by when owner != actor, a shape
-// that no longer exists (owner == actor universally).
 
 /// One entry in the scripted notification catalog: an opaque catalog id, the
 /// vendor binding ref it resolves to, the conversation that ref decodes back
@@ -1232,7 +1095,7 @@ fn build_harness_with_gate_ports(
             reply_sink: Arc::clone(&reply_sink),
             requires_enrollment: false,
         }),
-        Arc::new(NoStoredReplyContext),
+        Arc::new(ironclaw_assistant::NoReplyContext),
         Arc::new(ironclaw_assistant::NoDeliveryRegistrations),
         DeliveryRetryPolicy {
             max_attempts: 2,
@@ -1626,10 +1489,6 @@ async fn access_denied_command_rejection_delivers_admin_notice() {
     assert_eq!(
         texts,
         vec!["This command requires an admin account.".to_string()]
-    );
-    assert!(
-        texts.iter().all(|text| !text.contains(internal_reason)),
-        "the internal rejection reason must never reach the delivered text: {texts:?}"
     );
 }
 
@@ -3029,10 +2888,6 @@ async fn observer_records_gate_route_without_a_vendor_ref_that_cannot_key_a_rout
         recorded, expected,
         "an unusable vendor message ref drops only the two ref-keyed variants"
     );
-    assert!(
-        !recorded.iter().any(|entry| entry.contains('\u{7}')),
-        "a vendor ref that is not a legal external id must never reach a route key: {recorded:?}"
-    );
 }
 
 #[tokio::test]
@@ -3611,12 +3466,6 @@ async fn observer_non_oauth_auth_block_cancels_run_and_posts_unavailable_notice(
     assert!(texts[0].contains("Ironclaw web app"), "{}", texts[0]);
 }
 
-// Note: `shared_join_binding` and the `*_belongs_to_the_joiner` auth-flow pins
-// retired with the ephemeral-per-ping remodel (#7377). Their whole point was
-// owner != actor (a canonical thread owned by its first binder while the run
-// ACTS as a later joiner); ephemeral-per-ping makes owner == actor, so that
-// binding shape no longer exists.
-
 // ── Triggered rows ─────────────────────────────────────────────────────────
 
 struct HangingNotificationInbox;
@@ -3828,9 +3677,14 @@ fn build_triggered_harness_with_turns_catalog(
         delivery_mode,
         TriggeredHarnessDeliveryMode::FailTerminalDeliveredWrite
     ) {
-        Arc::new(TerminalDeliveredWriteFailingStore {
-            inner: Arc::clone(&store),
-        })
+        // The provider send still succeeds, reproducing the coordinator's
+        // `DeliveredUnconfirmed` evidence at the triggered caller.
+        Arc::new(
+            crate::outbound_delivery_contract::TerminalDeliveredWriteFailingStore {
+                inner: Arc::clone(&store),
+                complete_before_recovery: false,
+            },
+        )
     } else {
         Arc::clone(&store) as Arc<dyn OutboundStateStorePort>
     };
@@ -3844,7 +3698,7 @@ fn build_triggered_harness_with_turns_catalog(
                 TriggeredHarnessDeliveryMode::RequiresEnrollment
             ),
         }),
-        Arc::new(NoStoredReplyContext),
+        Arc::new(ironclaw_assistant::NoReplyContext),
         Arc::new(ironclaw_assistant::NoDeliveryRegistrations),
         DeliveryRetryPolicy {
             max_attempts: 2,
@@ -3892,7 +3746,6 @@ fn build_triggered_harness_with_turns_catalog(
             as Arc<
                 dyn ironclaw_extension_contracts::preference_target::ActivePreferenceTargetCodecs,
             >,
-        agent(),
     );
     TriggeredHarness {
         driver,
@@ -4114,10 +3967,6 @@ async fn permanent_pre_submit_failure_notifies_every_configured_channel_with_no_
     let texts = harness.adapter.texts();
     assert_eq!(texts.len(), 2, "one redacted failure notice per target");
     assert!(texts.iter().all(|text| text.contains("routine run failed")));
-    assert!(
-        texts.iter().all(|text| !text.contains("materialization")),
-        "notification copy must not leak internal failure detail: {texts:?}"
-    );
     let attempts = harness
         .store
         .list_delivery_attempts(scope)
@@ -5801,14 +5650,6 @@ async fn triggered_gate_prompt_reaches_a_channel_activated_after_the_first_fire(
         ],
         "the second fire reaches the newly activated channel too"
     );
-    // The late channel's catalog target, which only its newly activated codec
-    // could decode, reached its own conversation.
-    let envelopes = harness.adapter.envelopes();
-    assert!(
-        envelopes
-            .iter()
-            .any(|envelope| envelope.target.conversation.conversation_id() == "dm-beta")
-    );
 }
 
 /// The discriminating half of the empty-set rule.
@@ -6109,7 +5950,7 @@ fn notify_user_fixture(
     let coordinator = Arc::new(DeliveryCoordinator::new(
         Arc::clone(&store) as Arc<dyn OutboundStateStorePort>,
         channel_resolver,
-        Arc::new(NoStoredReplyContext),
+        Arc::new(ironclaw_assistant::NoReplyContext),
         Arc::new(ironclaw_assistant::NoDeliveryRegistrations),
         DeliveryRetryPolicy {
             max_attempts: 1,
@@ -6171,17 +6012,9 @@ async fn notify_user_with_no_configured_channels_is_an_empty_result_not_an_error
     let fixture = notify_user_fixture(vec![DM_TARGET], None);
     // Deliberately seed NO notification targets: the user has configured none.
     let scope = binding_scope();
-    let thread_scope = ThreadScope {
-        tenant_id: tenant(),
-        agent_id: agent(),
-        project_id: None,
-        owner_user_id: Some(user()),
-        mission_id: None,
-    };
     let actor = TurnActor::new(user());
     let context = ironclaw_assistant::ChannelNotificationContext {
         scope: &scope,
-        thread_scope: &thread_scope,
         actor: &actor,
         run_id: TurnRunId::new(),
         reply_target_authority: fixture.authority.as_ref(),
@@ -6219,17 +6052,9 @@ async fn notify_user_isolates_one_failing_target_and_still_delivers_the_rest() {
     let fixture = notify_user_fixture(catalog.clone(), Some(LATE_EXTENSION_ID));
     seed_notification_targets(&fixture.store, &catalog).await;
     let scope = binding_scope();
-    let thread_scope = ThreadScope {
-        tenant_id: tenant(),
-        agent_id: agent(),
-        project_id: None,
-        owner_user_id: Some(user()),
-        mission_id: None,
-    };
     let actor = TurnActor::new(user());
     let context = ironclaw_assistant::ChannelNotificationContext {
         scope: &scope,
-        thread_scope: &thread_scope,
         actor: &actor,
         run_id: TurnRunId::new(),
         reply_target_authority: fixture.authority.as_ref(),

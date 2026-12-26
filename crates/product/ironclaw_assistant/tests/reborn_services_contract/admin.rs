@@ -1,4 +1,7 @@
 //! Admin user management and admin thread scraping.
+//!
+//! These stay at the crate tier: the integration harness only wires a static
+//! admin service for role checks, not a user directory these can edit.
 
 use super::*;
 
@@ -13,87 +16,6 @@ fn admin_services(fake: FakeAdminUsers) -> RebornServices {
 fn assert_forbidden(err: ProductSurfaceError) {
     assert_eq!(err.status_code, 403, "expected a 403 authorization failure");
     assert_eq!(err.code, ProductSurfaceErrorCode::Forbidden);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn admin_thread_scraping_reads_only_the_selected_users_threads() {
-    let thread_service = Arc::new(InMemorySessionThreadService::default());
-    let services = session_services(
-        thread_service.clone(),
-        Arc::new(FakeTurnCoordinator::default()),
-    )
-    .with_admin_user_service(Arc::new(FakeAdminUsers::with([
-        admin_record("user-alpha", AdminUserRole::Admin, AdminUserStatus::Active),
-        admin_record("user-beta", AdminUserRole::Member, AdminUserStatus::Active),
-    ])))
-    .with_operator_logs_service(Arc::new(RecordingOperatorLogsService::default()));
-    setup_owned_thread(&services, caller(), "thread-admin").await;
-    let target_caller = caller_for_user("user-beta");
-    setup_owned_thread(&services, target_caller.clone(), "thread-target").await;
-    let thread_id = ThreadId::new("thread-target").expect("thread id");
-    let run_id = TurnRunId::parse(&run_id_string()).expect("run id");
-    seed_submitted_message(
-        &thread_service,
-        &thread_scope_for(&target_caller),
-        &thread_id,
-        &run_id,
-        "target trajectory",
-    )
-    .await;
-    let target = UserId::new("user-beta").expect("target user");
-
-    let threads = services
-        .list_admin_thread_scrape_threads(
-            caller(),
-            RebornAdminThreadScrapeListRequest {
-                user_id: target.clone(),
-                limit: Some(50),
-                cursor: None,
-            },
-        )
-        .await
-        .expect("admin thread scrape list");
-
-    assert_eq!(threads.threads.len(), 1);
-    assert_eq!(threads.threads[0].thread_id.as_str(), "thread-target");
-
-    let artifact = services
-        .build_admin_thread_scrape_artifact(
-            caller(),
-            RebornAdminThreadScrapeArtifactRequest {
-                user_id: target.clone(),
-                thread_id: "thread-target".to_string(),
-            },
-        )
-        .await
-        .expect("admin thread scrape artifact");
-    assert_eq!(artifact.thread_id, "thread-target");
-
-    let run_artifact = services
-        .build_admin_thread_scrape_run_artifact(
-            caller(),
-            RebornAdminThreadScrapeRunArtifactRequest {
-                user_id: target,
-                thread_id: "thread-target".to_string(),
-                run_id: run_id.to_string(),
-            },
-        )
-        .await
-        .expect("admin run scrape artifact");
-    assert_eq!(run_artifact.thread_id, "thread-target");
-    assert_eq!(run_artifact.run.run_id, run_id);
-    assert_eq!(run_artifact.messages.len(), 1);
-    assert_eq!(run_artifact.messages[0].content, "target trajectory");
-    assert!(logs_contain(
-        "action=\"threads_listed\" outcome=\"success\""
-    ));
-    assert!(logs_contain(
-        "action=\"thread_artifact_exported\" outcome=\"success\""
-    ));
-    assert!(logs_contain(
-        "action=\"run_artifact_exported\" outcome=\"success\""
-    ));
 }
 
 #[tokio::test]
@@ -307,6 +229,7 @@ async fn admin_thread_scrape_views_dispatch_through_query() {
         .expect("run view");
     let run_artifact: RebornRunArtifact =
         serde_json::from_value(run_page.payload).expect("run payload");
+    assert_eq!(run_artifact.thread_id, "thread-target");
     assert_eq!(run_artifact.run.run_id, run_id);
     assert_eq!(run_artifact.messages.len(), 1);
     assert_eq!(run_artifact.messages[0].content, "target trajectory");

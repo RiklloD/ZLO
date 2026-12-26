@@ -210,9 +210,7 @@ use ironclaw_product_contracts::operator_llm::{
     UpsertLlmProviderRequest, UserModelCatalog, UserModelPreference,
 };
 
-use ironclaw_product_contracts::operator_service::{
-    OperatorLogsService, OperatorServiceLifecycleService, OperatorStatusService,
-};
+use ironclaw_product_contracts::operator_service::{OperatorLogsService, OperatorStatusService};
 
 use ironclaw_product_contracts::operator_tools::{
     RebornOperatorToolCatalog, RebornOperatorToolInfo,
@@ -227,8 +225,6 @@ use ironclaw_product_contracts::package_lifecycle::ChannelConfigField as RebornC
 use ironclaw_product_contracts::product_wire::{
     RebornLogLevel, RebornLogQueryRequest, RebornLogQueryResponse, RebornOperatorStatusCheck,
     RebornOperatorStatusResponse, RebornOperatorStatusSeverity, RebornOperatorStatusState,
-    RebornServiceLifecycleAction, RebornServiceLifecycleRequest, RebornServiceLifecycleResponse,
-    RebornServiceLifecycleState,
 };
 
 use ironclaw_product_contracts::project_service::{ProjectService, ProjectServiceError};

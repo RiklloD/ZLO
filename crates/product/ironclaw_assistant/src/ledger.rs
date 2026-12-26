@@ -31,8 +31,7 @@ use crate::error::ProductSurfaceFailure;
 /// - expired non-terminal actions are reclaimed by the sweeper or by
 ///   `begin_or_replay` before returning `New` for the fingerprint again.
 ///
-/// The test-support fake models fresh in-flight reservations and exposes
-/// `expire_in_flight_before` to simulate the sweeper path in downstream tests.
+/// The test-support fake models fresh in-flight reservations.
 #[async_trait]
 pub trait IdempotencyLedger: Send + Sync {
     /// Attempt to begin a new action for the given fingerprint.
@@ -65,23 +64,4 @@ pub enum IdempotencyDecision {
     New(ProductInboundAction),
     /// A prior action with the same fingerprint already settled. Replay it.
     Replay(ProductInboundAction),
-}
-
-impl IdempotencyDecision {
-    /// Whether this is a new action.
-    pub fn is_new(&self) -> bool {
-        matches!(self, Self::New(_))
-    }
-
-    /// Whether this is a replay of a prior action.
-    pub fn is_replay(&self) -> bool {
-        matches!(self, Self::Replay(_))
-    }
-
-    /// Get the action record regardless of decision kind.
-    pub fn action(&self) -> &ProductInboundAction {
-        match self {
-            Self::New(action) | Self::Replay(action) => action,
-        }
-    }
 }

@@ -177,16 +177,6 @@ impl RebornGetRunStateResponse {
     }
 }
 
-impl From<TurnRunState> for RebornGetRunStateResponse {
-    /// Convenience conversion with no default-model fallback: a default-model
-    /// run (no `resolved_model_route`) reports usage without cost. Callers that
-    /// can supply the live active model — the service's `get_run_state` — use
-    /// [`RebornGetRunStateResponse::from_run_state`] so those runs are priced.
-    fn from(value: TurnRunState) -> Self {
-        Self::from_run_state(value, None)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebornListThreadsResponse {
     pub threads: Vec<SessionThreadRecord>,

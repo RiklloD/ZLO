@@ -75,9 +75,6 @@ impl TriggerFireAccessChecker for IdentityMembershipTriggerFireChecker {
         // back-compat, matching `RebornUserDirectory` enumeration).
         let allowed = user.is_some_and(|user| {
             user.status == ironclaw_identity::RebornUserStatus::Active
-                // `is_none_or` (stable since Rust 1.82) is within MSRV — this
-                // workspace is edition 2024 (Rust ≥ 1.85) and clippy enforces it
-                // over `map_or(true, …)`.
                 && user
                     .tenant_id
                     .as_ref()

@@ -97,7 +97,6 @@ pub(super) fn operator_setup_validation_error(field: &str) -> ProductSurfaceErro
     ProductSurfaceError::validation(field, ProductSurfaceValidationCode::InvalidValue)
 }
 
-/// Stable WebUI-facing service surface for beta Reborn routes.
 pub(super) fn operator_setup_diagnostic(
     key: &str,
     severity: RebornOperatorConfigDiagnosticSeverity,

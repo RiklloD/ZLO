@@ -592,8 +592,6 @@ async fn inbox_joins_sessions_automations_and_engine_threads_and_persists_marks(
     assert!(page.is_err(), "another user cannot read the goal");
 }
 
-/// The new-thread picker shows where a profile works: every inbox
-/// profile carries its effective folder, under the profile home.
 /// A delegated child on the native runtime is a session thread too, and
 /// the session list titles it by its brief's first words ("You are a
 /// delegated child agent…"): the title its parent gave it stays.

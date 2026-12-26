@@ -98,9 +98,9 @@ pub(super) async fn get_notification_channels(
     let key = RebornOutboundPreferencesService::key(&caller);
     let scope = target_scope(&caller);
     let resolution =
-        crate::notification_channel_resolution::resolve_effective_notification_channels_arc(
-            &service.preferences,
-            &service.targets,
+        crate::notification_channel_resolution::resolve_effective_notification_channels(
+            service.preferences.as_ref(),
+            service.targets.as_ref(),
             &scope,
             key,
             crate::notification_channel_resolution::LookupErrorPolicy::Fail,

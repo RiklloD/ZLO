@@ -38,7 +38,6 @@ use ironclaw_product_contracts::inbound::{
     ProductInboundAck, ProductInboundEnvelope, ProductInboundPayload, ProductRejection,
     ProductRejectionKind,
 };
-use ironclaw_threads::ThreadScope;
 
 use crate::ReplyTargetRegistration;
 use ironclaw_turns::{
@@ -78,7 +77,6 @@ struct ActionableNotification {
 struct RunNotificationDeliveryContext<'a> {
     envelope: &'a ProductInboundEnvelope,
     scope: &'a TurnScope,
-    thread_scope: &'a ThreadScope,
     actor: &'a TurnActor,
     /// The reply route, owned by the CONVERSATION binding the envelope
     /// resolved to — runs themselves carry no reply-target binding, so the
@@ -244,14 +242,6 @@ impl RunDeliveryObserver {
         )
     }
 
-    pub fn with_settings(services: RunDeliveryServices, settings: RunDeliverySettings) -> Self {
-        Self::with_settings_and_connection_notices(
-            services,
-            settings,
-            ChannelConnectionNoticePolicy::generic("this channel"),
-        )
-    }
-
     pub fn with_settings_and_connection_notices(
         services: RunDeliveryServices,
         settings: RunDeliverySettings,
@@ -405,7 +395,7 @@ impl RunDeliveryObserver {
                     .post_notice(
                         DeliveryIntent::FailureNotice,
                         scope,
-                        submitted_run_id_for_feedback(&error),
+                        None,
                         envelope.external_conversation_ref(),
                         feedback,
                         format!(
@@ -854,7 +844,6 @@ impl RunDeliveryObserver {
                     RunNotificationDeliveryContext {
                         envelope: &envelope,
                         scope: &scope,
-                        thread_scope: &thread_scope,
                         actor: &actor,
                         reply_target_binding_ref: &binding.reply_target_binding_ref,
                         progressive,
@@ -1307,7 +1296,6 @@ impl RunDeliveryObserver {
         let RunNotificationDeliveryContext {
             envelope,
             scope,
-            thread_scope,
             actor,
             reply_target_binding_ref,
             progressive,
@@ -1378,7 +1366,6 @@ impl RunDeliveryObserver {
                     // (`triggered.rs` passes true for auth prompts).
                     require_direct_message_target: false,
                     extension_id: &self.services.extension_id,
-                    thread_scope,
                 },
             )
             .await?;
@@ -1943,10 +1930,6 @@ fn render_command_result(
         .collect::<Vec<_>>()
         .join("\n");
     format!("{heading}\n\n{indented}")
-}
-
-fn submitted_run_id_for_feedback(_error: &RunDeliveryError) -> Option<TurnRunId> {
-    None
 }
 
 fn should_deliver_after_ack(envelope: &ProductInboundEnvelope, ack: &ProductInboundAck) -> bool {

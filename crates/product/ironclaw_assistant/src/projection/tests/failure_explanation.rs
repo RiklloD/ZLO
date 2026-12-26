@@ -5,7 +5,8 @@ use ironclaw_host_api::failure::categories::{
     TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
-const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
+const GENERIC_FAILURE_SUMMARY: &str =
+    "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[tokio::test]
 async fn product_event_stream_projects_failed_run_failure_summary() {
@@ -208,23 +209,6 @@ async fn assert_failed_run_status_summary_with_explainer(
     .await;
 }
 
-async fn assert_failed_run_status_summary_for_event(
-    thread_id: &str,
-    failure_category: &str,
-    detail: Option<&str>,
-    expected_summary: &str,
-    failure_explainer: Option<Arc<dyn FailureExplanationProvider>>,
-) {
-    assert_failed_run_status_summary_internal(
-        thread_id,
-        failure_category,
-        detail,
-        expected_summary,
-        failure_explainer,
-    )
-    .await;
-}
-
 /// A failed-run lifecycle event carrying `retryable = Some(true)` must
 /// surface that flag on the projected `RunStatus` item so the WebUI can
 /// offer a retry affordance. Regression guard for the retry-from-failed
@@ -292,7 +276,7 @@ async fn product_event_stream_projects_retryable_flag_for_failed_run() {
     );
 }
 
-async fn assert_failed_run_status_summary_internal(
+async fn assert_failed_run_status_summary_for_event(
     thread_id: &str,
     failure_category: &str,
     detail: Option<&str>,
@@ -807,8 +791,7 @@ async fn model_failure_explainer_returns_bounded_assistant_reply() {
     let explanation = explainer
         .explain_failure(FailureExplanationInput {
             failure_category: "driver_invalid_request".to_string(),
-            fallback_summary: "The agent refused the request before it could answer."
-                .to_string(),
+            fallback_summary: "The agent refused the request before it could answer.".to_string(),
             detail: None,
         })
         .await;

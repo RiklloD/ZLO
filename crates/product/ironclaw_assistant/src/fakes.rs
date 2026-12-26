@@ -2,7 +2,7 @@
 
 use ironclaw_product_contracts::action::ActionFingerprintKey;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -223,17 +223,6 @@ impl FakeIdempotencyLedger {
         state.in_flight.len()
     }
 
-    /// Expire in-flight actions received before `cutoff`, simulating the
-    /// durable-ledger recovery sweeper/TTL contract.
-    pub fn expire_in_flight_before(&self, cutoff: DateTime<Utc>) -> usize {
-        let mut state = self.state.lock().expect("fake ledger state lock poisoned"); // safety: test-support fake
-        let before = state.in_flight.len();
-        state
-            .in_flight
-            .retain(|_, action| action.received_at >= cutoff);
-        before - state.in_flight.len()
-    }
-
     /// How many actions have been settled.
     pub fn settled_count(&self) -> usize {
         let state = self.state.lock().expect("fake ledger state lock poisoned"); // safety: test-support fake
@@ -321,11 +310,10 @@ impl IdempotencyLedger for FakeIdempotencyLedger {
 
 /// In-memory fake for before-inbound policy checks.
 ///
-/// Queued `program_outcome(s)` results are consumed first; `allow`, `rewrite_*`,
-/// `reject`, and `force_failure` configure the fallback used after the queue.
-/// `delay_responses_by` composes with both queued and fallback outcomes: every
-/// subsequent policy response waits for the configured delay until a new fake is
-/// created.
+/// `allow`, `rewrite_*`, `reject`, and `force_failure` configure the outcome;
+/// without one, every message is allowed. `delay_responses_by` composes with the
+/// configured outcome: every subsequent policy response waits for the configured
+/// delay until a new fake is created.
 #[derive(Clone)]
 pub struct FakeBeforeInboundPolicy {
     state: Arc<Mutex<FakeBeforeInboundPolicyState>>,
@@ -334,7 +322,6 @@ pub struct FakeBeforeInboundPolicy {
 #[derive(Default)]
 struct FakeBeforeInboundPolicyState {
     requests: Vec<BeforeInboundPolicyRequest>,
-    programmed_outcomes: VecDeque<Result<BeforeInboundPolicyOutcome, ProductSurfaceFailure>>,
     fallback_outcome: Option<Result<BeforeInboundPolicyOutcome, ProductSurfaceFailure>>,
     response_delay: Option<Duration>,
 }
@@ -346,7 +333,7 @@ impl FakeBeforeInboundPolicy {
         }
     }
 
-    /// Use allow as the fallback after queued outcomes are exhausted.
+    /// Use allow as the outcome.
     ///
     /// This does not clear `delay_responses_by`; delayed fakes continue to
     /// delay allow outcomes.
@@ -358,7 +345,7 @@ impl FakeBeforeInboundPolicy {
         state.fallback_outcome = Some(Ok(BeforeInboundPolicyOutcome::Allow));
     }
 
-    /// Use this rewrite as the fallback after queued outcomes are exhausted.
+    /// Use this rewrite as the outcome.
     ///
     /// This does not clear `delay_responses_by`; delayed fakes continue to
     /// delay rewrite outcomes.
@@ -370,7 +357,7 @@ impl FakeBeforeInboundPolicy {
         state.fallback_outcome = Some(Ok(BeforeInboundPolicyOutcome::RewriteUserMessage(payload)));
     }
 
-    /// Use this rejection as the fallback after queued outcomes are exhausted.
+    /// Use this rejection as the outcome.
     ///
     /// This does not clear `delay_responses_by`; delayed fakes continue to
     /// delay rejection outcomes.
@@ -382,7 +369,7 @@ impl FakeBeforeInboundPolicy {
         state.fallback_outcome = Some(Ok(BeforeInboundPolicyOutcome::Reject(rejection)));
     }
 
-    /// Use this failure as the fallback after queued outcomes are exhausted.
+    /// Use this failure as the outcome.
     ///
     /// This does not clear `delay_responses_by`; delayed fakes continue to
     /// delay failure outcomes.
@@ -394,35 +381,11 @@ impl FakeBeforeInboundPolicy {
         state.fallback_outcome = Some(Err(error));
     }
 
-    /// Append one policy result consumed by the next request before fallback.
-    pub fn program_outcome(
-        &self,
-        outcome: Result<BeforeInboundPolicyOutcome, ProductSurfaceFailure>,
-    ) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("fake before-inbound policy state lock poisoned"); // safety: test-support fake
-        state.programmed_outcomes.push_back(outcome);
-    }
-
-    /// Append policy results consumed in order before the fallback outcome.
-    pub fn program_outcomes(
-        &self,
-        outcomes: impl IntoIterator<Item = Result<BeforeInboundPolicyOutcome, ProductSurfaceFailure>>,
-    ) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("fake before-inbound policy state lock poisoned"); // safety: test-support fake
-        state.programmed_outcomes.extend(outcomes);
-    }
-
     /// Delay every policy response after recording the request.
     ///
     /// Use a delay longer than the workflow timeout to exercise the timeout
-    /// and retry-release path. The delay composes with queued outcomes and the
-    /// fallback outcome; create a new fake when an immediate response is needed.
+    /// and retry-release path. The delay composes with the configured
+    /// outcome; create a new fake when an immediate response is needed.
     pub fn delay_responses_by(&self, delay: Duration) {
         let mut state = self
             .state
@@ -474,9 +437,8 @@ impl BeforeInboundPolicy for FakeBeforeInboundPolicy {
             state.requests.push(request);
             let delay = state.response_delay;
             let outcome = state
-                .programmed_outcomes
-                .pop_front()
-                .or_else(|| state.fallback_outcome.clone())
+                .fallback_outcome
+                .clone()
                 .unwrap_or(Ok(BeforeInboundPolicyOutcome::Allow));
             (delay, outcome)
         };
@@ -504,7 +466,6 @@ struct FakeInboundTurnState {
     replay_attempts: usize,
     accepted: Vec<ProductInboundEnvelope>,
     fail_with: Option<ProductSurfaceFailure>,
-    programmed_replay: VecDeque<InboundTurnOutcome>,
     programmed_outcome: Option<InboundTurnOutcome>,
 }
 
@@ -522,24 +483,6 @@ impl FakeInboundTurnService {
             .lock()
             .expect("fake inbound turn state lock poisoned"); // safety: test-support fake
         state.programmed_outcome = Some(outcome);
-    }
-
-    /// Append an already-staged accepted-message replay outcome.
-    pub fn program_replay_outcome(&self, outcome: InboundTurnOutcome) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("fake inbound turn state lock poisoned"); // safety: test-support fake
-        state.programmed_replay.push_back(outcome);
-    }
-
-    /// Append replay outcomes in call order.
-    pub fn program_replay_outcomes(&self, outcomes: impl IntoIterator<Item = InboundTurnOutcome>) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("fake inbound turn state lock poisoned"); // safety: test-support fake
-        state.programmed_replay.extend(outcomes);
     }
 
     /// Force all submissions to fail.
@@ -662,7 +605,7 @@ impl InboundTurnService for FakeInboundTurnService {
             .lock()
             .expect("fake inbound turn state lock poisoned"); // safety: test-support fake
         state.replay_attempts += 1;
-        Ok(state.programmed_replay.pop_front())
+        Ok(None)
     }
 
     async fn accept_user_message(

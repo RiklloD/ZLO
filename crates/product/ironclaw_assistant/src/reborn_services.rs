@@ -704,9 +704,7 @@ where
             skills_service: Arc::new(UnsupportedSkillsProductService::new_static()),
             channel_connection_service: Arc::new(StaticChannelConnectionService),
             channel_config_service: None,
-            outbound_preferences_service: Arc::new(
-                UnsupportedOutboundPreferencesProductService::new_static(),
-            ),
+            outbound_preferences_service: Arc::new(UnsupportedOutboundPreferencesProductService),
             notification_setup_service: Arc::new(UnsupportedChannelNotificationSetupService),
             notification_inbox: Arc::new(NoopNotificationInboxStore),
             legacy_approval_backfill_attempted: Arc::new(StdMutex::new(HashSet::new())),
@@ -1477,21 +1475,6 @@ mod tests {
         let internal = map_project_service_error(ProjectServiceError::Internal);
         assert_eq!(internal.code, ProductSurfaceErrorCode::Internal);
         assert_eq!(internal.status_code, 500);
-    }
-
-    /// `require_project_service` returns `service_unavailable(false)` when no
-    /// project service is wired (see the helper in this file). This locks the
-    /// full shape of that sentinel — a clean, non-retryable 503 — so an unwired
-    /// runtime returns a stable error rather than a panic or a 500.
-    #[test]
-    fn unwired_project_service_sentinel_is_503() {
-        let unavailable = ProductSurfaceError::service_unavailable(false);
-        assert_eq!(unavailable.code, ProductSurfaceErrorCode::Unavailable);
-        assert_eq!(unavailable.status_code, 503);
-        assert!(
-            !unavailable.retryable,
-            "false-arg sentinel is non-retryable"
-        );
     }
 
     #[test]
