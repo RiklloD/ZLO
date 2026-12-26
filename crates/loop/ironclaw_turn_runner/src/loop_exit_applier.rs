@@ -588,12 +588,6 @@ where
     }
 }
 
-// §3 replacement: the `AwaitDependentRunEvidenceStore` impl for the deleted
-// `BoundedSubagentGateResolutionStore` moves to
-// `subagent::await_edge::store::AwaitEdgeStore` (same trait,
-// implemented against the new CAS'd edge store instead of the in-memory
-// gate map).
-
 fn thread_scope_from_turn_scope(scope: &TurnScope) -> Result<ThreadScope, TurnError> {
     // `ironclaw_threads::ThreadScope` is currently agent-scoped. Reject
     // agentless Reborn turns explicitly until the thread store grows an

@@ -13,8 +13,8 @@ use ironclaw_host_api::{
     resource::ResourceScope,
 };
 use ironclaw_loop_contracts::{
-    AgentLoopHostError, AgentLoopHostErrorKind, HookDecisionSummary, LoopHostMilestone,
-    LoopHostMilestoneKind, LoopHostMilestoneSink,
+    AgentLoopHostError, AgentLoopHostErrorKind, LoopHostMilestone, LoopHostMilestoneKind,
+    LoopHostMilestoneSink,
 };
 use ironclaw_threads::ThreadScope;
 use ironclaw_turns::TurnRunId;
@@ -212,13 +212,6 @@ impl DurableLoopHostMilestoneSink {
             }
         }
     }
-
-    fn resource_scope(
-        &self,
-        milestone: &LoopHostMilestone,
-    ) -> Result<ResourceScope, AgentLoopHostError> {
-        self.scope.resource_scope(milestone)
-    }
 }
 
 impl std::fmt::Debug for DurableLoopHostMilestoneSink {
@@ -255,7 +248,7 @@ impl DurableLoopHostMilestoneSink {
         &self,
         milestone: &LoopHostMilestone,
     ) -> Result<Option<RuntimeEvent>, AgentLoopHostError> {
-        let scope = self.resource_scope(milestone)?;
+        let scope = self.scope.resource_scope(milestone)?;
         let event = match &milestone.kind {
             LoopHostMilestoneKind::ModelStarted { .. } => {
                 self.note_model_started(milestone.run_id);
@@ -408,7 +401,7 @@ impl DurableLoopHostMilestoneSink {
                 scope,
                 capability_id(HOOK_CAPABILITY_ID)?,
                 hook_id.clone(),
-                hook_decision_label(decision),
+                decision.kind_name(),
                 owning_extension.clone(),
             ),
             LoopHostMilestoneKind::HookFailed {
@@ -447,15 +440,6 @@ impl DurableLoopHostMilestoneSink {
         };
         Ok(Some(event))
     }
-}
-
-/// Render a [`HookDecisionSummary`] as the closed-vocabulary kind label
-/// expected by [`RuntimeEvent::hook_decision_emitted`]. Sanitized reasons live
-/// in the in-memory hook milestone stream only — durable runtime events carry
-/// the kind label alone so that audit replay never depends on free-form reason
-/// text.
-fn hook_decision_label(decision: &HookDecisionSummary) -> &'static str {
-    decision.kind_name()
 }
 
 fn capability_id(value: &'static str) -> Result<CapabilityId, AgentLoopHostError> {

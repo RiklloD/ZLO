@@ -58,28 +58,16 @@ pub enum RequirementLevel {
     Unsupported,
 }
 
-/// Static requirements Reborn checks before selecting a driver.
+/// Static requirements a driver registers with: only its capability-surface need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverRequirements {
-    pub model: RequirementLevel,
-    pub prompt: RequirementLevel,
-    pub transcript: RequirementLevel,
-    pub checkpoint: RequirementLevel,
-    pub input_polling: RequirementLevel,
     pub capabilities: RequirementLevel,
-    pub progress_events: RequirementLevel,
 }
 
 impl DriverRequirements {
     pub fn all_optional() -> Self {
         Self {
-            model: RequirementLevel::Optional,
-            prompt: RequirementLevel::Optional,
-            transcript: RequirementLevel::Optional,
-            checkpoint: RequirementLevel::Optional,
-            input_polling: RequirementLevel::Optional,
             capabilities: RequirementLevel::Optional,
-            progress_events: RequirementLevel::Optional,
         }
     }
 }
@@ -90,21 +78,12 @@ impl Default for DriverRequirements {
     }
 }
 
-/// Whether a driver can satisfy production readiness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverKind {
-    Production,
-    /// Fake/reference drivers are allowed only in explicit standalone/test readiness.
-    Reference,
-}
-
 /// Concrete driver plus registration-time metadata snapshot.
 pub struct RegisteredDriver {
     key: LoopDriverRegistryKey,
     driver: Arc<dyn AgentLoopDriver>,
     descriptor: AgentLoopDriverDescriptor,
     requirements: DriverRequirements,
-    kind: DriverKind,
 }
 
 impl RegisteredDriver {
@@ -122,10 +101,6 @@ impl RegisteredDriver {
 
     pub fn requirements(&self) -> &DriverRequirements {
         &self.requirements
-    }
-
-    pub fn kind(&self) -> DriverKind {
-        self.kind
     }
 }
 
@@ -163,7 +138,6 @@ impl DriverRegistry {
         &mut self,
         driver: Arc<dyn AgentLoopDriver>,
         requirements: DriverRequirements,
-        kind: DriverKind,
     ) -> Result<LoopDriverRegistryKey, DriverRegistryError> {
         let descriptor = driver.descriptor();
         let key = LoopDriverRegistryKey::from_descriptor(&descriptor)
@@ -179,7 +153,6 @@ impl DriverRegistry {
                 driver,
                 descriptor,
                 requirements,
-                kind,
             },
         );
         Ok(key)

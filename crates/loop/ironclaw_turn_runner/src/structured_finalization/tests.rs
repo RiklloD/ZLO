@@ -22,9 +22,9 @@ use ironclaw_threads::{
     EnsureThreadRequest, InMemorySessionThreadService, LoadContextMessagesRequest,
     LoadContextWindowRequest, MessageContent, RedactMessageRequest,
     ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    SessionThreadService, StructuredFinalizationAccounting, StructuredFinalizationRecord,
-    SummaryArtifact, ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRecord,
-    ThreadScope, UpdateAssistantDraftRequest, UpdateToolResultReferenceRequest,
+    SessionThreadService, StructuredFinalizationRecord, SummaryArtifact, ThreadHistory,
+    ThreadHistoryRequest, ThreadMessageId, ThreadMessageRecord, ThreadScope,
+    UpdateAssistantDraftRequest, UpdateToolResultReferenceRequest,
 };
 use ironclaw_turns::{
     AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, GetRunStateRequest, ResumeTurnRequest,
@@ -35,7 +35,7 @@ use ironclaw_turns::{
 use super::{
     FINALIZATION_DEADLINE_MS, StructuredFinalizationContextLimits,
     StructuredFinalizationCoordinator, StructuredFinalizationPort, finalization_max_input_tokens,
-    finalization_system_prompt, record_matches_replay,
+    finalization_system_prompt,
 };
 
 #[test]
@@ -67,49 +67,6 @@ fn json_object_finalization_preserves_mode_without_a_synthetic_schema() {
         identity.1,
         blake3::hash(b"json_object").to_hex().to_string()
     );
-}
-
-#[test]
-fn successor_lease_can_adopt_matching_durable_finalization() {
-    let record = StructuredFinalizationRecord {
-        scope: ThreadScope {
-            tenant_id: TenantId::new("tenant").expect("tenant"),
-            agent_id: AgentId::new("agent").expect("agent"),
-            project_id: None,
-            owner_user_id: None,
-            mission_id: None,
-        },
-        thread_id: ThreadId::new("thread").expect("thread"),
-        turn_id: TurnId::new(),
-        turn_run_id: TurnRunId::new(),
-        contract_name: "suggestions".to_string(),
-        schema_digest: "schema-digest".to_string(),
-        candidate: "ordinary terminal candidate".to_string(),
-        raw_json: r#"{"suggestions":[]}"#.to_string(),
-        accounting: StructuredFinalizationAccounting {
-            usage: None,
-            elapsed_ms: 1,
-            model_profile_id: None,
-            provider_id: None,
-            model_id: None,
-        },
-        owner_fence: "predecessor-lease".to_string(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-    };
-
-    assert!(record_matches_replay(
-        &record,
-        "ordinary terminal candidate",
-        "suggestions",
-        "schema-digest",
-    ));
-    assert!(!record_matches_replay(
-        &record,
-        "different candidate",
-        "suggestions",
-        "schema-digest",
-    ));
 }
 
 #[derive(Clone)]

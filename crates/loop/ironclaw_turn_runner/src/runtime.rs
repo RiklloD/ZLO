@@ -117,7 +117,7 @@ pub struct DefaultPlannedRuntimeConfig {
     pub heartbeat_interval: std::time::Duration,
     pub poll_interval: std::time::Duration,
     /// How often the scheduler sweeps for runs whose lease has expired
-    /// (`TurnRunSchedulerConfig::lease_recovery_interval`). Defaults to the
+    /// (`TurnRunSchedulerConfig::with_lease_recovery_interval`). Defaults to the
     /// scheduler's own 10s default so leaving this untouched is byte-identical
     /// to today's behavior.
     pub lease_recovery_interval: std::time::Duration,

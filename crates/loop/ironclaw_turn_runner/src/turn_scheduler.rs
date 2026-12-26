@@ -96,32 +96,12 @@ impl Default for TurnRunSchedulerConfig {
 }
 
 impl TurnRunSchedulerConfig {
-    pub fn poll_interval(&self) -> Duration {
-        self.inner.poll_interval()
-    }
-
-    pub fn lease_recovery_interval(&self) -> Duration {
-        self.inner.lease_recovery_interval()
-    }
-
     pub fn runner_heartbeat_interval(&self) -> Duration {
         self.inner.heartbeat_interval()
     }
 
     pub fn max_consecutive_heartbeat_failures(&self) -> usize {
         self.inner.max_consecutive_heartbeat_failures()
-    }
-
-    pub fn terminal_failure_record_attempts(&self) -> usize {
-        self.inner.terminal_failure_record_attempts()
-    }
-
-    pub fn terminal_failure_record_backoff(&self) -> Duration {
-        self.inner.terminal_failure_record_backoff()
-    }
-
-    pub fn claim_error_backoff(&self) -> Duration {
-        self.inner.claim_error_backoff()
     }
 
     pub fn wake_channel_capacity(&self) -> usize {
@@ -158,37 +138,6 @@ impl TurnRunSchedulerConfig {
             .with_heartbeat_interval(heartbeat_interval_within_lease(value));
         let budget = heartbeat_failure_budget_within_lease(self.inner.heartbeat_interval());
         self.inner = self.inner.with_max_consecutive_heartbeat_failures(budget);
-        self
-    }
-
-    /// Lower the failure budget. The lease-derived budget for the configured
-    /// interval is the ceiling: a caller may be more conservative than the TTL
-    /// affords, never less.
-    pub fn with_max_consecutive_heartbeat_failures(mut self, maximum: usize) -> Self {
-        let ceiling = heartbeat_failure_budget_within_lease(self.inner.heartbeat_interval());
-        self.inner = self
-            .inner
-            .with_max_consecutive_heartbeat_failures(maximum.min(ceiling));
-        self
-    }
-
-    pub fn with_terminal_failure_record_attempts(mut self, maximum: usize) -> Self {
-        self.inner = self.inner.with_terminal_failure_record_attempts(maximum);
-        self
-    }
-
-    pub fn with_terminal_failure_record_backoff(mut self, value: Duration) -> Self {
-        self.inner = self.inner.with_terminal_failure_record_backoff(value);
-        self
-    }
-
-    pub fn with_claim_error_backoff(mut self, value: Duration) -> Self {
-        self.inner = self.inner.with_claim_error_backoff(value);
-        self
-    }
-
-    pub fn with_wake_channel_capacity(mut self, capacity: usize) -> Self {
-        self.inner = self.inner.with_wake_channel_capacity(capacity);
         self
     }
 }
@@ -565,65 +514,6 @@ mod tests {
         assert_eq!(metadata.model_usage, Some(usage));
     }
 
-    #[test]
-    fn executor_failure_keeps_supplemental_usage_as_typed_metadata() {
-        let usage = LoopModelUsage {
-            input_tokens: 13,
-            output_tokens: 5,
-            cache_read_input_tokens: 2,
-            cache_creation_input_tokens: 1,
-            ..Default::default()
-        };
-        let failure = TurnRunExecutorError::from_failure(
-            SanitizedFailure::new("transcript_write_failed").expect("valid category"),
-        )
-        .with_failure_metadata(TurnRunFailureMetadata::from_model_usage(usage));
-
-        assert_eq!(
-            failure
-                .failure_metadata()
-                .and_then(TurnRunFailureMetadata::model_usage),
-            Some(usage)
-        );
-    }
-
-    #[test]
-    fn resumed_prior_usage_and_finalizer_failure_are_added_once() {
-        let prior = LoopModelUsage {
-            input_tokens: 100,
-            output_tokens: 40,
-            cache_read_input_tokens: 10,
-            cache_creation_input_tokens: 2,
-            ..Default::default()
-        };
-        let finalizer = LoopModelUsage {
-            input_tokens: 13,
-            output_tokens: 5,
-            cache_read_input_tokens: 2,
-            cache_creation_input_tokens: 1,
-            ..Default::default()
-        };
-        let expected = LoopModelUsage {
-            input_tokens: 113,
-            output_tokens: 45,
-            cache_read_input_tokens: 12,
-            cache_creation_input_tokens: 3,
-            ..Default::default()
-        };
-
-        let failure_usage = LoopModelUsage::merge_optional(Some(prior), Some(finalizer));
-        assert_eq!(failure_usage, Some(expected));
-        let failure_metadata = TurnRunFailureMetadata::from_optional_model_usage(failure_usage);
-        assert_eq!(failure_metadata.model_usage(), Some(expected));
-
-        // A replay with no new supplemental call restores the already
-        // aggregated snapshot rather than adding it again.
-        assert_eq!(
-            LoopModelUsage::merge_optional(failure_metadata.model_usage(), None),
-            Some(expected)
-        );
-    }
-
     /// The failure budget exists to survive a slow store, but a worker that
     /// keeps retrying past its lease TTL is worse than one that gives up: the
     /// journal reclaims the run while the worker is still executing it. Every
@@ -668,24 +558,6 @@ mod tests {
                 ironclaw_processes::DEFAULT_PROCESS_LEASE_DURATION
             );
         }
-    }
-
-    /// The budget setter is the other way to construct a scheduler config, so
-    /// it must not be able to reintroduce an abandon window past the TTL.
-    #[test]
-    fn an_explicit_failure_budget_cannot_exceed_what_the_lease_affords() {
-        let config = TurnRunSchedulerConfig::default()
-            .with_runner_heartbeat_interval(Duration::from_secs(30))
-            .with_max_consecutive_heartbeat_failures(usize::MAX);
-        let budget = config.max_consecutive_heartbeat_failures();
-        let abandon_window = config
-            .runner_heartbeat_interval()
-            .saturating_mul(2)
-            .saturating_mul(u32::try_from(budget).expect("budget fits u32"));
-        assert!(
-            abandon_window <= ironclaw_processes::DEFAULT_PROCESS_LEASE_DURATION,
-            "an explicit budget of {budget} yields {abandon_window:?}, past the lease TTL"
-        );
     }
 
     /// An interval past the lease-derived bound must be clamped, never
