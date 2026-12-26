@@ -6,13 +6,6 @@
 //! (`ironclaw_composition::factory`) — rather than the private helper,
 //! so the branch selection (`state` string -> which store call runs) is under
 //! test alongside the failure mapping itself.
-//!
-//! Lives here rather than in the crate's inline `mod tests` on purpose: this
-//! is a whole extra fixture stack (three store doubles plus a catalog), and
-//! appending it to `src/operator_config_capability.rs` pushed that file below
-//! git's rename-similarity threshold against its pre-move home in
-//! `ironclaw_extension_host`, which made the changed-code coverage gate treat
-//! all 500 of its unchanged lines as newly added.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;

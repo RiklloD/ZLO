@@ -91,8 +91,8 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/extensions/ironclaw_extension_host/src/product_lifecycle.rs"
-lines = [263]
-branch_lines = [229, 261]
+lines = [261]
+branch_lines = [227, 259]
 owner = "@serrrfirat"
 reason = "Concurrent install tests execute both permit acquisition states and waiter notification; rustc assigns zero-hit synthetic counters to the Arc identity guard and async await continuation that cannot be selected independently."
 issue = "https://github.com/nearai/ironclaw/issues/6524"
@@ -683,9 +683,9 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/extensions/ironclaw_extension_host/src/generic_host.rs"
-lines = [723]
+lines = [705]
 owner = "@nearai/reborn"
-reason = "Parameter type of DenyAllEgressFactory::egress_for_channel, retyped to the relocated ChannelEgressDescriptor. The whole function (lines 719-726) reads 0 hits in the same lcov, so this is a pre-existing gap in a deny-all stub, not coverage this PR lost."
+reason = "Parameter type of DenyAllEgressFactory::egress_for_channel, retyped to the relocated ChannelEgressDescriptor. The whole function (lines 701-708) reads 0 hits in the same lcov, so this is a pre-existing gap in a deny-all stub, not coverage this PR lost."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
 review_after = "2026-10-31"
 
@@ -1685,7 +1685,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/extensions/ironclaw_extension_support/src/coding/file.rs"
-lines = [479, 480, 481, 482]
+lines = [474, 475, 476, 477]
 owner = "@serrrfirat"
 reason = "Sensitive-stat denial arm of list_dir's root guard: requires a sensitive-flagged path fixture the integration workspace profiles do not stage; the sensitive-path denial contract is unit-covered in the owning crate."
 issue = "https://github.com/nearai/ironclaw/issues/7142"

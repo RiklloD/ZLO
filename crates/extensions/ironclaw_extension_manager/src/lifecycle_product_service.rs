@@ -1276,25 +1276,6 @@ mod tests {
         );
     }
 
-    /// The two statuses a caller acts on differently: a transient failure is
-    /// retryable and a rejected request is not. Pinned separately from the
-    /// table above so a change that made everything retryable would fail here
-    /// with an obvious message rather than as an equality mismatch.
-    #[test]
-    fn transient_lifecycle_failures_are_retryable_and_invalid_requests_are_not() {
-        let transient = lifecycle_surface_error(ProductOperationFailure::Transient {
-            reason: "db timeout".into(),
-        });
-        assert_eq!(transient.status_code, 503);
-        assert!(transient.retryable);
-
-        let invalid = lifecycle_surface_error(ProductOperationFailure::InvalidBindingRequest {
-            reason: "bad ref".into(),
-        });
-        assert_eq!(invalid.status_code, 400);
-        assert!(!invalid.retryable);
-    }
-
     #[test]
     fn installed_skill_source_remains_installed_in_lifecycle_projection() {
         let projected = skill_summary(ironclaw_skills::SkillSummary {
@@ -1624,24 +1605,12 @@ mod tests {
     /// end (`.execute_action`, the same seam `hosted_mcp_registration.rs`
     /// drives via the public `.execute()` trait method) for a package with no
     /// device-link facet (web-access), proving the notice never leaks in.
-    ///
-    /// The positive case IS reachable from this crate-tier harness — see
-    /// `extension_activate_action_carries_the_device_link_notice_for_a_device_link_package`
-    /// below, which drives the same `.execute_action` seam against
-    /// `build_lifecycle_test_services_with_device_link_channel_fixture`'s
-    /// synthetic channel + device-link package instead of Telegram. Telegram
-    /// itself still cannot drive it (this harness wires no native channel
-    /// adapter, so a real Telegram activation fails binding before this arm's
-    /// `resolve_device_link_user_setup` call is ever reached), but that is a
-    /// Telegram-specific binding gap, not a gap in this arm's own
-    /// reachability — see that test's doc comment for the mechanism.
     #[tokio::test]
     async fn extension_activate_action_does_not_carry_the_device_link_notice_for_a_non_device_link_package()
      {
         let services = crate::lifecycle_test_support::build_lifecycle_test_services(
             "lifecycle-service-activate-no-device-link-owner",
             None,
-            false,
         )
         .await;
         let owner =
@@ -1692,8 +1661,7 @@ mod tests {
     /// for an unlinked caller at all; and reaching `Active` through a real
     /// attached generic host would require binding a `ToolAdapter` +
     /// `ChannelSurfaces` pair this harness has no native channel adapter to
-    /// satisfy (the same gap that blocks Telegram, see the negative test's
-    /// doc comment). With no generic host attached, `commit_activation`'s
+    /// satisfy (the same gap that blocks Telegram). With no generic host attached, `commit_activation`'s
     /// `publish_to_generic_host` short-circuits `Ok(())` instead — the same
     /// seam `ironclaw_extension_host::product_lifecycle`'s own device-link
     /// fixtures already rely on — so `Active` is reached without touching
@@ -1740,17 +1708,6 @@ mod tests {
 
     /// A `LifecycleProductContext::Command` whose verified auth subject is
     /// `subject`.
-    ///
-    /// ✎ An earlier revision of this branch waived `lifecycle_caller`'s Command
-    /// arm as untestable, on the reasoning that `VerifiedAuthClaim`'s
-    /// constructors are `pub(crate)` to `ironclaw_host_api`. That is true of
-    /// the constructors and **false of the barrier**: `ProtocolAuthEvidence`
-    /// exposes `test_verified` under `#[cfg(any(test, feature =
-    /// "test-support"))]`, and this crate's `[dev-dependencies]` already enable
-    /// `ironclaw_host_api/test-support`. `channel_command_roles.rs` in this
-    /// same crate has been building command contexts through that seam all
-    /// along. Raised by @serrrfirat on #7000; the waiver is deleted and the
-    /// path is tested instead.
     fn command_context(subject: &str) -> LifecycleProductContext {
         use ironclaw_extension_contracts::channel_adapter::ProductTriggerReason;
         use ironclaw_extension_contracts::external::{

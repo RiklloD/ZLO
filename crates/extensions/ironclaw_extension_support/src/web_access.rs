@@ -25,7 +25,6 @@ use crate::latency::{
     trace_tool_error, trace_tool_ok,
 };
 
-pub const WEB_ACCESS_EXTENSION_ID: &str = "web-access";
 pub const WEB_SEARCH_CAPABILITY_ID: &str = "web-access.search";
 pub const WEB_GET_CONTENT_CAPABILITY_ID: &str = "web-access.get_content";
 
@@ -95,10 +94,6 @@ pub struct WebAccessDispatchRequest<'a> {
     pub scope: &'a ResourceScope,
     pub input: &'a Value,
     pub runtime_http_egress: Option<Arc<dyn RuntimeHttpEgress>>,
-}
-
-fn web_access_latency_started_at() -> Option<std::time::Instant> {
-    started_at()
 }
 
 fn trace_web_access_latency_ok(
@@ -190,7 +185,7 @@ impl WebAccessExecutor {
             request.scope,
             request.input,
         );
-        let started_at = web_access_latency_started_at();
+        let started_at = started_at();
         let result = match request.capability_id.as_str() {
             WEB_SEARCH_CAPABILITY_ID => self.search(request).await,
             WEB_GET_CONTENT_CAPABILITY_ID => self.get_content(request).await,
@@ -665,7 +660,7 @@ async fn call_exa_mcp_tool(
         save_body_to: None,
         timeout_ms: Some(DEFAULT_TIMEOUT_MS),
     };
-    let init_started_at = web_access_latency_started_at();
+    let init_started_at = started_at();
     let init_resp = match execute_runtime_http(init_req, Arc::clone(&egress)).await {
         Ok(response) => {
             trace_web_access_latency_ok(
@@ -699,7 +694,7 @@ async fn call_exa_mcp_tool(
         .map(|(_, v)| v.clone());
 
     // Check initialize response before moving to initialized notification.
-    let init_parse_started_at = web_access_latency_started_at();
+    let init_parse_started_at = started_at();
     if !is_valid_mcp_initialize_response(&init_resp.body) {
         let error = RuntimeHttpEgressError::Response {
             reason: "invalid_mcp_response".to_string(),
@@ -734,7 +729,7 @@ async fn call_exa_mcp_tool(
         save_body_to: None,
         timeout_ms: Some(DEFAULT_TIMEOUT_MS),
     };
-    let notif_started_at = web_access_latency_started_at();
+    let notif_started_at = started_at();
     let notif_resp = match execute_runtime_http(notif_req, Arc::clone(&egress)).await {
         Ok(response) => {
             trace_web_access_latency_ok(
@@ -781,7 +776,7 @@ async fn call_exa_mcp_tool(
         save_body_to: None,
         timeout_ms: Some(DEFAULT_TIMEOUT_MS),
     };
-    let call_started_at = web_access_latency_started_at();
+    let call_started_at = started_at();
     let call_resp = match execute_runtime_http(call_req, egress).await {
         Ok(response) => {
             trace_web_access_latency_ok(
@@ -808,7 +803,7 @@ async fn call_exa_mcp_tool(
     let call_request_bytes = call_resp.request_bytes;
     prior_bytes = prior_bytes.saturating_add(call_request_bytes);
 
-    let parse_started_at = web_access_latency_started_at();
+    let parse_started_at = started_at();
     let body = String::from_utf8(call_resp.body).map_err(|_| {
         let error = RuntimeHttpEgressError::Response {
             reason: "invalid_utf8".to_string(),
@@ -870,12 +865,6 @@ async fn execute_runtime_http(
 
 fn extract_mcp_text(body: &str) -> Option<String> {
     let value = mcp_json_value_from_body(body.as_bytes())?;
-    text_from_mcp_value(&value)
-}
-
-#[cfg(test)]
-fn text_from_mcp_json(raw: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(raw).ok()?;
     text_from_mcp_value(&value)
 }
 
@@ -1478,9 +1467,9 @@ data: }
 
     #[test]
     fn extracts_no_text_from_mcp_error_responses() {
-        assert_eq!(text_from_mcp_json(r#"{"error":{"message":"bad"}}"#), None);
+        assert_eq!(extract_mcp_text(r#"{"error":{"message":"bad"}}"#), None);
         assert_eq!(
-            text_from_mcp_json(
+            extract_mcp_text(
                 r#"{"result":{"isError":true,"content":[{"type":"text","text":"bad"}]}}"#
             ),
             None

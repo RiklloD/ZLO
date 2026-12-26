@@ -1,9 +1,7 @@
 //! Memory path grammar, scope, and validation.
 //!
-//! The public scope/path value types and segment/relative-path validators moved
-//! to `ironclaw_memory` and are re-exported below. The repository-facing
-//! virtual-path parser and the sanitized backend-error helpers stay here because
-//! they depend on `ironclaw_filesystem`.
+//! The sanitized backend-error helpers live here because they depend on
+//! `ironclaw_filesystem`.
 
 use std::sync::OnceLock;
 
@@ -79,44 +77,4 @@ pub(crate) fn valid_memory_path() -> VirtualPath {
     MEMORY_PATH
         .get_or_init(|| VirtualPath::new("/memory").expect("/memory is a registered VIRTUAL_ROOT")) // safety: `/memory` is a registered VIRTUAL_ROOT.
         .clone()
-}
-
-#[cfg(test)]
-mod path_validation_tests {
-    use ironclaw_memory::validated_memory_relative_path;
-
-    /// Legal user document paths must
-    /// not collide with the repository's sidecar suffix namespace.
-    #[test]
-    fn rejects_path_segments_ending_in_reserved_sidecar_suffixes() {
-        for reserved in [
-            "foo.meta",
-            "subdir/foo.meta",
-            "data.chunks",
-            "data.chunks/inner",
-            "history.versions",
-            "history.versions/2",
-        ] {
-            let err = validated_memory_relative_path(reserved.to_string()).expect_err(reserved);
-            let msg = format!("{err}");
-            assert!(
-                msg.contains(".meta") || msg.contains(".chunks") || msg.contains(".versions"),
-                "expected reserved-suffix rejection in error: {msg}"
-            );
-        }
-    }
-
-    #[test]
-    fn accepts_non_reserved_paths_with_dots_in_names() {
-        for ok in [
-            "foo.md",
-            "subdir/foo.txt",
-            "metadata-foo",
-            "chunks-of-bread",
-            "version-1.txt",
-        ] {
-            validated_memory_relative_path(ok.to_string())
-                .expect("non-reserved path must be accepted");
-        }
-    }
 }

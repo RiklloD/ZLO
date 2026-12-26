@@ -580,49 +580,6 @@ mod tests {
         }
     }
 
-    /// Storage is the only retryable answer. Pinned separately because
-    /// "retryable" is what a WebUI client loops on: marking `Reactivation`
-    /// retryable would spin a client against a value only a human can fix.
-    #[test]
-    fn only_a_storage_fault_is_retryable() {
-        let retryable = [
-            ChannelConfigError::NotInstalled {
-                extension_id: "acme".to_string(),
-            },
-            ChannelConfigError::UnknownField {
-                handle: "nope".to_string(),
-            },
-            ChannelConfigError::Storage {
-                reason: "disk".to_string(),
-            },
-            ChannelConfigError::Reactivation {
-                reason: "adapter refused".to_string(),
-            },
-        ]
-        .into_iter()
-        .filter(|error| map_channel_config_error(error.clone()).retryable)
-        .count();
-        assert_eq!(retryable, 1, "exactly one arm may tell a client to retry");
-    }
-
-    /// Composition holds this as `Arc<dyn ChannelConfigProductService>`.
-    ///
-    /// The coercion is the assertion — it is what fails to compile if the
-    /// impl is dropped or the trait stops being object-safe, and it is the
-    /// exact shape the wiring site uses. Nothing is constructed: taking the
-    /// `Arc` by value and returning it as the trait object exercises the
-    /// unsize coercion without needing a real `ChannelConfigService`, whose
-    /// filesystem and secret-store substrates belong to the host's own tests.
-    #[test]
-    fn the_concrete_service_coerces_to_the_port_composition_stores() {
-        fn coerce(
-            service: Arc<RebornChannelConfigProductService>,
-        ) -> Arc<dyn ChannelConfigProductService> {
-            service
-        }
-        let _ = coerce;
-    }
-
     /// Added with the run-acts-as-invoker ruling (#7377): reply placement in
     /// a shared conversation is a MANIFEST contract
     /// (`[channel.presentation].can_reply_in_threads`), not adapter folklore

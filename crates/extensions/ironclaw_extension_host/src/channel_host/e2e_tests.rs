@@ -648,14 +648,6 @@ async fn build_harness_for_delivered_route_tests()
     (harness, approvals)
 }
 
-/// The production wiring shape: with the generic assembly the observer and
-/// the workflow ALWAYS share one delivered-gate-route store, so the
-/// "unified" scenario is simply the delivered-route harness.
-async fn build_harness_for_unified_delivered_route_test()
--> (Harness, Arc<RecordingApprovalInteractionService>) {
-    build_harness_for_delivered_route_tests().await
-}
-
 /// The core builder: real host + real manifest + `[channel.config]` saves +
 /// the production `GenericChannelHostAssembly`, with scripted downstream
 /// fakes at exactly the seams the production factory fills.
@@ -1240,7 +1232,7 @@ async fn bare_approve_in_dm_resolves_gate_on_foreign_scope_via_delivered_route()
 
 #[tokio::test]
 async fn bare_approve_in_dm_resolves_gate_recorded_by_observer() {
-    let (harness, inner_approvals) = build_harness_for_unified_delivered_route_test().await;
+    let (harness, inner_approvals) = build_harness_for_delivered_route_tests().await;
 
     let block_response = harness.post_event(DM_BLOCK).await;
     assert_eq!(block_response.status(), StatusCode::OK);
@@ -4168,74 +4160,6 @@ impl RecordingTurnCoordinator {
         }
         Ok(())
     }
-
-    /// Complete the blocked run to `Completed` in a single locked mutation, skipping
-    /// any observable `Running` state.
-    ///
-    /// This prevents the delivery loop from waking in the gap between
-    /// `resume_blocked_run_to_running` and `complete_active_run`, observing
-    /// `Running` with no blocked marker, and posting the working indicator —
-    /// which would produce a spurious 4th message and make the
-    /// `messages.len() == 3` assertion flaky.
-    async fn complete_blocked_run(&self, text: &str) -> Result<(), ProductSurfaceFailure> {
-        // Append the final assistant message first (does not touch `state`).
-        let (scope, actor, run_id) = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let run_id =
-                state
-                    .blocked_run_id
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
-                        reason: "missing blocked run".into(),
-                    })?;
-            let run = state.runs.get(&run_id).ok_or_else(|| {
-                ProductSurfaceFailure::TurnResumeRejected {
-                    reason: "missing blocked run state".into(),
-                }
-            })?;
-            let actor =
-                run.actor
-                    .clone()
-                    .ok_or_else(|| ProductSurfaceFailure::TurnResumeRejected {
-                        reason: "missing run actor".into(),
-                    })?;
-            (run.scope.clone(), actor, run_id)
-        };
-        // Write the final assistant message before taking the lock that marks
-        // the run Completed so the delivery loop sees a consistent terminal state.
-        append_final_assistant_message(&self.threads, &scope, run_id, text).await?;
-        // Now atomically transition: BlockedAuth → Completed, clear blocked_run_id.
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let accepted_message_ref = state
-                .runs
-                .get(&run_id)
-                .map(|run| run.accepted_message_ref.clone())
-                .unwrap_or_else(|| {
-                    AcceptedMessageRef::new("slack:approval-reply").expect("accepted ref") // safety: static test accepted ref is valid.
-                });
-            state.runs.insert(
-                run_id,
-                turn_state(
-                    scope.clone(),
-                    actor.clone(),
-                    run_id,
-                    TurnStatus::Completed,
-                    None,
-                    accepted_message_ref,
-                ),
-            );
-            // Clear blocked_run_id — the run is now terminal.
-            state.blocked_run_id = None;
-        }
-        self.publish_completed_milestone(&scope, &actor, run_id);
-        Ok(())
-    }
 }
 
 #[async_trait]
@@ -5769,10 +5693,6 @@ const DM_FANOUT_APPROVE: &str = r#"{
   "event":{"type":"message","channel_type":"im","user":"U123","channel":"D123","text":"approve","ts":"1710000002.000002"}
 }"#;
 
-// ── Auth-resolution fanout regression fixtures ────────────────────────────────
-// Used by `auth_prompt_appears_exactly_once_when_auth_resolution_ack_races_live_delivery_loop`.
-// Distinct event_ids avoid idempotency-ledger collisions with all other fixtures.
-
 /// User message that triggers a BlockAuth turn (auth-fanout regression).
 const DM_AUTH_FANOUT_BLOCK: &str = r#"{
   "type":"event_callback",
@@ -5781,10 +5701,6 @@ const DM_AUTH_FANOUT_BLOCK: &str = r#"{
   "event_id":"Ev-auth-fanout-block",
   "event":{"type":"message","channel_type":"im","user":"U123","channel":"D123","text":"needs auth fanout","ts":"1710000003.000001"}
 }"#;
-
-// ── Approval→Auth sequential gate fixture ────────────────────────────────────
-// Used by `slack_approval_then_auth_resume_completes_without_second_approval`.
-// Distinct event_id avoids idempotency-ledger collisions with all other fixtures.
 
 /// User message that triggers a `BlockApprovalThenAuth` turn.
 const DM_APPROVAL_THEN_AUTH_BLOCK: &str = r#"{
@@ -5796,7 +5712,6 @@ const DM_APPROVAL_THEN_AUTH_BLOCK: &str = r#"{
 }"#;
 
 /// Approve event for the approval→auth sequential gate regression.
-/// Distinct event_id avoids idempotency-ledger collisions with DM_FANOUT_APPROVE.
 const DM_APPROVAL_THEN_AUTH_APPROVE: &str = r#"{
   "type":"event_callback",
   "team_id":"T-A",
@@ -6085,11 +6000,11 @@ async fn slack_approval_then_auth_resume_completes_without_second_approval() {
     wait_for_streamed_text_containing(&harness, "**Sign-in needed:**").await;
 
     // Advance: BlockedAuth → Completed in one locked mutation.
-    // complete_blocked_run skips the intermediate Running state, so the delivery
+    // Completion skips the intermediate Running state, so the delivery
     // loop's next poll sees terminal Completed directly.
     harness
         .coordinator
-        .complete_blocked_run("approved then authed and finished")
+        .complete_active_run("approved then authed and finished")
         .await
         .expect("complete auth-blocked run");
 
@@ -6250,9 +6165,6 @@ async fn save_outbound_target_config(harness: &Harness) {
         .expect("save outbound target config"); // safety: manifest declares the handle.
 }
 
-// Pin changed with the run-acts-as-invoker ruling: shared channels are no
-// longer per-user delivery targets, so the registry now exposes the caller's
-// provisioned personal DM instead of a subject-routed shared channel.
 #[tokio::test]
 async fn generic_outbound_target_registration_exposes_provider_through_registry() {
     let harness = build_harness(TurnMode::Running).await;
@@ -7099,18 +7011,6 @@ async fn shared_channel_slash_command_is_denied_with_notice() {
     assert_eq!(harness.coordinator.submitted_turn_count(), 0);
 }
 
-// ── native slash-command dispatcher, signed form bodies (PR-3 Task 3) ──────
-//
-// The JSON-based `dm_slash_command_executes_and_delivers_rendered_result` /
-// `unknown_dm_slash_command_returns_inventory_help_without_a_turn` /
-// `shared_channel_slash_command_is_denied_with_notice` scenarios above pin
-// the SAME production behavior driven through Slack's Events API message
-// shape. These scenarios drive the identical behavior through Slack's real
-// slash-command transport: a signed `application/x-www-form-urlencoded` POST
-// to the SAME ingress route, decoded by `normalize_slack_slash_command`
-// (Task 1) and rendered through the manifest's `/ironclaw `-prefixed help
-// text (Task 2).
-
 /// `/ironclaw status` posted as a signed slash-command form in the bound DM
 /// (`U123`/`D123`) must cross the production channel graph exactly like the
 /// Events-API path: one `product.status.command` invoke as the bound user,
@@ -7155,8 +7055,8 @@ async fn slash_dispatcher_dm_status_executes_and_delivers_result() {
 /// A bare `/ironclaw` slash invocation (empty `text`) in the DM must render
 /// the SAME manifest-prefixed help text `dm_slash_command`'s sibling JSON
 /// scenario pins (`unknown_dm_slash_command_returns_inventory_help_without_a_turn`),
-/// proving Task 1's dispatcher mapping (`empty text -> "/help"`) and Task 2's
-/// `/ironclaw `-prefixed rendering compose end-to-end over the real form
+/// proving `normalize_slack_slash_command`'s mapping (`empty text -> "/help"`)
+/// and the `/ironclaw `-prefixed help rendering compose end-to-end over the real form
 /// transport.
 #[tokio::test]
 async fn slash_dispatcher_bare_returns_prefixed_help() {
@@ -7262,7 +7162,7 @@ async fn slash_form_with_forged_signature_is_rejected() {
 
 /// Slack's endpoint-verification `ssl_check` probe (form-encoded, distinct
 /// from the Events API's JSON `url_verification` challenge) must get an
-/// immediate empty 200 straight from the adapter (Task 1's
+/// immediate empty 200 straight from the adapter (the
 /// `SlackInboundEvent::SslCheck` arm) WITHOUT ever reaching durable
 /// admission: no `chat.postMessage`, no command-surface invoke, no turn.
 #[tokio::test]

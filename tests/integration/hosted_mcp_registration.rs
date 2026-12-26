@@ -226,7 +226,7 @@ async fn install_legacy_hosted_mcp_manifest(
     install_fixture(services, scope).await;
 
     let extension_id = ExtensionId::new("mcp-fixture").expect("fixture extension id");
-    let installation_store = services.extension_management.installation_store_for_test();
+    let installation_store = services.extension_management.installation_store_handle();
     let installation = installation_store
         .list_installations()
         .await
@@ -280,7 +280,6 @@ async fn restored_legacy_hosted_mcp(
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &bootstrap,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner(user_id);
@@ -289,7 +288,6 @@ async fn restored_legacy_hosted_mcp(
         &services,
         user_id,
         Some(recovery_egress),
-        false,
         Arc::new(ironclaw_auth::UnavailableAuthProviderClient),
     )
     .await;
@@ -488,7 +486,6 @@ async fn bundled_oauth_mcp_projects_active_after_callback_discovers_tools() {
         Some(Arc::new(
             HostedMcpRegistrationNetworkEgress::for_server_with_mcp_host(&server, "mcp.notion.com"),
         )),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&fixture_secret_store),
             access_token: "oauth-token".to_string(),
@@ -568,7 +565,6 @@ async fn bundled_oauth_mcp_projects_active_after_callback_discovers_tools() {
         Some(Arc::new(
             HostedMcpRegistrationNetworkEgress::for_server_with_mcp_host(&server, "mcp.notion.com"),
         )),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&restored_secret_store),
             access_token: "oauth-token".to_string(),
@@ -609,7 +605,7 @@ async fn bundled_oauth_mcp_projects_active_after_callback_discovers_tools() {
     // carries discovered schemas. Restore must migrate to the current bundle,
     // not let the stale discovered record overwrite it and make old-to-old
     // hash validation pass.
-    let store = restored.extension_management.installation_store_for_test();
+    let store = restored.extension_management.installation_store_handle();
     let installed = store
         .list_installations()
         .await
@@ -663,13 +659,12 @@ async fn bundled_oauth_mcp_projects_active_after_callback_discovers_tools() {
         Some(Arc::new(
             HostedMcpRegistrationNetworkEgress::for_server_with_mcp_host(&server, "mcp.notion.com"),
         )),
-        false,
         Arc::new(ironclaw_auth::UnavailableAuthProviderClient),
     )
     .await;
     let migrated = upgraded
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_manifest(&ExtensionId::new("notion").expect("Notion extension id"))
         .await
         .expect("migrated manifest readback")
@@ -685,7 +680,7 @@ async fn bundled_oauth_mcp_projects_active_after_callback_discovers_tools() {
     assert_eq!(migrated.manifest_hash(), Some(&current_hash));
     let migrated_installation = upgraded
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .list_installations()
         .await
         .expect("migrated installation readback")
@@ -746,7 +741,6 @@ async fn hosted_mcp_registration_preflight_fails_fast_at_capacity_and_releases_p
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-registration-admission");
@@ -825,7 +819,6 @@ async fn no_auth_registration_story_replays_streamable_http_mrc_trace_through_re
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-user");
@@ -875,7 +868,7 @@ async fn no_auth_registration_story_replays_streamable_http_mrc_trace_through_re
     );
     let registered_definition = services
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_registered_package_definition(&ExtensionId::new("mcp-fixture").expect("extension id"))
         .await
         .expect("registered definition readback")
@@ -998,7 +991,6 @@ async fn camelcase_tool_alias_preserves_wire_name_across_restart() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-camelcase-tool");
@@ -1057,7 +1049,6 @@ async fn camelcase_tool_alias_preserves_wire_name_across_restart() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(ironclaw_auth::UnavailableAuthProviderClient),
     )
     .await;
@@ -1112,7 +1103,6 @@ async fn camelcase_tool_alias_collision_rejects_catalog_atomically() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-camelcase-collision");
@@ -1159,7 +1149,6 @@ async fn automatic_no_auth_empty_catalog_registers_before_catalog_discovery() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-no-auth-empty-catalog");
@@ -1290,7 +1279,7 @@ async fn legacy_auto_manifest_selects_bearer_through_lifecycle_and_checkpoints_s
     )));
     let manifest = restored
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_manifest(&ExtensionId::new("mcp-fixture").expect("fixture extension id"))
         .await
         .expect("checkpointed manifest readback")
@@ -1356,7 +1345,7 @@ async fn legacy_auto_manifest_challenged_by_oauth_checkpoints_oauth_requirements
     )));
     let manifest = restored
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_manifest(&ExtensionId::new("mcp-fixture").expect("fixture extension id"))
         .await
         .expect("checkpointed manifest readback")
@@ -1485,7 +1474,7 @@ async fn legacy_explicit_oauth_with_unusable_metadata_resets_to_auth_selection()
     )));
     let manifest = restored
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_manifest(&ExtensionId::new("mcp-fixture").expect("fixture extension id"))
         .await
         .expect("reset manifest readback")
@@ -1536,7 +1525,7 @@ async fn legacy_no_auth_manifest_rejected_by_server_resets_to_auth_selection() {
     )));
     let manifest = restored
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_manifest(&ExtensionId::new("mcp-fixture").expect("fixture extension id"))
         .await
         .expect("reset manifest readback")
@@ -1565,7 +1554,6 @@ async fn registered_but_never_installed_definition_survives_restart_and_installs
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-registered-only");
@@ -1591,7 +1579,6 @@ async fn registered_but_never_installed_definition_survives_restart_and_installs
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(ironclaw_auth::UnavailableAuthProviderClient),
     )
     .await;
@@ -1646,7 +1633,6 @@ async fn reserved_hosted_mcp_id_is_rejected_without_registration_or_installation
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-reserved-id");
@@ -1671,7 +1657,7 @@ async fn reserved_hosted_mcp_id_is_rejected_without_registration_or_installation
     );
 
     let rejected_extension = ExtensionId::new("mcp-mcp-fixture").expect("derived extension id");
-    let installation_store = services.extension_management.installation_store_for_test();
+    let installation_store = services.extension_management.installation_store_handle();
     assert!(
         installation_store
             .get_registered_package_definition(&rejected_extension)
@@ -1704,7 +1690,6 @@ async fn tenant_definition_is_discoverable_but_installation_and_removal_stay_per
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let admin_scope = webui_gate_resource_scope_for_owner("tenant-admin");
@@ -1892,7 +1877,6 @@ async fn bearer_registration_stays_setup_needed_until_the_existing_auth_continua
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-bearer-user");
@@ -1926,7 +1910,7 @@ async fn bearer_registration_stays_setup_needed_until_the_existing_auth_continua
     assert!(
         services
             .extension_management
-            .installation_store_for_test()
+            .installation_store_handle()
             .get_registered_package_definition(
                 &ExtensionId::new("mcp-fixture").expect("extension id")
             )
@@ -1959,7 +1943,7 @@ async fn bearer_registration_stays_setup_needed_until_the_existing_auth_continua
     assert!(
         services
             .extension_management
-            .installation_store_for_test()
+            .installation_store_handle()
             .get_registered_package_definition(
                 &ExtensionId::new("mcp-fixture").expect("extension id")
             )
@@ -2106,7 +2090,6 @@ async fn pending_oauth_registration_survives_fresh_restore_and_resumes_existing_
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&initial_secret_store),
             access_token: "oauth-token".to_string(),
@@ -2139,7 +2122,6 @@ async fn pending_oauth_registration_survives_fresh_restore_and_resumes_existing_
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&restored_secret_store),
             access_token: "oauth-token".to_string(),
@@ -2219,7 +2201,6 @@ async fn oauth_registration_discovers_standard_metadata_then_hands_off_to_generi
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&fixture_secret_store),
             access_token: "oauth-token".to_string(),
@@ -2358,7 +2339,7 @@ async fn oauth_registration_discovers_standard_metadata_then_hands_off_to_generi
     // Callback success is not sufficient: the ordinary lifecycle continuation
     // must replace the provisional hosted-MCP manifest. This is the durable
     // boundary behind the WebUI's "Finish setup" versus ready presentation.
-    let installation_store = services.extension_management.installation_store_for_test();
+    let installation_store = services.extension_management.installation_store_handle();
     let installation = installation_store
         .list_installations()
         .await
@@ -2453,7 +2434,6 @@ async fn oauth_registration_accepts_origin_scoped_resource_and_hands_off_to_auth
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-oauth-origin-resource");
@@ -2498,12 +2478,11 @@ async fn oauth_registration_accepts_origin_scoped_resource_and_hands_off_to_auth
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(ironclaw_auth::UnavailableAuthProviderClient),
     )
     .await;
     let resolver = InstalledManifestAuthRecipeResolver::new(
-        restored.extension_management.installation_store_for_test(),
+        restored.extension_management.installation_store_handle(),
     );
     let extension_id = ExtensionId::new("mcp-fixture").expect("test extension id");
     let resolved = resolver
@@ -2550,7 +2529,6 @@ async fn oauth_registration_rejects_origin_scope_near_misses_without_persistence
             Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
                 &server,
             ))),
-            false,
         )
         .await;
         let error = services
@@ -2573,7 +2551,7 @@ async fn oauth_registration_rejects_origin_scope_near_misses_without_persistence
         assert!(
             services
                 .extension_management
-                .installation_store_for_test()
+                .installation_store_handle()
                 .get_registered_package_definition(
                     &ExtensionId::new("mcp-fixture").expect("extension id")
                 )
@@ -2600,7 +2578,6 @@ async fn oauth_registration_accepts_path_metadata_without_root_fallback() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&secret_store),
             access_token: "oauth-token".to_string(),
@@ -2653,7 +2630,6 @@ async fn explicit_oauth_registration_uses_the_selected_client_profile() {
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthClientProfileRegistry(
             fixture_oauth_client_profile(),
         )),
@@ -2681,7 +2657,7 @@ async fn explicit_oauth_registration_uses_the_selected_client_profile() {
 
     let definition = services
         .extension_management
-        .installation_store_for_test()
+        .installation_store_handle()
         .get_registered_package_definition(&ExtensionId::new("mcp-fixture").expect("extension id"))
         .await
         .expect("registered-definition lookup")
@@ -2731,7 +2707,6 @@ async fn explicit_oauth_registration_rejects_an_unknown_client_profile_without_p
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-oauth-unknown-profile");
@@ -2752,7 +2727,7 @@ async fn explicit_oauth_registration_rejects_an_unknown_client_profile_without_p
     assert!(
         services
             .extension_management
-            .installation_store_for_test()
+            .installation_store_handle()
             .get_registered_package_definition(
                 &ExtensionId::new("mcp-fixture").expect("extension id")
             )
@@ -2789,7 +2764,6 @@ async fn automatic_registration_requires_an_explicit_choice_when_oauth_has_no_dc
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
     )
     .await;
     let registration = services
@@ -2815,7 +2789,7 @@ async fn automatic_registration_requires_an_explicit_choice_when_oauth_has_no_dc
     assert!(
         services
             .extension_management
-            .installation_store_for_test()
+            .installation_store_handle()
             .get_registered_package_definition(
                 &ExtensionId::new("mcp-fixture").expect("extension id")
             )
@@ -2850,7 +2824,6 @@ async fn oauth_metadata_fetch_failures_stop_registration_before_persistence() {
         let services = build_lifecycle_test_services_with_auth_provider(
             user_id,
             Some(egress),
-            false,
             Arc::new(FixtureOAuthProvider {
                 secret_store: Arc::clone(&fixture_secret_store),
                 access_token: "oauth-token".to_string(),
@@ -2896,7 +2869,7 @@ async fn oauth_metadata_fetch_failures_stop_registration_before_persistence() {
                 .is_empty(),
             "a metadata-fetch failure must not publish any tools"
         );
-        let installation_store = services.extension_management.installation_store_for_test();
+        let installation_store = services.extension_management.installation_store_handle();
         let definition = installation_store
             .get_registered_package_definition(
                 &ExtensionId::new("mcp-fixture").expect("extension id"),
@@ -2993,7 +2966,6 @@ async fn oauth_callback_with_a_rejected_token_stays_setup_needed_and_publishes_n
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&fixture_secret_store),
             access_token: "rejected-token".to_string(),
@@ -3034,7 +3006,7 @@ async fn oauth_callback_with_a_rejected_token_stays_setup_needed_and_publishes_n
             && !request.authorization_matches
     }));
 
-    let installation_store = services.extension_management.installation_store_for_test();
+    let installation_store = services.extension_management.installation_store_handle();
     let installation = installation_store
         .list_installations()
         .await
@@ -3086,7 +3058,6 @@ async fn oauth_empty_catalog_after_callback_retains_account_and_stays_installed(
         Some(Arc::new(HostedMcpRegistrationNetworkEgress::for_server(
             &server,
         ))),
-        false,
         Arc::new(FixtureOAuthProvider {
             secret_store: Arc::clone(&fixture_secret_store),
             access_token: "oauth-token".to_string(),
@@ -3159,7 +3130,7 @@ async fn oauth_empty_catalog_after_callback_retains_account_and_stays_installed(
             .is_empty(),
         "an empty post-auth catalog leaves no callable tools"
     );
-    let installation_store = services.extension_management.installation_store_for_test();
+    let installation_store = services.extension_management.installation_store_handle();
     let raw_installations = installation_store
         .list_installations()
         .await
@@ -3214,8 +3185,7 @@ async fn live_notion_oauth_registration_reaches_generic_setup() {
         "refusing public-network smoke: set IRONCLAW_LIVE_MCP_TESTS=1"
     );
     let services =
-        build_lifecycle_test_services("hosted-mcp-live-notion", Some(live_network_egress()), false)
-            .await;
+        build_lifecycle_test_services("hosted-mcp-live-notion", Some(live_network_egress())).await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-live-notion");
     let registration = services
         .lifecycle_service
@@ -3266,12 +3236,9 @@ async fn live_microsoft_mrc_registers_discovers_and_invokes_a_read_only_tool() {
         Some("1"),
         "refusing public-network smoke: set IRONCLAW_LIVE_MCP_TESTS=1"
     );
-    let services = build_lifecycle_test_services(
-        "hosted-mcp-live-microsoft",
-        Some(live_network_egress()),
-        false,
-    )
-    .await;
+    let services =
+        build_lifecycle_test_services("hosted-mcp-live-microsoft", Some(live_network_egress()))
+            .await;
     let scope = webui_gate_resource_scope_for_owner("hosted-mcp-live-microsoft");
     let registration = services
         .lifecycle_service

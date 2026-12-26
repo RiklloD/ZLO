@@ -103,10 +103,6 @@ pub enum BindError {
     /// bound no tool adapter.
     #[error("extension declares tools but bound no tool adapter")]
     MissingToolAdapter,
-    /// The manifest declares a channel but the entrypoint bound no channel
-    /// half at all.
-    #[error("extension declares a channel but bound no channel adapter")]
-    MissingChannelAdapter,
     /// One `[channel.*]` section has no implementing half, or one bound half
     /// has no declaring section. Carries the axis so the operator is told
     /// which declaration to fix rather than that "the channel is wrong".
@@ -320,58 +316,6 @@ mod tests {
         assert_eq!(error, BindError::MissingToolAdapter);
     }
 
-    /// A package resolves its custody handle at bind and keeps it, because
-    /// custody outlives an invocation. The factory call is allocation-only,
-    /// which is what keeps `bind` side-effect-free.
-    #[test]
-    fn bind_context_carries_linked_session_custody_that_outlives_bind() {
-        use std::sync::Mutex;
-
-        use ironclaw_extension_contracts::linked_session::{
-            LinkedAccountGrant, LinkedAccountRef, LinkedSessionPort,
-        };
-        use ironclaw_host_api::ids::ExtensionId;
-
-        #[derive(Default)]
-        struct CustodyProbe {
-            held: Mutex<Option<Arc<dyn LinkedSessionPort>>>,
-        }
-
-        impl ExtensionEntrypoint for CustodyProbe {
-            fn bind(&self, ctx: BindContext) -> Result<ExtensionBindings, BindError> {
-                let account = LinkedAccountRef::new("acct-a").map_err(|error| BindError::Load {
-                    reason: error.to_string(),
-                })?;
-                let handle = ctx
-                    .linked_sessions
-                    .open(&LinkedAccountGrant::new(account, 1));
-                if let Ok(mut held) = self.held.lock() {
-                    *held = Some(handle);
-                }
-                Ok(ExtensionBindings::default())
-            }
-        }
-
-        let probe = CustodyProbe::default();
-        probe
-            .bind(BindContext {
-                installation_id: "acme-link-install".to_string(),
-                resolved: Arc::new(device_link_channel_manifest()),
-                config: Vec::new(),
-                linked_sessions: crate::LinkedSessionStore::unavailable()
-                    .custody_for(ExtensionId::new("acme-link").expect("extension id")),
-                linked_accounts: Arc::new(
-                    crate::linked_session_custody::UnavailableLinkedAccountResolver,
-                ),
-            })
-            .expect("bind resolves custody");
-
-        assert!(
-            probe.held.lock().expect("held handle").is_some(),
-            "the handle a package took at bind survives the call"
-        );
-    }
-
     #[test]
     fn declared_channel_without_adapter_fails() {
         let resolved = channel_only_manifest();
@@ -411,13 +355,6 @@ mod tests {
         let error = check_binding(&resolved, &bound(true, false))
             .expect_err("the host-internal MCP connection template is not a usable tool set");
         assert_eq!(error, BindError::EmptyHostedMcpToolCatalog);
-    }
-
-    #[test]
-    fn channel_only_binding_is_usable_without_model_tools() {
-        let resolved = channel_only_manifest();
-        check_binding(&resolved, &bound(false, true))
-            .expect("a bound channel surface is independently usable");
     }
 
     #[test]

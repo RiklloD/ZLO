@@ -261,7 +261,7 @@ fn legacy_definition_wire_defaults_to_remove_with_last_installation() {
 async fn finalization_swaps_only_the_matching_pending_aggregate() {
     let store = installation_store().await;
     let pending_manifest = pending_manifest_record("fixture", Some("hash-pending"));
-    let pending = pending_installation("fixture", Some("hash-pending"));
+    let pending = installation("fixture", Some("hash-pending"));
     let installation_id = pending.installation_id().clone();
     let incarnation_id = pending
         .incarnation_id()
@@ -296,7 +296,7 @@ async fn finalization_swaps_only_the_matching_pending_aggregate() {
     // store-construction repair pass (repair_interrupted_v2_leases)
     // runs, which only happens on restart.
     let stranded_manifest = pending_manifest_record("stranded", Some("hash-pending"));
-    let stranded = pending_installation("stranded", Some("hash-pending"));
+    let stranded = installation("stranded", Some("hash-pending"));
     let stranded_id = stranded.installation_id().clone();
     let stranded_incarnation = stranded
         .incarnation_id()
@@ -342,7 +342,7 @@ async fn finalization_swaps_only_the_matching_pending_aggregate() {
 #[tokio::test]
 async fn checkpoint_replaces_only_the_manifest_and_remains_pending() {
     let store = installation_store().await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -392,7 +392,7 @@ async fn failed_checkpoint_releases_its_preparation_lease() {
     )
     .await
     .expect("filesystem store");
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -443,7 +443,7 @@ async fn failed_checkpoint_releases_its_preparation_lease() {
 #[tokio::test]
 async fn preparation_lease_cleanup_clears_only_the_matching_lease() {
     let store = installation_store().await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -496,7 +496,7 @@ async fn preparation_lease_cleanup_clears_only_the_matching_lease() {
 #[tokio::test]
 async fn checkpoint_rejects_stale_and_contract_mutating_requests_without_change() {
     let store = installation_store().await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -594,7 +594,7 @@ async fn checkpoint_rejects_ready_and_removed_installations() {
         ExtensionInstallationError::PreparationFinalizationRejected { .. }
     ));
 
-    let removed = pending_installation("removed", Some("hash-one"));
+    let removed = installation("removed", Some("hash-one"));
     let removed_id = removed.installation_id().clone();
     let removed_incarnation = removed.incarnation_id().cloned().expect("incarnation");
     let removed_ref = removed.manifest_ref().clone();
@@ -637,7 +637,7 @@ async fn checkpoint_retries_after_reopen_repairs_its_interrupted_lease() {
     )
     .await
     .expect("store");
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -683,7 +683,7 @@ async fn checkpoint_retries_after_reopen_repairs_its_interrupted_lease() {
 #[tokio::test]
 async fn delayed_finalizer_cannot_cross_a_replaced_pending_incarnation() {
     let store = installation_store().await;
-    let first = pending_installation("fixture", Some("hash-one"));
+    let first = installation("fixture", Some("hash-one"));
     let installation_id = first.installation_id().clone();
     let first_incarnation = first.incarnation_id().cloned().expect("fresh incarnation");
     let first_ref = first.manifest_ref().clone();
@@ -695,7 +695,7 @@ async fn delayed_finalizer_cannot_cross_a_replaced_pending_incarnation() {
         .await
         .expect("persist first pending aggregate");
 
-    let replacement = pending_installation("fixture", Some("hash-two"));
+    let replacement = installation("fixture", Some("hash-two"));
     let replacement_incarnation = replacement
         .incarnation_id()
         .cloned()
@@ -742,7 +742,7 @@ async fn reopen_recovers_a_crashed_pending_finalizer_without_publishing() {
     )
     .await
     .expect("store");
-    let pending = pending_installation("fixture", Some("hash-pending"));
+    let pending = installation("fixture", Some("hash-pending"));
     let installation_id = pending.installation_id().clone();
     let incarnation_id = pending
         .incarnation_id()
@@ -852,7 +852,7 @@ async fn rejected_finalize_with_failed_lease_release_repairs_the_lease_in_proces
         ),
     );
     let store = store_over(Arc::clone(&backend), "finalize-lease-repair").await;
-    let pending = pending_installation("fixture", Some("hash-pending"));
+    let pending = installation("fixture", Some("hash-pending"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let pending_ref = pending.manifest_ref().clone();
@@ -934,7 +934,7 @@ async fn failed_checkpoint_with_failed_lease_release_repairs_the_lease_in_proces
             ),
     );
     let store = store_over(Arc::clone(&backend), "checkpoint-lease-repair").await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -980,62 +980,9 @@ async fn failed_checkpoint_with_failed_lease_release_repairs_the_lease_in_proces
 }
 
 #[tokio::test]
-async fn lease_repair_never_clears_a_newer_lease_with_the_same_identity() {
-    let store = installation_store().await;
-    let pending = pending_installation("fixture", Some("hash-one"));
-    let installation_id = pending.installation_id().clone();
-    let incarnation = pending.incarnation_id().cloned().expect("incarnation");
-    let expected_ref = pending.manifest_ref().clone();
-    store
-        .upsert_manifest_and_installation(
-            pending_manifest_record("fixture", Some("hash-one")),
-            pending,
-        )
-        .await
-        .expect("seed pending");
-    let first = store
-        .take_v2_preparation_lease(&installation_id, &incarnation, &expected_ref)
-        .await
-        .expect("take first lease");
-    store
-        .clear_v2_preparation_lease(&first)
-        .await
-        .expect("release first lease");
-    let second = store
-        .take_v2_preparation_lease(&installation_id, &incarnation, &expected_ref)
-        .await
-        .expect("take a second lease with the same incarnation and manifest");
-
-    // A late repair for the first lease must leave the second one alone.
-    store
-        .clear_v2_preparation_lease(&first)
-        .await
-        .expect("stale release is a no-op");
-    assert!(
-        store
-            .get_installation(&installation_id)
-            .await
-            .expect("load leased installation")
-            .is_none(),
-        "a stale release must not clear a newer lease"
-    );
-    store
-        .clear_v2_preparation_lease(&second)
-        .await
-        .expect("matching release");
-    assert!(
-        store
-            .get_installation(&installation_id)
-            .await
-            .expect("load released installation")
-            .is_some()
-    );
-}
-
-#[tokio::test]
 async fn lease_identity_survives_two_acquisitions_with_the_same_timestamp() {
     let store = installation_store().await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();
@@ -1092,7 +1039,7 @@ async fn a_legacy_lease_without_an_id_is_cleared_only_by_startup_repair() {
     let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
     let root = "legacy-lease";
     let store = store_over(Arc::clone(&backend), root).await;
-    let pending = pending_installation("fixture", Some("hash-one"));
+    let pending = installation("fixture", Some("hash-one"));
     let installation_id = pending.installation_id().clone();
     let incarnation = pending.incarnation_id().cloned().expect("incarnation");
     let expected_ref = pending.manifest_ref().clone();

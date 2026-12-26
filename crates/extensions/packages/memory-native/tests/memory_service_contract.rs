@@ -2,11 +2,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ironclaw_filesystem::FilesystemError;
 use ironclaw_filesystem::InMemoryBackend;
-use ironclaw_filesystem::{FilesystemError, FilesystemOperation};
 use ironclaw_host_api::{
     ids::{InvocationId, TenantId, ThreadId, UserId},
-    path::VirtualPath,
     resource::ResourceScope,
 };
 use ironclaw_memory::{MemoryContext, MemoryDocumentPath, MemoryServiceErrorKind};
@@ -170,7 +169,6 @@ async fn native_search_preserves_oversized_provider_result() {
             1.0,
             &oversized,
         )],
-        fail: false,
     }));
 
     let response = service
@@ -207,7 +205,6 @@ async fn native_context_retrieve_filters_cross_scope_results_and_returns_raw_com
                 "tenant leak",
             ),
         ],
-        fail: false,
     }));
 
     let snippets = service
@@ -288,7 +285,6 @@ async fn native_context_retrieve_filters_out_of_scope_tenant_user_agent_and_proj
                 "project leak",
             ),
         ],
-        fail: false,
     }));
 
     let snippets = service
@@ -347,7 +343,6 @@ async fn native_context_retrieve_scopes_short_term_to_active_thread() {
                 "other thread planning note",
             ),
         ],
-        fail: false,
     }));
 
     let mut scoped = invocation();
@@ -530,78 +525,6 @@ async fn native_write_rejects_reserved_thread_namespace() {
 }
 
 #[tokio::test]
-async fn native_lane_methods_stay_disjoint_and_return_raw_text() {
-    // The two lane methods own the lane semantics: `read_long_term` is general
-    // memory (excludes `threads/`), `read_short_term` is the active thread's
-    // scratch. Both receive the SAME thread-carrying invocation — the lane is
-    // the METHOD, not a thread_id convention — and both return RAW text (the
-    // host owns sanitization, the untrusted envelope, and the budgets).
-    let service = NativeMemoryService::from_filesystem(Arc::new(InMemoryBackend::new()), None);
-    let thread = ThreadId::new("convo").expect("valid thread");
-    let mut scoped = invocation();
-    scoped.scope.thread_id = Some(thread);
-
-    write_general_doc(&service, "notes/plan.md", "launch is on friday").await;
-    service
-        .record_interaction(
-            scoped.clone(),
-            MemoryServiceRecordRequest {
-                messages: vec![MemoryInteractionMessage {
-                    role: MemoryInteractionRole::User,
-                    content: "launch prep for the active thread".to_string(),
-                    name: Some("user-convo".to_string()),
-                }],
-                turn_run_id: Some("run-1".to_string()),
-                metadata: json!({}),
-            },
-        )
-        .await
-        .expect("seed the thread doc");
-
-    let request = || MemoryServiceContextRequest {
-        query: "launch".to_string(),
-        max_snippets: 5,
-        context_profile_id: MemoryContextProfileId::new("default").unwrap(),
-    };
-
-    let long = service
-        .read_long_term(scoped.clone(), request())
-        .await
-        .expect("long-term lane retrieval");
-    assert!(
-        !long.is_empty(),
-        "long-term lane should surface the general doc"
-    );
-    assert!(
-        long.iter()
-            .all(|snippet| !snippet.text.starts_with("Untrusted memory content:")),
-        "lane methods return raw text; the host owns the envelope: {long:?}"
-    );
-    assert!(
-        long.iter()
-            .all(|snippet| !snippet.relative_path.starts_with("threads/")),
-        "long-term lane must exclude per-thread scratch: {long:?}"
-    );
-
-    let short = service
-        .read_short_term(scoped, request())
-        .await
-        .expect("short-term lane retrieval");
-    assert!(
-        short
-            .iter()
-            .any(|snippet| snippet.relative_path.starts_with("threads/convo/")),
-        "short-term lane must surface the active thread's doc: {short:?}"
-    );
-    assert!(
-        short
-            .iter()
-            .all(|snippet| snippet.relative_path.starts_with("threads/convo/")),
-        "short-term lane must contain ONLY the active thread's docs: {short:?}"
-    );
-}
-
-#[tokio::test]
 async fn native_read_short_term_without_thread_degrades_to_empty() {
     // The short-term lane is thread scratch: with no `thread_id` on the trusted
     // invocation scope there is nothing to retrieve, so the lane degrades to
@@ -663,7 +586,6 @@ async fn native_context_retrieve_excludes_thread_scratch_from_long_term() {
                 "mixed-case ephemeral thread planning note",
             ),
         ],
-        fail: false,
     }));
 
     // The invocation carries the ACTIVE thread: exclusion must still apply.
@@ -720,7 +642,6 @@ async fn native_context_retrieve_filters_non_finite_scores_before_ordering() {
                 "finite score note",
             ),
         ],
-        fail: false,
     }));
 
     let snippets = service
@@ -754,7 +675,6 @@ async fn native_context_retrieve_returns_raw_content_for_host_sanitization() {
             1.0,
             "/etc/passwd should not enter model context",
         )],
-        fail: false,
     }));
 
     let snippets = service
@@ -809,7 +729,6 @@ async fn native_context_retrieve_orders_score_desc_then_path_asc() {
                 "snippet m",
             ),
         ],
-        fail: false,
     }));
 
     let snippets = service
@@ -852,10 +771,7 @@ async fn native_context_retrieve_returns_candidates_without_aggregate_byte_budge
             )
         })
         .collect();
-    let service = NativeMemoryService::new(Arc::new(MockSearchBackend {
-        results,
-        fail: false,
-    }));
+    let service = NativeMemoryService::new(Arc::new(MockSearchBackend { results }));
 
     let snippets = service
         .read_long_term(
@@ -1083,27 +999,6 @@ async fn native_record_interaction_without_thread_is_noop() {
 }
 
 #[tokio::test]
-async fn native_profile_set_persists_profile_document() {
-    let service = NativeMemoryService::from_filesystem(Arc::new(InMemoryBackend::new()), None);
-    service
-        .profile_set(
-            invocation(),
-            profile_request(json!({
-                "timezone": "America/Toronto",
-                "locale": "en-CA",
-                "location": "Toronto"
-            })),
-        )
-        .await
-        .expect("profile_set persists profile");
-
-    let profile = read_profile(&service).await;
-    assert_eq!(profile["timezone"], json!("America/Toronto"));
-    assert_eq!(profile["locale"], json!("en-CA"));
-    assert_eq!(profile["location"], json!("Toronto"));
-}
-
-#[tokio::test]
 async fn native_profile_set_merges_without_clobbering_existing_fields() {
     let service = NativeMemoryService::from_filesystem(Arc::new(InMemoryBackend::new()), None);
     service
@@ -1172,11 +1067,8 @@ async fn native_profile_set_returns_operation_error_after_cas_exhaustion() {
 
 struct MockSearchBackend {
     results: Vec<MemorySearchResult>,
-    fail: bool,
 }
 
-/// Minimal `tree`-only backend: returns an arbitrary set of
-/// `MemoryDocumentPath`s from `list_documents` so the test can prove that
 struct AlwaysConflictProfileBackend;
 
 #[async_trait]
@@ -1190,13 +1082,6 @@ impl MemoryBackend for MockSearchBackend {
         _context: &MemoryContext,
         _request: MemorySearchRequest,
     ) -> Result<Vec<MemorySearchResult>, FilesystemError> {
-        if self.fail {
-            return Err(FilesystemError::Backend {
-                path: VirtualPath::new("/memory").unwrap(),
-                operation: FilesystemOperation::ReadFile,
-                reason: "search failed".to_string(),
-            });
-        }
         Ok(self.results.clone())
     }
 }

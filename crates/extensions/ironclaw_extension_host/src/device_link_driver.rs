@@ -38,11 +38,11 @@
 //!
 //! [`SnapshotDeviceLinkDriver`] implements `ironclaw_auth`'s
 //! [`DeviceLinkDriver`](ironclaw_auth::DeviceLinkDriver) port — the seam the
-//! auth step machine drives — and also exposes the same five operations as
-//! inherent methods in the contracts vocabulary. The inherent set is not a
-//! duplicate surface: `revoke` has no leg on the port (unlink runs through
-//! extension credential cleanup), and the inherent methods are what makes the
-//! engine testable without constructing auth flow records.
+//! auth step machine drives, and also exposes `begin`, `poll` and
+//! `submit_input` as inherent methods in the contracts vocabulary, which is
+//! what makes the engine testable without constructing auth flow records.
+//! Revoke has no leg on the port: unlink runs through extension credential
+//! cleanup.
 //!
 //! # Completion mints the credential account here
 //!
@@ -241,10 +241,6 @@ impl SnapshotDeviceLinkDriver {
         })
     }
 
-    pub fn limits(&self) -> DeviceLinkLimits {
-        self.limits
-    }
-
     /// The custody store this driver parks provisional blobs in and registers
     /// minted accounts with. For the sibling auth-port module only.
     pub(crate) fn sessions(&self) -> &Arc<LinkedSessionStore> {
@@ -286,28 +282,8 @@ impl SnapshotDeviceLinkDriver {
             .map_err(DriverFailure::into_link_error)
     }
 
-    /// Abandon an in-progress link, undoing any authorization it obtained.
-    pub async fn cancel(&self, request: &DeviceLinkRequest) -> Result<(), DeviceLinkError> {
-        self.cancel_link(request)
-            .await
-            .map_err(DriverFailure::into_link_error)
-    }
-
-    /// Tear down an established link.
-    ///
-    /// Unlike every other entry point this one requires a real account:
-    /// revoking "the account that does not exist yet" is a caller bug, not a
-    /// vendor outcome. Deliberately **not** part of `ironclaw_auth`'s
-    /// `DeviceLinkDriver` port, which has no revoke leg — unlink runs through
-    /// extension credential cleanup, and this is the entry point it calls.
-    pub async fn revoke(&self, request: &DeviceLinkRequest) -> Result<(), DeviceLinkError> {
-        self.revoke_link(request)
-            .await
-            .map_err(DriverFailure::into_link_error)
-    }
-
-    /// The revoke engine, kept separate from the public face for the same
-    /// reason `cancel_link` is: "no extension binds an adapter" is a different
+    /// The revoke engine. It answers in [`DriverFailure`] for the same
+    /// reason `cancel_link` does: "no extension binds an adapter" is a different
     /// answer from "the vendor refused", and a caller that can act on the
     /// difference (the linked-device revoker port) must not be handed a
     /// flattened one.

@@ -140,8 +140,7 @@ async fn reborn_runtime_wrapper_fails_before_requesting_other_services_without_e
 #[tokio::test]
 async fn service_wrapper_routes_catalog_requests_through_the_mediated_egress() {
     let owner = "service-wrapper-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url_value = "https://hub.ironclaw.com/tests/service-wrapper/manifest.json";
     clear_test_manifest_cache(manifest_url_value);
@@ -174,8 +173,7 @@ async fn service_wrapper_routes_catalog_requests_through_the_mediated_egress() {
 #[tokio::test]
 async fn reborn_runtime_wrapper_wires_authenticated_scope_and_mediated_egress() {
     let owner = "runtime-wrapper-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url =
         validated_manifest_url("https://hub.ironclaw.com/tests/runtime-wrapper/manifest.json")
@@ -237,8 +235,7 @@ async fn reborn_runtime_wrapper_wires_authenticated_scope_and_mediated_egress() 
 #[tokio::test]
 async fn install_rejects_catalog_tools_that_predate_published_extension_manifests() {
     let owner = "stale-tool-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url = "https://hub.ironclaw.com/tests/stale-tool/manifest.json";
     clear_test_manifest_cache(manifest_url);
@@ -302,8 +299,7 @@ async fn install_rejects_catalog_tools_that_predate_published_extension_manifest
 #[tokio::test]
 async fn default_manifest_verifier_rejects_unsigned_catalog_bytes() {
     let owner = "production-key-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url = "https://hub.ironclaw.com/tests/production-key/manifest.json";
     clear_test_manifest_cache(manifest_url);
@@ -331,8 +327,7 @@ async fn default_manifest_verifier_rejects_unsigned_catalog_bytes() {
 #[tokio::test]
 async fn private_manifest_fetch_rejects_oversize_malformed_and_invalid_timestamp_payloads() {
     let owner = "private-validation-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let configured_url = super::model::DEFAULT_IRONHUB_MANIFEST_URL;
     let private_url = "https://hub.ironclaw.com/api/private/validation-manifest";
@@ -1079,8 +1074,7 @@ async fn execute_search_marks_an_oversized_catalog_as_incomplete_with_the_true_t
 #[tokio::test]
 async fn verified_tool_and_skill_install_through_real_managers() {
     let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services("ironhub-owner", None, false)
-            .await;
+        crate::lifecycle_test_support::build_lifecycle_test_services("ironhub-owner", None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner("ironhub-owner");
     let manifest_url = "https://hub.ironclaw.com/tests/native-install/manifest.json";
     let tool_url = "https://hub.ironclaw.com/tests/native-install/tool.wasm";
@@ -1264,8 +1258,7 @@ async fn bundled_file_downloads_are_bounded_and_all_files_install() {
     const EXPECTED_CONCURRENCY: usize = 8;
 
     let owner = "ironhub-bounded-download-owner";
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url = "https://hub.ironclaw.com/tests/bounded-download/manifest.json";
     let skill_bytes =
@@ -1342,7 +1335,6 @@ async fn bundled_file_checksum_mismatch_aborts_skill_install() {
     let services = crate::lifecycle_test_support::build_lifecycle_test_services(
         "ironhub-bundle-mismatch-owner",
         None,
-        false,
     )
     .await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(
@@ -1426,8 +1418,7 @@ async fn bundled_file_checksum_mismatch_aborts_skill_install() {
 #[tokio::test]
 async fn private_manifest_install_retries_after_artifact_failure() {
     let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services("private-owner", None, false)
-            .await;
+        crate::lifecycle_test_support::build_lifecycle_test_services("private-owner", None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner("private-owner");
     let configured_catalog_url = "https://hub.ironclaw.com/api/catalog/manifest.json";
     let private_url_a = "https://hub.ironclaw.com/api/private/manifest?access=token-a";
@@ -1496,8 +1487,7 @@ async fn deep_link_install_accepts_hub_digest_and_uses_authenticated_caller_scop
     const LINK_KEY: &str = "ihub_sk_CallerScopeTestKey0000000000000000000000000";
 
     let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services("runtime-owner", None, false)
-            .await;
+        crate::lifecycle_test_support::build_lifecycle_test_services("runtime-owner", None).await;
     let owner_scope =
         crate::lifecycle_test_support::webui_gate_resource_scope_for_owner("runtime-owner");
     let caller_user = UserId::new("authenticated-caller").expect("caller user");
@@ -1693,7 +1683,6 @@ async fn forced_skill_replacement_failure_restores_installed_skill_without_expos
     let services = crate::lifecycle_test_support::build_lifecycle_test_services(
         "ironhub-skill-rollback-owner",
         None,
-        false,
     )
     .await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(
@@ -1838,7 +1827,6 @@ async fn execute_rejects_artifact_size_and_sha256_mismatches() {
     let services = crate::lifecycle_test_support::build_lifecycle_test_services(
         "ironhub-artifact-owner",
         None,
-        false,
     )
     .await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(
@@ -1925,7 +1913,6 @@ async fn execute_rejects_non_utf8_install_artifacts() {
     let services = crate::lifecycle_test_support::build_lifecycle_test_services(
         "ironhub-non-utf8-owner",
         None,
-        false,
     )
     .await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(
@@ -2019,12 +2006,9 @@ async fn execute_rejects_non_utf8_install_artifacts() {
 
 #[tokio::test]
 async fn execute_rejects_older_generated_at_after_cache_eviction() {
-    let services = crate::lifecycle_test_support::build_lifecycle_test_services(
-        "ironhub-replay-owner",
-        None,
-        false,
-    )
-    .await;
+    let services =
+        crate::lifecycle_test_support::build_lifecycle_test_services("ironhub-replay-owner", None)
+            .await;
     let scope =
         crate::lifecycle_test_support::webui_gate_resource_scope_for_owner("ironhub-replay-owner");
     let manifest_url = "https://hub.ironclaw.com/tests/replay/manifest.json";
@@ -2073,8 +2057,7 @@ async fn fail_forced_tool_replacement(
     IronHubCommandError,
 ) {
     let owner = format!("ironhub-{fixture}-owner");
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(&owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(&owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(&owner);
     let tool_bytes = include_bytes!("../../../packages/github/wasm/github_tool.wasm").to_vec();
     let capabilities_bytes = br#"{"capabilities":[]}"#.to_vec();
@@ -2320,8 +2303,7 @@ async fn catalog_test_service(
     skill_count: usize,
     description: &str,
 ) -> (IronHubService, Vec<String>) {
-    let services =
-        crate::lifecycle_test_support::build_lifecycle_test_services(owner, None, false).await;
+    let services = crate::lifecycle_test_support::build_lifecycle_test_services(owner, None).await;
     let scope = crate::lifecycle_test_support::webui_gate_resource_scope_for_owner(owner);
     let manifest_url = format!("https://hub.ironclaw.com/tests/{fixture}/manifest.json");
     let (manifest_json, expected_names) =

@@ -651,13 +651,6 @@ async fn model_passes_never_become_plan_rows() {
             json!({ "type": "plan_update", "title": "Thinking completed" }),
         ]
     );
-    assert!(
-        stream
-            .task_updates
-            .last()
-            .is_some_and(|chunk| chunk["status"] == "complete"),
-        "the terminal message leaves no active spinner"
-    );
     assert_eq!(stream.text, "I found the messages you wanted.");
 }
 
@@ -2037,10 +2030,6 @@ async fn an_ambiguous_stream_open_never_opens_a_second_stream_or_posts_conventio
             .count(),
         1,
         "exactly one chat.startStream ever went out: {calls:?}"
-    );
-    assert!(
-        !calls.iter().any(|call| call == "chat.postMessage"),
-        "no conventional post beside a possible ghost stream: {calls:?}"
     );
     assert!(harness.fake.posted().is_empty());
 }

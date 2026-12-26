@@ -226,11 +226,13 @@ Rules — kept short on purpose:
   — `in_flight_snapshot_survives_a_later_swap` (`tests/lifecycle_contract.rs`):
   an in-flight `Arc<ActiveSnapshot>` keeps its generation and its extensions
   after a later internal snapshot swap.
-- [x] LIFE-16 Startup skips an invalid extension with a typed error and
+- [ ] LIFE-16 Startup skips an invalid extension with a typed error and
   publishes the valid rest.
-  — `restore_skips_a_load_failure_without_blocking_the_rest`
-  (`tests/lifecycle_contract.rs`): a load failure falls to Installed with a
-  typed error and does not block the valid restore.
+  The restore test once cited here no longer exists. The typed-error half is
+  driven by
+  `persisted_package_root_that_disagrees_with_manifest_id_fails_loudly_instead_of_being_fabricated_over`
+  (`tests/integration/extension_user_lifecycle_isolation.rs`); no test covers
+  publishing the valid rest.
 - [ ] LIFE-17 The full user journey passes on both DBs: admin config is saved
   once for the tenant; user A installs, completes personal setup, becomes
   active, and removes; user B's independent state is unchanged throughout.

@@ -47,12 +47,6 @@ use crate::search::MemorySearchRequest;
 use ironclaw_memory::content_sha256;
 use ironclaw_memory::{MemoryDocumentPath, MemoryDocumentScope};
 
-/// Factory closure shape every contract takes.
-///
-/// Must return a fresh, empty repository — contracts assume nothing
-/// leaks between calls.
-pub type RepoFactory<R> = fn() -> R; // pub-api-exempt: contract-test consumers name this factory type from downstream crates.
-
 #[cfg(any(test, feature = "test-support"))]
 fn scope_a() -> MemoryDocumentScope {
     MemoryDocumentScope::new("tenant-a", "alice", Some("project-1")).expect("valid scope a")

@@ -464,9 +464,9 @@ impl RebornBinaryE2EHarness {
         // the model surface.
         //
         // The `false` arm keeps its own dedicated coverage — it is NOT weakened
-        // here: `provider_instance_readiness.rs`'s unit tests pin the map, and
-        // `scenario_extension_activation_instance_not_configured.rs` drives the
-        // unconfigured activation failure end-to-end off the base
+        // here:
+        // `scenario_extension_install_instance_not_configured.rs` drives the
+        // unconfigured failure end-to-end off the base
         // (non-configured) profile via `group_constructors.rs`.
         let host_runtime = Arc::new(
             crate::reborn_support::harness::profiles::extension::extension_lifecycle_tools_profile_google_oauth_configured_for_user(

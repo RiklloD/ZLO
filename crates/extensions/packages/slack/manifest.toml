@@ -24,13 +24,6 @@ fields = [
   { handle = "slack_oauth_client_id", label = "OAuth client ID", secret = false, required = true, description = "From Basic Information → App Credentials. Used for personal (per-user) Slack authorization." },
   { handle = "slack_oauth_client_secret", label = "OAuth client secret", secret = true, required = true, description = "From Basic Information → App Credentials, next to the client ID." },
 ]
-# Retired handles (run-acts-as-invoker): `slack_shared_subject_user_id`,
-# `slack_subject_routes`, and the interim `slack_allowed_channels` allowlist
-# are gone — a shared channel runs as whoever invoked the bot, and adding the
-# bot to a channel is what admits it (presence-based; the message arriving
-# through this channel's verified ingress is the membership evidence). Saved
-# values for retired handles are inert; new saves fail closed as unknown
-# fields.
 
 # Least-privilege scopes: the read-only tools request only read scopes; each
 # write tool adds exactly the scope its vendor call needs — chat:write
@@ -41,22 +34,20 @@ fields = [
 # default tools. Reducing the grant for read-only users needs a write-opt-in /
 # scope-upgrade re-consent flow — tracked separately.
 #
-# The union grew when the remaining eight core standard ops landed:
-# reactions:read, reactions:write, and im:write are the new members. An
-# account connected before that change holds a token without them, and the
-# HOST's credential staging — not Slack — is what answers those three tools:
-# runtime account selection requires the stored grant to carry each tool's
-# scopes (`runtime_selection_still_enforces_provider_scope_gate` in
-# ironclaw_auth), so the pre-widening account resolves to the AuthRequired
-# re-auth gate. Reconnecting through that gate requests THIS manifest's
-# widened union and updates the same account in place (OAuth binding
-# deliberately skips the scope gate), after which all sixteen tools work.
+# When this union is widened, an account connected earlier holds a token
+# without the new scopes, and the HOST's credential staging, not Slack, is
+# what answers a tool that needs one: runtime account selection requires the
+# stored grant to carry each tool's scopes
+# (`runtime_selection_still_enforces_provider_scope_gate` in ironclaw_auth),
+# so that account resolves to the AuthRequired re-auth gate. Reconnecting
+# through that gate requests THIS manifest's union and updates the same
+# account in place (OAuth binding deliberately skips the scope gate).
 # Slack's own missing_scope answer still exists for server-side drift on an
 # account that PASSED staging (a scope revoked after connect); the guest maps
 # that to messaging.permission_denied — a model-visible denial, not a re-auth
 # loop, because re-running OAuth would re-request exactly what the account
-# already claims to hold. Every pre-widening READ tool keeps working
-# untouched in the meantime.
+# already claims to hold. Tools whose scopes the stored grant already carries
+# keep working untouched in the meantime.
 
 # ---- tool surfaces ---------------------------------------------------------
 

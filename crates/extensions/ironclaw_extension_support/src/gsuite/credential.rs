@@ -20,8 +20,6 @@ pub struct GoogleCredential {
     pub account_scope: AuthProductScope,
     pub access_secret_scope: ResourceScope,
     pub access_secret: SecretHandle,
-    pub granted_scopes: Vec<ProviderScope>,
-    pub missing_scopes: Vec<ProviderScope>,
 }
 
 #[derive(Debug, Error)]
@@ -34,8 +32,6 @@ pub enum GoogleCredentialError {
     MissingAccessSecret,
     #[error(transparent)]
     Auth(#[from] AuthProductError),
-    #[error(transparent)]
-    HostApi(#[from] ironclaw_host_api::error::HostApiError),
 }
 
 #[derive(Clone)]
@@ -164,8 +160,6 @@ impl GoogleCredentialResolver {
             account_scope: account.scope.clone(),
             access_secret_scope: account.scope.resource.clone(),
             access_secret,
-            granted_scopes: account.scopes,
-            missing_scopes,
         })
     }
 
@@ -405,34 +399,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn google_provider_id_returns_valid_provider() {
-        assert_eq!(google_provider_id().unwrap().as_str(), GOOGLE_PROVIDER_ID);
-    }
-
-    #[test]
-    fn google_credential_error_variants_are_constructible() {
-        let recovery = CredentialRecoveryProjection::setup_required(
-            google_provider_id().unwrap(),
-            CredentialRecoveryReason::NoAccount,
-            Vec::new(),
-        );
-        assert!(matches!(
-            GoogleCredentialError::Recovery(Box::new(recovery.clone())),
-            GoogleCredentialError::Recovery(_)
-        ));
-        assert!(matches!(
-            GoogleCredentialError::MissingScopes {
-                missing_scopes: Vec::new()
-            },
-            GoogleCredentialError::MissingScopes { .. }
-        ));
-        assert!(matches!(
-            GoogleCredentialError::Auth(AuthProductError::BackendUnavailable),
-            GoogleCredentialError::Auth(AuthProductError::BackendUnavailable)
-        ));
-    }
-
     #[tokio::test]
     async fn resolve_returns_recovery_when_account_status_is_pending_setup() {
         let scope =
@@ -649,7 +615,6 @@ mod tests {
             credential.access_secret,
             SecretHandle::new("google-access-token").unwrap()
         );
-        assert!(credential.missing_scopes.is_empty());
     }
 
     #[tokio::test]
@@ -738,47 +703,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_reuses_gsuite_owned_google_account_for_gsuite_requester() {
-        let scope =
-            ResourceScope::local_default(UserId::new("alice").unwrap(), InvocationId::new())
-                .unwrap();
-        let auth_scope = AuthProductScope::new(scope.clone(), AuthSurface::Api);
-        let auth = InMemoryAuthProductServices::new();
-        let calendar_scope =
-            ProviderScope::new("https://www.googleapis.com/auth/calendar.readonly").unwrap();
-        let mut account = auth
-            .create_account(new_credential_account(
-                auth_scope,
-                CredentialAccountStatus::Configured,
-            ))
-            .await
-            .unwrap();
-        account.ownership = CredentialOwnership::ExtensionOwned;
-        account.owner_extension = Some(ExtensionId::new("google-drive").unwrap());
-        account.scopes = vec![calendar_scope.clone()];
-        let account_service = Arc::new(FakeCredentialAccountService {
-            account: account.clone(),
-        });
-        let resolver =
-            GoogleCredentialResolver::new(account_service.clone(), account_service.clone());
-
-        let credential = resolver
-            .resolve(
-                &scope,
-                &ExtensionId::new("google-calendar").unwrap(),
-                &[calendar_scope],
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(credential.account_id, account.id);
-        assert_eq!(
-            credential.access_secret,
-            SecretHandle::new("google-access-token").unwrap()
-        );
-    }
-
-    #[tokio::test]
     async fn resolve_denies_unbound_google_account_to_third_party_requester() {
         let scope =
             ResourceScope::local_default(UserId::new("alice").unwrap(), InvocationId::new())
@@ -809,85 +733,6 @@ mod tests {
             panic!("expected recovery error");
         };
         assert_eq!(recovery.kind(), CredentialRecoveryKind::Configured);
-    }
-
-    #[tokio::test]
-    async fn resolve_account_reuses_gsuite_owned_google_account_for_gsuite_requester() {
-        let scope =
-            ResourceScope::local_default(UserId::new("alice").unwrap(), InvocationId::new())
-                .unwrap();
-        let auth_scope = AuthProductScope::new(scope.clone(), AuthSurface::Api);
-        let auth = InMemoryAuthProductServices::new();
-        let calendar_scope =
-            ProviderScope::new("https://www.googleapis.com/auth/calendar.readonly").unwrap();
-        let mut account = auth
-            .create_account(new_credential_account(
-                auth_scope.clone(),
-                CredentialAccountStatus::Configured,
-            ))
-            .await
-            .unwrap();
-        account.ownership = CredentialOwnership::ExtensionOwned;
-        account.owner_extension = Some(ExtensionId::new("google-drive").unwrap());
-        account.scopes = vec![calendar_scope.clone()];
-        let account_service = Arc::new(FakeCredentialAccountService {
-            account: account.clone(),
-        });
-        let resolver =
-            GoogleCredentialResolver::new(account_service.clone(), account_service.clone());
-
-        let credential = resolver
-            .resolve_account(
-                &scope,
-                &auth_scope,
-                &ExtensionId::new("google-calendar").unwrap(),
-                account.id,
-                &[calendar_scope],
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(credential.account_id, account.id);
-    }
-
-    #[tokio::test]
-    async fn resolve_account_reuses_gsuite_owned_google_account_from_durable_store() {
-        let scope =
-            ResourceScope::local_default(UserId::new("alice").unwrap(), InvocationId::new())
-                .unwrap();
-        let auth_scope = AuthProductScope::new(scope.clone(), AuthSurface::Api);
-        let auth = Arc::new(InMemoryAuthProductServices::new());
-        let calendar_scope =
-            ProviderScope::new("https://www.googleapis.com/auth/calendar.readonly").unwrap();
-        let account = auth
-            .create_account(NewCredentialAccount {
-                scope: auth_scope.clone(),
-                provider: google_provider_id().unwrap(),
-                label: CredentialAccountLabel::new("work google").unwrap(),
-                status: CredentialAccountStatus::Configured,
-                ownership: CredentialOwnership::ExtensionOwned,
-                owner_extension: Some(ExtensionId::new("google-drive").unwrap()),
-                granted_extensions: Vec::new(),
-                access_secret: Some(SecretHandle::new("google-access-token").unwrap()),
-                refresh_secret: None,
-                scopes: vec![calendar_scope.clone()],
-            })
-            .await
-            .unwrap();
-        let resolver = GoogleCredentialResolver::new(auth.clone(), auth.clone());
-
-        let credential = resolver
-            .resolve_account(
-                &scope,
-                &auth_scope,
-                &ExtensionId::new("google-calendar").unwrap(),
-                account.id,
-                &[calendar_scope],
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(credential.account_id, account.id);
     }
 
     #[tokio::test]

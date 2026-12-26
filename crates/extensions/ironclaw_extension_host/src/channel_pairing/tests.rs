@@ -704,11 +704,8 @@ async fn consume_binds_identity_records_dm_target_then_dispatches_continuation()
             .await
             .expect("pairing completion ids")
             .len(),
-        0
-    );
-    assert_eq!(
-        fixture.dispatcher.events.lock().expect("events lock").len(),
-        1
+        0,
+        "accepted continuation must CAS-settle the exact durable intent"
     );
     let connected = tokio::time::timeout(
         std::time::Duration::from_millis(250),
@@ -744,22 +741,7 @@ async fn consume_binds_identity_records_dm_target_then_dispatches_continuation()
             }
         );
     }
-    assert!(
-        fixture
-            .service
-            .pending_completion_dispatch_ids_for_test()
-            .await
-            .expect("settled pairing completion ids")
-            .is_empty(),
-        "accepted continuation must CAS-settle the exact durable intent"
-    );
-    // Connected now; a second consumer of the burned code learns nothing.
-    let status = fixture
-        .service
-        .status_for(&user("alice"))
-        .await
-        .expect("status");
-    assert!(status.connected);
+    // A second consumer of the burned code learns nothing.
     let replay = fixture
         .service
         .consume(

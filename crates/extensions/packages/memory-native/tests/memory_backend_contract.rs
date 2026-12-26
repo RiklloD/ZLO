@@ -735,19 +735,13 @@ fn chunk_document_handles_zero_chunk_size_without_hanging() {
 
 struct RecordingBackend {
     repository: InMemoryMemoryDocumentRepository,
-    seen_contexts: Mutex<Vec<MemoryContext>>,
 }
 
 impl RecordingBackend {
     fn new() -> Self {
         Self {
             repository: InMemoryMemoryDocumentRepository::new(),
-            seen_contexts: Mutex::new(Vec::new()),
         }
-    }
-
-    fn remember_context(&self, context: &MemoryContext) {
-        self.seen_contexts.lock().unwrap().push(context.clone());
     }
 }
 
@@ -759,29 +753,26 @@ impl MemoryBackend for RecordingBackend {
 
     async fn read_document(
         &self,
-        context: &MemoryContext,
+        _context: &MemoryContext,
         path: &MemoryDocumentPath,
     ) -> Result<Option<Vec<u8>>, FilesystemError> {
-        self.remember_context(context);
         self.repository.read_document(path).await
     }
 
     async fn write_document(
         &self,
-        context: &MemoryContext,
+        _context: &MemoryContext,
         path: &MemoryDocumentPath,
         bytes: &[u8],
     ) -> Result<(), FilesystemError> {
-        self.remember_context(context);
         self.repository.write_document(path, bytes).await
     }
 
     async fn list_documents(
         &self,
-        context: &MemoryContext,
+        _context: &MemoryContext,
         scope: &MemoryDocumentScope,
     ) -> Result<Vec<MemoryDocumentPath>, FilesystemError> {
-        self.remember_context(context);
         self.repository.list_documents(scope).await
     }
 }

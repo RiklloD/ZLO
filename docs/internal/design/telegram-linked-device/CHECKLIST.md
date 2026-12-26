@@ -137,7 +137,7 @@ names the file — that is honest, not a loophole.
       `secret = true`**.
 - [ ] A poll for an absent `flow_id` returns `Failed { restartable: true }`
       host-side (process restart or TTL reap).
-- [x] `PENDING_LINK_TTL ≥ flow TTL ≥ step TTL` asserted in one test.
+- [ ] `PENDING_LINK_TTL ≥ flow TTL ≥ step TTL` asserted in one test.
 - [x] The package's `Cargo.toml` does not depend on `ironclaw_extension_host`.
 - [ ] `telegram_factory_binds_a_channel_and_no_tools` rewritten.
 - [x] No `struct InMemory*Store` in package `src/`

@@ -445,16 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn personal_dm_binding_ref_round_trips_dm_channel_and_slack_user() {
-        let binding_ref = dm_binding_ref("D0HOST", SLACK_USER);
-        let (conversation_id, space_id) =
-            slack_conversation_id_from_reply_target_binding_ref(&binding_ref)
-                .expect("conversation id decodes");
-        assert_eq!(conversation_id, "D0HOST");
-        assert_eq!(space_id.as_deref(), Some(TEAM));
-    }
-
-    #[test]
     fn shared_channel_binding_ref_round_trips_channel_id() {
         let binding_ref = shared_channel_binding_ref("C0HOST");
         let (conversation_id, space_id) =
@@ -470,24 +460,6 @@ mod tests {
         assert!(slack_reply_target_binding_ref_from_raw(oversized).is_err());
         assert!(
             slack_reply_target_binding_ref_from_raw("adapter:5:slack;\x01".to_string()).is_err()
-        );
-    }
-
-    #[test]
-    fn is_personal_dm_returns_true_for_dm_ref() {
-        let binding_ref = dm_binding_ref("D0HOST", SLACK_USER);
-        assert!(
-            slack_reply_target_is_personal_dm(&binding_ref),
-            "personal-DM binding ref must be identified as a personal DM"
-        );
-    }
-
-    #[test]
-    fn is_personal_dm_returns_false_for_shared_channel_ref() {
-        let binding_ref = shared_channel_binding_ref("C0HOST");
-        assert!(
-            !slack_reply_target_is_personal_dm(&binding_ref),
-            "shared-channel binding ref must NOT be identified as a personal DM"
         );
     }
 

@@ -1,5 +1,3 @@
-//! Reborn first-party port of the v1 grep coding tool.
-
 use std::{
     cmp::Reverse,
     collections::BTreeSet,
@@ -23,7 +21,7 @@ use super::{
         MAX_VISITED_ENTRIES,
     },
     input_error,
-    inputs::{optional_usize, optional_usize_allow_zero, required_str},
+    inputs::{optional_usize, required_str},
     paths::{
         filesystem_error_with_summary, is_excluded_name, is_sensitive_scoped_path,
         list_dir_empty_if_missing_root, operation_allowed, resolve_optional_path,
@@ -120,7 +118,7 @@ pub(super) async fn grep(
     } else {
         optional_usize(request.input, "after_context")?.unwrap_or(0)
     };
-    let head_limit = optional_usize_allow_zero(request.input, "head_limit")?;
+    let head_limit = optional_usize(request.input, "head_limit")?;
     let offset = optional_usize(request.input, "offset")?.unwrap_or(0);
     let mut search_results = Vec::new();
 

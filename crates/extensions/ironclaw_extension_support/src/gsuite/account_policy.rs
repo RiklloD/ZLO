@@ -58,38 +58,6 @@ mod tests {
     use super::gsuite_google_account_visible_to_requester;
 
     #[test]
-    fn shared_admin_google_account_requires_exact_gsuite_grant() {
-        let account = google_account(
-            CredentialOwnership::SharedAdminManaged,
-            None,
-            vec![ExtensionId::new("gmail").unwrap()],
-        );
-
-        assert!(gsuite_google_account_visible_to_requester(
-            &account,
-            &ExtensionId::new("gmail").unwrap()
-        ));
-        assert!(!gsuite_google_account_visible_to_requester(
-            &account,
-            &ExtensionId::new("google-calendar").unwrap()
-        ));
-    }
-
-    #[test]
-    fn extension_owned_google_account_can_be_reused_within_gsuite_family() {
-        let account = google_account(
-            CredentialOwnership::ExtensionOwned,
-            Some(ExtensionId::new("gmail").unwrap()),
-            Vec::new(),
-        );
-
-        assert!(gsuite_google_account_visible_to_requester(
-            &account,
-            &ExtensionId::new("google-calendar").unwrap()
-        ));
-    }
-
-    #[test]
     fn google_account_visibility_covers_family_and_explicit_binding_cases() {
         let gsuite_extensions = [
             "gmail",

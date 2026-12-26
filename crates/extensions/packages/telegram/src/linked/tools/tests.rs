@@ -237,17 +237,3 @@ fn every_bound_content_returning_op_is_covered_by_the_framing_check() {
     // Fifteen ops bind; seven of them return no third-party text.
     assert_eq!(CONTENT_RETURNING_ADDENDA.len(), 15 - content_free.len());
 }
-
-/// A write op that fails must not look like a write op that succeeded, and an
-/// unroutable id must not look like either.
-#[test]
-fn an_unroutable_capability_reports_an_undeclared_capability() {
-    let error = undeclared_capability("telegram.get_thread_replies");
-    let ToolError::Rejected { kind, .. } = error else {
-        panic!("an unknown capability is not an auth problem");
-    };
-    assert_eq!(
-        kind,
-        ironclaw_host_api::dispatch::RuntimeDispatchErrorKind::UndeclaredCapability
-    );
-}

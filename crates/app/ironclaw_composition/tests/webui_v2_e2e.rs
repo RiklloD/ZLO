@@ -630,8 +630,8 @@ async fn build_harness_at(
 }
 
 /// Harness with NO Google OAuth backend configured at composition time, so
-/// the provider-instance readiness map's `google` entry stays populated (see
-/// `provider_instance_readiness_map`) and a google-family extension
+/// the provider-instance readiness port reports `google` as not configured
+/// and a google-family extension
 /// activation fails closed with the sanitized 400 before it ever reaches the
 /// per-account credential gate. Backs
 /// `webui_v2_extension_activate_returns_400_when_provider_instance_not_configured`.

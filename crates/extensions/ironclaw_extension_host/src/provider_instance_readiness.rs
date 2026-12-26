@@ -17,34 +17,11 @@
 //! configuration writes them long after boot, and the OAuth engine already
 //! resolves that source per request — a boot-time snapshot would answer
 //! "unconfigured" for a vendor the engine can, right now, start a flow for.
-//! [`StaticProviderInstanceReadiness`] remains the shape for hosts whose
-//! configuration genuinely is fixed at build time.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::VendorId;
-
-/// One build-time host-owned signal used for provider-instance readiness.
-pub struct ProviderInstanceReadinessInput {
-    pub provider: VendorId,
-    pub configured: bool,
-    pub remediation: String,
-}
-
-/// Return remediation for providers whose host-level configuration is absent.
-pub fn provider_instance_readiness_map(
-    inputs: impl IntoIterator<Item = ProviderInstanceReadinessInput>,
-) -> BTreeMap<VendorId, String> {
-    let mut map = BTreeMap::new();
-    for input in inputs {
-        if !input.configured {
-            map.insert(input.provider, input.remediation);
-        }
-    }
-    map
-}
 
 /// Whether a vendor's host-level instance configuration exists, keeping a
 /// configuration store that could not be read apart from confirmed absence.
@@ -78,90 +55,5 @@ pub trait ProviderInstanceReadinessPort: Send + Sync + fmt::Debug {
             Some(remediation) => ProviderInstanceReadiness::NotConfigured { remediation },
             None => ProviderInstanceReadiness::Ready,
         }
-    }
-}
-
-/// Readiness fixed at composition time, for hosts whose provider
-/// configuration cannot change while the process runs.
-#[derive(Debug, Clone, Default)]
-pub struct StaticProviderInstanceReadiness {
-    unconfigured: BTreeMap<VendorId, String>,
-}
-
-impl StaticProviderInstanceReadiness {
-    pub fn new(unconfigured: BTreeMap<VendorId, String>) -> Self {
-        Self { unconfigured }
-    }
-}
-
-impl From<BTreeMap<VendorId, String>> for StaticProviderInstanceReadiness {
-    fn from(unconfigured: BTreeMap<VendorId, String>) -> Self {
-        Self::new(unconfigured)
-    }
-}
-
-#[async_trait]
-impl ProviderInstanceReadinessPort for StaticProviderInstanceReadiness {
-    async fn remediation_for(&self, provider: &VendorId) -> Option<String> {
-        self.unconfigured.get(provider).cloned()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn provider() -> VendorId {
-        VendorId::new("provider-a").expect("test provider id is valid")
-    }
-
-    #[test]
-    fn entry_present_when_not_configured() {
-        let map = provider_instance_readiness_map([ProviderInstanceReadinessInput {
-            provider: provider(),
-            configured: false,
-            remediation: "configure provider A".to_string(),
-        }]);
-        assert_eq!(
-            map.get(&provider()).map(String::as_str),
-            Some("configure provider A")
-        );
-    }
-
-    #[test]
-    fn entry_absent_when_configured() {
-        let map = provider_instance_readiness_map([ProviderInstanceReadinessInput {
-            provider: provider(),
-            configured: true,
-            remediation: "configure provider A".to_string(),
-        }]);
-        assert!(!map.contains_key(&provider()));
-    }
-
-    #[tokio::test]
-    async fn static_readiness_reports_the_unconfigured_provider_remediation() {
-        let readiness = StaticProviderInstanceReadiness::from(provider_instance_readiness_map([
-            ProviderInstanceReadinessInput {
-                provider: provider(),
-                configured: false,
-                remediation: "configure provider A".to_string(),
-            },
-        ]));
-        assert_eq!(
-            readiness.remediation_for(&provider()).await,
-            Some("configure provider A".to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn static_readiness_stays_silent_for_a_configured_provider() {
-        let readiness = StaticProviderInstanceReadiness::from(provider_instance_readiness_map([
-            ProviderInstanceReadinessInput {
-                provider: provider(),
-                configured: true,
-                remediation: "configure provider A".to_string(),
-            },
-        ]));
-        assert_eq!(readiness.remediation_for(&provider()).await, None);
     }
 }
