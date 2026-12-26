@@ -10,7 +10,8 @@ parts that your change can break (`dev/parts-for` decides; a file it does not kn
 merge `./check.sh` runs them all. Run it once at a time in a folder: a second run cancels the first. Trust its exit code, not the last
 lines of its output.
 
-Blood's build cache grows quickly: two days of work made 106 GB in `.blood/`. To trim it:
+Blood's build cache grows quickly: two days of work made 106 GB. What
+`blood build` keeps lies in the user's cache folder, what the tests keep in `.blood/check/`. To trim them:
 
 ```sh
 blood cache prune --max-gb 10                          # what `blood build` keeps
@@ -43,7 +44,7 @@ blood cache prune --max-gb 5 --db .blood/check/app     # what the app's tests ke
 | Pictures of somebody else | `dev/picture-check` (part of `./check.sh`) | What the picture process reads and refuses, under the address checker |
 | Screen readers on Linux | `dev/reader-check` (part of `./check.sh`), `dev/xdrive OUT.png build/zlo --reader --env ZLO_HOME=.. --args "--scene NAME" -- heard` | The first asks the native half over a bus of its own. The second puts the accessibility service on the bus of an off-screen window: `heard` prints what a reader finds (role, name, state, text, caret), `press:NAME` presses it. Needs python3-gi. `dev/heard` refuses any other bus |
 | Motion, by eye | `build/gallery --page changes --film 8 --snap OUT.png` | The frames after a press, five times slower, each a picture |
-| The toolkit's own tests | `blood test pkg/ui` in a copy of Blood with `patches/` applied | All 1627 pass on Linux (2026-12-24) |
+| The toolkit's own tests | `blood test pkg/ui` in a copy of Blood with `patches/` applied | On Linux all but five of about 1,620 (0.0.23, 2026-12-25). Two ask for Metal shaders rebuilt on a Mac (`build-metallib.sh`); three expect what the patches do otherwise: containers that are named buttons (0030, twice) and a list that does not give at its end (0025) |
 
 The programs of `dev/xdrive` and `dev/waydesk` find a `tailscale` that is stopped before the person's own on the `PATH`:
 an app that sees their tailnet offers to connect to their other computers, and a scripted click could take it up. In

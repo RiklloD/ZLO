@@ -8,9 +8,10 @@ line of text keeps its exact place: the host finds its row of pixels from that, 
 Shared Blood code: macOS has it too, where half points are whole pixels already.
 
 diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+index 55dc63e3..fd39c882 100644
 --- a/pkg/ui/app/runner.blood
 +++ b/pkg/ui/app/runner.blood
-@@ -933,6 +933,8 @@
+@@ -973,6 +973,8 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
              continue
          }
          ui.engine.sync_field_clipboard_out(mut r.live[ix].session.scene, r.live[ix].sh.host_handle())
@@ -20,10 +21,11 @@ diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
          ui.prepare_host_measure_window(mut r.live[ix].session.scene, ht)
          let ctx = ui.step_begin(mut r.live[ix].session.scene, mut r.live[ix].sh)
 diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
+index 1d59cc80..eb594ece 100644
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -326,6 +326,32 @@
-     bits
+@@ -349,6 +349,32 @@ priv fn resolve_hover_node(decl: ui.engine.Decl, eph: ui.engine.Ephemera, st: ui
+     (node_state, p_alpha * st.opacity_window.apply(eff_op), has_fx)
  }
  
 +/// The box with every edge on the nearest device pixel, at least one across: a hairline stays one, and boxes
@@ -55,10 +57,10 @@ diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
  /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
  /// Projection, accessibility and native encoding only borrow the sealed result.
  /// What this frame shows at its present time `t_ns`. Reads `decl`, `laid`, `eph` and
-@@ -429,6 +455,10 @@
+@@ -510,6 +536,10 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+         shown.presented.push(r)
          shown.clip.push(p_clip)
          shown.clip_radii.push(p_clip_radii)
-         push_style_reserved(decl, i, mut shown.style)
 +        if dx != 0.0 || dy != 0.0 || r.w != l.w || r.h != l.h || (p_node != ui.NO_NODE && shown.style[p_node.to_u64()].adrift) {
 +            let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
 +            st[0u64].adrift = true
@@ -66,7 +68,7 @@ diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
          let op = shown.style[i].opacity
          let cur_fade = shown.style[i].fade_exit
          let snap_fade = shown.style[i].transition is .Snap
-@@ -497,6 +527,7 @@
+@@ -579,6 +609,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
          }
      }
      shown.has_hover_effects = any_hover_fx
@@ -75,21 +77,23 @@ diff --git a/pkg/ui/routing/projection.blood b/pkg/ui/routing/projection.blood
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
 diff --git a/pkg/ui/slab/motion.blood b/pkg/ui/slab/motion.blood
+index b95b1c2f..e9be1d34 100644
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
-@@ -208,6 +208,8 @@
+@@ -202,6 +202,8 @@ pub struct Tracks {
      styling: bool = false
      stretching: bool = false
-     scaling: bool = false
+     drawing: bool = false
 +    /// Device pixels in a point, where what rests is drawn on whole ones; 0 leaves it where layout put it.
 +    px: f32 = 0.0
      /// Seconds a node takes to show that it is hovered, pressed or focused, and to stop (`motion/state.blood`).
      state_fade: f32 = 0.0
      fades: Vec<ui.engine.StateFade> = []
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 29b25b1a..8d6c2feb 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -426,6 +426,10 @@
+@@ -455,6 +455,10 @@ pub struct Style {
      fade_exit: bool = false
      /// Place direct children at their new positions on the same frame and skip child exit ghosts.
      snap_children: bool = false
@@ -101,10 +105,11 @@ diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
      /// over it (`0.97` for a button); `1` leaves it. Down on `motion.INSTANT`, up
      /// on `motion.POP`. Drawing only: layout, hit testing and accessibility keep the resting size.
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 46f79e73..c8e32065 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -282,6 +282,10 @@
-     w.motion.restrict(pref)
+@@ -305,6 +305,10 @@ pub fn Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32) {
+     }
  }
  
 +/// Device pixels in a point: what rests is then drawn on whole ones.

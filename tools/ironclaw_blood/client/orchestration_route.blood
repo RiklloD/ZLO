@@ -184,7 +184,7 @@ pub fn set_thread_effort(c: zlo.client.Client, thread_id: str, effort: str) -> R
 /// such lock and passes it to every edit.
 pub fn edit_model_picker(c: zlo.client.Client, turn: std.sync.Mutex<()>, thread_id: str, edit: (mut PickerPrefs) -> ()) -> PickerPrefs
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    turn.with_try({ mut _ =>
+    turn.with({ mut _ =>
         let prefs = providers(c)?.picker
         edit(mut prefs)
         set_model_picker(c, thread_id, prefs)?

@@ -85,7 +85,7 @@ On this Mac (measured off-screen, 600 paintings each): 4.1 ms of GPU time a pain
 3840 x 2400; the rest of the frame 2 ms and 3.5 ms (glass: [performance.md](../performance.md)); under 0.1 ms on the processor to hand it over. So a 60 Hz
 picture has room to spare at both sizes, a 120 Hz one at the first only. At rest nothing is painted.
 
-macOS needed no counterpart of `patches/0004-ui-linux-watch-fd.patch`: Blood's host there already waits on
+macOS needed no counterpart of the old Linux patch that watched descriptors: Blood's host there already waits on
 descriptors.
 
 ## https

@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index e26dc28..bf84958 100644
+index 6359af2b..bde1f263 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -33,6 +33,7 @@
@@ -10,7 +10,7 @@ index e26dc28..bf84958 100644
  #include "../ui_clips.h"
  
  // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
-@@ -392,6 +393,24 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
+@@ -398,6 +399,24 @@ typedef struct {
  
  static atomic_uint_fast64_t g_trace_win_seq = 0;
  
@@ -35,7 +35,7 @@ index e26dc28..bf84958 100644
  struct UiMetal {
      id<MTLDevice>              device;
      id<MTLCommandQueue>        queue;
-@@ -454,6 +473,7 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
+@@ -461,6 +480,7 @@ struct UiMetal {
      // externals[slot - 1], retained the same way; ext_premul says its texels are premultiplied.
      id<MTLTexture>             externals[UI_MAX_EXTERNAL];
      bool                       ext_premul[UI_MAX_EXTERNAL];
@@ -43,7 +43,7 @@ index e26dc28..bf84958 100644
      uint32_t                   ring_ix;
      uint32_t                   encode_ri;
      bool                       encode_pending;
-@@ -1819,6 +1839,142 @@ void ui_metal_release_image(UiMetal *m, uint32_t image) {
+@@ -1926,6 +1946,142 @@ void ui_metal_release_image(UiMetal *m, uint32_t image) {
      m->image_active[slot] = 0u;
  }
  
@@ -186,7 +186,7 @@ index e26dc28..bf84958 100644
  // A texture over the IOSurface `surf`, or nil when it is not one 8-bit BGRA or RGBA plane. The
  // texture retains the surface, so the slot keeps it alive for as long as it is bound.
  static id<MTLTexture> surface_texture(UiMetal *m, IOSurfaceRef surf, bool linear) {
-@@ -5186,7 +5342,10 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
+@@ -5436,7 +5592,10 @@ static id<MTLTexture> image_texture(UiMetal *m, uint32_t img, uint32_t *premul)
          *premul = m->ext_premul[slot - 1] ? 1u : 0u;
          return m->externals[slot - 1];
      }
@@ -198,7 +198,7 @@ index e26dc28..bf84958 100644
  }
  
  // Draws `count` image instances from `first` in `buf`, one draw per run of instances naming the
-@@ -6774,6 +6933,7 @@ void ui_metal_destroy(UiMetal *m) {
+@@ -7060,6 +7219,7 @@ void ui_metal_destroy(UiMetal *m) {
          m->faces[i].features = NULL;
      }
      for (uint32_t i = 0; i < MAX_IMAGES; i++) m->images[i] = nil;
@@ -207,7 +207,7 @@ index e26dc28..bf84958 100644
      // Drop every pointer before the bytes go away, so a late handler or a double destroy can
      // never dereference this struct's fields through a second, stale owner.
 diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
-index 64f6a53..24b22f7 100644
+index 7f665b4d..e5457d76 100644
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
 @@ -42,6 +42,7 @@
@@ -218,7 +218,7 @@ index 64f6a53..24b22f7 100644
  #include "../ui_inbox.h"
  
  #define INBOX_CAP 256
-@@ -3608,6 +3609,39 @@ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
+@@ -3775,6 +3776,39 @@ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
      return 1;
  }
  
@@ -259,7 +259,7 @@ index 64f6a53..24b22f7 100644
      BORROW_SHELL(s, host);
      if (!s || !knobs || count < 1) return 0;
 diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
-index 362c027..19fc0ac 100644
+index 0f3227bd..9fe1a6b1 100644
 --- a/pkg/ui/mac/ui_abi.h
 +++ b/pkg/ui/mac/ui_abi.h
 @@ -110,6 +110,12 @@ float    ui_metal_measure_text(UiMetal *m, const uint8_t *text, uint64_t text_le
@@ -276,20 +276,20 @@ index 362c027..19fc0ac 100644
  bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, uint64_t len, uint32_t w, uint32_t h, uint64_t row_bytes, uint32_t order);
  bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index d4ba1ee..601839a 100644
+index f24f4f52..023a66b2 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -18,7 +18,7 @@ Package {
-         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"]
+@@ -19,7 +19,7 @@ Package {
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
          common: Link { include_dirs: ["."] }
          macos: Link {
--            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
-+            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
+-            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
++            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
              include_dirs: ["mac"]
              c_flags: ["-std=c23", "-fobjc-arc"]
              frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
 diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
-index d98bd6e..b114752 100644
+index d98bd6ef..b114752e 100644
 --- a/pkg/ui/ui_shader.h
 +++ b/pkg/ui/ui_shader.h
 @@ -4,8 +4,8 @@

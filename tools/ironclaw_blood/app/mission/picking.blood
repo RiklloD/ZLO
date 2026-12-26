@@ -95,6 +95,7 @@ pub fn area(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, what: What, to: zlo
             if q.key == id.bits && (aside || q.event.kind is .Down { .. } | .Move) {
                 r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
                 r.places = part.held.places.clone()
+                zlo.kit.look_under(mut v)
             }
         }
         r.start(0)

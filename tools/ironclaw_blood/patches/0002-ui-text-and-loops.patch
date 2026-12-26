@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/canvas.blood b/pkg/ui/canvas.blood
-index f34b267..8315989 100644
+index d1c52eb6..113da10f 100644
 --- a/pkg/ui/canvas.blood
 +++ b/pkg/ui/canvas.blood
-@@ -199,8 +199,8 @@ pub enum Drift {
+@@ -183,8 +183,8 @@ pub enum Drift {
      Spin { rad_per_s: f32 }
      /// The window grows from `s0` to `s1` and starts over every `period_ns`: a ring filling, a line drawing on.
      Fill { period_ns: u64 }
@@ -13,7 +13,7 @@ index f34b267..8315989 100644
  }
  
  /// How a stroke is drawn: its width, its ink, the visible window of its arc length (`s0`..`s1`,
-@@ -842,9 +842,10 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
+@@ -792,9 +792,10 @@ pub fn drifted(st: ui.engine.StrokeInst, d: ui.canvas.Drift, t_ns: u64) -> ui.en
                  ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([c[0u64], c[1u64], c[2u64] + by, c[3u64] + by]), ..st }
              }
          }
@@ -27,13 +27,13 @@ index f34b267..8315989 100644
          }
      }
 diff --git a/pkg/ui/text/measure_cache.blood b/pkg/ui/text/measure_cache.blood
-index b5fe583..6c16d42 100644
+index 04e8ce6d..8fdd3a32 100644
 --- a/pkg/ui/text/measure_cache.blood
 +++ b/pkg/ui/text/measure_cache.blood
 @@ -4,16 +4,16 @@
  namespace ui.engine
  
- /// Maximum distinct `(size_pt, face, text)` entries retained in a `TextMeasureCache`.
+ /// Maximum distinct `(size_pt, slot, features, text)` entries retained in a `TextMeasureCache`.
 -const MAX_MEASURE_ENTRIES: u64 = 1024u64
 +const MAX_MEASURE_ENTRIES: u64 = 16384u64
  /// Maximum total UTF-8 bytes stored across all retained `TextMeasureCache` entries.

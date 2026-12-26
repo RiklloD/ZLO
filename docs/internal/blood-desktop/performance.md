@@ -13,7 +13,7 @@ many times slower than any real chip.
 | Garden, one frame | 59 ms (software) at 1440x900 | |
 | Memory | 190 MB with the garden and nine threads, 74 threads of which 24 workers and the driver's own | `VmRSS` |
 | Program | 6 MB at the first slice; see the installer for the present size | |
-| Building the program from nothing | up to 6.6 GB of memory, 1 to 4 minutes on a busy machine | |
+| Building the program from nothing | up to 10 GB of memory with Blood 0.0.23 (6.6 with 0.0.19), 1 to 4 minutes on a busy machine | |
 
 Not measured: a whole day of use, the time from start to first picture on a real desktop, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
 bench window and are not directly comparable.

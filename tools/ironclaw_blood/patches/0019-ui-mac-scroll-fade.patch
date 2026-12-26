@@ -10,7 +10,7 @@ the clip table for each different clip. No pass, no copy, no wake-up: the fade c
 Limits: as on Linux, a width of 255 points, corners in whole points up to 63, one fade a clip.
 
 diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
-index d44c253..6794d7b 100644
+index d44c2538..6794d7ba 100644
 --- a/pkg/ui/ends_tests.blood
 +++ b/pkg/ui/ends_tests.blood
 @@ -43,7 +43,7 @@ priv fn ends(fb: ui.engine.FrameBuffers, i: u64) -> (u32, u32) {
@@ -34,10 +34,10 @@ index d44c253..6794d7b 100644
              let w = ui.Window.open(200.0, 100.0, "Ends", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
              defer w.close()
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index 77120a8..a7f5f31 100644
+index 5274ec98..a2462ed0 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -3471,6 +3471,8 @@ static inline bool glyphs_inside_clip(const GlyphInst *gs, uint32_t n, float sc,
+@@ -3693,6 +3693,8 @@ static inline bool glyphs_inside_clip(const GlyphInst *gs, uint32_t n, float sc,
      if (!(w > 0.0f && h > 0.0f && w < 1e9f && h < 1e9f)) return false;
      float x1 = x0 + w, y1 = y0 + h;
      if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return false;
@@ -47,7 +47,7 @@ index 77120a8..a7f5f31 100644
      float tr = (cr->radii[1] > 0.01f && cr->radii[1] < 1e9f) ? cr->radii[1] : 0.0f;
      float br = (cr->radii[2] > 0.01f && cr->radii[2] < 1e9f) ? cr->radii[2] : 0.0f;
 diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
-index 3705a05..5e029c6 100644
+index fe85a423..0ef2a73e 100644
 --- a/pkg/ui/mac/shaders.metal.inc
 +++ b/pkg/ui/mac/shaders.metal.inc
 @@ -67,7 +67,7 @@ static inline bool clip_reject(float4 c, float2 pt) {
@@ -79,10 +79,10 @@ index 3705a05..5e029c6 100644
      float4 pos       [[position]];
      float2 uv;
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index 5df60da..ca13834 100644
+index 8d6c2feb..bed3fe52 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -831,7 +831,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -864,7 +864,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
