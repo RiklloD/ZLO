@@ -2382,3 +2382,243 @@ async fn product_event_stream_drains_completed_and_failed_capability_activity_me
         )
     }));
 }
+
+/// Everything the subscription sends before it falls silent, and whether it is
+/// still open then.
+async fn opening_frames(
+    subscription: &mut ironclaw_product_contracts::projection::ProjectionStreamSubscription,
+) -> (Vec<ProductOutboundEnvelope>, bool) {
+    let mut frames = Vec::new();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_millis(300), subscription.next()).await
+        {
+            Ok(Some(frame)) => frames.push(frame.expect("projection frame")),
+            Ok(None) => return (frames, false),
+            Err(_) => return (frames, true),
+        }
+    }
+}
+
+fn is_preview(event: &ProductOutboundEnvelope) -> bool {
+    matches!(
+        event.payload(),
+        ProductOutboundPayload::CapabilityDisplayPreview(_)
+    )
+}
+
+/// A thread with 200 finished tool calls has more frames to its baseline (a
+/// state, 200 activities, 200 previews) than one drain takes: a subscription
+/// used to close after 257 of them, and to refuse the resume points beyond.
+#[tokio::test]
+async fn product_event_subscription_sends_a_large_baseline_whole_and_stays_open() {
+    let tenant_id = TenantId::new("webui-large-baseline-tenant").unwrap();
+    let user_id = UserId::new("webui-large-baseline-user").unwrap();
+    let agent_id = AgentId::new("webui-large-baseline-agent").unwrap();
+    let thread_id = ThreadId::new("webui-large-baseline-thread").unwrap();
+    let event_log = Arc::new(InMemoryDurableEventLog::new());
+    for _ in 0..200 {
+        // A failed call has a preview of its own making.
+        event_log
+            .append(RuntimeEvent::dispatch_failed(
+                resource_scope(
+                    &tenant_id,
+                    &user_id,
+                    &agent_id,
+                    &thread_id,
+                    InvocationId::new(),
+                ),
+                CapabilityId::new("script.echo").unwrap(),
+                None,
+                None,
+                "failed",
+            ))
+            .await
+            .unwrap();
+    }
+    let services = build_reborn_projection_services(
+        event_log as Arc<dyn DurableEventLog>,
+        ReplyTargetBindingRef::new("webui-large-baseline-reply").unwrap(),
+    )
+    .with_display_previews(Arc::new(CapabilityDisplayPreviewStore::default()));
+    let stream = services.product_event_stream();
+    let request = |after_cursor| ProjectionSubscriptionRequest {
+        actor: TurnActor::new(user_id.clone()),
+        scope: TurnScope::new(
+            tenant_id.clone(),
+            Some(agent_id.clone()),
+            None,
+            thread_id.clone(),
+        ),
+        after_cursor,
+    };
+
+    let mut subscription = stream.subscribe(request(None)).await.unwrap();
+    let (frames, open) = opening_frames(&mut subscription).await;
+    assert_eq!(frames.len(), 401);
+    assert!(open, "the live tail follows the baseline");
+    assert_eq!(frames.iter().filter(|frame| is_preview(frame)).count(), 200);
+
+    // Cut late in the baseline: the rest comes, and nothing twice.
+    let mut resumed = stream
+        .subscribe(request(Some(frames[350].projection_cursor().clone())))
+        .await
+        .unwrap();
+    let (rest, open) = opening_frames(&mut resumed).await;
+    assert!(open);
+    assert_eq!(
+        rest.iter().map(|frame| frame.payload()).collect::<Vec<_>>(),
+        frames[351..]
+            .iter()
+            .map(|frame| frame.payload())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Opened while a tool runs, the thread's baseline ends in a preview that does
+/// not exist yet. The stream used to close there, at every reconnect until the
+/// tool was done; it now tails on, and a reconnect is still owed the preview.
+#[tokio::test]
+async fn product_event_subscription_opened_while_a_tool_runs_tails_on() {
+    let tenant_id = TenantId::new("webui-tool-runs-tenant").unwrap();
+    let user_id = UserId::new("webui-tool-runs-user").unwrap();
+    let agent_id = AgentId::new("webui-tool-runs-agent").unwrap();
+    let thread_id = ThreadId::new("webui-tool-runs-thread").unwrap();
+    let invocation_id = InvocationId::new();
+    let capability = CapabilityId::new("script.echo").unwrap();
+    let tool_scope = resource_scope(&tenant_id, &user_id, &agent_id, &thread_id, invocation_id);
+    let event_log = Arc::new(InMemoryDurableEventLog::new());
+    event_log
+        .append(RuntimeEvent::dispatch_requested(
+            tool_scope.clone(),
+            capability.clone(),
+        ))
+        .await
+        .unwrap();
+    let services = build_reborn_projection_services(
+        event_log.clone() as Arc<dyn DurableEventLog>,
+        ReplyTargetBindingRef::new("webui-tool-runs-reply").unwrap(),
+    )
+    .with_display_previews(Arc::new(CapabilityDisplayPreviewStore::default()));
+    let stream = services.product_event_stream();
+    let request = |after_cursor| ProjectionSubscriptionRequest {
+        actor: TurnActor::new(user_id.clone()),
+        scope: TurnScope::new(
+            tenant_id.clone(),
+            Some(agent_id.clone()),
+            None,
+            thread_id.clone(),
+        ),
+        after_cursor,
+    };
+
+    let mut subscription = stream.subscribe(request(None)).await.unwrap();
+    let (frames, open) = opening_frames(&mut subscription).await;
+    assert_eq!(frames.len(), 2, "the run state and the running tool");
+    assert!(open, "the stream tails on while the tool runs");
+    let last = frames.last().unwrap().projection_cursor().clone();
+
+    // The same resume point while it still runs: nothing new, and open.
+    let mut resumed = stream.subscribe(request(Some(last.clone()))).await.unwrap();
+    let (frames, open) = opening_frames(&mut resumed).await;
+    assert!(frames.is_empty(), "nothing twice: {frames:?}");
+    assert!(open);
+
+    event_log
+        .append(RuntimeEvent::dispatch_failed(
+            tool_scope, capability, None, None, "failed",
+        ))
+        .await
+        .unwrap();
+    let mut resumed = stream.subscribe(request(Some(last))).await.unwrap();
+    let (frames, _) = opening_frames(&mut resumed).await;
+    assert!(
+        frames.iter().any(is_preview),
+        "the resume point stood before the preview: {frames:?}"
+    );
+}
+
+/// The baseline is about the runs a subscriber cannot read from the timeline:
+/// the one still going, the newest finished ones, and how one ended that did
+/// not end well. The tools of all other runs are in the timeline.
+#[tokio::test]
+async fn product_event_stream_baseline_leaves_out_what_the_timeline_tells() {
+    let tenant_id = TenantId::new("webui-baseline-tenant").unwrap();
+    let user_id = UserId::new("webui-baseline-user").unwrap();
+    let agent_id = AgentId::new("webui-baseline-agent").unwrap();
+    let thread_id = ThreadId::new("webui-baseline-thread").unwrap();
+    let model = CapabilityId::new("loop.model").unwrap();
+    let event_log = Arc::new(InMemoryDurableEventLog::new());
+    let mut runs = Vec::new();
+    for run in 0..100 {
+        let run_id = InvocationId::new();
+        runs.push(run_id);
+        let scope_of = |invocation_id| {
+            resource_scope(&tenant_id, &user_id, &agent_id, &thread_id, invocation_id)
+        };
+        let mut tool = RuntimeEvent::dispatch_requested(
+            scope_of(InvocationId::new()),
+            CapabilityId::new("script.echo").unwrap(),
+        );
+        tool.parent_invocation_id = Some(run_id);
+        let mut events = vec![
+            RuntimeEvent::model_started(scope_of(run_id), model.clone()),
+            tool,
+        ];
+        match run {
+            50 => events.push(RuntimeEvent::loop_failed(
+                scope_of(run_id),
+                model.clone(),
+                "model_error",
+            )),
+            99 => {}
+            _ => events.push(RuntimeEvent::loop_completed(
+                scope_of(run_id),
+                model.clone(),
+            )),
+        }
+        for event in events {
+            event_log.append(event).await.unwrap();
+        }
+    }
+    let services = build_reborn_projection_services(
+        event_log as Arc<dyn DurableEventLog>,
+        ReplyTargetBindingRef::new("webui-baseline-reply").unwrap(),
+    );
+    let opened = services
+        .product_event_stream()
+        .drain(ProjectionSubscriptionRequest {
+            actor: TurnActor::new(user_id),
+            scope: TurnScope::new(tenant_id, Some(agent_id), None, thread_id),
+            after_cursor: None,
+        })
+        .await
+        .unwrap();
+
+    let ProductOutboundPayload::ProjectionSnapshot { state } = opened[0].payload() else {
+        panic!("the state comes first: {opened:?}");
+    };
+    assert_eq!(state.items.len(), 6);
+    assert!(contains_run_status(&opened, runs[99], "running"));
+    assert!(contains_run_status(&opened, runs[50], "failed"));
+    for finished in &runs[95..99] {
+        assert!(contains_run_status(&opened, *finished, "completed"));
+    }
+    let tools_of = opened[1..]
+        .iter()
+        .map(|event| match event.payload() {
+            ProductOutboundPayload::CapabilityActivity(activity) => activity.turn_run_id,
+            other => panic!("only activity follows: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tools_of,
+        runs[95..]
+            .iter()
+            .map(|run| Some(TurnRunId::from_uuid(run.as_uuid())))
+            .collect::<Vec<_>>()
+    );
+    let cursor =
+        parse_product_projection_cursor(opened.last().unwrap().projection_cursor().as_str())
+            .unwrap();
+    assert_eq!(cursor.runtime.unwrap().runtime, EventCursor::new(299));
+}
