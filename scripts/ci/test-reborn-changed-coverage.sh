@@ -311,6 +311,40 @@ run_gate
 check_rc "a stale exemption path fails" 1
 check_text "stale path is actionable" "names stale path"
 
+cat >"${work}/policy.toml" <<TOML
+[policy]
+line_percent = 100.0
+branch_percent = 100.0
+
+[[exemption]]
+path = "${source_path}"
+lines = [2]
+owner = "@nearai/testing"
+reason = "Synthetic expired review date."
+issue = "https://github.com/nearai/ironclaw/issues/6524"
+review_after = "2000-01-01"
+TOML
+run_gate
+check_rc "an expired exemption fails" 1
+check_text "expiry is actionable" "review date has expired: 2000-01-01"
+
+# The committed manifest is policy-only once every exemption has been retired.
+cat >"${work}/policy.toml" <<'TOML'
+[policy]
+line_percent = 100.0
+branch_percent = 100.0
+TOML
+capture python3 "${gate}" \
+  --manifest "${work}/policy.toml" \
+  --repo-root "${case_root}" \
+  --validate-manifest-only
+check_rc "a manifest with no exemptions is valid" 0
+check_text "the empty exemption list is reported" "manifest valid: 0 exemptions"
+write_lcov 0 0 0
+run_gate
+check_rc "an empty exemption list still gates uncovered lines" 1
+write_lcov 1 1 1
+
 cat >"${work}/policy.toml" <<'TOML'
 [policy]
 line_percent = 100.0

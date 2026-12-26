@@ -371,7 +371,10 @@ Changed-code exemptions live in
 [`tests/integration/changed-coverage-exemptions.toml`](../../tests/integration/changed-coverage-exemptions.toml).
 They must name exact line numbers and/or branch-line numbers plus an owner,
 reason, issue, and future review date. Globs and whole-file exemptions are not
-accepted. Test modules and test-support paths are excluded mechanically; a
+accepted. An entry that is past its review date, names a missing file, or names
+a line past the end of its file aborts the gate without a coverage verdict, so
+delete it instead of moving the date. The list may be empty; `[policy]` stays
+required. Test modules and test-support paths are excluded mechanically; a
 production source file missing entirely from LCOV fails rather than
 disappearing from the denominator. Added lines in renamed production files
 remain in scope.
