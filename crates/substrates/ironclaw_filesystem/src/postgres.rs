@@ -21,7 +21,7 @@ use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, Capability, CasExpectation, DirEntry, Entry, FileStat,
     FileType, FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName,
-    IndexSpec, IndexValue, Page, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
+    IndexSpec, IndexValue, Page, RecordKind, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
     VersionedEntry, root::validate_atomic_subtree_entries,
 };
 /// An opened PostgreSQL connection pool, as a type this workspace owns.
@@ -592,6 +592,31 @@ impl RootFilesystem for PostgresRootFilesystem {
             .await
             .map_err(|error| db_error(path.clone(), FilesystemOperation::Query, error))?;
         rows.iter().map(record_row_to_versioned_entry).collect()
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let client = self.client().await?;
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        let rows = cached_query(
+            &client,
+            "SELECT path FROM root_filesystem_entries \
+             WHERE is_dir = FALSE AND (path = $1 OR (path >= $2 AND path < $3)) AND kind = $4 \
+             ORDER BY path COLLATE \"C\"",
+            &[&path.as_str(), &prefix_lower, &prefix_upper, &kind.as_str()],
+        )
+        .await
+        .map_err(|error| db_error(path.clone(), FilesystemOperation::Query, error))?;
+        // A database with a locale's collation can place a neighbour such as
+        // `b%/1` between `b/` and `b0`, so the prefix is checked here again.
+        rows.into_iter()
+            .map(|row| row.get::<_, String>("path"))
+            .filter(|found| found == path.as_str() || found.starts_with(&prefix_lower))
+            .map(|found| Ok(VirtualPath::new(found)?))
+            .collect()
     }
 
     async fn query_ordered(

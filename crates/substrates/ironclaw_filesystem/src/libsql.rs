@@ -23,7 +23,7 @@ use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, Capability, CasExpectation, DirEntry, Entry, FileStat,
     FileType, FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName,
-    IndexSpec, IndexValue, Page, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
+    IndexSpec, IndexValue, Page, RecordKind, RecordVersion, RootFilesystem, SeqNo, TxnCapability,
     VersionedEntry, root::validate_atomic_subtree_entries,
 };
 /// libSQL-backed [`RootFilesystem`] storing file contents by virtual path.
@@ -69,6 +69,10 @@ const LIBSQL_HAS_CHILD_ENTRY_SQL: &str = "SELECT 1 \
 const RECORD_QUERY_PREFIX_SQL: &str = "SELECT path, contents, content_type, kind, indexed, version \
      FROM root_filesystem_entries \
      WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3))";
+const RECORD_PATHS_SQL: &str = "SELECT path \
+     FROM root_filesystem_entries \
+     WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3)) AND kind = ?4 \
+     ORDER BY path";
 const INDEXED_QUERY_PREFIX_SQL: &str = "SELECT path, indexed, version \
      FROM root_filesystem_entries \
      WHERE is_dir = 0 AND (path = ?1 OR (path >= ?2 AND path < ?3))";
@@ -899,6 +903,29 @@ impl RootFilesystem for LibSqlRootFilesystem {
             out.push(record_row_to_versioned_entry(path, &row)?);
         }
         Ok(out)
+    }
+
+    async fn record_paths(
+        &self,
+        path: &VirtualPath,
+        kind: &RecordKind,
+    ) -> Result<Vec<VirtualPath>, FilesystemError> {
+        let failed = |error| libsql_db_error(path.clone(), FilesystemOperation::Query, error);
+        let conn = self.read_connection().await?;
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        let mut rows = conn
+            .query(
+                RECORD_PATHS_SQL,
+                libsql::params![path.as_str(), prefix_lower, prefix_upper, kind.as_str()],
+            )
+            .await
+            .map_err(failed)?;
+        let mut paths = Vec::new();
+        while let Some(row) = rows.next().await.map_err(failed)? {
+            let found: String = row.get(0).map_err(failed)?;
+            paths.push(VirtualPath::new(found)?);
+        }
+        Ok(paths)
     }
 
     async fn query_ordered(
@@ -3473,7 +3500,7 @@ mod tests {
     //! reach.
 
     use super::*;
-    use crate::{CasExpectation, Entry, IndexName, RecordKind};
+    use crate::{CasExpectation, Entry, IndexName};
     use ironclaw_host_api::path::VirtualPath;
 
     struct DeleteIfVersionCancellationGate {
@@ -3747,7 +3774,11 @@ mod tests {
         let parent = VirtualPath::new("/memory/extensions/.installations/v2/memberships").unwrap();
         let (prefix_lower, prefix_upper) = descendant_path_range(&parent);
         let conn = fs.read_connection().await.unwrap();
-        for sql in [RECORD_QUERY_PREFIX_SQL, INDEXED_QUERY_PREFIX_SQL] {
+        for sql in [
+            RECORD_QUERY_PREFIX_SQL,
+            INDEXED_QUERY_PREFIX_SQL,
+            RECORD_PATHS_SQL,
+        ] {
             let mut rows = conn
                 .query(
                     &format!("EXPLAIN QUERY PLAN {sql}"),
