@@ -14,6 +14,9 @@ use ironclaw_filesystem::{
     RootFilesystem, cas_update,
 };
 use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_product_contracts::admin_users::{
+    SessionAccountDirectory, SessionAccountsUnavailable,
+};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -481,5 +484,30 @@ where
             .into_iter()
             .filter(|user| user.role.is_admin())
             .count())
+    }
+}
+
+#[async_trait]
+impl<F> SessionAccountDirectory for RebornIdentityStore<F>
+where
+    F: RootFilesystem + 'static,
+{
+    async fn is_active(
+        &self,
+        tenant: &TenantId,
+        user_id: &UserId,
+    ) -> Result<bool, SessionAccountsUnavailable> {
+        let user = self
+            .get_user(user_id)
+            .await
+            .map_err(|error| SessionAccountsUnavailable {
+                reason: error.to_string(),
+            })?;
+        // A record with no persisted tenant belongs to the single configured
+        // tenant, as in `list_users`.
+        Ok(user.is_some_and(|user| {
+            user.status == RebornUserStatus::Active
+                && user.tenant_id.as_ref().is_none_or(|owner| owner == tenant)
+        }))
     }
 }

@@ -96,6 +96,18 @@ pub trait WebuiAuthenticator: Send + Sync + 'static {
     /// that apply to this exact token.
     async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication>;
 
+    /// [`Self::authenticate`], but telling a rejected bearer apart from one
+    /// that could not be checked because a store was unreachable. The gateway
+    /// calls this one: a rejection is a 401, which signs the browser out, an
+    /// outage a retryable 503. An authenticator that wraps another must
+    /// forward this method too, or the outage reads as a rejection.
+    async fn try_authenticate(
+        &self,
+        token: &str,
+    ) -> Result<Option<WebuiAuthentication>, WebuiAuthUnavailable> {
+        Ok(self.authenticate(token).await)
+    }
+
     /// Whether bearer tokens accepted by this authenticator represent a
     /// single trusted operator. Operator-wide WebUI config routes mutate
     /// shared host configuration such as provider catalogs, secrets, active
@@ -123,6 +135,12 @@ pub trait WebuiAuthenticator: Send + Sync + 'static {
         false
     }
 }
+
+/// A bearer could not be checked. Carries no cause: the authenticator that
+/// returns it has logged one, and nothing about it may reach the client.
+#[derive(Debug, thiserror::Error)]
+#[error("authentication is temporarily unavailable")]
+pub struct WebuiAuthUnavailable;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebuiAuthentication {
@@ -819,7 +837,7 @@ struct AuthLayerState {
 /// The impl sits on `AuthLayerState`, which is **private to this module**, so
 /// the grant source is not even nameable outside the crate: the only place a
 /// `HostAuthenticationGrant` can come from is a few lines below, immediately
-/// after `authenticator.authenticate(&token)` returned `Some`. Before WS1.5 the
+/// after `authenticator.try_authenticate(&token)` returned a caller. Before WS1.5 the
 /// same mint was reached through `ironclaw_assistant`'s re-export behind a
 /// `host-auth-mint` cargo feature that cargo's feature unification made
 /// vacuous — see `ironclaw_host_api::product_adapter::auth`.
@@ -831,7 +849,7 @@ impl HostProtocolAuthenticator for AuthLayerState {}
 /// custom headers). On success, insert a [`ProductSurfaceCaller`]
 /// extension built from the host-installation tenant + the
 /// authenticated user. On failure, return 401 before the v2 handler
-/// runs.
+/// runs, or a retryable 503 when the bearer could not be checked.
 async fn authenticate_request(
     State(state): State<AuthLayerState>,
     mut request: Request,
@@ -842,9 +860,10 @@ async fn authenticate_request(
         None => return unauthorized(),
     };
 
-    let auth = match state.authenticator.authenticate(&token).await {
-        Some(auth) => auth,
-        None => return unauthorized(),
+    let auth = match state.authenticator.try_authenticate(&token).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return unauthorized(),
+        Err(WebuiAuthUnavailable) => return authentication_unavailable(),
     };
     if state
         .operator_routes
@@ -917,6 +936,15 @@ async fn authenticate_request(
 
 fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, "Invalid or missing auth token").into_response()
+}
+
+fn authentication_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "1")],
+        "Authentication is temporarily unavailable",
+    )
+        .into_response()
 }
 
 fn forbidden() -> Response {

@@ -165,18 +165,19 @@ where
     ///     login we backfill the resolving tenant so the record stops being
     ///     globally visible. Idempotent — only fires while `tenant_id` is None.
     ///
-    /// A resolved identity that points at a missing user record is a backend
-    /// inconsistency (the identity record is always written after the user
-    /// record); rather than block the login, the id passes through unchanged,
-    /// preserving the prior behavior of the read-only fast path.
+    /// `binding` is the record that led to `user_id`: the external identity,
+    /// or the verified-email index. See [`Self::restore_user_record`] for a
+    /// binding whose user record is missing.
     async fn gate_resolved_user(
         &self,
         user_id: UserId,
-        tenant: &str,
+        identity: &ResolveExternalIdentity,
+        binding: &ScopedPath,
     ) -> Result<UserId, RebornIdentityError> {
+        let tenant = identity.tenant_id.as_str();
         let path = user_path(user_id.as_str())?;
         let Some(user) = self.read_record::<StoredUser>(&path).await? else {
-            return Ok(user_id);
+            return self.restore_user_record(user_id, identity, binding).await;
         };
         if user.status == StoredUserStatus::Suspended {
             return Err(RebornIdentityError::UserSuspended(
@@ -193,6 +194,46 @@ where
             .await?;
         }
         Ok(user_id)
+    }
+
+    /// Write the user record an adopted legacy identity never got
+    /// (`adopt_migrated_identity` seeds only the bindings). Sessions of a user
+    /// without a record are refused, so without this such a user could log in
+    /// and never get past it.
+    ///
+    /// `delete_user` removes the bindings before the user record, so a binding
+    /// that is gone by now means the user was deleted during this login: fail
+    /// with a retryable error instead of bringing them back.
+    async fn restore_user_record(
+        &self,
+        user_id: UserId,
+        identity: &ResolveExternalIdentity,
+        binding: &ScopedPath,
+    ) -> Result<UserId, RebornIdentityError> {
+        let bound = self
+            .filesystem
+            .get(&self.scope, binding)
+            .await
+            .map_err(backend)?
+            .is_some();
+        if !bound {
+            return Err(RebornIdentityError::Backend(
+                "login resolved a user deleted meanwhile; retry".to_string(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        match self
+            .write_record(
+                &user_path(user_id.as_str())?,
+                &sso_user_record(identity, &now),
+                CasExpectation::Absent,
+            )
+            .await
+        {
+            // A concurrent login of the same user wrote it first.
+            Ok(()) | Err(FilesystemError::VersionMismatch { .. }) => Ok(user_id),
+            Err(error) => Err(backend(error)),
+        }
     }
 
     /// Whether a user is mid-delete (has a live tombstone). Used by
@@ -272,7 +313,7 @@ where
         // Fast path: a returning external identity resolves with a read only.
         if let Some(record) = self.read_record::<StoredExternalIdentity>(&id_path).await? {
             return self
-                .gate_resolved_user(to_user_id(record.user_id)?, tenant)
+                .gate_resolved_user(to_user_id(record.user_id)?, &identity, &id_path)
                 .await;
         }
 
@@ -294,7 +335,7 @@ where
         // lock, so the create path below must not mint a second user.
         if let Some(record) = self.read_record::<StoredExternalIdentity>(&id_path).await? {
             return self
-                .gate_resolved_user(to_user_id(record.user_id)?, tenant)
+                .gate_resolved_user(to_user_id(record.user_id)?, &identity, &id_path)
                 .await;
         }
 
@@ -323,7 +364,9 @@ where
                 // The identity link is legitimate even for a suspended account;
                 // we still refuse to mint a session for one. Gating after the
                 // link write means a later unsuspend fast-paths cleanly.
-                return self.gate_resolved_user(user_id, tenant).await;
+                return self
+                    .gate_resolved_user(user_id, &identity, &email_path)
+                    .await;
             }
         }
 
@@ -347,21 +390,7 @@ where
         let new_user_id = to_user_id(Uuid::new_v4().to_string())?;
         self.write_record(
             &user_path(new_user_id.as_str())?,
-            &StoredUser {
-                email: identity.email.clone(),
-                display_name: identity.display_name.clone(),
-                created_at: now.clone(),
-                updated_at: now.clone(),
-                // A plain SSO login mints an active, non-admin member. The
-                // tenant is carried so admin enumeration can filter without a
-                // per-tenant path partition on user records.
-                status: StoredUserStatus::default(),
-                role: StoredUserRole::default(),
-                created_by: None,
-                last_login_at: None,
-                tenant_id: Some(tenant.to_string()),
-                metadata: std::collections::BTreeMap::new(),
-            },
+            &sso_user_record(&identity, &now),
             CasExpectation::Absent,
         )
         .await
@@ -524,6 +553,24 @@ fn verified_email_key(identity: &ResolveExternalIdentity) -> Option<String> {
         .as_deref()
         .map(str::to_ascii_lowercase)
         .filter(|email| !email.is_empty())
+}
+
+/// The user record of a plain SSO login: an active, non-admin member. The
+/// tenant is carried so admin enumeration can filter without a per-tenant path
+/// partition on user records.
+fn sso_user_record(identity: &ResolveExternalIdentity, now: &str) -> StoredUser {
+    StoredUser {
+        email: identity.email.clone(),
+        display_name: identity.display_name.clone(),
+        created_at: now.to_string(),
+        updated_at: now.to_string(),
+        status: StoredUserStatus::default(),
+        role: StoredUserRole::default(),
+        created_by: None,
+        last_login_at: None,
+        tenant_id: Some(identity.tenant_id.as_str().to_string()),
+        metadata: std::collections::BTreeMap::new(),
+    }
 }
 
 fn to_user_id(raw: String) -> Result<UserId, RebornIdentityError> {

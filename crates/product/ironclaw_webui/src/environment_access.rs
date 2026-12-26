@@ -51,7 +51,7 @@ use ironclaw_product_contracts::environment_access::{
 use serde::Serialize;
 
 use crate::webui_v2::WebUiV2Capabilities;
-use crate::{WebuiAuthentication, WebuiAuthenticator};
+use crate::{WebuiAuthUnavailable, WebuiAuthentication, WebuiAuthenticator};
 
 /// The header `tailscale serve` sets to the caller's login. Read only on the
 /// identity listener.
@@ -225,6 +225,17 @@ impl DeviceTokenAuthenticator {
 
 #[async_trait]
 impl WebuiAuthenticator for DeviceTokenAuthenticator {
+    async fn try_authenticate(
+        &self,
+        token: &str,
+    ) -> Result<Option<WebuiAuthentication>, WebuiAuthUnavailable> {
+        if token.starts_with(DEVICE_TOKEN_PREFIX) {
+            Ok(self.authenticate(token).await)
+        } else {
+            self.fallback.try_authenticate(token).await
+        }
+    }
+
     async fn authenticate(&self, token: &str) -> Option<WebuiAuthentication> {
         if !token.starts_with(DEVICE_TOKEN_PREFIX) {
             return self.fallback.authenticate(token).await;
