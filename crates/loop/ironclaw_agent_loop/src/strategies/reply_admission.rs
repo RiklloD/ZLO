@@ -27,8 +27,6 @@ pub(crate) trait ReplyAdmissionStrategy: Send + Sync {
     ) -> ReplyAdmissionOutcome;
 }
 
-fn _assert_object_safe(_: &dyn ReplyAdmissionStrategy) {}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplyAdmissionOutcome {
     AcceptFinal,
@@ -151,11 +149,6 @@ mod tests {
             }
             other => panic!("plain-text finals must be rejected, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn reply_admission_strategy_is_object_safe() {
-        _assert_object_safe(&DefaultReplyAdmissionStrategy);
     }
 
     #[tokio::test]

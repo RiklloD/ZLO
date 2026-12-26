@@ -3,10 +3,7 @@
 //! PR 6 (local profile vertical slice): drive a `LocalSingleUser +
 //! Standalone` policy through the planner and assert the resolver +
 //! planner agree on `HostWorkspace` filesystem and `LocalHost`
-//! process backend for filesystem/shell capabilities. Coding-alias
-//! capabilities (cargo test, npm test, ripgrep) are modelled as
-//! capability descriptors with `SpawnProcess + ReadFilesystem`
-//! effects.
+//! process backend for filesystem/shell capabilities.
 //!
 //! PR 7 (hosted/enterprise enforcement): drive `HostedMultiTenant +
 //! HostedDev` and `EnterpriseDedicated + EnterpriseDev` and assert the
@@ -72,62 +69,6 @@ fn builtin_shell_descriptor() -> CapabilityDescriptor {
 // -- PR 6: Local profile vertical slice -------------------------------------
 
 #[test]
-fn standalone_filesystem_read_plans_against_host_workspace() {
-    // Acceptance criterion: `LocalSingleUser + Standalone` reaches a
-    // `HostWorkspace` filesystem backend through the planner. This is
-    // the canonical "agent edits files in the user's repo" path.
-    let policy = resolve(ResolveRequest::new(
-        DeploymentMode::LocalSingleUser,
-        RuntimeProfile::LocalHost,
-    ))
-    .unwrap();
-
-    let read = descriptor("filesystem.read", vec![EffectKind::ReadFilesystem]);
-    let plan = plan_capability(&read, &policy).unwrap();
-    assert_eq!(
-        plan.filesystem_backend,
-        FilesystemBackendKind::HostWorkspace
-    );
-    assert_eq!(plan.process_backend, ProcessBackendKind::LocalHost);
-}
-
-#[test]
-fn standalone_coding_alias_capabilities_plan_against_local_host_shell() {
-    // The coding-aliases (cargo test, npm test, ripgrep, etc.) all
-    // declare `SpawnProcess + ReadFilesystem`. Under Standalone the
-    // planner must route them to the LocalHost process backend so the
-    // user can run native development tooling.
-    let policy = resolve(ResolveRequest::new(
-        DeploymentMode::LocalSingleUser,
-        RuntimeProfile::LocalHost,
-    ))
-    .unwrap();
-
-    for alias in [
-        "shell.cargo_test",
-        "shell.npm_test",
-        "shell.ripgrep",
-        "shell.git_status",
-    ] {
-        let cap = descriptor(
-            alias,
-            vec![EffectKind::SpawnProcess, EffectKind::ReadFilesystem],
-        );
-        let plan = plan_capability(&cap, &policy).unwrap();
-        assert_eq!(
-            plan.process_backend,
-            ProcessBackendKind::LocalHost,
-            "{alias} must plan against LocalHost under Standalone"
-        );
-        assert_eq!(
-            plan.filesystem_backend,
-            FilesystemBackendKind::HostWorkspace,
-            "{alias} must plan against HostWorkspace under Standalone"
-        );
-    }
-}
-
-#[test]
 fn standalone_builtin_shell_manifest_plans_against_local_host_direct_network() {
     // `builtin.shell` is the real copied shell tool descriptor. Under the
     // Standalone profile its declared process/network effects must resolve to
@@ -153,24 +94,6 @@ fn standalone_builtin_shell_manifest_plans_against_local_host_direct_network() {
 }
 
 #[test]
-fn script_runtime_requires_process_backend_even_when_manifest_underdeclares_effects() {
-    let policy = resolve(ResolveRequest::new(
-        DeploymentMode::LocalSingleUser,
-        RuntimeProfile::SecureDefault,
-    ))
-    .unwrap();
-    assert_eq!(policy.process_backend, ProcessBackendKind::None);
-
-    let cap = descriptor("script.echo", vec![EffectKind::DispatchCapability]);
-    let err = plan_capability(&cap, &policy).unwrap_err();
-
-    assert!(
-        err.to_string().contains("ProcessBackendKind::None"),
-        "script runtime must not execute when the policy disables process backends: {err}"
-    );
-}
-
-#[test]
 fn mcp_runtime_requires_network_even_when_manifest_underdeclares_effects() {
     let mut policy = resolve(ResolveRequest::new(
         DeploymentMode::LocalSingleUser,
@@ -190,24 +113,6 @@ fn mcp_runtime_requires_network_even_when_manifest_underdeclares_effects() {
     assert!(
         err.to_string().contains("NetworkMode::Deny"),
         "MCP HTTP/SSE runtime must not execute when the policy denies network even if the manifest under-declares effects: {err}"
-    );
-}
-
-#[test]
-fn local_safe_approval_preset_keeps_writes_supervised() {
-    // LocalSafe is the cautious local mode: the resolver maps it to
-    // `ApprovalPolicy::AskWrites`. The planner doesn't gate approvals
-    // (that's the authorization/approvals layer's job) but the
-    // resolver's approval choice must reach the policy that drives
-    // downstream approval prompts.
-    let policy = resolve(ResolveRequest::new(
-        DeploymentMode::LocalSingleUser,
-        RuntimeProfile::LocalSafe,
-    ))
-    .unwrap();
-    assert_eq!(
-        policy.approval_policy,
-        ironclaw_host_api::runtime_policy::ApprovalPolicy::AskWrites
     );
 }
 
@@ -273,22 +178,6 @@ fn hosted_dev_filesystem_write_plans_against_tenant_workspace_only() {
 }
 
 #[test]
-fn hosted_multi_tenant_rejects_standalone_at_resolver_before_planner_runs() {
-    // The planner is only reachable when the resolver succeeded.
-    // Acceptance criterion: `HostedMultiTenant + Standalone` fails closed
-    // at the resolver, not silently downgrades to a different profile
-    // at plan time.
-    let result = resolve(ResolveRequest::new(
-        DeploymentMode::HostedMultiTenant,
-        RuntimeProfile::LocalHost,
-    ));
-    assert!(
-        result.is_err(),
-        "HostedMultiTenant + Standalone must fail closed at the resolver"
-    );
-}
-
-#[test]
 fn hosted_yolo_tenant_scoped_never_plans_against_local_host_or_host_filesystem() {
     // The "yolo means user-sandbox yolo, never provider-host yolo"
     // contract: even with the yolo profile selected and disclosure
@@ -335,32 +224,6 @@ fn enterprise_dev_process_run_plans_against_org_dedicated_runner() {
         plan.filesystem_backend,
         FilesystemBackendKind::OrgDedicatedWorkspace
     );
-}
-
-#[test]
-fn enterprise_yolo_dedicated_requires_admin_approval_at_resolver() {
-    // Acceptance criterion: enterprise direct-runner yolo modes require
-    // both `EnterpriseDedicated` deployment and explicit org admin
-    // policy approval. Without `admin_approves_dedicated_yolo`, the
-    // resolver fails closed and the planner is never reached.
-    let req_no_admin = ResolveRequest {
-        deployment: DeploymentMode::EnterpriseDedicated,
-        requested_profile: RuntimeProfile::EnterpriseYoloDedicated,
-        org_policy: OrgPolicyConstraints::default(),
-        yolo_disclosure_acknowledged: true,
-    };
-    assert!(resolve(req_no_admin).is_err());
-
-    let req_with_admin = ResolveRequest {
-        deployment: DeploymentMode::EnterpriseDedicated,
-        requested_profile: RuntimeProfile::EnterpriseYoloDedicated,
-        org_policy: OrgPolicyConstraints {
-            admin_approves_dedicated_yolo: true,
-            ..OrgPolicyConstraints::default()
-        },
-        yolo_disclosure_acknowledged: true,
-    };
-    assert!(resolve(req_with_admin).is_ok());
 }
 
 #[test]

@@ -1165,39 +1165,10 @@ mod tests {
         }
     }
 
-    fn dispatcher_with_deny_hook() -> (Arc<HookDispatcher>, HookId) {
-        let hook_id = HookId::derive(
-            &ExtensionId::new("ext").expect("valid ExtensionId in test"),
-            "1.0",
-            &HookLocalId::new("deny").expect("valid HookLocalId in test"),
-            HookVersion::ONE,
-        );
-        let binding = HookBinding {
-            hook_id,
-            hook_version: HookVersion::ONE,
-            trust_class: HookTrustClass::Installed,
-            phase: HookPhase::Policy,
-            priority: HookPriority::DEFAULT,
-            point: HookPointSpec::BeforeCapability,
-            event_kind_filter: None,
-            owning_extension: None,
-            scope: HookBindingScope::Global,
-            poisoned: false,
-        };
-        let mut registry = HookRegistry::new();
-        registry.insert(binding).expect("ok");
-        let mut dispatcher = HookDispatcher::new(registry);
-        dispatcher.install_before_capability(
-            hook_id,
-            BeforeCapabilityHookImpl::Restricted(Box::new(DenyingHook)),
-        );
-        (Arc::new(dispatcher), hook_id)
-    }
-
     #[tokio::test]
     async fn deny_hook_short_circuits_invocation() {
         let inner = Arc::new(AlwaysCompletedPort::new());
-        let (dispatcher, _) = dispatcher_with_deny_hook();
+        let (dispatcher, _) = dispatcher_with_restricted_hook("deny", Box::new(DenyingHook));
         let wrapped = HookedLoopCapabilityPort::new(inner.clone(), dispatcher, tenant());
 
         let outcome = wrapped
@@ -1234,7 +1205,7 @@ mod tests {
         // This verifies the wrapper's per-invocation dispatch loop, not just
         // the single-invocation path.
         let inner = Arc::new(AlwaysCompletedPort::new());
-        let (dispatcher, _) = dispatcher_with_deny_hook();
+        let (dispatcher, _) = dispatcher_with_restricted_hook("deny", Box::new(DenyingHook));
         let wrapped = HookedLoopCapabilityPort::new(inner.clone(), dispatcher, tenant());
 
         let batch = LoopRequestBatch {
@@ -1277,12 +1248,6 @@ mod tests {
                         .starts_with("gate:hook-approval-"),
                     "originating loop gate ref must be preserved on the waypoint origin"
                 );
-                // Flip consequence (§5.2.9 collapse, confirmed) — the hook's
-                // safe_summary ("needs approval for this capability") now rides
-                // the `GateRecord` side record, which the production port drops
-                // when it returns only the `Resolution`. It is no longer
-                // observable on `Resolution::Blocked`, so the summary assertion
-                // cannot be faithfully translated here.
             }
             other => panic!("expected Blocked::Approval, got {other:?}"),
         }
@@ -1315,12 +1280,6 @@ mod tests {
                         .starts_with("gate:hook-auth-"),
                     "originating loop gate ref must be preserved on the waypoint origin"
                 );
-                // Flip consequence (§5.2.9 collapse, confirmed) — the hook's
-                // safe_summary ("needs auth for this capability") now rides the
-                // `GateRecord` side record, which the production port drops when
-                // it returns only the `Resolution`. It is no longer observable
-                // on `Resolution::Blocked`, so the summary assertion cannot be
-                // faithfully translated here.
             }
             other => panic!("expected Blocked::Auth, got {other:?}"),
         }
@@ -1387,10 +1346,7 @@ mod tests {
             Resolution::Denied(denial) => {
                 // The fail-closed gate-ref failure is an internal fault, not a
                 // policy refusal, and must not read to the model as one: there
-                // is no permission for the caller to obtain here. (This pinning
-                // was lost while `deny_reason_from_kind` bucketed every
-                // non-DenyReason-tag string into `PolicyDenied`; the explicit
-                // mapping table restores it.)
+                // is no permission for the caller to obtain here.
                 assert_eq!(
                     denial.reason_kind,
                     Some(DenyReason::InternalInvariantViolation)
@@ -1532,11 +1488,7 @@ mod tests {
 
     // ── Batched-dispatch regression coverage ───────────────────────────────
     //
-    // The middleware previously degraded `invoke_capability_batch` into N
-    // sequential `invoke_capability` calls whenever any hook was registered,
-    // wiping out the O(1)-batch property that the inner port relies on for
-    // bulk-dispatch performance. The tests below pin the restored behavior
-    // (PR #3573 deferred refactor).
+    // The inner port relies on receiving one O(1) batch for bulk dispatch.
 
     /// When NO hook denies, the wrapper must call the inner port's
     /// `invoke_capability_batch` exactly once, with every invocation in a
@@ -2235,14 +2187,10 @@ mod tests {
     /// henrypark133 M1 on PR #3911: in the merged-batch path, when an
     /// allowed (Pending) entry precedes a hook-resolved suspension entry
     /// and `stop_on_first_suspension` is true, the merge loop must still
-    /// fire the `AfterCapability` observer for the suspension slot. The
-    /// pre-fix loop initialized `stopped_on_suspension` from
-    /// `stopped_in_preflight` and broke after the first iteration —
-    /// dropping the observer for the trailing Resolved suspension slot
-    /// and losing it from `outcomes` entirely. This pins the fixed
-    /// behavior: every slot's observer fires and every Resolved slot
-    /// surfaces in `outcomes`, even when `stop_on_first_suspension` is
-    /// set and the suspension appears after an allowed entry.
+    /// fire the `AfterCapability` observer for the suspension slot: every
+    /// slot's observer fires and every Resolved slot surfaces in `outcomes`,
+    /// even when `stop_on_first_suspension` is set and the suspension appears
+    /// after an allowed entry.
     #[tokio::test]
     async fn batch_invocation_fires_observer_for_hook_suspended_entry_after_allowed_entry_with_stop_on_first_suspension()
      {

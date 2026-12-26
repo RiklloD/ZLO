@@ -28,7 +28,6 @@ pub const STANDALONE_DB_FILENAME: &str = crate::filesystem_assembly::STANDALONE_
 /// the 4-step libSQL setup sequence lives once (production call site:
 /// `build_standalone_root_filesystem` → `build_default_database_roots`).
 /// For tests only — gated behind `test-support`, ships zero bytes in production.
-#[cfg(feature = "test-support")]
 pub async fn build_default_database_roots_for_test(
     root: &std::path::Path,
     composite: &mut ironclaw_filesystem::CompositeRootFilesystem,
@@ -46,7 +45,6 @@ pub async fn build_default_database_roots_for_test(
 /// composite without a second copy of the mount wiring (design spec §3.2).
 /// For tests only — gated behind `test-support`, so it ships zero bytes in
 /// production binaries.
-#[cfg(feature = "test-support")]
 pub fn mount_database_roots_for_test<F>(
     root: &mut ironclaw_filesystem::CompositeRootFilesystem,
     database: std::sync::Arc<F>,
@@ -100,7 +98,6 @@ where
 /// `BlockedApproval` run is verified against the persisted `Pending` approval
 /// request at loop exit and genuinely pauses — mirrors the production
 /// `runtime.rs` path with the real type, never a hand-mirrored copy.
-#[cfg(feature = "test-support")]
 pub fn build_approval_gate_evidence_for_test(
     approval_requests: std::sync::Arc<dyn ironclaw_approvals::ApprovalRequestStorePort>,
 ) -> std::sync::Arc<dyn ironclaw_turn_runner::loop_exit_applier::ApprovalGateEvidenceStore> {

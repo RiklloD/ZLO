@@ -25,32 +25,27 @@
 The dispatcher implements **sticky poison**: when a hook panics or
 trips its failure-policy category (timeout, malformed decision,
 attenuation violation), the hook's registry slot is marked poisoned
-and the dispatcher *skips* it for the remainder of the process's
-lifetime. This is a deliberate divergence from K8s admission webhooks
-(which retry per-request). The reasoning is in `prior-art.md` (Axis
+and the dispatcher *skips* it for the remainder of the dispatcher's
+lifetime (one run). This is a deliberate divergence from K8s admission
+webhooks (which retry per-request). The reasoning is in `prior-art.md` (Axis
 5): in an agent loop, a repeatedly-panicking hook is more likely
 buggy than transiently faulty, and retrying it makes the loop
 unobservable.
 
 ### Recovery options, ranked
 
-1. **Per-build dispatcher (preferred — no operator action).** The
-   factory pattern (`with_hook_dispatcher_factory`) constructs a
+1. **Per-build dispatcher (no operator action).** The host factory
+   (`with_run_scoped_hook_dispatcher_builder_factory`) constructs a
    fresh dispatcher per host build. A new run picks up a fresh
-   dispatcher with no poison carried over. If your deployment already
-   uses `with_hook_dispatcher_factory`, the next run recovers
+   dispatcher with no poison carried over, so the next run recovers
    automatically.
-2. **Process restart.** If the deployment uses the legacy
-   `with_hook_dispatcher` (single shared `Arc`), the poison persists
-   across runs. Restart the process to clear it. This is acceptable
-   for deployments where runs are short and restart is cheap.
-3. **Reinstall the offending extension.** If the hook is misbehaving
+2. **Reinstall the offending extension.** If the hook is misbehaving
    for a structural reason (manifest schema drift, predicate
    regression, manifest-window parse failure), update the extension
    to a fixed version and reinstall. Reinstallation re-derives a
    different `HookId` (extension version is hashed in), so the new
    binding is fresh and the old poisoned slot becomes irrelevant.
-4. **Disable the extension.** Last resort — drop the extension from
+3. **Disable the extension.** Last resort: drop the extension from
    the manifest list. The lost functionality is the cost of the
    buggy hook.
 
@@ -269,7 +264,7 @@ look at the install logs.
 
 ### "I want to disable hooks temporarily"
 
-Construct the host with the legacy `with_hook_dispatcher` taking an
-empty `HookDispatcherBuilder::new(HookRegistry::new()).build_arc()`.
-No hooks are registered; no dispatch happens. This is a config
-change, not a runtime toggle.
+Assemble the runtime with
+`DefaultPlannedRuntimeParts::hook_dispatcher_builder_factory` and
+`after_turn_hook_wiring` set to `None`. No hooks are registered; no
+dispatch happens. This is a config change, not a runtime toggle.

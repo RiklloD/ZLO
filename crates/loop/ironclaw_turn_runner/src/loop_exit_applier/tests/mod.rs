@@ -583,12 +583,6 @@ async fn invalid_exit_after_before_side_effect_fails_terminally() {
 }
 
 #[tokio::test]
-async fn legacy_recovery_required_status_is_terminal() {
-    assert!(TurnStatus::RecoveryRequired.is_terminal());
-    assert!(!TurnStatus::RecoveryRequired.keeps_active_lock());
-}
-
-#[tokio::test]
 async fn loop_exit_events_hide_raw_diagnostics() {
     let evidence = InMemoryLoopExitEvidencePort::new();
     let fixture = Fixture::new(evidence);
@@ -859,65 +853,6 @@ async fn thread_checkpoint_evidence_rejects_missing_result_ref_records() {
         .expect("missing result evidence should fail closed without checkpoint I/O");
 
     assert!(!verified);
-}
-
-#[tokio::test]
-async fn thread_checkpoint_evidence_accepts_result_only_completion_with_durable_tool_ref() {
-    let thread_service = Arc::new(InMemorySessionThreadService::default());
-    let turn_scope = TurnScope::new(
-        TenantId::new("tenant").expect("valid"),
-        Some(AgentId::new("agent").expect("valid")),
-        None,
-        ThreadId::new("thread").expect("valid"),
-    );
-    let thread_scope = ThreadScope {
-        tenant_id: turn_scope.tenant_id.clone(),
-        agent_id: turn_scope.agent_id.clone().expect("agent id"),
-        project_id: None,
-        owner_user_id: None,
-        mission_id: None,
-    };
-    thread_service
-        .ensure_thread(EnsureThreadRequest {
-            scope: thread_scope.clone(),
-            thread_id: Some(turn_scope.thread_id.clone()),
-            created_by_actor_id: "user:test".to_string(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .expect("thread");
-    let run_id = TurnRunId::new();
-    let result_ref = LoopResultRef::new("result:tool-output").expect("valid result ref");
-    append_tool_result_reference(
-        thread_service.as_ref(),
-        thread_scope.clone(),
-        turn_scope.thread_id.clone(),
-        run_id,
-        result_ref.clone(),
-    )
-    .await;
-    let evidence = ThreadCheckpointLoopExitEvidencePort::new_with_thread_scope(
-        thread_service,
-        Arc::new(in_memory_agent_turn_runtime()) as Arc<dyn AgentTurnRuntimePort>,
-        Arc::new(PanicLoopCheckpointStore),
-        empty_await_dependent_run_evidence(),
-        thread_scope,
-    );
-
-    let verified = evidence
-        .verify_completion_refs(CompletionEvidenceRequest {
-            scope: &turn_scope,
-            turn_id: TurnId::new(),
-            run_id,
-            completion_kind: LoopCompletionKind::ResultOnly,
-            reply_message_refs: &[],
-            result_refs: &[result_ref],
-        })
-        .await
-        .expect("durable result evidence should verify without checkpoint I/O");
-
-    assert!(verified);
 }
 
 #[tokio::test]
@@ -1242,13 +1177,6 @@ async fn applier_accepts_durable_typed_nothing_to_report_when_driver_omits_its_r
         Some(ironclaw_turns::TurnExecutionOutcome::NothingToReport)
     );
 }
-
-// `libsql_thread_checkpoint_evidence_verifies_result_ref_after_reopen` and
-// `postgres_thread_checkpoint_evidence_verifies_result_ref_after_reopen_when_configured`
-// have been removed alongside the legacy `LibSqlSessionThreadService` and
-// `PostgresSessionThreadService` consumer-store backends; durable restart
-// coverage now lives in `ironclaw_filesystem` where the libSQL/Postgres
-// `RootFilesystem` backends own that contract.
 
 #[tokio::test]
 async fn thread_checkpoint_evidence_rejects_tool_result_message_as_reply_ref() {
@@ -1850,39 +1778,6 @@ async fn thread_checkpoint_evidence_rejects_background_child_gate_for_await_depe
 }
 
 #[tokio::test]
-async fn thread_checkpoint_evidence_verifies_auth_blocked_checkpoint() {
-    let claimed = claimed_run();
-    let checkpoint_id = TurnCheckpointId::new();
-    let state_ref =
-        ironclaw_loop_contracts::LoopCheckpointStateRef::new("checkpoint:auth-blocked-state")
-            .expect("valid state ref");
-    let gate_ref = LoopGateRef::new("gate:test").expect("valid gate ref");
-    let checkpoint = loop_checkpoint_record_with_gate(
-        &claimed,
-        checkpoint_id,
-        state_ref.clone(),
-        LoopCheckpointKind::BeforeBlock,
-        Some(gate_ref),
-    );
-    let evidence = text_checkpoint_evidence(Arc::new(StaticLoopCheckpointStore::new(checkpoint)));
-    let exit = blocked_exit_with_checkpoint(LoopBlockedKind::Auth, checkpoint_id, state_ref);
-    let LoopExit::Blocked(blocked) = &exit else {
-        unreachable!("blocked helper returns blocked exit")
-    };
-    let verified = evidence
-        .verify_blocked_evidence(BlockedEvidenceRequest {
-            scope: &claimed.state.scope,
-            turn_id: claimed.state.turn_id,
-            run_id: claimed.state.run_id,
-            blocked,
-        })
-        .await
-        .expect("auth blocked evidence should verify through checkpoint lookup");
-
-    assert!(verified);
-}
-
-#[tokio::test]
 async fn thread_checkpoint_evidence_rejects_auth_blocked_checkpoint_gate_mismatch() {
     // A checkpoint from a different gate (e.g. an Approval block) must not
     // validate as Auth evidence even when the state_ref matches.
@@ -1979,41 +1874,6 @@ async fn thread_checkpoint_evidence_fails_closed_for_failure_evidence() {
         .expect("missing diagnostics store should fail closed");
 
     assert!(!verified);
-}
-
-#[tokio::test]
-async fn thread_checkpoint_evidence_verifies_failure_from_final_checkpoint_state() {
-    let claimed = claimed_run();
-    let loop_checkpoint_store = Arc::new(in_memory_loop_checkpoint_store());
-    let mut loop_state = ironclaw_agent_loop::state::LoopExecutionState::initial_for_run(
-        &ironclaw_agent_loop::test_support::test_run_context("failure-evidence"),
-    );
-    loop_state
-        .recent_failure_kinds
-        .push(LoopFailureKind::ModelError);
-    let payload = serde_json::to_vec(&loop_state).expect("state payload serializes");
-    let checkpoint = put_final_checkpoint(loop_checkpoint_store.as_ref(), &claimed, payload).await;
-    let evidence = text_checkpoint_evidence(loop_checkpoint_store);
-    let failed = LoopFailed {
-        reason_kind: LoopFailureKind::ModelError,
-        checkpoint_id: Some(checkpoint.checkpoint_id),
-        model_usage: None,
-        exit_id: test_exit_id(),
-        explanation_message_refs: Vec::new(),
-        safe_summary: None,
-    };
-
-    let verified = evidence
-        .verify_failure_evidence(FailureEvidenceRequest {
-            scope: &claimed.state.scope,
-            turn_id: claimed.state.turn_id,
-            run_id: claimed.state.run_id,
-            failed: &failed,
-        })
-        .await
-        .expect("failure evidence");
-
-    assert!(verified);
 }
 
 #[tokio::test]

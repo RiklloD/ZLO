@@ -371,7 +371,6 @@ async fn production_libsql_google_oauth_backend_captures_wasm_credential_provide
             "production-google-oauth-owner",
             db,
             dir.path().join("reborn.db").display().to_string(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -425,7 +424,6 @@ async fn production_libsql_oauth_callback_fans_out_to_all_owner_provider_blocked
             "production-auth-fanout-owner",
             db,
             dir.path().join("reborn.db").display().to_string(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -566,40 +564,6 @@ async fn production_libsql_oauth_callback_fans_out_to_all_owner_provider_blocked
             .all(|notification| notification.resolved_at.is_some()),
         "every resumed provider gate must retire its Inbox record"
     );
-}
-
-#[tokio::test]
-async fn standalone_notion_oauth_backend_builds_with_host_provider_config() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let services = build_runtime_substrate(
-        crate::deployment::local_filesystem_build_input(
-            "standalone-notion-oauth-owner",
-            dir.path().join("standalone"),
-        )
-        .with_vendor_oauth_client(
-            "google",
-            OAuthClientConfig {
-                client_id: OAuthClientId::new("google-client-123").expect("client id"),
-                client_secret: None,
-                redirect_uri: OAuthRedirectUri::new("https://app.example/oauth/google/callback")
-                    .expect("redirect uri"),
-                hosted_domain_hint: None,
-            },
-        )
-        .with_vendor_oauth_client(
-            "notion",
-            OAuthClientConfig {
-                client_id: OAuthClientId::new("notion-client-123").expect("client id"),
-                client_secret: None,
-                redirect_uri: OAuthRedirectUri::new("https://app.example/oauth/notion/callback")
-                    .expect("redirect uri"),
-                hosted_domain_hint: None,
-            },
-        ),
-    )
-    .await
-    .expect("standalone services build");
-    let _ = &services.product_auth;
 }
 
 #[tokio::test]

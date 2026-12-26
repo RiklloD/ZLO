@@ -1041,6 +1041,16 @@ pub trait ProcessJournalSource: Send + Sync {
         limit: usize,
     ) -> Result<ProcessJournalPage, Self::Error>;
 
+    /// The newest `limit` entries of one scope, oldest of them first, at a
+    /// cost that does not grow with the journal. `next_cursor` stands at the
+    /// scope's head; `truncated` says that older entries exist.
+    async fn read_process_journal_tail(
+        &self,
+        scope: &ResourceScope,
+        owner_user_id: Option<&UserId>,
+        limit: usize,
+    ) -> Result<ProcessJournalPage, Self::Error>;
+
     /// Read the authoritative process journal in global cursor order for
     /// host-owned durable projection consumers.
     async fn read_process_journal_log_after(
@@ -1301,6 +1311,11 @@ pub struct FailProcessRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoverExpiredProcessLeasesRequest {
     pub now: Timestamp,
+    /// Workers proven to have ended. Their leases count as expired whatever
+    /// time they have left, and their work needs no grace window. Never name a
+    /// worker here that merely went quiet: it would be doubled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_workers: Vec<ProcessWorkerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_filter: Option<ResourceScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

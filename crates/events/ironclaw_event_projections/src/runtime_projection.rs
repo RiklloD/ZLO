@@ -56,6 +56,30 @@ impl RuntimeProjectionState {
         apply_capability_activity_event(&mut self.capability_activities, entry);
     }
 
+    /// The newest `limit` runs and activities, copied out of a state that may
+    /// be shared and much larger. Runs still going come before finished ones
+    /// when they do not all fit: a consumer that only sees this window must
+    /// not take a working thread for an idle one.
+    pub(crate) fn newest(
+        &self,
+        limit: usize,
+    ) -> (Vec<RunStatusProjection>, Vec<CapabilityActivityProjection>) {
+        let mut runs = newest_of(self.runs.values().collect(), limit, |left, right| {
+            let finished = |run: &RunStatusProjection| run.status != RunProjectionStatus::Running;
+            finished(left)
+                .cmp(&finished(right))
+                .then_with(|| compare_runs_for_projection(left, right))
+        });
+        sort_runs_for_projection(&mut runs);
+        let mut activities = newest_of(
+            self.capability_activities.values().collect(),
+            limit,
+            compare_capability_activities_for_output_window,
+        );
+        sort_capability_activities_for_projection(&mut activities);
+        (runs, activities)
+    }
+
     pub(crate) fn into_parts(
         self,
     ) -> (Vec<RunStatusProjection>, Vec<CapabilityActivityProjection>) {
@@ -68,6 +92,18 @@ impl RuntimeProjectionState {
         );
         (runs, capability_activities)
     }
+}
+
+fn newest_of<T: Clone>(
+    mut rows: Vec<&T>,
+    limit: usize,
+    compare: impl Fn(&T, &T) -> Ordering,
+) -> Vec<T> {
+    if rows.len() > limit {
+        rows.select_nth_unstable_by(limit.saturating_sub(1), |left, right| compare(left, right));
+        rows.truncate(limit);
+    }
+    rows.into_iter().cloned().collect()
 }
 
 fn enforce_capability_activity_output_limit(

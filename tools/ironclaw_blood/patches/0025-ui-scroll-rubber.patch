@@ -7,51 +7,45 @@ they did.
 
 Cost: one more look for the view under the pointer, at an end only.
 
---- a/pkg/ui/step.blood	2026-12-23 18:12:59.785757145 +0100
-+++ b/pkg/ui/step.blood	2026-12-23 18:13:31.561582444 +0100
-@@ -3750,7 +3750,7 @@
- }
- 
- @budget(max_heap_allocs: 0)
--fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKind {
-+fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32, held: bool = false) -> ui.engine.FrameKind {
-     w.hover_only_paint = false
-     w.eph.pointer_x = x
-     w.eph.pointer_y = y
-@@ -3759,12 +3759,27 @@
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index c8e32065..9d51be2f 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -4158,6 +4158,7 @@ priv fn on_wheel<Msg>(
+     let is_end = (phase is .Ended | .Cancelled) || (phase is .None && momentum_phase is .Ended | .Cancelled)
+     let is_direct = precise && (phase is .Began | .Changed | .Stationary) && (momentum_phase is .None)
+     let is_fling = !(momentum_phase is .None)
++    let held = precise && !is_fling
+     let allow_stretch = w.motion.pref is .Full
+     let has_dy = std.f32.is_finite(dy) && dy != 0.0
      let moved = false
-     loop {
-         let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
-+        // One that is held past its end goes on from there.
-+        let past = if held { w.eph.scroll_at(ui.Id { bits: s.key }, w.now_ns).x } else { 0.0 }
-+        if s.most > 0.0 && (past < 0.0 || past > s.most) {
-+            moved = w.eph.pan(ui.Id { bits: s.key }, dy, s.most, s.height, w.now_ns, w.motion.spring(.Scroll))
-+            break ()
-+        }
-         if s.most > 0.0 && w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns) {
-             moved = true
-             break ()
-         }
-         cursor = idx
+@@ -4168,6 +4169,13 @@ priv fn on_wheel<Msg>(
+         loop {
+             let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
+             let id = ui.Id { bits: s.key }
++            // One that is held past its end goes on from there.
++            let past = if held { w.eph.scroll_at(id, w.now_ns).x } else { 0.0 }
++            if s.most > 0.0 && !(s.overscroll is ui.Overscroll.Stretch) && (past < 0.0 || past > s.most) {
++                moved = w.eph.pan(id, dy, s.most, s.height, w.now_ns, w.motion.spring(.Scroll))
++                rem = 0.0
++                break ()
++            }
+             let can_stretch = s.overscroll is ui.Overscroll.Stretch && s.height > 0.0
+             if can_stretch && allow_stretch && is_direct && phase is .Began {
+                 if w.eph.stretch_catch(id, s.height, w.now_ns) { moved = true }
+@@ -4211,6 +4219,15 @@ priv fn on_wheel<Msg>(
+     if is_end && w.eph.stretch_release_all(w.now_ns) {
+         moved = true
      }
 +    // Under the fingers, with nothing left to scroll: the innermost view that does scroll gives like rubber.
-+    if !moved && held {
-+        cursor = w.pointer_routes_len()
++    if !moved && held && has_dy {
++        let cursor = w.pointer_routes_len()
 +        loop {
 +            let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
-+            if s.most > 0.0 { moved = w.eph.pan(ui.Id { bits: s.key }, dy, s.most, s.height, w.now_ns, w.motion.spring(.Scroll)); break () }
++            if s.most > 0.0 && !(s.overscroll is ui.Overscroll.Stretch) { moved = w.eph.pan(ui.Id { bits: s.key }, dy, s.most, s.height, w.now_ns, w.motion.spring(.Scroll)); break () }
 +            cursor = idx
 +        }
 +    }
      if moved { w.scroll_moved = true }
      paint_if(moved)
  }
-@@ -3954,7 +3969,7 @@
-             }
-             (need, .Done)
-         }
--        ui.Input.Wheel { x, y, dy } => (on_wheel(mut w, x, y, dy), .Done)
-+        ui.Input.Wheel { x, y, dy, precise, momentum_phase, .. } => (on_wheel(mut w, x, y, dy, precise && momentum_phase is .None), .Done)
-         ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
-         // Only controls with a handler take these.
-         ui.Input.Pinch { .. } | ui.Input.Files { .. } => (ui.engine.FrameKind.Idle, .Done)

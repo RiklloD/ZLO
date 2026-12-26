@@ -2,7 +2,7 @@
 
 | Rune app uses | Blood app uses | Note |
 |---|---|---|
-| `rune`, `rune-kit` (UI, Markdown, mermaid, math) | Blood's `ui` 0.0.19 (patched), `md`, and `zlo.kit` | Linux: X11 and Wayland over wgpu-native; macOS: Metal |
+| `rune`, `rune-kit` (UI, Markdown, mermaid, math) | Blood's `ui` 0.0.23 (patched), `md`, and `zlo.kit` | Linux: X11 and Wayland over wgpu-native; macOS: Metal |
 | `rune-knobs` (tuning panel) | see `inventory/settings.md` | |
 | `rune-notify` | the system's own notification command or bus | |
 | `rune-update` | see `inventory/inbox-and-frame.md` | |

@@ -783,7 +783,6 @@ mod tests {
 
     use super::*;
     use crate::budget_cost_table::ZeroCostTable;
-    use chrono::Utc;
     use ironclaw_host_api::{
         ids::{TenantId, ThreadId},
         resource::{ResourceReceipt, ResourceReservation},
@@ -797,7 +796,7 @@ mod tests {
         RuntimeProfileConstraints, SchedulingClass, SteeringPolicy,
     };
     use ironclaw_resources::{
-        AccountSnapshot, BudgetPeriod, BudgetThresholds, FakeClock, InMemoryResourceGovernor,
+        AccountSnapshot, BudgetPeriod, BudgetThresholds, InMemoryResourceGovernor,
         ReservationOutcome, ResourceAccount, ResourceLimits,
     };
     use ironclaw_turns::{
@@ -961,29 +960,6 @@ mod tests {
         ) -> Result<Option<AccountSnapshot>, ResourceError> {
             self.inner.account_snapshot(account)
         }
-    }
-
-    #[tokio::test]
-    async fn pre_model_call_reserves_against_governor() {
-        let governor: Arc<dyn ResourceGovernor> = Arc::new(InMemoryResourceGovernor::new());
-        let cost = ModelCost {
-            input_per_token: dec!(0.000001),
-            output_per_token: dec!(0.00001),
-            max_output_tokens: 1024,
-        };
-        let accountant = GovernorBackedAccountant::new(governor.clone(), Arc::new(CostStub(cost)));
-        let context = run_context();
-        let request = sample_request();
-        accountant.pre_model_call(&context, &request).await.unwrap();
-        // Reservation now in-flight.
-        let account = ResourceAccount::tenant(context.scope.tenant_id.clone());
-        let snapshot = governor.account_snapshot(&account).unwrap();
-        // Account is only present when reservations have touched it AND
-        // limit is set. Without a limit, snapshot is None — but the
-        // reservation is still tracked in `state.reservations`. Confirm via
-        // accountant in-flight map instead.
-        assert!(accountant.in_flight.contains_key(&context.run_id));
-        let _ = snapshot;
     }
 
     #[tokio::test]
@@ -1166,14 +1142,6 @@ mod tests {
             accountant.estimate_for(&ModelWorkRequest::for_assistant(&context, &request));
         assert_eq!(estimate.usd, None);
         assert!(estimate.input_tokens.is_some());
-    }
-
-    #[test]
-    fn fake_clock_governor_integration_smokes() {
-        // Ensure the accountant compiles against a governor with a FakeClock
-        // for downstream period-aware tests in later phases.
-        let clock = FakeClock::new(Utc::now());
-        let _ = InMemoryResourceGovernor::with_clock(Arc::new(clock));
     }
 
     #[tokio::test]

@@ -83,7 +83,7 @@ struct FrozenPathCount {
 // schedule. Two new paths, one field each.
 // 76 -> 75 (2026-11-22): `tool_disclosure.rs` left the inventory when the
 // promoted set (and its test-only `len`) was deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 74;
+const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 72;
 // 269 -> 268 (2026-08-31/09-01): the delivery-coordinator handle on
 // `RebornRuntime` became an ungated production field (shutdown reads it);
 // its accessor stays test-support (integration harnesses wiring their own
@@ -95,7 +95,7 @@ const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 74;
 // every admission path through the production runtime. No new path.
 // 259 -> 261 (2026-11-20): the two `prep_gate` fields above.
 // 261 -> 260 (2026-11-22): `PromotedSet::len` deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 256;
+const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 215;
 
 const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
     FrozenPathCount {
@@ -144,12 +144,6 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         category: "dead-code",
         item_kind: "field",
         path: "crates/ironclaw_composition/src/runtime.rs",
-        count: 1,
-    },
-    FrozenPathCount {
-        category: "dead-code",
-        item_kind: "method",
-        path: "crates/ironclaw_extension_host/src/channel_pairing.rs",
         count: 1,
     },
     FrozenPathCount {
@@ -290,19 +284,13 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         category: "test-support",
         item_kind: "method",
         path: "crates/ironclaw_extension_host/src/channel_pairing.rs",
-        count: 4,
+        count: 3,
     },
     FrozenPathCount {
         category: "test-support",
         item_kind: "method",
         path: "crates/ironclaw_hooks/src/dispatch/mod.rs",
         count: 2,
-    },
-    FrozenPathCount {
-        category: "test-support",
-        item_kind: "method",
-        path: "crates/ironclaw_hooks/src/evaluator.rs",
-        count: 1,
     },
     FrozenPathCount {
         category: "test-support",
@@ -436,13 +424,13 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         // production struct is what let approval lease terms name `/projects/skills` while every
         // skill capability wrote to `/tenants/<t>/users/<u>/skills`; the replacement is a scope-taking
         // free function, which this ratchet does not count.
-        count: 50,
+        count: 17,
     },
     FrozenPathCount {
         category: "test-support",
         item_kind: "method",
         path: "crates/ironclaw_composition/src/input.rs",
-        count: 4,
+        count: 3,
     },
     FrozenPathCount {
         category: "test-support",
@@ -473,7 +461,7 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         // `pairing_connection_notices_for_test` accessor was deleted.
         // 43 -> 44 (2026-11-14): `turn_spawn_tree_for_test` (see the
         // `runtime.rs` field entry).
-        count: 44,
+        count: 40,
     },
     FrozenPathCount {
         category: "test-support",
@@ -931,13 +919,6 @@ fn reborn_struct_member_scanner_self_test() {
         impl Production {
             #[expect(dead_code, reason = "fixture")]
             fn reserved_accessor(&self) {}
-        }
-
-        #[cfg(test)]
-        #[cfg(any(testing))]
-        struct NearMatch {
-            #[allow(dead_code_extra)]
-            field: usize,
         }
     "#;
     let got: Vec<(String, &'static str, &'static str)> =

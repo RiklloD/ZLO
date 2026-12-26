@@ -14,43 +14,6 @@ fn sandbox_diagnostic_truncates_without_splitting_multibyte_utf8() {
 }
 
 #[tokio::test]
-async fn factory_with_execution_mounts_propagates_to_port() {
-    let context = execution_context("thread-factory-mounts");
-    let run_context = loop_run_context(&context).await;
-    let execution_mounts = execution_mounts();
-    let factory = HostRuntimeLoopCapabilityPortFactory::new(
-        dummy_runtime(),
-        visible_request(context),
-        dummy_input_resolver(),
-        dummy_result_writer(),
-        dummy_milestone_sink(),
-    )
-    .with_execution_mounts(execution_mounts.clone());
-
-    let port = factory.port_for_run_context(run_context);
-
-    assert_eq!(port.execution_mounts, execution_mounts);
-}
-
-#[tokio::test]
-async fn port_with_execution_mounts_sets_field() {
-    let context = execution_context("thread-port-mounts");
-    let run_context = loop_run_context(&context).await;
-    let execution_mounts = execution_mounts();
-    let port = HostRuntimeLoopCapabilityPort::new(
-        dummy_runtime(),
-        run_context,
-        visible_request(context),
-        dummy_input_resolver(),
-        dummy_result_writer(),
-        dummy_milestone_sink(),
-    )
-    .with_execution_mounts(execution_mounts.clone());
-
-    assert_eq!(port.execution_mounts, execution_mounts);
-}
-
-#[tokio::test]
 async fn invoke_capability_uses_capability_specific_execution_mounts() {
     let default_id = CapabilityId::new("demo.default").expect("valid capability id");
     let override_id = CapabilityId::new("demo.override").expect("valid capability id");

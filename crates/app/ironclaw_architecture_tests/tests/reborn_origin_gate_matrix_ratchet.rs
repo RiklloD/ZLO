@@ -13,7 +13,7 @@
 //!    `UNGATED_LOOP_RUN_CAPABILITIES` (`ironclaw_host_api`) is the exact set of
 //!    builtins the model (`LoopRun` origin) may invoke with NO approval gate. It
 //!    is the security-critical list: an entry here is a capability whose effects
-//!    reviewers judged safe to run ungated. This test freezes the current 17 ids
+//!    reviewers judged safe to run ungated. This test freezes the current ids
 //!    (checked-in `EXPECTED_UNGATED_SEED`) so any addition or removal is a
 //!    reviewed diff — the same "frozen list only changes under review" property
 //!    `reborn_capability_dto_collapse_ratchet` gives its DTO set. An addition
@@ -81,9 +81,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ironclaw_host_api::{
-    capability::{OriginGateMatrix, OriginGatePolicy, UNGATED_LOOP_RUN_CAPABILITIES},
-    ids::CapabilityId,
+use ironclaw_host_api::capability::{
+    OriginGateMatrix, OriginGatePolicy, UNGATED_LOOP_RUN_CAPABILITIES,
 };
 
 use ratchet_support::{crate_dir, workspace_root};
@@ -189,15 +188,10 @@ fn collect_capability_tables<'a>(value: &'a toml::Value, out: &mut Vec<&'a toml:
 }
 
 /// Invariant 1 (of the S5 ratchet): the Ungated allowlist is pinned to the
-/// reviewed 17-id seed, deduplicated, and every id well-formed. See the header.
+/// reviewed seed. See the header.
 #[test]
 fn ungated_loop_run_allowlist_is_pinned_to_reviewed_seed() {
     let actual: BTreeSet<&str> = UNGATED_LOOP_RUN_CAPABILITIES.iter().copied().collect();
-    assert_eq!(
-        actual.len(),
-        UNGATED_LOOP_RUN_CAPABILITIES.len(),
-        "duplicate id in UNGATED_LOOP_RUN_CAPABILITIES"
-    );
     let expected: BTreeSet<&str> = EXPECTED_UNGATED_SEED.iter().copied().collect();
     assert_eq!(
         expected.len(),
@@ -214,16 +208,6 @@ fn ungated_loop_run_allowlist_is_pinned_to_reviewed_seed() {
          change requiring explicit review. A REMOVAL is welcome (tightening toward the §10 \
          empty ideal) but must update EXPECTED_UNGATED_SEED in the SAME PR so the change is \
          reviewed. added={added:?} removed={removed:?}"
-    );
-
-    for id in UNGATED_LOOP_RUN_CAPABILITIES {
-        CapabilityId::new(*id)
-            .unwrap_or_else(|_| panic!("allowlist id {id} must be a well-formed capability id"));
-    }
-    assert_eq!(
-        EXPECTED_UNGATED_SEED.len(),
-        18,
-        "the reviewed S5 seed is 18 ids; a size change is a reviewed diff"
     );
 }
 

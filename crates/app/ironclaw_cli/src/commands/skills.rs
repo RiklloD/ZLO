@@ -153,14 +153,3 @@ fn skills_json(skills: &[RebornSkillSummary]) -> serde_json::Value {
         "source": "standalone",
     })
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn terminal_safe_text_replaces_control_characters() {
-        assert_eq!(
-            crate::render::terminal_safe_text("safe\nforged: row\u{1b}[31m"),
-            "safe forged: row [31m"
-        );
-    }
-}

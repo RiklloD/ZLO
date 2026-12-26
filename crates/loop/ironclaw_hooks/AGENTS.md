@@ -197,21 +197,16 @@ the `tier_specific_installers_are_documented_as_loader_contract` test in
 
 The `HookDispatcher` owns mutable state — most importantly the registry's
 slot-poisoning bits — that must not survive across host builds. The Reborn
-factory (`RebornLoopDriverHostFactory::with_hook_dispatcher_factory`) takes a
-`Fn + Send + Sync + 'static` closure returning `Arc<HookDispatcher>`; it is
-invoked exactly once per `build_text_only_host*` call, so the dispatcher —
-and its poison state — is scoped to one run. Any state the closure captures
-(template registry, milestone-sink template, feature flags) is fine to share
-across calls; the dispatcher instance itself is not. See the doc comment on
-`RebornLoopDriverHostFactory::with_hook_dispatcher_factory`
+factory
+(`RebornLoopDriverHostFactory::with_run_scoped_hook_dispatcher_builder_factory`)
+takes an async closure returning a fresh `HookDispatcherBuilder`; it is
+invoked exactly once per `build_text_only_host*` call, so the dispatcher,
+and its poison state, is scoped to one run. The host attaches the run-scoped
+milestone sink and seals the builder. Any state the closure captures
+(template registry, feature flags) is fine to share across calls; the
+dispatcher instance itself is not. See the doc comment on that method
 (`crates/loop/ironclaw_turn_runner/src/loop_driver_host.rs`) for the current
 signature and usage notes.
-
-The legacy `with_hook_dispatcher(Arc<HookDispatcher>)` adapter is an explicit
-opt-in that preserves the old shared-state semantic for backward compat: it
-wraps the supplied `Arc` in a closure that returns clones of the same `Arc`,
-so a hook poisoned in run N stays poisoned for run N+1. New call sites should
-use `with_hook_dispatcher_factory` for real per-run isolation.
 
 Cross-run isolation is pinned by
 **`poisoned_hook_slot_does_not_leak_into_the_next_run`** in

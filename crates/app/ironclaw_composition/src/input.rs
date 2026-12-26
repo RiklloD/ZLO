@@ -18,7 +18,6 @@ use ironclaw_host_runtime::memory_binding::MemoryBindingPolicy;
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_processes::ProcessConcurrencyLimits;
 use ironclaw_trust::HostTrustPolicy;
-use ironclaw_turns::TurnRunWakeNotifier;
 use secrecy::SecretString;
 
 use ironclaw_config::StorageBackend;
@@ -169,18 +168,10 @@ pub struct RebornHostBindings {
     /// The deployment this build assembles, as data (§4.4/§5.6). Carries the
     /// substrate, traffic, readiness, and storage-shape axes every consumer
     /// reads instead of re-deriving them from a profile name.
-    ///
-    /// The **resolved** runtime policy rides `runtime_policy`, not this value:
-    /// `new` builds the config without a yolo host-access disclosure (it is not
-    /// known at construction), so callers that hold the operator's confirmation
-    /// install the accurate config through
-    /// [`RebornHostBindings::with_deployment`] — `local_runtime_build_input_with_options`
-    /// is the one that does.
     pub(crate) deployment: DeploymentConfig,
     pub(crate) storage: RebornStorageInput,
     pub(crate) ironhub_manifest_url: ironclaw_extension_manager::ironhub::IronhubManifestUrl,
     pub(crate) production_trust_policy: Option<Arc<HostTrustPolicy>>,
-    pub(crate) turn_run_wake_notifier: Option<Arc<dyn TurnRunWakeNotifier>>,
     pub(crate) runtime_process_binding: RebornRuntimeProcessBinding,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) network_http_egress_for_test: Option<Arc<dyn NetworkHttpEgress>>,
@@ -323,8 +314,7 @@ pub(crate) enum PostgresPoolSource {
     Config(PostgresConnectionConfig),
     /// Test escape hatch: a caller-supplied, already-opened pool the build
     /// prefers over opening from config. Only the caller-supplied-handle
-    /// constructors (`postgres`, `postgres_with_resolved_secret_master_key`,
-    /// `hosted_single_tenant_postgres`) produce this; the
+    /// constructors (`postgres`, `hosted_single_tenant_postgres`) produce this; the
     /// `*_from_config_and_env` production constructors always use `Config`.
     Prebuilt(deadpool_postgres::Pool),
 }
@@ -376,21 +366,6 @@ impl RebornHostBindings {
     /// after the bindings were constructed, preserving the declarative DATA the
     /// config now owns.
     pub(crate) fn with_deployment_config(mut self, deployment: DeploymentConfig) -> Self {
-        self.deployment = deployment;
-        self
-    }
-
-    /// Replace the deployment this input was constructed with.
-    ///
-    /// Test-only: production builds the deployment at construction
-    /// (`RebornHostBindings::new` takes it, and `local_runtime_build_input_with_options`
-    /// supplies one built where the operator's yolo disclosure is known). This
-    /// exists so tests can construct a deliberately mismatched
-    /// deployment/storage pairing and drive the fail-closed guard in
-    /// `build_runtime_substrate` — production behaviour, reached through a
-    /// pairing production rejects.
-    #[cfg(test)]
-    pub(crate) fn with_deployment(mut self, deployment: DeploymentConfig) -> Self {
         self.deployment = deployment;
         self
     }
@@ -667,7 +642,6 @@ pub(crate) fn libsql_host_bindings_for_test(
     owner_id: impl Into<String>,
     db: Arc<libsql::Database>,
     database_path_or_url: impl Into<String>,
-    _auth_token: Option<ironclaw_secrets::SecretMaterial>,
     secret_master_key: ironclaw_secrets::SecretMaterial,
 ) -> Result<RebornHostBindings, RebornBuildError> {
     Ok(RebornHostBindings::new(
@@ -708,7 +682,6 @@ pub(crate) fn libsql_host_bindings_with_resolved_secret_master_key_for_test(
     owner_id: impl Into<String>,
     db: Arc<libsql::Database>,
     database_path_or_url: impl Into<String>,
-    _auth_token: Option<ironclaw_secrets::SecretMaterial>,
 ) -> Result<RebornHostBindings, RebornBuildError> {
     Ok(RebornHostBindings::new(
         DeploymentConfig::for_profile(profile, false),
@@ -727,9 +700,6 @@ impl RebornHostBindings {
         profile: RebornCompositionProfile,
         owner_id: impl Into<String>,
         pool: deadpool_postgres::Pool,
-        // Retained for API stability with the caller-supplied-handle test
-        // escape hatch. The prebuilt pool is used verbatim, so no URL is opened.
-        _url: ironclaw_secrets::SecretMaterial,
         secret_master_key: ironclaw_secrets::SecretMaterial,
     ) -> Self {
         Self::new(
@@ -738,25 +708,6 @@ impl RebornHostBindings {
             RebornStorageInput::Postgres {
                 pool_source: PostgresPoolSource::Prebuilt(pool),
                 secret_master_key: Some(secret_master_key),
-                process_local_resource_governor_singleton: true,
-            },
-        )
-    }
-
-    pub fn postgres_with_resolved_secret_master_key(
-        profile: RebornCompositionProfile,
-        owner_id: impl Into<String>,
-        pool: deadpool_postgres::Pool,
-        // Retained for API stability with the caller-supplied-handle test
-        // escape hatch. The prebuilt pool is used verbatim, so no URL is opened.
-        _url: ironclaw_secrets::SecretMaterial,
-    ) -> Self {
-        Self::new(
-            DeploymentConfig::for_profile(profile, false),
-            owner_id,
-            RebornStorageInput::Postgres {
-                pool_source: PostgresPoolSource::Prebuilt(pool),
-                secret_master_key: None,
                 process_local_resource_governor_singleton: true,
             },
         )
@@ -826,22 +777,6 @@ impl RebornHostBindings {
 
     pub fn runtime_policy(&self) -> Option<&EffectiveRuntimePolicy> {
         self.deployment.runtime_policy.as_ref()
-    }
-
-    pub fn with_turn_run_wake_notifier<T>(mut self, notifier: Arc<T>) -> Self
-    where
-        T: TurnRunWakeNotifier + 'static,
-    {
-        self.turn_run_wake_notifier = Some(notifier);
-        self
-    }
-
-    pub fn with_turn_run_wake_notifier_dyn(
-        mut self,
-        notifier: Arc<dyn TurnRunWakeNotifier>,
-    ) -> Self {
-        self.turn_run_wake_notifier = Some(notifier);
-        self
     }
 
     pub fn with_runtime_process_binding(mut self, binding: RebornRuntimeProcessBinding) -> Self {
@@ -1022,7 +957,6 @@ impl RebornHostBindings {
             ironhub_manifest_url: ironclaw_extension_manager::ironhub::IronhubManifestUrl::default(
             ),
             production_trust_policy: None,
-            turn_run_wake_notifier: None,
             runtime_process_binding: RebornRuntimeProcessBinding::default(),
             #[cfg(any(test, feature = "test-support"))]
             network_http_egress_for_test: None,
@@ -1377,25 +1311,4 @@ fn validate_dcr_callback_origin(origin: &str) -> Result<(), AuthProductError> {
         return Err(AuthProductError::BackendUnavailable);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use ironclaw_auth::InMemoryAuthProductServices;
-
-    use super::*;
-
-    #[test]
-    fn with_product_auth_ports_records_injected_ports() {
-        let product_auth = RebornProductAuthServicePorts::from_shared(Arc::new(
-            InMemoryAuthProductServices::new(),
-        ));
-
-        let input = RebornHostBindings::disabled("test-owner")
-            .with_product_auth_ports(product_auth.clone());
-
-        assert!(input.product_auth_ports.is_some());
-    }
 }

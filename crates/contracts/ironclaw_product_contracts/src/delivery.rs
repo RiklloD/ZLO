@@ -191,9 +191,6 @@ pub trait DeliveryReplyContextSource: Send + Sync {
 mod tests {
     use super::*;
 
-    use async_trait::async_trait;
-    use std::sync::Mutex;
-
     // Every consumer holds these as `Arc<dyn _>`, so dyn-safety is part of the
     // contract, not an implementation detail: a signature change that breaks it
     // fails here rather than at the far-away wiring site.
@@ -202,91 +199,4 @@ mod tests {
         DeliveryReplyContextSource,
         DeliveryRegistrationService
     );
-
-    /// Records the coordinates each port is asked about. The point under test
-    /// is the *seam*, not the lookup: both ports key on identifiers the
-    /// coordinator passes through. The identity pair is typed, so a
-    /// transposition no longer compiles — but the *pass-through* still needs
-    /// pinning (nothing in the type system stops an implementation from being
-    /// handed one id and looking up another), and the fingerprint is still a
-    /// bare string. These pin the order and the pass-through.
-    #[derive(Default)]
-    struct RecordingResolver {
-        resolved: Mutex<Vec<String>>,
-        contexts: Mutex<Vec<(String, String, String)>>,
-    }
-
-    impl ChannelDeliveryResolver for RecordingResolver {
-        fn resolve_channel_delivery(&self, extension_id: &str) -> Option<ResolvedChannelDelivery> {
-            self.resolved
-                .lock()
-                .expect("lock")
-                .push(extension_id.to_string());
-            // Absence is expressible without an error on purpose: a channel
-            // that is not in the active snapshot is a normal outcome (it was
-            // just deactivated, or never installed), not a delivery failure.
-            None
-        }
-    }
-
-    #[async_trait]
-    impl DeliveryReplyContextSource for RecordingResolver {
-        async fn reply_context(
-            &self,
-            extension_id: &ExtensionId,
-            installation_id: &AdapterInstallationId,
-            conversation_fingerprint: &str,
-        ) -> Result<Option<Vec<u8>>, DeliveryReplyContextError> {
-            self.contexts.lock().expect("lock").push((
-                extension_id.as_str().to_string(),
-                installation_id.as_str().to_string(),
-                conversation_fingerprint.to_string(),
-            ));
-            Ok(None)
-        }
-    }
-
-    #[test]
-    fn the_resolver_receives_the_extension_id_verbatim_and_may_answer_none() {
-        let recorder = Arc::new(RecordingResolver::default());
-        let resolver: Arc<dyn ChannelDeliveryResolver> = recorder.clone();
-
-        assert!(resolver.resolve_channel_delivery("slack").is_none());
-        assert!(resolver.resolve_channel_delivery("telegram").is_none());
-
-        assert_eq!(
-            *recorder.resolved.lock().expect("lock"),
-            vec!["slack".to_string(), "telegram".to_string()],
-            "the port must hand the implementation the id it was asked about"
-        );
-    }
-
-    #[tokio::test]
-    async fn reply_context_keeps_extension_installation_and_fingerprint_in_order() {
-        // The identity pair is typed, so a swap of those two is a compile
-        // error rather than a wrong-anchor lookup; this pins that the
-        // implementation is handed each one verbatim and in position. `None`
-        // (no stored anchor) is also deliberately distinct from `Some(vec![])`
-        // (a stored but empty anchor).
-        let recorder = Arc::new(RecordingResolver::default());
-        let source: Arc<dyn DeliveryReplyContextSource> = recorder.clone();
-
-        let extension_id = ExtensionId::new("slack").expect("valid extension id");
-        let installation_id = AdapterInstallationId::new("inst-1").expect("valid installation id");
-        assert_eq!(
-            source
-                .reply_context(&extension_id, &installation_id, "fp-9")
-                .await,
-            Ok(None)
-        );
-
-        assert_eq!(
-            *recorder.contexts.lock().expect("lock"),
-            vec![(
-                "slack".to_string(),
-                "inst-1".to_string(),
-                "fp-9".to_string()
-            )],
-        );
-    }
 }

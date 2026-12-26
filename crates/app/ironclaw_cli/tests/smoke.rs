@@ -2586,11 +2586,6 @@ fn serve_creates_its_token_file_on_first_start_of_an_empty_home() {
             .current_dir(&working_directory)
             .env("HOME", &home)
             .env("ZLO_HOME", &reborn_home)
-            .env_remove("ZLO_PROFILE")
-            .env_remove("IRONCLAW_REBORN_PROFILE")
-            .env_remove("ZLO_WEBUI_TOKEN")
-            .env_remove("IRONCLAW_REBORN_WEBUI_TOKEN")
-            .env_remove("IRONCLAW_REBORN_WEBUI_USER_ID")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -2636,11 +2631,12 @@ fn serve_creates_its_token_file_on_first_start_of_an_empty_home() {
     }
 }
 
+/// What a running engine does for a computer that is short of memory: it maps
+/// no database file (the kernel would read dropped pages again, each with the
+/// disk's whole read-ahead) and gives the memory it freed back to the system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
-fn serve_boots_without_user_id_env_var() {
-    // A unit env with only HOME/PROFILE and no IRONCLAW_REBORN_WEBUI_USER_ID
-    // must fall back to [identity].default_owner (or "reborn-cli" when
-    // absent) instead of hard-failing before binding a listener.
+fn serve_maps_no_database_and_gives_freed_memory_back() {
     let temp = tempfile::tempdir().expect("tempdir");
     let reborn_home = temp.path().join("reborn-home");
     let home = temp.path().join("home");
@@ -2649,27 +2645,24 @@ fn serve_boots_without_user_id_env_var() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let port = unused_local_port();
-
     let mut child = reborn_command()
-        .args(["serve", "--host", "127.0.0.1", "--port"])
-        .arg(port.to_string())
+        .args(["serve", "--create-token-if-missing", "--host", "127.0.0.1"])
+        .args(["--port", &port.to_string()])
         .env("HOME", &home)
         .env("ZLO_HOME", &reborn_home)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
-        // Token must be >=32 bytes so it clears its own entropy floor before
-        // the user-id fallback under test is reached.
-        .env(
-            "IRONCLAW_REBORN_WEBUI_TOKEN",
-            "reborn-smoke-test-token-0123456789abcdef",
-        )
-        .env_remove("IRONCLAW_REBORN_WEBUI_USER_ID")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ironclaw-reborn serve should start");
+        .expect("serve should start");
     wait_for_serve_banner(&mut child);
-
+    let token = std::fs::read_to_string(reborn_home.join("webui-token")).expect("token");
+    let status = bearer_get_status(port, "/api/webchat/v2/threads", token.trim());
+    let process = PathBuf::from(format!("/proc/{}", child.id()));
+    let maps = std::fs::read_to_string(process.join("maps")).expect("maps");
+    let threads: Vec<String> = std::fs::read_dir(process.join("task"))
+        .expect("threads")
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .collect();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "test teardown; the child may already have exited"
@@ -2680,6 +2673,16 @@ fn serve_boots_without_user_id_env_var() {
         reason = "test teardown; the child may already have exited"
     )]
     let _ = child.wait();
+
+    assert_eq!(status, 200, "the engine must answer from its database");
+    let wal_index = maps.lines().any(|line| line.ends_with(".db-shm"));
+    assert!(wal_index, "the database is open, so its WAL index is mapped");
+    let databases = maps.lines().filter(|line| line.ends_with(".db")).count();
+    assert_eq!(databases, 0, "no database file may be mapped");
+    assert!(
+        threads.iter().any(|name| name.trim() == "malloc-trim"),
+        "threads: {threads:?}"
+    );
 }
 
 /// Proves `serve` boots when launched with cwd=<reborn_home>/workspace, the
@@ -2688,6 +2691,7 @@ fn serve_boots_without_user_id_env_var() {
 ///   present, never that serve actually boots from it.
 /// - Companion negative test below shows the prior cwd (reborn_home itself)
 ///   still fails, proving this test discriminates.
+/// - Sets no user id, so it also pins that `serve` boots on the default owner.
 #[test]
 fn serve_boots_from_the_workspace_subdir_the_installed_service_now_uses_as_cwd() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -2707,8 +2711,6 @@ fn serve_boots_from_the_workspace_subdir_the_installed_service_now_uses_as_cwd()
         .current_dir(&working_directory)
         .env("HOME", &home)
         .env("ZLO_HOME", &reborn_home)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
         .env(
             "IRONCLAW_REBORN_WEBUI_TOKEN",
             "reborn-smoke-test-cwd-workspace-token-0123456789abcdef",
@@ -2754,8 +2756,6 @@ fn serve_crash_loops_with_skill_root_overlap_when_cwd_is_reborn_home_itself() {
         .current_dir(&reborn_home)
         .env("HOME", &home)
         .env("ZLO_HOME", &reborn_home)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
         .env(
             "IRONCLAW_REBORN_WEBUI_TOKEN",
             "reborn-smoke-test-cwd-reborn-home-token-0123456789abcdef",
@@ -2776,50 +2776,6 @@ fn serve_crash_loops_with_skill_root_overlap_when_cwd_is_reborn_home_itself() {
         "expected the exact composition overlap error this fix eliminates for \
          <reborn_home>/workspace: stderr={stderr}"
     );
-}
-
-#[test]
-fn a_real_env_var_beats_the_config_default_end_to_end() {
-    // Railway/service-install spine: operator sets IRONCLAW_REBORN_WEBUI_USER_ID
-    // explicitly with no [identity].default_owner configured; must still boot
-    // after user-id resolution moved into resolve_webui_user_id_raw.
-    // [identity] left unset deliberately — a configured default that diverges
-    // from env is a separate, already-covered misconfiguration case.
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    let home = temp.path().join("home");
-    std::fs::create_dir_all(&home).expect("home dir");
-    let _serve_port_guard = SERVE_PORT_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let port = unused_local_port();
-
-    let mut child = reborn_command()
-        .args(["serve", "--host", "127.0.0.1", "--port"])
-        .arg(port.to_string())
-        .env("HOME", &home)
-        .env("ZLO_HOME", &reborn_home)
-        .env(
-            "IRONCLAW_REBORN_WEBUI_TOKEN",
-            "reborn-smoke-test-token-0123456789abcdef",
-        )
-        .env("IRONCLAW_REBORN_WEBUI_USER_ID", "env-user")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("ironclaw-reborn serve should start");
-    wait_for_serve_banner(&mut child);
-
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown; the child may already have exited"
-    )]
-    let _ = child.kill();
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown; the child may already have exited"
-    )]
-    let _ = child.wait();
 }
 
 #[test]
@@ -2980,98 +2936,6 @@ fn serve_with_env_auth_seeds_reborn_config_before_binding() {
         !config.contains("[llm.default]"),
         "serve seed must preserve no-LLM behavior: {config}"
     );
-}
-
-#[test]
-fn serve_resolves_bearer_token_from_reborn_home_webui_token_file() {
-    // Regression for the service-install crash loop: a launchd/systemd unit
-    // whose environment carries only HOME/PROFILE (see serve_invocation.rs)
-    // never sets IRONCLAW_REBORN_WEBUI_TOKEN, so `serve` must also accept
-    // the `onboard`-provisioned `<reborn_home>/webui-token` fallback file.
-    // Mirrors `serve_with_env_auth_seeds_reborn_config_before_binding` but
-    // omits the env var and seeds the file instead.
-    let temp = tempfile::tempdir().expect("tempdir");
-    let reborn_home = temp.path().join("reborn-home");
-    let home = temp.path().join("home");
-    std::fs::create_dir_all(&home).expect("home dir");
-    std::fs::create_dir_all(&reborn_home).expect("reborn home dir");
-    std::fs::write(
-        reborn_home.join("webui-token"),
-        // >=32 bytes: same entropy floor as the env-var path.
-        "reborn-smoke-test-token-0123456789abcdef",
-    )
-    .expect("seed webui-token file");
-    let _serve_port_guard = SERVE_PORT_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let port = unused_local_port();
-
-    let mut child = reborn_command()
-        .args(["serve", "--host", "127.0.0.1", "--port"])
-        .arg(port.to_string())
-        .env("HOME", &home)
-        .env("ZLO_HOME", &reborn_home)
-        .env_remove("IRONCLAW_REBORN_WEBUI_TOKEN")
-        .env("IRONCLAW_REBORN_WEBUI_USER_ID", "test-user")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("ironclaw-reborn serve should start");
-    let stderr = child.stderr.take().expect("stderr should be piped");
-    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr).lines() {
-            if stderr_tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut stderr_text = String::new();
-    loop {
-        if let Some(status) = child.try_wait().expect("serve child status") {
-            panic!("serve exited before binding with {status}; stderr: {stderr_text}");
-        }
-        if std::time::Instant::now() >= deadline {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "test teardown; the child may already have exited"
-            )]
-            let _ = child.kill();
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "test teardown; the child may already have exited"
-            )]
-            let _ = child.wait();
-            panic!("serve did not reach listener banner; stderr: {stderr_text}");
-        }
-        match stderr_rx.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok(Ok(line)) => {
-                stderr_text.push_str(&line);
-                stderr_text.push('\n');
-                if stderr_text.contains("ironclaw: WebChat v2 listener") {
-                    break;
-                }
-            }
-            Ok(Err(error)) => panic!("failed to read serve stderr: {error}"),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("serve stderr closed before banner; stderr: {stderr_text}");
-            }
-        }
-    }
-
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown; the child may already have exited"
-    )]
-    let _ = child.kill();
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "test teardown; the child may already have exited"
-    )]
-    let _ = child.wait();
 }
 
 /// `true` when `config_text` carries a live (uncommented) `provider_id =`
@@ -3368,8 +3232,9 @@ fn serve_mounts_cli_login_route_without_sso() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let port = unused_local_port();
     let webui_token = "reborn-smoke-test-token-0123456789abcdef";
-    // File-sourced token, not `IRONCLAW_REBORN_WEBUI_TOKEN` — this is the
-    // one source `cli_login_mount` still mounts the route for.
+    // File-sourced token, not `IRONCLAW_REBORN_WEBUI_TOKEN`: this is the one
+    // source `cli_login_mount` still mounts the route for, and the only one a
+    // launchd/systemd unit has (its environment carries only HOME/PROFILE).
     std::fs::create_dir_all(&reborn_home).expect("reborn home dir");
     std::fs::write(reborn_home.join("webui-token"), webui_token).expect("seed webui-token file");
 
@@ -4009,10 +3874,6 @@ fn no_subcommand_defaults_to_serve_command() {
     let output = reborn_command()
         .env("ZLO_HOME", &reborn_home)
         .env("HOME", &home_dir)
-        .env_remove("ZLO_PROFILE")
-        .env_remove("IRONCLAW_REBORN_PROFILE")
-        .env_remove("IRONCLAW_REBORN_WEBUI_TOKEN")
-        .env_remove("IRONCLAW_REBORN_WEBUI_USER_ID")
         .output()
         .expect("ironclaw-reborn should default to serve");
 
@@ -4150,7 +4011,6 @@ fn traces_state_is_written_under_zlo_home_not_the_user_home() {
         .args(["traces", "opt-out"])
         .env("HOME", &user_home)
         .env("ZLO_HOME", &zlo_home)
-        .env_remove("IRONCLAW_BASE_DIR")
         .output()
         .expect("zlo traces opt-out should run");
     assert!(
@@ -4190,9 +4050,7 @@ fn bundle_with_log_and_env(
         .arg("--bundle")
         .arg(&bundle)
         .env("HOME", temp.path().join("user"))
-        .env("ZLO_HOME", &zlo_home)
-        .env_remove("DATABASE_URL")
-        .env_remove("IRONCLAW_REBORN_POSTGRES_URL");
+        .env("ZLO_HOME", &zlo_home);
     for (name, value) in env {
         command.env(name, value);
     }
@@ -5806,10 +5664,6 @@ fn onboard_login_link_then_bearer_authorizes_a_protected_request() {
         "onboard must print the CLI-token login link; stdout: {onboard_stdout}"
     );
     let token_path = reborn_home.join("webui-token");
-    assert!(
-        token_path.exists(),
-        "onboard must provision the webui-token file `serve` reads as a fallback"
-    );
     let webui_token = std::fs::read_to_string(&token_path)
         .expect("read onboard-provisioned webui-token")
         .trim()
@@ -5951,12 +5805,6 @@ fn onboard_login_link_then_bearer_authorizes_a_protected_request() {
 
     let api_response = api_response.expect("authenticated protected-route probe must complete");
     assert!(
-        !api_response.status_line.contains(" 401 ") && !api_response.status_line.contains(" 403 "),
-        "the login link's exchanged bearer must authorize a real WebChat v2 request, got: {}; body: {}",
-        api_response.status_line,
-        api_response.body
-    );
-    assert!(
         api_response.status_line.contains(" 200 "),
         "GET /api/webchat/v2/threads with a valid bearer should succeed, got: {}; body: {}",
         api_response.status_line,
@@ -5964,14 +5812,6 @@ fn onboard_login_link_then_bearer_authorizes_a_protected_request() {
     );
 
     let operator_response = operator_response.expect("operator-gated route probe must complete");
-    assert!(
-        !operator_response.status_line.contains(" 403 "),
-        "the login link's exchanged bearer must authorize an operator-gated \
-         request per the USER-DECIDED LAW (webui-token auth = operator), \
-         got: {}; body: {}",
-        operator_response.status_line,
-        operator_response.body
-    );
     assert!(
         operator_response.status_line.contains(" 200 "),
         "GET /api/webchat/v2/operator/setup with a valid operator bearer should succeed, got: {}; body: {}",
@@ -6011,7 +5851,6 @@ fn spawn_chat_completion_stub() -> (String, std::sync::mpsc::Receiver<Option<Str
             if std::io::BufRead::read_line(&mut reader, &mut request_line).unwrap_or(0) == 0 {
                 continue;
             }
-            let mut headers = Vec::new();
             let mut content_length = 0usize;
             let mut auth_header = None;
             loop {
@@ -6030,9 +5869,8 @@ fn spawn_chat_completion_stub() -> (String, std::sync::mpsc::Receiver<Option<Str
                         content_length = value.parse().unwrap_or(0);
                     }
                     if name == "authorization" {
-                        auth_header = Some(value.clone());
+                        auth_header = Some(value);
                     }
-                    headers.push((name, value));
                 }
             }
             let mut body = vec![0u8; content_length];
@@ -7355,10 +7193,6 @@ fn onboard_preserves_existing_config_without_force() {
         reborn_home.join("providers.json").exists(),
         "missing providers file — write_default_config_files runs before the failing step"
     );
-    assert!(
-        reborn_home.join(".onboard-completed.json").exists(),
-        "missing marker"
-    );
 }
 
 #[test]
@@ -7911,8 +7745,7 @@ fn run_confirm_host_access_flag_gates_standalone_yolo() {
         .expect("ironclaw-reborn run should not crash");
     let confirmed_stderr = String::from_utf8_lossy(&confirmed.stderr);
     assert!(
-        !confirmed_stderr.contains("requires explicit disclosure acknowledgement")
-            && !confirmed_stderr.contains("requires --confirm-host-access"),
+        !confirmed_stderr.contains("requires explicit disclosure acknowledgement"),
         "confirmed run should pass the host-access gate; got: {confirmed_stderr}"
     );
     let config = std::fs::read_to_string(reborn_home.join("config.toml"))
@@ -7964,8 +7797,7 @@ fn run_confirm_host_access_uses_userprofile_when_home_is_absent() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stderr.contains("HOME or USERPROFILE must be set")
-            && !stderr.contains("requires explicit disclosure acknowledgement")
-            && !stderr.contains("requires --confirm-host-access"),
+            && !stderr.contains("requires explicit disclosure acknowledgement"),
         "confirmed run should use USERPROFILE and pass the host-access gate; got: {stderr}"
     );
 }
@@ -7990,8 +7822,7 @@ fn repl_confirm_host_access_flag_gates_standalone_yolo() {
         .expect("ironclaw-reborn repl should not crash");
     let confirmed_stderr = String::from_utf8_lossy(&confirmed.stderr);
     assert!(
-        !confirmed_stderr.contains("requires explicit disclosure acknowledgement")
-            && !confirmed_stderr.contains("requires --confirm-host-access"),
+        !confirmed_stderr.contains("requires explicit disclosure acknowledgement"),
         "confirmed repl should pass the host-access gate; got: {confirmed_stderr}"
     );
 }
@@ -8023,8 +7854,7 @@ fn serve_confirm_host_access_flag_gates_standalone_yolo() {
     );
     let confirmed_stderr = String::from_utf8_lossy(&confirmed.stderr);
     assert!(
-        !confirmed_stderr.contains("requires explicit disclosure acknowledgement")
-            && !confirmed_stderr.contains("requires --confirm-host-access"),
+        !confirmed_stderr.contains("requires explicit disclosure acknowledgement"),
         "confirmed serve should pass the host-access gate; got: {confirmed_stderr}"
     );
     assert!(

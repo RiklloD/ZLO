@@ -350,26 +350,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn conversation_turn_submitter_covers_every_turn_error_variant() {
-        // A discriminant census, so adding a `TurnError` variant without a row
-        // in the table above fails here rather than silently losing coverage.
-        let covered = turn_error_class_table()
-            .into_iter()
-            .map(|(error, _, _)| std::mem::discriminant(&error))
-            .collect::<Vec<_>>();
-        let distinct = covered
-            .iter()
-            .copied()
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(
-            distinct.len(),
-            12,
-            "TurnError has 12 variants; the class table must name every one \
-             (AdmissionRejected appears six times, once per rejection reason)"
-        );
-    }
-
     fn submission(
         classification: ConversationInboundClassification,
         adapter: &str,

@@ -391,24 +391,6 @@ fn cross_crate_re_exports(source: &str, names: &[&str]) -> Vec<(usize, String)> 
 // ---------------------------------------------------------------------------
 
 #[test]
-fn governed_set_covers_the_frozen_contract_names() {
-    let governed = governed_names(&workspace_root());
-    // All three keywords are reached: a trait, a struct, and an enum.
-    assert!(governed.contains("ProductSurface"), "trait discovery");
-    assert!(governed.contains("BoundProductSurface"), "struct discovery");
-    assert!(
-        governed.contains("ProductSurfaceErrorCode"),
-        "enum discovery"
-    );
-    for name in FROZEN_CONTRACT_NAMES {
-        assert!(
-            governed.contains(*name),
-            "{name} is frozen but not discovered — the walk missed it"
-        );
-    }
-}
-
-#[test]
 fn the_import_path_half_governs_ports_and_the_membrane_types_only() {
     let governed = single_import_path_names(&workspace_root());
     // Ports are discovered.

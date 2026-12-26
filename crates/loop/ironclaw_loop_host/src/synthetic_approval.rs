@@ -596,7 +596,7 @@ impl SyntheticApprovalGate {
 
 /// A gate over in-memory stores with no settings (global auto-approve off),
 /// for test ports. Tests only — ships zero bytes in production.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) fn in_memory_synthetic_approval_gate_for_test(
     replay_payload_store: Arc<dyn ReplayPayloadStorePort>,
 ) -> SyntheticApprovalGate {

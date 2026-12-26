@@ -86,15 +86,6 @@ pub(crate) fn contains_credential_label(lower: &str) -> bool {
     })
 }
 
-/// True if `marker` occurs in `haystack` (already lowercased) as a standalone
-/// token rather than embedded inside a larger alphanumeric word. Prevents
-/// false positives like the marker `secret` matching the ordinary word
-/// `secretary` ("Secretary of the Treasury"), which would otherwise scrub
-/// legitimate tool output. Markers that begin/end with a non-alphanumeric
-/// delimiter (e.g. `bearer `, `authorization:`) already carry their own
-/// boundary and keep matching exactly as before. Canonical copy of
-/// `ironclaw_threads::tool_result_reference::contains_marker_at_word_boundary`
-/// (verified there by `sensitive_markers_match_on_word_boundary_not_substring`).
 /// Boundary rule for ONE candidate match, extracted from
 /// [`contains_marker_at_word_boundary`] so the detector and the redactor cannot
 /// drift. A marker that already carries a non-alphanumeric delimiter on a side
@@ -116,6 +107,9 @@ fn marker_match_at(haystack: &str, marker: &str, start: usize, end: usize) -> bo
     before_ok && after_ok
 }
 
+/// Canonical copy of
+/// `ironclaw_threads::tool_result_reference::contains_marker_at_word_boundary`
+/// (verified there by `sensitive_markers_match_on_word_boundary_not_substring`).
 fn contains_marker_at_word_boundary(haystack: &str, marker: &str) -> bool {
     if marker.is_empty() {
         return false;

@@ -86,7 +86,7 @@ impl PolicyApprovalLeaseTermsProvider {
     /// A tool the host answers itself behind its own approval gate
     /// (`SyntheticCapability`), and no package's.
     fn is_host_tool(&self, action: BuiltinApprovalPolicyAction<'_>) -> bool {
-        let id = action.capability_id();
+        let id = action.capability();
         !action.is_spawn_capability()
             && (id.as_str().starts_with("builtin.")
                 || id.as_str() == ironclaw_supermemory::SUPERMEMORY_WRITE_CAPABILITY_ID)
@@ -232,7 +232,7 @@ impl ApprovalLeaseTermsProvider for PolicyApprovalLeaseTermsProvider {
             .ok_or(ProductSurfaceFailure::ApprovalInteractionRejected {
                 kind: ApprovalInteractionRejectionKind::UnsupportedAction,
             })?;
-        if let Some(descriptor) = self.registry.get_capability(action.capability_id()) {
+        if let Some(descriptor) = self.registry.get_capability(action.capability()) {
             if permission_mode_allows_persistent_approval(descriptor.default_permission) {
                 return Ok(());
             }
@@ -243,13 +243,13 @@ impl ApprovalLeaseTermsProvider for PolicyApprovalLeaseTermsProvider {
         // Computer use offers "always allow" per tool: the stored policy is
         // what the computer-use handler reads through `tool_always_allow`.
         if action
-            .capability_id()
+            .capability()
             .as_str()
             .starts_with(COMPUTER_USE_CAPABILITY_PREFIX)
         {
             return Ok(());
         }
-        if action.capability_id().as_str() == OUTBOUND_NOTIFICATION_CHANNELS_SET_CAPABILITY_ID {
+        if action.capability().as_str() == OUTBOUND_NOTIFICATION_CHANNELS_SET_CAPABILITY_ID {
             let workspace_mounts = self.workspace_mounts_for(gate).await?;
             let skill_mounts = self.skill_mounts_for(gate)?;
             match self.policy.lease_approval_for(

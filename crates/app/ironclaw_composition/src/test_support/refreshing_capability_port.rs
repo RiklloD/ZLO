@@ -8,7 +8,6 @@
 //! (surface disclosure, external tools, StaleSurface refresh, the shared
 //! `StagedCapabilityIo`) is automatically exercised by the harness too.
 
-#[cfg(feature = "test-support")]
 pub use ironclaw_extension_host::test_support::ExtensionManagementTestHandle;
 
 /// Typed bundle of the parts the harness controls, passed by value through
@@ -23,7 +22,6 @@ pub use ironclaw_extension_host::test_support::ExtensionManagementTestHandle;
 /// constructor production's `capability_wiring` calls
 /// (`runtime/capability_host.rs:132-133`) — this crate is the only place that can
 /// name the `pub(in crate::runtime)` wrapper type.
-#[cfg(feature = "test-support")]
 pub struct RefreshingCapabilityPortTestParts {
     /// Host runtime the assembled port dispatches builtin capabilities
     /// through (harness passes a recording double).
@@ -136,7 +134,6 @@ pub struct RefreshingCapabilityPortTestParts {
 /// `snapshot()` just returns an empty surface); tests that never
 /// install/activate an extension can also just omit this call and leave the
 /// field `None` for the same no-op surface.
-#[cfg(feature = "test-support")]
 /// The EXACT per-caller workspace mount view production resolves for a
 /// scoped deployment (`runtime_mounts::scoped_workspace_mount_view` — the
 /// resolver behind `WorkspaceMountPolicy::PerCaller`), exported so an
@@ -163,7 +160,6 @@ pub fn build_extension_management_for_test(
 /// `create_refreshing_capability_port` (production's sole port
 /// factory) with the harness's injectable parts, supplying the same no-op
 /// defaults production uses for the rest. Never hand-rebuilds the wrap order.
-#[cfg(feature = "test-support")]
 pub async fn create_refreshing_capability_port_for_test(
     parts: RefreshingCapabilityPortTestParts,
 ) -> Result<

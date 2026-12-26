@@ -196,7 +196,7 @@ impl OpenAiCompatHttpError {
     }
 
     pub fn from_product_surface_error(error: ProductSurfaceError) -> Self {
-        let parts = error.into_http_parts();
+        let parts = error;
         let kind = match parts.code {
             ProductSurfaceErrorCode::InvalidRequest => OpenAiCompatErrorKind::Validation,
             ProductSurfaceErrorCode::Unauthenticated => OpenAiCompatErrorKind::Authentication,

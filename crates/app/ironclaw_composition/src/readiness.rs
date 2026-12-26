@@ -272,10 +272,6 @@ pub struct RebornReadinessDiagnostic {
 }
 
 /// The readiness contract a profile reports.
-///
-/// §4.4 Bucket 1: this used to `match` the composition profile to build the
-/// pair. The contract is now data each `DeploymentConfig` constructor carries,
-/// so this is a field read.
 pub(crate) fn readiness_contract_for_profile(
     profile: RebornCompositionProfile,
 ) -> (RebornReadinessState, Vec<RebornReadinessDiagnostic>) {

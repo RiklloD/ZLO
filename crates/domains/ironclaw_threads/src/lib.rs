@@ -58,10 +58,11 @@ pub use contract::{
     ReadToolResultRecordRequest, RedactMessageRequest, ReplayAcceptedInboundMessageRequest,
     SessionThreadRecord, SummaryArtifact, SummaryContextMode, SummaryKind,
     SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadGoal, ThreadHistory,
-    ThreadHistoryRequest, ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord,
-    ThreadScope, ToolResultRecordChunk, ToolResultRecordRead, ToolResultRecordSelection,
-    UpdateAssistantDraftRequest, UpdateThreadGoalRequest, UpdateToolResultRecordRequest,
-    UpdateToolResultReferenceRequest, effective_tool_result_read_max_bytes,
+    ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageRange,
+    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordChunk,
+    ToolResultRecordRead, ToolResultRecordSelection, UpdateAssistantDraftRequest,
+    UpdateThreadGoalRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    effective_tool_result_read_max_bytes,
 };
 pub use error::SessionThreadError;
 pub use external_transcript::{

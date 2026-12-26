@@ -82,8 +82,6 @@ pub enum ProductSurfaceKind {
     SynchronousApi,
 }
 
-impl ProductSurfaceKind {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

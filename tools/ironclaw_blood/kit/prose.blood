@@ -45,6 +45,12 @@ pub struct Laid {
     pub turned: bool = false
 }
 
+/// The same, `lines` lines and `bytes` bytes further down in a text of `of` lines: a part of a block, as painted in its place.
+fn Laid.lower(mut o: Laid, lines: u32, bytes: u32, of: u32) {
+    if lines > 0 || bytes > 0 { for i in 0..o.frags.len() { let f = o.frags[i]; o.frags[i] = Frag { line: f.line + lines, at: f.at + bytes, ..f } } }
+    o.lines = of
+}
+
 pub fn Laid.height(l: Laid) -> f32 { l.lines.to_f32() * l.line_h }
 
 /// Whether a line had to be turned, beside the breaks that are in the words `l` was made of.
@@ -106,6 +112,7 @@ priv fn word_end(s: str, from: u64) -> u64 {
 priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
     let out: Vec<Token> = []
     let base: u64 = 0
+    let known: (u8, f32, f32) = (0, 0.0, 0.0)
     for si in 0..spans.len() {
         let sp = spans[si]
         let s = sp.text
@@ -118,7 +125,11 @@ priv fn tokens<M>(mut v: ui.View<M>, l: Look, spans: [Span]) -> Vec<Token> {
             continue
         }
         // A fixed-width face needs one measurement, not one a word.
-        let cell: f32 = if sp.face == MONO || sp.face == MONO_MEDIUM || sp.face == MONO_SEMIBOLD { v.measure_text("0", font) } else { 0.0 }
+        let cell: f32 = 0.0
+        if sp.face == MONO || sp.face == MONO_MEDIUM || sp.face == MONO_SEMIBOLD {
+            if known.0 != sp.face || known.1 != sp.pt { known = (sp.face, sp.pt, v.measure_text("0", font)) }
+            cell = known.2
+        }
         let pad: f32 = if sp.deco is .Code { CODE_PAD } else { 0.0 }
         let i: u64 = 0
         while i < s.len() {

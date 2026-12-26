@@ -40,7 +40,6 @@ test-support = [
 ]
 [dependencies]
 async-trait = { workspace = true }
-base64 = { workspace = true }
 chrono = { workspace = true, default-features = true }
 deadpool-postgres = { workspace = true }
 futures = { workspace = true }
@@ -104,8 +103,6 @@ ironclaw_triggers = { path = "../../domains/ironclaw_triggers" }
 ironclaw_trust = { path = "../../kernel/ironclaw_trust" }
 ironclaw_loop_contracts = { path = "../../contracts/ironclaw_loop_contracts", version = "0.1.0" }
 ironclaw_turns = { path = "../../kernel/ironclaw_turns" }
-# WebUI v2 route surface + static SPA bundle merged up into
-# `ironclaw_webui`; no longer a composition dependency.
 libsql = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true }
@@ -114,7 +111,6 @@ rust_decimal = { workspace = true, features = ["serde", "serde-with-str"] }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
@@ -138,8 +134,6 @@ ironclaw_extension_manager = { path = "../../extensions/ironclaw_extension_manag
 # own unit/integration tests (and the test-support inventory helper) can build
 # the catalog and trust policy without the binary.
 ironclaw_extension_support = { path = "../../extensions/ironclaw_extension_support" }
-async-trait = { workspace = true }
-chrono = { workspace = true, default-features = true }
 # Enables the in-memory-backed outbound-state store constructor for tests only.
 ironclaw_outbound = { path = "../../domains/ironclaw_outbound", features = ["test-support"] }
 # Enables the in-memory-backed approval store constructors for tests only.
@@ -148,7 +142,6 @@ ironclaw_approvals = { path = "../../kernel/ironclaw_approvals", features = ["te
 ironclaw_authorization = { path = "../../kernel/ironclaw_authorization", features = ["test-support"] }
 # Enables the in-memory-backed process store constructors for tests only.
 ironclaw_processes = { path = "../../kernel/ironclaw_processes", features = ["test-support"] }
-# Enables the in-memory-backed run-state/approval store constructors for tests only.
 # Enables the in-memory-backed budget-gate store constructor for tests only.
 ironclaw_resources = { path = "../../kernel/ironclaw_resources", features = ["test-support"] }
 # Enables the `FaultInjecting` backend decorator so store fault paths are tested
@@ -159,25 +152,18 @@ http-body-util = { workspace = true }
 # authenticator so a minted API token can be validated (login-with-token).
 ironclaw_webui = { path = "../../product/ironclaw_webui" }
 secrecy = { workspace = true, features = ["serde"] }
-ironclaw_common = { path = "../../contracts/ironclaw_common" }
-ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
 ironclaw_host_runtime = { path = "../../kernel/ironclaw_host_runtime", features = ["test-support"] }
 # mem0 provider with its mock transport: the provider-swap integration test
 # drives the config-driven factory over the in-memory `MockMem0Transport`.
 ironclaw_memory_mem0 = { path = "../../extensions/packages/mem0", features = ["test-support"] }
 ironclaw_loop_host = { path = "../../loop/ironclaw_loop_host", features = ["test-support"] }
-ironclaw_conversations = { path = "../../domains/ironclaw_conversations" }
 ironclaw_composition = { path = ".", features = ["test-support"] }
-ironclaw_threads = { path = "../../domains/ironclaw_threads" }
 ironclaw_turns = { path = "../../kernel/ironclaw_turns", features = ["test-support"] }
 ironclaw_assistant = { path = "../../product/ironclaw_assistant", features = ["test-support"] }
 # Channel-host E2E suites drive Slack's existing concrete provider fixture.
 # Cross-provider parity belongs in the root integration-test package.
 ironclaw_slack_extension = { path = "../../extensions/packages/slack" }
-rust_decimal = { workspace = true, features = ["serde", "serde-with-str"] }
 rust_decimal_macros = { workspace = true }
-sha2 = { workspace = true }
-tempfile = { workspace = true }
 # Package hooks/settings E2E builds its WASM tool component and hook module
 # from WAT at test time (same pattern as ironclaw_host_runtime's tests).
 ironclaw_wasm = { path = "../../lanes/ironclaw_wasm" }

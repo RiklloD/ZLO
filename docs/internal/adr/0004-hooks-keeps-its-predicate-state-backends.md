@@ -141,6 +141,12 @@ existed**. #6944 corrected the false claim; #6945 tracks the gap it was hiding.
 A guardrail that does not exist reads, from the guidance, exactly like one that
 does — so the ADR ships with the test.
 
+*(Since this ADR landed, the uncalled `with_hook_dispatcher`,
+`with_hook_dispatcher_factory`, `with_hook_dispatcher_builder` and
+`with_hook_dispatcher_builder_factory` installers were deleted. Only the per-run
+seam, `with_run_scoped_hook_dispatcher_builder_factory`, remains; the text below
+describes the shape at decision time.)*
+
 **The semantic.** `RebornLoopDriverHostFactory` offers hook seams with two
 deliberately different lifetimes. `with_hook_dispatcher_builder_factory`
 (`crates/ironclaw_turn_runner/src/loop_driver_host.rs:1289`) invokes its closure once

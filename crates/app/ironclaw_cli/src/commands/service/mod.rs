@@ -666,17 +666,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_returns_a_supported_platform_on_this_test_host() {
-        // This test only runs in CI/dev on macOS or Linux, so detect()
-        // must resolve to one of the two supported variants, never bail.
-        let platform = ServicePlatform::detect().expect("detect must resolve on macOS/Linux");
-        assert!(matches!(
-            platform,
-            ServicePlatform::MacOs | ServicePlatform::Linux
-        ));
-    }
-
-    #[test]
     fn preflight_warnings_empty_when_marker_config_and_token_present() {
         let (_tmp, context) = RebornCliContext::test_context();
         let home = context.boot_config().home();

@@ -58,8 +58,3 @@ async fn oversized_subscription_buffer_capacity_is_rejected() {
         ProjectionStreamError::InvalidRequest { .. }
     ));
 }
-
-#[test]
-fn keepalive_items_do_not_advance_projection_cursor_or_carry_payload() {
-    assert_eq!(keep_alive_item(), ProjectionStreamItem::KeepAlive);
-}

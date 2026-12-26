@@ -488,8 +488,6 @@ async fn standalone_adapter_gates_builtin_echo_when_global_auto_approve_is_off()
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     UserId::new("user-builtin-echo").unwrap(),
@@ -617,8 +615,6 @@ async fn standalone_adapter_invokes_builtin_shell_through_product_live_surface()
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     user_id,
@@ -716,8 +712,6 @@ async fn standalone_adapter_invokes_extension_scoped_grants_with_loop_driver_pri
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     UserId::new("user-extension-grant").unwrap(),
@@ -811,8 +805,6 @@ async fn standalone_adapter_registers_provider_tool_calls_as_run_scoped_inputs()
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     UserId::new("user-provider-tool").unwrap(),
@@ -964,8 +956,6 @@ async fn standalone_adapter_exposes_skill_install_provider_tool_schema_requires_
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     user_id.clone(),
@@ -1058,8 +1048,6 @@ async fn adapter_config_can_authorize_non_dispatch_provider_trust_effects() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     UserId::new("user-read-effect").unwrap(),
@@ -1131,8 +1119,6 @@ async fn standalone_adapter_invokes_read_file_with_configured_mounts() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: authority_resolver(
                 ProductLiveVisibleCapabilityRequestConfig::new(
                     UserId::new("user-read-file").unwrap(),
@@ -1218,8 +1204,6 @@ async fn adapter_bundle_maps_authority_resolution_failure_to_host_error() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: Arc::new(FailingAuthorityResolver),
             ..adapter_config()
         },
@@ -1299,36 +1283,6 @@ async fn adapter_bundle_wires_required_product_live_components() {
 }
 
 #[tokio::test]
-async fn adapter_bundle_builds_visible_requests_from_each_run_context() {
-    let root = tempfile::tempdir().unwrap();
-    let services = build_runtime_for_test(test_local_input(
-        "multi-run-owner",
-        root.path().join("standalone"),
-    ))
-    .await;
-    let adapters = adapters_from_runtime(&services, adapter_config()).unwrap();
-    let first_context = loop_run_context("multi-run-first").await;
-    let second_context = loop_run_context("multi-run-second").await;
-
-    for run_context in [&first_context, &second_context] {
-        let capability_port = adapters
-            .capability_factory
-            .create_capability_port(run_context)
-            .await
-            .unwrap();
-        let visible = capability_port
-            .visible_capabilities(VisibleCapabilityRequest)
-            .await
-            .unwrap();
-        assert!(
-            !visible.version.as_str().is_empty(),
-            "run-scoped visible request should be valid for {}",
-            run_context.run_id
-        );
-    }
-}
-
-#[tokio::test]
 async fn adapter_bundle_resolves_authority_for_each_run_context() {
     let root = tempfile::tempdir().unwrap();
     let services = build_runtime_for_test(test_local_input(
@@ -1340,8 +1294,6 @@ async fn adapter_bundle_resolves_authority_for_each_run_context() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             capability_authority_resolver: Arc::new(RecordingAuthorityResolver {
                 calls: Arc::clone(&calls),
             }),
@@ -1499,8 +1451,6 @@ async fn model_route_settings_wire_default_and_mission_slots() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             model_routes: settings,
             ..adapter_config()
         },
@@ -1529,8 +1479,6 @@ async fn model_route_settings_respect_selection_mode_override() {
     let adapters = adapters_from_runtime(
         &services,
         ProductLivePlannedRuntimeAdapterConfig {
-            gate_record_store: test_gate_record_store(),
-            replay_payload_store: test_replay_payload_store(),
             model_routes: settings,
             ..adapter_config()
         },

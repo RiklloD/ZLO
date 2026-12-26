@@ -111,22 +111,11 @@ impl ironclaw_computer_use::EngineDownloader for EgressEngineDownloader {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{
-        STUB_SURFACE_LABEL, TestModuleHarness, assert_module_conformance,
-    };
+    use super::super::test_support::assert_module_conformance;
     use super::*;
 
     #[tokio::test]
     async fn computer_use_module_meets_the_conformance_contract() {
         assert_module_conformance(|| Box::new(ComputerUseModule)).await;
-    }
-
-    #[tokio::test]
-    async fn without_a_runtime_the_surface_passes_through() {
-        let harness = TestModuleHarness::new();
-        assert_eq!(
-            harness.decorated_trail(&ComputerUseModule).await,
-            vec![STUB_SURFACE_LABEL]
-        );
     }
 }

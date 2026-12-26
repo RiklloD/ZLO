@@ -10,11 +10,6 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use ironclaw_host_api::turn::ReplyTargetBindingRef;
-
-pub fn fake_reply_target(suffix: &str) -> ReplyTargetBindingRef {
-    ReplyTargetBindingRef::new(format!("reply:fake-{suffix}")).expect("valid reply target") // safety: test-support helper prefixes caller suffix into bounded ref
-}
 
 /// A recording [`crate::reply::ReplySink`]: captures every reconcile request
 /// (so a test can prove which revisions reached the edge, at which cadence

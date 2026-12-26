@@ -339,6 +339,16 @@ mod tests {
             "an extension whose manifest is visible to both reads is suppressed, \
              so the projection above is keyed on the extension asked about"
         );
+
+        assert_eq!(
+            service
+                .field_status(&ExtensionId::new("not-installed-extension").expect("extension id"))
+                .await
+                .expect(
+                    "an uninstalled extension has nothing to configure, and that is not an error"
+                ),
+            Vec::new(),
+        );
     }
 
     /// An installation store that answers one named extension's *first*

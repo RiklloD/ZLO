@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 3f4067e..65c408b 100644
+index 68030d88..10f9ed2e 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -7,6 +7,7 @@
@@ -10,7 +10,7 @@ index 3f4067e..65c408b 100644
  
  #if UI_LINUX_HAS_SHELL
  UI_LINUX_DEP_LIB("wayland-client");
-@@ -1039,6 +1040,35 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+@@ -1791,6 +1792,35 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
      return 1;
  }
  
@@ -46,7 +46,7 @@ index 3f4067e..65c408b 100644
  uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
      BORROW_SHELL(s, host);
      if (!s || !s->gpu || !path || path_len == 0 || path_len >= 4096u) return 0;
-@@ -1756,6 +1786,22 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+@@ -2568,6 +2598,22 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
      return 0;
  }
  
@@ -70,10 +70,10 @@ index 3f4067e..65c408b 100644
      (void)host; (void)path; (void)path_len;
      errno = ENOSYS;
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index 993273f..c4532eb 100644
+index e89734fd..0a2dd25c 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -227,6 +227,12 @@ uint64_t ui_gpu_render_scene(
+@@ -242,6 +242,12 @@ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
  bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
  uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
  void     ui_gpu_release_image(UiGpu *g, uint32_t image);
@@ -87,7 +87,7 @@ index 993273f..c4532eb 100644
  UiText  *ui_gpu_text(UiGpu *g);
  bool     ui_gpu_save_png(UiGpu *g, const char *path);
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 962a617..793c05d 100644
+index afbb843f..3c2198c3 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
 @@ -6,6 +6,7 @@
@@ -97,16 +97,8 @@ index 962a617..793c05d 100644
 +#include "../ui_shader.h"
  
  // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
- // include path (every real desktop Linux build). When -DUI_LINUX_HAS_TEXT=1 is forced without
-@@ -28,6 +29,7 @@ static void ui_measure_forget_text(const UiText *t);
- #if UI_LINUX_HAS_WGPU
- UI_LINUX_DEP_LIB("wgpu_native");
- #include <math.h>
-+#include <pthread.h>
- #include <stdatomic.h>
- #include <stdio.h>
- #include <stdlib.h>
-@@ -57,8 +59,27 @@ typedef struct {
+ // include path (every real desktop Linux build), unless -DUI_LINUX_MEASURE_DIRECT_HB=0 is set.
+@@ -59,6 +60,8 @@ typedef struct {
      WGPUTexture     tex;
      WGPUTextureView view;
      WGPUBindGroup   group;
@@ -114,6 +106,11 @@ index 962a617..793c05d 100644
 +    uint32_t        w, h;
  } Image;
  
+ // Refcounted device-lost latch shared by UiGpu and async wait states (DeviceWait, MapWait) whose
+@@ -86,6 +89,22 @@ static void on_device_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGP
+     DeviceLost *dl = (DeviceLost *)u1;
+     if (dl) atomic_store_explicit(&dl->lost, true, memory_order_release);
+ }
 +// One of the app's own fragment shaders (ui_shader.h) and what it reads.
 +typedef struct {
 +    atomic_uint         state;
@@ -130,11 +127,10 @@ index 962a617..793c05d 100644
 +    uint32_t            data_w, data_h;
 +    WGPUBindGroup       group;
 +} AppShader;
-+
+ 
  struct UiGpu {
      UiLinuxPostPass     post_next;
-     void               *post_ctx;
-@@ -92,6 +113,7 @@ struct UiGpu {
+@@ -120,6 +139,7 @@ struct UiGpu {
      WGPUSampler         linear;
      WGPUBindGroup       frame_bg;
      Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
@@ -142,7 +138,7 @@ index 962a617..793c05d 100644
      // Headless: the offscreen target every frame draws into and save_png reads.
      WGPUTexture         target_tex;
      WGPUTextureView     target_view;
-@@ -633,6 +655,212 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+@@ -999,6 +1019,212 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
      if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
  }
  
@@ -308,9 +304,9 @@ index 962a617..793c05d 100644
 +                             const float *block, uint64_t block_n,
 +                             const uint8_t *data, uint64_t data_len, uint32_t data_w, uint32_t data_h) {
 +    if (ui_gpu_shader_state(g, slot) != UI_SHADER_READY) return 0;
-+    if (w == 0 || h == 0 || w > MAX_IMAGE_DIM / 2u || h > MAX_IMAGE_DIM / 2u) return 0;
++    if (w == 0 || h == 0 || w > g->max_dim / 2u || h > g->max_dim / 2u) return 0;
 +    if (!block || block_n == 0 || block_n % 4u != 0 || block_n * sizeof(float) > UI_SHADER_BLOCK_MAX) return 0;
-+    if (!data || data_w == 0 || data_h == 0 || data_w > MAX_IMAGE_DIM / 2u || data_h > MAX_IMAGE_DIM / 2u) return 0;
++    if (!data || data_w == 0 || data_h == 0 || data_w > g->max_dim / 2u || data_h > g->max_dim / 2u) return 0;
 +    if ((uint64_t)data_w * data_h * 4u > data_len) return 0;
 +    uint32_t at = image ? image_index(image) : 0;
 +    if (image == 0) while (at < MAX_IMAGES && g->images[at].tex) at++;
@@ -355,16 +351,16 @@ index 962a617..793c05d 100644
  // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
  // an instance whose image is not uploaded draws nothing.
  static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
-@@ -1431,6 +1659,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+@@ -1940,6 +2166,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
  
  void ui_gpu_destroy(UiGpu *g) {
      if (!g) return;
 +    for (uint32_t i = 0; i < UI_MAX_SHADERS; i++) drop_app_shader(&g->shaders[i]);
      // Let every submitted frame finish before its buffers and textures go away.
-     if (g->device) wgpuDevicePoll(g->device, true, NULL);
+     if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
      // The swapchain is the device's and the queue's: unconfigure it before either is released, or
-@@ -1520,6 +1749,23 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
-     (void)g; (void)image;
+@@ -2044,6 +2271,23 @@ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
+     (void)g; (void)count;
  }
  
 +bool ui_gpu_shader_compile(UiGpu *g, uint32_t slot, const uint8_t *src, uint64_t len) {
@@ -388,30 +384,30 @@ index 962a617..793c05d 100644
      (void)g;
      return NULL;
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index 7a07159..d4ba1ee 100644
+index 5d1e4bd9..026d06bc 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -18,7 +18,7 @@ Package {
-         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"]
+@@ -19,7 +19,7 @@ Package {
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
          common: Link { include_dirs: ["."] }
          macos: Link {
--            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
-+            c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
+-            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
++            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "ui_shader_none.c"]
              include_dirs: ["mac"]
              c_flags: ["-std=c23", "-fobjc-arc"]
              frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
-@@ -47,7 +47,7 @@ Package {
+@@ -48,7 +48,7 @@ Package {
          }
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
--            c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
-+            c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c", "ui_shader_none.c"]
+-            c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
++            c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c", "ui_shader_none.c"]
              include_dirs: ["win", "mac"]
              c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
 diff --git a/pkg/ui/ui_shader.h b/pkg/ui/ui_shader.h
 new file mode 100644
-index 0000000..d98bd6e
+index 00000000..d98bd6ef
 --- /dev/null
 +++ b/pkg/ui/ui_shader.h
 @@ -0,0 +1,45 @@
@@ -462,7 +458,7 @@ index 0000000..d98bd6e
 +uint64_t blood_ui_window_shown(uint64_t host);
 diff --git a/pkg/ui/ui_shader_none.c b/pkg/ui/ui_shader_none.c
 new file mode 100644
-index 0000000..322ce34
+index 00000000..322ce345
 --- /dev/null
 +++ b/pkg/ui/ui_shader_none.c
 @@ -0,0 +1,22 @@

@@ -758,11 +758,6 @@ async fn executor_post_capability_trips_policy_and_sets_flags_in_final_state() {
         "pending_capability_bytes must be cleared after trip"
     );
 
-    // D-A: PostCapabilityStage no longer emits CompactionStarted directly;
-    // it threads the initiator through force_compact_initiator for
-    // PromptCompactionStep to emit on the next iteration. Because this test
-    // uses terminate_hint=true and the loop exits before the SkipModel
-    // iteration runs, compaction_started must NOT appear here.
     assert!(
         !host.progress_event_names().contains(&"compaction_started"),
         "compaction_started must NOT be emitted by PostCapabilityStage (D-A fix); \
@@ -845,8 +840,7 @@ async fn executor_skip_model_turn_bypasses_model_stage() {
     // F7: seed an input ack on the SkipModel iteration (iteration 2 = second
     // poll_inputs call). Batches are consumed in order; iteration 1 gets the
     // first (empty), iteration 2 gets the one with the ack token, iteration 3
-    // gets the third (empty). The SkipModel path must deliver this ack to the
-    // host (canonical.rs line ~317: pending_input_ack.ack(host).await?).
+    // gets the third (empty).
     let run_context = host.run_context().clone();
     // Seed a steering input ack for iteration 2 (the SkipModel iteration).
     // A Steering input is required to make consume_drainable_inputs advance the
@@ -896,11 +890,6 @@ async fn executor_skip_model_turn_bypasses_model_stage() {
          SkipModel iteration must bypass ModelStage"
     );
 
-    // D-A: PostCapabilityStage no longer emits CompactionStarted directly;
-    // it defers to PromptCompactionStep. In this mock environment the
-    // compaction_prompt.message_index is empty, so should_compact() returns
-    // Skip and no CompactionStarted event is emitted. The SkipModel route
-    // is confirmed by the model_requests().len() == 2 assertion above.
     assert!(
         !host.progress_event_names().contains(&"compaction_started"),
         "compaction_started must NOT appear when message_index is empty \
@@ -920,15 +909,11 @@ async fn executor_skip_model_turn_bypasses_model_stage() {
     // 3 completed turns (capabilities + SkipModel + reply).
     assert_eq!(final_state.stop_state.turns_completed, 3);
 
-    // F7: the ack token seeded for the SkipModel iteration must have been
-    // delivered to the host. This exercises the D1-regression path:
-    // PromptStep::SkipModel carries the ack out of PromptStage, then
-    // canonical.rs delivers it before stop.observe (line ~317).
     assert!(
         host.acked_input_tokens()
             .contains(&LoopInputAckToken::new("input-ack:skip-model-executor").expect("valid")),
         "ack token from the SkipModel iteration must be delivered to the host; \
-         if it is missing, canonical.rs is dropping the ack on the SkipModel path"
+         if it is missing, InputStage did not ack the drained input"
     );
 }
 
@@ -992,8 +977,6 @@ async fn executor_batch_accumulates_per_capability_bytes_and_trips() {
             .is_empty(),
         "pending_capability_bytes must be cleared after PostCapabilityStage trips"
     );
-    // D-A: PostCapabilityStage no longer emits CompactionStarted directly;
-    // the event is deferred to PromptCompactionStep on the next iteration.
     // Because this test uses terminate_hint=true and exits before the SkipModel
     // iteration runs, compaction_started must NOT appear here.
     assert!(
@@ -1009,21 +992,10 @@ async fn executor_batch_accumulates_per_capability_bytes_and_trips() {
     );
 }
 
-/// Post-§5.3 Stage 2 flip: the structured `ModelVisibleToolObservation` no
-/// longer rides the channel for an AwaitDependentRun outcome. The mapping
-/// collapses it to a `SafeSummary` preview and the executor sets
-/// `model_observation: None`; `append_capability_result_ref` then re-synthesizes
-/// a Success observation FROM the summary. So the appended result no longer
-/// carries the exact structured `ResultReference` observation the fixture
-/// scripted — it carries a synthesized success observation whose summary is the
-/// AwaitDependentRun safe_summary. This asserts that collapse, not the old
-/// structured-object equality.
 #[tokio::test]
 async fn await_dependent_run_preserves_model_observation_for_replay() {
     let result_ref =
         LoopResultRef::new("result:await-dependent-preserved-observation").expect("valid");
-    // The structured observation still travels on the outcome, but the mapping
-    // drops it in favor of the safe_summary preview (below).
     let observation = continuation_observation(&result_ref, 4_096);
     let awaited_summary = "awaited child completed".to_string();
     let host = MockHost::new(vec![provider_calls_response()]).with_batch_outcomes(vec![
@@ -1097,10 +1069,6 @@ async fn await_dependent_run_preserves_model_observation_for_replay() {
 /// called once (capability turn) before the gate fires.
 #[tokio::test]
 async fn await_dependent_run_byte_len_accumulates_and_trips_policy() {
-    // Iteration 1: model → AwaitDependentRun with 33 001 bytes. The gate fires and blocks the loop. Unlike SpawnedChildRun,
-    // the AwaitDependentRun path exits Blocked rather than Continue, so
-    // PostCapabilityStage does not evaluate the policy on this turn — but the
-    // bytes ARE accumulated into pending_capability_bytes before the block.
     let host = MockHost::new(vec![calls_response()]).with_batch_outcomes(vec![
         ironclaw_host_api::resolution::ResolutionBatch {
             resolutions: vec![

@@ -23,7 +23,6 @@ pub mod identity;
 pub mod redaction;
 
 pub use crate::product_adapter_error::ProtocolAuthFailure;
-pub use crate::product_adapter_error::ProtocolHttpEgressError;
 pub use auth::{AuthRequirement, ProtocolAuthEvidence, VerifiedAuthClaim};
 // The mint family is deliberately NOT re-exported here. One import path per
 // mint function, its owner's (`product_adapter::auth` for bearer/session,
@@ -35,4 +34,4 @@ pub use auth::{AuthRequirement, ProtocolAuthEvidence, VerifiedAuthClaim};
 pub use capabilities::{ProductAdapterCapabilities, ProductCapabilityFlag};
 pub use error::{ProductAdapterError, ProductSurfaceRejectionKind};
 pub use identity::{AdapterInstallationId, ProductAdapterId, ProductSurfaceKind};
-pub use redaction::{REDACTED_PLACEHOLDER, RedactedDebug, RedactedString};
+pub use redaction::{REDACTED_PLACEHOLDER, RedactedString};

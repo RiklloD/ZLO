@@ -5,11 +5,11 @@ preferred scale and says through its viewport how large it stands. Before, a des
 it smaller, a little soft. The scale may change while the window is open: the picture follows, and the program hears of it
 as of a new size. Without the two protocols nothing changes.
 diff --git a/pkg/ui/linux/protocols_linux.c b/pkg/ui/linux/protocols_linux.c
-index 8d10462..0ade45a 100644
+index 9aef3f34..81e2f2d0 100644
 --- a/pkg/ui/linux/protocols_linux.c
 +++ b/pkg/ui/linux/protocols_linux.c
-@@ -9,6 +9,10 @@ UI_LINUX_DEP_LIB("wayland-client");
- #include "third_party/xdg-decoration-unstable-v1-protocol.c"
+@@ -15,6 +15,10 @@ WL_PRIVATE __attribute__((weak)) const struct wl_interface zwp_tablet_tool_v2_in
+ };
  #undef WL_PRIVATE
  #include "third_party/pointer-gestures-unstable-v1-protocol.c"
 +#undef WL_PRIVATE
@@ -20,17 +20,17 @@ index 8d10462..0ade45a 100644
  #undef WL_PRIVATE
  #include "third_party/text-input-unstable-v3-protocol.c"
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index c4bbae7..e08ab2b 100644
+index 8893df0d..b552da92 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -370,6 +370,25 @@ static void compute_wayland_gpu_dims(
+@@ -465,6 +465,25 @@ static void compute_wayland_gpu_dims(
  
  static void wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
      int32_t want_bs = 1;
 +    if (s->port) {
 +        // Its size on the desktop: what it is in points, at the app's own scale. The compositor lays the picture
 +        // over exactly that, so any number of pixels is right.
-+        uint32_t cap = isfinite(es) && es > 0.0f ? (uint32_t)fminf(8192.0f / es, 16384.0f) : 8192u;
++        uint32_t cap = isfinite(es) && es > 0.0f ? (uint32_t)fminf((float)ui_gpu_max_dim(s->gpu) / es, 16384.0f) : ui_gpu_max_dim(s->gpu);
 +        uint32_t w = s->w_pt < 1u ? 1u : (s->w_pt > cap ? cap : s->w_pt);
 +        uint32_t h = s->h_pt < 1u ? 1u : (s->h_pt > cap ? cap : s->h_pt);
 +        int32_t pw = (int32_t)lroundf((float)w * ui_scale_of(s)), ph = (int32_t)lroundf((float)h * ui_scale_of(s));
@@ -46,26 +46,26 @@ index c4bbae7..e08ab2b 100644
 +        *es_out = es;
 +        return;
 +    }
-     compute_wayland_gpu_dims(s->w_pt, s->h_pt, es, s->wl_comp_ver, s->scale, gw_out, gh_out, es_out, &want_bs);
+     compute_wayland_gpu_dims(s->w_pt, s->h_pt, es, s->wl_comp_ver, s->scale, ui_gpu_max_dim(s->gpu), gw_out, gh_out, es_out, &want_bs);
      if (s->wl_surf && s->wl_comp_ver >= 3u && s->wl_buffer_scale != want_bs) {
          wl_surface_set_buffer_scale(s->wl_surf, want_bs);
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 9205117..bdcd0b6 100644
+index ca25d307..4fd5dbe1 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -11,6 +11,8 @@
- #include "third_party/xdg-shell-client-protocol.h"
+@@ -12,6 +12,8 @@
  #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+ #include "third_party/cursor-shape-v1-client-protocol.h"
  #include "third_party/pointer-gestures-unstable-v1-client-protocol.h"
 +#include "third_party/viewporter-client-protocol.h"
 +#include "third_party/fractional-scale-v1-client-protocol.h"
  #if UI_LINUX_HAS_TEXT_INPUT
  #include "third_party/text-input-unstable-v3-client-protocol.h"
  #endif
-@@ -175,6 +177,13 @@ typedef struct LinuxShell {
-     struct wl_compositor *wl_comp;
+@@ -193,6 +195,13 @@ typedef struct LinuxShell {
      uint32_t              wl_comp_ver;
      int32_t               wl_buffer_scale;
+     bool                  wl_scale_pending; // a new buffer scale waits for a buffer that fits it
 +    // Where the desktop speaks of fractions: the window is drawn at 's->scale' itself, 1.25 as well as 2, its
 +    // buffer scale stays 1 and the viewport says how large it stands on the desktop ('port_w' by 'port_h').
 +    struct wp_viewporter                 *porter;
@@ -78,7 +78,7 @@ index 9205117..bdcd0b6 100644
      struct zxdg_toplevel_decoration_v1 *deco;
 diff --git a/pkg/ui/linux/third_party/fractional-scale-v1-client-protocol.h b/pkg/ui/linux/third_party/fractional-scale-v1-client-protocol.h
 new file mode 100644
-index 0000000..b3e0f8c
+index 00000000..b3e0f8ce
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/fractional-scale-v1-client-protocol.h
 @@ -0,0 +1,264 @@
@@ -348,7 +348,7 @@ index 0000000..b3e0f8c
 +#endif
 diff --git a/pkg/ui/linux/third_party/fractional-scale-v1-protocol.c b/pkg/ui/linux/third_party/fractional-scale-v1-protocol.c
 new file mode 100644
-index 0000000..e0155fe
+index 00000000..e0155fee
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/fractional-scale-v1-protocol.c
 @@ -0,0 +1,74 @@
@@ -428,7 +428,7 @@ index 0000000..e0155fe
 +
 diff --git a/pkg/ui/linux/third_party/viewporter-client-protocol.h b/pkg/ui/linux/third_party/viewporter-client-protocol.h
 new file mode 100644
-index 0000000..e6ab726
+index 00000000..e6ab7265
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/viewporter-client-protocol.h
 @@ -0,0 +1,394 @@
@@ -828,7 +828,7 @@ index 0000000..e6ab726
 +#endif
 diff --git a/pkg/ui/linux/third_party/viewporter-protocol.c b/pkg/ui/linux/third_party/viewporter-protocol.c
 new file mode 100644
-index 0000000..3714374
+index 00000000..3714374d
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/viewporter-protocol.c
 @@ -0,0 +1,75 @@
@@ -908,10 +908,31 @@ index 0000000..3714374
 +};
 +
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 041247f..bd07f46 100644
+index c7ab248d..fc312a1c 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -697,6 +697,22 @@ static void wl_surf_leave(void *d, struct wl_surface *surf, struct wl_output *o)
+@@ -572,7 +572,9 @@ static const struct wl_keyboard_listener kbd_l = {
+ static bool themed_cursor(LinuxShell *s, uint32_t kind) {
+ #if UI_LINUX_HAS_WL_CURSOR
+     if (!s->wl_ptr || !s->wl_shm || !s->wl_comp) return false;
+-    int32_t scale = s->wl_buffer_scale > 0 ? s->wl_buffer_scale : 1;
++    // Pointers come in whole scales: the next larger one, which the desktop makes smaller.
++    int32_t scale = s->port ? (int32_t)ceilf(s->scale - 0.001f) : s->wl_buffer_scale;
++    if (scale < 1) scale = 1;
+     if (!s->cursor_theme || s->cursor_theme_scale != scale) {
+         if (s->cursor_theme) wl_cursor_theme_destroy(s->cursor_theme);
+         const char *size_env = getenv("XCURSOR_SIZE");
+@@ -826,7 +828,8 @@ static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, in
+ }
+ // As sharp as the sharpest output the window is on; on none, it keeps the scale it has.
+ static void follow_output_scale(LinuxShell *s) {
+-    if (s->wl_comp_ver < 3u) return;
++    // A window with a viewport hears its scale from frac_scale.
++    if (s->wl_comp_ver < 3u || s->port) return;
+     int32_t sc = 0;
+     for (uint32_t i = 0; i < s->out_n; i++) if (s->out_shows[i] && s->out_scale[i] > sc) sc = s->out_scale[i];
+     if (sc > 4) sc = 4;
+@@ -878,6 +881,22 @@ static void wl_surf_leave(void *d, struct wl_surface *surf, struct wl_output *o)
  }
  static const struct wl_surface_listener wl_surf_l = { .enter = wl_surf_enter, .leave = wl_surf_leave };
  
@@ -925,7 +946,7 @@ index 041247f..bd07f46 100644
 +    s->scale = next;
 +    if (!s->gpu) return;
 +    resize_gpu_for_shell(s);
-+    wayland_apply_cursor(s);
++    (void)apply_cursor(s, s->cur_kind);
 +    push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
 +    ui_linux_request_repaint(s);
 +}
@@ -934,7 +955,7 @@ index 041247f..bd07f46 100644
  static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t ser) { (void)d; xdg_wm_base_pong(b, ser); }
  static const struct xdg_wm_base_listener wm_l = { .ping = wm_ping };
  
-@@ -885,6 +901,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+@@ -1120,6 +1139,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      } else if (strcmp(iface, zwp_pointer_gestures_v1_interface.name) == 0 && !s->gestures) {
          s->gestures = wl_registry_bind(reg, name, &zwp_pointer_gestures_v1_interface, 1);
          ensure_pinch(s);
@@ -945,9 +966,9 @@ index 041247f..bd07f46 100644
      } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
          WlClipState *cs = wl_clip_find(s);
          if (cs && !cs->mgr) {
-@@ -943,6 +963,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
-     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
+@@ -1248,6 +1271,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     }
+     destroy_toplevel(s);
      wayland_drop_frame(s);
 +    if (s->frac) { wp_fractional_scale_v1_destroy(s->frac); s->frac = NULL; }
 +    if (s->port) { wp_viewport_destroy(s->port); s->port = NULL; }
@@ -957,7 +978,7 @@ index 041247f..bd07f46 100644
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
      release_wl_pointer(s);
-@@ -1000,7 +1025,13 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -1305,7 +1333,13 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
      s->wl_surf = wl_compositor_create_surface(s->wl_comp);
      if (!s->wl_surf) goto fail;
      wl_surface_add_listener(s->wl_surf, &wl_surf_l, s);
@@ -972,23 +993,12 @@ index 041247f..bd07f46 100644
          wl_surface_set_buffer_scale(s->wl_surf, sc);
          s->wl_buffer_scale = sc;
      }
-@@ -1188,7 +1219,9 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
- UI_LINUX_INTERNAL void wayland_apply_cursor(LinuxShell *s) {
- #if UI_LINUX_HAS_WL_CURSOR
-     if (!s->wl_ptr || !s->wl_shm || !s->wl_comp || s->ptr_enter_serial == 0u) return;
--    int32_t scale = s->wl_buffer_scale > 0 ? s->wl_buffer_scale : 1;
-+    // Pointers come in whole scales: the next larger one, which the desktop makes smaller.
-+    int32_t scale = s->port ? (int32_t)ceilf(s->scale - 0.001f) : s->wl_buffer_scale;
-+    if (scale < 1) scale = 1;
-     if (!s->cursor_theme || s->cursor_theme_scale != scale) {
-         if (s->cursor_theme) wl_cursor_theme_destroy(s->cursor_theme);
-         const char *size_env = getenv("XCURSOR_SIZE");
-@@ -1257,7 +1290,7 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
-         }
-         if (!found) return 0u;
+@@ -1564,7 +1598,7 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
+         w_px = h_px;
+         h_px = tmp;
      }
 -    float sc = s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f;
 +    float sc = s->port && s->scale > 0.0f ? s->scale : (s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f);
-     float w_pt = (float)s->out_w_px[idx] / sc;
-     float h_pt = (float)s->out_h_px[idx] / sc;
+     float w_pt = (float)w_px / sc;
+     float h_pt = (float)h_px / sc;
      memset(out, 0, sizeof(*out));

@@ -651,7 +651,7 @@ impl LifecycleIsolationFixture {
         .await
         .expect("production runtime builds");
         let webui = runtime
-            .product_surface(None)
+            .product_surface()
             .expect("production product surface builds");
         Self {
             root,

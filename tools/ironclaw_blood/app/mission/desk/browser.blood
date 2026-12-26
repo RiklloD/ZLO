@@ -19,6 +19,7 @@ pub struct Part {
     pub recent: Vec<str> = []
     /// What is served here; none until it was looked for.
     pub servers: Option<Vec<zlo.mission.desk.servers.Server>> = .None
+    pub held: Held = Held {}
 }
 
 pub enum Msg {
@@ -150,8 +151,26 @@ fn take(mut all: Vec<Link>, said: Option<str>, from: str, at: i64) {
     for url in zlo.mission.desk.links.found(words) { if !url.contains("…") { all.push(Link { url: url.clone(), from: from.clone(), at }) } }
 }
 
-/// The links agents left in what they found, on every computer; the newest first, each once.
-pub fn links(s: zlo.State) -> Vec<Link> {
+/// The links the garden's results hold, as they were read last: every result is searched for them, so not for every
+/// picture.
+pub struct Held { turn: Option<u64> = .None, links: Vec<Link> = [], pub read: u64 = 0 }
+
+/// After a turn: reads them again where the map changed.
+pub fn reread(mut s: zlo.State) {
+    if s.mission.desk.browser.held.turn == .Some(s.mission.store.turn) { return }
+    let links = in_garden(s)
+    s.mission.desk.browser.held = Held { turn: .Some(s.mission.store.turn), links, read: s.mission.desk.browser.held.read + 1 }
+}
+
+/// The newest first, each once, no more than are listed.
+fn newest(move all: Vec<Link>) -> Vec<Link> {
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    let out: Vec<Link> = []
+    for l in all { if out.len() < LINKS && !out.any({ x => x.url == l.url }) { out.push(l.clone()) } }
+    out
+}
+
+fn in_garden(s: zlo.State) -> Vec<Link> {
     let all: Vec<Link> = []
     for f in s.mission.store.map.profiles {
         for p in f.projects {
@@ -159,6 +178,13 @@ pub fn links(s: zlo.State) -> Vec<Link> {
             for t in p.tasks { take(mut all, t.outcome, t.title, t.last_activity_at) }
         }
     }
+    newest(move all)
+}
+
+/// The links agents left in what they found, on every computer; the newest first, each once.
+pub fn links(s: zlo.State) -> Vec<Link> {
+    let held = s.mission.desk.browser.held
+    let all: Vec<Link> = if held.turn == .Some(s.mission.store.turn) { [l.clone() for l in held.links] } else { in_garden(s) }
     // What the open sheet's thread says is work of now.
     if zlo.mission.sheet.thread(s) is .Some(t) && zlo.mission.thread.rows(s, t) is .Some(rows) {
         let title = zlo.mission.sheet.title(s)
@@ -166,10 +192,7 @@ pub fn links(s: zlo.State) -> Vec<Link> {
             if rows[rows.len() - 1 - n] is .Assistant { text, .. } { take(mut all, .Some(text.clone()), title, s.wall_ms) }
         }
     }
-    all.sort_by { a, b => b.at.cmp(a.at) }
-    let out: Vec<Link> = []
-    for l in all { if out.len() < LINKS && !out.any({ x => x.url == l.url }) { out.push(l.clone()) } }
-    out
+    newest(move all)
 }
 
 // ── drawing ──────────────────────────────────────────────────────────────

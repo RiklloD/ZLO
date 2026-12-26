@@ -4,8 +4,6 @@ use thiserror::Error;
 pub enum RebornBuildError {
     #[error("invalid reborn composition configuration: {reason}")]
     InvalidConfig { reason: String },
-    #[error("reborn composition requires database handle for {backend}")]
-    MissingDatabaseHandle { backend: &'static str },
     #[error("reborn composition requires configured production trust policy")]
     MissingProductionTrustPolicy,
     #[error("reborn composition requires resolved runtime policy")]

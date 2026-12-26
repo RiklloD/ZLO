@@ -26,15 +26,12 @@ pub struct ContentDigest(pub u64);
 /// Errors that may surface when building a [`ContentDigest`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ContentDigestError {
-    #[error("content contained non-finite number (NaN/Infinity)")]
-    NonFiniteNumber,
     #[error("content failed JCS canonicalization: {reason}")]
     CanonicalizationFailed { reason: String },
 }
 
 impl ContentDigest {
     pub fn from_json_value(value: &Value) -> Result<Self, ContentDigestError> {
-        reject_non_finite_numbers(value)?;
         let normalized = normalize_for_hash(value);
         let canonical = serde_jcs::to_vec(&normalized).map_err(|error| {
             ContentDigestError::CanonicalizationFailed {
@@ -65,32 +62,6 @@ pub fn normalize_for_hash(value: &Value) -> Value {
                 filtered.insert(key.clone(), normalize_for_hash(val));
             }
             Value::Object(filtered)
-        }
-    }
-}
-
-fn reject_non_finite_numbers(value: &Value) -> Result<(), ContentDigestError> {
-    match value {
-        Value::Null | Value::Bool(_) | Value::String(_) => Ok(()),
-        Value::Number(number) => {
-            if let Some(float) = number.as_f64()
-                && !float.is_finite()
-            {
-                return Err(ContentDigestError::NonFiniteNumber);
-            }
-            Ok(())
-        }
-        Value::Array(items) => {
-            for item in items {
-                reject_non_finite_numbers(item)?;
-            }
-            Ok(())
-        }
-        Value::Object(object) => {
-            for child in object.values() {
-                reject_non_finite_numbers(child)?;
-            }
-            Ok(())
         }
     }
 }

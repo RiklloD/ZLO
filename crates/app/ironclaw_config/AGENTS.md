@@ -11,7 +11,6 @@ this file is the canonical home for its working rules.)
   - `home.rs` — Reborn home resolution.
   - `profile.rs` — profile contracts.
   - `boot.rs`, `config_file.rs` — boot/config file loading.
-  - `doctor.rs` — config diagnostics.
   - `secrets_guard.rs` — secret/config guardrails.
   - `retired_sections.rs` — the compatibility window for `config.toml`
     sections this crate used to define and no longer does.
@@ -20,7 +19,7 @@ this file is the canonical home for its working rules.)
 ## What This Crate Owns
 
 - Boot configuration contracts for the standalone IronClaw Reborn binary.
-- Reborn home/profile/config-file/doctor/secrets-guard types and validation.
+- Reborn home/profile/config-file/secrets-guard types and validation.
 - Pure config parsing/validation helpers that can be shared by CLI and composition.
 
 ## Do Not Move In Here
@@ -53,7 +52,7 @@ for two weeks.
 ## Validation
 
 - Fast local check: `cargo test -p ironclaw_config`
-- Focused tests: `profile_contract`, `doctor_contract`, `home_contract`.
+- Focused tests: `profile_contract`, `home_contract`.
 - Boundary check after dependency/API changes: `cargo test -p ironclaw_architecture_tests`
 
 ## Agent Notes

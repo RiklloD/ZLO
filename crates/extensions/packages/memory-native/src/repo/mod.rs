@@ -135,6 +135,12 @@ pub trait MemoryDocumentRepository: Send + Sync {
         scope: &MemoryDocumentScope,
     ) -> Result<Vec<MemoryDocumentPath>, FilesystemError>;
 
+    /// Whether [`list_documents`](Self::list_documents) of the path's scope
+    /// would name `path`. The default lists; a store with a point read overrides.
+    async fn contains_document(&self, path: &MemoryDocumentPath) -> Result<bool, FilesystemError> {
+        Ok(self.list_documents(path.scope()).await?.contains(path))
+    }
+
     async fn search_documents(
         &self,
         scope: &MemoryDocumentScope,

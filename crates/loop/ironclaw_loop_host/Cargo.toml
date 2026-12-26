@@ -19,9 +19,8 @@ ignored = ["ironclaw_trace_commons"]
 layer = "loops"
 
 [features]
-# Compatibility feature for downstream test configurations; also builds the
-# in-memory approval stores `SyntheticApprovalGate::in_memory_for_test` uses.
-test-support = ["ironclaw_approvals/test-support", "ironclaw_authorization/test-support"]
+# Compatibility feature for downstream test configurations.
+test-support = []
 
 [dependencies]
 async-trait = { workspace = true }

@@ -297,15 +297,7 @@ async fn webui_projection_holds_cursor_when_completed_preview_is_pending() {
         runtime_payloads_delivered: first.payloads[1].delivered,
         ..Default::default()
     });
-    let advanced = batch
-        .push_durable_runtime_payloads(
-            pending_resume.final_cursor,
-            pending_resume.item_cursor,
-            pending_resume.payloads,
-            pending_resume.total,
-            pending_resume.already_delivered,
-        )
-        .unwrap();
+    let advanced = batch.push_durable_runtime_payloads(pending_resume).unwrap();
     assert!(!advanced);
     assert_eq!(batch.cursor.runtime_item, Some(first.item_cursor.runtime));
     assert_eq!(
@@ -371,15 +363,7 @@ async fn webui_projection_advances_stale_completed_activity_without_preview_reco
     ));
 
     let mut batch = ProductSurfaceProjectionBatch::new(ProductSurfaceProjectionCursor::default());
-    let advanced = batch
-        .push_durable_runtime_payloads(
-            item.final_cursor,
-            item.item_cursor,
-            item.payloads,
-            item.total,
-            item.already_delivered,
-        )
-        .unwrap();
+    let advanced = batch.push_durable_runtime_payloads(item).unwrap();
     assert!(advanced);
     assert_eq!(batch.cursor.runtime, Some(fixture.cursor));
     assert_eq!(batch.cursor.runtime_item, None);
@@ -427,15 +411,7 @@ async fn webui_projection_advances_held_cursor_when_pending_preview_times_out() 
         runtime_payloads_delivered: first.payloads[1].delivered,
         ..Default::default()
     });
-    let advanced = batch
-        .push_durable_runtime_payloads(
-            timed_out.final_cursor,
-            timed_out.item_cursor,
-            timed_out.payloads,
-            timed_out.total,
-            timed_out.already_delivered,
-        )
-        .unwrap();
+    let advanced = batch.push_durable_runtime_payloads(timed_out).unwrap();
     assert!(advanced);
     assert_eq!(batch.cursor.runtime, Some(fixture.cursor));
     assert_eq!(batch.cursor.runtime_item, None);

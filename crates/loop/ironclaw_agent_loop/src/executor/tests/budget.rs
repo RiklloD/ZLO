@@ -27,6 +27,7 @@ async fn budget_stage_exits_at_iteration_limit() {
         .expect("budget stage");
 
     assert!(matches!(step, BudgetStep::Exit(LoopExit::Failed(_))));
+    assert_eq!(host.model_requests().len(), 1);
     assert_eq!(host.checkpoint_kinds(), vec![LoopCheckpointKind::Final]);
 }
 

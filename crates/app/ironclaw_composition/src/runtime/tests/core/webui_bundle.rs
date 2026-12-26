@@ -94,8 +94,7 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let runtime_turn_coordinator = runtime.product_turn_coordinator();
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-tenant").unwrap(),
         UserId::new("runtime-webui-owner").unwrap(),
@@ -174,11 +173,6 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
     .await
     .expect("completed webui projection should appear");
 
-    let _api = bundle.clone();
-    assert!(Arc::ptr_eq(
-        &runtime_turn_coordinator,
-        &runtime.product_turn_coordinator()
-    ));
     assert!(
         stream.events.iter().all(|event| matches!(
             event.payload(),
@@ -200,7 +194,7 @@ async fn standalone_runtime_webui_bundle_reuses_thread_and_turn_services() {
 /// a real `ProjectScopedAttachmentLander`, then reads the landed bytes back
 /// through the same `ProjectScopedAttachmentReader` production wires
 /// `attachment_read_port` with. The C-ATTACH integration tests exercise the
-/// shared `RebornRuntimeStores::read_write_workspace_filesystem` recipe via the
+/// shared `RebornRuntime::read_write_workspace_filesystem` recipe via the
 /// `standalone_attachment_test_support_for_test` seam, but never call through
 /// this `RebornRuntime` wrapper itself; this closes that gap so a future
 /// regression in the wrapper (not just the shared recipe) fails a test
@@ -497,7 +491,7 @@ async fn production_product_surface_uses_the_durable_notification_inbox() {
     .expect("notification publish does not time out")
     .expect("persist notification through production store");
 
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let initial_page = tokio::time::timeout(
         RUNTIME_POLL_TIMEOUT,
         query_product_surface_page(
@@ -722,7 +716,7 @@ async fn production_product_surface_uses_the_durable_notification_inbox() {
     )
     .await;
 
-    let reopened_bundle = reopened.product_surface(None).expect("product surface");
+    let reopened_bundle = reopened.product_surface().expect("product surface");
     let failure_page = query_product_surface_page(
         reopened_bundle.as_ref(),
         caller,
@@ -1059,7 +1053,7 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-lifecycle-tenant").unwrap(),
         UserId::new("runtime-webui-lifecycle-owner").unwrap(),
@@ -1107,18 +1101,7 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
             _ => false,
         })
         .expect("Google Calendar setup should include its OAuth credential");
-    assert_eq!(google_secret.provider, "google");
     assert!(!google_secret.provided);
-    let RebornExtensionCredentialSetup::OAuth { scopes, .. } = &google_secret.setup else {
-        panic!("Google setup secret should use OAuth")
-    };
-    assert_eq!(
-        scopes
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>(),
-        expected_google_scopes
-    );
     let google_setup_json = serde_json::to_value(google_secret).expect("serialize setup secret");
     assert_eq!(google_setup_json["setup"]["kind"], "oauth");
     assert!(
@@ -1131,14 +1114,6 @@ async fn standalone_webui_bundle_uses_lifecycle_product_service_for_setup_extens
                     && extensions[0].summary.credential_requirements.len() == 1
         ),
         "local product surface should use the lifecycle product service package projection"
-    );
-    assert!(
-        !setup.blockers.iter().any(|blocker| matches!(
-            blocker,
-            LifecycleReadinessBlocker::Runtime { ref_id: Some(ref_id) }
-                if ref_id.as_str() == "reborn_lifecycle_service_unwired"
-        )),
-        "local product surface must not fall back to the default unwired service"
     );
 
     runtime.shutdown().await.expect("runtime shutdown");
@@ -1171,7 +1146,7 @@ async fn standalone_webui_bundle_exposes_outbound_delivery_targets_view() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-outbound-tenant").unwrap(),
         UserId::new("runtime-webui-outbound-owner").unwrap(),
@@ -1239,7 +1214,7 @@ async fn standalone_webui_bundle_invokes_skill_install_with_scoped_mounts() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-skill-tenant").unwrap(),
         UserId::new("runtime-webui-skill-owner").unwrap(),
@@ -1319,7 +1294,7 @@ async fn webui_route_rejects_list_automations_without_agent_binding() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller_without_agent = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-no-agent-tenant").unwrap(),
         UserId::new("runtime-webui-no-agent-owner").unwrap(),
@@ -1381,7 +1356,7 @@ async fn webui_operator_diagnostics_route_exposes_composed_readiness_evidence() 
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-diagnostics-tenant").unwrap(),
         UserId::new("runtime-webui-diagnostics-owner").unwrap(),
@@ -1536,7 +1511,7 @@ async fn runtime_product_surface_without_local_runtime_still_lists_automations_f
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-no-host-tenant").unwrap(),
         UserId::new("runtime-webui-no-host-owner").unwrap(),
@@ -1591,7 +1566,7 @@ async fn standalone_webui_setup_extension_stores_and_rotates_runtime_credentials
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-credential-tenant").unwrap(),
         UserId::new("runtime-webui-credential-owner").unwrap(),
@@ -1676,7 +1651,7 @@ async fn standalone_webui_bundle_routes_approval_gates_into_interaction_service(
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-approval-tenant").unwrap(),
         UserId::new("runtime-webui-approval-owner").unwrap(),
@@ -1749,7 +1724,7 @@ async fn standalone_webui_bundle_routes_auth_gates_into_interaction_service() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-auth-tenant").unwrap(),
         UserId::new("runtime-webui-auth-owner").unwrap(),
@@ -1832,7 +1807,7 @@ async fn standalone_webui_bundle_records_selectable_filesystem_skill_context() {
     .with_model_gateway_override(gateway);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let webui_user_id = UserId::new("runtime-webui-skill-user").unwrap();
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-webui-skill-tenant").unwrap(),

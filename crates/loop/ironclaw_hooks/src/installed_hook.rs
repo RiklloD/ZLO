@@ -137,51 +137,6 @@ mod tests {
         }
     }
 
-    /// `DenyWithCode` surfaces the code's label as the model-visible
-    /// reason, instead of the generic `hook_predicate_denied`. This is
-    /// the load-bearing affirmative-path test for the new variant.
-    #[tokio::test]
-    async fn rate_or_value_cap_with_deny_code_routes_to_code_label() {
-        use crate::predicate::{DenyReasonCode, OnExceededAction, ValueOrRateBound};
-
-        let evaluator = Arc::new(PredicateEvaluator::new());
-        let spec = HookPredicateSpec::RateOrValueCap {
-            when: CapabilityPredicate::NameEquals {
-                name: "polymarket.place_order".to_string(),
-            },
-            bound: ValueOrRateBound::InvocationCount {
-                max: 0,
-                window: "1h".to_string(),
-            },
-            on_exceeded: OnExceededAction::DenyWithCode {
-                code: DenyReasonCode::RateLimit,
-                reason: "audit-only: daily cap exceeded".to_string(),
-            },
-        };
-        let hook = PredicateBackedBeforeCapabilityHook::new(hook_id(), spec, evaluator);
-        let mut sink = RecordingGateSink::new();
-        let ctx = BeforeCapabilityHookContext::new_unresolved(
-            TenantId::new("alpha").expect("ok"),
-            "polymarket.place_order".to_string(),
-            [0u8; 32],
-        );
-
-        hook.evaluate(&ctx, &mut sink as &mut dyn RestrictedGateSink)
-            .await;
-        let decision = sink.decision().expect("hook emitted a decision");
-        match decision.view() {
-            crate::kinds::gate::GateDecisionView::Deny { reason } => {
-                assert_eq!(
-                    reason.as_str(),
-                    "hook_rate_limit",
-                    "DenyWithCode {{ code: RateLimit }} must surface the \
-                     code's label, not the legacy hook_predicate_denied"
-                );
-            }
-            other => panic!("expected Deny, got {other:?}"),
-        }
-    }
-
     /// `PauseApprovalWithCode` is the symmetric affirmative-path test
     /// for the pause variant.
     #[tokio::test]

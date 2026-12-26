@@ -13,12 +13,6 @@
 //! `/tenant-shared/reborn-identity` mount, and (3) records are partitioned by
 //! the per-call tenant so one owner-scoped store cannot leak identities across
 //! tenants.
-//!
-//! Lives in its own integration-test binary (mirroring
-//! `production_runtime_automations.rs`) so the CPU-heavy production build does
-//! not starve the lib unit tests' hard `RunTimeout` budgets, and is gated on
-//! `libsql` because the production-runtime path under test requires the libSQL
-//! substrate.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;
@@ -101,7 +95,6 @@ async fn production_runtime_wires_identity_resolver_and_isolates_tenants() {
             "prod-identity-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")

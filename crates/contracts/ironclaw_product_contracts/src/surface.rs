@@ -344,16 +344,6 @@ pub struct ProductSurfaceError {
     pub validation_code: Option<ProductSurfaceValidationCode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProductSurfaceHttpErrorParts {
-    pub code: ProductSurfaceErrorCode,
-    pub kind: ProductSurfaceErrorKind,
-    pub status_code: u16,
-    pub retryable: bool,
-    pub field: Option<String>,
-    pub validation_code: Option<ProductSurfaceValidationCode>,
-}
-
 impl ProductSurfaceError {
     pub fn from_status(code: ProductSurfaceErrorCode, status_code: u16, retryable: bool) -> Self {
         Self::from_status_kind(code, default_kind_for_code(code), status_code, retryable)
@@ -417,28 +407,6 @@ impl ProductSurfaceError {
     pub fn internal_from(source: impl std::fmt::Display) -> Self {
         tracing::error!(error = %source, "internal product surface error");
         Self::internal()
-    }
-
-    pub fn http_parts(&self) -> ProductSurfaceHttpErrorParts {
-        ProductSurfaceHttpErrorParts {
-            code: self.code,
-            kind: self.kind,
-            status_code: self.status_code,
-            retryable: self.retryable,
-            field: self.field.clone(),
-            validation_code: self.validation_code,
-        }
-    }
-
-    pub fn into_http_parts(self) -> ProductSurfaceHttpErrorParts {
-        ProductSurfaceHttpErrorParts {
-            code: self.code,
-            kind: self.kind,
-            status_code: self.status_code,
-            retryable: self.retryable,
-            field: self.field,
-            validation_code: self.validation_code,
-        }
     }
 }
 

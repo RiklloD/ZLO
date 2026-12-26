@@ -275,6 +275,16 @@ short page. The local backend stats only the entries it returns, and skips —
 then refills past — an entry deleted between enumeration and `stat`. Pinned by
 `list_dir_page_contract` in `tests/db_root_filesystem_contract.rs`.
 
+## Which records exist
+
+`record_paths(path, kind)` gives the paths of every record of one kind at or
+below `path`, in byte order: what `query` with `Filter::All` finds, without
+reading contents or projections. Use it to list or to ask whether something
+is there; it needs the same permission as `query`. The default answers from
+`query`, so a decorator that does not forward it stays right and is only
+slower. Pinned by `record_paths_contract` in
+`tests/db_root_filesystem_contract.rs`.
+
 ## Asking whether a folder changed
 
 `subtree_mark(path)` gives a short text for every entry below `path` as it is

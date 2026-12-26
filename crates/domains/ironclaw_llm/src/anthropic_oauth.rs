@@ -1033,9 +1033,28 @@ enum AnthropicContentBlock {
     Thinking { thinking: String, signature: String },
     #[serde(rename = "redacted_thinking")]
     RedactedThinking { data: String },
+    /// Per-request host guidance (recalled memory, the clock, loop control),
+    /// a plain text block on the wire. The next request no longer has it, so
+    /// it must stay behind the last cache breakpoint: an entry that contains
+    /// it is paid for and can never be read.
+    #[serde(rename = "text")]
+    HostReminder { text: String },
 }
 
 impl AnthropicContentBlock {
+    /// Whether a `cache_control` breakpoint may sit on this block.
+    fn can_carry_breakpoint(&self) -> bool {
+        match self {
+            Self::Text { .. }
+            | Self::Image { .. }
+            | Self::ToolUse { .. }
+            | Self::ToolResult { .. } => true,
+            Self::Thinking { .. } | Self::RedactedThinking { .. } | Self::HostReminder { .. } => {
+                false
+            }
+        }
+    }
+
     /// Stamp a `cache_control` breakpoint on this block.
     fn set_cache_control(&mut self, marker: serde_json::Value) {
         match self {
@@ -1043,9 +1062,8 @@ impl AnthropicContentBlock {
             | Self::Image { cache_control, .. }
             | Self::ToolUse { cache_control, .. }
             | Self::ToolResult { cache_control, .. } => *cache_control = Some(marker),
-            // Thinking blocks cannot carry `cache_control`; they are never the
-            // trailing block of a message (tool_use always follows them).
-            Self::Thinking { .. } | Self::RedactedThinking { .. } => {}
+            // Never selected: see `can_carry_breakpoint`.
+            Self::Thinking { .. } | Self::RedactedThinking { .. } | Self::HostReminder { .. } => {}
         }
     }
 }
@@ -1149,61 +1167,6 @@ fn user_image_blocks(parts: &[ContentPart]) -> Vec<AnthropicContentBlock> {
         .collect()
 }
 
-/// Place the explicit Anthropic `cache_control` breakpoints (issue #6984):
-/// the system prompt, the last tool definition, and the last content block of
-/// the last message. Mirrors pi's placement so the tool/system prefix and the
-/// growing conversation each cache independently. All markers carry the same
-/// TTL, satisfying Anthropic's longer-TTL-first ordering rule. No-op when
-/// retention is `None`, preserving the legacy wire shape (plain-string
-/// system, no markers).
-fn apply_cache_breakpoints(
-    request: &mut AnthropicRequest,
-    retention: crate::config::CacheRetention,
-) {
-    let Some(marker) = retention.cache_control_json() else {
-        return;
-    };
-
-    // convert_messages only ever produces the string form, but restore any
-    // other value untouched rather than dropping it on the floor.
-    request.system = match request.system.take() {
-        Some(AnthropicSystem::Text(text)) => {
-            Some(AnthropicSystem::Blocks(vec![AnthropicSystemBlock {
-                block_type: "text",
-                text,
-                cache_control: Some(marker.clone()),
-            }]))
-        }
-        other => other,
-    };
-
-    if let Some(tools) = request.tools.as_mut()
-        && let Some(last) = tools.last_mut()
-    {
-        last.cache_control = Some(marker.clone());
-    }
-
-    if let Some(last_message) = request.messages.last_mut() {
-        match &mut last_message.content {
-            // Empty text blocks cannot carry cache_control (API rejects
-            // them), so an empty trailing message keeps the string form.
-            AnthropicContent::Text(text) if !text.is_empty() => {
-                last_message.content =
-                    AnthropicContent::Blocks(vec![AnthropicContentBlock::Text {
-                        text: std::mem::take(text),
-                        cache_control: Some(marker),
-                    }]);
-            }
-            AnthropicContent::Text(_) => {}
-            AnthropicContent::Blocks(blocks) => {
-                if let Some(last_block) = blocks.last_mut() {
-                    last_block.set_cache_control(marker);
-                }
-            }
-        }
-    }
-}
-
 /// Anthropic takes native JSON Schema `input_schema`s with optional fields,
 /// so tools get the flatten-only policy: top-level `oneOf`/`anyOf`/`allOf`
 /// (which the API rejects) are flattened, but optional fields are never
@@ -1280,22 +1243,18 @@ fn convert_messages(
                 // fold the reminder into the trailing user message. Appending
                 // keeps any tool_result blocks first in that message, which
                 // Anthropic also requires.
+                //
+                // It gets a block of its own there, so that a cache breakpoint
+                // fits between it and what the next request still contains.
                 match anthropic_msgs.last_mut() {
-                    Some(last) if last.role == "user" => match &mut last.content {
-                        AnthropicContent::Text(text) => {
-                            text.push_str("\n\n");
-                            text.push_str(&msg.content);
-                        }
-                        AnthropicContent::Blocks(blocks) => {
-                            blocks.push(AnthropicContentBlock::Text {
-                                text: msg.content,
-                                cache_control: None,
-                            });
-                        }
-                    },
+                    Some(last) if last.role == "user" => {
+                        push_host_reminder(&mut last.content, msg.content);
+                    }
                     _ => anthropic_msgs.push(AnthropicMessage {
                         role: "user".to_string(),
-                        content: AnthropicContent::Text(msg.content),
+                        content: AnthropicContent::Blocks(vec![
+                            AnthropicContentBlock::HostReminder { text: msg.content },
+                        ]),
                     }),
                 }
             }
@@ -1485,6 +1444,9 @@ fn extract_response_content(response: &AnthropicResponse) -> ExtractedAnthropicR
         tool_calls,
     }
 }
+
+mod prompt_cache;
+use self::prompt_cache::{apply_cache_breakpoints, push_host_reminder};
 
 // The transport/cache-breakpoint test suite lives in its own file so this
 // one stays inside the file-size budget: `src/anthropic_oauth/tests.rs`.

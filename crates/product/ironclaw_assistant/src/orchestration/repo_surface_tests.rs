@@ -289,7 +289,7 @@ async fn git_reads_and_changes_are_for_operators_on_their_own_threads() {
         .view(caller("owner", false), THREAD_GIT_VIEW.id, status.clone())
         .await
         .unwrap_err();
-    assert_eq!(refused.http_parts().status_code, 403);
+    assert_eq!(refused.status_code, 403);
     let refused = f
         .invoke(
             caller("owner", false),
@@ -298,7 +298,7 @@ async fn git_reads_and_changes_are_for_operators_on_their_own_threads() {
         )
         .await
         .unwrap_err();
-    assert_eq!(refused.http_parts().status_code, 403);
+    assert_eq!(refused.status_code, 403);
     assert!(
         std::process::Command::new("git")
             .args(["diff", "--cached", "--quiet"])
@@ -318,7 +318,7 @@ async fn git_reads_and_changes_are_for_operators_on_their_own_threads() {
         )
         .await
         .unwrap_err();
-    assert_eq!(missing.http_parts().status_code, 404);
+    assert_eq!(missing.status_code, 404);
 
     // The owner, as operator: status, then stage with its read-back.
     let view = f
@@ -359,7 +359,7 @@ async fn git_reads_and_changes_are_for_operators_on_their_own_threads() {
         )
         .await
         .unwrap_err();
-    assert_eq!(named.http_parts().status_code, 400);
+    assert_eq!(named.status_code, 400);
 }
 
 #[tokio::test]
@@ -370,7 +370,7 @@ async fn the_console_is_operator_only_and_says_when_it_is_unavailable() {
         .view(caller("owner", false), THREAD_CONSOLE_VIEW.id, view.clone())
         .await
         .unwrap_err();
-    assert_eq!(refused.http_parts().status_code, 403);
+    assert_eq!(refused.status_code, 403);
     let off = f
         .view(caller("owner", true), THREAD_CONSOLE_VIEW.id, view)
         .await
@@ -399,7 +399,7 @@ async fn the_console_runs_a_command_in_the_thread_folder() {
         )
         .await
         .unwrap_err();
-    assert_eq!(refused.http_parts().status_code, 403);
+    assert_eq!(refused.status_code, 403);
     assert!(!f.repo.join("ran").exists());
     f.invoke(
         caller("owner", true),

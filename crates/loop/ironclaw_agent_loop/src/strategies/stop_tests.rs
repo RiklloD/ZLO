@@ -1,34 +1,7 @@
-use async_trait::async_trait;
 use ironclaw_host_api::turn::{LoopMessageRef, LoopResultRef};
 use serde_json::json;
 
 use super::*;
-
-#[test]
-fn stop_condition_strategy_is_object_safe() {
-    struct AlwaysContinue;
-
-    #[async_trait]
-    impl StopConditionStrategy for AlwaysContinue {
-        async fn observe_completed_turn(
-            &self,
-            state: &LoopExecutionState,
-            _: &TurnSummary,
-        ) -> StopStrategyState {
-            state.stop_state.clone()
-        }
-
-        async fn should_stop_after_observed_turn(
-            &self,
-            _state: &LoopExecutionState,
-            _: &TurnSummary,
-        ) -> StopOutcome {
-            StopOutcome::Continue {}
-        }
-    }
-
-    assert_stop_condition_strategy_object_safe(&AlwaysContinue);
-}
 
 #[test]
 fn turn_summary_round_trips_through_json() {

@@ -12,7 +12,6 @@
 /// caller has a single source of truth instead of recomputing
 /// `trace_scope_key(tenant_id, actor_user_id)` a second time (which risks the
 /// two call sites drifting if either recipe ever changes independently).
-#[cfg(feature = "test-support")]
 pub fn trace_capture_turn_event_sink_for_test(
     thread_service: std::sync::Arc<dyn ironclaw_threads::SessionThreadService>,
     tenant_id: &str,
@@ -35,7 +34,6 @@ pub fn trace_capture_turn_event_sink_for_test(
 /// Build the SAME operator-metrics `TurnEventSink` production fans into the
 /// runtime's turn-event sink inside `build_reborn_runtime`, recording into
 /// the caller's registry instead of the process-wide one.
-#[cfg(feature = "test-support")]
 pub fn operator_metrics_turn_event_sink_for_test(
     metrics: std::sync::Arc<ironclaw_operator::OperatorMetrics>,
 ) -> std::sync::Arc<dyn ironclaw_turns::TurnEventSink> {
@@ -47,7 +45,6 @@ pub fn operator_metrics_turn_event_sink_for_test(
 /// Production's runtime event sink (`metered_runtime_event_sink`, the helper
 /// both production backend assemblies call), recording into the caller's
 /// registry instead of the process-wide one.
-#[cfg(feature = "test-support")]
 pub fn operator_metered_runtime_event_sink_for_test(
     log: std::sync::Arc<dyn ironclaw_event_log::DurableEventLog>,
     config: ironclaw_event_store::EventBatchConfig,
@@ -59,7 +56,6 @@ pub fn operator_metered_runtime_event_sink_for_test(
 /// Production's outermost provider decorator (`metered_model_provider`, the
 /// helper `wrap_swappable_gateway` calls), recording into the caller's
 /// registry instead of the process-wide one.
-#[cfg(feature = "test-support")]
 pub fn operator_metered_model_provider_for_test(
     provider: std::sync::Arc<dyn ironclaw_llm::LlmProvider>,
     metrics: std::sync::Arc<ironclaw_operator::OperatorMetrics>,

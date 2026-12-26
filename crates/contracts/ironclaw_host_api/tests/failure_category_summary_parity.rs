@@ -1,10 +1,5 @@
 //! Drift guard: every failure category `ironclaw_host_api::failure::categories` declares mints must have a dedicated
 //! user-facing summary in `ironclaw_host_api::failure::summary`.
-//!
-//! Moved here from `ironclaw_assistant`'s failure-explanation tests, which
-//! scanned this crate's source through a cross-crate `include_str!` (§11.2.7,
-//! `reborn_cross_crate_include_scan.rs`). The scan reads the owning crate's own
-//! source now, so the include no longer escapes a crate root.
 
 #![deny(clippy::let_underscore_must_use)]
 use ironclaw_host_api::failure::categories::{

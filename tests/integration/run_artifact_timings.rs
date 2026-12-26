@@ -4,9 +4,8 @@
 //!
 //! SCOPE NOTE: the integration harness wires the prompt diagnostic sink (so
 //! model-call/inference timings are observable) but has NO tool diagnostic
-//! sink (`staged_capability_io_for_test` /
-//! `staged_capability_io_with_observer_for_test` in
-//! `crates/app/ironclaw_composition/src/runtime/capability_host.rs` hardcode
+//! sink (`staged_capability_io_with_observer_for_test` in
+//! `crates/app/ironclaw_composition/src/runtime/capability_host.rs` hardcodes
 //! `tool_diagnostic_sink: None`, unlike production's `capability_wiring` in
 //! `runtime.rs`). Tool-execution timings (`iterations[].tool_calls`,
 //! `totals.tool_calls`, per-tool durations) are therefore NOT observable here

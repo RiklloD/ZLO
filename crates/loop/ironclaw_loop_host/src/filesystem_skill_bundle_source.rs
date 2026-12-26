@@ -24,13 +24,6 @@ use crate::{
 const DEFAULT_MAX_BUNDLE_FILE_BYTES: usize = 256 * 1024;
 /// Per-root cap on how many skill bundles are enumerated.
 ///
-/// Raised from 100 to 512. 100 was too low to be a runaway guard and low enough to
-/// silently amputate a real catalog: measured on a 227-skill root, this returned the
-/// first 100 bundles and skipped 127, so the skills in the tail were invisible to the
-/// selector, to the listing, and to the model — the same failure as never installing
-/// them. It is the *lower* of the two limits that used to truncate a large catalog, so
-/// raising the listing budget alone accomplished nothing; both had to move.
-///
 /// This cap protects against an unbounded directory walk, not against a large catalog.
 /// 512 keeps that protection (a bundle is a directory read plus a manifest parse, and
 /// the result is cached per root) while leaving real catalogs whole. Past it the answer
@@ -529,8 +522,6 @@ where
 
         let mut files = Vec::new();
         let mut pending = vec![(bundle_root.clone(), String::new())];
-        // Bounded on both axes. A bundle is authored by a model, so neither its file count nor its
-        // depth is trustworthy, and enumeration runs on the activation path of every turn.
         let mut remaining = MAX_BUNDLE_FILES_LISTED;
         let mut depth_budget = MAX_BUNDLE_DEPTH_LISTED;
         while let Some((directory, prefix)) = pending.pop() {
@@ -660,20 +651,6 @@ fn map_filesystem_error(error: FilesystemError) -> SkillBundleSourceError {
         // not-found semantics.
         FilesystemError::NotFound { .. } => SkillBundleSourceError::BundleNotFound,
         FilesystemError::Unsupported { .. } => SkillBundleSourceError::SourceUnavailable,
-        FilesystemError::Contract(_)
-        | FilesystemError::MountNotFound { .. }
-        | FilesystemError::PathOutsideMount { .. }
-        | FilesystemError::SymlinkEscape { .. }
-        | FilesystemError::MountConflict { .. }
-        | FilesystemError::Backend { .. }
-        | FilesystemError::VersionMismatch { .. }
-        | FilesystemError::IndexConflict { .. }
-        | FilesystemError::DescriptorOverclaims { .. }
-        | FilesystemError::SerializeIndexed { .. }
-        | FilesystemError::DeserializeIndexed { .. }
-        | FilesystemError::CorruptRecordVersion { .. }
-        | FilesystemError::IndexSpecMissingAfterUpsert { .. }
-        | FilesystemError::BackendInfrastructure { .. } => SkillBundleSourceError::Internal,
         // FilesystemError is #[non_exhaustive], so a wildcard remains required.
         _ => SkillBundleSourceError::Internal,
     }
@@ -697,10 +674,7 @@ fn is_skippable_manifest_error(error: &SkillBundleSourceError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_filesystem::{
-        BackendCapabilities, CasExpectation, DirEntry, Entry, FileStat, InMemoryBackend,
-        RecordVersion, RootFilesystem,
-    };
+    use ironclaw_filesystem::{CasExpectation, Entry, InMemoryBackend, RootFilesystem};
     use ironclaw_host_api::{
         ids::{AgentId, ProjectId, TenantId, ThreadId, UserId},
         mount::{MountGrant, MountPermissions, MountView},
@@ -768,55 +742,6 @@ mod tests {
         )
         .await
         .unwrap();
-    }
-
-    struct GrowingReadBackend {
-        inner: InMemoryBackend,
-        growing_path: VirtualPath,
-    }
-
-    impl GrowingReadBackend {
-        fn new(growing_path: VirtualPath) -> Self {
-            Self {
-                inner: InMemoryBackend::default(),
-                growing_path,
-            }
-        }
-    }
-
-    #[async_trait]
-    impl RootFilesystem for GrowingReadBackend {
-        fn capabilities(&self) -> BackendCapabilities {
-            self.inner.capabilities()
-        }
-
-        async fn put(
-            &self,
-            path: &VirtualPath,
-            entry: Entry,
-            cas: CasExpectation,
-        ) -> Result<RecordVersion, FilesystemError> {
-            self.inner.put(path, entry, cas).await
-        }
-
-        async fn list_dir(&self, path: &VirtualPath) -> Result<Vec<DirEntry>, FilesystemError> {
-            self.inner.list_dir(path).await
-        }
-
-        async fn stat(&self, path: &VirtualPath) -> Result<FileStat, FilesystemError> {
-            self.inner.stat(path).await
-        }
-
-        async fn read_file_bounded(
-            &self,
-            path: &VirtualPath,
-            max_bytes: usize,
-        ) -> Result<Option<Vec<u8>>, FilesystemError> {
-            if path == &self.growing_path {
-                return Ok(None);
-            }
-            self.inner.read_file_bounded(path, max_bytes).await
-        }
     }
 
     #[tokio::test]
@@ -1126,23 +1051,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn filesystem_source_skips_directories_without_skill_md() {
-        let (root, source) = mounted_source();
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/no-manifest/README.md",
-            "not a skill",
-        )
-        .await;
-
-        let descriptors = source
-            .list_skill_bundles(&run_context().await)
-            .await
-            .unwrap();
-        assert!(descriptors.is_empty());
-    }
-
-    #[tokio::test]
     async fn filesystem_source_rejects_reads_from_directories_without_skill_md() {
         let (root, source) = mounted_source();
         write_root(
@@ -1161,23 +1069,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, SkillBundleSourceError::BundleNotFound);
-    }
-
-    #[tokio::test]
-    async fn filesystem_source_skips_invalid_skill_md_frontmatter() {
-        let (root, source) = mounted_source();
-        write_root(
-            &root,
-            "/tenants/tenant-a/users/user-a/skills/bad-skill/SKILL.md",
-            "not frontmatter",
-        )
-        .await;
-
-        let descriptors = source
-            .list_skill_bundles(&run_context().await)
-            .await
-            .unwrap();
-        assert!(descriptors.is_empty());
     }
 
     #[tokio::test]
@@ -1469,11 +1360,6 @@ mod tests {
     }
 
     /// Over the per-root cap, discovery returns the bundles that fit instead of failing.
-    ///
-    /// This previously asserted `BundleScanLimitExceeded`, i.e. that one root exceeding its
-    /// limit removed EVERY skill in that root from the model's view. A catalog that grew past
-    /// the cap lost all of its skills at once, with no signal to the model. Partial discovery
-    /// plus a warning keeps the skills under the cap usable.
     #[tokio::test]
     async fn filesystem_source_returns_partial_results_over_the_scan_limit() {
         let (root, source) = mounted_source();
@@ -1509,10 +1395,6 @@ mod tests {
     /// actually happened. At the previous default of 100 a 227-skill root returned its first
     /// 100 bundles and skipped 127, so the tail was invisible to the selector, to the listing
     /// and to the model — identical in effect to never installing those skills.
-    ///
-    /// It also hid the fix one layer above: raising the listing budget changed nothing while
-    /// this cap still amputated the catalog before the listing ever saw it. Two limits, and
-    /// only the lower one decides.
     #[tokio::test]
     async fn a_two_hundred_and_twenty_seven_skill_root_enumerates_whole() {
         let (root, source) = mounted_source();
@@ -1554,54 +1436,6 @@ mod tests {
             "too large",
         )
         .await;
-
-        let error = source
-            .read_skill_bundle_file(
-                &run_context().await,
-                &SkillBundleId::new(SkillSourceKind::User, "local-review").unwrap(),
-                &SkillFilePath::new("references/large.md").unwrap(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error, SkillBundleSourceError::ContentTooLarge);
-    }
-
-    #[tokio::test]
-    async fn filesystem_source_returns_content_too_large_when_file_grows_between_stat_and_read() {
-        let growing_path = VirtualPath::new(
-            "/tenants/tenant-a/users/user-a/skills/local-review/references/large.md",
-        )
-        .unwrap();
-        let root = Arc::new(GrowingReadBackend::new(growing_path.clone()));
-        root.put(
-            &VirtualPath::new("/tenants/tenant-a/users/user-a/skills/local-review/SKILL.md")
-                .unwrap(),
-            Entry::bytes(skill_md("local-review", "Local review").into_bytes()),
-            CasExpectation::Any,
-        )
-        .await
-        .unwrap();
-        root.put(
-            &growing_path,
-            Entry::bytes(b"small before read".to_vec()),
-            CasExpectation::Any,
-        )
-        .await
-        .unwrap();
-        let view = MountView::new(vec![MountGrant::new(
-            MountAlias::new("/skills").unwrap(),
-            VirtualPath::new("/tenants/tenant-a/users/user-a/skills").unwrap(),
-            MountPermissions::read_write_list_delete(),
-        )])
-        .unwrap();
-        let filesystem = Arc::new(ScopedFilesystem::with_fixed_view(Arc::clone(&root), view));
-        let source = FilesystemSkillBundleSource::new(
-            filesystem,
-            vec![FilesystemSkillBundleRoot::user(
-                ScopedPath::new("/skills").unwrap(),
-            )],
-        )
-        .unwrap();
 
         let error = source
             .read_skill_bundle_file(

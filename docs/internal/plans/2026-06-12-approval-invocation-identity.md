@@ -66,7 +66,7 @@ must resume the **same logical invocation** instead of minting a new one:
   `invocation_id` (as resume token) and, when the invocation had previously passed an
   approval, the original `approval_request_id`. New fields use the established
   `#[serde(default, skip_serializing_if = "Option::is_none")]` pattern so existing
-  checkpoints decode (see `checkpoint_payload_without_auth_resume_slot_decodes_to_none`).
+  checkpoints decode (see `checkpoint_payload_round_trips_raw_state_bytes`).
 - Follow-on (under #4747): collapse `PendingApprovalResume` + `PendingAuthResume` into one
   slot. Note this is a NEW type this plan family introduces — the name
   `PendingCapabilityResume` does not yet exist in the codebase; final name decided in

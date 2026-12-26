@@ -1588,6 +1588,7 @@ fn expired_lease_recovery_covers_cancel_requeue_grace_and_bounded_failure_states
         .apply_command(StoredProcessCommand::RecoverExpired {
             request: RecoverExpiredProcessLeasesRequest {
                 now,
+                ended_workers: Vec::new(),
                 scope_filter: Some(request_scope),
                 process_kind_filter: Some(ProcessKind::Internal),
             },
@@ -1630,6 +1631,94 @@ fn expired_lease_recovery_covers_cancel_requeue_grace_and_bounded_failure_states
                 assert!(recovered.failure.is_none(), "{}", case.label);
             }
         }
+    }
+}
+
+/// A worker whose process is proven to have ended needs no waiting, and nothing
+/// else changes: what may run again and what must fail is decided as ever, and
+/// a worker that is not proven to have ended keeps its work.
+#[test]
+fn an_ended_workers_leases_are_recovered_at_once_by_the_same_rules() {
+    const LEASE_TTL_MILLIS: u64 = 90_000;
+    let request_scope = scope("ended-worker");
+    let now = Utc::now();
+    let ended = ProcessWorkerId::from_trusted("ended-worker");
+    let quiet = ProcessWorkerId::from_trusted("quiet-worker");
+    let running = ProcessLifecycleStatus::Running;
+    let queued = Some((ProcessLifecycleStatus::Queued, None));
+    let failed = |category| Some((ProcessLifecycleStatus::Failed, Some(category)));
+    let before_model = Some(ProcessCheckpointKind::BeforeModel);
+    let side_effect = Some(ProcessCheckpointKind::BeforeSideEffect);
+    let spent = MAX_CRASH_RECOVERY_RECLAIMS;
+    let cases = [
+        (&ended, running, true, before_model, 1, queued),
+        (&ended, running, false, None, 1, queued),
+        (
+            &ended,
+            running,
+            true,
+            side_effect,
+            1,
+            failed("lease_expired"),
+        ),
+        (&ended, running, true, None, 1, failed("lease_expired")),
+        (
+            &ended,
+            running,
+            true,
+            before_model,
+            spent,
+            failed("lease_expired"),
+        ),
+        (
+            &ended,
+            ProcessLifecycleStatus::CancelRequested,
+            true,
+            side_effect,
+            1,
+            Some((ProcessLifecycleStatus::Cancelled, None)),
+        ),
+        (&quiet, running, true, before_model, 1, None),
+        (&quiet, running, false, None, 1, None),
+    ];
+    let mut state = ProcessJournalMaterializedState::default();
+    let mut process_ids = Vec::new();
+    for (worker_id, status, checkpointed, checkpoint_kind, claim_count, _) in &cases {
+        let process_id = ProcessId::new();
+        process_ids.push(process_id);
+        let mut process = snapshot(process_id, *status, request_scope.clone());
+        process.checkpoint_ref =
+            checkpointed.then(|| ProcessCheckpointRef::from_trusted("checkpoint"));
+        process.checkpoint_kind = *checkpoint_kind;
+        process.lease = Some(ProcessLeaseSnapshot {
+            worker_id: (*worker_id).clone(),
+            lease_token: ProcessLeaseToken::from_trusted(process_id.to_string()),
+            lease_expires_at: Some(now + chrono::Duration::seconds(80)),
+            last_heartbeat_at: Some(now - chrono::Duration::seconds(10)),
+            claim_count: *claim_count,
+        });
+        state.processes.insert(process_id, process);
+    }
+
+    state
+        .apply_command(StoredProcessCommand::RecoverExpired {
+            request: RecoverExpiredProcessLeasesRequest {
+                now,
+                ended_workers: vec![ended.clone()],
+                scope_filter: None,
+                process_kind_filter: Some(ProcessKind::Internal),
+            },
+            lease_duration_millis: LEASE_TTL_MILLIS,
+        })
+        .expect("recover leases of an ended worker");
+
+    for (process_id, case) in process_ids.into_iter().zip(&cases) {
+        let process = state.processes.get(&process_id).expect("process retained");
+        let recovered = process.lease.is_none().then(|| {
+            let failure = process.failure.as_ref().map(SanitizedFailure::category);
+            (process.status, failure)
+        });
+        assert_eq!(recovered, case.5, "{case:?}");
     }
 }
 

@@ -20,8 +20,6 @@ use thiserror::Error;
 
 use crate::runtime::ExtensionAssetPath;
 
-/// Version tag of the node-tree vocabulary below.
-pub const PLUGIN_UI_SCHEMA_VERSION: &str = "reborn.plugin_ui.v1";
 /// Maximum nesting depth of a tree (the root is depth 1).
 pub const PLUGIN_UI_MAX_DEPTH: usize = 8;
 /// Maximum number of nodes in one tree (list items and their `trailing`

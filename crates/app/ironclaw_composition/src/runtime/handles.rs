@@ -35,23 +35,33 @@ impl RebornRuntime {
         &self.readiness
     }
 
-    /// Build the canonical product surface over this runtime graph.
+    /// The canonical product surface over this runtime graph: one, built by
+    /// the first caller and shared by all (channels, WebUI, the
+    /// OpenAI-compatible routes).
     ///
-    /// The returned surface reuses this runtime's thread service, turn
-    /// coordinator, projection stream, product-auth services, lifecycle/admin
-    /// ports, and product capability invoker. Consumers should use this handle
-    /// instead of assembling product-facing services from runtime internals.
-    pub fn product_surface(
-        &self,
-        event_stream: Option<Arc<dyn ProjectionStream>>,
-    ) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
-        let channel_connection = self.generic_channel_connection_facade();
-        crate::product_surface::build_product_surface_with_channel_connection(
+    /// It reuses this runtime's thread service, turn coordinator, projection
+    /// stream, product-auth services, lifecycle/admin ports, and product
+    /// capability invoker. Consumers should use this handle instead of
+    /// assembling product-facing services from runtime internals.
+    ///
+    /// Building it starts the work around finished turns (titles, results,
+    /// notes, history), which asks paid models: a second surface would do it
+    /// all again. That work holds the surface weakly, so the runtime keeps it.
+    pub fn product_surface(&self) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
+        let mut shared = self
+            .shared_product_surface
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(surface) = shared.as_ref() {
+            return Ok(Arc::clone(surface));
+        }
+        let surface = crate::product_surface::build_product_surface_with_channel_connection(
             self,
-            event_stream,
-            channel_connection,
+            self.generic_channel_connection_facade(),
             Vec::new(),
-        )
+        )?;
+        *shared = Some(Arc::clone(&surface));
+        Ok(surface)
     }
 
     pub(crate) fn ironhub_link_service(
@@ -394,9 +404,10 @@ impl RebornRuntime {
     /// The composed pairing registry for the bearer-authed generic pairing
     /// routes (`WebGeneratedCode` channels), when the composed runtime built
     /// any pairing service. The binary turns it into a route mount through
-    /// `ironclaw_webui::channel_pairing_route_mount` — see
-    /// `channel_pairing_registry_for_test` for why the mount is not built
-    /// here.
+    /// `ironclaw_webui::channel_pairing_route_mount`. Composition hands out
+    /// the *registry*, not the mount: the routes live in `ironclaw_webui`
+    /// (PROPOSAL §6.9.4), which is a dev-dependency here, and building the
+    /// mount from production code would make it a normal one.
     pub fn channel_pairing_registry(&self) -> Option<Arc<ChannelPairingRegistry>> {
         self.channel_pairing.as_ref().map(Arc::clone)
     }
@@ -520,7 +531,7 @@ impl RebornRuntime {
     /// is intentionally read-only (it backs setup-marker reads — see
     /// `standalone_setup_marker_workspace_filesystem_is_read_only`), so writing
     /// an attachment through it fails closed with `PermissionDenied`. Delegates
-    /// to `RebornRuntimeStores::read_write_workspace_filesystem` — the single owner
+    /// to `RebornRuntime::read_write_workspace_filesystem` — the single owner
     /// of this recipe, shared with the `standalone_attachment_test_support_for_test`
     /// C-ATTACH test seam so the two views can never drift apart.
     pub(crate) fn webui_workspace_filesystem(

@@ -58,6 +58,9 @@ pub struct Part {
     pub browser: zlo.mission.desk.browser.Part = zlo.mission.desk.browser.Part {}
     pub routines: zlo.mission.desk.routines.Part = zlo.mission.desk.routines.Part {}
     pub lately: zlo.mission.desk.lately.Part = zlo.mission.desk.lately.Part {}
+    /// What goes on as it was gathered last, and which of its rows are near the window.
+    pub going: zlo.mission.desk.going.Kept = zlo.mission.desk.going.Kept {}
+    pub activity: zlo.mission.desk.activity.Part = zlo.mission.desk.activity.Part {}
     pub stops: zlo.mission.desk.agents.Stops = zlo.mission.desk.agents.Stops {}
     pub loads: zlo.mission.desk.load.Loads = zlo.mission.desk.load.Loads {}
     /// The computer whose address and version are shown.
@@ -210,6 +213,15 @@ pub fn rest(mut s: zlo.State) -> bool {
     let had = s.mission.desk.browser.address.focused
     if had { s.focus = .Some(ui.Id.none()) }
     had
+}
+
+/// After every turn, before `poll`: what the lists are made of is gathered where it changed, and the long one looks
+/// which of its rows are near the window. True to draw again.
+pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    if is_on(s, .Browser) { zlo.mission.desk.browser.reread(mut s) }
+    if !is_on(s, .Activity) { return false }
+    zlo.mission.desk.lately.keep(mut s)
+    zlo.mission.desk.activity.settle(mut s, scene)
 }
 
 /// Reads what a place shows when it comes into view. Runs after every turn; true when something must

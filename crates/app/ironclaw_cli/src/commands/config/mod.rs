@@ -68,8 +68,6 @@ impl ConfigCommand {
 
 impl ConfigPathCommand {
     fn execute(self, context: RebornCliContext) -> anyhow::Result<()> {
-        let report =
-            ironclaw_config::RebornDoctorReport::from_config(context.boot_config().clone());
         let home = context.boot_config().home();
         if self.home {
             println!("{}", home.path().display());
@@ -90,8 +88,8 @@ impl ConfigPathCommand {
         };
 
         println!("ZLO config path");
-        println!("reborn_home: {}", report.home_path().display());
-        println!("home_source: {}", report.home_source_label());
+        println!("reborn_home: {}", home.path().display());
+        println!("home_source: {}", home.source_label());
         println!("profile: {}", profile);
         println!(
             "config_file: {} ({})",
@@ -103,7 +101,7 @@ impl ConfigPathCommand {
             providers_path.display(),
             exists(&providers_path)
         );
-        println!("v1_state: {}", report.v1_state());
+        println!("v1_state: not-used");
         Ok(())
     }
 }

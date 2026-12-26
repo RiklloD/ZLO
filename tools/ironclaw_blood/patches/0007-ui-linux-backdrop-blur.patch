@@ -21,7 +21,7 @@ negative rim alpha (shadow.y) of a QUAD_GRADIENT: a branch in its fragment shade
 
 diff --git a/pkg/ui/frost_tests.blood b/pkg/ui/frost_tests.blood
 new file mode 100644
-index 0000000..464e22c
+index 00000000..464e22c2
 --- /dev/null
 +++ b/pkg/ui/frost_tests.blood
 @@ -0,0 +1,52 @@
@@ -78,7 +78,7 @@ index 0000000..464e22c
 +    }
 +}
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index 032df05..eb05d9e 100644
+index 600809c8..a5d8d8ab 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
 @@ -209,6 +209,7 @@ pub const MAX_MATERIALS: u32 = 8u32
@@ -89,7 +89,7 @@ index 032df05..eb05d9e 100644
  /// inside its rounded rect, at the opacity in `border.w`; a base-layer quad has nothing under it
  /// to blur, so the flag does nothing there.
  pub const QUAD_SQUIRCLE: u32 = 1u32
-@@ -303,6 +304,9 @@ pub struct Gradient {
+@@ -315,6 +316,9 @@ pub struct Gradient {
      to: ui.Color
      vertical: bool = false
      rim_alpha: f32 = 0.0
@@ -99,7 +99,7 @@ index 032df05..eb05d9e 100644
  }
  
  /// The light a glass quad catches: its inner rim line's width in points, how far its Fresnel edge
-@@ -973,6 +977,25 @@ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
+@@ -985,6 +989,25 @@ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
      ui.engine.QuadInst { flags: q.flags | ui.engine.QUAD_FROST, border: std.simd.f16x4.from_array([b[0u64], b[1u64], b[2u64], k.to_f16()]), ..q }
  }
  
@@ -126,37 +126,35 @@ index 032df05..eb05d9e 100644
  @budget(max_heap_allocs: 0)
  pub fn QuadInst.with_radii(q: ui.engine.QuadInst, tl: f32, tr: f32, br: f32, bl: f32) -> ui.engine.QuadInst {
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 8974cc6..d066d1d 100644
+index 190c5ecb..4e007090 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -908,7 +908,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+@@ -907,7 +907,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
      if !touches_clip(at, clip, quad_reach(shown.style[i], focus)) { return false }
      let clear = ui.Color.clear()
      let overlay = shown.style[i].overlay
 -    let frost: f32 = if overlay { shown.style[i].frost * alpha } else { 0.0 }
 +    let frost: f32 = if overlay || std.os.target() is .Linux { shown.style[i].frost * alpha } else { 0.0 }
-     let is_glass = !(shown.style[i].glass is ui.Glass.Flat) || (shown.style[i].glass_rim is .Some(_))
+     let is_glass = is_glass_style(shown.style[i])
      let vibrancy = shown.style[i].vibrancy
      let border_w = ui.nonneg_f32(shown.style[i].border_w)
-@@ -979,7 +979,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
+@@ -952,11 +952,12 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
      } else if shown.style[i].gradient is .Some(g) {
          let grad_border = gradient_border(shown.style[i], state)
          let rim_w: f32 = if grad_border is .Some(_) { 0.0 } else { border_w }
 -        let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else { g.rim_alpha }
 +        let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else if g.ring { -1.0 } else { g.rim_alpha }
-         if shadow_alpha > 0.0 && !(frost > 0.0) {
-             // A gradient's own lanes hold no shadow: it lies on one.
-             let under = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, 0.0, clear, clear, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
-@@ -988,7 +988,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
-         }
          let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
          let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
 -        let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost) } else { q2 }
+-        if has_visible_shadow(shown.style[i], alpha) {
 +        let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost).with_backdrop(shown.style[i].backdrop) } else { q2 }
-         fb.quads.push(apply_quad_clip(q3, clip, clip_r, mut fb))
-         if grad_border is .Some(bc) {
-             // `QUAD_GRADIENT` already consumes `second_ink` for its second stop across all backends.
-@@ -1015,7 +1015,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
++        // A frosted box lets through what is under it, its own shadow too.
++        if !(frost > 0.0) && has_visible_shadow(shown.style[i], alpha) {
+             // Gradient shadow lanes hold direction and rim alpha, so use a separate clear-fill rect.
+             let sq = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, 0.0, clear, clear, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
+             let sq2 = if asym { sq.with_radii(eff_radii[0], eff_radii[1], eff_radii[2], eff_radii[3]) } else { sq }
+@@ -988,7 +989,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
          }
          let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
          if frost > 0.0 {
@@ -166,7 +164,7 @@ index 8974cc6..d066d1d 100644
              fb.quads.push(apply_quad_clip(q2, clip, clip_r, mut fb))
          }
 diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index 4d57f41..e30af00 100644
+index 4d57f410..e30af009 100644
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
 @@ -348,6 +348,13 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
@@ -322,10 +320,10 @@ index 4d57f41..e30af00 100644
 +    return vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), out_col.a);
 +}
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 85ee424..997ee2a 100644
+index 40beb232..bf841ca7 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -80,6 +80,20 @@ typedef struct {
+@@ -106,6 +106,20 @@ typedef struct {
      WGPUBindGroup       group;
  } AppShader;
  
@@ -346,7 +344,7 @@ index 85ee424..997ee2a 100644
  struct UiGpu {
      UiLinuxPostPass     post_next;
      void               *post_ctx;
-@@ -98,6 +112,12 @@ struct UiGpu {
+@@ -124,6 +138,12 @@ struct UiGpu {
      WGPURenderPipeline  glyph_pso;
      WGPURenderPipeline  stroke_pso;
      WGPURenderPipeline  image_pso;
@@ -359,8 +357,8 @@ index 85ee424..997ee2a 100644
      WGPUBuffer          uni_buf;
      WGPUBuffer          quad_buf;
      WGPUBuffer          glyph_buf;
-@@ -139,6 +159,10 @@ struct UiGpu {
-     ImageInst          *imgs;
+@@ -177,6 +197,10 @@ struct UiGpu {
+     uint32_t            icon_run_prefix;
  };
  
 +// The halved copies keep encoded sRGB, in which the blur is made and the fill laid over it, with room
@@ -370,7 +368,7 @@ index 85ee424..997ee2a 100644
  static WGPUStringView sv(const char *s) {
      return (WGPUStringView){ .data = s, .length = s ? strlen(s) : 0 };
  }
-@@ -252,10 +276,10 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+@@ -294,10 +318,10 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
      map_wait_release(w);
  }
  
@@ -384,7 +382,7 @@ index 85ee424..997ee2a 100644
      target.writeMask = WGPUColorWriteMask_All;
      WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
      frag.module = g->shader;
-@@ -274,6 +298,10 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+@@ -316,6 +340,10 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
      return wgpuDeviceCreateRenderPipeline(g->device, &desc);
  }
  
@@ -395,15 +393,15 @@ index 85ee424..997ee2a 100644
  // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
  static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
      WGPUBlendState blend = {
-@@ -313,6 +341,7 @@ static void choose_surface_format(UiGpu *g) {
+@@ -355,6 +383,7 @@ static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
          g->surface_fmt = pick;
          g->view_fmt = srgb_of(pick);
      }
 +    g->surface_copies = (caps.usages & WGPUTextureUsage_CopySrc) != 0;
      g->alpha_mode = WGPUCompositeAlphaMode_Auto;
+     g->panel_alpha_mode = WGPUCompositeAlphaMode_Auto;
      for (size_t i = 0; i < caps.alphaModeCount; i++) {
-         if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) { g->alpha_mode = WGPUCompositeAlphaMode_Opaque; break; }
-@@ -350,7 +379,7 @@ static bool configure_targets(UiGpu *g) {
+@@ -491,7 +520,7 @@ static bool configure_targets(UiGpu *g) {
      WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
      cfg.device = g->device;
      cfg.format = g->surface_fmt;
@@ -412,7 +410,7 @@ index 85ee424..997ee2a 100644
      cfg.width = pw;
      cfg.height = ph;
      cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
-@@ -417,6 +446,12 @@ static bool make_pipelines(UiGpu *g) {
+@@ -558,6 +587,12 @@ static bool make_pipelines(UiGpu *g) {
      g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
      g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
      g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
@@ -425,7 +423,7 @@ index 85ee424..997ee2a 100644
      return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
  }
  
-@@ -861,6 +896,180 @@ static void drop_app_shader(AppShader *a) {
+@@ -1225,6 +1260,180 @@ static void drop_app_shader(AppShader *a) {
      free(a->src);
  }
  
@@ -606,7 +604,7 @@ index 85ee424..997ee2a 100644
  // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
  // an instance whose image is not uploaded draws nothing.
  static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
-@@ -889,15 +1098,16 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+@@ -1253,15 +1462,16 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
  
  // Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
  // preserving exact painter's order.
@@ -628,7 +626,7 @@ index 85ee424..997ee2a 100644
          i = j;
      }
  }
-@@ -973,7 +1183,7 @@ static uint32_t shape_layer_glyphs(
+@@ -1337,7 +1547,7 @@ static uint32_t shape_layer_glyphs(
  }
  
  static void draw_layer(
@@ -637,7 +635,7 @@ index 85ee424..997ee2a 100644
      uint32_t q_start, uint32_t q_count,
      uint32_t t_start, uint32_t t_count,
      uint32_t i_start, uint32_t i_count,
-@@ -984,14 +1194,15 @@ static void draw_layer(
+@@ -1351,15 +1561,16 @@ static void draw_layer(
      const uint32_t *g_first, const uint32_t *g_count_by_band
  ) {
      if (max_band == 0u) {
@@ -652,14 +650,16 @@ index 85ee424..997ee2a 100644
          }
 -        draw_images(g, rp, i_start, i_count);
 -        draw(rp, g->stroke_pso, s_start, s_count);
+-        draw(rp, g->glyph_pso, ig_start, ig_count);
 -        draw(rp, g->glyph_pso, g_start, g_count);
 +        draw_images(g, d->rp, i_start, i_count);
 +        draw(d->rp, g->stroke_pso, s_start, s_count);
++        draw(d->rp, g->glyph_pso, ig_start, ig_count);
 +        draw(d->rp, g->glyph_pso, g_start, g_count);
          return;
      }
      uint32_t qi = q_start, qe = q_start + q_count;
-@@ -1001,29 +1212,30 @@ static void draw_layer(
+@@ -1369,32 +1580,33 @@ static void draw_layer(
      for (uint32_t b = ui_band_mask_next(mask, 0u); b <= UI_MAX_DRAW_BAND; b = ui_band_mask_next(mask, b + 1u)) {
          if (qi < qe) {
              uint32_t q_end = ui_quad_band_end(g->quads, qi, qe, b);
@@ -690,22 +690,26 @@ index 85ee424..997ee2a 100644
 +            draw(d->rp, g->stroke_pso, si, s_end - si);
              si = s_end;
          }
+         if (ig_first && ui_band_mask_has(ig_mask, b)) {
+-            draw(rp, g->glyph_pso, ig_first[b], ig_count_by_band[b]);
++            draw(d->rp, g->glyph_pso, ig_first[b], ig_count_by_band[b]);
+         }
          if (ui_band_mask_has(g_mask, b)) {
 -            draw(rp, g->glyph_pso, g_first[b], g_count_by_band[b]);
 +            draw(d->rp, g->glyph_pso, g_first[b], g_count_by_band[b]);
          }
      }
  }
-@@ -1229,6 +1441,8 @@ uint64_t ui_gpu_render_scene(
+@@ -1660,6 +1872,8 @@ uint64_t ui_gpu_render_scene(
      }
      FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
      wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
 +    if (any_frosted(g, qn)) g->frost_idle = 0u;
 +    else if (g->frost_copy.tex && ++g->frost_idle > UI_FROST_IDLE) drop_frost(g);
-     if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
      if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
-     if (sn) {
-@@ -1251,22 +1465,25 @@ uint64_t ui_gpu_render_scene(
+     if (gn) wgpuQueueWriteBuffer(g->queue, g->glyph_buf, 0, g->glyphs, (size_t)gn * sizeof(GlyphInst));
+     if (upload_cn) wgpuQueueWriteBuffer(g->queue, g->clip_buf, 0, g->clips, (size_t)upload_cn * sizeof(ClipRect));
+@@ -1703,28 +1917,31 @@ uint64_t ui_gpu_render_scene(
      WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
      rpd.colorAttachmentCount = 1;
      rpd.colorAttachments = &ca;
@@ -715,19 +719,25 @@ index 85ee424..997ee2a 100644
 +    d.rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
 +    if (!d.rp) {
          wgpuCommandEncoderRelease(enc);
-         if (!g->headless) { wgpuTextureViewRelease(view); wgpuTextureRelease(frame_tex); }
+         pop_scopes(g, &failed);
+         release_unpresented_frame(g, view, frame_tex);
          return 0;
      }
 -    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+-    draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s,
 +    wgpuRenderPassEncoderSetBindGroup(d.rp, 0, g->frame_bg, 0, NULL);
-     const StrokeInst *s_src = strokes_sorted ? strokes : g->strokes;
--    draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s, 0u, base_g,
-+    draw_layer(g, &d, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s, 0u, base_g,
-         base_max_band, base_mask, base_g_mask,
++    draw_layer(g, &d, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s,
+         base_g + ov_g, base_ig, 0u, base_g,
+         base_max_band, base_mask, base_ig_mask,
+         (ic_prefix && base_max_band) ? base_ig_first : NULL, (ic_prefix && base_max_band) ? base_ig_count : NULL,
+         base_g_mask,
          base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
--    draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s, base_g, ov_g,
-+    if (d.rp) draw_layer(g, &d, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s, base_g, ov_g,
-         ov_max_band, ov_mask, ov_g_mask,
+-    draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s,
++    if (d.rp) draw_layer(g, &d, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s,
+         base_g + ov_g + base_ig, ov_ig, base_g, ov_g,
+         ov_max_band, ov_mask, ov_ig_mask,
+         (ic_prefix && ov_max_band) ? ov_ig_first : NULL, (ic_prefix && ov_max_band) ? ov_ig_count : NULL,
+         ov_g_mask,
          ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
 -    wgpuRenderPassEncoderEnd(rp);
 -    wgpuRenderPassEncoderRelease(rp);
@@ -735,10 +745,10 @@ index 85ee424..997ee2a 100644
 +        wgpuRenderPassEncoderEnd(d.rp);
 +        wgpuRenderPassEncoderRelease(d.rp);
 +    }
-     if (g->post_next) {
+     if (g->post_next && !is_device_lost(g)) {
          UiLinuxPostPass fn = g->post_next;
          void *ctx = g->post_ctx;
-@@ -1673,6 +1890,9 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -2180,6 +2397,9 @@ void ui_gpu_destroy(UiGpu *g) {
      free(g->tris);
      if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
      if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
@@ -749,11 +759,11 @@ index 85ee424..997ee2a 100644
      if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
      if (g->target_view) wgpuTextureViewRelease(g->target_view);
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index ce0f86b..b32e393 100644
+index cb895a1f..c972d1b6 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -331,6 +331,12 @@ pub enum Transition {
-     Curve(ui.motion.Spring)
+@@ -352,6 +352,12 @@ pub enum Overscroll {
+     Stretch
  }
  
 +/// What a frosted box (`Style.frost`) does to what is under it: `blur` is the Gaussian's standard
@@ -765,7 +775,7 @@ index ce0f86b..b32e393 100644
  /// Visual, padding, clip, motion, and typography style of a declared node; `Decl.styles[0]` is `Style.plain()`.
  @derive(Eq, Hash, Copy)
  pub struct Style {
-@@ -453,9 +459,14 @@ pub struct Style {
+@@ -482,9 +488,14 @@ pub struct Style {
      overlay: bool = false
      /// On an `overlay` container, whether it acts as a hit- and focus-blocking modal backdrop.
      blocks_input: bool = true
@@ -783,7 +793,7 @@ index ce0f86b..b32e393 100644
      /// is its border, or a faint white one.
      glass: ui.Glass = ui.Glass.Flat
 diff --git a/pkg/ui/state_fade_tests.blood b/pkg/ui/state_fade_tests.blood
-index 231fa9b..0e8eb40 100644
+index 231fa9bb..0e8eb400 100644
 --- a/pkg/ui/state_fade_tests.blood
 +++ b/pkg/ui/state_fade_tests.blood
 @@ -79,7 +79,9 @@ test "a hovered control asks for no frames once it shows it" {

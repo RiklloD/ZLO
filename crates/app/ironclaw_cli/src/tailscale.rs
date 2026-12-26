@@ -84,11 +84,6 @@ fn locate_binary_in(path_var: &std::ffi::OsStr, fallbacks: &[&Path]) -> Option<P
         })
 }
 
-#[cfg(test)]
-fn locate_binary(path_var: &std::ffi::OsStr, app_binary: &Path) -> Option<PathBuf> {
-    locate_binary_in(path_var, &[app_binary])
-}
-
 /// What `remote enable` needs from `tailscale status --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TailnetSelf {
@@ -409,17 +404,20 @@ pub(crate) mod tests {
     fn binary_lookup_prefers_path_then_app_bundle() {
         let dir = tempfile::tempdir().expect("tempdir");
         let app = dir.path().join("Tailscale");
-        assert_eq!(locate_binary(std::ffi::OsStr::new(""), &app), None);
+        assert_eq!(
+            locate_binary_in(std::ffi::OsStr::new(""), &[app.as_path()]),
+            None
+        );
         std::fs::write(&app, b"").expect("app");
         assert_eq!(
-            locate_binary(std::ffi::OsStr::new(""), &app),
+            locate_binary_in(std::ffi::OsStr::new(""), &[app.as_path()]),
             Some(app.clone())
         );
         let bin_dir = dir.path().join("bin");
         std::fs::create_dir(&bin_dir).expect("bin");
         std::fs::write(bin_dir.join("tailscale"), b"").expect("cli");
         assert_eq!(
-            locate_binary(bin_dir.as_os_str(), &app),
+            locate_binary_in(bin_dir.as_os_str(), &[app.as_path()]),
             Some(bin_dir.join("tailscale"))
         );
     }

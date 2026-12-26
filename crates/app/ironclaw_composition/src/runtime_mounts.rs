@@ -105,8 +105,7 @@ fn db_backed_skill_grants(
 ///
 /// Adds the tenant-shared root, which has no writer. Its target is `/tenants/<t>/shared/skills`,
 /// matching where `invocation_mount_view` puts every other tenant-shared root; repeating the alias
-/// inside the target instead pointed at a subtree nothing populates. Pinned by
-/// `tenant_shared_skills_resolve_under_the_canonical_shared_subtree`.
+/// inside the target instead pointed at a subtree nothing populates.
 pub(crate) fn db_backed_skill_context_mount_view(
     scope: &ResourceScope,
 ) -> Result<MountView, HostApiError> {
@@ -121,8 +120,8 @@ pub(crate) fn db_backed_skill_context_mount_view(
 
 /// Write-side skill mounts: `skill_install`, `skill_update`, `skill_remove`.
 ///
-/// Resolves `/skills` to the same target as [`db_backed_skill_context_mount_view`]; a test pins
-/// that, because divergence means a skill that exists and can never be found.
+/// Resolves `/skills` to the same target as [`db_backed_skill_context_mount_view`]:
+/// divergence means a skill that exists and can never be found.
 pub(crate) fn db_backed_skill_management_mount_view(
     scope: &ResourceScope,
 ) -> Result<MountView, HostApiError> {

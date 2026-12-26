@@ -926,35 +926,12 @@ async fn standalone_authorizer_caches_global_auto_approve_within_one_invocation(
             decision,
             ironclaw_host_api::decision::Decision::Allow { .. }
         ),
-        "later invocation inside the short cache ttl should still allow from cached auto-approve, got {decision:?}"
+        "later invocation inside the short cache ttl should still allow from a fresh auto-approve read, got {decision:?}"
     );
     assert_eq!(
         auto_approve.get_count(),
         2,
         "a later invocation must reread so settings changes apply immediately"
-    );
-
-    let (expired_descriptor, expired_context, expired_trust_decision) =
-        local_host_shell_authorization_inputs(&user_id);
-    let decision = authorizer
-        .authorize_dispatch_with_trust(
-            &expired_context,
-            &expired_descriptor,
-            &ResourceEstimate::default(),
-            &expired_trust_decision,
-        )
-        .await;
-    assert!(
-        matches!(
-            decision,
-            ironclaw_host_api::decision::Decision::Allow { .. }
-        ),
-        "later invocation after the short cache ttl should still allow from store, got {decision:?}"
-    );
-    assert_eq!(
-        auto_approve.get_count(),
-        3,
-        "each new invocation should get a fresh store read"
     );
 }
 

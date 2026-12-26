@@ -13,7 +13,7 @@ many times slower than any real chip.
 | Garden, one frame | 59 ms (software) at 1440x900 | |
 | Memory | 190 MB with the garden and nine threads, 74 threads of which 24 workers and the driver's own | `VmRSS` |
 | Program | 6 MB at the first slice; see the installer for the present size | |
-| Building the program from nothing | up to 6.6 GB of memory, 1 to 4 minutes on a busy machine | |
+| Building the program from nothing | up to 10 GB of memory with Blood 0.0.23 (6.6 with 0.0.19), 1 to 4 minutes on a busy machine | |
 
 Not measured: a whole day of use, the time from start to first picture on a real desktop, high refresh rates. Rune's own figures (`tools/ironclaw_rune/bench`) are taken with its
 bench window and are not directly comparable.
@@ -155,6 +155,22 @@ So a pane of glass costs 0.3 ms. The processor takes about half a millisecond a 
 stays below 100 MB. At rest nothing is drawn: a window with the garden used 0 to 2 ms of processor time a second, the app with an
 engine 30 ms in 4 s (with the screen asleep). What a window on a lit screen costs is for `dev/by-hand --measure`.
 
+## Long code and long tables (2026-12-26)
+
+One answer fills the window (1440x900, the Intel chip, nothing else running), the wheel turned up for 3 s at 30 notches a second.
+Processor time of the window's thread for each frame shown, and its longest stall; the middle of five runs.
+
+| Answer | Before | Now |
+|---|---|---|
+| Code, 420 lines | 326 ms, 824 ms | 28 ms, 59 ms |
+| Code, 3,000 lines | 569 ms, 1,475 ms | 27 ms, 45 ms |
+| Table, 300 rows of 7 | 302 ms, 950 ms | 32 ms, 74 ms |
+| Table, 2,000 rows of 4 | 423 ms, 1,033 ms | 33 ms, 67 ms |
+
+Of code with more than 60 lines and tables with more than 40 rows only what is near the window is drawn (`zlo.kit.Reader.near`); the
+app notes after each layout where such blocks lie. What a lexer made of code stands in the document (`kit/lexed.blood`), and what a
+table's cells measured is kept from draw to draw. A frame then costs the same at any length; most of what is left is the desk.
+
 ## Rings and embers (2026-12-24)
 
 What tells how far work is and what may hang ([beyond-rune.md](beyond-rune.md)), against the build before it: the garden pulled round for
@@ -168,3 +184,23 @@ five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer co
 | `mission-ember` | 128 | 42 |
 
 So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.
+
+## The garden under a conversation (2026-12-26)
+
+While an agent works the garden moves sixty times a second. It did so too under a whole conversation, where nobody sees it.
+Now what moves in it without end waits there (`zlo.mission.stage.covered`): under a whole conversation, any pane in a narrow
+window and an opened picture, one second after that came. A flight still arrives, and the garden goes on at its pace, from where it
+stood, with the first frame in which it is seen. Off-screen on Wayland at 1440x900, the Intel chip, the computer quiet, one agent at
+work, median of five runs in turns:
+
+| | Before | After |
+|---|---|---|
+| A finished conversation over it: frames a second | 60 | 0.7 |
+| the same, processor | 513 ms a second | 8 |
+| the same, graphics chip | 410 million cycles a second | under 1 |
+| A conversation that is being answered over it: frames a second | 60 | 54 |
+| the same, processor | 630 ms a second | 640 |
+| the same, graphics chip | 407 million cycles a second | 81 |
+| The garden in view: frames a second | 60 | 59 |
+
+A conversation that is being answered asks for its own frames, so there only the chip is spared.

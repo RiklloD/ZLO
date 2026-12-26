@@ -164,7 +164,6 @@ async fn build_production_runtime_with_poller(
             USER,
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")
@@ -336,14 +335,6 @@ async fn production_runtime_trigger_poller_fires_due_scheduled_trigger() {
         "the settled once-schedule fire must clear its active run/fire claim — \
          record: {final_record:?}",
     );
-
-    // The model gateway is wired (so no real LLM is ever contacted) but is not
-    // asserted on: the fired trusted-ingress run terminates before the first
-    // model call in this minimal production harness. See the module docs — this
-    // is a turn-execution-environment limit, not a poller-wiring gap. The
-    // captured-request snapshot is read purely to keep the gateway on the run's
-    // wiring path.
-    let _captured_contents = recording_gateway.captured_message_contents().await;
 }
 
 /// Regression for #7873: production runtimes have no `local_runtime`, but a
@@ -357,7 +348,7 @@ async fn production_runtime_pre_submit_failure_reaches_the_product_inbox() {
     let recording_gateway = Arc::new(RecordingGateway::default());
     let runtime = build_production_runtime_with_poller(&dir, Arc::clone(&recording_gateway)).await;
     let repo = runtime.trigger_repository();
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
 
     let tenant_id = TenantId::new(TENANT).expect("tenant id");
     let user_id = UserId::new(USER).expect("user id");

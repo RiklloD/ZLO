@@ -35,10 +35,6 @@ use crate::predicate_state::{
     InMemoryPredicateStateBackend, InvocationKey, PredicateEventId, PredicateStateBackend, ValueKey,
 };
 
-/// Re-export the backend's `MAX_HISTORY_KEYS` for back-compat with
-/// callers that constructed it via the old evaluator path.
-pub use crate::predicate_state::MAX_HISTORY_KEYS;
-
 /// Decision returned by the predicate evaluator. The
 /// [`crate::installed_hook::PredicateBackedBeforeCapabilityHook`] glue
 /// translates these into sink calls.
@@ -76,16 +72,6 @@ impl PredicateEvaluator {
         Self {
             backend: Arc::new(InMemoryPredicateStateBackend::new()),
         }
-    }
-
-    /// Construct an evaluator over an explicit backend. Crate-internal:
-    /// used by tests that need to pre-seed backend state (e.g. saturate a
-    /// per-key window to drive the fail-closed overflow path).
-    #[cfg(test)]
-    pub(crate) fn with_backend(backend: Arc<dyn PredicateStateBackend>) -> Self {
-        // Same construction as the production `with_state_backend` seam;
-        // delegate so the two stay in lockstep if construction ever grows.
-        Self::with_state_backend(backend)
     }
 
     /// Construct an evaluator over an explicit [`PredicateStateBackend`].
@@ -377,21 +363,12 @@ fn restrictive_action(action: &OnExceededAction) -> EvaluatorDecision {
 /// and the parser runs at install time.
 fn parse_window(input: &str) -> Option<Duration> {
     let input = input.trim();
-    if input.is_empty() {
-        return None;
-    }
     // Split on the last char as a unit. `input.split_at(input.len() - 1)`
     // would panic on multi-byte tail chars; iterate the chars instead and
     // use the unit char's own UTF-8 byte length to slice.
     let unit_char = input.chars().last()?;
     let unit_len = unit_char.len_utf8();
-    if unit_len > input.len() {
-        return None;
-    }
     let (num_str, _unit_str) = input.split_at(input.len() - unit_len);
-    if num_str.is_empty() {
-        return None;
-    }
     let num: u64 = num_str.parse().ok()?;
     let secs = match unit_char {
         's' => num,
@@ -1029,25 +1006,6 @@ mod tests {
         );
     }
 
-    // The direct LRU-helper test that lived here was moved to
-    // `predicate_state::tests` along with the backend extraction. The
-    // evaluator-level eviction property is still covered by
-    // `predicate_state::tests::in_memory_*` plus the
-    // [`PredicateEvaluator::evictions_observed`] passthrough exercised
-    // via `evict_lru_pressure_advances_via_evaluator` below.
-
-    /// Pressure check via the evaluator's public API: high-cardinality
-    /// invocations across distinct keys should eventually surface
-    /// through the backend's eviction counter (proxy for D5). We don't
-    /// hit the 8192 cap in a unit test; the assertion is that the
-    /// passthrough wires correctly so a future production-load test
-    /// can read it.
-    #[test]
-    fn evictions_observed_reads_through_to_backend() {
-        let evaluator = PredicateEvaluator::new();
-        assert_eq!(evaluator.evictions_observed(), 0);
-    }
-
     #[tokio::test]
     async fn unparseable_window_fails_closed() {
         let evaluator = PredicateEvaluator::new();
@@ -1107,7 +1065,7 @@ mod tests {
                 .expect("seed insert ok");
         }
 
-        let evaluator = PredicateEvaluator::with_backend(backend);
+        let evaluator = PredicateEvaluator::with_state_backend(backend);
         let spec = HookPredicateSpec::RateOrValueCap {
             when: CapabilityPredicate::NameEquals {
                 name: capability.to_string(),

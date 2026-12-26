@@ -10,15 +10,9 @@
 use ironclaw_loop_contracts::HookDecisionSummary;
 
 use crate::failure_policy::{FailureCategory, FailureDisposition};
-use crate::identity::HookId;
 use crate::kinds::gate::{BeforeCapabilityHookDecision, GateDecisionInner};
 use crate::registry::HookPointSpec;
 use crate::trust::HookTrustClass;
-
-/// Render a [`HookId`] into the wire form used by milestones.
-pub fn hook_id_string(hook_id: HookId) -> String {
-    hook_id.to_hex()
-}
 
 /// Maximum length, in bytes, of a free-form `audit_reason` after sanitization.
 /// Reasons longer than this are truncated and a `…` ellipsis is appended.
@@ -113,7 +107,6 @@ pub fn gate_decision_summary(decision: &BeforeCapabilityHookDecision) -> HookDec
 mod tests {
     use super::*;
     use crate::error::SanitizedReason;
-    use crate::identity::HookVersion;
 
     #[test]
     fn labels_are_stable() {
@@ -133,41 +126,6 @@ mod tests {
             failure_disposition_label(FailureDisposition::FailClosed),
             "fail_closed"
         );
-    }
-
-    #[test]
-    fn hook_id_round_trip() {
-        let id = HookId::for_builtin("test::path", HookVersion::ONE);
-        let hex = hook_id_string(id);
-        assert_eq!(hex.len(), 64, "blake3 hex is 64 chars");
-        assert_eq!(hex, id.to_hex());
-    }
-
-    /// Cross-crate contract: the conversion path used at the milestone
-    /// boundary (`telemetry::hook_id_string`) must produce byte-for-byte the
-    /// same output as `HookId::to_hex()`. Downstream `ironclaw_turns`
-    /// consumers (SSE, audit, replay) key on this exact string. If
-    /// `hook_id_string` ever diverges from `to_hex` (e.g. someone tries to
-    /// add a prefix at the seam), this test catches it.
-    #[test]
-    fn hook_id_string_serialization_matches_to_hex() {
-        let ids = [
-            HookId::for_builtin("crate::a::b", HookVersion::ONE),
-            HookId::for_builtin("crate::a::b", HookVersion(2)),
-            HookId::derive(
-                &crate::identity::ExtensionId::new("ext").expect("valid ExtensionId in test"),
-                "1.0",
-                &crate::identity::HookLocalId::new("h").expect("valid HookLocalId in test"),
-                HookVersion::ONE,
-            ),
-        ];
-        for id in ids {
-            assert_eq!(
-                hook_id_string(id),
-                id.to_hex(),
-                "telemetry::hook_id_string must match HookId::to_hex byte-for-byte"
-            );
-        }
     }
 
     #[test]

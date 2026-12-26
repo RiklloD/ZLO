@@ -31,6 +31,17 @@ pub fn hold(mut parts: Vec<Part>, before: Vec<Part>, live: bool) {
     }
 }
 
+/// Reads the code in `parts`, but the lines that `before`, the same reply a moment ago, already has.
+pub fn lex(mut parts: Vec<Part>, before: [Part]) {
+    for k in 0..parts.len() {
+        let taken = std.mem.replace(mut parts[k], .Rich(.Coming))
+        parts[k] = match move taken {
+            .Prose(doc) => { let d = move doc; if k < before.len() && before[k] is .Prose(was) { d.lex_after(was) } else { d.lex() }; .Prose(move d) }
+            other => move other
+        }
+    }
+}
+
 /// Reads `text`; `known` turns the paths of a finished reply into links.
 pub fn read(text: str, streaming: bool, mut known: zlo.chat.links.Known) -> Vec<Part> { cut(text, streaming, !streaming, mut known) }
 

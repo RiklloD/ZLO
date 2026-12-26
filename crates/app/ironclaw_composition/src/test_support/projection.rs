@@ -5,14 +5,13 @@
 
 use std::sync::Arc;
 
-use ironclaw_event_log::DurableEventLog;
+use ironclaw_event_log::{DurableEventLog, NonBlockingEventSink};
 use ironclaw_product_contracts::projection::ProjectionStream;
 use ironclaw_turns::{ReplyTargetBindingRef, TurnCoordinator, TurnEventProjectionSource};
 
 /// Build a turn-lifecycle-only `ProjectionStream` for
 /// `RebornServices::with_event_stream` test wiring; see module doc for the
 /// narrowing vs. production's assembly.
-#[cfg(feature = "test-support")]
 pub fn build_product_event_stream_for_test(
     event_log: Arc<dyn DurableEventLog>,
     turn_event_source: Arc<dyn TurnEventProjectionSource>,
@@ -25,4 +24,13 @@ pub fn build_product_event_stream_for_test(
     )
     .with_turn_events(turn_event_source, turn_coordinator)
     .product_event_stream()
+}
+
+/// The sink every producer of `runtime` records its runtime events through:
+/// gives a thread a long history without taking its turns.
+#[cfg(feature = "test-support")]
+pub fn runtime_event_sink_for_test(
+    runtime: &crate::RebornRuntime,
+) -> Arc<dyn NonBlockingEventSink> {
+    Arc::clone(&runtime.runtime_event_sink)
 }

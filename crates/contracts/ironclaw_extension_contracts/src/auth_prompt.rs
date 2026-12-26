@@ -158,11 +158,6 @@ pub struct DeviceLinkPromptView {
     pub qr_payload: Option<String>,
     /// A short code to show the user, when the vendor issues one directly
     /// rather than as a scannable payload.
-    ///
-    /// Means only that. It used to double as the completed frame's resolved
-    /// account identity, which left a card unable to tell "read this code to
-    /// your phone" from "this is who you linked as" — see
-    /// [`DeviceLinkPromptView::vendor_user_ref`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The resolved account identity on a completed frame.
@@ -429,11 +424,6 @@ impl AuthPromptContextView {
     }
 
     /// Re-validate an assembled view.
-    ///
-    /// `pub` because `ironclaw_product_contracts`'
-    /// `ProductProjectionItem::validate` calls it across the crate boundary
-    /// when a projection item carries auth context; it was private only while
-    /// the two lived in one module.
     pub fn validate(&self) -> Result<(), ProductAdapterError> {
         validate_optional_display_text(
             "auth_prompt_provider",

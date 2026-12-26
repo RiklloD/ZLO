@@ -18,24 +18,6 @@ pub enum HookError {
     #[error("hook id `{0}` is not bound in the active registry")]
     UnknownHook(HookId),
 
-    /// The dispatcher rejected a decision the caller attempted to mint outside
-    /// the trust-tier permitted for the hook. Should be unreachable when the
-    /// sink traits are used correctly; the variant exists so that future
-    /// programmatic-hook surfaces (WASM) can return this rather than panic.
-    #[error("hook `{hook_id}` attempted a decision its trust class does not permit: {reason}")]
-    AttenuationViolation {
-        hook_id: HookId,
-        reason: SanitizedReason,
-    },
-
-    /// The hook protocol was violated (malformed decision, wrong kind for the
-    /// point, etc.). Triggers slot poisoning for the rest of the turn run.
-    #[error("hook `{hook_id}` violated the dispatch protocol: {reason}")]
-    ProtocolViolation {
-        hook_id: HookId,
-        reason: SanitizedReason,
-    },
-
     /// Registry construction failure — typically a manifest validation error
     /// surfacing at registry assembly time.
     #[error("hook registry construction failed: {0}")]

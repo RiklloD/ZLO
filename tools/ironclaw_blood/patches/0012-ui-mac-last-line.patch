@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index bf84958..4e6dc98 100644
+index bde1f263..500fde6a 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -3656,6 +3656,14 @@ static bool shape_runs_to_glyphs(
+@@ -3888,6 +3888,14 @@ static bool shape_runs_to_glyphs(
              double h_milli_d = round((double)tr->rect[3] * 1000.0);
              uint64_t width_milli = w_milli_d > 1e13 ? 10000000000000ull : (uint64_t)w_milli_d;
              uint64_t height_milli = h_milli_d > 1e13 ? 10000000000000ull : (uint64_t)h_milli_d;
@@ -17,7 +17,7 @@ index bf84958..4e6dc98 100644
              CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, tr->face, width_milli, height_milli);
              if (!frame) {
                  // The caller lends its text only until present returns. A cached CTFrame
-@@ -3663,20 +3671,19 @@ static bool shape_runs_to_glyphs(
+@@ -3895,20 +3903,19 @@ static bool shape_runs_to_glyphs(
                  CFStringRef str = CFStringCreateWithBytes(NULL, run_text, run_len,
                                                            kCFStringEncodingUTF8, false);
                  if (!str) continue;
@@ -44,7 +44,7 @@ index bf84958..4e6dc98 100644
                  const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
                  const void *mvals[2] = { font, pstyle };
                  CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
-@@ -3690,7 +3697,7 @@ static bool shape_runs_to_glyphs(
+@@ -3922,7 +3929,7 @@ static bool shape_runs_to_glyphs(
                  if (fs) m->txb_frame_builds++;
  #endif
                  CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
@@ -53,7 +53,7 @@ index bf84958..4e6dc98 100644
                  frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
                  if (frame && __builtin_expect(m->trace.enabled, 0)) {
                      m->trace.cur.line_builds++;
-@@ -3717,7 +3724,7 @@ static bool shape_runs_to_glyphs(
+@@ -3949,7 +3956,7 @@ static bool shape_runs_to_glyphs(
                          if (al == 1u || al == 2u) {
                              bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
                          }

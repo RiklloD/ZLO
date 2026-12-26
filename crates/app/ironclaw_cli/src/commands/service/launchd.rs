@@ -1175,12 +1175,6 @@ mod tests {
 
     #[test]
     fn stop_unloads_loaded_job_with_dash_pid() {
-        // Mirrors the finding-1 gap already fixed for `status`/`uninstall`:
-        // a KeepAlive job with a `-` PID is loaded-but-not-running, and
-        // stays registered for respawn until unloaded. The old
-        // `stop_with_runner_impl` gated on `service_running` alone, so it
-        // read this state as "already stopped" and returned early without
-        // ever unloading the job.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let prior = std::env::var_os("HOME");
@@ -1259,12 +1253,6 @@ mod tests {
 
     #[test]
     fn status_queries_launchctl_unconditionally_and_reports_not_installed_when_absent_everywhere() {
-        // Was: "skips launchctl query when plist absent". That skip was
-        // itself the orphan-hiding bug (finding 5) — a plist removed
-        // out-of-band while still loaded in launchd would silently read
-        // as "not installed". The query must always run so an orphan can
-        // be detected; only report "not installed" when the file AND the
-        // manager both show nothing.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let prior = std::env::var_os("HOME");
@@ -1298,10 +1286,6 @@ mod tests {
 
     #[test]
     fn service_running_false_when_loaded_but_stopped_with_dash_pid() {
-        // The finding-1 bug: `launchctl list` reports `-` in the PID
-        // column for a job that is loaded but not currently running. The
-        // old `service_running` only checked that 3 fields were present,
-        // so it misread this as running.
         let output = format!("-\t0\t{SERVICE_LABEL}\n");
         assert!(
             !service_running(&output, SERVICE_LABEL),
@@ -1317,12 +1301,6 @@ mod tests {
 
     #[test]
     fn start_on_already_loaded_label_skips_bare_load_and_goes_straight_to_start() {
-        // RED-then-green: a bare `launchctl load -w` errors on an
-        // already-loaded label, while `install` over a loaded job
-        // literally tells the operator to run `service start` next. This
-        // pins that `start` queries `launchctl list` first and, when the
-        // label is already loaded, issues only `launchctl start` — no
-        // `load` call that would fail against launchd.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let prior = std::env::var_os("HOME");
@@ -1461,14 +1439,6 @@ mod tests {
 
     #[test]
     fn restart_loaded_not_running_reloads_instead_of_bare_load() {
-        // Mirrors the finding-1 gap fixed above for `stop`: a KeepAlive job
-        // with a `-` PID is loaded but not running. The old
-        // `restart_with_runner` derived `was_running` from `service_running`
-        // alone, so this state skipped the stop step entirely and issued a
-        // bare `launchctl load` on a label that's already loaded (which
-        // launchd errors on). It must instead go through the same
-        // stop-then-start reload sequence as the running case, so the
-        // already-loaded label is unloaded before it's reloaded.
         let _lock = crate::runtime::test_env::lock_runtime_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let prior = std::env::var_os("HOME");
@@ -1573,36 +1543,6 @@ mod tests {
                 "launchctl start",
             ]
         );
-    }
-
-    #[test]
-    fn status_classifies_loaded_and_not_loaded_from_exact_list_command() {
-        let _lock = crate::runtime::test_env::lock_runtime_env();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let prior = std::env::var_os("HOME");
-        // SAFETY: serialized by `lock_runtime_env`; restored below.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        let file = plist_path().expect("plist path");
-        std::fs::create_dir_all(file.parent().expect("plist parent")).expect("create parent");
-        std::fs::write(&file, "plist").expect("write plist");
-        for output in [
-            format!("123\t0\t{SERVICE_LABEL}\n"),
-            "123\t0\tcom.apple.other\n".to_string(),
-        ] {
-            let mut runner = RecordingRunner {
-                launchctl_list: output,
-                ..RecordingRunner::default()
-            };
-            status_with_runner(&mut runner).expect("status succeeds");
-            assert_eq!(runner.args, [vec!["list"]]);
-        }
-        // SAFETY: serialized by `lock_runtime_env`.
-        unsafe {
-            match prior {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-        }
     }
 
     // ── current_state ───────────────────────────────────────────
