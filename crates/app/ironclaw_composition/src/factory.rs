@@ -194,8 +194,6 @@ use ironclaw_turns::ExternalToolCatalog;
 use secrecy::SecretString;
 
 mod auth_engine_assembly;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use auth_engine_assembly::auth_continuation_dispatcher;
 use auth_engine_assembly::{
     AdminConfigurationCredentialSlot, ProductAuthRuntimeCredentialResolver,
     ProductAuthServicesCompositionInput, ProviderClientCompositionInput,
@@ -320,9 +318,6 @@ pub(crate) struct RebornRuntimeStores {
     pub(crate) extension_management: Arc<RebornLocalExtensionManagementPort>,
     pub(crate) admin_configuration: Arc<ComposedAdminConfigurationService>,
     pub(crate) admin_configuration_uses: Arc<Vec<AdminConfigurationCatalogUse>>,
-    /// Deployment-first current delivery-target resolver (extension-runtime
-    /// §5.4): the run-delivery observer half reads it to route a run's final
-    /// reply to the caller's active channel target.
     pub(crate) channel_config_service: Arc<ChannelConfigService>,
     pub(crate) channel_identity_store: Arc<ironclaw_extension_host::FilesystemChannelIdentityStore>,
     pub(crate) channel_dm_target_store:
@@ -610,10 +605,6 @@ fn production_config(
     config.require_credential_broker()
 }
 
-/// Build the safe single-tenant runtime surface used by standalone and
-/// hosted-single-tenant. Hosted single-tenant supplies a durable Postgres
-/// backend through `RebornStorageInput::HostedSingleTenantPostgres`; standalone
-/// keeps its historical local filesystem/libSQL default.
 fn extension_lifecycle_surface_context(
     owner_user_id: UserId,
     local_runtime_identity: Option<&RebornLocalRuntimeIdentity>,
@@ -1336,9 +1327,7 @@ fn manifest_channel_account_setup_descriptors(
 /// neutral bundle set (extension-runtime DEL-7). The provider entry comes from
 /// `builtin_capability_policy` (no first-party dependency); each package's host
 /// authority grant is sourced from its injected `trust_effects` instead of a
-/// direct `ironclaw_extension_support` call. Every entry is byte-identical
-/// to the one the inventory-driven builder produced — same id, local-manifest
-/// path, manifest digest, and effect list — so behavior is preserved exactly.
+/// direct `ironclaw_extension_support` call.
 pub fn production_first_party_trust_policy(
     bundles: &[ironclaw_extension_host::FirstPartyPackageBundle],
 ) -> Result<HostTrustPolicy, RebornBuildError> {

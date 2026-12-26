@@ -2429,13 +2429,6 @@ handle = "web_token"
     }
 
     #[test]
-    fn bundled_manifest_digests_are_sha256_tokens() {
-        // gmail migrated to the inventory; its digest (still sha256-token) is
-        // asserted through the trust policy in
-        // `factory::tests::builtin_first_party_trust_policy_grants_migrated_gmail_via_inventory`.
-    }
-
-    #[test]
     fn refreshing_bundled_runtime_descriptors_preserves_manifest_digest() {
         let mut catalog = AvailableExtensionCatalog::from_first_party_assets().unwrap();
         let package_ref =

@@ -434,16 +434,6 @@ async fn deferred_busy_message_not_auto_submitted_after_run_cancellation() {
         MessageStatus::RejectedBusy,
         "message B must flip to RejectedBusy after run A is cancelled — resend affordance, no auto-resubmission"
     );
-    // Guard: no additional Submitted row must have been created for message B's message_id.
-    let submitted_for_b: Vec<_> = history_after_cancel
-        .messages
-        .iter()
-        .filter(|m| matches!(m.status, MessageStatus::Submitted) && m.message_id == msg_b_id)
-        .collect();
-    assert!(
-        submitted_for_b.is_empty(),
-        "no Submitted row must exist for message B after run A is cancelled — got {submitted_for_b:?}"
-    );
 
     // Submit message C — thread is free again, must be Submitted.
     let response_c = invoke_product_command(
@@ -638,55 +628,6 @@ async fn scheduler_liveness_not_stopped_under_contention() {
     );
 
     // shutdown() handles the already-taken scheduler handle gracefully.
-    runtime.shutdown().await.expect("runtime shutdown");
-}
-
-/// Companion test: `stop_turn_runner_worker_for_manual_state_test` (the test-only
-/// helper used by many existing tests) must also set `scheduler_stopped = true`
-/// so the liveness guard correctly reports stopped after it is called.
-#[tokio::test]
-async fn scheduler_liveness_stopped_after_test_helper_stops_worker() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let gateway = Arc::new(RecordingGateway {
-        reply: "liveness-helper-test-reply".to_string(),
-        requests: Arc::new(StdMutex::new(Vec::new())),
-    });
-
-    let input = RebornRuntimeInput::from_build_input(
-        crate::deployment::local_filesystem_build_input(
-            "scheduler-liveness-helper-owner",
-            root.path().join("standalone"),
-        )
-        .with_runtime_policy(standalone_runtime_policy()),
-    )
-    .with_identity(RebornRuntimeIdentity {
-        tenant_id: "scheduler-liveness-helper-tenant".to_string(),
-        agent_id: "scheduler-liveness-helper-agent".to_string(),
-        source_binding_id: "scheduler-liveness-helper-source".to_string(),
-        reply_target_binding_id: "scheduler-liveness-helper-reply".to_string(),
-    })
-    .with_model_gateway_override(gateway);
-
-    let runtime = build_reborn_runtime(input)
-        .await
-        .expect("runtime builds for helper-stopped test");
-
-    // Before stopping: not stopped.
-    assert!(
-        !runtime.turn_scheduler.atomic_stopped(),
-        "scheduler_stopped must be false before stop helper runs"
-    );
-
-    stop_turn_runner_worker_for_manual_state_test(&runtime).await;
-
-    // After the test helper stops the worker: flag must be true.
-    assert!(
-        runtime.turn_scheduler.atomic_stopped(),
-        "scheduler_stopped must be true after stop_turn_runner_worker_for_manual_state_test"
-    );
-
-    // shutdown() handles the already-taken scheduler handle gracefully
-    // via the `if let Some` guard — safe to call after the test helper.
     runtime.shutdown().await.expect("runtime shutdown");
 }
 

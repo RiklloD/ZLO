@@ -50,16 +50,9 @@ use ironclaw_host_runtime::{
     RuntimeCapabilityOutcome, SHELL_CAPABILITY_ID, SPAWN_SUBAGENT_CAPABILITY_ID, SurfaceKind,
     VisibleCapabilityRequest,
 };
-use ironclaw_processes::ProcessTransitionPort;
 use ironclaw_secrets::SecretMaterial;
 use ironclaw_trust::{AdminConfig, AdminEntry, HostTrustAssignment, HostTrustPolicy};
 use ironclaw_trust::{AuthorityCeiling, EffectiveTrustClass, TrustDecision, TrustProvenance};
-use ironclaw_turn_runner::runtime::ProcessRuntimeSystem;
-use ironclaw_turn_runner::turn_scheduler::{
-    SchedulerTurnRunWakeNotifier, TurnRunExecutor, TurnRunExecutorError, TurnRunScheduler,
-    TurnRunSchedulerConfig, TurnRunSchedulerHandle,
-};
-use ironclaw_turns::runner::ClaimedTurnRun;
 use postgres_support::assert_postgres_accepts_connections;
 use secrecy::SecretString;
 use serde_json::Value;
@@ -121,19 +114,6 @@ impl Drop for EnvVarGuard {
 
 fn test_master_key() -> SecretMaterial {
     SecretMaterial::from("01234567890123456789012345678901")
-}
-
-struct NoopTurnRunExecutor;
-
-#[async_trait::async_trait]
-impl TurnRunExecutor for NoopTurnRunExecutor {
-    async fn execute_claimed_run(
-        &self,
-        _claimed: ClaimedTurnRun,
-        _transitions: Arc<dyn ProcessTransitionPort<Error = ironclaw_turns::TurnError>>,
-    ) -> Result<(), TurnRunExecutorError> {
-        Ok(())
-    }
 }
 
 fn production_trust_policy() -> Arc<HostTrustPolicy> {
@@ -491,18 +471,6 @@ fn empty_trust_policy() -> Arc<HostTrustPolicy> {
     Arc::new(HostTrustPolicy::empty())
 }
 
-fn live_wake_notifier() -> (Arc<SchedulerTurnRunWakeNotifier>, TurnRunSchedulerHandle) {
-    let processes = ProcessRuntimeSystem::in_memory_ephemeral().expect("process system");
-    let executor: Arc<dyn TurnRunExecutor> = Arc::new(NoopTurnRunExecutor);
-    let handle = TurnRunScheduler::new_with_process_runtime(
-        processes.runtime(),
-        executor,
-        TurnRunSchedulerConfig::default(),
-    )
-    .start();
-    (handle.wake_notifier(), handle)
-}
-
 async fn assert_production_services_ready_with_first_party_runtime(services: &RebornRuntime) {
     assert_eq!(
         services.readiness().state,
@@ -850,7 +818,6 @@ async fn standalone_runtime_policy_hides_http_capability() {
 async fn production_defaults_first_party_trust_policy() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -858,18 +825,15 @@ async fn production_defaults_first_party_trust_policy() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await
     .expect("production services should default first-party trust policy from injected bundles");
 
-    handle.shutdown().await;
     assert_eq!(
         services.readiness().state,
         RebornReadinessState::ProductionValidated
@@ -881,7 +845,6 @@ async fn production_defaults_first_party_trust_policy() {
 async fn production_requires_process_binding_for_defaulted_first_party_trust_policy() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -889,16 +852,12 @@ async fn production_requires_process_binding_for_defaulted_first_party_trust_pol
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
-        .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(production_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected production first-party runtime to require a process binding");
@@ -913,7 +872,6 @@ async fn production_requires_process_binding_for_defaulted_first_party_trust_pol
 async fn production_google_oauth_config_uses_factory_built_product_auth_ports() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -921,7 +879,6 @@ async fn production_google_oauth_config_uses_factory_built_product_auth_ports() 
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
@@ -936,12 +893,9 @@ async fn production_google_oauth_config_uses_factory_built_product_auth_ports() 
         )
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let services = result.expect("production Google OAuth should use durable product-auth ports");
     let _product_auth = services.product_auth_for_test();
@@ -951,7 +905,6 @@ async fn production_google_oauth_config_uses_factory_built_product_auth_ports() 
 async fn production_factory_built_product_auth_manual_token_round_trips() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -959,13 +912,11 @@ async fn production_factory_built_product_auth_manual_token_round_trips() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await
@@ -1008,15 +959,12 @@ async fn production_factory_built_product_auth_manual_token_round_trips() {
         .unwrap();
     assert_eq!(accounts.accounts.len(), 1);
     assert_eq!(accounts.accounts[0].id, result.account_id);
-
-    handle.shutdown().await;
 }
 
 #[tokio::test]
 async fn production_rejects_empty_trust_policy() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1024,17 +972,13 @@ async fn production_rejects_empty_trust_policy() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(empty_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(production_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     assert!(matches!(
         result,
@@ -1047,7 +991,7 @@ async fn production_self_mints_turn_wake_wiring() {
     // Production no longer requires an externally-supplied turn-run wake notifier:
     // `build_production_shaped` mints its own `SchedulerWakeWiring` so the
     // coordinator and scheduler always share one channel. A build with every other
-    // required input present (and NO `.with_turn_run_wake_notifier`) must succeed.
+    // required input present must succeed.
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
 
@@ -1057,7 +1001,6 @@ async fn production_self_mints_turn_wake_wiring() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
@@ -1078,7 +1021,6 @@ async fn production_self_mints_turn_wake_wiring() {
 async fn production_requires_runtime_policy() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1086,16 +1028,12 @@ async fn production_requires_runtime_policy() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
-        .with_production_trust_policy(production_trust_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_production_trust_policy(production_trust_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected production runtime build without a runtime policy to fail closed");
@@ -1110,7 +1048,6 @@ async fn production_requires_runtime_policy() {
 async fn production_rejects_local_only_runtime_policy() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1118,17 +1055,13 @@ async fn production_rejects_local_only_runtime_policy() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(local_only_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(local_only_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::ProductionWiring { report }) = result else {
         panic!("expected production wiring rejection for local-only runtime policy");
@@ -1196,7 +1129,6 @@ async fn production_rejects_memory_libsql_event_store() {
             .await
             .unwrap(),
     );
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1204,17 +1136,13 @@ async fn production_rejects_memory_libsql_event_store() {
             "test-owner",
             db,
             ":memory:",
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(production_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let error = match result {
         Ok(_) => panic!("production must reject in-memory event store"),
@@ -1234,7 +1162,6 @@ async fn production_libsql_resolved_secret_master_key_rejects_invalid_env_key() 
     );
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_with_resolved_secret_master_key_for_test(
@@ -1242,17 +1169,13 @@ async fn production_libsql_resolved_secret_master_key_rejects_invalid_env_key() 
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await;
-
-    handle.shutdown().await;
 
     assert!(matches!(
         result,
@@ -1323,7 +1246,6 @@ async fn production_libsql_services_wire_first_party_runtime_http_egress() {
     let dir = tempfile::tempdir().unwrap();
     let database_path = dir.path().join("reborn.db");
     let db = libsql_db_at(database_path.clone()).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1331,20 +1253,16 @@ async fn production_libsql_services_wire_first_party_runtime_http_egress() {
             "test-owner",
             db,
             database_path.to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding())
         .with_required_runtime_backends([RuntimeKind::FirstParty])
         .require_runtime_http_egress(),
     )
     .await;
-
-    handle.shutdown().await;
 
     let services =
         result.expect("production libsql services should build with a sandbox process binding");
@@ -1356,7 +1274,6 @@ async fn production_libsql_services_migrate_trigger_repository_before_runtime_in
     let dir = tempfile::tempdir().unwrap();
     let database_path = dir.path().join("reborn.db");
     let db = libsql_db_at(database_path.clone()).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1364,19 +1281,15 @@ async fn production_libsql_services_migrate_trigger_repository_before_runtime_in
             "test-owner",
             Arc::clone(&db),
             database_path.to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await
     .expect("production libsql services should build with trigger repository migrations");
-
-    handle.shutdown().await;
 
     assert!(services.host_runtime_for_test().is_some());
 
@@ -1485,28 +1398,23 @@ async fn standalone_services_dispatch_trigger_management_through_composed_runtim
 
 #[tokio::test]
 async fn production_postgres_services_migrate_trigger_repository_before_runtime_injection() {
-    let Some((_container, pool, database_url)) = postgres_pool_or_skip().await else {
+    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         RebornHostBindings::postgres(
             RebornCompositionProfile::Production,
             "test-owner",
             pool.clone(),
-            SecretMaterial::from(database_url),
             test_master_key(),
         )
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await
     .expect("production postgres services should build with trigger repository migrations");
-
-    handle.shutdown().await;
 
     assert!(services.host_runtime_for_test().is_some());
 
@@ -1558,7 +1466,6 @@ async fn production_postgres_process_journal_pool_writes_rows_the_data_plane_rea
         }),
         ..Default::default()
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         RebornHostBindings::postgres_from_config_and_env(
@@ -1567,8 +1474,7 @@ async fn production_postgres_process_journal_pool_writes_rows_the_data_plane_rea
             Some(&config_file),
         )
         .expect("connection-config postgres bindings")
-        .with_production_trust_policy(production_trust_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_production_trust_policy(production_trust_policy()),
     )
     .await
     .expect("production postgres runtime should build from a connection config");
@@ -1606,8 +1512,6 @@ async fn production_postgres_process_journal_pool_writes_rows_the_data_plane_rea
     )
     .await
     .expect("submit through the production turn coordinator");
-
-    handle.shutdown().await;
 
     // Neither build pool owns this connection: if the journal pool had been
     // opened against anything but the configured database, the row would be
@@ -1668,29 +1572,24 @@ where
 
 #[tokio::test]
 async fn production_postgres_services_wire_first_party_runtime_http_egress() {
-    let Some((_container, pool, database_url)) = postgres_pool_or_skip().await else {
+    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         RebornHostBindings::postgres(
             RebornCompositionProfile::Production,
             "test-owner",
             pool,
-            SecretMaterial::from(database_url),
             test_master_key(),
         )
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding())
         .with_required_runtime_backends([RuntimeKind::FirstParty])
         .require_runtime_http_egress(),
     )
     .await;
-
-    handle.shutdown().await;
 
     let services =
         result.expect("production postgres services should build with a sandbox process binding");
@@ -1699,27 +1598,22 @@ async fn production_postgres_services_wire_first_party_runtime_http_egress() {
 
 #[tokio::test]
 async fn production_postgres_secure_default_builds_without_process_port() {
-    let Some((_container, pool, database_url)) = postgres_pool_or_skip().await else {
+    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         RebornHostBindings::postgres(
             RebornCompositionProfile::Production,
             "test-owner",
             pool,
-            SecretMaterial::from(database_url),
             test_master_key(),
         )
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(hosted_secure_default_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(hosted_secure_default_runtime_policy()),
     )
     .await
     .expect("postgres secure_default production should not require a process port");
-
-    handle.shutdown().await;
 
     assert_production_services_ready_with_first_party_runtime(&services).await;
     assert_process_capabilities_unavailable_for_processless_runtime(
@@ -1734,7 +1628,6 @@ async fn production_postgres_secure_default_builds_without_process_port() {
 async fn production_libsql_secure_default_builds_without_process_port() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let services = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1742,18 +1635,14 @@ async fn production_libsql_secure_default_builds_without_process_port() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(hosted_secure_default_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(hosted_secure_default_runtime_policy()),
     )
     .await
     .expect("secure_default production should not require a process port");
-
-    handle.shutdown().await;
 
     assert_production_services_ready_with_first_party_runtime(&services).await;
     assert_process_capabilities_unavailable_for_processless_runtime(
@@ -1769,7 +1658,6 @@ async fn production_libsql_services_require_process_port_for_first_party_runtime
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("reborn.db");
     let db = libsql_db_at(&db_path).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1777,19 +1665,15 @@ async fn production_libsql_services_require_process_port_for_first_party_runtime
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_required_runtime_backends([RuntimeKind::FirstParty])
         .require_runtime_http_egress(),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected production first-party runtime to require a process port, ");
@@ -1802,28 +1686,23 @@ async fn production_libsql_services_require_process_port_for_first_party_runtime
 
 #[tokio::test]
 async fn production_postgres_services_require_process_port_for_first_party_runtime() {
-    let Some((_container, pool, database_url)) = postgres_pool_or_skip().await else {
+    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         RebornHostBindings::postgres(
             RebornCompositionProfile::Production,
             "test-owner",
             pool,
-            SecretMaterial::from(database_url),
             test_master_key(),
         )
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_required_runtime_backends([RuntimeKind::FirstParty])
         .require_runtime_http_egress(),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected postgres production first-party runtime to require a process port, ");
@@ -1838,7 +1717,6 @@ async fn production_postgres_services_require_process_port_for_first_party_runti
 async fn migration_dry_run_validates_libsql_shape() {
     let dir = tempfile::tempdir().unwrap();
     let db = libsql_db_at(dir.path().join("reborn.db")).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1846,18 +1724,14 @@ async fn migration_dry_run_validates_libsql_shape() {
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
         .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier)
         .with_runtime_process_binding(test_sandbox_process_binding()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected migration dry-run to reject live runtime startup");
@@ -1874,7 +1748,6 @@ async fn migration_dry_run_requires_libsql_process_port_for_first_party_runtime(
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("reborn.db");
     let db = libsql_db_at(&db_path).await;
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         libsql_host_bindings_for_test(
@@ -1882,17 +1755,13 @@ async fn migration_dry_run_requires_libsql_process_port_for_first_party_runtime(
             "test-owner",
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             test_master_key(),
         )
         .expect("libSQL bindings")
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(production_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected migration dry-run to reject live runtime startup");
@@ -1906,26 +1775,21 @@ async fn migration_dry_run_requires_libsql_process_port_for_first_party_runtime(
 
 #[tokio::test]
 async fn migration_dry_run_requires_postgres_process_port_for_first_party_runtime() {
-    let Some((_container, pool, database_url)) = postgres_pool_or_skip().await else {
+    let Some((_container, pool, _)) = postgres_pool_or_skip().await else {
         return;
     };
-    let (notifier, handle) = live_wake_notifier();
 
     let result = build_runtime_for_test(
         RebornHostBindings::postgres(
             RebornCompositionProfile::MigrationDryRun,
             "test-owner",
             pool,
-            SecretMaterial::from(database_url),
             test_master_key(),
         )
         .with_production_trust_policy(production_trust_policy())
-        .with_runtime_policy(production_runtime_policy())
-        .with_turn_run_wake_notifier(notifier),
+        .with_runtime_policy(production_runtime_policy()),
     )
     .await;
-
-    handle.shutdown().await;
 
     let Err(RebornBuildError::InvalidConfig { reason }) = result else {
         panic!("expected postgres migration dry-run to reject live runtime startup");

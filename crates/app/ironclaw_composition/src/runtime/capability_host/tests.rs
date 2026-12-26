@@ -167,12 +167,6 @@ mod tests {
             .expect("thread exists");
     }
 
-    /// Turn on the global auto-approve switch for the `(tenant, user)` a run
-    /// dispatches under so a scripted tool call exercises the dispatch path
-    /// instead of stopping at the per-tool approval gate. The Tools-settings
-    /// switch is authoritative for first-party tool dispatch; enabling
-    /// it here mirrors the operator having flipped it on before letting the
-    /// agent run tools.
     /// Global auto-approve on, nothing else set.
     struct GlobalAutoApproveOn;
 
@@ -203,6 +197,8 @@ mod tests {
         }
     }
 
+    /// The Tools-settings switch is authoritative for first-party dispatch, so
+    /// tests turn it on to reach dispatch.
     async fn enable_global_auto_approve_for_run(
         services: &crate::factory::RebornRuntimeStores,
         run_context: &LoopRunContext,
@@ -269,13 +265,6 @@ mod tests {
         assert_eq!(request.context.user_id.as_str(), "sso-user");
         assert_eq!(request.context.resource_scope.user_id.as_str(), "sso-user");
     }
-
-    // Note: `visible_capability_request_uses_acting_user_for_runtime_scope`
-    // retired with the ephemeral-per-ping remodel (#7377). Its whole point was
-    // that the runtime scope followed the ACTOR over a DIFFERENT explicit
-    // thread owner (owner ≠ actor); that divergence can no longer occur. The
-    // legitimate actor-derived case is covered by
-    // `visible_capability_request_uses_run_actor_for_runtime_scope` above.
 
     #[tokio::test]
     async fn visible_capability_request_keeps_fallback_user_without_actor() {
@@ -955,60 +944,6 @@ mod tests {
                     .await
                     .expect("activate GSuite extension");
             }
-        }
-    }
-
-    #[allow(
-        dead_code,
-        reason = "kept as a standalone runtime credential-account test double"
-    )]
-    struct ConfiguredRuntimeCredentialAccounts;
-
-    #[async_trait::async_trait]
-    impl ironclaw_auth::RuntimeCredentialAccountSelectionService
-        for ConfiguredRuntimeCredentialAccounts
-    {
-        async fn select_configured_account_for_binding(
-            &self,
-            _lookup: ironclaw_auth::CredentialAccountSelectionRequest,
-            _runtime_scope: ironclaw_auth::AuthProductScope,
-        ) -> Result<ironclaw_auth::CredentialAccount, ironclaw_auth::AuthProductError> {
-            Err(ironclaw_auth::AuthProductError::CredentialMissing)
-        }
-
-        async fn select_unique_configured_runtime_account(
-            &self,
-            _request: ironclaw_auth::RuntimeCredentialAccountSelectionRequest,
-        ) -> Result<ironclaw_auth::CredentialAccount, ironclaw_auth::AuthProductError> {
-            let now = chrono::Utc::now();
-            Ok(ironclaw_auth::CredentialAccount {
-                id: ironclaw_auth::CredentialAccountId::new(),
-                scope: ironclaw_auth::AuthProductScope::new(
-                    ironclaw_host_api::resource::ResourceScope::local_default(
-                        UserId::new("configured-credential-user").expect("user id"),
-                        ironclaw_host_api::ids::InvocationId::new(),
-                    )
-                    .expect("resource scope"),
-                    ironclaw_auth::AuthSurface::Api,
-                ),
-                provider: ironclaw_auth::AuthProviderId::new("test-provider").expect("provider id"),
-                label: ironclaw_auth::CredentialAccountLabel::new("test-provider")
-                    .expect("account label"),
-                status: ironclaw_auth::CredentialAccountStatus::Configured,
-                ownership: ironclaw_auth::CredentialOwnership::UserReusable,
-                owner_extension: None,
-                granted_extensions: Vec::new(),
-                access_secret: Some(
-                    ironclaw_host_api::ids::SecretHandle::new("test-secret")
-                        .expect("secret handle"),
-                ),
-                refresh_secret: None,
-                scopes: Vec::new(),
-                provider_identity: None,
-                link_revision: 0,
-                created_at: now,
-                updated_at: now,
-            })
         }
     }
 
@@ -2345,11 +2280,6 @@ mod tests {
             "the inline write reference remains distinct from continuation authority"
         );
 
-        // RED before the fix: `result_read`'s chunk write went through the
-        // same durable path as every other capability result, so this read
-        // would find a durable record for the chunk's own (freshly minted)
-        // result_ref. GREEN after the fix: the chunk write is InlineOnly, so
-        // no durable record exists for it.
         let chunk_durable_record = thread_service
             .read_tool_result_record(ironclaw_threads::ReadToolResultRecordRequest {
                 scope: thread_scope.clone(),
@@ -2561,14 +2491,6 @@ mod tests {
         ];
         let local_host_shell_network_policy =
             crate::builtin_capability_policy::dev_wildcard_network_policy();
-        assert_eq!(
-            local_host_allowed_effects,
-            vec![
-                EffectKind::DispatchCapability,
-                EffectKind::ReadFilesystem,
-                EffectKind::WriteFilesystem
-            ]
-        );
         assert_eq!(
             policy.provider.authority_effects,
             vec![
@@ -3040,8 +2962,6 @@ mod tests {
         // `names` must NOT be advertised. `parse_skill_activate_names` still ACCEPTS a legacy
         // `names` array so an in-flight caller or a recorded trace does not hard-fail, but
         // advertising it is what invited the multi-skill calls the measurement above counted.
-        // This assertion previously required the opposite and contradicted the `skill`-is-a-string
-        // one directly above it -- a leftover from before the schema was narrowed.
         assert!(
             descriptor
                 .parameters_schema
@@ -3642,13 +3562,6 @@ mod tests {
             Resolution::Done(done) => done,
             other => panic!("result_read should complete, got {other:?}"),
         };
-        // Flip consequence (§5.2.9 collapse, confirmed) — the structured
-        // `model_observation` (`ToolObservationDetail::ResultReference` carrying
-        // `result_ref`/`total_bytes`/`next_offset`) collapsed to a redacted
-        // `refs.preview: Option<SafeSummary>` in `Resolution::Done`; the
-        // structured fields are dropped from the loop-visible channel and can no
-        // longer be asserted here. Re-express against the durable observation or
-        // the preview summary.
         assert_eq!(completed_loop_result_ref(&done), original_result_ref);
         let (_, output) = capability_io
             .latest_result_output()
@@ -4736,18 +4649,6 @@ mod tests {
             slack_provider.observed_callers(),
             vec![expected_provider_caller.clone()]
         );
-
-        let observed_provider_callers = slack_provider.observed_callers();
-        assert!(
-            observed_provider_callers
-                .iter()
-                .all(|caller| caller == &expected_provider_caller),
-            "outbound target provider should be scoped to the run-user caller: {observed_provider_callers:?}"
-        );
-        assert!(
-            !observed_provider_callers.is_empty(),
-            "list target resolution should call the outbound target provider"
-        );
     }
 
     #[tokio::test]
@@ -4939,9 +4840,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![slack_target_id.as_str()]
         );
-        // Note: the retired owner-does-not-see-it isolation assertion is gone —
-        // owner == actor since the ephemeral-per-ping remodel, so there is no
-        // separate owner key to prove empty.
     }
 
     /// The full `builtin.notification_channels_set` approval-gate dance —

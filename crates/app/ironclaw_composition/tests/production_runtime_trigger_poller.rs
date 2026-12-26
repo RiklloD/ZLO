@@ -164,7 +164,6 @@ async fn build_production_runtime_with_poller(
             USER,
             db,
             dir.path().join("reborn.db").to_string_lossy(),
-            None,
             ironclaw_secrets::SecretMaterial::from("01234567890123456789012345678901"),
         )
         .expect("libSQL bindings")

@@ -1022,22 +1022,6 @@ impl ChannelPairingService {
             })
     }
 
-    /// Re-dispatch pairing completion through the caller's real turn world.
-    /// Integration groups execute runs in a shared turn store created after
-    /// this composed service, unlike production where both use one store.
-    /// Test-only: zero production bytes.
-    #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
-    pub async fn dispatch_pairing_completion_with_for_test(
-        &self,
-        user_id: &UserId,
-        tenant_id: TenantId,
-        continuation: Arc<dyn RebornAuthContinuationDispatcher>,
-    ) -> Result<(), ChannelPairingError> {
-        self.dispatch_pairing_completion_with(user_id, tenant_id, continuation)
-            .await
-    }
-
     #[cfg(test)]
     pub async fn pending_completion_dispatch_ids_for_test(
         &self,

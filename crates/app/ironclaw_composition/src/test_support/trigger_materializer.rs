@@ -21,7 +21,6 @@
 /// conversation/thread services — this does not fake or re-implement the
 /// materialization logic itself, only supplies the collaborators production
 /// wires from its own `RebornServices` assembly. Tests only.
-#[cfg(feature = "test-support")]
 pub async fn materialize_trigger_prompt_for_test(
     binding_service: ironclaw_conversations::InMemoryConversationServices,
     thread_service: std::sync::Arc<dyn ironclaw_threads::SessionThreadService>,

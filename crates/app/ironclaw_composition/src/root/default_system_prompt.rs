@@ -333,12 +333,6 @@ fn ensure_prompt_parent(
     storage_root: &Path,
     parent: &Path,
 ) -> Result<(), DefaultSystemPromptError> {
-    if !parent.starts_with(storage_root) {
-        return Err(DefaultSystemPromptError::InvalidFile {
-            path: parent.to_path_buf(),
-            reason: "parent is outside the standalone storage root".to_string(),
-        });
-    }
     let relative_parent =
         parent
             .strip_prefix(storage_root)

@@ -46,8 +46,6 @@ use ironclaw_assistant::projection::{
 
 #[derive(Debug, Error)]
 pub enum ProductLivePlannedRuntimeAdapterError {
-    #[error("product-live planned runtime adapters require a host runtime service")]
-    MissingHostRuntime,
     #[error("product-live model route is invalid: {0}")]
     ModelRoute(#[from] ModelRouteError),
     #[error("product-live capability execution scope is invalid: {reason}")]
