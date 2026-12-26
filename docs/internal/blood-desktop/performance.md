@@ -155,20 +155,6 @@ So a pane of glass costs 0.3 ms. The processor takes about half a millisecond a 
 stays below 100 MB. At rest nothing is drawn: a window with the garden used 0 to 2 ms of processor time a second, the app with an
 engine 30 ms in 4 s (with the screen asleep). What a window on a lit screen costs is for `dev/by-hand --measure`.
 
-## Rings and embers (2026-12-24)
-
-What tells how far work is and what may hang ([beyond-rune.md](beyond-rune.md)), against the build before it: the garden pulled round for
-five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer compiling meanwhile.
-
-| Scene | Graphics, ms a second, each run | Processor, ms a second, each run |
-|---|---|---|
-| `mission-overview`, before | 137, 130 | 40, 51 |
-| `mission-overview`, now | 128, 141 | 48, 32 |
-| `mission-far`, with rings | 93, 116 | 61, 54 |
-| `mission-ember` | 128 | 42 |
-
-So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.
-
 ## Long code and long tables (2026-12-26)
 
 One answer fills the window (1440x900, the Intel chip, nothing else running), the wheel turned up for 3 s at 30 notches a second.
@@ -184,3 +170,17 @@ Processor time of the window's thread for each frame shown, and its longest stal
 Of code with more than 60 lines and tables with more than 40 rows only what is near the window is drawn (`zlo.kit.Reader.near`); the
 app notes after each layout where such blocks lie. What a lexer made of code stands in the document (`kit/lexed.blood`), and what a
 table's cells measured is kept from draw to draw. A frame then costs the same at any length; most of what is left is the desk.
+
+## Rings and embers (2026-12-24)
+
+What tells how far work is and what may hang ([beyond-rune.md](beyond-rune.md)), against the build before it: the garden pulled round for
+five seconds, off-screen on Wayland at 1440x900, the Intel chip, the computer compiling meanwhile.
+
+| Scene | Graphics, ms a second, each run | Processor, ms a second, each run |
+|---|---|---|
+| `mission-overview`, before | 137, 130 | 40, 51 |
+| `mission-overview`, now | 128, 141 | 48, 32 |
+| `mission-far`, with rings | 93, 116 | 61, 54 |
+| `mission-ember` | 128 | 42 |
+
+So neither costs more than two runs of one build differ by. At rest all of them draw nothing: 4 ms of processor time a second.
