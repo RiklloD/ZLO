@@ -300,24 +300,18 @@ pub struct SubagentThreadMetadata {
     pub subagent_kind: SubagentKindId,
     pub mode: SpawnSubagentMode,
     pub result_ref: LoopResultRef,
-    /// Provider-call identity of the spawn result placeholder. Recovery
-    /// copies this into the reconstructed await edge.
+    /// Provider-call identity of the spawn result placeholder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_provider_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<String>,
     /// The spawning parent's `LoopRunContext`, cached verbatim at spawn time
-    /// (`finish_spawn` already has it in hand — no new store fetch). Lets
-    /// `ironclaw_turn_runner`'s `reconstruct_edge` rebuild a lost/never-opened
-    /// await-edge with zero live `agent_turn_runtime` lookups for the parent,
-    /// avoiding the re-entrant deadlock of querying the store from inside
-    /// the child's own commit-observer callback. New field on fresh threads
-    /// only — the capability is deny-filtered in prod, so no old-thread
-    /// migration is needed.
+    /// (`finish_spawn` already has it in hand, no new store fetch).
+    /// New field on fresh threads only: the capability is deny-filtered in
+    /// prod, so no old-thread migration is needed.
     pub parent_run_context: LoopRunContext,
     /// The spawn-time gate ref (also computed in `finish_spawn`), including
-    /// the shared D3 batch-gate value when this spawn is part of a group —
-    /// reconstruction has no other way to recover that shared value.
+    /// the shared D3 batch-gate value when this spawn is part of a group.
     pub gate_ref: TurnGateRef,
 }
 

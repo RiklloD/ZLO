@@ -368,8 +368,8 @@ where
     /// Optional proactive-memory source. When wired, memory snippets are fetched
     /// ONCE per run (cached in `memory_snippets_cache`) and surfaced into the
     /// prompt's `"memory"` section; when absent, `memory_snippets` stays empty.
-    /// Optional; production wires `None` pending #5013 — a composition without a
-    /// memory backend degrades to no memory, never failing the turn. (Unlike the
+    /// Optional: a composition without a memory backend degrades to no memory,
+    /// never failing the turn. (Unlike the
     /// non-optional null-object `user_profile_source`, this is a genuine `Option`.)
     // arch-exempt: optional_arc, deferred production wiring, issue #5013
     memory_context_service: Option<Arc<dyn MemoryPromptContextService>>,

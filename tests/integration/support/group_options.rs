@@ -268,7 +268,7 @@ impl RebornIntegrationGroupBuilder {
     }
 
     /// Shorten the group's scheduler lease-recovery sweep interval (default
-    /// 10s, `TurnRunSchedulerConfig::lease_recovery_interval`) so a wedged run
+    /// 10s, `TurnRunSchedulerConfig::with_lease_recovery_interval`) so a wedged run
     /// is reaped without waiting on the production tick (see
     /// `tests/integration/lease_wedge.rs`). `None` (default) leaves today's
     /// behavior byte-identical.

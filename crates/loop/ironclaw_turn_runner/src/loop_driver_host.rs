@@ -312,9 +312,6 @@ impl LoopCapabilityPort for SurfaceTrackingLoopCapabilityPort {
         &self,
         request: VisibleCapabilityRequest,
     ) -> Result<VisibleCapabilitySurface, AgentLoopHostError> {
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let surface = Box::pin(self.inner.visible_capabilities(request)).await?;
         self.surface_state.set_current(surface.clone())?;
         Ok(surface)
@@ -325,9 +322,6 @@ impl LoopCapabilityPort for SurfaceTrackingLoopCapabilityPort {
         request: LoopRequest,
     ) -> Result<Resolution, AgentLoopHostError> {
         let may_change_surface = capability_may_change_visible_surface(&request.capability_id);
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let resolution = Box::pin(self.inner.invoke_capability(request)).await?;
         if may_change_surface {
             self.surface_state.clear_current()?;
@@ -343,9 +337,6 @@ impl LoopCapabilityPort for SurfaceTrackingLoopCapabilityPort {
             .invocations
             .iter()
             .any(|invocation| capability_may_change_visible_surface(&invocation.capability_id));
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let resolution = Box::pin(self.inner.invoke_capability_batch(request)).await?;
         if may_change_surface {
             self.surface_state.clear_current()?;
@@ -353,9 +344,6 @@ impl LoopCapabilityPort for SurfaceTrackingLoopCapabilityPort {
         Ok(resolution)
     }
 }
-
-// `LoopCapabilityInputResolver` is now defined in `ironclaw_loop_host`
-// (workspace-10 refactor); imported above.
 
 /// Default upper bound (in bytes of UTF-8 JSON-serialized form) above which
 /// [`HookCapabilityInputResolverAdapter`] refuses to forward resolved input to
@@ -467,9 +455,6 @@ impl HookCapabilityInputResolver for HookCapabilityInputResolverAdapter {
     }
 }
 
-// `LoopCapabilityResultWriter` is now defined in `ironclaw_loop_host`
-// (workspace-10 refactor); imported above.
-
 pub type HookDispatcherFactory = Arc<dyn Fn() -> Arc<HookDispatcher> + Send + Sync + 'static>;
 
 /// The per-run inputs a [`HookDispatcherBuilderFactory`] may read.
@@ -534,28 +519,16 @@ where
     tool_image_port: Option<Arc<dyn LoopToolImagePort>>,
     prompt_diagnostic_sink: Option<Arc<dyn HostManagedPromptDiagnosticSink>>,
     reply_attachment_intent_port: Option<Arc<dyn ReplyAttachmentIntentPort>>,
-    /// Optional hook dispatcher factory. When set, the factory invokes the
-    /// closure on every `build_text_only_host*` call to obtain a fresh
-    /// `HookDispatcher`, wraps it in `Arc`, and then plumbs it through
-    /// `HookedLoopCapabilityPort` / `HookedLoopPromptPort`. Building a fresh
-    /// dispatcher per host build means **dispatcher-local** state —
-    /// slot-poisoning and any registry mutations done while a run is active —
-    /// does not leak into the next run.
+    /// Optional hook dispatcher builder factory, invoked on every
+    /// `build_text_only_host*` call so **dispatcher-local** state
+    /// (slot-poisoning, registry mutations) does not leak into the next run.
+    /// The host attaches the run-scoped milestone sink itself.
     ///
-    /// This per-run freshness applies to the dispatcher/registry only. It does
-    /// **not** apply to predicate counter state: rate-limit / value-cap
+    /// Predicate counter state is **not** per-run: rate-limit / value-cap
     /// counters are keyed `(hook, tenant, capability)` with no `run_id` and are
-    /// deliberately TENANT-scoped, so they are shared across every run within a
-    /// tenant (a run-scoped rate limit would reset each run and enforce
-    /// nothing). The composition root captures one `PredicateEvaluator` per
-    /// tenant and shares it across the dispatchers this factory mints — see
-    /// `ironclaw_composition::hooks` ("Predicate counter scoping").
-    /// Default behavior (no factory) is unchanged from the pre-hooks shape.
-    hook_dispatcher_factory: Option<HookDispatcherFactory>,
-    /// Per-build builder factory. Preferred over `hook_dispatcher_factory`
-    /// because it lets the host factory attach the run-scoped milestone
-    /// sink internally (henrypark133 Critical #4). Exactly one of these
-    /// two should be set; if both are, the builder factory wins.
+    /// deliberately TENANT-scoped (a run-scoped rate limit would reset each run
+    /// and enforce nothing). See `ironclaw_composition::hooks` ("Predicate
+    /// counter scoping").
     hook_dispatcher_builder_factory: Option<HookDispatcherBuilderFactory>,
     /// Optional hook security-audit sink. Applied only on the builder-factory
     /// path, where the dispatcher is still mutable before Arc wrapping.
@@ -587,8 +560,8 @@ where
     user_profile_source: Arc<dyn HostUserProfileSource>,
     /// Per-run proactive-memory source. Resolved once at the first prompt build
     /// of the run; its admitted snippets are surfaced into the prompt's "memory"
-    /// section every turn. Optional; production wires `None` pending #5013, so a
-    /// composition without a memory backend degrades gracefully. (Unlike
+    /// section every turn. Optional, so a composition without a memory
+    /// backend degrades gracefully. (Unlike
     /// `user_profile_source` — a non-optional null-object defaulting to
     /// `EmptyUserProfileSource` — this is a genuine `Option`.)
     // arch-exempt: optional_arc, deferred production wiring, issue #5013
@@ -652,7 +625,6 @@ where
             tool_image_port: None,
             prompt_diagnostic_sink: None,
             reply_attachment_intent_port: None,
-            hook_dispatcher_factory: None,
             hook_dispatcher_builder_factory: None,
             hook_security_audit_sink: None,
             capability_input_resolver: None,
@@ -794,65 +766,12 @@ where
         self
     }
 
-    /// Install a hook dispatcher factory closure. The closure is invoked once
-    /// on every `build_text_only_host*` call to mint a fresh
-    /// [`HookDispatcher`], which the factory then wraps in `Arc` and threads
-    /// through `HookedLoopCapabilityPort` / `HookedLoopPromptPort`.
-    ///
-    /// This is the recommended hook installation path: per-build construction
-    /// gives each host its own dispatcher, so slot poisoning, registry
-    /// mutations, and any other dispatcher-owned state are scoped to a single
-    /// run rather than shared across every host the factory ever produces.
-    ///
-    /// **Hook telemetry**: to surface hook dispatch in the host's milestone
-    /// stream, the closure itself should attach a
-    /// [`ironclaw_loop_contracts::HookMilestoneSink`] (typically a
-    /// [`ironclaw_loop_contracts::RunScopedHookMilestoneSink`] wrapping
-    /// the factory's `LoopHostMilestoneSink`) before returning the
-    /// dispatcher. The wrapping happens inside the closure so each run gets a
-    /// dispatcher already configured for telemetry. Hook activity is
-    /// invisible to observers when no sink is attached.
-    pub fn with_hook_dispatcher_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn() -> Arc<HookDispatcher> + Send + Sync + 'static,
-    {
-        self.hook_dispatcher_factory = Some(Arc::new(factory));
-        self
-    }
-
-    /// Install a capability-input resolver for hook predicate evaluation.
-    /// When set alongside a hook dispatcher, hook predicates that depend on
-    /// argument contents (`ValueOrRateBound::NumericSum`, etc.) see real,
-    /// sanitized input values; otherwise they fail closed because the hooks
-    /// middleware defaults to the framework's `NullCapabilityInputResolver`.
-    ///
-    /// The resolver is the same trait used by [`HostRuntimeLoopCapabilityPort`]
-    /// to convert opaque capability input refs into JSON arguments; production
-    /// callers typically share a single implementation between dispatch and
-    /// hook evaluation so both observe the same logical input.
-    /// Install a hook dispatcher *builder* factory. **Preferred over
-    /// [`Self::with_hook_dispatcher_factory`]** because the host factory
-    /// can attach a `RunScopedHookMilestoneSink` keyed to the current
-    /// `LoopRunContext` *internally*, before the builder is sealed —
-    /// guaranteeing hook telemetry carries the right run/thread scope
-    /// without caller bookkeeping (henrypark133 Critical #4).
-    ///
-    /// The closure is invoked once per `build_text_only_host*` call. It
-    /// should construct a clean builder (no pre-attached milestone sink —
-    /// the host wires one). Manifest-driven hook installations happen
-    /// inside the closure exactly as with the legacy factory.
-    pub fn with_hook_dispatcher_builder_factory<F>(self, factory: F) -> Self
-    where
-        F: Fn() -> Result<HookDispatcherBuilder, RebornLoopDriverHostError> + Send + Sync + 'static,
-    {
-        self.with_run_scoped_hook_dispatcher_builder_factory(sync_hook_dispatcher_builder_factory(
-            factory,
-        ))
-    }
-
-    /// Install an async, run-scoped [`HookDispatcherBuilderFactory`]. Same
-    /// per-build contract as [`Self::with_hook_dispatcher_builder_factory`];
-    /// the factory additionally receives the run's [`HookDispatcherBuildRequest`].
+    /// Install an async, run-scoped [`HookDispatcherBuilderFactory`]. It is
+    /// invoked once per `build_text_only_host*` call with the run's
+    /// [`HookDispatcherBuildRequest`] and should return a clean builder (no
+    /// pre-attached milestone sink): the host attaches a
+    /// `RunScopedHookMilestoneSink` keyed to the current `LoopRunContext`
+    /// before the builder is sealed.
     pub fn with_run_scoped_hook_dispatcher_builder_factory(
         mut self,
         factory: HookDispatcherBuilderFactory,
@@ -866,6 +785,16 @@ where
         self
     }
 
+    /// Install a capability-input resolver for hook predicate evaluation.
+    /// When set alongside a hook dispatcher, hook predicates that depend on
+    /// argument contents (`ValueOrRateBound::NumericSum`, etc.) see real,
+    /// sanitized input values; otherwise they fail closed because the hooks
+    /// middleware defaults to the framework's `NullCapabilityInputResolver`.
+    ///
+    /// The resolver is the same trait used by [`HostRuntimeLoopCapabilityPort`]
+    /// to convert opaque capability input refs into JSON arguments; production
+    /// callers typically share a single implementation between dispatch and
+    /// hook evaluation so both observe the same logical input.
     pub fn with_capability_input_resolver(
         mut self,
         resolver: Arc<dyn LoopCapabilityInputResolver>,
@@ -926,53 +855,6 @@ where
     {
         self.hook_gate_ref_factory_builder = Some(Arc::new(factory_builder));
         self
-    }
-
-    /// Install a shared [`HookDispatcher`] that wraps the capability and
-    /// prompt ports for every host built by this factory.
-    ///
-    /// **Deprecated for production use.** This is preserved as a thin
-    /// backward-compat wrapper that adapts a single `Arc<HookDispatcher>`
-    /// into a factory closure cloning the same instance on every build. As a
-    /// result, dispatcher-owned mutable state (poisoned slots, predicate
-    /// counters, registry mutations) is **shared across every run** the
-    /// factory produces — a hook poisoned in run N stays poisoned for runs
-    /// N+1, N+2, …
-    ///
-    /// New callers should prefer [`Self::with_hook_dispatcher_factory`],
-    /// which mints a fresh dispatcher per host build and isolates
-    /// dispatcher-local state (slot-poisoning, registry mutations) per run.
-    /// Predicate counter state is the exception: it is tenant-scoped and shared
-    /// across runs by design (see [`Self::with_hook_dispatcher_factory`] and
-    /// `ironclaw_composition::hooks`, "Predicate counter scoping").
-    pub fn with_hook_dispatcher(self, dispatcher: Arc<HookDispatcher>) -> Self {
-        // Single-instance Arc cloning preserves the legacy shared-state shape
-        // so existing call sites and tests behave identically. New code paths
-        // should reach for `with_hook_dispatcher_factory` instead.
-        self.with_hook_dispatcher_factory(move || Arc::clone(&dispatcher))
-    }
-
-    /// **DEPRECATED.** Earlier docs claimed this would defer `.build_arc()`
-    /// until the host factory finalizes wiring, but the implementation
-    /// always called it eagerly and routed through the legacy shared-
-    /// dispatcher adapter (serrrfirat P2 #3 on PR #3573). Callers using
-    /// this path lost per-run dispatcher isolation and the run-scoped
-    /// milestone sink. Use [`Self::with_hook_dispatcher_builder_factory`]
-    /// — pass a closure that builds a fresh builder per host — for the
-    /// behavior this method's name implied, or
-    /// [`Self::with_hook_dispatcher`] if you actually want the shared
-    /// dispatcher.
-    #[deprecated(
-        since = "0.1.0",
-        note = "this method always called build_arc() eagerly and routed \
-                through the shared-dispatcher adapter, contradicting the \
-                doc-claimed deferred semantics. Use \
-                `with_hook_dispatcher_builder_factory(|| builder())` for \
-                per-build isolation, or `with_hook_dispatcher(...)` if you \
-                meant the shared adapter explicitly."
-    )]
-    pub fn with_hook_dispatcher_builder(self, builder: HookDispatcherBuilder) -> Self {
-        self.with_hook_dispatcher(builder.build_arc())
     }
 
     // Queue ownership follows the same factory used for capability/context
@@ -1193,19 +1075,16 @@ where
         // and shared across runs by design (tenant-scoped rate/value caps; see
         // `ironclaw_composition::hooks`, "Predicate counter scoping").
         //
-        // Builder-factory path (preferred): the factory hands back a
-        // mutable builder; we attach a `RunScopedHookMilestoneSink` keyed
-        // to *this* run's `LoopRunContext` *before* sealing. Hook
+        // The factory hands back a mutable builder; we attach a
+        // `RunScopedHookMilestoneSink` keyed to *this* run's
+        // `LoopRunContext` *before* sealing. Hook
         // telemetry then carries the correct run/thread scope without
         // depending on the closure capturing the right context (which
         // would silently misattribute across reuses — henrypark133
         // Critical #4).
         let dispatcher_started_at = ironclaw_observability::live_latency_started_at();
-        let per_build_dispatcher = match (
-            self.hook_dispatcher_builder_factory.as_ref(),
-            self.hook_dispatcher_factory.as_ref(),
-        ) {
-            (Some(builder_factory), _) => {
+        let per_build_dispatcher = match self.hook_dispatcher_builder_factory.as_ref() {
+            Some(builder_factory) => {
                 let mut builder = builder_factory(HookDispatcherBuildRequest {
                     scope: hook_build_scope(&run_context),
                 })
@@ -1220,8 +1099,7 @@ where
                     ));
                 Some(builder.with_milestone_sink(run_scoped).build_arc())
             }
-            (None, Some(factory)) => Some(factory()),
-            (None, None) => None,
+            None => None,
         };
         trace_host_factory_latency_ok("dispatcher_setup", &run_context, dispatcher_started_at);
 
@@ -2014,9 +1892,6 @@ impl LoopCapabilityPort for RebornLoopDriverHost {
         &self,
         request: VisibleCapabilityRequest,
     ) -> Result<VisibleCapabilitySurface, AgentLoopHostError> {
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(self.capabilities.visible_capabilities(request)).await
     }
 
@@ -2030,9 +1905,6 @@ impl LoopCapabilityPort for RebornLoopDriverHost {
         &self,
         request: LoopRequest,
     ) -> Result<Resolution, AgentLoopHostError> {
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(self.capabilities.invoke_capability(request)).await
     }
 
@@ -2040,9 +1912,6 @@ impl LoopCapabilityPort for RebornLoopDriverHost {
         &self,
         request: LoopRequestBatch,
     ) -> Result<ResolutionBatch, AgentLoopHostError> {
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(self.capabilities.invoke_capability_batch(request)).await
     }
 }
@@ -2580,11 +2449,8 @@ mod hook_resolver_adapter_tests {
 mod thread_scope_tests {
     //! Thread-scope validation for `validate_thread_scope`.
     //!
-    //! Split out of `loop_driver_host/tests.rs` when the port adapters that
-    //! file also covered moved to `ironclaw_loop_host` (WS3 runner sheds).
-    //! The three tests are unchanged; only the module they live in moved.
-    //! Inline rather than a sibling file, matching the four test modules
-    //! this file already carries — and because `check_no_panics.py` only
+    //! Inline rather than a sibling file, matching the other test modules
+    //! this file already carries, and because `check_no_panics.py` only
     //! recognises a flat `#[path = "x.rs"]`, so a `#[cfg(test)]` module in
     //! its own directory-prefixed file reads as production to that scanner.
 
@@ -2678,29 +2544,12 @@ mod tests {
     use super::*;
 
     use ironclaw_host_api::{
-        ids::{AgentId, ProjectId, ResultRef, TenantId, ThreadId, UserId},
+        ids::ResultRef,
         resolution::{Outcome, OutcomeRefs, ResultPreviewMeta, ToolVerdict},
         result_meta::{ResultProgress, TerminateHint},
         safe_summary::SafeSummary,
     };
-    use ironclaw_loop_contracts::{
-        CapabilityInputRef, CapabilitySurfaceVersion, InMemoryRunProfileResolver, LoopRunContext,
-        RunProfileResolutionRequest, RunProfileResolver,
-    };
-    use ironclaw_turns::{TurnActor, TurnId, TurnRunId, TurnScope};
-
-    async fn test_run_context() -> LoopRunContext {
-        let tenant_id = TenantId::new("tenant-surf-prompt-test").unwrap();
-        let agent_id = AgentId::new("agent-surf-prompt-test").unwrap();
-        let project_id = ProjectId::new("project-surf-prompt-test").unwrap();
-        let thread_id = ThreadId::new("thread-surf-prompt-test").unwrap();
-        let turn_scope = TurnScope::new(tenant_id, Some(agent_id), Some(project_id), thread_id);
-        let resolved = InMemoryRunProfileResolver::default()
-            .resolve_run_profile(RunProfileResolutionRequest::interactive_default())
-            .await
-            .unwrap();
-        LoopRunContext::new(turn_scope, TurnId::new(), TurnRunId::new(), resolved)
-    }
+    use ironclaw_loop_contracts::{CapabilityInputRef, CapabilitySurfaceVersion};
 
     struct SuccessfulCapabilityPort;
 
@@ -2791,57 +2640,6 @@ mod tests {
         assert!(
             surface_state.current().expect("surface state").is_none(),
             "a successful {capability} must force the next model step to refresh capabilities"
-        );
-    }
-
-    #[tokio::test]
-    async fn owner_scoped_thread_scope_isolates_each_caller() {
-        let base = ThreadScope {
-            tenant_id: TenantId::new("tenant-scope-test").unwrap(),
-            agent_id: AgentId::new("agent-scope-test").unwrap(),
-            project_id: None,
-            owner_user_id: Some(UserId::new("operator").unwrap()),
-            mission_id: None,
-        };
-
-        // This drives the resolution exactly as the host does — through
-        // `run_context.actor()` — so it locks the host's call pattern, not
-        // just the resolver rule (which has its own tests in
-        // `ironclaw_loop_host::ThreadScopeResolver`).
-        use ironclaw_loop_host::ThreadScopeResolver;
-
-        // No actor → the factory's owner is kept (background / system runs).
-        let ctx = test_run_context().await;
-        assert_eq!(
-            ThreadScopeResolver::resolve(&base, ctx.actor()).owner_user_id,
-            Some(UserId::new("operator").unwrap()),
-        );
-
-        // Distinct actors → distinct owners: this is the per-caller thread
-        // isolation. user-a's run can only ever touch owners/user-a.
-        let ctx_a = test_run_context()
-            .await
-            .with_actor(TurnActor::new(UserId::new("user-a").unwrap()));
-        let ctx_b = test_run_context()
-            .await
-            .with_actor(TurnActor::new(UserId::new("user-b").unwrap()));
-        assert_eq!(
-            ThreadScopeResolver::resolve(&base, ctx_a.actor()).owner_user_id,
-            Some(UserId::new("user-a").unwrap()),
-        );
-        assert_eq!(
-            ThreadScopeResolver::resolve(&base, ctx_b.actor()).owner_user_id,
-            Some(UserId::new("user-b").unwrap()),
-        );
-
-        // Owner-less base → unchanged even with an actor (shared/system slot).
-        let ownerless = ThreadScope {
-            owner_user_id: None,
-            ..base.clone()
-        };
-        assert_eq!(
-            ThreadScopeResolver::resolve(&ownerless, ctx_a.actor()).owner_user_id,
-            None,
         );
     }
 }

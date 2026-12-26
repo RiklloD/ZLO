@@ -183,7 +183,7 @@ pub fn recording_hook_factory(log: RecordingHookLog) -> HookDispatcherBuilderFac
 /// factory* reuses one dispatcher across builds. That makes the returned
 /// factory the probe for #6945's cross-run isolation semantic: the hook fires
 /// once per run under the per-build seam, and exactly once ever under the
-/// legacy shared-dispatcher adapter.
+/// shared dispatcher.
 pub fn poisoning_hook_factory(
     log: RecordingHookLog,
     poison_target: impl Into<String>,

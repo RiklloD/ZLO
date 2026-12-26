@@ -117,9 +117,6 @@ fn unknown_failure_error() -> &'static TurnRunExecutorError {
 }
 
 /// Error produced during driver invocation (before `LoopExit` is returned).
-///
-/// Structurally mirrors the `DriverInvocationError` in `turn_runner.rs` but
-/// stripped of the heartbeat/cancel variants that are now owned by the scheduler.
 enum DriverInvocationError {
     DriverNotFound {
         reason: String,
@@ -178,11 +175,10 @@ pub struct RebornTurnRunExecutor {
     /// production composition wires the SAME `Arc` it wired into the capability
     /// port's `with_gate_record_store`, so an unwired production path is a bug.
     gate_record_store: Option<Arc<dyn GateRecordStorePort>>,
-    /// After-turn interaction recorder (mem0 `add` seam). Optional; production
-    /// wires `None` pending #5013 — only compositions that resolve a memory
-    /// bound memory provider attach it, and a `Completed` run finishes cleanly
-    /// without it (the same genuine optionality as `memory_context_service` on
-    /// `DefaultPlannedRuntimeParts`).
+    /// After-turn interaction recorder (mem0 `add` seam). Optional: attached
+    /// only when the bound memory provider declares the hook, and a `Completed`
+    /// run finishes cleanly without it (the same genuine optionality as
+    /// `memory_context_service` on `DefaultPlannedRuntimeParts`).
     // arch-exempt: optional_arc, deferred production wiring, issue #5013
     after_turn_memory_recorder: Option<Arc<AfterTurnMemoryRecorder>>,
     /// Builds the dispatcher fired at the `after_turn` lifecycle point — a
@@ -421,10 +417,10 @@ impl RebornTurnRunExecutor {
         } else {
             "driver_run"
         };
-        let driver_result = match (claimed.state.status, claimed.state.checkpoint_id) {
+        let driver_result = match claimed.state.checkpoint_id {
             // Requeued blocked runs keep their checkpoint while returning to
             // `Queued`; checkpoint identity is the resume signal.
-            (_, Some(checkpoint_id)) => driver
+            Some(checkpoint_id) => driver
                 .resume(
                     AgentLoopDriverResumeRequest {
                         turn_id,
@@ -440,22 +436,7 @@ impl RebornTurnRunExecutor {
                     error,
                     supplemental_usage: None,
                 }),
-            (TurnStatus::Queued, _) => driver
-                .run(
-                    AgentLoopDriverRunRequest {
-                        turn_id,
-                        run_id,
-                        resolved_run_profile: claimed.resolved_run_profile.clone(),
-                    },
-                    host.as_ref(),
-                )
-                .await
-                .map_err(|error| DriverInvocationError::DriverError {
-                    error,
-                    supplemental_usage: None,
-                }),
-            // Fallback: treat as new run.
-            _ => driver
+            None => driver
                 .run(
                     AgentLoopDriverRunRequest {
                         turn_id,

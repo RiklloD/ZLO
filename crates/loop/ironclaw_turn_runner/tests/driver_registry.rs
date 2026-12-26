@@ -8,7 +8,7 @@ use ironclaw_loop_contracts::{
     LoopExit,
 };
 use ironclaw_turn_runner::driver_registry::{
-    DriverKind, DriverRegistry, DriverRegistryError, DriverRequirements, LoopDriverRegistryKey,
+    DriverRegistry, DriverRegistryError, DriverRequirements, LoopDriverRegistryKey,
 };
 use ironclaw_turns::RunProfileVersion;
 
@@ -26,7 +26,6 @@ fn driver_registry_rejects_duplicate_exact_identity() {
                 1,
             ))),
             requirements.clone(),
-            DriverKind::Production,
         )
         .expect("first registration should succeed");
 
@@ -39,7 +38,6 @@ fn driver_registry_rejects_duplicate_exact_identity() {
                 1,
             ))),
             requirements,
-            DriverKind::Production,
         )
         .expect_err("duplicate exact identity must be rejected");
 
@@ -63,7 +61,6 @@ fn driver_registry_allows_side_by_side_versions() {
                 1,
             ))),
             requirements.clone(),
-            DriverKind::Production,
         )
         .expect("v1 registration should succeed");
     let v2 = registry
@@ -75,7 +72,6 @@ fn driver_registry_allows_side_by_side_versions() {
                 2,
             ))),
             requirements,
-            DriverKind::Production,
         )
         .expect("v2 registration should succeed");
 
@@ -95,11 +91,7 @@ fn registry_uses_registration_time_descriptor_snapshot() {
     )));
 
     let registered_key = registry
-        .register_driver(
-            driver.clone(),
-            DriverRequirements::all_optional(),
-            DriverKind::Production,
-        )
+        .register_driver(driver.clone(), DriverRequirements::all_optional())
         .expect("registration should succeed");
     driver.set_descriptor(descriptor("lightweight_loop", 2, "checkpoint_v2", 2));
 
@@ -129,7 +121,6 @@ fn registry_rejects_descriptor_with_partial_checkpoint_identity() {
                 checkpoint_schema_version: None,
             })),
             DriverRequirements::all_optional(),
-            DriverKind::Production,
         )
         .expect_err("partial checkpoint identity should be invalid");
 

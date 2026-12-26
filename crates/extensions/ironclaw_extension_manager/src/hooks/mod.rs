@@ -28,8 +28,8 @@
 //!    can never mint `Allow` / `Gate` / `Mutator` without an explicit
 //!    per-extension grant.
 //! 4. **The per-run dispatcher builder factory** — returned to the runtime to
-//!    pass to `RebornLoopDriverHostFactory::with_hook_dispatcher_builder_
-//!    factory`. The closure mints a *fresh* [`HookDispatcherBuilder`] per host
+//!    pass to `RebornLoopDriverHostFactory::with_run_scoped_hook_dispatcher_
+//!    builder_factory`. The closure mints a *fresh* [`HookDispatcherBuilder`] per host
 //!    build (per run), so slot-poisoning and registry mutations never leak
 //!    across runs. Telemetry attribution is per-run because the host factory
 //!    attaches the run-scoped milestone sink internally to each fresh builder.
@@ -77,7 +77,7 @@ mod projection;
 mod tests;
 
 /// Per-host-build factory closure passed to
-/// `RebornLoopDriverHostFactory::with_hook_dispatcher_builder_factory`. The
+/// `RebornLoopDriverHostFactory::with_run_scoped_hook_dispatcher_builder_factory`. The
 /// closure is invoked once per `build_text_only_host*` call and returns a
 /// fresh [`HookDispatcherBuilder`] (no pre-attached milestone sink — the host
 /// factory wires a run-scoped one).

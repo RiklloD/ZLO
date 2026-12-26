@@ -1462,12 +1462,6 @@ mod tests {
             self.inner.emit_loop_progress(event).await
         }
     }
-    // Note: a duplicate `impl LoopCancellationPort for ResumePayloadHost`
-    // existed here on baseline and broke `cargo test --no-run` for this crate.
-    // The earlier delegating impl (a few hundred lines above) is the
-    // intended one; the trailing one returned `None` unconditionally and
-    // was unreachable behind the conflict. Removed here while updating
-    // tests for the narrowed public surface.
 
     // ---- auth-deny disposition injection tests ---------------------------------
 
@@ -1906,10 +1900,6 @@ mod tests {
     /// `pending_approval_resume` are set and `last_gate` points to the approval
     /// gate, denying the approval must stamp ONLY the approval slot. The auth
     /// slot must remain `disposition: None`.
-    ///
-    /// This is the scenario the old "stamp both" code got wrong: the auth resume
-    /// would have been corrupted with `Some(Denied)`, causing CapabilityStage to
-    /// misattribute the denial and lose the auth context on the next tick.
     ///
     /// Drives `PlannedDriver::resume()` end-to-end to exercise the real
     /// stamping path, not an inline copy.

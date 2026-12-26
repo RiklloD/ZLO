@@ -298,11 +298,11 @@ impl HookDispatcher {
     /// failure labels — never raw hook implementation state or user-facing
     /// content. See [`crate::telemetry`] for the conversion helpers.
     ///
-    /// Because the dispatcher is typically held behind an `Arc` after it has
-    /// been installed into the Reborn factory, callers must wire the sink
-    /// *before* wrapping the dispatcher in `Arc`. This is the documented
-    /// composition order: build dispatcher, set sink, wrap in `Arc`, install
-    /// into the factory via `with_hook_dispatcher`. The sink should be a
+    /// Because the dispatcher is held behind an `Arc` once the Reborn host
+    /// factory has built it, the sink must be wired *before* the dispatcher
+    /// is wrapped in `Arc`. The host factory does this on the
+    /// [`HookDispatcherBuilder`] it gets from its installed builder factory:
+    /// set sink, then seal in `Arc`. The sink should be a
     /// [`ironclaw_loop_contracts::RunScopedHookMilestoneSink`] (or
     /// equivalent adapter) that injects run-context before forwarding to the
     /// host's `LoopHostMilestoneSink`.

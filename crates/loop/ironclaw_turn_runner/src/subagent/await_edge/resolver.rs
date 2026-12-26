@@ -3,14 +3,7 @@
 //! `docs/internal/reborn/subagent-spawn/README.md`, the canonical subagent
 //! design/roadmap document.
 //!
-//! Per-child/per-settle-group settle path (§2.3, §2.6) — the
-//! direct successor to `SubagentCompletionObserver` (deleted with this
-//! module). Owner-recovery/reconstruction/framing helpers below are ported
-//! near-verbatim from `completion_observer.rs` — that logic is
-//! storage-agnostic (it only touches already-resolved data, never the old
-//! in-memory store's specific shape); only the store-interaction seams
-//! changed. Boot/lazy recovery split out to `boot_recovery.rs` (plan-review
-//! fix — keeps this file to the reactive settle path only).
+//! Per-child/per-settle-group settle path (§2.3, §2.6).
 
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -59,10 +52,6 @@ pub struct AwaitEdgeResolver<S: SessionThreadService + ?Sized> {
     // `Arc<dyn AwaitEdgeSettler>` — `bind_result_writer` (also a trait
     // method, so it's reachable through the erased type) fills this in
     // later for that ordering-constrained caller.
-    // `AwaitEdgeResolver` is always handed to callers already wrapped in its
-    // own `Arc` (see `as_turn_committed_event_observer(self: Arc<Self>)`
-    // below) — an extra `Arc` around each `OnceLock` was redundant
-    // allocation/indirection on top of that outer `Arc`.
     result_writer: OnceLock<Arc<dyn ironclaw_loop_host::LoopCapabilityResultWriter>>,
     /// Deferred-bind for the background-mode delivery tail's attend step
     /// (`deliver_background`, Task 5/2b) — same ordering constraint as
@@ -253,8 +242,6 @@ where
         }
     }
 
-    // ─── Owner-recovery (ported near-verbatim) ────────────────────────────
-
     async fn event_with_recovered_owner(
         &self,
         event: &TurnLifecycleEvent,
@@ -353,130 +340,6 @@ where
                     event.run_id
                 ),
             })
-    }
-}
-
-#[cfg(test)]
-impl<S> AwaitEdgeResolver<S>
-where
-    S: SessionThreadService + ?Sized,
-{
-    /// Rebuild a lost/never-written edge purely from the child's run record +
-    /// thread metadata — a pure data transformation, zero `agent_turn_runtime`
-    /// calls for the parent. The live parent-record lookup this used to do
-    /// was reached from the same synchronous `TurnCommittedEventObserver`
-    /// callback the child's own commit invokes, and deadlocked re-entering
-    /// the store for a *different* run id (see `parent_run_context`'s doc
-    /// comment above); `SubagentThreadMetadata.parent_run_context`/`gate_ref`
-    /// (spawn-time-cached, `ironclaw_loop_host::subagent_spawn_port`) now
-    /// supply everything that lookup used to provide. Same anti-tamper
-    /// cross-check as before for the axes that matter: tenant/agent/project
-    /// and owner come from the trusted child record + recovered event owner,
-    /// never from the subagent's own (tamperable) thread metadata. `thread_id`
-    /// itself is *not* similarly anchored here — it is read straight from
-    /// `metadata.parent_thread_id` — so the real safety net against a
-    /// tampered value is downstream: `update_parent_result_reference` keys its
-    /// write on `(thread_id, turn_run_id, result_ref)` against an existing
-    /// placeholder, and `resume_parent`'s `resume_turn` keys on `(scope,
-    /// run_id)` against a live run record; both fail closed rather than
-    /// silently acting on the wrong thread.
-    async fn reconstruct_edge(
-        &self,
-        child_record: &TurnRunRecord,
-        parent_run_id: TurnRunId,
-        event: &TurnLifecycleEvent,
-    ) -> Result<Option<AwaitEdge>, TurnError> {
-        let child_thread_scope = thread_scope_from_turn_scope(&child_record.scope, event)?;
-        let child_thread = self
-            .thread_service
-            .read_thread(ThreadHistoryRequest {
-                scope: child_thread_scope,
-                thread_id: child_record.scope.thread_id.clone(),
-            })
-            .await
-            .map_err(|error| TurnError::Unavailable {
-                reason: format!("subagent thread metadata unavailable: {error}"),
-            })?;
-        let Some(metadata) = parse_optional_subagent_thread_metadata(
-            child_thread.metadata_json.as_deref(),
-            child_record.run_id,
-        )?
-        else {
-            return Ok(None);
-        };
-        if metadata.child_run_id != event.run_id || metadata.parent_run_id != parent_run_id {
-            return Ok(None);
-        }
-        // Same `thread_owner` mismatch class as `resume_parent` (§ this
-        // module's doc comment above): `TurnScope::new` defaults
-        // `thread_owner` to `ActorFallback`, which mismatches a real parent
-        // scope carrying `TurnThreadOwner::ExplicitUser{..}`. The child's
-        // *own* `scope.thread_owner` is NOT a safe source here —
-        // `subagent_spawn_port.rs`'s `child_turn_scope` is itself built via
-        // `TurnScope::new`, so it is always `ActorFallback` regardless of the
-        // real owner, unlike the parent (submitted via `TurnScope::new_with_owner`
-        // for any real multi-user turn). The caller (`handle_child_terminal_inner`)
-        // already ran `event_with_recovered_owner` before calling this
-        // method, so `event.owner_user_id` is guaranteed `Some` here — that
-        // recovered owner, not the child's own defaulted scope, is the
-        // correct source.
-        let owner_user_id =
-            event
-                .owner_user_id
-                .clone()
-                .ok_or_else(|| TurnError::InvalidRequest {
-                    reason: "subagent completion recovery missing recovered owner user id"
-                        .to_string(),
-                })?;
-        let parent_scope = TurnScope {
-            tenant_id: child_record.scope.tenant_id.clone(),
-            agent_id: child_record.scope.agent_id.clone(),
-            project_id: child_record.scope.project_id.clone(),
-            thread_id: metadata.parent_thread_id.clone(),
-            thread_owner: ironclaw_host_api::turn::TurnThreadOwner::explicit(Some(
-                owner_user_id.clone(),
-            )),
-        };
-        // Anti-tamper pin: only `scope`/`thread_id`/`actor`/`run_id` are
-        // overridden with `parent_scope` above — note `thread_id` there is
-        // only partially anchored (see this method's doc comment: it comes
-        // from `metadata.parent_thread_id`, not the trusted child record).
-        // Every other field (turn_id, resolved profile/model route,
-        // driver/checkpoint versions, product_context) is trusted wholesale
-        // from the cached `parent_run_context`, since those carry no
-        // scope/identity authority of their own.
-        let mut parent_run_context = metadata.parent_run_context.clone();
-        parent_run_context.scope = parent_scope.clone();
-        parent_run_context.thread_id = parent_scope.thread_id.clone();
-        parent_run_context.actor = Some(TurnActor::new(owner_user_id));
-        parent_run_context.run_id = parent_run_id;
-        let gate_ref = recovered_gate_ref(&metadata, child_record)?;
-        Ok(Some(AwaitEdge {
-            child_scope: child_record.scope.clone(),
-            child_thread_id: child_record.scope.thread_id.clone(),
-            parent_thread_id: metadata.parent_thread_id,
-            parent_run_context,
-            tree_root_run_id: metadata.tree_root_run_id,
-            gate_ref,
-            subagent_kind: metadata.subagent_kind,
-            spawn_capability_id: CapabilityId::new(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID).map_err(
-                |reason| TurnError::InvalidRequest {
-                    reason: reason.to_string(),
-                },
-            )?,
-            spawn_provider_call_id: metadata.spawn_provider_call_id,
-            result_ref: metadata.result_ref,
-            mode: metadata.mode,
-            state: AwaitEdgeState::Open,
-            terminal_kind: None,
-            terminal_byte_len: None,
-            terminal_reason: None,
-            reservation_release: super::ReservationReleaseState::Unclaimed,
-            appended_message_ref: None,
-            attention_outcome: None,
-            created_at: chrono::Utc::now(),
-            settled_at: None,
-        }))
     }
 }
 
@@ -1479,86 +1342,6 @@ fn event_kind_from_terminal_status(
             reason: format!("await-edge resolver received non-terminal status {other:?}"),
         }),
     }
-}
-
-/// Blocking mode recovers the exact spawn-time `gate_ref` cached on the
-/// child's thread metadata — including the shared D3 batch-gate value siblings
-/// spawned in the same call carry, which no derived token could reconstruct.
-/// Background mode has no live status to consult from a reconstruction path
-/// (the old live-status heuristic is gone), so it falls back to the same
-/// derived-token format the spawn path itself uses for that mode.
-#[cfg(test)]
-fn recovered_gate_ref(
-    metadata: &ironclaw_loop_host::SubagentThreadMetadata,
-    child_record: &TurnRunRecord,
-) -> Result<TurnGateRef, TurnError> {
-    match metadata.mode {
-        ironclaw_loop_host::SpawnSubagentMode::Blocking => Ok(metadata.gate_ref.clone()),
-        ironclaw_loop_host::SpawnSubagentMode::Background => {
-            // Mirrors the spawn path's `LoopGateRef`-compatible gate token format.
-            TurnGateRef::new(format!("gate:subagent-bg-{}", child_record.run_id))
-                .map_err(|reason| TurnError::InvalidRequest { reason })
-        }
-    }
-}
-
-#[cfg(test)]
-fn parse_optional_subagent_thread_metadata(
-    raw: Option<&str>,
-    child_run_id: TurnRunId,
-) -> Result<Option<ironclaw_loop_host::SubagentThreadMetadata>, TurnError> {
-    use ironclaw_loop_host::{SubagentThreadKind, SubagentThreadMetadata};
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    #[derive(serde::Deserialize)]
-    struct ThreadMetadataKindProbe {
-        kind: Option<SubagentThreadKind>,
-    }
-    match serde_json::from_str::<ThreadMetadataKindProbe>(raw) {
-        Ok(probe) if probe.kind == Some(SubagentThreadKind::Subagent) => {}
-        Ok(_) => return Ok(None),
-        Err(error) => {
-            tracing::warn!(
-                child_run_id = %child_run_id,
-                error = %error,
-                "subagent completion recovery ignored malformed thread metadata"
-            );
-            return Ok(None);
-        }
-    }
-    match serde_json::from_str::<SubagentThreadMetadata>(raw) {
-        Ok(metadata) if metadata.kind == SubagentThreadKind::Subagent => Ok(Some(metadata)),
-        Ok(_) => Ok(None),
-        Err(error) => {
-            tracing::warn!(
-                child_run_id = %child_run_id,
-                error = %error,
-                "subagent completion recovery ignored malformed thread metadata"
-            );
-            Ok(None)
-        }
-    }
-}
-
-#[cfg(test)]
-fn thread_scope_from_turn_scope(
-    scope: &TurnScope,
-    event: &TurnLifecycleEvent,
-) -> Result<ThreadScope, TurnError> {
-    let agent_id = scope
-        .agent_id
-        .clone()
-        .ok_or_else(|| TurnError::InvalidRequest {
-            reason: "subagent run scope is missing agent id".to_string(),
-        })?;
-    Ok(ThreadScope {
-        tenant_id: scope.tenant_id.clone(),
-        agent_id,
-        project_id: scope.project_id.clone(),
-        owner_user_id: event.owner_user_id.clone(),
-        mission_id: None,
-    })
 }
 
 fn payload_spawn_status(status: TurnStatus) -> Result<PayloadSpawnStatus, TurnError> {
