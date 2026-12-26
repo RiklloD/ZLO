@@ -388,7 +388,9 @@ Rules — kept short on purpose:
   `authorization_endpoint_predefining_reserved_params_is_rejected`
   (`crates/domains/ironclaw_auth/tests/auth_engine_contract.rs`).
 - [x] AUTH-3 State/CSRF, PKCE, TTL, and callback replay are enforced; exactly
-  one transition consumes a callback. — `exactly_one_transition_consumes_a_callback`,
+  one transition consumes a callback:
+  `oauth_flow_state_machine_conformance_holds_for_in_memory_fake`
+  (`auth_product_contract/oauth_flow_contract.rs`),
   `cross_flow_callbacks_are_rejected` (`auth_engine_contract.rs`); state-hash /
   PKCE-hash / TTL validation stays in the durable `AuthFlowManager`
   (`crates/domains/ironclaw_auth/src/product_auth/durable/tests.rs`).

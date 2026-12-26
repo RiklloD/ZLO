@@ -40,7 +40,7 @@
 //! former standalone `ironclaw_projects` crate (PROPOSAL §6.4.11 / §12.10,
 //! decided 2026-07-30). It rides the same control-plane `ScopedFilesystem`
 //! mount and names the same two workspace crates this one is pinned to, so it
-//! adds no dependency and no new layer reach; see the module doc for what
+//! adds no dependency and no new layer reach; see `CONTRACT.md` for what
 //! deliberately stayed in `ironclaw_assistant`.
 
 #![deny(clippy::let_underscore_must_use)]

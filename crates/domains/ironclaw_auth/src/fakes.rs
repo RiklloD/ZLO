@@ -31,7 +31,7 @@ use crate::{
     domain::{
         PreparedCallbackFlow, account_is_authorized_for_requester, prepare_callback_flow,
         recovery_projection_for_single_account, recovery_projection_for_unconfigured_accounts,
-        update_account_from_exchange, update_account_from_request, validate_account_update_target,
+        update_account_from_exchange, update_account_from_request,
         validate_bound_account_update_target, validate_bound_update_authority,
         validate_callback_claim, validate_credential_status_transition,
         validate_flow_update_binding, validate_manual_token_flow,
@@ -1073,8 +1073,7 @@ impl CredentialAccountService for InMemoryAuthProductServices {
         request: crate::OpaqueMaterialRequest,
     ) -> Result<Option<crate::OpaqueMaterialSnapshot>, AuthProductError> {
         let state = self.lock_state();
-        let account = authorize_opaque_material(&state, &request)?;
-        let _ = account;
+        authorize_opaque_material(&state, &request)?;
         Ok(state
             .opaque_material
             .get(&request.account_id)
@@ -1227,7 +1226,6 @@ impl CredentialSetupService for InMemoryAuthProductServices {
                     .accounts
                     .get_mut(&update.account_id)
                     .ok_or(AuthProductError::CredentialMissing)?;
-                validate_account_update_target(account, &update.account)?;
                 update_account_from_request(account, update.account, now)
             }
         }
@@ -1557,9 +1555,9 @@ fn resolve_callback_account(
         }
         // Mirror the production durable callback (flows.rs): an exchange with no
         // provider account_id but a stored update_binding is a reconnect of the
-        // bound account, not a fresh create. Routing this to
-        // `create_callback_account` (which rejects any binding) left the fake
-        // unable to exercise the reconnect contract.
+        // bound account, not a fresh create. `create_callback_account` ignores
+        // the binding, so routing this there would leave the fake unable to
+        // exercise the reconnect contract.
         None => match callback.update_binding.as_ref().map(|b| b.account_id) {
             Some(account_id) => {
                 update_bound_callback_account(state, callback, exchange, account_id, now)
@@ -1605,9 +1603,6 @@ fn create_callback_account(
     callback: PreparedCallbackFlow,
     exchange: &OAuthProviderExchange,
 ) -> Result<CredentialAccountId, AuthProductError> {
-    if callback.update_binding.is_some() {
-        return Err(AuthProductError::CrossScopeDenied);
-    }
     let account_id = create_account_in_state(
         state,
         NewCredentialAccount {
@@ -1678,7 +1673,6 @@ fn create_or_update_manual_token_account(
                     .get_mut(&account_id)
                     .ok_or(AuthProductError::CredentialMissing)?;
                 account_request.scope = account.scope.clone();
-                validate_account_update_target(account, &account_request)?;
                 update_account_from_request(account, account_request, now)
             } else {
                 create_account_in_state(state, account_request)

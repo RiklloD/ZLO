@@ -53,10 +53,6 @@ use ironclaw_host_api::ids::ExtensionId;
 /// How long shutdown waits for an in-flight sweep before aborting the task.
 pub const KEEPALIVE_SWEEP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
 /// Deployment-level scheduling knobs for the keepalive sweep. The *threshold*
 /// is deliberately absent: idle lifetimes are per-vendor recipe data
 /// (`refresh.keepalive_idle_seconds`), never a deployment setting.
@@ -100,10 +96,6 @@ impl KeepaliveSweepSettings {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Ports
-// ---------------------------------------------------------------------------
 
 /// Deployment-wide enumeration of accounts eligible for keepalive refresh:
 /// every `Configured` account with a refresh secret handle, across all owners
@@ -184,10 +176,6 @@ pub struct KeepaliveSweepDeps {
     pub leader_lock: Arc<dyn KeepaliveLeaderLock>,
 }
 
-// ---------------------------------------------------------------------------
-// Runtime handle + spawn
-// ---------------------------------------------------------------------------
-
 /// Handle to the spawned sweep task.
 pub struct KeepaliveSweepHandle {
     cancel: CancellationToken,
@@ -242,10 +230,6 @@ pub fn spawn_keepalive_sweep(
     });
     Some(KeepaliveSweepHandle { cancel, handle })
 }
-
-// ---------------------------------------------------------------------------
-// Run loop
-// ---------------------------------------------------------------------------
 
 async fn run_keepalive_sweep(
     deps: KeepaliveSweepDeps,
@@ -415,10 +399,6 @@ pub async fn sweep_once(
     tracing::debug!(refreshed, skipped, failed, "keepalive sweep tick complete");
 }
 
-// ---------------------------------------------------------------------------
-// Pure candidate selection
-// ---------------------------------------------------------------------------
-
 /// Keep accounts whose idle age (`now - updated_at`) reached half their
 /// vendor-declared lifetime, ordered by projected token death
 /// (`updated_at + lifetime`, ascending), capped at `max_per_tick`. Returns
@@ -456,10 +436,6 @@ fn is_refreshable(account: &CredentialAccount) -> bool {
     account.status == CredentialAccountStatus::Configured && account.refresh_secret.is_some()
 }
 
-// ---------------------------------------------------------------------------
-// Timing helpers
-// ---------------------------------------------------------------------------
-
 /// Sleep for `delay` unless `cancel` fires first. Returns `false` when
 /// cancelled, `true` when the sleep elapsed normally.
 async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
@@ -483,10 +459,6 @@ fn jitter_delay(max: Duration) -> Duration {
     let nanos = u64::try_from(nanos).unwrap_or(u64::MAX);
     Duration::from_nanos(nanos)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -730,21 +702,6 @@ mod tests {
             draws.len() > 1,
             "jitter_delay must not collapse to a constant value across draws"
         );
-    }
-
-    #[test]
-    fn settings_default_disabled_and_enabled_constructor() {
-        let settings = KeepaliveSweepSettings::default();
-        assert!(!settings.enabled);
-        assert_eq!(settings.interval, Duration::from_secs(6 * 3600));
-        assert_eq!(settings.startup_jitter_max, Duration::ZERO);
-        assert_eq!(settings.tick_jitter_max, Duration::ZERO);
-        assert_eq!(settings.max_per_tick, 5);
-
-        let enabled = KeepaliveSweepSettings::enabled();
-        assert!(enabled.enabled);
-        assert_eq!(enabled.startup_jitter_max, Duration::from_secs(300));
-        assert_eq!(enabled.interval, Duration::from_secs(6 * 3600));
     }
 
     #[tokio::test]

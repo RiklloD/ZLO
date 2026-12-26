@@ -34,7 +34,7 @@ pub use budgets::{
 pub use inbound::land_inbound_attachments;
 pub use landing::{
     ATTACHMENTS_DIR, AttachmentLanding, AttachmentLandingError, DEFAULT_MAX_ATTACHMENT_BYTES,
-    attachment_batch_scoped_path, attachment_scoped_path, land_attachment,
+    attachment_batch_scoped_path, attachment_scoped_path,
 };
 pub use ports::{AttachmentCleanupReport, InboundAttachmentLander, InboundAttachmentReader};
 pub use project_scoped::ProjectScopedAttachmentLander;

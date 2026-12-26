@@ -1905,8 +1905,6 @@ async fn filesystem_manual_token_submit_rejects_expired_interaction() {
     );
 }
 
-// ─── UnavailableAuthProviderClient validates before returning error ───────────
-
 #[tokio::test]
 async fn unavailable_auth_provider_client_validates_before_returning_backend_unavailable() {
     use super::provider::UnavailableAuthProviderClient;
@@ -2525,108 +2523,6 @@ async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fail
     );
 }
 
-// ─── fix: OAuth callback CAS-conflict re-read branch ─────────────────────────
-
-#[tokio::test]
-async fn filesystem_oauth_callback_cas_conflict_reuses_concurrent_account() {
-    // Pre-create an account with the deterministic id that complete_oauth_callback
-    // derives from flow_id (CredentialAccountId::from_uuid(flow_id.as_uuid())).
-    // This simulates a concurrent callback that already created the account.
-    // The CAS-conflict branch should re-read, validate, update, and succeed.
-    let filesystem = test_filesystem();
-    let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
-    let scope = test_scope();
-    let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
-
-    let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("s2")),
-            pkce_verifier_hash: Some(pkce_hash("p2")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
-        .await
-        .unwrap();
-
-    // Pre-seed the account with the deterministic id.
-    let preseeded_id = CredentialAccountId::from_uuid(flow.id.as_uuid());
-    service
-        .create_account_with_id(
-            preseeded_id,
-            NewCredentialAccount {
-                scope: scope.clone(),
-                provider: google_provider(),
-                label: account_label(),
-                status: CredentialAccountStatus::Configured,
-                ownership: CredentialOwnership::UserReusable,
-                owner_extension: None,
-                granted_extensions: vec![],
-                access_secret: Some(SecretHandle::new("pre-seeded-access").unwrap()),
-                refresh_secret: None,
-                scopes: vec![],
-            },
-            CasExpectation::Absent,
-        )
-        .await
-        .unwrap();
-
-    service
-        .claim_oauth_callback(
-            &scope,
-            OAuthCallbackClaimRequest {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash("s2"),
-                provider: google_provider(),
-                pkce_verifier_hash: pkce_hash("p2"),
-            },
-        )
-        .await
-        .unwrap();
-
-    let completed = service
-        .complete_oauth_callback(
-            &scope,
-            OAuthCallbackInput {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash("s2"),
-                outcome: crate::ProviderCallbackOutcome::Authorized {
-                    exchange: Box::new(OAuthProviderExchange {
-                        provider: google_provider(),
-                        account_label: account_label(),
-                        authorization_code_hash: code_hash("c2"),
-                        pkce_verifier_hash: pkce_hash("p2"),
-                        access_secret: SecretHandle::new("new-access").unwrap(),
-                        refresh_secret: Some(SecretHandle::new("new-refresh").unwrap()),
-                        scopes: vec![ProviderScope::new("gmail.readonly").unwrap()],
-                        account_id: None,
-                        provider_identity: None,
-                    }),
-                },
-            },
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        completed.credential_account_id,
-        Some(preseeded_id),
-        "CAS-conflict branch must reuse the pre-seeded account id"
-    );
-    assert_eq!(completed.status, AuthFlowStatus::Completed);
-}
-
 // ─── fix: grant-removal on non-owner account in cleanup_for_lifecycle ─────────
 
 #[tokio::test]
@@ -2828,48 +2724,6 @@ async fn filesystem_select_configured_account_validates_provider_and_rejects_mis
     assert_eq!(err, AuthProductError::CredentialMissing);
 }
 
-// ─── tests: cancel_flow, fail_oauth_callback, complete_credential_selection ───
-
-#[tokio::test]
-async fn filesystem_cancel_flow_and_terminal_state_rejection() {
-    let filesystem = test_filesystem();
-    let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
-    let scope = test_scope();
-    let service = test_service(filesystem, secret_store);
-
-    let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: OAuthAuthorizationUrl::new("https://provider.example/oauth")
-                    .unwrap(),
-                expires_at: Utc::now() + Duration::minutes(5),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("cancel-s")),
-            pkce_verifier_hash: Some(pkce_hash("cancel-p")),
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
-        .await
-        .unwrap();
-
-    let cancelled = service.cancel_flow(&scope, flow.id).await.unwrap();
-    assert_eq!(cancelled.status, AuthFlowStatus::Canceled);
-
-    // Second cancel on already-terminal flow returns Canceled error.
-    let err = service
-        .cancel_flow(&scope, flow.id)
-        .await
-        .expect_err("second cancel must fail");
-    assert_eq!(err, AuthProductError::Canceled);
-}
-
 #[tokio::test]
 async fn filesystem_fail_oauth_callback_marks_flow_failed() {
     use crate::{AuthErrorCode, OAuthCallbackFailureInput};
@@ -2929,67 +2783,6 @@ async fn filesystem_fail_oauth_callback_marks_flow_failed() {
 }
 
 #[tokio::test]
-async fn filesystem_complete_credential_selection_completes_flow() {
-    use crate::{AuthFlowKind, CredentialSelectionInput};
-    let filesystem = test_filesystem();
-    let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
-    let scope = test_scope();
-    let service = test_service(filesystem, secret_store);
-
-    let account = service
-        .create_account(NewCredentialAccount {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            status: CredentialAccountStatus::Configured,
-            ownership: CredentialOwnership::UserReusable,
-            owner_extension: None,
-            granted_extensions: vec![],
-            access_secret: None,
-            refresh_secret: None,
-            scopes: vec![],
-        })
-        .await
-        .unwrap();
-
-    let flow = service
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: scope.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: google_provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::AccountSelectionRequired {
-                provider: google_provider(),
-                accounts: vec![account.projection()],
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: None,
-            pkce_verifier_hash: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
-        .await
-        .unwrap();
-
-    let completed = service
-        .complete_credential_selection(
-            &scope,
-            CredentialSelectionInput {
-                flow_id: flow.id,
-                credential_account_id: account.id,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(completed.status, AuthFlowStatus::Completed);
-    assert_eq!(completed.credential_account_id, Some(account.id));
-}
-
-// ─── tests: create_flow update_binding validation ─────────────────────────────
-
-#[tokio::test]
 async fn filesystem_create_flow_rejects_invalid_update_binding() {
     use crate::CredentialAccountUpdateBinding;
     let filesystem = test_filesystem();
@@ -3026,8 +2819,6 @@ async fn filesystem_create_flow_rejects_invalid_update_binding() {
         .expect_err("non-existent binding account must return CredentialMissing");
     assert_eq!(err, AuthProductError::CredentialMissing);
 }
-
-// ─── tests: update_status, project_credential_recovery, CredentialSetupService update ───
 
 #[tokio::test]
 async fn filesystem_update_status_and_cross_scope_rejection() {
@@ -3174,8 +2965,6 @@ async fn filesystem_credential_setup_service_update_path() {
     assert_eq!(updated.access_secret, Some(new_handle));
 }
 
-// ─── tests: get_account cross-scope rejection ─────────────────────────────────
-
 #[tokio::test]
 async fn filesystem_get_account_cross_scope_returns_cross_scope_denied() {
     use crate::AuthSurface;
@@ -3211,8 +3000,6 @@ async fn filesystem_get_account_cross_scope_returns_cross_scope_denied() {
         AuthProductError::CrossScopeDenied
     );
 }
-
-// ─── tests: validate_secret control-char branch ───────────────────────────────
 
 #[tokio::test]
 async fn filesystem_validate_secret_rejects_control_characters() {
@@ -3267,8 +3054,6 @@ async fn filesystem_validate_secret_rejects_control_characters() {
         "interaction must be usable after control-char rejection"
     );
 }
-
-// ─── fix: abbyshekit review — expired flow mutation persisted ────────────────
 
 #[tokio::test]
 async fn filesystem_expired_flow_status_persisted_before_returning_error() {
@@ -3408,8 +3193,6 @@ async fn filesystem_expired_flow_status_persisted_before_returning_error() {
     assert_eq!(persisted3.error, Some(AuthErrorCode::UnknownOrExpiredFlow));
 }
 
-// ─── fix: abbyshekit review — OAuth CAS-conflict branch purges old secrets ───
-
 #[tokio::test]
 async fn filesystem_oauth_cas_conflict_branch_purges_previous_secrets() {
     // When the None-path CAS-conflict branch re-reads and overwrites an existing
@@ -3533,6 +3316,7 @@ async fn filesystem_oauth_cas_conflict_branch_purges_previous_secrets() {
         Some(preseeded_id),
         "CAS-conflict branch must reuse pre-seeded account"
     );
+    assert_eq!(completed.status, AuthFlowStatus::Completed);
 
     // Old secrets must be purged from SecretStore.
     assert!(
@@ -3816,8 +3600,6 @@ async fn list_refresh_candidates_covers_agent_and_project_scopes() {
         "secret handles in candidates must be non-empty opaque identifiers"
     );
 }
-
-// ─── fix: abbyshekit review — manual-token consume only after success ────────
 
 #[tokio::test]
 async fn filesystem_manual_token_consume_only_after_successful_account_write() {

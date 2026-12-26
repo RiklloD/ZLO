@@ -164,11 +164,7 @@ pub(crate) fn extract_pptx(data: &[u8]) -> Result<String, String> {
         return Err(reason);
     }
 
-    // Ran fine, found nothing. `Ok(String::new())` so `extract_document`'s
-    // trim-and-classify produces `Empty`, which renders "[No extractable text
-    // found …]" — the truth. Returning `Err` here made a well-formed, image-only
-    // file read as "[Could not extract text …]", inviting a retry that cannot
-    // help (#7104).
+    // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(all_text.join("\n\n---\n\n"))
 }
 
@@ -233,11 +229,7 @@ pub(crate) fn extract_xlsx(data: &[u8]) -> Result<String, String> {
         return Err(reason);
     }
 
-    // Ran fine, found nothing. `Ok(String::new())` so `extract_document`'s
-    // trim-and-classify produces `Empty`, which renders "[No extractable text
-    // found …]" — the truth. Returning `Err` here made a well-formed, image-only
-    // file read as "[Could not extract text …]", inviting a retry that cannot
-    // help (#7104).
+    // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(all_text.join("\n\n"))
 }
 
@@ -255,12 +247,7 @@ pub(crate) fn extract_office_xml(data: &[u8], content_path: &str) -> Result<Stri
         .map_err(|e| format!("failed to read content: {e}"))?;
 
     let text = strip_xml_tags(&xml);
-    // Ran fine, found nothing. `Ok(String::new())` so `extract_document`'s
-    // trim-and-classify produces `Empty`, which renders "[No extractable text
-    // found …]" — the truth. Returning `Err` here made a well-formed, image-only
-    // file read as "[Could not extract text …]", inviting a retry that cannot
-    // help (#7104).
-
+    // Found nothing is `Ok`, never `Err`: the caller classifies it as `Empty` (#7104).
     Ok(text)
 }
 

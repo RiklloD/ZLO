@@ -18,10 +18,10 @@ use ironclaw_auth::{
     AuthSurface, AuthorizationCodeHash, CredentialAccountId, CredentialAccountLabel,
     EngineCallbackBase, EngineClientCredentialsSource, EngineOAuthClientMaterial,
     InMemoryAuthProductServices, NewAuthFlow, OAuthAuthorizationCode, OAuthAuthorizationUrl,
-    OAuthCallbackClaimRequest, OAuthCallbackInput, OAuthClientId, OAuthProviderCallbackRequest,
-    OAuthProviderExchange, OAuthProviderExchangeContext, OAuthProviderRefreshRequest,
-    OpaqueStateHash, PkceVerifierHash, PkceVerifierSecret, PrepareOAuthFlowRequest,
-    ProviderCallbackOutcome, ProviderScope, ResolvedVendorAuthRecipe, StaticAuthRecipeResolver,
+    OAuthCallbackClaimRequest, OAuthClientId, OAuthProviderCallbackRequest,
+    OAuthProviderExchangeContext, OAuthProviderRefreshRequest, OpaqueStateHash, PkceVerifierHash,
+    PkceVerifierSecret, PrepareOAuthFlowRequest, ProviderScope, ResolvedVendorAuthRecipe,
+    StaticAuthRecipeResolver,
 };
 use ironclaw_extension_contracts::recipe::{
     HttpsEndpoint, RecipeClientCredentials, VendorAuthRecipe,
@@ -2432,75 +2432,6 @@ fn new_flow(
         pkce_verifier_hash: Some(pkce_hash),
         expires_at,
     }
-}
-
-fn authorized_outcome(exchange_provider: &str) -> ProviderCallbackOutcome {
-    ProviderCallbackOutcome::Authorized {
-        exchange: Box::new(OAuthProviderExchange {
-            provider: AuthProviderId::new(exchange_provider).unwrap(),
-            account_label: CredentialAccountLabel::new("account").unwrap(),
-            authorization_code_hash: AuthorizationCodeHash::new(hex64(0xcc)).unwrap(),
-            pkce_verifier_hash: PkceVerifierHash::new(hex64(0xbb)).unwrap(),
-            access_secret: SecretHandle::new("acme-access").unwrap(),
-            refresh_secret: None,
-            scopes: vec![ProviderScope::new("msg:read").unwrap()],
-            account_id: None,
-            provider_identity: None,
-        }),
-    }
-}
-
-#[tokio::test]
-async fn exactly_one_transition_consumes_a_callback() {
-    let services = InMemoryAuthProductServices::new();
-    let scope = test_scope();
-    let state_hash = OpaqueStateHash::new(hex64(0xaa)).unwrap();
-    let pkce_hash = PkceVerifierHash::new(hex64(0xbb)).unwrap();
-    let flow = services
-        .create_flow(new_flow(&scope, state_hash.clone(), pkce_hash.clone()))
-        .await
-        .unwrap();
-
-    services
-        .claim_oauth_callback(
-            &scope,
-            OAuthCallbackClaimRequest {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash.clone(),
-                provider: AuthProviderId::new("acme").unwrap(),
-                pkce_verifier_hash: pkce_hash.clone(),
-            },
-        )
-        .await
-        .expect("first claim");
-    services
-        .complete_oauth_callback(
-            &scope,
-            OAuthCallbackInput {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash.clone(),
-                outcome: authorized_outcome("acme"),
-            },
-        )
-        .await
-        .expect("first completion");
-
-    // The callback is consumed: a second completion must fail.
-    let error = services
-        .complete_oauth_callback(
-            &scope,
-            OAuthCallbackInput {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash,
-                outcome: authorized_outcome("acme"),
-            },
-        )
-        .await
-        .expect_err("a callback is consumed by exactly one transition");
-    assert_eq!(
-        error.code(),
-        ironclaw_auth::AuthErrorCode::FlowAlreadyTerminal
-    );
 }
 
 #[tokio::test]

@@ -75,49 +75,6 @@ async fn manual_token_submit_is_secure_scoped_and_rejects_invalid_inputs() {
         .await
         .expect_err("manual-token interaction is consumed once");
     assert_eq!(replay, AuthProductError::UnknownOrExpiredFlow);
-}
-
-#[tokio::test]
-async fn manual_token_submit_consumes_interaction_once() {
-    let services = InMemoryAuthProductServices::new();
-    let owner = scope("alice");
-    let challenge = services
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: owner.clone(),
-            provider: provider(),
-            label: label("manual github"),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            expires_at: Utc::now() + Duration::minutes(5),
-        })
-        .await
-        .expect("manual challenge");
-    let interaction_id = match challenge {
-        AuthChallenge::ManualTokenRequired { interaction_id, .. } => interaction_id,
-        other => panic!("unexpected challenge {other:?}"),
-    };
-
-    services
-        .submit_manual_token(
-            &owner,
-            SecretSubmitRequest {
-                interaction_id,
-                secret: secret("ghp_first_submit"),
-            },
-        )
-        .await
-        .expect("first submit succeeds");
-    let second_submit = services
-        .submit_manual_token(
-            &owner,
-            SecretSubmitRequest {
-                interaction_id,
-                secret: secret("ghp_second_submit"),
-            },
-        )
-        .await
-        .expect_err("interaction is consumed after success");
-    assert_eq!(second_submit, AuthProductError::UnknownOrExpiredFlow);
 
     let accounts = services
         .list_accounts(CredentialAccountListRequest::new(owner, provider()).with_limit(10))

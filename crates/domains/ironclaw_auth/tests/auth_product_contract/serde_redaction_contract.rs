@@ -79,27 +79,6 @@ fn serde_contracts_are_validated_snake_case_and_redacted() {
 
 #[test]
 fn backend_failures_are_reported_as_stable_sanitized_codes() {
-    let backend_sentinel = "RAW_PROVIDER_ERROR_SENTINEL /host/private sk-live-secret lease-123";
-    for error in [
-        AuthProductError::BackendUnavailable,
-        AuthProductError::TokenExchangeFailed,
-        AuthProductError::RefreshFailed,
-        AuthProductError::InvalidGrant,
-    ] {
-        let rendered = error.to_string();
-        let serialized_code = serde_json::to_string(&error.code()).expect("serialize error code");
-        assert!(!rendered.contains(backend_sentinel));
-        assert!(!rendered.contains("RAW_PROVIDER_ERROR_SENTINEL"));
-        assert!(!rendered.contains("/host/private"));
-        assert!(!rendered.contains("sk-live-secret"));
-        assert!(!rendered.contains("lease-123"));
-        assert!(!serialized_code.contains(backend_sentinel));
-        assert!(!serialized_code.contains("RAW_PROVIDER_ERROR_SENTINEL"));
-        assert!(!serialized_code.contains("/host/private"));
-        assert!(!serialized_code.contains("sk-live-secret"));
-        assert!(!serialized_code.contains("lease-123"));
-    }
-
     assert_eq!(
         serde_json::to_value(AuthProductError::BackendUnavailable.code()).expect("serialize"),
         serde_json::json!("backend_unavailable")

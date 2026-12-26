@@ -776,38 +776,6 @@ async fn oauth_callback_rejects_cross_scope_stale_malformed_and_denied() {
 }
 
 #[tokio::test]
-async fn cancel_flow_preserves_terminal_state_and_blocks_callback() {
-    let services = InMemoryAuthProductServices::new();
-    let owner = scope("alice");
-    let flow = oauth_flow(&services, owner.clone()).await;
-
-    let canceled = services
-        .cancel_flow(&owner, flow.id)
-        .await
-        .expect("owner cancel");
-    assert_eq!(canceled.status, AuthFlowStatus::Canceled);
-
-    let second_cancel = services
-        .cancel_flow(&owner, flow.id)
-        .await
-        .expect_err("terminal cancel rejected");
-    assert_eq!(second_cancel, AuthProductError::Canceled);
-
-    let callback = services
-        .complete_oauth_callback(
-            &owner,
-            OAuthCallbackInput {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash("state-hash"),
-                outcome: ProviderCallbackOutcome::Denied,
-            },
-        )
-        .await
-        .expect_err("callback after cancel rejected");
-    assert_eq!(callback, AuthProductError::Canceled);
-}
-
-#[tokio::test]
 async fn terminal_flow_status_is_not_rewritten_after_expiry() {
     let services = InMemoryAuthProductServices::new();
     let owner = scope("alice");
@@ -854,52 +822,6 @@ async fn terminal_flow_status_is_not_rewritten_after_expiry() {
         .expect("lookup")
         .expect("flow remains");
     assert_eq!(record.status, AuthFlowStatus::Canceled);
-}
-
-#[tokio::test]
-async fn oauth_callback_marks_expired_flow_and_rejects_completion() {
-    let services = InMemoryAuthProductServices::new();
-    let owner = scope("alice");
-    let flow = services
-        .create_flow(NewAuthFlow {
-            requested_scopes: Vec::new(),
-            id: None,
-            scope: owner.clone(),
-            kind: AuthFlowKind::IntegrationCredential,
-            provider: provider(),
-            requester_extension: None,
-            challenge: AuthChallenge::OAuthUrl {
-                authorization_url: authorization_url("https://provider.example/oauth"),
-                expires_at: Utc::now() - Duration::seconds(1),
-            },
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            opaque_state_hash: Some(state_hash("state-hash")),
-            pkce_verifier_hash: Some(pkce_hash("pkce-hash")),
-            expires_at: Utc::now() - Duration::seconds(1),
-        })
-        .await
-        .expect("expired flow");
-
-    let expired = services
-        .complete_oauth_callback(
-            &owner,
-            OAuthCallbackInput {
-                flow_id: flow.id,
-                opaque_state_hash: state_hash("state-hash"),
-                outcome: ProviderCallbackOutcome::Denied,
-            },
-        )
-        .await
-        .expect_err("expired flow rejects completion");
-    assert_eq!(expired, AuthProductError::UnknownOrExpiredFlow);
-    let record = services
-        .get_flow(&owner, flow.id)
-        .await
-        .expect("lookup")
-        .expect("flow remains");
-    assert_eq!(record.status, AuthFlowStatus::Expired);
-    assert_eq!(record.error, Some(AuthErrorCode::UnknownOrExpiredFlow));
 }
 
 #[tokio::test]

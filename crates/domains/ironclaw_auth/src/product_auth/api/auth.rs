@@ -777,22 +777,6 @@ impl RebornProductAuthServices {
         .with_credential_account_record_source(credential_account_record_source)
     }
 
-    #[cfg(test)]
-    pub fn from_shared_with_noop_dispatcher_for_tests<T>(services: Arc<T>) -> Self
-    where
-        T: AuthFlowManager
-            + AuthInteractionService
-            + CredentialSetupService
-            + CredentialAccountService
-            + CredentialAccountRecordSource
-            + AuthProviderClient
-            + SecretCleanupService
-            + RebornManualTokenFlowService
-            + 'static,
-    {
-        Self::from_shared(services, Arc::new(NoopAuthContinuationDispatcher))
-    }
-
     pub fn flow_manager(&self) -> Arc<dyn AuthFlowManager> {
         self.flow_manager.clone()
     }
@@ -808,10 +792,6 @@ impl RebornProductAuthServices {
 
     pub fn interaction_service(&self) -> Arc<dyn AuthInteractionService> {
         self.interaction_service.clone()
-    }
-
-    pub fn credential_setup_service(&self) -> Arc<dyn CredentialSetupService> {
-        self.credential_setup_service.clone()
     }
 
     pub fn credential_account_service(&self) -> Arc<dyn CredentialAccountService> {
@@ -887,14 +867,6 @@ impl RebornProductAuthServices {
             inner_port,
             secret_store,
         ))
-    }
-
-    pub fn provider_client(&self) -> Arc<dyn AuthProviderClient> {
-        self.provider_client.clone()
-    }
-
-    pub fn cleanup_service(&self) -> Arc<dyn SecretCleanupService> {
-        self.cleanup_service.clone()
     }
 
     pub fn with_provider_client(mut self, provider_client: Arc<dyn AuthProviderClient>) -> Self {
@@ -1480,35 +1452,13 @@ impl RebornProductAuthServices {
         })
     }
 
-    /// Read a scoped flow's durable lifecycle status for the origin-independent
-    /// OAuth flow-status poll.
-    ///
-    /// Ownership is enforced by `get_flow`'s full-scope match: a flow owned by a
-    /// different scope surfaces as `CrossScopeDenied`, which we deliberately
-    /// remap to the same not-found signal as an unknown flow so the read cannot
-    /// be used as a cross-user existence oracle. The returned value is the
-    /// status enum only — no tokens, PKCE verifiers, codes, or opaque state.
-    #[allow(
-        dead_code,
-        reason = "used by the webui-v2-beta OAuth flow-status poll route"
-    )]
-    pub async fn flow_status(
-        &self,
-        scope: &AuthProductScope,
-        flow_id: AuthFlowId,
-    ) -> Result<AuthFlowStatus, RebornOAuthCallbackError> {
-        self.flow_record(scope, flow_id)
-            .await
-            .map(|record| record.status)
-    }
-
     /// The durable flow record itself, for callers that must project more than
     /// its status — the device-link card needs the whole frame (§8.12).
     ///
-    /// Shares `flow_status`'s existence semantics exactly, and must: the
+    /// Ownership is enforced by `get_flow`'s full-scope match, and the
     /// cross-scope remap below is the control that stops a caller probing
-    /// another owner's flows, and a sibling reader that skipped it would be an
-    /// oracle around the one that has it.
+    /// another owner's flows: a reader that skipped it would be a cross-user
+    /// existence oracle.
     pub async fn flow_record(
         &self,
         scope: &AuthProductScope,
@@ -1555,10 +1505,6 @@ impl RebornProductAuthServices {
         Ok(record.status)
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the WebUI v2 OAuth callback route when DCR fallback PKCE storage is enabled"
-    )]
     pub async fn oauth_pkce_verifier_for_flow(
         &self,
         scope: &AuthProductScope,
@@ -1585,10 +1531,6 @@ impl RebornProductAuthServices {
             .map_err(RebornOAuthCallbackError::from)
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the feature-scoped webui-v2-beta OAuth setup routes"
-    )]
     pub async fn start_setup_oauth_flow(
         &self,
         request: RebornOAuthStartFlowRequest,

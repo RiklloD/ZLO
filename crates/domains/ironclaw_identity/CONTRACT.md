@@ -90,7 +90,7 @@ control-plane `ScopedFilesystem` mount as `identity_store`.
 
 - **Identity is typed.** Use `ProjectId` / `TenantId` / `UserId` from
   `ironclaw_host_api`; never raw `String`. Enums are wire-stable
-  (`#[serde(rename_all = "snake_case")]`) with `as_str` / `parse` helpers — do
+  (`#[serde(rename_all = "snake_case")]`): do
   not `format!("{:?}", …)` an enum onto the wire.
 - **Authorization is live.** `resolve_access` is the read primitive; callers
   must call it per request and must not cache the result (revocation is

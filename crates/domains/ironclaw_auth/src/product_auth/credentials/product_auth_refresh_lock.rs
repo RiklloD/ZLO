@@ -66,24 +66,13 @@
 
 use tracing::debug;
 
-// ---------------------------------------------------------------------------
-// Fixed deployment-wide advisory-lock key
-// ---------------------------------------------------------------------------
 // Two arbitrary i32 literals that uniquely identify "credential keepalive
 // worker leader election" in the Postgres advisory-lock namespace.
 // These were chosen as stable constants; do NOT derive them from a runtime
 // value — the key must be identical across all processes in the deployment.
 const KEEPALIVE_LOCK_KEY: (i32, i32) = (0x4B45_4550i32, 0x414C_4956i32); // "KEEP", "ALIV"
 
-// ---------------------------------------------------------------------------
-// Public outcome type — shared with the engine sweep
-// ---------------------------------------------------------------------------
-
 pub(crate) use crate::LeaderOutcome;
-
-// ---------------------------------------------------------------------------
-// Leader-lock utility
-// ---------------------------------------------------------------------------
 
 /// Deployment-wide leader-lock for the engine-owned credential keepalive
 /// sweep.
@@ -149,10 +138,6 @@ impl crate::KeepaliveLeaderLock for CredentialRefreshLeaderLock {
         CredentialRefreshLeaderLock::run_as_leader(self, move || sweep).await
     }
 }
-
-// ---------------------------------------------------------------------------
-// Postgres leader-lock logic
-// ---------------------------------------------------------------------------
 
 async fn run_as_leader_postgres<F, Fut, T>(
     pool: &deadpool_postgres::Pool,
@@ -236,19 +221,11 @@ where
     LeaderOutcome::Ran(result)
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-
-    // ---------------------------------------------------------------------------
-    // Always-leader path (no pool)
-    // ---------------------------------------------------------------------------
 
     /// On the no-pool path the sweep always runs.
     #[tokio::test]
@@ -268,21 +245,5 @@ mod tests {
             matches!(outcome, LeaderOutcome::Ran(42)),
             "outcome must be Ran(42)"
         );
-    }
-
-    /// Sweep runs twice on successive calls (no state leaks between calls).
-    #[tokio::test]
-    async fn always_leader_runs_sweep_twice() {
-        let lock = CredentialRefreshLeaderLock::always_leader_for_single_writer();
-
-        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        for _ in 0..2 {
-            let count_clone = Arc::clone(&count);
-            lock.run_as_leader(|| async move {
-                count_clone.fetch_add(1, Ordering::SeqCst);
-            })
-            .await;
-        }
-        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 }

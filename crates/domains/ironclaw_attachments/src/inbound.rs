@@ -1,8 +1,8 @@
 //! Bridge inbound attachment bytes into durable transcript references.
 //!
 //! This is the unit the byte-bearing ingress layer calls: it lands each
-//! attachment's bytes through the project filesystem authority (see
-//! [`crate::land_attachment`]) and produces the channel-agnostic
+//! attachment's bytes through the project filesystem authority
+//! and produces the channel-agnostic
 //! [`AttachmentRef`] the transcript persists, with `storage_key` set to the
 //! landed [`ScopedPath`]. Document attachments are also run through
 //! [`ironclaw_extractors`] to fill `extracted_text`; audio transcription is
@@ -390,7 +390,10 @@ mod tests {
         )
         .await
         .expect_err("a read-only project mount must reject the landing");
-        assert!(matches!(err, AttachmentLandingError::Write(_)));
+        assert!(matches!(
+            err,
+            AttachmentLandingError::Write(FilesystemError::PermissionDenied { .. })
+        ));
     }
 
     #[tokio::test]
@@ -584,7 +587,7 @@ mod tests {
             reader
                 .get(
                     &scope,
-                    &ScopedPath::new("/workspace/attachments/2026-06-09/msg1-1-big.txt").unwrap(),
+                    &ScopedPath::new("/workspace/attachments/2026-06-09/msg1/1-big.txt").unwrap(),
                 )
                 .await
                 .expect("read succeeds")

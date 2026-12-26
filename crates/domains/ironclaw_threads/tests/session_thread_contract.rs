@@ -4583,7 +4583,7 @@ fn sample_attachment_ref() -> AttachmentRef {
         mime_type: "application/pdf".into(),
         filename: Some("report.pdf".into()),
         size_bytes: Some(2048),
-        // The landed scoped path, as `land_attachment` records it: rooted at the
+        // The landed scoped path, as `land_inbound_attachments` records it: rooted at the
         // project mount alias (`/workspace`), which the agent's `file_read`
         // resolves through — not a raw host path.
         storage_key: Some("/workspace/attachments/2026-06-09/m1-report.pdf".into()),

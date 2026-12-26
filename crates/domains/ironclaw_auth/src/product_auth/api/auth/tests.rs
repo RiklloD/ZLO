@@ -20,52 +20,6 @@ fn arc_data_ptr<T: ?Sized>(arc: &Arc<T>) -> *const () {
 }
 
 #[test]
-fn reborn_product_auth_services_new_accepts_separate_impls() {
-    let flow_manager: Arc<dyn AuthFlowManager> = Arc::new(SharedAuthTestDouble);
-    let interaction_service: Arc<dyn AuthInteractionService> = Arc::new(SharedAuthTestDouble);
-    let credential_setup_service: Arc<dyn CredentialSetupService> = Arc::new(SharedAuthTestDouble);
-    let credential_account_service: Arc<dyn CredentialAccountService> =
-        Arc::new(SharedAuthTestDouble);
-    let provider_client: Arc<dyn AuthProviderClient> = Arc::new(SharedAuthTestDouble);
-    let cleanup_service: Arc<dyn SecretCleanupService> = Arc::new(SharedAuthTestDouble);
-
-    let services = RebornProductAuthServices::new(
-        flow_manager.clone(),
-        interaction_service.clone(),
-        credential_setup_service.clone(),
-        credential_account_service.clone(),
-        provider_client.clone(),
-        cleanup_service.clone(),
-        Arc::new(NoopAuthContinuationDispatcher),
-    );
-
-    assert_eq!(
-        arc_data_ptr(&services.flow_manager()),
-        arc_data_ptr(&flow_manager)
-    );
-    assert_eq!(
-        arc_data_ptr(&services.interaction_service()),
-        arc_data_ptr(&interaction_service)
-    );
-    assert_eq!(
-        arc_data_ptr(&services.credential_setup_service()),
-        arc_data_ptr(&credential_setup_service)
-    );
-    assert_eq!(
-        arc_data_ptr(&services.credential_account_service()),
-        arc_data_ptr(&credential_account_service)
-    );
-    assert_eq!(
-        arc_data_ptr(&services.provider_client()),
-        arc_data_ptr(&provider_client)
-    );
-    assert_eq!(
-        arc_data_ptr(&services.cleanup_service()),
-        arc_data_ptr(&cleanup_service)
-    );
-}
-
-#[test]
 fn with_host_managed_nearai_credential_scope_rejects_thread_scoped_value() {
     let shared = Arc::new(SharedAuthTestDouble);
     let services =
@@ -110,28 +64,6 @@ fn with_host_managed_nearai_credential_scope_accepts_owner_granularity_scope() {
 }
 
 #[test]
-fn reborn_product_auth_services_from_shared_clones_arc_per_trait() {
-    let shared = Arc::new(SharedAuthTestDouble);
-    let shared_ptr = arc_data_ptr(&shared);
-
-    let services =
-        RebornProductAuthServices::from_shared(shared, Arc::new(NoopAuthContinuationDispatcher));
-
-    assert_eq!(arc_data_ptr(&services.flow_manager()), shared_ptr);
-    assert_eq!(arc_data_ptr(&services.interaction_service()), shared_ptr);
-    assert_eq!(
-        arc_data_ptr(&services.credential_setup_service()),
-        shared_ptr
-    );
-    assert_eq!(
-        arc_data_ptr(&services.credential_account_service()),
-        shared_ptr
-    );
-    assert_eq!(arc_data_ptr(&services.provider_client()), shared_ptr);
-    assert_eq!(arc_data_ptr(&services.cleanup_service()), shared_ptr);
-}
-
-#[test]
 fn reborn_product_auth_ports_from_shared_with_provider_uses_separate_provider_client() {
     let shared = Arc::new(SharedAuthTestDouble);
     let provider_client: Arc<dyn AuthProviderClient> = Arc::new(SharedAuthTestDouble);
@@ -146,16 +78,13 @@ fn reborn_product_auth_ports_from_shared_with_provider_uses_separate_provider_cl
 
     assert_eq!(arc_data_ptr(&services.flow_manager()), shared_ptr);
     assert_eq!(arc_data_ptr(&services.interaction_service()), shared_ptr);
-    assert_eq!(
-        arc_data_ptr(&services.credential_setup_service()),
-        shared_ptr
-    );
+    assert_eq!(arc_data_ptr(&services.credential_setup_service), shared_ptr);
     assert_eq!(
         arc_data_ptr(&services.credential_account_service()),
         shared_ptr
     );
-    assert_eq!(arc_data_ptr(&services.provider_client()), provider_ptr);
-    assert_eq!(arc_data_ptr(&services.cleanup_service()), shared_ptr);
+    assert_eq!(arc_data_ptr(&services.provider_client), provider_ptr);
+    assert_eq!(arc_data_ptr(&services.cleanup_service), shared_ptr);
 }
 
 #[async_trait::async_trait]

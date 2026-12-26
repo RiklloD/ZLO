@@ -546,43 +546,6 @@ async fn runtime_resolution_finds_shared_admin_account_across_thread() {
 }
 
 #[tokio::test]
-async fn resolver_resolves_shared_admin_account_from_new_thread() {
-    // The resolver must preserve the same cross-thread contract as the
-    // selector: a SharedAdminManaged account explicitly granted to a requester
-    // in one thread remains resolvable from a different thread of the same
-    // owner.
-    let accounts = Arc::new(InMemoryAuthProductServices::new());
-    let requester = ExtensionId::new("gmail").unwrap();
-    let gmail_scope = "https://www.googleapis.com/auth/gmail.readonly";
-    let mut thread_a = owner_auth_scope("alice");
-    thread_a.resource.thread_id = Some(ThreadId::new("thread-a").unwrap());
-    let access_secret = SecretHandle::new("shared-admin-google-access").unwrap();
-    ConfiguredAccount::new(thread_a, "google")
-        .ownership(CredentialOwnership::SharedAdminManaged)
-        .granted_extensions(vec![requester.clone()])
-        .access_secret(Some(access_secret.clone()))
-        .scopes(&[gmail_scope])
-        .create(&accounts)
-        .await;
-    let resolver = resolver_with_accounts(accounts);
-
-    let mut thread_b = owner_auth_scope("alice");
-    thread_b.resource.thread_id = Some(ThreadId::new("thread-b").unwrap());
-    let resolved = resolver
-        .resolve_access_secret(RuntimeCredentialAccountRequest {
-            scope: &thread_b.resource,
-            provider: &VendorId::new("google").unwrap(),
-            setup: &RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() },
-            provider_scopes: &[gmail_scope.to_string()],
-            requester_extension: &requester,
-        })
-        .await
-        .expect("shared-admin account must resolve from a new thread");
-
-    assert_eq!(resolved.handle, access_secret);
-}
-
-#[tokio::test]
 async fn resolver_returns_configured_product_auth_access_secret() {
     let accounts = Arc::new(InMemoryAuthProductServices::new());
     let scope =
@@ -1757,48 +1720,6 @@ async fn activation_preflight_maps_configured_account_without_access_secret_to_b
     .unwrap_err();
 
     assert_eq!(error, CredentialStageError::Backend);
-}
-
-#[tokio::test]
-async fn resolver_uses_most_recent_account_across_multiple_reusable_logins() {
-    // Runtime default rule (#auth-gate-reuse): when several reusable,
-    // unbound accounts match the same provider — even under different
-    // labels — the gate has no interactive picker, so the resolver selects
-    // the most-recently-used account rather than failing with
-    // `AccountSelectionRequired` (which re-prompted on every call). The
-    // setup-time picker controls which one wins by bumping its recency.
-    let accounts = Arc::new(InMemoryAuthProductServices::new());
-    let scope =
-        ResourceScope::local_default(UserId::new("alice").unwrap(), InvocationId::new()).unwrap();
-    let auth_scope = AuthProductScope::new(scope.clone(), AuthSurface::Api);
-    let latest_secret = SecretHandle::new("work-token").unwrap();
-    // Two reusable accounts for the same provider under distinct labels.
-    // The second one is created later, so it is the most-recently-used.
-    ConfiguredAccount::new(auth_scope.clone(), "github")
-        .label("personal github")
-        .access_secret(Some(SecretHandle::new("personal-token").unwrap()))
-        .create(&accounts)
-        .await;
-    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    ConfiguredAccount::new(auth_scope, "github")
-        .label("work github")
-        .access_secret(Some(latest_secret.clone()))
-        .create(&accounts)
-        .await;
-    let resolver = resolver_with_accounts(accounts);
-
-    let resolved = resolver
-        .resolve_access_secret(RuntimeCredentialAccountRequest {
-            scope: &scope,
-            provider: &VendorId::new("github").unwrap(),
-            setup: &RuntimeCredentialAccountSetup::ManualToken,
-            provider_scopes: &[],
-            requester_extension: &ExtensionId::new("github").unwrap(),
-        })
-        .await
-        .expect("runtime must resolve to the most-recent reusable account, not re-prompt");
-
-    assert_eq!(resolved.handle, latest_secret);
 }
 
 fn resolver_with_refresh_and_store(

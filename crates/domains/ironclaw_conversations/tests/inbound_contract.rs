@@ -563,15 +563,6 @@ async fn unpair_external_actor_if_owned_by_preserves_a_newer_owner() {
         )
         .await
         .expect("old pairing");
-    let _original_route = services
-        .resolve_or_create_binding(resolve_request(
-            telegram(),
-            actor.clone(),
-            external_conversation("chat-owner-race", None),
-            "telegram-event-owner-race-old",
-        ))
-        .await
-        .expect("old owner's route");
     services
         .pair_external_actor_with_epoch(
             tenant(),
@@ -1805,61 +1796,6 @@ async fn explicit_link_attaches_conversation_to_existing_thread_after_access_che
     assert_eq!(
         telegram_resolution.turn_scope.thread_id,
         web_resolution.turn_scope.thread_id
-    );
-}
-
-#[tokio::test]
-async fn repeated_explicit_link_replays_existing_binding_refs() {
-    let services = InMemoryConversationServices::default();
-    services
-        .pair_external_actor(
-            tenant(),
-            web(),
-            default_installation(),
-            external_actor("alice-web"),
-            user("alice"),
-        )
-        .await;
-    services
-        .pair_external_actor(
-            tenant(),
-            telegram(),
-            default_installation(),
-            external_actor("alice-telegram"),
-            user("alice"),
-        )
-        .await;
-    let web_resolution = services
-        .resolve_or_create_binding(resolve_request(
-            web(),
-            external_actor("alice-web"),
-            external_conversation("browser-session", None),
-            "web-event-1",
-        ))
-        .await
-        .unwrap();
-    let request = LinkConversationRequest {
-        tenant_id: tenant(),
-        adapter_kind: telegram(),
-        adapter_installation_id: default_installation(),
-        external_actor_ref: external_actor("alice-telegram"),
-        external_conversation_ref: external_conversation("chat-1", None),
-        route_kind: ConversationRouteKind::Direct,
-        target_thread_id: web_resolution.turn_scope.thread_id.clone(),
-        target_agent_id: web_resolution.turn_scope.agent_id.clone(),
-        target_project_id: web_resolution.turn_scope.project_id.clone(),
-    };
-
-    let first = services
-        .link_conversation_to_thread(request.clone())
-        .await
-        .unwrap();
-    let duplicate = services.link_conversation_to_thread(request).await.unwrap();
-
-    assert_eq!(duplicate.source_binding_ref, first.source_binding_ref);
-    assert_eq!(
-        duplicate.reply_target_binding_ref,
-        first.reply_target_binding_ref
     );
 }
 

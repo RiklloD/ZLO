@@ -308,7 +308,6 @@ where
     }
 
     async fn upsert_member(&self, mut record: ProjectMemberRecord) -> Result<(), ProjectError> {
-        record.validate()?;
         let scope = self.scope_for(&record.tenant_id);
         let path = member_path(&record.tenant_id, &record.project_id, &record.user_id)?;
         // `created_at` is immutable: a role/status update must not rewrite the

@@ -83,7 +83,7 @@ struct FrozenPathCount {
 // schedule. Two new paths, one field each.
 // 76 -> 75 (2026-11-22): `tool_disclosure.rs` left the inventory when the
 // promoted set (and its test-only `len`) was deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 75;
+const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 74;
 // 269 -> 268 (2026-08-31/09-01): the delivery-coordinator handle on
 // `RebornRuntime` became an ungated production field (shutdown reads it);
 // its accessor stays test-support (integration harnesses wiring their own
@@ -95,7 +95,7 @@ const WS0_PRODUCTION_STRUCT_DEBT_PATH_BASELINE: usize = 75;
 // every admission path through the production runtime. No new path.
 // 259 -> 261 (2026-11-20): the two `prep_gate` fields above.
 // 261 -> 260 (2026-11-22): `PromotedSet::len` deleted with tools[] promotion.
-const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 260;
+const WS0_PRODUCTION_STRUCT_DEBT_MEMBER_BASELINE: usize = 256;
 
 const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
     FrozenPathCount {
@@ -145,12 +145,6 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         item_kind: "field",
         path: "crates/ironclaw_composition/src/runtime.rs",
         count: 1,
-    },
-    FrozenPathCount {
-        category: "dead-code",
-        item_kind: "method",
-        path: "crates/ironclaw_auth/src/product_auth/api/auth.rs",
-        count: 3,
     },
     FrozenPathCount {
         category: "dead-code",
@@ -248,7 +242,7 @@ const FROZEN_PATH_COUNTS: &[FrozenPathCount] = &[
         category: "test-support",
         item_kind: "method",
         path: "crates/ironclaw_auth/src/product_auth/api/auth.rs",
-        count: 3,
+        count: 2,
     },
     FrozenPathCount {
         category: "test-support",

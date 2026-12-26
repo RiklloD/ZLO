@@ -1347,14 +1347,11 @@ pub(crate) struct SharedEventBinding {
     pub(crate) reply_target_binding_ref: ReplyTargetBindingRef,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct InMemoryState {
-    #[serde(default, skip)]
     pub(crate) persistence_revision: i64,
-    #[serde(default, skip)]
     pub(crate) persistence_version: Option<ironclaw_filesystem::RecordVersion>,
     pub(crate) pairings: HashMap<ActorKey, UserId>,
-    #[serde(default)]
     pub(crate) pairing_epochs: HashMap<ActorKey, ExternalActorBindingEpoch>,
     pub(crate) bindings: HashMap<BindingKey, BindingRecord>,
     pub(crate) source_bindings: HashMap<String, BindingRecord>,
@@ -1369,9 +1366,7 @@ pub(crate) struct InMemoryState {
     /// that pinger alone (the reply target carries the pinger's actor key, and
     /// its `thread_id` matches the run's, so a stale/cross-event reply ref
     /// fails the thread check). Empty for Direct (DM) routes.
-    #[serde(default)]
     pub(crate) event_shared_bindings: HashMap<ExternalEventRouteKey, SharedEventBinding>,
-    #[serde(default)]
     pub(crate) binding_resets: HashMap<ExternalEventRouteKey, ResetConversationOutcome>,
     pub(crate) message_idempotency: HashMap<MessageIdempotencyKey, AcceptedConversationMessage>,
     pub(crate) message_replays: HashMap<AcceptedMessageReplayKey, StoredAcceptedMessageReplay>,
@@ -1849,7 +1844,7 @@ impl ReplyTargetRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct BindingTarget {
     pub(crate) thread_id: ThreadId,
     pub(crate) agent_id: Option<AgentId>,

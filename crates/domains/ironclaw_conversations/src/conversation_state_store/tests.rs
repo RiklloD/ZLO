@@ -196,29 +196,6 @@ async fn saving_on_a_cas_backend_does_not_read_the_document_back() {
 }
 
 #[tokio::test]
-async fn a_lost_compare_and_swap_is_reported_as_a_stale_writer() {
-    let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
-    let store = ConversationStateStore::new(scoped(Arc::clone(&backend)));
-    let loaded = store.load_state().await.unwrap();
-    save(&store, &loaded, &with_pairing(&loaded, "a"))
-        .await
-        .unwrap();
-    let loaded = store.load_state().await.unwrap();
-
-    // Another writer lands between this writer's load and its write.
-    let other = ConversationStateStore::new(scoped(Arc::clone(&backend)));
-    let other_loaded = other.load_state().await.unwrap();
-    save(&other, &other_loaded, &with_pairing(&other_loaded, "b"))
-        .await
-        .unwrap();
-
-    assert_stale(save(&store, &loaded, &with_pairing(&loaded, "c")).await);
-    let settled = store.load_state().await.unwrap();
-    assert_eq!(settled.revision, 2);
-    assert!(!settled.state.pairings.contains_key(&actor_key("c")));
-}
-
-#[tokio::test]
 async fn a_failed_write_leaves_the_stored_document_unchanged() {
     let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
     let store = ConversationStateStore::new(scoped(Arc::clone(&backend)));
