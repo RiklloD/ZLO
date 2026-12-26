@@ -172,43 +172,14 @@ pub(super) fn serialize_timeline_cursor(cursor: &TimelineCursor) -> Option<Strin
     serde_json::to_string(cursor).ok()
 }
 
-/// Slice the message transcript to the most recent `limit` messages
-/// strictly older than `cursor.before_message_sequence` (or the most
-/// recent `limit` overall when no cursor is supplied), returning the
-/// page plus the cursor the caller should pass back to load the page
-/// preceding this one. `None` for `next_cursor` means there is nothing
-/// older — the caller has reached the start of the thread.
-///
-/// Messages are sorted by `sequence` ascending before slicing so the
-/// returned page is in monotonic order regardless of the input order
-/// the underlying store happens to produce.
-pub(super) fn paginate_timeline_messages(
-    mut messages: Vec<ironclaw_threads::ThreadMessageRecord>,
-    limit: usize,
-    cursor: Option<TimelineCursor>,
-) -> (Vec<ironclaw_threads::ThreadMessageRecord>, Option<String>) {
-    messages.sort_by_key(|message| message.sequence);
-    if let Some(cursor) = cursor.as_ref() {
-        messages.retain(|message| message.sequence < cursor.before_message_sequence);
-    }
-    let total = messages.len();
-    let start = total.saturating_sub(limit);
-    let next_cursor = if start > 0 {
-        // The next page is older than the oldest message in *this* page.
-        // We take the sequence of the page's first (oldest) message and
-        // use it as `before_message_sequence` for the follow-up: that
-        // request returns messages with sequence < this one, i.e. the
-        // page strictly preceding the current one.
-        messages.get(start).and_then(|message| {
-            serialize_timeline_cursor(&TimelineCursor {
-                before_message_sequence: message.sequence,
-            })
-        })
-    } else {
-        None
-    };
-    let page: Vec<_> = messages.into_iter().skip(start).collect();
-    (page, next_cursor)
+/// The cursor of the page before `page`: the sequence of its oldest message,
+/// below which the next request reads. `None` when nothing is older, so the
+/// caller has reached the start of the thread.
+pub(super) fn older_timeline_cursor(page: &ironclaw_threads::ThreadHistoryPage) -> Option<String> {
+    let oldest = page.messages.first().filter(|_| page.has_older)?;
+    serialize_timeline_cursor(&TimelineCursor {
+        before_message_sequence: oldest.sequence,
+    })
 }
 
 pub(super) fn cap_summary_artifacts(
@@ -501,13 +472,23 @@ where
         let limit = clamp_timeline_limit(request.limit);
         let cursor = parse_timeline_cursor(request.cursor.as_deref())?;
         let scope = caller.turn_scope(thread_id);
-        let (_thread_scope, history) = self
-            .resolve_thread_history_for_caller(caller, &scope)
+        let before_sequence = cursor.map(|cursor| cursor.before_message_sequence);
+        let (_thread_scope, page) = self
+            .resolve_thread_read_for_caller(caller, &scope, |scope, thread_id| {
+                self.thread_service
+                    .list_thread_history_page(ThreadHistoryPageRequest {
+                        scope,
+                        thread_id,
+                        before_sequence,
+                        limit,
+                    })
+            })
             .await?;
 
-        let steered = native_steers(&history.messages);
-        let (messages, next_cursor) = paginate_timeline_messages(history.messages, limit, cursor);
-        let summary_artifacts = cap_summary_artifacts(history.summary_artifacts);
+        let steered = native_steers(&page.messages, &page.runs_submitted_earlier);
+        let next_cursor = older_timeline_cursor(&page);
+        let messages = page.messages;
+        let summary_artifacts = cap_summary_artifacts(page.summary_artifacts);
         let steer_marks = messages
             .iter()
             .filter_map(|message| {
@@ -527,7 +508,7 @@ where
             .collect();
 
         Ok(RebornTimelineResponse {
-            thread: history.thread,
+            thread: page.thread,
             messages,
             summary_artifacts,
             next_cursor,
@@ -562,7 +543,7 @@ where
     ///  - `resolve_run_thread_scope` returns `None` (thread not in caller's triggers).
     ///
     /// This is the authorization half of the trigger-thread fallback. Callers
-    /// that need the full transcript call `try_automation_trigger_timeline_fallback`.
+    /// that read the transcript go through `resolve_thread_read_for_caller`.
     pub(super) async fn check_automation_trigger_access(
         &self,
         caller: ProductSurfaceCaller,
@@ -599,24 +580,6 @@ where
         })
     }
 
-    /// Fallback timeline fetch for automation-trigger threads.
-    ///
-    /// Automation-trigger threads are created under the trigger creator's
-    /// scope, not the caller's session scope. The normal user-scoped
-    /// `list_thread_history` therefore always misses them. This fallback is
-    /// only reached when the user-scoped lookup returned `UnknownThread` or
-    /// `ThreadScopeMismatch`.
-    ///
-    /// Authorization: the thread_id must appear in at least one `recent_run`
-    /// for an automation returned by `list_automations` for this caller. That
-    /// is the same authorization check the Automations list endpoint applies,
-    /// so no new trust boundary is introduced. Authorization is revalidated on
-    /// every call — no caching.
-    ///
-    /// On authorization success, the history is loaded with the trigger-owned
-    /// scope. On authorization failure (thread not in any of the caller's
-    /// automation runs), the `original_not_found_error` is returned so the
-    /// response is indistinguishable from a genuinely absent thread.
     /// Resolve a caller-visible thread's history together with the thread scope
     /// it actually lives under.
     ///
@@ -625,7 +588,9 @@ where
     /// stored under the creator's scope, not the WebUI caller's session scope,
     /// so the user-scoped lookup always misses them. If the thread belongs to
     /// one of the caller's automations (`list_automations` applies the same
-    /// authorization), the history is re-fetched under the trigger-owned scope.
+    /// authorization, revalidated on every call), the history is re-fetched
+    /// under the trigger-owned scope; if not, the response is the same as for
+    /// a thread that does not exist.
     /// Both `UnknownThread` and `ThreadScopeMismatch` are eligible for the
     /// fallback; backend/serialization errors propagate as-is.
     ///
@@ -638,55 +603,51 @@ where
         caller: ProductSurfaceCaller,
         scope: &TurnScope,
     ) -> Result<(ThreadScope, ThreadHistory), ProductSurfaceError> {
-        let thread_scope =
-            thread_scope_from_turn_scope(scope, Some(caller.actor().user_id.clone()))?;
-        match self
-            .thread_service
-            .list_thread_history(ThreadHistoryRequest {
-                scope: thread_scope.clone(),
-                thread_id: scope.thread_id.clone(),
-            })
-            .await
-        {
-            Ok(history) => Ok((thread_scope, history)),
-            Err(
-                SessionThreadError::UnknownThread { .. }
-                | SessionThreadError::ThreadScopeMismatch { .. },
-            ) => {
-                let original_error =
-                    ProductSurfaceError::from_status(ProductSurfaceErrorCode::NotFound, 404, false);
-                self.try_automation_trigger_timeline_fallback(caller, scope, original_error)
-                    .await
-            }
-            Err(err) => Err(map_timeline_probe_error(err)),
-        }
+        self.resolve_thread_read_for_caller(caller, scope, |scope, thread_id| {
+            self.thread_service
+                .list_thread_history(ThreadHistoryRequest { scope, thread_id })
+        })
+        .await
     }
 
-    pub(super) async fn try_automation_trigger_timeline_fallback(
+    /// [`Self::resolve_thread_history_for_caller`] for any `read` of the
+    /// thread: it runs under the caller's scope and, after a 404-class miss,
+    /// under the trigger-owned one.
+    async fn resolve_thread_read_for_caller<T, Fut>(
         &self,
         caller: ProductSurfaceCaller,
         scope: &TurnScope,
-        original_not_found_error: ProductSurfaceError,
-    ) -> Result<(ThreadScope, ThreadHistory), ProductSurfaceError> {
+        read: impl Fn(ThreadScope, ThreadId) -> Fut,
+    ) -> Result<(ThreadScope, T), ProductSurfaceError>
+    where
+        Fut: Future<Output = Result<T, SessionThreadError>>,
+    {
+        let thread_scope =
+            thread_scope_from_turn_scope(scope, Some(caller.actor().user_id.clone()))?;
+        match read(thread_scope.clone(), scope.thread_id.clone()).await {
+            Ok(found) => return Ok((thread_scope, found)),
+            Err(
+                SessionThreadError::UnknownThread { .. }
+                | SessionThreadError::ThreadScopeMismatch { .. },
+            ) => {}
+            Err(err) => return Err(map_timeline_probe_error(err)),
+        }
+        let original_error =
+            ProductSurfaceError::from_status(ProductSurfaceErrorCode::NotFound, 404, false);
         let access = self
-            .check_automation_trigger_access(caller, scope, original_not_found_error)
+            .check_automation_trigger_access(caller, scope, original_error)
             .await?;
-        // Authorized: re-fetch the history using the TRUE stored scope
+        // Authorized: read again using the TRUE stored scope
         // (owner_user_id = creator_user_id, not the caller's session user) and
         // return that scope so byte reads address the trigger creator's mount.
         let true_thread_scope = thread_scope_from_turn_scope(
             &access.scope,
             access.scope.explicit_owner_user_id().cloned(),
         )?;
-        let history = self
-            .thread_service
-            .list_thread_history(ThreadHistoryRequest {
-                scope: true_thread_scope.clone(),
-                thread_id: access.scope.thread_id.clone(),
-            })
+        let found = read(true_thread_scope.clone(), access.scope.thread_id.clone())
             .await
             .map_err(map_timeline_probe_error)?;
-        Ok((true_thread_scope, history))
+        Ok((true_thread_scope, found))
     }
 
     /// Ownership probe for interaction endpoints (stream, cancel, gate resolve,
@@ -901,9 +862,12 @@ where
 /// message joined a run another message started — it is not the first
 /// consumed user message of its run — or it is still queued for a run
 /// (`true`: waiting to be read). A message that started its own turn (a
-/// handed-off steer included) is not a steer.
+/// handed-off steer included) is not a steer. `messages` may be one page of
+/// the thread: `runs_submitted_earlier` are the runs whose first message
+/// lies before it.
 pub(super) fn native_steers(
     messages: &[ironclaw_threads::ThreadMessageRecord],
+    runs_submitted_earlier: &HashSet<String>,
 ) -> std::collections::HashMap<ironclaw_threads::ThreadMessageId, bool> {
     use ironclaw_threads::{MessageKind, MessageStatus};
     let mut starters: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
@@ -925,7 +889,10 @@ pub(super) fn native_steers(
             MessageStatus::Queued => {
                 steers.insert(message.message_id, true);
             }
-            MessageStatus::Submitted if starters.get(run) != Some(&message.sequence) => {
+            MessageStatus::Submitted
+                if runs_submitted_earlier.contains(run)
+                    || starters.get(run) != Some(&message.sequence) =>
+            {
                 steers.insert(message.message_id, false);
             }
             _ => {}
@@ -938,7 +905,8 @@ pub(super) fn native_steers(
 mod native_steer_tests {
     use ironclaw_threads::{
         AcceptInboundMessageRequest, EnsureThreadRequest, InMemorySessionThreadService,
-        MessageContent, SessionThreadService, ThreadHistoryRequest, ThreadScope,
+        MessageContent, SessionThreadService, ThreadHistoryPageRequest, ThreadHistoryRequest,
+        ThreadScope,
     };
 
     /// Review P2-9: the steer marker comes from durable delivery state, so
@@ -1004,10 +972,36 @@ mod native_steer_tests {
             })
             .await
             .unwrap();
-        let steers = super::native_steers(&history.messages);
+        let steers = super::native_steers(&history.messages, &Default::default());
         assert_eq!(steers.get(&ids[0]), None, "the starter is not a steer");
         assert_eq!(steers.get(&ids[1]), Some(&false), "read, still a steer");
         assert_eq!(steers.get(&ids[2]), Some(&true), "waiting to be read");
         assert_eq!(steers.get(&ids[3]), None, "started its own turn");
+
+        // A page marks its messages the same, wherever it cuts the run.
+        for limit in 1..=ids.len() {
+            let mut before_sequence = None;
+            let mut marked = std::collections::HashMap::new();
+            loop {
+                let page = service
+                    .list_thread_history_page(ThreadHistoryPageRequest {
+                        scope: scope.clone(),
+                        thread_id: thread.thread_id.clone(),
+                        before_sequence,
+                        limit,
+                    })
+                    .await
+                    .unwrap();
+                marked.extend(super::native_steers(
+                    &page.messages,
+                    &page.runs_submitted_earlier,
+                ));
+                if !page.has_older {
+                    break;
+                }
+                before_sequence = page.messages.first().map(|message| message.sequence);
+            }
+            assert_eq!(marked, steers, "pages of {limit}");
+        }
     }
 }

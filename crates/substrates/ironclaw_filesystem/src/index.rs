@@ -9,7 +9,7 @@
 use std::fmt;
 
 use ironclaw_host_api::error::HostApiError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 /// Name of an index registered on a mount prefix.
 ///
@@ -187,15 +187,60 @@ impl From<IndexKey> for String {
 /// Serialization is untagged so SQL backends storing the indexed map as
 /// JSON can run native predicates against it (`indexed->>'scope' = 'acme'`
 /// in Postgres, `json_extract(indexed, '$.scope') = 'acme'` in libSQL).
-/// Bool is listed first so JSON booleans don't accidentally match `I64`,
-/// and `Bytes` is last because a JSON array could otherwise be mis-typed.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Reading one back goes by the JSON type, which names the variant.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(untagged)]
 pub enum IndexValue {
     Bool(bool),
     I64(i64),
     Text(String),
     Bytes(Vec<u8>),
+}
+
+/// Written by hand because every stored row carries several values and most
+/// are strings: the derived untagged version tries the variants in turn and
+/// makes an error for each one a string is not.
+impl<'de> Deserialize<'de> for IndexValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ByType;
+
+        impl<'de> de::Visitor<'de> for ByType {
+            type Value = IndexValue;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a boolean, a 64-bit integer, a string or an array of bytes")
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<IndexValue, E> {
+                Ok(IndexValue::Bool(value))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<IndexValue, E> {
+                Ok(IndexValue::I64(value))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<IndexValue, E> {
+                i64::try_from(value)
+                    .map(IndexValue::I64)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &self))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<IndexValue, E> {
+                Ok(IndexValue::Text(value.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<IndexValue, E> {
+                Ok(IndexValue::Text(value))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, values: A) -> Result<IndexValue, A::Error> {
+                Vec::deserialize(de::value::SeqAccessDeserializer::new(values))
+                    .map(IndexValue::Bytes)
+            }
+        }
+
+        deserializer.deserialize_any(ByType)
+    }
 }
 
 impl fmt::Display for IndexValue {
@@ -916,6 +961,38 @@ mod tests {
     fn page_clamps_to_max_limit() {
         let page = Page::new(0, u32::MAX);
         assert_eq!(page.limit, Page::MAX_LIMIT);
+    }
+
+    #[test]
+    fn index_value_reads_back_by_json_type() {
+        for (json, value) in [
+            ("true", IndexValue::Bool(true)),
+            ("0", IndexValue::I64(0)),
+            ("-9223372036854775808", IndexValue::I64(i64::MIN)),
+            ("9223372036854775807", IndexValue::I64(i64::MAX)),
+            (r#""""#, IndexValue::Text(String::new())),
+            (
+                r#""a \"quoted\" \u00e9""#,
+                IndexValue::Text("a \"quoted\" é".to_string()),
+            ),
+            ("[]", IndexValue::Bytes(Vec::new())),
+            ("[0,255]", IndexValue::Bytes(vec![0, 255])),
+        ] {
+            assert_eq!(serde_json::from_str::<IndexValue>(json).unwrap(), value);
+            // PostgreSQL hands the column over already parsed.
+            let parsed = serde_json::to_value(&value).unwrap();
+            assert_eq!(serde_json::from_value::<IndexValue>(parsed).unwrap(), value);
+        }
+        for json in [
+            "null",
+            "1.5",
+            "9223372036854775808",
+            "[256]",
+            r#"["a"]"#,
+            "{}",
+        ] {
+            assert!(serde_json::from_str::<IndexValue>(json).is_err(), "{json}");
+        }
     }
 
     #[test]

@@ -652,8 +652,12 @@ impl RootFilesystem for PostgresRootFilesystem {
                 crate::SortDirection::Ascending => ">",
                 crate::SortDirection::Descending => "<",
             };
+            // The first bound is implied by the second. It is spelled out
+            // because PostgreSQL seeks an index with a plain comparison but
+            // not with an OR: without it a page reads its way to the cursor.
             sql.push_str(&format!(
-                " AND ({expression} {comparison} ${value_index} \
+                " AND {expression} {comparison}= ${value_index} \
+                 AND ({expression} {comparison} ${value_index} \
                  OR ({expression} = ${value_index} AND {tie_expression} {comparison} ${tie_index}))"
             ));
         }

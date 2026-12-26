@@ -80,7 +80,7 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_threads::{
     EnsureThreadRequest, SessionThreadError, SessionThreadRecord, SessionThreadService,
-    ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadScope,
+    ThreadHistory, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId, ThreadScope,
 };
 use ironclaw_triggers::{AutomationName, AutomationNameError};
 use ironclaw_turns::{
