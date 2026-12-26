@@ -66,10 +66,10 @@ pub const EXPECTED_CLI_VERSION: &str = "2.1.328";
 /// `--autocompact` bounds the CLI accepts (tokens).
 const AUTOCOMPACT_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
 
-/// Models offered in the catalog; the CLI resolves them itself.
 /// `claude --effort` levels.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// Models offered in the catalog; the CLI resolves them itself.
 const MODELS: [&str; 4] = [
     "claude-opus-5-5",
     "claude-sonnet-5-5",
@@ -1165,7 +1165,6 @@ impl TurnRuntime for ClaudeCliRuntime {
             // next step (checked against 2.1.328, see `steer.rs`). Without
             // the bridge stdin closes at once.
             steer_in_turn: self.bridge.is_some(),
-            reports_usage: true,
             // The CLI child dies with the backend; live-work rows cover it.
             reports_restart_cuts: false,
             host_files: true,

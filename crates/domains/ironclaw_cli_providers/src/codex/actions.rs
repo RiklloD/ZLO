@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ironclaw_orchestrator::model::ThreadRecord;
-use ironclaw_orchestrator::runtime::{HistoryMessage, HistoryRole, RuntimeError};
+use ironclaw_orchestrator::runtime::{HistoryRole, RuntimeError};
 use ironclaw_product_contracts::orchestration::{
     ReviewTarget, ThreadActionOutcome, ThreadActionRefusal,
 };
@@ -62,13 +62,6 @@ pub(super) fn review_label(target: &ReviewTarget) -> String {
             }
         }
         ReviewTarget::Custom { instructions } => format!("Review: {instructions}"),
-    }
-}
-
-fn marker(text: &str, hidden: bool) -> HistoryMessage {
-    HistoryMessage {
-        hidden,
-        ..journal::message(HistoryRole::System, text.to_string(), Vec::new())
     }
 }
 
@@ -256,7 +249,11 @@ impl CodexRuntime {
 pub(super) async fn note_compacted(config: &CodexConfig, session: &str) {
     journal::append(
         &config.transcript(session),
-        &[marker(COMPACTED_NOTE, false)],
+        &[journal::message(
+            HistoryRole::System,
+            COMPACTED_NOTE.to_string(),
+            Vec::new(),
+        )],
     )
     .await;
 }

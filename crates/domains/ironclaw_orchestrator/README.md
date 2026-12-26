@@ -119,7 +119,7 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   steer, cancel, history, optional native fork, catalog, and
   `thread_action` for runtime-native operations — Codex review and
   compaction; `Engine::thread_action` answers `busy` while a turn runs) with
-  `RuntimeCapabilities { native_fork, steer_in_turn, reports_usage,
+  `RuntimeCapabilities { native_fork, steer_in_turn,
   reports_restart_cuts }` and
   `TurnOutcome { status, final_text, error, usage: TurnUsage,
   usage_limit_resets_at, cut_by_restart }`.

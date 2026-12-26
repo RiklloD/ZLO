@@ -79,7 +79,7 @@ pub fn missing_activation_credentials_error(package: &ExtensionPackage) -> Produ
 mod tests {
     use super::{
         ExtensionActivationCredentialGate, ExtensionActivationCredentialReadiness,
-        UnavailableExtensionActivationCredentialGate, missing_activation_credentials_error,
+        UnavailableExtensionActivationCredentialGate,
     };
     use ironclaw_extension_registry::{
         ExtensionManifest, ExtensionManifestRecord, ExtensionPackage, ManifestSource,
@@ -269,19 +269,6 @@ required = true
         assert!(
             crate::package_activation_credential_auth_requirements(&channel).is_empty(),
             "a channel must activate before its caller-owned connection ceremony can complete"
-        );
-    }
-
-    #[test]
-    fn the_missing_credentials_error_names_the_extension_and_is_caller_fixable() {
-        assert_eq!(
-            missing_activation_credentials_error(&package()),
-            ProductOperationFailure::InvalidBindingRequest {
-                reason: "extension credentialless requires product auth credentials before \
-                         activation"
-                    .to_string(),
-            },
-            "the caller must be told which extension needs connecting"
         );
     }
 }

@@ -199,11 +199,6 @@ impl TurnRunnerSettings {
         self
     }
 
-    pub fn set_worker_count(mut self, worker_count: std::num::NonZeroUsize) -> Self {
-        self.worker_count = Some(worker_count);
-        self
-    }
-
     pub fn set_max_concurrent_runs_per_user(
         mut self,
         max_concurrent_runs_per_user: std::num::NonZeroU32,

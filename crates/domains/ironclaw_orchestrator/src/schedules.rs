@@ -228,10 +228,6 @@ impl crate::store::Store {
     }
 }
 
-fn opt_int(v: Option<Millis>) -> Sql {
-    v.map_or(Sql::Null, Sql::Integer)
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct ScheduleArgs {
@@ -340,7 +336,9 @@ impl Engine {
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| OrchestratorError::invalid("id is required"))?;
-                let record = self.owned_schedule(ctx, &ScheduleId::new(id)?).await?;
+                let record = self
+                    .schedule_owned_by(&ctx.scope, &ScheduleId::new(id)?)
+                    .await?;
                 // A run nobody started neither edits nor fires a schedule
                 // the person let read the screen.
                 if authority == ScheduleAuthority::Model
@@ -407,18 +405,6 @@ impl Engine {
         ))
     }
 
-    async fn owned_schedule(&self, ctx: &CallContext, id: &ScheduleId) -> Result<ScheduleRecord> {
-        match self.schedule(id).await? {
-            Some(r) if r.tenant_id == ctx.scope.tenant_id && r.user_id == ctx.scope.user_id => {
-                Ok(r)
-            }
-            _ => Err(OrchestratorError::not_found(
-                "schedule_not_found",
-                format!("No schedule {id} for this user."),
-            )),
-        }
-    }
-
     pub async fn schedule(&self, id: &ScheduleId) -> Result<Option<ScheduleRecord>> {
         self.store
             .row(
@@ -482,25 +468,14 @@ impl Engine {
     }
 
     async fn schedule_list(&self, ctx: &CallContext) -> Result<Value> {
-        let rows = self.owned_schedules(&ctx.scope).await?;
+        let rows = self
+            .schedules_for_sync(&ctx.scope.tenant_id, &ctx.scope.user_id)
+            .await?;
         let mut views = Vec::with_capacity(rows.len());
         for r in &rows {
             views.push(self.schedule_view_with_run(r, true).await?);
         }
         Ok(json!({"ok": true, "schedules": views}))
-    }
-
-    async fn owned_schedules(&self, scope: &ThreadScope) -> Result<Vec<ScheduleRecord>> {
-        self.store
-            .rows(
-                &format!(
-                    "SELECT {COLS} FROM orch_schedules WHERE tenant_id = ?1 AND user_id = ?2 \
-                     ORDER BY created_at"
-                ),
-                vec![s(scope.tenant_id.as_str()), s(scope.user_id.as_str())],
-                schedule_row,
-            )
-            .await
     }
 
     pub(crate) fn check_schedule_text(
@@ -606,12 +581,12 @@ impl Engine {
                     s(&title),
                     s(&prompt),
                     s(serde_json::to_string(&spec)?),
-                    opt_int(next),
+                    opt(next),
                     request.map_or(Sql::Null, s),
                     now.into(),
                     i64::from(a.bind_to_current_thread == Some(false)).into(),
                     token.map_or(Sql::Null, s),
-                    opt_json(signature.as_ref())?,
+                    json_opt(signature.as_ref())?,
                     i64::from(enabled).into(),
                     crate::schedule_reads::encode(&reads)?,
                     opt(program.as_ref().map(|p| p.source.clone())),
@@ -784,11 +759,11 @@ impl Engine {
                     s(&prompt),
                     s(serde_json::to_string(&spec)?),
                     i64::from(enabled).into(),
-                    opt_int(next),
+                    opt(next),
                     now_ms().into(),
                     i64::from(new_thread).into(),
                     token.map_or(Sql::Null, s),
-                    opt_json(signature.as_ref())?,
+                    json_opt(signature.as_ref())?,
                     crate::schedule_reads::encode(&reads)?,
                     opt(program.as_ref().map(|p| p.source.clone())),
                     json_opt(program.as_ref().map(|p| &p.uses))?,
@@ -944,8 +919,8 @@ impl Engine {
                      WHERE id = ?1 AND next_run_at = ?2",
                     vec![
                         s(r.id.as_str()),
-                        opt_int(r.next_run_at),
-                        opt_int(next),
+                        opt(r.next_run_at),
+                        opt(next),
                         opt(said),
                         now.into(),
                     ],
@@ -1004,7 +979,9 @@ impl Engine {
 
     /// Every schedule of `scope`'s user, with webhook URLs masked.
     pub async fn schedule_list_for(&self, scope: &ThreadScope) -> Result<Value> {
-        let rows = self.owned_schedules(scope).await?;
+        let rows = self
+            .schedules_for_sync(&scope.tenant_id, &scope.user_id)
+            .await?;
         let mut views = Vec::with_capacity(rows.len());
         for r in &rows {
             let mut view = self.schedule_view_with_run(r, false).await?;
@@ -1103,7 +1080,7 @@ impl Engine {
                 "UPDATE orch_schedules SET signature = ?2, updated_at = ?3 WHERE id = ?1",
                 vec![
                     s(r.id.as_str()),
-                    opt_json(signature.as_ref())?,
+                    json_opt(signature.as_ref())?,
                     now_ms().into(),
                 ],
             )
@@ -1134,11 +1111,4 @@ fn script_title(source: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("Script");
     first.chars().take(60).collect()
-}
-
-fn opt_json(v: Option<&Value>) -> Result<Sql> {
-    Ok(match v {
-        Some(v) => s(serde_json::to_string(v)?),
-        None => Sql::Null,
-    })
 }

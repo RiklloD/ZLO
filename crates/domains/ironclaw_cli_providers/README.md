@@ -419,7 +419,7 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   1.3.0 runtime does not).
 - **Tools:** the client offers no file system and no terminal, the session
   stays in the agent's ask-first `default` mode, and every
-  `session/request_permission` goes through `permissions::decide`: with
+  `session/request_permission` goes through `permissions::decide_receipted`: with
   the bridge it waits as an approval in the thread and answers `allow_once`
   or `reject_once` (never `allow_always`); without, `reject_once`. A
   rejection's feedback steers the running turn on `agy acp`, else waits in
@@ -517,7 +517,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
   with a bridge (`denyUnmatched` without), and permission profile `:ask-me`
   on start, resume and compaction, because Muse's default profile may let
   its own AI reviewer decide a call. Every approval Muse raises goes through
-  `permissions::decide`: with the bridge it waits for the owner and picks
+  `permissions::decide_receipted`: with the bridge it waits for the owner and picks
   the once-scoped `approved` choice, else `denied` (or `abort`). Without a
   bridge, shell and writes are off too (`--disable-shell --disable-write`).
   t3code's "Full access" (`allowAll`, `:unrestricted`,
@@ -538,7 +538,7 @@ dependency: its facade has no `turn/interrupt`, `model/list` or
 
 ## The approval seam
 
-`permissions::decide` is the one function the Antigravity and Muse drivers
+`permissions::decide_receipted` is the one function the Antigravity and Muse drivers
 ask about a tool call. It turns the request into a bridge approval
 (`CliBridge::request_approval`, the same gate the Claude driver uses) and
 denies when there is no bridge. Each answer is for that one call: nothing

@@ -98,7 +98,6 @@ pub(super) fn spawn_route_ask(
         id: id.clone(),
         request: PermissionRequest {
             runtime: turn.config.runtime_id.clone(),
-            session_id: turn.session.clone(),
             tool: tool.clone(),
             subject: computer_use_subject(params),
             reason: crate::approval_reason::explicit(params, &["reason"]),

@@ -278,19 +278,6 @@ impl std::fmt::Debug for OperatorServiceLifecycle {
 }
 
 impl OperatorServiceLifecycle {
-    pub fn new() -> Self {
-        Self {
-            platform: ServicePlatform::current(),
-            home_dir: std::env::var_os("HOME").map(PathBuf::from),
-            executable: std::env::current_exe()
-                .map_err(|error| format!("current executable path could not be resolved: {error}")),
-            webui_boot_env: webui_boot_env_from_env(),
-            operator_identity: None,
-            runner: Arc::new(SystemCommandRunner),
-            operation_permits: Arc::new(tokio::sync::Semaphore::new(1)),
-        }
-    }
-
     pub fn new_for_operator_with_boot_config(
         operator_tenant_id: TenantId,
         operator_user_id: UserId,
@@ -884,12 +871,6 @@ impl OperatorServiceLifecycle {
     }
 }
 
-impl Default for OperatorServiceLifecycle {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[async_trait]
 impl OperatorServiceLifecycleService for OperatorServiceLifecycle {
     async fn control_service(
@@ -1013,10 +994,6 @@ fn xml_escape(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-fn webui_boot_env_from_env() -> Result<WebuiBootEnv, String> {
-    webui_boot_env_from_env_names(WebuiEnvNames::default(), None)
 }
 
 fn webui_boot_env_from_env_for_boot_config(

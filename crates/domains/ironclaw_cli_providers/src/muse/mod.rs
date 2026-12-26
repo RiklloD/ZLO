@@ -14,7 +14,7 @@
 //! in `promptUnmatched` approval mode (`denyUnmatched` without a bridge) and
 //! the `:ask-me` permission profile (Muse's default may let its own reviewer
 //! decide), and every approval Muse asks for goes
-//! through [`crate::permissions::decide`]: an IronClaw approval in the
+//! through [`crate::permissions::decide_receipted`]: an IronClaw approval in the
 //! thread when the host has a bridge. Without one, shell and writes are off
 //! too (`--disable-shell --disable-write`) and approvals are denied.
 //!
@@ -566,7 +566,6 @@ async fn handshake(client: &RpcClient, session_mcp: bool) -> Result<Value, RpcEr
         return Err(RpcError::Remote {
             code: 0,
             message: "unsupported MSP envelope version".into(),
-            data: None,
         });
     }
     client.notify("initialized", None)?;
@@ -1035,7 +1034,6 @@ impl Turn {
             return Err(RpcError::Remote {
                 code: 0,
                 message: "muse returned a different session identity".into(),
-                data: None,
             });
         }
         fold.model = session
@@ -1107,7 +1105,6 @@ impl Turn {
         let subject = &approval["subject"];
         let request = PermissionRequest {
             runtime: self.config.runtime_id.clone(),
-            session_id: self.session_id.clone(),
             tool: approval
                 .get("toolName")
                 .or_else(|| subject.get("kind"))
@@ -1303,7 +1300,6 @@ impl TurnRuntime for MuseRuntime {
             native_fork: false,
             // `turn/steer` injects into the running turn.
             steer_in_turn: true,
-            reports_usage: true,
             reports_restart_cuts: false,
             host_files: true,
         }
@@ -1533,7 +1529,7 @@ impl TurnRuntime for MuseRuntime {
 
 /// The `muse` launcher.
 pub fn find_binary(home: &Path) -> Option<PathBuf> {
-    rpc::find_on_path(home, "muse")
+    crate::binaries::find(home, "muse")
 }
 
 /// ZLO's Muse Code folder: its work folder and state.

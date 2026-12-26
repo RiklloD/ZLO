@@ -21,7 +21,6 @@ mod catalog;
 mod db;
 #[cfg(feature = "test-support")]
 mod fault;
-mod hsm;
 mod in_memory;
 mod index;
 mod libsql;
@@ -44,7 +43,6 @@ pub use cas::{
 pub use catalog::{CompositeRootFilesystem, MountDescriptor, PathPlacement};
 #[cfg(feature = "test-support")]
 pub use fault::{Fault, FaultInjecting, FaultKind, RecordedOp};
-pub use hsm::HsmBackend;
 pub use in_memory::InMemoryBackend;
 pub use index::{
     Filter, IndexKey, IndexKind, IndexName, IndexSpec, IndexValue, OrderedPage, OrderedQueryCursor,

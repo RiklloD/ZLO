@@ -20,10 +20,10 @@ use ironclaw_openai_compat::{
     OpenAiChatToolCall, OpenAiChatToolCallFunction, OpenAiChatToolKind, OpenAiCompatActorScope,
     OpenAiCompatAuthenticatedCaller, OpenAiCompatErrorKind, OpenAiCompatHttpError,
     OpenAiCompatIdempotencyKey, OpenAiCompatInternalRefs, OpenAiCompatProductActionRef,
-    OpenAiCompatProjectionRef, OpenAiCompatRefLookup, OpenAiCompatRefOperation,
-    OpenAiCompatRefReservation, OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort,
-    OpenAiCompatRequestFingerprint, OpenAiCompatRouteSurface, OpenAiCompatRouterState,
-    OpenAiCompatTurnRunRef, OpenAiUsage, openai_compat_router_with_state,
+    OpenAiCompatProjectionRef, OpenAiCompatRefLookup, OpenAiCompatRefReservation,
+    OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort, OpenAiCompatRequestFingerprint,
+    OpenAiCompatRouteSurface, OpenAiCompatRouterState, OpenAiCompatTurnRunRef, OpenAiUsage,
+    openai_compat_router_with_state,
 };
 use ironclaw_product_contracts::inbound::{
     ProductCommandResultPayload, ProductInboundAck, ProductInboundPayload, ProductRejection,
@@ -289,7 +289,7 @@ async fn chat_completion_rejects_invalid_idempotency_key_header() {
 #[tokio::test]
 async fn chat_completion_deferred_busy_ack_returns_429() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(deferred_busy_ack()));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -313,7 +313,7 @@ async fn chat_completion_deferred_busy_ack_returns_429() {
 #[tokio::test]
 async fn chat_completion_rejected_busy_ack_returns_429() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_busy_ack()));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -341,7 +341,7 @@ async fn chat_completion_duplicate_ack_unwraps_to_accepted() {
             prior: Box::new(accepted_ack()),
         },
     ));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("ok")),
     );
@@ -365,7 +365,7 @@ async fn chat_completion_duplicate_ack_unwraps_to_accepted() {
 #[tokio::test]
 async fn chat_completion_noop_ack_returns_internal_error() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(ProductInboundAck::NoOp));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -394,7 +394,7 @@ async fn chat_completion_command_result_ack_returns_internal_error() {
             payload: ProductCommandResultPayload::new(json!({"ok": true})),
         },
     ));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -418,7 +418,7 @@ async fn chat_completion_command_result_ack_returns_internal_error() {
 #[tokio::test]
 async fn chat_completion_idempotency_retries_after_busy_without_500() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(deferred_busy_ack()));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -496,7 +496,6 @@ async fn chat_completion_replayed_pending_ref_submits_and_records_accepted_ack()
         .lookup_authorized(OpenAiCompatRefLookup::new(
             caller().scope().clone(),
             created.public_id,
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect("lookup recorded ref")
@@ -509,7 +508,7 @@ async fn chat_completion_binding_required_rejection_returns_404() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::BindingRequired,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -539,7 +538,7 @@ async fn chat_completion_access_denied_rejection_returns_403() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::AccessDenied,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -564,7 +563,7 @@ async fn chat_completion_unknown_installation_rejection_returns_503_retryable() 
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::UnknownInstallation,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -591,7 +590,7 @@ async fn chat_completion_invalid_request_rejection_returns_400() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::InvalidRequest,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -621,7 +620,7 @@ async fn chat_completion_policy_denied_rejection_returns_403() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::PolicyDenied,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -651,7 +650,7 @@ async fn chat_completion_ambiguous_resolution_rejection_returns_409() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(rejected_ack(
         ProductRejectionKind::AmbiguousResolution,
     )));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -676,7 +675,7 @@ async fn chat_completion_ambiguous_resolution_rejection_returns_409() {
 #[tokio::test]
 async fn chat_completion_projection_reader_error_is_propagated_as_response() {
     let workflow = Arc::new(FakeProductSurface::with_outcome(accepted_ack()));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow.clone(),
         Arc::new(ErrorChatProjectionReader::new(
             OpenAiCompatHttpError::from_kind(
@@ -707,7 +706,7 @@ async fn chat_completion_projection_reader_error_is_propagated_as_response() {
 #[tokio::test]
 async fn chat_completion_product_surface_error_redacts_request_and_backend_details() {
     let workflow = Arc::new(FakeProductSurface::with_error(support::internal_error()));
-    let router = test_router_with_workflow(
+    let router = test_router(
         workflow,
         Arc::new(StaticChatProjectionReader::text("unused")),
     );
@@ -1243,13 +1242,6 @@ fn submitted_chat_text_json(envelope: &RecordedProductSurfaceSubmit) -> Value {
 }
 
 fn test_router(
-    workflow: Arc<FakeProductSurface>,
-    projection_reader: Arc<dyn OpenAiChatCompletionProjectionReader>,
-) -> axum::Router {
-    test_router_with_workflow(workflow, projection_reader)
-}
-
-fn test_router_with_workflow(
     workflow: Arc<dyn ProductSurface>,
     projection_reader: Arc<dyn OpenAiChatCompletionProjectionReader>,
 ) -> axum::Router {

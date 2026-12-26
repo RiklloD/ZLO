@@ -1634,6 +1634,8 @@ mod tests {
         assert!(cfg.skills.is_none());
         assert!(cfg.storage.is_none());
         assert!(cfg.llm.is_none());
+        assert!(cfg.memory.is_none());
+        assert!(cfg.trigger_poller.is_none());
     }
 
     #[test]
@@ -1657,33 +1659,13 @@ max_concurrent_unbound_runs = 6
         assert_eq!(runner.max_concurrent_trigger_runs, Some(5));
         assert_eq!(runner.max_concurrent_conversation_runs, Some(4));
         assert_eq!(runner.max_concurrent_unbound_runs, Some(6));
-    }
 
-    #[test]
-    fn absent_runner_leaves_new_fields_none() {
-        let cfg = RebornConfigFile::parse_text("", &attributed()).expect("empty TOML is valid");
-        assert!(cfg.runner.is_none());
-    }
-
-    #[test]
-    fn runner_section_with_only_new_fields() {
-        let toml = r#"
-[runner]
-worker_count = 8
-max_concurrent_runs_per_user = 1
-max_concurrent_trigger_runs = 10
-max_concurrent_conversation_runs = 5
-max_concurrent_unbound_runs = 2
-"#;
-        let cfg = RebornConfigFile::parse_text(toml, &attributed()).expect("must parse");
-        let runner = cfg.runner.as_ref().expect("runner section present");
-        assert_eq!(runner.heartbeat_interval_secs, None);
-        assert_eq!(runner.poll_interval_ms, None);
-        assert_eq!(runner.worker_count, Some(8));
-        assert_eq!(runner.max_concurrent_runs_per_user, Some(1));
-        assert_eq!(runner.max_concurrent_trigger_runs, Some(10));
-        assert_eq!(runner.max_concurrent_conversation_runs, Some(5));
-        assert_eq!(runner.max_concurrent_unbound_runs, Some(2));
+        let omitted = RebornConfigFile::parse_text("[runner]\n", &attributed())
+            .expect("must parse")
+            .runner
+            .expect("runner section present");
+        assert_eq!(omitted.heartbeat_interval_secs, None);
+        assert_eq!(omitted.poll_interval_ms, None);
     }
 
     #[test]
@@ -2238,30 +2220,6 @@ api_key_env = "sk-proj-1234567890abcdef1234567890"
     }
 
     #[test]
-    fn parses_storage_postgres_env_reference() {
-        let toml = r#"
-[storage]
-backend = "postgres"
-url_env = "IRONCLAW_REBORN_POSTGRES_URL"
-secret_master_key_env = "IRONCLAW_REBORN_SECRET_MASTER_KEY"
-pool_max_size = 24
-"#;
-        let cfg = RebornConfigFile::parse_text(toml, &attributed())
-            .expect("storage env reference must parse");
-        let storage = cfg.storage.expect("storage section");
-        assert_eq!(storage.backend, Some(StorageBackend::Postgres));
-        assert_eq!(
-            storage.url_env.as_deref(),
-            Some("IRONCLAW_REBORN_POSTGRES_URL")
-        );
-        assert_eq!(
-            storage.secret_master_key_env.as_deref(),
-            Some("IRONCLAW_REBORN_SECRET_MASTER_KEY")
-        );
-        assert_eq!(storage.pool_max_size, Some(24));
-    }
-
-    #[test]
     fn rejects_zero_storage_pool_max_size() {
         let toml = r#"
 [storage]
@@ -2629,12 +2587,6 @@ deployment_profile = "production"
     }
 
     #[test]
-    fn memory_absent_section_is_none() {
-        let cfg = RebornConfigFile::parse_text("", &attributed()).expect("empty config parses");
-        assert!(cfg.memory.is_none());
-    }
-
-    #[test]
     fn memory_rejects_empty_provider() {
         // `provider` is the extension id backing the always-on adapter
         // (the v2 `profile_bindings[].extension_id` collapsed into it).
@@ -2838,12 +2790,6 @@ typo = true
         let err = RebornConfigFile::parse_text(toml, &attributed())
             .expect_err("deny_unknown_fields must catch typos in [memory]");
         assert!(matches!(err, RebornConfigFileError::Toml { .. }));
-    }
-
-    #[test]
-    fn trigger_poller_absent_section_yields_none() {
-        let cfg = RebornConfigFile::parse_text("", &attributed()).expect("empty TOML must parse");
-        assert!(cfg.trigger_poller.is_none());
     }
 
     #[test]

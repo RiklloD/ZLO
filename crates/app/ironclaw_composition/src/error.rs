@@ -50,9 +50,6 @@ impl From<ironclaw_extension_host::RebornExtensionHostBuildError> for RebornBuil
             ironclaw_extension_host::RebornExtensionHostBuildError::InvalidConfig { reason } => {
                 Self::InvalidConfig { reason }
             }
-            ironclaw_extension_host::RebornExtensionHostBuildError::Filesystem(error) => {
-                Self::Filesystem(error)
-            }
             ironclaw_extension_host::RebornExtensionHostBuildError::Mount(error) => {
                 Self::Mount(error)
             }

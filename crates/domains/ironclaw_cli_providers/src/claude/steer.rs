@@ -177,8 +177,6 @@ impl SteerLedger {
                 self.acked.insert(uuid.to_string());
                 match frame.get("state").and_then(Value::as_str) {
                     Some("started") => self.read(uuid),
-                    // Not proof it was read: Claude also completes commands
-                    // it never started (T3 Code checks the same).
                     // Completed without ever being started: Claude finished
                     // it without reading it (T3 Code checks the same).
                     Some("completed") => {

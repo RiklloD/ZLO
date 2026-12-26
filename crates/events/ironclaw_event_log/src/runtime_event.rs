@@ -365,10 +365,6 @@ pub fn runtime_event_from_trusted_json_slice(
         .map(TrustedRuntimeEventWire::into_event)
 }
 
-pub fn runtime_event_from_trusted_json_str(value: &str) -> Result<RuntimeEvent, serde_json::Error> {
-    serde_json::from_str::<TrustedRuntimeEventWire>(value).map(TrustedRuntimeEventWire::into_event)
-}
-
 impl RuntimeEvent {
     pub fn dispatch_requested(scope: ResourceScope, capability_id: CapabilityId) -> Self {
         Self::new(RuntimeEventPayload {
@@ -1545,7 +1541,7 @@ mod tests {
             Some(MAX_RUNTIME_EVENT_DURATION_MS),
             "ordinary wire deserialization must clamp oversized durations"
         );
-        let trusted = runtime_event_from_trusted_json_str(&raw_wire)
+        let trusted = runtime_event_from_trusted_json_slice(raw_wire.as_bytes())
             .expect("deserialize trusted replay terminal event");
         assert_eq!(
             trusted.duration_ms,
@@ -1656,7 +1652,7 @@ mod tests {
                 "untrusted runtime event serde must not accept privileged runtime kind {runtime}"
             );
             let decoded =
-                runtime_event_from_trusted_json_str(&serde_json::to_string(&wire).unwrap())
+                runtime_event_from_trusted_json_slice(&serde_json::to_vec(&wire).unwrap())
                     .expect("trusted runtime event should deserialize");
             assert_eq!(
                 decoded.runtime,
@@ -1684,7 +1680,7 @@ mod tests {
         wire["runtime"] = serde_json::Value::String("admin".to_string());
 
         assert!(
-            runtime_event_from_trusted_json_str(&serde_json::to_string(&wire).unwrap()).is_err()
+            runtime_event_from_trusted_json_slice(&serde_json::to_vec(&wire).unwrap()).is_err()
         );
     }
 

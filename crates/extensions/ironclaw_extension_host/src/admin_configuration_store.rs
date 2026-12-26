@@ -67,10 +67,6 @@ impl AdminConfigurationRequestDigest {
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
-
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
 }
 
 /// One effective value in an active admin-configuration record.
@@ -110,24 +106,6 @@ pub struct AdminConfigurationReservation {
     group_id: AdminConfigurationGroupId,
     idempotency_key: AdminConfigurationIdempotencyKey,
     request_digest: AdminConfigurationRequestDigest,
-}
-
-impl AdminConfigurationReservation {
-    pub fn tenant_id(&self) -> &TenantId {
-        &self.tenant_id
-    }
-
-    pub fn group_id(&self) -> &AdminConfigurationGroupId {
-        &self.group_id
-    }
-
-    pub fn idempotency_key(&self) -> &AdminConfigurationIdempotencyKey {
-        &self.idempotency_key
-    }
-
-    pub fn request_digest(&self) -> AdminConfigurationRequestDigest {
-        self.request_digest
-    }
 }
 
 /// Result of reserving a mutation identity.

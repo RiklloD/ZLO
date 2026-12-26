@@ -385,7 +385,7 @@ impl CliRuntimeDiscovery {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return Antigravity::Nothing;
         };
-        let native = match rpc::find_on_path(&home, "agy") {
+        let native = match binaries::find(&home, "agy") {
             Some(agy) => {
                 let key = std::fs::metadata(&agy)
                     .and_then(|m| m.modified())

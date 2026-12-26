@@ -23,11 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RpcError {
     /// The peer answered with a JSON-RPC error object.
-    Remote {
-        code: i64,
-        message: String,
-        data: Option<Value>,
-    },
+    Remote { code: i64, message: String },
     /// The peer did not answer in time.
     Timeout,
     /// The process went away before answering.
@@ -397,7 +393,7 @@ fn route(
             let Some(id) = id.as_i64() else { return };
             let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
             let Some(waiter) = waiter else { return };
-            let result = match frame.get_mut("error") {
+            let result = match frame.get("error") {
                 Some(error) => Err(RpcError::Remote {
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
                     message: error
@@ -405,7 +401,6 @@ fn route(
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                    data: error.get_mut("data").map(Value::take),
                 }),
                 None => Ok(frame
                     .get_mut("result")
@@ -548,12 +543,6 @@ pub(crate) fn kill_group(pgid: i32, context: &'static str) {
         Ok(()) | Err(Errno::ESRCH) => {}
         Err(error) => tracing::debug!(%error, context, "process group SIGKILL failed"),
     }
-}
-
-/// The binary `name`: `PATH` first, then the installers' usual homes (a
-/// desktop-launched backend often runs with a minimal `PATH`).
-pub(crate) fn find_on_path(home: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
-    crate::binaries::find(home, name)
 }
 
 #[cfg(test)]

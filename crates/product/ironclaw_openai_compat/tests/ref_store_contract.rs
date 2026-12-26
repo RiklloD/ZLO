@@ -15,9 +15,9 @@ use ironclaw_openai_compat::{
     OpenAiCompatActorScope, OpenAiCompatBindInternalRefs, OpenAiCompatIdempotencyKey,
     OpenAiCompatInternalRefs, OpenAiCompatProductActionRef, OpenAiCompatProjectionRef,
     OpenAiCompatPublicId, OpenAiCompatRecordAcceptedAck, OpenAiCompatRefLookup,
-    OpenAiCompatRefOperation, OpenAiCompatRefReservation, OpenAiCompatRefReservationOutcome,
-    OpenAiCompatRefStorePort, OpenAiCompatRequestFingerprint, OpenAiCompatResourceBinding,
-    OpenAiCompatRouteSurface, OpenAiCompatTurnRunRef, OpenAiResponseId,
+    OpenAiCompatRefReservation, OpenAiCompatRefReservationOutcome, OpenAiCompatRefStorePort,
+    OpenAiCompatRequestFingerprint, OpenAiCompatResourceBinding, OpenAiCompatRouteSurface,
+    OpenAiCompatTurnRunRef, OpenAiResponseId,
 };
 use ironclaw_product_contracts::inbound::ProductInboundAck;
 use ironclaw_turns::{AcceptedMessageRef, TurnRunId};
@@ -102,7 +102,6 @@ async fn durable_store_record_accepted_ack_wrong_owner_is_missing() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             created.public_id,
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect("lookup")
@@ -230,7 +229,6 @@ async fn durable_store_does_not_leak_unauthorized_refs() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "bob"),
             created.public_id.clone(),
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect("lookup");
@@ -274,7 +272,6 @@ async fn durable_store_persists_bound_internal_refs() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             created.public_id,
-            OpenAiCompatRefOperation::StreamResume,
         ))
         .await
         .expect("lookup")
@@ -312,7 +309,6 @@ async fn durable_store_cross_actor_bind_is_indistinguishable_from_missing() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             created.public_id,
-            OpenAiCompatRefOperation::Cancel,
         ))
         .await
         .expect("lookup")
@@ -359,7 +355,6 @@ async fn durable_store_rejects_corrupt_persisted_state() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             public_id,
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect_err("malformed state should fail closed");
@@ -404,7 +399,6 @@ async fn durable_store_rejects_inconsistent_persisted_mapping() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             public_id,
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect_err("inconsistent state should fail closed");
@@ -439,7 +433,6 @@ async fn durable_store_rejects_wrong_record_kind_for_persisted_mapping() {
         .lookup_authorized(OpenAiCompatRefLookup::new(
             actor("tenant-a", "alice"),
             created.public_id,
-            OpenAiCompatRefOperation::Retrieve,
         ))
         .await
         .expect_err("wrong mapping kind should fail closed");

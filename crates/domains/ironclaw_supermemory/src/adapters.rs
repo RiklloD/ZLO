@@ -159,7 +159,6 @@ fn recall_load(recall: &Recall, max_snippets: usize) -> MemoryPromptContextLoad 
     }
 }
 
-/// Control characters stripped, credentials redacted; `None` when empty.
 const CLI_GUIDANCE: &str = include_str!("../prompts/cli_guidance.md");
 /// Largest recalled block a CLI turn carries.
 const MAX_CLI_RECALL_BYTES: usize = 6 * 1024;
@@ -224,6 +223,7 @@ pub fn cli_recall_parts(recall: &Recall) -> (String, Option<String>) {
     (guidance, recalled)
 }
 
+/// Control characters stripped, credentials redacted; `None` when empty.
 fn clean_line(raw: &str) -> Option<String> {
     let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
     let cleaned = cleaned.trim();

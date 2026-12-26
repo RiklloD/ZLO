@@ -7,12 +7,7 @@ use ironclaw_trust::{
     AdminEntry, HostTrustAssignment, HostTrustPolicy, InvalidationBus, TrustError,
 };
 
-// One classifier for `ExtensionError`, not one per module. This file and
-// `lifecycle_restore.rs` each carried a byte-identical private copy of the
-// `pub(crate)` helper below, so the same `ExtensionError` could have drifted
-// into different retry classifications on the publication, restore, and
-// lifecycle paths. Raised by CodeRabbit on #7000. `hosted_mcp_manifest.rs`
-// already imported the shared one — these two are simply catching up.
+// One classifier for `ExtensionError`: a private copy could drift into a different retry class.
 use crate::product_lifecycle::map_extension_error;
 
 #[derive(Clone)]

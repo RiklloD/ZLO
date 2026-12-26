@@ -16,7 +16,7 @@ use ironclaw_hooks::dispatch::{HookDispatcher, HookDispatcherBuilder};
 use ironclaw_hooks::middleware::{
     CapabilityInputResolver as HookCapabilityInputResolver,
     CapabilityProviderResolver as HookCapabilityProviderResolver, HookPromptMaterializationSink,
-    HookedLoopCapabilityPort, HookedLoopCheckpointPort, HookedLoopModelPort, HookedLoopPromptPort,
+    HookedLoopCapabilityPort, HookedLoopCheckpointPort, HookedLoopPromptPort,
     HookedLoopTranscriptPort,
 };
 use ironclaw_host_api::{
@@ -1371,7 +1371,7 @@ where
             } else {
                 None
             };
-        let mut model: Arc<dyn LoopModelPort> = Arc::new(HostManagedLoopModelPort::with_guards(
+        let model: Arc<dyn LoopModelPort> = Arc::new(HostManagedLoopModelPort::with_guards(
             run_context.clone(),
             model_gateway,
             Arc::clone(&self.milestone_sink),
@@ -1403,11 +1403,6 @@ where
         }
         let mut transcript: Arc<dyn LoopTranscriptPort> = Arc::new(transcript_adapter);
         if let Some(dispatcher) = per_build_dispatcher.as_ref() {
-            model = Arc::new(HookedLoopModelPort::new(
-                Arc::clone(&model),
-                Arc::clone(dispatcher),
-                run_context.scope.tenant_id.clone(),
-            ));
             transcript = Arc::new(HookedLoopTranscriptPort::new(
                 Arc::clone(&transcript),
                 Arc::clone(dispatcher),

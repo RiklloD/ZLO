@@ -222,8 +222,6 @@ async fn wait_gate(events: &mut tokio::sync::broadcast::Receiver<LiveEvent>) {
     }
 }
 
-// ── Codex ───────────────────────────────────────────────────────────────────
-
 /// `__MODE__`:
 /// - `early`: `turn/start` is answered once `go` exists; two steers end it;
 /// - `never`: `turn/start` is refused once `go` exists;
@@ -660,8 +658,6 @@ async fn codex_a_steer_at_a_pending_approval_declines_it_then_steers() {
     );
 }
 
-// ── Muse Code ───────────────────────────────────────────────────────────────
-
 /// `__MODE__`: `early` answers `turn/start` once `go` exists and a steer
 /// ends the turn; `gate` asks for approval, and a steer ends the turn;
 /// `cut` finishes one message before the steer (then `said`), and the
@@ -885,8 +881,6 @@ async fn muse_an_approval_during_a_startup_steer_opens_at_once() {
     wait_for(|| recorder.finished().len() == 1).await;
 }
 
-// ── Antigravity (`agy acp`) ─────────────────────────────────────────────────
-
 /// `agy` 1.5 that opens its session only once `go` exists (`__MODE__=ok`),
 /// or fails to open it (`fail`). Its first prompt stays open until a second
 /// one (the steer) arrives. `perm` opens at once and its first prompt asks
@@ -1098,9 +1092,7 @@ async fn antigravity_a_steer_the_agent_cannot_read_is_refused() {
     );
 }
 
-// ── Review round 3 (Sol): one ordered input side, evidence-only outcomes ──
-
-/// Sol 3: a steer whose frame is stuck in a pipe the server stopped
+/// A steer whose frame is stuck in a pipe the server stopped
 /// reading is never counted as success on a late answer: its requester
 /// waits for the write, and when the server goes away unread, it is
 /// refused (the engine queues it).
@@ -1126,7 +1118,7 @@ async fn codex_a_steer_stuck_in_a_stalled_write_is_refused_not_steered() {
     );
 }
 
-/// Sol 3: Muse answers with the turn it put the steer in; another turn's id
+/// Muse answers with the turn it put the steer in; another turn's id
 /// is a refusal, like T3 Code.
 #[tokio::test]
 async fn muse_a_steer_acknowledged_for_another_turn_is_refused() {
@@ -1146,7 +1138,7 @@ async fn muse_a_steer_acknowledged_for_another_turn_is_refused() {
     rt.cancel(&thread, "stop").await.unwrap();
 }
 
-/// Sol 5: two sends while an approval waits, the decline's answer slow
+/// Two sends while an approval waits, the decline's answer slow
 /// (Muse acknowledges the decision a second later). The second send may not
 /// overtake the first: both go after the decline, in the order sent. The
 /// fake records arrival order.
@@ -1191,7 +1183,7 @@ async fn muse_two_sends_at_a_gate_keep_their_order_behind_the_decline() {
     assert!(decide < at("alpha") && at("alpha") < at("beta"), "{log}");
 }
 
-/// Sol 6: output Codex sent before the steer is folded before the cut, and
+/// Output Codex sent before the steer is folded before the cut, and
 /// every message of it is kept, in order. (Repeated: the loop's choice of
 /// what to read first must not matter.)
 #[tokio::test]
@@ -1225,7 +1217,7 @@ async fn codex_output_sent_before_a_steer_is_cut_whole_and_in_order() {
     }
 }
 
-/// Sol 4: a steer whose prompt frame is stuck in a pipe the agent stopped
+/// A steer whose prompt frame is stuck in a pipe the agent stopped
 /// reading is never reported sent: the write's own bound fails it (the
 /// steer is refused) and the turn is torn down at once.
 #[tokio::test]
@@ -1253,7 +1245,7 @@ async fn antigravity_a_steer_stuck_in_a_stalled_write_is_refused_and_ends_the_tu
     wait_for(|| recorder.finished().len() == 1).await;
 }
 
-/// Sol 4: Stop lands while the turn writes its prompt's transcript row
+/// Stop lands while the turn writes its prompt's transcript row
 /// (held here by a FIFO nobody reads yet): the first prompt is never sent
 /// after the cancel.
 #[tokio::test]
@@ -1299,9 +1291,7 @@ async fn antigravity_stop_during_the_first_prompts_journal_write_sends_no_prompt
     );
 }
 
-// ── Round 4 (Sol): settlement from evidence, one Stop boundary ────────────
-
-/// Sol 1: a held steer whose write is still pending when the agent closes
+/// A held steer whose write is still pending when the agent closes
 /// its output is not settled as written: its report is waited for, the
 /// write fails on its bound, and the steer comes back unread.
 #[tokio::test]
@@ -1323,7 +1313,7 @@ async fn antigravity_a_held_steer_still_writing_at_eof_comes_back_unread() {
     assert_eq!(recorder.unread(), [big]);
 }
 
-/// Sol 1: a steer's prompt the agent took and then exited without answering
+/// A steer's prompt the agent took and then exited without answering
 /// is unconfirmed: never replayed, and the transcript says so.
 #[tokio::test]
 async fn antigravity_a_steer_written_with_no_answer_is_unconfirmed() {
@@ -1350,7 +1340,7 @@ async fn antigravity_a_steer_written_with_no_answer_is_unconfirmed() {
     );
 }
 
-/// Sol 5: two sends while a permission waits, the first one's decline held
+/// Two sends while a permission waits, the first one's decline held
 /// back (an earlier big steer is stuck in the agent's input, so the
 /// decline's write has not reported yet). The second send waits its turn:
 /// decline, first prompt, second prompt, in that order on the wire.
@@ -1404,7 +1394,7 @@ async fn antigravity_two_sends_at_a_gate_keep_their_order_behind_the_decline() {
     );
 }
 
-/// Sol 4 / Rule 2: Stop lands while the turn writes its prompt row (held by
+/// Stop lands while the turn writes its prompt row (held by
 /// a FIFO nobody reads) before `turn/start`: the prompt never goes out, and
 /// Stop completes although the row is still stuck (it lands later).
 #[tokio::test]

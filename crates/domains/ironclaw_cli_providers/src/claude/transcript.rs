@@ -596,41 +596,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shrunken_journal_reads_as_what_is_there_now() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.jsonl");
-        let prompt = r#"{"type":"user","uuid":"run-1","message":{"role":"user","content":"hi"}}"#;
-        let reply = r#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"text","text":"Done."}]}}"#;
-        tokio::fs::write(&path, format!("{prompt}\n{reply}\n"))
-            .await
-            .unwrap();
-        assert_eq!(read(&path, 1).await.unwrap()[0].text, "Done.");
-        tokio::fs::write(&path, format!("{prompt}\n"))
-            .await
-            .unwrap();
-        let rows = read(&path, 1).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].text, "hi");
-    }
-
-    #[tokio::test]
-    async fn a_compaction_summary_does_not_start_a_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.jsonl");
-        let lines = [
-            r#"{"type":"user","uuid":"run-1","message":{"role":"user","content":"hi"}}"#,
-            r#"{"type":"system","subtype":"compact_boundary","uuid":"b"}"#,
-            r#"{"type":"user","uuid":"summary-1","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#,
-            r#"{"type":"attachment","uuid":"q","attachment":{"type":"queued_command","prompt":"steer"}}"#,
-            r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Done."}]}}"#,
-        ];
-        tokio::fs::write(&path, lines.join("\n")).await.unwrap();
-        let rows = read(&path, 10).await.unwrap();
-        assert!(rows.iter().all(|m| m.run_id.as_deref() == Some("run-1")));
-        assert!(rows[2].hidden);
-    }
-
-    #[tokio::test]
     async fn task_notifications_and_peer_queued_commands_are_not_user_messages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");

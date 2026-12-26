@@ -39,7 +39,6 @@ pub struct InMemoryLoopExitEvidencePort {
     blocked_evidence_verified: bool,
     failure_evidence_verified: bool,
     cancellation_observed: bool,
-    latest_checkpoint_kind: Option<LoopCheckpointKind>,
 }
 
 impl InMemoryLoopExitEvidencePort {
@@ -50,7 +49,6 @@ impl InMemoryLoopExitEvidencePort {
             blocked_evidence_verified: false,
             failure_evidence_verified: false,
             cancellation_observed: false,
-            latest_checkpoint_kind: None,
         }
     }
 
@@ -91,12 +89,6 @@ impl InMemoryLoopExitEvidencePort {
     #[cfg(test)]
     pub fn with_cancellation_observed(mut self, observed: bool) -> Self {
         self.cancellation_observed = observed;
-        self
-    }
-
-    #[cfg(test)]
-    pub fn with_latest_checkpoint_kind(mut self, kind: Option<LoopCheckpointKind>) -> Self {
-        self.latest_checkpoint_kind = kind;
         self
     }
 }
@@ -144,15 +136,6 @@ impl LoopExitEvidencePort for InMemoryLoopExitEvidencePort {
         _run_id: TurnRunId,
     ) -> Result<bool, TurnError> {
         Ok(self.cancellation_observed)
-    }
-
-    async fn latest_checkpoint_kind(
-        &self,
-        _scope: &TurnScope,
-        _turn_id: TurnId,
-        _run_id: TurnRunId,
-    ) -> Result<Option<LoopCheckpointKind>, TurnError> {
-        Ok(self.latest_checkpoint_kind)
     }
 }
 
@@ -472,18 +455,6 @@ where
             state.status,
             TurnStatus::CancelRequested | TurnStatus::Cancelled
         ))
-    }
-
-    async fn latest_checkpoint_kind(
-        &self,
-        _scope: &TurnScope,
-        _turn_id: TurnId,
-        _run_id: TurnRunId,
-    ) -> Result<Option<LoopCheckpointKind>, TurnError> {
-        // This adapter cannot query the latest checkpoint yet. Assume side
-        // effects may have happened so invalid exits recover instead of
-        // terminally failing a partially-applied run.
-        Ok(Some(LoopCheckpointKind::BeforeSideEffect))
     }
 }
 

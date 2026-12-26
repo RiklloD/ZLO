@@ -328,7 +328,6 @@ pub struct ThreadScope {
 pub struct ThreadRecord {
     pub thread_id: ThreadId,
     pub scope: ThreadScope,
-    /// Stage 3 profiles. Nullable until profiles land.
     pub profile_id: Option<ProfileId>,
     pub runtime_id: RuntimeId,
     pub provider: Option<String>,

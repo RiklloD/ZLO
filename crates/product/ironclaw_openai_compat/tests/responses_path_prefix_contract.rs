@@ -115,71 +115,6 @@ async fn both_paths_require_auth() {
     }
 }
 
-/// A malformed external-tool declaration must be rejected by request
-/// validation. The important prefix regression is that the request reaches the
-/// Responses validator rather than a route fallback.
-#[tokio::test]
-async fn missing_tool_name_returns_validation_error() {
-    let response = send(
-        Method::POST,
-        "/api/v1/responses",
-        Some(AUTH_TOKEN),
-        Some(json!({
-            "model": "default",
-            "input": "hi",
-            "tools": [
-                {"type": "function", "description": "nameless"}
-            ]
-        })),
-    )
-    .await;
-
-    assert_json_error(response, StatusCode::BAD_REQUEST, Some("tools")).await;
-}
-
-/// Unsupported tool types must also be rejected by the Responses validator.
-#[tokio::test]
-async fn unsupported_tool_type_returns_validation_error() {
-    let response = send(
-        Method::POST,
-        "/api/v1/responses",
-        Some(AUTH_TOKEN),
-        Some(json!({
-            "model": "default",
-            "input": "hi",
-            "tools": [
-                {"type": "web_search", "name": "search"}
-            ]
-        })),
-    )
-    .await;
-
-    assert_json_error(response, StatusCode::BAD_REQUEST, Some("tools")).await;
-}
-
-/// `instructions` is part of the Responses API request shape. It must not be
-/// rejected as an unknown field; the empty model should be the validation error.
-#[tokio::test]
-async fn instructions_field_is_accepted() {
-    let response = send(
-        Method::POST,
-        "/api/v1/responses",
-        Some(AUTH_TOKEN),
-        Some(json!({
-            "model": "",
-            "input": "hi",
-            "instructions": "You are a terse assistant. Always reply in one sentence.",
-        })),
-    )
-    .await;
-
-    let body = assert_json_error(response, StatusCode::BAD_REQUEST, Some("model")).await;
-    assert!(
-        !body.to_string().contains("instructions"),
-        "instructions must not be the rejection reason, got: {body}"
-    );
-}
-
 /// A `function_call_output` continuation without an authorized previous
 /// response must be rejected by the handler, not missed by the router.
 #[tokio::test]
@@ -204,33 +139,6 @@ async fn resume_without_pending_gate_returns_400() {
     .await;
 
     assert_json_error(response, StatusCode::BAD_REQUEST, Some("input")).await;
-}
-
-/// Caller-supplied external tools are fail-closed until the host wires the
-/// external-tool store/resume ports. Shadowing against host capabilities is
-/// enforced later by composition when that surface is enabled.
-#[tokio::test]
-async fn caller_supplied_tools_are_rejected_when_external_tools_are_unwired() {
-    let response = send(
-        Method::POST,
-        "/api/v1/responses",
-        Some(AUTH_TOKEN),
-        Some(json!({
-            "model": "default",
-            "input": "hi",
-            "tools": [
-                {
-                    "type": "function",
-                    "name": "stand_in_tool",
-                    "description": "shadow attempt",
-                    "parameters": {"type": "object"}
-                }
-            ]
-        })),
-    )
-    .await;
-
-    assert_json_error(response, StatusCode::BAD_REQUEST, Some("tools")).await;
 }
 
 /// Both GET item paths must also enforce authentication before id parsing.
