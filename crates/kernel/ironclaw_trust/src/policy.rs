@@ -286,7 +286,7 @@ impl HostTrustPolicy {
 /// source the chain doesn't have is a configuration bug, not a silent
 /// no-op.
 enum SourceMutation {
-    AdminUpsert(AdminEntry),
+    AdminUpsert(Box<AdminEntry>),
     AdminRemove {
         package_id: PackageId,
         source: ironclaw_host_api::trust::PackageSource,
@@ -328,7 +328,7 @@ impl<'a> SourceMutators<'a> {
         self.find::<AdminConfig>()?;
         self.staged
             .borrow_mut()
-            .push(SourceMutation::AdminUpsert(entry));
+            .push(SourceMutation::AdminUpsert(Box::new(entry)));
         Ok(())
     }
 
@@ -354,7 +354,7 @@ impl<'a> SourceMutators<'a> {
         for mutation in self.staged.borrow_mut().drain(..) {
             match mutation {
                 SourceMutation::AdminUpsert(entry) => {
-                    self.find::<AdminConfig>()?.upsert(entry);
+                    self.find::<AdminConfig>()?.upsert(*entry);
                 }
                 SourceMutation::AdminRemove { package_id, source } => {
                     self.find::<AdminConfig>()?.remove(&package_id, &source);
