@@ -64,7 +64,7 @@ pub fn line(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, row: Row) {
         if row is .NotSetUp { can_enable } {
             zlo.pages.button(mut v, l, "prebuilt", zlo.pages.Press { label: "Use prebuilt" }, .General(.Updates(.EnableRelease { key: key.clone() })))
             if can_enable { zlo.pages.button(mut v, l, "on", zlo.pages.Press { label: "Turn on", look: .Ghost }, .General(.Updates(.Enable { key: key.clone() }))) }
-        } else if can_turn_off(row) {
+        } else if can_turn_off(row) || row is .Failed { .. } {
             if is_release {
                 zlo.pages.button(mut v, l, "source", zlo.pages.Press { label: "Use source", look: .Ghost }, .General(.Updates(.EnableSource { key: key.clone() })))
             } else {
