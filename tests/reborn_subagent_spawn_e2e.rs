@@ -45,7 +45,6 @@ async fn blocking_spawn_parks_parent_then_resumes_with_child_result() {
         },
     ]);
     let mut harness = spawn_harness("room-subagent-blocking", model_gateway).await;
-    harness.start();
 
     let submitted = harness
         .submit_text("event-subagent-blocking", "delegate and wait")
@@ -112,7 +111,6 @@ async fn legacy_explicit_blocking_spawn_still_parks_parent_and_resumes() {
         },
     ]);
     let mut harness = spawn_harness("room-subagent-legacy-blocking", model_gateway).await;
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -140,60 +138,6 @@ async fn legacy_explicit_blocking_spawn_still_parks_parent_and_resumes() {
         .assert_final_reply("legacy blocking parent resumed")
         .await
         .expect("parent final reply");
-    harness.assert_model_exhausted();
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-#[ignore = "TEMP(disable-spawn-subagents): spawn_subagent temporarily disabled via capability deny filter; re-enable by clearing runtime disabled_capability_ids"]
-async fn background_spawn_is_rejected_before_child_run_or_auth_invocation() {
-    let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![spawn_call(
-                "spawn_background_disabled",
-                serde_json::json!({
-                    "flavor_id": "general",
-                    "task": "run in the background",
-                    "mode": "background",
-                }),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::Response {
-            response: HostManagedModelResponse::assistant_reply("background spawn rejected"),
-            expected_tool_results: Vec::new(),
-        },
-    ]);
-    let mut harness = spawn_harness("room-subagent-background-disabled", model_gateway).await;
-    harness.start();
-
-    let submitted = harness
-        .submit_text(
-            "event-subagent-background-disabled",
-            "try background delegation",
-        )
-        .await
-        .expect("submit root turn");
-    harness
-        .wait_for_status(submitted.run_id, TurnStatus::Completed)
-        .await
-        .expect("background spawn rejection completes parent turn");
-    harness
-        .assert_final_reply("background spawn rejected")
-        .await
-        .expect("parent final reply");
-    assert!(
-        harness
-            .children_of(&submitted.scope, submitted.run_id)
-            .await
-            .expect("children")
-            .is_empty(),
-        "disabled background spawn must not create a child run"
-    );
-    assert!(
-        harness.capability_invocations().is_empty(),
-        "disabled background spawn must reject before inner authorization invocation"
-    );
     harness.assert_model_exhausted();
     harness.shutdown().await;
 }
@@ -236,7 +180,6 @@ async fn blocking_spawn_waits_while_child_is_blocked_on_approval_then_resumes() 
     .await
     .expect("spawn harness timed out")
     .expect("spawn harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -359,7 +302,6 @@ async fn parallel_blocking_spawn_resumes_once_after_last_child() {
         },
     ]);
     let mut harness = spawn_harness("room-subagent-parallel-blocking", model_gateway).await;
-    harness.start();
 
     let submitted = harness
         .submit_text("event-subagent-parallel-blocking", "spawn three children")

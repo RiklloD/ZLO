@@ -92,14 +92,6 @@ pub enum RebornModelReplayStep {
         kind: HostManagedModelErrorKind,
         message: String,
     },
-    /// Same as [`Self::ModelError`] but only matches requests whose messages
-    /// contain `request_contains`, so a scripted run can fail one specific
-    /// model call and answer others normally.
-    ModelErrorForRequest {
-        request_contains: String,
-        kind: HostManagedModelErrorKind,
-        message: String,
-    },
 }
 
 #[allow(dead_code)]
@@ -274,15 +266,6 @@ impl RebornTraceReplayModelGateway {
                     RebornModelReplayStep::ModelError { kind, message } => ReplayStep {
                         output: ReplayOutput::ModelError { kind, message },
                         request_contains: None,
-                        expected_tool_results: Vec::new(),
-                    },
-                    RebornModelReplayStep::ModelErrorForRequest {
-                        request_contains,
-                        kind,
-                        message,
-                    } => ReplayStep {
-                        output: ReplayOutput::ModelError { kind, message },
-                        request_contains: Some(request_contains),
                         expected_tool_results: Vec::new(),
                     },
                 })

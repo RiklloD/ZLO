@@ -318,8 +318,6 @@ Example (per-turn):
 }
 ```
 
-`run_recorded_trace("filename.json")` in test code loads the fixture, builds a rig, replays, verifies all expects, and shuts down -- turning recorded trace tests into one-liners.
-
 ## What gets mocked vs. what runs for real
 
 | Component | Mocked? | Notes |

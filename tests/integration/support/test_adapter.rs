@@ -28,11 +28,9 @@ use ironclaw_host_api::product_adapter::{
     AdapterInstallationId, ProductAdapterError, ProductAdapterId,
 };
 use ironclaw_product_contracts::inbound::{
-    ApprovalDecision, ApprovalResolutionPayload, AuthResolutionPayload, AuthResolutionResult,
-    ParsedProductInbound, ProductInboundEnvelope, ProductInboundPayload,
-    ProjectionSubscriptionPayload, TrustedInboundContext, UserMessagePayload,
+    ApprovalDecision, ApprovalResolutionPayload, ParsedProductInbound, ProductInboundEnvelope,
+    ProductInboundPayload, TrustedInboundContext, UserMessagePayload,
 };
-use ironclaw_product_contracts::outbound::ProjectionCursor;
 
 /// Builds verified inbound envelopes for the integration harness.
 ///
@@ -56,14 +54,6 @@ impl RebornTestIngress {
             adapter_id: ProductAdapterId::new(adapter_id.into())?,
             installation_id: AdapterInstallationId::new(installation_id.into())?,
         })
-    }
-
-    pub fn adapter_id(&self) -> &ProductAdapterId {
-        &self.adapter_id
-    }
-
-    pub fn installation_id(&self) -> &AdapterInstallationId {
-        &self.installation_id
     }
 
     /// Directly construct the adapter-shaped `ParsedProductInbound` a real
@@ -99,22 +89,6 @@ impl RebornTestIngress {
             &evidence,
         )?;
         ProductInboundEnvelope::from_trusted_parse(context, parsed)
-    }
-
-    pub fn verified_text_envelope(
-        &self,
-        event_id: &str,
-        user_id: &str,
-        thread_id: &str,
-        text: &str,
-    ) -> Result<ProductInboundEnvelope, ProductAdapterError> {
-        self.verified_text_envelope_with_trigger(
-            event_id,
-            user_id,
-            thread_id,
-            text,
-            ProductTriggerReason::DirectChat,
-        )
     }
 
     pub fn verified_text_envelope_with_trigger(
@@ -193,23 +167,6 @@ impl RebornTestIngress {
         self.envelope_from_parsed(user_id, parsed)
     }
 
-    pub fn verified_subscription_envelope(
-        &self,
-        event_id: &str,
-        user_id: &str,
-        thread_id: &str,
-        thread_id_hint: Option<&str>,
-        after_cursor: Option<ProjectionCursor>,
-    ) -> Result<ProductInboundEnvelope, ProductAdapterError> {
-        let payload =
-            ProductInboundPayload::SubscriptionRequest(ProjectionSubscriptionPayload::new(
-                thread_id_hint.map(|hint| hint.to_string()),
-                after_cursor,
-            )?);
-        let parsed = Self::parsed_inbound(event_id, user_id, thread_id, payload)?;
-        self.envelope_from_parsed(user_id, parsed)
-    }
-
     /// A verified `ApprovalResolution` envelope for `submit_inbound`, the real
     /// dispatch arm an adapter's "approve"/"deny" reply hits.
     pub fn verified_approval_resolution_envelope(
@@ -222,24 +179,6 @@ impl RebornTestIngress {
     ) -> Result<ProductInboundEnvelope, ProductAdapterError> {
         let payload = ProductInboundPayload::ApprovalResolution(ApprovalResolutionPayload::new(
             gate_ref, decision,
-        )?);
-        let parsed = Self::parsed_inbound(event_id, user_id, thread_id, payload)?;
-        self.envelope_from_parsed(user_id, parsed)
-    }
-
-    /// A verified `AuthResolution` envelope for `submit_inbound`, the real
-    /// dispatch arm an adapter's auth-gate reply hits.
-    pub fn verified_auth_resolution_envelope(
-        &self,
-        event_id: &str,
-        user_id: &str,
-        thread_id: &str,
-        auth_request_ref: &str,
-        result: AuthResolutionResult,
-    ) -> Result<ProductInboundEnvelope, ProductAdapterError> {
-        let payload = ProductInboundPayload::AuthResolution(AuthResolutionPayload::new(
-            auth_request_ref,
-            result,
         )?);
         let parsed = Self::parsed_inbound(event_id, user_id, thread_id, payload)?;
         self.envelope_from_parsed(user_id, parsed)

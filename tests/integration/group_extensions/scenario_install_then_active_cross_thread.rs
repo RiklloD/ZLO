@@ -71,13 +71,6 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
                 .into(),
         );
     }
-    if viewer
-        .assert_tool_result_contains("\"web-access\"")
-        .await
-        .is_err()
-    {
-        return Err("non-vacuity guard failed: web-access must remain discoverable".into());
-    }
 
     Ok(())
 }

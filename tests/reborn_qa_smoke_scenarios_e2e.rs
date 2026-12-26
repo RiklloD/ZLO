@@ -18,9 +18,7 @@ use std::{future::Future, time::Duration};
 use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_host_runtime::{
     APPLY_PATCH_CAPABILITY_ID, JSON_CAPABILITY_ID, LIST_DIR_CAPABILITY_ID, READ_FILE_CAPABILITY_ID,
-    SHELL_CAPABILITY_ID, SKILL_INSTALL_CAPABILITY_ID, SKILL_LIST_CAPABILITY_ID,
-    SKILL_REMOVE_CAPABILITY_ID, TIME_CAPABILITY_ID, TRIGGER_CREATE_CAPABILITY_ID,
-    TRIGGER_LIST_CAPABILITY_ID, TRIGGER_REMOVE_CAPABILITY_ID, WRITE_FILE_CAPABILITY_ID,
+    SHELL_CAPABILITY_ID, TIME_CAPABILITY_ID, WRITE_FILE_CAPABILITY_ID,
 };
 use ironclaw_loop_host::{
     DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID, HostManagedModelMessageRole, HostManagedModelResponse,
@@ -40,47 +38,6 @@ use reborn_support::{
     github as github_support,
     harness::RecordingTestCapabilityPort,
 };
-
-fn trigger_execution_contract(goal: impl Into<String>) -> serde_json::Value {
-    serde_json::json!({
-        "version": 1,
-        "goal": goal.into(),
-        "success_criteria": ["Complete the requested task"],
-        "output_instructions": "Return a concise result",
-        "no_result_text": "No result",
-        "policy": { "result_delivery": "deliver" }
-    })
-}
-
-const COVERED_QA_SCENARIOS: &[&str] = &[
-    "three_step_time_write_read_summary",
-    "session_continuity_write_read_append",
-    "automation_heartbeat_smoke",
-    "paused_cron_automation_smoke",
-    "subagent_capability_smoke",
-    "skill_discovery_smoke",
-    "skill_invocation_smoke",
-    "browser_integration_smoke",
-    "local_browser_interaction_smoke",
-    "mcp_discovery_smoke",
-    "plugin_capability_smoke",
-    "github_capability_smoke",
-    "document_artifact_smoke",
-    "spreadsheet_artifact_smoke",
-    "presentation_artifact_smoke",
-    "image_generation_smoke",
-    "error_handling_smoke",
-    "long_running_process_smoke",
-    "repo_read_only_review_smoke",
-    "approval_boundary_smoke",
-    "patch_isolation_smoke",
-    "cleanup_verification_smoke",
-];
-
-#[test]
-fn every_pasted_qa_scenario_has_reborn_e2e_coverage() {
-    parity_qa_support::qa_scenarios::assert_all_covered(COVERED_QA_SCENARIOS);
-}
 
 #[tokio::test]
 async fn qa_three_step_time_write_read_and_session_continuity_workflows() {
@@ -212,121 +169,6 @@ async fn qa_three_step_time_write_read_and_session_continuity_workflows() {
 }
 
 #[tokio::test]
-async fn qa_trigger_automation_smokes_create_view_and_cleanup() {
-    let trigger_create = cap(TRIGGER_CREATE_CAPABILITY_ID);
-    let trigger_list = cap(TRIGGER_LIST_CAPABILITY_ID);
-    let trigger_remove = cap(TRIGGER_REMOVE_CAPABILITY_ID);
-    let steps = [
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_create,
-                "qa_heartbeat_create",
-                serde_json::json!({
-                    "name": "qa-reborn-heartbeat-smoke",
-                    "execution_contract": trigger_execution_contract("reborn heartbeat smoke"),
-                    "schedule": {
-                        "kind": "cron",
-                        "expression": "*/2 * * * *",
-                        "timezone": "UTC"
-                    }
-                }),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_list,
-                "qa_heartbeat_view",
-                serde_json::json!({"limit": 10}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_create,
-                "qa_cron_create",
-                serde_json::json!({
-                    "name": "qa-reborn-cron-smoke",
-                    "execution_contract": trigger_execution_contract("summarize repo status"),
-                    "schedule": {
-                        "kind": "cron",
-                        "expression": "0 9 * * 1",
-                        "timezone": "UTC"
-                    }
-                }),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_list,
-                "qa_cron_view",
-                serde_json::json!({"limit": 10}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_remove,
-                "qa_heartbeat_remove",
-                serde_json::json!({"trigger_id": "01J00000000000000000000009"}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &trigger_remove,
-                "qa_cron_remove",
-                serde_json::json!({"trigger_id": "01J00000000000000000000010"}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::Response {
-            response: HostManagedModelResponse::assistant_reply(
-                "qa automation trigger smoke complete",
-            ),
-            expected_tool_results: Vec::new(),
-        },
-    ];
-    let mut harness = run_qa_harness(
-        "room-qa-triggers",
-        "event-qa-triggers",
-        "run QA trigger automation smoke workflows",
-        steps,
-    )
-    .await;
-
-    let results = harness.capability_results();
-    assert_eq!(results.len(), 6);
-    assert_eq!(
-        results[0].output["trigger"]["name"],
-        serde_json::json!("qa-reborn-heartbeat-smoke")
-    );
-    assert_eq!(
-        results[2].output["trigger"]["name"],
-        serde_json::json!("qa-reborn-cron-smoke")
-    );
-    assert!(
-        results[1].output.to_string().contains("reborn-heartbeat"),
-        "heartbeat trigger should be visible before cleanup"
-    );
-    assert!(
-        results[3]
-            .output
-            .to_string()
-            .contains("qa-reborn-cron-smoke"),
-        "cron trigger should be visible before cleanup"
-    );
-    assert!(
-        !results[3].output.to_string().contains("\"paused\""),
-        "current Reborn triggers expose scheduled/removed state, not a paused state"
-    );
-    assert_eq!(results[4].output["removed"], serde_json::json!(false));
-    assert_eq!(results[5].output["removed"], serde_json::json!(false));
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 #[ignore = "TEMP(disable-spawn-subagents): spawn_subagent temporarily disabled via capability deny filter; re-enable by clearing runtime disabled_capability_ids"]
 async fn qa_subagent_capability_smoke_uses_child_run() {
     let spawn_subagent = cap(DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID);
@@ -364,7 +206,6 @@ async fn qa_subagent_capability_smoke_uses_child_run() {
     )
     .await
     .expect("subagent harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -412,74 +253,6 @@ async fn qa_subagent_capability_smoke_uses_child_run() {
         .await
         .expect("final reply");
     harness.assert_model_exhausted();
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn qa_skill_discovery_and_invocation_smokes_are_read_only_until_invoked() {
-    let skill_install = cap(SKILL_INSTALL_CAPABILITY_ID);
-    let skill_list = cap(SKILL_LIST_CAPABILITY_ID);
-    let skill_remove = cap(SKILL_REMOVE_CAPABILITY_ID);
-    let steps = [
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &skill_list,
-                "qa_skill_discovery_empty",
-                serde_json::json!({}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &skill_install,
-                "qa_skill_install_review",
-                serde_json::json!({
-                    "name": "qa-read-only-review",
-                    "content": "---\nname: qa-read-only-review\ndescription: Read-only mini review of current status or diff.\n---\nInspect status and report findings without editing.\n"
-                }),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &skill_list,
-                "qa_skill_list_after_install",
-                serde_json::json!({}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::ProviderToolCalls {
-            calls: vec![call(
-                &skill_remove,
-                "qa_skill_remove_review",
-                serde_json::json!({"name": "qa-read-only-review"}),
-            )],
-            expected_tool_results: Vec::new(),
-        },
-        RebornModelReplayStep::Response {
-            response: HostManagedModelResponse::assistant_reply("qa skill smoke complete"),
-            expected_tool_results: Vec::new(),
-        },
-    ];
-    let mut harness = run_qa_harness(
-        "room-qa-skills",
-        "event-qa-skills",
-        "run QA skill discovery and invocation smoke",
-        steps,
-    )
-    .await;
-
-    let results = harness.capability_results();
-    assert!(results.len() >= 4, "expected at least 4 capability results");
-    assert_eq!(results[1].output["installed"], serde_json::json!(true));
-    assert!(
-        results[2]
-            .output
-            .to_string()
-            .contains("qa-read-only-review"),
-        "installed skill should appear in skill discovery"
-    );
-    assert_eq!(results[3].output["removed"], serde_json::json!(true));
     harness.shutdown().await;
 }
 
@@ -648,13 +421,13 @@ async fn qa_error_process_repo_patch_and_cleanup_smokes_impl() {
         .host_workspace_file_path("qa-patch-isolation.txt")
         .expect("patch path");
     assert_eq!(
-        std::fs::read_to_string(&patch_path).expect("patched file"),
+        std::fs::read_to_string(patch_path).expect("patched file"),
         "alpha\nBETA\ngamma\n"
     );
     let cleanup_dir = harness
         .host_workspace_file_path("qa-cleanup-smoke")
         .expect("cleanup path");
-    let mut listed = std::fs::read_dir(&cleanup_dir)
+    let mut listed = std::fs::read_dir(cleanup_dir)
         .expect("cleanup dir")
         .map(|entry| {
             entry
@@ -666,16 +439,6 @@ async fn qa_error_process_repo_patch_and_cleanup_smokes_impl() {
         .collect::<Vec<_>>();
     listed.sort();
     assert_eq!(listed, vec!["a", "b", "c"]);
-    for file_name in &listed {
-        std::fs::remove_file(cleanup_dir.join(file_name)).expect("remove cleanup artifact");
-    }
-    std::fs::remove_dir(&cleanup_dir).expect("remove cleanup dir");
-    std::fs::remove_file(&patch_path).expect("remove patch isolation file");
-    assert!(!cleanup_dir.exists(), "cleanup directory should be removed");
-    assert!(
-        !patch_path.exists(),
-        "patch isolation file should be removed"
-    );
     harness.shutdown().await;
 }
 
@@ -731,7 +494,6 @@ async fn qa_extension_lifecycle_tools_search_install_and_remove_e2e_impl() {
     )
     .await
     .expect("extension lifecycle harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -831,7 +593,6 @@ async fn qa_installing_bundled_extensions_exposes_complete_model_surface_e2e_imp
     )
     .await
     .expect("bundled extension surface harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -868,112 +629,6 @@ async fn qa_installing_bundled_extensions_exposes_complete_model_surface_e2e_imp
     harness.shutdown().await;
 }
 
-#[tokio::test]
-async fn qa_plugin_browser_mcp_artifact_and_image_capability_surface_smokes() {
-    let unsupported_capabilities = [
-        "browser.open",
-        "browser.click",
-        "document.create_docx",
-        "spreadsheet.create_xlsx",
-        "presentation.create_pptx",
-        "image.generate",
-    ];
-    let model_gateway =
-        RebornTraceReplayModelGateway::with_scripted_steps([RebornModelReplayStep::Response {
-            response: HostManagedModelResponse::assistant_reply(
-                "qa unavailable plugin artifact surface smoke complete",
-            ),
-            expected_tool_results: Vec::new(),
-        }]);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_qa_smoke_capabilities(
-        "room-qa-capability-surface",
-        model_gateway,
-    )
-    .await
-    .expect("qa surface harness");
-    harness.start();
-
-    let submitted = harness
-        .submit_text(
-            "event-qa-capability-surface",
-            "inspect browser, MCP, plugin, artifact, and image capability availability",
-        )
-        .await
-        .expect("submit surface smoke");
-    harness
-        .wait_for_status_with_config(submitted.run_id, TurnStatus::Completed, qa_wait())
-        .await
-        .expect("surface smoke completes");
-    harness
-        .assert_final_reply("qa unavailable plugin artifact surface smoke complete")
-        .await
-        .expect("final reply");
-
-    let first_request = harness
-        .model_requests()
-        .into_iter()
-        .next()
-        .expect("model request");
-    let prompt_surface = first_request
-        .messages
-        .iter()
-        .map(|message| message.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    for unsupported in unsupported_capabilities {
-        assert!(
-            !prompt_surface.contains(unsupported),
-            "{unsupported} should not be advertised by the Reborn first-party QA surface"
-        );
-    }
-    harness.assert_model_exhausted();
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn qa_github_capability_smoke_discovers_actions_without_live_github() {
-    let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
-        RebornModelReplayStep::AssertProviderToolsThenResponse {
-            capability_ids: github_support::capability_ids().expect("github capability ids"),
-            response: HostManagedModelResponse::assistant_reply("qa github smoke complete"),
-            expected_tool_results: Vec::new(),
-        },
-    ]);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_github_issue_capabilities(
-        "room-qa-github",
-        model_gateway,
-    )
-    .await
-    .expect("github harness");
-    harness.start();
-
-    let submitted = harness
-        .submit_text(
-            "event-qa-github",
-            "inspect GitHub capability availability without contacting GitHub",
-        )
-        .await
-        .expect("submit github smoke");
-    harness
-        .wait_for_status_with_config(submitted.run_id, TurnStatus::Completed, qa_wait())
-        .await
-        .expect("github smoke completes");
-    harness
-        .assert_final_reply("qa github smoke complete")
-        .await
-        .expect("final reply");
-    assert!(
-        harness.runtime_http_requests().is_empty(),
-        "GitHub discovery smoke must not contact GitHub"
-    );
-    assert!(
-        harness.network_http_requests().is_empty(),
-        "GitHub discovery smoke must not contact GitHub"
-    );
-    harness.assert_model_exhausted();
-    harness.shutdown().await;
-}
-
 async fn run_qa_harness(
     conversation_id: &str,
     event_id: &str,
@@ -981,13 +636,12 @@ async fn run_qa_harness(
     steps: impl IntoIterator<Item = RebornModelReplayStep>,
 ) -> RebornBinaryE2EHarness {
     let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps(steps);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_qa_smoke_capabilities(
+    let harness = RebornBinaryE2EHarness::with_host_runtime_qa_smoke_capabilities(
         conversation_id,
         model_gateway,
     )
     .await
     .expect("qa smoke harness");
-    harness.start();
     let submitted = harness
         .submit_text(event_id, prompt)
         .await

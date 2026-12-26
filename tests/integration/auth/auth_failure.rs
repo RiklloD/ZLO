@@ -5,10 +5,9 @@
 //! (b) `invalid_grant_sweep_marks_account_revoked` — a scripted
 //! `invalid_grant` 400 during a credential-refresh sweep (`sweep_once` ->
 //! `refresh_account` -> `refresh_token` -> scripted egress) marks the account
-//! `Revoked`.
-//! (negative guard) `normal_sweep_does_not_mark_account_revoked` — same sweep
-//! with a `200` egress leaves the account `Configured`, proving (b)'s
-//! `Revoked` comes from `invalid_grant`, not the sweep itself.
+//! `Revoked`. The negative guard (a sweep with a `200` egress leaves the account
+//! `Configured`) is
+//! `oauth_refresh::credential_refresh_sweep_refreshes_idle_google_account`.
 //!
 //! DEFERRED: live-401 reactive re-auth arm — needs a credentialed capability
 //! backend test double, not yet available.
@@ -154,55 +153,6 @@ async fn invalid_grant_sweep_marks_account_revoked() {
         CredentialAccountStatus::Revoked,
         "account must be Revoked after an invalid_grant response from the token endpoint; \
          got {:?}",
-        post_sweep.status
-    );
-}
-
-// ─── negative guard ────────────────────────────────────────────────────────────
-
-/// A credential-refresh sweep with a normal `200` egress MUST NOT mark the
-/// account `Revoked`; it stays `Configured` (tokens rotated), egress count 2
-/// (initial exchange + refresh).
-#[tokio::test]
-async fn normal_sweep_does_not_mark_account_revoked() {
-    let bundle = build_google_oauth_product_auth_for_test();
-    let scope = test_scope();
-
-    let account = connect_google_account(&bundle, &scope, 0x33).await;
-    let account_id = account.id;
-
-    // No error response is queued; the default 200 egress is used throughout.
-    let frozen_now = Utc::now() + Duration::days(4);
-    bundle
-        .sweep_for_refresh(vec![account], KeepaliveSweepSettings::enabled(), frozen_now)
-        .await;
-
-    assert_eq!(
-        bundle.egress.captured_count(),
-        2,
-        "negative-guard sweep must trigger one refresh call (total: connect + refresh)"
-    );
-
-    let post_sweep = bundle
-        .services
-        .credential_account_service()
-        .get_account(CredentialAccountLookupRequest::new(
-            scope.clone(),
-            account_id,
-        ))
-        .await
-        .expect("get_account must not error after successful sweep")
-        .expect("account must still be present after successful sweep");
-    assert_ne!(
-        post_sweep.status,
-        CredentialAccountStatus::Revoked,
-        "a successful refresh sweep must not mark the account Revoked; got {:?}",
-        post_sweep.status
-    );
-    assert_eq!(
-        post_sweep.status,
-        CredentialAccountStatus::Configured,
-        "account must remain Configured after a successful refresh sweep; got {:?}",
         post_sweep.status
     );
 }

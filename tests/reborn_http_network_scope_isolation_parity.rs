@@ -51,9 +51,6 @@ async fn reborn_http_network_scope_isolation_parity() {
         .await
         .expect("denied harness");
 
-    allowed.start();
-    denied.start();
-
     let allowed_turn = allowed
         .submit_text("event-http-network-allowed", "allowed http request")
         .await

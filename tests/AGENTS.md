@@ -103,22 +103,22 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Providers (Google/Slack/GitHub contracts) | — | — | ✓ | ✓ |
 | Coverage/meta gates | — | 2 | ✓ | ✓ |
 
-Totals: **66** group scenarios · **72** flat integration files (65 in
+Totals: **64** group scenarios · **71** flat integration files (64 in
 `tests/integration/`, 7 in `tests/integration/auth/` including the shared
 `auth/common.rs`; built as 4 suite
-binaries plus 5 standalone targets) · **39** top-level Rust bins ·
+binaries plus 5 standalone targets) · **38** top-level Rust bins ·
 **103** Python scenario files (**889** test functions) registered in the active
 Reborn coverage map below. Section 6 separately inventories retained and legacy
 Python scenarios, so its exhaustive totals are intentionally broader.
 
 ---
 
-## 3. Group scenarios — `tests/integration/group_*/` (66)
+## 3. Group scenarios — `tests/integration/group_*/` (64)
 
 Multi-thread journeys over ONE shared runtime and ONE shared set of stores. These are
 the canonical "a user does X in one conversation and sees the effect in another" tests.
 
-### 3.1 Approvals — `group_approvals/` (12)
+### 3.1 Approvals — `group_approvals/` (11)
 
 | The user can… | Evidence |
 |---|---|
@@ -130,7 +130,7 @@ the canonical "a user does X in one conversation and sees the effect in another"
 | On "Full access" (the default: global auto-approve on, no profile mode), have an "ask each time" tool run without being asked while a "disabled" tool is still refused before it runs — the other side of every Ask-first gate in this group, in its own group because it turns auto-approve on | `scenario_full_access_never_asks.rs` |
 | Approve/deny by replying in the channel ("approve"/"deny") rather than clicking a button | `scenario_submit_inbound_approval_resolution.rs` |
 | Have two conversations waiting on approval at once, resolve them oppositely, and neither disturbs the other | `scenario_concurrent_dual_gate_resume.rs`, `scenario_concurrent_dual_gate_resume_parallel.rs` (also runs on libSQL) |
-| Close the app with a prompt pending and still find it pending after reopen | `scenario_approval_request_persists_after_reopen.rs` |
+| Close the app with a prompt pending and still find it pending after reopen | `auth/reopen_resume_through_gate.rs` |
 | See the real reason a run failed instead of a generic "protocol violation" | `scenario_failure_category_demasked.rs` |
 | Not resolve a gate with a stale/bogus reference, or resolve a gate that isn't there | `scenario_gate_ref_edge_cases.rs` |
 
@@ -215,7 +215,7 @@ ones speak MTProto over a raw socket with no injectable seam.
 | Be told plainly, on a deployment whose administrator never configured personal-account access, that the administrator (not their account) is what's missing — a terminal `not_configured` failure recorded as `MalformedConfig` (config, not an outage), with no doomed "Start again" offer (#7955; a new scenario because every existing one runs against a *configured* deployment — this one scripts the vendor `begin` itself failing closed) | `scenario_unconfigured_deployment_fails_closed.rs` |
 | Link their account through the real multi-step handshake — scan, wait, type the account password — keep that personal credential separate from workspace-bot identity and pairing, use it immediately through the assistant, then remove the extension and have the provider device disappear | `scenario_handshake_mints_and_serves.rs` (drives the production `DeviceLinkFlowDriver`: start → poll → submit → completed, asserts the minted account's §4.5 ownership pin and durable custody, proves neither linking nor installing personal-account tools creates a bot-channel identity, proves a linked tool call resolves to that account, then removes the extension through the production lifecycle and observes the scripted provider revoke) |
 
-### 3.8 Triggers & automations — `group_triggers/` (10)
+### 3.8 Triggers & automations — `group_triggers/` (9)
 
 | The user can… | Evidence |
 |---|---|
@@ -227,11 +227,11 @@ ones speak MTProto over a raw socket with no injectable seam.
 | Trust that a scheduled run can't create/remove/pause its own automations | `scenario_trigger_self_create_denied.rs` |
 | Have a scheduled run that repeatedly asks the absent user a question fail truthfully after two bounded nudges while retaining every rejected reply | `scenario_scheduled_final_output.rs` |
 | Create an automation whose create input carries no delivery-routing field at all | `scenario_trigger_create_has_no_delivery_target_field.rs` |
-| See and rename their automations in the WebUI, backed by the real trigger store | `scenario_webui_automations_list.rs`, `scenario_webui_automations_rename.rs` |
+| See and rename their automations in the WebUI, backed by the real trigger store | `scenario_webui_automations_rename.rs` |
 
 ---
 
-## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (72)
+## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (71)
 
 One thread, whole real turn. Grouped by what the user experiences.
 
@@ -375,7 +375,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | An operator edits the default model in `config.toml` and the next turn uses it without a restart; an invalid file or a selection that does not resolve is rejected and the old model keeps serving; edits to listener/origin/identity settings — including one made while the server was booting — are reported restart-required and never applied; a Settings → Inference model change for the same provider keeps the hand-set `base_url`, and a Settings save the live swap refuses answers `409` and leaves `config.toml` and the serving model unchanged (drives `build_reborn_runtime` with a boot config, because the turn harness wires neither a boot config nor the live LLM reload handle) | `config_reload.rs` |
 | Pay for the work around a finished turn once: with the channel host, the WebUI and the OpenAI-compatible routes all up, one turn makes exactly one title request and one result request at the task-model endpoint, one result is kept, and it is written even when every caller has let go of its surface (a new file: only a runtime with a boot config reads task models, and no existing scenario counts their requests) | `one_product_surface.rs` |
 | Keep two computers' settings the same while using the app on both: an edit on either (a `config.toml` section, a provider, a key) reaches the other; a key both edited ends as the later one on both, with the losing side's value kept beside it; a key decrypts on the other computer under its own master key, a password-manager reference arrives as its text, and a peer-link token never leaves; a provider at the sender's own `localhost` is refused; both apps carrying at the same moment settle in one round and the next round moves nothing; an automation made on either computer arrives on the other switched off and the original keeps running where it was made through repeated rounds (its switch never travels), an edit on the paused copy reaches the original without turning it off, both edited ends as the later edit with the loser kept, a removal travels; a registered MCP server and an installed extension cross through the lifecycle's register and install steps while a peer-link token and an OAuth token never leave and the other computer's hooks are unchanged (two `build_reborn_runtime`s with their own homes and master keys, because the config-sync surface is wired only with a boot config) | `config_sync_two_way.rs` |
-| WebUI v2 routes work over the real services facade | `webui_v2_product_api.rs`, `webui_v2_router_smoke.rs` |
+| WebUI v2 routes work over the real services facade | `webui_v2_product_api.rs` |
 | An OpenAI-compatible client gets embeddings from `/v1/embeddings` (and `/api/v1/embeddings`) in the OpenAI shape — float or base64 — only with a valid bearer, with a wrong model, token-id input, oversized batch/input or body refused before the provider is called, and the same per-route, per-caller 60/min rate limit as chat completions (each embeddings path its own bucket); and native memory recall works through the production `[embeddings]` chain (real provider + network egress + bound operator key store, against a loopback OpenAI-format stub), with the stored key in `authorization` and degradation to full text when the provider starts failing; and a document stored text-only while the provider was down becomes searchable by meaning after the re-embed backfill (production chain, a provider 500 retried, a second run calling nothing), while a runtime built the way a one-shot CLI command builds it (`zlo memory reembed --dry-run`) starts no background re-embed worker — no provider call, vector, or cursor after the dry run and a wait — and the same runtime opted in as `serve` is backfills on its own; and a runtime's own `/v1/embeddings` route charges each call to the caller's user and project budget and answers `429` without calling the provider once the next call cannot fit; a new bin because no existing suite mounts the OpenAI-compatible routes behind the real WebUI middleware | `openai_compat_embeddings.rs` |
 | Enroll/refresh/remove a browser for web push over the real routes — advertised VAPID key, endpoint redacted to its push-service host, undeclared push hosts rejected, and the `web-app` catalog row selectable through the same notification-channels wire as every vendor channel | `webui_v2_product_api.rs::browser_channel_notification_setup_round_trip_through_production_facade` |
 | Identity resolution runs on the coverage lane | `identity_resolution_smoke.rs` |
@@ -383,7 +383,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | A canonical 10-tool-call agent turn's database write volume is measured and reported (for tracking, not gated) on both libSQL and Postgres, and custom-actor group threads are rejected from canonical durable milestones | `db_write_canonical.rs` |
 | A downloaded run artifact carries per-iteration model-call timing evidence for a completed run, and still carries durable per-message timestamps (with an explicit `run_not_resident` reason) when the process-local timing buffer was evicted or the process restarted | `run_artifact_timings.rs` |
 
-One of the 72 flat files, `delivery_user_journeys.rs`, holds the explicit
+One of the 71 flat files, `delivery_user_journeys.rs`, holds the explicit
 channel-delivery journeys (two-lane model):
 
 | A user can… | Scenario |
@@ -414,13 +414,13 @@ channel-delivery journeys (two-lane model):
 | any of the above, replayed from committed real-LLM traces | `reborn_qa_recorded_behavior.rs` (29) |
 | "send me XYZ every morning" from the web app and gets a routine whose fires stay in the run thread (no delivery step — the source-surface default, live-recorded) | `reborn_qa_recorded_behavior.rs::contract_routine_bare_send_me_from_web_app_pins_no_delivery_step` (+ replay) |
 | "send me XYZ to Slack and Telegram" and gets a routine whose prompt pins one delivery step per channel (live-recorded) | `reborn_qa_recorded_behavior.rs::contract_routine_multi_channel_delivery_pins_both_targets_in_prompt` (+ replay) |
-| a broad smoke set of whole turns on a full runtime | `reborn_qa_smoke_scenarios_e2e.rs` (10) |
+| a broad smoke set of whole turns on a full runtime | `reborn_qa_smoke_scenarios_e2e.rs` (5) |
 
 **Binary-level behavior**
 | Behavior | Evidence |
 |---|---|
 | A provider failure yields a sanitized, *retryable* failure and the user can retry and resume | `reborn_failure_retry_resume_e2e.rs` (6) |
-| Sub-agents spawn end-to-end | `reborn_subagent_spawn_e2e.rs` (5) |
+| Sub-agents spawn end-to-end | `reborn_subagent_spawn_e2e.rs` (4) |
 | The shipped Docker image has a usable runtime home and an in-worker public-key SSH shell | `dockerfile_runtime_home.rs` (21) |
 | Live GitHub API contracts still hold (ignored canary, needs a real PAT) | `reborn_live_github_pat_contract.rs` |
 | See the answer's first text over SSE before the run completes — a live `text:` item streams ahead of the terminal event and the finalized item names the same run, and the first text update reaches the stream while the model is still producing (composed runtime, crate tier) | `crates/app/ironclaw_composition/tests/webui_v2_e2e.rs::{webui_v2_sse_streams_assistant_text_before_terminal_completion,webui_v2_sse_streams_first_assistant_text_update_before_model_completion}` |
@@ -441,15 +441,14 @@ unreachable from another: `reborn_agent_scope_isolation_parity.rs`,
 `reborn_trace_core_builtin_tools_parity.rs`, `reborn_trace_file_tools_parity.rs`,
 `reborn_trace_coding_read_tools_parity.rs`, `reborn_trace_error_path_parity.rs`,
 `reborn_trace_wasm_github_fixture_parity.rs`,
-`reborn_trace_first_party_tool_coverage.rs` (12; including model-visible trigger
+`reborn_trace_first_party_tool_coverage.rs` (9; including model-visible trigger
 status reads, product-triggered manual runs, scheduled-run denial evidence, and
 the native agent's `builtin.plan_update` checklist running ungated),
 `reborn_recorded_trace_parity.rs`, `reborn_minimal_dispatch_parity.rs`,
 `reborn_response_order_parity.rs`, `reborn_tool_param_coercion_parity.rs`,
 `reborn_approval_traces_parity.rs`, `reborn_turn_state_lock_free_submit_parity.rs`.
 
-**Policy & format**: `e2e_trace_runtime_policy_org_ceiling_yolo.rs` (org policy
-ceiling × yolo narrowing), `e2e_trace_runtime_policy_serde.rs` (wire-stable policy
+**Policy & format**: `e2e_trace_runtime_policy_serde.rs` (wire-stable policy
 enums), `trace_format.rs`, `trace_llm_tests.rs`,
 `reborn_coverage_lane_stack_headroom.rs` (CI job must declare stack headroom).
 

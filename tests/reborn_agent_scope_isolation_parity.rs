@@ -59,7 +59,6 @@ async fn reborn_agent_scope_isolation_parity() {
         .submit_text_for(ROOM, "alice", EVENT, "agent alpha turn")
         .await
         .expect("submit agent A turn");
-    agent_a.start();
     agent_a
         .wait_for_submitted_status(&alpha, TurnStatus::Completed)
         .await
@@ -70,7 +69,6 @@ async fn reborn_agent_scope_isolation_parity() {
         .submit_text_for(ROOM, "alice", EVENT, "agent beta turn")
         .await
         .expect("submit agent B turn with same external event id");
-    agent_b.start();
     agent_b
         .wait_for_submitted_status(&beta, TurnStatus::Completed)
         .await

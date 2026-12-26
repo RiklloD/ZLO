@@ -69,9 +69,6 @@ async fn reborn_user_submit_completes_while_another_turn_state_write_is_blocked(
         .await
         .expect("live harness");
 
-    blocked_harness.start();
-    live_harness.start();
-
     shared_storage.block_next_turn_state_put();
     let blocked_submit = tokio::spawn(async move {
         let result = blocked_harness

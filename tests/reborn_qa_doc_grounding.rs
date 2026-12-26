@@ -69,7 +69,6 @@ async fn reborn_qa_strategy_doc_becomes_knowledge_base_for_answers() {
     .await
     .expect("harness");
     seed_drive_doc(&harness, "drive/near-ai-strategy.md", STRATEGY_DOC_CONTENT);
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -152,7 +151,6 @@ async fn reborn_qa_meeting_prep_references_company_doc_and_latest_news() {
         .await
         .expect("harness");
     seed_drive_doc(&harness, "drive/companies/pepsico.md", COMPANY_DOC_CONTENT);
-    harness.start();
 
     let submitted = harness
         .submit_text(

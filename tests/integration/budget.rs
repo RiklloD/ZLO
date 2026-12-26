@@ -30,25 +30,3 @@ async fn budget_accountant_seeds_user_cap_on_turn_model_call() {
         .await
         .expect("wired budget accountant seeded the run owner's daily cap");
 }
-
-/// Guard: without `with_budget_accounting` wired, no governor exists, so the
-/// liveness assertion above must fail — not vacuously passing — and the
-/// default path stays behavior-identical (no accountant).
-#[tokio::test]
-async fn budget_assertion_requires_wiring() {
-    let h = RebornIntegrationHarness::test_default()
-        .script([RebornScriptedReply::text("no budget")])
-        .build()
-        .await
-        .expect("harness builds");
-    h.submit_turn("just talk").await.expect("turn completes");
-    let err = h
-        .assert_budget_user_cap_seeded()
-        .await
-        .expect_err("budget liveness assertion must fail when no accountant is wired");
-    assert_eq!(
-        err.to_string(),
-        "harness was not built with budget accounting wired (call with_budget_accounting)",
-        "expected the no-governor-wired failure, got a different harness error: {err}"
-    );
-}

@@ -16,7 +16,7 @@
 //!
 //! `auth_then_approval_journey` and `auth_deny_then_retry_journey` run on a
 //! SECOND group, `RebornIntegrationGroup::live_auth_and_approval()` (built
-//! from `HostRuntimeCapabilityHarness::file_and_github_auth_tools`), NOT
+//! from `profiles::github::file_and_github_auth_tools_profile`), NOT
 //! `live_approvals` above — it converges the auth gate onto the SAME
 //! `build_reborn_services` runtime (unlike `live_auth_gate`'s separate,
 //! lower-level `HostRuntimeServices` build with no `run_state`/
@@ -25,7 +25,7 @@
 //! post-approve, a real `BlockedAuth`; `resolve_auth_gate` seeds a credential
 //! through the real `ProductAuthRuntimeCredentialResolver` and resumes the
 //! same parked capability. See
-//! `HostRuntimeCapabilityHarness::file_and_github_auth_tools`'s doc comment
+//! `profiles::github::file_and_github_auth_tools_profile`'s doc comment
 //! for the composition-seam mechanism this required.
 //!
 //! ## Deferred / blocked permutations

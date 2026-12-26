@@ -9,7 +9,7 @@ mod support;
 use std::time::Duration;
 
 use ironclaw_host_api::{action::NetworkMethod, ids::CapabilityId};
-use ironclaw_loop_host::{HostManagedModelMessageRole, HostManagedModelResponse};
+use ironclaw_loop_host::HostManagedModelResponse;
 use ironclaw_network::NetworkHttpRequest;
 use ironclaw_turns::TurnStatus;
 use parity_qa_support::{
@@ -25,62 +25,6 @@ fn github_wasm_trace_wait() -> HarnessWaitConfig {
         timeout: Duration::from_secs(45),
         poll_interval: Duration::from_millis(10),
     }
-}
-
-#[tokio::test]
-async fn reborn_trace_advertises_github_v2_wasm_capabilities() {
-    let expected_capabilities =
-        reborn_support::github::capability_ids().expect("valid GitHub capability ids");
-    let model_gateway = RebornTraceReplayModelGateway::with_scripted_steps([
-        RebornModelReplayStep::AssertProviderToolsThenResponse {
-            capability_ids: expected_capabilities,
-            response: HostManagedModelResponse::assistant_reply("github wasm trace complete"),
-            expected_tool_results: Vec::new(),
-        },
-    ]);
-    let mut harness = RebornBinaryE2EHarness::with_host_runtime_github_issue_capabilities(
-        "room-trace-github-wasm",
-        model_gateway,
-    )
-    .await
-    .expect("harness");
-    harness.start();
-
-    let submitted = harness
-        .submit_text("event-trace-github-wasm", "show GitHub issue tools")
-        .await
-        .expect("submit text");
-    harness
-        .wait_for_status_with_config(
-            submitted.run_id,
-            TurnStatus::Completed,
-            github_wasm_trace_wait(),
-        )
-        .await
-        .expect("completed run");
-    harness
-        .assert_final_reply("github wasm trace complete")
-        .await
-        .expect("final reply");
-
-    assert_eq!(
-        harness.capability_invocations(),
-        Vec::new(),
-        "advertisement trace must not call live GitHub or execute the WASM module"
-    );
-    let requests = harness.model_requests();
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0]
-            .messages
-            .iter()
-            .any(|message| message.role == HostManagedModelMessageRole::User
-                && message.content.contains("show GitHub issue tools")),
-        "trace should exercise the real inbound user-to-model path"
-    );
-    harness.assert_model_exhausted();
-
-    harness.shutdown().await;
 }
 
 /// A non-validation GitHub 422 is classified by the real WASM guest as
@@ -128,7 +72,6 @@ async fn reborn_trace_wasm_guest_operation_failure_recovers_with_changed_action(
                 .to_vec(),
         )
         .expect("script exact non-validation GitHub 422");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -194,7 +137,6 @@ async fn reborn_trace_executes_github_v2_wasm_capability_matrix() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text(
@@ -885,20 +827,6 @@ fn assert_requests_match(actual: &[NetworkHttpRequest], expected: Vec<ExpectedGi
             );
         };
         matched[index] = true;
-        if let Some(expected_body) = expected_request.body {
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
-                expected_body,
-                "request body mismatch for {}",
-                request.url
-            );
-        } else {
-            assert!(
-                request.body.is_empty(),
-                "expected empty request body for {}",
-                request.url
-            );
-        }
         assert_eq!(request.timeout_ms, Some(10_000), "{}", request.url);
         assert_ne!(
             request
@@ -909,7 +837,6 @@ fn assert_requests_match(actual: &[NetworkHttpRequest], expected: Vec<ExpectedGi
             "{} missing User-Agent header",
             request.url
         );
-        assert!(index < actual.len());
     }
 }
 

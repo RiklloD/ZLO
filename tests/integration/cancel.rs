@@ -23,36 +23,6 @@ use reborn_support::builder::RebornIntegrationHarness;
 use reborn_support::reply::RebornScriptedReply;
 use reborn_support::scripted_provider::ParkingModelGate;
 
-#[tokio::test]
-async fn cancels_a_parked_mid_turn_run() {
-    let gate = ParkingModelGate::new();
-    let harness = RebornIntegrationHarness::test_default()
-        .park_model(gate.clone())
-        .script([RebornScriptedReply::text("should never be finalized")])
-        .build()
-        .await
-        .expect("harness builds");
-
-    // Submit without waiting; the model call parks inside the loop.
-    let run_id = harness
-        .submit_turn_async("do a long thing")
-        .await
-        .expect("turn submitted");
-    tokio::time::timeout(Duration::from_secs(10), gate.wait_until_parked())
-        .await
-        .expect("model call parks before the timeout");
-
-    // Cancel while parked, then release so the loop resumes and observes the
-    // cancellation at its next checkpoint.
-    harness.cancel_run(run_id).await.expect("cancel accepted");
-    gate.release();
-
-    harness
-        .wait_for_status(run_id, TurnStatus::Cancelled)
-        .await
-        .expect("parked run reaches Cancelled after cancel");
-}
-
 /// Regression guard: cancelling a parked run must release its per-actor/
 /// tenant admission permit. If leaked (precedent: PR #5206's WASM
 /// permit/reservation bugs), a second turn on the SAME thread would hang or
@@ -97,40 +67,8 @@ async fn cancelled_run_does_not_block_a_second_turn_on_the_same_thread() {
         .expect("second turn's reply persisted");
 }
 
-/// A raw provider `Err` classified non-retryable by `ironclaw_llm`
-/// (`LlmError::ContextLengthExceeded`, excluded from `is_retryable`) must
-/// reach `TurnStatus::Failed` after bounded context-shrink recovery is
-/// exhausted, categorized `"model_context_overflow"` by the batch-2 provider
-/// fidelity mapping (not the generic `"model_error"`), and must not retry
-/// forever.
-#[tokio::test]
-async fn mid_turn_provider_error_reaches_failed_with_model_error_category() {
-    let harness = RebornIntegrationHarness::test_default()
-        .fail_model()
-        .build()
-        .await
-        .expect("harness builds");
-
-    let run_id = harness
-        .submit_turn_async("do something")
-        .await
-        .expect("turn submitted");
-    let state = harness
-        .wait_for_status(run_id, TurnStatus::Failed)
-        .await
-        .expect("run reaches Failed after a non-retryable provider error");
-    let failure = state
-        .failure
-        .as_ref()
-        .expect("a Failed run must carry a failure detail");
-    assert_eq!(
-        failure.category(),
-        "model_context_overflow",
-        "expected the context-overflow fidelity category (ContextLengthExceeded), got {failure:?}"
-    );
-}
-
-/// Credentials sibling of the context-overflow test above (issue #6284 item
+/// Credentials sibling of
+/// `failed_run_does_not_block_a_second_turn_on_the_same_thread` (issue #6284 item
 /// 1 — precise model-path failure categories): a raw provider auth failure
 /// (`LlmError::AuthFailed`, non-retryable) must reach `TurnStatus::Failed`
 /// with the PINNED, user-actionable `model_credentials_unavailable` category
@@ -205,6 +143,13 @@ async fn mid_turn_auth_provider_error_reaches_failed_with_credentials_category()
 /// permit/reservation bugs) — a leak would make a second submit on the SAME
 /// thread come back `RejectedBusy`.
 ///
+/// The first turn also pins the failure itself: a raw provider `Err`
+/// classified non-retryable by `ironclaw_llm`
+/// (`LlmError::ContextLengthExceeded`, excluded from `is_retryable`) must
+/// reach `TurnStatus::Failed` after bounded context-shrink recovery is
+/// exhausted, categorized `"model_context_overflow"` (not the generic
+/// `"model_error"`), and must not retry forever.
+///
 /// The second turn also fails (same `"model_context_overflow"` category), not
 /// completes: `fail_model()` swaps in `ErrLlm` as the thread's entire raw
 /// model provider permanently (no per-call counting), and there is no
@@ -226,10 +171,19 @@ async fn failed_run_does_not_block_a_second_turn_on_the_same_thread() {
         .submit_turn_async("do something")
         .await
         .expect("first turn submitted");
-    harness
+    let first_state = harness
         .wait_for_status(run_id, TurnStatus::Failed)
         .await
         .expect("first turn reaches Failed after a non-retryable provider error");
+    let first_failure = first_state
+        .failure
+        .as_ref()
+        .expect("a Failed run must carry a failure detail");
+    assert_eq!(
+        first_failure.category(),
+        "model_context_overflow",
+        "expected the context-overflow fidelity category (ContextLengthExceeded), got {first_failure:?}"
+    );
 
     let ack = harness
         .submit_turn_ack("do another thing")

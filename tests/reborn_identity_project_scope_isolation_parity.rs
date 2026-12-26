@@ -88,7 +88,6 @@ async fn reborn_identity_project_scope_isolation_parity() {
         )
         .await;
 
-    alpha.start();
     alpha
         .wait_for_submitted_status(&alpha_turn, TurnStatus::Completed)
         .await
@@ -106,7 +105,6 @@ async fn reborn_identity_project_scope_isolation_parity() {
         )
         .await;
 
-    beta.start();
     beta.wait_for_submitted_status(&beta_turn, TurnStatus::Completed)
         .await
         .expect("project beta completed");

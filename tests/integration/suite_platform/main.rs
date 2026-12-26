@@ -45,7 +45,5 @@ mod thread_move;
 mod tracecap;
 #[path = "../webui_v2_product_api.rs"]
 mod webui_v2_product_api;
-#[path = "../webui_v2_router_smoke.rs"]
-mod webui_v2_router_smoke;
 #[path = "../wiring_parity.rs"]
 mod wiring_parity;

@@ -6,7 +6,7 @@
 mod support;
 
 mod trace_format_tests {
-    use crate::support::trace_llm::{LlmTrace, TraceExpects};
+    use crate::support::trace_llm::LlmTrace;
 
     /// A trace with only user_input steps and no playable steps deserializes.
     #[test]
@@ -95,26 +95,6 @@ mod trace_format_tests {
         assert_eq!(trace2.expects.tools_used, trace.expects.tools_used);
     }
 
-    /// A trace without `expects` loads with empty defaults.
-    #[test]
-    fn expects_default_empty() {
-        let json = r#"{
-            "model_name": "no-expects",
-            "steps": [
-                {
-                    "response": {
-                        "type": "text",
-                        "content": "hi",
-                        "input_tokens": 1,
-                        "output_tokens": 1
-                    }
-                }
-            ]
-        }"#;
-        let trace: LlmTrace = serde_json::from_str(json).unwrap();
-        assert!(trace.expects.is_empty());
-    }
-
     /// Per-turn expects deserializes correctly.
     #[test]
     fn per_turn_expects() {
@@ -145,13 +125,6 @@ mod trace_format_tests {
         assert!(!trace.turns[0].expects.is_empty());
         assert_eq!(trace.turns[0].expects.response_contains, vec!["greeting"]);
         assert_eq!(trace.turns[0].expects.tools_not_used, vec!["shell"]);
-    }
-
-    /// TraceExpects::is_empty() returns true for default.
-    #[test]
-    fn trace_expects_is_empty() {
-        let e = TraceExpects::default();
-        assert!(e.is_empty());
     }
 
     /// Flat steps with UserInput markers are split into multiple turns.

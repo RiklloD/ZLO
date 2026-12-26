@@ -29,7 +29,6 @@ async fn reborn_wrong_scope_access_isolation_parity() {
     )
     .await
     .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-wrong-scope-access", "needs approval")

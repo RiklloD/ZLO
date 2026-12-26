@@ -22,11 +22,6 @@
 //! Actions are applied unconditionally rather than only when "legal": refusing
 //! an action that no longer applies is the behaviour under test, so the run
 //! must survive being approved after it was cancelled.
-//!
-//! An earlier draft carried a fourth assertion for "a finished run returned to
-//! a gate". Its self-test showed invariant 1 always fires first, because a
-//! gate status is never terminal — so it could not fail on its own and was
-//! removed rather than left as reassuring dead weight.
 
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
@@ -62,11 +57,7 @@ enum GateAction {
     Cancel,
 }
 
-// Deliberately three actions, not four. An earlier `ApproveAgain` variant
-// meant to model a double-clicked approve button, but it dispatched the
-// identical call with the identical gate ref -- so `[Approve, Approve]`
-// already produces that exact shape, and the variant only multiplied the
-// sequence space. Depth 2 drops from 20 sequences to 12.
+// A double-clicked approve is `[Approve, Approve]`; it needs no action of its own.
 const ALPHABET: [GateAction; 3] = [GateAction::Approve, GateAction::Deny, GateAction::Cancel];
 
 /// Every ordering of `ALPHABET` up to `max_len`, shortest first.

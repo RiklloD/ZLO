@@ -153,11 +153,7 @@ async fn extensions_group_e2e_inner() {
 
     // Scenario 7 (issue #6105, T3): exit edges for a credential-injection
     // extension — finish setup → use → remove (#6029's wedged edge) → surfaces
-    // flip → reconfigure + reinstall → use again. Reuses "github" AFTER
-    // every earlier scenario that reads it has run (scenario 1 leaves it
-    // installed but setup-needed), so phase 1 retries the idempotent install
-    // after seeding credentials. The reinstall arm scenario 7 drives is
-    // post-remove, phase 5.
+    // flip → reconfigure + reinstall → use again.
     report.record(
         "credential_extension_lifecycle_state_machine",
         scenario_credential_extension_lifecycle_state_machine::run(&g).await,

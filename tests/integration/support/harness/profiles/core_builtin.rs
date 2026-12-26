@@ -25,7 +25,6 @@ use ironclaw_host_api::{
     ids::{CapabilityId, ExtensionId, UserId},
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
-    runtime::RuntimeKind,
 };
 use ironclaw_host_runtime::{
     APPLY_PATCH_CAPABILITY_ID, BUILTIN_FIRST_PARTY_PROVIDER, HTTP_CAPABILITY_ID,
@@ -291,13 +290,6 @@ pub(crate) fn core_builtin_tools_over_shared_filesystem(
     )
 }
 
-pub(crate) async fn core_builtin_tools_with_durable_capability_io()
--> HarnessResult<HostRuntimeCapabilityHarness> {
-    let mut harness = core_builtin_tools(CoreBuiltinOptions::default()).await?;
-    harness.durable_capability_io_requested = true;
-    Ok(harness)
-}
-
 /// Harness-port-seam Change 4: the SAME `core_builtin_tools_default` backend,
 /// with an additional confirmed `/host` mount grant layered onto the
 /// workspace mount view — mirrors `standalone_mounts::ambient_workspace_mount_view`
@@ -394,7 +386,6 @@ fn core_builtin_tools_from_runtime(
             .map(|capability_id| (capability_id, memory_mounts.clone()))
             .collect(),
         capability_ids: core_builtin_tools_capability_ids()?,
-        runtime_kind: RuntimeKind::FirstParty,
         effect_kinds,
         network_policy,
         secrets: Vec::new(),

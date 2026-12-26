@@ -784,7 +784,7 @@ async fn assert_delivered_attempt(services: &RebornRuntime, scope: &TurnScope) {
         .outbound_delivery_stores_for_test()
         .expect("outbound stores");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let attempts = loop {
+    loop {
         let attempts = outbound_store
             .list_delivery_attempts(scope.clone())
             .await
@@ -801,7 +801,7 @@ async fn assert_delivered_attempt(services: &RebornRuntime, scope: &TurnScope) {
             )
         });
         if has_delivered && all_terminal {
-            break attempts;
+            return;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -812,30 +812,7 @@ async fn assert_delivered_attempt(services: &RebornRuntime, scope: &TurnScope) {
                 .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert!(
-        attempts
-            .iter()
-            .any(|attempt| attempt.status == OutboundDeliveryStatus::Delivered),
-        "the coordinator must record a terminal Delivered attempt; got {:?}",
-        attempts
-            .iter()
-            .map(|attempt| attempt.status)
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        attempts.iter().all(|attempt| !matches!(
-            attempt.status,
-            OutboundDeliveryStatus::Prepared
-                | OutboundDeliveryStatus::Sending
-                | OutboundDeliveryStatus::Pending
-        )),
-        "no attempt may be stranded mid-lifecycle after drain; got {:?}",
-        attempts
-            .iter()
-            .map(|attempt| attempt.status)
-            .collect::<Vec<_>>()
-    );
+    }
 }
 
 /// The journey-evidence citation for `slack_channel_inbound_real_turn_reply`

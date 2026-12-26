@@ -291,16 +291,6 @@ async fn send_thread(source: &Computer, target: &Computer, thread: &str) -> Harn
     Ok(arrived)
 }
 
-/// [`carry`], keeping every page the source gave.
-async fn carry_logged(
-    source: &Computer,
-    target: &Computer,
-    thread: &str,
-    pages: &mut Vec<ThreadMoveExportPage>,
-) -> HarnessResult<ThreadMoveImportResponse> {
-    carry_parts(source, target, thread, false, pages).await
-}
-
 /// One part, asked of `source`. Its turn is over before the engine has
 /// written that down: the part is asked again until it has, as a person would.
 async fn export(source: &Computer, thread: &str, part: u32) -> HarnessResult<Value> {
@@ -551,7 +541,7 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
         .await?;
 
     let mut pages = Vec::new();
-    let arrived = carry_logged(&studio, &laptop, &source, &mut pages).await?;
+    let arrived = carry_parts(&studio, &laptop, &source, false, &mut pages).await?;
     let rows = laptop.rows(&arrived.thread_id).await?;
     studio.runtime.shutdown().await?;
     laptop.runtime.shutdown().await?;

@@ -288,14 +288,6 @@ impl HostRuntimeHarnessOptions {
         self
     }
 
-    pub(crate) fn with_network_http_egress_for_test(
-        mut self,
-        egress: Arc<dyn NetworkHttpEgress>,
-    ) -> Self {
-        self.network_http_egress_for_test = Some(egress);
-        self
-    }
-
     pub(crate) fn with_fixture_extension_dir(
         mut self,
         source: std::path::PathBuf,
@@ -523,15 +515,16 @@ pub(crate) struct ToolsProfile {
     pub(crate) user_id: UserId,
     pub(crate) options: HostRuntimeHarnessOptions,
     /// Mirrors constructors that overwrite `harness.network_policy` after
-    /// `new_with_options` returns (e.g. `extension_lifecycle_tools`,
+    /// `new_with_options` returns (e.g. `extension_lifecycle_tools_profile`,
     /// `skill_management_tools`, `trace_commons_tools`). `None` leaves the
     /// harness's default `NetworkPolicy::default()`.
     pub(crate) network_policy_override: Option<NetworkPolicy>,
     /// Mirrors constructors that overwrite `harness.additional_provider_trust`
-    /// (e.g. `extension_lifecycle_tools`, `file_and_github_auth_tools`).
+    /// (e.g. `extension_lifecycle_tools_profile`,
+    /// `file_and_github_auth_tools_profile`).
     /// `None` leaves the harness's default empty trust list.
     pub(crate) provider_trust_override: Option<Vec<(ExtensionId, Vec<EffectKind>)>>,
-    /// Mirrors `file_and_github_auth_tools`'s post-construct
+    /// Mirrors `file_and_github_auth_tools_profile`'s post-construct
     /// `copy_dir_recursive(&github_support::asset_root(), &harness.root.path().join(..))`
     /// step: `(source_dir, relative_dest_under_harness_root)`. The destination
     /// is captured as a path RELATIVE to the harness's tempdir root because the
@@ -572,55 +565,8 @@ impl ToolsProfile {
         })
     }
 
-    pub(crate) fn with_capability_ids(mut self, capability_ids: Vec<CapabilityId>) -> Self {
-        self.capability_ids = capability_ids;
-        self
-    }
-
-    pub(crate) fn with_effect_kinds(mut self, effect_kinds: Vec<EffectKind>) -> Self {
-        self.effect_kinds = effect_kinds;
-        self
-    }
-
-    pub(crate) fn with_secrets(mut self, secrets: Vec<SecretHandle>) -> Self {
-        self.secrets = secrets;
-        self
-    }
-
-    pub(crate) fn with_provider_id(mut self, provider_id: ExtensionId) -> Self {
-        self.provider_id = provider_id;
-        self
-    }
-
     pub(crate) fn with_user_id(mut self, user_id: UserId) -> Self {
         self.user_id = user_id;
-        self
-    }
-
-    pub(crate) fn with_options(mut self, options: HostRuntimeHarnessOptions) -> Self {
-        self.options = options;
-        self
-    }
-
-    pub(crate) fn with_network_policy_override(mut self, policy: NetworkPolicy) -> Self {
-        self.network_policy_override = Some(policy);
-        self
-    }
-
-    pub(crate) fn with_provider_trust_override(
-        mut self,
-        trust: Vec<(ExtensionId, Vec<EffectKind>)>,
-    ) -> Self {
-        self.provider_trust_override = Some(trust);
-        self
-    }
-
-    pub(crate) fn with_post_construct_asset_copy(
-        mut self,
-        source_dir: PathBuf,
-        relative_dest_under_harness_root: PathBuf,
-    ) -> Self {
-        self.post_construct_asset_copy = Some((source_dir, relative_dest_under_harness_root));
         self
     }
 
@@ -633,9 +579,9 @@ impl ToolsProfile {
     /// `HostRuntimeCapabilityHarness::new_with_options(..)` with this profile's
     /// core fields, then applies the captured post-construct steps in the SAME
     /// fixed order every existing multi-step constructor applies them (verified
-    /// against `extension_lifecycle_tools` and `file_and_github_auth_tools`,
-    /// the only two constructors that combine more than one post-construct
-    /// step):
+    /// against `extension_lifecycle_tools_profile` and
+    /// `file_and_github_auth_tools_profile`, the only two
+    /// constructors that combine more than one post-construct step):
     ///
     /// 1. `network_policy_override` (if set)
     /// 2. `provider_trust_override` (if set)

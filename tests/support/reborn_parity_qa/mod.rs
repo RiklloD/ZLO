@@ -8,6 +8,4 @@
 pub mod binary_e2e;
 pub mod model_replay;
 pub mod network;
-#[allow(dead_code)]
-pub mod qa_scenarios;
 pub mod qa_trace;

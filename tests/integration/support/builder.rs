@@ -584,17 +584,18 @@ impl RebornIntegrationHarnessBuilder {
 
     /// Force `ToolDisclosureMode::Off` for this harness's underlying group,
     /// bypassing `REBORN_TOOL_DISCLOSURE`/`from_env()`. Use this to pin a
-    /// negative-control test's mode explicitly rather than relying on the
-    /// ambient env default — see
-    /// `RebornIntegrationGroupBuilder::with_tool_disclosure_off` for why the
-    /// env-resolution path alone is not control-safe.
+    /// negative-control test's mode explicitly: on the env-resolution path an
+    /// ambient `REBORN_TOOL_DISCLOSURE=Bridged` (e.g. from a developer's shell
+    /// or a differently-configured CI runner) would silently flip the control
+    /// into the very mode it's meant to disprove. `apply_hermetic_env()` also
+    /// scrubs the var for defense in depth.
     pub fn with_tool_disclosure_off(mut self) -> Self {
         self.tool_disclosure = ToolDisclosureMode::Off;
         self
     }
 
-    /// #5647 RED-pin seam: pass-through to
-    /// `RebornIntegrationGroupBuilder::with_narrowed_capability_surface_policy_for_bridged_test`.
+    /// #5647 RED-pin seam: narrow the Bridged-mode surface to `ids` through
+    /// `RebornIntegrationGroupBuilder::with_capability_surface_policy_for_bridged_test`.
     /// Only takes effect when paired with `.with_tool_disclosure_bridged()` —
     /// see that method's docs for the fail-fast guard on misuse.
     pub fn with_narrowed_capability_surface_policy_for_bridged_test(
@@ -688,7 +689,7 @@ impl RebornIntegrationHarnessBuilder {
         self
     }
 
-    /// Install URL/method/capability-keyed scripted HTTP responses over the
+    /// Install URL/method-keyed scripted HTTP responses over the
     /// recording `RuntimeHttpEgress` (§3.6 P1 ergonomics) and switch on the real
     /// first-party tool runtime. For multi-step tool-HTTP flows where each
     /// `builtin.http` call to a different URL must get a different scripted body;
@@ -748,7 +749,7 @@ impl RebornIntegrationHarnessBuilder {
     /// Wire the real first-party `web-access.search` / `web-access.get_content`
     /// capabilities (C-WEBACCESS). `response_bodies` scripts the three-leg Exa
     /// MCP handshake (`initialize` → `notifications/initialized` → `tools/call`)
-    /// in call order — all three legs target the same URL/method/capability, so
+    /// in call order — all three legs target the same URL/method, so
     /// they cannot be told apart by the keyed HTTP matcher and are instead
     /// installed onto the recording egress's FIFO queue at build time. Script
     /// the model with
@@ -1197,27 +1198,6 @@ impl RebornIntegrationHarness {
         Ok(run_id)
     }
 
-    /// Build the synthetic inbound envelope `submit_turn_ack` and
-    /// `submit_turn_with_image_attachment` both submit, plus the `event_id` it
-    /// was minted from (attachment ids derive from it).
-    fn build_user_envelope(
-        &self,
-        text: &str,
-    ) -> HarnessResult<(
-        String,
-        ironclaw_product_contracts::inbound::ProductInboundEnvelope,
-    )> {
-        let event_id = format!("evt-{}", self.event_seq.fetch_add(1, Ordering::Relaxed));
-        let envelope = self.ingress.verified_text_envelope_with_trigger(
-            &event_id,
-            &self.actor_id,
-            &self.conversation_id,
-            text,
-            ProductTriggerReason::DirectChat,
-        )?;
-        Ok((event_id, envelope))
-    }
-
     /// Extract the submitted run id from an `Accepted` ack, or a descriptive
     /// error for any other outcome. Shared by every `submit_turn*` entry point.
     fn run_id_from_ack(ack: ProductInboundAck) -> HarnessResult<TurnRunId> {
@@ -1576,26 +1556,6 @@ impl RebornIntegrationHarness {
             return Err(format!("a model request carried {text:?}").into());
         }
         Ok(())
-    }
-
-    /// Auth-side counterpart of [`submit_approval_resolution`](Self::submit_approval_resolution):
-    /// a REAL `submit_inbound(AuthResolution)`, dispatching through
-    /// `AuthInteractionService::resolve` instead of `resolve_auth_gate`/
-    /// `deny_auth_gate`'s direct coordinator resume.
-    pub async fn submit_auth_resolution(
-        &self,
-        gate_ref: &TurnGateRef,
-        result: ironclaw_product_contracts::inbound::AuthResolutionResult,
-    ) -> HarnessResult<ProductInboundAck> {
-        let event_id = format!("evt-{}", self.event_seq.fetch_add(1, Ordering::Relaxed));
-        let envelope = self.ingress.verified_auth_resolution_envelope(
-            &event_id,
-            &self.actor_id,
-            &self.conversation_id,
-            gate_ref.as_str(),
-            result,
-        )?;
-        Ok(self.workflow.submit_inbound(envelope).await?)
     }
 
     /// Assert the finalized assistant reply in thread history contains `text`.
@@ -2429,8 +2389,8 @@ impl RebornIntegrationHarness {
     /// disposition so the parked `github.*` capability re-dispatches and the
     /// run completes.
     ///
-    /// Only valid on a harness built via
-    /// `HostRuntimeCapabilityHarness::file_and_github_auth_tools` — the
+    /// Only valid on a harness built from
+    /// `profiles::github::file_and_github_auth_tools_profile` — the
     /// credential-seeding path needs `build_reborn_services` product-auth
     /// wiring that `deny_auth_gate`'s sibling fixture (`live_auth_gate`, a
     /// lower-level build with a hardcoded resolver) does not have.
@@ -2907,10 +2867,6 @@ impl RebornIntegrationHarness {
 // cancels the scheduler loop when the last `Arc<GroupSharedStorage>` (held by
 // every harness's `_shared` field) goes away.
 
-// ---------------------------------------------------------------------------
-// Storage helpers
-// ---------------------------------------------------------------------------
-
 /// Open a **genuinely fresh** `CompositeRootFilesystem` connection to the
 /// on-disk LibSql file at `db_path`, independent of any live composite over
 /// the same file. Shared by every "survives an independent reopen" assertion
@@ -3090,10 +3046,6 @@ pub(crate) fn scoped_processes_fs_composite(
     )))
 }
 
-// ---------------------------------------------------------------------------
-// Hermetic env and private helpers
-// ---------------------------------------------------------------------------
-
 /// Hermetic env baked unconditionally so every test form inherits it and a
 /// developer `.env` can never reach a vendor (design §2/§4.1). The chain itself
 /// reads the explicit passthrough `LlmConfig`, so the LLM env vars are belt-and-
@@ -3217,8 +3169,4 @@ mod tests {
     }
 }
 
-// The shared planned-runtime assembly (`RebornIntegrationGroupBuilder::into_group`)
-// and per-thread harness assembly (`RebornThreadBuilder::build`) live in
-// `group.rs` (imported above) — that module owns `GroupSharedStorage` and the
-// capability mode types.
 // arch-exempt: large_file, integration builder remains centralized during fixture migration, plan #6175

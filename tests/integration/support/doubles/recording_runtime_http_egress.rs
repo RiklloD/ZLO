@@ -13,7 +13,7 @@ use ironclaw_host_api::http::{
 #[derive(Debug, Clone)]
 pub(crate) struct RecordingRuntimeHttpEgress {
     default_body: Vec<u8>,
-    /// URL/method/capability-keyed scripted responses (§3.6 P1 ergonomics).
+    /// URL/method-keyed scripted responses (§3.6 P1 ergonomics).
     /// Consulted before the FIFO queue; first match wins.
     scripted: Arc<Mutex<Vec<super::super::http_matcher::ScriptedHttpResponse>>>,
     response_bodies: Arc<Mutex<VecDeque<Vec<u8>>>>,
@@ -46,7 +46,7 @@ impl RecordingRuntimeHttpEgress {
     /// ahead of `default_body`. Mirrors `install_scripted`'s shape but for the
     /// plain FIFO queue rather than keyed matchers — used to script the
     /// three-leg Exa MCP handshake (`initialize` → `notifications/initialized`
-    /// → `tools/call`), which all target the same URL/method/capability and so
+    /// → `tools/call`), which all target the same URL/method and so
     /// cannot be told apart by the keyed matcher.
     pub(crate) fn push_response_body(&self, body: Vec<u8>) {
         self.response_bodies.lock().unwrap().push_back(body);

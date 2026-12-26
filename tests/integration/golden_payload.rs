@@ -240,15 +240,3 @@ async fn golden_gated_turn_approve() {
         .await
         .expect("final reply matches exactly");
 }
-
-// (e) Compaction: NOT implemented — blocked. The capability-bytes force-
-// compaction path (`BudgetFractionStrategy`, via `PostCapabilityStage`) sets
-// `state.compaction_state.force_compact_on_next_iteration`, but Reborn's
-// `DefaultPlanner` wires `PromptCompactionStep` to
-// `ActiveTaskPreservingCompactionStrategy::should_compact`
-// (crates/loop/ironclaw_agent_loop/src/strategies/active_task_compaction.rs:41-61),
-// which never reads that flag — it only compacts on a genuine ~8,000+ token
-// accumulated tail. The force path is a dead letter under Reborn's installed
-// strategy; exercising it here needs a production fix (out of scope) or a
-// fragile multi-thousand-token scripted transcript that breaks golden-snapshot
-// reviewability.

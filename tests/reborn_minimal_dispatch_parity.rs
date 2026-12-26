@@ -17,7 +17,6 @@ async fn reborn_minimal_dispatch_parity() {
         RebornBinaryE2EHarness::reply_only("room-minimal-dispatch", "minimal dispatch complete")
             .await
             .expect("harness");
-    harness.start();
 
     let submitted = harness
         .submit_text("event-minimal-dispatch", "ping")
