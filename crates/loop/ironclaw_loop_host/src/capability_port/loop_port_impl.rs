@@ -156,9 +156,6 @@ impl LoopCapabilityPort for HostRuntimeLoopCapabilityPort {
         for invocation in request.invocations {
             // `invoke_capability` (the trait method above) persists each gate
             // record at the seam, so the batch inherits per-outcome persistence.
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             let resolution = Box::pin(self.invoke_capability(invocation)).await?;
             // `parks()`, not `is_suspension()` (H1): a re-entrant gate (`Blocked`)
             // stops the batch too — nothing after a gated invocation can proceed

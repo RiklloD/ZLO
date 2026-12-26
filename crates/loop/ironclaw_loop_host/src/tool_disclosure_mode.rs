@@ -1,12 +1,4 @@
 //! The on/off switch for progressive tool disclosure.
-//!
-//! Moved here from `ironclaw_turn_runner::runtime` with the disclosure decorator it
-//! gates (WS3 runner sheds, PROPOSAL §6.7.3). The mode and the mechanism it
-//! switches now live in one crate: `is_enabled()` is read at exactly one
-//! production site — the runner's capability-port factory, deciding whether to
-//! attach [`crate::ToolDisclosureCapabilityDecorator`] — so keeping the switch
-//! in a different crate from the thing it switches was the split this shed
-//! closes.
 
 /// Environment variable that configures progressive disclosure.
 pub const REBORN_TOOL_DISCLOSURE_ENV: &str = "REBORN_TOOL_DISCLOSURE";
@@ -159,11 +151,7 @@ mod tests {
         let output = Command::new(std::env::current_exe().expect("current test executable"))
             .args([
                 "--exact",
-                // Self-referential: the child re-runs *this* test by name. The
-                // module path moved with the type (runner `runtime::tests::` ->
-                // loop_host `tool_disclosure_mode::tests::`), so this literal
-                // moved with it. It is the only content edit any moved test
-                // carries in this shed.
+                // Self-referential: the child re-runs *this* test by name.
                 "tool_disclosure_mode::tests::tool_disclosure_mode_non_unicode_env_fails_closed",
                 "--test-threads=1",
             ])

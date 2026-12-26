@@ -872,8 +872,8 @@ review_after = "2026-11-01"
 
 [[exemption]]
 path = "crates/loop/ironclaw_loop_host/src/lib.rs"
-lines = [2287, 2288, 2289, 2290, 2291, 2292, 2293, 2294, 2295, 2296]
-branch_lines = [2301, 2302]
+lines = [2281, 2282, 2283, 2284, 2285, 2286, 2287, 2288, 2289, 2290]
+branch_lines = [2295, 2296]
 owner = "@nearai/reborn"
 reason = "Coalesced-user-message ref error branch and can_merge short-circuit arms; the error requires an invalid hash-format ref that cannot be constructed through the harness. Crate-tier prompt-assembly tests cover the merge arms."
 issue = "https://github.com/nearai/ironclaw/issues/7006"

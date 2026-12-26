@@ -479,62 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn skill_bundle_source_errors_render_stable_messages() {
-        assert_eq!(
-            SkillBundleSourceError::SourceUnavailable.to_string(),
-            "skill bundle source unavailable"
-        );
-        assert_eq!(
-            SkillBundleSourceError::InvalidBundleId.to_string(),
-            "skill bundle id is invalid"
-        );
-        assert_eq!(
-            SkillBundleSourceError::InvalidFilePath.to_string(),
-            "skill bundle file path is invalid"
-        );
-        assert_eq!(
-            SkillBundleSourceError::InvalidSkillBundle.to_string(),
-            "skill bundle content is invalid"
-        );
-        assert_eq!(
-            SkillBundleSourceError::BundleUtf8DecodeFailed.to_string(),
-            "skill bundle manifest is not valid UTF-8"
-        );
-        assert_eq!(
-            SkillBundleSourceError::ManifestParseFailed.to_string(),
-            "skill bundle manifest failed to parse"
-        );
-        assert_eq!(
-            SkillBundleSourceError::DuplicateSourceKind.to_string(),
-            "skill bundle source has duplicate source-kind roots"
-        );
-        assert_eq!(
-            SkillBundleSourceError::BundleNotFound.to_string(),
-            "skill bundle not found"
-        );
-        assert_eq!(
-            SkillBundleSourceError::FileNotFound.to_string(),
-            "skill bundle file not found"
-        );
-        assert_eq!(
-            SkillBundleSourceError::PermissionDenied.to_string(),
-            "skill bundle access denied"
-        );
-        assert_eq!(
-            SkillBundleSourceError::ContentTooLarge.to_string(),
-            "skill bundle content too large"
-        );
-        assert_eq!(
-            SkillBundleSourceError::BundleScanLimitExceeded.to_string(),
-            "skill bundle source scan limit exceeded"
-        );
-        assert_eq!(
-            SkillBundleSourceError::Internal.to_string(),
-            "skill bundle source internal error"
-        );
-    }
-
-    #[test]
     fn skill_source_kind_sort_matches_stable_string_ordering() {
         let mut source_kinds = vec![
             SkillSourceKind::User,

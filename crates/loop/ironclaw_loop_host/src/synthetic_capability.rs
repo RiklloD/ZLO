@@ -25,8 +25,6 @@ use ironclaw_loop_contracts::{
 };
 use ironclaw_turns::CapabilityActivityId;
 
-// Synthetic decorator now also carries the host-private replay-payload store it
-// reconstitutes a synthetic approval-gate resume's input from.
 // arch-exempt: too_many_args, synthetic decorator carries the approval gate (replay-payload store, §5.3 Stage 2a-i), plan #6175
 #[allow(clippy::too_many_arguments)]
 pub fn wrap_synthetic_capabilities(
@@ -286,8 +284,6 @@ struct SyntheticProviderToolCallRegistration {
 }
 
 impl SyntheticCapabilityPort {
-    // Decorator now also carries the fallback user id + host-private
-    // replay-payload store for synthetic approval-gate resume reconstitution.
     // arch-exempt: too_many_args, synthetic decorator carries the approval gate (replay-payload store, §5.3 Stage 2a-i), plan #6175
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -635,9 +631,9 @@ impl LoopCapabilityPort for SyntheticCapabilityPort {
             // never dispatch a resume with empty/re-resolved input.
             Some(resume) => {
                 let invocation_id = invocation_id_from_resume_token(&resume.resume_token)?;
-                // MUST match the raise-side save scope in `ironclaw_composition`'s
-                // `notification_channels_set` — both sides key by the contract's
-                // `acting_resource_scope`, so a drift is impossible by construction.
+                // MUST match the raise-side save scope in
+                // `SyntheticApprovalGate::request_approval` (`synthetic_approval.rs`):
+                // both sides key by the contract's `acting_resource_scope`.
                 let replay_scope = self
                     .run_context
                     .acting_resource_scope(&self.fallback_user_id);

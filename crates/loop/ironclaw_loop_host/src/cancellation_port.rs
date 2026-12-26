@@ -133,29 +133,9 @@ impl LoopCancellationPort for RunStateLoopCancellationPort {
     }
 }
 
-/// Always reports "not cancelled".
-pub struct AlwaysAliveLoopCancellationPort;
-
-#[async_trait]
-impl LoopCancellationPort for AlwaysAliveLoopCancellationPort {
-    fn observe_cancellation(&self) -> Option<LoopCancellationSignal> {
-        None
-    }
-
-    async fn cancellation_requested(&self) -> LoopCancellationSignal {
-        std::future::pending().await
-    }
-}
-
 /// Produces one cancellation handle per claimed run.
 #[async_trait]
 pub trait RunCancellationFactory: Send + Sync {
-    /// Describes whether handles from this factory can observe real host
-    /// cancellation requests.
-    fn observation_kind(&self) -> RunCancellationObservationKind {
-        RunCancellationObservationKind::LiveCapable
-    }
-
     async fn handle_for_run(
         &self,
         scope: &TurnScope,
@@ -216,21 +196,6 @@ pub trait ProductLiveCancellationProbe: Send + Sync {
     ) -> Result<(), AgentLoopHostError>;
 
     fn is_cancellation_observed(&self) -> Result<bool, AgentLoopHostError>;
-}
-
-/// Runtime liveness contract for run cancellation observation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunCancellationObservationKind {
-    /// Handles can be flipped by live host/runtime cancellation requests.
-    LiveCapable,
-    /// Handles are inert fallbacks for non-live or test-only runtimes.
-    InertFallback,
-}
-
-impl RunCancellationObservationKind {
-    pub fn is_live_capable(self) -> bool {
-        matches!(self, Self::LiveCapable)
-    }
 }
 
 /// Product-live readiness evidence for a run cancellation source.
@@ -498,24 +463,6 @@ impl TurnRunWakeNotifier for CompositeTurnRunWakeNotifier {
         // potentially terminates the run and clears local state.
         self.cancellation_factory.notify_run_wake(&wake);
         self.worker.notify_queued_run(wake)
-    }
-}
-
-/// Default factory used until the host runtime wires real cancel observation.
-pub struct AlwaysAliveRunCancellationFactory;
-
-#[async_trait]
-impl RunCancellationFactory for AlwaysAliveRunCancellationFactory {
-    fn observation_kind(&self) -> RunCancellationObservationKind {
-        RunCancellationObservationKind::InertFallback
-    }
-
-    async fn handle_for_run(
-        &self,
-        _scope: &TurnScope,
-        _run_id: TurnRunId,
-    ) -> Result<RunCancellationHandle, AgentLoopHostError> {
-        Ok(RunCancellationHandle::default())
     }
 }
 
