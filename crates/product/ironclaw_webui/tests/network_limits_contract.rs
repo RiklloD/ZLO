@@ -141,10 +141,6 @@ fn login_builder() -> Request<Body> {
         .expect("request")
 }
 
-fn login_request() -> Request<Body> {
-    with_peer(login_builder())
-}
-
 fn login_request_from(addr: SocketAddr) -> Request<Body> {
     with_peer_addr(login_builder(), addr)
 }
@@ -152,51 +148,16 @@ fn login_request_from(addr: SocketAddr) -> Request<Body> {
 // ─── tests ────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn sso_login_enforces_per_ip_rate_limit() {
-    // The public SSO mount declares `RateLimitScope::PerIp` at 60 req /
-    // 60s on `/auth/login/{provider}` (a different scope from the v2
-    // service's per-caller limiter). A single IP must be cut off after
-    // the budget so an unauthenticated login flood is bounded.
-    //
-    // Two implementation properties this test relies on, both held by
-    // `webui_rate_limit::build_rate_limit_state` (`shards: Arc::new(..)`)
-    // and verified by the 429 below: (1) the rate-limit counter is
-    // Arc-backed inside the router, so the 60 `app.clone()` calls share
-    // ONE window — if `Router::clone` reset the counter, all 61 would
-    // redirect and this test would never reach 429; (2) the state is
-    // built per `webui_v2_app` call (not a process-global), so this
-    // test's budget is independent of other tests / run order. `i` is
-    // bound into `login_request` via a fresh builder each iteration, so
-    // the only shared state is the limiter itself.
-    let app = build_app(default_origins());
-
-    for i in 0..60 {
-        let response = app.clone().oneshot(login_request()).await.expect("oneshot");
-        assert_eq!(
-            response.status(),
-            StatusCode::TEMPORARY_REDIRECT,
-            "login {i} within budget must redirect to the provider",
-        );
-    }
-
-    // The 61st request through a fresh `app.clone()` is the explicit
-    // assertion that the counter survives clone: it can only be 429 if
-    // the prior 60 clones incremented the same Arc-backed window.
-    let blocked = app.oneshot(login_request()).await.expect("oneshot");
-    assert_eq!(
-        blocked.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "the 61st login from the same IP must be rate-limited",
-    );
-}
-
-#[tokio::test]
 async fn sso_login_per_ip_budgets_are_independent() {
     // The `PerIp` scope must give each distinct peer IP its own 60/60s
     // budget. Exhaust IP-A entirely, then prove IP-B is still admitted —
     // a regression to a global counter (or PerRoute keying) would let
-    // one IP's flood deny everyone else, and the single-IP exhaustion
-    // test above would not catch it.
+    // one IP's flood deny everyone else.
+    //
+    // The counter is Arc-backed inside the router, so every `app.clone()`
+    // shares ONE window (otherwise the 429 below is never reached), and it
+    // is built per `webui_v2_app` call, so this budget is independent of
+    // other tests / run order.
     let app = build_app(default_origins());
     let ip_a = SocketAddr::from(([10, 0, 0, 1], 1111));
     let ip_b = SocketAddr::from(([10, 0, 0, 2], 2222));

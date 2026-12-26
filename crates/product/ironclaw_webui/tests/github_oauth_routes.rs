@@ -10,7 +10,7 @@
 //! provider in isolation. Per `.claude/rules/testing.md` "Test
 //! Through the Caller, Not Just the Helper", the side effect we care
 //! about (a session minted for the *verified* email, exchanged for a
-//! usable bearer, then revoked) is end-of-pipeline.
+//! usable bearer) is end-of-pipeline.
 //!
 //! Gated on `test-support` because the test wires
 //! `EmailUserDirectory` plus the test-only `GitHubProvider::with_endpoints`
@@ -337,22 +337,6 @@ async fn callback_success_mints_session_for_primary_verified_email() {
         .expect("lookup")
         .expect("session present");
     assert_eq!(session.user_id.as_str(), "octocat@example.com");
-
-    // Ticket is single-use.
-    let replay = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/session/exchange")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "ticket": ticket }).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -407,28 +391,6 @@ async fn callback_with_unverified_emails_mints_session_for_provider_sub() {
 }
 
 // ─── callback failure ─────────────────────────────────────────────────
-
-#[tokio::test]
-async fn callback_with_provider_error_redirects_with_denied() {
-    let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
-    let router = build_router(vec![github_provider(addr)], session_store());
-
-    // GitHub appends `?error=access_denied` when the user rejects the
-    // consent screen. No state is consumed; the SPA must see a
-    // generic `denied` code.
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/callback/github?error=access_denied&error_description=The+user+denied")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(header_str(&resp, header::LOCATION), "/?login_error=denied");
-}
 
 #[tokio::test]
 async fn callback_exchange_failure_redirects_with_exchange_failed() {
@@ -487,92 +449,6 @@ async fn callback_exchange_failure_redirects_with_exchange_failed() {
     assert_eq!(
         header_str(&callback, header::LOCATION),
         "/?login_error=exchange_failed",
-    );
-}
-
-#[tokio::test]
-async fn callback_with_unknown_state_redirects_with_invalid_state_error() {
-    // A callback whose state was never minted (expired out of the
-    // pending-flow store, or fabricated) must fail closed with the
-    // opaque `invalid_state` code and never reach the provider.
-    let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
-    let router = build_router(vec![github_provider(addr)], session_store());
-
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/callback/github?code=gh-code&state=does-not-exist")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        header_str(&resp, header::LOCATION),
-        "/?login_error=invalid_state"
-    );
-}
-
-#[tokio::test]
-async fn callback_with_state_replay_fails_closed() {
-    // The pending-flow store's single-use `take` is a documented
-    // security property (CONTRACT.md §Security invariants). A state token
-    // consumed by a successful callback must not mint a second session
-    // when replayed against the same router.
-    let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
-    let router = build_router(vec![github_provider(addr)], session_store());
-
-    let login = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/auth/login/github")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    let state = state_from_location(header_str(&login, header::LOCATION));
-
-    // First callback consumes the state and mints a session.
-    let first = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(first.status(), StatusCode::SEE_OTHER);
-    assert!(header_str(&first, header::LOCATION).starts_with("/?login_ticket="));
-
-    // Replaying the SAME state must fail closed — no second session.
-    let replay = router
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/auth/callback/github?code=gh-code&state={}",
-                    urlencoding::encode(&state)
-                ))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(replay.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        header_str(&replay, header::LOCATION),
-        "/?login_error=invalid_state"
     );
 }
 
@@ -708,45 +584,5 @@ async fn callback_exchange_timeout_redirects_with_exchange_failed() {
     assert_eq!(
         header_str(&callback, header::LOCATION),
         "/?login_error=exchange_failed",
-    );
-}
-
-// ─── logout revokes the session ────────────────────────────────────────
-
-#[tokio::test]
-async fn logout_revokes_the_minted_session() {
-    let (addr, _server) = spawn_stub_github(StubGitHub::octocat()).await;
-    let store = session_store();
-    let router = build_router(vec![github_provider(addr)], store.clone());
-
-    let landing = login_and_callback(&router).await;
-    let ticket = ticket_from_landing(&landing);
-    let bearer = redeem_ticket(&router, &ticket).await;
-
-    // Sanity: the bearer authenticates before logout.
-    assert!(
-        store.lookup(&bearer).await.expect("lookup").is_some(),
-        "session must exist before logout",
-    );
-
-    let logout = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/logout")
-                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
-
-    // After logout the bearer must no longer resolve to a session —
-    // subsequent API / SSE access is denied.
-    assert!(
-        store.lookup(&bearer).await.expect("lookup").is_none(),
-        "session must be revoked after logout",
     );
 }

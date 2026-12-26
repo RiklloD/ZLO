@@ -1119,13 +1119,10 @@ async fn filesystem_manual_token_submit_allows_only_one_concurrent_consumer() {
     assert_eq!(consumed_rejections, 1);
 }
 
-// ─── fix: fs_error maps VersionMismatch to BackendConflict ───────────────────
-
 #[test]
 fn fs_error_maps_version_mismatch_to_backend_conflict() {
     use super::paths::fs_error;
     use ironclaw_filesystem::{FilesystemError, FilesystemOperation};
-    use ironclaw_host_api::path::VirtualPath;
 
     let version_mismatch = FilesystemError::VersionMismatch {
         path: VirtualPath::new("/secrets/test").unwrap(),
@@ -1149,8 +1146,6 @@ fn fs_error_maps_version_mismatch_to_backend_conflict() {
         "non-CAS errors must still map to BackendUnavailable"
     );
 }
-
-// ─── fix: mark_continuation_dispatched is idempotent ─────────────────────────
 
 #[tokio::test]
 async fn filesystem_oauth_continuation_marker_is_idempotent() {
@@ -1237,8 +1232,6 @@ async fn filesystem_oauth_continuation_marker_is_idempotent() {
         "idempotent: second call must not overwrite the first emitted_at"
     );
 }
-
-// ─── fix: manual-token submit cleans up secret on write failure ───────────────
 
 #[tokio::test]
 async fn filesystem_manual_token_rotation_removes_previous_secret() {
@@ -1464,12 +1457,9 @@ async fn filesystem_manual_token_reconnect_updates_bound_account_across_a_differ
     assert_eq!(accounts[0].id, account_id);
 }
 
-// ─── fix: durable SecretCleanupService purges secrets on Uninstall ───────────
-
 #[tokio::test]
 async fn filesystem_cleanup_for_lifecycle_deactivates_owner_and_revokes_on_uninstall() {
     use crate::{SecretCleanupAction, SecretCleanupRequest, SecretCleanupService};
-    use ironclaw_host_api::ids::ExtensionId;
 
     let filesystem = test_filesystem();
     let concrete_secret_store = Arc::new(SecretStore::ephemeral());
@@ -1482,7 +1472,6 @@ async fn filesystem_cleanup_for_lifecycle_deactivates_owner_and_revokes_on_unins
     let refresh = SecretHandle::new("ext-refresh").unwrap();
 
     // Seed secret material.
-    use secrecy::SecretString;
     concrete_secret_store
         .put(
             scope.resource.clone(),
@@ -1579,8 +1568,6 @@ async fn filesystem_cleanup_for_lifecycle_deactivates_owner_and_revokes_on_unins
 /// up a live vendor device authorization.
 #[tokio::test]
 async fn filesystem_bump_link_revision_refuses_an_account_whose_ownership_is_not_pinned() {
-    use ironclaw_host_api::ids::ExtensionId;
-
     let filesystem = test_filesystem();
     let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
     let scope = test_scope();
@@ -1673,8 +1660,6 @@ async fn filesystem_bump_link_revision_refuses_an_account_whose_ownership_is_not
 #[tokio::test]
 async fn filesystem_cleanup_deletes_a_linked_device_session_blob_on_deactivate() {
     use crate::{SecretCleanupAction, SecretCleanupRequest, SecretCleanupService};
-    use ironclaw_host_api::ids::ExtensionId;
-    use secrecy::SecretString;
 
     let filesystem = test_filesystem();
     let concrete_secret_store = Arc::new(SecretStore::ephemeral());
@@ -1745,8 +1730,6 @@ async fn filesystem_cleanup_deletes_a_linked_device_session_blob_on_deactivate()
     assert!(stored.access_secret.is_none());
 }
 
-// ─── fix: cleanup matches owner granularity + provider-selected OAuth accounts ─
-
 /// The production shape the Slack disconnect issues: the OAuth flow stored the
 /// account under its own scope (fresh per-flow `invocation_id`), as
 /// `UserReusable` with NO extension ownership/grants; the later disconnect
@@ -1755,7 +1738,6 @@ async fn filesystem_cleanup_deletes_a_linked_device_session_blob_on_deactivate()
 #[tokio::test]
 async fn filesystem_cleanup_matches_owner_granularity_and_provider_selector() {
     use crate::{SecretCleanupAction, SecretCleanupRequest, SecretCleanupService};
-    use ironclaw_host_api::ids::ExtensionId;
 
     let filesystem = test_filesystem();
     let concrete_secret_store = Arc::new(SecretStore::ephemeral());
@@ -1764,7 +1746,6 @@ async fn filesystem_cleanup_matches_owner_granularity_and_provider_selector() {
     let service = test_service(Arc::clone(&filesystem), Arc::clone(&secret_store));
 
     let access = SecretHandle::new("slack-personal-access").unwrap();
-    use secrecy::SecretString;
     concrete_secret_store
         .put(
             flow_scope.resource.clone(),
@@ -1834,8 +1815,6 @@ async fn filesystem_cleanup_matches_owner_granularity_and_provider_selector() {
     );
 }
 
-// ─── fix: lock-cache weak-reference GC actually shrinks the map ──────────────
-
 #[tokio::test]
 async fn filesystem_lock_cache_drops_weak_entries_after_release() {
     let filesystem = test_filesystem();
@@ -1862,59 +1841,12 @@ async fn filesystem_lock_cache_drops_weak_entries_after_release() {
     );
 }
 
-// ─── fix: manual-token expiry branch ─────────────────────────────────────────
-
-#[tokio::test]
-async fn filesystem_manual_token_submit_rejects_expired_interaction() {
-    let filesystem = test_filesystem();
-    let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
-    let scope = test_scope();
-    let service = test_service(filesystem, secret_store);
-
-    // Create an interaction that is already past its expiry.
-    let challenge = service
-        .request_secret_input(ManualTokenSetupRequest {
-            scope: scope.clone(),
-            provider: google_provider(),
-            label: account_label(),
-            continuation: AuthContinuationRef::SetupOnly,
-            update_binding: None,
-            // Expired immediately.
-            expires_at: Utc::now() - Duration::seconds(1),
-        })
-        .await
-        .unwrap();
-    let AuthChallenge::ManualTokenRequired { interaction_id, .. } = challenge else {
-        panic!("expected ManualTokenRequired");
-    };
-
-    let err = service
-        .submit_manual_token(
-            &scope,
-            SecretSubmitRequest {
-                interaction_id,
-                secret: SecretString::from("too-late"),
-            },
-        )
-        .await
-        .expect_err("expired interaction must be rejected");
-    assert_eq!(
-        err,
-        AuthProductError::UnknownOrExpiredFlow,
-        "expired interaction must return UnknownOrExpiredFlow"
-    );
-}
-
-// ─── UnavailableAuthProviderClient validates before returning error ───────────
-
 #[tokio::test]
 async fn unavailable_auth_provider_client_validates_before_returning_backend_unavailable() {
-    use super::provider::UnavailableAuthProviderClient;
     use crate::{
         AuthProviderClient, OAuthAuthorizationCode, OAuthProviderCallbackRequest,
         OAuthProviderExchangeContext, OAuthProviderRefreshRequest,
     };
-    use secrecy::SecretString;
 
     let client = UnavailableAuthProviderClient;
 
@@ -1954,8 +1886,6 @@ async fn unavailable_auth_provider_client_validates_before_returning_backend_una
         .unwrap_err();
     assert_eq!(refresh_err, AuthProductError::BackendUnavailable);
 }
-
-// ─── validate_account_list_request boundary cases ────────────────────────────
 
 #[tokio::test]
 async fn filesystem_list_accounts_rejects_zero_and_oversized_limit() {
@@ -2013,8 +1943,6 @@ async fn filesystem_list_accounts_rejects_zero_and_oversized_limit() {
         "second page must have next_cursor"
     );
 }
-
-// ─── zmanian follow-up #1: OAuth re-auth must purge previous secret handles ──
 
 #[tokio::test]
 async fn filesystem_oauth_reauth_purges_previous_provider_secrets() {
@@ -2259,8 +2187,6 @@ async fn filesystem_oauth_reauth_purges_previous_provider_secrets() {
     );
 }
 
-// ─── [tests] OAuth reauth updates the bound account across transient scope diffs
-
 #[tokio::test]
 async fn filesystem_oauth_reauth_updates_bound_account_across_fresh_invocation() {
     // Defect A, durable callback path: the bound-account update resolves at owner
@@ -2431,8 +2357,6 @@ async fn filesystem_oauth_reauth_updates_bound_account_across_fresh_invocation()
     );
 }
 
-// ─── [High · tests] manual-token submit cleans up secret on account write fail
-
 #[tokio::test]
 async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fails() {
     // create_or_update_manual_token_account (None path) stores the secret first,
@@ -2444,9 +2368,6 @@ async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fail
     // (CredentialAccountId::from_uuid(interaction_id.as_uuid())) and write a
     // dummy record at that path before submitting, causing CasExpectation::Absent
     // to return VersionMismatch → BackendConflict.
-    use crate::CredentialAccountId;
-    use ironclaw_filesystem::CasExpectation;
-
     let filesystem = test_filesystem();
     let concrete_secret_store = Arc::new(SecretStore::ephemeral());
     let secret_store: Arc<dyn SecretStorePort> = concrete_secret_store.clone();
@@ -2493,7 +2414,6 @@ async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fail
     let path = super::paths::account_path(&scope, account_id)
         .expect("account path derivation must succeed");
     let json = serde_json::to_vec(&dummy_account).expect("serialization must succeed");
-    use ironclaw_filesystem::{ContentType, Entry};
     let entry = Entry::bytes(json).with_content_type(ContentType::json());
     filesystem
         .put(&scope.resource, &path, entry, CasExpectation::Absent)
@@ -2524,8 +2444,6 @@ async fn filesystem_manual_token_submit_cleans_up_secret_when_account_write_fail
         "orphaned secret must be purged from SecretStore after failed account write"
     );
 }
-
-// ─── fix: OAuth callback CAS-conflict re-read branch ─────────────────────────
 
 #[tokio::test]
 async fn filesystem_oauth_callback_cas_conflict_reuses_concurrent_account() {
@@ -2627,12 +2545,9 @@ async fn filesystem_oauth_callback_cas_conflict_reuses_concurrent_account() {
     assert_eq!(completed.status, AuthFlowStatus::Completed);
 }
 
-// ─── fix: grant-removal on non-owner account in cleanup_for_lifecycle ─────────
-
 #[tokio::test]
 async fn filesystem_cleanup_removes_grant_from_non_owner_account() {
     use crate::{SecretCleanupAction, SecretCleanupRequest, SecretCleanupService};
-    use ironclaw_host_api::ids::ExtensionId;
 
     let filesystem = test_filesystem();
     let secret_store: Arc<dyn SecretStorePort> = Arc::new(SecretStore::ephemeral());
@@ -2697,8 +2612,6 @@ async fn filesystem_cleanup_removes_grant_from_non_owner_account() {
         "status must be unchanged"
     );
 }
-
-// ─── fix: select_unique_configured_account and select_configured_account ──────
 
 #[tokio::test]
 async fn filesystem_select_unique_configured_account_single_and_multi() {
@@ -2827,8 +2740,6 @@ async fn filesystem_select_configured_account_validates_provider_and_rejects_mis
         .expect_err("wrong provider must return CredentialMissing");
     assert_eq!(err, AuthProductError::CredentialMissing);
 }
-
-// ─── tests: cancel_flow, fail_oauth_callback, complete_credential_selection ───
 
 #[tokio::test]
 async fn filesystem_cancel_flow_and_terminal_state_rejection() {

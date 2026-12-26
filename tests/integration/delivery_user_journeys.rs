@@ -24,10 +24,9 @@
 //!
 //! Beyond the WebUI-origin journey (§13.1), this file also covers a
 //! Slack-origin cross-channel delivery to Telegram with the lane-1 echo back
-//! to Slack (§13.2), a same-origin delivery denial (§13.3), a partial
-//! failure across two deliver calls in one turn (§13.4), and an undeliverable
-//! destination that never reaches the tool at all (§13.8). The two
-//! Slack-origin journeys admit their turn directly through the generic
+//! to Slack (§13.2), a partial failure across two deliver calls in one turn
+//! (§13.4), and an undeliverable destination that never reaches the tool at
+//! all (§13.8). The Slack-origin journey admits its turn directly through the generic
 //! sink's `InboundSink` seam (`GenericChannelInboundSink::admit`), skipping
 //! HTTP transport and signature verification entirely — that transport/auth
 //! proof belongs to `reborn_integration_suite_extensions::extension_delivery`, exhaustively;
@@ -112,8 +111,6 @@ const CROSS_SLACK_ACK: &str = "Sent it to your Telegram DM.";
 /// `sendMessage` with (`harness/profiles/extension.rs::delivery_vendor_router`).
 const TELEGRAM_VENDOR_MESSAGE_ID: &str = "4242";
 
-// ── Same-origin denial journey ─────────────────────────────────────────────
-
 // ── Partial-failure journey ────────────────────────────────────────────────
 const PARTIAL_OK_DM_CHANNEL: &str = "D-JOURNEY-OK";
 const PARTIAL_OK_DM_ACTOR: &str = "U-JOURNEY-OK";
@@ -139,8 +136,7 @@ const UNDELIVERABLE_EXPLANATION: &str =
 /// outbound-target provider does in production — so the codec-driven
 /// resolver behind the coordinator decodes it back to `(team, DM channel)`.
 /// Parameterized over the DM channel/actor so callers can mint a target for
-/// ANY Slack DM (a second success target, a deliberately failing target, or
-/// the origin conversation itself for the same-origin-denial journey).
+/// ANY Slack DM (a second success target or a deliberately failing target).
 fn slack_dm_binding_ref_for(
     harness: &RebornIntegrationHarness,
     dm_channel: &str,
@@ -260,10 +256,6 @@ async fn activate_slack(group: &RebornIntegrationGroup) {
         .expect("slack install completed readiness and publication");
 }
 
-/// Assertion seam 2: the coordinator's persisted ledger for `scope` holds
-/// exactly `expected` terminal `Delivered` attempts, every one of them a
-/// `ModelDelivery` push, and none stranded mid-lifecycle. Bounded poll —
-/// delivery settles inside the tool call, but the store write is async.
 /// Mechanically citable Slack DM delivery evidence. The journey-coverage gate
 /// (`tests/e2e/scenarios/test_journey_coverage.py`) scrapes this helper's
 /// exact literals, so the delivered DM conversation and the unthreaded anchor
@@ -297,6 +289,10 @@ fn assert_slack_dm_delivery_evidence(
     );
 }
 
+/// Assertion seam 2: the coordinator's persisted ledger for `scope` holds
+/// exactly `expected` terminal `Delivered` attempts, every one of them a
+/// `ModelDelivery` push, and none stranded mid-lifecycle. Bounded poll —
+/// delivery settles inside the tool call, but the store write is async.
 async fn assert_model_delivery_attempts(
     services: &RebornRuntime,
     scope: &TurnScope,
@@ -361,16 +357,14 @@ async fn assert_model_delivery_attempts(
 }
 
 /// Assertion seam 2 variant: the ledger for `scope` holds NO delivery
-/// attempts at all — for journeys where the tool is denied before ever
-/// reaching the coordinator (same-origin), never called at all
+/// attempts at all — for journeys where the tool is never called at all
 /// (undeliverable destination / conditional no-op fire), or fanned out to an
 /// empty notification set. One-shot: every caller reads this only at a
 /// settled point — either after its turn fully completed, or (the
 /// blocked-fire caller) after `wait_for_triggered_outcome` proved the
 /// notifier settled — and none of those paths writes an attempt row in the
-/// first place (a same-origin denial returns before
-/// `DeliveryCoordinator::deliver` is ever called), so there is nothing to
-/// poll for. Callers on a still-live run MUST settle the notifier first.
+/// first place, so there is nothing to poll for. Callers on a still-live run
+/// MUST settle the notifier first.
 async fn assert_no_delivery_attempts(services: &RebornRuntime, scope: &TurnScope) {
     let (outbound_store, _, _, _, _) = services
         .outbound_delivery_stores_for_test()
@@ -533,10 +527,9 @@ async fn assert_partial_failure_attempts(services: &RebornRuntime, scope: &TurnS
 
 // ── Shared plumbing: Slack-origin admission without HTTP/signature transport ──
 //
-// The cross-channel and same-origin-denial journeys below both need a REAL
-// turn whose reply-target binding is a genuine Slack conversation, so lane-1's
-// automatic FinalReply echo and the same-origin check both see a real vendor
-// binding. This suite is about the delivery TOOL, not ingress transport or
+// The cross-channel journey below needs a REAL turn whose reply-target binding
+// is a genuine Slack conversation, so lane-1's automatic FinalReply echo sees a
+// real vendor binding. This suite is about the delivery TOOL, not ingress transport or
 // signature verification — that is `reborn_integration_suite_extensions::extension_delivery`'s
 // job, exhaustively — so admission goes straight through the generic sink's
 // `InboundSink` seam (`GenericChannelInboundSink::admit`), skipping HTTP and
@@ -718,14 +711,14 @@ impl PostAdmissionObserver for CapturingForwardObserver {
     }
 }
 
-/// Parse + pre-resolve in one step: the shape both Slack-origin journeys need
-/// BEFORE they can register a scripted gateway for the run they are about to
-/// admit (`admit_slack_dm_message`, below, must run strictly after the
-/// caller has registered that gateway for the returned scope).
 fn slack_agent() -> ironclaw_host_api::ids::AgentId {
     ironclaw_host_api::ids::AgentId::new("slack-journey-agent").expect("agent id")
 }
 
+/// Parse + pre-resolve in one step: the shape the Slack-origin journey needs
+/// BEFORE it can register a scripted gateway for the run it is about to
+/// admit (`admit_slack_dm_message`, below, must run strictly after the
+/// caller has registered that gateway for the returned scope).
 async fn parse_and_preresolve_slack_dm(
     harness: &RebornIntegrationHarness,
     body: &str,
