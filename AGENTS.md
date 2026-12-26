@@ -36,7 +36,7 @@ The workspace-root `integration` feature is empty with zero consumers — a bare
 
 **Cargo features are a last resort.** A feature is a second build of the workspace, compiled and tested forever. Add one only for a heavy optional dependency, a build shape that ships with it OFF, a CI lane selector, a dev-only seam (always named `test-support`), or a privilege boundary — and say which in the manifest comment. Deployment shape belongs in `DeploymentConfig` and `[storage]`, not `#[cfg]`. Full bar: `.claude/rules/cargo-features.md`.
 
-**Toolchain pin.** The Rust toolchain version is pinned in two synchronized places: `rust-toolchain.toml` (`channel`) and `.github/actions/setup-rust` (`toolchain` default), enforced equal by `scripts/ci/lib/rust_toolchain_contracts.py` (`python3 scripts/ci/ws12_workflow_contracts.py`). Precedence rules and the full bump checklist live in `rust-toolchain.toml`'s header.
+**Toolchain pin.** The Rust toolchain version is pinned in three synchronized places: `rust-toolchain.toml` (`channel`), `.github/actions/setup-rust` (`toolchain` default) and the `FROM rust:` tag in `Dockerfile`, enforced equal by `scripts/ci/lib/rust_toolchain_contracts.py` (`python3 scripts/ci/ws12_workflow_contracts.py`). Precedence rules and the full bump checklist live in `rust-toolchain.toml`'s header.
 
 ## Discover code before changing it
 

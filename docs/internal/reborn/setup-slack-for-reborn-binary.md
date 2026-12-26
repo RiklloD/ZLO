@@ -19,7 +19,7 @@ For local source runs:
 ```bash
 cargo run -q \
   -p ironclaw \
-  --bin ironclaw \
+  --bin zlo \
   -- serve
 ```
 
@@ -28,7 +28,7 @@ For a local source build:
 ```bash
 cargo build \
   -p ironclaw \
-  --bin ironclaw
+  --bin zlo
 ```
 
 Neither command needs a Slack-specific build flag or feature: the route is
@@ -365,7 +365,7 @@ Start the service:
 ```bash
 cargo run -q \
   -p ironclaw \
-  --bin ironclaw \
+  --bin zlo \
   -- serve --host 127.0.0.1 --port 3000
 ```
 

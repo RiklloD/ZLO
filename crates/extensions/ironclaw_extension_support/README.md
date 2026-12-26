@@ -64,7 +64,7 @@ A single overlong row advances once and reports `line_clipped`.
 
 ```bash
 cargo test -p ironclaw_extension_support
-cargo test -p ironclaw_host_runtime --test first_party_coding_tools   # caller-side check
+cargo test -p ironclaw_host_runtime --test integration_suite first_party_coding_tools::   # caller-side check
 cargo test -p ironclaw_architecture_tests reborn_crate_dependency_boundaries_hold
 ```
 
