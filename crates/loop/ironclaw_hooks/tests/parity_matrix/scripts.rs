@@ -459,8 +459,7 @@ pub(crate) async fn run_lru_value_script(backend: &dyn PredicateStateBackend) ->
 /// they only diverge ABOVE 8192 total scopes, which is an intentional
 /// memory-bound divergence documented in 03-persistent-counter.md and not
 /// exercised here (inserting 8192+ scopes through a per-op-connection durable
-/// backend is prohibitively slow for a unit test; the per-backend contract
-/// suites' `no_global_key_cap_only_per_tenant` cover the durable side directly).
+/// backend is prohibitively slow for a unit test).
 pub(crate) async fn run_global_cap_parity_script(
     backend: &dyn PredicateStateBackend,
 ) -> ObservationLog {

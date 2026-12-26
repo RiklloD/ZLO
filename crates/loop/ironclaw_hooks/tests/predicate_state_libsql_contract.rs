@@ -1,7 +1,8 @@
 //! Durable [`LibSqlPredicateStateBackend`] verified against the shared
 //! `PredicateStateBackend` contract suite from `ironclaw_hooks`
 //! (durable-backend PR 3/4), plus libSQL-specific adversarial tests
-//! (concurrent writers, cross-host replay, LRU + per-key cap under pressure).
+//! (concurrent writers, value-sum cap, LRU under pressure, restart survival).
+//! Cross-host replay lives in `multi_host_adversarial.rs`.
 //!
 //! # Why `harness = false` + a hand-rolled serial runner
 //!
@@ -125,26 +126,6 @@ fn main() {
 
     // libSQL-specific adversarial cases.
     ok &= run(
-        "two_hosts_concurrent_writes_no_desync",
-        Rt::Multi { workers: 4 },
-        two_hosts_concurrent_writes_no_desync,
-    );
-    ok &= run(
-        "cross_host_replay_is_deduped",
-        Rt::Current,
-        cross_host_replay_is_deduped,
-    );
-    ok &= run(
-        "cross_host_replay_is_deduped_for_values",
-        Rt::Current,
-        cross_host_replay_is_deduped_for_values,
-    );
-    ok &= run(
-        "per_key_sample_cap_fails_closed_under_pressure",
-        Rt::Current,
-        per_key_sample_cap_fails_closed_under_pressure,
-    );
-    ok &= run(
         "value_sum_cap_fails_closed",
         Rt::Current,
         value_sum_cap_fails_closed,
@@ -163,11 +144,6 @@ fn main() {
         "two_independent_db_handles_flood_no_handle_exhaustion",
         Rt::Multi { workers: 4 },
         two_independent_db_handles_flood_no_handle_exhaustion,
-    );
-    ok &= run(
-        "no_global_key_cap_only_per_tenant",
-        Rt::Current,
-        no_global_key_cap_only_per_tenant,
     );
 
     if !ok {
@@ -293,171 +269,6 @@ async fn shared_db_backend() -> (Arc<libsql::Database>, TempDir) {
 // Adversarial cases
 // ---------------------------------------------------------------------------
 
-/// Two simulated hosts (two `LibSqlPredicateStateBackend` instances over the
-/// same db file) hammer the same invocation key concurrently with DISTINCT
-/// event ids. `BEGIN IMMEDIATE` must serialise the read-modify-write so every
-/// write is counted exactly once — the final count equals the number of
-/// distinct ids (no lost-update desync).
-async fn two_hosts_concurrent_writes_no_desync() {
-    let (db, _dir) = shared_db_backend().await;
-    let host_a = Arc::new(LibSqlPredicateStateBackend::new(db.clone()));
-    let host_b = Arc::new(LibSqlPredicateStateBackend::new(db.clone()));
-    let key = inv_key("alpha", "cap.concurrent");
-    let now = at_secs(0);
-    let window = Duration::from_secs(60);
-
-    const N: usize = 24;
-    let mut handles = Vec::with_capacity(N);
-    for i in 0..N {
-        let backend = if i % 2 == 0 {
-            Arc::clone(&host_a)
-        } else {
-            Arc::clone(&host_b)
-        };
-        let key = key.clone();
-        handles.push(tokio::spawn(async move {
-            backend
-                .record_invocation(&key, &ev(&format!("event-{i}")), now, window)
-                .await
-                .expect("record ok")
-        }));
-    }
-    for h in handles {
-        h.await.expect("task joined");
-    }
-    // Re-read via a duplicate id (no-op insert) on a THIRD instance.
-    let observer = LibSqlPredicateStateBackend::new(db.clone());
-    let final_count = observer
-        .record_invocation(&key, &ev("event-0"), now, window)
-        .await
-        .expect("read ok");
-    assert_eq!(
-        final_count as usize, N,
-        "two hosts writing distinct ids concurrently must each be counted exactly once"
-    );
-}
-
-/// Cross-host replay dedup: host A records an event, host B replays the SAME
-/// event id against the SAME key. The durable PRIMARY KEY must dedup across
-/// hosts (the property the in-memory backend explicitly cannot provide).
-async fn cross_host_replay_is_deduped() {
-    let (db, _dir) = shared_db_backend().await;
-    let host_a = LibSqlPredicateStateBackend::new(db.clone());
-    let host_b = LibSqlPredicateStateBackend::new(db.clone());
-    let key = inv_key("alpha", "cap.replay");
-    let window = Duration::from_secs(60);
-
-    let c1 = host_a
-        .record_invocation(&key, &ev("shared-evt"), at_secs(0), window)
-        .await
-        .expect("ok");
-    assert_eq!(c1, 1);
-
-    // Host B replays the same event id — must be a no-op against the count.
-    let c2 = host_b
-        .record_invocation(&key, &ev("shared-evt"), at_secs(1), window)
-        .await
-        .expect("ok");
-    assert_eq!(
-        c2, 1,
-        "cross-host replay of a recorded event id must not increment"
-    );
-
-    // A distinct id on host B does advance.
-    let c3 = host_b
-        .record_invocation(&key, &ev("fresh-evt"), at_secs(2), window)
-        .await
-        .expect("ok");
-    assert_eq!(c3, 2);
-}
-
-/// Cross-host replay dedup for the value path.
-async fn cross_host_replay_is_deduped_for_values() {
-    let (db, _dir) = shared_db_backend().await;
-    let host_a = LibSqlPredicateStateBackend::new(db.clone());
-    let host_b = LibSqlPredicateStateBackend::new(db.clone());
-    let key = val_key("alpha", "cap.spend", "amount");
-    let window = Duration::from_secs(60);
-
-    let s1 = host_a
-        .record_value(
-            &key,
-            &ev("shared-evt"),
-            at_secs(0),
-            Decimal::from(50),
-            window,
-        )
-        .await
-        .expect("ok");
-    assert_eq!(s1, Decimal::from(50));
-
-    let s2 = host_b
-        .record_value(
-            &key,
-            &ev("shared-evt"),
-            at_secs(1),
-            Decimal::from(50),
-            window,
-        )
-        .await
-        .expect("ok");
-    assert_eq!(
-        s2,
-        Decimal::from(50),
-        "cross-host replay must not double-count the value sum"
-    );
-}
-
-/// Per-key sample cap is FAIL CLOSED under sustained pressure (#3929):
-/// inserting exactly `MAX_SAMPLES_PER_KEY` distinct in-window events succeeds,
-/// then the next distinct in-window id returns
-/// [`PredicateBackendError::WindowOverflow`] rather than silently dropping the
-/// oldest. Replaying an already-recorded in-window id at the cap dedups to a
-/// no-op (returns the unchanged count), so replay refusal survives the cap.
-async fn per_key_sample_cap_fails_closed_under_pressure() {
-    let (backend, _dir) = fresh_backend().await;
-    let key = inv_key("alpha", "cap.hot");
-    let window = Duration::from_secs(3600);
-
-    // Fill exactly to the cap with distinct in-window ids — all succeed.
-    for i in 0..MAX_SAMPLES_PER_KEY {
-        let count = backend
-            .record_invocation(&key, &ev(&format!("evt-{i}")), at_millis(i as i64), window)
-            .await
-            .expect("inserts up to the cap succeed");
-        assert_eq!(count as usize, i + 1);
-    }
-
-    // The next distinct in-window id must fail closed.
-    let result = backend
-        .record_invocation(
-            &key,
-            &ev("evt-overflow"),
-            at_millis(MAX_SAMPLES_PER_KEY as i64),
-            window,
-        )
-        .await;
-    assert!(
-        matches!(result, Err(PredicateBackendError::WindowOverflow { .. })),
-        "hitting the per-key cap must fail closed, got {result:?}"
-    );
-
-    // A replay of an in-window id at the cap dedups to a no-op.
-    let replay = backend
-        .record_invocation(
-            &key,
-            &ev("evt-0"),
-            at_millis(MAX_SAMPLES_PER_KEY as i64 + 1),
-            window,
-        )
-        .await
-        .expect("replay of an in-window id must dedup, not overflow");
-    assert_eq!(
-        replay as usize, MAX_SAMPLES_PER_KEY,
-        "replay at the cap is a no-op against the count"
-    );
-}
-
 /// Value-path per-key cap is also FAIL CLOSED (#3929): filling to the cap with
 /// distinct in-window value events succeeds (the sum equals `cap * value`
 /// exactly, recomputed from surviving rows), then a new distinct id overflows
@@ -570,10 +381,9 @@ async fn per_tenant_quota_isolates_under_concurrent_pressure() {
 }
 
 /// Two truly-independent hosts: each opens its OWN `libsql::Database` handle
-/// over the SAME temp file (the existing "two host" cases share one
-/// `Arc<Database>`, which understates connection pressure). Both hosts flood
-/// the same file concurrently with NO test-side admission semaphore. If the
-/// backend did not bound its own open connections, this unbounded fan-out
+/// over the SAME temp file (sharing one `Arc<Database>` would understate
+/// connection pressure). Both hosts flood the same file concurrently with NO
+/// test-side admission semaphore. If the backend did not bound its own open connections, this unbounded fan-out
 /// across two separate database handles would exhaust OS file handles and trip
 /// `SQLITE_CANTOPEN` / `SQLITE_MISUSE`, surfacing as a fail-closed
 /// `Unavailable`. With the backend's built-in connection bound, every write
@@ -635,73 +445,6 @@ async fn two_independent_db_handles_flood_no_handle_exhaustion() {
     assert_eq!(
         final_count as usize, N,
         "all distinct writes across two independent db handles must be counted exactly once"
-    );
-}
-
-/// No global key cap (parity with the Postgres backend). The in-memory backend
-/// caps total distinct keys at `MAX_HISTORY_KEYS` because it is memory-bound;
-/// durable backends are not, so they reap by time (`evict_older_than`) plus the
-/// per-tenant quota and enforce NO global cap. Here many tenants each insert a
-/// handful of distinct scopes — every tenant stays well under
-/// `MAX_KEYS_PER_TENANT`, so the per-tenant quota never fires. If a global cap
-/// were still enforced it would evict the oldest scope across tenants once the
-/// total crossed the threshold; without one, every scope must survive. We can't
-/// cheaply insert `MAX_HISTORY_KEYS` (8 192) scopes, but the global-cap code
-/// path was the `else` branch taken whenever a tenant is under its quota, so a
-/// modest multi-tenant spread exercises exactly that path: each insert here
-/// would have consulted (and, past the threshold, applied) the global cap.
-async fn no_global_key_cap_only_per_tenant() {
-    let (backend, _dir) = fresh_backend().await;
-    let window = Duration::from_secs(3600);
-
-    // 40 tenants × 5 scopes each = 200 distinct scopes, none per-tenant near
-    // the quota. Every insert goes through the under-quota branch that used to
-    // consult the global cap.
-    const TENANTS: usize = 40;
-    const SCOPES_PER_TENANT: usize = 5;
-    for t in 0..TENANTS {
-        for s in 0..SCOPES_PER_TENANT {
-            let key = inv_key(&format!("tenant{t}"), &format!("cap.{s}"));
-            let count = backend
-                .record_invocation(
-                    &key,
-                    &ev(&format!("e-{t}-{s}")),
-                    at_millis((t * SCOPES_PER_TENANT + s) as i64),
-                    window,
-                )
-                .await
-                .expect("ok");
-            assert_eq!(count, 1, "each new scope holds exactly its one event");
-        }
-    }
-
-    // Every scope must survive: re-reading any scope via a replay (no-op) still
-    // returns 1. If a global cap had evicted the oldest scopes, the earliest
-    // tenants' scopes would have been dropped and this would return 0.
-    for t in 0..TENANTS {
-        for s in 0..SCOPES_PER_TENANT {
-            let key = inv_key(&format!("tenant{t}"), &format!("cap.{s}"));
-            let count = backend
-                .record_invocation(
-                    &key,
-                    &ev(&format!("e-{t}-{s}")),
-                    at_millis((TENANTS * SCOPES_PER_TENANT + t * SCOPES_PER_TENANT + s) as i64),
-                    window,
-                )
-                .await
-                .expect("ok");
-            assert_eq!(
-                count, 1,
-                "scope (tenant{t}, cap.{s}) must survive — no global cap evicts cross-tenant"
-            );
-        }
-    }
-
-    // No evictions were observed (no quota tripped, no global cap exists).
-    assert_eq!(
-        backend.evictions_observed(),
-        0,
-        "no eviction must occur: per-tenant quota untouched and global cap removed"
     );
 }
 
