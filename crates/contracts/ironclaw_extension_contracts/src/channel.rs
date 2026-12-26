@@ -782,10 +782,6 @@ fn default_https() -> NetworkScheme {
 }
 
 /// Presentation facts prompt construction consumes.
-///
-/// The `ironclaw_llm` policy type that used to derive from this went with the
-/// v1 reasoning engine in the WS8 dead-surface sweep; these facts are the
-/// surviving source of truth.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelPresentation {
@@ -825,9 +821,6 @@ pub enum ChannelDescriptorError {
         "channel presentation command_prefix must be non-empty, start with '/', contain no control characters, and be at most 32 bytes"
     )]
     InvalidCommandPrefix,
-    // `InboundWithoutIngress` is gone: `[channel.ingress]` IS the inbound
-    // declaration, so the contradiction it named — claiming inbound without
-    // declaring how input arrives — is now unrepresentable.
     #[error("[channel.connection] requires an inbound channel ([channel.ingress])")]
     ConnectionWithoutInbound,
     #[error("channel connection field `{field}` must not be empty")]

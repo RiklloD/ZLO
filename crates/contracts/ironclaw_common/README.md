@@ -2,8 +2,8 @@
 
 Domain-free cross-cutting primitives that carry long-lived, persisted
 wire-compatibility guarantees: validated identity newtypes, attachment format
-vocabulary, base-dir/path resolution, PKCE and hashing helpers, timezone
-validation, preview truncation. It is a separate crate because these primitives
+vocabulary, base-dir/path resolution, PKCE and hashing helpers,
+preview truncation. It is a separate crate because these primitives
 have consumers across every layer, and the one documented persisted-compat
 exception (`#[serde(transparent)]` + `from_trusted` on the identity newtypes)
 needs exactly one home so it cannot silently reappear elsewhere. This crate is
@@ -11,7 +11,7 @@ data, not behavior — it defines almost no traits.
 
 - **Family / layer:** `crates/contracts/` / `contracts` · **Package:** `ironclaw_common` · **Manifest:** `crates/contracts/ironclaw_common/Cargo.toml`
 - **Use this when:** you need a genuinely domain-free primitive (a credential
-  or extension name, an attachment format, a validated timezone) that already
+  or extension name, an attachment format) that already
   lives here.
 - **Don't use this when:** the type belongs to a subsystem — product wire DTOs
   → `ironclaw_product_contracts`; authority/turn vocabulary →
@@ -29,7 +29,7 @@ data, not behavior — it defines almost no traits.
   Distinct from the channel-facing
   `ironclaw_extension_contracts::channel_adapter::ChannelAttachmentRef`.
 - `paths` (`ironclaw_base_dir`), `pkce`, `hashing`, `env_helpers`,
-  `timezone` (`ValidTimezone`), `util` (`truncate_for_preview`).
+  `util` (`truncate_for_preview`).
 - **Three residents that are documented exceptions, not precedent:**
   `llm_costs`, `model_selection`, `provider_transcript` — LLM domain data
   whose evictions are blocked by pinned boundary rules. `AGENTS.md` carries

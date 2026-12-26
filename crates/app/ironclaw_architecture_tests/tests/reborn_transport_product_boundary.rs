@@ -240,7 +240,6 @@ const INVERTED_BOUNDARY_TYPES: &[&str] = &[
     "ProductSurfaceCommandDescriptor",
     "ProductView",
     // inbound request bodies
-    "ProductCancelReason",
     "ProductCancelRunRequest",
     "ProductCreateThreadRequest",
     "ProductGateResolution",

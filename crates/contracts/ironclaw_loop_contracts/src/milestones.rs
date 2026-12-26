@@ -509,36 +509,6 @@ where
             .await
     }
 
-    pub async fn capability_invoked(
-        &self,
-        activity_id: CapabilityActivityId,
-        capability_id: CapabilityId,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::CapabilityInvoked {
-            activity_id,
-            capability_id,
-        })
-        .await
-    }
-
-    pub async fn capability_completed(
-        &self,
-        activity_id: CapabilityActivityId,
-        capability_id: CapabilityId,
-        provider: ExtensionId,
-        runtime: RuntimeKind,
-        output_bytes: u64,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::CapabilityCompleted {
-            activity_id,
-            capability_id,
-            provider,
-            runtime,
-            output_bytes,
-        })
-        .await
-    }
-
     pub async fn capability_failed(
         &self,
         activity_id: CapabilityActivityId,
@@ -688,42 +658,6 @@ where
             .await
     }
 
-    pub async fn blocked(
-        &self,
-        gate_ref: LoopGateRef,
-        checkpoint_id: TurnCheckpointId,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::Blocked {
-            gate_ref,
-            checkpoint_id,
-        })
-        .await
-    }
-
-    pub async fn completed(
-        &self,
-        completion_kind: LoopCompletionKind,
-        exit_id: LoopExitId,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::Completed {
-            completion_kind,
-            exit_id,
-        })
-        .await
-    }
-
-    pub async fn failed(
-        &self,
-        reason_kind: LoopFailureKind,
-        exit_id: LoopExitId,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::Failed {
-            reason_kind,
-            exit_id,
-        })
-        .await
-    }
-
     pub async fn driver_note(
         &self,
         kind: LoopDriverNoteKind,
@@ -731,54 +665,6 @@ where
     ) -> Result<(), AgentLoopHostError> {
         self.publish(LoopHostMilestoneKind::DriverNote { kind, safe_summary })
             .await
-    }
-
-    pub async fn hook_dispatched(
-        &self,
-        hook_id: String,
-        point: String,
-        trust_class: String,
-        owning_extension: Option<ExtensionId>,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::HookDispatched {
-            hook_id,
-            point,
-            trust_class,
-            owning_extension,
-        })
-        .await
-    }
-
-    pub async fn hook_decision_emitted(
-        &self,
-        hook_id: String,
-        decision: HookDecisionSummary,
-        audit_reason: Option<String>,
-        owning_extension: Option<ExtensionId>,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::HookDecisionEmitted {
-            hook_id,
-            decision,
-            audit_reason,
-            owning_extension,
-        })
-        .await
-    }
-
-    pub async fn hook_failed(
-        &self,
-        hook_id: String,
-        category: String,
-        disposition: String,
-        owning_extension: Option<ExtensionId>,
-    ) -> Result<(), AgentLoopHostError> {
-        self.publish(LoopHostMilestoneKind::HookFailed {
-            hook_id,
-            category,
-            disposition,
-            owning_extension,
-        })
-        .await
     }
 
     async fn publish(&self, kind: LoopHostMilestoneKind) -> Result<(), AgentLoopHostError> {

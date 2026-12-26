@@ -2,8 +2,7 @@
 //!
 //! Declarative manifest data remains owned by `ironclaw_extension_registry`; this
 //! module defines the in-process callable shape a host publishes after loading
-//! and binding an extension. The callable facets are [`ToolAdapter`] and the
-//! channel's optional [`ChannelSurfaces`] capability set.
+//! and binding an extension. The callable facet is [`ToolAdapter`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -17,8 +16,6 @@ use ironclaw_host_api::{
     ids::{CapabilityId, ExtensionId},
 };
 
-use crate::channel::ChannelDescriptor;
-use crate::channel_adapter::ChannelSurfaces;
 use crate::tool_adapter::ToolAdapter;
 
 /// One loaded extension instance.
@@ -97,42 +94,20 @@ pub struct ExtensionRuntimeIdentity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtensionContract {
     pub identity: ExtensionRuntimeIdentity,
-    pub display_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<CapabilityDescriptor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<ChannelDescriptor>,
 }
 
-impl ExtensionContract {
-    pub fn capability(
-        &self,
-        capability_id: &ironclaw_host_api::ids::CapabilityId,
-    ) -> Option<&CapabilityDescriptor> {
-        self.capabilities
-            .iter()
-            .find(|descriptor| &descriptor.id == capability_id)
-    }
-}
-
-/// One loaded extension with its callable facets.
+/// One loaded extension with its callable facet.
 ///
 /// Implementations must report metadata from the resolved host contract only.
-/// Invocation goes through [`ToolAdapter`]; channel behavior goes through the
-/// [`ChannelSurfaces`] halves. Authorization, approval, obligation, resource,
-/// and ingress policy remain host-owned.
+/// Invocation goes through [`ToolAdapter`]. Authorization, approval,
+/// obligation, resource, and ingress policy remain host-owned.
 pub trait Extension: Send + Sync {
     fn contract(&self) -> &ExtensionContract;
 
     fn capability_adapter(&self) -> Option<Arc<dyn ToolAdapter>> {
         None
-    }
-
-    /// The channel halves this extension implements. An all-`None` value is
-    /// the same fact as a missing `[channel]` section, which is why this
-    /// returns the set rather than an `Option` of one fused adapter.
-    fn channel_surfaces(&self) -> ChannelSurfaces {
-        ChannelSurfaces::default()
     }
 }
 
@@ -166,49 +141,6 @@ mod tests {
     fn extension_instance_id_accepts_installation_like_values() {
         let id = ExtensionInstanceId::new("slack:tenant-install_1").expect("valid id");
         assert_eq!(id.as_str(), "slack:tenant-install_1");
-    }
-
-    /// `CapabilityDescriptor` is a wide record; building it from its own wire
-    /// form keeps this test about the lookup rule rather than about fields the
-    /// rule never reads.
-    fn capability_descriptor(id: &str) -> CapabilityDescriptor {
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "provider": "vendor",
-            "runtime": "wasm",
-            "trust_ceiling": "sandbox",
-            "description": "",
-            "parameters_schema": {},
-            "effects": [],
-            "default_permission": "ask",
-            "runtime_credentials": [],
-            "resource_profile": null,
-        }))
-        .expect("capability descriptor wire form")
-    }
-
-    #[test]
-    fn extension_contract_resolves_capabilities_by_id() {
-        let wanted = ironclaw_host_api::ids::CapabilityId::new("vendor.send").expect("capability");
-        let absent = ironclaw_host_api::ids::CapabilityId::new("vendor.read").expect("capability");
-        let contract = ExtensionContract {
-            identity: ExtensionRuntimeIdentity {
-                extension_id: ironclaw_host_api::ids::ExtensionId::new("vendor").expect("id"),
-                instance_id: ExtensionInstanceId::new("vendor:install").expect("instance"),
-            },
-            display_name: "Vendor".to_string(),
-            capabilities: vec![capability_descriptor("vendor.send")],
-            channel: None,
-        };
-
-        assert_eq!(
-            contract.capability(&wanted).map(|d| d.id.clone()),
-            Some(wanted)
-        );
-        assert!(
-            contract.capability(&absent).is_none(),
-            "lookup must discriminate, not return the first descriptor"
-        );
     }
 
     #[test]

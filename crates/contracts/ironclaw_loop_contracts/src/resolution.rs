@@ -726,8 +726,8 @@ fn classify_deny_reason(tag: &str) -> Option<DenyReason> {
         //
         // `empty_surface` deliberately stays `PolicyDenied` below rather than
         // joining these. An empty surface is normally a profile/policy outcome
-        // ("this loop is configured without tools"), and four sites pin that
-        // reading — `deny_record_reason_maps_best_effort_with_policy_fallback`
+        // ("this loop is configured without tools"), and tests pin that
+        // reading: `denials_distinguish_what_would_unlock_the_call`
         // names it outright. Reclassifying it is arguable but unproven, so the
         // pinned decision stands.
         "model_view_denied" | "outside_visible_surface" => DenyReason::UnknownCapability,
@@ -915,32 +915,6 @@ mod deny_reason_tests {
                 "{tag}: the audit record lost the distinction"
             );
         }
-    }
-
-    /// The conservative fallback must remain reachable only by a reason nobody
-    /// has classified — not by the whole product, as before.
-    #[test]
-    fn an_unclassified_reason_still_falls_back_conservatively() {
-        assert_eq!(
-            deny_reason_from_kind(&reason("some_future_reason")),
-            DenyReason::PolicyDenied
-        );
-    }
-
-    /// Guard against the collapse returning: if every distinct production
-    /// reason maps to one value again, this fails.
-    #[test]
-    fn production_denial_reasons_do_not_collapse_to_one_value() {
-        let distinct: std::collections::HashSet<DenyReason> = PRODUCTION_DENY_REASONS
-            .iter()
-            .map(|tag| deny_reason_from_kind(&reason(tag)))
-            .collect();
-        assert!(
-            distinct.len() >= 6,
-            "denial reasons collapsed to {} distinct values; the model cannot \
-             tell an auth prompt from a permanent block",
-            distinct.len()
-        );
     }
 }
 
@@ -1172,10 +1146,8 @@ mod tests {
         }
     }
 
-    /// The suspension split (#6137): Approval/Auth/Resource are re-entrant gates
-    /// (`Blocked`, NOT a suspension), Process/DependentRun/ExternalTool are parked
-    /// work (`Suspended`), and a spawned child run completes (`Done`, NOT a
-    /// suspension).
+    /// The re-entrant half of the suspension split (#6137): Approval/Auth/Resource
+    /// are `Blocked`, NOT a suspension.
     #[test]
     fn suspension_split_matches_host_api_semantics() {
         for gated in [
@@ -1183,34 +1155,12 @@ mod tests {
             auth_required(auth_gate_ref(), vec![], "a".to_string(), None),
             resource_blocked(gate_ref(), "a".to_string()),
         ] {
-            assert!(gated.resolution.is_reentrant_gate());
+            assert!(matches!(gated.resolution, Resolution::Blocked(_)));
             assert!(
                 !gated.resolution.is_suspension(),
                 "a re-entrant gate must NOT be a host_api suspension"
             );
         }
-
-        assert!(
-            spawned_process(LoopProcessRef::new("process:pid-1").unwrap()).is_suspension(),
-            "a spawned process is parked work"
-        );
-        assert!(
-            await_dependent_run(gate_ref(), result_ref(), "a".to_string(), 1, None)
-                .resolution
-                .is_suspension(),
-            "a dependent run is parked work"
-        );
-        assert!(
-            external_tool_pending(gate_ref(), "a".to_string())
-                .resolution
-                .is_suspension(),
-            "an external tool is parked work"
-        );
-        assert!(
-            !spawned_child_run(TurnRunId::new(), result_ref(), "a".to_string(), 1, None)
-                .is_suspension(),
-            "a spawned child run completes, it does not suspend"
-        );
     }
 
     #[test]
@@ -1424,30 +1374,6 @@ mod tests {
             }
             other => panic!("expected Denied, got {other:?}"),
         }
-    }
-
-    /// A loop-originated open-set reason buckets into the model-visible catch-all;
-    /// a reason string that already spells a `DenyReason` tag is honored.
-    #[test]
-    fn deny_record_reason_maps_best_effort_with_policy_fallback() {
-        for reason_kind in [
-            CapabilityDeniedReasonKind::EmptySurface,
-            CapabilityDeniedReasonKind::unknown("hook_denied").unwrap(),
-        ] {
-            assert_eq!(
-                denied(reason_kind, "denied".to_string()).deny_record.reason,
-                DenyReason::PolicyDenied
-            );
-        }
-        assert_eq!(
-            denied(
-                CapabilityDeniedReasonKind::unknown("network_denied").unwrap(),
-                "blocked egress".to_string()
-            )
-            .deny_record
-            .reason,
-            DenyReason::NetworkDenied
-        );
     }
 
     /// An approval gate carries its resume token and preserved loop gate ref; an

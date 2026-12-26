@@ -108,7 +108,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_host_api/src/credential_redaction.rs"
-branch_lines = [64, 111, 120]
+branch_lines = [64, 102, 114]
 owner = "@serrrfirat"
 reason = "Boundary tests cover delimited, embedded, leading, trailing, and repeated credential markers; these remaining BRDA arms are rustc short-circuit bookkeeping without an independently reachable input outcome."
 issue = "https://github.com/nearai/ironclaw/issues/6524"
@@ -116,7 +116,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_extension_contracts/src/recipe.rs"
-lines = [197, 310, 314, 501, 505]
+lines = [188, 291, 295, 482, 486]
 owner = "@serrrfirat"
 reason = "These serde declaration and container-closing lines produce no LLVM DA records; recipe variant and setup-metadata round trips execute the generated serializers and deserializers."
 issue = "https://github.com/nearai/ironclaw/issues/6524"
@@ -624,17 +624,14 @@ review_after = "2026-10-31"
 # byte-identically, and the line numbers come from the gate's own `parse_diff` /
 # `mechanically_uninstrumentable_lines` pair.
 #
-# Two flagged sites are deliberately ABSENT from this list because they were
+# One flagged site is deliberately ABSENT from this list because it was
 # covered with real tests instead of exempted:
 #   * `extension_contracts/src/channel.rs:202,204` — the `BodyJsonPointer`
 #     injection arm. `egress_injection_shapes_are_validated` already covered the
 #     header/query_param/path_placeholder arms, so it was extended with the
 #     unrooted-pointer rejections, plus an accepting case pinning that the arm
 #     discriminates rather than merely runs.
-#   * `extension_contracts/src/extension.rs:110` — `ExtensionContract::capability`
-#     was entirely uncovered; it now has a test asserting both the hit and the
-#     miss.
-# Exempting those would have hidden two genuine gaps in the new crate's own
+# Exempting it would have hidden a genuine gap in the new crate's own
 # contract surface behind a restructure rationale.
 # ---------------------------------------------------------------------------
 
@@ -665,7 +662,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_extension_contracts/src/recipe.rs"
-lines = [553]
+lines = [534]
 owner = "@nearai/reborn"
 reason = "Struct field declaration whose only change is the `crate::http::` -> `ironclaw_host_api::http::` path rewrite forced by the module leaving host_api. The recipe module's 25 unit tests moved with it and still pass."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -782,7 +779,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_extension_contracts/src/channel_adapter.rs"
-lines = [294]
+lines = [280]
 owner = "@nearai/reborn"
 reason = "Type position only: the `OutboundPart::AuthPrompt` variant's `view: Box<crate::auth_prompt::AuthPromptView>` field, repointed when the auth-prompt family moved into this crate. An enum variant field type carries no LLVM coverage region."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -1030,7 +1027,7 @@ review_after = "2026-11-01"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_product_contracts/src/product_wire.rs"
-lines = [392, 393, 394, 395, 396, 397, 398]
+lines = [381, 382, 383, 384, 385, 386, 387]
 owner = "@nearai/reborn"
 reason = "DeferredBusy response-variant field declarations (moved here by the WS5 product_wire inversion); no DA records emitted for enum variant bodies in the integration lcov."
 issue = "https://github.com/nearai/ironclaw/issues/7006"
@@ -1581,7 +1578,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_product_contracts/src/product_wire.rs"
-lines = [1376]
+lines = [1365]
 owner = "@nearai/reborn"
 reason = "Serde struct-field declaration for the caller-visible hosted-MCP setup message. The public ProductSurface contract test exercises serialization and verifies the message is not exposed in the sanitized validation error, but LLVM cannot emit a DA record for a field declaration."
 issue = "https://github.com/nearai/ironclaw/issues/6930"
@@ -2116,7 +2113,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/contracts/ironclaw_extension_contracts/src/hosted_mcp.rs"
-lines = [232, 233, 234, 235, 236, 241, 242, 243, 244, 245, 246, 247]
+lines = [225, 226, 227, 228, 229, 234, 235, 236, 237, 238, 239, 240]
 owner = "@nearai/reborn"
 reason = "Field declarations of HostedMcpDiscoveredTool and HostedMcpDiscoveredToolAnnotations, the tools/list descriptor the mcp lane now parses into instead of keeping a lane-local mirror. Data-only structs with no methods: every added line (219-249) carries no DA record in this PR's lcov, while the file itself is plainly instrumented (191 DA records, 164 hit), so this is a no-region artifact and not an instrumentation-scope gap. The conversion that consumes the descriptor lives in the mcp lane and the extension domain, and is covered there."
 issue = "https://github.com/nearai/ironclaw/issues/6963"

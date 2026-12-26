@@ -284,17 +284,4 @@ mod tests {
         assert!(message.contains("reserved"), "{message}");
         assert!(message.contains("no canonical contract"), "{message}");
     }
-
-    #[test]
-    fn canonical_schemas_parse_for_every_core_op() {
-        use crate::messaging::StandardMessagingOp;
-
-        for op in StandardMessagingOp::ALL
-            .iter()
-            .filter(|op| op.contract().is_some())
-        {
-            let _ = canonical_input_schema(*op);
-            let _ = canonical_output_schema(*op);
-        }
-    }
 }

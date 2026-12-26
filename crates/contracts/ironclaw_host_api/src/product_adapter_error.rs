@@ -13,10 +13,6 @@ impl RedactedString {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
-
-    pub fn placeholder() -> &'static str {
-        REDACTED_PLACEHOLDER
-    }
 }
 
 impl fmt::Debug for RedactedString {
@@ -50,16 +46,6 @@ impl<'de> Deserialize<'de> for RedactedString {
     }
 }
 
-pub trait RedactedDebug {
-    fn debug_does_not_contain(&self, needle: &str) -> bool;
-}
-
-impl<T: fmt::Debug> RedactedDebug for T {
-    fn debug_does_not_contain(&self, needle: &str) -> bool {
-        !format!("{self:?}").contains(needle)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 pub enum ProtocolAuthFailure {
     #[error("missing authentication header or token")]
@@ -76,24 +62,6 @@ pub enum ProtocolAuthFailure {
     BearerTokenMismatch,
     #[error("authentication failed: {detail}")]
     Other { detail: RedactedString },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ProtocolHttpEgressError {
-    #[error("egress to undeclared host {host}")]
-    UndeclaredHost { host: String },
-    #[error("egress credential handle {handle} is unknown")]
-    UnknownCredentialHandle { handle: String },
-    #[error("egress credential handle {handle} is unauthorized for this adapter")]
-    UnauthorizedCredentialHandle { handle: String },
-    #[error("egress denied by host policy: {reason}")]
-    PolicyDenied { reason: RedactedString },
-    #[error("egress timed out")]
-    Timeout,
-    #[error("egress failed at network layer: {0}")]
-    Network(RedactedString),
-    #[error("egress response leak detector matched")]
-    LeakDetected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,32 +131,5 @@ impl ProductAdapterError {
                     ..
                 }
         )
-    }
-}
-
-impl From<ProtocolHttpEgressError> for ProductAdapterError {
-    fn from(value: ProtocolHttpEgressError) -> Self {
-        match value {
-            ProtocolHttpEgressError::Timeout | ProtocolHttpEgressError::Network(_) => {
-                ProductAdapterError::EgressTransient {
-                    reason: RedactedString::new(value.to_string()),
-                }
-            }
-            ProtocolHttpEgressError::UndeclaredHost { host } => {
-                ProductAdapterError::EgressUndeclaredHost { host }
-            }
-            ProtocolHttpEgressError::UnknownCredentialHandle { handle }
-            | ProtocolHttpEgressError::UnauthorizedCredentialHandle { handle } => {
-                ProductAdapterError::EgressDenied {
-                    reason: RedactedString::new(handle),
-                }
-            }
-            ProtocolHttpEgressError::PolicyDenied { reason } => {
-                ProductAdapterError::EgressDenied { reason }
-            }
-            ProtocolHttpEgressError::LeakDetected => ProductAdapterError::EgressDenied {
-                reason: RedactedString::new("egress response leak detector matched"),
-            },
-        }
     }
 }

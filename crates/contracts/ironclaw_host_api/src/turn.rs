@@ -1630,8 +1630,6 @@ mod tests {
         );
     }
 
-    use MAX_RUN_ORIGIN_ADAPTER_BYTES;
-
     #[test]
     fn product_turn_context_round_trips_through_json() {
         let ctx = ProductTurnContext::new(

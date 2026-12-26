@@ -18,7 +18,6 @@ dist = false
 
 [dependencies]
 base64 = { workspace = true }
-chrono-tz = { workspace = true }
 dirs = { workspace = true }
 hex = { workspace = true }
 llm-prices = "1.1"
@@ -29,7 +28,6 @@ serde = { workspace = true, features = ["derive"] }
 sha2 = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [lints]
 workspace = true

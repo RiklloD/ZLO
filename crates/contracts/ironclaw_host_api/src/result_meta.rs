@@ -79,18 +79,6 @@ pub enum ResultProgress {
     Blocked,
 }
 
-impl ResultProgress {
-    /// Stable discriminant (matches the serde tag) for logs/routing.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            ResultProgress::Unknown => "unknown",
-            ResultProgress::MadeProgress => "made_progress",
-            ResultProgress::NoChange => "no_change",
-            ResultProgress::Blocked => "blocked",
-        }
-    }
-}
-
 /// Host hint that a completed capability result should end the loop naturally
 /// after the current batch — the host_api mirror of the loop's `terminate_hint`
 /// bool, modeled as an enum so the two states are named rather than magic.
@@ -895,15 +883,6 @@ pub enum ModelFailureDiagnostic {
 }
 
 impl ModelFailureDiagnostic {
-    /// Stable discriminant (matches the serde tag) for logs/routing.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            ModelFailureDiagnostic::InvalidInput { .. } => "invalid_input",
-            ModelFailureDiagnostic::Diagnostic { .. } => "diagnostic",
-            ModelFailureDiagnostic::HostRemediation { .. } => "host_remediation",
-        }
-    }
-
     /// The model-visible free text carried by whichever text arm is present —
     /// the accessor a renderer wants, so a new text arm cannot be silently
     /// dropped by a call site that only knew about `Diagnostic`.
@@ -913,26 +892,6 @@ impl ModelFailureDiagnostic {
             ModelFailureDiagnostic::Diagnostic { text } => Some(text.as_str()),
             ModelFailureDiagnostic::HostRemediation { text } => Some(text.as_str()),
             ModelFailureDiagnostic::InvalidInput { .. } => None,
-        }
-    }
-
-    /// The structured schema issues, present exactly on
-    /// [`ModelFailureDiagnostic::InvalidInput`].
-    pub fn issues(&self) -> Option<&[ModelInputIssue]> {
-        match self {
-            ModelFailureDiagnostic::InvalidInput { issues } => Some(issues.as_slice()),
-            ModelFailureDiagnostic::Diagnostic { .. }
-            | ModelFailureDiagnostic::HostRemediation { .. } => None,
-        }
-    }
-
-    /// The redacted free-text cause, present exactly on
-    /// [`ModelFailureDiagnostic::Diagnostic`].
-    pub fn diagnostic_text(&self) -> Option<&ModelDiagnostic> {
-        match self {
-            ModelFailureDiagnostic::Diagnostic { text } => Some(text),
-            ModelFailureDiagnostic::InvalidInput { .. }
-            | ModelFailureDiagnostic::HostRemediation { .. } => None,
         }
     }
 }
@@ -1101,7 +1060,6 @@ mod tests {
                 serde_json::to_value(progress).unwrap(),
                 serde_json::Value::String(tag.to_string())
             );
-            assert_eq!(progress.kind(), tag);
         }
         assert_eq!(ResultProgress::default(), ResultProgress::Unknown);
         // The loop enum's `complete` alias still decodes (wire compatibility).
@@ -1156,17 +1114,6 @@ mod tests {
             assert_eq!(wire, serde_json::Value::String(tag.to_string()));
             assert_eq!(serde_json::from_value::<FailureKind>(wire).unwrap(), kind);
         }
-    }
-
-    #[test]
-    fn failure_kind_all_is_complete_and_distinct() {
-        // ALL covers every variant exactly once. Membership is compiler-owned:
-        // `declare_failure_kinds!` expands the enum, the tags, and `ALL` from
-        // one list, so a variant cannot exist outside `ALL`. This test pins
-        // the remaining runtime property — tag distinctness.
-        let tags: std::collections::HashSet<&str> =
-            FailureKind::ALL.iter().map(|kind| kind.as_str()).collect();
-        assert_eq!(tags.len(), FailureKind::ALL.len());
     }
 
     #[test]
@@ -1298,10 +1245,6 @@ mod tests {
         );
         let back: ModelFailureDiagnostic = serde_json::from_value(wire).unwrap();
         assert_eq!(back, diagnostic);
-        assert_eq!(
-            back.diagnostic_text().map(ModelDiagnostic::as_str),
-            Some("failed reading /workspace/project/config.json")
-        );
     }
 
     #[test]

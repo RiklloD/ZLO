@@ -53,15 +53,6 @@ impl BoundedJsonPointer {
         &self.0
     }
 
-    /// Unescaped reference tokens, in order.
-    pub fn tokens(&self) -> Vec<String> {
-        self.0
-            .split('/')
-            .skip(1)
-            .map(|token| token.replace("~1", "/").replace("~0", "~"))
-            .collect()
-    }
-
     fn validate(value: &str) -> Result<(), HostApiError> {
         let invalid = |reason: &str| HostApiError::InvalidId {
             kind: "json_pointer",
@@ -209,16 +200,6 @@ impl VendorAuthRecipe {
             Self::Oauth2Code(recipe) => &recipe.display_name,
             Self::ApiKey(recipe) => &recipe.display_name,
             Self::DeviceLink(recipe) => &recipe.display_name,
-        }
-    }
-
-    /// Scope ceiling this recipe grants (empty for `api_key` and
-    /// `device_link` — a linked device holds the account's own authority, and
-    /// there is no scope parameter to intersect against).
-    pub fn scope_ceiling(&self) -> &[String] {
-        match self {
-            Self::Oauth2Code(recipe) => &recipe.scopes,
-            Self::ApiKey(_) | Self::DeviceLink(_) => &[],
         }
     }
 
@@ -913,12 +894,6 @@ team_id = "/team/id"
         assert!(BoundedJsonPointer::new("/a/*").is_err());
         assert!(BoundedJsonPointer::new("/a/~2").is_err());
         assert!(BoundedJsonPointer::new("/1/2/3/4/5/6/7/8/9").is_err());
-        assert_eq!(
-            BoundedJsonPointer::new("/authed_user/access_token")
-                .unwrap()
-                .tokens(),
-            vec!["authed_user", "access_token"]
-        );
     }
 
     #[test]
@@ -1201,10 +1176,6 @@ setup_url = "https://vendor.example/settings/devices"
         let recipe: VendorAuthRecipe = toml::from_str(device_link_recipe_toml()).expect("parse");
         recipe.validate().expect("valid");
         assert_eq!(recipe.display_name(), "Personal account");
-        assert!(
-            recipe.scope_ceiling().is_empty(),
-            "a linked device holds the account's own authority; there is no scope to intersect"
-        );
 
         let VendorAuthRecipe::DeviceLink(inner) = &recipe else {
             panic!("expected device_link");

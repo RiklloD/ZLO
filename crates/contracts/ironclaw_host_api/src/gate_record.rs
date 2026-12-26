@@ -30,9 +30,6 @@
 //! (`capability-access.md`, `safety-and-sandbox.md`). Keeping the requirement on the
 //! host-owned record, not on any model-derived value, is what makes an auth gate
 //! forge-proof.
-//!
-//! Introduced additively (§9): nothing produces or renders these yet — the
-//! result-channel migration slice wires them alongside the `Resolution` umbrella.
 
 use serde::{Deserialize, Serialize};
 

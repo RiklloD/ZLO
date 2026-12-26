@@ -31,12 +31,11 @@ pub struct ArgsHash(pub u64);
 
 /// Errors that may surface when building a [`CapabilityCallSignature`].
 ///
-/// JCS RFC 8785 rejects non-finite numbers (`NaN`, `+Infinity`, `-Infinity`);
-/// the rest of the canonicalization is total.
+/// JCS RFC 8785 rejects non-finite numbers (`NaN`, `+Infinity`, `-Infinity`),
+/// which a [`serde_json::Value`] cannot hold; the rest of the canonicalization
+/// is total.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CapabilityCallSignatureError {
-    #[error("capability call args contained non-finite number (NaN/Infinity)")]
-    NonFiniteNumber,
     #[error("capability call args failed JCS canonicalization: {reason}")]
     CanonicalizationFailed { reason: String },
 }
@@ -44,16 +43,12 @@ pub enum CapabilityCallSignatureError {
 impl CapabilityCallSignature {
     /// Builds a signature from a capability name and JSON args.
     ///
-    /// The args are canonicalized via JCS (RFC 8785) — UTF-16 code-unit
-    /// key-sort, minimal whitespace, number representation preserved. Returns
-    /// `Err(CapabilityCallSignatureError::NonFiniteNumber)` if the args carry
-    /// `NaN` or `±Infinity` (non-finite numbers are not
-    /// valid JSON; an upstream serializer leaked invalid input).
+    /// The args are canonicalized via JCS (RFC 8785): UTF-16 code-unit
+    /// key-sort, minimal whitespace, number representation preserved.
     pub fn from_call(
         name: CapabilityId,
         args: &serde_json::Value,
     ) -> Result<Self, CapabilityCallSignatureError> {
-        reject_non_finite_numbers(args)?;
         // Normalize before canonicalizing so two calls that differ only in
         // request-id / correlation-id / embedded UUID / ISO-8601 timestamp
         // collapse to the same hash. Without this, the surrounding
@@ -77,36 +72,6 @@ impl CapabilityCallSignature {
             name,
             args_hash: ArgsHash(u64::from_le_bytes(truncated)),
         })
-    }
-}
-
-fn reject_non_finite_numbers(
-    value: &serde_json::Value,
-) -> Result<(), CapabilityCallSignatureError> {
-    match value {
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::String(_) => {
-            Ok(())
-        }
-        serde_json::Value::Number(number) => {
-            if let Some(float) = number.as_f64()
-                && !float.is_finite()
-            {
-                return Err(CapabilityCallSignatureError::NonFiniteNumber);
-            }
-            Ok(())
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                reject_non_finite_numbers(item)?;
-            }
-            Ok(())
-        }
-        serde_json::Value::Object(object) => {
-            for child in object.values() {
-                reject_non_finite_numbers(child)?;
-            }
-            Ok(())
-        }
     }
 }
 
@@ -175,29 +140,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first.args_hash, second.args_hash);
-    }
-
-    #[test]
-    fn capability_call_signature_rejects_non_finite_floats_explicitly() {
-        // serde_json::Value::Number rejects NaN/Infinity at construction, so
-        // verify the guard exists by reaching through a manually-built Value
-        // tree. There is no public API that constructs a NaN-bearing Number,
-        // so we exercise the guard's branch via a synthesized Value tree
-        // built by mem-transmuting through the public NumberFromF64
-        // surface (none exists). Instead, this test documents that the guard
-        // path is unreachable from public APIs — and that the public API
-        // therefore cannot leak a NaN-derived hash. The intent is captured
-        // and the guard remains as defense-in-depth against future API
-        // changes that could legitimize non-finite floats.
-        let result = serde_json::Number::from_f64(f64::NAN);
-        assert!(
-            result.is_none(),
-            "serde_json refuses to construct a NaN Number"
-        );
-        let result = serde_json::Number::from_f64(f64::INFINITY);
-        assert!(
-            result.is_none(),
-            "serde_json refuses to construct an Infinity Number"
-        );
     }
 }
