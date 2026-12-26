@@ -96,6 +96,8 @@ const PRODUCT_SUBSCRIPTION_BATCH_MAX_PAYLOADS: usize =
 const PRODUCT_PROJECTION_ADAPTER_ID: &str = "webui_v2";
 const PRODUCT_PROJECTION_INSTALLATION_ID: &str = "webui_v2.local";
 const TURN_EVENT_WAKE_BUFFER: usize = 256;
+/// While words stream in, how often the turn journal is read without a wake.
+const TURN_EVENT_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 const PRODUCT_TERMINAL_TURN_LIVE_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
@@ -570,6 +572,7 @@ impl ProductRuntimeProjectionStream {
             return;
         }
 
+        let mut turn_events_read_at = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 _ = sender.closed() => {
@@ -579,6 +582,15 @@ impl ProductRuntimeProjectionStream {
                     let Some(item) = item else {
                         return;
                     };
+                    // The journal changes when a run does, and that sends a
+                    // wake: words alone are no reason to read it, but for the
+                    // recheck, as wakes are best-effort.
+                    let reads_turn_events = !projection_item_is_live_update(&item)
+                        || !turn_wakes.is_empty()
+                        || turn_events_read_at.elapsed() >= TURN_EVENT_RECHECK_INTERVAL;
+                    if reads_turn_events {
+                        turn_events_read_at = tokio::time::Instant::now();
+                    }
                     let mut batch = ProductSurfaceProjectionBatch::for_subscription(cursor.clone());
                     keep_consuming = match push_runtime_item(
                         &mut batch,
@@ -594,9 +606,10 @@ impl ProductRuntimeProjectionStream {
                             return;
                         }
                     };
-                    if let Err(error) = self
-                        .append_turn_events(&mut batch, Some(&mut subscription), &request)
-                        .await
+                    if reads_turn_events
+                        && let Err(error) = self
+                            .append_turn_events(&mut batch, Some(&mut subscription), &request)
+                            .await
                     {
                         send_projection_subscription_error(&sender, error).await;
                         return;

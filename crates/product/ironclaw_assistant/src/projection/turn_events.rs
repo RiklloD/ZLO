@@ -24,8 +24,8 @@ use ironclaw_loop_contracts::{
 };
 use ironclaw_product_contracts::approval_prompt::{ApprovalAsk, is_approval_gate_ref};
 use ironclaw_product_contracts::outbound::{
-    GatePromptView, ProductGateKind, ProductOutboundPayload, ProductProjectionItem,
-    ProductProjectionState,
+    GatePromptView, PROJECTION_TEXT_MAX_BYTES, ProductGateKind, ProductOutboundPayload,
+    ProductProjectionItem, ProductProjectionState,
 };
 use ironclaw_threads::{FinalizedAssistantMessageByRunRequest, SessionThreadService, ThreadScope};
 use ironclaw_turns::{
@@ -431,6 +431,11 @@ async fn finalized_reply_projection_item(
     let Some(body) = message.content else {
         return Ok(None);
     };
+    // Longer than an event may carry: the run still completes, and its end is
+    // when a client reads the thread timeline, which has the whole text.
+    if body.len() > PROJECTION_TEXT_MAX_BYTES {
+        return Ok(None);
+    }
     Ok(Some(ProductProjectionItem::Text {
         id: message.message_id.to_string(),
         run_id: Some(event.run_id),

@@ -325,7 +325,7 @@ candidate module.
 | `workspace-fs` | Project-file and mount-catalog reads, and the workspace path-scoping rules that keep a served path inside its projection | Attachment download (that is `attachments`) | `PROJECT_FS_ROOT`, `ProjectFsQuery`, `list_project_files`, `stat_project_file`, `read_project_file`, `project_fs_download_response`, `FsBrowseQuery`, `list_fs_mounts`, `browse_fs_dir`, `stat_fs_path`, `read_fs_file`, `require_fs_browse_path`, `workspace_scoped_projection_required`, `workspace_projection_for`, `workspace_served_path`, `strip_workspace_prefix`, `project_fs_list_path`, `require_project_fs_path`, `index_project_files` |
 | `projects` | Project CRUD and project membership | Project *files* — those are `workspace-fs` | `ListProjectsQuery`, `list_projects`, `create_project`, `get_project`, `update_project`, `delete_project`, `list_project_members`, `add_project_member`, `update_project_member`, `remove_project_member`, `read_project_member` |
 | `attachments` | Attachment download and the filename sanitizing that download depends on | A filesystem path rule — that is `workspace-fs` | `MAX_DOWNLOAD_FILENAME_BYTES`, `sanitized_download_filename`, `get_attachment` |
-| `streaming` | The live transport and everything that shapes a frame: SSE poll/keepalive tuning, capacity and concurrency rejection, cursor tokens, and the envelope→event mapping | A product decision — a stream carries what the surface already produced | `SSE_POLL_INTERVAL`, `SSE_IDLE_POLL_MAX_INTERVAL`, `SSE_KEEPALIVE_INTERVAL`, `LAST_EVENT_ID_HEADER`, `sse_poll_interval_for_idle_polls`, `stream_events`, `sse_capacity_rejected`, `sse_concurrency_exhausted`, `StreamEventsQuery`, `stream_connection_id`, `SseErrorPayload`, `webchat_sse_event_from_envelope`, `sse_error_event`, `sse_keep_alive_event`, `build_sse_stream`, `parse_cursor_token`, `cursor_token` |
+| `streaming` | The live transport and everything that shapes a frame: SSE poll/keepalive tuning, capacity and concurrency rejection, cursor tokens, and the envelope→event mapping | A product decision — a stream carries what the surface already produced | `SSE_POLL_INTERVAL`, `SSE_IDLE_POLL_MAX_INTERVAL`, `SSE_KEEPALIVE_INTERVAL`, `LAST_EVENT_ID_HEADER`, `sse_poll_interval_for_idle_polls`, `stream_events`, `sse_capacity_rejected`, `sse_concurrency_exhausted`, `StreamEventsQuery`, `stream_connection_id`, `SseErrorPayload`, `webchat_sse_event_from_envelope`, `sse_event_of`, `sse_error_event`, `sse_keep_alive_event`, `build_sse_stream`, `parse_cursor_token`, `cursor_token` |
 | `runs` | Run control: cancel, retry, and gate resolution | Anything that reads a run — that is `threads` or `streaming` | `cancel_run`, `CancelRunPath`, `resolve_gate`, `ResolveGatePath`, `retry_run`, `RetryRunPath` |
 | `commands` | The product command surface: listing and executing | A command *constant* — those are `ironclaw_assistant`'s frozen inventory | `list_commands`, `ExecuteCommandBody`, `execute_command` |
 | `automations` | Automation listing and lifecycle (run/pause/resume/rename/delete) and the person's screen-reads switch | Trigger evaluation — that is the triggers domain | `list_automations`, `run_automation`, `pause_automation`, `resume_automation`, `rename_automation`, `delete_automation`, `automation_screen_reads`, `AutomationScreenReadsBody`, `ListAutomationsQuery` |
@@ -600,6 +600,20 @@ route (tenant/user-scoped tool-approval settings), not an operator route.
   (never raw adapter routing/delivery metadata) with the projection cursor as
   the SSE `id`; the browser resumes via `Last-Event-ID` (preferred over
   `?after_cursor=`).
+- A client may ask for a growing text as the words it grew by:
+  `?text=added` on the thread stream (`src/webui_v2/added_text.rs`; any other
+  value, and none, is the whole text, frame for frame as without the
+  parameter). Each connection is sent a `text` or `thinking` item whole first;
+  after that a `projection_update` that only makes the last sent item of its
+  kind longer becomes `event: text_added`,
+  `{"type":"text_added","id","at","add"}`: `add` belongs at byte `at` (UTF-8)
+  of text `id`, which is where the text the client holds ends. It carries no
+  cursor and no SSE `id`, so the resume point stays at the last whole frame. A
+  text whose start, flags or run changed, and one in a frame with other items,
+  is sent whole and is then the one that grows. A client for which `at` does
+  not fit must not show the words: it opens a new connection.
+- Of one live text that several waiting events tell, a subscriber that is
+  behind is sent only the newest (`ProjectionStreamSubscription::next`).
 - Streams draw from **one** `SseCapacity` budget keyed by `(tenant, user)`
   (default 3 concurrent; override via `WebUiV2State::with_sse_concurrency_limit`).
   Exhaustion returns `429` with `retryable: true`.

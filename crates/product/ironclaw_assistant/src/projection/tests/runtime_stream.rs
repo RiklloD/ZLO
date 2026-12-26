@@ -481,6 +481,35 @@ async fn terminal_turn_events_wait_for_next_live_text_projection() {
 
 #[tokio::test]
 async fn completed_turn_replays_finalized_text_from_durable_thread_state() {
+    let items = items_of_completed_turn("durable final answer").await;
+    assert!(items.iter().any(|item| matches!(
+        item,
+        ProductProjectionItem::Text { body, finalized: true, .. } if body == "durable final answer"
+    )));
+    assert!(tells_completed(&items));
+}
+
+/// An answer longer than an event may carry used to end the stream with a
+/// validation error, on every new connection too.
+#[tokio::test]
+async fn completed_turn_with_an_answer_too_long_for_an_event_still_completes() {
+    let items = items_of_completed_turn(&"long ".repeat(27_000)).await;
+    assert!(tells_completed(&items));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, ProductProjectionItem::Text { .. }))
+    );
+}
+
+fn tells_completed(items: &[ProductProjectionItem]) -> bool {
+    items.iter().any(|item| {
+        matches!(item, ProductProjectionItem::RunStatus { status, .. } if status == "completed")
+    })
+}
+
+/// What a fresh stream tells of a thread whose one run ended with `answer`.
+async fn items_of_completed_turn(answer: &str) -> Vec<ProductProjectionItem> {
     use ironclaw_threads::{
         AppendFinalizedAssistantMessageRequest, EnsureThreadRequest, InMemorySessionThreadService,
         MessageContent, SessionThreadService, ThreadScope,
@@ -520,7 +549,7 @@ async fn completed_turn_replays_finalized_text_from_durable_thread_state() {
             scope: thread_scope,
             thread_id,
             turn_run_id: run_id.to_string(),
-            content: MessageContent::text("durable final answer"),
+            content: MessageContent::text(answer),
         })
         .await
         .unwrap();
@@ -554,21 +583,14 @@ async fn completed_turn_replays_finalized_text_from_durable_thread_state() {
         .await
         .unwrap();
 
-    assert!(events.iter().any(|event| {
-        matches!(
-            event.payload(),
-            ProductOutboundPayload::ProjectionUpdate { state }
-                if state.items.iter().any(|item| matches!(
-                    item,
-                    ProductProjectionItem::Text { run_id: Some(item_run_id), body, .. }
-                        if *item_run_id == run_id && body == "durable final answer"
-                )) && state.items.iter().any(|item| matches!(
-                    item,
-                    ProductProjectionItem::RunStatus { run_id: item_run_id, status, .. }
-                        if *item_run_id == run_id && status == "completed"
-                ))
-        )
-    }));
+    events
+        .iter()
+        .filter_map(|event| match event.payload() {
+            ProductOutboundPayload::ProjectionUpdate { state } => Some(state.items.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 #[tokio::test]
