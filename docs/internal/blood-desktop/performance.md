@@ -155,6 +155,22 @@ So a pane of glass costs 0.3 ms. The processor takes about half a millisecond a 
 stays below 100 MB. At rest nothing is drawn: a window with the garden used 0 to 2 ms of processor time a second, the app with an
 engine 30 ms in 4 s (with the screen asleep). What a window on a lit screen costs is for `dev/by-hand --measure`.
 
+## Long code and long tables (2026-12-26)
+
+One answer fills the window (1440x900, the Intel chip, nothing else running), the wheel turned up for 3 s at 30 notches a second.
+Processor time of the window's thread for each frame shown, and its longest stall; the middle of five runs.
+
+| Answer | Before | Now |
+|---|---|---|
+| Code, 420 lines | 326 ms, 824 ms | 28 ms, 59 ms |
+| Code, 3,000 lines | 569 ms, 1,475 ms | 27 ms, 45 ms |
+| Table, 300 rows of 7 | 302 ms, 950 ms | 32 ms, 74 ms |
+| Table, 2,000 rows of 4 | 423 ms, 1,033 ms | 33 ms, 67 ms |
+
+Of code with more than 60 lines and tables with more than 40 rows only what is near the window is drawn (`zlo.kit.Reader.near`); the
+app notes after each layout where such blocks lie. What a lexer made of code stands in the document (`kit/lexed.blood`), and what a
+table's cells measured is kept from draw to draw. A frame then costs the same at any length; most of what is left is the desk.
+
 ## Rings and embers (2026-12-24)
 
 What tells how far work is and what may hang ([beyond-rune.md](beyond-rune.md)), against the build before it: the garden pulled round for
