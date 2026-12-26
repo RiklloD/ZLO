@@ -11,6 +11,9 @@ each piece is currently off.
   namespace to disagree with — see `crates/ironclaw_reborn_composition/src/filesystem_assembly.rs`.
 - The bundled skills are seeded into that database at boot
   (`ensure_bundled_reborn_skills_installed_in`), so a fresh tenant has all of them.
+  Instances that boot together take turns through a lock row in the skill root. If an instance dies
+  while it holds the lock, the next boot takes it over by itself after about 20 seconds (60 for a
+  lock left by a release that wrote no owner); nobody has to delete the row by hand.
 - An agent can author a skill **including** `scripts/*.py`, it persists, Settings → Skills reports
   `has_scripts`, and a later conversation activates it. Verified end to end by
   `scripts/e2e-skill-self-creation.sh` with `E2E_PROFILE=multi-tenant`.
