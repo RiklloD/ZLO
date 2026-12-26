@@ -53,10 +53,6 @@ async def _seeded_user_repo(emulate_url: str) -> None:
     )
 
 
-async def _seed_code(emulate_url: str) -> None:
-    await seed_branch(emulate_url)
-
-
 def _decode_content(resource: dict) -> str:
     return base64.b64decode(resource["content"]).decode("utf-8")
 
@@ -294,7 +290,7 @@ GITHUB_REPO_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.list_branches",
         arguments=BASE_ARGS,
-        assert_baseline=_seed_code,
+        assert_baseline=seed_branch,
         assert_outcome=_list_branches_outcome,
     ),
     ProviderOperationCase(
@@ -352,7 +348,7 @@ GITHUB_REPO_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.search_code",
         arguments={"query": f"{CODE_MARKER} repo:{OWNER}/{REPO}"},
-        assert_baseline=_seed_code,
+        assert_baseline=seed_branch,
         assert_outcome=_search_code_outcome,
     ),
     ProviderOperationCase(

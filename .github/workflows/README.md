@@ -369,12 +369,11 @@ points, including their existing optional DIND dispatch. The manual
 - **Benchmark compilation** (`cargo bench --no-run`) runs on push and nightly
   only, and the clippy lanes do not pass `--benches`. Bench targets exist only
   in `crates/substrates/ironclaw_safety` today.
-- **Broad full-path extension↔provider mutation coverage remains legacy-only**:
-  `test_reborn_emulate_full_path.py` still boots the legacy binary. The Reborn
-  E2E job now replays every harvested live-QA model trace against Emulate's
-  supported provider operations and runs a Reborn-native Drive read path through
-  `ironclaw serve`; equivalent standalone mutation paths for every provider are
-  still follow-up work.
+- **Provider chains that end in Slack have no runnable coverage** (GitHub
+  release, Calendar plus Drive, Gmail, or Slack plus Drive, summarised into
+  Slack). The Reborn E2E job replays every harvested live-QA model trace
+  against Emulate's supported provider operations and runs typed single
+  provider mutations with readback through `ironclaw serve`.
 - **Scope classifiers** (`scripts/ci/classify-test-scope.sh` and per-workflow
   `changes` jobs) are curated allowlists. Adding a new crate or test directory
   requires updating them, or the queue's scoped checks silently narrow. Keep

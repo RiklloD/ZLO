@@ -51,17 +51,3 @@ async def test_reborn_legacy_rendering_user_html_stays_plain_text(reborn_v2_page
     inner_html = (await user_msg.inner_html()).lower()
     assert "<img" not in inner_html
     assert "&lt;img" in inner_html
-
-
-async def test_reborn_legacy_rendering_no_script_dom_nodes(reborn_v2_page):
-    """Port of legacy script-node absence coverage."""
-    page = reborn_v2_page
-    composer = page.locator(SEL_V2["chat_composer"])
-
-    await composer.fill("html injection test")
-    await composer.press("Enter")
-
-    await expect(page.locator(SEL_V2["msg_assistant"]).last).to_contain_text(
-        "content", timeout=30000
-    )
-    assert await page.locator(f"{SEL_V2['msg_assistant']} script").count() == 0

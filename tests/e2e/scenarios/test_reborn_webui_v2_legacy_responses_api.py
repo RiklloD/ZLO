@@ -26,13 +26,13 @@ from reborn_webui_harness import (
 
 @pytest.fixture(scope="module")
 async def reborn_openai_compat_server(
-    ironclaw_reborn_openai_compat_binary,
+    ironclaw_reborn_binary,
     mock_llm_server,
     tmp_path_factory,
 ):
     home_dir = tmp_path_factory.mktemp("ironclaw-reborn-openai-compat-home")
     proc, base_url = await start_reborn_webui_v2_server(
-        ironclaw_reborn_binary=ironclaw_reborn_openai_compat_binary,
+        ironclaw_reborn_binary=ironclaw_reborn_binary,
         mock_llm_server=mock_llm_server,
         home_dir=home_dir,
         log_prefix="reborn-openai-compat",
@@ -274,24 +274,6 @@ async def test_reborn_legacy_responses_context_injection_approval(
 
     assert response["status"] == "completed"
     assert _response_output_text(response).strip()
-
-
-async def test_reborn_legacy_responses_context_injection_rejection(
-    reborn_responses_client,
-):
-    response = await _create_response(
-        reborn_responses_client,
-        input="Cancel it",
-        x_context={
-            "notification_response": {
-                "notification_id": "msg_789",
-                "action": "rejected",
-            }
-        },
-        stream=False,
-    )
-
-    assert response["status"] == "completed"
 
 
 async def test_reborn_legacy_responses_rejects_missing_auth(

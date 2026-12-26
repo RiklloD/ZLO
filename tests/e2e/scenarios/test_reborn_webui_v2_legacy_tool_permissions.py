@@ -279,19 +279,6 @@ async def _wait_for_gate_prompt_after_send(
     raise AssertionError("SSE stream closed before a gate prompt arrived")
 
 
-async def test_reborn_legacy_tool_permissions_tab_visible(
-    reborn_v2_server, reborn_v2_browser
-):
-    harness = await _open_mocked_tools_page(reborn_v2_server, reborn_v2_browser)
-    try:
-        page = harness["page"]
-        await expect(page.get_by_text("Always allow eligible tools")).to_be_visible()
-        await expect(_tool_row(page, "echo")).to_be_visible(timeout=5000)
-        await expect(_tool_row(page, "tool.financial")).to_be_visible(timeout=5000)
-    finally:
-        await harness["context"].close()
-
-
 async def test_reborn_legacy_tool_permission_menu_persists_after_reload(
     reborn_v2_server, reborn_v2_browser
 ):

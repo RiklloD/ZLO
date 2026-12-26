@@ -69,12 +69,6 @@ def _production_mutating_tools() -> dict[str, ProviderWorld]:
     cannot enter the deterministic harness. For tested tools, which ones mutate
     is not a judgement call -- production already states it as the
     `external_write` effect (`crates/extensions/packages/*/manifest.toml`).
-
-    This used to be a hand-kept list of five names while production declared
-    seventy such tools. Every one of the other sixty-five -- `github__create_issue`,
-    `google-drive__upload_file`, and so on -- would have run without marking its
-    world mutable, so no reset fired and the leak guards this workstream added
-    never got the chance to.
     """
     mutating: dict[str, ProviderWorld] = {}
     for manifest_path in shipped_provider_manifests():
@@ -407,13 +401,8 @@ PRODUCT_JOURNEY_CASES = (
         ),
     ),
     ProductJourneyCase(
-        # Renamed from `scheduled_trigger_slack_delivery_default_and_explicit`:
-        # the per-trigger stored-target ("default") delivery model this case
-        # named was deleted (delivery_target_id removed; stored targets
-        # migrate into prompts). The surviving story is explicit-only: a
-        # routine/scheduled fire delivers by calling
-        # `builtin.outbound_deliver`, with no stored per-trigger destination
-        # anywhere in the path (see task-9-report.md §13.5 first half).
+        # A scheduled fire delivers only by calling `builtin.outbound_deliver`;
+        # no per-trigger destination is stored anywhere in the path.
         case_id="scheduled_trigger_explicit_tool_delivery_reaches_slack",
         provider_worlds=(ProviderWorld.SLACK,),
         mutable_provider_worlds=(ProviderWorld.SLACK,),

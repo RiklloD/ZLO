@@ -320,21 +320,9 @@ async def start_mock_oauth_idp(
 
         return web.json_response({"error": "unsupported_grant_type"}, status=400)
 
-    async def state_view(request: web.Request) -> web.Response:
-        return web.json_response({
-            "received_codes": handle.received_codes,
-            "issued_tokens": handle.issued_tokens,
-        })
-
-    async def reset_view(request: web.Request) -> web.Response:
-        handle.reset()
-        return web.json_response({"ok": True})
-
     app = web.Application()
     app.router.add_get("/authorize", authorize)
     app.router.add_post("/token", token)
-    app.router.add_get("/__mock/state", state_view)
-    app.router.add_post("/__mock/reset", reset_view)
 
     runner = web.AppRunner(app)
     await runner.setup()

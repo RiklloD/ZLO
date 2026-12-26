@@ -39,9 +39,9 @@ them in the same commit; re-derive any of them with:
   §"Suite binaries").
 - Top-level Rust bins: `ls tests/*.rs | wc -l`.
 - E2E files: `ls tests/e2e/scenarios/test_*.py | wc -l`.
-- E2E test *functions* (the §2 "889" figure — every `test_*` function or
-  method, top-level or in a class, across all 103 files; this is an exhaustive
-  syntactic count, not filtered by active/legacy status):
+- E2E test *functions* (the §2 "472" figure — every `test_*` function or
+  method, top-level or in a class, across all 51 files; this is an exhaustive
+  syntactic count):
   ```
   python3 -c "
   import ast, glob
@@ -53,7 +53,7 @@ them in the same commit; re-derive any of them with:
   print(n)
   "
   ```
-- E2E collected pytest items (the §6 "1180 top-level tests" figure — pytest's
+- E2E collected pytest items (the §6 "759 top-level tests" figure — pytest's
   own collection count, which differs from the syntactic function count above
   when a function is parametrized, skipped at collection, or a class groups
   several `test_*` methods under one node): `cd tests/e2e && python3 -m pytest
@@ -78,7 +78,7 @@ backend/runtime integration, live canary) have no scenario rows here.
 | **Group scenarios** (§3) | `tests/integration/group_*/scenario_*.rs` | whole Reborn turn, shared runtime + shared stores across several threads | the model, at the vendor-SDK seam | fast, offline, no setup |
 | **Flat integration** (§4) | `tests/integration/*.rs`, `tests/integration/auth/*.rs` | whole Reborn turn, one thread; one dedicated sandbox test also uses a real local Docker worker | the model | usually fast/offline; sandbox worker test runs in its Docker CI lane |
 | **Binary / parity / QA-trace** (§5) | `tests/*.rs` | composed runtime or shipping binary; recorded real-LLM traces | model responses replayed from committed traces | medium |
-| **Python E2E** (§6) | `tests/e2e/scenarios/test_*.py` | current Reborn scenarios use real `ironclaw serve`, HTTP, and Playwright; retained legacy-fixture scenarios are pending migration | LLM (mock or recorded), external SaaS (Emulate/fakes) | slow |
+| **Python E2E** (§6) | `tests/e2e/scenarios/test_*.py` | real `ironclaw serve`, HTTP, and Playwright | LLM (mock or recorded), external SaaS (Emulate/fakes) | slow |
 
 Authoring guides: `tests/integration/AGENTS.md` (Rust harness, group mechanics,
 assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
@@ -107,9 +107,7 @@ Totals: **66** group scenarios · **72** flat integration files (65 in
 `tests/integration/`, 7 in `tests/integration/auth/` including the shared
 `auth/common.rs`; built as 4 suite
 binaries plus 5 standalone targets) · **39** top-level Rust bins ·
-**103** Python scenario files (**889** test functions) registered in the active
-Reborn coverage map below. Section 6 separately inventories retained and legacy
-Python scenarios, so its exhaustive totals are intentionally broader.
+**51** Python scenario files (**472** test functions) inventoried in section 6.
 
 ---
 
@@ -455,14 +453,10 @@ enums), `trace_format.rs`, `trace_llm_tests.rs`,
 
 ---
 
-## 6. Python E2E scenarios — `tests/e2e/scenarios/` (103 files, 1180 top-level tests)
+## 6. Python E2E scenarios — `tests/e2e/scenarios/` (51 files, 759 top-level tests)
 
-This is an exhaustive inventory, not a claim that every retained scenario is
-currently executable. Current Reborn coverage starts `ironclaw serve` through the
-`reborn_v2_*` fixtures or exercises a current provider/API harness. Any cited test
-that still uses `ironclaw_binary`, `ironclaw_server`, or the legacy `page`/`SEL`
-fixtures is inventory-only, non-functional, and pending migration under #6369 —
-even when it appears beside current Reborn evidence in the same row. See
+This is an exhaustive inventory. Every scenario starts `ironclaw serve` through the
+`reborn_v2_*` fixtures or exercises a current provider/API harness. See
 `tests/e2e/AGENTS.md` §"Reborn E2E coverage gate" before adding coverage-manifest
 entries.
 
@@ -471,8 +465,8 @@ entries.
 |---|---|
 | Load the app, sign in with a token, navigate, and be rejected without one | `test_reborn_webui_v2_legacy_core.py`, `test_reborn_webui_v2_smoke.py::test_reborn_v2_serves_shell_and_gates_auth` |
 | Send a message and see a streamed reply; empty messages don't send | `test_reborn_webui_v2_legacy_core.py::test_reborn_legacy_core_send_message_and_receive_response`, `…::test_reborn_legacy_core_empty_message_not_sent` |
-| See their message immediately, keep it through a reconnect/reload, and not see it duplicated once confirmed | `test_reborn_webui_v2_legacy_pending_messages.py` (12), `test_pending_user_messages.py` (8) |
-| Reload the page and still see history, tool cards, and in-progress turns | `test_reborn_webui_v2_legacy_sse_history.py` (10), `test_reborn_webui_v2_legacy_message_persistence.py`, `test_message_persistence.py` (10) |
+| See their message immediately, keep it through a reconnect/reload, and not see it duplicated once confirmed | `test_reborn_webui_v2_legacy_pending_messages.py` (12) |
+| Reload the page and still see history, tool cards, and in-progress turns | `test_reborn_webui_v2_legacy_sse_history.py` (9), `test_reborn_webui_v2_legacy_message_persistence.py` |
 | Type a draft while a run is processing | `test_reborn_webui_v2_smoke.py::test_reborn_v2_composer_accepts_draft_while_run_is_processing` |
 | Click "+ New" or open a thread and start typing immediately — focus lands in the composer without a second click | `test_reborn_webui_v2_smoke.py::test_reborn_v2_composer_takes_focus_from_sidebar_navigation` |
 | Start a new chat while a run is active (the #5256 deadlock regression) | `test_reborn_webui_v2_smoke.py` |
@@ -484,90 +478,76 @@ entries.
 | Opt into the inspector for the browser session, toggle it from the header icon, preserve its selected tab while closing, resizing, reloading, and reconnecting after visibility changes, explicitly disable it, and leave the ordinary chat shell unchanged when debug mode is off | `test_reborn_webui_v2_smoke.py::test_inspector_debug_activation_and_responsive_shell` |
 | Inspect the bounded host-resolved prompt, ordered activity timeline, turn navigation, and model-call statistics for completed runs, including continued diagnostic observation while the panel is closed | `test_reborn_webui_v2_smoke.py::test_inspector_prompt_and_stats_render_host_diagnostics` |
 | Reconnect SSE without gaps or duplicates; multiple tabs both get the reply; excess connections are rate-limited | `test_reborn_webui_v2_legacy_sse_history.py`, `test_reborn_webui_v2_streaming_run_control_api.py` (10) |
-| Keep execution-only engine threads out of the chat sidebar while preserving deep-linked history | `test_v2_thread_visibility.py` (2; pending legacy migration #6369) |
 
 ### 6.2 Tools, approvals & auth prompts (UI)
 | The user can… | Evidence |
 |---|---|
-| Run built-in tools, parallel calls, and multi-step chains and see the result | `test_reborn_webui_v2_legacy_tool_execution.py` (9), `test_v2_engine_tool_lifecycle.py` (6), `test_tool_execution.py` |
+| Run built-in tools, parallel calls, and multi-step chains and see the result | `test_reborn_webui_v2_legacy_tool_execution.py` (9) |
 | Inspect safely bounded arguments and a visibly truncated 50 KiB output for a completed tool call | `test_reborn_webui_v2_tool_gates.py::test_reborn_v2_tool_turn_records_result_and_final_reply` |
-| Recover when a tool fails, a tool call is truncated, or the model loops | `test_reborn_webui_v2_legacy_tool_execution.py`, `test_agent_loop_recovery.py` (4), `test_v2_engine_error_handling.py` |
+| Recover when a tool fails, a tool call is truncated, or the model loops | `test_reborn_webui_v2_legacy_tool_execution.py` |
 | See the approval card with payload details, approve/deny, and see it disable while resolving | `test_reborn_webui_v2_legacy_approval.py` (8) |
 | Not send messages while a gate is pending — but keep using other threads | `test_reborn_webui_v2_legacy_approval.py::test_reborn_legacy_pending_approval_does_not_block_other_thread` |
-| Approve/deny/always from Slack or Telegram DMs, and resolve a channel gate from the web | `test_channel_approval_gates.py` (9) |
+| Approve/deny from Slack or Telegram DMs | Rust only: `tests/integration/group_approvals/scenario_submit_inbound_approval_resolution.rs`, `tests/integration/delivery_user_journeys.rs` |
 | Cancel an in-flight turn from the UI | `test_reborn_webui_v2_tool_gates.py::test_reborn_v2_cancel_in_flight_turn_ends_cancelled` |
-| Paste a manual token in the auth card, with the token never landing in the DOM or history | `test_reborn_webui_v2_legacy_auth_flows.py` (13), `test_v2_github_pat_flow.py` (7) |
-| Set per-tool permissions and "always approve", surviving reload and restart | `test_reborn_webui_v2_legacy_tool_permissions.py` (9), `test_tool_permissions.py` (6), `test_v2_engine_approval_flow.py` (7) |
-| Receive one authentication gate without a duplicate instruction response | `test_auth_no_duplicate_response.py` (pending legacy migration #6369) |
+| Paste a manual token in the auth card, with the token never landing in the DOM or history | `test_reborn_webui_v2_legacy_auth_flows.py` (13) |
+| Set per-tool permissions and "always approve", surviving reload and restart | `test_reborn_webui_v2_legacy_tool_permissions.py` (8) |
+| Receive one authentication gate without a duplicate instruction response | `test_reborn_webui_v2_legacy_auth_flows.py::test_reborn_legacy_auth_prompt_does_not_duplicate_as_assistant_text` |
 
 ### 6.3 OAuth & credentials
 | The user can… | Evidence |
 |---|---|
-| Complete a Google/GSuite OAuth round trip with PKCE, redirect-URI and client-binding checks | `test_v2_gsuite_oauth_flow.py` (11), `test_v2_engine_oauth_google.py` (5) |
-| Complete a Notion **MCP** OAuth round trip and have the bearer injected into `tools/call` | `test_v2_notion_mcp_oauth_flow.py` (13) |
-| Complete OAuth for WASM tools, WASM channels and MCP servers, including provider-error, exchange-failure and replayed-callback paths | `test_v2_auth_oauth_matrix.py` (19), `test_extension_oauth.py` (10), `test_mcp_auth_flow.py` (11) |
-| Have an expired token refreshed automatically via the hosted proxy, without leaking `client_secret` | `test_oauth_refresh.py` (4) |
-| Cancel mid-auth, submit an empty/invalid token, and recover | `test_v2_engine_auth_cancel.py`, `test_v2_engine_auth_flow.py` (19) |
-| Trust OAuth URLs are well-formed and identical across channels (bug #992) | `test_oauth_url_parameters.py` (8) |
-| Have credentials stay per-user and per-thread scoped | `test_v2_kernel_auth_gateway_flow.py` (3), `test_skill_oauth_flow.py` (6), `test_oauth_credential_fallback.py` |
+| Complete a Google/GSuite OAuth round trip with PKCE | Rust only: `tests/integration/auth/oauth_connect.rs` |
+| Trust that the mock OIDC provider behind the SSO suite still rejects a missing PKCE verifier, a wrong redirect URI and another client's refresh token | `test_mock_oauth_idp.py` (5) |
+| Retry an OAuth connect after a denied consent, an expired flow, a closed popup or a replayed callback | Rust only: `tests/integration/auth/oauth_popup_journeys.rs` |
+| Have an expired token refreshed automatically | Rust only: `tests/integration/auth/oauth_refresh.rs` |
+| Cancel mid-auth, have a token rejected, and recover | `test_reborn_webui_v2_legacy_auth_flows.py` |
+| Have an auth prompt in one thread leave another thread usable | `test_reborn_webui_v2_legacy_auth_flows.py::test_reborn_legacy_auth_prompt_does_not_block_other_thread` |
 | Sign in with Google-shaped SSO and have two users keep separate threads and notification inboxes | `test_reborn_webui_v2_sso.py` |
 
 ### 6.4 Extensions & MCP (UI + API)
 | The user can… | Evidence |
 |---|---|
-| Browse the registry, search, install, configure, remove and reinstall an extension | `test_reborn_webui_v2_legacy_extensions.py` (36), `test_extensions.py` (59), `test_wasm_lifecycle.py` (35) |
+| Browse the registry, search, install, configure, remove and reinstall an extension | `test_reborn_webui_v2_legacy_extensions.py` (36) |
 | Configure a credential-backed extension and read setup and configured feedback in the light theme | `test_reborn_webui_v2_smoke.py::test_reborn_v2_extension_configure_uses_shared_form_and_feedback` |
 | Recover when the catalog fails, enrichment fails, install fails, or they're offline | `test_reborn_webui_v2_legacy_extensions.py` |
-| Fill in a configure modal (all field variants, https-only setup URLs, focus trapping, enter-to-submit) | `test_reborn_webui_v2_legacy_extensions.py`, `test_extensions.py` |
-| See the right button label for authed vs unauthed extensions (#2235) | `test_settings_extensions_labels.py` (5) |
+| Fill in a configure modal (all field variants, https-only setup URLs, focus trapping, enter-to-submit) | `test_reborn_webui_v2_legacy_extensions.py` |
+| See the right button label for authed vs unauthed extensions (#2235) | `test_reborn_webui_v2_legacy_extensions.py::test_reborn_legacy_channel_connect_label_depends_on_authentication` |
 | Register a custom hosted MCP server and install it with bearer or OAuth | `test_reborn_webui_v2_custom_mcp.py` (3) |
-| Have uninstall delete that extension's secrets while preserving shared credentials | `test_extension_uninstall_cleanup.py` (4) |
+| Have uninstall delete that extension's secrets while preserving shared credentials | Rust only: `standalone_extension_remove_revokes_exclusive_credential_so_reactivation_requires_auth` and `standalone_extension_remove_preserves_shared_credential_used_by_another_extension` in `crates/extensions/ironclaw_extension_manager/src/extension_lifecycle_capabilities.rs` |
 | Install a private/imported tool and have per-user visibility respected | `test_reborn_private_tool_installs.py` |
 | Drive the whole lifecycle over the API without a browser | `test_reborn_webui_v2_extensions_api.py` (4) |
 
 ### 6.5 Channels
 | The user can… | Evidence |
 |---|---|
-| Set up Slack, DM the bot / @-mention it, get a threaded reply, and have bot/subtype messages ignored | `test_slack_e2e.py` (13) |
-| Have Slack reject bad HMAC, missing headers, unauthorized users, malformed payloads | `test_slack_e2e.py` |
 | Configure → connect → use → remove Slack through the *generic* channel routes | `test_reborn_slack_channel_e2e.py` |
-| Set up Telegram (webhook or polling), DM it, edit a message, get long messages chunked, survive rate limits and bad payloads | `test_telegram_e2e.py` (13) |
-| Activate Telegram from the UI and move through pairing states | `test_telegram_hot_activation.py` (6), `test_telegram_token_validation.py` |
-| Pair a Telegram account by pasting the code in the right place (#3317) | `test_telegram_pairing_chat_claim.py` (4), `test_channel_pairing_flow.py` (6), `test_pairing.py` (7) |
-| Send events over the HTTP webhook channel with HMAC-SHA256 auth | `test_webhook.py` (11) |
+| Have Slack and Telegram deliveries with a bad signature or secret, or from an unconnected user, refused before a turn starts | Rust only: `tests/integration/extension_ingress.rs`, `tests/integration/extension_delivery.rs` |
+| DM the Telegram bot and get one coordinated reply | Rust only: `tests/integration/extension_delivery.rs::telegram_update_becomes_a_turn_and_a_coordinated_reply` |
+| Open Telegram's configure dialog and find the pairing panel | `test_reborn_webui_v2_legacy_extensions.py::test_reborn_legacy_telegram_configure_hosts_pairing_panel` |
+| Pair a Telegram account | Rust only: `tests/integration/extension_delivery.rs::paired_telegram_bot_actor_turns_attribute_to_the_user_and_disconnect_revokes_admission`, `tests/integration/webui_v2_product_api.rs::telegram_setup_separates_bot_pairing_from_personal_device_link` |
 
 ### 6.6 Automations, routines & projects
 | The user can… | Evidence |
 |---|---|
 | Create an automation through chat; run it now, rename, pause, resume, reload, and delete it through the UI with persisted API state; disable run-now while a request is pending, a fire or run is active, a duplicate click is in flight, or the scheduler is off; keep the list visible while filtering; dismiss and clear safe mutation-error toasts; and open a failed run or its scoped logs | `test_reborn_webui_v2_smoke.py::test_reborn_v2_automation_lifecycle_persists_from_ui`, `…::test_reborn_v2_automation_run_now_respects_active_fire_and_scheduler`, `…::test_reborn_v2_automation_filter_keeps_list_visible_while_loading`, `…::test_reborn_v2_automation_action_error_toast_is_safe_dismissible_and_cleared_on_retry`, `…::test_reborn_v2_automation_failed_run_actions_are_clickable`, `test_reborn_webui_v2_automation_trace_outbound_api.py` (4) |
-| Create event-triggered routines, have them fire on match, respect cooldown, pause/resume | `test_routine_event_batch.py` (8) |
-| Run a full-job routine end-to-end with tools, trigger it manually, see failures in the UI | `test_routine_full_job.py` (3) |
-| Have routines run with injected OAuth credentials | `test_routine_oauth_credential_injection.py` (3) |
-| Create a Gmail-draft mission, pause it for authentication, and resume it after OAuth | `test_mission_gmail_3133.py` (pending legacy migration #6369) |
-| Still reach their v1 routines after upgrading to v2 (#2982) | `test_routines_tab_after_v2_upgrade.py` (11) |
-| Use the Missions tab instead of the removed Routines tab and activity strip | `test_v2_activity_shell.py` (2; pending legacy migration #6369) |
-| See routines created in one surface from another (owner scope) | `test_owner_scope.py` (3) |
-| Browse projects, create one, open a scoped chat, list and download workspace files | `test_reborn_webui_v2_legacy_projects.py` (6), `test_project_detail.py` (3), `test_reborn_v2_file_download.py` (4) |
+| Browse projects, create one, open a scoped chat, list and download workspace files | `test_reborn_webui_v2_legacy_projects.py` (6), `test_reborn_v2_file_download.py` (4) |
 | Open notifications with immediate feedback while its lazy chunk loads; read approval, authentication, completed, and failed notifications from the generic server-backed Inbox; drive real scheduled approval/auth gates through resolution; persist read state across a fresh client; mark one or all as read; wait for a matching final reply before acknowledging completion; and open the source thread | `test_reborn_webui_v2_notifications.py` (12) |
 
 ### 6.7 Settings, skills & admin
 | The user can… | Evidence |
 |---|---|
-| Search across settings sections and clear the search | `test_reborn_webui_v2_legacy_settings_search.py` (6), `test_settings_search.py` (5) |
+| Search across settings sections and clear the search | `test_reborn_webui_v2_legacy_settings_search.py` (6) |
 | Fetch NEAR AI model capabilities, save only allowed model metadata, and retain exact Text/Image capability tags across Inference selectors and a page reload | `test_reborn_webui_v2_smoke.py::test_reborn_v2_model_capability_tags_persist_after_policy_reload` |
 | As an admin, publish the active provider's allowlist/default from Settings; then, as a non-admin member, choose a long-name allowed model, verify the selector stacks at narrow width and right-aligns at wide width without overflow, and have that preference reach future provider requests across chats without changing another member's workspace-default routing | `test_reborn_webui_v2_smoke.py::test_reborn_v2_settings_model_preference_reaches_provider` |
 | Add, test, activate, edit and delete a custom inference provider | `test_reborn_webui_v2_legacy_settings_search.py` |
 | Add/edit/delete skills, with read-only sources locked | `test_reborn_webui_v2_legacy_skills.py` (3), `test_reborn_webui_v2_skills_api.py` (3) |
 | Filter scoped logs by target and level with the shared SelectMenu while polling and pagination continue | `test_reborn_webui_v2_smoke.py::test_reborn_v2_logs_page_passes_scope_to_api_and_renders_context` |
-| Use plan mode (`/plan`, checklist, approve, status) | `test_plan_mode.py` (5) |
 | As an admin: create users, hand out one-time tokens, page the user list, set roles, suspend/activate, manage write-only secrets, delete users | `test_admin_api.py` (18) |
-| Bootstrap as the single-tenant owner with stable identity | `test_ownership_model.py` (8), `test_multi_tenant_greeting.py` |
-| Customize their gateway layout/widgets by chatting | `test_widget_customization.py` (4) |
 
 ### 6.8 APIs (OpenAI-compatible, filesystem, operator)
 | The user can… | Evidence |
 |---|---|
-| Use the Responses API (non-streaming, streaming SSE, continue, retrieve, context injection, auth/validation errors, and successful external output round-tripping through `result_read`) | `test_reborn_responses_api.py` (15), `test_reborn_webui_v2_legacy_responses_api.py` (14), `test_responses_api.py` (9) |
+| Use the Responses API (non-streaming, streaming SSE, continue, retrieve, context injection, auth/validation errors, and successful external output round-tripping through `result_read`) | `test_reborn_responses_api.py` (14), `test_reborn_webui_v2_legacy_responses_api.py` (13) |
 | Use chat-completions with idempotency replay and streaming | `test_reborn_responses_api.py` |
 | Mix internal and external tools in one response and get failures back to the LLM | `test_reborn_responses_api.py` |
 | List thread files and browse filesystem mounts, with path traversal rejected | `test_reborn_webui_v2_filesystem_api.py` (3) |
@@ -580,14 +560,14 @@ entries.
 |---|---|
 | Kill the process (`kill -9`) and still find their history | `test_reborn_blackbox_smoke.py` (5) |
 | Restart gracefully and keep thread history and "always approve" | `test_reborn_blackbox_smoke.py`, `test_reborn_webui_v2_legacy_tool_permissions.py::test_reborn_legacy_always_approve_survives_reborn_restart` |
-| Not be XSS'd by assistant or user content | `test_reborn_webui_v2_legacy_rendering.py` (3), `test_csp.py` (4) |
+| Not be XSS'd by assistant or user content | `test_reborn_webui_v2_legacy_rendering.py` (2) |
 | Upload and reselect attachments within count/size/type limits, with extraction and placeholders | `test_reborn_webui_v2_legacy_attachments.py` (8) |
 | Have the model retried on HTTP errors and broken SSE streams, and cancel a slow inference | `test_reborn_webui_v2_streaming_run_control_api.py` |
 
 ### 6.10 Provider contracts & fixtures (Emulate-backed)
 | What is proven | Evidence |
 |---|---|
-| Gmail/Calendar/Drive/Docs/Sheets/Slides, Slack and GitHub read+write contracts against a real provider emulator | `test_emulate_reborn_provider_contracts.py` (14), `test_reborn_emulate_full_path.py` (5) |
+| Gmail/Calendar/Drive/Docs/Sheets/Slides, Slack and GitHub read+write contracts against a real provider emulator | `test_emulate_reborn_provider_contracts.py` (14) |
 | Harvested live-QA traces replay through the served binary and mutate real provider state | `test_reborn_qa_trace_full_path.py` (6), `test_reborn_qa_trace_replay.py` (19) |
 | Provider faults (status, timeout, connection reset, truncated body, lost ack, credential lifecycle) behave safely and never leak credentials | `test_provider_fault_proxy.py` (18), `test_provider_operation_types.py` (4) |
 | Each journey gets a clean provider world (reset really resets) | `test_provider_world_isolation.py` (9) |
@@ -624,7 +604,9 @@ verify it.
 | **Attachments** have no group scenario | Covered flat (`attach.rs`) and in the browser (`test_reborn_webui_v2_legacy_attachments.py`), but not cross-thread/cross-actor. |
 | **Model delivery into the run's own conversation** has no scenario for its denial | Covered at crate tier only (`crates/product/ironclaw_assistant/src/model_channel_delivery/tests.rs`, `deliver_for_model_denies_origin_conversation_target`). |
 | **Sub-agents** have no group scenario | `reborn_subagent_spawn_e2e.rs` + `subagent_await_edge.rs` only. |
-| **Python E2E skip/xfail debt** | Tracked separately in `tests/e2e/E2E_DEBT.md` (ClawHub skills, legacy Gmail/MCP OAuth prerequisites, Telegram OAuth placeholders, portfolio widget, v2 auth/OAuth xfails). Do not silently un-xfail. |
+| **Channel approval edge cases** have no scenario | Nothing drives replying "always" to an approval in a Slack or Telegram conversation, or proves that a gate raised by a Slack app mention never posts its card to the owner's DM. Plain approve and deny replies are covered (§6.2). |
+| **Provider chains that end in Slack** have no runnable scenario | GitHub release, Calendar plus Drive, Gmail, and Slack to Drive, each summarised into Slack. The single operations are covered by `test_reborn_qa_trace_full_path.py`; the chains are not. |
+| **Python E2E skip/xfail debt** | Tracked separately in `tests/e2e/E2E_DEBT.md` (ClawHub skills). Do not silently un-xfail. |
 | **Live-model tool-misuse patterns** are documented but not gated | `tests/e2e/LIVE_TOOL_FAILURES.md` — the assistant claiming a write it never made, etc. No test fails on these today. |
 | **Observability** export is partial | The Prometheus scrape is covered (`operator_metrics.rs`; routes at crate tier in `ironclaw_webui/tests/operator_observability_routes.rs`). There is no OTLP exporter yet. Production's decorator call sites are pinned at the composition tier (`runtime/tests/core/production_build.rs`, `runtime/tests/core/llm_gateway.rs`). |
 

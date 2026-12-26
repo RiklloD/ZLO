@@ -261,9 +261,6 @@ jobs:
             --features test-support \
             --target-dir "${CARGO_TARGET_DIR:-target}/e2e-sso"
 
-      - name: Mark OpenAI-compatible binary build
-        run: touch target/debug/.ironclaw-reborn-openai-compat.stamp
-
       # Instrumented build scripts can emit profiles during compilation.
       # Clear those before pytest so the post-E2E assertion proves the
       # shipping binary itself ran and contributed coverage.

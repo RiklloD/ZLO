@@ -27,10 +27,6 @@ async def _empty_issues(emulate_url: str) -> None:
     assert items == [], items
 
 
-async def _seeded_issue(emulate_url: str) -> None:
-    await seed_issue(emulate_url)
-
-
 async def _seeded_label_issue(emulate_url: str, *, assigned: bool) -> None:
     await seed_issue(emulate_url)
     await github_request(
@@ -162,7 +158,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.get_issue",
         arguments={**BASE_ARGS, "issue_number": 1},
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_seeded_issue_read_outcome,
     ),
     ProviderOperationCase(
@@ -170,7 +166,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.list_issues",
         arguments={**BASE_ARGS, "state": "open"},
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_seeded_issue_read_outcome,
     ),
     ProviderOperationCase(
@@ -182,7 +178,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
             "repository": f"{OWNER}/{REPO}",
             "type": "issue",
         },
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_seeded_issue_read_outcome,
     ),
     ProviderOperationCase(
@@ -194,7 +190,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
             "repository": f"{OWNER}/{REPO}",
             "type": "issue",
         },
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_seeded_issue_read_outcome,
     ),
     ProviderOperationCase(
@@ -207,7 +203,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
             "title": UPDATED_ISSUE,
             "state": "closed",
         },
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_updated_issue_outcome,
     ),
     ProviderOperationCase(
@@ -215,7 +211,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.create_issue_comment",
         arguments={**BASE_ARGS, "issue_number": 1, "body": COMMENT},
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_comment_outcome(COMMENT),
     ),
     ProviderOperationCase(
@@ -223,7 +219,7 @@ GITHUB_ISSUE_PROVIDER_OPERATION_CASES = (
         provider_service="github",
         capability_id="github.comment_issue",
         arguments={**BASE_ARGS, "issue_number": 1, "body": COMMENT},
-        assert_baseline=_seeded_issue,
+        assert_baseline=seed_issue,
         assert_outcome=_comment_outcome(COMMENT),
     ),
     ProviderOperationCase(
