@@ -366,26 +366,28 @@ impl TurnFold {
     }
 }
 
-/// `model/list` rows: visible models, the default first.
-pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
+/// `model/list` rows: visible models across one or more pages, the default first.
+pub(crate) fn model_rows_pages(pages: &[Value]) -> (Vec<String>, Option<String>) {
     let mut models = Vec::new();
     let mut default = None;
-    for m in list["data"].as_array().into_iter().flatten() {
-        if m.get("hidden").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(id) = m
-            .get("model")
-            .or_else(|| m.get("id"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        if m.get("isDefault").and_then(Value::as_bool) == Some(true) {
-            default = Some(id.to_string());
-        }
-        if !models.iter().any(|x| x == id) {
-            models.push(id.to_string());
+    for list in pages {
+        for m in list["data"].as_array().into_iter().flatten() {
+            if m.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = m
+                .get("model")
+                .or_else(|| m.get("id"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if m.get("isDefault").and_then(Value::as_bool) == Some(true) {
+                default = Some(id.to_string());
+            }
+            if !models.iter().any(|x| x == id) {
+                models.push(id.to_string());
+            }
         }
     }
     if let Some(d) = &default {
@@ -393,6 +395,12 @@ pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
         models.insert(0, d.clone());
     }
     (models, default)
+}
+
+/// `model/list` rows: visible models, the default first.
+#[cfg(test)]
+pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
+    model_rows_pages(std::slice::from_ref(list))
 }
 
 #[cfg(test)]

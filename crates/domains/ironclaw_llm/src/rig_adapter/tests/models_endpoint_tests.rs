@@ -220,8 +220,150 @@ fn parse_models_page_returns_gemini_continuation_token() {
     let body = br#"{"models":[{"name":"models/gemini-4-argon"}],"nextPageToken":"abc"}"#;
     let (ids, next) = parse_models_page("gemini", ModelsShape::GeminiModels, body).expect("parses");
     assert_eq!(ids, vec!["gemini-4-argon"]);
-    assert_eq!(next.as_deref(), Some("abc"));
+    let next = next.expect("continuation page");
+    assert_eq!(next.param, "pageToken");
+    assert_eq!(next.token, "abc");
     let (_, none) =
         parse_models_page("gemini", ModelsShape::OpenAiData, br#"{"data":[]}"#).expect("parses");
     assert!(none.is_none());
+}
+
+#[tokio::test]
+async fn anthropic_factory_paginates_models_endpoint() {
+    use secrecy::SecretString;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        let pages = [
+            r#"{"data":[{"id":"claude-opus-5-6"},{"id":"claude-sonnet-5-6"}],"has_more":true,"last_id":"claude-sonnet-5-6"}"#,
+            r#"{"data":[{"id":"claude-opus-5-5"}],"has_more":false,"last_id":"claude-opus-5-5"}"#,
+        ];
+        for body in pages {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test may have finished reading the captured request already"
+            )]
+            let _ = req_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "mock-server socket I/O; a broken exchange fails the client-side assertion instead"
+            )]
+            let _ = sock.write_all(resp.as_bytes()).await;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "mock-server socket I/O; a broken exchange fails the client-side assertion instead"
+            )]
+            let _ = sock.flush().await;
+        }
+    });
+
+    let config = crate::config::RegistryProviderConfig::generic(
+        crate::registry::ProviderProtocol::Anthropic,
+        "anthropic",
+        Some(SecretString::from("test-anthropic-key".to_string())),
+        format!("http://{addr}"),
+        "claude-opus-5-6",
+    );
+    let provider = crate::create_anthropic_from_registry(&config, 30).expect("provider builds");
+    let models = provider.list_models().await.expect("lists models");
+    assert_eq!(
+        models,
+        vec!["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"]
+    );
+
+    let first = req_rx.recv().await.expect("first request");
+    let second = req_rx.recv().await.expect("second request");
+    let line = |r: &str| r.lines().next().unwrap_or_default().to_string();
+    assert!(
+        line(&first).starts_with("GET /v1/models?limit=1000 "),
+        "unexpected first request line: {}",
+        line(&first)
+    );
+    assert!(
+        line(&second).starts_with("GET /v1/models?limit=1000&after_id=claude-sonnet-5-6 "),
+        "unexpected second request line: {}",
+        line(&second)
+    );
+}
+
+#[tokio::test]
+async fn openrouter_and_deepseek_factories_list_models() {
+    use secrecy::SecretString;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn serve_once(body: &'static str) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "mock-server socket I/O; a broken exchange fails the client-side assertion instead"
+                )]
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "mock-server socket I/O; a broken exchange fails the client-side assertion instead"
+                )]
+                let _ = sock.write_all(resp.as_bytes()).await;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "mock-server socket I/O; a broken exchange fails the client-side assertion instead"
+                )]
+                let _ = sock.flush().await;
+            }
+        });
+        addr
+    }
+
+    let or_addr = serve_once(r#"{"data":[{"id":"anthropic/claude-opus-5-6"}]}"#).await;
+    let or_cfg = crate::config::RegistryProviderConfig::generic(
+        crate::registry::ProviderProtocol::OpenRouter,
+        "openrouter",
+        Some(SecretString::from("sk-or-test".to_string())),
+        format!("http://{or_addr}/api/v1"),
+        "openai/gpt-4o",
+    );
+    let or_provider =
+        crate::create_openrouter_from_registry(&or_cfg, 30).expect("openrouter builds");
+    assert_eq!(
+        or_provider.list_models().await.expect("openrouter models"),
+        vec!["anthropic/claude-opus-5-6"]
+    );
+
+    let ds_addr =
+        serve_once(r#"{"data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}"#).await;
+    let ds_cfg = crate::config::RegistryProviderConfig::generic(
+        crate::registry::ProviderProtocol::DeepSeek,
+        "deepseek",
+        Some(SecretString::from("sk-ds-test".to_string())),
+        format!("http://{ds_addr}"),
+        "deepseek-chat",
+    );
+    let ds_provider = crate::create_deepseek_from_registry(&ds_cfg, 30).expect("deepseek builds");
+    assert_eq!(
+        ds_provider.list_models().await.expect("deepseek models"),
+        vec!["deepseek-chat", "deepseek-reasoner"]
+    );
 }

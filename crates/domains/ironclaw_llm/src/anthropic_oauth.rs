@@ -212,17 +212,18 @@ impl AnthropicProvider {
         let api_key = config.api_key.clone().ok_or_else(|| LlmError::AuthFailed {
             provider: config.provider_id.clone(),
         })?;
-        // Anthropic model discovery: `GET {base}/v1/models` with `x-api-key` +
-        // `anthropic-version`.
+        // Anthropic model discovery: `GET {base}/v1/models?limit=1000` with
+        // `x-api-key` + `anthropic-version`, following `has_more` + `last_id`
+        // (`after_id`) when more than one page is returned.
         let discovery_base = versioned_base_url(config.base_url.as_str());
         let models_endpoint = crate::rig_adapter::ModelsEndpoint {
             provider_id: config.provider_id.clone(),
-            url: format!("{discovery_base}/models"),
+            url: format!("{discovery_base}/models?limit=1000"),
             auth: crate::rig_adapter::ModelsAuth::AnthropicKey {
                 api_key: api_key.expose_secret().to_string(),
                 version: ANTHROPIC_API_VERSION.to_string(),
             },
-            shape: crate::rig_adapter::ModelsShape::OpenAiData,
+            shape: crate::rig_adapter::ModelsShape::AnthropicModels,
             extra_headers: reqwest::header::HeaderMap::new(),
         };
         Self::build(

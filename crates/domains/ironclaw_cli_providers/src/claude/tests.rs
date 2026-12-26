@@ -221,3 +221,74 @@ fn autocompact_takes_only_what_the_cli_accepts() {
     assert_eq!(autocompact_setting(Some("auto")), None);
     assert_eq!(autocompact_setting(None), None);
 }
+
+#[tokio::test]
+async fn catalog_probes_cli_models_caches_success_and_does_not_cache_failure() {
+    use ironclaw_orchestrator::model::ThreadScope;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let count_file = dir.path().join("probe.count");
+    let mode_file = dir.path().join("probe.mode");
+    let cli = dir.path().join("claude");
+    // Fake CLI: increments counter on each invocation; fails while mode=="fail",
+    // otherwise answers the `initialize` control_request with live models.
+    let script = format!(
+        r#"#!/bin/sh
+echo 1 >> '{count}'
+if [ "$(cat '{mode}' 2>/dev/null)" = "fail" ]; then
+  exit 1
+fi
+read -r _line
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"ironclaw-models-probe","response":{{"models":[{{"value":"default","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["low","medium","high","xhigh","max"]}},{{"value":"opus","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["low","medium","high","xhigh","max"]}},{{"value":"sonnet","resolvedModel":"claude-sonnet-5-6","supportedEffortLevels":["low","medium","high"]}}]}}}}}}'
+"#,
+        count = count_file.display(),
+        mode = mode_file.display(),
+    );
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    login(&dir.path().join(".claude.json"), Some("acct-a"));
+
+    let recorder = Arc::new(Recorder::default());
+    let rt = runtime(dir.path(), cli, &recorder);
+    let scope = ThreadScope {
+        tenant_id: ironclaw_host_api::ids::TenantId::new("t").unwrap(),
+        user_id: ironclaw_host_api::ids::UserId::new("u").unwrap(),
+        agent_id: None,
+        project_id: None,
+    };
+
+    // Cold-cache failure falls back without poisoning the cache.
+    std::fs::write(&mode_file, "fail").unwrap();
+    let first = rt.catalog(&scope).await.unwrap();
+    assert!(first[0].authenticated);
+    assert!(!first[0].models.is_empty());
+
+    // Once the CLI succeeds, catalog returns the live models and efforts.
+    std::fs::write(&mode_file, "ok").unwrap();
+    let second = rt.catalog(&scope).await.unwrap();
+    assert_eq!(
+        second[0].models,
+        vec!["claude-opus-5-6", "claude-sonnet-5-6"]
+    );
+    assert_eq!(
+        second[0].model_efforts.get("claude-opus-5-6").unwrap(),
+        &vec!["low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(
+        second[0].model_efforts.get("claude-sonnet-5-6").unwrap(),
+        &vec!["low", "medium", "high"]
+    );
+
+    // Subsequent call within TTL reuses the cached probe.
+    let third = rt.catalog(&scope).await.unwrap();
+    assert_eq!(
+        third[0].models,
+        vec!["claude-opus-5-6", "claude-sonnet-5-6"]
+    );
+    let invocations = std::fs::read_to_string(&count_file)
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(invocations, 2, "failed probe + one cached success probe");
+}
