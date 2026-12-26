@@ -709,10 +709,13 @@ impl ProcessJournalMaterializedState {
             request.scope_filter.as_ref(),
             request.process_kind_filter.as_ref(),
             request.now,
+            &request.ended_workers,
         );
         let mut recovered = Vec::new();
         for process_id in expired {
-            if self.requeue_awaits_grace(process_id, request.now, lease_duration)? {
+            if !self.leased_to_ended_worker(process_id, &request.ended_workers)
+                && self.requeue_awaits_grace(process_id, request.now, lease_duration)?
+            {
                 continue;
             }
             let cursor = self.next_cursor();
@@ -760,7 +763,10 @@ impl ProcessJournalMaterializedState {
                     // in `tests/integration/lease_wedge.rs`.
                     //
                     // The journal is the only authority on ownership; do not add
-                    // a runtime liveness probe.
+                    // a runtime liveness probe. The one thing that stands in for
+                    // the two windows is proof that the worker's whole process
+                    // has ended (`request.ended_workers`, `crate::worker_lock`):
+                    // it can neither renew nor write again.
                     (
                         ProcessLifecycleStatus::Queued,
                         ProcessJournalKind::Resumed,
@@ -792,6 +798,17 @@ impl ProcessJournalMaterializedState {
         Ok(StoredCommandOutcome::Recovered(
             RecoverExpiredProcessLeasesResponse { recovered },
         ))
+    }
+
+    fn leased_to_ended_worker(
+        &self,
+        process_id: ProcessId,
+        ended_workers: &[crate::ProcessWorkerId],
+    ) -> bool {
+        self.processes
+            .get(&process_id)
+            .and_then(|snapshot| snapshot.lease.as_ref())
+            .is_some_and(|lease| ended_workers.contains(&lease.worker_id))
     }
 
     /// Whether a checkpointed process that recovery would requeue must be left
@@ -1462,6 +1479,7 @@ impl ProcessJournalMaterializedState {
         scope_filter: Option<&ResourceScope>,
         process_kind_filter: Option<&ProcessKind>,
         now: ironclaw_host_api::Timestamp,
+        ended_workers: &[crate::ProcessWorkerId],
     ) -> Vec<ProcessId> {
         self.processes
             .values()
@@ -1481,12 +1499,24 @@ impl ProcessJournalMaterializedState {
                 snapshot
                     .lease
                     .as_ref()
-                    .and_then(|lease| lease.lease_expires_at)
-                    .is_some_and(|expires_at| expires_at <= now)
+                    .is_some_and(|lease| lease_is_over(lease, now, ended_workers))
             })
             .map(|snapshot| snapshot.process_id)
             .collect()
     }
+}
+
+/// Whether recovery may take `lease` from its worker: its time ran out, or the
+/// worker is proven to have ended.
+pub(super) fn lease_is_over(
+    lease: &crate::ProcessLeaseSnapshot,
+    now: ironclaw_host_api::Timestamp,
+    ended_workers: &[crate::ProcessWorkerId],
+) -> bool {
+    lease
+        .lease_expires_at
+        .is_some_and(|expires_at| expires_at <= now)
+        || ended_workers.contains(&lease.worker_id)
 }
 
 #[cfg(test)]
