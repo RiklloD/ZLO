@@ -1,4 +1,4 @@
-import QRCode from "qrcode";
+import { encodeLinkQr } from "../lib/encode-link-qr";
 import React from "react";
 import { Button } from "../design-system/button";
 
@@ -94,7 +94,7 @@ export function LinkPayloadPanel({
       return undefined;
     }
     let cancelled = false;
-    Promise.resolve(QRCode.toDataURL(payload))
+    encodeLinkQr(payload)
       .then((dataUrl) => {
         if (!cancelled) setQrDataUrl(dataUrl);
       })

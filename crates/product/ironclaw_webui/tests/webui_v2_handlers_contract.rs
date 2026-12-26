@@ -1999,6 +1999,19 @@ impl ProductSurface for StubServices {
         ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
         ProductSurfaceError,
     > {
+        if request.operation_id.as_str()
+            == ironclaw_attachments::transfer::ATTACHMENT_CHUNK_COMMAND.id
+        {
+            let output = serde_json::json!({"next": request.input["total"]});
+            self.invoke_calls.lock().expect("lock").push((
+                request.operation_id,
+                request.input,
+                request.activity_id,
+            ));
+            return Ok(
+                ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse { output },
+            );
+        }
         if matches!(
             request.operation_id.as_str(),
             NOTIFICATIONS_MARK_READ_COMMAND_ID
@@ -2894,6 +2907,57 @@ async fn artifact_and_admin_scrape_routes_follow_their_own_gates() {
     assert_eq!(queries[0].view_id, ADMIN_THREAD_SCRAPE_THREADS_VIEW.id);
     assert_eq!(queries[1].view_id, ADMIN_THREAD_SCRAPE_ARTIFACT_VIEW.id);
     assert_eq!(queries[2].view_id, ADMIN_THREAD_SCRAPE_RUN_ARTIFACT_VIEW.id);
+}
+
+#[tokio::test]
+async fn attachment_chunk_accepts_one_full_raw_part_and_requires_digest() {
+    use ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES as SIZE;
+    let services = Arc::new(StubServices::default());
+    let router = router_with(services.clone());
+    let request = || {
+        Request::builder().method(Method::POST)
+        .uri(format!("/api/webchat/v2/threads/thread-x/uploads/7c652d26-b52e-44ca-88a5-476d675f2639/0/{SIZE}"))
+        .header("content-type", "application/octet-stream")
+    };
+    let digest = "a".repeat(64);
+    let missing = router
+        .clone()
+        .oneshot(request().body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(missing.status().is_client_error());
+    let oversized = router
+        .clone()
+        .oneshot(
+            request()
+                .header("x-zlo-sha256", &digest)
+                .body(Body::from(vec![0; SIZE + 1]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let response = router
+        .oneshot(
+            request()
+                .header("x-zlo-sha256", &digest)
+                .body(Body::from(vec![255; SIZE]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(read_json(response).await["next"], SIZE);
+    let calls = services.invoke_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let input = &calls[0].1;
+    assert_eq!(input["thread_id"], "thread-x");
+    assert_eq!(input["sha256"], digest);
+    assert_eq!(input["offset"], 0);
+    assert_eq!(
+        input["data_base64"].as_str().unwrap().len(),
+        SIZE.div_ceil(3) * 4
+    );
 }
 
 // The attachment-bytes route carries three path segments and returns raw
@@ -4607,6 +4671,7 @@ async fn get_session_returns_caller_identity_and_capabilities() {
     assert_eq!(body["user_id"], "user-alpha");
     assert_eq!(body["capabilities"]["operator_webui_config"], true);
 
+    assert_eq!(body["attachment_chunk_bytes"], 4 * 1024 * 1024);
     // The session advertises the inline-attachment contract so the browser
     // file picker derives its `accept` set and size budgets from the server
     // rather than a static frontend list that can drift. The `accept` tokens

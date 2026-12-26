@@ -113,7 +113,7 @@ pub fn zlo_cell(step: Option<ZloStep>, checking: bool) -> str {
     let .Some(z) = step else { return if checking { "Checking…" } else { "—" } }
     let p = z.pending()
     let what = if p.behind > 0 { zlo.updates.changes(p.behind) } else { zlo.updates.short(p.to) }
-    let said = if z is .Install(_) { "$what, downloaded" } else { what }
+    let said = if z is .Install(_) { "$what, downloaded" } else if p.local { "$what · build locally" } else { what }
     if checking { "$said · checking…" } else { said }
 }
 

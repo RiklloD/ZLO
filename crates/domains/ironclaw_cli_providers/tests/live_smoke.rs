@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_cli_providers::bridge::{CliBridge, GateAnswer, LiveEvent};
-use ironclaw_cli_providers::{antigravity, claude, muse};
+use ironclaw_cli_providers::{acp, antigravity, claude, muse};
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::model::{Millis, ThreadRecord, ThreadScope};
 use ironclaw_orchestrator::runtime::*;
@@ -590,4 +590,24 @@ async fn claude_live_turn_with_tasks_and_a_steer() {
     assert!(gates.is_empty(), "task tools need no gate: {gates:?}");
     let (_, _, plan) = plan.expect("the task list became the plan");
     assert!(plan.entries.iter().any(|e| e.content.contains("Canary")));
+}
+
+/// Every ACP agent installed here answers one turn on its own default model.
+#[tokio::test]
+#[ignore = "calls the real ACP agents"]
+async fn acp_agents_live() {
+    for agent in acp::agents::AGENTS {
+        let found = std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(agent.binary))
+                .find(|p| p.is_file())
+        });
+        let Some(binary) = found else { continue };
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let sink = Arc::downgrade(&recorder) as Weak<dyn TurnEventSink>;
+        let config = acp::AcpConfig::new(dir.path(), agent, binary);
+        let rt = acp::AcpRuntime::new(config, sink, None, &Default::default()).unwrap();
+        one_turn(&rt, &recorder).await;
+    }
 }

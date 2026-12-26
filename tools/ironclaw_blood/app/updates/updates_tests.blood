@@ -257,3 +257,37 @@ test "every computer that is saved is listed, and this one unless it has no engi
         assert [m.key.clone() for m in members(s)] == ["studio", "mini"]
     }
 }
+
+test "idle release polls cannot erase a failed check or hide a background download failure" {
+    let idle = status(.Idle, .None, "").st
+    idle.method = .Known(.Release)
+    assert from_look(.Some(.Failed { why: "HTTP 404" }), ok(idle)) is .None
+    let st = status(.Failed, .Some(10), "Checksum mismatch").behind(1)
+    st.method = .Known(.Release)
+    st.last_run.job = .Known(.Download)
+    st.last_run.finished_at = .Some(zlo.client.Stamp { ms: 12 })
+    assert from_look(.Some(.Behind(waits(1))), ok(st)) == .Some(.Failed { why: "Checksum mismatch" })
+    assert from_look(.Some(.Downloading { step: "Downloading" }), ok(st)) == .Some(.Failed { why: "Checksum mismatch" })
+}
+
+test "a pending prebuilt offers one local build on the chosen machine" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.computers.tests.two()
+        s.page = .Settings
+        let st = status(.Idle, .None, "").behind(2)
+        st.method = .Known(.Release)
+        st.release_state = .Some(.Known(.Building))
+        let key = "env-studio"
+        on(mut s, switched(key, .Some(.Release), ok(st)))
+        let w = zlo.hand.window(mut s)
+        assert zlo.hand.shows(w, "Build locally") && zlo.hand.shows(w, "Use source")
+        s.jobs.clear()
+        zlo.hand.tap(mut s, mut w, "Build locally")
+        assert s.general.updates.going == ["env-studio"] && s.general.updates.downloading
+        assert s.general.updates.methods.lookup(key) == .Some(.Release)
+        st.release_state = .Some(.Known(.Fallback))
+        assert from_status(st).label().contains("build locally")
+        st.release_state = .Some(.Known(.Ready))
+        assert from_status(st) == .Behind(waits(2))
+    }
+}

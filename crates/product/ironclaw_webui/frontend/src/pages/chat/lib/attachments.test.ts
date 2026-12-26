@@ -9,13 +9,13 @@
 import assert from "node:assert/strict";
 import { afterAll as after, beforeAll as before, test } from "vitest";
 
+import { isAcceptedFile } from "./attachment-staging";
 import { replaceBrowserGlobal } from "../../../test-support/browser-mocks";
 
 import {
   attachmentKindFromMime,
   attachmentPreviewMode,
   formatBytes,
-  isAcceptedFile,
   stageFiles,
   toRenderAttachment,
   toWireAttachment,

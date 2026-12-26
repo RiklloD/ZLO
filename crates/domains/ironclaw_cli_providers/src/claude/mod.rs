@@ -28,6 +28,7 @@ mod fork;
 pub(crate) mod import;
 mod input;
 mod login;
+mod models;
 mod skills;
 mod steer;
 mod stream;
@@ -65,17 +66,6 @@ pub const EXPECTED_CLI_VERSION: &str = "2.1.328";
 
 /// `--autocompact` bounds the CLI accepts (tokens).
 const AUTOCOMPACT_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
-
-/// `claude --effort` levels.
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
-/// Models offered in the catalog; the CLI resolves them itself.
-const MODELS: [&str; 4] = [
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-fable-5-2",
-];
 
 /// How long Stop waits after SIGTERM before SIGKILL.
 pub(super) const KILL_GRACE: Duration = Duration::from_secs(2);
@@ -169,6 +159,8 @@ pub struct ClaudeCliRuntime {
     exit_grace: Duration,
     /// Whether the binary takes the thinking-summary flag (`thinking.rs`).
     thinking_summaries: Arc<thinking::ThinkingSupport>,
+    /// Cached model list from the CLI's `initialize` control response.
+    catalog: tokio::sync::Mutex<models::Catalog>,
     /// How long a thread sits idle before its `/compact` (see `compact.rs`).
     idle_delay: Duration,
     /// How long one frame may take to go onto the CLI's stdin.
@@ -247,6 +239,7 @@ impl ClaudeCliRuntime {
             exit_grace: EXIT_GRACE,
             idle_delay: compact::IDLE_DELAY,
             thinking_summaries: thinking::ThinkingSupport::probing(),
+            catalog: tokio::sync::Mutex::new(models::Catalog::default()),
             #[cfg(test)]
             seams: tests::Seams::default(),
         })
@@ -1326,14 +1319,33 @@ impl TurnRuntime for ClaudeCliRuntime {
     }
 
     async fn catalog(&self, _scope: &ThreadScope) -> Result<Vec<CatalogProvider>, RuntimeError> {
+        let authenticated = login::signed_in(&self.config.login_file).await;
+        let discovered = if authenticated {
+            let mut cached = self.catalog.lock().await;
+            if !cached.is_fresh() {
+                match models::probe(&self.config).await {
+                    Ok((listed, model_efforts)) => cached.update(listed, model_efforts),
+                    Err(error) => {
+                        tracing::debug!(%error, "claude cli: model list unavailable");
+                    }
+                }
+            }
+            if cached.models.is_empty() {
+                models::Catalog::fallback()
+            } else {
+                cached.clone()
+            }
+        } else {
+            models::Catalog::fallback()
+        };
         Ok(vec![CatalogProvider {
             provider: self.config.runtime_id.clone(),
             name: self.config.display_name.clone(),
-            authenticated: login::signed_in(&self.config.login_file).await,
+            authenticated,
             current: false,
-            models: MODELS.iter().map(|m| m.to_string()).collect(),
-            efforts: EFFORTS.iter().map(|e| e.to_string()).collect(),
-            model_efforts: Default::default(),
+            models: discovered.models,
+            efforts: discovered.efforts,
+            model_efforts: discovered.model_efforts,
             brand: None,
             launch: None,
         }])

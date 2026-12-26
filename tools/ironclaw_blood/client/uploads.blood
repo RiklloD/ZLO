@@ -1,0 +1,64 @@
+/// The sender keeps just a file identity in a draft, reads one bounded part at
+/// a time on the worker and submits the message only after the final receipt.
+namespace zlo.client.attachments
+
+pub const CHUNK: u64 = 4_194_304
+
+/// The source stays on this computer. A changed file must be attached again,
+/// otherwise a retry could join bytes from two different versions.
+@derive(std.Json, Eq)
+pub struct Source {
+    pub id: str
+    pub path: str
+    pub inode: u64
+    pub device: u64
+    pub modified: i64
+}
+
+@derive(std.Json, Copy)
+priv struct Receipt { next: u64 }
+
+priv fn verify(fd: std.os.Fd, src: Source, f: StagedFile) needs { std.sys.Fs } fails { zlo.client.Failure } {
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail zlo.client.Failure.config("${f.filename}: ${e.kind.message()}") }
+    if !(st.kind is .File) || st.len != f.size || st.inode != src.inode || st.dev != src.device || st.modified.ns != src.modified {
+        fail zlo.client.Failure.config("${f.filename} changed. Attach it again.")
+    }
+}
+
+priv fn transfer(c: zlo.client.Client, thread: str, f: StagedFile, src: Source, cancel: std.tasks.CancelToken)
+    needs { zlo.client.Wire, std.sys.Fs } fails { zlo.client.Failure } {
+    let fd = std.sys.Fs.open(src.path, .ReadNonBlockNoFollow) catch { e => fail zlo.client.Failure.config("${f.filename}: ${e.kind.message()}") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let offset: u64 = 0
+    loop {
+        if cancel.is_cancelled() { fail zlo.client.Failure.of_kind(.Cancelled) }
+        verify(fd, src, f)?
+        let n = std.num.min<u64>(CHUNK, f.size - offset)
+        let data = std.bytes.Bytes.with_capacity(n)
+        let got = std.sys.Fs.read_at(fd, offset, n, mut data) catch { e => fail zlo.client.Failure.config("${f.filename}: ${e.kind.message()}") }
+        if got != n { fail zlo.client.Failure.config("${f.filename} changed. Attach it again.") }
+        verify(fd, src, f)?
+        let digest = std.enc.hex_str(std.crypto.sha256(data.view_of()))
+        let path = "${zlo.client.V2}/threads/${zlo.client.seg(thread)}/uploads/${zlo.client.seg(src.id)}/$offset/${f.size}"
+        let bytes = zlo.client.send_chunk(c, path, digest, std.bytes.Bytes.into_vec(move data), cancel)?
+        let next = zlo.client.decode<Receipt>(bytes)?.next
+        // On a retry the first part can confirm a longer prefix already there.
+        if next < offset + n || next > f.size || (next != f.size && next % CHUNK != 0) {
+            fail zlo.client.Failure.decode("the file transfer was not confirmed")
+        }
+        if next == f.size { break }
+        offset = next
+    }
+}
+
+pub fn prepare(c: zlo.client.Client, thread: str, files: Vec<StagedFile>, cancel: std.tasks.CancelToken)
+    -> Vec<zlo.client.threads.InboundAttachment> needs { zlo.client.Wire, std.sys.Fs } fails { zlo.client.Failure } {
+    let out: Vec<zlo.client.threads.InboundAttachment> = []
+    for f in files {
+        if f.body is .Transfer(src) { transfer(c, thread, f, src, cancel)? }
+        let ProductInboundAttachment { mime_type, filename, data_base64, path } = f.to_wire()
+        out.push(zlo.client.threads.InboundAttachment { mime_type, filename, data_base64, path })
+    }
+    if cancel.is_cancelled() { fail zlo.client.Failure.of_kind(.Cancelled) }
+    out
+}

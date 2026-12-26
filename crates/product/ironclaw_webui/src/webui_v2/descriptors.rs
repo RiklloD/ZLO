@@ -31,6 +31,8 @@ use run_action_descriptors::{
 pub const WEBUI_V2_ROUTE_CREATE_THREAD: &str = "webui.v2.create_thread";
 pub const WEBUI_V2_ROUTE_DELETE_THREAD: &str = "webui.v2.delete_thread";
 pub const WEBUI_V2_ROUTE_GET_SESSION: &str = "webui.v2.get_session";
+pub const WEBUI_V2_PATTERN_ATTACHMENT_CHUNK: &str =
+    "/api/webchat/v2/threads/{thread_id}/uploads/{upload_id}/{offset}/{total}";
 pub const WEBUI_V2_ROUTE_SESSION_CHANNEL_MESSAGE: &str = "webui.v2.session_channel_message";
 pub const WEBUI_V2_ROUTE_LIST_THREADS: &str = "webui.v2.list_threads";
 pub const WEBUI_V2_ROUTE_LIST_NOTIFICATIONS: &str = "webui.v2.list_notifications";
@@ -622,6 +624,12 @@ pub fn webui_v2_routes_with_artifact_flags(
         orchestrator_thread_offload_descriptor(),
         thread_move_export_descriptor(),
         thread_move_done_descriptor(),
+        transfer_route(
+            "webui.v2.attachment_chunk",
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_ATTACHMENT_CHUNK,
+            (ironclaw_attachments::transfer::ATTACHMENT_CHUNK_BYTES / 1024) as u64,
+        ),
         thread_move_import_descriptor(),
         thread_git_descriptor(),
         thread_git_change_descriptor(),

@@ -17,14 +17,22 @@ pub(crate) enum ModelsAuth {
 /// Response body shape returned by a model-discovery endpoint.
 #[derive(Clone, Copy)]
 pub(crate) enum ModelsShape {
-    /// OpenAI / Anthropic: `{ "data": [ { "id": ... } ] }`.
+    /// OpenAI: `{ "data": [ { "id": ... } ] }`.
     OpenAiData,
+    /// Anthropic `/v1/models`: `{ "data": [ { "id": ... } ], "has_more": bool,
+    /// "last_id": "..." }`, paginated with `after_id`.
+    AnthropicModels,
     /// Ollama `/api/tags`: `{ "models": [ { "name": ... } ] }`.
     OllamaTags,
     /// Gemini `models.list`: `{ "models": [ { "name": "models/<id>",
     /// "supportedGenerationMethods": … } ] }`. Only models that serve
     /// `generateContent` are kept, and the `models/` prefix is stripped.
     GeminiModels,
+}
+
+pub(super) struct NextPage {
+    pub(super) param: &'static str,
+    pub(super) token: String,
 }
 
 /// Connection details for a provider model-discovery request.
@@ -69,23 +77,23 @@ impl ModelsEndpoint {
         }
         let client = crate::url_check::build_http_client(&self.provider_id, &self.url, builder)?;
 
-        // Paginated shapes (Gemini) hand back a `nextPageToken`; follow it on
-        // the same validated, pinned client. Continuation pages only change
-        // the `pageToken` query parameter, never the host. Bounded so a
-        // misbehaving endpoint cannot loop forever.
+        // Paginated shapes (Gemini `nextPageToken`, Anthropic `has_more` +
+        // `last_id`) follow continuation cursors on the same validated, pinned
+        // client. Continuation pages only change the cursor query parameter,
+        // never the host. Bounded so a misbehaving endpoint cannot loop forever.
         const MAX_MODEL_PAGES: usize = 50;
         let mut ids = Vec::new();
-        let mut page_token: Option<String> = None;
+        let mut next_page: Option<NextPage> = None;
         for _ in 0..MAX_MODEL_PAGES {
-            let url = match &page_token {
+            let url = match &next_page {
                 None => self.url.clone(),
-                Some(token) => {
+                Some(page) => {
                     let mut url =
                         reqwest::Url::parse(&self.url).map_err(|e| LlmError::RequestFailed {
                             provider: self.provider_id.clone(),
                             reason: format!("invalid models URL: {e}"),
                         })?;
-                    url.query_pairs_mut().append_pair("pageToken", token);
+                    url.query_pairs_mut().append_pair(page.param, &page.token);
                     url.to_string()
                 }
             };
@@ -93,7 +101,7 @@ impl ModelsEndpoint {
             let (page_ids, next) = parse_models_page(&self.provider_id, self.shape, &body)?;
             ids.extend(page_ids);
             match next {
-                Some(token) if !token.is_empty() => page_token = Some(token),
+                Some(page) if !page.token.is_empty() => next_page = Some(page),
                 _ => return Ok(ids),
             }
         }
@@ -187,11 +195,20 @@ pub(super) fn parse_models_page(
     provider_id: &str,
     shape: ModelsShape,
     body: &[u8],
-) -> Result<(Vec<String>, Option<String>), LlmError> {
+) -> Result<(Vec<String>, Option<NextPage>), LlmError> {
     #[derive(serde::Deserialize)]
     struct OpenAiResponse {
         #[serde(default)]
         data: Vec<OpenAiEntry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct AnthropicResponse {
+        #[serde(default)]
+        data: Vec<OpenAiEntry>,
+        #[serde(default)]
+        has_more: bool,
+        #[serde(default)]
+        last_id: Option<String>,
     }
     #[derive(serde::Deserialize)]
     struct OpenAiEntry {
@@ -237,6 +254,24 @@ pub(super) fn parse_models_page(
                 .collect::<Vec<_>>(),
             None,
         ),
+        ModelsShape::AnthropicModels => {
+            let page = serde_json::from_slice::<AnthropicResponse>(body).map_err(parse_err)?;
+            let ids = page
+                .data
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>();
+            let next = page
+                .has_more
+                .then_some(page.last_id)
+                .flatten()
+                .filter(|id| !id.trim().is_empty())
+                .map(|token| NextPage {
+                    param: "after_id",
+                    token,
+                });
+            (ids, next)
+        }
         ModelsShape::OllamaTags => (
             serde_json::from_slice::<OllamaResponse>(body)
                 .map_err(parse_err)?
@@ -265,7 +300,14 @@ pub(super) fn parse_models_page(
                         .unwrap_or(entry.name)
                 })
                 .collect::<Vec<_>>();
-            (ids, page.next_page_token)
+            let next = page
+                .next_page_token
+                .filter(|t| !t.trim().is_empty())
+                .map(|token| NextPage {
+                    param: "pageToken",
+                    token,
+                });
+            (ids, next)
         }
     };
 

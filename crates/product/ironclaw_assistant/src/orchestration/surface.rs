@@ -70,6 +70,7 @@ mod moves;
 mod offload;
 mod outgoing;
 mod timeline;
+mod uploads;
 
 use outgoing::Outgoing;
 
@@ -433,7 +434,10 @@ impl OrchestratedProductSurface {
                 attachments,
                 ..Default::default()
             };
-            let local = super::cli_attachments::take_local(&mut body).await?;
+            let uploaded = self
+                .resolve_uploads(scope, &thread.thread_id, &mut body)
+                .await?;
+            let local = super::cli_attachments::take_local(&mut body, &uploaded).await?;
             let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
             let root = self
                 .home()
@@ -1097,6 +1101,14 @@ impl ProductSurface for OrchestratedProductSurface {
         mut request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
         let scope = scope_of(&caller);
+        if request.operation_id.as_str()
+            == ironclaw_attachments::transfer::ATTACHMENT_CHUNK_COMMAND.id
+        {
+            let ack = self.upload_chunk(&scope, decode(request.input)?).await?;
+            return Ok(ProductSurfaceInvokeResponse {
+                output: serde_json::to_value(ack).map_err(ProductSurfaceError::internal_from)?,
+            });
+        }
         // Any command may change what the caller's inbox shows.
         let _stale_inbox = self.inbox_cache.invalidate_when_done(&caller);
         let operation = request.operation_id.as_str().to_string();
@@ -1168,6 +1180,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         .refuse_moved(&id)
                         .await
                         .map_err(moves::refusal)?;
+                    let uploaded = self.resolve_uploads(&scope, &id, &mut body).await?;
                     soft(
                         "register thread",
                         self.engine.ensure_thread(&id, &scope, None).await,
@@ -1262,8 +1275,7 @@ impl ProductSurface for OrchestratedProductSurface {
                             changed = true;
                         }
                     }
-                    // Files attached by path are copied here, never uploaded.
-                    let local = super::cli_attachments::take_local(&mut body).await?;
+                    let local = super::cli_attachments::take_local(&mut body, &uploaded).await?;
                     let root = || {
                         self.home()
                             .map(|home| home.attachments())

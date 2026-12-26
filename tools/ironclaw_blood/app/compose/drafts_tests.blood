@@ -16,6 +16,10 @@ test "a saved round trip keeps text, chips and inline bytes" {
     assert h.text == "hi [a]"
     assert h.pills.len() == 1 && h.pills[0].id == h.files[0].key
     assert h.files[0].body is .Bytes { data } && data == [1, 2, 3]
+    let original = picture()
+    original.files[0].body = .Transfer(zlo.client.attachments.Source { id: "stable", path: "/work/file", inode: 100, device: 2, modified: 123 })
+    let .Some(restored) = zlo.compose.drafts.decode(zlo.compose.drafts.encode("t1", original)) else { assert false; return }
+    assert restored.1.files[0].body == original.files[0].body
 }
 
 test "the file is the Rune app's own" {

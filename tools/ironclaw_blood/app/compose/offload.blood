@@ -167,6 +167,7 @@ fn run(move job: Job, c: zlo.client.Client) -> Msg needs { zlo.client.Wire, std.
                 for f in files {
                     along.push(match f.body {
                         .Bytes { data } => zlo.client.orchestration.OffloadFile.from_bytes(f.filename, data[..])
+                        .Transfer(src) => zlo.client.orchestration.OffloadFile.from_path(f.filename, src.path)?
                         .Path { path } => zlo.client.orchestration.OffloadFile.from_path(f.filename, path)?
                     })
                 }

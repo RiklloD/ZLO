@@ -1,0 +1,88 @@
+/// The small reply field shares the full composer's file chips. A linked thread
+/// has no local composer. Its files stay with its draft until explicitly sent.
+namespace zlo.mission.sheet
+
+/// None for the full composer, the empty key for the current engine.
+pub fn destination(s: zlo.State, id: str) -> Option<str> {
+    if full(s) || thread(s) != .Some(id.clone()) { return .None }
+    .Some(zlo.mission.live.runs_on(s, id))
+}
+
+fn paste(mut s: zlo.State, text: str) {
+    let .Some(id) = thread(s) else { return }
+    let .Some(on) = destination(s, id) else { return }
+    if zlo.mission.ask.takes_words(s) is .Some(_) {
+        let _ = s.mission.sheet.reply.apply(.Insert { text: text.clone() })
+        return
+    }
+    zlo.compose.files.pasted(mut s, id, text, .Some(on))
+}
+
+/// Clipboard reads finish on a worker. A different thread or machine must
+/// never inherit the result, even if both have a reply field open.
+pub fn received(mut s: zlo.State, id: str, on: str, move all: Vec<zlo.compose.files.Staged>, text: str) {
+    if destination(s, id) != .Some(on.clone()) { return }
+    if !text.is_empty() { let _ = s.mission.sheet.reply.apply(.Insert { text: text.clone() }); return }
+    if all.is_empty() { return }
+    if zlo.mission.ask.takes_words(s) is .Some(_) { zlo.mission.notice(mut s, "This question takes a text answer."); return }
+    if on.is_empty() && !zlo.mission.thread.held(s, id) { return }
+    if !s.mission.sheet.files.is_empty() && s.mission.sheet.owner != on { zlo.mission.notice(mut s, "The thread moved. Remove its files and attach them again."); return }
+    prune(mut s)
+    let (fresh, why) = zlo.compose.files.accepted(move all, s.mission.sheet.files, zlo.compose.files.limits(s, on), zlo.compose.files.backend(s, on))
+    if !why.is_empty() { zlo.mission.notice(mut s, why) }
+    if fresh.is_empty() { return }
+    s.mission.sheet.owner = on.clone()
+    zlo.compose.inline.place(mut s.mission.sheet.reply, mut s.mission.sheet.files, fresh)
+    s.mission.sheet.reply.focused = true
+}
+
+fn prune(mut s: zlo.State) {
+    let pills = s.mission.sheet.reply.pills.clone()
+    zlo.compose.inline.prune(pills, mut s.mission.sheet.files)
+}
+
+fn held(s: zlo.State) -> zlo.compose.inline.Held { zlo.compose.inline.held(s.mission.sheet.reply, s.mission.sheet.files) }
+
+fn take_draft(mut s: zlo.State) {
+    let .Some(id) = thread(s) else { return }
+    let on = zlo.mission.live.runs_on(s, id)
+    let draft = if on.is_empty() && zlo.compose.at(s, id) is .Some(i) {
+        zlo.compose.inline.held(s.compose.boxes[i].edit, s.compose.boxes[i].files)
+    } else { zlo.mission.afar.draft(s, on, id) }
+    s.mission.sheet.owner = on
+    zlo.compose.inline.fill(mut s.mission.sheet.reply, mut s.mission.sheet.files, move draft)
+    s.mission.sheet.reply.focused = false
+}
+
+pub fn leave_draft(mut s: zlo.State) {
+    rest(mut s)
+    let .Some(id) = thread(s) else { return }
+    if full(s) { return }
+    prune(mut s)
+    let on = s.mission.sheet.owner.clone()
+    if !on.is_empty() { zlo.mission.afar.keep_draft(mut s, on, id, held(s)); return }
+    let .Some(i) = zlo.compose.at(s, id) else { return }
+    if s.compose.boxes[i].edit.text == s.mission.sheet.reply.text && s.compose.boxes[i].edit.pills == s.mission.sheet.reply.pills { return }
+    let draft = held(s)
+    zlo.compose.inline.fill(mut s.compose.boxes[i].edit, mut s.compose.boxes[i].files, move draft)
+    zlo.compose.changed(mut s, id)
+}
+
+/// File replies always travel together. In particular, never put just the words
+/// into the offline queue when a computer goes away during a paste.
+fn send_files(mut s: zlo.State) {
+    let .Some(id) = thread(s) else { return }
+    let on = s.mission.sheet.owner.clone()
+    if zlo.mission.ask.takes_words(s) is .Some(_) { zlo.mission.notice(mut s, "This question takes a text answer."); return }
+    if destination(s, id) != .Some(on.clone()) { zlo.mission.notice(mut s, "The thread moved. Attach the files again on its new computer."); return }
+    if on.is_empty() {
+        leave_draft(mut s)
+        zlo.compose.send.send(mut s, id, false)
+        take_draft(mut s)
+    } else {
+        if !zlo.mission.afar.reachable(s) { zlo.mission.notice(mut s, "Send again when ${zlo.mission.live.label(s, on)} is back. The files are still here."); return }
+        let draft = held(s)
+        if !zlo.mission.afar.upload(mut s, on, id, move draft) { return }
+    }
+    s.mission.sheet.reply.focused = true
+}

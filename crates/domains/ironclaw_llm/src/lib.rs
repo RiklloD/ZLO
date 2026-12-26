@@ -633,6 +633,19 @@ fn create_deepseek_from_registry(
         "Using DeepSeek provider (preserves reasoning_content across turns)"
     );
 
+    let deepseek_base = if config.base_url.trim().is_empty() {
+        "https://api.deepseek.com"
+    } else {
+        config.base_url.trim().trim_end_matches('/')
+    };
+    let models_endpoint = rig_adapter::ModelsEndpoint {
+        provider_id: config.provider_id.clone(),
+        url: format!("{deepseek_base}/models"),
+        auth: rig_adapter::ModelsAuth::Bearer(api_key),
+        shape: rig_adapter::ModelsShape::OpenAiData,
+        extra_headers: reqwest::header::HeaderMap::new(),
+    };
+
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
@@ -643,7 +656,8 @@ fn create_deepseek_from_registry(
             // provider boundary instead of claiming the contract was sent.
             .with_structured_output_support(false)
             .with_prompt_cache_key_support(true)
-            .with_unsupported_params(config.unsupported_params.clone()),
+            .with_unsupported_params(config.unsupported_params.clone())
+            .with_model_listing(models_endpoint),
     ))
 }
 
@@ -683,7 +697,7 @@ fn create_openrouter_from_registry(
         builder = builder.base_url(&config.base_url);
     }
     if !extra_headers.is_empty() {
-        builder = builder.http_headers(extra_headers);
+        builder = builder.http_headers(extra_headers.clone());
     }
 
     let client: openrouter::Client<rig_adapter::LiveClient> =
@@ -701,6 +715,19 @@ fn create_openrouter_from_registry(
         "Using OpenRouter provider (preserves reasoning + signatures across turns)"
     );
 
+    let openrouter_base = if config.base_url.trim().is_empty() {
+        "https://openrouter.ai/api/v1"
+    } else {
+        config.base_url.trim().trim_end_matches('/')
+    };
+    let models_endpoint = rig_adapter::ModelsEndpoint {
+        provider_id: config.provider_id.clone(),
+        url: format!("{openrouter_base}/models"),
+        auth: rig_adapter::ModelsAuth::Bearer(api_key),
+        shape: rig_adapter::ModelsShape::OpenAiData,
+        extra_headers,
+    };
+
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
@@ -712,6 +739,7 @@ fn create_openrouter_from_registry(
             .with_structured_output_support(false)
             .with_prompt_cache_key_support(true)
             .with_unsupported_params(config.unsupported_params.clone())
+            .with_model_listing(models_endpoint)
             .with_effort_style(crate::reasoning_effort::EffortStyle::OpenRouter)
             .with_tool_schema_policy(openrouter_tool_schema_policy(&config.model))
             .with_automatic_prompt_cache(openrouter_cache_retention(config)),

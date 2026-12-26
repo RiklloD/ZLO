@@ -213,10 +213,10 @@ it is opt-in and still fully authenticated.
 ## Self-update (`src/self_update.rs`)
 
 "Update all machines" of the remote-environments plan; DTOs and paths are
-`ironclaw_product_contracts::self_update`. All three routes are bearer,
+`ironclaw_product_contracts::self_update`. The routes are bearer,
 operator-only (`403 operator_required` otherwise), and `BodyLimitPolicy::NoBody`:
-a body is refused (`413`) before the handler, and the port takes no argument,
-so no request input can reach a command line. The repository, branch and
+a body is refused (`413`) before the handler. Only the typed method selector and
+expected commit are accepted as update parameters. The repository, branch and
 build steps come only from the host's `[update]` config.
 
 | Route | Rate limit | Result |
@@ -224,10 +224,12 @@ build steps come only from the host's `[update]` config.
 | `GET /api/operator/update` | 120/min per caller | `UpdateStatus`: method, running build (version, commit), what the last check found (`available`, `null` when nothing is newer), and the last job (`idle`/`running`/`succeeded`/`failed`, which `job` it was — `update`/`download`/`install` — times, message, log tail), plus `staged` (the downloaded build waiting to be installed, `null` when none). Read from disk, so it survives the backend restarting itself. |
 | `POST /api/operator/update/check` | 10/min per caller | Fetch and answer the refreshed status; `409 not_configured` (message says how to enable it); `502 check_failed` with the reason (wrong branch, fetch failed). A build with commits the source lacks is no failure: `available` is absent and `local_changes` counts them. |
 | `POST /api/operator/update/disable` | 5/min per caller | Turn self-update off (no body) and answer the status. Already off: a no-op. The checkout stays recorded in `[update]`, so enable turns the same one back on; a job already running finishes. |
-| `POST /api/operator/update/enable` | 5/min per caller | Turn self-update on from the source checkout this backend was built from (the path comes from the binary; the request has no body) and answer the status. Already on: a no-op. `409 no_checkout` with what to run instead when the backend has no usable checkout. `UpdateStatus.can_enable` says beforehand whether this will work. |
+| `POST /api/operator/update/enable` | 5/min per caller | Turn self-update on (optional `?method=release` for prebuilt GitHub Releases with background auto-download, or `?method=source` / omitted for the source checkout this backend was built from; no body) and answer the status. Already on with no `method`: a no-op. `409 no_checkout` when source mode has no usable checkout; `400 invalid_method` for unknown `method`. |
 | `POST /api/operator/update` | 5/min per caller | `202` + status with `last_run.state = running`: the job runs detached. `409 update_running` while a job holds the lock; `409 not_configured`. |
 | `POST /api/operator/update/download` | 5/min per caller | `202` + status: a detached download job fetches and builds the fetched commit (in its own tree; the checkout's edits and commits are neither built nor in the way) into the backend's staging folder; nothing running is touched. `409 update_running`; `409 not_configured`. |
 | `POST /api/operator/update/install` | 5/min per caller | `202` + status: a detached install job swaps the downloaded build in and restarts (no fetch, no build). `409 nothing_staged` when nothing is downloaded; `409 update_running`; `409 not_configured`. Optional `?expect=<full commit hash>`: the staged commit the person confirmed — another one answers `409 staged_changed` (checked again by the job under the lock), a malformed value `400 invalid_expect`. |
+
+Prebuilt status can include `release_state` (`unchecked`, `ready`, `building`, `fallback` or `failed`) and `check_error`. Older clients can ignore both. Only a ready release can auto-download. A requested download can build from a verified matching main checkout without changing the preference. An integrity failure is terminal. Checks and staging records belong to their configured origin and running build. Unbound legacy stages require a fresh download.
 
 Tests: `tests/self_update_routes.rs` (operator-only, `202` then `409`, a
 finished job read back, `not_configured`, a body refused); the port's real
@@ -324,7 +326,7 @@ candidate module.
 | `admin-users` | Admin user CRUD, role/status, and per-user secrets; parsing `{user_id}`/`{handle}` into domain types at the edge | Authorization logic — the service enforces admin authorization and last-admin protection | `parse_admin_user_id`, `parse_admin_secret_handle`, `read_admin_user_secret`, `admin_list_users`, `admin_create_user`, `admin_get_user`, `admin_update_user`, `admin_delete_user`, `admin_set_user_status`, `admin_set_user_role`, `admin_list_user_secrets`, `admin_put_user_secret`, `admin_delete_user_secret` |
 | `workspace-fs` | Project-file and mount-catalog reads, and the workspace path-scoping rules that keep a served path inside its projection | Attachment download (that is `attachments`) | `PROJECT_FS_ROOT`, `ProjectFsQuery`, `list_project_files`, `stat_project_file`, `read_project_file`, `project_fs_download_response`, `FsBrowseQuery`, `list_fs_mounts`, `browse_fs_dir`, `stat_fs_path`, `read_fs_file`, `require_fs_browse_path`, `workspace_scoped_projection_required`, `workspace_projection_for`, `workspace_served_path`, `strip_workspace_prefix`, `project_fs_list_path`, `require_project_fs_path`, `index_project_files` |
 | `projects` | Project CRUD and project membership | Project *files* — those are `workspace-fs` | `ListProjectsQuery`, `list_projects`, `create_project`, `get_project`, `update_project`, `delete_project`, `list_project_members`, `add_project_member`, `update_project_member`, `remove_project_member`, `read_project_member` |
-| `attachments` | Attachment download and the filename sanitizing that download depends on | A filesystem path rule — that is `workspace-fs` | `MAX_DOWNLOAD_FILENAME_BYTES`, `sanitized_download_filename`, `get_attachment` |
+| `attachments` | Thread-bound uploads, attachment downloads and filename sanitizing | A filesystem path rule — that is `workspace-fs` | `MAX_DOWNLOAD_FILENAME_BYTES`, `sanitized_download_filename`, `get_attachment`, `attachment_chunk` |
 | `streaming` | The live transport and everything that shapes a frame: SSE poll/keepalive tuning, capacity and concurrency rejection, cursor tokens, and the envelope→event mapping | A product decision — a stream carries what the surface already produced | `SSE_POLL_INTERVAL`, `SSE_IDLE_POLL_MAX_INTERVAL`, `SSE_KEEPALIVE_INTERVAL`, `LAST_EVENT_ID_HEADER`, `sse_poll_interval_for_idle_polls`, `stream_events`, `sse_capacity_rejected`, `sse_concurrency_exhausted`, `StreamEventsQuery`, `stream_connection_id`, `SseErrorPayload`, `webchat_sse_event_from_envelope`, `sse_event_of`, `sse_error_event`, `sse_keep_alive_event`, `build_sse_stream`, `parse_cursor_token`, `cursor_token` |
 | `runs` | Run control: cancel, retry, and gate resolution | Anything that reads a run — that is `threads` or `streaming` | `cancel_run`, `CancelRunPath`, `resolve_gate`, `ResolveGatePath`, `retry_run`, `RetryRunPath` |
 | `commands` | The product command surface: listing and executing | A command *constant* — those are `ironclaw_assistant`'s frozen inventory | `list_commands`, `ExecuteCommandBody`, `execute_command` |
@@ -378,6 +380,28 @@ suggests one owner and whose *use* is another:
   path-scoping rules in `workspace-fs` do not apply to it. Keeping them apart
   is what stops a future path-scoping fix from being assumed to cover
   attachment downloads.
+
+## Thread attachment uploads
+
+The session advertises `attachment_chunk_bytes` separately from the inline
+attachment budgets. Desktop and WebChat clients can POST a raw part to
+`/api/webchat/v2/threads/{thread_id}/uploads/{upload_id}/{offset}/{total}`
+with `X-ZLO-SHA256` containing its lowercase hex digest. The authenticated
+transfer policy and extractor bound each body to 4 MiB. The handler delegates
+to `attachment.chunk` through the caller's product surface.
+
+The orchestrator checks caller and thread ownership, the upload UUID, the
+byte range, the digest and the saved bytes. The response field `next` is
+the next verified offset. The final part seals the upload before its
+`zlo-upload:<uuid>:<total>` handle can be used as an attachment path in a
+message or queue mutation for that thread. Existing inline limits still
+apply to inline data. Old clients keep their existing message format.
+
+The browser retains a File in the draft for files over 1 MiB, files outside
+the inline format registry, and selections that exceed the inline byte
+budget. After the destination thread exists, it uploads one part at a time.
+It checks that the session is unchanged before each request. On HTTP origins
+without SubtleCrypto it loads a SHA-256 implementation on demand.
 
 ## WebChat v2 route surface (folded from `ironclaw_webui_v2`)
 

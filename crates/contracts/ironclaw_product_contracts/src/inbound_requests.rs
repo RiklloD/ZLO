@@ -35,17 +35,10 @@ pub struct ProductCreateThreadRequest {
     pub project_id: Option<String>,
 }
 
-/// One inline attachment in a browser send-message body.
-///
-/// `data_base64` is the base64-encoded file bytes; `mime_type` is validated
-/// against the shared attachment format registry. This is the only place raw
-/// upload bytes enter the workflow — they are decoded, budgeted, and landed in
-/// storage, never carried on the (serializable) inbound command.
-///
-/// A local client on the backend's own machine may send `path` instead of
-/// bytes: an absolute path to a file the backend copies itself (a clone on
-/// APFS), so a file of any size attaches without an upload. `data_base64` is
-/// then empty.
+/// One message attachment. Inline bytes are base64 encoded and subject to
+/// the shared format and size budgets. With empty data, a local desktop may
+/// name an absolute path. A remote desktop can instead name a completed
+/// thread-scoped transfer as `zlo-upload:<uuid>:<total>`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProductInboundAttachment {
     pub mime_type: String,

@@ -22,6 +22,7 @@ ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contract
 ironclaw_libsql_runtime = { path = "../../substrates/ironclaw_libsql_runtime" }
 libsql = { workspace = true }
 # `t3_files`: the shared credential-path denylist.
+futures = { workspace = true }
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

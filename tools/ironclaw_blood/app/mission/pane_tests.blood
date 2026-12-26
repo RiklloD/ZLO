@@ -668,3 +668,52 @@ test "a sheet tells what came out on the way to the last result" {
         assert !zlo.hand.shows(w, "On the way")
     }
 }
+
+test "pasting on a linked thread reads uploads for its own computer" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(true)
+        s.computers.peers.push(zlo.computers.peers.Peer { key: "fedora", label: "Fedora", session: .Some(zlo.client.wire.SessionInfo {
+            tenant_id: "t", user_id: "u", session_channel_extension_id: .Some("web-app"), attachments: zlo.client.wire.AttachmentLimits { max_total_bytes: 1234 }
+        }) })
+        s.jobs.clear()
+        zlo.mission.sheet.on(mut s, .Pasted { text: "Read this" })
+        s.fixture = false
+        assert s.mission.sheet.reply.text == "Read this" && s.jobs.is_empty()
+        zlo.mission.sheet.on(mut s, .Pasted { text: "file:///home/me/a%20plan.txt" })
+        assert s.jobs.any({ j => j.job is .Compose(.Files(.Clipboard { thread, limits, backend, .. })) && thread == "box-bench" && backend is .Remote && limits.max_total_bytes == 1234 })
+        zlo.mission.sheet.on(mut s, .Send)
+        assert s.mission.sheet.reply.text == "Read this"
+        zlo.compose.files.on(mut s, .Text { thread: "box-bench", sheet: .Some("fedora"), text: " too" })
+        assert s.mission.sheet.reply.text == "Read this too"
+    }
+}
+
+test "a linked reply keeps the bytes and its destination through a retry" {
+    provide { std.sys.Random.Fixed } {
+        let s = afar(true)
+        let file = zlo.client.attachments.StagedFile.from_bytes("raw.bin", "application/octet-stream", [0u8, 255u8])
+        let thread = "box-bench"
+        zlo.mission.sheet.on(mut s, .Pasted { text: "Read " })
+        zlo.compose.files.on(mut s, .Staged { thread: thread.clone(), sheet: .Some("fedora"), all: [.File(file.clone())] })
+        assert s.mission.sheet.reply.pills.len() == 1
+        let _ = zlo.mission.sheet.close(mut s)
+        zlo.mission.open_project(mut s, thread)
+        assert s.mission.sheet.reply.pills.len() == 1
+        s.mission.live.sent.clear()
+        linked(mut s, false)
+        zlo.mission.sheet.on(mut s, .Send)
+        assert waiting_words(s).is_empty() && s.mission.sheet.reply.pills.len() == 1
+        linked(mut s, true)
+        zlo.mission.sheet.on(mut s, .Send)
+        let request = zlo.mission.driving.last(s)
+        assert zlo.mission.live.asked_of(s, request) == "fedora"
+        let .Upload { id, thread_id, draft, .. } = request else { assert false; return }
+        let out = zlo.compose.inline.outgoing(draft)
+        assert thread_id == thread && out.files == [file.clone()] && out.text == "Read {{attachment:0}}"
+        assert s.mission.sheet.reply.text.is_empty()
+        zlo.mission.live.on(mut s, .Answered { who: "fedora", request: request.clone(), got: .Err(zlo.client.Failure.of_kind(.TooLate)) })
+        assert waiting_words(s).is_empty() && s.mission.sheet.reply.pills.len() == 1
+        zlo.mission.sheet.on(mut s, .Send)
+        assert zlo.mission.driving.last(s) is .Upload { id: again, .. } && again == id
+    }
+}

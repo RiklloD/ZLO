@@ -34,7 +34,7 @@ pub(super) fn tools_prompt(server: &str) -> String {
 /// that names it is a call agy routes to ZLO's own server, and only then
 /// is it decided like one of the route's calls
 /// ([`super::approve`]).
-pub(super) fn mcp_server_name() -> String {
+pub(crate) fn mcp_server_name() -> String {
     let suffix: String = uuid::Uuid::new_v4()
         .simple()
         .to_string()
@@ -158,7 +158,7 @@ impl TurnContext {
 
 /// One turn's bearer token for the loopback MCP route. Dropping it (the
 /// turn ended, or its task unwound) revokes the token.
-pub(super) struct McpToken {
+pub(crate) struct McpToken {
     bridge: Arc<CliBridge>,
     url: String,
     token: String,
@@ -179,6 +179,15 @@ impl McpToken {
         if !Self::available(launch, bridge) {
             return None;
         }
+        Self::for_turn(bridge, (thread, run_id), name)
+    }
+
+    /// The turn's token for any ACP agent that takes HTTP MCP servers.
+    pub(crate) fn for_turn(
+        bridge: Option<&Arc<CliBridge>>,
+        (thread, run_id): (&ThreadId, &str),
+        name: &str,
+    ) -> Option<Self> {
         let bridge = bridge?;
         let url = bridge.mcp_url()?.to_string();
         let token = bridge.mint_token(
@@ -197,7 +206,7 @@ impl McpToken {
     }
 
     /// The name agy knows this server by.
-    pub(super) fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
@@ -207,7 +216,7 @@ impl McpToken {
     }
 
     /// The `mcpServers` entry ACP takes for an HTTP server.
-    pub(super) fn server(&self) -> Value {
+    pub(crate) fn server(&self) -> Value {
         json!({
             "type": "http",
             "name": self.name,

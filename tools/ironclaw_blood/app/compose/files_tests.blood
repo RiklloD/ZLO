@@ -9,7 +9,7 @@ test "a file manager's clipboard is told from words" {
     assert zlo.compose.files.only_paths("file:///home/me/a.txt")
     assert !zlo.compose.files.only_paths("see\n/home/me/a.txt")
     assert !zlo.compose.files.only_paths("  \n")
-    assert zlo.compose.files.uri_paths("# comment\r\nfile:///home/me/two%20words.txt\r\nhttps://example.test/x\r\nfile://box/srv/b") == ["/home/me/two words.txt", "/srv/b"]
+    assert zlo.compose.files.uri_paths("# comment\r\nfile:///home/me/two%20words.txt\r\nhttps://example.test/x\r\nfile://box/etc/other\nfile://localhost/srv/b") == ["/home/me/two words.txt", "/srv/b"]
 }
 
 test "the session's limits hold for what is attached" {
@@ -49,6 +49,11 @@ test "mentions name the folder the engine may read, and the thread keeps it" {
 test "what the clipboard offers decides" {
     // A picture alone, however its owner answers for text.
     assert !zlo.compose.files.words("TARGETS\nimage/png\n")
+    assert zlo.compose.files.picture_format("TARGETS\nimage/jpeg\n") == "jpeg"
+    assert zlo.compose.files.picture_format("image/webp\nimage/png\n") == "png"
+    assert zlo.compose.files.picture_format("image/png\ntext/plain\n").is_empty()
+    assert zlo.compose.files.picture_format("image/png; charset=binary").is_empty()
+    assert zlo.compose.files.only_paths("copy\nfile:///home/me/a%20plan.pdf")
     assert zlo.compose.files.words("TARGETS\nUTF8_STRING\nimage/png\n")
     assert zlo.compose.files.words("text/plain;charset=utf-8\ntext/html\n")
     assert zlo.compose.files.garbled("\u{FFFD}PNG")
@@ -66,8 +71,27 @@ test "files let go together are staged together, in their order, on the conversa
     assert s.jobs.len() == 1
     let .Compose(.Files(.Stage { thread, paths, .. })) = s.jobs[0].job else { assert false; return }
     assert thread == ID && paths == ["/tmp/one.png", "/tmp/two.txt"]
+    let draft = s.compose.boxes[0].edit.text.clone()
+    zlo.compose.send.send(mut s, ID, false)
+    assert s.compose.boxes[0].edit.text == draft && s.compose.flying.is_empty()
+    zlo.compose.files.on(mut s, .Staged { thread: ID, sheet: .None, all: [.File(picture("one", 3))] })
+    assert s.compose.boxes[0].files.len() == 1
     // What another conversation is given is its own.
     zlo.compose.on(mut s, .Files(.DroppedOne { thread: ID, path: "/tmp/three.txt" }))
     zlo.compose.on(mut s, .Files(.DroppedOne { thread: "t2", path: "/tmp/four.txt" }))
     assert s.compose.dropped_on == "t2" && s.compose.dropped == ["/tmp/four.txt"]
+}
+
+test "a remote selection is bounded before it fills the worker's result" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("zlo-paste")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.test.TempDir.path(dir), "sample.bin")
+        std.sys.write_text(path, "1234")?
+        let limits = zlo.client.attachments.AttachmentLimits { max_total_bytes: 6, max_count: 2 }
+        let all = zlo.compose.files.each([path.clone(), path.clone(), path.clone()], limits, .Remote)
+        assert all[0] is .File(f) && f.is_upload()
+        assert all[1] is .No { .. }
+        assert !all.any({ a => a is .File(f) && !f.is_upload() })
+    }
 }
