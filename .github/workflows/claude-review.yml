@@ -52,21 +52,25 @@ jobs:
       - name: Run Claude Code review
         if: steps.pr_metadata.outputs.is_cross_repository != 'true'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        env:
+          PR_NUMBER: ${{ github.event.issue.number }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           allowed_bots: "ironclaw-ci[bot]"
           claude_args: "--max-turns 50 --model claude-haiku-4-5-20251001 --allowedTools 'Read,Glob,Grep,Agent,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(git blame:*),Bash(git log:*),Bash(git diff:*)'"
           prompt: |
-            Code review pull request #${{ env.PR_NUMBER }}. Follow these steps precisely:
+            Code review the pull request identified by the PR_NUMBER environment variable.
+            Follow these steps precisely:
 
             1. Find relevant CLAUDE.md files: the root CLAUDE.md and any CLAUDE.md files
                in directories whose files this PR modifies. Use Glob to find them, then Read
                to load their contents.
 
-            2. Get the PR diff with `gh pr diff ${{ env.PR_NUMBER }}` and summarize the change.
+            2. Read the PR number from the PR_NUMBER environment variable and get the PR diff
+               with `gh pr diff "$PR_NUMBER"`, then summarize the change.
 
             3. Launch 4 parallel agents to review the change independently. Each agent should
-               read the PR diff with `gh pr diff ${{ env.PR_NUMBER }}` and the full source files
+               read the PR diff with `gh pr diff "$PR_NUMBER"` and the full source files
                for changed code, then return a list of issues. Each agent MUST score its own
                findings inline using the severity and confidence rubric below.
 
@@ -104,9 +108,9 @@ jobs:
                Check for: blocking in async, N+1 queries, unbounded loops, missing
                timeouts, resource leaks, and large allocations in hot paths.
 
-            4. Consolidate all agent findings and post exactly one comment on PR #${{ env.PR_NUMBER }}
-               using `gh pr comment ${{ env.PR_NUMBER }}`. If no issues were found, post
-               "No issues found." instead.
+            4. Consolidate all agent findings and post exactly one comment on the pull request
+               identified by PR_NUMBER using `gh pr comment "$PR_NUMBER"`. If no issues were found,
+               post "No issues found." instead.
 
             ### Code review
 
