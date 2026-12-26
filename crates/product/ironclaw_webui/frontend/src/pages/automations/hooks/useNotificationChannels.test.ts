@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import assert from "node:assert/strict";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, test, vi } from "vitest";
@@ -203,39 +203,6 @@ test("mergeNotificationChannelRows trusts the channel's own status over catalog 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "unavailable");
   assert.equal(rows[0].selected, true);
-});
-
-test("useNotificationChannels query options read the stored channel set and the live catalog", async () => {
-  const storedChannels = [channel("slack-alpha")];
-  notificationChannelsApi.getNotificationChannels.mockResolvedValue({
-    channels: storedChannels,
-  });
-  notificationChannelsApi.listOutboundDeliveryTargets.mockResolvedValue({
-    targets: [target("slack-alpha"), target("slack-beta")],
-  });
-
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const channelsObserver = new QueryObserver(queryClient, {
-    queryKey: ["outbound-delivery", "notification-channels"],
-    queryFn: notificationChannelsApi.getNotificationChannels,
-  });
-  const targetsObserver = new QueryObserver(queryClient, {
-    queryKey: ["outbound-delivery", "targets"],
-    queryFn: notificationChannelsApi.listOutboundDeliveryTargets,
-  });
-  const unsubscribeChannels = channelsObserver.subscribe(() => {});
-  const unsubscribeTargets = targetsObserver.subscribe(() => {});
-
-  try {
-    await channelsObserver.refetch();
-    await targetsObserver.refetch();
-    assert.deepEqual(channelsObserver.getCurrentResult().data.channels, storedChannels);
-    assert.equal(targetsObserver.getCurrentResult().data.targets.length, 2);
-  } finally {
-    unsubscribeChannels();
-    unsubscribeTargets();
-    queryClient.clear();
-  }
 });
 
 test("useNotificationChannels save mutation posts through setNotificationChannels and reconciles the cache from its response", async () => {

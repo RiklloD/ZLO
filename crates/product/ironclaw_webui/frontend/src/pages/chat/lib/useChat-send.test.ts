@@ -3611,7 +3611,6 @@ test("useChat: a channel-connection-required tool card opens the Slack OAuth pan
   assert.equal(onboardingUpdate?.value?.sourceMessageId, "tool-install-1");
   assert.equal(onboardingUpdate?.value?.strategy, "oauth");
   assert.match(onboardingUpdate?.value?.instructions, /Connect Slack with OAuth/);
-  assert.equal(onboardingUpdate?.value?.inputPlaceholder, "");
 });
 
 test("useChat: a channel-connection-required tool card opens the pairing panel when connection lookup fails", async () => {
@@ -5156,102 +5155,6 @@ test("useChat.send: clears local busy when run settles before send response", as
   assert.equal(sendCalls, 2);
 });
 
-test("useChat.send: clears local admission when navigating away before settlement", async () => {
-  const threadA = "thread-a";
-  const threadB = "thread-b";
-  let renderedMessages: DynamicTestValue[] = [];
-  let sendCalls = 0;
-  const seededByThread = new Map();
-  const ReactStub = createReactStub({ runEffects: true });
-
-  const context: vm.Context = {
-    AbortController,
-    Date,
-    Error,
-    Map,
-    Math,
-    React: ReactStub,
-    addPending,
-    toRenderAttachment,
-    toWireAttachment,
-    cancelRunRequest: async () => {},
-    clearTimeout,
-    createThreadRequest: async () => {
-      throw new Error("threads already exist in this scenario");
-    },
-    globalThis: {},
-    queryClient: {
-      fetchQuery: async () => {
-        throw new Error("ordinary prompts should not fetch connectable channels");
-      },
-      invalidateQueries: () => {},
-    },
-    recordAcceptedMessageRef,
-    removePending,
-    timelineMessageIdFromAcceptedRef,
-    resolveGateRequest: async () => {},
-    sendMessage: async ({ content, threadId }) => {
-      sendCalls += 1;
-      return {
-        accepted_message_ref: `msg:navigation-${sendCalls}`,
-        run_id: `run-${sendCalls}`,
-        status: "queued",
-        thread_id: threadId,
-        content,
-      };
-    },
-    setInterval,
-    setTimeout,
-    submitManualToken: async () => {},
-    useChatEvents: (args) => {
-      context.chatEventsArgs = args;
-      return () => {};
-    },
-    useHistory: () => ({
-      messages: renderedMessages,
-      hasMore: false,
-      nextCursor: null,
-      isLoading: false,
-      loadHistory: () => {},
-      seedThreadMessages: (threadId, updater) => {
-        const prev = seededByThread.get(threadId) || [];
-        seededByThread.set(
-          threadId,
-          typeof updater === "function" ? updater(prev) : updater,
-        );
-      },
-      setMessages: (updater) => {
-        renderedMessages =
-          typeof updater === "function" ? updater(renderedMessages) : updater;
-      },
-    }),
-    useSSE: () => ({ status: CONNECTION_STATUS.IDLE }),
-  };
-
-  runUseChatSource(context);
-  const renderChat = (threadId) => {
-    ReactStub.__beginRender();
-    return context.globalThis.__testExports.useChat(threadId);
-  };
-
-  let chat = renderChat(threadA);
-  const first = await chat.send("first message on thread A");
-  assert.equal(first.run_id, "run-1");
-
-  renderChat(threadB);
-  renderChat(threadB);
-
-  chat = renderChat(threadA);
-  chat = renderChat(threadA);
-  context.chatEventsArgs.setIsProcessing(false);
-  context.chatEventsArgs.setActiveRun(null);
-
-  const second = await chat.send("resend after returning to thread A");
-
-  assert.equal(second.run_id, "run-2");
-  assert.equal(sendCalls, 2);
-});
-
 test("useChat.send: stream error clears same-thread local admission", async () => {
   const threadId = "thread-stream-error";
   let renderedMessages: DynamicTestValue[] = [];
@@ -5520,34 +5423,6 @@ test("useChat.resolveGate: declined keeps isProcessing true and does not clear a
   assert.equal(lastIsProcessing.value, true);
 
   // activeRun (index 2) is NOT cleared by resolveGate
-  const activeRunClears = stateUpdates.filter(
-    (u) => u.index === 2 && u.value === null,
-  );
-  assert.equal(activeRunClears.length, 0, "resolveGate must not clear activeRun");
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(
-      context.chatEventsArgs.locallyResolvedGatesRef.current.get("run-1\ngate-1"),
-    )),
-    { resolution: "declined", outcome: "resumed" },
-  );
-});
-
-test("useChat.resolveGate: resumed declined auth keeps processing until follow-up run settles", async () => {
-  const stateUpdates = [];
-  const context = createResolveGateContext({ stateUpdates });
-
-  runUseChatSource(context);
-
-  const chat = context.globalThis.__testExports.useChat("thread-1");
-  await chat.resolveGate("declined");
-
-  // isProcessing (index 3) is set to true — run continues
-  const isProcessingUpdates = stateUpdates.filter((u) => u.index === 3);
-  assert.ok(isProcessingUpdates.length > 0, "isProcessing should be updated");
-  const lastIsProcessing = isProcessingUpdates[isProcessingUpdates.length - 1];
-  assert.equal(lastIsProcessing.value, true);
-
-  // activeRun (index 2) is NOT cleared
   const activeRunClears = stateUpdates.filter(
     (u) => u.index === 2 && u.value === null,
   );

@@ -15,6 +15,6 @@ mod assets;
 mod router;
 
 pub use router::{
-    StaticRouterConfig, StaticRouterConfigError, serve_root, serve_wildcard, static_router,
+    StaticRouterConfig, StaticRouterConfigError, serve_root, static_router,
     static_router_with_config,
 };

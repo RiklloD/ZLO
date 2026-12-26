@@ -20,10 +20,6 @@ const COPY = {
   "skills.nameRequired": "Skill name is required.",
 };
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -109,7 +105,6 @@ function createHarness({
     Input,
     React,
     Textarea,
-    html,
     useT: () => (key, values = {}) => {
       let value = COPY[key] || key;
       for (const [name, replacement] of Object.entries(values)) {

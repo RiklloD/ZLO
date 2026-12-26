@@ -202,15 +202,13 @@ test("LinkPayloadPanel copies only the code, never the payload", async () => {
   assert.deepEqual(harness.clipboardWrites, ["AB-CD-12"]);
 });
 
-test("LinkPayloadPanel flips to the renewal view at expiry, stops ticking, and notifies once", async () => {
+test("LinkPayloadPanel flips to the renewal view at expiry and stops ticking", async () => {
   const harness = createHarness({ qrResults: ["data:image/png;base64,QR1"] });
-  const expiries = [];
   const renewals = [];
   const props = {
     payload: "scheme://login?token=AAAA",
     code: "AB-CD-12",
     expiresAtMs: LIVE_EXPIRES_AT_MS,
-    onExpire: () => expiries.push("expired"),
     onRenew: () => renewals.push("renew"),
   };
 
@@ -229,11 +227,6 @@ test("LinkPayloadPanel flips to the renewal view at expiry, stops ticking, and n
   assert.ok(!expiredBody.includes("AB-CD-12"), "the expired view hides the dead code");
   assert.deepEqual(valuesAfter(expiredView, "src="), [], "the expired view hides the QR");
   assert.equal(harness.timers.active.size, 0, "an expired payload holds no timer");
-  assert.deepEqual(expiries, ["expired"], "expiry notifies exactly once");
-
-  // Re-rendering the same expired deadline must not re-notify.
-  harness.render(props);
-  assert.deepEqual(expiries, ["expired"]);
 
   await valuesAfter(expiredView, "onClick=")[0]();
   assert.deepEqual(renewals, ["renew"]);

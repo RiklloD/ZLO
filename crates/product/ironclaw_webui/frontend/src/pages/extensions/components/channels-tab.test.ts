@@ -27,7 +27,6 @@ function renderTab(overrides = {}) {
     Panel() {},
     RegistryCard() {},
     globalThis: {},
-    html: (strings, ...values) => ({ strings: Array.from(strings), values }),
     useT: () => (key) => key,
   };
   vm.runInNewContext(sourceForTest(), context);

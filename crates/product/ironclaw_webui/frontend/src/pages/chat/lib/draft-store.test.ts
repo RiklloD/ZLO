@@ -1,10 +1,4 @@
 // Unit tests for the per-conversation composer draft store.
-//
-// Run with Node's built-in test runner (no extra deps):
-//   pnpm test -- pages/chat/lib/draft-store.test.ts
-//
-// NOTE: `build.rs` deliberately excludes `*.test.ts` from the embedded
-// asset bundle, so this file is never served to the browser.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "vitest";

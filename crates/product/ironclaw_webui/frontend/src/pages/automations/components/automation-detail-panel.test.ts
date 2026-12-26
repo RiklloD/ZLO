@@ -45,10 +45,6 @@ function sourceForTest() {
   return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationDetailPanel };`;
 }
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -186,7 +182,6 @@ function createHarness({ onRenameAutomation = () => {} }: DynamicTestOptions = {
     StatusPill,
     TextEncoder,
     cn: (...parts) => parts.filter(Boolean).join(" "),
-    html,
     recentRunKey: (run) => run.run_id,
     useNavigate: () => () => {},
     useT: () => t,

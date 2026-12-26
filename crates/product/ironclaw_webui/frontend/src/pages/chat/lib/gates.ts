@@ -15,7 +15,7 @@ import { deviceLinkFrameFromWire } from "../../../lib/device-link-frame";
 // gates. Present on the live `auth_required` prompt as `prompt.connection`
 // and on the projection gate as `gate.auth_context.connection`. Normalized to
 // camelCase so the pairing card can render `{ channel, strategy, instructions,
-// inputPlaceholder, submitLabel, errorMessage }` straight off the gate.
+// submitLabel, errorMessage }` straight off the gate.
 function connectionFromContext(connection) {
   if (!connection || typeof connection !== "object") return null;
   const channel = String(connection.channel || "").trim();
@@ -25,10 +25,6 @@ function connectionFromContext(connection) {
     strategy: typeof connection.strategy === "string" ? connection.strategy : null,
     instructions:
       typeof connection.instructions === "string" ? connection.instructions : null,
-    inputPlaceholder:
-      typeof connection.input_placeholder === "string"
-        ? connection.input_placeholder
-        : null,
     submitLabel:
       typeof connection.submit_label === "string" ? connection.submit_label : null,
     errorMessage:
@@ -121,7 +117,7 @@ export function gateFromProjectionGate(gate) {
       expiresAt: authContext.expires_at || null,
       // Present only for channel-pairing gates (see connectionFromContext).
       connection: connectionFromContext(authContext.connection),
-      // Present only for device-link gates (see deviceLinkFromGate).
+      // Present only for device-link gates (see gateIsDeviceLink).
       deviceLink: deviceLinkFrameFromWire(authContext.device_link),
     };
   }
@@ -157,21 +153,9 @@ export function channelConnectionFromGate(gate) {
   return gate.connection || null;
 }
 
-// A device-link gate is an auth gate whose challenge kind says so. Both the
-// card selector in chat.tsx and anything that needs the frame derive from this
-// ONE predicate, exactly as `channelConnectionFromGate` does for pairing — a
-// gate can never be a device link to one consumer and a token paste to
-// another.
-//
-// The frame is optional even on a device-link gate: a projection row written
-// before the field existed carries none, and the card starts a flow of its own
-// rather than refusing to render.
-export function deviceLinkFromGate(gate) {
-  if (!gate || gate.kind !== "auth_required") return null;
-  if (gate.challengeKind !== "device_link") return null;
-  return gate.deviceLink || null;
-}
-
+// The frame (`gate.deviceLink`) is optional even on a device-link gate: a
+// projection row written before the field existed carries none, and the card
+// starts a flow of its own rather than refusing to render.
 export function gateIsDeviceLink(gate) {
   return Boolean(gate) && gate.kind === "auth_required" && gate.challengeKind === "device_link";
 }
@@ -183,9 +167,7 @@ function gateWithApprovalContext(gate, approvalContext, fallbackDescription) {
     ...gate,
     toolName: approvalContext.tool_name || null,
     description: approvalContext.reason || fallbackDescription,
-    actionLabel: approvalContext.action?.label || null,
     destination: approvalContext.destination || null,
-    approvalScope: approvalContext.scope || null,
     approvalDetails,
     parameters: approvalDetails.length
       ? approvalDetails.map((detail) => `${detail.label}: ${detail.value}`).join("\n")

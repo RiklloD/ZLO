@@ -1,15 +1,8 @@
 /**
- * Badge / StatusPill
+ * Badge
  *
  * A small labelled chip with a coloured dot.  All styling is via Tailwind
  * arbitrary values — no app.css classes.
- *
- * Props
- *   tone     "success" | "warning" | "danger" | "muted" | "signal" | "info"
- *   label    string
- *   dot      boolean (default true)
- *   size     "sm" (default) | "md"
- *   className string
  */
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
@@ -88,9 +81,3 @@ export function Badge({
     </span>
   );
 }
-
-/**
- * Alias kept for backwards-compat with existing imports.
- * Prefer <Badge> in new code.
- */
-export const StatusPill = Badge;

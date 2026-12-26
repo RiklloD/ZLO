@@ -6,7 +6,6 @@ import vm from "node:vm";
 import type { DynamicTestOptions } from "../../../test-support/dynamic-test-types";
 
 import {
-  isTerminalToolStatus,
   messagesFromTimeline,
   toolCardFromActivity,
   toolCardFromPreview,
@@ -177,7 +176,6 @@ function createUseChatEventsHarness({
     isErrorChatMessage,
     isRunFailureMessageId,
     isRunStoppedMessageId,
-    isTerminalToolStatus,
     isFinalAssistantForRun,
     mergeRunIdCandidate,
     publishProductInspectorEnvelope,
@@ -783,7 +781,6 @@ test("useChatEvents: replayed final_reply replaces existing same-run assistant i
       timestamp: "2026-07-08T12:59:00Z",
       isFinalReply: true,
       turnRunId: "run-1",
-      keepFollowingActivityAfter: true,
     },
   ]);
 
@@ -804,7 +801,6 @@ test("useChatEvents: replayed final_reply replaces existing same-run assistant i
   );
   assert.equal(harness.messages[2].content, "new final");
   assert.equal(harness.messages[2].timestamp, "2026-07-08T12:59:00Z");
-  assert.equal(harness.messages[2].keepFollowingActivityAfter, true);
   assert.equal(harness.isProcessing, false);
 });
 
@@ -1193,7 +1189,6 @@ test("useChatEvents: replayed text before activity keeps finalized reply after a
   );
   assert.equal(harness.messages[2].content, "final answer");
   assert.equal(harness.messages[2].isFinalReply, true);
-  assert.equal(harness.messages[2].keepFollowingActivityAfter, undefined);
 });
 
 test("useChatEvents: replayed activity before text keeps finalized reply after activity", () => {
@@ -1247,7 +1242,6 @@ test("useChatEvents: replayed activity before text keeps finalized reply after a
   );
   assert.equal(harness.messages[2].content, "final answer");
   assert.equal(harness.messages[2].isFinalReply, true);
-  assert.equal(harness.messages[2].keepFollowingActivityAfter, undefined);
 });
 
 test("useChatEvents: text replay before a later activity frame keeps tools before final reply", () => {
@@ -1306,7 +1300,6 @@ test("useChatEvents: text replay before a later activity frame keeps tools befor
     Array.from(harness.messages, (message) => message.id),
     ["msg-user-1", "tool-invocation-1", "msg-assistant-1"],
   );
-  assert.equal(harness.messages[2].keepFollowingActivityAfter, undefined);
 });
 
 test("useChatEvents: text replay after activity does not move finalized reply on preview", () => {
@@ -1373,7 +1366,6 @@ test("useChatEvents: text replay after activity does not move finalized reply on
     Array.from(harness.messages, (message) => message.id),
     ["msg-user-1", "tool-invocation-1", "msg-assistant-1"],
   );
-  assert.equal(harness.messages[2].keepFollowingActivityAfter, undefined);
 });
 
 test("useChatEvents: skill activation projection stays out of chat transcript", () => {
@@ -3951,27 +3943,6 @@ test("useChatEvents: stream error ids avoid timestamp collisions", () => {
   assert.equal(harness.messages.length, 3);
   assert.equal(harness.messages[2].id, `${baseId}-1788259200000-1`);
 });
-
-/* ---------------------------------------------------------------------------
- * Cross-thread bleed from a stuck run.
- *
- * `useChatEvents` owns three refs — `settledRunsRef`, `latestRunIdRef`,
- * `promptRunIdRef` — and nothing clears them when `threadId` changes.
- * `useChat` resets everything IT owns on a switch (useChat.ts:265 and
- * useChat.ts:305); this hook has no equivalent, and no effect at all.
- *
- * `latestRunIdRef` is only cleared on a TERMINAL run status, so a run that
- * gets stuck (blocked forever, connection dropped mid-run, backend wedged)
- * pins it for the life of the mounted chat page. It then follows the user
- * into every thread they open afterwards, where it is consumed as:
- *
- *   1. the run-id fallback for capability frames that omit `turn_run_id`
- *      (`fallbackTurnRunIdForActivity`, line 753), and
- *   2. the seed for `activeRunId` when classifying a terminal run status as
- *      stale (lines 459 + 474-480) — which silently drops the new thread's
- *      own terminal frame, so `onRunSettled` never fires and the timeline is
- *      never refetched to replace live text with the durable reply.
- * ------------------------------------------------------------------------- */
 
 // A run that starts and never reaches a terminal status. `latestRunIdRef` is
 // left holding `run-stuck` with no code path that clears it.

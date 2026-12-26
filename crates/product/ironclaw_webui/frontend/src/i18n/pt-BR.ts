@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("pt-BR", {
-  // Language metadata
-  "language.name": "Português (Brasil)",
-
   // Common
   "common.unknown": "Desconhecido",
   "common.cancel": "Cancelar",
@@ -131,7 +128,6 @@ registerPack("pt-BR", {
   "chat.fileDownloadFailed": "Não foi possível baixar esse arquivo.",
   "chat.processWorking": "Trabalhando…",
   "chat.workedFor": "Trabalhou por {duration}",
-  "chat.reloadHistory": "Recarregar histórico",
   "chat.busyRejectedResend": "Esta mensagem não foi enviada porque o IronClaw estava ocupado. Reenvie-a para tentar novamente.",
   "chat.jumpToLatest": "Ir para o mais recente",
   "chat.queued": "Na fila",
@@ -152,8 +148,6 @@ registerPack("pt-BR", {
   "chat.noConversations": "Ainda não há conversas. Inicie um thread pelas sugestões do composer.",
 
   // Chat — connection
-  "connection.connected": "Conectado",
-  "connection.reconnecting": "Reconectando...",
   "connection.disconnected": "Desconectado",
   "connection.connecting": "Conectando...",
   "connection.paused": "Pausado enquanto a guia está oculta",
@@ -285,7 +279,6 @@ registerPack("pt-BR", {
   "traceCommons.note": "Visão local na última sincronização — o livro-razão de créditos oficial fica no servidor. O crédito final pode mudar após revisão de privacidade, replay/avaliação, verificações de duplicatas e pontuação de utilidade posterior.",
 
   // Settings — toolbar
-  "settings.back": "Voltar",
   "settings.searchPlaceholder": "Configurações de pesquisa...",
   "settings.clearSearch": "Limpar pesquisa",
   "settings.noMatchingSettings": "Nenhuma configuração corresponde a \"{query}\"",
@@ -666,9 +659,6 @@ registerPack("pt-BR", {
   "automations.runs.unknown": "Desconhecido: {count}",
   "automations.runs.showingOf": "Mostrando {shown} de {total} execuções recentes",
 
-  // Extensions page
-  "ext.registry": "Registro",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "Buscar extensões…",
   "ext.registry.emptyTitle": "O registro está vazio",
@@ -721,9 +711,6 @@ registerPack("pt-BR", {
   "projects.summary.projectsBadge": "Projetos",
   "projects.status.active": "Ativo",
   "projects.status.archived": "Arquivado",
-  "projects.status.paused": "Pausado",
-  "projects.status.completed": "Concluído",
-  "projects.status.failed": "Falhou",
   "projects.status.unknown": "Desconhecido",
   "projects.threadState.running": "Em execução",
   "projects.threadState.done": "Pronto",
@@ -908,9 +895,7 @@ registerPack("pt-BR", {
   "logs.scope.tool": "Ferramenta",
   "logs.scope.source": "Origem",
   "logs.clearScope": "Limpar escopo",
-  "logs.serverLevel": "Nivel do servidor:",
   "logs.entryCount": "{count} entradas",
-  "logs.pausedBadge": "● pausado",
   "logs.empty": "Aguardando entradas de log…",
   "logs.loadOlder": "Carregar logs mais antigos",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("pt-BR", {
   "extensions.accountVendorDenied": "A autorização foi negada — reconecte para tentar novamente.",
   "extensions.reconnectExpired": "Reconectar",
   "extensions.state.active": "ativo",
-  "extensions.state.configured": "configurado",
-  "extensions.state.disabled": "desativado",
-  "extensions.state.unsupported": "não suportado",
-  "extensions.state.auth_required": "autenticação necessária",
   "extensions.state.setup_needed": "configuração necessária",
-  "extensions.state.failed": "falhou",
-  "extensions.state.installed": "instalado",
   "extensions.state.available": "disponível",
   "extensions.loadFailed": "Falha ao carregar a configuração:",
   "extensions.noConfigRequired": "Nenhuma configuração necessária para esta extensão.",

@@ -47,7 +47,6 @@ const completedTool = {
   toolParameters: '{"url":"https://example.test"}',
   toolResultPreview: '{"status":200,"body":"<a very large payload>"}',
   toolError: null,
-  toolDurationMs: 12,
 };
 
 test("an expanded tool card offers the tool's details and inputs, never its output", async () => {

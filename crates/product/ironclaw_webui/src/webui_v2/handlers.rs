@@ -925,7 +925,7 @@ pub async fn stat_fs_path(
     Extension(capabilities): Extension<WebUiV2Capabilities>,
     Query(query): Query<FsBrowseQuery>,
 ) -> Result<Json<RebornFsStatResponse>, WebUiV2HttpError> {
-    let requested_path = require_fs_browse_path(query.path)?;
+    let requested_path = require_project_fs_path(query.path)?;
     let projection = workspace_projection_for(&state, &caller, &capabilities)?;
     let (served_path, scoped_prefix) =
         workspace_served_path(&query.mount, &requested_path, projection)?;
@@ -952,7 +952,7 @@ pub async fn read_fs_file(
     Extension(capabilities): Extension<WebUiV2Capabilities>,
     Query(query): Query<FsBrowseQuery>,
 ) -> Result<Response, WebUiV2HttpError> {
-    let requested_path = require_fs_browse_path(query.path)?;
+    let requested_path = require_project_fs_path(query.path)?;
     let projection = workspace_projection_for(&state, &caller, &capabilities)?;
     let (served_path, scoped_prefix) =
         workspace_served_path(&query.mount, &requested_path, projection)?;
@@ -967,17 +967,6 @@ pub async fn read_fs_file(
         file.path = strip_workspace_prefix(&prefix, &file.path);
     }
     project_fs_download_response(file)
-}
-
-/// Reject a missing/blank `?path=` on the stat/download fs-browse routes with a
-/// field-scoped 400, mirroring [`require_project_fs_path`].
-fn require_fs_browse_path(path: Option<String>) -> Result<String, WebUiV2HttpError> {
-    match path {
-        Some(path) if !path.trim().is_empty() => Ok(path),
-        _ => {
-            Err(ProductSurfaceError::validation("path", ProductSurfaceValidationCode::Blank).into())
-        }
-    }
 }
 
 /// Effective scoped-workspace mode for one authenticated caller. The deployment
@@ -1075,9 +1064,6 @@ fn strip_workspace_prefix(prefix: &str, path: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// Reject a missing or blank `?path=` on the stat/download routes with a
-/// field-scoped 400, rather than forwarding an empty string to the service where
-/// it surfaces as a murkier downstream invalid-path error.
 /// Resolve the directory-listing path. An absent, empty, or whitespace-only
 /// `?path=` means "list the workspace root" — mirrors `require_project_fs_path`'s
 /// `trim`-based blank handling (so `?path=%20%20` isn't forwarded as a bogus
@@ -1088,6 +1074,9 @@ fn project_fs_list_path(path: Option<String>) -> String {
         .unwrap_or_else(|| PROJECT_FS_ROOT.to_string())
 }
 
+/// Reject a missing or blank `?path=` on the stat/download routes with a
+/// field-scoped 400, rather than forwarding an empty string to the service where
+/// it surfaces as a murkier downstream invalid-path error.
 fn require_project_fs_path(path: Option<String>) -> Result<String, WebUiV2HttpError> {
     match path {
         Some(path) if !path.trim().is_empty() => Ok(path),

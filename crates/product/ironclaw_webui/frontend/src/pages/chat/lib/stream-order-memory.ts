@@ -28,28 +28,6 @@ export function isRunActivityMessage(message) {
   );
 }
 
-export function carryFinalAssistantOrderFlags(fresh, current) {
-  const keepAfterActivityRuns = new Set();
-  for (const message of current || []) {
-    if (
-      isFinalAssistantMessage(message) &&
-      message.keepFollowingActivityAfter === true &&
-      typeof message.turnRunId === "string"
-    ) {
-      keepAfterActivityRuns.add(message.turnRunId);
-    }
-  }
-  if (keepAfterActivityRuns.size === 0) return fresh;
-
-  return (fresh || []).map((message) => {
-    const runId = typeof message?.turnRunId === "string" ? message.turnRunId : null;
-    if (!runId || !keepAfterActivityRuns.has(runId) || !isFinalAssistantMessage(message)) {
-      return message;
-    }
-    return { ...message, keepFollowingActivityAfter: true };
-  });
-}
-
 export function replaceAssistantReplyForRun(messages, replyMessage, runId) {
   const currentMessages = messages || [];
   if (!runId) return [...currentMessages, replyMessage];
@@ -95,7 +73,7 @@ export function replaceAssistantReplyForRun(messages, replyMessage, runId) {
 }
 
 function finalReplyReplacement(current, replyMessage) {
-  const replacement = {
+  return {
     ...replyMessage,
     id: current.isFinalReply === true ? current.id : replyMessage.id,
     timestamp:
@@ -103,11 +81,4 @@ function finalReplyReplacement(current, replyMessage) {
         ? current.timestamp
         : replyMessage.timestamp,
   };
-  if (
-    current.keepFollowingActivityAfter === true ||
-    replyMessage.keepFollowingActivityAfter === true
-  ) {
-    replacement.keepFollowingActivityAfter = true;
-  }
-  return replacement;
 }

@@ -1,8 +1,5 @@
 //! GitHub OAuth provider for the WebChat v2 login surface.
 //!
-//! Mirrors the v1 behavior in
-//! `src/channels/web/oauth/providers.rs::GitHubProvider`:
-//!
 //! - Authorization URL uses scopes `read:user user:email`. GitHub's
 //!   OAuth App flow does NOT support PKCE, so the `code_challenge`
 //!   the trait passes is ignored — CSRF is protected solely by the
@@ -107,8 +104,9 @@ pub struct GitHubProvider {
     token_endpoint: String,
     user_endpoint: String,
     emails_endpoint: String,
-    /// Overall ceiling for the full `exchange_code` chain. Defaults to
-    /// [`GITHUB_EXCHANGE_BUDGET`]; tests shrink it to exercise the
+    /// Overall ceiling for the full `exchange_code` chain. Derived from
+    /// the per-call timeout, never below
+    /// [`GITHUB_EXCHANGE_BUDGET_FLOOR`]; tests shrink it to exercise the
     /// timeout branch deterministically.
     exchange_budget: Duration,
 }
@@ -320,12 +318,8 @@ impl GitHubProvider {
     /// then fetches `/user` and `/user/emails` and projects the result
     /// to an [`OAuthUserProfile`].
     ///
-    /// The three calls run sequentially on purpose: it keeps
-    /// [`GITHUB_EXCHANGE_BUDGET`] a meaningful ceiling (the budget only
-    /// binds across sequential stages — fanning the two profile reads
-    /// out concurrently would cap the worst case at ~2 per-call
-    /// timeouts, below the budget, leaving it dead). The saved
-    /// round-trip is not worth a dead safeguard on this cold path.
+    /// The three calls run sequentially on purpose: the exchange budget
+    /// is derived as three per-call timeouts plus a margin.
     async fn do_exchange_code(
         &self,
         code: &str,

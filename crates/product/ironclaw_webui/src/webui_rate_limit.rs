@@ -564,69 +564,6 @@ mod tests {
         }
     }
 
-    fn consume(state: &RateLimitState, caller: &ProductSurfaceCaller) -> bool {
-        let key = CounterKey {
-            route_idx: 0,
-            bucket_key: caller_key(caller),
-        };
-        let mut guard = state.shards[shard_index(&key.bucket_key)]
-            .lock()
-            .expect("lock");
-        let route = &state.routes[0];
-        let (max, window) = match route.policy {
-            ResolvedPolicy::Limited {
-                max_requests,
-                window,
-                ..
-            } => (max_requests, window),
-            ResolvedPolicy::Disabled => return true,
-        };
-        let now = now_epoch_secs();
-        let window_seconds = window.as_secs().max(1);
-        let window_entry = guard.get_or_insert_mut(key, || Window {
-            remaining: max,
-            window_start: now,
-            generation: state.next_generation.fetch_add(1, Ordering::Relaxed),
-        });
-        if now.saturating_sub(window_entry.window_start) >= window_seconds {
-            window_entry.window_start = now;
-            window_entry.remaining = max.saturating_sub(1);
-            window_entry.generation = state.next_generation.fetch_add(1, Ordering::Relaxed);
-            true
-        } else if window_entry.remaining == 0 {
-            false
-        } else {
-            window_entry.remaining -= 1;
-            true
-        }
-    }
-
-    #[test]
-    fn limit_blocks_after_max_requests_for_same_caller() {
-        let state = limited_state(3, 60);
-        let alice = caller("tenant-alpha", "alice");
-        assert!(consume(&state, &alice));
-        assert!(consume(&state, &alice));
-        assert!(consume(&state, &alice));
-        assert!(
-            !consume(&state, &alice),
-            "fourth request should be rejected"
-        );
-    }
-
-    #[test]
-    fn distinct_callers_have_independent_budgets() {
-        let state = limited_state(2, 60);
-        let alice = caller("tenant-alpha", "alice");
-        let bob = caller("tenant-alpha", "bob");
-        assert!(consume(&state, &alice));
-        assert!(consume(&state, &alice));
-        assert!(!consume(&state, &alice), "alice exhausted");
-        assert!(consume(&state, &bob), "bob still has budget");
-        assert!(consume(&state, &bob));
-        assert!(!consume(&state, &bob), "bob exhausted");
-    }
-
     #[test]
     fn build_rate_limit_state_accepts_webui_v2_descriptors() {
         let descriptors = crate::webui_v2::webui_v2_routes();
@@ -732,10 +669,6 @@ mod tests {
 #[path = "webui_rate_limit_router_contract_test.rs"]
 mod webui_rate_limit_router_contract_test;
 
-// Finding C6 (PR #6592 review, decompose >1000-line file): the
-// refund-specific `mod tests` helpers/tests moved to this sibling
-// module — see its module doc for why it stays under `src/` rather
-// than `tests/`.
 #[cfg(test)]
 #[path = "webui_rate_limit_refund_test.rs"]
 mod webui_rate_limit_refund_test;

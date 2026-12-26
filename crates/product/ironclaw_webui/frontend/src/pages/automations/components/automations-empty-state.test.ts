@@ -35,10 +35,6 @@ function sourceForTest() {
   return `${lines.join("\n")}\nglobalThis.__testExports = { AutomationsEmptyState, ExamplePrompt };`;
 }
 
-function html(strings, ...values) {
-  return { strings: Array.from(strings), values };
-}
-
 function visit(node, fn) {
   if (Array.isArray(node)) {
     for (const item of node) visit(item, fn);
@@ -155,7 +151,6 @@ function createHarness({
     Panel,
     React,
     cn: (...parts) => parts.filter(Boolean).join(" "),
-    html,
     navigator,
     clearTimeout: (timerId) => {
       clearedTimers.push(timerId);

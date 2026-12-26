@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 
 import { Badge } from "./badge";
 import { Card } from "./card";
-import { Input, Label, Select, Textarea } from "./input";
+import { Input, Label, Textarea } from "./input";
 import { Modal } from "./modal";
 import { SelectMenu } from "./select-menu";
 import { Spinner } from "./spinner";
@@ -10,7 +10,6 @@ import { Switch } from "./switch";
 
 type InputProps = ComponentProps<typeof Input>;
 type TextareaProps = ComponentProps<typeof Textarea>;
-type SelectProps = ComponentProps<typeof Select>;
 type LabelProps = ComponentProps<typeof Label>;
 type ModalProps = ComponentProps<typeof Modal>;
 type BadgeProps = ComponentProps<typeof Badge>;
@@ -39,16 +38,6 @@ const validTextareaProps: TextareaProps = {
 const invalidTextareaProps: TextareaProps = {
   // @ts-expect-error textarea rows must use the native numeric prop
   rows: "six",
-};
-
-const validSelectProps: SelectProps = {
-  children: <option value="all">All</option>,
-  onChange: (event) => event.currentTarget.value,
-  size: "lg",
-};
-const invalidSelectProps: SelectProps = {
-  // @ts-expect-error unsupported design-system size
-  size: "compact",
 };
 
 const validLabelProps: LabelProps = {
@@ -133,7 +122,6 @@ void [
   invalidInputProps,
   invalidModalProps,
   invalidSelectMenuProps,
-  invalidSelectProps,
   invalidSwitchProps,
   invalidTextareaProps,
   validBadgeProps,
@@ -143,7 +131,6 @@ void [
   validLabelProps,
   validModalProps,
   validSelectMenuProps,
-  validSelectProps,
   validSpinnerProps,
   validSwitchProps,
   validTextareaProps,

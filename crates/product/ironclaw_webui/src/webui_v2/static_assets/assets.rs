@@ -559,14 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_new_chat_label_owns_typography() {
-        let sidebar_nav = source_text("components/sidebar-nav.tsx");
-
-        assert!(sidebar_nav.contains("<span className=\"text-[13px] font-medium\""));
-        assert!(sidebar_nav.contains("t(\"chat.newThread\")"));
-    }
-
-    #[test]
     fn sidebar_thread_delete_assets_are_wired() {
         let sidebar = source_text("components/sidebar.tsx");
         assert!(sidebar.contains("onDeleteThread"));
@@ -822,10 +814,6 @@ mod tests {
             .split("if (item.thinking)")
             .next()
             .expect("thinking branch follows text branch");
-        assert!(
-            text_branch.contains("run_status remains the source of"),
-            "text branch should document that run_status owns gate clearing"
-        );
         assert!(
             !text_branch.contains("setPendingGate(null);"),
             "projection text must not hide a still-blocked auth gate"

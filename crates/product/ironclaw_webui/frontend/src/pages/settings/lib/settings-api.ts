@@ -297,20 +297,6 @@ export async function updateToolPermission(name, state) {
     clearTimeout(timeoutId);
   }
 }
-export async function fetchExtensions() {
-  const response = await apiFetch("/api/webchat/v2/extensions");
-  return {
-    ...response,
-    extensions: recordArrayField(response, "extensions", "extensions"),
-  };
-}
-export async function fetchExtensionRegistry() {
-  const response = await apiFetch("/api/webchat/v2/extensions/registry");
-  return {
-    ...response,
-    entries: recordArrayField(response, "entries", "extension registry"),
-  };
-}
 export function fetchSkills(): Promise<ApiRecord & { skills: ApiRecord[] }> {
   return apiFetch<ApiRecord & { skills: ApiRecord[] }>("/api/webchat/v2/skills");
 }

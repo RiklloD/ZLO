@@ -6,7 +6,7 @@
 //! Flow (mirrors `auth::routes::callback_handler`):
 //! - `GET /login?token=...`: verify via [`crate::EnvBearerAuthenticator`],
 //!   mint a bearer via [`SignedTokenSessionStore`], redirect to
-//!   `<redirect_after>?login_ticket=<ticket>` (same convention as OAuth).
+//!   `/?login_ticket=<ticket>` (same convention as OAuth).
 //! - `POST /auth/session/exchange`: consumes the ticket, returns
 //!   `{ "token": "..." }` — byte-for-byte the same contract as
 //!   `auth::routes::session_exchange_handler`, so the SPA's
@@ -86,9 +86,6 @@ pub struct CliTokenLoginConfig {
     pub session_store: Arc<SignedTokenSessionStore>,
     /// Session lifetime for the minted bearer. Defaults to 30 days.
     pub session_lifetime: ChronoDuration,
-    /// Path the SPA lands on after the ticket is placed in the
-    /// redirect query string. Defaults to `/`.
-    pub redirect_after: String,
 }
 
 impl CliTokenLoginConfig {
@@ -102,7 +99,6 @@ impl CliTokenLoginConfig {
             authenticator,
             session_store,
             session_lifetime: DEFAULT_SESSION_LIFETIME,
-            redirect_after: DEFAULT_REDIRECT_AFTER.to_string(),
         }
     }
 
@@ -110,12 +106,6 @@ impl CliTokenLoginConfig {
         self.session_lifetime = lifetime;
         self
     }
-
-    // `redirect_after` is fixed to `DEFAULT_REDIRECT_AFTER` until a real
-    // caller needs it — a `with_redirect_after` setter was removed as
-    // speculative surface (zero production callers) in a security-sensitive
-    // module; re-add it (with `auth::pending::sanitize_redirect`) if one
-    // shows up.
 }
 
 struct RouterState {
@@ -123,7 +113,6 @@ struct RouterState {
     authenticator: Arc<dyn WebuiAuthenticator>,
     session_store: Arc<SignedTokenSessionStore>,
     session_lifetime: ChronoDuration,
-    redirect_after: String,
     tickets: LoginTicketStore,
 }
 
@@ -137,7 +126,6 @@ pub fn build_cli_token_login(config: CliTokenLoginConfig) -> PublicRouteMount {
         authenticator: config.authenticator,
         session_store: config.session_store,
         session_lifetime: config.session_lifetime,
-        redirect_after: config.redirect_after,
         tickets: LoginTicketStore::new(),
     });
 
@@ -264,7 +252,7 @@ async fn login_handler(
     };
 
     let ticket = state.tickets.insert(bearer);
-    let location = build_redirect(&state.redirect_after, &ticket);
+    let location = build_redirect(DEFAULT_REDIRECT_AFTER, &ticket);
     Redirect::to(&location).into_response()
 }
 

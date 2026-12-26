@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("uk", {
-  // Language metadata
-  "language.name": "Українська",
-
   // Common
   "common.unknown": "Невідомо",
   "common.cancel": "Скасувати",
@@ -131,7 +128,6 @@ registerPack("uk", {
   "chat.fileDownloadFailed": "Не вдалося завантажити цей файл.",
   "chat.processWorking": "Працює…",
   "chat.workedFor": "Працював протягом {duration}",
-  "chat.reloadHistory": "Перезавантажити історію",
   "chat.busyRejectedResend": "Це повідомлення не було надіслано, оскільки IronClaw був зайнятий. Надішліть його ще раз.",
   "chat.jumpToLatest": "Перейти до останнього",
   "chat.queued": "У черзі",
@@ -152,8 +148,6 @@ registerPack("uk", {
   "chat.noConversations": "Поки що немає розмов. Почніть тред із підказок композитора.",
 
   // Chat — connection
-  "connection.connected": "Підключено",
-  "connection.reconnecting": "Перепідключення…",
   "connection.disconnected": "Відключено",
   "connection.connecting": "Підключення…",
   "connection.paused": "Призупинено, поки вкладка прихована",
@@ -285,7 +279,6 @@ registerPack("uk", {
   "traceCommons.note": "Локальний перегляд станом на останню синхронізацію — офіційний реєстр кредитів знаходиться на сервері. Остаточний кредит може змінитися після перевірки конфіденційності, повторного відтворення/оцінювання, перевірок дублікатів і подальшого оцінювання корисності.",
 
   // Settings — toolbar
-  "settings.back": "Назад",
   "settings.searchPlaceholder": "Пошук налаштувань...",
   "settings.clearSearch": "Очистити пошук",
   "settings.noMatchingSettings": "Жодне налаштування не відповідає \"{query}\"",
@@ -666,9 +659,6 @@ registerPack("uk", {
   "automations.runs.unknown": "Невідомо: {count}",
   "automations.runs.showingOf": "Показано {shown} з {total} останніх запусків",
 
-  // Extensions page
-  "ext.registry": "Реєстр",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "Пошук розширень…",
   "ext.registry.emptyTitle": "Реєстр порожній",
@@ -721,9 +711,6 @@ registerPack("uk", {
   "projects.summary.projectsBadge": "Проєкти",
   "projects.status.active": "Активна",
   "projects.status.archived": "Архівовано",
-  "projects.status.paused": "Призупинена",
-  "projects.status.completed": "Завершена",
-  "projects.status.failed": "Помилка",
   "projects.status.unknown": "Невідомо",
   "projects.threadState.running": "Виконується",
   "projects.threadState.done": "Готово",
@@ -908,9 +895,7 @@ registerPack("uk", {
   "logs.scope.tool": "Інструмент",
   "logs.scope.source": "Джерело",
   "logs.clearScope": "Очистити область",
-  "logs.serverLevel": "Рівень сервера:",
   "logs.entryCount": "{count} записів",
-  "logs.pausedBadge": "● пауза",
   "logs.empty": "Очікування записів журналу…",
   "logs.loadOlder": "Завантажити старіші журнали",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("uk", {
   "extensions.accountVendorDenied": "В авторизації відмовлено — підключіться повторно, щоб спробувати ще раз.",
   "extensions.reconnectExpired": "Перепідключити",
   "extensions.state.active": "активний",
-  "extensions.state.configured": "налаштовано",
-  "extensions.state.disabled": "вимкнено",
-  "extensions.state.unsupported": "не підтримується",
-  "extensions.state.auth_required": "потрібна автентифікація",
   "extensions.state.setup_needed": "потрібне налаштування",
-  "extensions.state.failed": "не вдалося",
-  "extensions.state.installed": "встановлено",
   "extensions.state.available": "доступно",
   "extensions.loadFailed": "Не вдалося завантажити налаштування:",
   "extensions.noConfigRequired": "Не потрібна конфігурація для цього розширення.",

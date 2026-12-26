@@ -241,7 +241,7 @@ export function toolCardFromPreview(preview) {
   const toolError =
     preview.output_summary ||
     preview.output_preview ||
-    toolErrorText(errorKind) ||
+    errorKind ||
     preview.result_ref ||
     null;
   return {
@@ -265,11 +265,7 @@ export function toolCardFromPreview(preview) {
     toolError: failed ? toolError : null,
     toolErrorIsBareKind: failed && !!errorKind && !hasFailureDetail,
     toolErrorKind: errorKind,
-    toolDurationMs: null,
     updatedAt: preview.updated_at || null,
-    resultRef: preview.result_ref || null,
-    truncated: Boolean(preview.truncated),
-    outputBytes: preview.output_bytes ?? null,
     outputKind: preview.output_kind || null,
     turnRunId: preview.turn_run_id || null,
     activityOrder,
@@ -299,24 +295,15 @@ export function toolCardFromActivity(activity) {
     // Prefer the backend's sanitized failure summary (e.g. "invalid JSON: ...")
     // over the bare error kind, so a live failed tool card shows the real
     // reason. Falls back to the kind when no detail is present.
-    toolError: activity.error_detail || toolErrorText(errorKind),
+    toolError: activity.error_detail || errorKind,
     toolErrorIsBareKind: !!errorKind && !hasErrorDetail,
     toolErrorKind: errorKind,
-    toolDurationMs: null,
     updatedAt: activity.updated_at || null,
-    resultRef: null,
-    truncated: false,
-    outputBytes: activity.output_bytes ?? null,
     outputKind: null,
     turnRunId: activity.turn_run_id || null,
     activityOrder,
     activityOrderSource: Number.isFinite(activityOrder) ? "projection" : null,
   };
-}
-
-function toolErrorText(errorKind) {
-  if (!errorKind) return null;
-  return errorKind;
 }
 
 export function isTerminalToolStatus(status) {

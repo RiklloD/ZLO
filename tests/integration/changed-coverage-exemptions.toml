@@ -1653,7 +1653,7 @@ review_after = "2026-11-30"
 
 [[exemption]]
 path = "crates/product/ironclaw_webui/src/webui_serve.rs"
-lines = [357, 358, 359, 360]
+lines = [351, 352, 353, 354]
 owner = "@serrrfirat"
 reason = "with_workspace_requires_scoped_projection builder: consumed by the serve command and by composition's webui_v2_serve tests; the inlined builder's counters attribute to the caller crate (same class as #6963), and the serve loop is not integration-runnable."
 issue = "https://github.com/nearai/ironclaw/issues/7142"

@@ -63,11 +63,6 @@ function isWalletLoginFailureMessage(
   );
 }
 
-// `isLoopbackBrowserOrigin` moved to `src/lib/browser-origin.ts`: the login page
-// also needs it (to gate the local-install hint on more than just "no
-// OAuth providers configured"), so the single implementation lives in the
-// app-wide shared lib rather than this settings-only hook module.
-
 function walletLoginChannelName() {
   const suffix =
     typeof window.crypto?.randomUUID === "function"

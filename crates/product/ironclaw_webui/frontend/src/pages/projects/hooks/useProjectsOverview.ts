@@ -18,7 +18,6 @@ export function useProjectsOverview() {
   return {
     overview: query.data || { projects: [] },
     isLoading: query.isLoading,
-    isRefreshing: query.isFetching,
     error: query.error || null,
     invalidate,
   };

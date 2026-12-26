@@ -145,12 +145,6 @@ function isPendingOAuthGate(gate) {
   return gate?.kind === "auth_required" && gate?.challengeKind === "oauth_url";
 }
 
-// v2 chat hook. Differences from the fork's v1 hook:
-// - No image / attachment plumbing — v2 SendMessage carries `content` only.
-// - No /api/chat/approval — approvals fold into gate/resolve in v2.
-// - resolveGate uses `runId` + `gateRef` from the live event stream, not
-//   a v1-style `requestId`.
-// - cancelRun is a first-class action and posts to the v2 cancel route.
 export function useChat(threadId) {
   const t = useT();
   const threadIdRef = React.useRef(threadId);
@@ -638,9 +632,6 @@ export function useChat(threadId) {
 
       updateCurrentRunState(() => {
         setIsProcessing(true);
-        if (!pendingGateRef.current) {
-          setPendingGate(null);
-        }
       });
 
       try {
@@ -648,7 +639,6 @@ export function useChat(threadId) {
           threadId: sendThreadId,
           content,
           attachments: wireAttachments,
-          clientActionId: undefined,
         });
         if (response?.outcome !== RECORD_STATUS.REJECTED_BUSY) {
           touchThreadInCache({
@@ -829,7 +819,6 @@ export function useChat(threadId) {
         updateCurrentThread(appendFailure);
         updateSeededTarget(appendFailure);
         updateCurrentRunState(() => setIsProcessing(false));
-        submitBusyRef.current = false;
         throw err;
       } finally {
         // Release the re-entrancy guard once the send POST settles — that is
@@ -860,7 +849,6 @@ export function useChat(threadId) {
       setMessages,
       seedThreadMessages,
       setIsProcessing,
-      setPendingGate,
       setActiveRun,
       noteConnectionInterruptedRunId,
       t,
@@ -1057,7 +1045,6 @@ export function useChat(threadId) {
     [resolveGate],
   );
 
-  const noop = React.useCallback((..._args: unknown[]) => {}, []);
   const retryMessage = React.useCallback(
     async (message) => {
       if (!message || message.status !== "error") return;
@@ -1204,12 +1191,8 @@ export function useChat(threadId) {
     cancelRun,
     loadMore,
     // fork-shape compatibility — see comments above
-    suggestions: [],
-    setSuggestions: noop,
     retryMessage,
     approve,
-    recoverHistory: noop,
-    recoveryNotice: null,
   };
 }
 
@@ -1232,13 +1215,6 @@ function retryAfterMs(err) {
   const seconds = Number(raw);
   if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
   return 2000;
-}
-
-function requestFailureMessageForError(messageId, error, t) {
-  return requestFailureMessageForContent(
-    messageId,
-    failureMessageForRequestError(error, t),
-  );
 }
 
 function requestFailureMessageForContent(messageId, content) {
