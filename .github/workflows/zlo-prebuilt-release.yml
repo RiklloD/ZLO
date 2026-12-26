@@ -2,7 +2,7 @@
 #
 # Designed to stay frugal on GitHub Actions minutes:
 # - Builds only (no tests, no clippy, no WebUI SPA: SKIP_FRONTEND_BUILD=1).
-# - Triggers on `main` only when build-relevant files change (never docs/tests/workflows),
+# - Triggers on `main` only when build-relevant files change (excluding standalone tests and docs),
 #   plus `workflow_dispatch` whenever you want a manual build.
 # - Cancels superseded in-flight builds immediately (`cancel-in-progress: true`).
 # - Caches Rust (`Swatinem/rust-cache`) and the pinned Blood toolchain (`~/.local/blood*`).
@@ -19,6 +19,15 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'tools/ironclaw_blood/**'
+      - '!tools/ironclaw_blood/dev/**'
+      - '!tools/ironclaw_blood/docs/**'
+      - '!tools/ironclaw_blood/**/*_tests.blood'
+      - '!crates/**/tests/**'
+      - '!crates/**/src/**/tests.rs'
+      - '!crates/**/src/**/*_tests.rs'
+      - '!**/AGENTS.md'
+      - '!**/README.md'
+      - '!**/CONTRACT.md'
   workflow_dispatch:
 
 permissions:
@@ -68,7 +77,7 @@ jobs:
 
   build-linux-x86_64:
     name: Build Linux (x86_64)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -77,7 +86,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang lld pkg-config \
-            libwayland-dev libxkbcommon-dev libxcb1-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers \
             libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
@@ -88,14 +97,15 @@ jobs:
         with:
           path: ~/.local/blood*
           key: blood-linux-x86_64-${{ hashFiles('tools/ironclaw_blood/bootstrap.sh') }}
-      - name: Build backend binary
-        env:
-          SKIP_FRONTEND_BUILD: "1"
-        run: cargo build --release --locked -p ironclaw --bin zlo
       - name: Build and stage Linux window
         run: |
           mkdir -p "$PWD/linux-stage/window"
           sh tools/ironclaw_blood/install-linux.sh --stage "$PWD/linux-stage/window"
+      - name: Build backend binary
+        env:
+          SKIP_FRONTEND_BUILD: "1"
+        run: |
+          cargo build --release --locked -p ironclaw --bin zlo
           cp target/release/zlo "$PWD/linux-stage/zlo-backend"
           chmod +x "$PWD/linux-stage/zlo-backend"
       - name: Package Linux artifacts
@@ -112,6 +122,7 @@ jobs:
 
   publish:
     name: Publish rolling release
+    if: github.ref == 'refs/heads/main'
     needs: [build-macos-arm64, build-linux-x86_64]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -159,7 +170,14 @@ jobs:
               path = dist / filename
               if not path.is_file():
                   raise SystemExit(f"missing expected artifact: {path}")
-              sha = hashlib.sha256(path.read_bytes()).hexdigest()
+              with path.open("rb") as stream:
+                  digest = hashlib.sha256()
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+                  sha = digest.hexdigest()
+              # A reader holding the previous manifest must still get its exact bytes.
+              filename = f"zlo-{key}-{sha}.tar.gz"
+              path.rename(dist / filename)
               artifacts[key] = {
                   "url": f"https://github.com/{repo}/releases/download/{tag}/{filename}",
                   "sha256": sha,
@@ -183,19 +201,25 @@ jobs:
           SHORT="${GITHUB_SHA:0:9}"
           NOTES="Rolling prebuilt ZLO binaries for \`$SHORT\` (built by zlo-prebuilt-release.yml)."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber \
-              dist/zlo-macos-arm64-app.tar.gz \
-              dist/zlo-macos-arm64-backend.tar.gz \
-              dist/zlo-linux-x86_64-desktop.tar.gz \
-              dist/zlo-linux-x86_64-backend.tar.gz \
-              dist/manifest.json
-            gh release edit "$TAG" --target "$GITHUB_SHA" --title "ZLO Latest ($SHORT)" --notes "$NOTES"
+            # Upload immutable archives first. Only switch the index once all four exist.
+            gh release view "$TAG" --json assets --jq '.assets[].name' > previous-assets
+            for archive in dist/*.tar.gz; do
+              if ! grep -Fxq "$(basename "$archive")" previous-assets; then
+                gh release upload "$TAG" "$archive"
+              fi
+            done
+            gh release upload "$TAG" --clobber dist/manifest.json
+            gh release edit "$TAG" --title "ZLO Latest ($SHORT)" --notes "$NOTES"
+            # Retain the latest two sets so in-flight downloads can finish.
+            gh release view "$TAG" --json assets --jq '.assets | sort_by(.createdAt) | reverse | .[].name' > published-assets
+            for key in macos-arm64-app macos-arm64-backend linux-x86_64-desktop linux-x86_64-backend; do
+              grep -E "^zlo-${key}-[0-9a-f]{64}\.tar\.gz$" published-assets | tail -n +3 | while read -r name; do
+                if [ ! -f "dist/$name" ]; then
+                  gh release delete-asset "$TAG" "$name" --yes
+                fi
+              done
+            done
           else
             gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-              --title "ZLO Latest ($SHORT)" --notes "$NOTES" \
-              dist/zlo-macos-arm64-app.tar.gz \
-              dist/zlo-macos-arm64-backend.tar.gz \
-              dist/zlo-linux-x86_64-desktop.tar.gz \
-              dist/zlo-linux-x86_64-backend.tar.gz \
-              dist/manifest.json
+              --title "ZLO Latest ($SHORT)" --notes "$NOTES" dist/*.tar.gz dist/manifest.json
           fi

@@ -172,9 +172,25 @@ pub struct UpdateRun {
     pub log_tail: String,
 }
 
+/// The prebuilt channel's decision for this installation. Only Ready may
+/// trigger an unattended download. Building and Fallback need a user action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseState {
+    Unchecked,
+    Ready,
+    Building,
+    Fallback,
+    Failed,
+}
+
 /// `GET /api/operator/update`, and the body of the check and start replies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_state: Option<ReleaseState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<String>,
     pub method: UpdateMethod,
     pub current: BuildInfo,
     /// `None` until a check ran, or when the check found nothing newer.

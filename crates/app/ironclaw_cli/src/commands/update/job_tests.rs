@@ -432,6 +432,7 @@ fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
     records::write_staged(
         &paths,
         &StagedRecord {
+            origin: Some(records::origin(&settings)),
             commit: "c".repeat(40),
             staged_at: chrono::Utc::now(),
             base: None,
@@ -479,6 +480,7 @@ fn a_download_over_another_build_is_never_installed() {
     records::write_staged(
         &paths,
         &StagedRecord {
+            origin: Some(records::origin(&settings)),
             commit: "b".repeat(40),
             staged_at: chrono::Utc::now(),
             base: Some("a".repeat(40)),
@@ -1455,3 +1457,6 @@ fn only_a_backend_that_is_still_there_is_stopped() {
     let status = child.wait().expect("reaped");
     assert!(!status.success(), "it was signalled: {status:?}");
 }
+
+#[path = "job_recovery_tests.rs"]
+mod recovery_tests;

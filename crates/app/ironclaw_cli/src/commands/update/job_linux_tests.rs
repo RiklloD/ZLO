@@ -216,3 +216,30 @@ fn parse_gui_env_requires_a_display_and_drops_secrets() {
         "no display variable must refuse to stop the window"
     );
 }
+
+#[test]
+fn failed_desktop_restart_restores_binaries_assets_and_removes_new_files() {
+    let tmp = tempfile::tempdir().expect("scratch");
+    let dir = tmp.path().join("app");
+    let stage = tmp.path().join("stage");
+    std::fs::create_dir_all(dir.join("assets")).expect("app");
+    std::fs::create_dir_all(stage.join("window/assets")).expect("stage");
+    for path in ["zlo", "zlo-backend", "assets/old"] {
+        std::fs::write(dir.join(path), "old").expect("old file");
+    }
+    for path in ["window/zlo", "zlo-backend", "window/assets/new"] {
+        std::fs::write(stage.join(path), "new").expect("new file");
+    }
+    let kind = InstallKind::LinuxApp { dir: dir.clone() };
+    let error = rollback::replace(&kind, &stage, || {
+        install_linux_app(&dir, &stage)?;
+        assert_eq!(std::fs::read(dir.join("zlo"))?, b"new");
+        anyhow::bail!("window did not start")
+    })
+    .expect_err("restart fails");
+    assert!(error.to_string().contains("restored"));
+    for path in ["zlo", "zlo-backend", "assets/old"] {
+        assert_eq!(std::fs::read(dir.join(path)).expect("restored"), b"old");
+    }
+    assert!(!dir.join("assets/new").exists());
+}

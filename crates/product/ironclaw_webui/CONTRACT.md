@@ -213,10 +213,10 @@ it is opt-in and still fully authenticated.
 ## Self-update (`src/self_update.rs`)
 
 "Update all machines" of the remote-environments plan; DTOs and paths are
-`ironclaw_product_contracts::self_update`. All three routes are bearer,
+`ironclaw_product_contracts::self_update`. The routes are bearer,
 operator-only (`403 operator_required` otherwise), and `BodyLimitPolicy::NoBody`:
-a body is refused (`413`) before the handler, and the port takes no argument,
-so no request input can reach a command line. The repository, branch and
+a body is refused (`413`) before the handler. Only the typed method selector and
+expected commit are accepted as update parameters. The repository, branch and
 build steps come only from the host's `[update]` config.
 
 | Route | Rate limit | Result |
@@ -228,6 +228,8 @@ build steps come only from the host's `[update]` config.
 | `POST /api/operator/update` | 5/min per caller | `202` + status with `last_run.state = running`: the job runs detached. `409 update_running` while a job holds the lock; `409 not_configured`. |
 | `POST /api/operator/update/download` | 5/min per caller | `202` + status: a detached download job fetches and builds the fetched commit (in its own tree; the checkout's edits and commits are neither built nor in the way) into the backend's staging folder; nothing running is touched. `409 update_running`; `409 not_configured`. |
 | `POST /api/operator/update/install` | 5/min per caller | `202` + status: a detached install job swaps the downloaded build in and restarts (no fetch, no build). `409 nothing_staged` when nothing is downloaded; `409 update_running`; `409 not_configured`. Optional `?expect=<full commit hash>`: the staged commit the person confirmed — another one answers `409 staged_changed` (checked again by the job under the lock), a malformed value `400 invalid_expect`. |
+
+Prebuilt status can include `release_state` (`unchecked`, `ready`, `building`, `fallback` or `failed`) and `check_error`. Older clients can ignore both. Only a ready release can auto-download. A requested download can build from a verified matching main checkout without changing the preference. An integrity failure is terminal. Checks and staging records belong to their configured origin and running build. Unbound legacy stages require a fresh download.
 
 Tests: `tests/self_update_routes.rs` (operator-only, `202` then `409`, a
 finished job read back, `not_configured`, a body refused); the port's real

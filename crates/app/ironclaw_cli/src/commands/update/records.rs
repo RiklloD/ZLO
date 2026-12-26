@@ -24,10 +24,26 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
+use ironclaw_config::UpdateSettings;
+use ironclaw_product_contracts::self_update::ReleaseState;
 use ironclaw_product_contracts::self_update::{
     AvailableUpdate, MAX_UPDATE_LOG_TAIL_LINES, StagedUpdate, UpdateJob, UpdateRun, UpdateRunState,
 };
 use serde::{Deserialize, Serialize};
+
+/// Old, unbound records are readable but cannot authorize a new install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Origin {
+    Source(PathBuf, Option<String>),
+    Release(String, String),
+}
+
+pub(crate) fn origin(settings: &UpdateSettings) -> Origin {
+    match settings {
+        UpdateSettings::Source(s) => Origin::Source(s.repo.clone(), s.branch.clone()),
+        UpdateSettings::Release(s) => Origin::Release(s.repo.clone(), s.tag.clone()),
+    }
+}
 
 /// A job that reports `running` but holds no lock this long after it
 /// started died without writing its outcome.
@@ -152,6 +168,12 @@ impl RunRecord {
 /// `check.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CheckRecord {
+    #[serde(default)]
+    pub origin: Option<Origin>,
+    #[serde(default)]
+    pub release_state: Option<ReleaseState>,
+    #[serde(default)]
+    pub check_error: Option<String>,
     pub upstream: String,
     pub behind: u32,
     pub subjects: Vec<String>,
@@ -238,6 +260,8 @@ pub(crate) fn write_check(paths: &UpdatePaths, check: &CheckRecord) -> anyhow::R
 /// over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedRecord {
+    #[serde(default)]
+    pub origin: Option<Origin>,
     /// The commit the staged build was built from.
     pub commit: String,
     pub staged_at: DateTime<Utc>,
@@ -523,6 +547,7 @@ mod tests {
         let paths = UpdatePaths::new(home.path());
         assert_eq!(read_staged(&paths).expect("read"), None);
         let staged = StagedRecord {
+            origin: None,
             commit: "b".repeat(40),
             staged_at: Utc::now(),
             base: Some("a".repeat(40)),
@@ -696,6 +721,9 @@ mod tests {
     #[test]
     fn available_hides_an_up_to_date_build() {
         let check = CheckRecord {
+            origin: None,
+            release_state: None,
+            check_error: None,
             upstream: "b".repeat(40),
             behind: 2,
             subjects: vec!["x".into()],

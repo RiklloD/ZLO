@@ -97,6 +97,10 @@ pub enum UpdateJob {
     Install
 }
 
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ReleaseState { Unchecked, Ready, Building, Fallback, Failed }
+
 /// A build that is downloaded and waits to be installed.
 @derive(std.Json, std.Eq, std.Show)
 pub struct StagedUpdate {
@@ -123,6 +127,8 @@ pub struct UpdateRun {
 
 @derive(std.Json, std.Eq)
 pub struct UpdateStatus {
+    pub release_state: Option<zlo.client.Maybe<ReleaseState>> = .None
+    pub check_error: Option<str> = .None
     pub method: zlo.client.Maybe<UpdateMethod>
     pub current: BuildInfo
     /// Nothing until a check ran, or when it found nothing newer.

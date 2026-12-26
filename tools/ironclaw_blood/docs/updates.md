@@ -28,12 +28,20 @@ or, from your own checkout, `git pull && sh tools/ironclaw_blood/bundle.sh`. All
 
 ## Turn on self-update for a machine
 
-Each machine updates from its own source checkout. A machine that built ZLO from source already knows where that checkout is, so turning updates on takes one click or one command:
+Each computer has its own update preference. Choose it in Settings on the computer you are using.
 
 - **In ZLO:** Settings → General → Updates (or Settings → Computers). Click **Use prebuilt** on any computer to switch it to fast prebuilt GitHub Releases (with background auto-download), or **Turn on** / **Use source** to build from its local checkout.
 - **In a terminal on that machine:** `zlo update enable --release` (prebuilt) or `zlo update enable` (from source).
 
-Both take effect at once; nothing restarts.
+The preference takes effect immediately. Changing it leaves the running app alone.
+
+### When a prebuilt update is unavailable
+
+With **Use prebuilt**, ZLO checks for a verified forward update and stages a ready download in the background. It never starts a fallback compile during a background check. **Restart to install** applies a staged build. Switching to **Use source** excludes prebuilt downloads and leaves automatic source builds off.
+
+For the rolling release, ZLO can use a recorded local checkout of the same GitHub repository on `main` with the running commit in its history. While GitHub is building, wait or press **Build locally** on that computer. If publication fails, a platform is missing, or a download is unavailable, starting the update uses that checkout when eligible. It builds the fetched commit in a separate tree. The preference stays on prebuilt for the next check. Without an eligible checkout, retry when the release is available. A corrupt checksum, invalid manifest or untrusted redirect stops the update.
+
+On macOS the updater checks both executables and their signing requirements before quitting. For an Apple Development installation it can sign the downloaded copy locally with the matching identity. If it cannot preserve the signing requirements, the existing app stays in place. A failed relaunch restores the previous bundle when the failed copy can be stopped. Linux keeps backup files during replacement and checks a supervised backend or service on restart. These checks cover startup, not later crashes or application data migrations.
 
 To turn updates off again, click **Turn off** on that computer's row, or run `zlo update disable` there. The computer stops checking and is left out of updates. It remembers its checkout, so **Turn on** brings back the same one.
 
@@ -58,7 +66,7 @@ The checkout always comes from the machine itself. Nothing a client sends can ch
 
 1. Change the code and push it to the branch the machines follow.
 2. Within ten minutes the update button at the bottom left of the sidebar reads **Get update**. Each backend checks its own source every ten minutes, and ZLO reads the answer once a minute. To see it at once, press the button (or **Check for updates** in Settings → General).
-3. Click **Get update**. Every computer that is behind downloads the update, which means building the new version next to the running one. Nothing restarts and no thread is interrupted; the button reads **Downloading**.
+3. Click **Get update**. Each computer stages its update, either by downloading a prebuilt archive or by compiling locally. Nothing restarts and no thread is interrupted; the button reads **Downloading**.
 4. When it reads **Update ready**, click it whenever it suits you. A dialog shows the range, which computers update and how many running threads will be interrupted. Nothing is installed until you press **Restart and install** there (Cancel or Escape leaves everything as it was). The computers then install, This Mac last, and ZLO reopens on the new version.
 
 A machine only rebuilds when the new commits change something it runs:
@@ -129,7 +137,7 @@ A remote update runs as a separate process that outlives the backend's restart. 
 
 ## What an update refuses to do
 
-An update builds the commit it fetched from the remote, in a folder of its own (`~/.zlo/update/build-trees/tree`). The checkout is only where that commit is fetched into, so edits and commits of your own there never block an update, are never built into it and are never changed. A clean checkout that is simply behind is fast-forwarded along.
+A source update builds the commit it fetched from the remote, in a folder of its own (`~/.zlo/update/build-trees/tree`). The checkout is only where that commit is fetched into, so edits and commits of your own there never block an update, are never built into it and are never changed. A clean checkout that is simply behind is fast-forwarded along.
 
 An update stops with a clear reason, and changes nothing, when:
 

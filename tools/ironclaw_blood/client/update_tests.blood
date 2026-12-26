@@ -14,6 +14,8 @@ test "the calls hit their routes with no body" {
             assert (try check(c)).is_ok()
             assert (try start(c)).is_ok()
             assert (try enable(c)).is_ok()
+            assert (try enable_release(c)).is_ok()
+            assert (try enable_source(c)).is_ok()
             assert (try disable(c)).is_ok()
             assert (try download(c)).is_ok()
             assert (try install(c, .None)).is_ok()
@@ -27,6 +29,8 @@ test "the calls hit their routes with no body" {
             "POST /api/operator/update/check HTTP/1.1",
             "POST /api/operator/update HTTP/1.1",
             "POST /api/operator/update/enable HTTP/1.1",
+            "POST /api/operator/update/enable?method=release HTTP/1.1",
+            "POST /api/operator/update/enable?method=source HTTP/1.1",
             "POST /api/operator/update/disable HTTP/1.1",
             "POST /api/operator/update/download HTTP/1.1",
             "POST /api/operator/update/install HTTP/1.1",

@@ -125,6 +125,8 @@ impl FakeUpdates {
         let on = (self.configured || *self.enabled.lock().expect("lock"))
             && !*self.disabled.lock().expect("lock");
         UpdateStatus {
+            release_state: None,
+            check_error: None,
             can_enable: !on && self.has_checkout,
             local_changes: 0,
             method: if on {
@@ -191,6 +193,8 @@ impl SelfUpdateService for FakeUpdates {
             *self.disabled.lock().expect("lock") = false;
             let mut snap = self.snapshot();
             snap.method = UpdateMethod::Release;
+            snap.release_state =
+                Some(ironclaw_product_contracts::self_update::ReleaseState::Unchecked);
             return Ok(snap);
         }
         if !self.configured && !self.has_checkout {
@@ -547,6 +551,7 @@ async fn enable_without_a_checkout_is_a_409_that_says_what_to_run() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["method"], "release");
+    assert_eq!(body["release_state"], "unchecked");
 
     // Unknown method query param is rejected.
     let (status, body) = send(

@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use ironclaw_config::ReleaseUpdateSettings;
-use ironclaw_product_contracts::self_update::{MAX_UPDATE_SUBJECTS, bound_subject};
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -53,14 +53,6 @@ pub(crate) struct ReleaseArtifact {
     pub url: String,
     /// Lowercase 64-char SHA-256 hex digest of the tarball.
     pub sha256: String,
-}
-
-/// Result of checking a release manifest against the running build.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReleaseCheckOutcome {
-    pub upstream: String,
-    pub behind: u32,
-    pub subjects: Vec<String>,
 }
 
 /// Artifact key for `(install_kind, os, arch)`.
@@ -130,6 +122,18 @@ fn validate_artifact_url(raw: &str, allow_local_http: bool) -> anyhow::Result<re
 fn build_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() >= 5
+                || url.scheme() != "https"
+                || !url
+                    .host_str()
+                    .is_some_and(|host| ALLOWED_RELEASE_HOSTS.contains(&host))
+            {
+                return attempt.error("untrusted release redirect");
+            }
+            attempt.follow()
+        }))
         .timeout(timeout)
         .build()
         .context("build HTTP client for release updater")
@@ -152,76 +156,67 @@ pub(crate) fn fetch_manifest(
     timeout: Option<Duration>,
 ) -> anyhow::Result<ReleaseManifest> {
     let url = manifest_url(settings);
-    fetch_manifest_from_url(&url, timeout.unwrap_or(MANIFEST_TIMEOUT))
-}
-
-pub(crate) fn fetch_manifest_from_url(
-    url: &str,
-    timeout: Duration,
-) -> anyhow::Result<ReleaseManifest> {
-    let client = build_client(timeout)?;
-    let url = url.to_string();
-    let manifest: ReleaseManifest = run_async(async move {
-        let resp = client
-            .get(&url)
-            .send()
-            .await
-            .with_context(|| format!("fetch release manifest from {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            anyhow::bail!("release manifest request returned HTTP {status} ({url})");
-        }
-        let bytes = resp
-            .bytes()
-            .await
-            .with_context(|| format!("read release manifest body from {url}"))?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            anyhow::bail!(
-                "release manifest exceeds {MAX_MANIFEST_BYTES} bytes ({} bytes)",
-                bytes.len()
-            );
-        }
-        serde_json::from_slice::<ReleaseManifest>(&bytes)
-            .with_context(|| format!("parse release manifest from {url}"))
-    })?;
-    if !is_full_hash(&manifest.commit) {
-        anyhow::bail!(
-            "release manifest commit {:?} is not a valid full git hash",
-            manifest.commit
+    let manifest: ReleaseManifest = metadata(&url, timeout.unwrap_or(MANIFEST_TIMEOUT))?;
+    anyhow::ensure!(is_full_hash(&manifest.commit), "Invalid release commit");
+    // GitHub hosts unrelated repositories too. Bind each initial download
+    // to this channel before following the release asset redirect.
+    let prefix = format!(
+        "https://github.com/{}/releases/download/{}/",
+        settings.repo, settings.tag
+    );
+    for (key, asset) in &manifest.artifacts {
+        anyhow::ensure!(
+            is_valid_sha256_hex(&asset.sha256),
+            "Invalid release checksum"
+        );
+        let suffix = asset
+            .url
+            .strip_prefix(&prefix)
+            .context("Artifact outside the configured release")?;
+        anyhow::ensure!(
+            key.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                && (suffix == format!("zlo-{key}-{}.tar.gz", asset.sha256)
+                    || suffix == format!("zlo-{key}.tar.gz")),
+            "Release artifact name does not match its target"
         );
     }
     Ok(manifest)
 }
 
-/// Compare a fetched release manifest against the running build.
-pub(crate) fn check_manifest(
-    manifest: &ReleaseManifest,
-    install: &InstallKind,
-    running_commit: Option<&str>,
-) -> anyhow::Result<ReleaseCheckOutcome> {
-    let key = current_artifact_key(install)?;
-    if !manifest.artifacts.contains_key(key) {
-        anyhow::bail!(
-            "The latest release ({}) does not include an artifact for this platform ({key}).",
-            super::job::short(&manifest.commit)
-        );
-    }
-    let up_to_date = running_commit == Some(manifest.commit.as_str());
-    let subjects: Vec<String> = manifest
-        .subjects
-        .iter()
-        .take(MAX_UPDATE_SUBJECTS)
-        .map(|s| bound_subject(s))
-        .collect();
-    let behind = if up_to_date {
-        0
-    } else {
-        u32::try_from(subjects.len()).unwrap_or(1).max(1)
-    };
-    Ok(ReleaseCheckOutcome {
-        upstream: manifest.commit.clone(),
-        behind,
-        subjects: if up_to_date { Vec::new() } else { subjects },
+/// Only transport outages and missing assets are eligible for fallback.
+/// Parsing, redirect, layout and integrity errors must stop the update.
+pub(super) fn unavailable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.is_timeout()
+            || e.is_connect()
+            || e.is_body()
+            || e.status()
+                .is_some_and(|s| s.is_server_error() || matches!(s.as_u16(), 404 | 410 | 429))
+    })
+}
+
+pub(super) fn metadata<T: serde::de::DeserializeOwned>(
+    url: &str,
+    timeout: Duration,
+) -> anyhow::Result<T> {
+    let client = build_client(timeout)?;
+    run_async(async move {
+        let mut resp = client
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            anyhow::ensure!(
+                body.len().saturating_add(chunk.len()) <= MAX_MANIFEST_BYTES,
+                "Release metadata exceeds the size limit"
+            );
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).context("Invalid release metadata")
     })
 }
 
@@ -229,6 +224,7 @@ pub(crate) fn check_manifest(
 /// folder and record it in `staged.json`.
 pub(crate) fn stage_release(
     paths: &super::records::UpdatePaths,
+    settings: &ironclaw_config::UpdateSettings,
     install: &InstallKind,
     running_commit: Option<&str>,
     manifest: &ReleaseManifest,
@@ -241,6 +237,7 @@ pub(crate) fn stage_release(
     super::records::write_staged(
         paths,
         &super::records::StagedRecord {
+            origin: Some(super::records::origin(settings)),
             commit: manifest.commit.clone(),
             staged_at: Utc::now(),
             base: running_commit.map(str::to_string),
@@ -290,10 +287,9 @@ fn download_and_stage_inner(
             .send()
             .await
             .with_context(|| format!("download release artifact {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            anyhow::bail!("artifact download returned HTTP {status} ({url})");
-        }
+        resp.error_for_status_ref()
+            .map_err(reqwest::Error::without_url)?;
+        let mut remaining = 1024 * 1024 * 1024usize;
         let mut file = std::fs::File::create(&archive_for_dl)
             .with_context(|| format!("create {}", archive_for_dl.display()))?;
         let mut hasher = Sha256::new();
@@ -302,6 +298,9 @@ fn download_and_stage_inner(
             .await
             .with_context(|| format!("read artifact stream from {url}"))?
         {
+            remaining = remaining
+                .checked_sub(chunk.len())
+                .context("Release archive exceeds 1 GiB")?;
             hasher.update(&chunk);
             file.write_all(&chunk)
                 .with_context(|| format!("write {}", archive_for_dl.display()))?;
@@ -350,9 +349,12 @@ fn download_and_stage_inner(
 fn verify_staged_layout(install: &InstallKind, staging: &Path) -> anyhow::Result<()> {
     match install {
         InstallKind::Zlo { .. } => {
-            if !staging.join("ZLO.app/Contents/MacOS/zlo").is_file() {
+            if !staging.join("ZLO.app/Contents/MacOS/zlo").is_file()
+                || !staging.join("ZLO.app/Contents/MacOS/zlo-backend").is_file()
+                || !staging.join("ZLO.app/Contents/Info.plist").is_file()
+            {
                 anyhow::bail!(
-                    "Downloaded macOS release did not contain ZLO.app/Contents/MacOS/zlo"
+                    "Downloaded macOS release is missing its window, backend or Info.plist"
                 );
             }
         }
@@ -531,7 +533,21 @@ mod tests {
             .await
             .expect("join")
         });
-        assert!(bad_res.is_err(), "bad checksum must fail");
+        let mismatch = bad_res.expect_err("bad checksum must fail");
+        assert!(
+            !unavailable(&mismatch),
+            "integrity errors cannot start a source build"
+        );
+        let missing = rt
+            .block_on(async move {
+                tokio::task::spawn_blocking(move || {
+                    metadata::<ReleaseManifest>(&format!("http://{addr}/missing"), MANIFEST_TIMEOUT)
+                })
+                .await
+                .expect("join")
+            })
+            .expect_err("missing manifest");
+        assert!(unavailable(&missing), "a missing release permits recovery");
         assert!(!bad_staging.join("zlo").exists());
 
         server_handle.abort();

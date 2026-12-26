@@ -23,7 +23,7 @@ use ironclaw_webui::{SelfUpdateError, SelfUpdateService};
 use super::git::{Checkout, GitRefusal};
 use super::job::{self, InstallKind};
 use super::records::{self, CheckRecord, UpdatePaths};
-use super::release;
+use ironclaw_product_contracts::self_update::ReleaseState;
 
 /// A backend that just started checks its source this soon.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
@@ -93,8 +93,8 @@ pub(crate) struct SourceSelfUpdate {
     /// The checkout this binary was built from, when it knows one.
     build_checkout: Option<PathBuf>,
     spawner: Option<Arc<dyn JobSpawner>>,
-    /// Serializes check-then-spawn, and the background check against a
-    /// start, inside this process; the file lock serializes jobs across
+    /// Serializes mode changes and job reservations without blocking a
+    /// button behind network I/O. The file lock serializes jobs across
     /// processes.
     starting: tokio::sync::Mutex<()>,
 }
@@ -212,12 +212,23 @@ impl SourceSelfUpdate {
             None => UpdateMethod::None,
         };
         let locked = records::is_locked(&self.paths)?;
-        let check = records::read_check(&self.paths)?.filter(|_| configured);
+        let origin = active.as_ref().map(records::origin);
+        let check = records::read_check(&self.paths)?
+            .filter(|c| configured && c.origin == origin && c.checked_commit == self.build.commit);
+        let release_state = (method == UpdateMethod::Release).then(|| {
+            check
+                .as_ref()
+                .and_then(|c| c.release_state)
+                .unwrap_or(ReleaseState::Unchecked)
+        });
+        let check_error = check.as_ref().and_then(|c| c.check_error.clone());
         let local_changes = check
             .as_ref()
             .map_or(0, |check| check.local_changes(self.build.commit.as_deref()));
         let available = check.and_then(|check| check.available(self.build.commit.as_deref()));
         Ok(UpdateStatus {
+            release_state,
+            check_error,
             method,
             current: self.build.clone(),
             available,
@@ -227,7 +238,7 @@ impl SourceSelfUpdate {
             // Only a build downloaded over the one running now: not what
             // already runs, and not one older than something installed since.
             staged: records::read_staged(&self.paths)?
-                .filter(|_| configured)
+                .filter(|s| configured && s.origin == origin)
                 .and_then(|staged| staged.offer(self.build.commit.as_deref())),
         })
     }
@@ -263,6 +274,9 @@ impl SourceSelfUpdate {
                 records::write_check(
                     &self.paths,
                     &CheckRecord {
+                        origin: Some(records::origin(settings)),
+                        release_state: None,
+                        check_error: None,
                         upstream: outcome.upstream,
                         behind: outcome.behind,
                         subjects: outcome.subjects,
@@ -274,23 +288,39 @@ impl SourceSelfUpdate {
                 Ok((self.status_blocking()?, outcome.not_for_this_install))
             }
             UpdateSettings::Release(rel) => {
-                let manifest = release::fetch_manifest(rel, fetch_timeout)?;
-                let outcome = release::check_manifest(
-                    &manifest,
+                let plan = super::recovery::resolve(
+                    &self.paths,
+                    rel,
                     &self.install,
                     self.build.commit.as_deref(),
-                )?;
-                records::write_check(
-                    &self.paths,
-                    &CheckRecord {
-                        upstream: outcome.upstream,
-                        behind: outcome.behind,
-                        subjects: outcome.subjects,
-                        checked_at: Utc::now(),
-                        local_changes: 0,
-                        checked_commit: self.build.commit.clone(),
-                    },
-                )?;
+                    fetch_timeout,
+                );
+                let mut check = CheckRecord {
+                    origin: Some(records::origin(settings)),
+                    release_state: Some(ReleaseState::Failed),
+                    check_error: None,
+                    upstream: String::new(),
+                    behind: 0,
+                    subjects: vec![],
+                    checked_at: Utc::now(),
+                    local_changes: 0,
+                    checked_commit: self.build.commit.clone(),
+                };
+                match plan {
+                    Ok(plan) => {
+                        check.release_state = Some(plan.state);
+                        check.upstream = plan.upstream;
+                        check.behind = plan.behind;
+                        check.subjects = plan.subjects;
+                        check.local_changes = plan.local_changes;
+                    }
+                    Err(error) => {
+                        check.check_error = Some(error.to_string());
+                        records::write_check(&self.paths, &check)?;
+                        return Err(error);
+                    }
+                }
+                records::write_check(&self.paths, &check)?;
                 Ok((self.status_blocking()?, 0))
             }
         }
@@ -348,7 +378,15 @@ impl SourceSelfUpdate {
             let Settings::File(config_path) = &self.settings else {
                 return Err(SelfUpdateError::Unavailable);
             };
-            super::enable_release(config_path, None, None, true).map_err(unavailable)?;
+            super::enable_release(
+                config_path,
+                None,
+                None,
+                true,
+                self.build_checkout.as_deref(),
+                self.build.commit.as_deref(),
+            )
+            .map_err(unavailable)?;
             return self.status_blocking().map_err(unavailable);
         }
         if method.is_none() && self.configured() {
@@ -403,7 +441,6 @@ async fn blocking<T: Send + 'static>(
 /// shutdown. Failures (a dirty checkout, no network) are for the debug log:
 /// the next explicit check or update reports them to the person.
 async fn check_in_background(this: &Arc<SourceSelfUpdate>) {
-    let _guard = this.starting.lock().await;
     let (done, finished) = tokio::sync::oneshot::channel();
     let worker = Arc::clone(this);
     let spawned = std::thread::Builder::new()
@@ -416,20 +453,27 @@ async fn check_in_background(this: &Arc<SourceSelfUpdate>) {
                 if records::is_locked(&worker.paths)? {
                     return Ok(());
                 }
-                // Short: a start or enable may be waiting behind this.
+                // Bound each background fetch separately.
                 let (status, _) =
                     worker.check_within(&settings, Some(super::git::BACKGROUND_FETCH_TIMEOUT))?;
                 // Auto-download in the background when enabled (default on for
                 // prebuilt releases): by the time the user clicks Update, the
                 // new version is already staged and ready for a quick restart.
+                // Never queue a build behind a slow check, or follow a mode switch
+                // that happened during the network requests.
+                let Ok(_guard) = worker.starting.try_lock() else {return Ok(())};
                 if settings.auto_download()
+                    && worker.settings().as_ref() == Some(&settings)
+                    && matches!(status.release_state, None | Some(ReleaseState::Ready))
                     && worker.spawner.is_some()
                     && worker.build.commit.is_some()
                     && let Some(available) = &status.available
                     && status.staged.as_ref().map(|s| s.commit.as_str())
                         != Some(available.commit.as_str())
                     && !records::is_locked(&worker.paths)?
-                    && let Err(error) = worker.start_blocking(UpdateJob::Download, None)
+                    && let Ok(target) = UpdateCommit::new(available.commit.clone())
+                    && let Err(error) = worker.start_blocking(UpdateJob::Download,
+                        status.release_state.map(|_| &target))
                 {
                     tracing::debug!(target: "ironclaw::reborn::cli::update", ?error, "background auto-download did not start");
                 }
@@ -676,6 +720,7 @@ mod tests {
         records::write_staged(
             &paths,
             &records::StagedRecord {
+                origin: routes.0.settings().as_ref().map(records::origin),
                 commit: tip.clone(),
                 staged_at: Utc::now(),
                 base: Some(running.clone()),
@@ -716,6 +761,7 @@ mod tests {
             records::write_staged(
                 &paths,
                 &records::StagedRecord {
+                    origin: routes.0.settings().as_ref().map(records::origin),
                     commit,
                     staged_at: Utc::now(),
                     base: Some(base),
@@ -882,6 +928,20 @@ mod tests {
             routes.enable(None).await.expect("back on").method,
             UpdateMethod::Source
         );
+        let paths = &routes.0.paths;
+        std::fs::create_dir_all(paths.staged_dir()).expect("stage");
+        records::write_staged(
+            paths,
+            &records::StagedRecord {
+                origin: routes.0.settings().as_ref().map(records::origin),
+                commit: "b".repeat(40),
+                base: routes.0.build.commit.clone(),
+                installed: false,
+                staged_at: Utc::now(),
+            },
+        )
+        .expect("stage");
+        assert!(routes.status().await.expect("source").staged.is_some());
         // Switch directly from source to prebuilt releases and back via the button route.
         assert_eq!(
             routes
@@ -891,6 +951,9 @@ mod tests {
                 .method,
             UpdateMethod::Release
         );
+        let switched = routes.status().await.expect("release");
+        assert!(switched.available.is_none() && switched.staged.is_none());
+        assert_eq!(switched.release_state, Some(ReleaseState::Unchecked));
         assert_eq!(
             routes
                 .enable(Some(UpdateMethod::Source))
@@ -898,6 +961,10 @@ mod tests {
                 .expect("source")
                 .method,
             UpdateMethod::Source
+        );
+        assert!(
+            !routes.0.settings().expect("source").auto_download(),
+            "switching back must not start unattended source builds"
         );
         // Turned off by hand: the running backend follows the file.
         ironclaw_config::write_update_section(

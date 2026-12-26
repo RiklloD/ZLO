@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Exercise the real swap script with disposable bundles and a fake launcher."""
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    script = root / "install_app.sh"
+    shutil.copyfile(Path(__file__).resolve().parents[1] / script.name, script)
+    (root / "running.sh").write_text('zlo_quit_bundle() { echo 123; }\n')
+    launcher = root / "open"
+    launcher.write_text('#!/bin/sh\necho called >> "$LOG"\ntest "$(cat "$1/Contents/MacOS/zlo")" = old\n')
+    launcher.chmod(0o755)
+    old, new = root / "ZLO.app", root / "update/ZLO.app"
+    for app, label in [(old, "old"), (new, "new")]:
+        program = app / "Contents/MacOS/zlo"
+        program.parent.mkdir(parents=True)
+        program.write_text(label)
+        program.chmod(0o755)
+    log = root / "opened"
+    backend = Path("Contents/MacOS/zlo-backend")
+    shutil.copy2(old / "Contents/MacOS/zlo", old / backend)
+
+    def install():
+        return subprocess.run(["/bin/sh", script, new, old], capture_output=True, text=True,
+            env={"PATH": f"{root}:/usr/bin:/bin", "LOG": str(log)})
+
+    assert install().returncode != 0
+    assert not log.exists() and (old / backend).read_text() == "old"
+    shutil.copy2(new / "Contents/MacOS/zlo", new / backend)
+    failed = install()
+    assert failed.returncode != 0 and "restored" in failed.stderr, failed
+    assert log.read_text().splitlines() == ["called", "called"]
+    assert (old / backend).read_text() == "old"
+    assert (old / "Contents/MacOS/zlo").read_text() == "old"
+    print("Incomplete bundle refused and failed relaunch rolled back")

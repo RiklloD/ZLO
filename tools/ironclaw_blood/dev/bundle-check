@@ -86,7 +86,9 @@ def installer():
     def made(path, words, whole=True):
         """An app of nobody: its window only runs."""
         (path / "Contents/MacOS").mkdir(parents=True)
-        if whole: shutil.copy2(ROOT / "runs", path / "Contents/MacOS/zlo")
+        if whole:
+            for program in ("zlo", "zlo-backend"):
+                shutil.copy2(ROOT / "runs", path / "Contents/MacOS" / program)
         (path / "Contents/words").write_text(words)
         return path
 

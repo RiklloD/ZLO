@@ -292,8 +292,30 @@ impl Checkout {
             .map_err(|e| e.refusal("rev-parse"))
     }
 
-    /// Whether `commit` (a full hex hash) is known to this checkout.
-    fn knows(&self, commit: &str) -> bool {
+    /// A release may fall back only to the configured repository's main branch.
+    pub(crate) fn follows_release(
+        &self,
+        tracking: &Tracking,
+        repo: &str,
+    ) -> Result<bool, GitRefusal> {
+        let url = self
+            .git(&["remote", "get-url", &tracking.remote], LOCAL_TIMEOUT)
+            .map_err(|error| error.refusal("remote get-url"))?;
+        let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
+        Ok(tracking.branch == "main"
+            && [
+                "https://github.com/",
+                "git@github.com:",
+                "ssh://git@github.com/",
+            ]
+            .iter()
+            .any(|prefix| {
+                url.strip_prefix(prefix)
+                    .is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
+            }))
+    }
+
+    pub(crate) fn knows(&self, commit: &str) -> bool {
         is_full_hash(commit)
             && self
                 .git(

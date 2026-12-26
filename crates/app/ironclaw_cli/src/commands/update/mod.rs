@@ -33,6 +33,7 @@ mod git;
 pub(crate) use git::is_full_hash;
 mod job;
 mod records;
+mod recovery;
 mod release;
 mod service;
 
@@ -121,7 +122,7 @@ pub(crate) struct UpdateCommand {
     /// The run id the start reserved for this job (internal).
     #[arg(long, hide = true, requires = "run_job")]
     run_id: Option<String>,
-    /// An install's confirmed staged commit (internal).
+    /// Confirmed install commit or pinned background prebuilt target (internal).
     #[arg(long, hide = true, requires = "run_job", value_parser = parse_commit)]
     expect: Option<UpdateCommit>,
 }
@@ -218,16 +219,16 @@ fn write_source_section(
     branch: Option<String>,
     tracking: git::Tracking,
 ) -> anyhow::Result<(SourceUpdateSettings, git::Tracking)> {
-    let existing = RebornConfigFile::load(config_path)
-        .ok()
-        .flatten()
+    let existing = RebornConfigFile::load(config_path)?
         .and_then(|file| file.update)
         .unwrap_or_default();
-    let auto_download = existing.auto_download.unwrap_or(false);
+    let auto_download = existing.method == Some(UpdateMethodSetting::Source)
+        && existing.auto_download == Some(true);
     write_update_section(
         config_path,
         &UpdateSection {
             method: Some(UpdateMethodSetting::Source),
+            auto_download: auto_download.then_some(true),
             repo: Some(repo.clone()),
             branch: branch.clone(),
             ..existing
@@ -250,6 +251,8 @@ pub(crate) fn enable_release(
     release_repo: Option<String>,
     release_tag: Option<String>,
     auto_download: bool,
+    build_source: Option<&Path>,
+    build_commit: Option<&str>,
 ) -> anyhow::Result<ReleaseUpdateSettings> {
     let repo = release_repo.unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_string());
     let tag = release_tag.unwrap_or_else(|| DEFAULT_RELEASE_TAG.to_string());
@@ -259,11 +262,23 @@ pub(crate) fn enable_release(
     if !is_safe_branch_name(&tag) {
         anyhow::bail!("invalid --release-tag {tag:?}: expected a plain tag name");
     }
-    let existing = RebornConfigFile::load(config_path)
-        .ok()
-        .flatten()
+    let mut existing = RebornConfigFile::load(config_path)?
         .and_then(|file| file.update)
         .unwrap_or_default();
+    // Remember a validated checkout before a prebuilt replaces the binary
+    // that knew where it was. A CI build path by itself is never sufficient.
+    if existing.repo.is_none()
+        && let Some(dir) = build_source
+    {
+        match git::Checkout::open_build_checkout(dir, build_commit) {
+            Ok((checked, tracking)) if checked.follows_release(&tracking, &repo)? => {
+                existing.repo = Some(std::fs::canonicalize(dir)?);
+                existing.branch = Some(tracking.branch);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::debug!(%error,"no matching build checkout for local recovery"),
+        }
+    }
     write_update_section(
         config_path,
         &UpdateSection {
@@ -331,8 +346,14 @@ impl UpdateCommand {
                 no_auto_download,
                 ..
             }) => {
-                let rel =
-                    enable_release(&config_path, release_repo, release_tag, !no_auto_download)?;
+                let rel = enable_release(
+                    &config_path,
+                    release_repo,
+                    release_tag,
+                    !no_auto_download,
+                    build_checkout().as_deref(),
+                    build.commit.as_deref(),
+                )?;
                 println!(
                     "Self-update is on (prebuilt releases): {} tag `{}` (auto-download: {}).",
                     rel.repo,
