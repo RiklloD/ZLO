@@ -158,7 +158,7 @@ jobs:
           mold: true
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           # The same hermetic stable+mold build as every guarded Tests (Reborn)
           # lane, so the four groups share that workflow's `reborn-hermetic`
@@ -236,7 +236,7 @@ jobs:
           cache-dependency-path: tests/e2e/pyproject.toml
 
       - name: Restore Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: reborn-e2e-webui-v2-smoke
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
