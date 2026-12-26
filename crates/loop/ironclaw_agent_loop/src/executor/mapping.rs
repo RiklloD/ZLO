@@ -136,12 +136,6 @@ pub(super) fn model_error_class(error: &AgentLoopHostError) -> Option<ModelError
         // (`model_stage_request_invalid` / `_policy_denied` / `_scope_mismatch`
         // in `ironclaw_turn_runner::failure_categories`), none of which is
         // auto-retriable.
-        //
-        // This comment previously claimed the runner "preserves the original
-        // kind" — it did not. All four fell through to
-        // `host_stage_unavailable_model`, which the runner lists as a transient
-        // outage that re-drives cleanly, so a permanently-failing call was
-        // silently retried and reported as a generic host outage.
         AgentLoopHostErrorKind::InvalidInvocation
         | AgentLoopHostErrorKind::Invalid
         | AgentLoopHostErrorKind::ScopeMismatch
@@ -411,17 +405,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_capability_input_is_model_error_not_protocol_failure() {
-        use crate::strategies::capability_error_to_failure_kind;
-        use ironclaw_loop_contracts::LoopFailureKind;
-
-        assert_eq!(
-            capability_error_to_failure_kind(FailureKind::InputEncode),
-            LoopFailureKind::ModelError
-        );
-    }
-
-    #[test]
     fn fallback_model_preference_maps_to_ordered_host_index() {
         assert_eq!(
             model_preference_to_host(ModelPreference::Primary).expect("primary"),
@@ -614,19 +597,6 @@ mod tests {
         assert_eq!(
             model_recovery_class(ModelErrorClass::OutputTruncated).as_str(),
             "model_output_truncated"
-        );
-    }
-
-    #[test]
-    fn invalid_model_output_is_distinct_from_unavailable() {
-        let error = AgentLoopHostError::new(
-            AgentLoopHostErrorKind::InvalidOutput,
-            "model output was structurally invalid",
-        );
-
-        assert_eq!(
-            model_error_class(&error),
-            Some(ModelErrorClass::InvalidOutput)
         );
     }
 

@@ -242,8 +242,7 @@ async fn golden_gated_turn_approve() {
 }
 
 // (e) Compaction: NOT implemented — blocked. The capability-bytes force-
-// compaction path (`BudgetFractionStrategy`, which replaced the retired
-// fixed-cap `ByteCapStrategy`, via `PostCapabilityStage`) sets
+// compaction path (`BudgetFractionStrategy`, via `PostCapabilityStage`) sets
 // `state.compaction_state.force_compact_on_next_iteration`, but Reborn's
 // `DefaultPlanner` wires `PromptCompactionStep` to
 // `ActiveTaskPreservingCompactionStrategy::should_compact`

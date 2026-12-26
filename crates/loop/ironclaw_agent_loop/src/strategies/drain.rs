@@ -17,9 +17,6 @@ pub(crate) trait InputDrainStrategy: Send + Sync {
     async fn drain_followup(&self, state: &LoopExecutionState) -> bool;
 }
 
-#[cfg(test)]
-fn assert_input_drain_strategy_object_safe(_: &dyn InputDrainStrategy) {}
-
 /// Reference baseline `InputDrainStrategy`: drain both queues every time the
 /// executor asks.
 ///
@@ -42,29 +39,10 @@ impl InputDrainStrategy for DefaultInputDrainStrategy {
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
     use ironclaw_host_api::turn::{LoopMessageRef, LoopResultRef};
 
     use super::*;
     use crate::strategies::{CapabilityBatchTurnSummary, TurnEndKind, TurnSummary};
-
-    #[test]
-    fn drain_strategy_is_object_safe() {
-        struct NeverDrain;
-
-        #[async_trait]
-        impl InputDrainStrategy for NeverDrain {
-            async fn drain_steering(&self, _: &LoopExecutionState) -> bool {
-                false
-            }
-
-            async fn drain_followup(&self, _: &LoopExecutionState) -> bool {
-                false
-            }
-        }
-
-        assert_input_drain_strategy_object_safe(&NeverDrain);
-    }
 
     #[tokio::test]
     async fn default_input_drain_strategy_returns_true_for_both_hooks() {

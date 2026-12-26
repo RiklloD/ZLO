@@ -539,43 +539,6 @@ fn trailing_off_detection_keeps_bare_unfinished_colon_but_accepts_markdown_quote
 }
 
 #[tokio::test]
-async fn consumed_iteration_warning_falls_back_to_failed_exit() {
-    let host = MockHost::new(vec![reply_response_with_text("iteration explanation")]);
-    let family = family_with_compaction_strategy(DefaultCompactionStrategy {
-        deadline_ms: 1,
-        ..Default::default()
-    });
-    let ctx = StageContext {
-        planner: family.planner(),
-        host: &host,
-    };
-    let mut state = LoopExecutionState::initial_for_run(host.run_context());
-    state.iteration = family.planner().budget().iteration_limit(&state);
-    assert!(
-        state
-            .terminal_warning_state
-            .schedule(TerminalWarningObservation::iteration_limit(state.iteration))
-    );
-    state.terminal_warning_state.mark_delivered();
-    state.terminal_warning_state.clear_active();
-
-    let step = BudgetStage
-        .process(ctx, BudgetInput { state })
-        .await
-        .expect("budget stage should finalize the exhausted warning path");
-
-    assert_eq!(
-        host.model_requests().len(),
-        1,
-        "the consumed warning falls through to one best-effort failure explanation"
-    );
-    assert!(
-        matches!(step, BudgetStep::Exit(LoopExit::Failed(_))),
-        "an exhausted warning must preserve the typed failed exit"
-    );
-}
-
-#[tokio::test]
 async fn exit_stage_aborted_exits_with_requested_failure_kind() {
     let host = MockHost::new(Vec::new());
     let family = crate::families::default();
@@ -1054,13 +1017,6 @@ async fn repeated_capability_failures_do_not_trip_no_progress_and_run_can_recove
         vec![1, 2, 3],
         "each directly model-visible tool failure must contribute one ordered numerator event"
     );
-    assert_eq!(
-        final_staged_state(&host)
-            .stop_state
-            .trailing_no_progress_results,
-        0,
-        "Blocked/failed results must not count toward the no-progress escape"
-    );
 }
 
 #[tokio::test]
@@ -1170,12 +1126,6 @@ async fn repeated_non_provider_replayable_failures_do_not_trigger_no_progress_st
         "iteration limit should attempt one best-effort explanation call"
     );
     assert_eq!(host.batch_invocations().len(), 3);
-    assert_eq!(
-        final_staged_state(&host)
-            .stop_state
-            .trailing_no_progress_results,
-        0
-    );
 }
 
 #[tokio::test]

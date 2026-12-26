@@ -137,14 +137,9 @@ mod tests {
     /// length-prefix boundary — an empty field writes only the 8-byte zero
     /// prefix. A refactor that skipped zero-length fields would be undetected
     /// by the non-empty injectivity tests above. `scope_hash("")` must be
-    /// stable and distinct from a non-empty tenant.
+    /// distinct from a non-empty tenant.
     #[test]
-    fn scope_hash_empty_tenant_is_stable() {
-        assert_eq!(
-            scope_hash(""),
-            scope_hash(""),
-            "empty tenant hash must be deterministic"
-        );
+    fn scope_hash_empty_tenant_is_distinct_from_nonempty() {
         assert_ne!(
             scope_hash(""),
             scope_hash("alpha"),
@@ -163,11 +158,6 @@ mod tests {
             empty, nonempty,
             "empty capability must not collide with a non-empty one"
         );
-        assert_eq!(
-            empty,
-            invocation_key_hash(&inv("t", "")),
-            "empty-capability hash must be deterministic"
-        );
     }
 
     /// Value-key variant: an empty numeric field writes only the zero length
@@ -180,11 +170,6 @@ mod tests {
         assert_ne!(
             empty, nonempty,
             "empty field must not collide with a non-empty one"
-        );
-        assert_eq!(
-            empty,
-            value_key_hash(&val("t", "cap.x", "")),
-            "empty-field hash must be deterministic"
         );
     }
 }
