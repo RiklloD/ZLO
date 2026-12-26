@@ -5,9 +5,14 @@
 //! reader pool and a one-slot writer pool for one `libsql::Database`.
 #![deny(clippy::let_underscore_must_use)]
 
+mod read_ahead;
+
+pub use read_ahead::read_ahead_once;
+
 use std::{
     fmt,
     ops::Deref,
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -31,23 +36,29 @@ const LIBSQL_JOURNAL_LANE_READ_POOL_MAX_CONNECTIONS: usize = 2;
 const LIBSQL_POOL_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(10);
 const LIBSQL_CONNECT_ATTEMPTS: u32 = 3;
 const LIBSQL_CONNECT_INITIAL_BACKOFF: Duration = Duration::from_millis(50);
+/// No connection maps the database file (`mmap_size = 0`): when memory is
+/// short the kernel drops mapped pages, and each one touched again comes back
+/// with the disk's read-ahead around it (up to 4 MB on btrfs). A plain read
+/// brings back what was asked for. SQLite needs the map for nothing; the WAL
+/// index (`-shm`) is shared memory of its own and stays. What the map did for
+/// a cold start, [`read_ahead_once`] does.
 const LIBSQL_WRITE_CONNECTION_PRAGMAS: &str = "\
     PRAGMA busy_timeout = 5000;\
     PRAGMA synchronous = NORMAL;\
     PRAGMA temp_store = MEMORY;\
     PRAGMA cache_size = -16000;\
-    PRAGMA mmap_size = 268435456;\
+    PRAGMA mmap_size = 0;\
     PRAGMA wal_autocheckpoint = 1000;";
 /// Read lanes keep a smaller page cache (2 MB vs the writer's 16 MB): there
-/// are several read connections, reads are mostly served from the shared
-/// mmap, and every pooled connection's cache counted toward resident memory.
+/// are several read connections, the system's file cache serves them all, and
+/// every pooled connection's cache counts toward private memory.
 /// `synchronous` and `wal_autocheckpoint` only affect writes, so a
 /// `query_only` connection does not set them.
 const LIBSQL_READ_CONNECTION_PRAGMAS: &str = "\
     PRAGMA busy_timeout = 5000;\
     PRAGMA temp_store = MEMORY;\
     PRAGMA cache_size = -2000;\
-    PRAGMA mmap_size = 268435456;\
+    PRAGMA mmap_size = 0;\
     PRAGMA query_only = ON;";
 
 type LibSqlPool = Pool<LibSqlConnectionManager>;
@@ -231,6 +242,7 @@ impl LibSqlRuntime {
                 .build()
                 .await
         } else {
+            read_ahead_once(Path::new(&path_or_url));
             libsql::Builder::new_local(&path_or_url).build().await
         }
         .map_err(|source| LibSqlRuntimeError::DatabaseBuild { source })?;
@@ -689,6 +701,72 @@ mod tests {
         assert_eq!(first_int(rows).await, -2000);
         assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("synchronous"));
         assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("wal_autocheckpoint"));
+    }
+
+    /// Break caught: a file map on every pooled connection. When memory is
+    /// short the kernel drops mapped pages and reads each one again together
+    /// with up to the disk's whole read-ahead (4 MB on btrfs) around it.
+    #[tokio::test]
+    async fn no_pooled_connection_maps_the_database_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("unmapped.db");
+        let database = Arc::new(
+            libsql::Builder::new_local(&path)
+                .build()
+                .await
+                .expect("database"),
+        );
+        let data_plane = LibSqlRuntime::new(database).expect("data-plane runtime");
+        let journal_lane = data_plane.split_journal_lane().expect("journal lane");
+
+        let data_writer = data_plane.write().await.expect("data-plane writer");
+        data_writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;\
+                 CREATE TABLE entries (value BLOB NOT NULL);\
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 256)\
+                 INSERT INTO entries SELECT randomblob(4000) FROM n;\
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .await
+            .expect("one megabyte in the main file");
+        let journal_writer = journal_lane.write().await.expect("journal writer");
+        let mut readers = Vec::new();
+        for (runtime, slots) in [
+            (&data_plane, LIBSQL_READ_POOL_MAX_CONNECTIONS),
+            (&journal_lane, LIBSQL_JOURNAL_LANE_READ_POOL_MAX_CONNECTIONS),
+        ] {
+            for _ in 0..slots {
+                readers.push(runtime.read().await.expect("reader"));
+            }
+        }
+
+        async fn first_int(mut rows: libsql::Rows) -> i64 {
+            let row = rows.next().await.expect("row lookup").expect("one row");
+            row.get(0).expect("integer")
+        }
+        const TOUCH_EVERY_PAGE: &str = "SELECT SUM(LENGTH(HEX(value))) FROM entries";
+        for writer in [&data_writer, &journal_writer] {
+            let rows = writer.query("PRAGMA mmap_size", ()).await.expect("pragma");
+            assert_eq!(first_int(rows).await, 0, "a writer must not map the file");
+            let rows = writer.query(TOUCH_EVERY_PAGE, ()).await.expect("read");
+            assert_eq!(first_int(rows).await, 256 * 8000);
+        }
+        for reader in &readers {
+            let rows = reader.query("PRAGMA mmap_size", ()).await.expect("pragma");
+            assert_eq!(first_int(rows).await, 0, "a reader must not map the file");
+            let rows = reader.query(TOUCH_EVERY_PAGE, ()).await.expect("read");
+            assert_eq!(first_int(rows).await, 256 * 8000);
+        }
+
+        // What the kernel says, with all connections open and used.
+        #[cfg(target_os = "linux")]
+        {
+            let maps = std::fs::read_to_string("/proc/self/maps").expect("own maps");
+            let name = path.to_str().expect("utf-8 path");
+            let mapped = maps.lines().filter(|line| line.ends_with(name)).count();
+            assert_eq!(mapped, 0, "the database file is mapped {mapped} times");
+        }
     }
 
     #[tokio::test]
