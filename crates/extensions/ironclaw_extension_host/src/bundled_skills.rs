@@ -424,6 +424,8 @@ async fn remove_stale_managed_skills(
         if entry.file_type != FileType::Directory {
             continue;
         }
+        // Before the read: a long run of operator skills must not look like silence.
+        install_lock.renew_if_due(filesystem).await?;
         if bundled_names.contains(entry.name.as_str())
             || read_managed_marker(filesystem, &entry.path)
                 .await?
@@ -431,7 +433,6 @@ async fn remove_stale_managed_skills(
         {
             continue;
         }
-        install_lock.renew_if_due(filesystem).await?;
         filesystem.delete(&entry.path).await.map_err(|error| {
             invalid_config(format!(
                 "failed to remove stale bundled skill {}: {error}",

@@ -14,11 +14,13 @@
 //! - **Local disk.** There are no versions to swap on, so the holder also holds
 //!   an operating system lock ([`ProcessGuard`]), which the kernel gives back
 //!   when the process ends. With the guard in hand, an entry in the current
-//!   format can only be a leftover and is replaced at once.
+//!   format can only be a leftover and is replaced at once. Some network and
+//!   shared folders have no such lock. A start there goes on without it and
+//!   waits [`SILENT_ABANDONED_AFTER`], as for a holder that never renews.
 //!
 //! Releases before this format wrote a debug-printed `Instant`, never renewed
 //! it and knew nothing of the guard. One may still run beside this one, so its
-//! entry is respected for [`UNKNOWN_FORMAT_ABANDONED_AFTER`], twice the 30
+//! entry is respected for [`SILENT_ABANDONED_AFTER`], twice the 30
 //! seconds after which those releases gave up on each other.
 
 use std::fs::{File, TryLockError};
@@ -42,7 +44,7 @@ const LOCK_FORMAT: u8 = 2;
 const RETRY: Duration = Duration::from_millis(100);
 const RENEW_EVERY: Duration = Duration::from_secs(5);
 const ABANDONED_AFTER: Duration = Duration::from_secs(20);
-const UNKNOWN_FORMAT_ABANDONED_AFTER: Duration = Duration::from_secs(60);
+const SILENT_ABANDONED_AFTER: Duration = Duration::from_secs(60);
 const ABANDONED_WALL_AGE: Duration = Duration::from_secs(10 * 60);
 /// Longer than every wait above, so a start outlasts an abandoned lock.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -57,7 +59,8 @@ struct LockRecord {
 /// An operating system lock on a file in the storage root. The file stays;
 /// only the lock on it matters.
 pub(super) struct ProcessGuard {
-    _file: File,
+    /// `None` where the file system has no such locks.
+    locked: Option<File>,
 }
 
 impl ProcessGuard {
@@ -78,13 +81,15 @@ impl ProcessGuard {
         let started_at = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { locked: Some(file) }),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => {
-                    return Err(invalid_config(format!(
-                        "failed to lock bundled skill install guard {}: {error}",
-                        path.display()
-                    )));
+                    tracing::debug!(
+                        %error,
+                        path = %path.display(),
+                        "no file locks here; an abandoned bundled skill install lock is told by its age"
+                    );
+                    return Ok(Self { locked: None });
                 }
             }
             if started_at.elapsed() >= ACQUIRE_TIMEOUT {
@@ -152,7 +157,7 @@ impl InstallLock {
                         since: Instant::now(),
                     },
                 };
-                if is_abandoned(filesystem, &path, &sighting, guard.is_some()).await? {
+                if is_abandoned(filesystem, &path, &sighting, guard.as_ref()).await? {
                     tracing::debug!(path = %path, "taking over an abandoned bundled skill install lock");
                     expectation = match guard {
                         Some(_) => CasExpectation::Any,
@@ -242,15 +247,19 @@ async fn is_abandoned(
     filesystem: &dyn RootFilesystem,
     path: &VirtualPath,
     sighting: &Sighting,
-    guarded: bool,
+    guard: Option<&ProcessGuard>,
 ) -> Result<bool, RebornBuildError> {
     let unchanged_for = sighting.since.elapsed();
     if let Some(record) = parse_record(&sighting.entry) {
-        return Ok(guarded
-            || unchanged_for >= ABANDONED_AFTER
-            || is_past_wall_age(record.renewed_at.into()));
+        let abandoned_after = match guard {
+            Some(ProcessGuard { locked: Some(_) }) => Duration::ZERO,
+            // A holder on disk does not renew its entry.
+            Some(ProcessGuard { locked: None }) => SILENT_ABANDONED_AFTER,
+            None => ABANDONED_AFTER,
+        };
+        return Ok(unchanged_for >= abandoned_after || is_past_wall_age(record.renewed_at.into()));
     }
-    if unchanged_for >= UNKNOWN_FORMAT_ABANDONED_AFTER {
+    if unchanged_for >= SILENT_ABANDONED_AFTER {
         return Ok(true);
     }
     // The body carries no usable time, but the backend knows when it was written.
@@ -344,7 +353,7 @@ mod tests {
     async fn database_start_takes_over_an_abandoned_old_format_lock() {
         let waited = install_over(OLD_FORMAT_BODY.to_vec()).await;
 
-        assert!(waited >= UNKNOWN_FORMAT_ABANDONED_AFTER, "{waited:?}");
+        assert!(waited >= SILENT_ABANDONED_AFTER, "{waited:?}");
         assert!(waited < ACQUIRE_TIMEOUT, "{waited:?}");
     }
 
@@ -416,6 +425,29 @@ mod tests {
                 .expect("read lock")
                 .is_none()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_file_locks_a_disk_start_waits_before_it_takes_over() {
+        let filesystem = InMemoryBackend::new();
+        filesystem
+            .put(
+                &lock_path(),
+                Entry::bytes(record_body(Utc::now())),
+                CasExpectation::Absent,
+            )
+            .await
+            .expect("abandoned lock");
+        let started_at = Instant::now();
+
+        let lock = InstallLock::acquire(&filesystem, &root(), Some(ProcessGuard { locked: None }))
+            .await
+            .expect("an abandoned lock must not fail the start");
+
+        let waited = started_at.elapsed();
+        assert!(waited >= SILENT_ABANDONED_AFTER, "{waited:?}");
+        assert!(waited < ACQUIRE_TIMEOUT, "{waited:?}");
+        lock.release(&filesystem).await.expect("release");
     }
 
     fn disk_lock(storage_root: &Path, body: &[u8]) -> PathBuf {
