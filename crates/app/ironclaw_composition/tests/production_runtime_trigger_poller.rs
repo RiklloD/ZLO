@@ -357,7 +357,7 @@ async fn production_runtime_pre_submit_failure_reaches_the_product_inbox() {
     let recording_gateway = Arc::new(RecordingGateway::default());
     let runtime = build_production_runtime_with_poller(&dir, Arc::clone(&recording_gateway)).await;
     let repo = runtime.trigger_repository();
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
 
     let tenant_id = TenantId::new(TENANT).expect("tenant id");
     let user_id = UserId::new(USER).expect("user id");

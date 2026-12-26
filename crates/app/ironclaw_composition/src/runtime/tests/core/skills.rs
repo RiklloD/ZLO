@@ -794,7 +794,7 @@ async fn thread_one_authors_a_scripted_skill_and_thread_two_executes_it() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     let installed = invoke_product_capability(
         bundle.as_ref(),
@@ -936,7 +936,7 @@ async fn skills_script_from_advertised_workdir() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root.clone()))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     invoke_product_capability(
         bundle.as_ref(),
         two_thread_caller(),
@@ -1011,7 +1011,7 @@ async fn a_skill_installed_without_a_description_is_still_discoverable() {
     let runtime = build_reborn_runtime(two_thread_runtime_input(storage_root))
         .await
         .expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     invoke_product_capability(
         bundle.as_ref(),

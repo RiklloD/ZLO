@@ -138,7 +138,7 @@ async fn build_webui_runtime_context(
             max_total: Duration::from_secs(10),
         });
     let runtime = build_reborn_runtime(runtime_input).await?;
-    let product_surface = runtime.product_surface(None)?;
+    let product_surface = runtime.product_surface()?;
     let config = WebuiServeConfig::new(
         tenant_id,
         Arc::new(LatencyWebuiAuthenticator),

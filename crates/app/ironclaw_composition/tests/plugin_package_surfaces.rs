@@ -414,7 +414,7 @@ fn settings_surface(
         None,
         None,
     );
-    BoundProductSurface::new(runtime.product_surface(None).unwrap(), caller)
+    BoundProductSurface::new(runtime.product_surface().unwrap(), caller)
 }
 
 async fn list_settings(

@@ -465,14 +465,28 @@ impl Store {
         Ok(count.unwrap_or(0)) // silent-ok: COUNT(*) always yields one row
     }
 
-    /// Threads with a reply that ended at or after `since`.
-    pub async fn threads_replied_since(&self, since: Millis) -> Result<Vec<ThreadId>> {
+    /// Threads with a reply that ended at or after `since` and no title made
+    /// for it, the latest first: no title at all, one saved without a count,
+    /// or one from `every` or more replies ago. Delegated children are left
+    /// out: they keep the title their parent gave them.
+    pub async fn threads_due_a_title(&self, since: Millis, every: i64) -> Result<Vec<ThreadId>> {
         let ids = self
             .rows(
-                "SELECT DISTINCT thread_id FROM orch_turns WHERE status = ?1 AND ended_at >= ?2",
+                "WITH replied AS (SELECT thread_id, MAX(ended_at) AS last FROM orch_turns \
+                   WHERE status = ?1 AND ended_at >= ?2 GROUP BY thread_id) \
+                 SELECT r.thread_id FROM replied r \
+                 JOIN orch_threads t ON t.thread_id = r.thread_id \
+                 LEFT JOIN orch_inbox i ON i.tenant_id = t.tenant_id \
+                   AND i.user_id = t.user_id AND i.thread_id = r.thread_id \
+                 WHERE NOT EXISTS (SELECT 1 FROM orch_tasks k WHERE k.child_thread = r.thread_id) \
+                   AND (i.title IS NULL OR i.title_replies IS NULL \
+                     OR (SELECT COUNT(DISTINCT COALESCE(c.run_id, c.id)) FROM orch_turns c \
+                         WHERE c.thread_id = r.thread_id AND c.status = ?1) - i.title_replies >= ?3) \
+                 ORDER BY r.last DESC",
                 vec![
                     s(crate::runtime::TurnEndStatus::Completed.as_str()),
                     since.into(),
+                    every.into(),
                 ],
                 |r| Cols::new(r).text(),
             )

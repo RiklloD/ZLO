@@ -364,6 +364,7 @@ mod schedules_and_goals;
 mod standin_routes;
 mod subagent_anchor;
 mod thread_moved;
+mod titles_due;
 mod unattended_hands_off;
 
 pub(crate) use delegation_and_queue::{delegate_from, delivery_of};

@@ -761,7 +761,7 @@ async fn build_harness_at_with_runtime_owner_auth_user_and_google_oauth_backend(
             })
             .await
             .expect("enable global auto-approve for e2e dispatch");
-        let bundle = runtime.product_surface(None).expect("product surface");
+        let bundle = runtime.product_surface().expect("product surface");
         let session_channel_extension_id = runtime
             .session_channel_extension_id()
             .expect("test deployment resolves exactly one session channel")
@@ -845,7 +845,7 @@ async fn build_two_user_harness_with_workspace_scoping(
         })
         .await
         .expect("enable global auto-approve for user A");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
     let session_channel_extension_id = runtime
         .session_channel_extension_id()
         .expect("test deployment resolves exactly one session channel")
@@ -2105,7 +2105,7 @@ mod operator_llm_config {
         .with_boot_config(boot);
 
         let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-        let bundle = runtime.product_surface(None).expect("product surface");
+        let bundle = runtime.product_surface().expect("product surface");
         let config = WebuiServeConfig::new(
             TenantId::new(TENANT).expect("tenant"),
             Arc::new(OperatorToken),

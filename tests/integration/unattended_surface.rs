@@ -355,7 +355,7 @@ impl Fixture {
 
     fn surface(&self, runtime: &RebornRuntime) -> HarnessResult<BoundProductSurface> {
         Ok(BoundProductSurface::new(
-            runtime.product_surface(None)?,
+            runtime.product_surface()?,
             ProductSurfaceCaller::new(
                 self.tenant_id.clone(),
                 self.user_id.clone(),
@@ -537,7 +537,7 @@ async fn wait_for_notification(
     runtime: &RebornRuntime,
     wanted: impl Fn(&ProductNotification) -> bool,
 ) -> HarnessResult<ProductNotification> {
-    let surface = runtime.product_surface(None)?;
+    let surface = runtime.product_surface()?;
     let caller = ProductSurfaceCaller::new(
         fixture.tenant_id.clone(),
         fixture.user_id.clone(),

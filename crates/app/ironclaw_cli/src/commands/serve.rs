@@ -580,7 +580,7 @@ impl ServeCommand {
                 );
             }
 
-            let product_surface = runtime.product_surface(None)?;
+            let product_surface = runtime.product_surface()?;
             // Remote-environment records (permanent environment id, pairing
             // codes, device grants) on the runtime's durable control-plane
             // mount, so a revoked device stays revoked across restarts.

@@ -1985,7 +1985,7 @@ async fn enroll_web_app_browser(
 ) {
     use base64::Engine as _;
     let webui = services
-        .product_surface(None)
+        .product_surface()
         .expect("composed runtime builds the production product surface");
     // The enrollment owner must be the fire CREATOR (the notifier resolves
     // notification targets for `creator_user_id` = the binding actor).
@@ -2084,7 +2084,7 @@ async fn web_app_subscription_count(
     services: &RebornRuntime,
 ) -> u64 {
     let webui = services
-        .product_surface(None)
+        .product_surface()
         .expect("composed runtime builds the production product surface");
     let caller = ironclaw_product_contracts::surface::ProductSurfaceCaller::new(
         harness.binding.tenant_id.clone(),

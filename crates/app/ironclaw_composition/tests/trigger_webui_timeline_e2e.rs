@@ -274,7 +274,7 @@ fn make_trigger_record(
 // in the fallback authz check.
 
 fn build_timeline_app(runtime: &RebornRuntime) -> axum::Router {
-    let product_surface = runtime.product_surface(None).expect("product surface");
+    let product_surface = runtime.product_surface().expect("product surface");
 
     let tenant_id = TenantId::new(TENANT).expect("tenant id");
     let owner_user_id = UserId::new(USER).expect("owner user id");
