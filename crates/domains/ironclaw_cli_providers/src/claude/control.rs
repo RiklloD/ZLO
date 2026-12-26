@@ -260,18 +260,18 @@ impl Drop for Answering {
 /// server can match: Claude runs with `--strict-mcp-config`.
 enum RouteTool {
     /// It asks about the exact call itself (`plugin_call` gates the plugin
-    /// tool and its input; asking here too would show the person the same
-    /// call twice): allowed at once.
+    /// tool and its input, the route a script; asking here too would show the
+    /// person the same call twice): allowed at once.
     SelfGated,
     /// The route's provider decides (`BridgeToolProvider::call_approval`),
     /// by this MCP tool name.
     Provider(String),
 }
 
-fn route_tool(tool: &str) -> Option<RouteTool> {
+fn route_tool(tool: &str, input: &Value) -> Option<RouteTool> {
     let name = tool.strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))?;
     Some(
-        if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name) {
+        if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name, input) {
             RouteTool::SelfGated
         } else {
             RouteTool::Provider(name.to_string())
@@ -500,7 +500,7 @@ impl BridgedTurn {
                 // and the CLI keeps streaming meanwhile. Claimed here, in
                 // stream order, like every other gate; a call the provider
                 // allows or refuses outright leaves its claim unused.
-                let route = known.then(|| route_tool(&tool)).flatten();
+                let route = known.then(|| route_tool(&tool, &tool_input)).flatten();
                 if let Some(RouteTool::SelfGated) = route {
                     // It runs like any allowed call: cut, then its row.
                     self.bridge.claim_call(&self.thread, &self.run_id);

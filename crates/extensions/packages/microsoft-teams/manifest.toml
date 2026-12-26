@@ -1,0 +1,146 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "microsoft-teams"
+name = "Microsoft Teams"
+version = "0.1.0"
+description = "Read and send chat messages, and post to channels in Microsoft Teams. Needs a work or school account."
+category = "communication"
+trust = "first_party_requested"
+
+[runtime]
+kind = "wasm"
+module = "wasm/microsoft_teams_tool.wasm"
+
+[admin_configuration]
+group_id = "vendor.microsoft"
+display_name = "Microsoft OAuth client credentials"
+description = "Register an app at entra.microsoft.com (App registrations, New registration) for accounts in any organizational directory and personal Microsoft accounts. Under Authentication, add the redirect address as a Web platform. Then copy the application ID and a client secret here."
+fields = [
+  { handle = "microsoft_oauth_client_id", label = "Application (client) ID", secret = false, required = true },
+  { handle = "microsoft_oauth_client_secret", label = "Client secret", secret = true, required = true },
+]
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.list_chats"
+description = "List chats, the latest first."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/list_chats.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/list_chats.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Chat.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.list_chat_messages"
+description = "Read the messages of a chat, newest first."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/list_chat_messages.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/list_chat_messages.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Chat.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.send_chat_message"
+description = "Send a chat message as the person."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/send_chat_message.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/send_chat_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Chat.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.list_teams"
+description = "List the teams the person is in."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/list_teams.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/list_teams.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Team.ReadBasic.All"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.list_channels"
+description = "List the channels of a team."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/list_channels.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/list_channels.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Channel.ReadBasic.All"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "microsoft-teams.send_channel_message"
+description = "Post to a channel as the person."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/microsoft-teams/send_channel_message.input.v1.json"
+prompt_doc_ref = "prompts/microsoft-teams/send_channel_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["ChannelMessage.Send"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[auth.microsoft]
+method = "oauth2_code"
+display_name = "Microsoft account"
+authorization_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+token_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+pkce = "s256"
+# Entra takes a cleartext callback on `localhost` only.
+localhost_callback = true
+scopes = ["Chat.ReadWrite", "ChannelMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "offline_access"]
+extra_authorize_params = { prompt = "select_account" }
+client_credentials = { client_id_handle = "microsoft_oauth_client_id", client_secret_handle = "microsoft_oauth_client_secret" }
+
+[auth.microsoft.refresh]
+rotates_refresh_token = true
+
+# Consent is all or nothing here, and the granted names come back without
+# offline_access and in another spelling for some accounts: what was asked for
+# is what was granted, so the answer's own list is not read.
+[auth.microsoft.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/granted_scope_not_reported", missing = "fallback_to_requested" }

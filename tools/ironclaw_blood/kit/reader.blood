@@ -117,6 +117,10 @@ pub fn read_as<M>(mut v: ui.View<M>, spans: [Span]) {
     v.describe(ui.READ_ONLY, text)
 }
 
+/// Before the text a pointer event is for: draws all of it, so that the reader comes by the word under the pointer. The
+/// toolkit answers an event by drawing only the containers around a handler, not what is in them.
+pub fn look_under<M>(mut v: ui.View<M>) { v.probe_whole() }
+
 /// Where every block of text in `scene` lies now, by its id. The app's loop asks after a layout.
 pub fn places_of<M>(scene: ui.Scene<M>) -> Map<u64, ui.Rect> {
     let out: Map<u64, ui.Rect> = Map.new()

@@ -601,6 +601,7 @@ mod tests {
     fn channel_extension(name: &str) -> LifecycleInstalledExtensionSummary {
         LifecycleInstalledExtensionSummary {
             summary: LifecycleExtensionSummary {
+                category: None,
                 package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, name)
                     .unwrap(),
                 name: name.to_string(),
@@ -625,6 +626,7 @@ mod tests {
     fn non_channel_extension(name: &str) -> LifecycleInstalledExtensionSummary {
         LifecycleInstalledExtensionSummary {
             summary: LifecycleExtensionSummary {
+                category: None,
                 package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, name)
                     .unwrap(),
                 name: name.to_string(),

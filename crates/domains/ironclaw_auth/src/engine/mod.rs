@@ -82,7 +82,7 @@ use crate::{
     validate_provider_callback_request,
 };
 
-pub use dcr::DCR_CLIENT_HANDLE_PREFIX;
+pub use dcr::{DCR_CLIENT_HANDLE_PREFIX, OAuthClientMetadataDocument};
 
 /// One vendor's recipe, resolved from active extensions or bundled manifests.
 ///
@@ -273,6 +273,33 @@ impl EngineCallbackBase {
     pub fn redirect_uri_for(&self, vendor: &str) -> Result<OAuthRedirectUri, AuthProductError> {
         OAuthRedirectUri::new(format!("{}/{vendor}/callback", self.base))
     }
+
+    /// The callback a dynamically registered client is registered with. On a
+    /// loopback host it is spelled `localhost`: servers that take a cleartext
+    /// callback at all take that name, and several refuse the literal
+    /// `127.0.0.1`. A client an operator registered by hand has this address
+    /// where its recipe says so (`localhost_callback`), else the listener's
+    /// ([`Self::redirect_uri_for`]).
+    fn registered_redirect_uri_for(
+        &self,
+        vendor: &str,
+    ) -> Result<OAuthRedirectUri, AuthProductError> {
+        let base = ["http://127.0.0.1", "http://[::1]"]
+            .into_iter()
+            .find_map(|loopback| self.base.strip_prefix(loopback))
+            .filter(|rest| rest.starts_with([':', '/']))
+            .map(|rest| format!("http://localhost{rest}"))
+            .unwrap_or_else(|| self.base.clone());
+        OAuthRedirectUri::new(format!("{base}/{vendor}/callback"))
+    }
+
+    /// Where this host serves the Client ID Metadata Document of `vendor`'s
+    /// client, or `None` on a loopback base, which no vendor can read.
+    fn client_metadata_url_for(&self, vendor: &str) -> Option<String> {
+        self.base
+            .starts_with("https://")
+            .then(|| format!("{}/{vendor}/client-metadata.json", self.base))
+    }
 }
 
 /// Engine construction inputs.
@@ -451,6 +478,12 @@ impl AuthEngine {
                 client_secret: material.client_secret,
                 authorization_endpoint: recipe.authorization_endpoint.as_str().to_string(),
                 token_endpoint: recipe.token_endpoint.as_str().to_string(),
+                exchange_auth: None,
+                redirect_uri: if recipe.localhost_callback {
+                    self.callback_base.registered_redirect_uri_for(vendor)?
+                } else {
+                    self.callback_base.redirect_uri_for(vendor)?
+                },
             });
         }
         // No deployment client credentials: dynamic client registration is
@@ -458,8 +491,11 @@ impl AuthEngine {
         self.dcr_client(
             scope,
             vendor,
-            resource,
-            protected_resource_metadata_url,
+            dcr::DcrTarget {
+                resource,
+                protected_resource_metadata_url,
+                scopes: &recipe.scopes,
+            },
             register_if_missing,
         )
         .await
@@ -550,7 +586,6 @@ impl AuthEngine {
                 true,
             )
             .await?;
-        let redirect_uri = self.callback_base.redirect_uri_for(&request.vendor)?;
         let provider = AuthProviderId::new(request.vendor.clone())?;
 
         let state = OAuthCallbackState::new(
@@ -567,10 +602,10 @@ impl AuthEngine {
         let authorization_url = build_recipe_authorization_url(
             &recipe,
             &client,
-            &redirect_uri,
             &state,
             &pkce_secret,
             &requested_scopes,
+            resource.as_deref(),
         )?;
 
         Ok(PreparedOAuthFlow {
@@ -807,10 +842,10 @@ fn validate_scopes_within_ceiling(
 fn build_recipe_authorization_url(
     recipe: &OAuth2CodeRecipe,
     client: &exchange::EffectiveOAuthClient,
-    redirect_uri: &OAuthRedirectUri,
     state: &OAuthState,
     pkce_verifier: &PkceVerifierSecret,
     scopes: &[ProviderScope],
+    resource: Option<&str>,
 ) -> Result<OAuthAuthorizationUrl, AuthProductError> {
     let mut url = Url::parse(&client.authorization_endpoint)
         .map_err(|_| AuthProductError::MalformedConfig)?;
@@ -835,7 +870,7 @@ fn build_recipe_authorization_url(
         let mut pairs = url.query_pairs_mut();
         pairs
             .append_pair("client_id", client.client_id.as_str())
-            .append_pair("redirect_uri", redirect_uri.as_str())
+            .append_pair("redirect_uri", client.redirect_uri.as_str())
             .append_pair("response_type", "code");
         // An empty ceiling omits the parameter instead of sending it empty.
         // RFC 6749 §3.3 makes `scope` optional but requires at least one token
@@ -854,6 +889,12 @@ fn build_recipe_authorization_url(
             pairs
                 .append_pair("code_challenge", challenge.as_str())
                 .append_pair("code_challenge_method", "S256");
+        }
+        // RFC 8707: the token is bound to the resource named here. The token
+        // request repeats it; a server that only sees it there may already
+        // have issued a code for another audience.
+        if let Some(resource) = resource {
+            pairs.append_pair("resource", resource);
         }
         for (name, value) in &recipe.extra_authorize_params {
             pairs.append_pair(name, value);

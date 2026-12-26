@@ -1,0 +1,11 @@
+/// The program's entry: it carries `zlo.Host` over stdin and stdout and runs
+/// `script.run()`.
+Package {
+    name: "runner"
+    entry: "runner.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "zlo", caps: [] },
+        Dep { name: "script", caps: [] },
+    ]
+}

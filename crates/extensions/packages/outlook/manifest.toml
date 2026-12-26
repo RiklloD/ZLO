@@ -1,0 +1,231 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "outlook"
+name = "Outlook"
+version = "0.1.0"
+description = "Read, search, draft, send and answer mail in Outlook, and manage your calendar. Works with Outlook.com, Hotmail and Microsoft 365."
+category = "communication"
+trust = "first_party_requested"
+
+[runtime]
+kind = "wasm"
+module = "wasm/outlook_tool.wasm"
+
+[admin_configuration]
+group_id = "vendor.microsoft"
+display_name = "Microsoft OAuth client credentials"
+description = "Register an app at entra.microsoft.com (App registrations, New registration) for accounts in any organizational directory and personal Microsoft accounts. Under Authentication, add the redirect address as a Web platform. Then copy the application ID and a client secret here."
+fields = [
+  { handle = "microsoft_oauth_client_id", label = "Application (client) ID", secret = false, required = true },
+  { handle = "microsoft_oauth_client_secret", label = "Client secret", secret = true, required = true },
+]
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.list_messages"
+description = "List or search messages, newest first."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/list_messages.input.v1.json"
+prompt_doc_ref = "prompts/outlook/list_messages.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.get_message"
+description = "Read one message with its text."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/get_message.input.v1.json"
+prompt_doc_ref = "prompts/outlook/get_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.create_draft"
+description = "Write a draft without sending it."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/create_draft.input.v1.json"
+prompt_doc_ref = "prompts/outlook/create_draft.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.send_message"
+description = "Send a message as the person."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/send_message.input.v1.json"
+prompt_doc_ref = "prompts/outlook/send_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite", "Mail.Send"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.reply_to_message"
+description = "Answer a message as the person."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/reply_to_message.input.v1.json"
+prompt_doc_ref = "prompts/outlook/reply_to_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite", "Mail.Send"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.trash_message"
+description = "Move a message to Deleted Items."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/trash_message.input.v1.json"
+prompt_doc_ref = "prompts/outlook/trash_message.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Mail.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.list_events"
+description = "List calendar events in a span of time, repeating ones included."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/list_events.input.v1.json"
+prompt_doc_ref = "prompts/outlook/list_events.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Calendars.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.create_event"
+description = "Create a calendar event, and invite people to it."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/create_event.input.v1.json"
+prompt_doc_ref = "prompts/outlook/create_event.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Calendars.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.update_event"
+description = "Change a calendar event."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/update_event.input.v1.json"
+prompt_doc_ref = "prompts/outlook/update_event.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Calendars.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.delete_event"
+description = "Delete a calendar event."
+effects = ["network", "use_secret", "external_write"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/delete_event.input.v1.json"
+prompt_doc_ref = "prompts/outlook/delete_event.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["Calendars.ReadWrite"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[[tools]]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+id = "outlook.search_people"
+description = "Find people the person writes to or works with, and their addresses."
+effects = ["network", "use_secret"]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/outlook/search_people.input.v1.json"
+prompt_doc_ref = "prompts/outlook/search_people.md"
+
+[[tools.credentials]]
+handle = "microsoft_runtime_token"
+vendor = "microsoft"
+scopes = ["People.Read"]
+audience = { scheme = "https", host = "graph.microsoft.com" }
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+[auth.microsoft]
+method = "oauth2_code"
+display_name = "Microsoft account"
+authorization_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+token_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+pkce = "s256"
+# Entra takes a cleartext callback on `localhost` only.
+localhost_callback = true
+scopes = ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "People.Read", "offline_access"]
+extra_authorize_params = { prompt = "select_account" }
+client_credentials = { client_id_handle = "microsoft_oauth_client_id", client_secret_handle = "microsoft_oauth_client_secret" }
+
+[auth.microsoft.refresh]
+rotates_refresh_token = true
+
+# Consent is all or nothing here, and the granted names come back without
+# offline_access and in another spelling for some accounts: what was asked for
+# is what was granted, so the answer's own list is not read.
+[auth.microsoft.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/granted_scope_not_reported", missing = "fallback_to_requested" }

@@ -48,7 +48,8 @@ const MAX_BASE64_INPUT_BYTES: usize = 2 * 1024 * 1024;
 /// rewrite of every result that happens to contain `content_base64`.
 /// Transitional: when large-file download moves to the per-project sandbox
 /// (#4999) this host-side seam is removed.
-const DOCUMENT_OUTPUT_CAPABILITIES: &[&str] = &["google-drive.download_file"];
+const DOCUMENT_OUTPUT_CAPABILITIES: &[&str] =
+    &["google-drive.download_file", "onedrive.download_file"];
 
 /// If the top-level `output` object carries base64 document bytes
 /// (`content_base64`), decode and run the document text extractor, replacing
@@ -161,6 +162,18 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn every_listed_capability_hands_its_bytes_to_the_extractor() {
+        for capability in DOCUMENT_OUTPUT_CAPABILITIES {
+            let output = extract_documents_in_output(
+                capability,
+                json!({ "name": "a.csv", "mime_type": "text/csv", "content_base64": b64(b"a,b") }),
+            );
+            assert!(output.get("content_base64").is_none(), "{capability}");
+            assert!(output["content"].as_str().unwrap().contains("a,b"));
+        }
     }
 
     #[test]

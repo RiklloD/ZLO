@@ -41,7 +41,7 @@ pub use thread_repo::{thread_console, thread_console_control, thread_git, thread
 mod schedules;
 pub use schedules::{
     schedule_create, schedule_delete, schedule_preview, schedule_rotate_secret, schedule_run,
-    schedule_secret, schedule_update, schedules_list,
+    schedule_runs, schedule_secret, schedule_update, schedules_list,
 };
 pub use usage::{usage_history, usage_report};
 mod memory;
@@ -66,8 +66,8 @@ pub use inbox::{
 pub use inbox::{session_import_projects, session_import_run, session_import_status};
 mod mission;
 pub use mission::{
-    mission_attention, mission_attention_mark, mission_events, mission_keep, mission_ledger,
-    mission_map, mission_nova_thread, mission_present, mission_project_read,
+    app_settings_answer, mission_attention, mission_attention_mark, mission_events, mission_keep,
+    mission_ledger, mission_map, mission_nova_thread, mission_present, mission_project_read,
     mission_project_settle, mission_start,
 };
 mod run_artifact;

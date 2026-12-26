@@ -126,50 +126,164 @@ pub const VOLUME_OFF: str = ""
 pub const ZAP: str = ""
 pub const LOGO_ARCEE: str = ""
 pub const LOGO_AWS: str = ""
-pub const LOGO_CEREBRAS: str = ""
-pub const LOGO_CLAUDE: str = ""
-pub const LOGO_CLOUDFLARE: str = ""
-pub const LOGO_CODEX: str = ""
-pub const LOGO_CURSOR: str = ""
-pub const LOGO_DEEPINFRA: str = ""
-pub const LOGO_DEEPSEEK: str = ""
-pub const LOGO_FIREWORKS: str = ""
-pub const LOGO_GEMINI: str = ""
-pub const LOGO_GITHUBCOPILOT: str = ""
-pub const LOGO_GROK: str = ""
-pub const LOGO_GROQ: str = ""
-pub const LOGO_HUGGINGFACE: str = ""
-pub const LOGO_INCEPTION: str = ""
-pub const LOGO_KILOCODE: str = ""
-pub const LOGO_KIMI: str = ""
-pub const LOGO_LMSTUDIO: str = ""
-pub const LOGO_META: str = ""
-pub const LOGO_MINIMAX: str = ""
-pub const LOGO_MISTRAL: str = ""
-pub const LOGO_MUSE: str = ""
-pub const LOGO_NEBIUS: str = ""
-pub const LOGO_NOVITA: str = ""
-pub const LOGO_NVIDIA: str = ""
-pub const LOGO_OLLAMA: str = ""
-pub const LOGO_OPENAI: str = ""
-pub const LOGO_OPENCODE: str = ""
-pub const LOGO_OPENROUTER: str = ""
-pub const LOGO_PI: str = ""
-pub const LOGO_QWEN: str = ""
-pub const LOGO_SAMBANOVA: str = ""
-pub const LOGO_STEPFUN: str = ""
-pub const LOGO_TOGETHER: str = ""
-pub const LOGO_UPSTAGE: str = ""
-pub const LOGO_VENICE: str = ""
-pub const LOGO_VERCEL: str = ""
-pub const LOGO_XAI: str = ""
-pub const LOGO_YANDEX: str = ""
-pub const LOGO_ZAI: str = ""
+pub const LOGO_BRAND_AIRTABLE: str = ""
+pub const LOGO_BRAND_ASANA: str = ""
+pub const LOGO_BRAND_ATLASSIAN: str = ""
+pub const LOGO_BRAND_BITLY: str = ""
+pub const LOGO_BRAND_BOX: str = ""
+pub const LOGO_BRAND_BUILDKITE: str = ""
+pub const LOGO_BRAND_CAL_COM: str = ""
+pub const LOGO_BRAND_CALENDLY: str = ""
+pub const LOGO_BRAND_CANVA: str = ""
+pub const LOGO_BRAND_CLERK: str = ""
+pub const LOGO_BRAND_CLICKUP: str = ""
+pub const LOGO_BRAND_CLOUDINARY: str = ""
+pub const LOGO_BRAND_CODA: str = ""
+pub const LOGO_BRAND_CONTENTFUL: str = ""
+pub const LOGO_BRAND_DATADOG: str = ""
+pub const LOGO_BRAND_EVERNOTE: str = ""
+pub const LOGO_BRAND_GITHUB: str = ""
+pub const LOGO_BRAND_GITLAB: str = ""
+pub const LOGO_BRAND_GMAIL: str = ""
+pub const LOGO_BRAND_GOOGLE_CALENDAR: str = ""
+pub const LOGO_BRAND_GOOGLE_DOCS: str = ""
+pub const LOGO_BRAND_GOOGLE_DRIVE: str = ""
+pub const LOGO_BRAND_GOOGLE_SHEETS: str = ""
+pub const LOGO_BRAND_GOOGLE_SLIDES: str = ""
+pub const LOGO_BRAND_GRAFANA: str = ""
+pub const LOGO_BRAND_HUBSPOT: str = ""
+pub const LOGO_BRAND_INTERCOM: str = ""
+pub const LOGO_BRAND_LINEAR: str = ""
+pub const LOGO_BRAND_LUCID: str = ""
+pub const LOGO_BRAND_MAKE_COM: str = ""
+pub const LOGO_BRAND_MICROSOFT_TEAMS: str = ""
+pub const LOGO_BRAND_MIRO: str = ""
+pub const LOGO_BRAND_MIXPANEL: str = ""
+pub const LOGO_BRAND_NETLIFY: str = ""
+pub const LOGO_BRAND_NOTION: str = ""
+pub const LOGO_BRAND_ONEDRIVE: str = ""
+pub const LOGO_BRAND_OUTLOOK: str = ""
+pub const LOGO_BRAND_PAYPAL: str = ""
+pub const LOGO_BRAND_POSTHOG: str = ""
+pub const LOGO_BRAND_PRISMA: str = ""
+pub const LOGO_BRAND_RAILWAY: str = ""
+pub const LOGO_BRAND_RESEND: str = ""
+pub const LOGO_BRAND_SANITY: str = ""
+pub const LOGO_BRAND_SEMRUSH: str = ""
+pub const LOGO_BRAND_SENTRY: str = ""
+pub const LOGO_BRAND_SHORTCUT_APP: str = ""
+pub const LOGO_BRAND_SLACK: str = ""
+pub const LOGO_BRAND_SQUARE: str = ""
+pub const LOGO_BRAND_STRIPE: str = ""
+pub const LOGO_BRAND_SUPABASE: str = ""
+pub const LOGO_BRAND_TELEGRAM: str = ""
+pub const LOGO_BRAND_TODOIST: str = ""
+pub const LOGO_BRAND_TYPEFORM: str = ""
+pub const LOGO_BRAND_WEBFLOW: str = ""
+pub const LOGO_BRAND_WIX: str = ""
+pub const LOGO_BRAND_WORDPRESS: str = ""
+pub const LOGO_BRAND_ZAPIER: str = ""
+pub const LOGO_CEREBRAS: str = ""
+pub const LOGO_CLAUDE: str = ""
+pub const LOGO_CLOUDFLARE: str = ""
+pub const LOGO_CODEX: str = ""
+pub const LOGO_CURSOR: str = ""
+pub const LOGO_DEEPINFRA: str = ""
+pub const LOGO_DEEPSEEK: str = ""
+pub const LOGO_FIREWORKS: str = ""
+pub const LOGO_GEMINI: str = ""
+pub const LOGO_GITHUBCOPILOT: str = ""
+pub const LOGO_GROK: str = ""
+pub const LOGO_GROQ: str = ""
+pub const LOGO_HUGGINGFACE: str = ""
+pub const LOGO_INCEPTION: str = ""
+pub const LOGO_KILOCODE: str = ""
+pub const LOGO_KIMI: str = ""
+pub const LOGO_LMSTUDIO: str = ""
+pub const LOGO_META: str = ""
+pub const LOGO_MINIMAX: str = ""
+pub const LOGO_MISTRAL: str = ""
+pub const LOGO_MUSE: str = ""
+pub const LOGO_NEBIUS: str = ""
+pub const LOGO_NOVITA: str = ""
+pub const LOGO_NVIDIA: str = ""
+pub const LOGO_OLLAMA: str = ""
+pub const LOGO_OPENAI: str = ""
+pub const LOGO_OPENCODE: str = ""
+pub const LOGO_OPENROUTER: str = ""
+pub const LOGO_PI: str = ""
+pub const LOGO_QWEN: str = ""
+pub const LOGO_SAMBANOVA: str = ""
+pub const LOGO_STEPFUN: str = ""
+pub const LOGO_TOGETHER: str = ""
+pub const LOGO_UPSTAGE: str = ""
+pub const LOGO_VENICE: str = ""
+pub const LOGO_VERCEL: str = ""
+pub const LOGO_XAI: str = ""
+pub const LOGO_YANDEX: str = ""
+pub const LOGO_ZAI: str = ""
 
 /// The logo of `assets/logos/<name>.svg`, or an empty text.
 pub fn logo(name: str) -> str {
     if name == "arcee" { return LOGO_ARCEE }
     if name == "aws" { return LOGO_AWS }
+    if name == "brand-airtable" { return LOGO_BRAND_AIRTABLE }
+    if name == "brand-asana" { return LOGO_BRAND_ASANA }
+    if name == "brand-atlassian" { return LOGO_BRAND_ATLASSIAN }
+    if name == "brand-bitly" { return LOGO_BRAND_BITLY }
+    if name == "brand-box" { return LOGO_BRAND_BOX }
+    if name == "brand-buildkite" { return LOGO_BRAND_BUILDKITE }
+    if name == "brand-cal-com" { return LOGO_BRAND_CAL_COM }
+    if name == "brand-calendly" { return LOGO_BRAND_CALENDLY }
+    if name == "brand-canva" { return LOGO_BRAND_CANVA }
+    if name == "brand-clerk" { return LOGO_BRAND_CLERK }
+    if name == "brand-clickup" { return LOGO_BRAND_CLICKUP }
+    if name == "brand-cloudinary" { return LOGO_BRAND_CLOUDINARY }
+    if name == "brand-coda" { return LOGO_BRAND_CODA }
+    if name == "brand-contentful" { return LOGO_BRAND_CONTENTFUL }
+    if name == "brand-datadog" { return LOGO_BRAND_DATADOG }
+    if name == "brand-evernote" { return LOGO_BRAND_EVERNOTE }
+    if name == "brand-github" { return LOGO_BRAND_GITHUB }
+    if name == "brand-gitlab" { return LOGO_BRAND_GITLAB }
+    if name == "brand-gmail" { return LOGO_BRAND_GMAIL }
+    if name == "brand-google-calendar" { return LOGO_BRAND_GOOGLE_CALENDAR }
+    if name == "brand-google-docs" { return LOGO_BRAND_GOOGLE_DOCS }
+    if name == "brand-google-drive" { return LOGO_BRAND_GOOGLE_DRIVE }
+    if name == "brand-google-sheets" { return LOGO_BRAND_GOOGLE_SHEETS }
+    if name == "brand-google-slides" { return LOGO_BRAND_GOOGLE_SLIDES }
+    if name == "brand-grafana" { return LOGO_BRAND_GRAFANA }
+    if name == "brand-hubspot" { return LOGO_BRAND_HUBSPOT }
+    if name == "brand-intercom" { return LOGO_BRAND_INTERCOM }
+    if name == "brand-linear" { return LOGO_BRAND_LINEAR }
+    if name == "brand-lucid" { return LOGO_BRAND_LUCID }
+    if name == "brand-make-com" { return LOGO_BRAND_MAKE_COM }
+    if name == "brand-microsoft-teams" { return LOGO_BRAND_MICROSOFT_TEAMS }
+    if name == "brand-miro" { return LOGO_BRAND_MIRO }
+    if name == "brand-mixpanel" { return LOGO_BRAND_MIXPANEL }
+    if name == "brand-netlify" { return LOGO_BRAND_NETLIFY }
+    if name == "brand-notion" { return LOGO_BRAND_NOTION }
+    if name == "brand-onedrive" { return LOGO_BRAND_ONEDRIVE }
+    if name == "brand-outlook" { return LOGO_BRAND_OUTLOOK }
+    if name == "brand-paypal" { return LOGO_BRAND_PAYPAL }
+    if name == "brand-posthog" { return LOGO_BRAND_POSTHOG }
+    if name == "brand-prisma" { return LOGO_BRAND_PRISMA }
+    if name == "brand-railway" { return LOGO_BRAND_RAILWAY }
+    if name == "brand-resend" { return LOGO_BRAND_RESEND }
+    if name == "brand-sanity" { return LOGO_BRAND_SANITY }
+    if name == "brand-semrush" { return LOGO_BRAND_SEMRUSH }
+    if name == "brand-sentry" { return LOGO_BRAND_SENTRY }
+    if name == "brand-shortcut-app" { return LOGO_BRAND_SHORTCUT_APP }
+    if name == "brand-slack" { return LOGO_BRAND_SLACK }
+    if name == "brand-square" { return LOGO_BRAND_SQUARE }
+    if name == "brand-stripe" { return LOGO_BRAND_STRIPE }
+    if name == "brand-supabase" { return LOGO_BRAND_SUPABASE }
+    if name == "brand-telegram" { return LOGO_BRAND_TELEGRAM }
+    if name == "brand-todoist" { return LOGO_BRAND_TODOIST }
+    if name == "brand-typeform" { return LOGO_BRAND_TYPEFORM }
+    if name == "brand-webflow" { return LOGO_BRAND_WEBFLOW }
+    if name == "brand-wix" { return LOGO_BRAND_WIX }
+    if name == "brand-wordpress" { return LOGO_BRAND_WORDPRESS }
+    if name == "brand-zapier" { return LOGO_BRAND_ZAPIER }
     if name == "cerebras" { return LOGO_CEREBRAS }
     if name == "claude" { return LOGO_CLAUDE }
     if name == "cloudflare" { return LOGO_CLOUDFLARE }
@@ -213,7 +327,7 @@ pub fn logo(name: str) -> str {
 }
 
 /// Every glyph in order, for the gallery.
-pub const ALL: [str; 163] = [
+pub const ALL: [str; 220] = [
     ACTIVITY,
     ALARM_CLOCK,
     ARROW_LEFT_RIGHT,
@@ -338,6 +452,63 @@ pub const ALL: [str; 163] = [
     ZAP,
     LOGO_ARCEE,
     LOGO_AWS,
+    LOGO_BRAND_AIRTABLE,
+    LOGO_BRAND_ASANA,
+    LOGO_BRAND_ATLASSIAN,
+    LOGO_BRAND_BITLY,
+    LOGO_BRAND_BOX,
+    LOGO_BRAND_BUILDKITE,
+    LOGO_BRAND_CAL_COM,
+    LOGO_BRAND_CALENDLY,
+    LOGO_BRAND_CANVA,
+    LOGO_BRAND_CLERK,
+    LOGO_BRAND_CLICKUP,
+    LOGO_BRAND_CLOUDINARY,
+    LOGO_BRAND_CODA,
+    LOGO_BRAND_CONTENTFUL,
+    LOGO_BRAND_DATADOG,
+    LOGO_BRAND_EVERNOTE,
+    LOGO_BRAND_GITHUB,
+    LOGO_BRAND_GITLAB,
+    LOGO_BRAND_GMAIL,
+    LOGO_BRAND_GOOGLE_CALENDAR,
+    LOGO_BRAND_GOOGLE_DOCS,
+    LOGO_BRAND_GOOGLE_DRIVE,
+    LOGO_BRAND_GOOGLE_SHEETS,
+    LOGO_BRAND_GOOGLE_SLIDES,
+    LOGO_BRAND_GRAFANA,
+    LOGO_BRAND_HUBSPOT,
+    LOGO_BRAND_INTERCOM,
+    LOGO_BRAND_LINEAR,
+    LOGO_BRAND_LUCID,
+    LOGO_BRAND_MAKE_COM,
+    LOGO_BRAND_MICROSOFT_TEAMS,
+    LOGO_BRAND_MIRO,
+    LOGO_BRAND_MIXPANEL,
+    LOGO_BRAND_NETLIFY,
+    LOGO_BRAND_NOTION,
+    LOGO_BRAND_ONEDRIVE,
+    LOGO_BRAND_OUTLOOK,
+    LOGO_BRAND_PAYPAL,
+    LOGO_BRAND_POSTHOG,
+    LOGO_BRAND_PRISMA,
+    LOGO_BRAND_RAILWAY,
+    LOGO_BRAND_RESEND,
+    LOGO_BRAND_SANITY,
+    LOGO_BRAND_SEMRUSH,
+    LOGO_BRAND_SENTRY,
+    LOGO_BRAND_SHORTCUT_APP,
+    LOGO_BRAND_SLACK,
+    LOGO_BRAND_SQUARE,
+    LOGO_BRAND_STRIPE,
+    LOGO_BRAND_SUPABASE,
+    LOGO_BRAND_TELEGRAM,
+    LOGO_BRAND_TODOIST,
+    LOGO_BRAND_TYPEFORM,
+    LOGO_BRAND_WEBFLOW,
+    LOGO_BRAND_WIX,
+    LOGO_BRAND_WORDPRESS,
+    LOGO_BRAND_ZAPIER,
     LOGO_CEREBRAS,
     LOGO_CLAUDE,
     LOGO_CLOUDFLARE,

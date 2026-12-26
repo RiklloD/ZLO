@@ -368,6 +368,21 @@ pub(super) async fn vendor_oauth_callback_handler(
     }
 }
 
+/// This host's client as a document, for a vendor that registers no clients.
+/// Not found where the host has no address a vendor could read it from.
+pub(super) async fn vendor_oauth_client_metadata_handler(
+    State(state): State<ProductAuthRouteState>,
+    Path(provider): Path<String>,
+) -> Result<Json<ironclaw_auth::OAuthClientMetadataDocument>, ProductAuthRouteFailure> {
+    let provider =
+        AuthProviderId::new(provider).map_err(|_| ProductAuthRouteFailure::invalid_request())?;
+    state
+        .auth_engine()?
+        .client_metadata_document(provider.as_str())?
+        .map(Json)
+        .ok_or_else(ProductAuthRouteFailure::not_found)
+}
+
 async fn vendor_oauth_callback_attempt(
     state: ProductAuthRouteState,
     provider: String,

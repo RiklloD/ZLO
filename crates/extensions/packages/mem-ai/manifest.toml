@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "mem-ai"
+name = "Mem"
+version = "0.1.0"
+description = "Search, read and create notes and collections in Mem."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.mem.ai/mcp"
+namespace = "mem-ai"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_mem_ai_access_token"
+vendor = "mem_ai"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.mem_ai]
+method = "oauth2_code"
+display_name = "Mem account"
+authorization_endpoint = "https://mem.ai/oauth/consent"
+token_endpoint = "https://api.mem.ai/api/v2/oauth2/token"
+scopes = ["content.read", "content.write"]
+
+[auth.mem_ai.refresh]
+rotates_refresh_token = true
+
+[auth.mem_ai.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

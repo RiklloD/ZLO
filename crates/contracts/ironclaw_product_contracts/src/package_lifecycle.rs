@@ -357,6 +357,8 @@ pub struct LifecycleChannelDirections {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LifecycleExtensionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<ironclaw_extension_contracts::catalog::ExtensionCategory>,
     pub package_ref: LifecyclePackageRef,
     pub name: String,
     pub version: String,

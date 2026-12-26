@@ -113,6 +113,8 @@ struct RawManifestV3 {
     name: String,
     version: String,
     description: String,
+    #[serde(default)]
+    category: Option<ironclaw_extension_contracts::catalog::ExtensionCategory>,
     #[serde(
         default = "crate::v2::default_requested_trust",
         deserialize_with = "crate::v2::deserialize_requested_trust"
@@ -237,6 +239,14 @@ struct RawAudienceV3 {
 #[serde(deny_unknown_fields)]
 struct RawMcpV3 {
     server: ironclaw_extension_contracts::recipe::HttpsEndpoint,
+    /// The OAuth resource the server's metadata names, where that is not the
+    /// `server` address itself (RFC 9728 `resource`).
+    #[serde(default)]
+    oauth_resource: Option<ironclaw_extension_contracts::recipe::HttpsEndpoint>,
+    /// The protected-resource metadata document, where it lies at neither
+    /// well-known address.
+    #[serde(default)]
+    oauth_resource_metadata: Option<ironclaw_extension_contracts::recipe::HttpsEndpoint>,
     #[serde(default)]
     origin_gate_matrix: Option<OriginGateMatrix>,
     namespace: String,
@@ -751,6 +761,15 @@ pub(crate) fn parse_v3(
         ui_slots: ui_slots.clone(),
     };
 
+    let (oauth_resource, protected_resource_metadata_url) = mcp
+        .as_ref()
+        .map(|mcp| {
+            (
+                mcp.oauth_resource.clone(),
+                mcp.oauth_resource_metadata.clone(),
+            )
+        })
+        .unwrap_or_default();
     let auth = recipes
         .into_iter()
         .map(|(vendor, recipe)| {
@@ -759,8 +778,8 @@ pub(crate) fn parse_v3(
                 vendor,
                 setup,
                 recipe: Some(recipe),
-                oauth_resource: None,
-                protected_resource_metadata_url: None,
+                oauth_resource: oauth_resource.clone(),
+                protected_resource_metadata_url: protected_resource_metadata_url.clone(),
             }
         })
         .collect();
@@ -770,6 +789,7 @@ pub(crate) fn parse_v3(
         name: manifest.name.clone(),
         version: manifest.version.clone(),
         description: manifest.description.clone(),
+        category: raw.category,
         requested_trust: manifest.requested_trust,
         runtime: manifest.runtime.clone(),
         // Parsing precedes package materialization. The manifest-record

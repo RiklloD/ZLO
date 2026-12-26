@@ -113,6 +113,7 @@ async fn publish_pre_submit_failure_inbox_notification(
             credential_providers: Vec::new(),
         },
         action: NotificationAction::None,
+        note: None,
         initial_state: NotificationInitialState::Resolved,
         occurred_at: Utc::now(),
     });

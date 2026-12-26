@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "clerk"
+name = "Clerk"
+version = "0.1.0"
+description = "Look up Clerk's SDK guides, and manage users and applications."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.clerk.com/mcp"
+namespace = "clerk"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_clerk_access_token"
+vendor = "clerk"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.clerk]
+method = "oauth2_code"
+display_name = "Clerk account"
+authorization_endpoint = "https://clerk.clerk.com/oauth/authorize"
+token_endpoint = "https://clerk.clerk.com/oauth/token"
+scopes = ["user:org:read", "applications:read", "applications:manage", "users:read", "users:manage", "application_logs:read", "organizations:read", "application_domains:read", "application_domains:manage", "support_tickets:manage", "emails:read", "emails:send", "offline_access"]
+
+[auth.clerk.refresh]
+rotates_refresh_token = true
+
+[auth.clerk.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

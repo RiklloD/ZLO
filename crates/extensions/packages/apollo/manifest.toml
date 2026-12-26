@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "apollo"
+name = "Apollo"
+version = "0.1.0"
+description = "Find and enrich people and companies, and manage contacts and sequences in Apollo."
+category = "sales"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.apollo.io/mcp"
+namespace = "apollo"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_apollo_access_token"
+vendor = "apollo"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.apollo]
+method = "oauth2_code"
+display_name = "Apollo account"
+authorization_endpoint = "https://mcp.apollo.io/mcp/oauth_metadata/redirect_to_authorize"
+token_endpoint = "https://mcp.apollo.io/api/v1/oauth/token"
+scopes = ["read_user_profile", "app_scopes", "mcp_scope", "people_bulk_match", "organizations_bulk_enrich", "organizations_enrich", "people_match", "webhook_result_read", "mixed_people_api_search", "organizations_job_posting", "mixed_companies_search", "organizations_search", "contact_write", "contact_update", "contacts_search", "contact_read", "contacts_deduplicate", "contact_stages_list", "account_write", "account_update", "accounts_search", "account_stages_list", "context_center_read", "context_center_write", "emailer_campaigns_search", "emailer_campaigns_create", "emailer_campaigns_update", "emailer_campaigns_approve", "emailer_campaigns_add_contact_ids", "emailer_campaigns_remove_or_stop_contact_ids", "emailer_schedules_list", "emailer_messages_search", "emailer_messages_create", "emailer_messages_send_now", "emailer_messages_email_send_status", "emailer_messages_get_content", "emailer_campaigns_activity_feed", "report_sync", "agent_task", "deliverability_settings_read", "deliverability_settings_write", "deliverability_impact_read", "email_accounts_list", "custom_objects_write", "custom_objects_read", "custom_field_write", "opportunity_write", "opportunities_list", "opportunity_read", "tasks_create", "tasks_list", "domain_authentication_status", "waterfall_enrichments", "phone_call_write", "phone_call_update", "phone_call_search", "account_bulk_create", "contacts_bulk_create", "api_usage_stats_read", "credit_usage_stats_read", "credit_usage_history_read", "users_list", "custom_fields_list", "conversation_intelligence_search", "conversation_intelligence_show", "assistant_report_config_read", "assistant_report_config_write", "tags_list", "lists_create", "lists_update", "lists_add_entities", "lists_remove_entities", "website_visitor_domain_tracker_read", "website_visitor_domain_tracker_update", "website_visitors_read", "emailer_campaign_read"]
+
+[auth.apollo.refresh]
+rotates_refresh_token = true
+
+[auth.apollo.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

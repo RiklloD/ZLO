@@ -1,6 +1,6 @@
 # `crates/extensions/` — everything "installable package"
 
-**Layer(s):** substrates (`ironclaw_extension_registry`, both memory providers) · runtimes (`ironclaw_extension_support`) · loops (`ironclaw_extension_host`) · products (`ironclaw_extension_manager`, the channel packages) · **Crates:** 9 (re-derive: `find crates/extensions -maxdepth 3 -name Cargo.toml | wc -l` — 4 family crates + 5 crate-bearing packages under `ls -d crates/extensions/packages/*/`, which lists 15 packages total) · **May depend on:** downward only, per crate — the registry reaches contracts + `ironclaw_filesystem`; the host reaches kernel, domains, and loop; packages reach contracts (+ the domain contract a provider implements) · **Depended on by:** the binary (`ironclaw_cli`) and `ironclaw_composition`; the registry additionally by kernel/lanes/loop/events crates that read manifest vocabulary; `ironclaw_webui` holds one sanctioned edge onto the host (pairing).
+**Layer(s):** substrates (`ironclaw_extension_registry`, both memory providers) · runtimes (`ironclaw_extension_support`) · loops (`ironclaw_extension_host`) · products (`ironclaw_extension_manager`, the channel packages) · **Crates:** 9 (re-derive: `find crates/extensions -maxdepth 3 -name Cargo.toml | wc -l` — 4 family crates + 5 crate-bearing packages under `ls -d crates/extensions/packages/*/`, which lists 94 packages total) · **May depend on:** downward only, per crate — the registry reaches contracts + `ironclaw_filesystem`; the host reaches kernel, domains, and loop; packages reach contracts (+ the domain contract a provider implements) · **Depended on by:** the binary (`ironclaw_cli`) and `ironclaw_composition`; the registry additionally by kernel/lanes/loop/events crates that read manifest vocabulary; `ironclaw_webui` holds one sanctioned edge onto the host (pairing).
 
 ## What this family is
 
@@ -95,6 +95,10 @@ Editing `wasm-src/` without rebuilding and re-recording fails CI.
 | `google-drive/` | `google-drive` | 12 tools | `google` | wasm | data-only |
 | `google-sheets/` | `google-sheets` | 11 tools | `google` | wasm | data-only |
 | `google-slides/` | `google-slides` | 14 tools | `google` | wasm | data-only |
+| `outlook/` | `outlook` | 11 tools | `microsoft` | wasm | data-only |
+| `onedrive/` | `onedrive` | 9 tools | `microsoft` | wasm | data-only |
+| `microsoft-teams/` | `microsoft-teams` | 6 tools | `microsoft` | wasm | data-only |
+| 76 hosted connectors (`linear/`, `granola/`, `stripe/`, …; the rows of `packages/hosted_mcp.rs`) | the directory's name | `[mcp]` hosted server (tools discovered) | the id with `_` | mcp | one manifest each: `docs/internal/reborn/extension-runtime/hosted-connectors.md` |
 | `mem0/` | `mem0.local.memory` | 5 memory tools + `[memory]` provider | — | first_party | crate `ironclaw_memory_mem0` |
 | `memory-native/` | `ironclaw.memory` | 5 memory tools + `[memory]` provider | — | first_party | crate `ironclaw_memory_native` |
 | `nearai-mcp/` | `nearai` | `[mcp]` hosted server + 1 pinned tool | `nearai` (api_key) | mcp | data-only |

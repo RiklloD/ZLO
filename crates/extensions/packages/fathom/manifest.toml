@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "fathom"
+name = "Fathom"
+version = "0.1.0"
+description = "Search recordings, transcripts and summaries of your meetings in Fathom."
+category = "meetings"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://api.fathom.ai/mcp"
+namespace = "fathom"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_fathom_access_token"
+vendor = "fathom"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.fathom]
+method = "oauth2_code"
+display_name = "Fathom account"
+authorization_endpoint = "https://fathom.video/mcp/oauth/authorize"
+token_endpoint = "https://api.fathom.ai/mcp/oauth/token"
+scopes = ["mcp"]
+
+[auth.fathom.refresh]
+rotates_refresh_token = true
+
+[auth.fathom.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

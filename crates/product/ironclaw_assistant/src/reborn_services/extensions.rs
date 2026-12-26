@@ -283,6 +283,7 @@ fn registry_entry(
         runtime,
         description: summary.description,
         installed,
+        category: summary.category,
         keywords: Vec::new(),
         version: Some(summary.version),
         surfaces,
@@ -1692,6 +1693,7 @@ mod tests {
 
     fn summary_with_onboarding_for(package_id: &str) -> LifecycleExtensionSummary {
         LifecycleExtensionSummary {
+            category: None,
             package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, package_id)
                 .expect("valid package ref"),
             name: "Fixture".to_string(),
@@ -1724,17 +1726,9 @@ mod tests {
 
     fn summary_without_browser_setup_credentials() -> LifecycleExtensionSummary {
         LifecycleExtensionSummary {
-            package_ref: LifecyclePackageRef::new(LifecyclePackageKind::Extension, "nearai")
-                .expect("valid package ref"),
             name: "NEAR AI".to_string(),
-            version: "1.0.0".to_string(),
             description: "host-managed MCP extension".to_string(),
-            source: LifecycleExtensionSource::HostBundled,
             runtime_kind: LifecycleExtensionRuntimeKind::McpServer,
-            surface_kinds: Vec::new(),
-            channel_directions: None,
-            channel_connection: None,
-            channel_presentation: None,
             visible_capability_ids: vec!["nearai.web_search".to_string()],
             visible_read_only_capability_ids: vec!["nearai.web_search".to_string()],
             credential_requirements: Vec::new(),
@@ -1751,6 +1745,7 @@ mod tests {
                         .to_string(),
                 ),
             }),
+            ..summary_with_onboarding_for("nearai")
         }
     }
 

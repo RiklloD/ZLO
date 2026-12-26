@@ -231,6 +231,8 @@ where
                 "Accept".to_string(),
                 "application/json, text/event-stream".to_string(),
             ),
+            // Some servers' edges refuse a request without a `name/version` here.
+            ("User-Agent".to_string(), "ZLO/1.0".to_string()),
         ];
 
         let plan = self.planner.plan(McpHostHttpEgressPlanRequest {

@@ -72,6 +72,8 @@ fn in_order(days: [u8], from: u64) -> Vec<u64> {
 pub fn of_spec(spec: zlo.client.schedules.ScheduleSpec) -> Option<str> {
     match spec {
         .Interval { every_ms } => {
+            // Only a script runs as often as this.
+            if every_ms < 120_000 && every_ms % 60_000 != 0 { return .Some("Every ${std.num.max<i64>(every_ms / 1_000, 1)} seconds") }
             let m = std.num.max<i64>(every_ms / 60_000, 1)
             .Some(if m % 60 != 0 { if m == 1 { "Every minute" } else { "Every $m minutes" } }
                 else if m == 60 { "Every hour" }
@@ -89,6 +91,8 @@ pub fn of_spec(spec: zlo.client.schedules.ScheduleSpec) -> Option<str> {
         }
         .Cron { expression, .. } => often(expression)
         .Webhook => .Some("On each call")
+        .Manual => .Some("Only when you run it")
+        .Event { on, .. } => .Some(match on { .TurnCompleted => "When a turn is finished", .TurnStopped => "When a turn is stopped" })
     }
 }
 
@@ -127,7 +131,7 @@ fn spec_in(spec: zlo.client.schedules.ScheduleSpec, here: str) -> Option<str> {
             .Some(at_a_time(words, .Some(time_of_day.clone()), zone_words(timezone, here)))
         }
         .Cron { expression, timezone } => .Some(at_a_time(often, cron_time(expression), zone_words(timezone, here)))
-        .Interval { .. } | .Webhook => .Some(often)
+        .Interval { .. } | .Webhook | .Manual | .Event { .. } => .Some(often)
     }
 }
 

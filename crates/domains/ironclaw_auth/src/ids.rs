@@ -118,7 +118,9 @@ fn validate_digest_text(value: String, label: &'static str) -> Result<String, Au
 pub struct OAuthAuthorizationUrl(String);
 
 impl OAuthAuthorizationUrl {
-    const MAX_BYTES: usize = 2048;
+    /// Room for a vendor that advertises its scopes one by one (Apollo names 82):
+    /// browsers and servers take 8 KiB.
+    const MAX_BYTES: usize = 8192;
 
     pub fn new(value: impl Into<String>) -> Result<Self, AuthProductError> {
         let value = validate_public_text(value, "oauth authorization url", Self::MAX_BYTES)?;

@@ -1075,6 +1075,10 @@ const UNRESOLVED_MODULE_EDGES: &[(&str, &str)] = &[
         r#"`include_bytes!(concat!("../../../packages/gmail/schemas/gmail/", $path))` is not a literal path"#,
     ),
     (
+        "crates/ironclaw_extension_support/src/packages/microsoft.rs",
+        r#"`include_bytes!(concat!("../../../packages/", $id, "/wasm/", $wasm))` is not a literal path"#,
+    ),
+    (
         "crates/ironclaw_extension_support/src/packages/nearai.rs",
         r#"`include_bytes!(concat!( "../../../packages/nearai-mcp/prompts/nearai/", $path ))` is not a literal path"#,
     ),
@@ -2405,6 +2409,10 @@ fn provider_tool_names_stay_at_model_protocol_boundaries() {
         // (`ProviderToolName::encode_capability_str`) instead of re-deriving
         // the `.` -> `__` mapping inline (unbound-turns follow-up, PR #7634).
         "crates/ironclaw_loop_host/src/tool_search.rs",
+        // A script is text a model wrote, and it names a plugin's tool the way
+        // its provider showed it. As in tool search, the name is only compared
+        // against the single encoding owner; the call runs by capability id.
+        "crates/ironclaw_assistant/src/orchestration/script_ops.rs",
         // Composition-local protocol surfaces that reconstruct provider-shaped
         // output or synthetic provider tools.
         "crates/ironclaw_composition/src/llm_admin/openai_compat_serve.rs",

@@ -1741,7 +1741,242 @@ async fn dcr_requires_advertised_protected_resource_metadata() {
         .expect_err("DCR must not invent an issuer when metadata is absent");
 
     assert_eq!(error.code(), ironclaw_auth::AuthErrorCode::MalformedConfig);
-    assert_eq!(harness.server.request_count(), 1);
+    assert_eq!(
+        harness.server.request_count(),
+        2,
+        "the path-specific address and the origin's, and nothing after them"
+    );
+}
+
+fn mcp_recipe(vendor: &str, server: &str, scopes: &str) -> ResolvedVendorAuthRecipe {
+    let mut recipe = synthetic_recipe(
+        vendor,
+        &format!(
+            r#"
+method = "oauth2_code"
+display_name = "{vendor}"
+authorization_endpoint = "https://placeholder.example/authorize"
+token_endpoint = "https://placeholder.example/token"
+scopes = [{scopes}]
+token_response = {{ access_token = "/access_token", refresh_token = "/refresh_token", expires_in = "/expires_in", scope = {{ path = "/scope", missing = "fallback_to_requested" }} }}
+"#
+        ),
+    );
+    recipe.token_exchange_resource = Some(server.to_string());
+    recipe
+}
+
+async fn prepare_flow(
+    harness: &Harness,
+    vendor: &str,
+    scope: &AuthProductScope,
+) -> Result<HashMap<String, String>, AuthProductError> {
+    let prepared = harness
+        .engine
+        .prepare_oauth_flow(PrepareOAuthFlowRequest {
+            vendor: vendor.to_string(),
+            requester_extension: None,
+            scope: scope.clone(),
+            flow_id: AuthFlowId::new(),
+            account_label: CredentialAccountLabel::new("account").unwrap(),
+            requested_scopes: Vec::new(),
+        })
+        .await?;
+    Ok(url::Url::parse(prepared.authorization_url.as_str())
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect())
+}
+
+/// A server shaped as several deployed ones are at once: its metadata lies at
+/// the origin, it names two authorization servers, publishes OpenID discovery
+/// only, registers on a sibling host, and takes confidential clients only.
+#[tokio::test]
+async fn dcr_connects_a_confidential_client_through_fallback_discovery() {
+    let harness = Harness::new(vec![mcp_recipe(
+        "boards",
+        "https://mcp.boards.example/mcp",
+        r#""boards:read", "offline_access""#,
+    )]);
+    harness.server.script(
+        "https://mcp.boards.example/.well-known/oauth-protected-resource/mcp",
+        404,
+        serde_json::json!({}),
+    );
+    harness.server.script(
+        "https://mcp.boards.example/.well-known/oauth-protected-resource",
+        200,
+        serde_json::json!({
+            "resource": "https://mcp.boards.example/mcp",
+            "authorization_servers": ["https://auth.boards.example/", "https://other.example"]
+        }),
+    );
+    harness.server.script(
+        "https://auth.boards.example/.well-known/oauth-authorization-server",
+        404,
+        serde_json::json!({}),
+    );
+    harness.server.script(
+        "https://auth.boards.example/.well-known/openid-configuration",
+        200,
+        serde_json::json!({
+            "issuer": "https://auth.boards.example",
+            "authorization_endpoint": "https://auth.boards.example/authorize",
+            "token_endpoint": "https://auth.boards.example/token",
+            "registration_endpoint": "https://api.boards.example/register",
+            "token_endpoint_auth_methods_supported": ["client_secret_basic"]
+        }),
+    );
+    harness.server.script(
+        "https://api.boards.example/register",
+        201,
+        serde_json::json!({
+            "client_id": "boards-client",
+            "client_secret": "boards-secret",
+            "token_endpoint_auth_method": "client_secret_basic"
+        }),
+    );
+    let scope = test_scope();
+    let query = prepare_flow(&harness, "boards", &scope)
+        .await
+        .expect("the flow is prepared");
+    assert_eq!(
+        query.get("resource").map(String::as_str),
+        Some("https://mcp.boards.example/mcp"),
+        "the authorize request names the audience (RFC 8707)"
+    );
+    let registration = &harness
+        .server
+        .requests_for("https://api.boards.example/register")[0];
+    assert!(
+        registration
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("user-agent") && !value.is_empty())
+    );
+    let body: serde_json::Value = serde_json::from_slice(&registration.body).unwrap();
+    assert_eq!(body["token_endpoint_auth_method"], "client_secret_basic");
+    assert_eq!(body["scope"], "boards:read offline_access");
+
+    harness.server.script(
+        "https://auth.boards.example/token",
+        200,
+        serde_json::json!({ "access_token": "access", "refresh_token": "refresh" }),
+    );
+    harness
+        .engine
+        .exchange_callback(
+            exchange_context(&scope),
+            callback_request("boards", Vec::new()),
+        )
+        .await
+        .expect("the exchange authenticates as registered");
+    let request = &harness
+        .server
+        .requests_for("https://auth.boards.example/token")[0];
+    let authorization = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.as_str());
+    assert!(
+        authorization.is_some_and(|value| value.starts_with("Basic ")),
+        "the registered method overrides the recipe's default"
+    );
+    assert!(!request.form().contains_key("client_secret"));
+}
+
+#[tokio::test]
+async fn a_registered_client_is_called_back_on_localhost() {
+    let harness = Harness::with_secret_store(
+        vec![manifest_recipe("notion-mcp", "notion")],
+        Arc::new(SecretStore::ephemeral()),
+        "http://127.0.0.1:3000/api/reborn/product-auth/oauth",
+    );
+    script_notion_dcr(&harness.server, "local-client");
+    let scope = test_scope();
+    let query = prepare_flow(&harness, "notion", &scope).await.unwrap();
+    const CALLBACK: &str = "http://localhost:3000/api/reborn/product-auth/oauth/notion/callback";
+    assert_eq!(
+        query.get("redirect_uri").map(String::as_str),
+        Some(CALLBACK)
+    );
+    harness.server.script(
+        "https://mcp.notion.com/discovered/token",
+        200,
+        serde_json::json!({ "access_token": "access" }),
+    );
+    harness
+        .engine
+        .exchange_callback(
+            exchange_context(&scope),
+            callback_request("notion", Vec::new()),
+        )
+        .await
+        .unwrap();
+    let token = &harness
+        .server
+        .requests_for("https://mcp.notion.com/discovered/token")[0];
+    assert_eq!(
+        token.form().get("redirect_uri").map(String::as_str),
+        Some(CALLBACK),
+        "authorize, registration and exchange name one address"
+    );
+}
+
+#[tokio::test]
+async fn a_server_without_registration_is_given_this_hosts_metadata_document() {
+    let script = |server: &ScriptedVendorServer| {
+        server.script(
+            "https://mcp.desk.example/.well-known/oauth-protected-resource/mcp",
+            200,
+            serde_json::json!({
+                "resource": "https://mcp.desk.example/mcp",
+                "authorization_servers": ["https://mcp.desk.example"]
+            }),
+        );
+        server.script(
+            "https://mcp.desk.example/.well-known/oauth-authorization-server",
+            200,
+            serde_json::json!({
+                "issuer": "https://mcp.desk.example",
+                "authorization_endpoint": "https://mcp.desk.example/authorize",
+                "token_endpoint": "https://mcp.desk.example/token",
+                "client_id_metadata_document_supported": true
+            }),
+        );
+    };
+    let recipe = || mcp_recipe("desk", "https://mcp.desk.example/mcp", "");
+    const HOSTED: &str = "https://zlo.example/api/reborn/product-auth/oauth";
+    let hosted =
+        Harness::with_secret_store(vec![recipe()], Arc::new(SecretStore::ephemeral()), HOSTED);
+    script(&hosted.server);
+    let query = prepare_flow(&hosted, "desk", &test_scope())
+        .await
+        .expect("a reachable host is its own registration");
+    let document = hosted
+        .engine
+        .client_metadata_document("desk")
+        .unwrap()
+        .expect("an https host serves its document");
+    assert_eq!(query.get("client_id"), Some(&document.client_id));
+    assert_eq!(
+        document.client_id,
+        format!("{HOSTED}/desk/client-metadata.json")
+    );
+    assert_eq!(document.redirect_uris, [format!("{HOSTED}/desk/callback")]);
+
+    let local = Harness::with_secret_store(
+        vec![recipe()],
+        Arc::new(SecretStore::ephemeral()),
+        "http://127.0.0.1:3000/api/reborn/product-auth/oauth",
+    );
+    script(&local.server);
+    let error = prepare_flow(&local, "desk", &test_scope())
+        .await
+        .expect_err("no vendor can read a document on loopback");
+    assert_eq!(error.code(), ironclaw_auth::AuthErrorCode::MalformedConfig);
 }
 
 #[tokio::test]

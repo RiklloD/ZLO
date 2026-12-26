@@ -150,6 +150,7 @@ impl AvailableExtensionPackage {
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
         LifecycleExtensionSummary {
+            category: self.resolved_manifest.category,
             package_ref: self.package_ref.clone(),
             name: self.package.manifest.name.clone(),
             version: self.package.manifest.version.clone(),
@@ -447,6 +448,35 @@ impl AvailableExtensionCatalog {
                 reason: format!("bundled vendor recipes conflict: {conflict}"),
             }
         })
+    }
+
+    /// The bundled vendors whose sign-in needs a client an operator adds, with
+    /// what to tell them while it is missing. Unlisted, such a vendor fails
+    /// activation as an internal error instead of saying what to do.
+    pub fn vendor_client_remediation(
+        first_party_bundles: &[crate::FirstPartyPackageBundle],
+    ) -> Result<BTreeMap<VendorId, String>, ProductOperationFailure> {
+        let mut remediation = BTreeMap::new();
+        for resolved in Self::bundled_vendor_recipes(first_party_bundles)? {
+            let ironclaw_extension_contracts::recipe::VendorAuthRecipe::Oauth2Code(recipe) =
+                resolved.recipe
+            else {
+                continue;
+            };
+            if recipe.client_credentials.is_none() {
+                continue;
+            }
+            let vendor = VendorId::new(resolved.vendor).map_err(|error| {
+                ProductOperationFailure::InvalidBindingRequest {
+                    reason: format!("bundled vendor id is invalid: {error}"),
+                }
+            })?;
+            remediation.insert(
+                vendor,
+                format!("add the OAuth client for the {}", recipe.display_name),
+            );
+        }
+        Ok(remediation)
     }
 
     pub fn extend(&mut self, other: Self) {
@@ -1293,6 +1323,28 @@ mod tests {
 
     use super::*;
     use crate::extension_asset_path;
+    #[test]
+    fn a_vendor_that_needs_an_operators_client_says_so() {
+        let remediation = super::AvailableExtensionCatalog::vendor_client_remediation(
+            &crate::test_support::first_party_bundles_from_inventory(),
+        )
+        .expect("bundled recipes resolve");
+        let told = |vendor: &str| {
+            remediation
+                .iter()
+                .find(|(id, _)| id.as_str() == vendor)
+                .map(|(_, text)| text.as_str())
+        };
+        for vendor in ["microsoft", "hubspot", "asana", "box", "google"] {
+            assert!(
+                told(vendor).is_some_and(|text| text.starts_with("add the OAuth client for the ")),
+                "{vendor}"
+            );
+        }
+        // It registers a client by itself.
+        assert_eq!(told("linear"), None);
+    }
+
     #[test]
     fn visible_capability_ids_include_write_effects() {
         let extension = test_extension_package();

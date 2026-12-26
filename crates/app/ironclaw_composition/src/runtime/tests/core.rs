@@ -625,6 +625,8 @@ mod nearai_bootstrap;
 mod production_build;
 #[path = "core/scheduler.rs"]
 mod scheduler;
+#[path = "core/scripts.rs"]
+mod scripts;
 #[path = "core/send_message.rs"]
 mod send_message;
 #[path = "core/skills.rs"]

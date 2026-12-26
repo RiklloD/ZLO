@@ -34,6 +34,14 @@ but the garden, one sentence and two quiet words.**
 - The Rune app has the history alone in this place, and up to three next steps in Nova's words, at rest and at a planet.
 - Scenes: `mission-time`, `-planet`, `-search`, `mission-could-come`, each with `-light`; `mission-ledger`, `-all`.
 
+## Connecting apps
+
+- **One press on Connect** installs a plugin, opens its service's sign-in page in the browser and waits until the person is back
+  (`app/plugins/connect.blood`). Giving up takes away what that press installed, and nothing else.
+- **The catalog has groups and a search**, with what most people look for first (`app/plugins/catalog.blood`).
+- **A service that wants an app registered first** says so in place: Connect opens the form with the redirect address to give it
+  (`app/plugins/client.blood`), both in the catalog and on an installed plugin.
+
 ## One movement
 
 - **A scroll or a pinch goes on by itself** once it has gone three tenths of the way (`COMMIT`), at the speed it has. Until 2026-12-24
@@ -149,3 +157,23 @@ Nova reads the same of a project (`mission_read`).
   six at most and how many more there are (`earlier`, `earlier_more`), from the last 30 days. It used to read every line ever written to
   find the last of each thread; now it reads those last ones and what is newer than 30 days.
 - Scene: `mission-way`, with `-light`.
+
+## Automations that run a script
+
+An automation can run a short program in Blood in place of a prompt (`docs/internal/plans/2026-12-25-blood-scripts.md`). It asks no
+model unless the script wakes its agent. The form has a choice for it at the top, "Ask an agent" or "Run a script": the program, what
+the compiler says about it by line, and one line with what it may reach ("Runs commands · api.github.com · your inbox"). The engine works
+out both for the same preview that checks a cron, once the typing has rested for 0.7 s.
+
+- **When** has three more choices: "When a turn ends", "Only when I run it", and for scripts "Every N seconds", from 5. A prompt keeps its
+  minimum of a minute.
+- **The card** says "Runs a script", and its name opens the program and the runs, newest first: how each ended, what it handed over, logged
+  or failed with, and whether it woke its agent. Looks with nothing to report are one row with their number. The runs are read when the
+  card opens, with the page, and every 2 s only while one is running. After 3 failures in a row the card says that it paused itself.
+- **What it may reach** is read from the program by the engine. An entry the program does not spell out (any website, a tool whose name it
+  works out) was given by the agent that made it; an edit here keeps it (`zlo.automation_script.extra`).
+- **An engine from before** refuses the schedule kind `manual`. The page tries that when it is read (`zlo.client.schedules.knows_scripts`)
+  and offers neither scripts nor the new choices of when.
+- **A notice from a script** carries its own title and words, in the desktop's notification, the bell and the Notifications page.
+- Code: `app/automations/script_form.blood` (the form's half), `app/automations/runs.blood` (the open card). Scenes: `automations-script`
+  and `automation-form-script`.

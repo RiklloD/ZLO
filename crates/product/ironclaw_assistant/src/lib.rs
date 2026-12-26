@@ -27,6 +27,7 @@
 
 mod action;
 mod admin_user_directory;
+mod app_settings;
 mod approval_interaction;
 mod approval_prompt;
 mod auth_continuation;

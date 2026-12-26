@@ -1,6 +1,6 @@
 //! Model-facing tools: `t3_capabilities`, `t3_delegate`, `t3_task`,
 //! `t3_thread`, `t3_queue`, `t3_schedule` — the T3 orchestrator surface, same semantics as
-//! the t3code plugin. Hosts register each [`ToolSpec`] with their tool
+//! the t3code plugin — and `zlo_script` (`crate::scripts`). Hosts register each [`ToolSpec`] with their tool
 //! system and route calls to [`Engine::call_tool`]. Every call returns a
 //! JSON document; correctable failures come back as `{ok: false, error,
 //! message}` so the model can adapt instead of the run ending.
@@ -54,7 +54,7 @@ fn with_environment(mut schema: Value) -> Value {
     schema
 }
 
-pub const TOOLS: [ToolSpec; 9] = [
+pub const TOOLS: [ToolSpec; 10] = [
     ToolSpec {
         name: "t3_capabilities",
         description: "T3 orchestrator: list the providers and models this thread can delegate to, the inherited provider/model, and orchestration features and limits. Call before choosing a target for t3_delegate.",
@@ -142,13 +142,16 @@ pub const TOOLS: [ToolSpec; 9] = [
     },
     ToolSpec {
         name: "t3_schedule",
-        description: "T3 orchestrator scheduled prompts that run even when no turn is active. action=create with prompt and schedule as an OBJECT: {type:'interval', everyMs:3600000} (at least 60000) or {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5], timezone:'Europe/Zurich'} (0=Sunday; timezone defaults to the backend's local zone) or {type:'cron', expression:'0 9 * * MON-FRI', timezone:'Europe/Zurich'} (5-field cron; write weekdays as names, numbers count 1=Sunday) or {type:'webhook'} (runs per request to the returned loopback webhookUrl; prompt placeholders {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}; optional signature {header, encoding:'hex'|'base64', prefix, secret} for HMAC-SHA256, or generate:true instead of secret to have the backend make one the user reveals on the Automations page). Runs post into THIS thread by default as a queued message (bind_to_current_thread=true; it waits while the thread is busy or stopped); false starts a fresh thread per run. Report nextRunAt. Also: list, update (id + fields; enabled=false pauses; create also takes enabled; an existing webhook signature can only be changed by the user on the Automations page), delete (id), run_now (id). Runs happen with nobody watching, so they get no computer use unless the person turned on Allow reading the screen for the schedule on the Automations page (computerUseReads in its view). You cannot turn it on: computer_use_reads only takes [] (off). Changing a reading schedule's prompt, schedule or thread turns it off; ask the person to turn it on again.",
+        description: "Automations that run even when no turn is active. Asked to watch, poll, remind or change something on a clock? Give it a `script` first: it runs by itself and costs no tokens, and wakes you (zlo.wake) only when there is something to do. Use `prompt` only when every run needs a model. action=create with script (a zlo_script program; read zlo_script action=guide topic=automations first; uses and input as there) or prompt, and schedule as an OBJECT: {type:'interval', everyMs:3600000} (at least 60000; scripts 5000), {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5], timezone:'Europe/Zurich'} (0=Sunday; timezone defaults to the backend's local zone), {type:'cron', expression:'0 9 * * MON-FRI', timezone:'Europe/Zurich'} (5-field cron; write weekdays as names, numbers count 1=Sunday), {type:'event', on:'turn_completed'|'turn_stopped', thread?:id} (when a turn a person started ends), {type:'manual'} (run_now, or zlo.again from its script) or {type:'webhook'} (runs per request to the returned loopback webhookUrl; a script reads the request in zlo.input().at('webhook'), a prompt through {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}; optional signature {header, encoding:'hex'|'base64', prefix, secret} for HMAC-SHA256, or generate:true instead of secret to have the backend make one the user reveals on the Automations page). A script that does not compile is refused with its diagnostics; one that fails 3 times in a row pauses and wakes this thread. Prompts and wakes post into THIS thread by default as a queued message (bind_to_current_thread=true; it waits while the thread is busy or stopped); false starts a fresh thread each time. Report nextRunAt. Also: list, update (id + fields; enabled=false pauses; create also takes enabled; an existing webhook signature can only be changed by the user on the Automations page), delete (id), run_now (id). Runs happen with nobody watching, so they get no computer use unless the person turned on Allow reading the screen for a prompt schedule on the Automations page (computerUseReads in its view). You cannot turn it on: computer_use_reads only takes [] (off). Changing a reading schedule's prompt, schedule or thread turns it off; ask the person to turn it on again.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["create", "list", "update", "delete", "run_now"]},
                     "id": {"type": "string"},
+                    "script": {"type": "string", "description": "A zlo_script program that runs in place of a prompt. Not together with prompt."},
+                    "uses": {"type": "array", "items": {"type": "string"}, "description": "script: what it reaches beyond what its text spells out, as in zlo_script."},
+                    "input": {"description": "script: any JSON; its runs read it as zlo.input().at('args')."},
                     "prompt": {"type": "string"},
                     "title": {"type": "string"},
                     "schedule": {"type": "object"},
@@ -225,6 +228,30 @@ pub const TOOLS: [ToolSpec; 9] = [
                     "url": {"type": "string", "description": "Only an address the person gave."},
                     "access": {"type": "string", "enum": ["read_only", "operate", "full"], "description": "Access to ask for; the person may lower it."},
                     "timeout_ms": {"type": "integer"}
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "zlo_script",
+        description: "Run one short program in place of many tool calls: it calls tools, commands and web pages, filters and joins the answers, and only what it hands over reaches you. Use it for several calls in a row, loops, or large output you need little of. `code` is the body of a program in Blood:\n\
+let prs = zlo.sh_json(\"gh pr list --json number,title,isDraft\")?\n\
+let open = zlo.list()\n\
+for pr in prs.items() {\n    if !pr.bool(\"isDraft\") { open.push(pr.str(\"title\")) }\n}\n\
+zlo.out(open)\n\
+Read action=guide once before your first script (topics: api, json, language, examples, automations). action=check compiles without running, action=tools finds tools a script can call. To run a script on a clock or an event, give it to t3_schedule.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["run", "check", "tools", "guide"], "description": "Default run."},
+                    "code": {"type": "string", "description": "run, check: the program."},
+                    "input": {"description": "run: any JSON, read with zlo.input()."},
+                    "uses": {"type": "array", "items": {"type": "string"}, "description": "What the program reaches beyond the commands, tools and hosts written out in it: http:<host>, http:*, tool:<name>, sh, inbox, notify."},
+                    "timeout_s": {"type": "number", "description": "run: default 120, at most 600."},
+                    "query": {"type": "string", "description": "tools: words to look for."},
+                    "limit": {"type": "integer", "description": "tools: default 10, at most 50."},
+                    "topic": {"type": "string", "description": "guide: omit for the overview."}
                 }
             })
         },
@@ -511,6 +538,7 @@ impl Engine {
             )),
             "t3_request_secret" => self.request_secret_tool(ctx, input).await,
             "t3_environment_link" => self.environment_link_tool(ctx, input).await,
+            "zlo_script" => self.script_tool(ctx, args(input)?).await,
             other => Err(OrchestratorError::invalid(format!("unknown tool {other}"))),
         }
     }

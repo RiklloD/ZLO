@@ -431,7 +431,8 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   runtime (the tool note names it, so tools are `mcp_ironclaw_<random>_t3_*`).
   A `call_mcp_tool` permission naming exactly that server is one of the
   route's calls, decided as on Claude: the self-gated `plugin_call` (it
-  asks about the exact plugin call itself) and a tool its provider allows
+  asks about the exact plugin call itself) and `zlo_script` (the route asks,
+  with the whole program: `script_approval.rs`), and a tool its provider allows
   (`BridgeCallApproval::Allow`) run without the outer gate; one it refuses
   is rejected with the provider's reason as feedback; the rest ask. A
   server agy loaded from the profile's settings cannot know the name, so

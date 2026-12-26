@@ -206,10 +206,10 @@ pub(crate) fn manifest_with_admitted_oauth(
     }
     let vendor = VendorId::new(admitted.vendor.clone())
         .map_err(|_| oauth_admission_error(ironclaw_auth::AuthProductError::MalformedConfig))?;
-    let scopes = admitted.recipe.scope_ceiling().to_vec();
-    let setup = RuntimeCredentialAccountSetup::OAuth {
-        scopes: scopes.clone(),
-    };
+    // The recipe asks for what the server advertised; what a person or the
+    // server then grants is the server's to enforce per tool. Naming the
+    // advertised set here would refuse every call of an account granted less.
+    let setup = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
     let parsed_endpoint = url::Url::parse(endpoint.as_str())
         .map_err(|_| oauth_admission_error(ironclaw_auth::AuthProductError::MalformedConfig))?;
     let handle = SecretHandle::new("hosted_mcp_account")
@@ -220,7 +220,7 @@ pub(crate) fn manifest_with_admitted_oauth(
             provider: vendor.clone(),
             setup: setup.clone(),
         },
-        provider_scopes: scopes,
+        provider_scopes: Vec::new(),
         audience: NetworkTargetPattern {
             scheme: Some(NetworkScheme::Https),
             host_pattern: parsed_endpoint

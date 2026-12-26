@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "craft-docs"
+name = "Craft"
+version = "0.1.0"
+description = "Search, read and write documents and daily notes in Craft."
+category = "productivity"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.craft.do/my/mcp"
+namespace = "craft-docs"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_craft_docs_access_token"
+vendor = "craft_docs"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.craft_docs]
+method = "oauth2_code"
+display_name = "Craft account"
+authorization_endpoint = "https://mcp.craft.do/my/auth/authorize"
+token_endpoint = "https://mcp.craft.do/my/auth/token"
+scopes = []
+
+[auth.craft_docs.refresh]
+rotates_refresh_token = true
+
+[auth.craft_docs.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

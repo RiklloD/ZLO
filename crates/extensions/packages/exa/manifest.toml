@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "exa"
+name = "Exa"
+version = "0.1.0"
+description = "Search the web, companies and code with Exa."
+category = "research"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.exa.ai/mcp"
+namespace = "exa"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_exa_access_token"
+vendor = "exa"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.exa]
+method = "oauth2_code"
+display_name = "Exa account"
+authorization_endpoint = "https://auth.exa.ai/oauth/authorize"
+token_endpoint = "https://auth.exa.ai/api/oauth/token"
+scopes = ["mcp:tools"]
+
+[auth.exa.refresh]
+rotates_refresh_token = true
+
+[auth.exa.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

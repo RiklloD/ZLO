@@ -3,6 +3,7 @@ id = "google-slides"
 name = "Google Slides"
 version = "0.1.0"
 description = "Make, read, edit and format presentations in Google Slides."
+category = "productivity"
 trust = "first_party_requested"
 
 [runtime]

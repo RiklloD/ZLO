@@ -3,24 +3,24 @@ ui, Linux: a window that is no longer tiled goes back to the size it had (Waylan
 A configure without a size leaves the choice to the window. It kept the size it was tiled to; it now takes the one it
 had while it was last neither tiled, maximised nor full screen.
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 15d5638..8c858f8 100644
+index 0190c213..fa105b29 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -223,6 +223,7 @@ typedef struct LinuxShell {
+@@ -250,6 +250,7 @@ typedef struct LinuxShell {
      bool                  frame_skipped;
      bool                  configured;
      int32_t               pending_w, pending_h;
 +    uint32_t              loose_w, loose_h; // its size while it was last neither tiled, maximised nor full screen
      bool                  pending_full;
+     bool                  acked_full; // the last acked configure was fullscreen
      bool                  pending_max;
-     bool                  pending_tiled;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 62cd26a..c3aba4d 100644
+index accd3c82..fe1cbbfc 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -753,6 +753,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
-         uint32_t h_pt = rh < 1L ? 1u : (rh > 16384L ? 16384u : (uint32_t)rh);
-         set_size(s, w_pt, h_pt);
+@@ -938,6 +938,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+     if (s->pending_w > 0 && s->pending_h > 0) {
+         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
      }
 +    if (s->fullscreen || s->maximized || s->tiled) return;
 +    // No size named: the window's own choice, and that is the one it had before it was tiled or filled the screen.
@@ -30,7 +30,7 @@ index 62cd26a..c3aba4d 100644
  }
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
  
-@@ -967,6 +972,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1275,6 +1280,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      if (s->port) { wp_viewport_destroy(s->port); s->port = NULL; }
      s->port_w = s->port_h = 0;
      s->solid_w = s->solid_h = 0;

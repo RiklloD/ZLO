@@ -10,10 +10,10 @@ tenth of a millisecond) for as long as the atlas keeps it. No pass, no wake-up.
 Limits: 32 points of blur; the atlas and its overflow are the ones every glyph has.
 
 diff --git a/pkg/ui/gpu/abi.blood b/pkg/ui/gpu/abi.blood
-index 44a33fa..58ede7b 100644
+index cbcd7cbb..87b02418 100644
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
-@@ -600,7 +600,7 @@ pub struct TextRun {
+@@ -612,7 +612,7 @@ pub struct TextRun {
      /// the run lands on its rest without a step; 1 draws the run exactly at `rect` plus `shift`.
      /// Above 1 the run is drawn scaled (`TextRun.scaled`): `loose - 1` times as large as it rests,
      /// from `rect`'s corner. A host that does not know it draws the run in its place unscaled.
@@ -23,10 +23,10 @@ index 44a33fa..58ede7b 100644
      /// Soft edge on the vertical clip in points (1/64 pt, 0..255.98). Zero preserves a sharp, stationary run.
      fade_y: f32
 diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
-index 6a67d68..885b93b 100644
+index 46ec633a..cfa7840f 100644
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
-@@ -1376,7 +1376,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+@@ -1412,7 +1412,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
              } else {
                  band_current(bands, overlay)
              }
@@ -36,18 +36,18 @@ index 6a67d68..885b93b 100644
                      let .Some(s) = sh else { continue }
                      let ink = shadow_rgba(s.ink, alpha)
 diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
-index a7f5f31..dc8bcb0 100644
+index a2462ed0..2b4c29bf 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -108,6 +108,7 @@
+@@ -111,6 +111,7 @@ typedef struct {
      bool     used;
      bool     evicted;
-     uint16_t texture; // 0: small atlas; 1..CAP: dedicated coverage; FALLBACK: missing-glyph box.
+     uint16_t texture; // GLYPH_COLOR_BIT marks BGRA8 color; low bits: 0 small atlas, 1..CAP dedicated, FALLBACK missing box.
 +    uint8_t  shrink;  // A shadow's glyph is kept 1 << shrink times smaller than it is drawn.
  } AtlasEntry;
  
  typedef struct {
-@@ -2675,13 +2676,48 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -2877,13 +2878,48 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
      return (uint8_t)fminf(quarter, fmaxf(cap, 0.0f));
  }
  
@@ -87,42 +87,42 @@ index a7f5f31..dc8bcb0 100644
 +
 +// `soft` is the blur of a shadow's glyph, its standard deviation in quarter pixels; 0 for text.
  static const AtlasEntry *atlas_lookup_or_raster(
--    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, uint8_t weight
-+    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, uint8_t weight, uint32_t soft
+-    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, bool is_color, uint8_t weight
++    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, bool is_color, uint8_t weight, uint32_t soft
  ) {
-     if (!m->atlas_tex) return NULL;
+     if (!is_color && !m->atlas_tex) return NULL;
      if (font_id == 0u) return glyph_fallback(m);
--    // Exact collision-free 53-bit key: monotonic font_id (32) | CGGlyph (16) | ink weight (3) | subpixel bin (2).
--    uint64_t key = ((uint64_t)font_id << 21) | ((uint64_t)glyph << 5) | ((uint64_t)(weight & 7u) << 2) | (uint64_t)(subbin & 3u);
-+    // Exact collision-free 61-bit key: blur (8) | monotonic font_id (32) | CGGlyph (16) | ink weight (3) | subpixel bin (2).
-+    uint64_t key = ((uint64_t)(soft & 0xFFu) << 53) | ((uint64_t)font_id << 21) | ((uint64_t)glyph << 5) | ((uint64_t)(weight & 7u) << 2) | (uint64_t)(subbin & 3u);
+-    // Exact collision-free key: color (1) | monotonic font_id (32) | CGGlyph (16) | ink weight (3) | subpixel bin (2).
+-    uint64_t key = (is_color ? COLOR_GLYPH_KEY_BIT : 0uLL) |
++    // Exact collision-free key: color (1) | blur (8) | monotonic font_id (32) | CGGlyph (16) | ink weight (3) | subpixel bin (2).
++    uint64_t key = (is_color ? COLOR_GLYPH_KEY_BIT : 0uLL) | ((uint64_t)(soft & 0xFFu) << 53) |
+                    ((uint64_t)font_id << 21) | ((uint64_t)glyph << 5) | ((uint64_t)(weight & 7u) << 2) | (uint64_t)(subbin & 3u);
      uint64_t h = key;
      h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
-     h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
-@@ -2728,7 +2764,14 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
-     }
+@@ -2936,7 +2972,14 @@ miss:;
      if (gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX) goto fallback;
  
+     size_t bpp = is_color ? 4u : 1u;
 -    bool was_large = gw > 124 || gh > 124;
 +    // A wide blur holds nothing small, so its glyph is kept at a half or less and drawn larger: names that grow
 +    // with every step of a zoom would fill the atlas otherwise. kw by kh is the room it takes there.
 +    float sigma = 0.25f * (float)soft;
 +    uint32_t shrink = 0u;
 +    while (sigma >= 3.0f) { sigma *= 0.5f; shrink++; }
-+    int cell = 1 << shrink, pad = soft ? (int)ceilf(sigma * 3.0f) : 0;
-+    int kw = soft ? (gw + cell - 1) / cell + 2 * pad : gw, kh = soft ? (gh + cell - 1) / cell + 2 * pad : gh;
++    int cell = 1 << shrink, halo = soft ? (int)ceilf(sigma * 3.0f) : 0;
++    int kw = soft ? (gw + cell - 1) / cell + 2 * halo : gw, kh = soft ? (gh + cell - 1) / cell + 2 * halo : gh;
 +    bool was_large = kw > 124 || kh > 124;
      bool dedicated = was_large;
      uint16_t ax = 0, ay = 0, texture = 0;
-     uint16_t next_sx = m->shelf_x, next_sy = m->shelf_y, next_sh = m->shelf_h;
-@@ -2737,17 +2780,17 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+     uint16_t cur_sx = is_color ? m->color_shelf_x : m->shelf_x;
+@@ -2950,17 +2993,17 @@ miss:;
          // Compute candidate shelf position; commit only after rasterization & staging succeed.
          // Overflow spills to the bounded dedicated cache instead of wiping live glyphs mid-frame.
-         uint32_t x = m->shelf_x, y = m->shelf_y, sh = m->shelf_h;
--        if (x + (uint32_t)gw + 1 >= ATLAS_SIZE) { x = 1; y += sh + 1; sh = 0; }
--        if (y + (uint32_t)gh + 1 >= ATLAS_SIZE) dedicated = true;
-+        if (x + (uint32_t)kw + 1 >= ATLAS_SIZE) { x = 1; y += sh + 1; sh = 0; }
-+        if (y + (uint32_t)kh + 1 >= ATLAS_SIZE) dedicated = true;
+         uint32_t x = cur_sx, y = cur_sy, sh = cur_sh;
+-        if (x + (uint32_t)gw + 1 >= atlas_lim) { x = 1; y += sh + 1; sh = 0; }
+-        if (y + (uint32_t)gh + 1 >= atlas_lim) dedicated = true;
++        if (x + (uint32_t)kw + 1 >= atlas_lim) { x = 1; y += sh + 1; sh = 0; }
++        if (y + (uint32_t)kh + 1 >= atlas_lim) dedicated = true;
          else {
              ax = (uint16_t)x; ay = (uint16_t)y;
              shelf_base_h = sh;
@@ -133,33 +133,33 @@ index a7f5f31..dc8bcb0 100644
 +            next_sh = (uint16_t)MAX(sh, (uint32_t)kh);
          }
      }
--    size_t bytes = (size_t)gw * (size_t)gh;
-+    size_t bytes = (size_t)kw * (size_t)kh;
+-    size_t bytes = (size_t)gw * (size_t)gh * bpp;
++    size_t bytes = (size_t)kw * (size_t)kh * bpp;
      if (dedicated) {
          if (m->large_glyph_count == LARGE_GLYPH_CAP ||
              bytes > LARGE_GLYPH_BYTES - m->large_glyph_bytes) {
-@@ -2827,6 +2870,20 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3034,6 +3077,20 @@ miss:;
      px0 += trim_l;
      py1 -= trim_t;
      if (px0 > INT16_MAX || py1 < -INT16_MAX) goto fallback;
 +    uint8_t *blurred = NULL;
 +    if (soft) {
-+        kw = (gw + cell - 1) / cell + 2 * pad;
-+        kh = (gh + cell - 1) / cell + 2 * pad;
-+        px0 -= pad * cell;
-+        py1 += pad * cell;
++        kw = (gw + cell - 1) / cell + 2 * halo;
++        kh = (gh + cell - 1) / cell + 2 * halo;
++        px0 -= halo * cell;
++        py1 += halo * cell;
 +        if (px0 < INT16_MIN || py1 > INT16_MAX) goto fallback;
-+        blurred = soft_glyph(src, scratch_stride, gw, gh, shrink, pad, sigma, kw, kh);
++        blurred = soft_glyph(src, scratch_stride, gw, gh, shrink, halo, sigma, kw, kh);
 +        if (!blurred) goto fallback;
 +        src = blurred;
 +        scratch_stride = (size_t)kw;
 +        gw = kw;
 +        gh = kh;
 +    }
-     bytes = (size_t)gw * (size_t)gh;
+     size_t row_bytes = (size_t)gw * bpp;
+     bytes = row_bytes * (size_t)gh;
      if (!dedicated) {
-         next_sx = (uint16_t)(ax + (uint32_t)gw + 1u);
-@@ -2839,7 +2896,7 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3048,7 +3105,7 @@ miss:;
          td.usage = MTLTextureUsageShaderRead;
          td.storageMode = cpu_tex_storage_mode(m->device);
          id<MTLTexture> tex = [m->device newTextureWithDescriptor:td];
@@ -168,23 +168,23 @@ index a7f5f31..dc8bcb0 100644
          [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)gw, (NSUInteger)gh) mipmapLevel:0 withBytes:src bytesPerRow:scratch_stride];
          m->large_glyph_tex[m->large_glyph_count++] = tex;
          m->large_glyph_bytes += bytes;
-@@ -2851,6 +2908,7 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
-         if (!glyph_stage_reserve(m, (uint16_t)gw, (uint16_t)gh, &stage_off)) {
+@@ -3060,6 +3117,7 @@ miss:;
+         if (!glyph_stage_reserve(m, (uint16_t)gw, (uint16_t)gh, (uint32_t)bpp, &stage_off)) {
              // Transient per-frame staging limit: skip caching GLYPH_FALLBACK so the next frame retries without wiping the atlas.
              m->glyph_stage_short = true;
 +            free(blurred);
              return glyph_fallback(m);
          }
-         for (int y = 0; y < gh; y++) memcpy(m->raster_buf + (size_t)y * (size_t)gw, src + (size_t)y * scratch_stride, (size_t)gw);
-@@ -2863,6 +2921,7 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
-         m->shelf_y = next_sy;
-         m->shelf_h = next_sh;
+         uint8_t *dst = m->glyph_stage_dst + stage_off;
+@@ -3080,6 +3138,7 @@ miss:;
+             texture = 0u;
+         }
      }
 +    free(blurred);
  #ifdef UI_METAL_TEST
      m->glyph_uploads++;
  #endif
-@@ -2872,7 +2931,7 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3089,7 +3148,7 @@ miss:;
          .key = key,
          .ax = ax, .ay = ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
          .bx = (int16_t)px0, .by = (int16_t)(-py1),
@@ -193,7 +193,7 @@ index a7f5f31..dc8bcb0 100644
      };
      return &m->glyph_map[idx];
  
-@@ -2883,9 +2942,11 @@ static uint8_t ink_weight(CTFontRef font, float scale, const _Float16 col[4]) {
+@@ -3100,9 +3159,11 @@ fallback:
  }
  
  // How a run is drawn off its rest: moved by `shift` pixels, `loose` of its rounding let go, and `k` times as
@@ -206,18 +206,18 @@ index a7f5f31..dc8bcb0 100644
  } RunPose;
  
  static bool emit_glyph_inst(
-@@ -2910,7 +2971,9 @@ static bool emit_glyph_inst(
+@@ -3128,7 +3189,9 @@ static bool emit_glyph_inst(
          subbin = 0;
          floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
      }
--    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, ink_weight(rf, m->scale, col));
-+    // A blur hides a quarter pixel.
-+    if (pose->soft) subbin = 0;
-+    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, ink_weight(rf, m->scale, col), pose->soft);
+-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col));
++    // A blur hides a quarter pixel, and an emoji's shadow is its shape alone.
++    if (pose->soft) { subbin = 0; is_color = false; }
++    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, is_color ? 0u : ink_weight(rf, m->scale, col), pose->soft);
      if (!e || e->w == 0 || e->h == 0) return true;
  
      // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
-@@ -2932,11 +2995,14 @@ static bool emit_glyph_inst(
+@@ -3151,11 +3214,14 @@ static bool emit_glyph_inst(
      gi->size[0] = (_Float16)e->w;
      gi->size[1] = (_Float16)e->h;
      if (pose->k != 1.0f) {
@@ -234,9 +234,9 @@ index a7f5f31..dc8bcb0 100644
 +        gi->size[0] = (_Float16)(-(float)e->w * drawn);
 +        gi->size[1] = (_Float16)((float)e->h * drawn);
      }
-     if (e->texture) {
-         gi->uv_pos[0] = 0; gi->uv_pos[1] = 0;
-@@ -3605,11 +3671,15 @@ static bool shape_runs_to_glyphs(
+     uint16_t base_tex = e->texture & (uint16_t)~GLYPH_COLOR_BIT;
+     if (base_tex != 0u) {
+@@ -3827,11 +3893,15 @@ static bool shape_runs_to_glyphs(
          float shift_x = isfinite(tr->shift[0]) ? tr->shift[0] : 0.0f;
          float shift_y = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
          bool scaled = isfinite(tr->loose) && tr->loose > 1.0f;
@@ -252,7 +252,7 @@ index a7f5f31..dc8bcb0 100644
          };
  
          bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
-@@ -3642,7 +3712,8 @@ static bool shape_runs_to_glyphs(
+@@ -3864,7 +3934,8 @@ static bool shape_runs_to_glyphs(
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
          float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2] * pose.k;
@@ -262,9 +262,9 @@ index a7f5f31..dc8bcb0 100644
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -3828,7 +3899,7 @@ static bool shape_runs_to_glyphs(
-         if (g_end > g_start) {
-             GlyphInst *g_items = (GlyphInst *)out_glyphs->items;
+@@ -4071,7 +4142,7 @@ static bool shape_runs_to_glyphs(
+                 }
+             }
              ClipRect run_box = {
 -                .rect = { tr->rect[0] + shift_x, tr->rect[1] + shift_y, reach_w, tr->rect[3] * pose.k },
 +                .rect = { tr->rect[0] + shift_x - spill, tr->rect[1] + shift_y - spill, reach_w + 2.0f * spill, tr->rect[3] * pose.k + 2.0f * spill },
@@ -272,10 +272,10 @@ index a7f5f31..dc8bcb0 100644
              };
              uint32_t base_slot = resolve_run_clip(m, g_items + g_start, g_end - g_start,
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index ca13834..81241f5 100644
+index bed3fe52..b1a2905c 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -392,7 +392,7 @@ pub struct Style {
+@@ -414,7 +414,7 @@ pub struct Style {
      text_align: Option<ui.TextAlign> = Option.None
      /// Optical vertical centering metric for single-line text (`Cap` = cap-height to baseline).
      text_trim: ui.TextTrim = ui.TextTrim.None
@@ -285,7 +285,7 @@ index ca13834..81241f5 100644
      text_halo: Option<ui.TextShadow> = Option.None
      /// Skip host text-width and wrap probing on `Fixed x Fixed` `Kind.Text` nodes (for pre-measured grids such as terminals).
 diff --git a/pkg/ui/text_shadow_tests.blood b/pkg/ui/text_shadow_tests.blood
-index d439533..f8d9477 100644
+index d4395338..f8d94772 100644
 --- a/pkg/ui/text_shadow_tests.blood
 +++ b/pkg/ui/text_shadow_tests.blood
 @@ -19,7 +19,7 @@ priv fn encoded(s: App) -> ui.engine.FrameBuffers {

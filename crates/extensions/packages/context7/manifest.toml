@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "context7"
+name = "Context7"
+version = "0.1.0"
+description = "Look up current documentation and code examples for libraries and frameworks."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.context7.com/mcp"
+namespace = "context7"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_context7_access_token"
+vendor = "context7"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.context7]
+method = "oauth2_code"
+display_name = "Context7 account"
+authorization_endpoint = "https://clerk.context7.com/oauth/authorize"
+token_endpoint = "https://clerk.context7.com/oauth/token"
+scopes = ["profile", "email", "offline_access"]
+
+[auth.context7.refresh]
+rotates_refresh_token = true
+
+[auth.context7.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

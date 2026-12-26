@@ -57,6 +57,11 @@ pub enum RebornExtensionSurface {
     }
 }
 
+/// Where the catalog lists a plugin.
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Category { Communication, Productivity, Files, Meetings, Development, Design, Data, Sales, Marketing, Support, Finance, Research }
+
 @derive(std.Json, std.Eq)
 pub struct RebornExtensionRegistryEntry {
     pub package_ref: LifecyclePackageRef
@@ -65,9 +70,16 @@ pub struct RebornExtensionRegistryEntry {
     pub runtime: str
     pub description: str
     pub installed: bool
+    pub category: Option<zlo.client.Maybe<Category>> = .None
     pub keywords: Vec<str> = []
     pub version: Option<str> = .None
     pub surfaces: zlo.client.Items<RebornExtensionSurface> = zlo.client.Items {}
+}
+
+/// Whether it works on an account the person signs in to, rather than by itself.
+pub fn RebornExtensionRegistryEntry.has_account(e: RebornExtensionRegistryEntry) -> bool {
+    for x in e.surfaces.list { if x is .Auth { return true } }
+    e.runtime == "mcp"
 }
 
 @derive(std.Json, std.Eq)
@@ -101,6 +113,12 @@ pub struct InstalledExtension {
 }
 
 pub fn InstalledExtension.id(e: InstalledExtension) -> view str from { e } { e.package_ref.id }
+
+/// Whether it works on an account the person signs in to, rather than by itself.
+pub fn InstalledExtension.has_account(e: InstalledExtension) -> bool {
+    for x in e.surfaces.list { if x is .Auth { return true } }
+    e.runtime == "mcp"
+}
 
 /// Channels connect by pairing a chat account rather than by a form.
 pub fn InstalledExtension.is_channel(e: InstalledExtension) -> bool {

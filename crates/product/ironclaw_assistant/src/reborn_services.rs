@@ -377,7 +377,7 @@ use ironclaw_product_contracts::notification_inbox::{
     ProductListNotificationsRequest, ProductListNotificationsResponse,
     ProductMarkAllNotificationsReadRequest, ProductNotification, ProductNotificationAction,
     ProductNotificationKind, ProductNotificationMutationRequest,
-    ProductNotificationMutationResponse, ProductNotificationSeverity,
+    ProductNotificationMutationResponse, ProductNotificationNote, ProductNotificationSeverity,
 };
 pub use ironclaw_product_contracts::package_lifecycle::ChannelConnectStrategy as RebornChannelConnectStrategy;
 pub use ironclaw_product_contracts::product_wire::{

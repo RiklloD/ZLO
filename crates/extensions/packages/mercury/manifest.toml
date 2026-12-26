@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "mercury"
+name = "Mercury"
+version = "0.1.0"
+description = "Look at accounts, balances and transactions in Mercury."
+category = "finance"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.mercury.com/mcp"
+namespace = "mercury"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_mercury_access_token"
+vendor = "mercury"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.mercury]
+method = "oauth2_code"
+display_name = "Mercury account"
+authorization_endpoint = "https://mcp.mercury.com/authorize"
+token_endpoint = "https://mcp.mercury.com/token"
+scopes = ["read", "offline_access", "transactions:request", "transfers:request", "categories:create", "categories:edit", "transactions:update", "budgets:manage", "receipts:manage", "reimbursements:manage", "spend_requests:manage", "cards:manage", "accounting_fields:write", "accounting_automation:write", "recipients:request", "approval_requests:cancel", "ledgers:create", "ledgers:update", "ledgers:delete", "journal_entries:create", "journal_entries:update", "journal_entries:delete", "books_transactions:categorize", "books_categorization_rules:create", "books_categorization_rules:delete", "books_tags:create", "books_tags:update", "accrual_sources:create", "accrual_sources:update", "payment_applications:create", "payment_applications:delete", "books_closes:create", "books_closes:delete", "invoices:manage", "webhooks:read", "webhooks:create", "webhooks:edit"]
+
+[auth.mercury.refresh]
+rotates_refresh_token = true
+
+[auth.mercury.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

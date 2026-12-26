@@ -13,6 +13,7 @@ id = "telegram"
 name = "Telegram"
 version = "0.1.0"
 description = "Talk to ZLO in Telegram and, once you link your account as a device, let agents read your chats and write as you."
+category = "communication"
 trust = "first_party_requested"
 
 [runtime]

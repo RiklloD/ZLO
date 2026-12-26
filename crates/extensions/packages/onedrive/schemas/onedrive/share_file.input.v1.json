@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OneDrive share_file",
+  "description": "Make a link to a file or folder.",
+  "type": "object",
+  "required": [
+    "file_id"
+  ],
+  "properties": {
+    "file_id": {
+      "type": "string",
+      "description": "The id.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "can_edit": {
+      "type": "boolean",
+      "description": "People with the link may change it. Default: only read."
+    },
+    "anyone": {
+      "type": "boolean",
+      "description": "Anyone with the link can open it. Default: only people of the person's organization."
+    }
+  },
+  "additionalProperties": false
+}

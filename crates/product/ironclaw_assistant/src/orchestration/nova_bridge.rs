@@ -26,7 +26,7 @@ struct NovaBridgeTools {
 }
 
 /// Everything a CLI session can manage of ZLO itself: the coding agents, the
-/// linked computers, and Mission Control for Nova's own thread; and the way
+/// linked computers, the settings, and Mission Control for Nova's own thread; and the way
 /// to ask the person something.
 pub fn register_host_bridge_tools(
     bridge: &Arc<CliBridge>,
@@ -36,6 +36,7 @@ pub fn register_host_bridge_tools(
     super::asking_bridge::register_asking_bridge_tool(bridge, engine);
     super::cli_manager_bridge::register_cli_manager_bridge_tool(bridge, engine);
     super::environments_bridge::register_environments_bridge_tool(bridge, engine);
+    super::settings_tools::register_settings_bridge_tools(bridge, engine, nova);
     register_nova_bridge_tools(bridge, engine, nova);
     open_desk(engine, nova);
 }
@@ -152,4 +153,4 @@ impl NovaBridgeTools {
 
 #[cfg(test)]
 #[path = "nova_bridge_tests.rs"]
-mod tests;
+pub(super) mod tests;

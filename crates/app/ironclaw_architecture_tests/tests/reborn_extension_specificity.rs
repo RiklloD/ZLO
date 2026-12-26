@@ -742,6 +742,12 @@ fn derive_forbidden_terms(inventory: &[PathBuf]) -> BTreeSet<String> {
             });
             let manifest = toml::Value::Table(manifest);
             let dir_name = entry.file_name().to_string_lossy().to_string();
+            if is_hosted_connector(&manifest, &dir_name) {
+                let mut declared = BTreeSet::new();
+                collect_manifest_terms(&manifest, &mut declared);
+                terms.extend(declared.into_iter().filter(|term| term.contains('.')));
+                continue;
+            }
             add_identifier_variants(&mut terms, &dir_name);
             collect_manifest_terms(&manifest, &mut terms);
         }
@@ -751,6 +757,22 @@ fn derive_forbidden_terms(inventory: &[PathBuf]) -> BTreeSet<String> {
     }
     terms.retain(|term| term.len() >= 4);
     terms
+}
+
+/// A connector that is a vendor's hosted MCP server and nothing else: `[mcp]`
+/// and no tool or channel of its own, in a directory named exactly as its id.
+///
+/// These are rows of a catalogue, and their names are words (`tally`, `neon`,
+/// `resend`, `linear`) or infrastructure generic code speaks of for its own
+/// reasons (`cloudflare`, `railway`, `vercel`). The scan matches substrings, so
+/// a bare `tally` flags every "accidentally". Their hosts have no such second
+/// meaning, and generic code that special-cased one of them would have to name
+/// its server: those stay forbidden.
+fn is_hosted_connector(manifest: &toml::Value, dir_name: &str) -> bool {
+    manifest.get("mcp").is_some()
+        && manifest.get("tools").is_none()
+        && manifest.get("channel").is_none()
+        && manifest.get("id").and_then(toml::Value::as_str) == Some(dir_name)
 }
 
 /// Walk a manifest value tree collecting extension ids, vendor ids, and
@@ -1236,6 +1258,12 @@ const ALLOWLIST: &[(&str, &str)] = &[
     (
         "crates/ironclaw_host_runtime/src/document_output.rs",
         "google-drive",
+    ),
+    // The second row of the same per-capability list, not a second mechanism:
+    // both leave with the seam (#4999).
+    (
+        "crates/ironclaw_host_runtime/src/document_output.rs",
+        "onedrive",
     ),
     (
         "crates/ironclaw_host_runtime/src/first_party_tools/http.rs",
@@ -1758,7 +1786,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
 // bootstrap left `ironclaw_composition/src/llm_admin/` for
 // `ironclaw_extension_manager/src/nearai_bootstrap.rs`; its two rows were
 // repointed 1-for-1 and the `llm_admin/mod.rs` row retired with the module.
-const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 93;
+const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 94;
 
 /// §11.2.8 vendor-scope shrink, armed at the WS0 baseline.
 ///

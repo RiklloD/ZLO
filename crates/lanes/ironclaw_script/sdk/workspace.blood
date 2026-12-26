@@ -1,0 +1,5 @@
+/// What a ZLO script is compiled in: the SDK (`zlo`), the program itself
+/// (`script`, whose one file ZLO writes) and the program's entry (`runner`).
+Workspace {
+    members: ["zlo", "script", "runner"]
+}

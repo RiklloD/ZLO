@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "supabase"
+name = "Supabase"
+version = "0.1.0"
+description = "Query databases, apply migrations, read logs and manage projects in Supabase."
+category = "development"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.supabase.com/mcp"
+namespace = "supabase"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_supabase_access_token"
+vendor = "supabase"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.supabase]
+method = "oauth2_code"
+display_name = "Supabase account"
+authorization_endpoint = "https://api.supabase.com/v1/oauth/authorize"
+token_endpoint = "https://api.supabase.com/v1/oauth/token"
+scopes = ["organizations:read", "projects:read", "projects:write", "database:write", "database:read", "analytics:read", "secrets:read", "edge_functions:read", "edge_functions:write", "environment:read", "environment:write", "storage:read", "storage:write"]
+
+[auth.supabase.refresh]
+rotates_refresh_token = true
+
+[auth.supabase.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

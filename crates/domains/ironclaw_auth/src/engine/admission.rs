@@ -10,8 +10,9 @@ use std::fmt;
 use async_trait::async_trait;
 use ironclaw_extension_contracts::hosted_mcp::McpAuthChallenge;
 use ironclaw_extension_contracts::recipe::{
-    BoundedJsonPointer, HttpsEndpoint, OAuth2CodeRecipe, RecipeClientCredentials,
-    RecipeValidationError, TokenResponseMap, VendorAuthRecipe,
+    BoundedJsonPointer, HttpsEndpoint, MissingScopeBehavior, OAuth2CodeRecipe,
+    RecipeClientCredentials, RecipeValidationError, RefreshRecipe, ScopeExtraction,
+    TokenResponseMap, VendorAuthRecipe,
 };
 use ironclaw_host_api::error::HostApiError;
 
@@ -23,6 +24,46 @@ use crate::{AuthProductError, ResolvedVendorAuthRecipe};
 pub struct ProtectedResourceAdmissionMetadata {
     pub resource: HttpsEndpoint,
     pub authorization_servers: Vec<HttpsEndpoint>,
+    #[serde(default)]
+    pub scopes_supported: Option<Vec<String>>,
+}
+
+/// More advertised scopes than this are a catalogue, not a request.
+const MAX_ADVERTISED_SCOPES: usize = 128;
+
+/// The scopes a hosted-MCP client asks for: what the resource advertises (the
+/// MCP scope-selection rule), and `offline_access` where the authorization
+/// server knows it, without which many never issue a refresh token.
+pub fn hosted_mcp_requested_scopes(
+    resource: &ProtectedResourceAdmissionMetadata,
+    server: &AuthorizationServerAdmissionMetadata,
+) -> Vec<String> {
+    const OFFLINE: &str = "offline_access";
+    let advertised = resource.scopes_supported.as_deref().unwrap_or_default();
+    let mut scopes: Vec<String> = Vec::new();
+    if advertised.len() <= MAX_ADVERTISED_SCOPES {
+        for scope in advertised {
+            // RFC 6749 §3.3 scope-token: printable ASCII but for space, " and \.
+            let valid = !scope.is_empty()
+                && scope.len() <= 256
+                && scope
+                    .bytes()
+                    .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e));
+            if valid && !scopes.contains(scope) {
+                scopes.push(scope.clone());
+            }
+        }
+    }
+    let offline_known = server
+        .scopes_supported
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|scope| scope == OFFLINE);
+    if offline_known && !scopes.iter().any(|scope| scope == OFFLINE) {
+        scopes.push(OFFLINE.to_string());
+    }
+    scopes
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -32,6 +73,13 @@ pub struct AuthorizationServerAdmissionMetadata {
     pub token_endpoint: HttpsEndpoint,
     #[serde(default)]
     pub registration_endpoint: Option<HttpsEndpoint>,
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    pub scopes_supported: Option<Vec<String>>,
+    /// Clients may be described by a document instead of being registered.
+    #[serde(default)]
+    pub client_id_metadata_document_supported: Option<bool>,
 }
 
 /// First preflight result: the only protected-resource metadata URL that the
@@ -70,6 +118,12 @@ impl AuthorizationServerMetadataFetch {
     pub fn metadata_url(&self) -> &str {
         self.metadata_url.as_str()
     }
+
+    /// Every address the issuer's metadata may be at, the RFC 8414 one first
+    /// and the OpenID discovery ones after it.
+    pub fn metadata_urls(&self) -> Result<Vec<String>, AuthProductError> {
+        super::dcr::authorization_server_metadata_urls(self.issuer.as_str())
+    }
 }
 
 /// Match an admitted OAuth resource to its hosted-MCP transport endpoint.
@@ -97,7 +151,8 @@ pub fn oauth_resource_matches_hosted_mcp_endpoint(
             && endpoint.query().is_none()
             && resource.path() == "/"
             && resource.query().is_none()
-            && resource_text == canonical_origin_resource)
+            && resource_text.strip_suffix('/').unwrap_or(resource_text)
+                == canonical_origin_resource)
 }
 
 /// An operator-managed client profile. It is usable only for its exact
@@ -253,11 +308,16 @@ where
         if !oauth_resource_matches_hosted_mcp_endpoint(
             &resource.canonical_resource,
             &metadata.resource,
-        ) || metadata.authorization_servers.len() != 1
-        {
+        ) {
             return Err(AuthProductError::MalformedConfig);
         }
-        let issuer = metadata.authorization_servers[0].clone();
+        // RFC 9728 leaves the choice among several to the client; dynamic
+        // registration takes the first too.
+        let issuer = metadata
+            .authorization_servers
+            .first()
+            .cloned()
+            .ok_or(AuthProductError::MalformedConfig)?;
         let metadata_url = HttpsEndpoint::new(super::dcr::authorization_server_metadata_url(
             issuer.as_str(),
         )?)
@@ -279,7 +339,10 @@ where
         let issuer = request.authorization_server_fetch.issuer.as_str();
         let admitted_resource = request.authorization_server_fetch.resource.as_str();
         let expected_as_metadata = request.authorization_server_fetch.metadata_url.as_str();
-        if request.authorization_server_metadata.issuer.as_str() != issuer {
+        if !super::dcr::same_issuer(
+            request.authorization_server_metadata.issuer.as_str(),
+            issuer,
+        ) {
             return Err(AuthProductError::MalformedConfig);
         }
         let authorization_endpoint = request
@@ -314,7 +377,7 @@ where
             None => {
                 let registration =
                     registration_endpoint.ok_or(AuthProductError::MalformedConfig)?;
-                super::dcr::validate_endpoint_origin(registration, expected_as_metadata)?;
+                super::dcr::validate_registration_site(registration, expected_as_metadata)?;
                 super::http::https_endpoint_host(registration)?;
                 None
             }
@@ -337,6 +400,7 @@ where
             scopes: request.scopes,
             extra_authorize_params: Default::default(),
             client_credentials: credentials,
+            localhost_callback: true,
             exchange_auth: Default::default(),
             token_response: TokenResponseMap {
                 access_token: BoundedJsonPointer::new("/access_token").map_err(|error| {
@@ -348,10 +412,20 @@ where
                 expires_in: Some(BoundedJsonPointer::new("/expires_in").map_err(|error| {
                     malformed_config_from_host_api_error("expires_in_pointer", error)
                 })?),
-                scope: None,
+                scope: Some(ScopeExtraction {
+                    path: BoundedJsonPointer::new("/scope").map_err(|error| {
+                        malformed_config_from_host_api_error("scope_pointer", error)
+                    })?,
+                    missing: MissingScopeBehavior::FallbackToRequested,
+                }),
             },
             identity: None,
-            refresh: None,
+            // Whether a server rotates is not advertised. Declared, a returned
+            // replacement is stored and a missing one keeps the old token.
+            refresh: Some(RefreshRecipe {
+                rotates_refresh_token: true,
+                keepalive_idle_seconds: None,
+            }),
             revoke: None,
             instructions: None,
             setup_url: None,
@@ -474,6 +548,7 @@ mod tests {
         let protected = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test/mcp"),
             authorization_servers: vec![https("https://auth.example.test")],
+            scopes_supported: None,
         };
         let authorization_server_fetch =
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(
@@ -489,6 +564,9 @@ mod tests {
                 authorization_endpoint: https("https://auth.example.test/authorize"),
                 token_endpoint: https("https://auth.example.test/token"),
                 registration_endpoint: Some(https("https://auth.example.test/register")),
+                token_endpoint_auth_methods_supported: None,
+                scopes_supported: None,
+                client_id_metadata_document_supported: None,
             },
             scopes: vec!["read".into()],
             client_profile_id: None,
@@ -706,6 +784,7 @@ mod tests {
         let metadata = ProtectedResourceAdmissionMetadata {
             resource: https("https://other.example/mcp"),
             authorization_servers: vec![https("https://auth.example.test")],
+            scopes_supported: None,
         };
         assert!(
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &metadata)
@@ -729,7 +808,7 @@ mod tests {
             (
                 "https://mcp.example.test/mcp",
                 "https://mcp.example.test/",
-                false,
+                true,
             ),
             (
                 "https://mcp.example.test/mcp?tenant=one",
@@ -806,6 +885,7 @@ mod tests {
         let metadata = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test"),
             authorization_servers: vec![https("https://auth.example.test")],
+            scopes_supported: None,
         };
         let authorization_server_fetch =
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &metadata)
@@ -838,6 +918,7 @@ mod tests {
         let metadata = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test/mcp"),
             authorization_servers: vec![https("https://login.other.test")],
+            scopes_supported: None,
         };
         let stage =
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &metadata)
@@ -847,7 +928,7 @@ mod tests {
         assert!(admit(r).await.is_err());
     }
     #[tokio::test]
-    async fn multiple_issuers_reject_without_fallback() {
+    async fn the_first_of_several_issuers_is_used() {
         let challenge = McpAuthChallenge {
             status: 401,
             www_authenticate_metadata: vec![
@@ -866,11 +947,12 @@ mod tests {
                 https("https://auth.example.test"),
                 https("https://other.example.test"),
             ],
+            scopes_supported: None,
         };
-        assert!(
+        let admitted =
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &metadata)
-                .is_err()
-        );
+                .unwrap();
+        assert_eq!(admitted.issuer(), "https://auth.example.test");
     }
     #[tokio::test]
     async fn cross_origin_advertised_issuer_is_valid() {
@@ -889,6 +971,7 @@ mod tests {
         let metadata = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test/mcp"),
             authorization_servers: vec![https("https://login.identity.test")],
+            scopes_supported: None,
         };
         let stage =
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &metadata)
@@ -1161,6 +1244,7 @@ mod tests {
         let empty = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test/mcp"),
             authorization_servers: vec![],
+            scopes_supported: None,
         };
         assert!(
             OAuthRecipeAdmission::<Profiles>::preflight_authorization_server(fetch, &empty)
@@ -1248,6 +1332,7 @@ mod tests {
         let metadata = ProtectedResourceAdmissionMetadata {
             resource: https("https://mcp.example.test"),
             authorization_servers: vec![https("https://auth.example.test")],
+            scopes_supported: None,
         };
         let mut request = request();
         request.authorization_server_fetch =

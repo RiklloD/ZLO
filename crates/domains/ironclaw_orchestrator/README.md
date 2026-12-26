@@ -125,8 +125,8 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   usage_limit_resets_at, cut_by_restart }`.
 - `tools::TOOLS` + `Engine::call_tool` — `t3_capabilities`, `t3_delegate`,
   `t3_task`, `t3_thread`, `t3_queue`, `t3_schedule`, `t3_request_secret`,
-  `t3_environment_link` schemas and dispatch. Every `t3_*` tool but the last
-  two takes `environment` (a linked machine's id or label; `t3_delegate` also
+  `t3_environment_link`, `zlo_script` schemas and dispatch. Every tool but the
+  last three takes `environment` (a linked machine's id or label; `t3_delegate` also
   `auto`) and then runs there. A task view of a task still running carries
   `next` (as t3code's does) for the thread its result goes to: completion
   wakes that thread, so the model ends its turn instead of polling (pending
@@ -185,6 +185,38 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   The model (`t3_schedule`) may add a signature to an unsigned webhook but
   never replace, regenerate or remove an existing one (`ScheduleAuthority`);
   `signature: null` removes it on the owner's path.
+  `schedule_kinds` holds what needs no planner: `{type:'manual'}` (run now, or
+  its script's `zlo.again`), `{type:'event', on:'turn_completed'|'turn_stopped',
+  thread?}` (never for a turn nobody started by hand) and a script's intervals
+  from 5 000 to 60 000 ms; a prompt's start at 60 000.
+- `scripts` — programs in Blood that work without a model
+  (`ironclaw_host_api::script`; the lane `ironclaw_script` compiles and runs
+  them). The host plugs in `Engine::set_script_runner` (first call wins) and
+  `Engine::add_script_ops` (same id replaces); without a runner scripts answer
+  `scripts_unavailable`.
+  - **The tool** `zlo_script`: `run` (one program inside a turn, 120 s, at most
+    600), `check`, `tools`, `guide`. It never runs over a link, and not in a
+    thread held to ZLO's own tools (Nova).
+  - **Uses** (`uses`): `sh`, `http:<host>`, `http:*`, `tool:<name>`, `inbox`,
+    `notify`, `wake`. Read from the program's text and joined with the `uses`
+    passed beside it; everything else is refused with `not_declared`. No use
+    opens `zlo_script`, `t3_request_secret` or `t3_environment_link`, and a
+    script cannot give an automation a script.
+  - **Script automations**: a schedule with `script` in place of `prompt`,
+    compiled before it is stored. A run works off the tick for at most 10
+    minutes, one per automation and 8 in all; a slot that comes due meanwhile is
+    let go, a webhook then answers 503. `Engine::schedule_runs` lists the runs:
+    quiet ones (no output, log or wake) are counted into one row
+    (`quietCount`), one a restart cut reads `cut`. `zlo.again` is stored at
+    once and wins when it is sooner than the clock's next slot. A script wakes
+    its agent through the queue, unattended, after the unattended-prompt scan,
+    at most 5 times a run.
+  - Three failures in a row pause the automation and post
+    `prompts/script_repair.md` to its thread once. A run nobody started by hand
+    (that one too) never makes, changes, switches on or runs a script
+    automation: the person has to be there.
+  - Config sync carries the program in the definition's `spec.script`, so a ZLO
+    from before scripts refuses that one automation and not the whole exchange.
 - Reverting a turn inside a runtime's own session (Codex `thread/revert`)
   is a follow-up, deliberately not a `ThreadAction` yet: paired with the
   app's file restore it needs a crash-safe two-phase record (intent pending
@@ -258,7 +290,10 @@ route, turn state), `orch_tasks`, `orch_queue`, `orch_holds`,
 `orch_transfers`, `orch_recoveries`, `orch_live_work`, `orch_turns`
 (per-turn status and usage), `orch_profiles` (per user: settings JSON,
 `archived_at`; last use and thread count derive from `orch_threads`),
-`orch_settings`, `orch_meta`, `orch_schedules`, `orch_inbox`, `orch_goals`,
+`orch_settings`, `orch_meta`, `orch_schedules`, `orch_script_runs` (never deleted, not
+even with their automation; a counted quiet run leaves its row as the
+automation's `spare` one for the next run), `orch_script_state` (what programs
+keep, per `schedule:<id>` or `thread:<id>`: 256 keys of 64 KiB), `orch_inbox`, `orch_goals`,
 `orch_cli_approvals`, `orch_session_imports` (imported terminal sessions: caller, source, native session id → thread, file watermark), `orch_session_import_state` (per-user import settings and last run), `orch_worktrees` (append-only; a thread's newest row is
 its binding), `orch_worktree_hook_approvals`, `orch_worktree_shares`, `orch_child_settles`
 (owed child settles, see Invariants; `Store::upgrade_worktree_schema` brings older databases up in place; the

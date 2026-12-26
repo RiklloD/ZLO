@@ -39,6 +39,7 @@
 #![deny(clippy::let_underscore_must_use)]
 
 pub mod auth_prompt;
+pub mod catalog;
 pub mod channel;
 pub mod channel_adapter;
 pub mod channel_identity;

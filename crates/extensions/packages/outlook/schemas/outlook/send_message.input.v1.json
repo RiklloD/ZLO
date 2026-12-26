@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Outlook send_message",
+  "description": "Send a message as the person.",
+  "type": "object",
+  "required": [
+    "to",
+    "subject",
+    "body"
+  ],
+  "properties": {
+    "to": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 320
+      },
+      "description": "Recipients' addresses."
+    },
+    "cc": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 320
+      },
+      "description": "Copies."
+    },
+    "bcc": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 320
+      },
+      "description": "Blind copies."
+    },
+    "subject": {
+      "type": "string",
+      "description": "The subject line.",
+      "maxLength": 998
+    },
+    "body": {
+      "type": "string",
+      "description": "The text of the message.",
+      "maxLength": 1000000
+    },
+    "html": {
+      "type": "boolean",
+      "description": "The body is HTML. Default: plain text."
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "hex"
+name = "Hex"
+version = "0.1.0"
+description = "Ask questions of your data, and search and run projects in Hex."
+category = "data"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://app.hex.tech/mcp"
+namespace = "hex"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_hex_access_token"
+vendor = "hex"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.hex]
+method = "oauth2_code"
+display_name = "Hex account"
+authorization_endpoint = "https://auth.app.hex.tech/oauth2/authorize"
+token_endpoint = "https://auth.app.hex.tech/oauth2/token"
+scopes = ["offline_access"]
+
+[auth.hex.refresh]
+rotates_refresh_token = true
+
+[auth.hex.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

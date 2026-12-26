@@ -1,0 +1,39 @@
+schema_version = "reborn.extension_manifest.v3"
+id = "jotform"
+name = "Jotform"
+version = "0.1.0"
+description = "Create and edit forms, and read their submissions in Jotform."
+category = "marketing"
+trust = "third_party"
+
+[mcp]
+origin_gate_matrix = { loop_run = "gated_unless_granted", product = "forbidden", automation = "forbidden" }
+server = "https://mcp.jotform.com"
+namespace = "jotform"
+max_tools = 512
+default_permission = "ask"
+effects = ["network", "use_secret", "external_write"]
+
+# No scopes here: what the person grants, the server enforces per tool.
+[[mcp.credentials]]
+handle = "mcp_jotform_access_token"
+vendor = "jotform"
+injection = { type = "header", name = "authorization", prefix = "Bearer " }
+
+# The server registers clients itself (RFC 7591): the absence of a
+# client_credentials entry declares that, and the endpoints are discovered.
+[auth.jotform]
+method = "oauth2_code"
+display_name = "Jotform account"
+authorization_endpoint = "https://oauth2.jotform.com/authorize"
+token_endpoint = "https://oauth2.jotform.com/token"
+scopes = ["readOnly", "full"]
+
+[auth.jotform.refresh]
+rotates_refresh_token = true
+
+[auth.jotform.token_response]
+access_token = "/access_token"
+refresh_token = "/refresh_token"
+expires_in = "/expires_in"
+scope = { path = "/scope", missing = "fallback_to_requested" }

@@ -190,7 +190,9 @@ replaces the static set with the server's live catalog (worked example:
 `nearai.web_search` in `crates/extensions/packages/nearai-mcp/manifest.toml`).
 The MCP loader owns discovery; past activation a discovered tool is an ordinary
 tool surface (overview §3.1). Worked example:
-`crates/extensions/packages/notion-mcp/manifest.toml`.
+`crates/extensions/packages/notion-mcp/manifest.toml`. A connector that is only a
+vendor's hosted server is one manifest and one row in `packages/hosted_mcp.rs`:
+`docs/internal/reborn/extension-runtime/hosted-connectors.md`.
 
 ## Testing surfaces
 

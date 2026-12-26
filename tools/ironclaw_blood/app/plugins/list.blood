@@ -25,11 +25,8 @@ pub fn draw(s: zlo.State, mut v: ui.View<zlo.Msg>, w: f32) {
             if computer { zlo.plugins.computer.draw(s, mut v) }
             for e in k.installed { installed(s, mut v, e, zlo.pages.column(w)) }
         }
-        zlo.kit.plain.section(mut v, l, "Available", 24.0)
-        v.col("catalog", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            if !computer { zlo.plugins.computer.draw(s, mut v) }
-            for e in k.catalog { if !e.installed { available(s, mut v, e) } }
-        }
+        if !computer { v.col("computer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => zlo.plugins.computer.draw(s, mut v) } }
+        zlo.plugins.catalog.draw(s, mut v, zlo.pages.column(w))
     }
 }
 
@@ -66,8 +63,12 @@ priv fn installed(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension
     let state = e.installation_state.known()
     // Consent comes before setup: nothing of it runs until it is allowed.
     let held = state is .Some(.ConsentRequired) | .Some(.Tampered)
+    // The service wants an app registered before anyone can sign in.
+    let wanted: Option<u64> = if state is .Some(.SetupNeeded) { zlo.plugins.client.wanted(s, e.display_name) } else { .None }
+    let registering = wanted is .Some(_) && k.client == id
     zlo.pages.card(mut v, l, "plugin-$id", l.p.bg) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            zlo.plugins.brands.tile(mut v, l, id, e.display_name, 32.0, on)
             v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 zlo.kit.line_fill(mut v, l, "t", e.display_name, l.sm().semibold())
                 zlo.kit.line_fill(mut v, l, "d", e.description, l.xs())
@@ -76,7 +77,10 @@ priv fn installed(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension
             if e.is_channel() && state is .Some(.Active) {
                 zlo.pages.button(mut v, l, "pair", zlo.pages.Press { label: if pairing { "Close" } else { "Connect" }, look: .Outline, disabled: busy, on: .Some(on) }, .Plugins(.TogglePairing { id: id.clone() }))
             }
-            if !held { zlo.pages.button(mut v, l, "setup", zlo.pages.Press { label: if setting_up { "Close" } else { "Set up" }, look: .Outline, disabled: busy, on: .Some(on) }, .Plugins(.ToggleSetup { id: id.clone() })) }
+            let signing = zlo.plugins.connect.busy(k.signing, id)
+            if registering { zlo.pages.button(mut v, l, "client", zlo.pages.Press { label: "Close", look: .Outline, on: .Some(on) }, .Plugins(.Connect(.ToggleClient { id: id.clone() }))) }
+            else if state is .Some(.SetupNeeded) && (e.has_account() || wanted is .Some(_)) && !signing && !setting_up { zlo.pages.button(mut v, l, "connect", zlo.pages.Press { label: "Connect", look: .Primary, disabled: busy, on: .Some(on) }, .Plugins(.Connect(.Start { id: id.clone() }))) }
+            if !held && !signing && !(wanted is .Some(_)) { zlo.pages.button(mut v, l, "setup", zlo.pages.Press { label: if setting_up { "Close" } else { "Set up" }, look: .Outline, disabled: busy, on: .Some(on) }, .Plugins(.ToggleSetup { id: id.clone() })) }
             zlo.kit.plain.glyph(mut v, l, "open", zlo.kit.glyphs.CHEVRON_RIGHT, "Plugin settings", .Plugins(.Detail(.Open { id: id.clone() })), 24.0, busy, .Some(on))
             if k.confirm_remove == id { zlo.pages.button(mut v, l, "sure", zlo.pages.Press { label: "Remove?", look: .Danger, disabled: busy, on: .Some(on) }, .Plugins(.Remove { id: id.clone() })) }
             else { zlo.kit.plain.glyph(mut v, l, "remove", zlo.kit.glyphs.TRASH_2, "Remove", .Plugins(.AskRemove { id: id.clone() }), 24.0, busy, .Some(on)) }
@@ -84,7 +88,9 @@ priv fn installed(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension
         let version = if e.version is .Some(n) { " · v$n" } else { "" }
         zlo.kit.line_fill(mut v, l, "facts", "${if e.runtime == "mcp" { "MCP server · " } else { "" }}${count(e.tools.len(), "tool")}$version", l.xs())
         zlo.plugins.page.held_note(mut v, l, e, on)
-        if e.activation_error is .Some(why) { zlo.pages.error(mut v, l, why) }
+        if e.activation_error is .Some(why) && wanted is .None { zlo.pages.error(mut v, l, why) }
+        zlo.plugins.connect.strip(s, mut v, id, on)
+        if wanted is .Some(ix) && registering { zlo.plugins.client.draw(s, mut v, ix) }
         if setting_up { if k.setup is .Some(x) { setup(s, mut v, e, x, on, w - 26.0) } }
         if pairing { if k.pairing is .Some(x) { pair(s, mut v, x, on) } }
     }
@@ -112,8 +118,11 @@ fn prompts_of(view: zlo.client.extension.RebornSetupExtensionResponse, plugin: s
 priv fn setup(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.InstalledExtension, x: zlo.plugins.Setup, on: ui.Color, room: f32) {
     let l = s.l
     let .Some(view) = x.view else { zlo.pages.spinner_line(mut v, l, "setup-loading", "Loading setup"); return }
-    let needs_browser = false
-    for one in view.secrets { if !one.provided && !(one.setup is .Known(.ManualToken)) { needs_browser = true } }
+    let (needs_browser, sign_in, signed_in) = (false, false, false)
+    for one in view.secrets {
+        if one.setup is .Known(.OAuth { .. }) { if one.provided { signed_in = true } else { sign_in = true } }
+        else if !one.provided && !(one.setup is .Known(.ManualToken)) { needs_browser = true }
+    }
     // What to get and where: the setup's own words, else the plugin's.
     let told = if view.onboarding is .Some(_) { view.onboarding.clone() } else { e.onboarding.clone() }
     let words = (view.message ?? "").clone()
@@ -142,6 +151,10 @@ priv fn setup(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.Ins
         let does: Vec<zlo.pages.Press> = []
         let msgs: Vec<zlo.plugins.Msg> = []
         if !x.entries.is_empty() { does.push(zlo.pages.Press { label: "Save", look: .Primary, loading: x.submitting, on: .Some(on) }); msgs.push(.SubmitSetup) }
+        if (sign_in || signed_in) && !zlo.plugins.connect.busy(s.plugins.signing, e.package_ref.id) {
+            does.push(zlo.pages.Press { label: if sign_in { "Sign in" } else { "Sign in again" }, look: if sign_in && x.entries.is_empty() { .Primary } else { .Outline }, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) })
+            msgs.push(.Connect(.Start { id: e.package_ref.id.clone() }))
+        }
         if needs_browser { does.push(zlo.pages.Press { label: "Sign in via browser", look: .Outline, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }); msgs.push(.InBrowser) }
         if !url.is_empty() { does.push(zlo.pages.Press { label: "Where to get it", look: .Ghost, icon: zlo.kit.glyphs.EXTERNAL_LINK.clone(), on: .Some(on) }); msgs.push(.OpenUrl { url }) }
         zlo.pages.press.line(mut v, l, "does", does, room, 8.0, { i => .Plugins(msgs[i].clone()) })
@@ -189,19 +202,4 @@ priv fn pair(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.plugins.Pairing, on: 
             }
         }
     }
-}
-
-priv fn available(s: zlo.State, mut v: ui.View<zlo.Msg>, e: zlo.client.extension.RebornExtensionRegistryEntry) {
-    let l = s.l
-    let id = e.package_ref.id.clone()
-    v.row("entry-$id", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
-        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            zlo.kit.line_fill(mut v, l, "t", e.display_name, l.sm().medium())
-            zlo.pages.muted(mut v, l, "d", e.description)
-        }
-        // How the others run is ZLO's business, not the person's.
-        if e.runtime == "mcp" { zlo.pages.tag(mut v, l, "kind", "MCP server", .Quiet) }
-        zlo.pages.button(mut v, l, "install", zlo.pages.Press { label: "Install", look: .Outline, loading: s.plugins.busy == id, on: .Some(l.p.bg) }, .Plugins(.Install { id: id.clone() }))
-    }
-    zlo.kit.hairline(mut v, "rule-$id", l.p.rule(l.p.bg))
 }

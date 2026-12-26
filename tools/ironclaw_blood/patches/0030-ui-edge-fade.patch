@@ -14,7 +14,7 @@ pixel inside it. Limits: edges to half a point and up to 8191 points, a width of
 Test: `pkg/ui/ends_tests.blood`, the last two.
 
 diff --git a/pkg/ui/ends_tests.blood b/pkg/ui/ends_tests.blood
-index 6794d7b..d6efd5c 100644
+index 6794d7ba..d6efd5c1 100644
 --- a/pkg/ui/ends_tests.blood
 +++ b/pkg/ui/ends_tests.blood
 @@ -94,3 +94,67 @@ test "the rows thin out towards the ends" {
@@ -86,7 +86,7 @@ index 6794d7b..d6efd5c 100644
 +    }
 +}
 diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
-index 77ad925..a9af956 100644
+index 77ad9251..a9af956e 100644
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
 @@ -130,8 +130,18 @@ fn clip_shape(cr: ClipRect, pt: vec2<f32>, aa: f32) -> f32 {
@@ -110,7 +110,7 @@ index 77ad925..a9af956 100644
      let into = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), vec2<f32>(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(f32(soft & 255u), 1.0));
      let left = vec2<f32>(1.0) - gone * (vec2<f32>(1.0) - into);
 diff --git a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
-index fbe5727..40dca73 100644
+index 65e2d1ff..945a5d9b 100644
 --- a/pkg/ui/mac/shaders.metal.inc
 +++ b/pkg/ui/mac/shaders.metal.inc
 @@ -95,7 +95,18 @@ static inline float clip_shape(ClipRect cr, float2 pt, float aa) {
@@ -134,7 +134,7 @@ index fbe5727..40dca73 100644
      float2 into = smoothstep(float2(0.0f), float2(1.0f), float2(pt.y - cr.radii.y, cr.radii.z - pt.y) / max(float(soft & 255u), 1.0f));
      float2 left = 1.0f - gone * (1.0f - into);
 diff --git a/pkg/ui/motion/ends.blood b/pkg/ui/motion/ends.blood
-index 922c0b8..c7ab091 100644
+index a5fe82d5..1a6db847 100644
 --- a/pkg/ui/motion/ends.blood
 +++ b/pkg/ui/motion/ends.blood
 @@ -1,4 +1,5 @@
@@ -209,10 +209,10 @@ index 922c0b8..c7ab091 100644
      let square: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
      for i in from.quads..fb.quads.len() {
 diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
-index e834b94..093723b 100644
+index 8ad0c0fc..966aca67 100644
 --- a/pkg/ui/slab/slab.blood
 +++ b/pkg/ui/slab/slab.blood
-@@ -467,6 +467,9 @@ pub struct Style {
+@@ -496,6 +496,9 @@ pub struct Style {
      /// Off for a view that follows its own end: rows that just came there are about to be scrolled to,
      /// and must not thin out for the one frame before that.
      scroll_fade_foot: bool = true
@@ -222,7 +222,7 @@ index e834b94..093723b 100644
      /// Draw keyboard focus around this shape instead of the larger action box.
      focus_for: ui.Id = ui.NO_KEY
      /// This box is the caret of the control with that id, one that takes text through `on_input`: while it
-@@ -833,7 +836,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+@@ -864,7 +867,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      d.styles.push(s)
      if s.overlay { d.has_overlay = true }
      if s.scales() { d.has_scale = true }
@@ -231,7 +231,7 @@ index e834b94..093723b 100644
      if !s.caret_for.is_none() { d.has_caret = true }
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
-@@ -972,7 +975,7 @@ pub struct Decl {
+@@ -1067,7 +1070,7 @@ pub struct Decl {
      has_overlay: bool = false
      /// The same latch for `press_scale` and `enter_scale`.
      has_scale: bool = false
