@@ -1282,22 +1282,13 @@ def build_plan(
             integration_lanes.add(0)
             reasons.append(f"integration fixture changed: {path}")
             continue
-        if path.startswith(("tests/reborn_", "tests/e2e/reborn_", "scripts/ci/reborn-")):
+        if path.startswith(("tests/reborn_", "scripts/ci/reborn-")):
             return _unclassified_path_plan(
                 event=event,
                 reason=f"unmapped Reborn test path: {path}",
                 canonical_packages=canonical_packages,
                 metadata=metadata,
             )
-        if path.startswith("tests/e2e/"):
-            # E2E scenarios and support live in the dedicated
-            # `reborn-e2e.yml` workflow, which runs its own changed-path
-            # filter and provider/shard matrix. They are not part of the
-            # crate-bucket / root-partition / integration-lane plan emitted
-            # here, so skip them instead of failing closed on an unmapped
-            # path.
-            reasons.append(f"Reborn E2E workflow owns: {path}")
-            continue
         if path in PROMPT_SURFACE_PATHS or path.startswith(PROMPT_SURFACE_PREFIXES):
             # Deliberately no `continue`: the path still classifies as a
             # production-package change below. This arm only ADDS the golden
@@ -1416,21 +1407,6 @@ def build_plan(
             else:
                 production_packages.add(package)
                 reasons.append(f"production package changed: {package}")
-            continue
-        if path.startswith(("tests/reborn_", "tests/e2e/reborn_", "scripts/ci/reborn-")):
-            return _unclassified_path_plan(
-                event=event,
-                reason=f"unmapped Reborn test path: {path}",
-                canonical_packages=canonical_packages,
-                metadata=metadata,
-            )
-        if path.startswith("tests/e2e/"):
-            # The browser/E2E suite has its own workflow (`reborn-e2e.yml`,
-            # `paths: tests/e2e/**`) with its own scope detection, so this
-            # planner must not also schedule Rust lanes for it. The
-            # `tests/e2e/reborn_*` harnesses above stay a deliberate hard
-            # error — they are shared fixtures, not one scenario.
-            reasons.append(f"dedicated Reborn E2E workflow owns: {path}")
             continue
         if path.startswith(("scripts/", "tests/", ".github/actions/")):
             return _unclassified_path_plan(

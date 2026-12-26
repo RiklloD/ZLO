@@ -11,14 +11,11 @@ import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from scripts.live_canary.common import env_secret
 from scripts.reborn_webui_v2_live_qa.env_helpers import (
     _env_present,
     _first_env_value,
-    _non_empty_env,
-    _section_env_name,
 )
 from scripts.reborn_webui_v2_live_qa.errors import LiveQaError
 from scripts.reborn_webui_v2_live_qa.root_filesystem import (
@@ -26,12 +23,9 @@ from scripts.reborn_webui_v2_live_qa.root_filesystem import (
     _encrypt_filesystem_secret,
     _put_root_filesystem_json,
     _root_filesystem_create_table,
-    _root_filesystem_json,
     _root_filesystem_secret_by_handle,
     _write_new_secret_file_0600,
 )
-
-DEFAULT_USER_ID = "reborn-webui-v2-live-qa-user"
 
 
 def _google_product_auth_env_status(

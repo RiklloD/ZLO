@@ -328,7 +328,7 @@ is_shared_test_path() {
     crates/extensions/packages/*)
       return 0
       ;;
-    crates/ironclaw_safety/*|crates/ironclaw_skills/*|crates/ironclaw_oauth/*)
+    crates/ironclaw_safety/*|crates/ironclaw_skills/*)
       return 0
       ;;
     *)

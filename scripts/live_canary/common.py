@@ -167,14 +167,6 @@ def required_env(name: str, *, message: str | None = None) -> str:
     raise CanaryError(message or f"{name} is required")
 
 
-def required_secret(name: str, *, message: str | None = None) -> str:
-    """File-aware variant of `required_env` for sensitive secrets."""
-    value = env_secret(name)
-    if value:
-        return value
-    raise CanaryError(message or f"{name} is required")
-
-
 def generate_secrets_master_key() -> str:
     return os.urandom(32).hex()
 

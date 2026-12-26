@@ -226,19 +226,6 @@ Required:
 
 Use a dedicated low-privilege token that can read the fixture issue.
 
-### Notion
-
-Required:
-
-- `AUTH_LIVE_NOTION_ACCESS_TOKEN`
-- `AUTH_LIVE_NOTION_QUERY`
-
-Optional:
-
-- `AUTH_LIVE_NOTION_REFRESH_TOKEN`
-
-The probe should match a stable test page or database entry.
-
 ## Browser-Consent Lane Secrets
 
 These are read by `scripts/auth_live_canary/run_live_canary.py --mode browser`.
@@ -251,14 +238,12 @@ typing credentials into provider UIs on every run.
 Per-provider env vars:
 
 - `AUTH_BROWSER_GOOGLE_STORAGE_STATE_PATH`
-- `AUTH_BROWSER_GITHUB_STORAGE_STATE_PATH`
 - `AUTH_BROWSER_NOTION_STORAGE_STATE_PATH`
 
 Fallback username/password env vars are supported, but should be treated as a
 last resort:
 
 - `AUTH_BROWSER_GOOGLE_USERNAME`, `AUTH_BROWSER_GOOGLE_PASSWORD`
-- `AUTH_BROWSER_GITHUB_USERNAME`, `AUTH_BROWSER_GITHUB_PASSWORD`
 - `AUTH_BROWSER_NOTION_USERNAME`, `AUTH_BROWSER_NOTION_PASSWORD`
 
 ### OAuth App Credentials

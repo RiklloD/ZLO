@@ -10,10 +10,6 @@
 # This mirrors `crates/app/ironclaw_architecture_tests/tests/reborn_extension_specificity.rs`;
 # keep the two lists in sync.
 #
-# TEMPORARY_EXCEPTIONS below mirrors CONCRETE_DEPENDENCY_EXCEPTIONS in that
-# test: crates listed there are skipped with a warning until the phase that
-# deletes the edge lands. The list must be empty by P7 (checklist DEL-7/DEL-9).
-#
 # Usage: scripts/ci/check-generic-without-concrete.sh [--trees-only]
 #   --trees-only  verify dependency graphs but skip the per-crate test runs
 #                 (fast local mode; CI runs the full form)
@@ -30,10 +26,6 @@ CONCRETE_CRATES=(
   ironclaw_slack_extension
   ironclaw_telegram_extension
 )
-
-# dependent-crate:removal-phase — mirrors CONCRETE_DEPENDENCY_EXCEPTIONS.
-# Empty since P6 deleted the composition→slack edge (DEL-7/DEL-9).
-TEMPORARY_EXCEPTIONS=()
 
 GENERIC_CRATES=()
 while IFS= read -r crate_name; do
@@ -80,24 +72,8 @@ fi
 
 echo "checking ${#GENERIC_CRATES[@]} generic crates for concrete extension dependencies"
 
-is_excepted() {
-  local crate="$1"
-  # `${arr[@]+...}` keeps `set -u` happy on bash 3.2 when the list is empty.
-  for entry in ${TEMPORARY_EXCEPTIONS[@]+"${TEMPORARY_EXCEPTIONS[@]}"}; do
-    if [ "${entry%%:*}" = "$crate" ]; then
-      echo "${entry##*:}"
-      return 0
-    fi
-  done
-  return 1
-}
-
 failures=()
 for crate in "${GENERIC_CRATES[@]}"; do
-  if phase="$(is_excepted "$crate")"; then
-    echo "SKIP  $crate (temporary exception, removed in $phase)"
-    continue
-  fi
   tree="$(cargo tree -p "$crate" --all-features -e normal,build --prefix none 2>/dev/null || true)"
   if [ -z "$tree" ]; then
     failures+=("$crate: cargo tree produced no output")
@@ -123,9 +99,6 @@ if [ "$TREES_ONLY" = true ]; then
 fi
 
 for crate in "${GENERIC_CRATES[@]}"; do
-  if phase="$(is_excepted "$crate")"; then
-    continue
-  fi
   # Run each crate with the SAME feature recipe the CI crate-tests job uses
   # (feature-gated test targets like product_adapters' contract tests do not
   # compile bare).

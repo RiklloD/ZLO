@@ -5,11 +5,6 @@ Deliberately regex-over-text, not a YAML parse: every checker under
 `scripts/ci` is stdlib-only so the fast-checks lane needs no pip install,
 and several contracts here assert on *formatting* (indentation depth,
 step ordering) that a parse would normalise away.
-
-These four were duplicated in `ws12_workflow_contracts.py` — including two
-separate, subtly different `JOB_HEADING` definitions where the second
-shadowed the first for every validator below it. One definition each,
-imported by both callers.
 """
 
 from __future__ import annotations

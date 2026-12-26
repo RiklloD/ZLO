@@ -152,7 +152,7 @@ def separate_workspace_pattern(repo_root=None):
     `crates/extensions/packages/slack/`, but `cargo build` here never compiles
     it, so no line in it is coverable and none may enter a denominator. Same
     precedence `scripts/ci/reborn_changed_coverage.py` applies, and the same
-    reason `crate_tree.nested_workspace_root()` exists: "excluded by
+    reason `crate_tree.workspace_root_directories()` exists: "excluded by
     construction" is a different answer from "attributable to nothing".
 
     Returns `None` when the tree has no separate workspace roots at all — an

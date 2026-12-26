@@ -46,8 +46,7 @@ const DOCKER_HOST_ENV: &str = "IRONCLAW_REBORN_DOCKER_HOST";
 /// Second, separately-named opt-in required before [`DOCKER_HOST_ENV`] may
 /// point at a non-loopback, plaintext HTTP(S)/TCP Docker daemon.
 ///
-/// Mirrors the `SANDBOX_ALLOW_FULL_ACCESS` pattern (`.env.example`): a
-/// dangerous default (here, plaintext host-root-equivalent Docker API
+/// A dangerous default (here, plaintext host-root-equivalent Docker API
 /// access reachable from off-box) needs its own explicit flag rather than
 /// being implied by setting the first, more innocuous-looking var. Bare
 /// "reject all non-loopback" was rejected by design review: it breaks the

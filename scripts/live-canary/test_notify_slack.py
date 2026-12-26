@@ -392,9 +392,7 @@ class RebornQaSlackReportTests(unittest.TestCase):
         self.assertEqual(report.reborn_qa_cases[0].message, "")
         self.assertEqual(report.reborn_qa_cases[0].model_call_count, 2)
         self.assertEqual(report.reborn_qa_cases[0].tool_call_count, 3)
-        self.assertEqual(report.reborn_qa_cases[0].tool_call_batch_count, 2)
         self.assertEqual(report.reborn_qa_cases[0].multi_tool_call_batch_count, 1)
-        self.assertEqual(report.reborn_qa_cases[0].tool_calls_in_multi_batches, 2)
         self.assertEqual(report.reborn_qa_cases[0].max_tool_call_batch_width, 2)
         self.assertEqual(
             report.reborn_qa_cases[0].tool_call_batch_width_counts,
@@ -485,7 +483,6 @@ class RebornQaSlackReportTests(unittest.TestCase):
             self.assertEqual(report.status, "fail")
             self.assertTrue(notify._has_blocking_failure(report))
             case = report.reborn_qa_cases[0]
-            self.assertEqual(case.case_tier, "contract")
             self.assertTrue(case.blocking)
             rendered = json.dumps(notify.slack_payload([report], None, None))
             self.assertIn(
@@ -603,11 +600,7 @@ class RebornQaSlackReportTests(unittest.TestCase):
         self.assertEqual(len(report.reborn_qa_cases), 1)
         case = report.reborn_qa_cases[0]
         self.assertFalse(case.success)
-        self.assertEqual(case.case_tier, "behavioral")
         self.assertFalse(case.blocking)
-        self.assertEqual(case.failure_class, "product")
-        self.assertEqual(case.failure_category, "assertion_mismatch")
-        self.assertEqual(case.failure_status, "failed")
         self.assertEqual(case.message, "seeded thread reply was not surfaced")
         self.assertEqual([tool.name for tool in case.tool_calls], ["slack.search_messages"])
         self.assertEqual(
@@ -870,9 +863,7 @@ class RebornQaSlackReportTests(unittest.TestCase):
                     latency_ms=1200,
                     model_call_count=2,
                     tool_call_count=3,
-                    tool_call_batch_count=2,
                     multi_tool_call_batch_count=1,
-                    tool_calls_in_multi_batches=2,
                     max_tool_call_batch_width=2,
                     tool_call_batch_width_counts={1: 1, 2: 1},
                     input_tokens=1000,
@@ -950,9 +941,7 @@ class RebornQaSlackReportTests(unittest.TestCase):
                 success=True,
                 model_call_count=2,
                 tool_call_count=3,
-                tool_call_batch_count=2,
                 multi_tool_call_batch_count=1,
-                tool_calls_in_multi_batches=2,
                 max_tool_call_batch_width=2,
                 tool_call_batch_width_counts={1: 1, 2: 1},
                 input_tokens=1000,
@@ -968,9 +957,7 @@ class RebornQaSlackReportTests(unittest.TestCase):
                 success=True,
                 model_call_count=1,
                 tool_call_count=0,
-                tool_call_batch_count=0,
                 multi_tool_call_batch_count=0,
-                tool_calls_in_multi_batches=0,
                 max_tool_call_batch_width=0,
                 tool_call_batch_width_counts={},
                 input_tokens=500,

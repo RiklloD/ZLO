@@ -975,7 +975,7 @@ Rules — kept short on purpose:
 - [ ] DEL-9 `check-generic-without-concrete.sh` passes in CI: every generic
   crate's dependency tree is free of concrete extension crates and its tests
   pass — the deletion test. — LOCAL pass, NOT yet CI-wired. The script is
-  correct with `TEMPORARY_EXCEPTIONS` empty; `bash
+  correct with no exception list; `bash
   scripts/ci/check-generic-without-concrete.sh --trees-only` is green
   ("dependency graphs clean", 63 generic crates). The *dependency-direction*
   half runs in CI via the `ironclaw_architecture_tests` arch test

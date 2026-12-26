@@ -100,6 +100,7 @@ class GuidanceGateTests(unittest.TestCase):
             "# core family\n\n"
             "| Crate | Charter |\n| --- | --- |\n"
             "| [`ironclaw_alpha`](./ironclaw_alpha) | records |\n"
+            # Package name, not directory: pins matching for renamed directories.
             "| [`beta_pkg`](./ironclaw_beta) | glue |\n",
         )
         self.write(
@@ -425,13 +426,6 @@ class GuidanceGateTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("crates/core/ironclaw_beta", output)
         self.assertIn("identity (first) column", output)
-
-    def test_table_match_accepts_package_name_for_renamed_directories(self) -> None:
-        """`beta_pkg` (the package) is in the table, `ironclaw_beta` (the
-        directory) is not — the fixture passing at all pins this."""
-        self.build_fixture()
-        code, output = self.run_gate()
-        self.assertEqual(code, 0, output)
 
     def test_family_without_agents_md_fails(self) -> None:
         self.build_fixture()

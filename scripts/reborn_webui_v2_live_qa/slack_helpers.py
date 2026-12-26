@@ -138,10 +138,6 @@ def _slack_auth_provider() -> str:
     return providers[0]
 
 
-def _toml_string(value: str) -> str:
-    return json.dumps(value)
-
-
 def _has_live_slack_env(extra_env: dict[str, str] | None = None) -> bool:
     return _env_present(SLACK_SIGNING_SECRET_ENV, extra_env) and _env_present(
         SLACK_BOT_TOKEN_ENV,
@@ -163,39 +159,6 @@ def _slack_config_value(config_text: str, key: str) -> str | None:
             value = match.group(1).strip()
             return value or None
     return None
-
-
-def _set_slack_section_key(config_path: Path, key: str, value: str) -> bool:
-    if not value.strip():
-        return False
-    lines = config_path.read_text(encoding="utf-8").splitlines()
-    in_slack = False
-    slack_header_index: int | None = None
-    insert_index: int | None = None
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped == "[slack]":
-            in_slack = True
-            slack_header_index = index
-            insert_index = index + 1
-            continue
-        if in_slack and stripped.startswith("[") and stripped.endswith("]"):
-            insert_index = index
-            break
-        if in_slack and stripped.startswith(f"{key} ="):
-            rendered = f"{key} = {_toml_string(value)}"
-            if line.strip() == rendered:
-                return False
-            lines[index] = rendered
-            config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            return True
-    if slack_header_index is None:
-        return False
-    if insert_index is None:
-        insert_index = len(lines)
-    lines.insert(insert_index, f"{key} = {_toml_string(value)}")
-    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return True
 
 
 def _slack_inbound_user_id_for_cases(selected_cases: list[str]) -> str | None:
@@ -281,43 +244,6 @@ def _slack_dm_route_user_id() -> str | None:
     return None
 
 
-def _remove_dm_slack_channel_routes(config_path: Path) -> dict[str, object]:
-    """Remove stale DM routes from legacy shared-channel route config."""
-    if not config_path.exists():
-        return {"changed": False, "removed": 0}
-
-    lines = config_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    rewritten: list[str] = []
-    removed = 0
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if line.strip() != "[[slack.channel_routes]]":
-            rewritten.append(line)
-            index += 1
-            continue
-
-        block = [line]
-        index += 1
-        while index < len(lines):
-            next_line = lines[index]
-            stripped = next_line.strip()
-            if stripped.startswith("[") and stripped.endswith("]"):
-                break
-            block.append(next_line)
-            index += 1
-
-        if _slack_channel_route_block_has_dm_channel(block):
-            removed += 1
-        else:
-            rewritten.extend(block)
-
-    if not removed:
-        return {"changed": False, "removed": 0}
-    config_path.write_text("".join(rewritten), encoding="utf-8")
-    return {"changed": True, "removed": removed}
-
-
 def _remove_legacy_slack_setup_fields(config_path: Path) -> dict[str, object]:
     if not config_path.exists():
         return {"changed": False, "removed_fields": [], "removed_channel_routes": 0}
@@ -363,14 +289,6 @@ def _remove_legacy_slack_setup_fields(config_path: Path) -> dict[str, object]:
         "removed_fields": sorted(set(removed_fields)),
         "removed_channel_routes": removed_channel_routes,
     }
-
-
-def _slack_channel_route_block_has_dm_channel(block: list[str]) -> bool:
-    for line in block:
-        match = re.match(r"\s*channel_id\s*=\s*['\"]([^'\"]*)['\"]", line)
-        if match and match.group(1).strip().startswith("D"):
-            return True
-    return False
 
 
 def _has_persisted_slack_personal_dm_target(reborn_home: Path, user_id: str) -> bool:
@@ -1229,24 +1147,3 @@ def _seed_generated_slack_product_auth_if_configured(
         }
     )
     return preflight
-
-
-def _slack_team_id_from_bot_token_env(bot_token_env: str) -> str | None:
-    token = env_secret(bot_token_env)
-    if not token:
-        return None
-    try:
-        import httpx
-
-        response = httpx.post(
-            "https://slack.com/api/auth.test",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=20.0,
-        )
-        payload = response.json()
-    except Exception:
-        return None
-    if not payload.get("ok"):
-        return None
-    team_id = str(payload.get("team_id") or "").strip()
-    return team_id or None

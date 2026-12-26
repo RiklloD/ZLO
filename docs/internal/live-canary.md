@@ -73,7 +73,6 @@ Current provider material includes:
 
 - Google OAuth client credentials and seeded access/refresh tokens
 - GitHub seeded token plus a stable issue fixture
-- Notion seeded access token and a stable query fixture
 
 ### Auth browser-consent lane
 
@@ -83,7 +82,6 @@ Secrets and browser session material are documented in
 Current provider material includes:
 
 - Google OAuth app credentials plus browser storage state
-- GitHub OAuth app credentials plus browser storage state and issue fixture
 - Notion browser storage state
 
 ### Reborn WebUI v2 Slack lane
@@ -161,7 +159,7 @@ Run selected auth provider cases only:
 
 ```bash
 LANE=auth-live-seeded CASES=gmail,github scripts/live-canary/run.sh
-LANE=auth-browser-consent CASES=google,github scripts/live-canary/run.sh
+LANE=auth-browser-consent CASES=google,notion scripts/live-canary/run.sh
 ```
 
 ## Slack Delivery Verification (two-lane model)

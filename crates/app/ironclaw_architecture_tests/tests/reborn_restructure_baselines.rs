@@ -78,8 +78,7 @@ const WS0_COMPOSITION_SHARE_BP: usize = 642;
 
 /// Current record of composition's **absolute** production LOC, measured with
 /// `check-composition-budget.sh --print`. Re-record it when `[gate].loc_ceiling`
-/// and `loc_observed` move in `scripts/ci/composition-budget.toml`, which holds
-/// the history of the number.
+/// moves in `scripts/ci/composition-budget.toml`.
 ///
 /// ✎ **Added 2026-08-04 (#7151).** The share metric above is *share-based*, and
 /// that denominator is poisoned: it is every other crate's production code, so

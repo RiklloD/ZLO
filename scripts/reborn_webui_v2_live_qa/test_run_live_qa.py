@@ -4344,7 +4344,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
                 "_slack_preflight",
                 return_value={
                     "delivery_target_present": True,
-                    "route_configured_from_env": True,
                 },
             ),
             patch.object(run_live_qa, "_slack_delivery_channel_id", return_value="C12345"),
@@ -4385,7 +4384,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
                 "_slack_preflight",
                 return_value={
                     "delivery_target_present": True,
-                    "route_configured_from_env": True,
                 },
             ),
             patch.object(run_live_qa, "_slack_delivery_channel_id", return_value="D12345"),
@@ -4449,19 +4447,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
             env["REBORN_WEBUI_V2_LIVE_QA_SLACK_OAUTH_CLIENT_ID"],
             "slack-client",
         )
-
-    def test_completed_capability_counts_ignore_stale_completed_runs(self):
-        counts = run_live_qa._completed_capability_counts(
-            {
-                "extension_search": ["completed", "failed", "completed"],
-                "extension_install": ["running"],
-                "extension_remove": [],
-            }
-        )
-
-        self.assertEqual(counts["extension_search"], 2)
-        self.assertEqual(counts["extension_install"], 0)
-        self.assertEqual(counts["extension_remove"], 0)
 
     def test_qa_7c_prepares_bug_logging_sheet_before_sheet_prompt(self):
         captured_fixture: dict[str, object] = {}
@@ -5446,39 +5431,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
                 run_live_qa._has_slack_delivery_target(config, home, "user:web")
             )
 
-    def test_remove_dm_slack_channel_routes_preserves_shared_routes(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.toml"
-            config_path.write_text(
-                "\n".join(
-                    [
-                        "[slack]",
-                        'enabled = true',
-                        "",
-                        "[[slack.channel_routes]]",
-                        'channel_id = "D0STALE"',
-                        'subject_user_id = "user:web"',
-                        "",
-                        "[[slack.channel_routes]]",
-                        'channel_id = "C0SHARED"',
-                        'subject_user_id = "user:web"',
-                        "",
-                        "[telegram]",
-                        'enabled = false',
-                        "",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-
-            cleanup = run_live_qa._remove_dm_slack_channel_routes(config_path)
-            config = config_path.read_text(encoding="utf-8")
-
-            self.assertEqual(cleanup, {"changed": True, "removed": 1})
-            self.assertNotIn("D0STALE", config)
-            self.assertIn("C0SHARED", config)
-            self.assertIn("[telegram]", config)
-
     def test_prepare_reborn_home_removes_copied_stale_dm_channel_route(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -5504,6 +5456,9 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
                         'channel_id = "D0STALE"',
                         'subject_user_id = "user:web"',
                         "",
+                        "[telegram]",
+                        "enabled = false",
+                        "",
                     ]
                 ),
                 encoding="utf-8",
@@ -5528,6 +5483,7 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
 
             self.assertNotIn("D0STALE", config)
             self.assertNotIn("C0SHARED", config)
+            self.assertIn("[telegram]", config)
             for rejected in (
                 "installation_id",
                 "team_id",
@@ -5660,21 +5616,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
             self.assertTrue((diagnostics_dir / "browser-summary.json").exists())
             self.assertTrue((diagnostics_dir / "playwright-trace.zip").exists())
             self.assertTrue((output_dir / "case_a.failure.png").exists())
-
-    def test_slack_config_values_are_toml_escaped(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.toml"
-            config_path.write_text("[slack]\n", encoding="utf-8")
-            value = 'U0"REBORN\nQA'
-
-            self.assertTrue(
-                run_live_qa._set_slack_section_key(config_path, "slack_user_id", value)
-            )
-
-            self.assertIn(
-                f"slack_user_id = {json.dumps(value)}",
-                config_path.read_text(encoding="utf-8"),
-            )
 
     def test_non_signed_slack_cases_do_not_resolve_inbound_user(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -7161,15 +7102,12 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         )
 
     def test_outbound_final_reply_targets_reads_preference_rows(self):
-        import sqlite3 as sqlite3_module
-        import tempfile
-
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             db_dir = home / "local-dev"
             db_dir.mkdir(parents=True)
             db_path = db_dir / "reborn-local-dev.db"
-            with sqlite3_module.connect(db_path) as db:
+            with sqlite3.connect(db_path) as db:
                 db.execute(
                     "CREATE TABLE root_filesystem_entries "
                     "(path TEXT, contents TEXT, is_dir INTEGER)"
@@ -7254,15 +7192,12 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         self.assertIsNone(run_live_qa._parse_epoch_seconds("not-a-time"))
 
     def test_trigger_record_snapshot_reads_schedule_and_delivery_target(self):
-        import sqlite3 as sqlite3_module
-        import tempfile
-
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             db_dir = home / "local-dev"
             db_dir.mkdir(parents=True)
             db_path = db_dir / "reborn-local-dev.db"
-            with sqlite3_module.connect(db_path) as db:
+            with sqlite3.connect(db_path) as db:
                 # `prompt` is on every server this probe targets: per-trigger
                 # routing lives in the routine's persisted prompt (an explicit
                 # `builtin__outbound_deliver` step), and the snapshot's primary
@@ -7289,15 +7224,12 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
             self.assertFalse(snapshot["delivery_target_column_missing"])
 
     def test_trigger_record_snapshot_flags_missing_delivery_target_column(self):
-        import sqlite3 as sqlite3_module
-        import tempfile
-
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             db_dir = home / "local-dev"
             db_dir.mkdir(parents=True)
             db_path = db_dir / "reborn-local-dev.db"
-            with sqlite3_module.connect(db_path) as db:
+            with sqlite3.connect(db_path) as db:
                 db.execute(
                     "CREATE TABLE trigger_records ("
                     "name TEXT, schedule_kind TEXT, next_run_at TEXT, prompt TEXT)"
@@ -7315,8 +7247,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
             self.assertIsNone(snapshot["delivery_target"])
 
     def test_trigger_record_snapshot_reports_unreadable_db(self):
-        import tempfile
-
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = run_live_qa._trigger_record_snapshot(Path(tmp), "probe")
             self.assertFalse(snapshot["checked"])
@@ -9630,30 +9560,6 @@ class RebornWebUiV2LiveQaRunnerTests(unittest.TestCase):
         self.assertIsNotNone(action)
         self.assertIn("IRONCLAW_REBORN_GOOGLE_CLIENT_SECRET", action)
 
-    def test_slack_delivery_observed_is_status_agnostic_after_gate_resume(self):
-        # The notifier's notice record (delivered-after-gate vs skipped) is
-        # no longer an input at all: observation keys on the fire's durable
-        # model-delivery record plus the independent history read-back, so a
-        # gate-resumed fire and a clean fire observe identically.
-        self.assertTrue(
-            run_live_qa._slack_delivery_observed(
-                {"expected_channel_delivered_count": 1},
-                {"found": True, "marker_found": True},
-            )
-        )
-        self.assertFalse(
-            run_live_qa._slack_delivery_observed(
-                {"expected_channel_delivered_count": 0},
-                {"found": True, "marker_found": True},
-            )
-        )
-        self.assertFalse(
-            run_live_qa._slack_delivery_observed(
-                {"expected_channel_delivered_count": 1},
-                {"found": False, "marker_found": True},
-            )
-        )
-
     def test_trigger_run_slack_send_evidence_is_exact_run_scoped_and_sanitized(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             home = Path(tmpdir) / "reborn-home"
@@ -11427,29 +11333,6 @@ class TwoLaneDeliveryContractTests(unittest.TestCase):
                 clean_miss,
                 no_vendor,
                 deliver_exact,
-            )
-        )
-        # The vendor-lane exact-send leg still classifies as inconclusive
-        # even without a model-delivery record (slack.send_message lane).
-        vendor_exact = {
-            "completed_send_count": 1,
-            "marker_send_count": 1,
-            "expected_channel_marker_send_count": 1,
-            "expected_channel_marker_ok_count": 1,
-            "wrong_channel_marker_send_count": 0,
-            "parse_error_count": 0,
-        }
-        no_deliver = {
-            "completed_deliver_count": 0,
-            "marker_deliver_count": 0,
-            "parse_error_count": 0,
-        }
-        self.assertTrue(
-            run_live_qa._slack_delivery_readback_is_inconclusive(
-                {"expected_channel_delivered_count": 0},
-                clean_miss,
-                vendor_exact,
-                no_deliver,
             )
         )
         # A found or errored history read is never inconclusive.

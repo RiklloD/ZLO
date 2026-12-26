@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for the grep pipelines in `pre-commit-safety.sh`.
-#
-# The PANIC / ARCH-SPRAWL checks pipe through
-# `grep -nE '^\+' | grep -E <positive> | grep -vE <exclusions>`.
-# A previous version of the exclusion regex used `^\+\+\+` to filter
-# diff header lines (`+++ b/file.rs`), which silently never fired —
-# `grep -n` prepends a `N:` line-number prefix, so `^` no longer
-# anchors against the `+++` bytes. This test locks in the corrected
-# `:\+\+\+ ` shape.
+# Regression tests for `pre-commit-safety.sh`, each run in a staged fixture repo.
 
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,43 +29,6 @@ loc_tolerance = 0
 loc_nudge_slack = 100000000
 BUDGET
 export BUDGET_FILE="$fixture_budget_dir/budget.toml"
-
-assert_filtered() {
-    local label="$1" input="$2" positive="$3" exclusions="$4"
-    # Emulate the production pipeline: `grep -n '^+'` adds the line-number
-    # prefix, then positive/negative filters run against that shape.
-    local result
-    if result=$(printf '%s\n' "$input" \
-        | grep -nE '^\+' \
-        | grep -E "$positive" \
-        | grep -vE "$exclusions" \
-        | head -5 || true); then :; fi
-    if [ -z "${result:-}" ]; then
-        echo "OK: $label (correctly filtered)"
-        PASS=$((PASS + 1))
-    else
-        echo "FAIL: $label — line leaked past exclusions:"
-        echo "$result" | sed 's/^/    /'
-        FAIL=$((FAIL + 1))
-    fi
-}
-
-assert_flagged() {
-    local label="$1" input="$2" positive="$3" exclusions="$4"
-    local result
-    if result=$(printf '%s\n' "$input" \
-        | grep -nE '^\+' \
-        | grep -E "$positive" \
-        | grep -vE "$exclusions" \
-        | head -5 || true); then :; fi
-    if [ -n "${result:-}" ]; then
-        echo "OK: $label (correctly flagged)"
-        PASS=$((PASS + 1))
-    else
-        echo "FAIL: $label — line not flagged by positive pattern"
-        FAIL=$((FAIL + 1))
-    fi
-}
 
 assert_precommit_blocks() {
     local label="$1" path="$2" base_content="$3" changed_content="$4" expected="$5"

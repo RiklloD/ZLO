@@ -91,8 +91,6 @@ def changed_production_packages(
         return sorted(package for _directory, package in packages)
 
     for path in normalized_paths:
-        if not path:
-            continue
         for directory, package in sorted(
             packages, key=lambda item: len(item[0].parts), reverse=True
         ):
@@ -174,8 +172,6 @@ def classify_clippy_scope(
                 if production_input:
                     production_packages.add(package)
             break
-        if path.startswith("crates/") and not matched_workspace_package:
-            return {"mode": "full", "packages": []}
         if (
             not matched_workspace_package
             and path not in ignored_paths
