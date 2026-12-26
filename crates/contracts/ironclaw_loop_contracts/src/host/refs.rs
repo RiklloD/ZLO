@@ -265,9 +265,6 @@ impl TryFrom<String> for LoopInlineMessageBody {
     }
 }
 
-// `LoopSafeSummary`'s AsRef/Display/Deserialize come from
-// `impl_bounded_ref_traits!` at its definition above.
-
 impl LoopInputCursorToken {
     /// Canonical run-start origin cursor — the read position before the first
     /// input. The single source of truth for the origin token so host queue
@@ -283,10 +280,6 @@ impl LoopInputCursorToken {
     pub fn is_origin(&self) -> bool {
         self.as_str() == Self::ORIGIN
     }
-}
-
-pub(crate) fn origin_input_cursor_token() -> LoopInputCursorToken {
-    LoopInputCursorToken::origin()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]

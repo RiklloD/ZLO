@@ -125,70 +125,85 @@ pub fn rich<M>(mut v: ui.View<M>, l: Look, key: str, spans: [Span], links: [str]
     h
 }
 
-/// `rest` is the line from this word on.
-priv fn code_tone(t: syntax.Tone, word: str, rest: str) -> CodeTone {
-    match t {
-        .Keyword => .Keyword
-        .StringLit => .Text
-        .Comment => .Comment
-        .Number | .Constant => .Number
-        .Type => .Type
-        .Function => .Function
-        .Property => .Property
-        // A parameter where it is named stands out by being the text's own colour; every other name steps back.
-        .Parameter => .Plain
-        .Operator => .Operator
-        .Punctuation => .Punctuation
-        .Addition => .Inserted
-        .Deletion => .Deleted
-        .Info => .Link
-        .Plain | .Variable => {
-            let named = !word.is_empty() && (std.text.is_ascii_alpha(word.byte(0)) || word.byte(0) == '_')
-            if !named { .Plain } else if rest[word.len()..].starts_with("::") { .Number } else { .Variable }
-        }
-        .Space => .Plain
-    }
-}
+/// Of a block with more lines than this only those near the window are drawn.
+priv const MANY_LINES: u64 = 60
+const CODE_PT: f32 = 13.0
+const CODE_LINE: f32 = 20.0
 
-/// `code` coloured by its language, as spans in the code face.
-pub fn Look.code_spans(l: Look, code: str, lang: str, pt: f32) -> Vec<Span> {
-    let out: Vec<Span> = []
-    let lexer = syntax.start(lang)
-    // Languages the package does not know have a simpler one here.
-    let other: Option<tongues.State> = if syntax.lang_from_name(lang) is .Plain { tongues.start(lang) } else { .None }
-    let marks: Vec<syntax.Span> = []
-    let from: u64 = 0
-    while from <= code.len() {
-        let end = from
-        while end < code.len() && code.byte(end) != '\n' { end += 1 }
-        let text = code[from..end]
-        marks.clear()
-        if other is .Some(x) { let next = x; tongues.line(mut next, text, mut marks); other = .Some(next) } else { syntax.lex_line(mut lexer, text, mut marks) }
-        let at: u64 = 0
-        for m in marks {
-            if m.start > at { out.push(Span { text: text[at..m.start].clone(), face: MONO, pt, ink: l.p.text }) }
-            out.push(Span { text: text[m.start..m.end].clone(), face: MONO, pt, ink: l.p.code(code_tone(m.tone, text[m.start..m.end], text[m.start..])) })
-            at = m.end
+/// How many lines each line of `x` takes in `room`. One that fits is known by its cells; the others are laid out, and kept
+/// under `name` until they, the room or the face change.
+priv fn code_rows<M>(mut v: ui.View<M>, l: Look, name: str, code: str, x: Lexed, room: f32) -> Vec<u32> {
+    let cell = v.measure_text("0", ui.Font.sized(CODE_PT, MONO))
+    let stamp: [u32; 2] = [room.to_bits(), cell.to_bits()]
+    // Of each such line: how long it is, what its text comes to, and its lines.
+    let was = v.kept(name) ?? ui.Note {}
+    let same = was.marks.len() > 2 && was.marks[0] == stamp[0] && was.marks[1] == stamp[1]
+    let marks: Vec<u32> = [stamp[0], stamp[1]]
+    let out: Vec<u32> = Vec.with_capacity(x.lines.len())
+    for i in 0..x.lines.len() {
+        let n = x.lines[i]
+        // Half a point: what a sum of widths may be off by never matters.
+        if n.cells != UNEVEN && n.cells.to_f32() * cell <= room - 0.5 { out.push(1); continue }
+        let end = if i + 1 < x.lines.len() { x.lines[i + 1].from.to_u64() - 1 } else { code.len() }
+        let text: view str = code[n.from.to_u64()..end]
+        let print = std.hash.xxh64(std.bytes.of_str(text), 0)
+        let key: [u32; 3] = [text.len().to_u32(), (print & 0xffff_ffff).to_u32(), (print >> 32).to_u32()]
+        let k = marks.len()
+        let known = same && k + 3 < was.marks.len() && was.marks[k] == key[0] && was.marks[k + 1] == key[1] && was.marks[k + 2] == key[2]
+        let rows = if known { was.marks[k + 3] } else {
+            let spans = x.spans(l, code, i, i + 1, CODE_PT)
+            // Its line end is a line of its own to `lay`.
+            if i + 1 < x.lines.len() { spans.truncate(spans.len() - 1) }
+            lay(mut v, l, spans, room, CODE_LINE).lines
         }
-        if at < text.len() { out.push(Span { text: text[at..].clone(), face: MONO, pt, ink: l.p.text }) }
-        if end < code.len() { out.push(Span { text: "\n", face: MONO, pt, ink: l.p.text }) }
-        from = end + 1
+        marks.push(key[0]); marks.push(key[1]); marks.push(key[2]); marks.push(rows)
+        out.push(rows)
     }
+    // Widths that were not measured yet are guesses.
+    if marks.len() > 2 && !v.measure_stale() { v.keep(name, ui.Note { marks }) }
     out
 }
 
-/// A framed block of code that copies itself.
-pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str, width: f32, mut r: Reader, say: |move DocSay| -> M) {
+/// A framed block of code that copies itself. `read` is what its lexer made of it, if somebody has it.
+pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str, width: f32, mut r: Reader, say: |move DocSay| -> M, read: Option<Lexed> = .None) {
+    let .Some(x) = read else { code_block(mut v, l, key, code, lang, width, mut r, say, .Some(Lexed.of(code, lang))); return }
     let p = l.p
     let fill = p.layer(1)
-    let spans = l.code_spans(code, lang, 13.0)
     let edge = 12.0 + l.hair
-    let laid = lay(mut v, l, spans, width - 2.0 * edge, 20.0)
-    let tints = r.take(mut v, v.scope_id().child(key).child("ink"), spans, laid, edge, edge)
+    let room = width - 2.0 * edge
+    let id = v.scope_id().child(key).child("ink")
+    // The lines that are drawn, how many lines stand above them, and how many there are.
+    let (first, end, above, all) = (0u64, x.lines.len(), 0u32, 0u32)
+    let rows: Vec<u32> = []
+    let drawn: (f32, f32) = (0.0, 0.0)
+    let part = end > MANY_LINES && !x.turned
+    if part {
+        rows = code_rows(mut v, l, "$key-rows", code, x, room)
+        for n in rows { all += n }
+        let h = all.to_f32() * CODE_LINE + 2.0 * edge
+        drawn = r.near(v.scope_id().child(key), h)
+        let (from, to) = drawn
+        let at: u32 = 0
+        first = end
+        let stop: u64 = 0
+        for i in 0..rows.len() {
+            let (top, foot) = (edge + at.to_f32() * CODE_LINE, edge + (at + rows[i]).to_f32() * CODE_LINE)
+            if foot > from && top < to { if first > i { first = i; above = at }; stop = i + 1 }
+            at += rows[i]
+        }
+        end = std.num.max<u64>(stop, first)
+        if first == rows.len() { above = 0 }
+    }
+    let spans = x.spans(l, code, first, end, CODE_PT)
+    let laid = lay(mut v, l, spans, room, CODE_LINE)
+    if part { laid.lower(above, if first < x.lines.len() { x.lines[first].from } else { 0 }, all) }
+    let (tints, near) = r.next(id, code.len().to_u32())
+    if near is .Some(at) { r.touched(at.beyond ?? code_hit(mut v, l, code, x, rows, spans, laid, room, at.x - edge, at.y - edge), code) }
     let st = v.style(ui.Style { bg: .Some(fill), border_w: l.hair, border: .Some(ring(p, p.bg)), radius: 6.0, corners: .Squircle })
     v.stack(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: laid.height() + 2.0 * edge } }) { mut v =>
+        if part { drawn_from(mut v, drawn.0, drawn.1) }
         v.col("ink", ui.Box { w: .Fill, h: .Fill }) { mut v => laid.paint(mut v, spans, fill, tints, edge, edge) }
-        read_as(mut v, spans)
+        v.describe(ui.READ_ONLY, code)
         v.row("tools", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
             let quiet = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true })
             v.col("quiet", ui.Box { style: quiet, w: .Hug }) { mut v =>
@@ -198,13 +213,135 @@ pub fn code_block<M>(mut v: ui.View<M>, l: Look, key: str, code: str, lang: str,
     }
 }
 
+/// The byte of `code` at a point in it. `rows` is empty where `laid` is all of it; else a line that is not in `laid` is laid out for this.
+priv fn code_hit<M>(mut v: ui.View<M>, l: Look, code: str, x: Lexed, rows: Vec<u32>, spans: [Span], laid: Laid, room: f32, px: f32, py: f32) -> u32 {
+    if rows.is_empty() { return laid.hit(mut v, spans, px, py) }
+    let want = std.num.clamp<f32>(std.f32.floor(py / CODE_LINE), 0.0, laid.lines.to_f32() - 1.0).to_u32()
+    let at: u32 = 0
+    for i in 0..rows.len() {
+        if at + rows[i] > want {
+            let own = x.spans(l, code, i, i + 1, CODE_PT)
+            let line = lay(mut v, l, own, room, CODE_LINE)
+            let byte = line.hit(mut v, own, px, py - at.to_f32() * CODE_LINE)
+            return x.lines[i].from + byte
+        }
+        at += rows[i]
+    }
+    code.len().to_u32()
+}
+
+/// What the cells of a table's rows measured, kept from one draw to the next: a row is measured again when it changed.
+priv struct Sizes {
+    /// The rows as they read, for a screen reader: a tab between two cells, a line end after each row.
+    text: str
+    /// How many cells were measured for this draw, what the measures hang on, and what the lines of the rows do; then of each row
+    /// where its text ends, how it is set, how many lines it takes, and of each cell its width in one line and that of its widest word.
+    marks: Vec<u32>
+    /// How many numbers each row has.
+    step: u64
+}
+priv const HEAD: u64 = 3
+
+priv fn Sizes.end(z: Sizes, row: u64) -> u64 { z.marks[HEAD + row * z.step].to_u64() }
+priv fn Sizes.start(z: Sizes, row: u64) -> u64 { if row == 0 { 0 } else { z.end(row - 1) } }
+priv fn Sizes.lines(z: Sizes, row: u64) -> u32 { z.marks[HEAD + row * z.step + 2] }
+
+priv fn mixed(h: u32, x: u32) -> u32 { (h ^ x).wrapping_mul(0x0100_0193) }
+
+/// How the runs of `row` are set, as a number: its text alone does not say it.
+priv fn setting_of(row: [Vec<Inline>]) -> u32 {
+    let h: u32 = 0x811c_9dc5
+    for cell in row {
+        for r in cell {
+            let how: u32 = (if r.strong { 1 } else { 0 }) | (if r.em { 2 } else { 0 }) | (if r.code { 4 } else { 0 }) | (if r.formula is .Some(_) { 8 } else { 0 })
+            h = mixed(mixed(h, r.text.len().to_u32()), how)
+        }
+        h = mixed(h, 0xffff)
+    }
+    h
+}
+
+/// Whether `row` reads `text`.
+priv fn reads(row: [Vec<Inline>], text: str) -> bool {
+    let at: u64 = 0
+    for i in 0..row.len() {
+        for r in row[i] {
+            if at + r.text.len() > text.len() || text[at..at + r.text.len()] != r.text { return false }
+            at += r.text.len()
+        }
+        at += 1
+    }
+    at == text.len()
+}
+
+/// The measures of `rows`, those of the draw before where a row is what it was.
+priv fn sizes<M>(mut v: ui.View<M>, l: Look, name: str, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32) -> Sizes {
+    let step = 3 + 2 * columns.len()
+    // What a face measures says which one it is.
+    let stamp: u32 = mixed(columns.len().to_u32(), pt.to_bits())
+    for face in [SANS, SANS_SEMIBOLD, SANS_OBLIQUE, MONO] { stamp = mixed(stamp, v.measure_text("station 0", ui.Font.sized(pt, face)).to_bits()) }
+    let was = v.kept(name) ?? ui.Note {}
+    let had: u64 = if was.marks.len() > HEAD && was.marks[1] == stamp { (was.marks.len() - HEAD) / step } else { 0 }
+    let old = Sizes { text: move was.text, marks: move was.marks, step }
+    // Of a table that is only its head so far nothing is kept.
+    if had > 0 && had == rows.len() {
+        let same = true
+        for i in 0..rows.len() { if old.marks[HEAD + i * step + 1] != setting_of(rows[i]) || !reads(rows[i], old.text[old.start(i)..old.end(i)]) { same = false; break } }
+        if same { old.marks[0] = 0; return old }
+    }
+    let new = Sizes { text: "", marks: Vec.with_capacity(HEAD + rows.len() * step), step }
+    for x in [0u32, stamp, if had > 0 { old.marks[2] } else { 0 }] { new.marks.push(x) }
+    for i in 0..rows.len() {
+        for c in 0..rows[i].len() { if c > 0 { new.text.push("\t") }; for r in rows[i][c] { new.text.push(r.text) } }
+        new.text.push("\n")
+        let how = setting_of(rows[i])
+        let at = HEAD + i * step
+        new.marks.push(new.text.len().to_u32())
+        new.marks.push(how)
+        if i < had && old.marks[at + 1] == how && reads(rows[i], old.text[old.start(i)..old.end(i)]) {
+            for k in 2..step { new.marks.push(old.marks[at + k]) }
+            continue
+        }
+        new.marks.push(0)
+        for c in 0..columns.len() {
+            let (w, n): (f32, f32) = if c < rows[i].len() { new.marks[0] += 1; natural(mut v, l, rows[i][c], pt, false) } else { (0.0, 0.0) }
+            new.marks.push(w.to_bits())
+            new.marks.push(n.to_bits())
+        }
+    }
+    new
+}
+
+/// Works out how many lines each row takes in columns `widths` wide, where that is not known: a cell that fits takes one.
+priv fn Sizes.fold<M>(mut z: Sizes, mut v: ui.View<M>, l: Look, rows: [Vec<Vec<Inline>>], widths: [f32], pt: f32, line_h: f32) {
+    let stamp: u32 = 0x811c_9dc5
+    for w in widths { stamp = mixed(stamp, w.to_bits()) }
+    let same = z.marks[2] == stamp
+    z.marks[2] = stamp
+    for i in 0..rows.len() {
+        let at = HEAD + i * z.step
+        if same && z.marks[at + 2] > 0 { continue }
+        let most: u32 = 1
+        let broken = z.text[z.start(i)..z.end(i) - 1].contains("\n")
+        for c in 0..rows[i].len() {
+            let room = widths[c] - 20.0
+            if broken || std.f32.from_bits(z.marks[at + 3 + 2 * c]) > room { most = std.num.max<u32>(most, lay(mut v, l, l.spans(rows[i][c], pt, l.p.text), room, line_h).lines) }
+        }
+        z.marks[at + 2] = most
+    }
+}
+
 /// Column widths for a table in `width`, as a browser lays them out: what each needs, or, when that
 /// does not fit, between its longest word and that, all by the same share. Where even the longest words
 /// do not fit beside each other they break, or, if it `slides`, the table is wider than `width`.
-priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], rows: [Vec<Vec<Inline>>], pt: f32, width: f32, widest_first: bool, slides: bool) -> Vec<f32> {
+priv fn table_widths<M>(mut v: ui.View<M>, l: Look, columns: [Column], z: Sizes, rows: u64, pt: f32, width: f32, widest_first: bool, slides: bool) -> Vec<f32> {
     let (want, least): (Vec<f32>, Vec<f32>) = ([], [])
     for c in columns { let (w, n) = natural(mut v, l, c.head, pt, true); want.push(w + 20.0); least.push(n + 20.0) }
-    for r in rows { for i in 0..want.len() { if i < r.len() { let (w, n) = natural(mut v, l, r[i], pt, false); want[i] = std.num.max<f32>(want[i], w + 20.0); least[i] = std.num.max<f32>(least[i], n + 20.0) } } }
+    for i in 0..rows { for c in 0..want.len() {
+        let at = HEAD + i * z.step + 3 + 2 * c
+        want[c] = std.num.max<f32>(want[c], std.f32.from_bits(z.marks[at]) + 20.0)
+        least[c] = std.num.max<f32>(least[c], std.f32.from_bits(z.marks[at + 1]) + 20.0)
+    } }
     let (widest, narrowest): (f32, f32) = (0.0, 0.0)
     for i in 0..want.len() { widest += want[i]; narrowest += least[i] }
     if widest <= width || widest <= 0.0 { return [std.f32.ceil(w) for w in want] }
@@ -227,12 +364,19 @@ priv fn natural<M>(mut v: ui.View<M>, l: Look, runs: [Inline], pt: f32, strong: 
     (laid.w, longest(mut v, l, spans))
 }
 
+/// Of a table with more rows than this only those near the window are drawn.
+priv const MANY_ROWS: u64 = 40
+/// The line between two rows.
+priv const RULE: f32 = 0.5
+
 priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: [Vec<Vec<Inline>>], links: [str], k: DocLook, width: f32, mut r: Reader, say: |move DocSay| -> M) {
     let p = l.p
     let pt = l.rem(k.pt)
     let line_h = l.rem(k.line_h)
     let room = width - 2.0 * l.hair
-    let widths = table_widths(mut v, l, columns, rows, pt, room, k.widest_first, r.slid is .Some(_))
+    let z = sizes(mut v, l, "$key-sizes", columns, rows, pt)
+    let widths = table_widths(mut v, l, columns, z, rows.len(), pt, room, k.widest_first, r.slid is .Some(_))
+    z.fold(mut v, l, rows, widths, pt, line_h)
     let total: f32 = 0.0
     for w in widths { total += w }
     let most = if r.slid is .Some(_) { std.num.max<f32>(total - room, 0.0) } else { 0.0 }
@@ -240,12 +384,42 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
     let off = if most > 0.0 && r.slid is .Some(all) { std.num.clamp<f32>(all.lookup(id) ?? 0.0, 0.0, most) } else { 0.0 }
     let from = r.block
     let rule = tint(k.on, p.text, 0.08)
+    // Row 0 is the head; what lies far from the window is only its height.
+    let count = rows.len() + 1
+    let (first, end, above, below) = (0u64, count, 0.0f32, 0.0f32)
+    let drawn: (f32, f32) = (0.0, 0.0)
+    if rows.len() > MANY_ROWS {
+        let head: u32 = 1
+        for c in 0..columns.len() { head = std.num.max<u32>(head, lay(mut v, l, l.spans(columns[c].head, pt, p.text, true), widths[c] - 20.0, line_h).lines) }
+        let tall: Vec<f32> = [(if i == 0 { head } else { z.lines(i - 1) }).to_f32() * line_h + 12.0 + if i == 0 { 0.0 } else { RULE } for i in 0..count]
+        let h: f32 = 0.0
+        for x in tall { h += x }
+        drawn = r.near(v.scope_id().child(key), h + 2.0 * l.hair)
+        let (from, to) = drawn
+        let at = l.hair
+        first = count
+        end = 0
+        for i in 0..count {
+            if at + tall[i] > from && at < to { if first > i { first = i }; end = i + 1 } else if first > i { above += tall[i] } else { below += tall[i] }
+            at += tall[i]
+        }
+        if end == 0 { end = count }
+    }
+    let wide = columns.len()
     let frame = v.style(ui.Style { border_w: l.hair, border: .Some(rule), radius: 6.0, corners: .Squircle, clip_children: true, pad: ui.Insets.all(l.hair) })
     v.col(key, ui.Box { style: frame, w: .Fixed { pt: (if most > 0.0 { room } else { total }) + 2.0 * l.hair }, h: .Hug }) { mut v =>
-        for ri in 0..rows.len() + 1 {
+        if rows.len() > MANY_ROWS { drawn_from(mut v, drawn.0, drawn.1) }
+        if first > 0 {
+            let words = ""
+            for c in 0..wide { for x in columns[c].head { words.push(x.text) }; words.push(if c + 1 < wide { "\t" } else { "\n" }) }
+            if first > 1 { words.push(z.text[..z.end(first - 2)]) }
+            stands_for(mut v, "above", above, first * wide, words)
+            r.pass(first * wide)
+        }
+        for ri in first..end {
             let head = ri == 0
             // Half a point: one pixel, whatever the screen has to a point.
-            if !head { v.rect("rule$ri", ui.Box { style: v.style(ui.Style { bg: .Some(rule) }), w: .Fill, h: .Fixed { pt: 0.5 } }) }
+            if !head { v.rect("rule$ri", ui.Box { style: v.style(ui.Style { bg: .Some(rule) }), w: .Fill, h: .Fixed { pt: RULE } }) }
             let st = v.style(ui.Style { bg: if head { .Some(p.layer(1)) } else { .None }, clip_children: most > 0.0 })
             let cells = if head { [c.head.clone() for c in columns] } else { rows[ri - 1].clone() }
             if most <= 0.0 { v.row("r$ri", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => table_row(mut v, l, columns, cells, widths, head, links, k, pt, line_h, mut r, say) } }
@@ -264,7 +438,13 @@ priv fn table<M>(mut v: ui.View<M>, l: Look, key: str, columns: [Column], rows: 
                 }
             }
         }
+        if end < count {
+            stands_for(mut v, "below", below, (count - end) * wide, z.text[z.start(end - 1)..])
+            r.pass((count - end) * wide)
+        }
     }
+    // Widths that were not measured yet are guesses.
+    if !v.measure_stale() { v.keep("$key-sizes", ui.Note { text: move z.text, marks: move z.marks }) }
     if most > 0.0 { r.beside(from, Wide { id, at: off, most }) }
 }
 
@@ -360,7 +540,7 @@ priv fn block<M>(mut v: ui.View<M>, l: Look, key: str, b: DocBlock, links: [str]
             let at = if level <= 1 { k.h1 } else if level == 2 { k.h2 } else { k.h3 }
             let _ = rich(mut v, l, key, l.spans(runs, l.rem(at.pt), p.text, true, k.link, k.rule(p)), links, width, l.rem(at.line), k.on, mut r, say, k.live, true)
         }
-        .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say)
+        .Code { lang, text } => code_block(mut v, l, key, text, lang, width, mut r, say, b.code)
         .Table { columns, rows } => table(mut v, l, key, columns, rows, links, k, width, mut r, say)
         .Image { src, alt } => {
             // Pictures are fetched by the app; here one is a link to itself.

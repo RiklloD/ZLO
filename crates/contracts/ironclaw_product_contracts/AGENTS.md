@@ -102,9 +102,8 @@ Architecture tests hold the line, all runnable with
 
 - `reborn_dependency_boundaries.rs` — the §11.2.3 internal-dependency
   allowlist (`ironclaw_host_api` + `ironclaw_extension_contracts`, an
-  allowlist so a future edge cannot slip past a list of today's offenders),
-  the external framework/driver deny shared with the other contracts crates,
-  and the crate's `BoundaryRule`.
+  allowlist so a future edge cannot slip past a list of today's offenders)
+  and the external framework/driver deny shared with the other contracts crates.
 - `reborn_product_contract_location_scan.rs` — the §11.2.4 port-location rule:
   one definition per contract workspace-wide, and one import path for the
   *ports*. Read its module doc before adding a `pub use` anywhere that names a

@@ -2684,15 +2684,10 @@ mod tests {
         safe_summary::SafeSummary,
     };
     use ironclaw_loop_contracts::{
-        AgentLoopHostErrorKind, CapabilityInputRef, CapabilitySurfaceVersion, CheckpointSchemaId,
-        InMemoryLoopHostMilestoneSink, InMemoryRunProfileResolver, LoadCheckpointPayloadRequest,
-        LoopCheckpointKind, LoopCheckpointRequest, LoopRunContext, RunProfileResolutionRequest,
-        RunProfileResolver, StageCheckpointPayloadRequest,
+        CapabilityInputRef, CapabilitySurfaceVersion, InMemoryRunProfileResolver, LoopRunContext,
+        RunProfileResolutionRequest, RunProfileResolver,
     };
-    use ironclaw_turns::test_support::in_memory_loop_checkpoint_store;
-    use ironclaw_turns::{
-        ProcessLoopCheckpointStore, TurnActor, TurnCheckpointId, TurnId, TurnRunId, TurnScope,
-    };
+    use ironclaw_turns::{TurnActor, TurnId, TurnRunId, TurnScope};
 
     async fn test_run_context() -> LoopRunContext {
         let tenant_id = TenantId::new("tenant-surf-prompt-test").unwrap();
@@ -2848,153 +2843,6 @@ mod tests {
             ThreadScopeResolver::resolve(&ownerless, ctx_a.actor()).owner_user_id,
             None,
         );
-    }
-
-    fn test_checkpoint_port(
-        context: LoopRunContext,
-    ) -> (
-        HostManagedLoopCheckpointPort,
-        Arc<ProcessLoopCheckpointStore>,
-    ) {
-        let checkpoint_store = Arc::new(in_memory_loop_checkpoint_store());
-        let milestone_sink = Arc::new(InMemoryLoopHostMilestoneSink::default());
-        let port =
-            HostManagedLoopCheckpointPort::new(context, checkpoint_store.clone(), milestone_sink);
-        (port, checkpoint_store)
-    }
-
-    #[tokio::test]
-    async fn checkpoint_port_load_payload_roundtrips_staged_payload() {
-        let context = test_run_context().await;
-        let expected_schema_id = context.checkpoint_schema_id.clone();
-        let expected_schema_version = context.checkpoint_schema_version;
-        let (port, _checkpoint_store) = test_checkpoint_port(context);
-        let payload = br#"{"iteration":3}"#.to_vec();
-
-        let state_ref = port
-            .stage_checkpoint_payload(StageCheckpointPayloadRequest {
-                kind: LoopCheckpointKind::BeforeSideEffect,
-                schema_id: expected_schema_id.clone(),
-                payload: payload.clone(),
-            })
-            .await
-            .expect("stage checkpoint payload");
-        let checkpoint_id = port
-            .checkpoint(LoopCheckpointRequest {
-                kind: LoopCheckpointKind::BeforeSideEffect,
-                state_ref,
-                gate_ref: None,
-            })
-            .await
-            .expect("write checkpoint metadata");
-
-        let loaded = port
-            .load_checkpoint_payload(LoadCheckpointPayloadRequest {
-                checkpoint_id,
-                expected_schema_id: expected_schema_id.clone(),
-                expected_schema_version,
-            })
-            .await
-            .expect("load checkpoint payload");
-
-        assert_eq!(loaded.kind, LoopCheckpointKind::BeforeSideEffect);
-        assert_eq!(loaded.schema_id, expected_schema_id);
-        assert_eq!(loaded.schema_version, expected_schema_version);
-        assert_eq!(loaded.payload.as_bytes(), payload.as_slice());
-    }
-
-    #[tokio::test]
-    async fn checkpoint_port_load_payload_rejects_schema_mismatch() {
-        let context = test_run_context().await;
-        let expected_schema_id = context.checkpoint_schema_id.clone();
-        let expected_schema_version = context.checkpoint_schema_version;
-        let (port, _checkpoint_store) = test_checkpoint_port(context);
-        let state_ref = port
-            .stage_checkpoint_payload(StageCheckpointPayloadRequest {
-                kind: LoopCheckpointKind::BeforeModel,
-                schema_id: expected_schema_id.clone(),
-                payload: b"{}".to_vec(),
-            })
-            .await
-            .expect("stage checkpoint payload");
-        let checkpoint_id = port
-            .checkpoint(LoopCheckpointRequest {
-                kind: LoopCheckpointKind::BeforeModel,
-                state_ref,
-                gate_ref: None,
-            })
-            .await
-            .expect("write checkpoint metadata");
-
-        let error = port
-            .load_checkpoint_payload(LoadCheckpointPayloadRequest {
-                checkpoint_id,
-                expected_schema_id: CheckpointSchemaId::new("different_checkpoint_schema")
-                    .expect("valid schema"),
-                expected_schema_version,
-            })
-            .await
-            .expect_err("schema mismatch must reject");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
-    }
-
-    #[tokio::test]
-    async fn checkpoint_port_load_payload_rejects_schema_version_mismatch() {
-        let context = test_run_context().await;
-        let expected_schema_id = context.checkpoint_schema_id.clone();
-        let stored_schema_version = context.checkpoint_schema_version;
-        let (port, _checkpoint_store) = test_checkpoint_port(context);
-        let state_ref = port
-            .stage_checkpoint_payload(StageCheckpointPayloadRequest {
-                kind: LoopCheckpointKind::BeforeModel,
-                schema_id: expected_schema_id.clone(),
-                payload: b"{}".to_vec(),
-            })
-            .await
-            .expect("stage checkpoint payload");
-        let checkpoint_id = port
-            .checkpoint(LoopCheckpointRequest {
-                kind: LoopCheckpointKind::BeforeModel,
-                state_ref,
-                gate_ref: None,
-            })
-            .await
-            .expect("write checkpoint metadata");
-
-        // Load with a bumped schema version — stored = N, expected = N+1.
-        let bumped_version =
-            ironclaw_turns::RunProfileVersion::new(stored_schema_version.as_u64() + 1);
-
-        let error = port
-            .load_checkpoint_payload(LoadCheckpointPayloadRequest {
-                checkpoint_id,
-                expected_schema_id,
-                expected_schema_version: bumped_version,
-            })
-            .await
-            .expect_err("schema version mismatch must reject");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Invalid);
-    }
-
-    #[tokio::test]
-    async fn checkpoint_port_load_payload_missing_metadata_is_unavailable() {
-        let context = test_run_context().await;
-        let expected_schema_id = context.checkpoint_schema_id.clone();
-        let expected_schema_version = context.checkpoint_schema_version;
-        let (port, _checkpoint_store) = test_checkpoint_port(context);
-
-        let error = port
-            .load_checkpoint_payload(LoadCheckpointPayloadRequest {
-                checkpoint_id: TurnCheckpointId::new(),
-                expected_schema_id,
-                expected_schema_version,
-            })
-            .await
-            .expect_err("missing metadata must reject");
-
-        assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
     }
 }
 

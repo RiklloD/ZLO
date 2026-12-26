@@ -13,12 +13,6 @@
 //! `/tenant-shared/reborn-identity` mount, and (3) records are partitioned by
 //! the per-call tenant so one owner-scoped store cannot leak identities across
 //! tenants.
-//!
-//! Lives in its own integration-test binary (mirroring
-//! `production_runtime_automations.rs`) so the CPU-heavy production build does
-//! not starve the lib unit tests' hard `RunTimeout` budgets, and is gated on
-//! `libsql` because the production-runtime path under test requires the libSQL
-//! substrate.
 
 #![deny(clippy::let_underscore_must_use)]
 use std::sync::Arc;

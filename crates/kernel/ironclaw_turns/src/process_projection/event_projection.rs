@@ -49,6 +49,19 @@ impl TurnEventProjectionSource for TurnEventProjectionFromProcessJournal {
         turn_event_page_from_process_journal(page)
     }
 
+    async fn read_turn_events_tail(
+        &self,
+        scope: &TurnScope,
+        owner_user_id: Option<&ironclaw_host_api::ids::UserId>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        let page = self
+            .source
+            .read_process_journal_tail(&scope.to_resource_scope(), owner_user_id, limit)
+            .await?;
+        turn_event_page_from_process_journal(page)
+    }
+
     async fn read_turn_event_log_after(
         &self,
         after: Option<EventCursor>,

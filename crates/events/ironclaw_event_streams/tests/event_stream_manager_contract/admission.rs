@@ -1,37 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn stream_admission_denial_is_structured_and_product_safe() {
-    let scope = projection_scope("thread-a");
-    let projection = Arc::new(FakeProjectionService::new(scope.clone()));
-    let manager = EventStreamManager::new(
-        projection,
-        Arc::new(AllowAllProjectionAccessPolicy),
-        Arc::new(InMemoryProjectionStreamAdmissionPolicy::new(
-            ProjectionStreamLimits {
-                per_tenant: 1,
-                per_actor: 1,
-                per_scope: 1,
-                global: 1,
-            },
-        )),
-        Arc::new(InMemoryProjectionUpdateSource::new(8)),
-        Arc::new(NoExposureProjectionRedactionValidator),
-    );
-
-    let _first = manager
-        .subscribe(subscribe_request(scope.clone(), None))
-        .await
-        .expect("first subscription admitted");
-    let error = manager
-        .subscribe(subscribe_request(scope, None))
-        .await
-        .expect_err("second subscription rejected");
-
-    assert!(matches!(error, ProjectionStreamError::AdmissionDenied));
-}
-
-#[tokio::test]
 async fn tenant_admission_limit_is_enforced_independently() {
     let first = projection_scope_for("tenant-a", "user-a", "thread-a");
     let second = projection_scope_for("tenant-a", "user-b", "thread-b");

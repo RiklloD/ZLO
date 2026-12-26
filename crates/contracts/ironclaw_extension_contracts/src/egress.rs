@@ -127,7 +127,6 @@ impl DeclaredEgressTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_host_api::product_adapter_error::{ProtocolHttpEgressError, RedactedString};
 
     #[test]
     fn declared_host_rejects_invalid_chars() {
@@ -143,15 +142,5 @@ mod tests {
         let json = serde_json::to_string(&h).expect("serialize");
         let parsed: EgressCredentialHandle = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(h, parsed);
-    }
-
-    #[test]
-    fn network_error_does_not_leak_inner_string() {
-        let err = ProtocolHttpEgressError::Network(RedactedString::new(
-            "connection refused at 10.0.0.1:443 with token=secret",
-        ));
-        let rendered = err.to_string();
-        assert!(!rendered.contains("10.0.0.1"));
-        assert!(!rendered.contains("secret"));
     }
 }

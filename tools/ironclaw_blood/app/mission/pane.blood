@@ -110,6 +110,9 @@ pub fn covers(s: zlo.State) -> bool { s.mission.size.w < NARROW_W }
 /// The whole conversation stands on it, over the garden.
 pub fn is_full(s: zlo.State) -> bool { zlo.mission.sheet.full(s) && !zlo.mission.reader.shown(s) }
 
+/// It lies over the whole garden: a narrow window has no room beside it, a whole conversation takes all there is.
+pub fn hides(s: zlo.State) -> bool { open(s) && (covers(s) || is_full(s)) }
+
 /// The pane's width: beside the garden, or all of it in a narrow window and for a whole
 /// conversation.
 pub fn width(s: zlo.State) -> f32 {

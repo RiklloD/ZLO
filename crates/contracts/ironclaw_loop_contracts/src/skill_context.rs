@@ -20,7 +20,7 @@
 //!
 //! # Fail-closed semantics
 //!
-//! If trust or visibility data is missing, the snapshot version does not match entries,
+//! If trust data is missing, the snapshot version does not match entries,
 //! model-visible fields contain unsafe internal markers, or prompt content exceeds configured
 //! context budgets, the service returns an error rather than silently degrading. This ensures
 //! that an unconfigured or corrupt snapshot never leaks capabilities to the model.
@@ -60,10 +60,6 @@ pub enum SkillContextError {
     #[error("skill context: trust data missing")]
     TrustDataMissing,
 
-    /// Visibility data is missing for one or more skills.
-    #[error("skill context: visibility data missing")]
-    VisibilityDataMissing,
-
     /// Snapshot version does not match the entry data.
     #[error("skill context: invalid snapshot version")]
     InvalidSnapshotVersion,
@@ -79,10 +75,6 @@ pub enum SkillContextError {
     /// Model-visible skill context exceeds configured context budgets.
     #[error("skill context: context budget exceeded")]
     ContextBudgetExceeded,
-
-    /// An internal error that cannot be attributed to trust, visibility, or budget validation.
-    #[error("skill context: internal error")]
-    Internal,
 }
 
 /// Validated model-visible skill name.
@@ -168,15 +160,6 @@ pub enum SkillTrustLevel {
     Installed,
     /// User-placed/trusted skill — description and, once loaded, prompt content.
     Trusted,
-}
-
-impl SkillTrustLevel {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Installed => "installed",
-            Self::Trusted => "trusted",
-        }
-    }
 }
 
 /// Activation state for a skill in the current run.
@@ -468,25 +451,6 @@ impl SkillContextSource for SkillContextService {
 }
 
 // ---------------------------------------------------------------------------
-// Noop implementation
-// ---------------------------------------------------------------------------
-
-/// A no-op implementation of [`SkillContextSource`] that always returns an empty list.
-///
-/// Useful for composition and testing when no skill context is needed.
-pub struct NoopSkillContextSource;
-
-#[async_trait]
-impl SkillContextSource for NoopSkillContextSource {
-    async fn skill_snippets(
-        &self,
-        _run_snapshot: &SkillRunSnapshot,
-    ) -> Result<Vec<SkillContextSnippet>, SkillContextError> {
-        Ok(vec![])
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -538,25 +502,6 @@ mod snippet_ref_tests {
             content_ref.as_str(),
             "msg:snippet.skill.alpha.0.754017343901aa5b"
         );
-    }
-
-    #[test]
-    fn skill_snippet_model_message_ref_is_deterministic_for_identical_content() {
-        let first = skill_snippet_model_message_ref(
-            "skill:listing",
-            "Header line",
-            "Header line\n\n- alpha: a\n- bravo: b",
-            0,
-        )
-        .expect("valid ref");
-        let second = skill_snippet_model_message_ref(
-            "skill:listing",
-            "Header line",
-            "Header line\n\n- alpha: a\n- bravo: b",
-            0,
-        )
-        .expect("valid ref");
-        assert_eq!(first, second, "unchanged content must produce the same ref");
     }
 
     /// Stale-ref regression: the available-skills listing's first line (and

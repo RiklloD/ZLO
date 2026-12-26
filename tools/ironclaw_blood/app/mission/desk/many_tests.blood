@@ -1,0 +1,231 @@
+/// An account with far more going on than a window shows: what a picture of the desk costs, counted in rows laid out and
+/// lists gathered, and that everything stands where it would if every row were there.
+namespace zlo.mission.desk.many_tests
+
+/// `n` finished projects in twenty profiles, the first `unread` of them not read yet, each with a result of one line or two.
+fn account(n: u64, unread: u64) -> zlo.client.mission.MissionMap {
+    let map = zlo.client.mission.MissionMap { revision: 1 }
+    for f in 0..20u64 { map.profiles.push(zlo.client.mission.MapProfile { profile_id: "f$f", display_name: "Profile $f" }) }
+    for i in 0..n {
+        let said = if i % 3 == 0 { "Done." } else { "Looked at part $i of the work and wrote down what is left to do, with the reasons for each step and who it is for." }
+        map.profiles[i % 20].projects.push(zlo.client.mission.MapProject {
+            project_id: "p$i", lead_thread_id: "p$i", title: "Conversation $i", state: .Known(if i < unread { .CompleteUnread } else { .CompleteRead })
+            outcome: .Some(said), last_activity_at: zlo.scenes.data.NOW - i.to_i64() * 60_000, engine: zlo.client.inbox.InboxEngine { runtime_id: "" }
+        })
+    }
+    map
+}
+
+fn garden(n: u64, unread: u64) -> zlo.State needs { std.sys.Random } {
+    let s = zlo.mission.driving.garden(account(n, unread))
+    s.frame.sidebar_open = true
+    s.prefs.mission_place = "activity"
+    // Nothing moves by itself.
+    s.window.active = false
+    s
+}
+
+fn page(w: ui.Scene<zlo.Msg>) -> ui.Id {
+    let .Some(id) = zlo.kit.find_described(w, "mission:activity") else { assert false; return ui.Id.none() }
+    id
+}
+
+fn row(w: ui.Scene<zlo.Msg>, i: u64) -> ui.Id { page(w).child("mc-now-New to read").child("rows").child("mc-now-mc-p-p$i") }
+
+/// Where row `i` stands in the page, and how tall it is; nothing where it is not laid out.
+fn stands(w: ui.Scene<zlo.Msg>, i: u64) -> Option<(f32, f32)> {
+    let .Some(at) = w.slab.v.decl.find(row(w, i)) else { return .None }
+    let r = w.slab.laid.target[at.to_u64()]
+    .Some((r.y, r.h))
+}
+
+fn wheel(mut s: zlo.State, mut w: ui.Scene<zlo.Msg>, dy: f32) { zlo.hand.act(mut s, mut w, [.Wheel { x: 120.0, y: 450.0, dy }]) }
+
+test "a picture lays out the rows near the window, however many there are" {
+    provide { std.sys.Random.Fixed } {
+        let some: Vec<u64> = []
+        for n in [60u64, 300, 1045] {
+            let s = garden(n, n)
+            let w = zlo.hand.window(mut s)
+            defer w.close()
+            some.push(s.mission.desk.activity.laid)
+        }
+        assert some[1] <= 30 && some[2] == some[1]
+        assert some[0] <= some[1]
+    }
+}
+
+test "the lists are gathered when the map changes, not for a picture" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(300, 300)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let was = s.mission.desk.going.gathered
+        for k in 0..6u64 { zlo.hand.act(mut s, mut w, [.Move { x: 600.0 + k.to_f32() * 9.0, y: 400.0 }]) }
+        for _ in 0..6 { wheel(mut s, mut w, 90.0) }
+        assert s.mission.desk.going.gathered == was
+        zlo.mission.mark_read(mut s, "p0")
+        for _ in 0..3 { w.invalidate(); zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 100_000_000 }]) }
+        assert s.mission.desk.going.gathered == was + 1
+        assert s.mission.desk.going.still[0].things.len() == 299
+    }
+}
+
+test "an open timeline makes its results when the map changes, not after every turn" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(300, 100)
+        zlo.mission.ledger.open(mut s, .None)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let was = made(s)
+        for k in 0..4u64 { zlo.hand.act(mut s, mut w, [.Move { x: 600.0 + k.to_f32() * 9.0, y: 400.0 }]) }
+        assert made(s) == was && was > 0
+        zlo.mission.mark_read(mut s, "p0")
+        w.invalidate()
+        zlo.hand.act(mut s, mut w, [.Tick { now_ns: s.now_ns + 100_000_000 }])
+        assert made(s) == was + 1
+        assert if s.mission.ledger.open is .Some(x) { x.top.came.len() == 300 && x.top.came.any({ l => l.key == "p-p0" && l.kind is .Read }) } else { false }
+    }
+}
+
+fn made(s: zlo.State) -> u64 { if s.mission.ledger.open is .Some(x) { x.made } else { 0 } }
+
+test "every row stands where it would if all were laid out" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(48, 48)
+        // A window as tall as the whole list has every row near it.
+        let all = ui.Scene.new<zlo.Msg>(1440.0, 6_000.0)
+        defer all.close()
+        zlo.hand.act(mut s, mut all, [.Tick { now_ns: 0 }, .Tick { now_ns: 1_000_000 }])
+        let t = garden(48, 48)
+        let w = zlo.hand.window(mut t)
+        defer w.close()
+        let compared: u64 = 0
+        for step in 0..14u64 {
+            // Where the last one stands is a guess until the rows before it were seen, far under the window.
+            for i in 0..47u64 {
+                let .Some(whole) = stands(all, i) else { assert false; return }
+                if stands(w, i) is .Some(at) { assert at.0 == whole.0 && at.1 == whole.1; compared += 1 }
+            }
+            wheel(mut t, mut w, if step < 9 { 330.0 } else { -610.0 })
+        }
+        assert compared > 300
+    }
+}
+
+test "all the way down and back no row ever moves, and what the window shows is there" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(200, 200)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        let known: Map<u64, (f32, f32)> = Map.new()
+        for step in 0..52u64 {
+            let off = w.scroll_of(page(w))
+            let window = w.rect_of(page(w)) ?? ui.Rect.zero()
+            let (first, last): (Option<f32>, f32) = (.None, 0.0)
+            // Where the last one stands is a guess until the rows before it were seen, far under the window.
+            for i in 0..199u64 {
+                let .Some(at) = stands(w, i) else { continue }
+                if known.lookup(i) is .Some(was) { assert was.0 == at.0 && was.1 == at.1 } else { known.insert(i, at) }
+                // Each stands right under the one before it, laid out now or not.
+                if i > 0 && known.lookup(i - 1) is .Some(over) { assert over.0 + over.1 == at.0 }
+                if i > 0 { if first is .None && at.0 + at.1 > window.y + off { first = .Some(at.0) }; if at.0 < window.y + off + window.h { last = at.0 + at.1 } }
+            }
+            assert off < 200.0 || (first ?? 1.0e9) <= window.y + off + 1.0
+            assert step > 38 || last >= window.y + off + window.h - 1.0
+            wheel(mut s, mut w, if step < 36 { 330.0 } else { -790.0 })
+        }
+        assert known.len() == 199
+    }
+}
+
+test "the last row is there, and the one with the keyboard keeps it with those round it" {
+    provide { std.sys.Random.Fixed } {
+        let map = account(60, 0)
+        for i in 0..60u64 {
+            let x = zlo.mission.driving.approval("ask-$i")
+            map.attention.push(zlo.client.mission.AttentionItem { thread_id: "p$i", root_thread_id: "p$i", profile_id: "f0", raised_at: zlo.scenes.data.NOW - 9_000_000 + i.to_i64() * 1_000, ..x })
+        }
+        let s = zlo.mission.driving.garden(move map)
+        s.frame.sidebar_open = true
+        s.prefs.mission_place = "activity"
+        s.window.active = false
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        assert s.mission.desk.activity.laid < 40
+        assert w.slab.v.decl.find(asks(w, 59)) is .Some(_)
+        zlo.hand.act(mut s, mut w, [.Focus { id: asks(w, 3).child("row").child("hit") }])
+        assert s.mission.desk.activity.near.held == .Some("mc-now-mc-p-p3")
+        for _ in 0..8 { wheel(mut s, mut w, 300.0) }
+        // It is far over the window now, and still has the keyboard.
+        assert w.scroll_of(page(w)) > 1_500.0 && zlo.kit.focus_in(w, asks(w, 3))
+        for i in 0..16u64 { assert w.slab.v.decl.find(asks(w, i)) is .Some(_) }
+    }
+}
+
+fn asks(w: ui.Scene<zlo.Msg>, i: u64) -> ui.Id { page(w).child("mc-now-Waiting on you").child("rows").child("mc-now-mc-p-p$i") }
+
+test "one that is read goes, the others move up, and the page stays where it was" {
+    provide { std.sys.Random.Fixed } {
+        let s = garden(120, 120)
+        let w = zlo.hand.window(mut s)
+        defer w.close()
+        for _ in 0..8 { wheel(mut s, mut w, 300.0) }
+        let off = w.scroll_of(page(w))
+        let (.Some(gone), .Some(next)) = (stands(w, 40), stands(w, 41)) else { assert false; return }
+        zlo.mission.mark_read(mut s, "p40")
+        zlo.hand.look(mut s, mut w)
+        assert w.scroll_of(page(w)) == off && stands(w, 40) is .None
+        assert stands(w, 41) == .Some((gone.0, next.1))
+    }
+}
+
+/// The names of what goes on, gathered afresh.
+fn said(groups: [zlo.mission.desk.going.Group]) -> str {
+    let out = ""
+    for g in groups { for i in 0..g.things.len() { let x = g.things[i]; out.push("${g.sign} ${g.keys[i]} ${x.title} ${x.said ?? ""} ${x.since ?? 0} ${x.ember}\n") } }
+    out
+}
+
+fn is_true(mut s: zlo.State) -> bool {
+    let _ = zlo.mission.desk.going.keep(mut s)
+    let still = zlo.mission.desk.going.still_now(s)
+    let busy = zlo.mission.desk.going.busy_now(s, still)
+    said(s.mission.desk.going.still) == said(still) && said(s.mission.desk.going.busy) == said(busy)
+}
+
+test "what is kept is how things stand after everything that changes the map" {
+    provide { std.sys.Random.Fixed } {
+        let s = zlo.mission.driving.garden(zlo.scenes.data.day())
+        assert is_true(mut s) && said(s.mission.desk.going.still).len() > 50 && s.mission.desk.going.busy.len() == 1
+        let now = s.wall_ms
+        let working = s.mission.desk.going.busy[0].things[0].id.clone()
+        let thread = match working { .Task(id) => id.clone(), .Project(id) => id.clone(), _ => "" }
+        let verb = zlo.client.mission.MissionLiveVerb { thread_id: thread, verb: "Sweeping the floor", activity_seq: 9_000 }
+        assert s.mission.store.set_live_verb(verb) && is_true(mut s) && said(s.mission.desk.going.busy).contains("weeping the floor")
+        s.wall_ms += 47 * 60_000
+        assert is_true(mut s)
+        s.mission.store.slept(47 * 60_000)
+        assert is_true(mut s)
+        let _ = s.mission.store.escalate(now + 86_400_000, .Here)
+        assert is_true(mut s)
+        let refs: Vec<str> = [a.source_ref.clone() for a in s.mission.store.map.attention]
+        assert refs.len() > 0
+        s.mission.queue.surfaced = .Some(refs[refs.len() - 1].clone())
+        assert is_true(mut s)
+        let _ = s.mission.store.mark_seen(refs[0], now)
+        assert is_true(mut s)
+        let _ = s.mission.store.drop_attention(refs[0])
+        assert is_true(mut s)
+        for f in s.mission.store.map.clone().profiles { for p in f.projects {
+            let _ = s.mission.store.mark_read(p.project_id, now)
+            assert is_true(mut s)
+            let _ = s.mission.store.settle(p.project_id, now)
+            assert is_true(mut s)
+        } }
+        let _ = s.mission.store.undo_settle()
+        assert is_true(mut s)
+        let _ = s.mission.store.add_planning(s.mission.store.map.profiles[0].profile_id.clone(), "Something new", now)
+        assert is_true(mut s) && said(s.mission.desk.going.busy).contains("Something new")
+    }
+}

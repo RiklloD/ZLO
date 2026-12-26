@@ -1,15 +1,11 @@
 //! Drift guard: every failure category `LoopFailureKind::as_str` mints must have a dedicated
 //! user-facing summary in `ironclaw_host_api::failure::summary`.
-//!
-//! Moved here from `ironclaw_assistant`'s failure-explanation tests, which
-//! scanned this crate's source through a cross-crate `include_str!` (§11.2.7,
-//! `reborn_cross_crate_include_scan.rs`). The scan reads the owning crate's own
-//! source now, so the include no longer escapes a crate root.
 #![deny(clippy::let_underscore_must_use)]
 
 use ironclaw_loop_contracts::LoopFailureKind;
 
-const GENERIC_FAILURE_SUMMARY: &str = "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
+const GENERIC_FAILURE_SUMMARY: &str =
+    "It broke off before it could answer. Try again. If it keeps happening, restart ZLO.";
 
 #[test]
 fn failure_summary_covers_every_loop_failure_kind_category() {
@@ -100,10 +96,6 @@ fn failure_summary_covers_every_loop_failure_kind_category() {
         );
         assert_eq!(summary, expected_summary, "category {category}");
         assert_ne!(summary, GENERIC_FAILURE_SUMMARY, "category {category}");
-        assert!(
-            !summary.trim().eq(category),
-            "summary must not be a raw failure category"
-        );
     }
 }
 

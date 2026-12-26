@@ -69,11 +69,6 @@ fn renders_unknown_timezone_fallback() {
     assert!(text.contains("ask the user"), "{text}");
 }
 
-// Note: the previous `invalid_timezone_falls_back_to_unknown` test is no longer
-// applicable. The timezone is now `UserProfileContext.timezone: Option<chrono_tz::Tz>`
-// — invalid IANA names are rejected at the producer boundary at parse time, by
-// construction. There is no runtime fallback to exercise; misuse is a compile error.
-
 #[test]
 fn communication_none_renders_identical_to_time_only_baseline() {
     // Verifies that adding communication: None does not change the rendered

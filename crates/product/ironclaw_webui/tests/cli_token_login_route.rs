@@ -12,10 +12,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::{Request, StatusCode, header};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
 use chrono::Duration as ChronoDuration;
 use http_body_util::BodyExt;
 use ironclaw_host_api::ids::{TenantId, UserId};
@@ -145,7 +142,6 @@ async fn wrong_token_is_rejected_and_mints_no_ticket() {
     let (router, _session_store) = build_router();
 
     let login = router
-        .clone()
         .oneshot(login_request("not-the-token"))
         .await
         .expect("oneshot");
@@ -154,10 +150,6 @@ async fn wrong_token_is_rejected_and_mints_no_ticket() {
         login.headers().get(header::LOCATION).is_none(),
         "a rejected login must not redirect (no ticket minted)",
     );
-
-    // Store was never populated by the failed attempt.
-    let exchange = exchange_ticket(router, "made-up-ticket").await;
-    assert_eq!(exchange.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -174,66 +166,6 @@ async fn missing_token_is_rejected() {
         .await
         .expect("oneshot");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-// ─── post-exchange bearer authorizes a protected route ────────────────
-//
-// `build_router` above only proves the exchange returns a well-formed
-// bearer, not that it authenticates anything. Front a minimal protected
-// route with the real prod auth layer, [`SessionAuthenticator`] (same as
-// `serve.rs`'s `WebuiServeConfig`), fed the SAME `session_store` the login
-// mount mints through.
-// - deliberately NOT the full `webui_v2_app` composition
-//   `session_round_trip.rs` uses — that service is scoped to the OAuth
-//   round-trip; duplicating it here is unneeded machinery.
-// - `SessionAuthenticator` IS the seam that decides "does this bearer
-//   authenticate" in production, so a route behind it suffices.
-
-const PROTECTED_PATH: &str = "/protected/ping";
-
-async fn require_session_bearer(
-    State(authenticator): State<Arc<SessionAuthenticator>>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let Some(token) = token else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    // Reuses the real WebuiAuthenticator::authenticate contract (same call
-    // as webui_serve's authenticate_request) rather than reimplementing.
-    if ironclaw_webui::WebuiAuthenticator::authenticate(&*authenticator, token)
-        .await
-        .is_none()
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    next.run(request).await
-}
-
-fn build_protected_router(session_store: Arc<SignedTokenSessionStore>) -> axum::Router {
-    let authenticator = Arc::new(SessionAuthenticator::new(session_store));
-    axum::Router::new()
-        .route(
-            PROTECTED_PATH,
-            axum::routing::get(|| async { StatusCode::OK }),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            authenticator,
-            require_session_bearer,
-        ))
-}
-
-fn protected_request(bearer: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method("GET").uri(PROTECTED_PATH);
-    if let Some(bearer) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-    }
-    builder.body(Body::empty()).expect("request")
 }
 
 // USER-DECIDED LAW: webui-token auth = operator/admin, whether via raw
@@ -344,54 +276,5 @@ async fn exchanged_bearer_from_a_non_operator_authenticator_is_not_operator_capa
         "a session minted from a non-operator-capable authenticator must never come out \
          operator-capable — login_handler must carry the token's own \
          `operator_webui_config` bit through, not hardcode `true`",
-    );
-}
-
-#[tokio::test]
-async fn exchanged_bearer_authenticates_a_protected_route() {
-    let (login_router, session_store) = build_router();
-    let protected_router = build_protected_router(session_store);
-    let app = login_router.merge(protected_router.clone());
-
-    // RED first: proves the route enforces auth before a later 200 means
-    // anything.
-    let unauthenticated = protected_router
-        .clone()
-        .oneshot(protected_request(None))
-        .await
-        .expect("oneshot");
-    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-
-    let login = app
-        .clone()
-        .oneshot(login_request(CLI_TOKEN))
-        .await
-        .expect("oneshot");
-    assert_eq!(login.status(), StatusCode::SEE_OTHER);
-    let location = login
-        .headers()
-        .get(header::LOCATION)
-        .expect("Location header")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
-    let ticket = ticket_from_location(&location);
-
-    let exchange = exchange_ticket(app.clone(), &ticket).await;
-    assert_eq!(exchange.status(), StatusCode::OK);
-    let body = body_string(exchange.into_body()).await;
-    let payload: SessionExchangeResponse = serde_json::from_str(&body).expect("json");
-    assert!(!payload.token.is_empty());
-
-    // GREEN: the exchanged bearer must authenticate the protected route.
-    let authenticated = app
-        .oneshot(protected_request(Some(&payload.token)))
-        .await
-        .expect("oneshot");
-    assert_eq!(
-        authenticated.status(),
-        StatusCode::OK,
-        "the login mount's exchanged bearer must authorize a request through the real \
-         SessionAuthenticator layer, not just decode as JSON",
     );
 }

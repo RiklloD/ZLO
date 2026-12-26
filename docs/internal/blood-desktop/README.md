@@ -46,7 +46,7 @@ Working rules for the code are in `tools/ironclaw_blood/AGENTS.md`.
 ```sh
 cd tools/ironclaw_blood
 ./bootstrap.sh --install     # once: the pinned Blood compiler, and wgpu-native on Linux
-export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.19:$PATH"
+export PATH="$HOME/.local/blood:$HOME/.local/blood-0.0.23:$PATH"
 blood build zlo.main -o build/zlo
 ./build/zlo --scene mission-now              # one screen with made-up data
 ZLO_HOME=/some/empty/folder ./build/zlo      # the app on data of its own; it refuses yours unless you say --mine

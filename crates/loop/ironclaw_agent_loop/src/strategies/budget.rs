@@ -19,9 +19,6 @@ pub(crate) trait BudgetStrategy: Send + Sync {
     fn wall_clock_limit(&self, state: &LoopExecutionState) -> Option<Duration>;
 }
 
-#[cfg(test)]
-fn assert_budget_strategy_object_safe(_: &dyn BudgetStrategy) {}
-
 /// Default iteration ceiling: a runaway backstop, not an operational budget.
 ///
 /// Real turns must never hit this. `ResourceBudgetPolicy.max_model_calls`,
@@ -80,25 +77,6 @@ mod tests {
     };
 
     use super::*;
-
-    #[test]
-    fn budget_strategy_is_object_safe() {
-        assert_budget_strategy_object_safe(&DefaultBudgetStrategy::default());
-    }
-
-    #[test]
-    fn fixed_budget_exercises_trait_surface() {
-        let state = LoopExecutionState::initial_for_run(&test_run_context());
-        let strategy: &dyn BudgetStrategy = &DefaultBudgetStrategy::default();
-
-        assert_eq!(
-            (
-                strategy.iteration_limit(&state),
-                strategy.wall_clock_limit(&state)
-            ),
-            (DEFAULT_ITERATION_BACKSTOP, None)
-        );
-    }
 
     #[test]
     fn default_budget_strategy_is_a_runaway_backstop_with_no_wall_clock() {

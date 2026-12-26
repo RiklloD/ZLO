@@ -121,8 +121,6 @@ pub enum WasmHookRuntimeError {
     CachePoisoned,
 }
 
-impl WasmHookRuntimeError {}
-
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedWasmHook {
     module: Arc<Module>,

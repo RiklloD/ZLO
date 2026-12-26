@@ -57,23 +57,6 @@ impl EventStreamManager {
         }
     }
 
-    pub fn from_services(
-        projection: Arc<dyn EventProjectionService>,
-        access_policy: Arc<dyn ProjectionAccessPolicy>,
-        admission_policy: Arc<dyn ProjectionStreamAdmissionPolicy>,
-        update_source: Arc<dyn ProjectionUpdateSource>,
-        redaction_validator: Arc<dyn ProjectionRedactionValidator>,
-    ) -> Self {
-        Self {
-            projection,
-            access_policy,
-            admission_policy,
-            update_source,
-            redaction_validator,
-            validation_cache: ProjectionValidationCache::default(),
-        }
-    }
-
     pub async fn fetch_snapshot(
         &self,
         request: ProjectionFetchRequest,
@@ -150,7 +133,7 @@ impl EventStreamManager {
             }
             Some(cursor) => match self
                 .projection
-                .updates(ProjectionRequest {
+                .updates_to_head(ProjectionRequest {
                     scope: request.scope.clone(),
                     after: Some(cursor.clone()),
                     limit: request.limit,
@@ -361,19 +344,7 @@ impl EventStreamManager {
         limit: usize,
         allow_rebase_baseline: bool,
     ) -> Result<ProductProjectionEnvelope, ProjectionStreamError> {
-        let after = None;
-        self.snapshot_envelope_after(scope, limit, after, allow_rebase_baseline)
-            .await
-    }
-
-    async fn snapshot_envelope_after(
-        &self,
-        scope: &ProjectionScope,
-        limit: usize,
-        after: Option<ProjectionCursor>,
-        allow_rebase_baseline: bool,
-    ) -> Result<ProductProjectionEnvelope, ProjectionStreamError> {
-        match self.load_snapshot(scope, limit, after).await {
+        match self.load_snapshot(scope, limit, None).await {
             Ok(snapshot) => Ok(ProductProjectionEnvelope::ThreadSnapshot(snapshot)),
             Err(ProjectionError::RebaseRequired { earliest, .. }) if allow_rebase_baseline => {
                 self.snapshot_envelope_at_rebase_cursor(scope, limit, *earliest)
@@ -383,6 +354,9 @@ impl EventStreamManager {
         }
     }
 
+    /// The state a stream starts from. It stands at the stream head, however
+    /// long the stream is: a first page would leave the subscriber behind the
+    /// live tail, and it would be behind again after every reconnect.
     async fn load_snapshot(
         &self,
         scope: &ProjectionScope,
@@ -390,7 +364,7 @@ impl EventStreamManager {
         after: Option<ProjectionCursor>,
     ) -> Result<ProjectionSnapshot, ProjectionError> {
         self.projection
-            .snapshot(ProjectionRequest {
+            .snapshot_at_head(ProjectionRequest {
                 scope: scope.clone(),
                 after,
                 limit,

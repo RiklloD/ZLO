@@ -224,38 +224,6 @@ fn bounded_ring_same_run_length_counts_trailing_run() {
 }
 
 #[test]
-fn capability_call_signature_is_stable_under_key_reordering() {
-    let capability = CapabilityId::new("demo.echo").unwrap();
-    let reordered = CapabilityId::new("demo.echo").unwrap();
-    let first = CapabilityCallSignature::from_call(
-        capability,
-        &json!({"b": 2, "a": {"d": false, "c": [1, null]}}),
-    )
-    .unwrap();
-    let second = CapabilityCallSignature::from_call(
-        reordered,
-        &json!({"a": {"c": [1, null], "d": false}, "b": 2}),
-    )
-    .unwrap();
-
-    assert_eq!(first, second);
-}
-
-#[test]
-fn capability_call_signature_is_stable_across_pretty_vs_minified_inputs() {
-    let capability = CapabilityId::new("demo.echo").unwrap();
-    let minified: serde_json::Value =
-        serde_json::from_str(r#"{"a":1,"b":[2,3],"c":{"d":4}}"#).unwrap();
-    let pretty: serde_json::Value =
-        serde_json::from_str("{\n  \"a\": 1,\n  \"b\": [2, 3],\n  \"c\": {\n    \"d\": 4\n  }\n}")
-            .unwrap();
-
-    let from_minified = CapabilityCallSignature::from_call(capability.clone(), &minified).unwrap();
-    let from_pretty = CapabilityCallSignature::from_call(capability, &pretty).unwrap();
-    assert_eq!(from_minified.args_hash, from_pretty.args_hash);
-}
-
-#[test]
 fn capability_call_signature_is_stable_under_nested_key_reordering() {
     let capability = CapabilityId::new("demo.echo").unwrap();
     let first = CapabilityCallSignature::from_call(
@@ -287,47 +255,6 @@ fn capability_call_signature_is_stable_under_nested_key_reordering() {
     )
     .unwrap();
     assert_eq!(first.args_hash, second.args_hash);
-}
-
-#[test]
-fn serde_json_rejects_non_finite_numbers_before_signature_construction() {
-    let capability = CapabilityId::new("demo.echo").unwrap();
-    let nan = serde_json::Number::from_f64(f64::NAN);
-    let infinity = serde_json::Number::from_f64(f64::INFINITY);
-    // serde_json refuses to construct NaN/Infinity through its public API,
-    // so neither value can reach signature construction through a Number.
-    assert!(nan.is_none(), "serde_json refuses NaN at the Number level");
-    assert!(
-        infinity.is_none(),
-        "serde_json refuses Infinity at the Number level"
-    );
-
-    // A NaN-like token is also rejected at the parser boundary.
-    let parse: Result<serde_json::Value, _> = serde_json::from_str("NaN");
-    assert!(parse.is_err());
-
-    // Valid finite input still reaches signature construction successfully.
-    let ok = CapabilityCallSignature::from_call(capability, &json!({"x": 1.0}));
-    assert!(ok.is_ok());
-}
-
-#[test]
-fn initial_state_is_value_equal_across_calls() {
-    let context = test_run_context();
-    assert_eq!(
-        LoopExecutionState::initial_for_run(&context),
-        LoopExecutionState::initial_for_run(&context)
-    );
-}
-
-#[test]
-fn loop_execution_state_round_trips_through_json() {
-    let context = test_run_context();
-    let state = LoopExecutionState::initial_for_run(&context);
-    let value = serde_json::to_value(&state).unwrap();
-    let restored: LoopExecutionState = serde_json::from_value(value).unwrap();
-
-    assert_eq!(restored, state);
 }
 
 #[test]
@@ -513,41 +440,6 @@ fn compaction_prompt_snapshot_round_trips_through_checkpoints() {
 
     assert_eq!(restored.compaction_prompt, state.compaction_prompt);
     assert_eq!(restored.compaction_state, state.compaction_state);
-}
-
-#[test]
-fn loop_execution_state_has_no_control_state_field() {
-    // Grep-style assertion: when serialized, the JSON object must carry
-    // `stop_state` and `gate_state` and must NOT carry `control_state`.
-    let context = test_run_context();
-    let state = LoopExecutionState::initial_for_run(&context);
-    let value = serde_json::to_value(&state).unwrap();
-    let object = value.as_object().expect("state serializes as object");
-    assert!(
-        object.contains_key("stop_state"),
-        "missing stop_state on serialized LoopExecutionState"
-    );
-    assert!(
-        object.contains_key("gate_state"),
-        "missing gate_state on serialized LoopExecutionState"
-    );
-    assert!(
-        !object.contains_key("control_state"),
-        "unexpected control_state on serialized LoopExecutionState"
-    );
-}
-
-#[test]
-fn stop_and_gate_strategy_state_round_trip() {
-    let stop = StopStrategyState::default();
-    let stop_bytes = serde_json::to_vec(&stop).unwrap();
-    let stop_restored: StopStrategyState = serde_json::from_slice(&stop_bytes).unwrap();
-    assert_eq!(stop_restored, stop);
-
-    let gate = GateStrategyState::default();
-    let gate_bytes = serde_json::to_vec(&gate).unwrap();
-    let gate_restored: GateStrategyState = serde_json::from_slice(&gate_bytes).unwrap();
-    assert_eq!(gate_restored, gate);
 }
 
 /// Schema-id and kind validation live in the process checkpoint projection,
@@ -739,27 +631,6 @@ fn pending_auth_resume_denied_disposition_round_trips_through_checkpoint_payload
     assert_eq!(
         restored.pending_auth_resume, state.pending_auth_resume,
         "entire PendingAuthResume must round-trip without loss when disposition is Some(Denied)"
-    );
-}
-
-#[test]
-fn checkpoint_payload_without_auth_resume_slot_decodes_to_none() {
-    // Encode a state with no pending_auth_resume; decode must yield None.
-    let context = test_run_context();
-    let state = LoopExecutionState::initial_for_run(&context);
-    assert!(
-        state.pending_auth_resume.is_none(),
-        "initial state must have no pending_auth_resume"
-    );
-
-    // Round-trip through the normal encode/decode path.
-    let payload = encode_payload(&state);
-    let restored =
-        LoopExecutionState::from_checkpoint_payload(&payload, CheckpointKind::BeforeBlock)
-            .expect("decode checkpoint payload");
-    assert!(
-        restored.pending_auth_resume.is_none(),
-        "decoded state must have no pending_auth_resume when field was absent from payload"
     );
 }
 

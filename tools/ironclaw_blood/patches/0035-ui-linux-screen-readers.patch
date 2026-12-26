@@ -25,7 +25,7 @@ Tests: `a11y_tests.blood`, and `dev/reader-check` of ZLO, which asks the adapter
 checker. To hear a real window: `dev/xdrive --reader`.
 
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index 64adcfd..f2eef05 100644
+index 49f6484b..0c1c30e7 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
 @@ -86,13 +86,18 @@ pub const READ_ONLY: u8 = 32u8
@@ -48,18 +48,17 @@ index 64adcfd..f2eef05 100644
  /// count, realized or not; every other node is 0 of 0.
  @derive(Copy)
  pub struct Sem {
-@@ -723,6 +728,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-         let k = decl.kind[i]
-         let is_switch = false
+@@ -893,6 +898,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
          let is_dialog = false
-+        let is_heading = false
+         let is_draggable = false
+         let is_input_handler = false
 +        let own_field: Option<ui.engine.Mark> = .None
          let field_label = Option<(u32, u32)>.None
          let flags: u8 = 0u8
          let vat: u32 = 0u32
-@@ -737,8 +744,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-                 is_switch = is_switch || mk.is_switch
-                 is_dialog = is_dialog || mk.is_dialog
+@@ -910,8 +916,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                 is_draggable = is_draggable || mk.draggable
+                 is_input_handler = is_input_handler || mk.input_handler
                  if mk.field_label is .Some(_) { field_label = mk.field_label }
 -                flags = flags | (mk.flags & 63u8)
 -                if mk.value_len > 0u32 {
@@ -70,14 +69,16 @@ index 64adcfd..f2eef05 100644
                      vat = mk.value_at
                      vlen = mk.value_len
                  }
-@@ -815,18 +824,20 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+@@ -1033,12 +1041,14 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                  a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
              }
              let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
 -            let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
 +            let written: Option<(u32, u32)> = if own_field is .Some(mk) { mk.text } else { Option.None }
 +            let (label_at, label_len) = field_label ?? written ?? (decl.text_at[i], raw_llen)
-             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+             let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
+-            let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
++            let final_role = if field_label is .Some(_) || written is .Some(_) { ui.engine.Role.TextField } else if is_heading { ui.engine.Role.Heading } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
              let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
 -            let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
 -            let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
@@ -87,23 +88,17 @@ index 64adcfd..f2eef05 100644
              let id = decl.id[i]
              if id == voice { saw_voice = true }
              a.curr.ids.push(id)
-             a.curr.nodes.push(ui.engine.Sem {
-                 id
-                 parent: sem_parent
--                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
-+                role: if field_label is .Some(_) || written is .Some(_) { ui.engine.Role.TextField } else if is_heading { ui.engine.Role.Heading } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
-                 label_at: lat
-                 label_len: llen
-                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
-@@ -940,6 +951,7 @@ fn mark_signature(decl: Decl) -> u64 {
+@@ -1208,7 +1218,8 @@ fn mark_signature(decl: Decl) -> u64 {
              | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
              | (if mark.draggable { 32u64 } else { 0u64 })
              | (if mark.input_handler { 64u64 } else { 0u64 })
-+            | (if mark.text is .Some(_) { 128u64 | (mark.caret.to_u64() << 20u64) | (mark.anchor.to_u64() << 42u64) } else { 0u64 })
+-            | (if mark.is_heading { 128u64 } else { 0u64 })
++            | (if mark.is_heading || (mark.text is .None && (mark.flags & ui.HEADING) != 0u8) { 128u64 } else { 0u64 })
++            | (if mark.text is .Some(_) { 65536u64 | (mark.caret.to_u64() << 20u64) | (mark.anchor.to_u64() << 42u64) } else { 0u64 })
          h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
          h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
          if mark.field_label is .Some((lat, llen)) {
-@@ -1134,7 +1146,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
+@@ -1403,7 +1414,7 @@ pub fn Access.speak(a: ui.engine.Access, id: ui.Id) -> str {
          if (value.flags & ui.SELECTED) != 0u8 { out.push(", selected") }
          if (value.flags & ui.DISABLED) != 0u8 { out.push(", dimmed") }
          if (value.flags & ui.READ_ONLY) != 0u8 { out.push(", read-only") }
@@ -112,73 +107,8 @@ index 64adcfd..f2eef05 100644
              out.push(", ")
              out.push_u64(value.pos_in_set)
              out.push(" of ")
-diff --git a/pkg/ui/a11y_tests.blood b/pkg/ui/a11y_tests.blood
-index 08ffc51..092f769 100644
---- a/pkg/ui/a11y_tests.blood
-+++ b/pkg/ui/a11y_tests.blood
-@@ -1463,3 +1463,60 @@ test "self-locking field edit leaves caret cleared and read_only toggle invalida
-         assert app.f.read_only && w.needs_routes_step()
-     }
- }
-+
-+// ── what `describe` and `decorative` speak of ──
-+
-+@derive(Copy)
-+struct Told { caret: u32 = 5, heading: bool = true }
-+
-+priv fn told_draw(s: Told, mut v: ui.View<u64>) {
-+    v.col("page", ui.Box {}) { mut v =>
-+        v.text("title", "Beds", ui.StyleId.none())
-+        if s.heading { v.describe(ui.HEADING, "") }
-+        // A container with children, described once it is closed.
-+        v.row("fact", ui.Box {}) { mut v =>
-+            v.text("name", "Branch", ui.StyleId.none())
-+            v.text("value", "main", ui.StyleId.none())
-+        }
-+        v.describe(0u8, "Branch: main")
-+        v.row("face", ui.Box {}) { mut v =>
-+            v.text("a", "Save", ui.StyleId.none())
-+            v.text("b", "Ctrl S", ui.StyleId.none())
-+        }
-+        v.decorative()
-+        // One just opened, while nothing is in it.
-+        v.col("open", ui.Box {}) { mut v =>
-+            v.describe(ui.EXPANDED, "Details")
-+            v.text("in", "More", ui.StyleId.none())
-+        }
-+        v.col("note", ui.Box { w: .Fixed(80.0), h: .Fixed(20.0) }) { mut v => v.spacer("text", .Fill, .Fill) }
-+        v.on_input { move _e => .Pass }
-+        v.describe_field("Message", "Hello", s.caret, 1u32, ui.LINES)
-+        v.rect("named", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0) })
-+        v.describe(ui.PASSED, "composer:t1")
-+    }
-+}
-+
-+priv fn told_on(mut s: Told, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
-+    if msg == 1u64 { s.caret = 2 }
-+    cmds
-+}
-+
-+test "what is described is the container just closed, a field an app paints says its caret, a name to find a node by is not told" {
-+    let (w, sh, s) = (ui.Scene.open<u64>(32, 300.0, 200.0), ui.FakeShell {}, Told {})
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, told_draw)
-+    let page = ui.key("page")
-+    assert w.a11y.speak(page.child("title")) == "Beds, heading"
-+    let fact = page.child("fact")
-+    assert w.a11y.speak(fact).contains("Branch: main") && w.a11y.speak(fact.child("value")) == "main, text"
-+    assert w.a11y.node(page.child("face").child("a")) is .None && w.a11y.node(page.child("face")) is .None
-+    assert w.a11y.speak(page.child("open")).contains("Details") && w.a11y.speak(page.child("open").child("in")) == "More, text"
-+    assert !w.a11y.speak(page.child("named")).contains("composer")
-+    let .Some(field) = w.a11y.node(page.child("note")) else { assert false; return }
-+    assert field.role is .TextField && field.pos_in_set == 6 && field.set_size == 2 && field.flags == ui.LINES
-+    assert w.a11y.speak(page.child("note")).contains("Message") && w.a11y.speak(page.child("note")).contains("Hello")
-+    // A caret that moves is told.
-+    ui.dispatch_with(mut w, mut s, 1u64, told_draw, told_on)
-+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, told_draw)
-+    assert w.a11y.update.nodes.len() == 1 && w.a11y.update.nodes[0].pos_in_set == 3
-+}
 diff --git a/pkg/ui/linux/a11y_linux.c b/pkg/ui/linux/a11y_linux.c
-index 6985d9f..39b59bf 100644
+index 6985d9fc..39b59bf2 100644
 --- a/pkg/ui/linux/a11y_linux.c
 +++ b/pkg/ui/linux/a11y_linux.c
 @@ -1,8 +1,13 @@
@@ -1581,10 +1511,10 @@ index 6985d9f..39b59bf 100644
      (void)a;
  }
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 129f051..14980c4 100644
+index 127cb6da..00f50c6c 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -281,6 +281,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+@@ -379,6 +379,9 @@ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
      if (s->focused == on) return;
      s->focused = on;
      if (s->kind == UI_SURFACE_XCB) ui_linux_ime_focus(s, on);
@@ -1594,17 +1524,17 @@ index 129f051..14980c4 100644
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
  
-@@ -1295,8 +1298,7 @@ uint64_t blood_ui_capabilities(void) {
- #endif
- #if UI_LINUX_HAS_WGPU
-     uint64_t caps = UI_CAP_UI_SCALE;
+@@ -1993,8 +1996,7 @@ uint64_t blood_ui_capabilities(void) {
+     const char *wl = getenv("WAYLAND_DISPLAY");
+     const char *x = getenv("DISPLAY");
+     if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
 -    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
 -    // registration and siiva{sv} signals is wired (UI_LINUX_A11Y_ENABLED == 0).
 +    // What a reader finds is told over AT-SPI (a11y_linux.c), where D-Bus is built in.
  #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
      caps |= UI_CAP_A11Y;
  #endif
-@@ -1739,6 +1741,28 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
+@@ -2463,6 +2465,28 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
  uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
      (void)host; (void)msg_out; (void)msg_cap; return 0u;
  }
@@ -1633,7 +1563,7 @@ index 129f051..14980c4 100644
  uint64_t blood_ui_a11y_update(
      uint64_t host,
      const UiA11yNode *nodes, uint64_t node_count,
-@@ -1750,9 +1774,8 @@ uint64_t blood_ui_a11y_update(
+@@ -2474,9 +2498,8 @@ uint64_t blood_ui_a11y_update(
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1645,7 +1575,7 @@ index 129f051..14980c4 100644
          ok = ui_linux_a11y_update(
              s->a11y, nodes, node_count, removed, removed_count, text_bytes, text_len,
              focus_id, focus_changed != 0uLL
-@@ -1773,9 +1796,8 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+@@ -2497,9 +2520,8 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
      BORROW_SHELL(s, host);
      if (!s || s->dead || !text || text_len == 0u) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -1657,10 +1587,10 @@ index 129f051..14980c4 100644
      return ok;
  #endif
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index bfd7c41..4f1b8ff 100644
+index b1693760..45d8d4ca 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -131,8 +131,21 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+@@ -133,8 +133,21 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
  #define UI_NO_CLIP      0xFFFFFFFFu
  
  // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
@@ -1684,10 +1614,10 @@ index bfd7c41..4f1b8ff 100644
      UiLinuxA11y *a,
      const UiA11yNode *nodes, uint64_t node_count,
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index ab328fc..bf5e54e 100644
+index bfcebbcd..914d8d41 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
-@@ -298,7 +298,7 @@ test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _S
+@@ -327,7 +327,7 @@ test "Slice 4 Linux a11y & IME: optional AT-SPI/text-input-v3 guards, 64B/32B _S
          assert h.contains("UI_LINUX_HAS_ATSPI") && h.contains("UI_LINUX_HAS_TEXT_INPUT")
          assert wl.contains("zwp_text_input_manager_v3_interface")
          assert wl.contains("zwp_text_input_v3_set_cursor_rectangle")
@@ -1696,7 +1626,7 @@ index ab328fc..bf5e54e 100644
          assert ax.contains("UI_LINUX_DEP_LIB(\"dbus-1\");")
          assert !ax.contains("blood_mac_") && !ax.contains("Knife") && !ax.contains("knife")
          assert p.contains("UI_LINUX_HAS_TEXT_INPUT")
-@@ -492,7 +492,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
+@@ -521,7 +521,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
          assert c.contains("s->wl_comp_ver >= 3u")
          assert wl.contains("fstat(fd, &st)")
          assert c.contains("snap_pt_for_buffer_scale(")
@@ -1706,7 +1636,7 @@ index ab328fc..bf5e54e 100644
          for opt in [
              "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
 diff --git a/pkg/ui/mac/a11y_mac.m b/pkg/ui/mac/a11y_mac.m
-index 4a3964e..819afcb 100644
+index 4a3964ee..819afcbd 100644
 --- a/pkg/ui/mac/a11y_mac.m
 +++ b/pkg/ui/mac/a11y_mac.m
 @@ -678,8 +678,9 @@ bool ui_mac_a11y_update(
@@ -1722,10 +1652,10 @@ index 4a3964e..819afcb 100644
              el.valueText = next_value;
          }
 diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
-index 31c5e38..fc79ee0 100644
+index 44974a6c..38dca279 100644
 --- a/pkg/ui/ui_host_abi.h
 +++ b/pkg/ui/ui_host_abi.h
-@@ -134,6 +134,8 @@
+@@ -135,6 +135,8 @@
  #define UI_A11Y_FLAG_DISABLED 8u
  #define UI_A11Y_FLAG_SELECTABLE 16u
  #define UI_A11Y_FLAG_READ_ONLY 32u
@@ -1735,10 +1665,10 @@ index 31c5e38..fc79ee0 100644
  // Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
  #ifndef UI_IME_BUF_CAP
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 77c17aa..ae0a6eb 100644
+index f5f93d70..55b01076 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -2752,6 +2752,11 @@ pub struct Mark {
+@@ -3042,6 +3042,11 @@ pub struct Mark {
      multiline_field: bool = false
      field_label: Option<(u32, u32)> = Option.None
      decorative: bool = false
@@ -1750,91 +1680,28 @@ index 77c17aa..ae0a6eb 100644
      draggable: bool = false
      input_handler: bool = false
      flags: u8
-@@ -2761,15 +2766,28 @@ pub struct Mark {
- 
- namespace ui
- 
--/// Omit the last node and its paint-only subtree from accessibility hit testing and
-+/// What `View.describe` and `View.decorative` speak of: the node or container declared last, or the container just opened
-+/// while nothing is in it yet, as for `View.on_input`.
-+@budget(max_heap_allocs: 0)
-+priv fn last_told_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
-+    if v.last_closed != ui.NO_NODE && v.last_closed.to_u64() >= v.msg_floor && v.last_closed.to_u64() < v.decl.len() { .Some(v.last_closed) } else { last_scoped_node(v) }
-+}
-+
-+/// Adds a mark where the marks of its node are: they are read along with the nodes.
-+priv fn push_mark<Msg>(mut v: ui.View<Msg>, m: ui.engine.Mark) {
-+    let k = v.decl.marks.len()
-+    v.decl.marks.push(m)
-+    while k > 0u64 && v.decl.marks[k - 1u64].node > m.node { v.decl.marks[k] = v.decl.marks[k - 1u64]; k -= 1u64 }
-+    v.decl.marks[k] = m
-+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
-+}
-+
-+/// Omit the last node or container and its paint-only subtree from accessibility hit testing and
- /// `lint_layout` pill-padding and sibling-overlap checks.
- /// Use for ornaments over a control that already owns the name and action.
- pub fn View.decorative<Msg>(mut v: ui.View<Msg>) {
--    let .Some(node) = last_scoped_node(v) else { return }
--    v.decl.marks.push(ui.engine.Mark {
--        node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32
--    })
--    v.edit_gen = v.edit_gen.wrapping_add(1u64)
-+    let .Some(node) = last_told_node(v) else { return }
-+    push_mark(mut v, ui.engine.Mark { node, decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+@@ -3088,8 +3093,23 @@ priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value
+     v.memo_edit(node.to_u64())
  }
  
- /// Declare the last button's state. Off is distinct from a plain push button.
-@@ -2784,15 +2802,29 @@ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
- }
- 
- priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value_at: u32, value_len: u32) {
--    v.decl.marks.push(ui.engine.Mark { node, flags, value_at, value_len })
--    v.edit_gen = v.edit_gen.wrapping_add(1u64)
-+    push_mark(mut v, ui.engine.Mark { node, flags, value_at, value_len })
- }
- 
--/// Tells a screen reader more about the node declared last: its `flags` (`CHECKED`,
--/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`) and its `value`, such as a field's text.
-+/// Tells a screen reader that the node or container declared last is a field of its own: words the app paints and edits
-+/// itself through `View.on_input`. `label` is what it is called, `value` what is written in it, `caret` and `anchor` the two
-+/// ends of what is selected, as bytes of it, the same where nothing is. `flags` as for `View.describe`, `LINES` with them for
-+/// one that takes more than a line.
++/// Tells a screen reader that the target node (as for `View.describe`) is a field of its own: words the app paints and
++/// edits itself through `View.on_input`. `label` is what it is called, `value` what is written in it, `caret` and `anchor` the
++/// two ends of what is selected, as bytes of it, the same where nothing is. `flags` as for `View.describe`, `LINES` with them
++/// for one that takes more than a line.
 +pub fn View.describe_field<Msg>(mut v: ui.View<Msg>, label: str, value: str, caret: u32, anchor: u32, flags: u8 = 0u8) {
-+    let .Some(node) = last_told_node(v) else { return }
++    let .Some(node) = last_scoped_node(v) else { return }
 +    let at = v.decl.bytes.len().to_u32()
 +    std.buf.push_str(mut v.decl.bytes.items, label)
 +    let value_at = v.decl.bytes.len().to_u32()
 +    std.buf.push_str(mut v.decl.bytes.items, value)
-+    push_mark(mut v, ui.engine.Mark { node, flags, value_at, value_len: value.len().to_u32(), text: .Some((at, label.len().to_u32())), caret, anchor })
++    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, flags, value_at, value_len: value.len().to_u32(), text: .Some((at, label.len().to_u32())), caret, anchor })
++    v.memo_edit(node.to_u64())
 +}
 +
-+/// Tells a screen reader more about the node or container declared last: its `flags` (`CHECKED`,
-+/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`, `HEADING`) and its `value`, such as a
-+/// field's text. With `PASSED` the Tab key goes past it and `value` is not told: a name an app gives a
-+/// node to find it by.
+ /// Tells a screen reader more about the target node (open container, just-closed container, or leaf): its `flags` (`CHECKED`,
+-/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`) and its `value`, such as a field's text.
++/// `EXPANDED`, `SELECTED`, `DISABLED`, `SELECTABLE`, `READ_ONLY`, `HEADING`) and its `value`, such as a field's text. With
++/// `PASSED` the Tab key goes past it and `value` is not told: a name an app gives a node to find it by.
  /// Appends `value` in a single bulk copy into `Decl.bytes`.
  pub fn View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str) {
--    let .Some(node) = last_scoped_node(v) else { return }
-+    let .Some(node) = last_told_node(v) else { return }
-     let at = v.decl.bytes.len().to_u32()
-     std.buf.push_str(mut v.decl.bytes.items, value)
-     push_describe_mark(mut v, node, flags, at, value.len().to_u32())
-@@ -2800,7 +2832,7 @@ pub fn View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str) {
- 
- /// Like `View.describe`, copying a UTF-8 byte slice directly into `Decl.bytes` in bulk.
- pub fn View.describe_bytes<Msg>(mut v: ui.View<Msg>, flags: u8, value: [u8]) {
--    let .Some(node) = last_scoped_node(v) else { return }
-+    let .Some(node) = last_told_node(v) else { return }
-     let at = v.decl.bytes.len().to_u32()
-     v.decl.bytes.push_bytes(value)
-     push_describe_mark(mut v, node, flags, at, value.len().to_u32())
-@@ -2809,7 +2841,7 @@ pub fn View.describe_bytes<Msg>(mut v: ui.View<Msg>, flags: u8, value: [u8]) {
- /// Like `View.describe`, formatting `value` in base 10 via a stack buffer so numeric
- /// accessibility values never allocate a temporary `str`.
- pub fn View.describe_u64<Msg>(mut v: ui.View<Msg>, flags: u8, value: u64) {
--    let .Some(node) = last_scoped_node(v) else { return }
-+    let .Some(node) = last_told_node(v) else { return }
-     let digits: [u8; 24] = [0u8; 24]
-     let len = std.text.write_decimal(mut digits, 0u64, value)
-     let at = v.decl.bytes.len().to_u32()
+     let .Some(node) = last_scoped_node(v) else { return }

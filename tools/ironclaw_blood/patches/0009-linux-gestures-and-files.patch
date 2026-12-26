@@ -23,7 +23,7 @@ performDragOperation: 2 for each file, its path pushed to the queue EV_COMMIT's 
 
 diff --git a/pkg/ui/linux/drop_linux.c b/pkg/ui/linux/drop_linux.c
 new file mode 100644
-index 0000000..7d591c9
+index 00000000..28169481
 --- /dev/null
 +++ b/pkg/ui/linux/drop_linux.c
 @@ -0,0 +1,101 @@
@@ -36,18 +36,18 @@ index 0000000..7d591c9
 +#if UI_LINUX_HAS_SHELL
 +
 +UI_LINUX_INTERNAL void ui_linux_files_over(LinuxShell *s, double x, double y) {
-+    push_point(s, EV_MOVE, x, y);
++    push_point(s, EV_MOVE, 0u, x, y);
 +    s->drop_x = x;
 +    s->drop_y = y;
 +    if (s->drop_held) return;
 +    s->drop_held = true;
-+    push_point_mods(s, UI_EV_FILES, x, y, 1u);
++    push_point(s, UI_EV_FILES, 1u, x, y);
 +}
 +
 +UI_LINUX_INTERNAL void ui_linux_files_gone(LinuxShell *s) {
 +    if (!s->drop_held) return;
 +    s->drop_held = false;
-+    push_point_mods(s, UI_EV_FILES, s->drop_x, s->drop_y, 0u);
++    push_point(s, UI_EV_FILES, 0u, s->drop_x, s->drop_y);
 +}
 +
 +static int hex_digit(char c) {
@@ -130,7 +130,7 @@ index 0000000..7d591c9
 +#endif
 diff --git a/pkg/ui/linux/glide_linux.c b/pkg/ui/linux/glide_linux.c
 new file mode 100644
-index 0000000..85ac951
+index 00000000..85ac951e
 --- /dev/null
 +++ b/pkg/ui/linux/glide_linux.c
 @@ -0,0 +1,222 @@
@@ -357,23 +357,23 @@ index 0000000..85ac951
 +}
 +#endif
 diff --git a/pkg/ui/linux/protocols_linux.c b/pkg/ui/linux/protocols_linux.c
-index 151c7b1..8d10462 100644
+index dc442daf..9aef3f34 100644
 --- a/pkg/ui/linux/protocols_linux.c
 +++ b/pkg/ui/linux/protocols_linux.c
-@@ -7,6 +7,8 @@ UI_LINUX_DEP_LIB("wayland-client");
- #include "third_party/xdg-shell-protocol.c"
- #undef WL_PRIVATE
- #include "third_party/xdg-decoration-unstable-v1-protocol.c"
+@@ -13,6 +13,8 @@ UI_LINUX_DEP_LIB("wayland-client");
+ WL_PRIVATE __attribute__((weak)) const struct wl_interface zwp_tablet_tool_v2_interface = {
+     .name = "zwp_tablet_tool_v2", .version = 1,
+ };
 +#undef WL_PRIVATE
 +#include "third_party/pointer-gestures-unstable-v1-protocol.c"
  #if UI_LINUX_HAS_TEXT_INPUT && __has_include("third_party/text-input-unstable-v3-protocol.c")
  #undef WL_PRIVATE
  #include "third_party/text-input-unstable-v3-protocol.c"
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 4946cef..509ebe2 100644
+index 10f9ed2e..36ede110 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -219,6 +219,7 @@ static bool flush_quit_locked(LinuxShell *s) {
+@@ -316,6 +316,7 @@ static void drop_posts_locked(LinuxShell *s) {
  }
  
  static void push(LinuxShell *s, HostEvent ev) {
@@ -381,7 +381,7 @@ index 4946cef..509ebe2 100644
      pthread_mutex_lock(&s->mu);
      (void)push_locked(s, ev);
      pthread_mutex_unlock(&s->mu);
-@@ -384,11 +385,9 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+@@ -480,11 +481,9 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
      ui_gpu_resize(s->gpu, gw, gh, es);
  }
  
@@ -393,7 +393,7 @@ index 4946cef..509ebe2 100644
  
  UI_LINUX_INTERNAL void ui_linux_push(LinuxShell *s, HostEvent ev) {
      push(s, ev);
-@@ -548,7 +547,10 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+@@ -706,7 +705,10 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
  }
  
  #ifdef UI_LINUX_SHELL_UNITY
@@ -404,7 +404,7 @@ index 4946cef..509ebe2 100644
  #include "x11_linux.c"
  #endif
  
-@@ -932,6 +934,10 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+@@ -1229,6 +1231,10 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
              int t = ms_until(s->rep_next_ns, now);
              if (t < timeout) timeout = t;
          }
@@ -414,8 +414,8 @@ index 4946cef..509ebe2 100644
 +        }
          if (s->dead) {
              // Its fd would report hangup at once on every read: sleep out the wait, never spin.
-             sleep_or_wake(s, timeout);
-@@ -960,6 +966,8 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+             (void)ui_linux_poll_fds(s, host, NULL, timeout);
+@@ -1258,6 +1264,8 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
              s->rep_next_ns = now + 1000000000uLL / (uint64_t)s->rep_rate;
          }
      }
@@ -424,7 +424,7 @@ index 4946cef..509ebe2 100644
      if (drive_ticks && now >= s->next_tick_ns) {
          push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
          s->next_tick_ns = now + TICK_NS;
-@@ -1445,6 +1453,10 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
+@@ -2156,6 +2164,10 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
              default: return 0u;
          }
      }
@@ -435,7 +435,7 @@ index 4946cef..509ebe2 100644
      uint64_t done = 0u;
      if (s->kind == UI_SURFACE_WAYLAND) done = wayland_window_op(s, op);
      else if (s->kind == UI_SURFACE_XCB) done = x11_window_op(s, op);
-@@ -1746,8 +1758,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -2470,8 +2482,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      return 0u;
  #endif
  }
@@ -445,7 +445,7 @@ index 4946cef..509ebe2 100644
      BORROW_SHELL(s, host);
      if (!s || s->dead || !out || out_cap == 0u) return 0u;
      size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
-@@ -1756,11 +1768,6 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -2480,11 +2492,6 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      n = (uint64_t)ui_ime_commit_queue_pop(&s->ime_commits, out, cap);
      pthread_mutex_unlock(&s->mu);
      return n;
@@ -455,24 +455,24 @@ index 4946cef..509ebe2 100644
 -    return 0u;
 -#endif
  }
- uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
-     BORROW_SHELL(s, host);
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index f79c9ad..7f5b5be 100644
+index 730c494d..85b14e2f 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -10,6 +10,7 @@
- #if UI_LINUX_HAS_SHELL
+@@ -11,6 +11,7 @@
  #include "third_party/xdg-shell-client-protocol.h"
  #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+ #include "third_party/cursor-shape-v1-client-protocol.h"
 +#include "third_party/pointer-gestures-unstable-v1-client-protocol.h"
  #if UI_LINUX_HAS_TEXT_INPUT
  #include "third_party/text-input-unstable-v3-client-protocol.h"
  #endif
-@@ -92,6 +93,43 @@
- #define MOD_REPEAT  16u
- _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
- 
+@@ -108,6 +109,42 @@ typedef struct LinuxPosts {
+ #define UI_CURSOR_LINUX_NWSE 5u
+ #define UI_CURSOR_LINUX_NESW 6u
+ #define UI_CURSOR_KINDS      7u
 +#define UI_GLIDE_SAMPLES 16u
 +
 +// One axis of a wheel's ease: from where, to where, since when, in 'time' seconds; nothing while that is 0.
@@ -509,11 +509,10 @@ index f79c9ad..7f5b5be 100644
 +
 +// A valuator of the X pointer that scrolls (xinput_linux.c).
 +typedef struct XiAxis { uint32_t number; double step, at; } XiAxis;
-+
+ 
  typedef struct LinuxShell {
      UiSurfaceKind kind;
-     UiGpu        *gpu;
-@@ -111,6 +149,7 @@ typedef struct LinuxShell {
+@@ -128,6 +165,7 @@ typedef struct LinuxShell {
      bool          ignores_mouse;
      bool          activating;
      uint64_t      next_tick_ns;
@@ -521,7 +520,7 @@ index f79c9ad..7f5b5be 100644
      char          title[256];
  
      // Headless: the PNG close writes, and how many events the input script runs before it quits.
-@@ -178,7 +217,10 @@ typedef struct LinuxShell {
+@@ -204,7 +242,10 @@ typedef struct LinuxShell {
      int32_t                 cursor_theme_scale;
      struct wl_surface      *cursor_surf;
  #endif
@@ -533,7 +532,7 @@ index f79c9ad..7f5b5be 100644
  
      // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
      struct xkb_context   *xkb_ctx;
-@@ -198,6 +240,9 @@ typedef struct LinuxShell {
+@@ -228,6 +269,9 @@ typedef struct LinuxShell {
      xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
      uint32_t          x11_last_rel_time;
      uint8_t           x11_last_rel_detail;
@@ -543,7 +542,7 @@ index f79c9ad..7f5b5be 100644
      bool              x11_has_rel;
      // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
      // with the current dimensions.
-@@ -240,11 +285,15 @@ typedef struct LinuxShell {
+@@ -278,11 +322,15 @@ typedef struct LinuxShell {
  #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
      UiLinuxA11y *a11y;
  #endif
@@ -559,17 +558,17 @@ index f79c9ad..7f5b5be 100644
 +    char       **drop_paths;
 +    uint32_t     drop_n, drop_at;
  
-     // Headless telemetry: frames by kind, and GPU submit samples (microseconds).
-     uint32_t  paint_n, relayout_n, rebuild_n;
-@@ -267,6 +316,7 @@ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
+     bool      theme_light;
+ 
+@@ -315,6 +363,7 @@ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
  #define UI_WINOP_MAXIMIZED  4u      // answers 1 or 0
  #define UI_WINOP_RESIZE     0x100u  // | an xdg_toplevel resize edge (1 top, 2 bottom, 4 left, 8 right)
  #define UI_WINOP_CURSOR     0x200u  // | such an edge: the pointer that says this edge can be dragged
 +#define UI_WINOP_STILL      0x400u  // | 1 no gliding after a scroll, | 0 again (glide_linux.c)
  
- // Cursors beside UI_CURSOR_*: the two diagonals a window's corners need.
- #define UI_CURSOR_LINUX_NWSE 5u
-@@ -280,9 +330,7 @@ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+     if (!buf || len == 0u) return;
+@@ -324,9 +373,7 @@ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
  
  // Core dispatcher helpers (shell_linux.c).
  UI_LINUX_INTERNAL uint64_t mono_ns(void);
@@ -578,8 +577,8 @@ index f79c9ad..7f5b5be 100644
 -#endif
  UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
  UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
- UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
-@@ -304,6 +352,26 @@ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_
+ UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout);
+@@ -349,6 +396,26 @@ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_
  UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
  #endif
  
@@ -606,22 +605,22 @@ index f79c9ad..7f5b5be 100644
  // Wayland backend (wayland_linux.c).
  UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
  UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
-@@ -324,6 +392,12 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
+@@ -369,6 +436,12 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
  UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
  #endif
  
 +// X Input 2 (xinput_linux.c).
-+UI_LINUX_INTERNAL uint32_t x11_state_mods(uint16_t state);
++UI_LINUX_INTERNAL uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state);
 +UI_LINUX_INTERNAL void     xi_open(LinuxShell *s);
 +UI_LINUX_INTERNAL bool     xi_scrolls(const LinuxShell *s);
 +UI_LINUX_INTERNAL void     xi_event(LinuxShell *s, const xcb_ge_generic_event_t *ge);
 +
  // X11/XCB backend (x11_linux.c).
  UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
- UI_LINUX_INTERNAL void     sync_x11_min_size(LinuxShell *s);
+ UI_LINUX_INTERNAL bool     x11_panel_origin(LinuxShell *s, float *xy);
 diff --git a/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h
 new file mode 100644
-index 0000000..ca7eaf6
+index 00000000..ca7eaf61
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-client-protocol.h
 @@ -0,0 +1,507 @@
@@ -1134,7 +1133,7 @@ index 0000000..ca7eaf6
 +#endif
 diff --git a/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c
 new file mode 100644
-index 0000000..b8f0a78
+index 00000000..b8f0a784
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/pointer-gestures-unstable-v1-protocol.c
 @@ -0,0 +1,86 @@
@@ -1226,7 +1225,7 @@ index 0000000..b8f0a78
 +
 diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
 new file mode 100644
-index 0000000..55f3ecf
+index 00000000..55f3ecf4
 --- /dev/null
 +++ b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
 @@ -0,0 +1,97 @@
@@ -1328,10 +1327,10 @@ index 0000000..55f3ecf
 +};
 +
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index a5a5136..9eb0035 100644
+index 16795cd2..c6100685 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -22,6 +22,7 @@ typedef struct WlClipOffer {
+@@ -66,6 +66,7 @@ typedef struct WlClipOffer {
      struct wl_data_offer *offer;
      char                  mime[WL_CLIP_MIME_CAP];
      int                   rank;
@@ -1339,7 +1338,7 @@ index a5a5136..9eb0035 100644
  } WlClipOffer;
  
  typedef struct WlClipState {
-@@ -34,6 +35,7 @@ typedef struct WlClipState {
+@@ -78,6 +79,7 @@ typedef struct WlClipState {
      char                           sel_mime[WL_CLIP_MIME_CAP];
      int                            sel_rank;
      struct wl_data_offer          *dnd_offer;
@@ -1347,7 +1346,7 @@ index a5a5136..9eb0035 100644
      WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
      uint32_t                       last_serial;
      bool                           has_serial;
-@@ -152,11 +154,14 @@ static void wl_clip_record_mime(char *dst, size_t dst_cap, int *rank_io, const c
+@@ -196,11 +198,14 @@ static void wl_clip_record_mime(char *dst, size_t dst_cap, int *rank_io, const c
      *rank_io = rk;
  }
  
@@ -1362,7 +1361,7 @@ index a5a5136..9eb0035 100644
              wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
              return;
          }
-@@ -173,11 +178,12 @@ static const struct wl_data_offer_listener wl_clip_offer_l = {
+@@ -217,11 +222,12 @@ static const struct wl_data_offer_listener wl_clip_offer_l = {
      .action = wl_clip_offer_action,
  };
  
@@ -1376,7 +1375,7 @@ index a5a5136..9eb0035 100644
              memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
              return true;
          }
-@@ -204,30 +210,82 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
+@@ -248,30 +254,82 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
      wl_data_offer_add_listener(id, &wl_clip_offer_l, cs);
  }
  
@@ -1419,7 +1418,7 @@ index a5a5136..9eb0035 100644
 -    }
 +    if (!cs) return;
 +    LinuxShell *s = (LinuxShell *)cs->owner;
-+    if (cs->dnd_files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, -1000.0, -1000.0); }
++    if (cs->dnd_files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, 0u, -1000.0, -1000.0); }
 +    wl_clip_dd_end(cs);
  }
  static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
@@ -1470,7 +1469,7 @@ index a5a5136..9eb0035 100644
  
  static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
      (void)dev;
-@@ -240,7 +298,7 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
+@@ -284,7 +342,7 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
      wl_clip_clear_pend(cs);
      if (id) {
          cs->sel_offer = id;
@@ -1479,9 +1478,9 @@ index a5a5136..9eb0035 100644
      }
      if (!cs->owns_sel) {
          cs->has_local = false;
-@@ -477,25 +535,50 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
-     uint32_t which = button == 0x111u ? MOD_BUTTON_RIGHT : button == 0x112u ? MOD_BUTTON_MIDDLE : 0u;
-     push_point_mods(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y, which | xkb_mods(s->xkb_st));
+@@ -627,25 +685,50 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     if (button == 0x110u) s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+     push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, which | xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
  }
 -// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
 +// Wayland scrolls down by positive points; the Mac's deltas run the other way. What one hand did is told
@@ -1543,8 +1542,8 @@ index a5a5136..9eb0035 100644
  static const struct wl_pointer_listener ptr_l = {
      .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
      .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
-@@ -509,7 +592,33 @@ static void release_wl_keyboard(LinuxShell *s) {
-     s->rep_active = false;
+@@ -659,10 +742,36 @@ static void release_wl_keyboard(LinuxShell *s) {
+     reset_keyboard_state(s);
  }
  
 +// Two fingers on the touchpad (zwp_pointer_gestures_v1). The scale counts from where they came down.
@@ -1573,11 +1572,14 @@ index a5a5136..9eb0035 100644
 +}
 +
  static void release_wl_pointer(LinuxShell *s) {
+     // An unplugged mouse sends no leave.
+     if (s->ptr_inside) pointer_left(s);
+     if (s->cur_dev) { wp_cursor_shape_device_v1_destroy(s->cur_dev); s->cur_dev = NULL; }
 +    if (s->pinch) { zwp_pointer_gesture_pinch_v1_destroy(s->pinch); s->pinch = NULL; }
      if (!s->wl_ptr) return;
      if (s->wl_seat_ver >= 3u) wl_pointer_release(s->wl_ptr);
      else wl_pointer_destroy(s->wl_ptr);
-@@ -531,6 +640,7 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+@@ -684,6 +793,7 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
              s->wl_ptr = wl_seat_get_pointer(seat);
              if (s->wl_ptr) wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
          }
@@ -1585,7 +1587,7 @@ index a5a5136..9eb0035 100644
      } else if (s->wl_ptr) {
          release_wl_pointer(s);
      }
-@@ -738,10 +848,13 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+@@ -971,10 +1081,13 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
          s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
  #endif
@@ -1600,20 +1602,20 @@ index a5a5136..9eb0035 100644
              cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
              if (cs->mgr) {
                  cs->mgr_ver = bind_ver;
-@@ -799,6 +912,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
-     release_wl_keyboard(s);
-     release_wl_pointer(s);
+@@ -1105,6 +1218,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     if (s->cur_mgr) { wp_cursor_shape_manager_v1_destroy(s->cur_mgr); s->cur_mgr = NULL; }
+     s->cur_kind = UI_CURSOR_DEFAULT;
+     s->ptr_serial = 0u;
 +    if (s->gestures) { zwp_pointer_gestures_v1_destroy(s->gestures); s->gestures = NULL; }
      if (s->wl_seat) {
          if (s->wl_seat_ver >= 5u) wl_seat_release(s->wl_seat);
          else wl_seat_destroy(s->wl_seat);
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index af603a1..5616022 100644
+index 78c35fc5..b7360742 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -970,6 +970,110 @@ static xkb_keysym_t x11_lookup_core_keysym(const LinuxShell *s, xcb_keycode_t de
-                                 xkb_keysym_to_lower, xkb_keysym_to_upper, override_out);
+@@ -1160,6 +1160,110 @@ static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events,
+     return true;
  }
  
 +// XDND, version 5: files dragged from another program. What the source says comes as client messages; the
@@ -1685,7 +1687,7 @@ index af603a1..5616022 100644
 +        return true;
 +    }
 +    if (cm->type == d->leave && v[0] == d->from) {
-+        if (d->files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, -1000.0, -1000.0); }
++        if (d->files) { ui_linux_files_gone(s); push_point(s, EV_MOVE, 0u, -1000.0, -1000.0); }
 +        x11_drop_end(s);
 +        return true;
 +    }
@@ -1723,7 +1725,7 @@ index af603a1..5616022 100644
  UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
      int screen_num = 0;
      s->xcb = xcb_connect(NULL, &screen_num);
-@@ -1068,6 +1172,8 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+@@ -1250,6 +1354,8 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
          if (mh != XCB_ATOM_NONE) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, mh, mh, 32, 5, motif);
      }
      x11_set_identity(s);
@@ -1732,16 +1734,16 @@ index af603a1..5616022 100644
      if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
      xcb_flush(s->xcb);
      UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
-@@ -1077,7 +1183,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+@@ -1270,7 +1376,7 @@ static uint8_t x11_state_mods(const LinuxShell *s, uint16_t state) {
  }
  
- // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
--static uint32_t x11_state_mods(uint16_t state) {
-+UI_LINUX_INTERNAL uint32_t x11_state_mods(uint16_t state) {
-     return ((state & 4u) ? MOD_PRIMARY : 0u) | ((state & 1u) ? MOD_SHIFT : 0u)
-          | ((state & 8u) ? MOD_ALT : 0u) | ((state & 64u) ? MOD_SUPER : 0u);
- }
-@@ -1168,7 +1274,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+ // Use the event's snapshot without changing the keyboard state on every motion.
+-static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
++UI_LINUX_INTERNAL uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
+     uint8_t mods = x11_state_mods(s, state);
+     return ((mods & XCB_MOD_MASK_CONTROL) ? MOD_PRIMARY : 0u)
+          | ((mods & XCB_MOD_MASK_SHIFT) ? MOD_SHIFT : 0u)
+@@ -1349,7 +1455,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
              if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                  && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                  ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
@@ -1754,19 +1756,30 @@ index af603a1..5616022 100644
          } else if (type == XCB_CONFIGURE_NOTIFY) {
              const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
              uint32_t nw = 0u, nh = 0u;
-@@ -1229,9 +1340,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
-                     push_point_mods(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
-                                     bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), which | held);
-                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
--                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
-+                    if (!xi_scrolls(s)) ui_linux_glide_notch(s, 0.0, bp->detail == 4 ? 1.0 : -1.0, held);
-                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 6 || bp->detail == 7)) {
--                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .a = (bp->detail == 6 ? 24 : -24) * 16, .t_ns = mono_ns() });
-+                    if (!xi_scrolls(s)) ui_linux_glide_notch(s, bp->detail == 6 ? 1.0 : -1.0, 0.0, held);
+@@ -1420,17 +1531,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 if (bp->detail >= 1 && bp->detail <= 3) {
+                     uint32_t which = bp->detail == 3 ? MOD_BUTTON_RIGHT : bp->detail == 2 ? MOD_BUTTON_MIDDLE : 0u;
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, which | held, bp->event_x / es, bp->event_y / es);
+-                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
+-                    // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
+-                    // the wheel hits the event's logical position with no tick in between.
+-                    uint64_t ts = mono_ns();
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = held,
+-                                                  .a = clamp_fp16(bp->event_x / es),
+-                                                  .b = clamp_fp16(bp->event_y / es), .t_ns = ts });
++                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7 && !xi_scrolls(s)) {
++                    // EV_SCROLL carries no point; emit EV_MOVE first so the wheel hits the event's own position.
++                    push_point(s, EV_MOVE, held, bp->event_x / es, bp->event_y / es);
+                     // Buttons 4 and 5 turn the wheel, 6 and 7 tilt it.
+-                    int32_t by = ((bp->detail & 1u) == 0u ? 24 : -24) * 16;
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = held, .a = bp->detail >= 6 ? by : 0,
+-                                                  .b = bp->detail >= 6 ? 0 : by, .t_ns = ts });
++                    double by = (bp->detail & 1u) == 0u ? 1.0 : -1.0;
++                    ui_linux_glide_notch(s, bp->detail >= 6 ? by : 0.0, bp->detail >= 6 ? 0.0 : by, held);
                  }
              }
          } else if (type == XCB_SELECTION_CLEAR) {
-@@ -1248,6 +1359,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1447,6 +1553,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
              x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
          } else if (type == XCB_SELECTION_NOTIFY) {
              const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
@@ -1776,7 +1789,7 @@ index af603a1..5616022 100644
                      cs->read_done = true;
 diff --git a/pkg/ui/linux/xinput_linux.c b/pkg/ui/linux/xinput_linux.c
 new file mode 100644
-index 0000000..b2ff3f0
+index 00000000..2a369b5f
 --- /dev/null
 +++ b/pkg/ui/linux/xinput_linux.c
 @@ -0,0 +1,157 @@
@@ -1884,7 +1897,7 @@ index 0000000..b2ff3f0
 +UI_LINUX_INTERNAL bool xi_scrolls(const LinuxShell *s) { return s->xi_op != 0u && (s->xi_axis[0].step != 0.0 || s->xi_axis[1].step != 0.0); }
 +
 +static void xi_moved(LinuxShell *s, const uint8_t *e) {
-+    uint32_t mods = x11_state_mods((uint16_t)rd32(e + 76));
++    uint32_t mods = x11_pointer_mods(s, (uint16_t)rd32(e + 76));
 +    uint32_t buttons = rd16(e + 52) * 4u, words = rd16(e + 54);
 +    const uint8_t *mask = e + 84u + buttons, *value = mask + words * 4u;
 +    double turned[2] = { 0.0, 0.0 };
@@ -1900,7 +1913,7 @@ index 0000000..b2ff3f0
 +        scrolled = true;
 +    }
 +    double es = (double)effective_scale(s);
-+    if (moved || !scrolled) push_point_mods(s, EV_MOVE, rd1616(e + 44) / es, rd1616(e + 48) / es, mods);
++    if (moved || !scrolled) push_point(s, EV_MOVE, mods, rd1616(e + 44) / es, rd1616(e + 48) / es);
 +    if (!scrolled) return;
 +    uint64_t t = (uint64_t)rd32(e + 12) * 1000000uLL;
 +    if (turned[0] == 0.0 && turned[1] == 0.0) {
@@ -1921,14 +1934,14 @@ index 0000000..b2ff3f0
 +        case XI_DEVICE_CHANGED: xi_read_axes(s); break;
 +        case XI_ENTER: xi_read_axes(s); break;
 +        // Off the window nothing is hovered; a grab that begins or ends there is no leaving.
-+        case XI_LEAVE: if (e[18] == 0u) push_point(s, EV_MOVE, -1000.0, -1000.0); break;
++        case XI_LEAVE: if (e[18] == 0u) push_point(s, EV_MOVE, 0u, -1000.0, -1000.0); break;
 +        case XI_MOTION: xi_moved(s, e); break;
 +        case XI_PINCH_BEGIN: s->pinch_was = rd32(e + 16) == 2u ? 1.0 : 0.0; break;
 +        case XI_PINCH_END: s->pinch_was = 0.0; break;
 +        case XI_PINCH_UPDATE: {
 +            double now = rd1616(e + 68);
 +            if (s->pinch_was > 0.0 && now > 0.0) {
-+                ui_linux_pinch(s, now / s->pinch_was, x11_state_mods((uint16_t)rd32(e + 92)));
++                ui_linux_pinch(s, now / s->pinch_was, x11_pointer_mods(s, (uint16_t)rd32(e + 92)));
 +                s->pinch_was = now;
 +            }
 +            break;
@@ -1938,7 +1951,7 @@ index 0000000..b2ff3f0
 +}
 +#endif
 diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
-index 7776954..3016a01 100644
+index bd3e3e38..25d9f2b7 100644
 --- a/pkg/ui/linux_shell_tests.blood
 +++ b/pkg/ui/linux_shell_tests.blood
 @@ -179,7 +179,7 @@ priv fn run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails {
@@ -1950,46 +1963,9 @@ index 7776954..3016a01 100644
      if out.status is std.sys.Exit.Code { code: 0 } {
          let flags = std.text.split_whitespace(out.stdout)
          let xr = run(["pkg-config", what.clone(), "xcb-randr"])?
-@@ -196,7 +196,7 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
- priv fn linux_c() -> Vec<str> {
-     [
-         "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c", "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/smoke_linux.c",
--        "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
-+        "pkg/ui/linux/protocols_linux.c",
-     ]
- }
- 
-@@ -697,7 +697,7 @@ int main(void) {
-         let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I."]
-         for f in cflags { argv.push(f.clone()) }
-         for a in [
--            cpath, "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
-+            cpath, "pkg/ui/linux/protocols_linux.c",
-             "-ffunction-sections", "-Wl,--gc-sections",
-         ] { argv.push(a.clone()) }
-         for f in libs { argv.push(f.clone()) }
-@@ -1278,8 +1278,7 @@ int main(void) {
-         for f in cflags { argv.push(f.clone()) }
-         for file in [
-             "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c",
--            "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/third_party/xdg-shell-protocol.c",
--            "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
-+            "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/protocols_linux.c",
-         ] { argv.push(file.clone()) }
-         argv.push(cpath)
-         for a in ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib", "-lwgpu_native"] { argv.push(a.clone()) }
-@@ -2101,7 +2100,7 @@ int main(void) {
-         let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
-         for f in cflags { argv.push(f.clone()) }
-         for a in [
--            cpath, "pkg/ui/linux/third_party/xdg-shell-protocol.c", "pkg/ui/linux/third_party/xdg-decoration-unstable-v1-protocol.c",
-+            cpath, "pkg/ui/linux/protocols_linux.c",
-             "-ffunction-sections", "-Wl,--gc-sections",
-         ] { argv.push(a.clone()) }
-         for f in libs { argv.push(f.clone()) }
 diff --git a/pkg/ui/offer_tests.blood b/pkg/ui/offer_tests.blood
 new file mode 100644
-index 0000000..e20ddd0
+index 00000000..e20ddd01
 --- /dev/null
 +++ b/pkg/ui/offer_tests.blood
 @@ -0,0 +1,64 @@
@@ -2058,10 +2034,10 @@ index 0000000..e20ddd0
 +    assert held.input(0.0, 0.0) is .Some(.Files { x, y, held: over, path }) && x == 10.0 && y == 20.0 && over && path.is_empty()
 +}
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index dde3751..84df208 100644
+index 3540c23c..46f79e73 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -99,6 +99,12 @@ pub enum Input {
+@@ -100,6 +100,12 @@ pub enum Input {
      }
      /// A trackpad scroll: precise, rubber-banded past the ends, springing back.
      Pan { x: f32, y: f32, dy: f32 }
@@ -2074,7 +2050,7 @@ index dde3751..84df208 100644
      Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
      /// Active IME preedit updated in the focused field; an empty `text` clears composition.
      Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
-@@ -1623,6 +1629,8 @@ priv enum ProbeRole {
+@@ -1767,6 +1773,8 @@ priv enum ProbeRole {
      UpCaptured { target: InputTarget, button: ui.Button, started_on_top: bool, x: f32, y: f32 }
      CancelCaptured
      Wheel { x: f32, y: f32 }
@@ -2083,7 +2059,7 @@ index dde3751..84df208 100644
      Key
      Composing { key: u64, empty: bool }
      CommitText { key: u64 }
-@@ -1857,6 +1865,8 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
+@@ -2067,6 +2075,8 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
          ui.Input.Up { x, y } => ui.Input.Up { x, y }
          ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise } => ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise }
          ui.Input.Pan { x, y, dy } => ui.Input.Pan { x, y, dy }
@@ -2092,7 +2068,7 @@ index dde3751..84df208 100644
          ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
          ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
          ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
-@@ -1877,6 +1887,18 @@ priv fn local_pt(x: f32, y: f32, rect: ui.Rect) -> (f32, f32) {
+@@ -2087,6 +2097,18 @@ priv fn local_pt(x: f32, y: f32, rect: ui.Rect) -> (f32, f32) {
      }
  }
  
@@ -2111,7 +2087,7 @@ index dde3751..84df208 100644
  priv fn make_pos_ev(move kind: ui.InputKind, x: f32, y: f32, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
      let (lx, ly) = local_pt(x, y, rect)
      ui.InputEvent { kind: move kind, x: lx, y: ly, rect, mods, time_ns }
-@@ -2664,10 +2686,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
+@@ -2956,10 +2978,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
              let p = apply_input_plan(mut d, mut w, move plan)
              return (move d, move p)
          }
@@ -2124,7 +2100,7 @@ index dde3751..84df208 100644
                  return (move d, move pr)
              }
              let plan = ui.input_begin(mut w, ev, serial)
-@@ -2684,6 +2706,16 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
+@@ -2976,6 +2998,16 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
              let p = apply_input_plan(mut d, mut w, move plan)
              return (move d, move p)
          }
@@ -2141,7 +2117,7 @@ index dde3751..84df208 100644
          ui.Input.Key { key, .. } => {
              if !(key is ui.KeyIn.Hotkey { .. }) {
                  let needs_sync = match focused_input_target(w) {
-@@ -3029,6 +3061,19 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+@@ -3331,6 +3363,19 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                          }
                      }
                  }
@@ -2160,18 +2136,18 @@ index dde3751..84df208 100644
 +                }
                  .Key => {
                      if handled {
-                         w.input_stashed = .None
-@@ -3907,6 +3952,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+                         if w.host_clip is .Deferred { w.host_clip = .Local }
+@@ -4354,6 +4399,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
          }
-         ui.Input.Wheel { x, y, dy } => (on_wheel(mut w, x, y, dy), .Done)
+         ui.Input.Wheel { x, y, dy, phase, momentum_phase, precise, .. } => (on_wheel(mut w, x, y, dy, phase, momentum_phase, precise), .Done)
          ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
 +        // Only controls with a handler take these.
 +        ui.Input.Pinch { .. } | ui.Input.Files { .. } => (ui.engine.FrameKind.Idle, .Done)
          ui.Input.Key { key, mods } => {
-             let reveal = w.eph.pointer_focus
-             w.eph.pointer_focus = false
+             let is_escape = w.escape_keeps_pointer_focus && key is ui.KeyIn.Escape
+             let reveal = !is_escape && w.eph.pointer_focus
 diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
-index 9d167a3..31c5e38 100644
+index 98b3d208..44974a6c 100644
 --- a/pkg/ui/ui_host_abi.h
 +++ b/pkg/ui/ui_host_abi.h
 @@ -67,6 +67,9 @@
@@ -2185,19 +2161,19 @@ index 9d167a3..31c5e38 100644
  // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
  // commit came from OS key auto-repeat; the two flags are never combined.
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 59de170..768d169 100644
+index cf68c8c9..37487aaa 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -36,6 +36,8 @@ pub struct View<Msg> {
-     priv last_closed: u32 = ui.NO_NODE
-     /// Strict ancestor `Id`s of `hovered` in the prior committed `Decl` (nearest parent first).
-     priv hover_trail: Vec<ui.Id> = []
+@@ -53,6 +53,8 @@ pub struct View<Msg> {
+     priv probe_prune: ui.engine.ProbePrune = .Off
+     /// Set when a scratch probe reached its target field, even if the stale basis rejected the edit.
+     probe_target_seen: bool = false
 +    /// Internal to `pkg/ui`: files of another program are over the window (`View.files_held`).
 +    files: bool = false
      /// Lazily allocated cache of host single-line text widths resolved between draw passes.
      priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty()
      vw: f32
-@@ -219,6 +221,16 @@ pub fn View.is_hovered<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
+@@ -243,6 +245,16 @@ pub fn View.is_hovered<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool {
      !id.is_none() && v.hovered == id
  }
  
@@ -2214,7 +2190,7 @@ index 59de170..768d169 100644
  /// Whether `id` is the hovered control or an ancestor container of it in the previously committed
  /// declaration (`false` for `ui.Id.none()`); marks the frame hover-dependent so hover changes
  /// rebuild `draw`. Plain containers without an underlying control leave `hovered()` at
-@@ -1059,6 +1071,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64,
+@@ -1187,6 +1199,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64,
          vh: v.vh
          now_ns: v.now_ns
          hovered: v.hovered
@@ -2222,8 +2198,8 @@ index 59de170..768d169 100644
          reads_viewport: false
          reads_hover: false
          reads_measure: false
-@@ -1542,7 +1555,16 @@ pub enum InputKind {
-     /// Pointer left this node while not holding pointer capture, or after a captured release outside the node.
+@@ -1700,7 +1713,16 @@ pub enum InputKind {
+     /// Pointer left this subtree while uncaptured, or was released outside it after capture.
      Leave
      /// Wheel or trackpad scroll (`+dx` right, `+dy` down; `precise` is true for point-precise devices).
 -    Wheel { dx: f32, dy: f32, precise: bool }
@@ -2238,10 +2214,10 @@ index 59de170..768d169 100644
 +    /// Passed on as `Pinch` is.
 +    File { path: str }
      /// Key pressed while this node holds keyboard focus (`repeat` is true on OS auto-repeat).
+     /// Named keys (including `Space`, `Tab`, `Enter`, and `Backspace`) and shortcut chords arrive here rather than as `Text`.
      Key { key: ui.KeyIn, repeat: bool }
-     /// Key released while this node holds keyboard focus.
 diff --git a/pkg/ui/window/core.blood b/pkg/ui/window/core.blood
-index a97863c..6f6394a 100644
+index 847e0862..2c929b3e 100644
 --- a/pkg/ui/window/core.blood
 +++ b/pkg/ui/window/core.blood
 @@ -37,6 +37,12 @@ pub const MOD_REPEAT: u32 = 16u32
@@ -2266,7 +2242,7 @@ index a97863c..6f6394a 100644
          InputMeta { mods: mac_mods(ev.mods), time_ns }
      } else if ev.kind == EV_KEY {
          InputMeta { mods: mac_mods(ev.mods), time_ns, repeat: (ev.mods & MOD_REPEAT) != 0u32 }
-@@ -498,6 +504,10 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32)
+@@ -499,6 +505,10 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32)
                  precise: ui.engine.wheel_precise(ev.mods)
              }
          }
@@ -2277,7 +2253,7 @@ index a97863c..6f6394a 100644
      } else if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
          Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.a), mods: ui.engine.mac_mods(ev.mods) } }
      } else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 {
-@@ -557,6 +567,13 @@ pub fn Window.event_input(sh: ui.Window, ev: ui.engine.HostEvent, pointer_x: f32
+@@ -558,6 +568,13 @@ pub fn Window.event_input(sh: ui.Window, ev: ui.engine.HostEvent, pointer_x: f32
      if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
          let text = ui.field_ime_text(sh.core.host_handle(), ev)
          ev.ime_input(move text)

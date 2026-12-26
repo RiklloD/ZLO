@@ -1009,9 +1009,8 @@ pub(crate) fn capability_surfaces_from_parts(
                     RuntimeCredentialAccountSetup::Pairing => {}
                     // A device link DOES mint a credential account, so unlike
                     // pairing it is a real auth-provider surface — discovery
-                    // must show the vendor as connectable. It carries no
-                    // scopes (`VendorAuthRecipe::scope_ceiling` is empty for
-                    // `device_link`), so there is nothing to accumulate.
+                    // must show the vendor as connectable. The
+                    // `device_link` recipe has no scopes, so there is nothing to accumulate.
                     RuntimeCredentialAccountSetup::DeviceLink => {
                         accumulator.saw_device_link = true;
                     }

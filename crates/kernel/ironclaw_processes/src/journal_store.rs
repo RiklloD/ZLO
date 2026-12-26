@@ -324,6 +324,16 @@ where
             .map(Option::flatten)
     }
 
+    fn validate_journal_page_limit(limit: usize) -> Result<(), ProcessJournalStoreError> {
+        if limit >= ironclaw_filesystem::Page::MAX_LIMIT as usize {
+            return Err(ProcessJournalStoreError::InvalidRequest(format!(
+                "process journal page limit must be below {}",
+                ironclaw_filesystem::Page::MAX_LIMIT
+            )));
+        }
+        Ok(())
+    }
+
     async fn read_journal_page(
         &self,
         scope: Option<&ResourceScope>,
@@ -332,18 +342,13 @@ where
         limit: usize,
     ) -> Result<ProcessJournalPage, ProcessJournalStoreError> {
         self.ensure_materialized().await?;
-        if limit >= ironclaw_filesystem::Page::MAX_LIMIT as usize {
-            return Err(ProcessJournalStoreError::InvalidRequest(format!(
-                "process journal page limit must be below {}",
-                ironclaw_filesystem::Page::MAX_LIMIT
-            )));
-        }
+        Self::validate_journal_page_limit(limit)?;
         let after_cursor = after.map(|cursor| cursor.0).unwrap_or(0);
         let mut entries = rows::journal_page(
             self.filesystem.as_ref(),
             scope,
             owner_user_id,
-            after_cursor,
+            rows::JournalPageStart::After(after_cursor),
             limit.saturating_add(1),
         )
         .await?;
@@ -1415,6 +1420,37 @@ where
     ) -> Result<ProcessJournalPage, Self::Error> {
         self.read_journal_page(Some(scope), owner_user_id, after, limit)
             .await
+    }
+
+    async fn read_process_journal_tail(
+        &self,
+        scope: &ResourceScope,
+        owner_user_id: Option<&ironclaw_host_api::ids::UserId>,
+        limit: usize,
+    ) -> Result<ProcessJournalPage, Self::Error> {
+        self.ensure_materialized().await?;
+        Self::validate_journal_page_limit(limit)?;
+        let mut entries = rows::journal_page(
+            self.filesystem.as_ref(),
+            Some(scope),
+            owner_user_id,
+            rows::JournalPageStart::Head,
+            limit.saturating_add(1),
+        )
+        .await?;
+        let truncated = entries.len() > limit;
+        entries.truncate(limit);
+        entries.reverse();
+        let next_cursor = entries
+            .last()
+            .map(|entry| entry.cursor)
+            .unwrap_or(ProcessJournalCursor(0));
+        Ok(ProcessJournalPage {
+            entries,
+            next_cursor,
+            truncated,
+            rebase_required: None,
+        })
     }
 
     async fn read_process_journal_log_after(

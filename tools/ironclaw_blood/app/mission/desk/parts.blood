@@ -64,6 +64,8 @@ pub struct Press {
     pub set_in: f32 = 0.0
     /// The planet its work is at: it answers as if the pointer were over it there.
     pub at: Option<str> = .None
+    /// Far outside the window: it goes without being seen off.
+    pub far: bool = false
 }
 
 /// A row that is pressed: its wash hangs past the words, which stay on the column's line.
@@ -71,7 +73,7 @@ pub struct Press {
 pub fn pressed(s: zlo.State, mut v: ui.View<zlo.Msg>, key: str, x: Press, body: |mut ui.View<zlo.Msg>| -> ()) {
     let p = s.l.p
     let wash = zlo.mission.optics.laid(zlo.mission.optics.wash(p), ground(s), p)
-    v.stack(key, ui.Box { h: .Hug, style: v.style(s.l.listed(ui.Style { press_scale: s.l.press_card() })) }) { mut v =>
+    v.stack(key, ui.Box { h: .Hug, style: v.style(if x.far { ui.Style { press_scale: s.l.press_card() } } else { s.l.listed(ui.Style { press_scale: s.l.press_card() }) }) }) { mut v =>
         // The row owns the hover of all it holds (`on_hover`); the button in it is the one Tab stops at.
         v.on_click(x.send.clone())
         v.button_box("hit", x.spoken, .Fill, .Fill, v.style(ui.Style {

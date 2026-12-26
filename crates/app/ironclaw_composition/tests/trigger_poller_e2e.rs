@@ -1055,7 +1055,7 @@ async fn invoke_run_automation(
     runtime: &RebornRuntime,
     trigger_id: TriggerId,
 ) -> RebornAutomationMutationResponse {
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let response = surface
         .invoke(
             ProductSurfaceCaller::new(
@@ -1699,7 +1699,7 @@ async fn scheduled_trigger_results_are_never_pushed_to_a_channel_across_restart(
         Some(AgentId::new(AGENT).expect("agent")),
         None,
     );
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let inbox = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let page = surface
@@ -1772,7 +1772,7 @@ async fn scheduled_trigger_results_are_never_pushed_to_a_channel_across_restart(
     )
     .await;
     register_delivery_targets(&restarted);
-    let restarted_surface = restarted.product_surface(None).expect("restarted surface");
+    let restarted_surface = restarted.product_surface().expect("restarted surface");
     let replayed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let replayed_page = restarted_surface
@@ -2175,6 +2175,14 @@ async fn builtin_created_recurring_trigger_fires_again_after_first_run_settles()
         Some(TriggerRunStatus::Ok),
         "second fire should settle successfully — record: {second:?}"
     );
+    assert!(
+        second.last_run_at.is_some(),
+        "recurring trigger should have last_run_at set after the second fire: {second:?}"
+    );
+    assert!(
+        second.next_run_at > second_due_slot,
+        "recurring trigger next_run_at should advance past the second slot: {second:?}"
+    );
 }
 
 #[tokio::test]
@@ -2433,166 +2441,6 @@ async fn trigger_poller_does_not_submit_turn_for_unpaired_actor() {
     assert_eq!(
         current.active_run_ref, None,
         "blocked failed one-shot trigger must not have an active run — record: {current:?}"
-    );
-}
-
-#[tokio::test]
-async fn trigger_poller_fires_recurring_trigger_and_leaves_it_scheduled() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let recording_gateway = Arc::new(RecordingGateway {
-        requests: Arc::new(TokioMutex::new(Vec::new())),
-    });
-
-    let runtime = build_runtime_with(
-        &root,
-        Arc::clone(&recording_gateway),
-        TriggerPollerSettings::enabled_with_tenant_scoped_authorizer_for_test().with_worker_config(
-            TriggerPollerWorkerConfig::default().set_poll_interval(Duration::from_millis(20)),
-        ),
-    )
-    .await;
-
-    let repo = runtime.trigger_repository();
-    let pairing = runtime
-        .trigger_conversation_pairing()
-        .expect("trigger poller runtime exposes conversation pairing service");
-
-    let tenant_id = TenantId::new(TENANT).expect("tenant id");
-    let user_id = UserId::new(USER).expect("user id");
-    let agent_id = AgentId::new(AGENT).expect("agent id");
-    let trigger_id = TriggerId::new();
-
-    // Pair the external actor — same as the happy-path test.
-    pairing
-        .pair_external_actor(
-            tenant_id.clone(),
-            AdapterKind::new(TRIGGER_TRUSTED_ADAPTER_KIND).expect("adapter kind"),
-            AdapterInstallationId::new(TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID)
-                .expect("installation id"),
-            ExternalActorRef::new(
-                TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE,
-                user_id.as_str(),
-                None::<String>,
-            )
-            .expect("actor ref"),
-            user_id.clone(),
-        )
-        .await
-        .expect("pair external actor for trigger creator");
-
-    let original_next_run_at = Utc::now() - chrono::Duration::seconds(120);
-
-    let record = TriggerRecord {
-        trigger_id,
-        tenant_id: tenant_id.clone(),
-        creator_user_id: user_id,
-        agent_id: Some(agent_id),
-        project_id: None,
-        name: "trigger-e2e-recurring".to_string(),
-        source: TriggerSourceKind::Schedule,
-        // Every minute — recurring cron stays Scheduled after each fire.
-        schedule: TriggerSchedule::cron("* * * * *").expect("valid cron expression"),
-        prompt: TRIGGER_PROMPT.to_string(),
-        execution_spec: None,
-        delivery_target: None,
-        state: TriggerState::Scheduled,
-        next_run_at: original_next_run_at,
-        last_run_at: None,
-        last_fired_slot: None,
-        last_status: None,
-        active_fire_slot: None,
-        active_run_ref: None,
-        created_at: Utc::now(),
-        computer_use_reads: Vec::new(),
-    };
-
-    repo.upsert_trigger(record.clone())
-        .await
-        .expect("upsert trigger record");
-
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut record_was_mutated = false;
-    let mut prompt_seen = false;
-
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let current = repo
-            .get_trigger(tenant_id.clone(), record.trigger_id)
-            .await
-            .expect("get_trigger")
-            .expect("record present");
-
-        let mutated = current.last_fired_slot.is_some()
-            || current.last_run_at.is_some()
-            || current.last_status.is_some()
-            || current.active_fire_slot.is_some();
-
-        if mutated {
-            record_was_mutated = true;
-            // Only poll the gateway after the record was touched.
-            let contents = recording_gateway.captured_message_contents().await;
-            if contents
-                .iter()
-                .any(|content| content.contains(TRIGGER_PROMPT))
-            {
-                prompt_seen = true;
-            }
-        }
-
-        if record_was_mutated && prompt_seen {
-            break;
-        }
-    }
-
-    // Wait for the settle writes (mark_fire_replayed sets last_fired_slot, advances
-    // next_run_at) to become visible. The first-pass loop breaks as soon as the
-    // claim+prompt are seen; the settle may still be in flight.
-    let settled = wait_for_settled(
-        &repo,
-        &tenant_id,
-        record.trigger_id,
-        Duration::from_secs(5),
-        |r| r.last_fired_slot.is_some() && r.next_run_at > original_next_run_at,
-    )
-    .await;
-
-    runtime.shutdown().await.expect("runtime shutdown");
-
-    // Final snapshot for diagnostics, once. Taken after shutdown so a request
-    // submitted between snapshot and shutdown completion cannot be invisible.
-    let captured_contents = recording_gateway.captured_message_contents().await;
-
-    assert!(
-        record_was_mutated,
-        "poller did not mutate recurring trigger record within 15s — record: {settled:?}"
-    );
-    assert!(
-        prompt_seen,
-        "LLM gateway never received a request for recurring trigger within 15s \
-         — captured_messages: {captured_contents:?}"
-    );
-
-    // Recurring triggers must remain Scheduled (not Completed) after firing.
-    assert_eq!(
-        settled.state,
-        TriggerState::Scheduled,
-        "recurring trigger should remain Scheduled after fire — state: {:?}",
-        settled.state
-    );
-    assert!(
-        settled.last_fired_slot.is_some(),
-        "recurring trigger should have last_fired_slot set after fire"
-    );
-    assert!(
-        settled.last_run_at.is_some(),
-        "recurring trigger should have last_run_at set after fire"
-    );
-    assert!(
-        settled.next_run_at > original_next_run_at,
-        "recurring trigger next_run_at should have advanced — original: {:?}, current: {:?}",
-        original_next_run_at,
-        settled.next_run_at
     );
 }
 

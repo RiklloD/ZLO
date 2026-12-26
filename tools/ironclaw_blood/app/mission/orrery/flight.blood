@@ -26,8 +26,11 @@ pub fn Rig.frame(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, clock: f64) -
         if e.step(dt, !sky.planets.is_empty()) { moving = true }
         r.dawn = if e.over() { .None } else { .Some(e) }
     }
-    if r.follow(sky, look, dt, snap) { moving = true }
-    if r.populate(sky, look, dt, snap) { moving = true }
+    let flies = r.follow(sky, look, dt, snap)
+    if flies { moving = true }
+    // Agents at work say something every moment. Covered, that is there at once, and not a second of frames each
+    // time; the camera arrives as ever, and the bodies with it.
+    if r.populate(sky, look, dt, snap || look.covered && !flies) { moving = true }
 
     let lens = r.pose(sky, look).lens()
     r.front = r.foremost(sky, look, lens)
@@ -123,7 +126,7 @@ fn Rig.follow(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap: b
     if go(mut r.ripple, snap, dt, 0.6, 0.004) { moving = true }
     if meet_aim { r.meet_aim = true }
     if go(mut r.flare, snap, dt, 0.5, 0.004) { moving = true }
-    if r.ripple.x > 0.004 { r.phase += dt * 5.2; moving = true }
+    if r.ripple.x > 0.004 && !look.covered { r.phase += dt * 5.2; moving = true }
     let i: u64 = 0
     while i < r.sparks.len() {
         r.sparks[i].t += dt / (if r.sparks[i].back { 1.3 } else { 0.85 })
@@ -255,6 +258,8 @@ fn Rig.populate(mut r: Rig, sky: zlo.mission.sky.Sky, look: Look, dt: f32, snap:
     }
     r.moons.retain { m => m.show.x > 0.003 || m.show.to > 0.0 }
     r.pace.to = if busy && look.ambient { 1.0 } else { 0.0 }
+    // Covered, it stands where it is and keeps its pace, so it goes on from there the moment it is seen.
+    if look.covered { r.pace.snap(); return moving }
     if go(mut r.pace, snap || !look.ambient, dt, 1.2, 0.004) { moving = true }
     if r.pace.x > 0.0 {
         let gone = dt * r.pace.x

@@ -78,7 +78,7 @@ pub async fn build_openai_compat_route_mount(
         openai_compat_ref_root(&tenant_id)?,
     ));
     let projection_stream = runtime.product_event_stream();
-    let product_surface = runtime.product_surface(Some(projection_stream.clone()))?;
+    let product_surface = runtime.product_surface()?;
     // The prepared-context door shared by structured-output / tool-history
     // chat requests: same thread service and coordinator the runtime's own
     // turn path uses, scoped to the deployment's default agent/project axes

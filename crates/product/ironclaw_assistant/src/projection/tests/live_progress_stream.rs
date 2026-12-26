@@ -5,7 +5,10 @@ use ironclaw_loop_contracts::{
     LoopHostMilestoneKind, LoopHostMilestoneSink, LoopSafeSummary,
 };
 use ironclaw_turns::{CapabilityActivityId, LoopExitId, TurnId};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 struct LiveProjectionFixture {
     user_id: UserId,
@@ -435,6 +438,137 @@ async fn a_finished_calls_text_is_republished_as_narration_ahead_of_the_capabili
     );
 }
 
+/// The cursor of the next reasoning item, which says `words`.
+async fn next_live_thinking(
+    subscription: &mut ProjectionStreamSubscription,
+    words: &str,
+) -> ProductProjectionCursor {
+    for _ in 0..4 {
+        let event = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+            .await
+            .expect("live projection event")
+            .expect("live projection subscription remains open")
+            .expect("live projection event remains valid");
+        if let ProductOutboundPayload::ProjectionUpdate { state } = event.payload()
+            && let [ProductProjectionItem::Thinking { body, .. }] = state.items.as_slice()
+        {
+            assert_eq!(body, words);
+            return event.projection_cursor().clone();
+        }
+    }
+    panic!("no live reasoning item says {words:?}");
+}
+
+async fn next_live_text(subscription: &mut ProjectionStreamSubscription) -> String {
+    loop {
+        let envelope = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+            .await
+            .expect("live projection event")
+            .expect("live projection subscription remains open")
+            .expect("live projection event remains valid");
+        if let ProductOutboundPayload::ProjectionUpdate { state } = envelope.payload()
+            && let [ProductProjectionItem::Text { body, .. }] = state.items.as_slice()
+        {
+            return body.clone();
+        }
+    }
+}
+
+struct CountingTurnEventSource {
+    source: FakeTurnEventSource,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl TurnEventProjectionSource for CountingTurnEventSource {
+    async fn read_turn_events_after(
+        &self,
+        scope: &TurnScope,
+        owner_user_id: Option<&UserId>,
+        after: Option<TurnEventCursor>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.source
+            .read_turn_events_after(scope, owner_user_id, after, limit)
+            .await
+    }
+
+    async fn read_turn_event_log_after(
+        &self,
+        after: Option<TurnEventCursor>,
+        limit: usize,
+    ) -> Result<TurnEventPage, TurnError> {
+        self.source.read_turn_event_log_after(after, limit).await
+    }
+}
+
+/// Words come some thirty times a second and say nothing about the run: they
+/// must not read the turn journal each time. A change of a run still does.
+#[tokio::test(start_paused = true)]
+async fn streamed_words_do_not_read_the_turn_journal_each_time() {
+    let mut fixture = live_projection_fixture("webui-text-journal");
+    let run_id = TurnRunId::new();
+    let state = turn_run_state(&fixture.scope, &fixture.user_id, run_id, TurnEventCursor(1));
+    let source = Arc::new(CountingTurnEventSource {
+        source: FakeTurnEventSource { events: Vec::new() },
+        reads: AtomicUsize::new(0),
+    });
+    let event =
+        TurnLifecycleEvent::from_run_state(&state, ironclaw_turns::TurnEventKind::Submitted, None);
+    fixture.services = fixture
+        .services
+        .with_turn_events(source.clone(), Arc::new(FakeTurnCoordinator { state }));
+    let mut subscription = fixture
+        .services
+        .product_event_stream()
+        .subscribe(ProjectionSubscriptionRequest {
+            actor: TurnActor::new(fixture.user_id.clone()),
+            scope: fixture.scope.clone(),
+            after_cursor: None,
+        })
+        .await
+        .unwrap();
+    let publish = async |text: String| {
+        fixture
+            .sink
+            .publish_loop_milestone(LoopHostMilestone {
+                scope: fixture.scope.clone(),
+                actor: None,
+                turn_id: TurnId::new(),
+                run_id,
+                loop_driver_id: LoopDriverId::new("test_loop").unwrap(),
+                kind: LoopHostMilestoneKind::ModelTextDelta { safe_text: text },
+            })
+            .await
+            .unwrap();
+    };
+    publish("words 0".to_string()).await;
+    next_live_text(&mut subscription).await;
+    let opened = source.reads.load(Ordering::Relaxed);
+
+    for n in 1..=20 {
+        publish(format!("words {n}")).await;
+        assert_eq!(
+            next_live_text(&mut subscription).await,
+            format!("words {n}")
+        );
+    }
+    assert_eq!(source.reads.load(Ordering::Relaxed), opened);
+
+    let wakes = fixture.services.turn_event_wake_sink();
+    wakes.publish(event).await.unwrap();
+    publish("after the wake".to_string()).await;
+    next_live_text(&mut subscription).await;
+    let woken = source.reads.load(Ordering::Relaxed);
+    assert!(woken > opened, "a wake reads the journal");
+
+    tokio::time::advance(TURN_EVENT_RECHECK_INTERVAL).await;
+    publish("a second later".to_string()).await;
+    next_live_text(&mut subscription).await;
+    assert!(source.reads.load(Ordering::Relaxed) > woken);
+}
+
 #[tokio::test]
 async fn provider_cadence_text_updates_are_not_visibly_batched() {
     let fixture = live_projection_fixture("webui-text-cadence");
@@ -462,6 +596,8 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
         kind,
     };
 
+    // Read as they come: a subscriber that is behind gets only the newest.
+    let mut text_bodies = Vec::new();
     for body in ["first", "second", "third"] {
         fixture
             .sink
@@ -470,7 +606,7 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
             }))
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        text_bodies.push(next_live_text(&mut subscription).await);
     }
     fixture
         .sink
@@ -481,7 +617,6 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
         .await
         .unwrap();
 
-    let mut text_bodies = Vec::new();
     let mut narration_bodies = Vec::new();
     for _ in 0..8 {
         let envelope = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next())
@@ -763,6 +898,7 @@ async fn live_publishers_from_same_services_share_monotonic_sequence() {
         .publish_loop_milestone(reasoning("from publisher A"))
         .await
         .unwrap();
+    let cursor_a = next_live_thinking(&mut subscription, "from publisher A").await;
 
     // A second, independently created publisher emits another. In production
     // this is a fresh publisher minted later in the run's lifetime.
@@ -776,37 +912,10 @@ async fn live_publishers_from_same_services_share_monotonic_sequence() {
         .await
         .unwrap();
 
-    let mut thinking_cursors = Vec::new();
-    for _ in 0..4 {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next())
-            .await
-            .expect("live projection event")
-            .expect("live projection subscription remains open")
-            .expect("live projection event remains valid");
-        if matches!(
-            event.payload(),
-            ProductOutboundPayload::ProjectionUpdate { state }
-                if state.items.iter().any(|item| matches!(
-                    item,
-                    ProductProjectionItem::Thinking { body, .. }
-                        if body == "from publisher A" || body == "from publisher B"
-                ))
-        ) {
-            thinking_cursors.push(event.projection_cursor().clone());
-        }
-        if thinking_cursors.len() == 2 {
-            break;
-        }
-    }
+    let cursor_b = next_live_thinking(&mut subscription, "from publisher B").await;
 
-    assert_eq!(
-        thinking_cursors.len(),
-        2,
-        "both publishers' live reasoning items must reach the stream on their \
-         own cursor"
-    );
     assert_ne!(
-        thinking_cursors[0], thinking_cursors[1],
+        cursor_a, cursor_b,
         "independently created publishers must share one monotonic sequence, so \
          their live items land on distinct projection cursors"
     );

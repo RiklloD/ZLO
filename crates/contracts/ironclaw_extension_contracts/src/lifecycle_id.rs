@@ -8,8 +8,6 @@
 //! way (`product_contracts` → `extension_contracts`), so an id that both tiers
 //! need can only live on this side of it.
 //!
-//! What stayed with the projections: `LifecycleProductAction`, the summaries,
-//! the readiness blockers, and everything else product-facing.
 //! `LifecycleBlockerRef` came along only because it shares this module's
 //! bounded-string template; duplicating the template to split them would trade
 //! one home for two.

@@ -12,8 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BLOOD_VERSION=0.0.19
-BLOOD_REV=2d107f137191b2c89b36998034017627a48fbf34
+BLOOD_VERSION=0.0.23
+BLOOD_REV=f3fc22cb0beab5bef698feaf274a7d472deb61af
 BLOOD_REPO=https://github.com/anomalyco/blood
 WGPU_VERSION=v29.0.1.1
 WGPU_SHA256_x86_64=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a

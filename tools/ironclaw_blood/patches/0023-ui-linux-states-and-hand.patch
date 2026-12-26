@@ -8,9 +8,11 @@ on X11 full screen alone, since nothing there says the other. The closed hand is
 Cost: one look at a property on X11 when it is asked; nothing on Wayland.
 Limit: an X11 desktop that tiles is not noticed.
 
---- a/pkg/ui/linux/shell_linux.c	2026-12-23 17:53:27.382635259 +0100
-+++ b/pkg/ui/linux/shell_linux.c	2026-12-23 17:53:27.447675142 +0100
-@@ -1454,6 +1454,7 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 8c712ef4..8893df0d 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2165,6 +2165,7 @@ uint64_t blood_linux_window_op(uint64_t host, uint64_t op) {
              case 4u: case 8u: return linux_set_cursor(s, UI_CURSOR_RESIZE_EW);
              case 5u: case 10u: return linux_set_cursor(s, UI_CURSOR_LINUX_NWSE);
              case 6u: case 9u: return linux_set_cursor(s, UI_CURSOR_LINUX_NESW);
@@ -18,25 +20,38 @@ Limit: an X11 desktop that tiles is not noticed.
              default: return 0u;
          }
      }
---- a/pkg/ui/linux/shell_linux.h	2026-12-23 17:53:27.382765720 +0100
-+++ b/pkg/ui/linux/shell_linux.h	2026-12-23 17:53:27.414114239 +0100
-@@ -144,6 +144,7 @@
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index c96fc9fd..ca25d307 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -111,7 +111,9 @@ typedef struct LinuxPosts {
+ // Cursors beside UI_CURSOR_*: the two diagonals a window's corners need.
+ #define UI_CURSOR_LINUX_NWSE 5u
+ #define UI_CURSOR_LINUX_NESW 6u
+-#define UI_CURSOR_KINDS      7u
++// And the closed hand of something that is held (UI_WINOP_CURSOR | 16).
++#define UI_CURSOR_LINUX_GRABBING 7u
++#define UI_CURSOR_KINDS      8u
+ #define UI_GLIDE_SAMPLES 16u
+ 
+ // One axis of a wheel's ease: from where, to where, since when, in 'time' seconds; nothing while that is 0.
+@@ -159,6 +161,7 @@ typedef struct LinuxShell {
      float         min_h_pt;
-     bool          fullscreen;
+     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
      bool          maximized;
 +    bool          tiled;
      bool          animating;
      atomic_bool   dead;
      bool          focused;
-@@ -214,6 +215,7 @@
-     int32_t               pending_w, pending_h;
+@@ -240,6 +243,7 @@ typedef struct LinuxShell {
      bool                  pending_full;
+     bool                  acked_full; // the last acked configure was fullscreen
      bool                  pending_max;
 +    bool                  pending_tiled;
      double                ptr_x, ptr_y;
-     uint32_t              ptr_serial;      // the last button press, what a move or resize grab names
-     uint32_t              ptr_enter_serial;
-@@ -332,6 +334,7 @@
+     uint32_t              grab_serial;     // the last button press, what a move or resize grab names
+ #if UI_LINUX_HAS_WL_CURSOR
+@@ -376,6 +380,7 @@ typedef struct LinuxPrefs { bool client_frame; char app_id[128]; } LinuxPrefs;
  #define UI_WINOP_MINIMIZE   2u
  #define UI_WINOP_MAXIMIZE   3u      // toggles
  #define UI_WINOP_MAXIMIZED  4u      // answers 1 or 0
@@ -44,18 +59,27 @@ Limit: an X11 desktop that tiles is not noticed.
  #define UI_WINOP_RESIZE     0x100u  // | an xdg_toplevel resize edge (1 top, 2 bottom, 4 left, 8 right)
  #define UI_WINOP_CURSOR     0x200u  // | such an edge: the pointer that says this edge can be dragged
  #define UI_WINOP_STILL      0x400u  // | 1 no gliding after a scroll, | 0 again (glide_linux.c)
-@@ -339,6 +342,8 @@
- // Cursors beside UI_CURSOR_*: the two diagonals a window's corners need.
- #define UI_CURSOR_LINUX_NWSE 5u
- #define UI_CURSOR_LINUX_NESW 6u
-+// And the closed hand of something that is held (UI_WINOP_CURSOR | 16).
-+#define UI_CURSOR_LINUX_GRABBING 7u
- 
- static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
-     if (!buf || len == 0u) return;
---- a/pkg/ui/linux/wayland_linux.c	2026-12-23 17:53:27.382842777 +0100
-+++ b/pkg/ui/linux/wayland_linux.c	2026-12-23 17:53:27.480510721 +0100
-@@ -708,10 +708,12 @@
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 1f0ce4fe..c7ab248d 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -586,6 +586,7 @@ static bool themed_cursor(LinuxShell *s, uint32_t kind) {
+         { "default", "left_ptr", NULL }, { "pointer", "hand2", "hand1" }, { "text", "xterm", NULL },
+         { "ew-resize", "sb_h_double_arrow", "col-resize" }, { "ns-resize", "sb_v_double_arrow", "row-resize" },
+         { "nwse-resize", "size_fdiag", "bottom_right_corner" }, { "nesw-resize", "size_bdiag", "bottom_left_corner" },
++        { "grabbing", "closedhand", "fleur" },
+     };
+     struct wl_cursor *c = NULL;
+     for (uint32_t i = 0; i < 3u && !c; i++) if (NAMES[kind][i]) c = wl_cursor_theme_get_cursor(s->cursor_theme, NAMES[kind][i]);
+@@ -619,6 +620,7 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+         [UI_CURSOR_RESIZE_NS] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
+         [UI_CURSOR_LINUX_NWSE] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE,
+         [UI_CURSOR_LINUX_NESW] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE,
++        [UI_CURSOR_LINUX_GRABBING] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING,
+     };
+     if (!s->wl_ptr || !s->ptr_inside) return true;
+     if (!s->cur_mgr) return themed_cursor(s, kind);
+@@ -887,10 +889,12 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
      s->pending_h = h;
      s->pending_full = false;
      s->pending_max = false;
@@ -68,36 +92,27 @@ Limit: an X11 desktop that tiles is not noticed.
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -725,6 +727,7 @@
-     xdg_surface_ack_configure(xs, ser);
-     s->fullscreen = s->pending_full;
+@@ -910,6 +914,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+     // Only a change is news: a configure sent before a fullscreen request repeats the old state.
+     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
      s->maximized = s->pending_max;
 +    s->tiled = s->pending_tiled;
      s->configured = true;
      if (s->pending_w > 0 && s->pending_h > 0) {
-         float ui_sc = ui_scale_of(s);
-@@ -1199,8 +1202,9 @@
-         { "default", "left_ptr", NULL }, { "pointer", "hand2", "hand1" }, { "text", "xterm", NULL },
-         { "ew-resize", "sb_h_double_arrow", "col-resize" }, { "ns-resize", "sb_v_double_arrow", "row-resize" },
-         { "nwse-resize", "size_fdiag", "bottom_right_corner" }, { "nesw-resize", "size_bdiag", "bottom_left_corner" },
-+        { "grabbing", "closedhand", "fleur" },
-     };
--    uint32_t k = s->cursor_kind < 7u ? s->cursor_kind : 0u;
-+    uint32_t k = s->cursor_kind < 8u ? s->cursor_kind : 0u;
-     struct wl_cursor *c = NULL;
-     for (uint32_t i = 0; i < 3u && !c; i++) if (NAMES[k][i]) c = wl_cursor_theme_get_cursor(s->cursor_theme, NAMES[k][i]);
-     if (!c) c = wl_cursor_theme_get_cursor(s->cursor_theme, "left_ptr");
-@@ -1224,6 +1228,7 @@
+         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
+@@ -1511,6 +1516,7 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
  UI_LINUX_INTERNAL uint64_t wayland_window_op(LinuxShell *s, uint64_t op) {
      if (!s->xdg_top) return 0u;
      if (op == UI_WINOP_MAXIMIZED) return s->maximized ? 1u : 0u;
 +    if (op == UI_WINOP_STANDS) return (s->fullscreen ? 1u : 0u) | (s->tiled ? 2u : 0u);
      if (op == UI_WINOP_MOVE) {
-         if (!s->wl_seat || s->ptr_serial == 0u) return 0u;
-         xdg_toplevel_move(s->xdg_top, s->wl_seat, s->ptr_serial);
---- a/pkg/ui/linux/x11_linux.c	2026-12-23 17:53:27.382965988 +0100
-+++ b/pkg/ui/linux/x11_linux.c	2026-12-23 17:53:27.512458408 +0100
-@@ -1200,22 +1200,25 @@
+         if (!s->wl_seat || s->grab_serial == 0u) return 0u;
+         xdg_toplevel_move(s->xdg_top, s->wl_seat, s->grab_serial);
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 11cd301a..6e42d22d 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1396,22 +1396,25 @@ static void x11_root_message(LinuxShell *s, xcb_atom_t type, uint32_t a, uint32_
                     XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&cm);
  }
  
@@ -126,14 +141,11 @@ Limit: an X11 desktop that tiles is not noticed.
      if (op == UI_WINOP_MINIMIZE) {
          x11_root_message(s, intern(s->xcb, "WM_CHANGE_STATE"), 3u, 0, 0, 0, 0);
      } else if (op == UI_WINOP_MAXIMIZE) {
-@@ -1250,8 +1253,8 @@
- // The core cursor font's glyphs, which every server has.
- UI_LINUX_INTERNAL void x11_apply_cursor(LinuxShell *s) {
-     if (!s->xcb || !s->xwin) return;
--    static const uint16_t GLYPH[7] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u };
--    uint16_t g = GLYPH[s->cursor_kind < 7u ? s->cursor_kind : 0u];
-+    static const uint16_t GLYPH[8] = { 68u, 60u, 152u, 108u, 116u, 14u, 12u, 52u };
-+    uint16_t g = GLYPH[s->cursor_kind < 8u ? s->cursor_kind : 0u];
-     xcb_font_t font = xcb_generate_id(s->xcb);
-     xcb_open_font(s->xcb, font, 6u, "cursor");
-     xcb_cursor_t cur = xcb_generate_id(s->xcb);
+@@ -1903,6 +1906,7 @@ static uint16_t x11_cursor_glyph(uint32_t kind) {
+         case UI_CURSOR_RESIZE_NS: return 116u; // XC_sb_v_double_arrow
+         case UI_CURSOR_LINUX_NWSE: return 14u; // XC_bottom_right_corner
+         case UI_CURSOR_LINUX_NESW: return 12u; // XC_bottom_left_corner
++        case UI_CURSOR_LINUX_GRABBING: return 52u; // XC_fleur
+         default:                  return 0u;
+     }
+ }

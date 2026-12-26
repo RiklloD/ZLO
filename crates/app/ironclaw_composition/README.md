@@ -63,7 +63,7 @@ composition only converts the operator's bootstrap config and calls it.
   other family — the one designed exception to the family boundary rule.
 - **Consumed by (1):** the `ironclaw` binary. Nothing else may import this
   crate, and no substrate may reach back into it
-  (`reborn_composition_boundaries.rs::no_substrate_crate_depends_on_composition_root`).
+  (`reborn_dependency_boundaries.rs::reborn_workspace_crates_declare_layers_and_follow_layer_matrix`).
 
 ## Invariants
 

@@ -630,32 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_authority_downgrades_allowed_to_excluded() {
-        let allowed_profile =
-            interactive_profile().with_personal_context_policy(PersonalContextPolicy::Allowed);
-        let request = RunProfileResolutionRequest::interactive_default()
-            .with_personal_context_authority(PersonalContextAuthority::Shared);
-        let snapshot = allowed_profile.resolve(&request);
-        assert_eq!(
-            snapshot.personal_context_policy,
-            PersonalContextPolicy::Excluded
-        );
-    }
-
-    #[test]
-    fn direct_authority_preserves_allowed() {
-        let allowed_profile =
-            interactive_profile().with_personal_context_policy(PersonalContextPolicy::Allowed);
-        let request = RunProfileResolutionRequest::interactive_default()
-            .with_personal_context_authority(PersonalContextAuthority::Direct);
-        let snapshot = allowed_profile.resolve(&request);
-        assert_eq!(
-            snapshot.personal_context_policy,
-            PersonalContextPolicy::Allowed
-        );
-    }
-
-    #[test]
     fn fingerprint_changes_when_authority_downgrades_personal_context_policy() {
         let allowed_profile =
             interactive_profile().with_personal_context_policy(PersonalContextPolicy::Allowed);

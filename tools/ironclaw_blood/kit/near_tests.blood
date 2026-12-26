@@ -1,0 +1,46 @@
+/// Which rows of a long list are laid out, and that the room of the others is theirs to the point.
+namespace zlo.kit.near_tests
+
+fn keys(n: u64) -> Vec<str> { ["k$i" for i in 0..n] }
+
+fn rows(c: zlo.kit.Chosen) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in c.stretches { if x is .Row { at, .. } { out.push(at) } }
+    out
+}
+
+fn away(c: zlo.kit.Chosen) -> (f32, u64) {
+    let (tall, count): (f32, u64) = (0.0, 0)
+    for x in c.stretches { if x is .Room { tall: t, count: k } { tall += t; count += k } }
+    (tall, count)
+}
+
+test "a list that was never seen lays out a window's worth, and its last row" {
+    let n = zlo.kit.Near.new()
+    let c = n.choose(keys(1000), 0.0, 300.0, 1.0, 50.0, 800.0)
+    let there = rows(c)
+    assert there.len() == 27 && there[0] == 0 && there[25] == 25 && there[26] == 999
+    let (tall, count) = away(c)
+    assert count == 973 && tall == 973.0 * 50.0 && c.end == 50_000.0
+}
+
+test "far down, what was never measured above the window is laid out: nothing is placed by a guess" {
+    let n = zlo.kit.Near.new()
+    n.off = 10_000.0
+    n.view = 800.0
+    let there = rows(n.choose(keys(1000), 0.0, 300.0, 1.0, 50.0, 800.0))
+    // All from the first to the window's end and beyond, 11,300 points, then the last.
+    assert there.len() == 227 && there[225] == 225
+}
+
+test "the rows round the one with the keyboard stay wherever the page is scrolled to" {
+    let n = zlo.kit.Near.new()
+    n.held = .Some("k500")
+    let there = rows(n.choose(keys(1000), 0.0, 300.0, 1.0, 50.0, 800.0))
+    assert there.contains(488) && there.contains(512) && !there.contains(487) && !there.contains(513)
+}
+
+test "a short list is all there" {
+    let c = zlo.kit.Near.new().choose(keys(9), 120.0, 300.0, 1.0, 50.0, 800.0)
+    assert rows(c).len() == 9 && away(c).1 == 0 && c.end == 570.0
+}

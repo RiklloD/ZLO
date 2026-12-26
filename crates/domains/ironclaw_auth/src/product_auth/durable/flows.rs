@@ -7,15 +7,15 @@ use ironclaw_host_api::{path::ScopedPath, resource::ResourceScope};
 use serde::{Deserialize, Serialize};
 use std::time::Duration as StdDuration;
 
-use super::domain::{
-    PreparedCallbackFlow, prepare_callback_flow, update_account_from_exchange,
-    update_account_from_request, validate_bound_update_authority, validate_callback_claim,
-    validate_flow_update_binding, validate_manual_token_flow, validate_selection_flow,
-};
 use super::paths::setup_creation_coordination_path;
 use super::{
     FilesystemAuthProductServices, credential_status_for_completed_flow, is_terminal_status,
     scope_matches,
+};
+use crate::domain::{
+    PreparedCallbackFlow, prepare_callback_flow, update_account_from_exchange,
+    update_account_from_request, validate_bound_update_authority, validate_callback_claim,
+    validate_flow_update_binding, validate_manual_token_flow, validate_selection_flow,
 };
 use crate::{
     AuthChallenge, AuthErrorCode, AuthFlowId, AuthFlowManager, AuthFlowRecord,

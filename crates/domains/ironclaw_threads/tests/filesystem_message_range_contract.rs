@@ -22,8 +22,8 @@ use ironclaw_threads::{
     BoundedThreadMessagesRequest, CreateSummaryArtifactRequest, EnsureThreadRequest,
     FilesystemSessionThreadService, InMemorySessionThreadService, MessageContent, MessageStatus,
     RedactMessageRequest, SessionThreadError, SessionThreadService, SummaryKind,
-    SummaryModelContextPolicy, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRangeRequest,
-    ThreadScope,
+    SummaryModelContextPolicy, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId,
+    ThreadMessageRangeRequest, ThreadScope,
 };
 
 #[tokio::test]
@@ -325,6 +325,89 @@ async fn filesystem_store_bounded_read_fails_closed_without_paginated_query() {
     );
 }
 
+/// Opening or scrolling a conversation asks for one page: what that reads
+/// must not depend on how long the conversation is.
+#[tokio::test]
+async fn filesystem_store_history_page_reads_only_the_page() {
+    const LIMIT: usize = 10;
+    let mut costs = Vec::new();
+    for prompts in [20u64, 200] {
+        let backend = Arc::new(QueryTrackingBackend::new());
+        let service = FilesystemSessionThreadService::new(scoped_threads_fs_at(
+            Arc::clone(&backend),
+            "tenant-page-cost",
+            "alice",
+        ));
+        let scope = scope("page-cost");
+        let thread_id = ThreadId::new("thread-page-cost").unwrap();
+        service
+            .ensure_thread(EnsureThreadRequest {
+                scope: scope.clone(),
+                thread_id: Some(thread_id.clone()),
+                created_by_actor_id: "actor-a".into(),
+                title: None,
+                metadata_json: None,
+            })
+            .await
+            .unwrap();
+        for prompt in 0..prompts {
+            let run = format!("run-{prompt}");
+            let accepted = service
+                .accept_inbound_message(AcceptInboundMessageRequest {
+                    scope: scope.clone(),
+                    thread_id: thread_id.clone(),
+                    actor_id: "actor-a".into(),
+                    source_binding_id: None,
+                    reply_target_binding_id: None,
+                    external_event_id: None,
+                    content: MessageContent::text("prompt"),
+                })
+                .await
+                .unwrap();
+            service
+                .mark_message_submitted(
+                    &scope,
+                    &thread_id,
+                    accepted.message_id,
+                    "turn".into(),
+                    run.clone(),
+                )
+                .await
+                .unwrap();
+            service
+                .append_finalized_assistant_message(AppendFinalizedAssistantMessageRequest {
+                    scope: scope.clone(),
+                    thread_id: thread_id.clone(),
+                    turn_run_id: run,
+                    content: MessageContent::text("answer"),
+                })
+                .await
+                .unwrap();
+        }
+        for before_sequence in [None, Some(prompts)] {
+            backend.reset_query_observations();
+            let page = service
+                .list_thread_history_page(ThreadHistoryPageRequest {
+                    scope: scope.clone(),
+                    thread_id: thread_id.clone(),
+                    before_sequence,
+                    limit: LIMIT,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.messages.len(), LIMIT);
+            assert!(page.has_older);
+            costs.push((
+                backend.ordered_query_limits().len(),
+                backend.ordered_rows_read.load(Ordering::SeqCst),
+            ));
+        }
+    }
+    // The page, the row that says there is an older one, and the last few
+    // submitted messages before it; the third query is the summaries.
+    assert_eq!(costs, vec![(3, LIMIT + 1 + 4); 4]);
+}
+
 #[tokio::test]
 async fn filesystem_store_range_read_returns_only_requested_sequences() {
     let fixture = RangeFixture::new("fs-range", "tenant-range").await;
@@ -501,6 +584,7 @@ async fn filesystem_store_summary_creation_requires_complete_sequence_projection
 struct QueryTrackingBackend {
     inner: InMemoryBackend,
     ordered_query_limits: Mutex<Vec<u32>>,
+    ordered_rows_read: AtomicUsize,
     reject_ordered_queries: AtomicBool,
     list_dir_calls: AtomicUsize,
 }
@@ -510,6 +594,7 @@ impl QueryTrackingBackend {
         Self {
             inner: InMemoryBackend::new(),
             ordered_query_limits: Mutex::new(Vec::new()),
+            ordered_rows_read: AtomicUsize::new(0),
             reject_ordered_queries: AtomicBool::new(false),
             list_dir_calls: AtomicUsize::new(0),
         }
@@ -517,6 +602,7 @@ impl QueryTrackingBackend {
 
     fn reset_query_observations(&self) {
         self.ordered_query_limits.lock().unwrap().clear();
+        self.ordered_rows_read.store(0, Ordering::SeqCst);
     }
 
     fn ordered_query_limits(&self) -> Vec<u32> {
@@ -579,7 +665,10 @@ impl RootFilesystem for QueryTrackingBackend {
                 operation: ironclaw_filesystem::FilesystemOperation::Query,
             });
         }
-        self.inner.query_ordered(path, filter, page).await
+        let rows = self.inner.query_ordered(path, filter, page).await?;
+        self.ordered_rows_read
+            .fetch_add(rows.len(), Ordering::SeqCst);
+        Ok(rows)
     }
 
     async fn ensure_index(

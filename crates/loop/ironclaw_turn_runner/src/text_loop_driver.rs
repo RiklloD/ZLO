@@ -48,7 +48,7 @@ impl TextOnlyModelReplyDriver {
 #[async_trait]
 impl AgentLoopDriver for TextOnlyModelReplyDriver {
     fn descriptor(&self) -> AgentLoopDriverDescriptor {
-        AgentLoopDriverDescriptor::from_trusted_static(
+        AgentLoopDriverDescriptor::new(
             TEXT_ONLY_DRIVER_ID,
             RunProfileVersion::new(TEXT_ONLY_DRIVER_VERSION),
         )

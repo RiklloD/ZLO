@@ -1094,45 +1094,7 @@ fn select_prior_compaction_summaries(
     eligible
 }
 
-pub fn default_host_managed_loop_compaction_port<S>(
-    inference: Arc<dyn SystemInferencePort>,
-    threads: Arc<S>,
-    expected_scope: ThreadScope,
-    system_prompt: impl Into<String>,
-) -> Arc<dyn LoopCompactionPort>
-where
-    S: SessionThreadService + ?Sized + 'static,
-{
-    Arc::new(HostManagedLoopCompactionPort::new(
-        inference,
-        threads,
-        expected_scope,
-        system_prompt,
-    ))
-}
-
-pub fn host_managed_loop_compaction_port_with_prompt_id<S>(
-    inference: Arc<dyn SystemInferencePort>,
-    threads: Arc<S>,
-    expected_scope: ThreadScope,
-    prompt_id: SystemPromptId,
-    system_prompt: impl Into<String>,
-) -> Arc<dyn LoopCompactionPort>
-where
-    S: SessionThreadService + ?Sized + 'static,
-{
-    Arc::new(HostManagedLoopCompactionPort::with_scanners_and_prompt_id(
-        inference,
-        threads,
-        expected_scope,
-        Arc::new(Sanitizer::new()),
-        Arc::new(LeakDetector::new()),
-        prompt_id,
-        system_prompt,
-    ))
-}
-
-/// [`host_managed_loop_compaction_port_with_prompt_id`] that forks the live
+/// Builds a [`HostManagedLoopCompactionPort`] that forks the live
 /// warm prefix from `warm_prefix_source` when one is available; `None` keeps
 /// every compaction standalone.
 pub fn host_managed_loop_compaction_port_with_warm_prefix<S>(
@@ -1259,16 +1221,6 @@ fn defer_compaction(reason: CompactionDeferralReason) -> CompactionRangeDecision
     }
 }
 
-#[cfg(test)]
-fn compaction_message_body(
-    message: &ironclaw_threads::ThreadMessageRecord,
-) -> Result<&str, CompactionError> {
-    message
-        .content
-        .as_deref()
-        .ok_or(CompactionError::InvalidCutPoint)
-}
-
 fn map_inference_error(error: SystemInferenceError) -> CompactionError {
     match error {
         SystemInferenceError::InputTooLarge => CompactionError::InferenceFailed {
@@ -1322,29 +1274,6 @@ fn compaction_error_to_loop(error: CompactionError) -> LoopCompactionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_threads::{ThreadMessageId, ThreadMessageRecord};
-
-    fn record_with_content(kind: MessageKind, content: Option<&str>) -> ThreadMessageRecord {
-        ThreadMessageRecord {
-            message_id: ThreadMessageId::new(),
-            thread_id: ThreadId::new("thread-compaction-body").unwrap(),
-            sequence: 1,
-            kind,
-            status: MessageStatus::Finalized,
-            created_at: None,
-            updated_at: None,
-            actor_id: None,
-            source_binding_id: None,
-            reply_target_binding_id: None,
-            turn_id: None,
-            turn_run_id: None,
-            tool_result_ref: None,
-            tool_result_provider_call: None,
-            content: content.map(ToString::to_string),
-            attachments: Vec::new(),
-            redaction_ref: None,
-        }
-    }
 
     fn summary(
         start_sequence: u64,
@@ -1382,23 +1311,6 @@ mod tests {
             MessageKind::User,
             MessageStatus::Redacted
         ));
-    }
-
-    #[test]
-    fn compaction_message_body_rejects_contentless_visible_records() {
-        let message = record_with_content(MessageKind::ToolResultReference, None);
-
-        assert_eq!(
-            compaction_message_body(&message),
-            Err(CompactionError::InvalidCutPoint)
-        );
-    }
-
-    #[test]
-    fn compaction_message_body_preserves_present_content() {
-        let message = record_with_content(MessageKind::ToolResultReference, Some("tool summary"));
-
-        assert_eq!(compaction_message_body(&message), Ok("tool summary"));
     }
 
     #[test]

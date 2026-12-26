@@ -2631,6 +2631,60 @@ fn serve_creates_its_token_file_on_first_start_of_an_empty_home() {
     }
 }
 
+/// What a running engine does for a computer that is short of memory: it maps
+/// no database file (the kernel would read dropped pages again, each with the
+/// disk's whole read-ahead) and gives the memory it freed back to the system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn serve_maps_no_database_and_gives_freed_memory_back() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let reborn_home = temp.path().join("reborn-home");
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(&home).expect("home dir");
+    let _serve_port_guard = SERVE_PORT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let port = unused_local_port();
+    let mut child = reborn_command()
+        .args(["serve", "--create-token-if-missing", "--host", "127.0.0.1"])
+        .args(["--port", &port.to_string()])
+        .env("HOME", &home)
+        .env("ZLO_HOME", &reborn_home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("serve should start");
+    wait_for_serve_banner(&mut child);
+    let token = std::fs::read_to_string(reborn_home.join("webui-token")).expect("token");
+    let status = bearer_get_status(port, "/api/webchat/v2/threads", token.trim());
+    let process = PathBuf::from(format!("/proc/{}", child.id()));
+    let maps = std::fs::read_to_string(process.join("maps")).expect("maps");
+    let threads: Vec<String> = std::fs::read_dir(process.join("task"))
+        .expect("threads")
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .collect();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "test teardown; the child may already have exited"
+    )]
+    let _ = child.kill();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "test teardown; the child may already have exited"
+    )]
+    let _ = child.wait();
+
+    assert_eq!(status, 200, "the engine must answer from its database");
+    let wal_index = maps.lines().any(|line| line.ends_with(".db-shm"));
+    assert!(wal_index, "the database is open, so its WAL index is mapped");
+    let databases = maps.lines().filter(|line| line.ends_with(".db")).count();
+    assert_eq!(databases, 0, "no database file may be mapped");
+    assert!(
+        threads.iter().any(|name| name.trim() == "malloc-trim"),
+        "threads: {threads:?}"
+    );
+}
+
 /// Proves `serve` boots when launched with cwd=<reborn_home>/workspace, the
 /// cwd the installed launchd/systemd service now uses.
 /// - Regression: unit-content tests only checked `WorkingDirectory` was

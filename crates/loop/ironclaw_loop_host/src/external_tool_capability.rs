@@ -7,12 +7,12 @@
 //! agent's own capabilities. When the model calls one:
 //!
 //! - the first invocation finds no client-submitted output in the catalog and
-//!   returns [`CapabilityOutcome::ExternalToolPending`] — the loop parks as
-//!   `BlockedExternalTool` and the client is handed the function call;
+//!   returns [`Resolution::Suspended`] with [`Suspension::ExternalTool`], so the
+//!   loop parks as `BlockedExternalTool` and the client is handed the function call;
 //! - after the client submits the output (stored in the catalog by call id) and
 //!   the run resumes, the re-dispatched invocation finds the output, writes it
-//!   as the capability result, and returns [`CapabilityOutcome::Completed`] —
-//!   the loop continues without ever executing the tool host-side.
+//!   as the capability result, and returns [`Resolution::Done`], so the loop
+//!   continues without ever executing the tool host-side.
 //!
 //! A client tool whose name shadows a host capability on the resolved surface is
 //! rejected (coexistence with shadow-rejection), so a caller cannot silently
@@ -88,8 +88,6 @@ impl ToolSpec {
             safe_name: self.tool_name.as_str().to_string(),
             safe_description: self.description.clone(),
             description_trust: Default::default(),
-            // External tools are client-side; the host never runs them in
-            // parallel, and they always park, so mark them exclusive.
             parameters_schema: self.parameters_schema.clone(),
         }
     }
@@ -263,7 +261,7 @@ impl LoopCapabilityPort for ExternalToolCapabilityPort {
     }
 
     fn tool_definitions(&self) -> Result<Vec<ProviderToolDefinition>, AgentLoopHostError> {
-        let mut definitions = self.inner_tool_definitions()?;
+        let mut definitions = self.inner.tool_definitions()?;
         let surface = self.surface.lock().map_err(|_| surface_lock_error())?;
         if let Some(surface) = surface.as_ref() {
             for (capability_id, spec) in &surface.specs_by_capability_id {
@@ -440,15 +438,8 @@ impl LoopCapabilityPort for ExternalToolCapabilityPort {
         request: LoopRequest,
     ) -> Result<Resolution, AgentLoopHostError> {
         if !self.owns_capability(&request.capability_id) {
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             return Box::pin(self.inner.invoke_capability(request)).await;
         }
-        // `complete_or_park` emits the host `Resolution` directly (§5.3 Stage 2b).
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(self.complete_or_park(request)).await
     }
 
@@ -459,14 +450,11 @@ impl LoopCapabilityPort for ExternalToolCapabilityPort {
         let mut resolutions = Vec::new();
         let mut stopped_on_suspension = false;
         for invocation in request.invocations {
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             let resolution = Box::pin(self.invoke_capability(invocation)).await?;
-            // `parks()` is the batch-stop predicate (gates + suspensions), the
-            // Resolution-side successor to `CapabilityOutcome::is_suspension`. An
-            // external-tool park still forces a stop even when the caller did not
-            // ask to stop on first suspension.
+            // `parks()` is the batch-stop predicate (gates + suspensions). An
+            // external-tool park (`Resolution::Suspended(Suspension::ExternalTool(_))`)
+            // still forces a stop even when the caller did not ask to stop on first
+            // suspension.
             let parks = resolution.parks();
             let is_external_tool_pending = matches!(
                 &resolution,
@@ -482,12 +470,6 @@ impl LoopCapabilityPort for ExternalToolCapabilityPort {
             resolutions,
             stopped_on_suspension,
         })
-    }
-}
-
-impl ExternalToolCapabilityPort {
-    fn inner_tool_definitions(&self) -> Result<Vec<ProviderToolDefinition>, AgentLoopHostError> {
-        self.inner.tool_definitions()
     }
 }
 

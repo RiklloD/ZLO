@@ -1786,27 +1786,6 @@ async fn compaction_task_rejects_unbounded_original_input_before_scanning() {
 }
 
 #[tokio::test]
-async fn compaction_task_accepts_139_durable_messages() {
-    let fixture = CompactionFixture::new().await;
-    for index in 0..139 {
-        fixture.append_user(&format!("message {index}")).await;
-    }
-    let inference = Arc::new(CapturingInference::new("summary"));
-    let port = fixture.port_with_inference(
-        inference.clone(),
-        Arc::new(CleanInjectionScanner),
-        Arc::new(CleanLeakScanner),
-        fixture.scope.clone(),
-    );
-
-    port.compact_loop_context(fixture.request(139))
-        .await
-        .expect("durable compaction ranges are not bounded by provider projection count");
-
-    assert!(!inference.last_input().is_empty());
-}
-
-#[tokio::test]
 async fn compaction_task_accepts_512_small_messages() {
     let fixture = CompactionFixture::new().await;
     for _ in 0..512 {

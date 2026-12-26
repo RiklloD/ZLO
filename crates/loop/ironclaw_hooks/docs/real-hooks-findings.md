@@ -155,8 +155,6 @@ informative.
 
 - `PatchOrdinalHint::{Last, NearTop}` is a clear, small enum.
 - `HookPatchView` projection is exactly what a test wants.
-- Budget-aware bow-out (returning early when
-  `remaining_snippet_byte_budget` is too small) is idiomatic.
 - `HookDispatcherBuilder::install_trusted_before_prompt(...)` chain
   reads naturally.
 

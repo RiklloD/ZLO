@@ -85,15 +85,6 @@ pub enum PromptMode {
     CodeAct,
 }
 
-impl PromptMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::TextOnly => "text_only",
-            Self::CodeAct => "codeact",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopInlineMessageRole {
@@ -339,8 +330,9 @@ pub struct LoopModelUsage {
     /// caching is unsupported or on a cache miss.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub cache_read_input_tokens: u32,
-    /// Tokens written to the provider's server-side prompt cache. Zero when
-    /// caching is unsupported or no new prefix was cached.
+    /// Tokens written to the provider's server-side prompt cache. Already
+    /// counted within `input_tokens`. Zero when caching is unsupported or no new
+    /// prefix was cached.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub cache_creation_input_tokens: u32,
     /// Whether a provider billed this usage. A response-cache replay keeps the
@@ -385,13 +377,6 @@ impl LoopModelUsage {
         if other.usage_source.is_provider() {
             self.usage_source = ModelUsageSource::Provider;
         }
-    }
-
-    /// Total billable tokens (input + output). Cache tokens are already counted
-    /// within `input_tokens` by every provider that reports them, so they are
-    /// not added again here.
-    pub fn total_tokens(&self) -> u32 {
-        self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 
@@ -507,7 +492,8 @@ mod tests {
         assert_eq!(only_replays.input_tokens, 4);
         let mixed = LoopModelUsage::merge_optional(Some(replay), Some(legacy)).unwrap();
         assert_eq!(mixed.usage_source, ModelUsageSource::Provider);
-        assert_eq!(mixed.total_tokens(), 12);
+        assert_eq!(mixed.input_tokens, 8);
+        assert_eq!(mixed.output_tokens, 4);
     }
 
     fn test_context() -> LoopRunContext {

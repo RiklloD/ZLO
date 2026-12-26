@@ -24,7 +24,7 @@ Pure functions over closed enumerations — no traits (measured:
 
 - `wrap_untrusted(source, trust, body)` and
   `wrap_untrusted_with_limit(..., max_bytes)` — the only two entry points.
-- `EnvelopeSource` — **closed**: `Memory`, `Hook`, `Skill`. Adding a variant
+- `EnvelopeSource` — **closed**: `Memory`, `Hook`. Adding a variant
   is a security-relevant, reviewed API change, never a routine one — sources
   are deliberately not free-form strings.
 - `EnvelopeTrust` — `Trusted` / `Untrusted`. Trusted content is still wrapped

@@ -31,7 +31,7 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
     let side = std.num.max<f32>((w - read) * 0.5, 0.0)
     if look is .Full { zlo.compose.context.banner(s, mut v, thread, w, on) }
     v.stack("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let r = reader(s, v, i, v.scope_id().child(holder(no)))
+        let r = reader(s, mut v, i, v.scope_id().child(holder(no)))
         v.col(holder(no), ui.Box { w: .Fill, h: .Fill }) { mut v =>
             zlo.kit.soft_feed(mut v, "feed", c.feed, FADE) { mut v, k =>
                 if k < c.items.len() {
@@ -40,6 +40,8 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
                     let comes = if c.feed.fresh(k) { v.style(s.l.rise(ui.Style {}, rise(c, k))) } else { ui.StyleId.none() }
                     v.col("row", ui.Box { style: comes, w: .Fill, h: .Hug, pad: ui.Insets { left: side, top, right: side, bottom: if last { TAIL_ROOM } else { 0.0 } } }) { mut v =>
                         r.start(k, if c.find is .Some(f) { f.lit(c.items[k].key()) } else { [] })
+                        r.row_y = c.feed.row_top(k)
+                        r.tall = [zlo.kit.Tall { y: t.at.y + r.row_y, ..t.at } for t in c.tall if t.row == c.items[k].key()]
                         item(s, mut v, i, k, read, on, look, mut r)
                     }
                 }
@@ -59,9 +61,11 @@ pub fn transcript(s: zlo.State, mut v: ui.View<zlo.Msg>, thread: str, w: f32, on
 
 /// What the text being drawn is coloured with, and, while a pointer event on the list is being
 /// answered, where the pointer is.
-priv fn reader(s: zlo.State, v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.Reader {
+priv fn reader(s: zlo.State, mut v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.Reader {
     let r = zlo.kit.Reader.new(s.l.p)
     r.slid = .Some(s.rich.slid.clone())
+    r.by_order = true
+    r.room = .Some((0.0, s.chat.talks[i].feed.room()))
     if picked_marks(s.chat.talks[i]) is .Some((a, b)) { r.from = a; r.to = b }
     if v.input_request is .Some(q) {
         // A wide table under the pointer moves with a wheel that turns to the side.
@@ -69,6 +73,7 @@ priv fn reader(s: zlo.State, v: ui.View<zlo.Msg>, i: u64, id: ui.Id) -> zlo.kit.
         if q.key == id.bits && (aside || q.event.kind is .Down { .. } | .Move) {
             r.point = .Some(ui.canvas.Pt { x: q.event.rect.x + q.event.x, y: q.event.rect.y + q.event.y })
             r.places = s.chat.places.clone()
+            zlo.kit.look_under(mut v)
         }
     }
     r
@@ -237,7 +242,42 @@ pub fn settle(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
         }
     }
     s.chat.places = zlo.kit.places_of(scene)
+    if note_tall(mut s, scene) { again = true }
     again
+}
+
+/// Notes where in their rows the tall blocks lie, for the next draw. True when one shows a part that was not drawn.
+priv fn note_tall(mut s: zlo.State, scene: ui.Scene<zlo.Msg>) -> bool {
+    let all = zlo.kit.tall_in(scene)
+    let again = false
+    for i in 0..s.chat.talks.len() {
+        let was = std.mem.take(mut s.chat.talks[i].tall)
+        let now: Vec<Tall> = []
+        if !all.is_empty() && list_of(scene, holder(s.chat.talks[i].no)) is .Some(id) && scene.rect_of(id) is .Some(room) {
+            for b in all {
+                if !inside(scene, b.node, id) { continue }
+                let feed = s.chat.talks[i].feed
+                let .Some(k) = feed.row_at(b.at.y - room.y + 0.5) else { continue }
+                if k >= s.chat.talks[i].items.len() { continue }
+                let row = s.chat.talks[i].items[k].key().to_owned()
+                let nth: u32 = 0
+                for t in now { if t.row == row { nth += 1 } }
+                now.push(Tall { row, at: zlo.kit.Tall { id: b.id, nth, y: b.at.y - room.y - feed.row_top(k) } })
+                // Asked for only when the next draw will know better.
+                if b.lacks(room.y, room.bottom()) && !was.any({ t => t == now[now.len() - 1] }) { again = true }
+            }
+        }
+        s.chat.talks[i].tall = move now
+    }
+    again
+}
+
+/// Whether `node` stands in the node `id`.
+priv fn inside(scene: ui.Scene<zlo.Msg>, node: u64, id: ui.Id) -> bool {
+    let d = scene.slab.v.decl
+    let n = node
+    while n < d.id.len() { if d.id[n] == id { return true }; n = d.parent[n].to_u64() }
+    false
 }
 
 /// The list inside the node called `key`, wherever a pane drew it.
@@ -272,7 +312,10 @@ priv fn bring_match(mut c: Talk, scene: ui.Scene<zlo.Msg>) -> bool {
         if n >= shown.presented.len() { continue }
         let b = shown.presented[n]
         if b.y < from - 1.0 || b.bottom() > end + 1.0 || b.x < room.x || b.x > room.right() { continue }
-        if seen < found.block { seen += 1; continue }
+        // Rows of a long table that were not drawn: it stands somewhere among them.
+        let many = zlo.kit.blocks_at(scene, n)
+        if seen + many <= found.block { seen += many; continue }
+        if many > 1 { c.feed.scroll(b.y + b.h * (found.block - seen).to_f32() / many.to_f32() - room.y - room.h * 0.4); return true }
         // A long block shows the match's own line, as far as its place in the text tells.
         let len = std.num.max<u64>(passages(c, at)[found.block.to_u64()].text.len(), 1)
         let y = b.y + b.h * found.from.to_f32() / len.to_f32() - room.y

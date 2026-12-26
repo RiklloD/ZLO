@@ -5,10 +5,10 @@ handed over as opaque and began with a backing of its own. It now begins empty a
 where the surface can (PreMultiplied). The compositor is told that all but the corners is solid, so it need not draw what
 lies behind the window. On X11 the corners stay filled: a window with alpha needs a visual of its own there.
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index e08ab2b..763b9dc 100644
+index b552da92..14d3681b 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -368,8 +368,28 @@ static void compute_wayland_gpu_dims(
+@@ -463,8 +463,28 @@ static void compute_wayland_gpu_dims(
      *bs_out = want_bs;
  }
  
@@ -37,11 +37,20 @@ index e08ab2b..763b9dc 100644
      if (s->port) {
          // Its size on the desktop: what it is in points, at the app's own scale. The compositor lays the picture
          // over exactly that, so any number of pixels is right.
+@@ -893,7 +913,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+         destroy_shell(s, false);
+         return 0uLL;
+     }
+-    if (s->is_panel && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
++    if ((s->is_panel || g_linux_prefs.client_frame) && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
+         ui_gpu_enable_transparency(s->gpu);
+     }
+     ui_gpu_set_theme(s->gpu, s->theme_light);
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index bdcd0b6..15d5638 100644
+index 4fd5dbe1..0190c213 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -184,6 +184,7 @@ typedef struct LinuxShell {
+@@ -202,6 +202,7 @@ typedef struct LinuxShell {
      struct wp_fractional_scale_manager_v1 *frac_mgr;
      struct wp_fractional_scale_v1        *frac;
      int32_t                               port_w, port_h;
@@ -49,23 +58,11 @@ index bdcd0b6..15d5638 100644
      struct xdg_wm_base   *xdg_base;
      struct zxdg_decoration_manager_v1 *deco_mgr;
      struct zxdg_toplevel_decoration_v1 *deco;
-diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index 481021c..4d07870 100644
---- a/pkg/ui/linux/ui_linux.h
-+++ b/pkg/ui/linux/ui_linux.h
-@@ -192,6 +192,7 @@ typedef struct {
-     void         *display;    // struct wl_display * or xcb_connection_t *
-     void         *wl_surface; // struct wl_surface *
-     uint32_t      xcb_window;
-+    bool          see_through; // where nothing is drawn the desktop shows, if the surface can
- } UiSurface;
- 
- // GPU (wgpu_linux.c, for shell_linux.c): instanced quads, glyphs, strokes and images through the
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index bd07f46..62cd26a 100644
+index fc312a1c..accd3c82 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -966,6 +966,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1274,6 +1274,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      if (s->frac) { wp_fractional_scale_v1_destroy(s->frac); s->frac = NULL; }
      if (s->port) { wp_viewport_destroy(s->port); s->port = NULL; }
      s->port_w = s->port_h = 0;
@@ -73,52 +70,3 @@ index bd07f46..62cd26a 100644
      if (s->frac_mgr) { wp_fractional_scale_manager_v1_destroy(s->frac_mgr); s->frac_mgr = NULL; }
      if (s->porter) { wp_viewporter_destroy(s->porter); s->porter = NULL; }
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
-@@ -1076,7 +1077,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
-     float es = effective_scale(s);
-     uint32_t gw = s->w_pt, gh = s->h_pt;
-     ui_linux_wayland_gpu_dims(s, es, &gw, &gh, &es);
--    UiSurface sd = { .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf };
-+    UiSurface sd = { .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf, .see_through = g_linux_prefs.client_frame && !s->is_panel };
-     s->gpu = ui_gpu_create(&sd, gw, gh, es);
-     if (!s->gpu) goto fail;
-     s->kind = UI_SURFACE_WAYLAND;
-diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 704bf50..2098e18 100644
---- a/pkg/ui/linux/wgpu_linux.c
-+++ b/pkg/ui/linux/wgpu_linux.c
-@@ -143,6 +143,7 @@ struct UiGpu {
-     WGPUTextureFormat   surface_fmt;
-     WGPUTextureFormat   view_fmt;
-     WGPUCompositeAlphaMode alpha_mode;
-+    bool                see_through;
-     // Wayland, whose frame callbacks pace the window (wayland_frame_ready): frames are not queued as well.
-     bool                paced;
-     WGPUPresentMode     present_mode;
-@@ -349,6 +350,10 @@ static void choose_surface_format(UiGpu *g) {
-     for (size_t i = 0; i < caps.alphaModeCount; i++) {
-         if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) { g->alpha_mode = WGPUCompositeAlphaMode_Opaque; break; }
-     }
-+    bool can = false;
-+    for (size_t i = 0; g->see_through && i < caps.alphaModeCount; i++) can = can || caps.alphaModes[i] == WGPUCompositeAlphaMode_Premultiplied;
-+    if (can) g->alpha_mode = WGPUCompositeAlphaMode_Premultiplied;
-+    g->see_through = can;
-     // Fifo waits for the frame before to be shown. GNOME shows none while nothing else on the screen
-     // moves, so the last frame of a window at rest, such as a letter just typed, stayed unseen.
-     for (size_t i = 0; g->paced && i < caps.presentModeCount; i++) {
-@@ -519,6 +524,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
-     g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
-     g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
-     g->paced = surf && surf->kind == UI_SURFACE_WAYLAND;
-+    g->see_through = surf && surf->see_through;
-     g->present_mode = WGPUPresentMode_Fifo;
-     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
-     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
-@@ -1471,7 +1477,7 @@ uint64_t ui_gpu_render_scene(
-     ca.view = view;
-     ca.loadOp = WGPULoadOp_Clear;
-     ca.storeOp = WGPUStoreOp_Store;
--    ca.clearValue = g->post_next ? (WGPUColor){0} : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
-+    ca.clearValue = g->post_next || g->see_through ? (WGPUColor){0} : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
-     WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-     rpd.colorAttachmentCount = 1;
-     rpd.colorAttachments = &ca;

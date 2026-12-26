@@ -1,13 +1,10 @@
 //! The mem0 provider bundle, built from mem0's OWN manifest and asset table.
 //!
-//! These tests lived in `ironclaw_host_runtime::memory_native_extension`, which
-//! compiled mem0's `manifest.toml` in through a cross-crate `include_str!`
-//! (§11.2.7, `reborn_cross_crate_include_scan.rs`). The host may not name a
-//! memory provider crate (`only_the_sanctioned_residue_names_a_memory_provider`),
-//! so the manifest now flows the way mem0's asset table already did:
-//! `ironclaw_memory_mem0::{MANIFEST_TOML, MEMORY_ASSETS}` passed in by
-//! composition — the one non-binary crate sanctioned to name mem0. This file
-//! drives that exact call.
+//! The host may not name a memory provider crate
+//! (`only_the_sanctioned_residue_names_a_memory_provider`), so composition, the one
+//! non-binary crate sanctioned to name mem0, passes in
+//! `ironclaw_memory_mem0::{MANIFEST_TOML, MEMORY_ASSETS}`. This file drives that
+//! exact call.
 //!
 //! Not gated on `memory-mem0`: the bundle builder is always compiled into
 //! `ironclaw_host_runtime`, and mem0 is an unconditional dev-dependency here.

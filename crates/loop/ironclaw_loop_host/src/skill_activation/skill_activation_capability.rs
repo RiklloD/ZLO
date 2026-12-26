@@ -134,12 +134,6 @@ fn skill_activate_input_schema() -> serde_json::Value {
             // ONE skill per call, which is claude-code's `Skill` tool shape (`{"skill": "pdf"}`),
             // reached by copying it rather than inventing a variant.
             //
-            // The array form invited over-reach. Measured across 29 runs: single-skill calls were
-            // 12 correct and 0 wrong, while multi-skill calls were 10 correct and 1 wrong -- every
-            // wrong activation came from a call that submitted a list. Naming a set lets an
-            // adjacent skill ride along ("xlsx, and docx while I'm at it"); naming one forces a
-            // commitment per skill.
-            //
             // This does NOT cap how many skills a run may activate: call again. `max_active_skills`
             // still bounds the total, and that is where the budget belongs.
             "skill": {
@@ -300,9 +294,6 @@ fn diagnostic_failure(error_kind: FailureKind, safe_summary: String) -> Resoluti
 /// `{"activated":[],"count":0}` and had to guess whether it had used a bad name, hit a trust
 /// wall, or tripped an unmet requirement -- three situations needing three different responses.
 ///
-/// Measured on the missing/unusable fixtures, every refusal was silent, so improving the reason
-/// *text* moved nothing until the delivery was fixed too.
-///
 /// Routine "activated after model selection" confirmations are filtered out: next to
 /// `activated` they are noise, and they would dilute the refusals that matter.
 fn build_activation_output(activated: &[String], feedback: &[String]) -> serde_json::Value {
@@ -340,39 +331,6 @@ mod tests {
                 reason: "missing-skill: not found".to_string(),
             });
         assert_eq!(error.kind, AgentLoopHostErrorKind::PolicyDenied);
-    }
-
-    /// A refusal must reach the MODEL, not just the live projection. Without this the reason is
-    /// built and dropped, and the model sees an empty result it cannot act on.
-    #[test]
-    fn a_refusal_reason_is_surfaced_to_the_model() {
-        let output = build_activation_output(
-            &[],
-            &[
-                "trust-probe: found, but its trust is installed and activation requires trusted"
-                    .to_string(),
-            ],
-        );
-        assert_eq!(output["count"], 0);
-        let notes = output["not_activated"]
-            .as_array()
-            .expect("a refusal must carry its reason to the model");
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].as_str().unwrap().contains("trust is installed"));
-    }
-
-    /// A clean activation stays exactly as it was: no empty field, no extra noise.
-    #[test]
-    fn a_successful_activation_carries_no_not_activated_field() {
-        let output = build_activation_output(
-            &["citation-management".to_string()],
-            &["citation-management: activated after model selection".to_string()],
-        );
-        assert_eq!(output["count"], 1);
-        assert!(
-            output.get("not_activated").is_none(),
-            "a routine confirmation is noise next to `activated`: {output}"
-        );
     }
 
     /// Mixed outcome: what loaded and what did not, in one result.

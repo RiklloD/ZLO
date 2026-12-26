@@ -9,6 +9,7 @@ mod file_write;
 mod first_party;
 mod folder_grants;
 mod host_info;
+mod malloc;
 mod operator_env;
 mod render;
 mod runtime;

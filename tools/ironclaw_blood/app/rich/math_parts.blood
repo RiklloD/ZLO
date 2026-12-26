@@ -198,7 +198,7 @@ fn joined(first: u64, count: u64, w: f32) -> zlo.kit.Formula {
 /// The bracket `code` at least `h` high, its middle on the axis.
 fn tall(code: u32, h: f32) -> zlo.kit.Formula {
     let glyph = glyph_of(code)
-    if grows(glyph) is .Some(i) {
+    if grows(.Vertical, glyph) is .Some(i) {
         let (_, from, count, _, _, _) = zlo.rich.math_table.GROWS[i]
         for k in from.to_u64()..from.to_u64() + count.to_u64() {
             let (form, len) = zlo.rich.math_table.LARGER[k]

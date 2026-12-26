@@ -30,54 +30,6 @@ pub trait LoopCapabilityPortDecorator: Send + Sync {
     ) -> Arc<dyn LoopCapabilityPort>;
 }
 
-pub struct DecoratingLoopCapabilityPortFactory {
-    inner: Arc<dyn LoopCapabilityPortFactory>,
-    decorators: Vec<Arc<dyn LoopCapabilityPortDecorator>>,
-}
-
-impl DecoratingLoopCapabilityPortFactory {
-    pub fn new(inner: Arc<dyn LoopCapabilityPortFactory>) -> Self {
-        Self {
-            inner,
-            decorators: Vec::new(),
-        }
-    }
-
-    pub fn with_decorator(mut self, decorator: Arc<dyn LoopCapabilityPortDecorator>) -> Self {
-        self.decorators.push(decorator);
-        self
-    }
-}
-
-#[async_trait]
-impl LoopCapabilityPortFactory for DecoratingLoopCapabilityPortFactory {
-    async fn create_capability_port(
-        &self,
-        run_context: &LoopRunContext,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        let mut port = self.inner.create_capability_port(run_context).await?;
-        for decorator in &self.decorators {
-            port = decorator.decorate(run_context, port);
-        }
-        Ok(port)
-    }
-
-    async fn create_capability_port_with_surface_policy(
-        &self,
-        run_context: &LoopRunContext,
-        surface_policy: Arc<CapabilitySurfacePolicy>,
-    ) -> Result<Arc<dyn LoopCapabilityPort>, AgentLoopHostError> {
-        let mut port = self
-            .inner
-            .create_capability_port_with_surface_policy(run_context, surface_policy)
-            .await?;
-        for decorator in &self.decorators {
-            port = decorator.decorate(run_context, port);
-        }
-        Ok(port)
-    }
-}
-
 #[derive(Clone)]
 pub struct HostRuntimeLoopCapabilityPortFactory {
     runtime: Arc<dyn HostRuntime>,

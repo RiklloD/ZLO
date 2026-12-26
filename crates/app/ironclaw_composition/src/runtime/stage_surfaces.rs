@@ -358,6 +358,7 @@ pub(super) async fn assemble_surfaces(
         trigger_repository,
         orchestrator: services.orchestrator.clone(),
         nova_surface: Arc::clone(&services.nova_surface),
+        shared_product_surface: std::sync::Mutex::new(None),
         cli_bridge: services.cli_bridge.clone(),
         workspace_host_root: services.workspace_host_root.clone(),
         computer_use,
@@ -469,7 +470,7 @@ pub(super) async fn assemble_surfaces(
     // Channel graphs reconcile before the product surface exists; fill their
     // first-write-wins command handle with the same surface WebUI gets.
     if let Some(assembly) = runtime._channel_host_assembly.as_ref() {
-        let command_surface = runtime.product_surface(None)?;
+        let command_surface = runtime.product_surface()?;
         let _ = assembly.set_product_command_surface(command_surface);
     }
     // Fill the late-bound channel-connection facade slot (§6.4) now the

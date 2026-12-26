@@ -59,16 +59,6 @@ fn search_envelope(query: &str, results: Vec<Value>) -> Value {
     json!({"query": query, "usage": SEARCH_RESULT_USAGE, "results": results})
 }
 
-/// Internal bridge name for an auto-loaded schema (describe-first) response.
-///
-/// NOT a real provider tool name, so it can never collide with a catalog tool or
-/// trip `is_bridge_name`. When the model calls a deferred tool whose schema it
-/// has not loaded this turn with arguments that fail pre-dispatch validation, the
-/// register path routes the call to this synthetic bridge instead of dispatching
-/// blind; `invoke_describe_first` then returns the tool's parameter schema so the
-/// model's retry can carry the required fields. See `register_describe_first`.
-const DESCRIBE_FIRST_BRIDGE_NAME: &str = "tool_disclosure:auto_schema";
-
 /// Provider tool name of the loop's `capability_info` inspector (mirrors
 /// `crate::capability_info::TOOL_NAME`). Inspecting a deferred
 /// tool via `capability_info` is treated as intent to use it: the target is
@@ -303,7 +293,6 @@ impl BridgeKind {
         match name {
             TOOL_SEARCH_NAME => Some(Self::Search),
             TOOL_DESCRIBE_NAME => Some(Self::Describe),
-            DESCRIBE_FIRST_BRIDGE_NAME => Some(Self::DescribeFirst),
             TOOL_CALL_NAME => Some(Self::Call),
             _ => None,
         }
@@ -647,16 +636,10 @@ impl LoopCapabilityPort for ToolDisclosureCapabilityPort {
         if !is_bridge_capability_id(&request.capability_id) {
             let target_capability_id =
                 self.target_capability_id_for_input_ref(request.input_ref.as_str())?;
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             let resolution = Box::pin(self.inner.invoke_capability(request)).await?;
             self.observe_deferred_selection(target_capability_id, &resolution)?;
             return Ok(resolution);
         }
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         Box::pin(self.invoke_bridge(request)).await
     }
 
@@ -690,17 +673,11 @@ impl LoopCapabilityPort for ToolDisclosureCapabilityPort {
             .iter()
             .all(|invocation| !is_bridge_capability_id(&invocation.capability_id))
         {
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             return Box::pin(self.invoke_inner_batch_observing_selections(request)).await;
         }
 
         let mut resolutions = Vec::with_capacity(request.invocations.len());
         for invocation in request.invocations {
-            // Chain-boxing: each port delegation is boxed so the stacked
-            // decorator chain never compiles into a single oversized poll
-            // frame (see reborn_integration_model_recovery stack-overflow).
             let resolution = Box::pin(self.invoke_capability(invocation)).await?;
             let parks = resolution.parks();
             resolutions.push(resolution);
@@ -766,9 +743,6 @@ impl ToolDisclosureCapabilityPort {
                 self.target_capability_id_for_input_ref(invocation.input_ref.as_str())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // Chain-boxing: each port delegation is boxed so the stacked
-        // decorator chain never compiles into a single oversized poll
-        // frame (see reborn_integration_model_recovery stack-overflow).
         let batch = Box::pin(self.inner.invoke_capability_batch(request)).await?;
         for (resolution, target_capability_id) in
             batch.resolutions.iter().zip(target_capability_ids)
@@ -1103,7 +1077,7 @@ impl ToolDisclosureCapabilityPort {
     ///
     /// The candidate borrows the `tool_describe` bridge capability id so
     /// `invoke_capability` routes it to `invoke_bridge`; the stored
-    /// `BridgeInvocation` name (`DESCRIBE_FIRST_BRIDGE_NAME`) distinguishes it from
+    /// `BridgeKind::DescribeFirst` distinguishes it from
     /// a genuine `tool_describe`. The replay mirrors the model's actual call —
     /// `replay_tool_name` is the wire-safe name the caller already resolved (the
     /// bridge name, or the canonical definition name for a dotted direct call).
@@ -1456,33 +1430,9 @@ impl ToolDisclosureCapabilityPort {
             return Ok(None);
         };
         let Some(definition) = self.catalog_target(state, tool_call.name.as_str()) else {
-            // DIAGNOSTIC (temporary): the model called a non-bridge tool that the
-            // catalog could not resolve by name. Sample catalog names + capability
-            // ids that share the called tool's provider prefix, so a name-form
-            // mismatch (dotted vs `__`-encoded) is visible vs. genuinely absent.
-            let prefix: String = tool_call
-                .name
-                .as_str()
-                .chars()
-                .take_while(|c| *c != '_' && *c != '.' && *c != '-')
-                .collect();
-            let sample: Vec<String> = state
-                .catalog
-                .definitions()
-                .filter(|definition| {
-                    definition.name.as_str().starts_with(&prefix)
-                        || definition.capability_id.as_str().starts_with(&prefix)
-                })
-                .map(|definition| {
-                    format!("{}|{}", definition.name, definition.capability_id.as_str())
-                })
-                .take(8)
-                .collect();
             debug!(
                 tool_name = tool_call.name.as_str(),
                 catalog_len = state.catalog.len(),
-                prefix = prefix.as_str(),
-                prefix_matches = ?sample,
                 "reborn tool disclosure direct-deferred miss: not found in catalog by name"
             );
             return Ok(None);
@@ -2983,59 +2933,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn well_formed_blind_deferred_call_dispatches_without_describe_first() {
-        // Describe-first must not tax correct calls: a blind call whose arguments
-        // pass validation dispatches straight to the target (no wasted round-trip),
-        // matching the zero-round-trip pre-disclosure behavior.
-        let definitions = vec![
-            provider_definition("fixture.read_file", "read_file", "Read a file"),
-            provider_definition("fixture.hidden", "hidden_tool", "Hidden operation"),
-            provider_definition("fixture.extra_1", "extra_tool_1", "Extra operation"),
-            provider_definition("fixture.extra_2", "extra_tool_2", "Extra operation"),
-            provider_definition("fixture.extra_3", "extra_tool_3", "Extra operation"),
-            provider_definition("fixture.extra_4", "extra_tool_4", "Extra operation"),
-        ];
-        let inner = Arc::new(SpyPort {
-            definitions,
-            surface_version: CapabilitySurfaceVersion::new("surface:test")
-                .expect("valid surface version"),
-            registered_calls: Mutex::new(Vec::new()),
-            invocations: Mutex::new(Vec::new()),
-        });
-        let port = disclosure_port(
-            Arc::clone(&inner) as Arc<dyn LoopCapabilityPort>,
-            run_context(TurnId::new()).await,
-        );
-        port.visible_capabilities(VisibleCapabilityRequest)
-            .await
-            .expect("visible surface");
-
-        let candidate = port
-            .register_provider_tool_call(RegisterProviderToolCallRequest::new(provider_call(
-                TOOL_CALL_NAME,
-                json!({"name": "hidden_tool", "arguments": {"path": "demo"}}),
-            )))
-            .await
-            .expect("valid blind call registers");
-        assert_eq!(
-            candidate.capability_id.as_str(),
-            "fixture.hidden",
-            "a well-formed blind call dispatches the target directly, not describe-first"
-        );
-        assert_eq!(
-            inner
-                .registered_calls
-                .lock()
-                .expect("registered calls lock")
-                .last()
-                .expect("target registered")
-                .name
-                .as_str(),
-            "hidden_tool"
-        );
-    }
-
-    #[tokio::test]
     async fn describe_first_is_one_shot_so_repeated_failures_still_reach_dispatch() {
         // Backstop-safety: describe-first fires at most once per undisclosed tool.
         // After the schema is disclosed, a still-invalid call must dispatch (and
@@ -3614,7 +3511,8 @@ mod tests {
         // `invalid_input` ("unknown or not disclosed") carrying no recovery hint,
         // so the model looped on the same dead-end call until the run died. The
         // bridge must be no stricter than a direct call: an undisclosed catalog
-        // tool resolves and dispatches to the target.
+        // tool resolves and dispatches to the target. A well-formed blind call
+        // must not take the describe-first round trip.
         let definitions = vec![
             provider_definition("fixture.read_file", "read_file", "Read a file"),
             provider_definition(
@@ -4364,7 +4262,6 @@ mod tests {
             caps: DisclosureCaps {
                 max_tokens: u32::MAX,
                 max_tools: 5,
-                ctx_limit: None,
             },
             mode: crate::ToolDisclosureMode::Bridged,
             // Unnarrowed — unit tests here exercise disclosure mechanics, not

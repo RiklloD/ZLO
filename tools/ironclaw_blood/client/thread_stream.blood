@@ -57,19 +57,93 @@ pub enum ThreadFrame {
 /// Follows a thread until `cancel` fires, `status` or `frame` answers false, a
 /// newer subscription of the lane takes the slot, or the gateway refuses it for
 /// good (`Closed` with its reason). Blocks: run it on a worker.
+///
+/// A growing text comes as the words it grew by and is handed on whole. Words
+/// that do not fit the text held here are never shown: the stream starts anew
+/// and asks for whole texts, which every gateway sends.
 pub fn watch(
     c: zlo.client.Client, sub: Subscription, cancel: std.tasks.CancelToken, status: zlo.client.StreamStatus -> bool,
     frame: (move ThreadFrame) -> bool,
 ) -> zlo.client.StreamEnd needs { zlo.client.Wire } {
-    c.follow(spec_of(sub), sub.first_generation, cancel, status, { f => frame(read_frame(f)) })
+    let texts = Texts {}
+    let lost = false
+    let end = c.follow(spec_of(sub, "added"), sub.first_generation, cancel, status, { f =>
+        // What was sent on the connection before does not count on this one.
+        if texts.generation != f.generation { texts = Texts { generation: f.generation } }
+        if f.event != TEXT_ADDED {
+            let read = read_frame(f)
+            if read is .Event(event) { texts.keep(event) }
+            return frame(move read)
+        }
+        match texts.grown(sub.thread_id, f.data) {
+            .Some(event) => frame(.Event(move event))
+            .None => { lost = true; false }
+        }
+    })
+    if !lost { return end }
+    c.follow(spec_of(sub, "whole"), sub.first_generation + GENERATIONS / 2, cancel, status, { f => frame(read_frame(f)) })
 }
 
-priv fn spec_of(sub: Subscription) -> zlo.client.StreamSpec {
+priv fn spec_of(sub: Subscription, text: str) -> zlo.client.StreamSpec {
     zlo.client.StreamSpec {
-        path: "${zlo.client.V2}/threads/${zlo.client.seg(sub.thread_id)}/events",
+        path: "${zlo.client.V2}/threads/${zlo.client.seg(sub.thread_id)}/events?text=$text",
         connection_id: sub.connection_id.clone(),
         frame_silence_ms: FRAME_SILENCE_MS,
     }
+}
+
+priv const TEXT_ADDED: str = "text_added"
+
+/// `add` belongs at byte `at` of text `id`, where the text held here ends.
+@derive(std.Json)
+priv struct TextAdded { id: str, at: u64, add: str }
+
+/// The last answer text and the last reasoning text of a connection: the two
+/// the gateway adds words to.
+priv struct Texts { generation: u64 = 0, held: Vec<Held> = [] }
+
+priv struct Held { thinking: bool, id: str, run_id: Option<str>, finalized: bool, narration: bool, body: str }
+
+priv fn Texts.keep(mut t: Texts, event: zlo.client.wire.StreamEvent) {
+    match event {
+        .ProjectionSnapshot { state } => for item in state.items.list { hold(mut t, item) }
+        .ProjectionUpdate { state } => for item in state.items.list { hold(mut t, item) }
+        _ => {}
+    }
+}
+
+priv fn hold(mut t: Texts, item: zlo.client.wire.ProductProjectionItem) {
+    let one = match item {
+        .Text { id, run_id, body, finalized, narration } => Held {
+            thinking: false, id: id.clone(), run_id: run_id.clone(), finalized, narration, body: body.clone(),
+        }
+        .Thinking { id, run_id, body } => Held {
+            thinking: true, id: id.clone(), run_id: run_id.clone(), finalized: false, narration: false, body: body.clone(),
+        }
+        _ => return
+    }
+    for i in 0..t.held.len() {
+        if t.held[i].thinking == one.thinking { t.held[i] = move one; return }
+    }
+    t.held.push(move one)
+}
+
+/// The text the words in `data` belong to, whole again; nothing when they do
+/// not fit it.
+priv fn Texts.grown(mut t: Texts, thread_id: str, data: str) -> Option<zlo.client.wire.StreamEvent> {
+    let more = std.json.decode<TextAdded>(data) ?? return .None
+    for i in 0..t.held.len() {
+        if t.held[i].id != more.id || t.held[i].body.len() != more.at { continue }
+        t.held[i].body.push(more.add)
+        let (id, run_id, body) = (t.held[i].id.clone(), t.held[i].run_id.clone(), t.held[i].body.clone())
+        let item: zlo.client.wire.ProductProjectionItem = if t.held[i].thinking { .Thinking { id, run_id, body } } else {
+            .Text { id, run_id, body, finalized: t.held[i].finalized, narration: t.held[i].narration }
+        }
+        return .Some(.ProjectionUpdate { state: zlo.client.wire.ProductProjectionState {
+            thread_id: thread_id.clone(), items: zlo.client.Items { list: [move item] },
+        } })
+    }
+    .None
 }
 
 priv fn read_frame(f: zlo.client.Frame) -> ThreadFrame {

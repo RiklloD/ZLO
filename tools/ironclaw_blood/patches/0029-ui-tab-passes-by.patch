@@ -4,7 +4,7 @@ Whatever listens to the pointer is a stop of the Tab key. A text whose words can
 took a dozen presses to cross. `View.describe(ui.PASSED, "")` lets the Tab key pass the node declared last; the pointer
 still gives it the keyboard. Screen readers are not told of the bit.
 diff --git a/pkg/ui/a11y.blood b/pkg/ui/a11y.blood
-index b1a2fa6..64adcfd 100644
+index 6ceef568..6eb3cfd8 100644
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
 @@ -83,6 +83,9 @@ pub const SELECTED: u8 = 4u8
@@ -17,9 +17,9 @@ index b1a2fa6..64adcfd 100644
  
  namespace ui.engine
  
-@@ -734,7 +737,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
-                 is_switch = is_switch || mk.is_switch
-                 is_dialog = is_dialog || mk.is_dialog
+@@ -905,7 +908,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
+                 is_draggable = is_draggable || mk.draggable
+                 is_input_handler = is_input_handler || mk.input_handler
                  if mk.field_label is .Some(_) { field_label = mk.field_label }
 -                flags = flags | mk.flags
 +                flags = flags | (mk.flags & 63u8)
@@ -27,10 +27,10 @@ index b1a2fa6..64adcfd 100644
                      vat = mk.value_at
                      vlen = mk.value_len
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 92ce1fa..abaa8c1 100644
+index 9d51be2f..57c2b111 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -3484,13 +3484,21 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
+@@ -3808,13 +3808,21 @@ fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
          let p = ui.authority.Pick { stamp: table.stamp, target }
          if ui.authority.admit(w.authority, p) is .None { continue }
          let id = ui.Id { bits: target.owner.key }

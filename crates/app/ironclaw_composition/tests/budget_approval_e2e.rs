@@ -201,7 +201,7 @@ async fn budget_pause_blocks_run_on_budget_gate() {
     // A real, parseable budget gate id was surfaced (not a placeholder).
     assert_ne!(gate_id, BudgetGateId::from_uuid(uuid::Uuid::nil()));
 
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let caller = ProductSurfaceCaller::new(
         ironclaw_host_api::ids::TenantId::new("pause-tenant").expect("tenant"),
         ironclaw_host_api::ids::UserId::new("pause-owner").expect("user"),

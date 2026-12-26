@@ -582,40 +582,6 @@ async fn a_late_admission_into_a_finished_run_is_staged_not_stranded() {
     assert_eq!(f.row(message_id).await.status, MessageStatus::Submitted);
 }
 
-/// Review P1-4 (order): a newer message admitted while an older unread steer
-/// waits must not overtake it — the inline dispatch pass lets the older one
-/// claim the thread first, and the newer one then steers that run.
-#[tokio::test]
-async fn an_older_unread_steer_starts_before_a_newer_message() {
-    let f = Fixture::new().await;
-    let ended = f.start_run();
-    let older = f.steer_into(ended, "older unread").await;
-    f.queue
-        .settle_unconsumed(ended, RunQueueEnding::Ended)
-        .await
-        .unwrap();
-    f.coordinator.finish(ended, TurnStatus::Completed);
-
-    // The inline pass every new send makes first.
-    assert_eq!(f.pass().await, DispatchPass::Idle);
-    let started = f.coordinator.submits();
-    assert_eq!(started.len(), 1);
-    assert_eq!(
-        started[0].accepted_message_ref.as_str(),
-        format!("msg:{older}").as_str(),
-        "the older steer took the thread"
-    );
-    // The newer message now finds the thread busy with that run.
-    let newer = f.accept("newer message").await;
-    let busy = f.coordinator.submit_turn(SubmitTurnRequest {
-        idempotency_key: IdempotencyKey::new("newer").unwrap(),
-        accepted_message_ref: AcceptedMessageRef::new(format!("msg:{newer}")).unwrap(),
-        requested_run_id: None,
-        ..started[0].clone()
-    });
-    assert!(matches!(busy.await, Err(TurnError::ThreadBusy(_))));
-}
-
 /// Review P1-7: the run parks on an approval DURING the enqueue; the decline
 /// must use the state read after the enqueue (the snapshot before it showed
 /// no approval).

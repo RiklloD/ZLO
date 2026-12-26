@@ -165,8 +165,6 @@ impl ActionFingerprintKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironclaw_extension_contracts::external::{ExternalActorRef, ExternalEventId};
-    use ironclaw_host_api::product_adapter::{AdapterInstallationId, ProductAdapterId};
 
     #[test]
     fn typed_tokens_reject_empty_oversized_and_control_values() {
@@ -210,30 +208,5 @@ mod tests {
             serde_json::from_value::<AuthRequestRef>(serde_json::json!("auth\u{7}ref")).is_err(),
             "control characters are rejected through serde too"
         );
-    }
-
-    #[test]
-    fn product_action_id_round_trips_display_and_uuid() {
-        let action_id = ProductActionId::new();
-        assert_eq!(action_id.to_string(), action_id.as_uuid().to_string());
-        assert_ne!(ProductActionId::default().as_uuid(), action_id.as_uuid());
-    }
-
-    #[test]
-    fn action_fingerprint_key_carries_every_dedup_component() {
-        let key = ActionFingerprintKey::new(
-            ProductAdapterId::new("test_adapter").expect("valid adapter"),
-            AdapterInstallationId::new("install_alpha").expect("valid installation"),
-            ExternalActorRef::new("test", "user1", Option::<String>::None).expect("valid actor"),
-            SourceBindingKey::new("space:0:;conversation:5:conv1;topic:0:;")
-                .expect("valid source binding"),
-            ExternalEventId::new("evt:action").expect("valid event"),
-        );
-        assert_eq!(key.adapter_id.as_str(), "test_adapter");
-        assert_eq!(
-            key.source_binding_key.as_str(),
-            "space:0:;conversation:5:conv1;topic:0:;"
-        );
-        assert_eq!(key, key.clone());
     }
 }
