@@ -23,7 +23,7 @@
 - Loop-exit **validation**: the evidence port, the applier, the validation policy, the mapping, and the violation taxonomy that turn a driver's claim into a durable transition (`loop_exit`). "A `LoopExit` is a claim, not truth" is enforced here.
 - Two resident host-port implementations (`host_managed_ports`): `HostManagedLoopModelPort` and `HostManagedLoopPromptPort`, awaiting the WS4 `loop_host` re-charter. Nothing new belongs there.
 - Lifecycle events + projection: `TurnLifecycleEvent`, `TurnEventKind`, `TurnEventSink`, projection service/cursor/source (`events`).
-- Kernel state and error surface: `TurnRunState`, `TurnError`/`TurnErrorCategory`/`TurnCapacityResource`, `TurnRunProfile`, admission rejections, and the `is_recoverability_critical` write-behind durability boundary (`status`). The `TurnStatus` values those types carry come from `ironclaw_host_api::turn`.
+- Kernel state and error surface: `TurnRunState`, `TurnError`/`TurnErrorCategory`/`TurnCapacityResource`, `TurnRunProfile`, and admission rejections (`status`). The `TurnStatus` values those types carry come from `ironclaw_host_api::turn`.
 - Agent-turn projection over process submission, journal, control, and tree
   ports (`process_projection`); `AgentTurnRuntimePort` is a coordination/query
   projection implemented by `AgentTurnProcessRuntime`, not a persistence

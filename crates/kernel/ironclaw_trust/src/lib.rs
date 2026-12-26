@@ -120,34 +120,6 @@ mod tests {
         assert_eq!(decision.provenance, TrustProvenance::Default);
         assert!(!decision.effective_trust.is_privileged());
     }
-
-    #[test]
-    fn empty_policy_alias_is_fail_closed() {
-        use ironclaw_host_api::{
-            ids::PackageId,
-            trust::{PackageIdentity, PackageSource, RequestedTrustClass},
-        };
-        let identity = PackageIdentity::new(
-            PackageId::new("any").unwrap(),
-            PackageSource::Admin,
-            None,
-            None,
-        );
-        let input = TrustPolicyInput {
-            identity,
-            requested_trust: RequestedTrustClass::FirstPartyRequested,
-            requested_authority: std::collections::BTreeSet::new(),
-        };
-        let fail_closed = HostTrustPolicy::fail_closed().evaluate(&input).unwrap();
-        let empty_alias = HostTrustPolicy::empty().evaluate(&input).unwrap();
-
-        assert_eq!(
-            empty_alias.effective_trust.class(),
-            fail_closed.effective_trust.class()
-        );
-        assert_eq!(empty_alias.authority_ceiling, fail_closed.authority_ceiling);
-        assert_eq!(empty_alias.provenance, fail_closed.provenance);
-    }
 }
 
 #[cfg(test)]

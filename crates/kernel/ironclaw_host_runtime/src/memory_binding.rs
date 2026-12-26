@@ -58,18 +58,6 @@ impl MemoryDeploymentProfile {
         }
     }
 
-    /// Parse from the kebab-case wire name. Returns `None` for unknown names.
-    pub fn from_wire(name: &str) -> Option<Self> {
-        match name {
-            "local-dev" => Some(Self::Standalone),
-            "local-dev-yolo" => Some(Self::StandaloneUnrestricted),
-            "hosted-single-tenant" => Some(Self::HostedSingleTenant),
-            "production" => Some(Self::Production),
-            "migration-dry-run" => Some(Self::MigrationDryRun),
-            _ => None,
-        }
-    }
-
     /// Production-shaped deployments require certified/overridden bindings and
     /// reject `memory.disabled`. `migration-dry-run` validates production shape,
     /// so it enforces the same rules.

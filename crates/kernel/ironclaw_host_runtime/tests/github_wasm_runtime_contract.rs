@@ -5347,6 +5347,9 @@ const SLACK_USER_STATUS_BODY: &str = r#"{"ok":true,"user":{"id":"U0CCC","name":"
 /// being dropped.
 #[tokio::test]
 async fn slack_get_user_info_surfaces_status_and_timezone() {
+    use ironclaw_host_api::messaging::StandardMessagingOp;
+    use ironclaw_host_api::test_support::messaging_conformance::assert_canonical_output;
+
     let capability_id = CapabilityId::new("slack.get_user_info").unwrap();
     let scope = sample_scope(InvocationId::new());
     let network =
@@ -5390,6 +5393,7 @@ async fn slack_get_user_info_surfaces_status_and_timezone() {
         json!(1_753_027_199),
         "status_expiration must pass through under the schema's vendor extras: {output}"
     );
+    assert_canonical_output(StandardMessagingOp::GetUserInfo, &output);
 }
 
 /// Review follow-up (PR #5898): name resolution is capped so a busy channel
@@ -5663,26 +5667,6 @@ async fn slack_standard_ops_satisfy_canonical_contracts() {
     assert!(
         get_user_info_output.get("vendor").is_none(),
         "get_user_info: no vendor key when Slack reports no status_expiration: {get_user_info_output}"
-    );
-
-    // Slack's status auto-clear timestamp has no canonical field but is not
-    // redundant (status_text does not encode it): it must pass through the
-    // schema's `vendor` passthrough rather than being dropped.
-    let get_user_info_with_status_expiration_output = dispatch_slack_standard_op_for_conformance(
-        "slack.get_user_info",
-        read_scopes.clone(),
-        vec![("users.info?user=U0CCC", 200, SLACK_USER_STATUS_BODY)],
-        json!({"user_ref": "U0CCC"}),
-    )
-    .await;
-    assert_canonical_output(
-        StandardMessagingOp::GetUserInfo,
-        &get_user_info_with_status_expiration_output,
-    );
-    assert_eq!(
-        get_user_info_with_status_expiration_output["vendor"]["status_expiration"],
-        json!(1_753_027_199),
-        "get_user_info: status_expiration must pass through under vendor: {get_user_info_with_status_expiration_output}"
     );
 
     let whoami_output = dispatch_slack_standard_op_for_conformance(

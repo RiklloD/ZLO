@@ -2,9 +2,7 @@
 //!
 //! The port keeps process placement outside individual tools. A capability such
 //! as `builtin.shell` describes the command to run; host-runtime composition
-//! decides which port implementation receives it. This first slice wires the
-//! existing local-host behavior behind an explicit port without changing
-//! placement semantics.
+//! decides which port implementation receives it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -200,7 +198,6 @@ impl StagedCredentialProcessPort {
 
 #[async_trait]
 impl RuntimeProcessPort for StagedCredentialProcessPort {
-    /// Only ports that kill the process group on future cancellation may opt in.
     fn supports_background(&self) -> bool {
         self.inner.supports_background()
     }
@@ -518,7 +515,6 @@ pub(crate) fn kill_process_group(pid: u32) {
 
 #[async_trait]
 impl RuntimeProcessPort for HostProcessPort {
-    /// Only ports that kill the process group on future cancellation may opt in.
     fn supports_background(&self) -> bool {
         cfg!(unix)
     }

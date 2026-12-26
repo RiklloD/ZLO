@@ -1431,8 +1431,7 @@ mod tests {
     #[test]
     fn run_origin_adapter_rejection_message_is_the_one_callers_render() {
         // `ironclaw_assistant` and `ironclaw_conversations` surface this string
-        // verbatim inside their own submission errors, and `TurnError::
-        // InvalidRunOriginAdapter` renders the same wording, so the text is a
+        // verbatim inside their own submission errors, so the text is a
         // contract rather than an implementation detail.
         assert_eq!(
             RunOriginAdapter::new("").unwrap_err(),

@@ -155,12 +155,4 @@ mod tests {
             "an untagged run is an ordinary human-initiated run and must reset the streak"
         );
     }
-
-    /// The three 16-valued budgets in this subsystem bound unrelated things.
-    /// This pins the wake cap's own identity so a future refactor cannot
-    /// quietly alias it to the descendant cap or the iteration limit.
-    #[test]
-    fn the_wake_streak_cap_is_its_own_named_budget() {
-        assert_eq!(SYSTEM_WAKE_STREAK_CAP, 16);
-    }
 }

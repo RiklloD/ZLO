@@ -286,8 +286,7 @@ policy.mutate_with(
 ```
 
 `mutate_with` is the **only public runtime-mutation path**. The
-per-source `upsert` / `remove` methods on `BundledRegistry` /
-`AdminConfig` are `pub(crate)` and reachable only
+`upsert` / `remove` methods on `AdminConfig` are `pub(crate)` and reachable only
 through `SourceMutators` inside a `mutate_with` closure. The
 orchestration:
 

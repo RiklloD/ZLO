@@ -85,9 +85,9 @@ that fold across boundaries without adding isolation.
   a hostname that merely resolves to loopback does not qualify. Both
   perimeter sides are test-frozen, driven through the configured egress port:
   `host_http_egress_refuses_to_attach_a_credential_over_plaintext_http`
-  (`src/services/tests.rs:511`, sabotage-verified) and
+  (`src/services/tests.rs:469`, sabotage-verified) and
   `host_http_egress_attaches_a_credential_over_literal_loopback_http`
-  (`src/services/tests.rs:611`). Run:
+  (`src/services/tests.rs:569`). Run:
   `cargo test -p ironclaw_host_runtime --lib host_http_egress`. Widening the
   exception (a hostname class, DNS) must change that shared predicate and
   both tests — it cannot drift silently.

@@ -1469,7 +1469,7 @@ mod tests {
             InboundTurnService::new(services.clone(), services.clone(), coordinator.clone());
         let request = trusted_inbound_request(Some(agent()), Some(project()));
 
-        // First call: the port rejects with InvalidRunOriginAdapter's class —
+        // First call: the port rejects with an invalid run-origin adapter;
         // inbound returns an error, and the typed port error survives.
         let err = inbound
             .handle_inbound_turn_with_trusted_scope(request.clone())
@@ -1506,17 +1506,17 @@ mod tests {
         );
 
         // Both calls must have received the same idempotency key: not rotating on
-        // InvalidRunOriginAdapter preserves the original key so the turn store can
+        // an invalid run-origin adapter preserves the original key so the turn store can
         // deduplicate duplicate retries.
         assert_eq!(
             submissions[0].idempotency_key, submissions[1].idempotency_key,
-            "submit key must not rotate after InvalidRunOriginAdapter — duplicate retries must share the same idempotency key"
+            "submit key must not rotate after an invalid run-origin adapter; duplicate retries must share the same idempotency key"
         );
     }
 
-    /// The submission port's rendering of `TurnError::InvalidRunOriginAdapter`
-    /// — the exact `(category, retry, detail)` triple the production adapter
-    /// maps that failure onto, pinned there by
+    /// The submission port's rendering of an invalid run-origin adapter: the
+    /// `(category, retry)` class the production adapter gives an invalid
+    /// request, pinned there by
     /// `conversation_turn_submitter_maps_every_turn_error_to_its_class`.
     fn invalid_run_origin_adapter_failure() -> TurnSubmissionError {
         TurnSubmissionError::new(
@@ -1527,7 +1527,7 @@ mod tests {
     }
 
     /// A submitter that rejects the first submission with the port's rendering
-    /// of `TurnError::InvalidRunOriginAdapter` and accepts every later one.
+    /// of an invalid run-origin adapter and accepts every later one.
     #[derive(Default)]
     struct FailingOnFirstTurnCoordinator {
         submissions: Mutex<Vec<SubmitTurnRequest>>,

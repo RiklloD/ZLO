@@ -440,19 +440,8 @@ impl AwaitEdgeSettler for RecordingAwaitEdgeSettler {
 
 #[async_trait::async_trait]
 impl ironclaw_turns::TurnCommittedEventObserver for RecordingAwaitEdgeSettler {
-    fn observes_state(&self, _state: &ironclaw_turns::TurnRunState) -> bool {
-        false
-    }
-
     fn observes_event(&self, _event: &ironclaw_turns::TurnLifecycleEvent) -> bool {
         false
-    }
-
-    async fn observe_committed_state(
-        &self,
-        _state: ironclaw_turns::TurnRunState,
-    ) -> Result<(), ironclaw_turns::TurnError> {
-        Ok(())
     }
 
     async fn observe_committed_event(

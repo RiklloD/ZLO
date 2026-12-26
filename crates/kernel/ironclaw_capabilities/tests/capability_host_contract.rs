@@ -179,7 +179,7 @@ async fn capability_host_returns_approval_store_missing_when_approval_cannot_be_
 #[tokio::test]
 async fn capability_host_missing_credential_blocks_before_approval_decision() {
     let registry = registry_with_echo_capability();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let host = capability_host_with_policy_facts(
         &registry,
         &dispatcher,
@@ -207,7 +207,7 @@ async fn capability_host_missing_credential_blocks_before_approval_decision() {
         ),
         "credential pre-flight must fire before the approval decision; got {err:?}"
     );
-    assert!(!dispatcher.has_request());
+    assert_eq!(dispatcher.call_count(), 0);
 }
 
 #[tokio::test]

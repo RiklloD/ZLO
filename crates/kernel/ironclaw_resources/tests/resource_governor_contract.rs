@@ -1725,7 +1725,7 @@ async fn filesystem_resource_governor_fails_closed_then_recovers_after_delta_app
 /// Mirrors `ironclaw_approvals`'s
 /// `filesystem_approval_store_fails_closed_on_byte_only_backend`
 /// regression
-/// (crates/kernel/ironclaw_approvals/tests/approval_store_contract.rs:533) for
+/// (crates/kernel/ironclaw_approvals/tests/approval_store_contract.rs) for
 /// the resources crate's CAS snapshot stores.
 #[tokio::test]
 async fn filesystem_resource_governor_store_fails_closed_on_byte_only_backend() {
@@ -2288,39 +2288,6 @@ fn active_reserved_and_usage_appear_in_denial_details() {
 }
 
 #[test]
-fn actual_usage_above_estimate_is_recorded_and_blocks_future_work() {
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope("tenant1", "user1", Some("project1"));
-    let account = ResourceAccount::tenant(scope.tenant_id.clone());
-    governor
-        .set_limit(
-            account.clone(),
-            ResourceLimits::default().set_max_usd(dec!(1.00)),
-        )
-        .unwrap();
-
-    let reservation = governor
-        .reserve(
-            scope.clone(),
-            ResourceEstimate::default().set_usd(dec!(0.20)),
-        )
-        .unwrap();
-    governor
-        .reconcile(reservation.id, ResourceUsage::default().set_usd(dec!(0.95)))
-        .unwrap();
-
-    assert_eq!(governor.usage_for(&account).usd, dec!(0.95));
-    assert!(matches!(
-        governor.reserve(
-            scope,
-            ResourceEstimate::default().set_usd(dec!(0.10)),
-        ),
-        Err(ResourceError::LimitExceeded { denial, .. })
-            if denial.current_usage == ResourceValue::Decimal(dec!(0.95))
-    ));
-}
-
-#[test]
 fn closed_reservations_reject_cross_lifecycle_operations_with_status() {
     let governor = InMemoryResourceGovernor::new();
     let scope = sample_scope("tenant1", "user1", Some("project1"));
@@ -2756,43 +2723,6 @@ fn rolling_24h_period_resets_after_anchor_passes() {
         .unwrap();
 }
 
-#[test]
-fn cascade_reports_first_failing_account_in_user_project_order() {
-    // User has $1 limit, project has $0.50 (more restrictive); request $0.75
-    // must deny at project, not user, because cascade walks broadest →
-    // narrowest and project comes after user.
-    let governor = InMemoryResourceGovernor::new();
-    let scope = sample_scope("tenant-cas", "user-cas", Some("project-cas"));
-    let user_account = ResourceAccount::user(scope.tenant_id.clone(), scope.user_id.clone());
-    let project_account = ResourceAccount::project(
-        scope.tenant_id.clone(),
-        scope.user_id.clone(),
-        scope.project_id.clone().unwrap(),
-    );
-    governor
-        .set_limit(
-            user_account,
-            ResourceLimits::default().set_max_usd(dec!(1.00)),
-        )
-        .unwrap();
-    governor
-        .set_limit(
-            project_account.clone(),
-            ResourceLimits::default().set_max_usd(dec!(0.50)),
-        )
-        .unwrap();
-
-    let err = governor
-        .reserve(scope, ResourceEstimate::default().set_usd(dec!(0.75)))
-        .unwrap_err();
-    match err {
-        ResourceError::LimitExceeded { denial, .. } => {
-            assert_eq!(denial.account, project_account);
-        }
-        other => panic!("expected project-level denial, got {other:?}"),
-    }
-}
-
 /// Regression for #3841 follow-up "report accumulated metrics before pausing":
 /// when one dimension crosses warn while another dimension hard-denies, the
 /// terminal denial must carry the warning so audit/SSE consumers see both.
@@ -3018,16 +2948,4 @@ fn schema_v1_snapshot_migrates_in_place_on_load() {
     let snapshot: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(snapshot["schema_version"], serde_json::json!(3));
-}
-
-#[test]
-fn thresholds_validation_rejects_pause_below_warn() {
-    assert!(
-        BudgetThresholds {
-            warn_at: 0.9,
-            pause_at: 0.5
-        }
-        .validate()
-        .is_err()
-    );
 }

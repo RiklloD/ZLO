@@ -220,11 +220,6 @@ where
         self
     }
 
-    pub fn with_admission_policy(mut self, policy: Arc<dyn TurnAdmissionPolicy>) -> Self {
-        self.admission_policy = policy;
-        self
-    }
-
     pub fn with_run_profile_resolver(mut self, resolver: Arc<dyn RunProfileResolver>) -> Self {
         self.run_profile_resolver = resolver;
         self

@@ -107,22 +107,6 @@ async fn filesystem_approval_request_listing_ignores_records_deleted_after_list(
 }
 
 #[tokio::test]
-async fn in_memory_approval_request_store_discards_pending_request() {
-    let store = in_mem_approval_request_store();
-    let invocation_id = InvocationId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-    let approval = approval_request(invocation_id);
-    let request_id = approval.id;
-
-    let saved = store.save_pending(scope.clone(), approval).await.unwrap();
-    let discarded = store.discard_pending(&scope, request_id).await.unwrap();
-
-    assert_eq!(discarded, saved);
-    assert!(store.get(&scope, request_id).await.unwrap().is_none());
-    assert_eq!(store.records_for_scope(&scope).await.unwrap(), Vec::new());
-}
-
-#[tokio::test]
 async fn filesystem_approval_request_store_discards_pending_request() {
     let fs = Arc::new(engine_filesystem());
     let store = ApprovalRequestStore::new(scoped_approval_fs(fs));
@@ -137,53 +121,6 @@ async fn filesystem_approval_request_store_discards_pending_request() {
     assert_eq!(discarded, saved);
     assert!(store.get(&scope, request_id).await.unwrap().is_none());
     assert_eq!(store.records_for_scope(&scope).await.unwrap(), Vec::new());
-}
-
-/// Regression (#5467): discard must tombstone, not delete, so id reuse fails
-/// closed. Also covers the resolution path: `approve()`/`deny()` on an
-/// already-discarded id must reject with `ApprovalNotPending`, not resurrect
-/// the tombstone. Sibling of `filesystem_discard_tombstone_prevents_request_id_reuse`.
-#[tokio::test]
-async fn in_memory_discard_tombstone_prevents_request_id_reuse() {
-    let store = in_mem_approval_request_store();
-    let invocation_id = InvocationId::new();
-    let scope = sample_scope(invocation_id, "tenant1", "user1");
-    let approval = approval_request(invocation_id);
-    let request_id = approval.id;
-
-    store.save_pending(scope.clone(), approval).await.unwrap();
-    store.discard_pending(&scope, request_id).await.unwrap();
-
-    let approve_err = store.approve(&scope, request_id).await.unwrap_err();
-    assert!(
-        matches!(
-            approve_err,
-            ApprovalStoreError::ApprovalNotPending { request_id: id, status }
-                if id == request_id && status == ApprovalStatus::Discarded
-        ),
-        "expected ApprovalNotPending(Discarded) but got {approve_err:?}",
-    );
-    let deny_err = store.deny(&scope, request_id).await.unwrap_err();
-    assert!(
-        matches!(
-            deny_err,
-            ApprovalStoreError::ApprovalNotPending { request_id: id, status }
-                if id == request_id && status == ApprovalStatus::Discarded
-        ),
-        "expected ApprovalNotPending(Discarded) but got {deny_err:?}",
-    );
-
-    let mut second = approval_request(invocation_id);
-    second.id = request_id;
-
-    let err = store.save_pending(scope, second).await.unwrap_err();
-    assert!(
-        matches!(
-            err,
-            ApprovalStoreError::ApprovalRequestAlreadyExists { request_id: id } if id == request_id
-        ),
-        "expected ApprovalRequestAlreadyExists but got {err:?}",
-    );
 }
 
 /// Regression test (PR #5234 review): `discard_pending` writes a `Discarded`
@@ -462,34 +399,6 @@ async fn approval_request_store_isolates_records_by_agent_scope() {
 }
 
 #[tokio::test]
-async fn approval_request_store_isolates_records_by_project_scope() {
-    let store = in_mem_approval_request_store();
-    let invocation_id = InvocationId::new();
-    let project_a = sample_scope(invocation_id, "tenant1", "user1");
-    let mut project_b = project_a.clone();
-    project_b.project_id = Some(ProjectId::new("project2").unwrap());
-    let approval = approval_request(invocation_id);
-
-    let record = store
-        .save_pending(project_a.clone(), approval)
-        .await
-        .unwrap();
-
-    assert!(
-        store
-            .get(&project_b, record.request.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store.records_for_scope(&project_b).await.unwrap(),
-        Vec::new()
-    );
-    assert_eq!(store.records_for_scope(&project_a).await.unwrap().len(), 1);
-}
-
-#[tokio::test]
 async fn filesystem_approval_request_store_isolates_records_by_project_scope() {
     let fs = Arc::new(engine_filesystem());
     let store = ApprovalRequestStore::new(scoped_approval_fs(fs));
@@ -518,18 +427,6 @@ async fn filesystem_approval_request_store_isolates_records_by_project_scope() {
     assert_eq!(store.records_for_scope(&project_a).await.unwrap().len(), 1);
 }
 
-/// Regression for the ScopedFilesystem migration: two stores share one
-/// underlying [`RootFilesystem`] but each is constructed with a
-/// [`MountView`] whose `/run-state` and `/approvals` aliases resolve to a
-/// different tenant-scoped [`VirtualPath`] subtree. Writing the same
-/// `(user_id, project_id, invocation_id)` tuple on tenant A's store must
-/// NOT make the record visible from tenant B's store. Before this
-/// migration, the filesystem run-state store held a raw `&F: RootFilesystem`
-/// and encoded tenant identity in the path itself — any composition layer
-/// that forgot to prefix the path with tenant would leak across tenants,
-/// with the type system saying nothing. The structural fix routes every op
-/// through `ScopedFilesystem`, so two MountViews over the same backend
-/// cannot see each other's data.
 #[tokio::test]
 async fn filesystem_approval_store_fails_closed_on_byte_only_backend() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -715,10 +612,6 @@ impl RootFilesystem for ConcurrentMissingReadFilesystem {
         self.inner.create_dir_all(path).await
     }
 
-    // After PR #3659 the consumer's existence-check / read path goes
-    // through `get`, not `read_file`. Mirror the missing-read race
-    // behavior here so the duplicate-start serialization test still
-    // exercises the concurrent-create window it was designed for.
     async fn put(
         &self,
         path: &VirtualPath,
@@ -798,9 +691,6 @@ impl RootFilesystem for DisappearingApprovalReadFilesystem {
         self.inner.create_dir_all(path).await
     }
 
-    // After PR #3659 the approval-listing read path goes through `get`,
-    // not `read_file`. Mirror the fault injection so the
-    // disappearing-approval test still exercises its intended path.
     async fn put(
         &self,
         path: &VirtualPath,

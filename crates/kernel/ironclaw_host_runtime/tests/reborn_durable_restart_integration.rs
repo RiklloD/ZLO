@@ -23,7 +23,7 @@ use ironclaw_extension_registry::{
     ExtensionManifest, ExtensionPackage, ExtensionRegistry, ManifestSource,
 };
 use ironclaw_filesystem::LibSqlRootFilesystem;
-use ironclaw_filesystem::{DiskFilesystem, InMemoryBackend, RootFilesystem, ScopedFilesystem};
+use ironclaw_filesystem::{DiskFilesystem, RootFilesystem, ScopedFilesystem};
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_api::{
     action::{Action, NetworkPolicy},
@@ -62,150 +62,7 @@ use ironclaw_trust::{
 };
 use serde_json::{Value, json};
 
-#[tokio::test]
-async fn approval_resume_survives_filesystem_service_restart_and_consumes_lease_once() {
-    let temp = tempfile::tempdir().unwrap();
-    let engine_root = temp.path().join("engine");
-    let event_root = temp.path().join("events");
-    // Shared backend gives all three service-graph instances visibility into
-    // the same run-state and approval-request records, mirroring durability
-    // that production gets from the database-backed filesystem.
-    let shared_run_state = Arc::new(InMemoryBackend::new());
-    let first = durable_services(&engine_root, &event_root, Arc::clone(&shared_run_state)).await;
-    let first_runtime = first.services.host_runtime_for_local_testing();
-    let context = execution_context_without_grants_for_scope(sample_scope(InvocationId::new()));
-    let scope = context.resource_scope.clone();
-    let estimate = ResourceEstimate::default();
-    let input = json!({"message": "restart approval"});
-
-    let gate = block_for_approval(
-        &first_runtime,
-        context.clone(),
-        estimate.clone(),
-        input.clone(),
-    )
-    .await;
-    assert_blocked_run(
-        first.run_state.as_ref(),
-        &scope,
-        context.invocation_id,
-        gate.approval_request_id,
-    )
-    .await;
-
-    let second = durable_services(&engine_root, &event_root, Arc::clone(&shared_run_state)).await;
-    assert_blocked_run(
-        second.run_state.as_ref(),
-        &scope,
-        context.invocation_id,
-        gate.approval_request_id,
-    )
-    .await;
-    assert!(
-        second
-            .approval_requests
-            .get(&scope, gate.approval_request_id)
-            .await
-            .unwrap()
-            .is_some(),
-        "pending approval must be readable after service graph rebuild"
-    );
-    let lease =
-        approve_dispatch_for_services(&second.services, &scope, gate.approval_request_id).await;
-
-    let resumed = second
-        .services
-        .host_runtime_for_local_testing()
-        .resume_capability((
-            context.clone(),
-            gate.approval_request_id,
-            script_capability_id(),
-            estimate.clone(),
-            input.clone(),
-        ))
-        .await
-        .unwrap();
-
-    match resumed {
-        RuntimeCapabilityOutcome::Completed(completed) => {
-            assert_eq!(completed.capability_id, script_capability_id());
-            assert_eq!(completed.output, input);
-        }
-        other => panic!("expected completed resume outcome, got {other:?}"),
-    }
-    assert_eq!(
-        second
-            .capability_leases
-            .get(&scope, lease.grant.id)
-            .await
-            .unwrap()
-            .status,
-        CapabilityLeaseStatus::Consumed
-    );
-
-    let third = durable_services(&engine_root, &event_root, Arc::clone(&shared_run_state)).await;
-    let completed_run = third
-        .run_state
-        .get(&scope, context.invocation_id)
-        .await
-        .unwrap()
-        .expect("run state must survive restart");
-    assert_eq!(completed_run.status, ProcessInvocationStatus::Completed);
-    assert_eq!(
-        third
-            .capability_leases
-            .get(&scope, lease.grant.id)
-            .await
-            .unwrap()
-            .status,
-        CapabilityLeaseStatus::Consumed,
-        "consumed lease state must survive restart"
-    );
-
-    let replay = third
-        .events
-        .events
-        .read_after_cursor(
-            &EventStreamKey::from_scope(&scope),
-            &ReadScope::any(),
-            None,
-            10,
-        )
-        .await
-        .unwrap();
-    let kinds = replay
-        .entries
-        .iter()
-        .map(|entry| entry.record.kind)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        kinds,
-        vec![
-            RuntimeEventKind::DispatchRequested,
-            RuntimeEventKind::RuntimeSelected,
-            RuntimeEventKind::DispatchSucceeded,
-        ]
-    );
-
-    let second_resume = third
-        .services
-        .host_runtime_for_local_testing()
-        .resume_capability((
-            context,
-            gate.approval_request_id,
-            script_capability_id(),
-            estimate,
-            json!({"message": "restart approval"}),
-        ))
-        .await
-        .unwrap();
-    assert_failed_outcome(second_resume, FailureKind::Authorization);
-}
-
-/// PR #5234 review (Medium): the test above shares one `Arc<InMemoryBackend>`
-/// across all three `durable_services` calls, so it never actually reopens
-/// the run-state/approval backend — it only rebuilds the service graph
-/// around a still-live in-memory store. This test proves the CAS-migrated
+/// This test proves the CAS-migrated
 /// run-state/approval records survive a *real* durable backend reopen by
 /// pointing each service-graph rebuild at a fresh `LibSqlRootFilesystem`
 /// opened over the same on-disk libSQL file, mirroring
@@ -494,7 +351,7 @@ type DurableProcessServices = ProcessServices;
 
 type DurableHostRuntimeServices = HostRuntimeServices<DiskFilesystem, InMemoryResourceGovernor>;
 
-struct DurableServices<F = InMemoryBackend>
+struct DurableServices<F>
 where
     F: RootFilesystem,
 {
@@ -539,39 +396,7 @@ where
     ))
 }
 
-async fn durable_services(
-    engine_root: &Path,
-    event_root: &Path,
-    shared_run_state_backend: Arc<InMemoryBackend>,
-) -> DurableServices<InMemoryBackend> {
-    let event_stores = jsonl_event_stores(event_root).await;
-    let scoped_fs = scoped_engine_filesystem(engine_root);
-    let run_state_fs = scoped_run_state_filesystem(shared_run_state_backend);
-    let run_state = Arc::new(ProcessInvocationStore::new(Arc::new(
-        ProcessJournalStore::new(Arc::clone(&run_state_fs)),
-    )));
-    let approval_requests = Arc::new(ApprovalRequestStore::new(Arc::clone(&run_state_fs)));
-    let capability_leases = Arc::new(CapabilityLeaseStore::new(Arc::clone(&scoped_fs)));
-    let services = base_services(
-        engine_root,
-        event_stores.clone(),
-        Arc::new(ApprovalThenGrantAuthorizer),
-    )
-    .with_invocation_state(Arc::clone(&run_state))
-    .with_approval_requests(Arc::clone(&approval_requests))
-    .with_capability_leases(Arc::clone(&capability_leases));
-
-    DurableServices {
-        services,
-        run_state,
-        approval_requests,
-        capability_leases,
-        events: event_stores,
-    }
-}
-
-/// Durable-libSQL sibling of `durable_services`: instead of sharing one live
-/// `Arc<InMemoryBackend>` across service-graph rebuilds, this opens a fresh
+/// Opens a fresh
 /// [`LibSqlRootFilesystem`] over the same on-disk `db_path` on every call —
 /// proving run-state/approval CAS records actually survive a real backend
 /// reopen, not just a service-graph rebuild around a still-live store.

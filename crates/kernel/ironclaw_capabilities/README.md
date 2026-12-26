@@ -41,14 +41,14 @@ check.
 
 ## Depends on / consumed by
 
-- **Normal deps (measured, 14):** the five stage crates (`ironclaw_trust`,
+- **Normal deps (measured, 13):** the five stage crates (`ironclaw_trust`,
   `ironclaw_authorization`, `ironclaw_approvals`, `ironclaw_resources`,
   `ironclaw_runtime_policy`) and `ironclaw_processes` + `ironclaw_turns` —
   all seven pinned in `reborn_same_layer_edge_inventory.rs` — plus
   `ironclaw_host_api`, `ironclaw_loop_contracts`, `ironclaw_event_log`,
-  `ironclaw_filesystem`, `ironclaw_safety`, `ironclaw_extension_contracts`,
+  `ironclaw_filesystem`, `ironclaw_safety`,
   `ironclaw_extension_registry` (descriptor/registry vocabulary in
-  `src/registry.rs` and `src/trust.rs`).
+  `src/trust.rs`).
   - The `ironclaw_turns` edge exists for the replay-payload store's field
     types (`CapabilityInputRef`, `AuthResumeApprovalIdentity`) — vocabulary,
     not the coordinator service. Note: `families/kernel.md` says this crate

@@ -468,7 +468,7 @@ fn trigger_management_execution_context() -> ExecutionContext {
 }
 
 fn empty_trust_policy() -> Arc<HostTrustPolicy> {
-    Arc::new(HostTrustPolicy::empty())
+    Arc::new(HostTrustPolicy::fail_closed())
 }
 
 async fn assert_production_services_ready_with_first_party_runtime(services: &RebornRuntime) {

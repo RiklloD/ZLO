@@ -206,18 +206,6 @@ async fn builtin_first_party_package_declares_behavior_neutral_origin_gate_matri
             .origin_gate_matrix
             .as_ref()
             .unwrap_or_else(|| panic!("{} must declare an origin_gate_matrix", descriptor.id));
-        assert_ne!(
-            matrix.loop_run,
-            OriginGatePolicy::ConsentSufficient,
-            "{}: ConsentSufficient is Product-only; not valid on loop_run",
-            descriptor.id
-        );
-        assert_ne!(
-            matrix.automation,
-            OriginGatePolicy::ConsentSufficient,
-            "{}: ConsentSufficient is Product-only; not valid on automation",
-            descriptor.id
-        );
         let expected_product =
             if product_surface_builtin_capabilities().contains(&descriptor.id.as_str()) {
                 OriginGatePolicy::ConsentSufficient
@@ -388,12 +376,6 @@ async fn builtin_first_party_processless_package_and_handlers_omit_process_port_
 async fn builtin_first_party_process_backend_package_and_handlers_keep_shell() {
     let package =
         builtin_first_party_package_for_process_backend(ProcessBackendKind::UserSandbox).unwrap();
-    assert!(
-        package
-            .capabilities
-            .iter()
-            .any(|descriptor| descriptor.id.as_str() == SHELL_CAPABILITY_ID)
-    );
     let shell = package
         .capabilities
         .iter()

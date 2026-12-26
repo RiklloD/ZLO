@@ -119,10 +119,10 @@ pub use first_party_tools::{
     classify_read_only_shell_command, ensure_memory_mount,
     extend_builtin_package_with_image_generation, finish_memory_tool_result,
     map_memory_service_error, memory_invocation_for_request, memory_tool_profiles,
-    normalize_memory_tool_input, projected_trigger_capability_call_facts_source,
-    register_image_generation_first_party_handler, register_memory_tool_handler,
-    register_native_memory_tools, register_native_memory_tools_with_embedder,
-    register_outbound_deliver_first_party_handler, register_reply_attachment_first_party_handler,
+    projected_trigger_capability_call_facts_source, register_image_generation_first_party_handler,
+    register_memory_tool_handler, register_native_memory_tools,
+    register_native_memory_tools_with_embedder, register_outbound_deliver_first_party_handler,
+    register_reply_attachment_first_party_handler,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use first_party_tools::{
@@ -147,9 +147,6 @@ pub use process_port::{
 };
 pub use process_stream::{HostProcessEvent, HostProcessStream};
 pub use production::DefaultHostRuntime;
-// The sandbox lane (`sandbox_process`) moved to `ironclaw_sandbox` with the
-// WS3 merge; its Docker/CA cone is a runtimes-layer concern, and nothing
-// outside this crate ever consumed these re-exports.
 /// Scoped cleanup guard consumed by the generic extension activation
 /// transaction's composition adapter. Raw obligation handoff stores remain
 /// private; `reborn_host_runtime_services_do_not_expose_lower_substrate_handles`
@@ -157,10 +154,9 @@ pub use production::DefaultHostRuntime;
 pub use services::ProductAuthRuntimeHandoffGuard;
 pub use services::{
     ExtensionLaneToolBinder, ExtensionToolBindError, HostRuntimeServices,
-    ProductAuthCredentialStageError, ProductAuthProviderRuntimePorts,
-    ProductionEventStoreWiringError, ProductionWiringComponent, ProductionWiringConfig,
-    ProductionWiringIssue, ProductionWiringIssueKind, ProductionWiringReport,
-    RegisteredRuntimeHealth,
+    ProductAuthCredentialStageError, ProductAuthProviderRuntimePorts, ProductionWiringComponent,
+    ProductionWiringConfig, ProductionWiringIssue, ProductionWiringIssueKind,
+    ProductionWiringReport, RegisteredRuntimeHealth,
 };
 pub use surface::{VisibleCapability, VisibleCapabilityAccess};
 /// Stable, validated idempotency key supplied by upper turn/loop services.

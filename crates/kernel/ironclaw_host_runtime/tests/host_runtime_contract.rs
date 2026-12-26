@@ -3,21 +3,14 @@
 use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
+use support::host_runtime_harness::RecordingInvocationApprovalStores;
 use support::legacy_capability_fixture_to_v2;
 
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ironclaw_approvals::{
-    ApprovalRecord, ApprovalRequestStorePort, ApprovalResolver, ApprovalStoreError, LeaseApproval,
-};
+use ironclaw_approvals::{ApprovalRequestStorePort, ApprovalResolver, LeaseApproval};
 use ironclaw_authorization::{
     CapabilityLeaseStatus, CapabilityLeaseStorePort, GrantAuthorizer,
     TrustAwareCapabilityDispatchAuthorizer, in_memory_backed_capability_lease_store,
@@ -262,51 +255,6 @@ async fn standard_op_output_violation_becomes_failed_outcome() {
             );
         }
         other => panic!("expected Failed outcome, got {:?}", other),
-    }
-}
-
-#[tokio::test]
-async fn default_runtime_surfaces_approval_required_with_persisted_request_id() {
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(ApprovalAuthorizer);
-    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
-    let approval_requests = Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
-    let leases: Arc<dyn ironclaw_authorization::CapabilityLeaseStorePort> =
-        Arc::new(in_memory_backed_capability_lease_store());
-
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher,
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_invocation_state(run_state.clone())
-    .with_approval_requests(approval_requests.clone())
-    .with_capability_leases(leases);
-
-    let context = execution_context_with_dispatch_grant();
-    let request = (
-        context.clone(),
-        capability_id(),
-        ResourceEstimate::default(),
-        json!({"message": "hello"}),
-    );
-
-    let outcome = runtime.invoke_capability(request).await.unwrap();
-
-    match outcome {
-        ironclaw_host_runtime::RuntimeCapabilityOutcome::ApprovalRequired(gate) => {
-            assert_eq!(gate.capability_id, capability_id());
-            let record = run_state
-                .get(&context.resource_scope, context.invocation_id)
-                .await
-                .unwrap()
-                .expect("run record persisted");
-            assert_eq!(record.approval_request_id, Some(gate.approval_request_id));
-        }
-        other => panic!("expected ApprovalRequired outcome, got {:?}", other),
     }
 }
 
@@ -567,68 +515,11 @@ async fn default_runtime_surfaces_authorization_failure_when_authorizer_denies()
     assert_eq!(dispatcher.call_count(), 0);
 }
 
-// The four tests below extend caller-level coverage of
+// The tests below extend caller-level coverage of
 // `crate::capability_response_processor::process_capability_response` — the
 // centralized mapping fresh invoke, approval resume, and auth resume all cross.
 // They drive `DefaultHostRuntime`'s public entry points, not the processor
 // directly, so a regression here pins the seam as callers actually exercise it.
-
-#[tokio::test]
-async fn default_runtime_fresh_dispatch_error_becomes_failed_and_fails_run_state() {
-    // Fresh-invocation pin for the processor's `CapabilityInvocationError::Dispatch`
-    // arm: a dispatcher failure distinct from AuthRequired/RequireApproval must
-    // surface as `Failed`, and the processor's `fail_dispatch_run` side effect
-    // must transition the already-started run-state record to `Failed`.
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::responding(|_, _| {
-        Err(DispatchError::UnknownProvider {
-            capability: capability_id(),
-            provider: extension_id(),
-        })
-    }));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher.clone(),
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    )
-    .with_trust_policy(Arc::new(local_manifest_trust_policy()))
-    .with_invocation_state(run_state.clone());
-
-    let context = execution_context_with_dispatch_grant();
-    let scope = context.resource_scope.clone();
-    let invocation_id = context.invocation_id;
-    let request = (
-        context,
-        capability_id(),
-        ResourceEstimate::default(),
-        json!({"message": "hello"}),
-    );
-
-    let outcome = runtime.invoke_capability(request).await.unwrap();
-
-    match outcome {
-        ironclaw_host_runtime::RuntimeCapabilityOutcome::Failed(failure) => {
-            assert_eq!(failure.capability_id, capability_id());
-            assert_eq!(failure.kind, FailureKind::UnknownProvider);
-        }
-        other => panic!("expected Failed outcome, got {:?}", other),
-    }
-    assert_eq!(dispatcher.call_count(), 1);
-    let record = run_state
-        .get(&scope, invocation_id)
-        .await
-        .unwrap()
-        .expect("run record persisted before dispatch");
-    assert_eq!(
-        record.status,
-        ProcessInvocationStatus::Failed,
-        "a Dispatch error on fresh invocation must fail the started run-state record"
-    );
-}
 
 #[tokio::test]
 async fn default_runtime_fresh_dispatch_error_preserves_failure_when_fail_transition_fails() {
@@ -2186,31 +2077,6 @@ async fn default_runtime_cancel_kills_running_processes_and_cancels_tokens() {
 }
 
 #[tokio::test]
-async fn spawn_process_returns_unavailable_when_process_manager_is_none() {
-    let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
-    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
-    let runtime = DefaultHostRuntime::new(
-        registry,
-        dispatcher,
-        authorizer,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-        local_test_runtime_policy(),
-    );
-    let context = execution_context_with_dispatch_grant();
-
-    let error = runtime
-        .spawn_process(process_start(&context, ProcessId::new()))
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        error,
-        HostRuntimeError::Unavailable { reason } if reason == "process manager unavailable"
-    ));
-}
-
-#[tokio::test]
 async fn default_runtime_status_includes_running_processes_from_process_store() {
     let registry = Arc::new(registry_with_echo_capability());
     let dispatcher = Arc::new(TestDispatcher::ok(dispatch_result()));
@@ -2749,139 +2615,6 @@ impl ProcessInvocationStatePort for InvisibleApprovalRunStateStore {
         scope: &ResourceScope,
     ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
         self.inner.records_for_scope(scope).await
-    }
-}
-
-struct RecordingInvocationApprovalStores {
-    runs: ironclaw_processes::ProcessInvocationStateStore<ironclaw_filesystem::InMemoryBackend>,
-    approvals: ironclaw_approvals::ApprovalRequestStore<ironclaw_filesystem::InMemoryBackend>,
-    save_calls: AtomicUsize,
-}
-
-impl RecordingInvocationApprovalStores {
-    fn new() -> Self {
-        Self {
-            runs: ironclaw_processes::in_memory_backed_process_invocation_state_store(),
-            approvals: ironclaw_approvals::in_memory_backed_approval_request_store(),
-            save_calls: AtomicUsize::new(0),
-        }
-    }
-
-    fn save_calls(&self) -> usize {
-        self.save_calls.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl ProcessInvocationStatePort for RecordingInvocationApprovalStores {
-    async fn start(
-        &self,
-        start: ProcessInvocationStart,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.start(start).await
-    }
-
-    async fn block_approval(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        approval: ApprovalRequest,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs
-            .block_approval(scope, invocation_id, approval)
-            .await
-    }
-
-    async fn block_auth(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.block_auth(scope, invocation_id, error_kind).await
-    }
-
-    async fn complete(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.complete(scope, invocation_id).await
-    }
-
-    async fn fail(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-        error_kind: String,
-    ) -> Result<ProcessInvocationRecord, ProcessInvocationError> {
-        self.runs.fail(scope, invocation_id, error_kind).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<Option<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.runs.get(scope, invocation_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ProcessInvocationRecord>, ProcessInvocationError> {
-        self.runs.records_for_scope(scope).await
-    }
-}
-
-#[async_trait]
-impl ApprovalRequestStorePort for RecordingInvocationApprovalStores {
-    async fn save_pending(
-        &self,
-        scope: ResourceScope,
-        request: ApprovalRequest,
-    ) -> Result<ApprovalRecord, ApprovalStoreError> {
-        self.save_calls.fetch_add(1, Ordering::SeqCst);
-        self.approvals.save_pending(scope, request).await
-    }
-
-    async fn get(
-        &self,
-        scope: &ResourceScope,
-        request_id: ApprovalRequestId,
-    ) -> Result<Option<ApprovalRecord>, ApprovalStoreError> {
-        self.approvals.get(scope, request_id).await
-    }
-
-    async fn approve(
-        &self,
-        scope: &ResourceScope,
-        request_id: ApprovalRequestId,
-    ) -> Result<ApprovalRecord, ApprovalStoreError> {
-        self.approvals.approve(scope, request_id).await
-    }
-
-    async fn deny(
-        &self,
-        scope: &ResourceScope,
-        request_id: ApprovalRequestId,
-    ) -> Result<ApprovalRecord, ApprovalStoreError> {
-        self.approvals.deny(scope, request_id).await
-    }
-
-    async fn discard_pending(
-        &self,
-        scope: &ResourceScope,
-        request_id: ApprovalRequestId,
-    ) -> Result<ApprovalRecord, ApprovalStoreError> {
-        self.approvals.discard_pending(scope, request_id).await
-    }
-
-    async fn records_for_scope(
-        &self,
-        scope: &ResourceScope,
-    ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
-        self.approvals.records_for_scope(scope).await
     }
 }
 

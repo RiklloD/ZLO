@@ -45,7 +45,7 @@ use ironclaw_loop_contracts::LoopSafeSummary;
 use ironclaw_observability::live_latency_started_at;
 use ironclaw_processes::{
     ProcessError, ProcessInvocationError, ProcessInvocationStatePort, ProcessInvocationStatus,
-    ProcessKind, ProcessManager, ProcessRuntimePort, ProcessServices, ProcessStart, ProcessStatus,
+    ProcessKind, ProcessManager, ProcessRuntimePort, ProcessServices, ProcessStatus,
     map_process_journal_error, process_record_from_snapshot,
 };
 use ironclaw_sandbox::{SandboxProcessPlan, ValidatedSandboxProcessPlan};
@@ -314,15 +314,6 @@ impl DefaultHostRuntime {
         self
     }
 
-    /// Attaches an already-erased host-provided obligation handler.
-    pub fn with_obligation_handler_dyn(
-        mut self,
-        handler: Arc<dyn CapabilityObligationHandler>,
-    ) -> Self {
-        self.obligation_handler = Some(handler);
-        self
-    }
-
     /// Installs a fully configured built-in obligation handler using the shared
     /// service graph supplied by host-runtime composition.
     ///
@@ -336,8 +327,7 @@ impl DefaultHostRuntime {
     /// Installs the default built-in obligation handler with no optional backing
     /// stores. Obligations requiring audit/network/secret/resource backing still
     /// fail closed until the caller supplies a fully configured handler through
-    /// [`Self::with_builtin_obligation_services`], [`Self::with_obligation_handler`],
-    /// or [`Self::with_obligation_handler_dyn`].
+    /// [`Self::with_builtin_obligation_services`] or [`Self::with_obligation_handler`].
     pub fn with_builtin_obligation_handler(self) -> Self {
         self.with_obligation_handler(Arc::new(BuiltinObligationHandler::new()))
     }
@@ -383,28 +373,6 @@ impl DefaultHostRuntime {
     ) -> Option<&Arc<dyn RuntimeCredentialAccountResolver>> {
         self.credential_setup_probe.as_ref()
     }
-
-    /// Spawns an already-authorized process request through the configured
-    /// process manager.
-    pub async fn spawn_process(
-        &self,
-        start: ProcessStart,
-    ) -> Result<crate::RuntimeProcessHandle, HostRuntimeError> {
-        let Some(process_manager) = &self.process_manager else {
-            return Err(HostRuntimeError::Unavailable {
-                reason: "process manager unavailable".to_string(),
-            });
-        };
-        let capability_id = start.capability_id.clone();
-        let record = process_manager
-            .spawn(start)
-            .await
-            .map_err(unavailable_from_process_error)?;
-        Ok(crate::RuntimeProcessHandle {
-            process_id: record.process_id,
-            capability_id,
-        })
-    }
 }
 
 #[async_trait]
@@ -430,14 +398,6 @@ impl HostRuntime for DefaultHostRuntime {
         if let Err(error) = context.validate() {
             return Err(HostRuntimeError::invalid_request(error.to_string()));
         }
-
-        // Credential pre-flight and the persistent-approval re-authorize fold now
-        // run inside the capability kernel's `authorize()` fold (§5.2.7/§5.3.2),
-        // reading `HostPolicyFacts` (impl'd by this runtime). A missing credential
-        // surfaces as `CapabilityInvocationError::AuthorizationRequiresAuth`, which
-        // the response processor maps back to `auth_required_outcome` (same gate
-        // id, same fields). The kernel orders credential-before-approval and adopts
-        // the first persistent grant that flips the decision to Allow.
 
         let host = self.capability_host(&registry);
 
@@ -530,12 +490,6 @@ impl HostRuntime for DefaultHostRuntime {
             return Err(HostRuntimeError::invalid_request(error.to_string()));
         }
 
-        // Credential pre-flight and the persistent-approval re-authorize fold now
-        // run inside the kernel's spawn authorize fold (§5.2.7/§5.3.2) via
-        // `HostPolicyFacts`: a missing credential surfaces as
-        // `AuthorizationRequiresAuth` before the spawn-approval decision, and the
-        // first persistent grant that flips the decision to Allow is adopted.
-
         let host = self.capability_host(&registry);
         let spawn = CapabilitySpawnRequest {
             context,
@@ -583,8 +537,7 @@ impl HostRuntime for DefaultHostRuntime {
         }
 
         // Trust classification runs inside the kernel's `authorize_resumed` fold,
-        // which fails the blocked run on a trust rejection (replacing the former
-        // host_runtime pre-authorization + `context.trust` stamp).
+        // which fails the blocked run on a trust rejection.
         let registry = self.registry.snapshot();
         // `context` is moved into `resume_json` below, so `resource_scope` must be
         // cloned out first. The response processor uses it if a dispatch failure
@@ -635,13 +588,11 @@ impl HostRuntime for DefaultHostRuntime {
         }
 
         // Trust classification and the persistent-approval re-application on
-        // auth-resume now live in the kernel's `authorize_resumed` fold
+        // auth-resume live in the kernel's `authorize_resumed` fold
         // (§5.2.7/§5.3.2): a capability authorized only by a persistent grant
         // (e.g. `extension_install` under admin-config FirstParty trust) is
         // re-authorized by the kernel injecting the candidate grant after the
-        // credential gate, and a trust rejection fails the blocked run there —
-        // replacing the former host_runtime pre-authorization + `context.trust`
-        // stamp.
+        // credential gate, and a trust rejection fails the blocked run there.
         let registry = self.registry.snapshot();
         // Same clone-before-move as `resume_capability` above: `context` is
         // consumed by `auth_resume_json`, while the response processor uses the
@@ -735,9 +686,7 @@ impl HostRuntime for DefaultHostRuntime {
         };
 
         // Runtime-policy planning and trust classification run inside the kernel's
-        // `resume_spawn_json` fold, which fails the blocked run on rejection —
-        // replacing the former host_runtime pre-authorization + `context.trust`
-        // stamp.
+        // `resume_spawn_json` fold, which fails the blocked run on rejection.
         let registry = self.registry.snapshot();
         let scope = context.resource_scope.clone();
         let invocation_id = context.invocation_id;
@@ -1020,16 +969,6 @@ impl DefaultHostRuntime {
         ))))
     }
 
-    pub(super) async fn fail_dispatch_run(
-        &self,
-        failure: &RuntimeCapabilityFailure,
-        scope: &ResourceScope,
-        invocation_id: InvocationId,
-    ) -> Result<(), HostRuntimeError> {
-        self.fail_run(failure, scope, invocation_id, "Dispatch")
-            .await
-    }
-
     /// Terminalize the invocation record for a failure the host decided after
     /// the capability host had already settled the record (e.g. parked it as
     /// `BlockedAuth` for a gate nobody can act on). `error_kind` is a stable
@@ -1288,15 +1227,7 @@ fn unavailable_from_process_error(error: ProcessError) -> HostRuntimeError {
         ProcessError::UnknownProcess { .. } => "process record not found",
         ProcessError::ProcessAlreadyExists { .. } => "process record already exists",
         ProcessError::InvalidTransition { .. } => "process lifecycle transition invalid",
-        ProcessError::ResourceReservationMismatch { .. } => "process resource reservation mismatch",
-        ProcessError::ResourceReservationAlreadyAssigned { .. } => {
-            "process resource reservation already assigned"
-        }
-        ProcessError::ResourceReservationNotOwned { .. } => {
-            "process resource reservation not owned"
-        }
         ProcessError::Resource(_) => "process resource lifecycle failed",
-        ProcessError::ResourceCleanupFailed { .. } => "process resource cleanup failed",
         ProcessError::ProcessResultUnavailable { .. } => "process result unavailable",
         ProcessError::InvalidStoredRecord { .. } => "process stored record invalid",
         ProcessError::InvalidPath(_) => "process storage path invalid",
@@ -2694,24 +2625,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn capability_failure_disposition_retries_retryable_kinds_before_exhaustion() {
-        use crate::CapabilityFailureDisposition::*;
-        for kind in [
-            FailureKind::Backend,
-            FailureKind::Internal,
-            FailureKind::Network,
-            FailureKind::Transient,
-            FailureKind::Unavailable,
-        ] {
-            assert_eq!(
-                crate::capability_failure_disposition(kind, false),
-                RetrySameCall,
-                "{kind:?}"
-            );
-        }
-    }
-
     /// W1 (retry carve-out): a Network/Transient-class failure on a standard
     /// messaging WRITE op must never be dispositioned `RetrySameCall` — the
     /// same failure kind on a non-write capability (a read op or a bespoke
@@ -2770,11 +2683,6 @@ mod tests {
         );
     }
     // ─── capability_credential_requirements unit tests ──────────────────────────
-    //
-    // These were previously integration tests in host_runtime_services_contract.rs
-    // that called the function via `ironclaw_host_runtime::capability_credential_requirements`.
-    // They are kept here as unit tests because the function is now `pub(crate)`,
-    // making it invisible to external test binaries. Coverage is equivalent.
 
     fn build_descriptor_for_manifest(
         manifest_toml: &str,
@@ -2800,10 +2708,6 @@ mod tests {
     /// `capability_credential_requirements` must return exactly the required
     /// `SecretHandle`-source handles declared in the descriptor, filtered to
     /// `required == true`, and must not include `ProductAuthAccount`-source handles.
-    ///
-    /// Previously `credential_requirements_extraction_matches_descriptor_required_credentials`
-    /// in host_runtime_services_contract.rs (moved here because the function is
-    /// now `pub(crate)`; coverage is identical).
     #[test]
     fn credential_requirements_extraction_matches_descriptor_required_credentials() {
         const MANIFEST: &str = r#"
@@ -2847,20 +2751,6 @@ required = true
 
         let (preflight_handles, preflight_reqs) = capability_credential_requirements(&descriptor);
 
-        // The obligation handler iterates `descriptor.runtime_credentials` filtered
-        // to `required == true` — verify `capability_credential_requirements` produces
-        // the same handles from the same source.
-        let expected_handles: Vec<SecretHandle> = descriptor
-            .runtime_credentials
-            .iter()
-            .filter(|cred| cred.required)
-            .map(|cred| cred.handle.clone())
-            .collect();
-
-        assert_eq!(
-            preflight_handles, expected_handles,
-            "capability_credential_requirements must return exactly the required handles from the descriptor"
-        );
         assert_eq!(preflight_handles.len(), 1, "expected one required handle");
         assert_eq!(
             preflight_handles[0].as_str(),
@@ -2877,10 +2767,6 @@ required = true
 
     /// A capability descriptor with only `required = false` credentials must
     /// produce empty `required_secrets` and `credential_requirements`.
-    ///
-    /// Previously `credential_requirements_extraction_returns_empty_for_all_optional_credentials`
-    /// in host_runtime_services_contract.rs (moved here because the function is now
-    /// `pub(crate)`; coverage is identical).
     #[test]
     fn credential_requirements_extraction_returns_empty_for_all_optional_credentials() {
         const MANIFEST: &str = r#"

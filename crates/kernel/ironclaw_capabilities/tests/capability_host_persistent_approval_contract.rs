@@ -74,17 +74,6 @@ impl TrustAwareCapabilityDispatchAuthorizer for GrantAwareApprovalAuthorizer {
             },
         }
     }
-
-    async fn authorize_spawn_with_trust(
-        &self,
-        context: &ExecutionContext,
-        descriptor: &CapabilityDescriptor,
-        estimate: &ResourceEstimate,
-        _trust_decision: &TrustDecision,
-    ) -> Decision {
-        self.authorize_dispatch_with_trust(context, descriptor, estimate, _trust_decision)
-            .await
-    }
 }
 
 /// Positive: a matching persistent grant flips the authorizer to `Allow`, so the
@@ -93,7 +82,7 @@ impl TrustAwareCapabilityDispatchAuthorizer for GrantAwareApprovalAuthorizer {
 #[tokio::test]
 async fn persistent_grant_flips_to_allow_and_dispatches_without_gate() {
     let registry = registry_with_echo_capability();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let authorizer = GrantAwareApprovalAuthorizer;
     // The candidate grant the port surfaces carries `DispatchCapability`, so the
     // re-authorize probe flips to `Allow`.
@@ -115,7 +104,7 @@ async fn persistent_grant_flips_to_allow_and_dispatches_without_gate() {
 
     assert_eq!(result.output, json!({"ok": true}));
     assert!(
-        dispatcher.has_request(),
+        dispatcher.call_count() > 0,
         "kernel must dispatch once the persistent grant is adopted"
     );
 }
@@ -126,7 +115,7 @@ async fn persistent_grant_flips_to_allow_and_dispatches_without_gate() {
 #[tokio::test]
 async fn non_flipping_persistent_grant_still_raises_approval_gate() {
     let registry = registry_with_echo_capability();
-    let dispatcher = RecordingDispatcher::default();
+    let dispatcher = recording_dispatcher();
     let authorizer = GrantAwareApprovalAuthorizer;
     // Grant carries no `DispatchCapability`, so the re-authorize probe stays
     // `RequireApproval` and the candidate is never adopted.
@@ -156,5 +145,5 @@ async fn non_flipping_persistent_grant_still_raises_approval_gate() {
         ),
         "a non-flipping persistent grant must not be adopted; the approval gate stays, got {err:?}"
     );
-    assert!(!dispatcher.has_request());
+    assert_eq!(dispatcher.call_count(), 0);
 }

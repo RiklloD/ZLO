@@ -74,8 +74,8 @@ pub use memory::{
     MemoryToolProfile, NativeMemoryToolHandler, audit_prompt_write_safety_sink,
     ensure_memory_mount, finish_memory_tool_result,
     invocation_for_request as memory_invocation_for_request, map_memory_service_error,
-    memory_tool_profiles, normalize_memory_tool_input, register_memory_tool_handler,
-    register_native_memory_tools, register_native_memory_tools_with_embedder,
+    memory_tool_profiles, register_memory_tool_handler, register_native_memory_tools,
+    register_native_memory_tools_with_embedder,
 };
 pub use outbound_deliver::OUTBOUND_DELIVER_CAPABILITY_ID;
 pub use plan_update::PLAN_UPDATE_CAPABILITY_ID;

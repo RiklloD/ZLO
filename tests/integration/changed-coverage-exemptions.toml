@@ -325,7 +325,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/kernel/ironclaw_turns/src/agent_turn_runtime.rs"
-lines = [163]
+lines = [123]
 owner = "@nearai/reborn"
 reason = "Struct field declaration; only the GateRef -> TurnGateRef type name changed. Not executable, so the file contributes no instrumented lines."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -359,7 +359,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/kernel/ironclaw_turns/src/status.rs"
-lines = [194]
+lines = [155]
 owner = "@nearai/reborn"
 reason = "Struct field declaration on TurnRunState; only the GateRef -> TurnGateRef type name changed. Not executable, so the file contributes no instrumented lines."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -382,7 +382,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/loop/ironclaw_turn_runner/src/subagent/await_edge/resolver.rs"
-lines = [1290]
+lines = [1278]
 owner = "@nearai/reborn"
 reason = "Background subagent spawn-mode arm; base lcov shows 0 hits at the same statement (67088a426 line 2024). Only GateRef::new -> TurnGateRef::new changed. Was line 2032 until the resolver test-move refactor shifted it."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -561,16 +561,8 @@ issue = "https://github.com/nearai/ironclaw/issues/6963"
 review_after = "2026-10-31"
 
 [[exemption]]
-path = "crates/kernel/ironclaw_turns/src/agent_turn_runtime.rs"
-lines = [161]
-owner = "@nearai/reborn"
-reason = "Type-path repoint only: `ironclaw_turns::X` -> `ironclaw_loop_contracts::X` on a declaration or expression fragment inside an instrumented span. The line's behavior, and its integration-tier coverage state, are identical before and after WS1.2."
-issue = "https://github.com/nearai/ironclaw/issues/6963"
-review_after = "2026-10-31"
-
-[[exemption]]
 path = "crates/kernel/ironclaw_turns/src/loop_exit.rs"
-lines = [455]
+lines = [446]
 owner = "@nearai/reborn"
 reason = "Fallback arm of `validate_loop_exit` for unverified blocked evidence. WS1.2 restructured this match when `to_blocked_reason` became `Option` rather than `Result<_, ()>` (behavior-identical). The arm is exercised by this crate's unit suite, not by the integration tier."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -586,7 +578,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/kernel/ironclaw_turns/src/status.rs"
-lines = [189]
+lines = [150]
 owner = "@nearai/reborn"
 reason = "Type-path repoint only: `ironclaw_turns::X` -> `ironclaw_loop_contracts::X` on a declaration or expression fragment inside an instrumented span. The line's behavior, and its integration-tier coverage state, are identical before and after WS1.2."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -980,7 +972,7 @@ review_after = "2026-11-01"
 
 [[exemption]]
 path = "crates/kernel/ironclaw_turns/src/status.rs"
-lines = [168, 169, 170, 171, 172, 191, 192]
+lines = [129, 130, 131, 132, 133, 152, 153]
 owner = "@nearai/reborn"
 reason = "serde default fn for legacy persisted rows missing allow_steering; integration always writes the field. Crate-tier legacy-row deserialization test covers it."
 issue = "https://github.com/nearai/ironclaw/issues/7006"
@@ -1097,8 +1089,8 @@ review_after = "2026-11-02"
 
 [[exemption]]
 path = "crates/kernel/ironclaw_processes/src/journal_store.rs"
-lines = [279, 968]
-branch_lines = [278]
+lines = [277, 966]
+branch_lines = [276]
 owner = "@nearai/reborn"
 reason = "Process-journal contract tests cover grouped submission, mixed-command isolation, retry exhaustion, observer re-entry, and read-your-writes. These residual lines require the lazily owned flusher receiver or a oneshot responder to disappear while the store still owns the corresponding sender, an internal task-lifetime failure with no typed injection seam."
 issue = "https://github.com/nearai/ironclaw/issues/6974"
@@ -1108,12 +1100,12 @@ review_after = "2026-11-02"
 path = "crates/kernel/ironclaw_processes/src/journal_store/flusher.rs"
 lines = [
   76, 98, 160, 175, 176, 180, 194, 204, 205, 231,
-  278, 279, 280, 307, 308, 351, 405, 420, 421, 422,
-  441, 460, 461, 462, 464, 466, 469, 470, 471, 486,
-  487, 488, 489, 490, 533, 547, 549, 551,
+  278, 279, 280, 307, 308, 351, 404, 419, 420, 421,
+  440, 459, 460, 461, 463, 465, 468, 469, 470, 485,
+  486, 487, 488, 489, 532, 546, 548, 550,
 ]
 branch_lines = [
-  169, 170, 174, 201, 255, 327, 350, 401, 415, 460, 467, 532, 546,
+  169, 170, 174, 201, 255, 327, 350, 400, 414, 459, 466, 531, 545,
 ]
 owner = "@nearai/reborn"
 reason = "The production funnel is covered through batching, per-command rejection, retry exhaustion, one-shot write-fault, observer ordering, and re-entrant commit contracts. The exact residuals are task shutdown, rollback failure, sender disappearance, impossible post-preview shape mismatch, and scheduler-dependent fallback branches that are not independently injectable without production-only seams."
@@ -2196,13 +2188,13 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/kernel/ironclaw_capabilities/src/host/auth_resume.rs"
 lines = [
-  69, 70, 71, 72, 73, 129, 130, 131, 132, 133, 134, 135,
-  136, 137, 138, 173, 174, 175, 256, 257, 260, 261, 262, 263,
-  264, 265, 266, 281, 291, 292, 295, 296, 297, 298, 299, 300,
-  301, 328, 338, 339, 342, 343, 344, 345, 346, 347, 348, 354,
-  355, 356, 357, 358, 359, 360, 361, 362, 363, 404, 406, 410,
-  411, 412, 413, 414, 421, 422, 423, 424, 425, 428, 429, 430,
-  431, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444,
+  59, 60, 61, 62, 63, 115, 116, 117, 118, 119, 120, 121, 122,
+  123, 124, 159, 160, 161, 242, 243, 246, 247, 248, 249, 250,
+  251, 252, 267, 277, 278, 281, 282, 283, 284, 285, 286, 287,
+  314, 324, 325, 328, 329, 330, 331, 332, 333, 334, 340, 341,
+  342, 343, 344, 345, 346, 347, 348, 349, 392, 396, 397, 398,
+  399, 400, 407, 408, 409, 410, 411, 414, 415, 416, 417, 420,
+  421, 422, 423, 424, 425, 426, 427, 428, 429, 430,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim six-workflow split of capabilities host.rs into host/ modules (#7141, module charter only, +4909/-4562 near-pure relocation); re-attribution artifact — the same run's global coverage floor passed (86.79% vs 86.46% effective) while this gate red, and the crate has no behavior change in the split."
@@ -2212,13 +2204,13 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/kernel/ironclaw_capabilities/src/host/authorize.rs"
 lines = [
-  65, 66, 67, 68, 102, 105, 107, 145, 171, 172, 173, 174,
-  175, 176, 188, 189, 190, 199, 200, 201, 202, 226, 227, 228,
-  229, 230, 231, 232, 233, 234, 238, 239, 240, 241, 242, 243,
-  244, 245, 311, 312, 330, 331, 362, 387, 398, 414, 426, 438,
-  440, 442, 443, 444, 445, 446, 447, 448, 449, 457, 459, 462,
-  467, 481, 484, 485, 488, 490, 491, 492, 493, 494, 495, 496,
-  497, 498, 499, 500, 503, 506, 508, 509, 510, 511, 517,
+  66, 67, 68, 69, 103, 106, 108, 146, 172, 173, 174, 175,
+  176, 177, 189, 190, 191, 200, 201, 202, 203, 227, 228, 229,
+  230, 231, 232, 233, 234, 235, 239, 240, 241, 242, 243, 244,
+  245, 246, 312, 313, 331, 332, 363, 388, 399, 415, 427, 439,
+  441, 443, 444, 445, 446, 447, 448, 449, 450, 458, 460, 463,
+  468, 482, 485, 486, 489, 491, 492, 493, 494, 495, 496, 497,
+  498, 499, 500, 501, 504, 507, 509, 510, 511, 512, 518,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim six-workflow split of capabilities host.rs into host/ modules (#7141, module charter only, +4909/-4562 near-pure relocation); re-attribution artifact — the same run's global coverage floor passed (86.79% vs 86.46% effective) while this gate red, and the crate has no behavior change in the split."
@@ -2242,8 +2234,8 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/kernel/ironclaw_capabilities/src/host/mod.rs"
 lines = [
-  257, 258, 259, 260, 261, 271, 281, 283, 289, 290, 291, 292,
-  293, 294,
+  249, 250, 251, 252, 253, 263, 273, 275, 281, 282, 283, 284,
+  285, 286,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim six-workflow split of capabilities host.rs into host/ modules (#7141, module charter only, +4909/-4562 near-pure relocation); re-attribution artifact — the same run's global coverage floor passed (86.79% vs 86.46% effective) while this gate red, and the crate has no behavior change in the split."
@@ -2348,13 +2340,11 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/kernel/ironclaw_host_runtime/src/obligations/handler.rs"
 lines = [
-  99, 100, 101, 103, 104, 105, 106, 135, 136, 137, 139, 140,
-  141, 142, 179, 182, 201, 203, 230, 233, 253, 255, 263, 264,
-  266, 268, 269, 282, 283, 285, 287, 288, 305, 308, 353, 362,
-  405, 423, 424, 425, 432, 433, 630, 810, 849, 850, 851, 855,
-  856, 857, 867, 884, 903, 933, 934, 976, 1004, 1025, 1030, 1031,
-  1032, 1033, 1034, 1122, 1123, 1124, 1125, 1126, 1138, 1222, 1223, 1233,
-  1250, 1253, 1255, 1257, 1259, 1260,
+  90, 108, 143, 146, 165, 167, 194, 197, 217, 219, 227, 228, 230, 232,
+  233, 246, 247, 249, 251, 252, 269, 272, 317, 326, 369, 387, 388, 389,
+  396, 397, 594, 768, 807, 808, 809, 813, 814, 815, 825, 842, 861, 891,
+  892, 934, 962, 983, 988, 989, 990, 991, 992, 1080, 1081, 1082, 1083,
+  1084, 1096, 1180, 1181, 1191, 1208, 1211, 1213, 1215, 1217, 1218,
 ]
 owner = "@nearai/reborn"
 reason = "Obligations split into its three chartered owners + first-party-tools departure (#7141, move-only per #7090); re-attribution artifact — the same run's ironclaw_host_runtime per-crate floor PASSED (17560 vs 17542 effective) while this gate red."
@@ -2364,10 +2354,9 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/kernel/ironclaw_host_runtime/src/obligations/mod.rs"
 lines = [
-  106, 107, 108, 109, 110, 111, 112, 114, 115, 116, 122, 123,
-  124, 173, 174, 175, 176, 177, 178, 179, 180, 181, 183, 200,
-  201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
-  213, 215, 216,
+  106, 107, 108, 114, 115, 116, 165, 166, 167, 168, 169, 170,
+  171, 172, 173, 175, 192, 193, 194, 195, 196, 197, 198, 199,
+  200, 201, 202, 203, 204, 205, 207, 208,
 ]
 owner = "@nearai/reborn"
 reason = "Obligations split into its three chartered owners + first-party-tools departure (#7141, move-only per #7090); re-attribution artifact — the same run's ironclaw_host_runtime per-crate floor PASSED (17560 vs 17542 effective) while this gate red."
@@ -2380,10 +2369,8 @@ lines = [
   95, 96, 111, 127, 128, 130, 139, 140, 142, 144, 150, 168,
   177, 178, 196, 197, 220, 221, 242, 243, 250, 251, 252, 253,
   260, 261, 262, 263, 273, 274, 298, 324, 325, 332, 333, 337,
-  357, 369, 381, 385, 414, 416, 505, 506, 507, 508, 509, 525,
-  526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 552, 553,
-  567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578,
-  579, 580, 581, 587,
+  357, 369, 381, 385, 414, 416, 505, 506, 507, 508, 509, 540,
+  541, 559,
 ]
 owner = "@nearai/reborn"
 reason = "Obligations split into its three chartered owners + first-party-tools departure (#7141, move-only per #7090); re-attribution artifact — the same run's ironclaw_host_runtime per-crate floor PASSED (17560 vs 17542 effective) while this gate red."

@@ -4,16 +4,6 @@ use ironclaw_host_api::{ids::CapabilityId, resource::ResourceScope};
 
 /// Serialized byte size of a JSON value, without materializing the bytes.
 ///
-/// Local by design. This used to live in `ironclaw_observability`, which made
-/// it look like a shared measurement contract; it is not. `output_bytes` and
-/// `input_bytes` are already measured three different ways across the
-/// workspace — this counter here and in `ironclaw_extension_support`,
-/// `output.stdout.len()` in `ironclaw_scripts`, and `Value::to_string().len()`
-/// in `ironclaw_loop_host` — because each producer measures what *it*
-/// produced. Sharing the function bought no invariant and cost the latency
-/// macro crate a `serde_json` dependency every one of its consumers inherited.
-/// (PROPOSAL §6.2.5, §12.12 D-K.)
-///
 /// Returns 0 if the value cannot be serialized, which `serde_json::Value`
 /// cannot do in practice — a trace/accounting field never fails a caller.
 #[inline]

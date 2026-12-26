@@ -121,9 +121,6 @@ async fn builtin_skill_install_accepts_and_replays_named_plain_markdown_content(
 
 /// An agent must not be able to forge install provenance: `source`/`source_url` are set by the
 /// URL-fetch path, so accepting them inline would let an agent label its own output as fetched.
-///
-/// A `content` + `files` case was removed from here deliberately, not by accident -- rejecting it
-/// was the bug this PR fixes.
 #[tokio::test]
 async fn builtin_skill_install_rejects_forged_provenance_fields() {
     let cases = [
@@ -160,10 +157,8 @@ async fn builtin_skill_install_rejects_forged_provenance_fields() {
     }
 }
 
-// The direct-install input contract, asserted at the capability boundary rather than against
-// whichever helper currently normalizes the input -- the normalizer has already moved crates once,
-// and these were written to pass on both sides of that move. The dividing line is provenance, not
-// shape: `files` is caller content, `source`/`source_url` are not.
+// Direct-install input contract, asserted at the capability boundary: `files` is caller content,
+// `source`/`source_url` are provenance.
 
 /// A direct install may carry the rest of the bundle, not just prose.
 ///

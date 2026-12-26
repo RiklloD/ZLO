@@ -3,7 +3,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
-use ironclaw_filesystem::SeqNo;
 use ironclaw_host_api::ids::ResourceReservationId;
 
 use crate::{
@@ -16,7 +15,6 @@ pub(super) struct ResourceAuthority {
     shards: Vec<Mutex<AccountShard>>,
     commit_gates: Vec<Mutex<()>>,
     reservations: Mutex<HashMap<ResourceReservationId, ReservationRecord>>,
-    latest_seq: Mutex<SeqNo>,
     poisoned: Mutex<Option<String>>,
 }
 
@@ -37,14 +35,13 @@ pub(super) struct AccountParts {
 }
 
 impl ResourceAuthority {
-    pub(super) fn from_state(state: ResourceState, latest_seq: SeqNo) -> Self {
+    pub(super) fn from_state(state: ResourceState) -> Self {
         let authority = Self {
             shards: (0..ACCOUNT_SHARDS)
                 .map(|_| Mutex::new(AccountShard::default()))
                 .collect(),
             commit_gates: (0..ACCOUNT_SHARDS).map(|_| Mutex::new(())).collect(),
             reservations: Mutex::new(state.reservations),
-            latest_seq: Mutex::new(latest_seq),
             poisoned: Mutex::new(None),
         };
         for (account, limits) in state.limits {
@@ -100,13 +97,6 @@ impl ResourceAuthority {
         {
             *poisoned = Some(reason);
         }
-    }
-
-    pub(super) fn set_latest_seq(&self, seq: SeqNo) -> Result<(), ResourceError> {
-        *self.latest_seq.lock().map_err(|_| ResourceError::Storage {
-            reason: "resource governor journal cursor lock poisoned".to_string(),
-        })? = seq;
-        Ok(())
     }
 
     pub(super) fn lock_commit_for_accounts(

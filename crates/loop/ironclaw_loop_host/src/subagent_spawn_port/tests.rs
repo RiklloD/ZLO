@@ -23,8 +23,7 @@ use ironclaw_threads::{
 use ironclaw_turns::{
     AcceptedMessageRef, AgentTurnRuntimePort, CancelRunResponse, CapabilityActivityId, EventCursor,
     GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse, RunProfileId, RunProfileVersion,
-    SpawnTreeReservation, SubmitTurnRequest, TurnId, TurnRunProfile, TurnRunRecord, TurnRunState,
-    TurnStatus,
+    SubmitTurnRequest, TurnId, TurnRunProfile, TurnRunRecord, TurnRunState, TurnStatus,
 };
 use serde_json::json;
 
@@ -1003,21 +1002,6 @@ impl AgentTurnSpawnTreeRuntimePort for StaticAgentTurnRuntime {
         Ok(self.record.clone())
     }
 
-    async fn reserve_tree_descendants(
-        &self,
-        scope: &TurnScope,
-        root_run_id: TurnRunId,
-        delta: u32,
-        _cap: u32,
-    ) -> Result<SpawnTreeReservation, TurnError> {
-        Ok(SpawnTreeReservation {
-            scope: scope.clone(),
-            root_run_id,
-            descendant_count: u64::from(delta),
-            released_children: std::collections::BTreeSet::new(),
-        })
-    }
-
     async fn release_tree_descendants(
         &self,
         scope: &TurnScope,
@@ -1029,15 +1013,6 @@ impl AgentTurnSpawnTreeRuntimePort for StaticAgentTurnRuntime {
             .lock()
             .unwrap()
             .push((scope.clone(), root_run_id, delta));
-        Ok(())
-    }
-
-    async fn prune_released_child(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _child_run_id: TurnRunId,
-    ) -> Result<(), TurnError> {
         Ok(())
     }
 }

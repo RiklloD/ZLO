@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use super::LibSqlRootFilesystem;
 use super::{
     AgentTurnRuntimePort, ApprovalRequestStore, ApprovalRequestStorePort, AuditSink,
     CapabilityLeaseStorePort, CoalescingEventSink, DurableAuditLog, DurableAuditSink,
@@ -28,110 +27,6 @@ where
     F: RootFilesystem + 'static,
     G: ResourceGovernor + 'static,
 {
-    fn with_root_filesystem<T>(self, filesystem: Arc<T>) -> HostRuntimeServices<T, G>
-    where
-        T: RootFilesystem + 'static,
-    {
-        let Self {
-            registry,
-            trust_policy,
-            trust_policy_configured,
-            filesystem: _,
-            governor,
-            authorizer,
-            process_services,
-            surface_version,
-            invocation_state,
-            approval_requests,
-            capability_leases,
-            persistent_approval_policies,
-            event_sink,
-            audit_sink,
-            security_audit_sink,
-            secret_store,
-            credential_account_store,
-            credential_session_store,
-            runtime_credential_account_resolver,
-            network_policy_store,
-            secret_injection_store,
-            process_lifecycle_store,
-            runtime_http_egress,
-            tool_call_http_egress,
-            process_port,
-            managed_process_port,
-            user_sandbox_process_port,
-            wasm_credential_provider,
-            runtime_health,
-            runtime_policy,
-            process_sandbox_executor,
-            script_runtime,
-            mcp_runtime,
-            first_party_runtime,
-            capability_call_deadline,
-            wasm_runtime,
-            turn_state,
-            run_profile_resolver,
-            turn_run_wake_notifier,
-            extension_tool_resolver,
-            post_edit_check,
-            extension_settings,
-            mut component_types,
-        } = self;
-        component_types.filesystem = ProductionComponentType::of::<T>();
-        HostRuntimeServices {
-            registry,
-            trust_policy,
-            trust_policy_configured,
-            filesystem,
-            governor,
-            authorizer,
-            process_services,
-            surface_version,
-            invocation_state,
-            approval_requests,
-            capability_leases,
-            persistent_approval_policies,
-            event_sink,
-            audit_sink,
-            security_audit_sink,
-            secret_store,
-            credential_account_store,
-            credential_session_store,
-            runtime_credential_account_resolver,
-            network_policy_store,
-            secret_injection_store,
-            process_lifecycle_store,
-            runtime_http_egress,
-            tool_call_http_egress,
-            process_port,
-            managed_process_port,
-            user_sandbox_process_port,
-            wasm_credential_provider,
-            runtime_health,
-            runtime_policy,
-            process_sandbox_executor,
-            script_runtime,
-            mcp_runtime,
-            first_party_runtime,
-            capability_call_deadline,
-            wasm_runtime,
-            turn_state,
-            run_profile_resolver,
-            turn_run_wake_notifier,
-            extension_tool_resolver,
-            post_edit_check,
-            extension_settings,
-            component_types,
-        }
-    }
-
-    pub fn with_libsql_root_filesystem(
-        self,
-        filesystem: Arc<LibSqlRootFilesystem>,
-    ) -> HostRuntimeServices<LibSqlRootFilesystem, G> {
-        self.with_root_filesystem(filesystem)
-    }
-
     pub fn with_resource_governor<T>(self, governor: Arc<T>) -> HostRuntimeServices<F, T>
     where
         T: ResourceGovernor + 'static,
@@ -354,12 +249,10 @@ where
     where
         T: RunProfileResolver + 'static,
     {
-        self.component_types.run_profile_resolver = Some(ProductionComponentType::of::<T>());
         self.run_profile_resolver = Some(resolver);
         self
     }
 
-    /// Builds and attaches a filesystem-backed turn-state store over the
     pub fn with_turn_run_wake_notifier<T>(mut self, notifier: Arc<T>) -> Self
     where
         T: TurnRunWakeNotifier + 'static,
@@ -845,8 +738,6 @@ where
         mut self,
         registry: Arc<FirstPartyCapabilityRegistry>,
     ) -> Self {
-        self.component_types.first_party_runtime =
-            Some(ProductionComponentType::of::<FirstPartyCapabilityRegistry>());
         self.first_party_runtime = Some(registry);
         self
     }

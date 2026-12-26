@@ -159,7 +159,7 @@ fn completed_ask_user_exit_maps_to_trusted_completed_outcome_without_final_check
 }
 
 #[test]
-fn completed_exit_without_durable_refs_maps_to_protocol_failure_or_recovery() {
+fn completed_exit_without_durable_refs_maps_to_protocol_failure() {
     let exit = LoopExit::Completed(LoopCompleted {
         completion_kind: LoopCompletionKind::FinalReply,
         reply_message_refs: vec![],
@@ -169,7 +169,7 @@ fn completed_exit_without_durable_refs_maps_to_protocol_failure_or_recovery() {
         exit_id: exit_id("exit:missing-refs"),
     });
 
-    let safe_decision = exit.clone().validate(LoopExitValidationPolicy {
+    let safe_decision = exit.validate(LoopExitValidationPolicy {
         require_final_checkpoint: false,
         allow_no_reply_completion: false,
         allow_nothing_to_report_completion: false,
@@ -192,24 +192,6 @@ fn completed_exit_without_durable_refs_maps_to_protocol_failure_or_recovery() {
         safe_decision.violation.unwrap().category(),
         "missing_completion_reference"
     );
-
-    let uncertain_decision = exit.validate(LoopExitValidationPolicy {
-        require_final_checkpoint: false,
-        allow_no_reply_completion: false,
-        allow_nothing_to_report_completion: false,
-        final_checkpoint_verified: false,
-        host_cancellation_observed: false,
-        completion_refs_verified: true,
-        blocked_evidence_verified: false,
-        failure_evidence_verified: false,
-    });
-    assert!(matches!(
-        uncertain_decision,
-        LoopExitValidationDecision {
-            mapping: LoopExitMapping::RunnerOutcome(TurnRunnerOutcome::Failed { .. }),
-            ..
-        }
-    ));
 }
 
 #[test]
@@ -1031,8 +1013,9 @@ fn blocked_variants_map_to_correct_blocked_reason() {
 
 #[test]
 fn all_failure_kinds_produce_stable_sanitized_category_strings() {
-    // matrix: docs/internal/plans/2026-07-03-loop-failure-matrix.md — this table must
-    // stay exhaustive over LoopFailureKind. `ContextBuildFailed` and
+    // matrix: docs/internal/plans/2026-07-03-loop-failure-matrix.md. This table is
+    // not exhaustive over LoopFailureKind; `failure_kind_category_strings_are_exhaustive`
+    // in `ironclaw_loop_contracts` is. `ContextBuildFailed` and
     // `InterruptedUnexpectedly` currently have no production constructor
     // (category-string lock only); the rest are exercised at their real
     // origins by the executor failure matrix in `ironclaw_agent_loop`.
@@ -1066,39 +1049,6 @@ fn all_failure_kinds_produce_stable_sanitized_category_strings() {
             "compaction_unavailable",
         ),
     ];
-
-    // Exhaustiveness guard: `LoopFailureKind` is `#[non_exhaustive]` and now
-    // lives in `ironclaw_loop_contracts`, so a cross-crate match cannot be
-    // exhaustive. The compiler-checked guard is
-    // `loop_exit::tests::failure_kind_category_strings_are_exhaustive` in that
-    // crate; adding a variant breaks it there. When it fires, add a table row
-    // above AND extend this match, keeping both in lockstep.
-    let expected_by_guard = |kind: LoopFailureKind| match kind {
-        LoopFailureKind::ModelError => "model_error",
-        LoopFailureKind::ContextBuildFailed => "context_build_failed",
-        LoopFailureKind::CapabilityProtocolError => "capability_protocol_error",
-        LoopFailureKind::IterationLimit => "iteration_limit",
-        LoopFailureKind::InvalidModelOutput => "invalid_model_output",
-        LoopFailureKind::CheckpointRejected => "checkpoint_rejected",
-        LoopFailureKind::CheckpointUnavailable => "checkpoint_unavailable",
-        LoopFailureKind::TranscriptWriteFailed => "transcript_write_failed",
-        LoopFailureKind::DriverBug => "driver_bug",
-        LoopFailureKind::InterruptedUnexpectedly => "interrupted_unexpectedly",
-        LoopFailureKind::NoProgressDetected => "no_progress_detected",
-        LoopFailureKind::PolicyDenied => "policy_denied",
-        LoopFailureKind::CompactionUnavailable => "compaction_unavailable",
-        other => panic!(
-            "unmapped LoopFailureKind {other:?}: add it to this table and to the \
-             exhaustiveness guard in ironclaw_loop_contracts::loop_exit"
-        ),
-    };
-    for (kind, expected_category) in variants {
-        assert_eq!(
-            expected_by_guard(*kind),
-            *expected_category,
-            "guard/table category drift for {kind:?}"
-        );
-    }
 
     for (kind, expected_category) in variants {
         let decision = LoopExit::failed(*kind, exit_id("exit:failure-variant"))

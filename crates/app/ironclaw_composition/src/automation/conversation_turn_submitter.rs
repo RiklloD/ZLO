@@ -168,7 +168,7 @@ pub(crate) fn turn_submission_error(error: TurnError) -> TurnSubmissionError {
             TurnSubmissionErrorCategory::Unauthorized,
             TurnSubmissionRetry::Permanent,
         ),
-        TurnError::InvalidRequest { .. } | TurnError::InvalidRunOriginAdapter => (
+        TurnError::InvalidRequest { .. } => (
             TurnSubmissionErrorCategory::InvalidRequest,
             TurnSubmissionRetry::Permanent,
         ),
@@ -290,11 +290,6 @@ mod tests {
                 TurnError::InvalidRequest {
                     reason: "bad request".to_string(),
                 },
-                TurnSubmissionErrorCategory::InvalidRequest,
-                TurnSubmissionRetry::Permanent,
-            ),
-            (
-                TurnError::InvalidRunOriginAdapter,
                 TurnSubmissionErrorCategory::InvalidRequest,
                 TurnSubmissionRetry::Permanent,
             ),

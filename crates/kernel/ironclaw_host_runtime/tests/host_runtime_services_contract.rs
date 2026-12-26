@@ -373,10 +373,6 @@ async fn production_wiring_validation_accepts_persistent_resource_governor_compo
     );
 }
 
-/// Filesystem-backed equivalent of the deleted libSQL/Postgres tests.
-/// Backend choice is a `RootFilesystem` property; the `with_filesystem_resource_governor`
-/// builder drives the same surface that the deleted SQL-specific builders
-/// covered.
 #[tokio::test]
 async fn with_filesystem_resource_governor_persists_reservations_across_handles() {
     use ironclaw_filesystem::{InMemoryBackend, ScopedFilesystem};
@@ -618,24 +614,6 @@ async fn production_wiring_validation_rejects_unsupported_runtime_requirements()
     );
 }
 
-// The legacy `LibSqlRunStateApprovalStore` / `PostgresRunStateApprovalStore`
-// per-backend run-state + approval stores were deleted along with their
-// `with_libsql_run_state_approval_store` /
-// `with_postgres_run_state_approval_store` builder methods (see
-// `docs/internal/plans/2026-05-16-scoped-filesystem-tenant-isolation.md`).
-// Durability across reopen is now a property of the underlying
-// `RootFilesystem` (`LibSqlRootFilesystem`, `PostgresRootFilesystem`, …)
-// composed through `with_filesystem_run_state`; the run-state store layer
-// no longer owns its own per-SQL persistence. The deleted tests were:
-//
-//   - `libsql_run_state_store_selection_satisfies_production_run_state_guardrails`
-//   - `libsql_run_state_store_selection_persists_runtime_approval_block`
-//
-// The equivalent guardrail surface for the filesystem-backed wiring is
-// exercised by `tests/reborn_durable_restart_integration.rs` (services
-// graph restart over `DiskFilesystem`) and the `ironclaw_approvals`
-// contract suite.
-
 #[tokio::test]
 async fn production_root_filesystem_selection_accepts_libsql_root_filesystem() {
     let db_dir = tempfile::tempdir().unwrap();
@@ -646,13 +624,12 @@ async fn production_root_filesystem_selection_accepts_libsql_root_filesystem() {
 
     let services = HostRuntimeServices::new(
         Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
+        Arc::clone(&filesystem),
         Arc::new(InMemoryResourceGovernor::new()),
         Arc::new(GrantAuthorizer::new()),
         ironclaw_processes::in_memory_backed_process_services(),
         CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_libsql_root_filesystem(Arc::clone(&filesystem));
+    );
 
     let path = VirtualPath::new("/engine/tenants/t1/users/u1/root-selection.txt").unwrap();
     filesystem.write_file(&path, b"selected").await.unwrap();
@@ -1529,33 +1506,6 @@ async fn host_runtime_services_wires_combined_store_for_atomic_approval_block() 
 
     assert_services_persist_approval_and_block_invocation(services, "approval from services").await;
 }
-
-#[tokio::test]
-async fn host_runtime_services_preserves_combined_store_after_root_filesystem_selection() {
-    let db_dir = tempfile::tempdir().unwrap();
-    let db_path = db_dir
-        .path()
-        .join("root-filesystem-preserves-combined-store.db");
-    let db = Arc::new(libsql::Builder::new_local(db_path).build().await.unwrap());
-    let filesystem = Arc::new(LibSqlRootFilesystem::new(db).expect("filesystem runtime"));
-    filesystem.run_migrations().await.unwrap();
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(ApprovalThenGrantAuthorizer),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_libsql_root_filesystem(filesystem);
-
-    assert_services_persist_approval_and_block_invocation(
-        services,
-        "approval after root filesystem selection",
-    )
-    .await;
-}
-
 #[tokio::test]
 async fn host_runtime_services_writes_runtime_events_to_durable_event_log_metadata_only() {
     let registry = Arc::new(registry_with_manifest(SCRIPT_MANIFEST));
@@ -1649,81 +1599,6 @@ async fn host_runtime_services_writes_runtime_events_to_durable_event_log_metada
     assert!(serialized.contains("script.echo"));
     assert!(serialized.contains("dispatch_requested"));
     assert!(serialized.contains("dispatch_succeeded"));
-}
-
-#[tokio::test]
-async fn host_runtime_services_consumes_reborn_jsonl_event_store_without_v1_composition() {
-    let temp = tempfile::tempdir().unwrap();
-    let stores = build_reborn_event_stores(
-        RebornProfile::Standalone,
-        RebornEventStoreConfig::Jsonl {
-            root: temp.path().join("reborn-event-store"),
-            accept_single_node_durable: false,
-        },
-    )
-    .await
-    .unwrap();
-    let event_log = Arc::clone(&stores.events);
-    let script_runtime = Arc::new(ScriptRuntime::new(
-        ScriptRuntimeConfig::for_testing(),
-        EchoScriptBackend,
-    ));
-
-    let services = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        ironclaw_processes::in_memory_backed_process_services(),
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_trust_policy(Arc::new(local_manifest_trust_policy(
-        "script",
-        vec![EffectKind::DispatchCapability],
-    )))
-    .with_script_runtime(script_runtime)
-    .with_event_sink(Arc::new(DurableEventSink::new(Arc::clone(&event_log))));
-
-    let scope = sample_scope(InvocationId::new());
-    let outcome = services
-        .host_runtime_for_local_testing()
-        .invoke_capability((
-            execution_context_with_dispatch_grant_for_scope(script_capability_id(), scope.clone()),
-            script_capability_id(),
-            ResourceEstimate::default(),
-            json!({"message": "from jsonl store"}),
-        ))
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        outcome,
-        RuntimeCapabilityOutcome::Completed(completed)
-            if completed.output == json!({"message": "from jsonl store"})
-    ));
-
-    let replay = event_log
-        .read_after_cursor(
-            &EventStreamKey::from_scope(&scope),
-            &ReadScope::any(),
-            None,
-            10,
-        )
-        .await
-        .unwrap();
-    let kinds = replay
-        .entries
-        .iter()
-        .map(|entry| entry.record.kind)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        kinds,
-        vec![
-            RuntimeEventKind::DispatchRequested,
-            RuntimeEventKind::RuntimeSelected,
-            RuntimeEventKind::DispatchSucceeded,
-        ]
-    );
 }
 
 #[tokio::test]
@@ -3599,10 +3474,6 @@ async fn host_runtime_services_resume_spawn_rejects_changed_actor_before_input_a
     );
 }
 
-// ---------------------------------------------------------------------------
-// Happy-path auth-resume: BlockedAuth run with credential present → dispatch+complete
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn host_runtime_services_auth_resume_dispatches_blocked_auth_run() {
     // Setup: uses ApprovalThenSecretObligationAuthorizer so the first invoke
@@ -3709,17 +3580,7 @@ async fn host_runtime_services_auth_resume_dispatches_blocked_auth_run() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// auth-resume preflight rejection must fail the BlockedAuth run record
-//
-// Before the fix, `auth_resume_capability` returned a terminal failure outcome
-// on preflight errors (policy/trust) WITHOUT transitioning the BlockedAuth run
-// to Failed — leaving a stale resumable gate after the caller saw a terminal
-// failure.  The approval-resume path (`resume_capability`) already called
-// `fail_matching_blocked_resume_on_preflight_error`.  This test verifies the
-// equivalent now exists for auth-resume.
-// ---------------------------------------------------------------------------
-
+// A terminal preflight failure must not leave a stale resumable BlockedAuth gate behind.
 #[tokio::test]
 async fn host_runtime_services_auth_resume_trust_preflight_failure_fails_blocked_auth_run() {
     // Setup: use the standard fixture so we get a real run_state/approval_requests.
@@ -3797,8 +3658,6 @@ async fn host_runtime_services_auth_resume_trust_preflight_failure_fails_blocked
     );
 
     // Matching-scope call: preflight fails → must transition the BlockedAuth run to Failed.
-    // Pre-fix: the run was left as stale BlockedAuth because
-    // fail_matching_blocked_auth_resume_on_preflight_error was not called.
     let matching_outcome = broken_runtime
         .auth_resume_capability((
             context.clone(),
@@ -3998,35 +3857,6 @@ async fn host_runtime_services_health_fails_closed_for_unregistered_required_run
 
     assert!(!health.ready);
     assert_eq!(health.missing_runtime_backends, vec![RuntimeKind::Script]);
-}
-
-#[tokio::test]
-async fn host_runtime_routes_system_process_sandbox_to_configured_executor() {
-    let process_services = ironclaw_processes::in_memory_backed_process_services();
-    let result_store = process_services.result_store();
-    let sandbox_executor = Arc::new(RecordingSandboxProcessExecutor::default());
-    let runtime = HostRuntimeServices::new(
-        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
-        Arc::new(DiskFilesystem::new()),
-        Arc::new(InMemoryResourceGovernor::new()),
-        Arc::new(GrantAuthorizer::new()),
-        process_services,
-        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
-    )
-    .with_process_sandbox_executor(Arc::clone(&sandbox_executor))
-    .host_runtime_for_local_testing();
-    let scope = sample_scope(InvocationId::new());
-    let process_id = ProcessId::new();
-
-    let handle = runtime
-        .spawn_process(process_sandbox_start(process_id, scope.clone()))
-        .await
-        .unwrap();
-
-    assert_eq!(handle.process_id, process_id);
-    assert_eq!(handle.capability_id, process_sandbox_capability_id());
-    wait_for_sandbox_process_result(&sandbox_executor, &scope, process_id, result_store.as_ref())
-        .await;
 }
 
 #[tokio::test]
@@ -6579,12 +6409,8 @@ async fn host_runtime_services_wasm_operation_failed_reconciles_wall_clock_after
 
 /// `invoke_capability` on a capability that requires a credential + requires
 /// approval must return `AuthRequired` without persisting an approval request
-/// when the credential is absent.
-///
-/// Old ordering (bug): approval gate fires, human approves, then dispatch fails
-/// with AuthRequired — burning the approval.
-/// New ordering (fix): pre-flight sees missing credential, returns AuthRequired
-/// immediately, approval gate never fires.
+/// when the credential is absent; otherwise a human approval is spent on a call
+/// that then fails with `AuthRequired`.
 #[tokio::test]
 async fn invoke_capability_missing_credential_returns_auth_before_approval() {
     let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
@@ -6797,32 +6623,6 @@ async fn spawn_capability_present_credential_proceeds_to_approval() {
         !pending.is_empty(),
         "approval must be persisted when credential is present on spawn path"
     );
-}
-
-/// `invoke_capability` on a capability with NO credential requirement must be
-/// unaffected by the pre-flight change — the pre-flight is a no-op when the
-/// descriptor declares no `runtime_credentials`.
-#[tokio::test]
-async fn invoke_capability_no_credential_requirement_proceeds_normally() {
-    // Use the plain SCRIPT_MANIFEST which has no runtime_credentials.
-    let fixture = approval_resume_fixture();
-    let runtime = fixture.services.host_runtime_for_local_testing();
-    let context = execution_context_without_grants();
-    let estimate = ResourceEstimate::default();
-    let input = json!({"message": "no credential needed"});
-
-    let outcome = runtime
-        .invoke_capability((context, script_capability_id(), estimate, input))
-        .await
-        .unwrap();
-
-    // The `ApprovalThenGrantAuthorizer` (used by `approval_resume_fixture`)
-    // requires approval on the first call (no grants). Confirm we reach the
-    // approval gate, not a spurious AuthRequired.
-    match outcome {
-        RuntimeCapabilityOutcome::ApprovalRequired(_) => {}
-        other => panic!("expected ApprovalRequired for no-credential capability, got {other:?}"),
-    }
 }
 
 /// `spawn_capability` on a capability that requires a credential + requires

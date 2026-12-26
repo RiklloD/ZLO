@@ -6,9 +6,7 @@
 //! `EffectiveTrustClass` values must flow out of policy evaluation in every
 //! non-test build.
 
-use ironclaw_host_api::{
-    capability::EffectKind, ids::PackageId, resource::ResourceCeiling, trust::PackageSource,
-};
+use ironclaw_host_api::{capability::EffectKind, ids::PackageId, trust::PackageSource};
 
 use crate::decision::{
     EffectiveTrustClass, effective_first_party_for_test as effective_first_party_class_for_test,
@@ -34,24 +32,6 @@ pub(crate) fn bundled_entry_for_test(
     allowed_effects: Vec<EffectKind>,
 ) -> BundledEntry {
     bundled_entry_with_trust(package_id, digest, effective_trust, allowed_effects, None)
-}
-
-/// Test fixture: a [`BundledEntry`] with an explicit resource ceiling.
-#[allow(dead_code)]
-pub(crate) fn bundled_entry_with_resource_ceiling_for_test(
-    package_id: PackageId,
-    digest: Option<String>,
-    effective_trust: EffectiveTrustClass,
-    allowed_effects: Vec<EffectKind>,
-    max_resource_ceiling: ResourceCeiling,
-) -> BundledEntry {
-    bundled_entry_with_trust(
-        package_id,
-        digest,
-        effective_trust,
-        allowed_effects,
-        Some(max_resource_ceiling),
-    )
 }
 
 /// Test fixture: an [`AdminEntry`] bound to a specific [`PackageSource`].

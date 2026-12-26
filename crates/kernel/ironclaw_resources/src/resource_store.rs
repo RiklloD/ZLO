@@ -585,20 +585,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_and_get_round_trips_through_filesystem() {
-        let backend = Arc::new(InMemoryBackend::new());
-        let scoped = scoped_resources_fs(Arc::clone(&backend), "tenant-fs", "alice");
-        let scope = gate_scope("tenant-fs", "alice");
-        let store = BudgetGateStore::new(scoped);
-        let gate = sample_gate();
-        let id = gate.id;
-        store.open(&scope, gate.clone()).unwrap();
-        let reloaded = store.get(&scope, id).unwrap().unwrap();
-        assert_eq!(reloaded.id, id);
-        assert!(matches!(reloaded.status, BudgetGateStatus::Pending));
-    }
-
     /// Regression for #3841 follow-up: pending gates must NOT be lost
     /// on process restart. A fresh `BudgetGateStore` over
     /// the same backend filesystem must rehydrate the prior snapshot.

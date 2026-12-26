@@ -3712,7 +3712,6 @@ dependencies = [
  "ironclaw_approvals",
  "ironclaw_authorization",
  "ironclaw_event_log",
- "ironclaw_extension_contracts",
  "ironclaw_extension_registry",
  "ironclaw_filesystem",
  "ironclaw_host_api",

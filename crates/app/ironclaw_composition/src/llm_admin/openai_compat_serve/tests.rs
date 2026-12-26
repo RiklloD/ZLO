@@ -475,9 +475,9 @@ async fn external_tool_store_rejects_output_for_non_pending_call_id() {
     );
     assert_eq!(
         catalog
-            .take_output(run_id, "call_wrong")
+            .output(run_id, "call_wrong")
             .await
-            .expect("take wrong output"),
+            .expect("read wrong output"),
         None
     );
 }
@@ -517,9 +517,9 @@ async fn external_tool_store_accepts_output_for_pending_call_id() {
     );
     assert_eq!(
         catalog
-            .take_output(run_id, "call_expected")
+            .output(run_id, "call_expected")
             .await
-            .expect("take output"),
+            .expect("read output"),
         Some(serde_json::json!("weather:sunny"))
     );
 }

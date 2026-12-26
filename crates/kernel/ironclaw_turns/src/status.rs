@@ -14,40 +14,6 @@ use ironclaw_host_api::{
 use crate::{ProductTurnContext, TurnAdmissionClass, request::TurnTimestamp};
 use ironclaw_loop_contracts::{LoopModelRouteSnapshot, ResolvedRunProfile};
 
-/// The recoverability-critical transition boundary (#6263 Step 3 / #6284 / Step 5b).
-///
-/// A run status is **recoverability-critical** when it is a gate-park
-/// ([`TurnStatus::is_blocked`]), a terminal ([`TurnStatus::is_terminal`]), or a
-/// [`TurnStatus::CancelRequested`]:
-///
-/// * losing a gate-park strands a run away from the human who must act on it;
-/// * losing a terminal re-runs an already-performed side effect, or loses the
-///   sanitized, model-visible failure cause the model must see;
-/// * losing a `CancelRequested` re-runs work the caller was told was cancelled:
-///   `request_cancel` reports success once the transition is committed, so a
-///   write-behind crash that reverts it to `Running`/`Queued` would execute a
-///   run the caller successfully cancelled (and drop its idempotency record).
-///   The caller is waiting on this transition exactly as on a gate-park.
-///
-/// These transitions MUST stay synchronously durable even under async
-/// write-behind: the async path may move only NON-critical transitions off the
-/// synchronous ack. The row store's `delta_is_recoverability_critical` also
-/// treats a brand-new run (one `baseline` has never seen — `submit_turn`,
-/// `submit_child_turn`, and the runs `resume_turn`/`retry_turn` spawn) as
-/// critical: it has no durable fallback to recover from if lost. The
-/// crash-consistency suite references THIS function (not a copy) as the
-/// single boundary write-behind flips.
-pub fn is_recoverability_critical(status: TurnStatus) -> bool {
-    status.is_blocked() || status.is_terminal() || matches!(status, TurnStatus::CancelRequested)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnActiveRunRefState {
-    Missing,
-    Nonterminal,
-    Terminal,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TurnRunProfile {
     pub id: RunProfileId,
@@ -156,11 +122,6 @@ impl AdmissionRejection {
             reason,
             retry_after_ms: None,
         }
-    }
-
-    pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms = Some(retry_after_ms);
-        self
     }
 }
 
@@ -283,12 +244,6 @@ pub enum TurnError {
     InvalidTransition { from: TurnStatus, to: TurnStatus },
     #[error("turn run lease mismatch")]
     LeaseMismatch,
-    // Coordinator-level rejection of an unusable run-origin adapter. Callers
-    // that build the value themselves surface
-    // `ironclaw_host_api::turn::RunOriginAdapter::INVALID_MESSAGE` directly;
-    // this variant keeps the same wording so both paths read identically.
-    #[error("invalid run-origin adapter: must be 1..=512 bytes")]
-    InvalidRunOriginAdapter,
 }
 
 impl TurnError {
@@ -317,7 +272,6 @@ impl TurnError {
             | Self::InvalidTransition { .. }
             | Self::LeaseMismatch => TurnErrorCategory::Conflict,
             Self::CapacityExceeded { .. } => TurnErrorCategory::CapacityExceeded,
-            Self::InvalidRunOriginAdapter => TurnErrorCategory::InvalidRequest,
         }
     }
 

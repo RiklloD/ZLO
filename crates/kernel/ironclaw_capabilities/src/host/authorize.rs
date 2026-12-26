@@ -5,10 +5,11 @@
 //! the [`Authorized`] witness. Both are shared by invoke, spawn and the resume
 //! tail, so they live here rather than with any one workflow.
 
+use ironclaw_approvals::permission_mode_allows_persistent_approval;
 use ironclaw_host_api::{
     Timestamp,
     authorized::{AuthorizeResult, Authorized, CapabilityAuthorizer},
-    capability::{CapabilityDescriptor, EffectKind, PermissionMode, RuntimeCredentialRequirement},
+    capability::{CapabilityDescriptor, EffectKind, RuntimeCredentialRequirement},
     decision::{Decision, DenyReason},
     dispatch::{CapabilityDispatcher, DispatchAuthRequirement},
     ids::{ActivityId, CapabilityId, DenyRef, GateRef},
@@ -753,18 +754,4 @@ where
         .flatten()
         .min()
         .unwrap_or_else(|| chrono::Utc::now() + WITNESS_DEFAULT_TTL)
-}
-
-/// Whether a capability's manifest permission mode may be upgraded by an
-/// explicit persistent ("always allow") user decision — the gate on the kernel's
-/// persistent-approval fold.
-///
-/// Pure over [`PermissionMode`] (a `host_api` type), relocated into the kernel
-/// from host_runtime so the fold does not depend on host_runtime or
-/// `ironclaw_approvals`. Semantics match `ironclaw_approvals`'
-/// `permission_mode_allows_persistent_approval`: `Allow` and `Ask` are eligible;
-/// `Deny` is not. Modes requiring mandatory per-invocation consent must use a
-/// gate that does not offer persistent approval.
-pub(super) fn permission_mode_allows_persistent_approval(permission: PermissionMode) -> bool {
-    matches!(permission, PermissionMode::Allow | PermissionMode::Ask)
 }

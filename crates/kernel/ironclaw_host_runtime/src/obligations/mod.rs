@@ -103,14 +103,6 @@ impl BuiltinObligationServices {
         self
     }
 
-    pub fn with_credential_account_resolver_dyn(
-        mut self,
-        resolver: Arc<dyn RuntimeCredentialAccountResolver>,
-    ) -> Self {
-        self.credential_account_resolver = Some(resolver);
-        self
-    }
-
     pub fn audit_sink(&self) -> Arc<dyn AuditSink> {
         self.audit_sink.clone()
     }

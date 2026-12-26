@@ -25,14 +25,6 @@ impl TurnAdmissionClass {
         Self("interactive".to_string())
     }
 
-    pub fn mission() -> Self {
-        Self("mission".to_string())
-    }
-
-    pub fn admin_system() -> Self {
-        Self("admin_system".to_string())
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -87,7 +79,5 @@ mod tests {
     #[test]
     fn builtin_admission_classes_are_stable() {
         assert_eq!(TurnAdmissionClass::interactive().as_str(), "interactive");
-        assert_eq!(TurnAdmissionClass::mission().as_str(), "mission");
-        assert_eq!(TurnAdmissionClass::admin_system().as_str(), "admin_system");
     }
 }

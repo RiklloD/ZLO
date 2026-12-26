@@ -28,7 +28,6 @@ use ironclaw_event_store::{
 };
 use ironclaw_extension_contracts::runtime::ExtensionRuntime;
 use ironclaw_extension_registry::{ExtensionRegistry, SharedExtensionRegistry};
-use ironclaw_filesystem::LibSqlRootFilesystem;
 use ironclaw_filesystem::{DiskFilesystem, RootFilesystem, ScopedFilesystem};
 use ironclaw_host_api::{
     dispatch::{
@@ -104,8 +103,8 @@ use production_wiring::{
     component_name, production_wiring_report,
 };
 pub use production_wiring::{
-    ProductionEventStoreWiringError, ProductionWiringComponent, ProductionWiringConfig,
-    ProductionWiringIssue, ProductionWiringIssueKind, ProductionWiringReport,
+    ProductionWiringComponent, ProductionWiringConfig, ProductionWiringIssue,
+    ProductionWiringIssueKind, ProductionWiringReport,
 };
 pub(crate) use runtime_adapters::DEFAULT_CAPABILITY_CALL_DEADLINE;
 #[cfg(test)]
@@ -527,9 +526,7 @@ where
                 wasm_runtime_credential_provider_captured: false,
                 script_runtime: None,
                 mcp_runtime: None,
-                first_party_runtime: None,
                 turn_state: None,
-                run_profile_resolver: None,
                 turn_run_wake_notifier: None,
             },
         }
@@ -682,7 +679,6 @@ where
         )
     }
 
-    /// Builds the upper service without production validation.
     pub fn shared_extension_registry(&self) -> Arc<SharedExtensionRegistry> {
         Arc::clone(&self.registry)
     }

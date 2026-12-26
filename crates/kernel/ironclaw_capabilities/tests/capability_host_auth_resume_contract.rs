@@ -55,10 +55,6 @@ fn auth_required_dispatcher() -> TestDispatcher {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn dispatch_lease_approval() -> LeaseApproval {
     LeaseApproval {
         issued_by: Principal::HostRuntime,
@@ -73,10 +69,6 @@ fn dispatch_lease_approval() -> LeaseApproval {
         },
     }
 }
-
-// ---------------------------------------------------------------------------
-// Deliverable 1a: accepts run in BlockedAuth and dispatches
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_accepts_blocked_auth_run_and_dispatches() {
@@ -112,6 +104,7 @@ async fn auth_resume_json_accepts_blocked_auth_run_and_dispatches() {
     let host =
         capability_host(&registry, &dispatcher, &authorizer).with_invocation_state(&run_state);
 
+    // No `approval_request_id`: lease validation is skipped entirely.
     let result = host
         .auth_resume_json(context, capability_id(), estimate, input, None)
         .await
@@ -198,10 +191,6 @@ async fn auth_resume_preserves_original_actor_and_rejects_forged_actor() {
         Some("slack-alice")
     );
 }
-
-// ---------------------------------------------------------------------------
-// Deliverable 1b: rejects run NOT in BlockedAuth
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_rejects_run_in_blocked_approval_status() {
@@ -312,10 +301,6 @@ async fn auth_resume_json_rejects_run_in_running_status() {
     );
     assert!(dispatcher.call_count() == 0);
 }
-
-// ---------------------------------------------------------------------------
-// Deliverable 1c: rejects invocation-fingerprint mismatch
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_rejects_fingerprint_mismatch_on_approval_request() {
@@ -511,10 +496,6 @@ async fn auth_resume_json_with_approval_request_id_claims_active_lease_and_dispa
     );
 }
 
-// ---------------------------------------------------------------------------
-// auth_resume_json rejects capability_id mismatch against run record
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn auth_resume_json_rejects_capability_id_mismatch_against_run_record() {
     let registry = registry_with_echo_capability();
@@ -581,10 +562,6 @@ async fn auth_resume_json_rejects_capability_id_mismatch_against_run_record() {
         "run must not be completed after a mismatch rejection"
     );
 }
-
-// ---------------------------------------------------------------------------
-// auth_resume_json_rejects_approval_not_yet_approved
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_rejects_approval_not_yet_approved() {
@@ -680,11 +657,6 @@ async fn auth_resume_json_rejects_approval_not_yet_approved() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// auth_resume_json returns ResumeStoreMissing when approval_requests
-//         store is absent but approval_request_id is Some.
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn auth_resume_json_returns_store_missing_when_approval_requests_absent() {
     // When auth_resume_json is called with approval_request_id = Some but the
@@ -745,76 +717,6 @@ async fn auth_resume_json_returns_store_missing_when_approval_requests_absent() 
         "dispatch must not fire when approval_requests store is absent"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Deliverable 1e: without approval_request_id — skips lease path cleanly
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn auth_resume_json_without_approval_request_id_skips_lease_path_and_dispatches() {
-    // A capability that only needs auth (no prior approval gate).
-    // auth_resume_json with approval_request_id = None must skip lease
-    // validation entirely and proceed directly to dispatch.
-    let registry = registry_with_echo_capability();
-    let authorizer = GrantAuthorizer::new();
-    let dispatcher = recording_dispatcher();
-    let run_state = ironclaw_processes::in_memory_backed_process_invocation_state_store();
-
-    let context = execution_context(CapabilitySet {
-        grants: vec![dispatch_grant()],
-    });
-    let scope = context.resource_scope.clone();
-    let invocation_id = context.invocation_id;
-    let estimate = ResourceEstimate::default();
-    let input = json!({"message": "auth only, no approval"});
-
-    // Start and block at auth.
-    run_state
-        .start(ProcessInvocationStart {
-            invocation_id,
-            scope: scope.clone(),
-            capability_id: capability_id(),
-            authenticated_actor_user_id: None,
-        })
-        .await
-        .unwrap();
-    run_state
-        .block_auth(&scope, invocation_id, "AuthRequired".to_string())
-        .await
-        .unwrap();
-
-    let host =
-        capability_host(&registry, &dispatcher, &authorizer).with_invocation_state(&run_state);
-
-    let result = host
-        .auth_resume_json(context, capability_id(), estimate, input, None)
-        .await
-        .unwrap();
-
-    assert_eq!(result.output, json!({"ok": true}));
-    assert!(dispatcher.call_count() > 0);
-    let run = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
-    assert_eq!(run.status, ProcessInvocationStatus::Completed);
-}
-
-// ---------------------------------------------------------------------------
-// REAL-PATH BUG: lease is Revoked after resume_json dispatch auth bounce
-//
-// This is the regression test for the real approval→auth bounce ordering:
-//   invoke → BlockedApproval (approval Pending)
-//   → approve (lease issued, Active)
-//   → resume_json → dispatcher returns AuthRequired → run BlockedAuth
-//       AND lease is revoked at the dispatch-error revoke site
-//   → auth_resume_json with approval_request_id=Some
-//       → matching_approval_lease (Active only) → None → ApprovalLeaseMissing ← BUG
-//
-// Post-fix expected behavior:
-//   (a) after resume_json bounce: lease status is Claimed, NOT Revoked
-//   (b) auth_resume_json succeeds and dispatches (reuses the Claimed lease)
-//   (c) approval request is still Approved
-//   (d) after success the lease is Consumed
-//   (e) capability dispatched with the SAME invocation id as the original
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_after_real_approval_bounce_reuses_claimed_lease() {
@@ -1267,11 +1169,6 @@ async fn auth_resume_json_non_terminal_auth_bounce_leaves_lease_claimed() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Concurrent auth-resume: lease claim race loser returns lease error without
-// failing the run
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn concurrent_auth_resume_claim_loser_returns_lease_error_without_failing_run() {
     use async_trait::async_trait;
@@ -1477,20 +1374,6 @@ async fn concurrent_auth_resume_claim_loser_returns_lease_error_without_failing_
     );
 }
 
-// ---------------------------------------------------------------------------
-// TEST 1: ResumeStoreMissing when capability_leases is absent
-//
-// When `auth_resume_json` is called with `approval_request_id = Some` AND
-// the host has `approval_requests` wired BUT no `capability_leases` store,
-// the function must return `Err(ResumeStoreMissing { store: "capability_leases" })`
-// before any dispatch or run-state transition.
-//
-// This covers the branch at the second `ok_or_else` inside the
-// `if let Some(approval_request_id) = request.approval_request_id` block
-// that was not exercised by the existing `auth_resume_json_returns_store_missing_when_approval_requests_absent`
-// test (which only covers the missing `approval_requests` branch).
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn auth_resume_json_returns_store_missing_when_capability_leases_absent() {
     let registry = registry_with_echo_capability();
@@ -1559,21 +1442,6 @@ async fn auth_resume_json_returns_store_missing_when_capability_leases_absent() 
         "run must remain BlockedAuth when capability_leases store is absent"
     );
 }
-
-// ---------------------------------------------------------------------------
-// TEST 2: Denied (non-Pending) prior approval → fail_run_if_configured +
-//         ApprovalNotApproved returned
-//
-// When `auth_resume_json` is called with `approval_request_id = Some` and
-// the referenced approval has a NON-Pending status (e.g. Denied), the
-// function must:
-//   (a) call `fail_run_if_configured` to transition the BlockedAuth run
-//       to Failed (unlike the Pending branch which leaves the run unchanged)
-//   (b) return `Err(ApprovalNotApproved { status: Denied })`
-//
-// This covers the `if approval.status != ApprovalStatus::Pending { ... }`
-// branch inside the `!= Approved` early-return path of `auth_resume_json`.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_rejected_prior_approval_fails_blocked_auth_run() {
@@ -1682,11 +1550,6 @@ async fn auth_resume_json_rejected_prior_approval_fails_blocked_auth_run() {
          (fail_run_if_configured is called for non-Pending rejections)"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Concurrent auth-resume: begin_dispatch_claimed race loser returns lease
-// error without failing the run (Claimed-lease reuse path)
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // TEST 4: Rewrite — real winner/loser race for begin_dispatch_claimed
@@ -2095,15 +1958,6 @@ async fn concurrent_auth_resume_reuse_loser_does_not_double_dispatch() {
 // When `auth_resume_json` is called with a prior Claimed lease (AlreadyClaimed
 // path), `begin_dispatch_claimed` transitions the lease Claimed→Dispatching
 // BEFORE `authorize_dispatch_with_trust` runs in `dispatch_resumed_capability`.
-//
-// Pre-fix: if authorization returns Deny, the function returned early without
-// touching the lease, leaving it stuck in Dispatching (burned / locked).
-//
-// Post-fix: the Deny arm revokes the AlreadyClaimed lease before returning,
-// so the lease ends in Revoked (terminal), not Dispatching.
-//
-// Test drive: invoke → approve → resume_json (auth bounce) → lease is Claimed →
-// auth_resume_json with DenyingAuthorizer → assert lease is Revoked.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -2205,10 +2059,6 @@ async fn auth_resume_json_authorization_deny_revokes_dispatching_lease() {
     );
 
     // ── Phase 4: auth_resume_json with DenyingAuthorizer ────────────────────
-    // This is the bug path: begin_dispatch_claimed (Claimed→Dispatching) runs
-    // before authorize_dispatch_with_trust, then Deny is returned.
-    // Pre-fix: lease stuck in Dispatching.
-    // Post-fix: lease revoked → Revoked.
     let deny_authorizer = DenyingAuthorizer;
     let deny_dispatcher = recording_dispatcher();
     let deny_host = capability_host(&registry, &deny_dispatcher, &deny_authorizer)
@@ -2237,9 +2087,6 @@ async fn auth_resume_json_authorization_deny_revokes_dispatching_lease() {
         "dispatch must not fire when authorization is denied"
     );
 
-    // ── Core assertion: lease must be Revoked, not Dispatching ───────────────
-    // Pre-fix: lease.status == Dispatching (burned/locked).
-    // Post-fix: lease.status == Revoked.
     let lease_after = leases.get(&scope, lease_id).await.unwrap();
     assert_eq!(
         lease_after.status,
@@ -2249,18 +2096,9 @@ async fn auth_resume_json_authorization_deny_revokes_dispatching_lease() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Authorization RequireApproval on an AlreadyClaimed (Dispatching) reuse lease: lease must be Revoked
-//
 // Same invariant as the Deny test above, but the authorizer returns
 // RequireApproval instead of Deny.  Both are terminal refusals in the context
 // of a resumed invocation; neither should leave the lease stuck in Dispatching.
-//
-// Pre-fix: RequireApproval arm returned early without revoking, leaving the
-// Dispatching lease permanently locked.
-// Post-fix: RequireApproval arm revokes AlreadyClaimed lease before returning.
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn auth_resume_json_authorization_require_approval_revokes_dispatching_lease() {
     // Dispatcher: always returns AuthRequired (used for the resume_json bounce).
@@ -2388,16 +2226,6 @@ async fn auth_resume_json_authorization_require_approval_revokes_dispatching_lea
     );
 }
 
-// ---------------------------------------------------------------------------
-// TEST JYSbO: auth_resume_json returns ResumeStoreMissing { store: "invocation_state" }
-// when the host is built WITHOUT a run_state store.
-//
-// The very first thing auth_resume_json does (host.rs ~778) is unwrap
-// `self.run_state` via ok_or_else.  A host wired without `.with_invocation_state()`
-// must surface ResumeStoreMissing immediately — before any dispatch or
-// run-state transition.
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn auth_resume_json_returns_store_missing_when_run_state_absent() {
     let registry = registry_with_echo_capability();
@@ -2435,17 +2263,6 @@ async fn auth_resume_json_returns_store_missing_when_run_state_absent() {
         "dispatch must not fire when run_state store is absent"
     );
 }
-
-// ---------------------------------------------------------------------------
-// TEST JYSbP: auth_resume_json maps a missing run record to
-// InvocationState(UnknownInvocation) when the store is wired but has no record for
-// the invocation.
-//
-// host.rs ~795: run_state.get(...).await?.ok_or(ProcessInvocationError::UnknownInvocation)
-// A run_state store that is present but empty must surface UnknownInvocation
-// wrapped in CapabilityInvocationError::InvocationState — no dispatch, no run
-// transition.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn auth_resume_json_unknown_invocation_when_run_record_missing() {
@@ -2487,22 +2304,6 @@ async fn auth_resume_json_unknown_invocation_when_run_record_missing() {
         "dispatch must not fire when no run record exists"
     );
 }
-
-// ---------------------------------------------------------------------------
-// TEST JYSbQ: validate_approval_request_matches_invocation mismatch branches
-//
-// auth_resume_json calls validate_approval_request_matches_invocation (host.rs
-// ~894) before the fingerprint check.  The validator checks three axes:
-//   1. action — capability + estimate in the approval's Action::Dispatch
-//   2. correlation_id — must match context.correlation_id
-//   3. requested_by — must equal Principal::Extension(context.extension_id)
-//
-// Each axis below seeds an Approved approval with EXACTLY ONE field mismatched,
-// then calls auth_resume_json and asserts:
-//   (a) the specific ApprovalRequestMismatch { field } variant is returned
-//   (b) no dispatch fires
-//   (c) the run is Failed (fail_run_if_configured is called for all mismatches)
-// ---------------------------------------------------------------------------
 
 /// Helper: seed a run record in BlockedAuth and build a host wired with all
 /// necessary stores for the approval-validation path.
@@ -2792,23 +2593,6 @@ async fn auth_resume_json_approval_request_mismatch_requested_by() {
 // Concurrent auth-resume: FRESH Active-lease path — two concurrent callers
 // where the lease starts ACTIVE.
 //
-// PRE-FIX BUG: The fresh branch called claim() (Active→Claimed) but left the
-// lease Claimed during dispatch.  A concurrent caller that arrived after
-// claim() but before dispatch could find the Claimed lease via the REUSE
-// branch, call begin_dispatch_claimed (Claimed→Dispatching), and also dispatch
-// — double execution.
-//
-// POST-FIX: The fresh branch immediately calls begin_dispatch_claimed after
-// claim() (Active→Claimed→Dispatching).  A concurrent caller that arrives in
-// the window between claim() and begin_dispatch_claimed:
-//   - matching_approval_lease → None (lease is Claimed, not Active)
-//   - matching_claimed_approval_lease_for_auth_resume → Some(Claimed)
-//   - begin_dispatch_claimed → Err(InactiveLease{Dispatching}) because the
-//     fresh-path winner already advanced it
-//   - claim_error_may_be_concurrent_resume → true → warn, no fail_run
-//   - returns Err(Lease(InactiveLease{Dispatching}))
-// Only ONE dispatch is recorded.
-//
 // Race choreography:
 //   1. invoke → approve → block_auth directly (lease stays Active).
 //   2. Spawn task A (fresh path). A calls claim() — a GatedLeaseStore holds A
@@ -2817,18 +2601,9 @@ async fn auth_resume_json_approval_request_mismatch_requested_by() {
 //      (matching_approval_lease → None, lease Claimed) → begin_dispatch_claimed
 //      → Dispatching → B dispatches → Ok (B is WINNER).
 //   4. Release A from the gate. A exits claim() and:
-//      PRE-FIX:  A has no begin_dispatch_claimed call; A's
-//                dispatch_resumed_capability receives AlreadyClaimed(Claimed
-//                snapshot) and dispatches → dispatch_count == 2 (RED).
-//      POST-FIX: A calls begin_dispatch_claimed → sees Dispatching →
-//                Err(InactiveLease{Dispatching}) → no fail_run →
-//                A returns Err(Lease(...)) → dispatch_count == 1 (GREEN).
-//
-// Assertions (post-fix / green):
-//   - B (winner): Ok, lease Consumed after B's dispatch.
-//   - A (loser): Err(Lease(_)), run stays Completed (B finished it), A did
-//     not additionally fail the run.
-//   - dispatch_count == 1.
+//      A calls begin_dispatch_claimed → sees Dispatching →
+//      Err(InactiveLease{Dispatching}) → no fail_run →
+//      A returns Err(Lease(...)) → dispatch_count == 1.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -3085,14 +2860,11 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
     );
 
     // ── Phase 6: release A from the gate ─────────────────────────────────────
-    // POST-FIX: A calls begin_dispatch_claimed immediately after claim()
+    // A calls begin_dispatch_claimed immediately after claim()
     //   returns.  The lease is now Dispatching (winner advanced it) or already
     //   Consumed.  Both statuses are InactiveLease variants that
     //   claim_error_may_be_concurrent_resume recognises → warn, no fail_run,
     //   return Err(Lease(...)).
-    // PRE-FIX: A has no begin_dispatch_claimed in the preamble; A enters
-    //   dispatch_resumed_capability with AlreadyClaimed(Claimed-snapshot) and
-    //   dispatches → dispatch_count == 2 (RED).
     claim_release.notify_one();
     let loser_result = task_a.await.expect("task_a must not panic");
 
@@ -3137,21 +2909,6 @@ async fn concurrent_auth_resume_fresh_active_lease_loser_does_not_double_dispatc
 // approval-lease acquisition block so that an unknown capability returns
 // `UnknownCapability` WITHOUT ever touching the lease.
 //
-// This test covers TWO sub-cases:
-//   (a) Active-lease path — the approval was just issued; lease is Active.
-//       Pre-fix: lease is left Claimed (after claim()) or Dispatching (after
-//       begin_dispatch_claimed()).
-//       Post-fix: lease remains Active (untouched).
-//   (b) Claimed-lease path (reuse) — resume_json previously bounced at auth;
-//       lease is Claimed.
-//       Pre-fix: lease is left Dispatching (after begin_dispatch_claimed()).
-//       Post-fix: lease remains Claimed (untouched).
-//
-// For each sub-case we assert:
-//   1. auth_resume_json returns Err(UnknownCapability).
-//   2. The approval lease is NOT in Claimed or Dispatching state — i.e. it is
-//      still in whatever state it was seeded in (Active or Claimed).
-//   3. No dispatch was attempted.
 // ---------------------------------------------------------------------------
 
 // Sub-case (a): Active lease — registry missing capability

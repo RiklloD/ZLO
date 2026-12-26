@@ -22,7 +22,7 @@ modes, and only one of them stores leases.
 
 - Authorizer ports and impls: `CapabilityDispatchAuthorizer` /
   `TrustAwareCapabilityDispatchAuthorizer` traits, `GrantAuthorizer`,
-  `LeaseBackedAuthorizer`, `grant_exceeds_authority_ceiling` (`src/lib.rs`).
+  `LeaseBackedAuthorizer` (`src/lib.rs`).
 - Lease state: `CapabilityLease` — carrying
   `invocation_fingerprint: Option<InvocationFingerprint>` (`src/lib.rs:187`) —
   `CapabilityLeaseStatus`, `CapabilityLeaseError`, the `CapabilityLeaseStore`

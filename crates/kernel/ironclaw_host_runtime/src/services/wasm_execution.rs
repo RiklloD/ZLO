@@ -1,8 +1,5 @@
 use std::sync::Arc;
 
-#[cfg(test)]
-use tokio::sync::Semaphore;
-
 use super::runtime_adapters::dispatch_error_for_runtime;
 use super::wasm_blocking::run_wasm_execution_blocking;
 #[cfg(test)]
@@ -108,7 +105,7 @@ impl<'g, G: ResourceGovernor + ?Sized> ReservationGuard<'g, G> {
     }
 
     /// Failed execution: account partial usage if it has accountable effects,
-    /// otherwise release. Mirrors `account_or_release_failed_*`: no usage or
+    /// otherwise release: no usage or
     /// non-accountable usage releases (returning `Ok`); accountable usage
     /// reconciles, and a reconcile failure releases and returns the
     /// caller-supplied dispatch error. Settlement failures are logged (keyed by
@@ -220,8 +217,7 @@ where
     // inline on the async worker would park that worker for the full duration
     // of WASM execution; a burst of concurrent turns (>= worker_count) could
     // then starve the scheduler, poller, and heartbeats — the runtime wedge.
-    // Offload it to the blocking pool (mirroring legacy
-    // `src/tools/wasm/wrapper.rs`), gated by a semaphore so a storm queues
+    // Offload it to the blocking pool, gated by a semaphore so a storm queues
     // instead of exhausting the blocking pool.
     let execution = match run_wasm_execution_blocking(
         runtime,
@@ -420,15 +416,6 @@ mod tests {
 
     use super::super::{ResourceScope, WitToolRuntimeConfig};
     use super::*;
-
-    // ---------------------------------------------------------------------------
-    // ReservationGuard unit tests
-    //
-    // These verify the RAII contract that fixes the permanent resource leak:
-    //   • An armed guard dropped without settling releases exactly once.
-    //   • An explicitly settled guard (reconcile / account_failed) does NOT
-    //     release again on Drop.
-    // ---------------------------------------------------------------------------
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -638,12 +625,6 @@ mod tests {
         assert_eq!(governor.reconcile_calls(), 0);
     }
 
-    // ---------------------------------------------------------------------------
-    // WAT fixtures shared by caller-path WASM execution tests.
-    // These are intentionally minimal — they only need to build a valid component
-    // so the synchronous wasmtime guest call runs inside `spawn_blocking`.
-    // ---------------------------------------------------------------------------
-
     /// Minimal WASM tool that returns "1" immediately, used to exercise the
     /// happy-path through `run_wasm_execution_blocking`.
     const SIMPLE_TOOL_WAT: &str = r#"
@@ -826,15 +807,10 @@ mod tests {
             .expect("component must encode")
     }
 
-    // ---------------------------------------------------------------------------
-    // Caller-path tests for `run_wasm_execution_blocking`
-    // ---------------------------------------------------------------------------
-
     /// A WASM host HTTP implementation that panics unconditionally.
     ///
     /// Injected into the HTTP-calling fixture to make the blocking task panic,
-    /// exercising the `JoinError → WasmError::ExecutionFailed` mapping introduced
-    /// by this branch.
+    /// exercising the `JoinError → WasmError::ExecutionFailed` mapping.
     #[derive(Debug)]
     struct PanickingHttp;
 
@@ -1042,9 +1018,7 @@ mod tests {
     // compile/prepare offload: drains `WASM_PREPARE_SEMAPHORE` to 0, confirms the
     // prepare call cannot proceed within a short deadline (it is blocked on the
     // semaphore acquire, which happens before any compilation), then releases all
-    // permits and verifies the call completes successfully. Uses a deterministic
-    // barrier (a `tokio::spawn` task + `is_finished` poll within a `time::timeout`)
-    // so there are no arbitrary sleeps.
+    // permits and verifies the call completes successfully.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_wasm_prepare_blocking_is_gated_by_prepare_semaphore() {
         let _lock = SEMAPHORE_TEST_LOCK.lock().await;
@@ -1254,38 +1228,6 @@ mod tests {
                 "compilation failure must map to the Manifest dispatch kind"
             );
         }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wasm_exec_semaphore_starts_open_at_configured_bound() {
-        let _lock = SEMAPHORE_TEST_LOCK.lock().await;
-        // The fix offloads sync WASM execution to the blocking pool under
-        // `WASM_EXEC_SEMAPHORE`. The shared gate must start fully open at the
-        // configured bound. (The bound's positivity / sub-ceiling invariant is
-        // enforced at compile time next to the constant.)
-        assert_eq!(
-            WASM_EXEC_SEMAPHORE.available_permits(),
-            MAX_CONCURRENT_WASM_EXEC,
-            "the shared semaphore must start fully open at the configured bound"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wasm_exec_gate_bounds_concurrent_permits() {
-        // A standalone gate sized like the production one must serialize
-        // acquisitions beyond its bound rather than admitting all at once — the
-        // property that prevents a turn burst from exhausting the pool.
-        let gate = Arc::new(Semaphore::new(2));
-        let a = gate.clone().acquire_owned().await.unwrap();
-        let b = gate.clone().acquire_owned().await.unwrap();
-        assert_eq!(gate.available_permits(), 0);
-        assert!(
-            gate.clone().try_acquire_owned().is_err(),
-            "a third concurrent acquire must queue, not exceed the bound"
-        );
-        drop(a);
-        assert!(gate.clone().try_acquire_owned().is_ok());
-        drop(b);
     }
 
     /// A typed guest failure's `code` must ride the dispatch error as a

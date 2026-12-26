@@ -38,9 +38,9 @@ use ironclaw_threads::{
 use ironclaw_turns::{
     AcceptedMessageRef, AgentTurnRuntimePort, AgentTurnSpawnTreeRuntimePort, CancelRunRequest,
     CancelRunResponse, EventCursor, GetRunStateRequest, ResumeTurnRequest, ResumeTurnResponse,
-    RetryTurnRequest, RetryTurnResponse, SpawnTreeReservation, SubmitChildRunRequest,
-    SubmitTurnRequest, SubmitTurnResponse, TurnAdmissionPolicy, TurnError, TurnRunProfile,
-    TurnRunRecord, TurnRunState, TurnScope, TurnStatus,
+    RetryTurnRequest, RetryTurnResponse, SubmitChildRunRequest, SubmitTurnRequest,
+    SubmitTurnResponse, TurnAdmissionPolicy, TurnError, TurnRunProfile, TurnRunRecord,
+    TurnRunState, TurnScope, TurnStatus,
 };
 
 /// A journal stand-in that serves one scripted run record and counts every
@@ -130,16 +130,6 @@ impl AgentTurnSpawnTreeRuntimePort for ScriptedJournal {
         Ok(self.record.lock().expect("scripted record lock").clone())
     }
 
-    async fn reserve_tree_descendants(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _delta: u32,
-        _cap: u32,
-    ) -> Result<SpawnTreeReservation, TurnError> {
-        unreachable!("the fence never reserves spawn-tree capacity")
-    }
-
     async fn release_tree_descendants(
         &self,
         _scope: &TurnScope,
@@ -148,15 +138,6 @@ impl AgentTurnSpawnTreeRuntimePort for ScriptedJournal {
         _idempotency_key: TurnRunId,
     ) -> Result<(), TurnError> {
         unreachable!("the fence never releases spawn-tree capacity")
-    }
-
-    async fn prune_released_child(
-        &self,
-        _scope: &TurnScope,
-        _root_run_id: TurnRunId,
-        _child_run_id: TurnRunId,
-    ) -> Result<(), TurnError> {
-        unreachable!("the fence never prunes spawn-tree children")
     }
 }
 

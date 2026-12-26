@@ -168,7 +168,7 @@ pub(super) async fn process_capability_response(
             let failure = failed_response(error, context.registry, context.capability_id);
             if is_dispatch_error {
                 let transition = runtime
-                    .fail_dispatch_run(&failure, context.scope, context.invocation_id)
+                    .fail_run(&failure, context.scope, context.invocation_id, "Dispatch")
                     .await;
                 if matches!(
                     context.mode,

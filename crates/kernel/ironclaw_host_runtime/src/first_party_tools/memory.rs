@@ -142,7 +142,10 @@ impl FirstPartyCapabilityHandler for MemoryToolGuard {
             ));
         };
         ensure_memory_mount(&request, profile.requires_write_mount)?;
-        normalize_memory_tool_input(&mut request.input, &profile);
+        normalize_optional_null_sentinels_against_schema(
+            &mut request.input,
+            profile.input_schema.as_ref(),
+        );
         let result = self.inner.dispatch(request).await?;
         finish_memory_tool_result(result.output, start)
     }
@@ -560,12 +563,6 @@ pub fn finish_memory_tool_result(
             .set_wall_clock_ms(wall_clock_ms)
             .set_output_bytes(output_bytes),
     ))
-}
-
-/// Schema-driven null-sentinel normalization for a memory tool input, using
-/// the tool's manifest-declared schema (see [`MemoryToolProfile`]).
-pub fn normalize_memory_tool_input(input: &mut Value, profile: &MemoryToolProfile) {
-    normalize_optional_null_sentinels_against_schema(input, profile.input_schema.as_ref());
 }
 
 /// Map a provider error onto the sanitized model-visible capability error.

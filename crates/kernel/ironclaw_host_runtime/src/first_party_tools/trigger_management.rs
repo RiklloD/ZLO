@@ -1357,22 +1357,10 @@ fn trigger_record_error(error: TriggerError) -> FirstPartyCapabilityError {
             invalid_value("name").expected("non-empty trigger name"),
         ]),
         TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::PromptEmpty,
-            ..
-        } => invalid_trigger_input(vec![
-            invalid_value("prompt").expected("non-empty trigger prompt"),
-        ]),
-        TriggerError::InvalidRecord {
             kind: TriggerRecordValidationKind::NameTooLong,
             ..
         } => invalid_trigger_input(vec![
             invalid_value("name").expected("trigger name within the allowed byte limit"),
-        ]),
-        TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::PromptTooLong,
-            ..
-        } => invalid_trigger_input(vec![
-            invalid_value("prompt").expected("trigger prompt within the allowed byte limit"),
         ]),
         // The execution contract's own checks and the host preflight's (an
         // unknown capability, a computer-use tool that acts) say what to fix;

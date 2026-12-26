@@ -543,22 +543,6 @@ async fn leak_detector_block_records_security_audit_event_through_complete_dispa
     assert_eq!(event.code, "leak_redact_failed"); // stability lock
     assert_eq!(event.capability_id.as_ref(), Some(&capability_id));
     assert_eq!(event.scope.as_ref(), Some(&context.resource_scope));
-
-    // The `SecurityAuditEvent` shape has no free-form payload field.
-    // That invariant is enforced at the type level by the absence of
-    // a `String` member on the struct. The check below is therefore a
-    // documentation-only assertion: it locks the field set at the
-    // value level for future readers, but the real guard is the type
-    // shape in `ironclaw_event_log::security_audit`.
-    //
-    //   pub struct SecurityAuditEvent {
-    //       pub boundary: SecurityBoundary,
-    //       pub decision: SecurityDecision,
-    //       pub capability_id: Option<CapabilityId>,
-    //       pub scope: Option<ResourceScope>,
-    //       pub timestamp: SystemTime,
-    //       pub code: &'static str,
-    //   }
 }
 
 #[tokio::test]

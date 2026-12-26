@@ -119,8 +119,6 @@ pub enum ProcessJournalStoreError {
     /// attempt, so every command in the batch observes this instead.
     #[error("process journal group commit failed and was not replayed: {reason}")]
     GroupCommitFailed { reason: String },
-    #[error("legacy process lifecycle data requires migration before row-native initialization")]
-    MigrationRequired,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

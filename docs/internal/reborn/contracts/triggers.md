@@ -519,8 +519,9 @@ completes a one-shot trigger.
 Turn terminal lookup and clearing are a narrow seam layered above fire-claim
 and submit-result bookkeeping:
 
-- `ironclaw_turns::active_run_ref_state` classifies
-  `active_run_ref` through `get_run_state` and `TurnStatus::is_terminal`;
+- the trigger poller's active-run lookup
+  (`crates/app/ironclaw_composition/src/automation/trigger_poller/active_run_lookup.rs`)
+  classifies `active_run_ref` through `ProcessLifecycleStatus::is_terminal`;
   non-terminal states, including `BlockedApproval` and `BlockedAuth`, keep the
   active fire locked as back-pressure until the turn reaches a terminal state;
 - `ironclaw_triggers::ClearActiveFireRequest` plus
