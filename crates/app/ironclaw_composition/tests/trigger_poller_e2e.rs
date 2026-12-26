@@ -1055,7 +1055,7 @@ async fn invoke_run_automation(
     runtime: &RebornRuntime,
     trigger_id: TriggerId,
 ) -> RebornAutomationMutationResponse {
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let response = surface
         .invoke(
             ProductSurfaceCaller::new(
@@ -1699,7 +1699,7 @@ async fn scheduled_trigger_results_are_never_pushed_to_a_channel_across_restart(
         Some(AgentId::new(AGENT).expect("agent")),
         None,
     );
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let inbox = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let page = surface
@@ -1772,7 +1772,7 @@ async fn scheduled_trigger_results_are_never_pushed_to_a_channel_across_restart(
     )
     .await;
     register_delivery_targets(&restarted);
-    let restarted_surface = restarted.product_surface(None).expect("restarted surface");
+    let restarted_surface = restarted.product_surface().expect("restarted surface");
     let replayed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let replayed_page = restarted_surface

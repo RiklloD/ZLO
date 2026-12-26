@@ -181,7 +181,7 @@ async fn build_admin_harness_from(
         .with_admin_api_token_minter(minter);
 
     let runtime = build_reborn_runtime(input).await.expect("runtime builds");
-    let bundle = runtime.product_surface(None).expect("product surface");
+    let bundle = runtime.product_surface().expect("product surface");
 
     let env =
         EnvBearerAuthenticator::new(operator_secret, UserId::new(OPERATOR_USER).expect("user"))

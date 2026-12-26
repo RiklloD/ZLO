@@ -112,9 +112,7 @@ async fn production_runtime_webui_serves_automations_without_local_runtime() {
         .await
         .expect("production runtime builds");
 
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface builds");
+    let bundle = runtime.product_surface().expect("product surface builds");
     let caller = ProductSurfaceCaller::new(
         TenantId::new("runtime-automation-prod-tenant").unwrap(),
         UserId::new("runtime-automation-prod-owner").unwrap(),

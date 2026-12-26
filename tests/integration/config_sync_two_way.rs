@@ -87,7 +87,7 @@ async fn computer(name: &str) -> Computer {
         .open_environment_access(name)
         .await
         .expect("environment id");
-    let surface = runtime.product_surface(None).expect("product surface");
+    let surface = runtime.product_surface().expect("product surface");
     let secrets = runtime.operator_secret_values();
     Computer {
         agent: format!("{name}-agent"),

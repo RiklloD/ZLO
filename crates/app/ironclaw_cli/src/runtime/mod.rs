@@ -4983,7 +4983,7 @@ poll_interval_secs = 15
                 .await
                 .expect("runtime builds");
             let surface = BoundProductSurface::new(
-                runtime.product_surface(None).expect("product surface"),
+                runtime.product_surface().expect("product surface"),
                 ProductSurfaceCaller::new(
                     ironclaw_composition::host_api::TenantId::new("hooks-env-tenant")
                         .expect("tenant"),

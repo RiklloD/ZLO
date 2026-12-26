@@ -127,9 +127,7 @@ async fn production_runtime_wires_project_service_and_scopes_by_tenant() {
     let runtime = build_reborn_runtime(input)
         .await
         .expect("production runtime builds");
-    let bundle = runtime
-        .product_surface(None)
-        .expect("product surface builds");
+    let bundle = runtime.product_surface().expect("product surface builds");
 
     let owner = ProductSurfaceCaller::new(
         TenantId::new(RUNTIME_TENANT).unwrap(),
