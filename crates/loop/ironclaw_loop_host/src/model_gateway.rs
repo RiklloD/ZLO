@@ -3076,7 +3076,7 @@ fn convert_messages_with_boundaries(
                     index += 1;
                     continue;
                 }
-                validate_provider_replay_identity(&provider_call, replay_identity)?;
+                validate_provider_replay_envelope(&provider_call)?;
                 let provider_turn_id = provider_call.provider_turn_id.clone();
                 let mut provider_results = vec![(
                     provider_call,
@@ -3099,7 +3099,7 @@ fn convert_messages_with_boundaries(
                         index += 1;
                         continue;
                     }
-                    validate_provider_replay_identity(&next_provider_call, replay_identity)?;
+                    validate_provider_replay_envelope(&next_provider_call)?;
                     if next_provider_call.provider_turn_id != provider_turn_id {
                         break;
                     }
@@ -3289,9 +3289,8 @@ fn provider_replay_matches_identity(
         && provider_call.provider_model_id == expected.provider_model_id
 }
 
-fn validate_provider_replay_identity(
+fn validate_provider_replay_envelope(
     provider_call: &ProviderToolCallReferenceEnvelope,
-    expected: &ProviderReplayIdentity,
 ) -> Result<(), HostManagedModelError> {
     provider_call.validate().map_err(|error| {
         crate::raw_host_managed_model_error(
@@ -3301,23 +3300,7 @@ fn validate_provider_replay_identity(
             "provider tool-call replay metadata is invalid",
             error,
         )
-    })?;
-    // Seeded prepared-context envelopes carry the host-owned sentinel
-    // identity; route equality is not applicable to them (the match gate in
-    // `provider_replay_matches_identity` admits them on ANY route, and the
-    // accept door forces `signature: None` on seeded envelopes).
-    if provider_call.provider_id == ironclaw_threads::PREPARED_SEED_PROVIDER_ID {
-        return Ok(());
-    }
-    if provider_call.provider_id != expected.provider_id
-        || provider_call.provider_model_id != expected.provider_model_id
-    {
-        return Err(HostManagedModelError::safe(
-            HostManagedModelErrorKind::PolicyDenied,
-            "provider tool-call replay metadata does not match the selected provider route",
-        ));
-    }
-    Ok(())
+    })
 }
 
 struct ToolResultReplayMessage {
@@ -3647,12 +3630,9 @@ fn is_legacy_credit_exhaustion_error(error: &LlmError) -> bool {
     };
     let lower = reason.to_ascii_lowercase();
     lower.contains("http 402")
-        || lower.contains("402 payment required")
         || lower.contains("payment required")
         || lower.contains("insufficient credit")
-        || lower.contains("insufficient credits")
         || lower.contains("not enough credit")
-        || lower.contains("not enough credits")
         || lower.contains("credits exhausted")
         || lower.contains("out of credits")
 }
@@ -4118,7 +4098,6 @@ mod tests {
         const PRE_FIX_CALL_COUNT: usize = DELTA_COUNT;
         const PRE_FIX_TOTAL_BYTES: usize = DELTA_BYTES * DELTA_COUNT * (DELTA_COUNT + 1) / 2;
 
-        let started_at = std::time::Instant::now();
         let mut expected_full_text = String::new();
         for i in 0..DELTA_COUNT {
             let delta = format!("{i:015} ");
@@ -4137,7 +4116,6 @@ mod tests {
             sink.text_delta(split_delta.to_string()).await;
         }
         sink.flush().await;
-        let elapsed = started_at.elapsed();
 
         let updates = inner
             .updates
@@ -4147,12 +4125,6 @@ mod tests {
         let total_bytes: usize = updates.iter().map(|update| update.len()).sum();
         let last_update = updates.last().cloned();
         drop(updates);
-
-        eprintln!(
-            "provider_stream_sink_coalesces_streamed_text_updates: \
-             {call_count} safe_text_update calls (was {PRE_FIX_CALL_COUNT}), \
-             {total_bytes} total bytes (was {PRE_FIX_TOTAL_BYTES}), elapsed {elapsed:?}"
-        );
 
         // 64 deltas / 2 KiB coalescing bounds ~1000 sixteen-byte deltas to
         // roughly 1000/64 ≈ 16 forced emissions purely from the count/byte

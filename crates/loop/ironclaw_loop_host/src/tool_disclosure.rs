@@ -121,7 +121,6 @@ pub(crate) struct NamespaceCatalogSummary {
 pub(crate) struct DisclosureCaps {
     pub(crate) max_tokens: u32,
     pub(crate) max_tools: usize,
-    pub(crate) ctx_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,16 +512,7 @@ impl Default for DisclosureCaps {
         Self {
             max_tokens: 12_000,
             max_tools: 32,
-            ctx_limit: None,
         }
-    }
-}
-
-impl DisclosureCaps {
-    pub(crate) fn defer_threshold_tokens(&self) -> u32 {
-        self.ctx_limit
-            .map(|ctx_limit| self.max_tokens.min(ctx_limit / 10))
-            .unwrap_or(self.max_tokens)
     }
 }
 
@@ -798,9 +788,7 @@ pub(crate) fn select_active_set_for_mode(
     let effective_schema_tokens = effective_entries.iter().fold(0_u32, |total, entry| {
         total.saturating_add(entry.est_schema_tokens)
     });
-    if effective_schema_tokens <= caps.defer_threshold_tokens()
-        && effective_entries.len() <= caps.max_tools
-    {
+    if effective_schema_tokens <= caps.max_tokens && effective_entries.len() <= caps.max_tools {
         return ActiveSet {
             definitions: effective_entries
                 .iter()
@@ -1381,7 +1369,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: 1,
                 max_tools: 0,
-                ctx_limit: None,
             },
             &denied_policy,
         );
@@ -1398,7 +1385,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: 1,
                 max_tools: 0,
-                ctx_limit: None,
             },
             &CapabilitySurfacePolicy::allow_all(),
         );
@@ -1437,7 +1423,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: 1,
                 max_tools: 0,
-                ctx_limit: None,
             },
             &CapabilitySurfacePolicy::allow_all(),
         );
@@ -1681,7 +1666,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: u32::MAX,
                 max_tools: 2,
-                ctx_limit: None,
             },
             &policy,
         );
@@ -1731,7 +1715,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: u32::MAX,
                 max_tools: 5,
-                ctx_limit: None,
             },
             &CapabilitySurfacePolicy::allow_all(),
         );
@@ -1879,7 +1862,6 @@ mod tests {
             DisclosureCaps {
                 max_tokens: 1,
                 max_tools: 0,
-                ctx_limit: None,
             },
             &CapabilitySurfacePolicy::allow_all(),
         );
@@ -2202,28 +2184,6 @@ mod tests {
         assert_eq!(index.search("read", 2).names, vec!["read_file"]);
     }
 
-    #[test]
-    fn disclosure_caps_uses_context_limited_threshold_when_known() {
-        assert_eq!(
-            DisclosureCaps {
-                max_tokens: 12_000,
-                max_tools: 32,
-                ctx_limit: Some(64_000),
-            }
-            .defer_threshold_tokens(),
-            6_400
-        );
-        assert_eq!(
-            DisclosureCaps {
-                max_tokens: 12_000,
-                max_tools: 32,
-                ctx_limit: Some(200_000),
-            }
-            .defer_threshold_tokens(),
-            12_000
-        );
-    }
-
     /// Hard schema-token reduction floor for the representative wide catalog,
     /// as defined by the default-on rollout outcome (#6810). Dropping below
     /// this means bridged disclosure no longer pays for its round trip.
@@ -2343,11 +2303,7 @@ mod tests {
         );
     }
 
-    // Representative benchmark fixture for today's broad provider tool
-    // surface: 15 small no-arg tools, 50 medium 2-4 parameter tools, and
-    // 26 larger nested-object tools. The real production number is emitted by
-    // the Phase-0 shadow log (`est_tool_schema_tokens`) and this fixture should
-    // be cross-checked against it as traces arrive.
+    // Representative benchmark fixture for today's broad provider tool surface.
     fn representative_tool_fixture() -> Vec<ProviderToolDefinition> {
         let core_names = [
             "result_read",
@@ -2590,9 +2546,6 @@ mod tests {
         })
     }
 
-    /// Moved verbatim from the deleted `ironclaw_turn_runner::tool_disclosure_bridge`
-    /// delegate module (WS3 runner sheds): `bridge_capability_ids` is `pub` on
-    /// this crate now, so the one-function forwarding module it needed is gone.
     #[test]
     fn bridge_capability_ids_exposes_exact_synthetic_bridge_set() {
         let capability_ids: Vec<String> = bridge_capability_ids()

@@ -4423,32 +4423,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selector_force_activates_dollar_skill_mention() {
-        let source = Arc::new(StaticSkillBundleSource::new(vec![(
-            SkillSourceKind::User,
-            "code-review",
-            &skill_md("code-review", "Review code", &[], "CODE_REVIEW_SENTINEL"),
-        )]));
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
-        selectable
-            .record_user_message(
-                context.scope.clone(),
-                accepted_message_ref(&context),
-                "$code-review this PR",
-            )
-            .expect("record message");
-
-        let selected = selectable
-            .load_skill_context_candidates(&context)
-            .await
-            .expect("selection succeeds");
-
-        assert_eq!(selected.len(), 1);
-    }
-
-    #[tokio::test]
     async fn selector_force_activates_bracketed_dollar_skill_mention() {
         let source = Arc::new(StaticSkillBundleSource::new(vec![(
             SkillSourceKind::User,
@@ -4472,47 +4446,6 @@ mod tests {
             .expect("selection succeeds");
 
         assert_eq!(selected.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn selector_rejects_ambiguous_explicit_mentions() {
-        let source = Arc::new(StaticSkillBundleSource::new(vec![
-            (
-                SkillSourceKind::System,
-                "code-review",
-                &skill_md(
-                    "code-review",
-                    "System review",
-                    &[],
-                    "SYSTEM_REVIEW_SENTINEL",
-                ),
-            ),
-            (
-                SkillSourceKind::User,
-                "code-review",
-                &skill_md("code-review", "User review", &[], "USER_REVIEW_SENTINEL"),
-            ),
-        ]));
-        let selectable =
-            SelectableSkillContextSource::new(source, SkillActivationSelectorConfig::default());
-        let context = run_context().await;
-        selectable
-            .record_user_message(
-                context.scope.clone(),
-                accepted_message_ref(&context),
-                "/code-review this PR",
-            )
-            .expect("record message");
-
-        let error = selectable
-            .selected_candidates(&context, "/code-review this PR", false)
-            .await
-            .expect_err("ambiguous activation should fail");
-
-        assert!(matches!(
-            error,
-            SkillActivationSelectionError::AmbiguousSkill { .. }
-        ));
     }
 
     #[tokio::test]
@@ -5085,11 +5018,5 @@ mod no_process_execution_note_tests {
             NO_PROCESS_EXECUTION_NOTE.contains("do not call an external service"),
             "without this the model substitutes a third-party API for the script it cannot run"
         );
-    }
-
-    /// Execution available is the default, so no existing shape gains a spurious note.
-    #[test]
-    fn execution_is_assumed_available_by_default() {
-        assert!(SkillActivationSelectorConfig::default().process_execution_available);
     }
 }

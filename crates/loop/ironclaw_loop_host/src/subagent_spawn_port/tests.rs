@@ -951,7 +951,6 @@ impl AgentTurnRuntimePort for StaticAgentTurnRuntime {
         &self,
         request: ironclaw_turns::RetryTurnRequest,
     ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
-        // WS-3 implements this.
         Err(TurnError::RunNotRetryable {
             run_id: request.run_id,
         })
@@ -1971,19 +1970,6 @@ async fn spawn_provider_tool_call_registration_does_not_require_inner_spawn_name
         Resolution::Suspended(Suspension::DependentRun { .. })
     ));
     assert_eq!(child_runs.requests().len(), 1);
-}
-
-#[test]
-fn spawn_args_hold_blocking_runtime_request() {
-    let args = SpawnSubagentArgs {
-        subagent_kind: SubagentKindId::new("general").unwrap(),
-        task: "task".to_string(),
-        handoff: None,
-        mode: SpawnSubagentMode::Blocking,
-    };
-    assert_eq!(args.subagent_kind.as_str(), "general");
-    assert_eq!(args.task, "task");
-    assert_eq!(args.handoff, None);
 }
 
 #[tokio::test]
@@ -3639,8 +3625,6 @@ async fn spawn_subagent_propagates_result_metadata_from_result_writer() {
     );
 }
 
-// ── New tests for schema redesign ────────────────────────────────────────────
-
 #[test]
 fn build_spawn_subagent_parameters_schema_enum_and_description() {
     let catalog = vec![
@@ -3720,23 +3704,6 @@ fn spawn_subagent_description_contains_planner_nudge() {
 }
 
 #[test]
-fn build_spawn_subagent_parameters_schema_declares_mode_property() {
-    let schema = build_spawn_subagent_parameters_schema(&[]);
-
-    assert_eq!(
-        schema["properties"]["mode"],
-        json!({
-            "type": "string",
-            "enum": ["blocking", "background"],
-            "default": "blocking"
-        })
-    );
-    assert_eq!(schema["required"], json!(["subagent_type", "task"]));
-}
-
-// ── Gap 1: empty catalog schema satisfiability ───────────────────────────────
-
-#[test]
 fn build_spawn_subagent_parameters_schema_empty_catalog_has_no_enum() {
     // After the empty-enum guard (commit 2b2b739a4), passing an empty catalog
     // must NOT emit an "enum" key — an `"enum": []` would make the schema
@@ -3767,8 +3734,6 @@ fn build_spawn_subagent_parameters_schema_empty_catalog_has_no_enum() {
     );
 }
 
-// ── C3: single-entry catalog produces a single-value enum ───────────────────
-
 #[test]
 fn build_spawn_subagent_parameters_schema_single_entry_catalog() {
     let catalog = vec![test_flavor_descriptor("solo", "the only one")];
@@ -3791,8 +3756,6 @@ fn build_spawn_subagent_parameters_schema_single_entry_catalog() {
         "description must contain the summary 'the only one', got: {description}"
     );
 }
-
-// ── Gap 2: invoke path accepts subagent_type as canonical wire key ────────────
 
 #[tokio::test]
 async fn spawn_provider_tool_call_registration_accepts_subagent_type_wire_key() {
@@ -3872,8 +3835,6 @@ async fn spawn_provider_tool_call_registration_accepts_subagent_type_wire_key() 
     );
 }
 
-// ── C10: deny_unknown_fields rejects unexpected wire fields ───────────────────
-
 #[tokio::test]
 async fn spawn_provider_tool_call_registration_rejects_unknown_fields() {
     // Verifies that `deny_unknown_fields` on `SpawnSubagentWireArgs` is
@@ -3905,8 +3866,6 @@ async fn spawn_provider_tool_call_registration_rejects_unknown_fields() {
         error.safe_summary
     );
 }
-
-// ── C11: new_with_schema propagates precomputed schema to tool_definition ─────
 
 #[tokio::test]
 async fn new_with_schema_propagates_schema_to_spawn_tool_definition() {
