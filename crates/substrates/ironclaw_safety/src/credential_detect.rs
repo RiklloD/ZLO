@@ -3,6 +3,38 @@
 //! Used by the built-in HTTP tool to decide whether approval is needed when
 //! the LLM provides auth data directly in headers or URL query parameters.
 
+/// Invisible / zero-width / bidi-spoofing Unicode characters that can be used
+/// to obfuscate credential pattern matching. These are stripped before detection.
+#[rustfmt::skip]
+const INVISIBLE_CHARS: &[char] = &[
+    '\u{200B}', // Zero Width Space
+    '\u{200C}', // Zero Width Non-Joiner
+    '\u{200D}', // Zero Width Joiner
+    '\u{2060}', // Word Joiner
+    '\u{FEFF}', // Byte Order Mark / Zero Width No-Break Space
+    '\u{00AD}', // Soft Hyphen
+    '\u{200E}', // Left-to-Right Mark
+    '\u{200F}', // Right-to-Left Mark
+    '\u{202A}', // Left-to-Right Embedding
+    '\u{202B}', // Right-to-Left Embedding
+    '\u{202C}', // Pop Directional Formatting
+    '\u{202D}', // Left-to-Right Override
+    '\u{202E}', // Right-to-Left Override
+    '\u{2066}', // Left-to-Right Isolate
+    '\u{2067}', // Right-to-Left Isolate
+    '\u{2068}', // First Strong Isolate
+    '\u{2069}', // Pop Directional Isolate
+];
+
+/// Strip invisible/zero-width characters from `s`, returning a normalized
+/// string suitable for pattern matching.
+fn strip_invisible_chars(s: &str) -> String {
+    if s.chars().all(|c| !INVISIBLE_CHARS.contains(&c)) {
+        return s.to_string();
+    }
+    s.chars().filter(|c| !INVISIBLE_CHARS.contains(c)).collect()
+}
+
 /// Check whether HTTP request parameters contain manually-provided credentials.
 ///
 /// Inspects headers (name/value), URL query parameters, and URL userinfo
@@ -105,7 +137,8 @@ const AUTH_QUERY_EXACT: &[&str] = &[
 const AUTH_QUERY_SUBSTRINGS: &[&str] = &["token", "secret", "auth", "password", "credential"];
 
 fn header_name_is_credential(name: &str) -> bool {
-    let lower = name.to_lowercase();
+    let normalized = strip_invisible_chars(name);
+    let lower = normalized.to_lowercase();
 
     if AUTH_HEADER_EXACT.contains(&lower.as_str()) {
         return true;
@@ -115,7 +148,8 @@ fn header_name_is_credential(name: &str) -> bool {
 }
 
 fn header_value_is_credential(value: &str) -> bool {
-    let lower = value.to_lowercase();
+    let normalized = strip_invisible_chars(value);
+    let lower = normalized.to_lowercase();
     AUTH_VALUE_PREFIXES.iter().any(|pfx| lower.starts_with(pfx))
 }
 
@@ -130,7 +164,8 @@ where
 }
 
 pub(crate) fn query_param_is_credential(name: &str) -> bool {
-    let lower = name.to_lowercase();
+    let normalized = strip_invisible_chars(name);
+    let lower = normalized.to_lowercase();
 
     if AUTH_QUERY_EXACT.contains(&lower.as_str()) {
         return true;
@@ -140,7 +175,8 @@ pub(crate) fn query_param_is_credential(name: &str) -> bool {
 }
 
 fn url_contains_credential_params(url: &str) -> bool {
-    let parsed = match url::Url::parse(url) {
+    let normalized = strip_invisible_chars(url);
+    let parsed = match url::Url::parse(&normalized) {
         Ok(u) => u,
         Err(_) => return false,
     };
@@ -152,7 +188,8 @@ fn url_contains_credential_params(url: &str) -> bool {
 
 /// Detect credentials embedded in URL userinfo (e.g., `https://user:pass@host/`).
 fn url_contains_userinfo(url: &str) -> bool {
-    let parsed = match url::Url::parse(url) {
+    let normalized = strip_invisible_chars(url);
+    let parsed = match url::Url::parse(&normalized) {
         Ok(u) => u,
         Err(_) => return false,
     };
@@ -425,13 +462,10 @@ mod tests {
                 "url": "https://example.com",
                 "headers": {"X-Custom": "Bear\u{200B}er token123"}
             });
-            // ZWSP breaks the "bearer " prefix match. Header name "X-Custom"
-            // doesn't match exact/substring either. Documents bypass vector.
-            let result = params_contain_manual_credentials(&params);
-            // This should NOT be detected — documenting the limitation
+            // ZWSP is stripped before matching, so "Bearer " prefix IS detected.
             assert!(
-                !result,
-                "ZWSP in 'Bearer' prefix breaks detection — known limitation"
+                params_contain_manual_credentials(&params),
+                "ZWSP-obfuscated 'Bearer' prefix must be detected after normalization"
             );
         }
 
@@ -441,15 +475,11 @@ mod tests {
                 "method": "GET",
                 "url": "https://api.example.com/data?\u{202E}api_key=secret"
             });
-            // RTL override before "api_key" in query. url::Url::parse
-            // percent-encodes the RTL char, making the query pair name
-            // "%E2%80%AEapi_key" which does NOT match "api_key" exactly.
-            // The substring check for "auth"/"token" also misses.
-            // Document: RTL override can bypass query param detection.
-            let result = params_contain_manual_credentials(&params);
+            // RTL override is stripped before URL parsing and query param matching,
+            // so "api_key" IS detected.
             assert!(
-                !result,
-                "RTL override before query param name breaks detection — known limitation"
+                params_contain_manual_credentials(&params),
+                "RTL-override-obfuscated 'api_key' query param must be detected after normalization"
             );
         }
 
@@ -557,12 +587,11 @@ mod tests {
                 "method": "GET",
                 "url": "\u{FEFF}https://api.example.com/data?api_key=secret"
             });
-            // BOM before "https://" makes url::Url::parse fail, so
-            // query param detection returns false. Document this.
-            let result = params_contain_manual_credentials(&params);
+            // BOM is stripped before URL parsing, so the URL parses successfully
+            // and the "api_key" query param IS detected.
             assert!(
-                !result,
-                "BOM prefix makes URL unparseable — query param detection fails (known limitation)"
+                params_contain_manual_credentials(&params),
+                "BOM-prefixed URL must still be parsed and 'api_key' detected after normalization"
             );
         }
 
