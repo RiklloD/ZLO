@@ -40,6 +40,8 @@ pub struct Reached {
     pub tunnel: str = ""
     pub session: zlo.client.wire.SessionInfo
     pub inbox: zlo.client.inbox.InboxListResponse
+    /// The engine's name for exactly this list, for the next read.
+    pub tag: str = ""
     pub notices: Vec<zlo.client.pages.ProductNotification> = []
     pub unread: u64 = 0
     /// Its token was turned down and quietly replaced on the way.
@@ -179,9 +181,9 @@ fn enter(a: Ask, token: zlo.client.Token, origin: str, d: zlo.client.environment
 fn read(c: zlo.client.Client, d: Option<zlo.client.environment_access.EnvironmentDescriptor>) -> Result<Reached, zlo.client.Failure> needs { zlo.client.Wire } {
     try {
         let session = c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?
-        let inbox = zlo.client.inbox.list(c)?
+        let zlo.client.Tagged { tag, got } = zlo.client.inbox.list_changed(c, "")?
         let page = notices(c)
-        .Ok(Reached { client: c.clone(), descriptor: d.clone(), session, inbox, notices: move page.0, unread: page.1 })
+        .Ok(Reached { client: c.clone(), descriptor: d.clone(), session, inbox: got ?? zlo.client.inbox.InboxListResponse {}, tag, notices: move page.0, unread: page.1 })
     } catch { f => .Err(f) }
 }
 

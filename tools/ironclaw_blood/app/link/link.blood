@@ -61,7 +61,7 @@ pub struct Link {
 /// the person.
 pub struct Problem { pub network: bool, pub message: str }
 
-pub struct Opened { pub session: zlo.client.wire.SessionInfo, pub inbox: zlo.client.inbox.InboxListResponse, pub label: str }
+pub struct Opened { pub session: zlo.client.wire.SessionInfo, pub inbox: zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, pub label: str }
 
 pub enum Msg {
     /// Connect; the person's "Try again" starts the retries over.
@@ -402,7 +402,7 @@ priv fn open(c: zlo.client.Client) -> Opened needs { zlo.client.Wire } fails { z
         label = found.label.clone()
     }
     let session = c.get<zlo.client.wire.SessionInfo>("${zlo.client.V2}/session")?
-    let inbox = zlo.client.inbox.list(c)?
+    let inbox = zlo.client.inbox.list_changed(c, "")?
     Opened { session, inbox, label }
 }
 

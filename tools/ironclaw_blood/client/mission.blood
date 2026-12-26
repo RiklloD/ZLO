@@ -566,9 +566,9 @@ pub struct MissionAck { pub revision: u64 }
 // --- the calls ---
 
 /// The whole tree: profiles, their projects, tasks and subagent counts, and
-/// everything that needs the person.
-pub fn map(c: zlo.client.Client) -> MissionMap needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    zlo.client.get_document(c, "${zlo.client.V2}/mission/map")?
+/// everything that needs the person. Or word that the one tagged `have` still stands.
+pub fn map_changed(c: zlo.client.Client, have: str) -> zlo.client.Tagged<MissionMap> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_changed(c, "${zlo.client.V2}/mission/map", have)?
 }
 
 /// The queue of what needs the person, across every kind of gate.

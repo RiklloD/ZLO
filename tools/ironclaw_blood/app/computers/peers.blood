@@ -26,6 +26,8 @@ pub struct Peer {
     pub client: Option<zlo.client.Client> = .None
     pub session: Option<zlo.client.wire.SessionInfo> = .None
     pub inbox: Option<zlo.client.inbox.InboxListResponse> = .None
+    /// The engine's name for exactly this `inbox`: a read that brings nothing new costs no body.
+    pub tag: str = ""
     pub notices: Vec<zlo.client.pages.ProductNotification> = []
     /// All unread notices there, also those older than the page in `notices`.
     pub unread: u64 = 0
@@ -61,12 +63,12 @@ pub enum Msg {
 }
 
 /// What a read brought; `notices` is none when only those could not be read.
-pub struct Fresh { pub inbox: zlo.client.inbox.InboxListResponse, pub notices: Option<(Vec<zlo.client.pages.ProductNotification>, u64)> }
+pub struct Fresh { pub inbox: zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, pub notices: Option<(Vec<zlo.client.pages.ProductNotification>, u64)> }
 
 pub enum Job {
     Connect { key: str, generation: u64, ask: zlo.computers.connect.Ask }
     Here { generation: u64, client: zlo.client.Client }
-    Read { key: str, generation: u64, client: zlo.client.Client }
+    Read { key: str, generation: u64, client: zlo.client.Client, have: str }
     Follow { key: str, generation: u64, client: zlo.client.Client }
     Readiness { key: str, generation: u64, client: zlo.client.Client }
 }
@@ -234,7 +236,9 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             match move got {
                 .Ok(fresh) => {
                     let Fresh { inbox, notices } = move fresh
-                    s.computers.peers[i].inbox = .Some(move inbox)
+                    // Only `reached` changes it besides this, under a new generation: one that still stands is this one.
+                    let zlo.client.Tagged { tag, got: list } = move inbox
+                    if move list is .Some(l) { s.computers.peers[i].inbox = .Some(move l); s.computers.peers[i].tag = tag }
                     if move notices is .Some(n) { s.computers.peers[i].notices = n.0.clone(); s.computers.peers[i].unread = n.1 }
                     publish(mut s)
                     tell_news(mut s, key)
@@ -274,7 +278,7 @@ fn reached(mut s: zlo.State, key: str, move r: zlo.computers.connect.Reached) {
     let generation = s.computers.peers[i].generation
     let _ = s.computers.problems.shift_remove(key)
     s.computers.peers[i] = Peer {
-        key: key.clone(), label, conn: .Ready, client: .Some(r.client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone())
+        key: key.clone(), label, conn: .Ready, client: .Some(r.client.clone()), session: .Some(r.session.clone()), inbox: .Some(r.inbox.clone()), tag: r.tag.clone()
         notices: r.notices.clone(), unread: r.unread, descriptor: r.descriptor.clone(), tunnel: r.tunnel.clone(), rank: r.rank, generation
     }
     follow(mut s, key)
@@ -327,7 +331,7 @@ pub fn read(mut s: zlo.State, key: str) {
     let .Some(client) = s.computers.peers[i].client.clone() else { return }
     if s.computers.peers[i].reading { s.computers.peers[i].again = true; return }
     s.computers.peers[i].reading = true
-    s.run("", .Computers(.Peer(.Read { key: key.clone(), generation: s.computers.peers[i].generation, client })))
+    s.run("", .Computers(.Peer(.Read { key: key.clone(), generation: s.computers.peers[i].generation, client, have: s.computers.peers[i].tag.clone() })))
 }
 
 pub fn refresh(mut s: zlo.State) { for key in [p.key.clone() for p in s.computers.peers if p.conn is .Ready] { read(mut s, key) } }
@@ -376,9 +380,9 @@ pub fn run(move job: Job, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, 
     match move job {
         .Connect { key, generation, ask } => { let _ = tell(msgs, wake, .Landed { key, generation, outcome: zlo.computers.connect.environment(ask) }) }
         .Here { generation, client } => { let _ = tell(msgs, wake, .Landed { key: zlo.peers.THIS.clone(), generation, outcome: zlo.computers.connect.here(client) }) }
-        .Read { key, generation, client } => {
+        .Read { key, generation, client, have } => {
             let got: Result<Fresh, zlo.client.Failure> = try {
-                let inbox = zlo.client.inbox.list(client)?
+                let inbox = zlo.client.inbox.list_changed(client, have)?
                 // Only a listing that landed says what is unread there.
                 let page = try zlo.client.pages.list_notifications(client, zlo.computers.connect.ALERT_PAGE)
                 .Ok(Fresh { inbox, notices: if page is .Ok(p) { .Some((p.notifications.clone(), p.unread_count)) } else { .None } })

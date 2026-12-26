@@ -53,15 +53,18 @@ pub async fn inbox_list(
     let view = INBOX_VIEW.descriptor();
     let value: Value =
         query_product_view(state.services(), caller, view, serde_json::json!({}), None).await?;
-    let body = serde_json::to_vec(&value)
-        .map_err(|error| WebUiV2HttpError::from(ProductSurfaceError::internal_from(error)))?;
-    Ok(json_with_etag(body, headers.get(header::IF_NONE_MATCH)))
+    json_with_etag(&value, headers.get(header::IF_NONE_MATCH))
 }
 
 /// A JSON body tagged with `"sha256-<hex>"`, or `304` when the caller already
 /// holds exactly these bytes. Private: the response is never cached by
 /// intermediaries because it is per caller.
-fn json_with_etag(body: Vec<u8>, if_none_match: Option<&HeaderValue>) -> Response {
+pub(super) fn json_with_etag(
+    value: &Value,
+    if_none_match: Option<&HeaderValue>,
+) -> Result<Response, WebUiV2HttpError> {
+    let body = serde_json::to_vec(value)
+        .map_err(|error| WebUiV2HttpError::from(ProductSurfaceError::internal_from(error)))?;
     let etag = format!("\"sha256-{}\"", ironclaw_common::hashing::sha256_hex(&body));
     let matches = if_none_match
         .and_then(|value| value.to_str().ok())
@@ -91,7 +94,7 @@ fn json_with_etag(body: Vec<u8>, if_none_match: Option<&HeaderValue>) -> Respons
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
     );
-    response
+    Ok(response)
 }
 
 /// `GET /api/webchat/v2/inbox/events` — caller-scoped SSE stream of coalesced
@@ -201,22 +204,24 @@ pub struct InboxMutateBody {
     pub side_chat_of: Option<String>,
 }
 
-/// `POST /api/webchat/v2/inbox/{thread_id}` — answers with the list re-read.
+/// `POST /api/webchat/v2/inbox/{thread_id}` — answers with the list re-read,
+/// under the `ETag` the list itself has: the read that this mark's own hint
+/// asks for is then a `304` for the client that made it.
 pub async fn inbox_mutate(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
     Path(thread_id): Path<String>,
     Json(body): Json<InboxMutateBody>,
-) -> Result<Json<Value>, WebUiV2HttpError> {
+) -> Result<Response, WebUiV2HttpError> {
     let request = InboxMutationRequest {
         thread_id,
         action: body.action,
         until: body.until,
         side_chat_of: body.side_chat_of,
     };
-    Ok(Json(
-        invoke_product_command(state.services(), caller, INBOX_MUTATE_COMMAND, request).await?,
-    ))
+    let value: Value =
+        invoke_product_command(state.services(), caller, INBOX_MUTATE_COMMAND, request).await?;
+    json_with_etag(&value, None)
 }
 
 /// `GET /api/webchat/v2/threads/{thread_id}/goal`

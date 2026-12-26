@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Extension, Query, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
@@ -21,6 +21,7 @@ use ironclaw_product_contracts::surface::{
 };
 use serde_json::Value;
 
+use super::inbox::json_with_etag;
 use super::{
     StreamEventsQuery, invoke_product_command, query_product_view, sse_capacity_rejected,
     sse_error_event, stream_connection_id,
@@ -33,20 +34,24 @@ const MISSION_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 const MISSION_HINT_EVENT_NAME: &str = "mission_hint";
 
 /// `GET /api/webchat/v2/mission/map` — full Mission Control tree in one response.
+///
+/// It holds every project the caller has and is re-read on almost every hint,
+/// so like the inbox it carries an `ETag` and answers `If-None-Match` with a
+/// bodyless `304`.
 pub async fn mission_map(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
-) -> Result<Json<Value>, WebUiV2HttpError> {
-    Ok(Json(
-        query_product_view(
-            state.services(),
-            caller,
-            MISSION_MAP_VIEW.descriptor(),
-            serde_json::json!({}),
-            None,
-        )
-        .await?,
-    ))
+    headers: HeaderMap,
+) -> Result<Response, WebUiV2HttpError> {
+    let value: Value = query_product_view(
+        state.services(),
+        caller,
+        MISSION_MAP_VIEW.descriptor(),
+        serde_json::json!({}),
+        None,
+    )
+    .await?;
+    json_with_etag(&value, headers.get(header::IF_NONE_MATCH))
 }
 
 /// `GET /api/webchat/v2/mission/attention` — backend-joined "needs you" queue.

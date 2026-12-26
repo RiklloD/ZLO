@@ -3,7 +3,8 @@
 ///
 /// - **Read.** The map is fetched when the garden is there on a ready connection, and again whenever a
 ///   hint says structure, attention or an outcome changed, or a revision was skipped. Fetches are
-///   coalesced: at most one per computer per `gap`.
+///   coalesced: at most one per computer per `gap`. Each names the map that is held (`Source.tag`), so
+///   one that has not changed costs no body.
 /// - **Stream.** One held subscription per connected computer. An activity hint lands in place (the
 ///   verb, the pulse) with no read at all. A dropped stream retries by itself and says nothing: the
 ///   map keeps what it last knew.
@@ -118,6 +119,8 @@ pub struct Source {
     pub asked: u64 = 0
     pub taken: u64 = 0
     pub map: Option<zlo.client.mission.MissionMap> = .None
+    /// The engine's name for exactly this `map`; empty once anything in it was changed here (`Source.held`).
+    pub tag: str = ""
     /// The last hint's revision, to notice a skipped one.
     pub revision: u64 = 0
     /// A linked computer that is not connected now: its nodes draw dimmed.
@@ -128,11 +131,14 @@ pub struct Source {
     pub failed: u64 = 0
 }
 
+/// What the next read may say it has.
+fn Source.held(x: Source) -> str { if x.map is .Some(_) { x.tag.clone() } else { "" } }
+
 /// A new connection starts over: a read still out on the old one never lands. What a linked computer
 /// last showed stays; the one in use may be another one now, and says so itself.
 pub fn Source.renew(mut x: Source, generation: u64) {
     let map = std.mem.replace(mut x.map, .None)
-    x = Source { who: x.who.clone(), label: x.label.clone(), generation, map: if x.who.is_empty() { .None } else { map } }
+    x = Source { who: x.who.clone(), label: x.label.clone(), generation, tag: if x.who.is_empty() { "" } else { x.tag.clone() }, map: if x.who.is_empty() { .None } else { map } }
 }
 
 /// What stays of the line when the app moves from the computer `was` to `now`: what each last showed, which
@@ -143,7 +149,7 @@ pub fn carried(old: Live, was: str, now: str) -> Live {
     for x in old.sources {
         let who = renamed(x.who, was, now)
         if who.is_empty() { continue }
-        if x.map is .Some(m) { out.sources.push(Source { who, label: x.label.clone(), map: .Some(m.clone()) }) }
+        if x.map is .Some(m) { out.sources.push(Source { who, label: x.label.clone(), map: .Some(m.clone()), tag: x.tag.clone() }) }
     }
     for thread in old.elsewhere.keys_view() {
         let who = old.elsewhere.lookup(thread) ?? ""
@@ -176,7 +182,7 @@ pub struct Live {
 
 pub enum Msg {
     /// A read of `who`'s map came back.
-    Read { who: str, generation: u64, asked: u64, got: Result<zlo.client.mission.MissionMap, zlo.client.Failure> }
+    Read { who: str, generation: u64, asked: u64, got: Result<zlo.client.Tagged<zlo.client.mission.MissionMap>, zlo.client.Failure> }
     Hint { who: str, generation: u64, hint: zlo.client.mission.MissionHintEvent }
     Stream { who: str, generation: u64, status: zlo.client.StreamStatus }
     /// The stream ended for good: an older engine, or one that refused it.
@@ -193,7 +199,7 @@ pub enum Msg {
 }
 
 pub enum Job {
-    Read { at: zlo.mission.peers.At, asked: u64 }
+    Read { at: zlo.mission.peers.At, asked: u64, have: str }
     Follow { at: zlo.mission.peers.At }
     Send { at: zlo.mission.peers.At, request: Request }
     Told { at: zlo.mission.peers.At, thread_id: str, asked: u64 }
@@ -503,23 +509,32 @@ fn fetch(mut s: zlo.State, who: str) {
     s.mission.live.sources[ix].stale = false
     s.mission.live.sources[ix].fetched = .Some(s.now_ns)
     s.mission.live.sources[ix].asked += 1
-    s.run("", .Mission(.Live(.Read { at, asked: s.mission.live.sources[ix].asked })))
+    s.run("", .Mission(.Live(.Read { at, asked: s.mission.live.sources[ix].asked, have: s.mission.live.sources[ix].held() })))
 }
 
-fn landed(mut s: zlo.State, who: str, generation: u64, asked: u64, move got: Result<zlo.client.mission.MissionMap, zlo.client.Failure>) {
+fn landed(mut s: zlo.State, who: str, generation: u64, asked: u64, move got: Result<zlo.client.Tagged<zlo.client.mission.MissionMap>, zlo.client.Failure>) {
     let .Some(ix) = s.mission.live.at(who) else { return }
     if s.mission.live.sources[ix].generation != generation { return }
     s.mission.live.sources[ix].fetching = false
     let again = s.mission.live.sources[ix].stale
     s.mission.live.sources[ix].stale = false
     match move got {
-        .Ok(map) => {
+        .Ok(answer) => {
             s.mission.live.sources[ix].failed = 0
             if who.is_empty() { s.mission.live.trouble = .None }
+            let zlo.client.Tagged { tag, got: map } = move answer
             // An older read overtaken by a newer one changes nothing.
             if asked > s.mission.live.sources[ix].taken {
                 s.mission.live.sources[ix].taken = asked
-                take(mut s, ix, move map)
+                if move map is .Some(map) {
+                    s.mission.live.sources[ix].map = .Some(move map)
+                    s.mission.live.sources[ix].tag = tag
+                    take(mut s, ix)
+                }
+                // It is what is held: laid out once more, as if it had come again, for what was only shown
+                // ahead of the engine (a mark that failed) goes back. Changed here meanwhile, it is read whole.
+                else if !tag.is_empty() && s.mission.live.sources[ix].held() == tag { take(mut s, ix) }
+                else { again = true }
             }
         }
         // The map keeps what it last knew and tries again by itself. Nova says so only once that has failed too.
@@ -534,11 +549,10 @@ fn landed(mut s: zlo.State, who: str, generation: u64, asked: u64, move got: Res
     if again { schedule(mut s, who) }
 }
 
-/// A read of a computer's map is in.
-fn take(mut s: zlo.State, ix: u64, move map: zlo.client.mission.MissionMap) {
+/// A read of a computer's map is in: the source holds what the engine says.
+fn take(mut s: zlo.State, ix: u64) {
     let who = s.mission.live.sources[ix].who.clone()
-    s.mission.live.sources[ix].revision = std.num.max<u64>(s.mission.live.sources[ix].revision, map.revision)
-    s.mission.live.sources[ix].map = .Some(move map)
+    if s.mission.live.sources[ix].map is .Some(map) { s.mission.live.sources[ix].revision = std.num.max<u64>(s.mission.live.sources[ix].revision, map.revision) }
     if !who.is_empty() {
         let old = if s.mission.live.sources[ix].kept is .Some(at) { s.now_ns - at > zlo.mission.kept.EVERY } else { true }
         if old { keep(mut s, ix) }
@@ -568,6 +582,7 @@ fn read_owed(mut s: zlo.State, who: str) {
     if move taken is .Some(map) {
         for m in marks { zlo.mission.model.read_there(mut map, m, now) }
         s.mission.live.sources[ix].map = .Some(move map)
+        s.mission.live.sources[ix].tag = ""
     }
 }
 
@@ -638,6 +653,7 @@ pub fn forget_word(mut s: zlo.State, who: str, id: str) {
             map.profiles[i].holds = [w.clone() for w in had if w.id != id]
         }
         s.mission.live.sources[ix].map = .Some(move map)
+        s.mission.live.sources[ix].tag = ""
     }
 }
 
@@ -901,8 +917,8 @@ pub fn run(move job: Job, c: Option<zlo.client.Client>, msgs: std.sync.Channel<z
     }
     let there = if own is .Some(x) { x.clone() } else if c is .Some(x) { x.clone() } else { return }
     match move job {
-        .Read { at, asked } => {
-            let got: Result<zlo.client.mission.MissionMap, zlo.client.Failure> = try { .Ok(zlo.client.mission.map(there)?) } catch { f => .Err(f) }
+        .Read { at, asked, have } => {
+            let got: Result<zlo.client.Tagged<zlo.client.mission.MissionMap>, zlo.client.Failure> = try { .Ok(zlo.client.mission.map_changed(there, have)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Mission(.Live(.Read { who: at.key.clone(), generation: at.generation, asked, got: move got })))
         }
         .Follow { at } => {

@@ -5,6 +5,7 @@
 /// Reading is driven by events: on connect, when the engine's stream says something changed,
 /// when the window comes to the front, after a run or a mark. Without the stream a slow poll
 /// follows a row that works, only with the window in front. An idle inbox asks for nothing.
+/// Each read names the list that is held (`Inbox.tag`), so one that has not changed costs no body.
 namespace zlo.inbox
 
 /// Period of the poll while a row works and no stream tells.
@@ -40,6 +41,9 @@ pub struct Inbox {
     /// Goes up with every change to a profile made here, so a read that left before one does
     /// not bring the old profiles back.
     pub epoch: u64 = 0
+    /// The engine's name for exactly this list; empty when something in it was changed here. What was only laid
+    /// over it (`sent`) is taken off again by `show_sent`.
+    pub tag: str = ""
     title_until: i64 = 0
     /// Their rows say that they work (`note_sent`).
     sent: Vec<Sent> = []
@@ -50,19 +54,19 @@ pub struct Inbox {
 
 pub enum Msg {
     Refresh
-    Listed { epoch: u64, got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> }
+    Listed { epoch: u64, got: Result<zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, zlo.client.Failure> }
     /// The engine's event stream says the list may have changed.
     Changed { thread_ids: Vec<str> }
     Stream { status: zlo.client.StreamStatus }
     Mark { thread_id: str, action: zlo.client.inbox.InboxAction }
-    Marked { epoch: u64, got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> }
+    Marked { epoch: u64, got: Result<zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, zlo.client.Failure> }
     Logo(zlo.logos.Msg)
     Title(zlo.titles.Msg)
     PollDue
 }
 
 pub enum Job {
-    List { epoch: u64 }
+    List { epoch: u64, have: str }
     Follow
     Mark { thread_id: str, action: zlo.client.inbox.InboxAction, epoch: u64 }
     Logo(zlo.logos.Job)
@@ -70,7 +74,7 @@ pub enum Job {
 }
 
 /// The engine answered with its first list: takes it and follows the changes from here on.
-pub fn start(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse) {
+pub fn start(mut s: zlo.State, move list: zlo.client.Tagged<zlo.client.inbox.InboxListResponse>) {
     s.inbox.reading = false
     s.inbox.again = false
     apply(mut s, move list, s.inbox.epoch)
@@ -85,6 +89,7 @@ pub fn Inbox.clear(mut i: Inbox) {
     i.rows = []
     i.profiles = []
     i.last_used = .None
+    i.tag = ""
     i.titles = zlo.titles.Part {}
     i.loaded = false
     i.error = ""
@@ -101,7 +106,7 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
             if s.fixture || !(s.conn is .Ready) { return }
             if s.inbox.reading { s.inbox.again = true; return }
             s.inbox.reading = true
-            s.run("", .Inbox(.List { epoch: s.inbox.epoch }))
+            s.run("", .Inbox(.List { epoch: s.inbox.epoch, have: s.inbox.tag.clone() }))
         }
         .Listed { epoch, got } => {
             s.inbox.reading = false
@@ -134,10 +139,14 @@ pub fn on(mut s: zlo.State, move msg: Msg) {
 }
 
 /// Takes a fresh list. `epoch` is the count of profile changes when it was asked for.
-fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch: u64) {
+fn apply(mut s: zlo.State, move list: zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, epoch: u64) {
+    let zlo.client.Tagged { tag, got } = move list
+    let .Some(list) = move got else { unchanged(mut s, tag); return }
     let zlo.client.inbox.InboxListResponse { rows, profiles, last_used_profile_id } = move list
     s.inbox.rows = move rows
     show_sent(mut s)
+    // Without its profiles it is not the list the tag names.
+    s.inbox.tag = if epoch == s.inbox.epoch { move tag } else { "" }
     if epoch == s.inbox.epoch {
         s.inbox.profiles = move profiles
         s.inbox.last_used = last_used_profile_id
@@ -147,6 +156,16 @@ fn apply(mut s: zlo.State, move list: zlo.client.inbox.InboxListResponse, epoch:
     zlo.titles.learn_rows(mut s)
     zlo.logos.sync(mut s)
     zlo.command.refresh(mut s)
+    poll(mut s)
+}
+
+/// The list named `tag` still stands. One that was changed here since it was asked for is read whole.
+fn unchanged(mut s: zlo.State, tag: str) {
+    if tag.is_empty() || s.inbox.tag != tag { s.inbox.tag = ""; s.inbox.again = true; return }
+    // The rows are again as the engine has them, and what was sent is laid over them anew: its time may be up.
+    for x in s.inbox.sent.clone() { if s.inbox.find(x.thread) is .Some(ix) { s.inbox.rows[ix].status = x.said.clone() } }
+    show_sent(mut s)
+    s.inbox.error = ""
     poll(mut s)
 }
 
@@ -224,12 +243,12 @@ priv fn at_work(rows: [zlo.client.inbox.InboxRow]) -> u64 {
 
 pub fn run(move job: Job, c: zlo.client.Client, msgs: std.sync.Channel<zlo.Msg>, wake: zlo.host.Wake, cancel: std.tasks.CancelToken) needs { zlo.client.Wire, zlo.host.Pipe } {
     match move job {
-        .List { epoch } => {
-            let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.list(c)?) } catch { f => .Err(f) }
+        .List { epoch, have } => {
+            let got: Result<zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, zlo.client.Failure> = try { .Ok(zlo.client.inbox.list_changed(c, have)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Inbox(.Listed { epoch, got }))
         }
         .Mark { thread_id, action, epoch } => {
-            let got: Result<zlo.client.inbox.InboxListResponse, zlo.client.Failure> = try { .Ok(zlo.client.inbox.mutate(c, thread_id, action)?) } catch { f => .Err(f) }
+            let got: Result<zlo.client.Tagged<zlo.client.inbox.InboxListResponse>, zlo.client.Failure> = try { .Ok(zlo.client.inbox.mark(c, thread_id, action)?) } catch { f => .Err(f) }
             let _ = zlo.crew.tell(msgs, wake, .Inbox(.Marked { epoch, got }))
         }
         .Logo(j) => zlo.logos.run(move j, c, msgs, wake)
@@ -301,4 +320,4 @@ pub fn profile_gone(mut s: zlo.State, id: str) {
     profiles_changed(mut s)
 }
 
-pub fn profiles_changed(mut s: zlo.State) { s.inbox.epoch += 1; on(mut s, .Refresh) }
+pub fn profiles_changed(mut s: zlo.State) { s.inbox.epoch += 1; s.inbox.tag = ""; on(mut s, .Refresh) }

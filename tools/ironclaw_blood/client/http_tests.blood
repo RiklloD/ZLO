@@ -1,0 +1,111 @@
+/// What a call costs on the wire: packed answers, answers that have not changed, and answers that take their time.
+namespace zlo.client.http_calls
+
+fn rows(n: u64) -> str {
+    let out = "{\"rows\":["
+    for i in 0..n { out.push("${if i > 0 { "," } else { "" }}{\"thread_id\":\"thread-$i\",\"profile_id\":\"default\",\"state\":\"inbox\",\"last_activity_at\":1}") }
+    out.push("]}")
+    out
+}
+
+fn why(got: Result<Vec<u8>, zlo.client.Failure>) -> str { match got { .Ok(_) => "", .Err(f) => f.message.clone() } }
+
+test "an answer comes packed and is read as it was" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let text = rows(400)
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.Route { path: "/packed", status: 200, body: text.clone(), gzip: true },
+                // An older engine, or a stand-in between, that packs nothing.
+                zlo.client.fake.route("/plain", 200, text),
+                // A refusal is packed like any answer, and its words are still read.
+                zlo.client.fake.Route { path: "/refused", status: 409, body: "{\"error\":\"busy\",\"message\":\"Somebody else is at it.\"}", gzip: true },
+                zlo.client.fake.Route { path: "/damaged", status: 200, body: text.clone(), gzip: true, short: 40 },
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert std.text.from_utf8_lossy(c.call(.Get, "/packed", "") ?? []) == text
+            assert std.text.from_utf8_lossy(c.call(.Get, "/plain", "") ?? []) == text
+            assert why(try c.call(.Get, "/refused", "")).contains("Somebody else is at it.")
+            assert why(try c.call(.Get, "/damaged", "")) == "ZLO could not read the answer: it arrived damaged"
+            assert (zlo.client.send_once(c, .Get, "/packed", "", 5_000) ?? zlo.client.Answer { status: 0, retry_after: .None, body: [] }).body.len() == text.len()
+            // The caller's own bound holds for what it unpacks to.
+            let small = try { let _ = zlo.client.send_once(c, .Get, "/packed", "", 5_000, 4_096)?; "" } catch { f => f.message.clone() }
+            assert small == "ZLO could not read the answer: it is too large"
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert seen.all({ s => s.accepts == "gzip" && s.have.is_empty() })
+    }
+}
+
+test "what unpacks to more than the bound, or is packed otherwise, is refused" {
+    let zeros: Vec<u8> = Vec.filled(1_000_000, 0u8)
+    let packed = std.compress.gzip.compress(zeros)
+    assert packed.len() < 10_000
+    assert why(try zlo.client.unpacked("gzip", packed.clone(), 999_999)).contains("too large")
+    assert (zlo.client.unpacked("GZIP", packed.clone(), 1_000_000)?).len() == 1_000_000
+    assert why(try zlo.client.unpacked("br", packed.clone(), 1_000_000)).contains("(br)")
+    assert why(try zlo.client.unpacked("gzip", [1, 2, 3], 100)).contains("damaged")
+    assert (zlo.client.unpacked("", [1, 2, 3], 100)?).len() == 3
+    assert (zlo.client.unpacked("gzip", [], 100)?).is_empty()
+}
+
+test "a list and a map that have not changed cost no body" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let map = "{\"revision\":7,\"profiles\":[]}"
+        let seen = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                zlo.client.fake.Route { path: "/inbox", status: 200, body: rows(3), tag: "\"sha256-a\"" },
+                zlo.client.fake.Route { path: "/mission/map", status: 200, body: map.clone(), tag: "\"sha256-m\"" },
+                zlo.client.fake.route("/old/map", 200, map),
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            let first = zlo.client.inbox.list_changed(c, "") ?? zlo.client.Tagged {}
+            assert first.tag == "\"sha256-a\"" && first.got is .Some(_)
+            let again = zlo.client.inbox.list_changed(c, first.tag) ?? zlo.client.Tagged { tag: "none came" }
+            assert again.tag == first.tag && again.got is .None
+            // Something else is held: the whole of it comes.
+            assert (zlo.client.inbox.list_changed(c, "\"sha256-b\"") ?? zlo.client.Tagged {}).got is .Some(_)
+            // A mark brings the list under the list's own tag.
+            assert (zlo.client.inbox.mark(c, "thread-1", .Visit) ?? zlo.client.Tagged {}).tag == first.tag
+            let whole = zlo.client.mission.map_changed(c, "") ?? zlo.client.Tagged {}
+            assert whole.tag == "\"sha256-m\"" && whole.got is .Some(_)
+            let held = zlo.client.mission.map_changed(c, whole.tag) ?? zlo.client.Tagged { tag: "none came" }
+            assert held.tag == whole.tag && held.got is .None
+            // An older engine has no tag for it: every read is a whole one, as before.
+            let old = zlo.client.get_changed<zlo.client.mission.MissionMap>(c, "/old/map", "") ?? zlo.client.Tagged { tag: "none came" }
+            assert old.tag.is_empty() && old.got is .Some(_)
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+        assert [s.have.clone() for s in seen] == ["", "\"sha256-a\"", "\"sha256-b\"", "", "", "\"sha256-m\"", ""]
+    }
+}
+
+test "an answer that still arrives is waited for, and one that stopped is not" {
+    provide { zlo.client.fake.Loopback } {
+        let c = zlo.client.fake.client()?
+        let port = std.sync.Channel.new<u16>(1)
+        let text = rows(20)
+        let _ = scope {
+            let t = fork { zlo.client.fake.run(port, [
+                // Ten times as long as the limit in all, with a third of it between two pieces.
+                zlo.client.fake.Route { path: "/thin", status: 200, body: text.clone(), piece: text.len() / 30 + 1, every_ms: 100 },
+                zlo.client.fake.Route { path: "/stuck", status: 200, body: text.clone(), piece: text.len() / 2 + 1, every_ms: 900 },
+            ]) }
+            c.conn.base_url = zlo.client.fake.ready(port)
+            assert (c.call(.Get, "/thin", "", 300) ?? []).len() == text.len()
+            let stuck = try { let _ = c.call(.Get, "/stuck", "", 300)?; false } catch { f => f.kind is .TooLate }
+            assert stuck
+            zlo.client.fake.stop(c)
+            std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Channel.release(move port)
+    }
+}

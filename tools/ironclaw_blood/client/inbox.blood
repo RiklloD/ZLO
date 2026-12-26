@@ -433,10 +433,15 @@ priv fn rows_of(page: OldPage) -> InboxListResponse {
 }
 
 pub fn list(c: zlo.client.Client) -> InboxListResponse needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    zlo.client.get_document<InboxListResponse>(c, "${zlo.client.V2}/inbox") catch {
+    list_changed(c, "")?.got ?? InboxListResponse {}
+}
+
+/// The list, or word that the one tagged `have` still stands.
+pub fn list_changed(c: zlo.client.Client, have: str) -> zlo.client.Tagged<InboxListResponse> needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.get_changed<InboxListResponse>(c, "${zlo.client.V2}/inbox", have) catch {
         f => {
             if !f.is_not_found() { fail f.clone() }
-            rows_of(c.get<OldPage>("${zlo.client.V2}/threads?limit=${FALLBACK_THREADS}")?)
+            zlo.client.Tagged { got: .Some(rows_of(c.get<OldPage>("${zlo.client.V2}/threads?limit=${FALLBACK_THREADS}")?)) }
         }
     }
 }
@@ -447,7 +452,13 @@ priv struct MutateBody { action: InboxAction, until: Option<i64> }
 /// Pin, snooze (`until` unix ms), settle, visit… Answers with the list.
 pub fn mutate(c: zlo.client.Client, thread_id: str, action: InboxAction, until: Option<i64> = .None) -> InboxListResponse
     needs { zlo.client.Wire } fails { zlo.client.Failure } {
-    zlo.client.post_document(c, "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}", MutateBody { action, until })?
+    mark(c, thread_id, action, until)?.got ?? InboxListResponse {}
+}
+
+/// The same, with the tag of the list it answers with.
+pub fn mark(c: zlo.client.Client, thread_id: str, action: InboxAction, until: Option<i64> = .None) -> zlo.client.Tagged<InboxListResponse>
+    needs { zlo.client.Wire } fails { zlo.client.Failure } {
+    zlo.client.post_tagged(c, "${zlo.client.V2}/inbox/${zlo.client.seg(thread_id)}", MutateBody { action, until })?
 }
 
 @derive(std.Json)

@@ -88,7 +88,7 @@ test "the mission calls hit their routes" {
                 zlo.client.fake.route("POST /api/webchat/v2/mission/", 200, r#"{"revision":26}"#),
             ]) }
             c.conn.base_url = zlo.client.fake.ready(port)
-            assert (map(c) ?? MissionMap { revision: 0 }).revision == 40
+            assert ((map_changed(c, "") ?? zlo.client.Tagged {}).got ?? MissionMap { revision: 0 }).revision == 40
             assert (attention(c) ?? MissionAttentionResponse { revision: 0 }).revision == 19
             assert (try ledger(c, MissionLedgerRequest { limit: .Some(2) })).is_ok()
             assert (mark_attention(c, MissionAttentionMarkRequest { kind: .Question, source_ref: "x", action: .Nudged }) ?? MissionAck { revision: 0 }).revision == 26

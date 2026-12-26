@@ -23,11 +23,21 @@ namespace zlo.client.fake
 /// The real sockets a test of a call runs on.
 pub bundle Loopback = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone }
 
-pub struct Route { pub path: str, pub status: u16, pub body: str, pub content_type: str = "application/json" }
+pub struct Route {
+    pub path: str, pub status: u16, pub body: str, pub content_type: str = "application/json"
+    /// Its `ETag`; asked with the same one, it answers a bare 304.
+    pub tag: str = ""
+    /// Packed whenever the request allows it, or so many bytes short of whole.
+    pub gzip: bool = false
+    pub short: u64 = 0
+    /// Sent in pieces of this many bytes, with this long between them.
+    pub piece: u64 = 0
+    pub every_ms: i64 = 0
+}
 
-/// What the gateway saw: method and path, the Authorization header, the body.
+/// What the gateway saw: method and path, the Authorization header, the body, what may come packed and the tag held.
 @derive(std.Eq, std.Show)
-pub struct Seen { pub line: str, pub auth: str, pub body: str }
+pub struct Seen { pub line: str, pub auth: str, pub body: str, pub accepts: str = "", pub have: str = "" }
 
 pub fn route(path: str, status: u16, body: str) -> Route {
     Route { path: path.clone(), status, body: body.clone() }
@@ -49,7 +59,7 @@ pub fn stop(c: zlo.client.Client) needs { zlo.client.Wire } { let _ = c.call(.Ge
 
 /// Answers `routes` until `stop`, and answers what it saw. It tells its port
 /// through `port` and opens its own socket, which a fork cannot be given.
-pub fn run(port: std.sync.Channel<u16>, routes: Vec<Route>) -> Vec<Seen> needs { std.sys.Net } {
+pub fn run(port: std.sync.Channel<u16>, routes: Vec<Route>) -> Vec<Seen> needs { std.sys.Net, std.tasks.Tasks } {
     defer std.sync.Channel.close(port)
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 }) ?? return []
     defer std.sys.Net.close_quiet(move listener)
@@ -58,21 +68,35 @@ pub fn run(port: std.sync.Channel<u16>, routes: Vec<Route>) -> Vec<Seen> needs {
     loop {
         let peer = std.sys.Net.accept(listener) ?? return all
         let seen = read_request(peer)
-        std.sys.Net.send(peer, std.bytes.of_str(answer_to(seen.line, routes))) ?? ()
+        send_answer(peer, seen, routes)
         std.sys.Net.close_quiet(move peer)
         if seen.line == LAST { return all }
         all.push(seen)
     }
 }
 
-priv fn answer_to(line: str, routes: Vec<Route>) -> str {
+priv fn send_answer(peer: std.os.Fd, seen: Seen, routes: Vec<Route>) needs { std.sys.Net, std.tasks.Tasks } {
     let r = route("", 404, "{}")
     for x in routes {
-        if line.contains(x.path) { r = x.clone(); break }
+        if seen.line.contains(x.path) { r = x.clone(); break }
     }
+    let tag = if r.tag.is_empty() { "" } else { "etag: ${r.tag}\r\n" }
     // A 204 has no length, and Blood's client refuses one that says so.
-    if r.status == 204 { return "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n" }
-    "HTTP/1.1 ${r.status} OK\r\ncontent-type: ${r.content_type}\r\ncontent-length: ${r.body.len()}\r\nconnection: close\r\n\r\n${r.body}"
+    if r.status == 204 { std.sys.Net.send(peer, "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n") ?? (); return }
+    if !r.tag.is_empty() && seen.have == r.tag { std.sys.Net.send(peer, "HTTP/1.1 304 Not Modified\r\n${tag}connection: close\r\n\r\n") ?? (); return }
+    let packs = r.gzip && seen.accepts.contains("gzip")
+    let body: Vec<u8> = if packs { std.compress.gzip.compress(std.bytes.of_str(r.body)) } else { std.bytes.of_str(r.body) }
+    let whole = body.len() - r.short
+    let coding = if packs { "content-encoding: gzip\r\n" } else { "" }
+    std.sys.Net.send(peer, "HTTP/1.1 ${r.status} OK\r\ncontent-type: ${r.content_type}\r\n$tag${coding}content-length: ${whole}\r\nconnection: close\r\n\r\n") ?? ()
+    let step = if r.piece == 0 { std.num.max<u64>(whole, 1) } else { r.piece }
+    let at: u64 = 0
+    while at < whole {
+        let to = std.num.min<u64>(at + step, whole)
+        std.sys.Net.send(peer, body[at..to]) ?? return
+        at = to
+        if at < whole && r.every_ms > 0 { std.tasks.sleep(std.time.millis(r.every_ms)) ?? return }
+    }
 }
 
 /// One request, whole: its head, and as much body as its `content-length` says.
@@ -87,7 +111,7 @@ priv fn read_request(peer: std.os.Fd) -> Seen needs { std.sys.Net } {
         let want = std.num.parse_u64(header_of(head, "content-length")) ?? 0
         if n > 0 && (head_end == text.len() || got.len() - from < want) { continue }
         let line = head.lines().get(0) ?? ""
-        return Seen { line, auth: header_of(head, "authorization"), body: text[from..].clone() }
+        return Seen { line, auth: header_of(head, "authorization"), body: text[from..].clone(), accepts: header_of(head, "accept-encoding"), have: header_of(head, "if-none-match") }
     }
 }
 

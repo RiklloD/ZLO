@@ -6,8 +6,7 @@ namespace zlo.client
 /// when no answer came, or one larger than `max_bytes`.
 pub fn send_once(c: Client, method: http.Method, path: str, body: str, timeout_ms: u64, max_bytes: u64 = 67_108_864) -> Answer
     needs { Wire } fails { Failure } {
-    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
-    let plain = c.request(method, path)?.with_timeout(limits).with_max_response_bytes(max_bytes)
+    let plain = c.asking(method, path, timeout_ms)?.with_max_response_bytes(max_bytes)
     let req = if body.len() > 0 { http.ClientRequest.with_json_body(move plain, body) } else { move plain }
     exchange(req)?
 }
@@ -15,8 +14,7 @@ pub fn send_once(c: Client, method: http.Method, path: str, body: str, timeout_m
 /// Posts `data` as `content_type` and answers the bytes of a 2xx.
 pub fn send_file(c: Client, path: str, content_type: str, move data: Vec<u8>, timeout_ms: u64 = 60_000) -> Vec<u8>
     needs { Wire } fails { Failure } {
-    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
-    let plain = c.request(.Post, path)?.with_timeout(limits)
+    let plain = c.asking(.Post, path, timeout_ms)?
     let req = http.ClientRequest.with_bytes_body(move plain, move data).with_header("Content-Type", content_type) catch {
         _ => fail Failure.config("$content_type cannot be sent")
     }

@@ -34,3 +34,17 @@ pub fn post_document<B: std.Json, T: std.Json>(c: Client, path: str, body: B) ->
     let bytes = c.call(.Post, path, std.json.encode(body))?
     document<T>(bytes)?
 }
+
+/// A `GET` of a document that names what is held already (`have`, the tag it came with): one that has not changed
+/// costs no body.
+pub fn get_changed<T: std.Json>(c: Client, path: str, have: str) -> Tagged<T> needs { Wire } fails { Failure } {
+    let a = c.answered(.Get, path, "", have)?
+    if a.status == 304u16 { return Tagged { tag: have.clone(), got: .None } }
+    Tagged { tag: a.tag.clone(), got: .Some(document<T>(a.body)?) }
+}
+
+/// A `POST` whose answer is a document that is read elsewhere too, under the same tag.
+pub fn post_tagged<B: std.Json, T: std.Json>(c: Client, path: str, body: B) -> Tagged<T> needs { Wire } fails { Failure } {
+    let a = c.answered(.Post, path, std.json.encode(body), "")?
+    Tagged { tag: a.tag.clone(), got: .Some(document<T>(a.body)?) }
+}

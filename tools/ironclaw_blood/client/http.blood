@@ -94,13 +94,43 @@ pub fn Failure.from_client(e: http.ClientError) -> Failure {
     }
 }
 
-/// One answer: its status, what it asks us to wait, and its bytes.
-pub struct Answer { pub status: u16, pub retry_after: Option<u64>, pub body: Vec<u8> }
+/// One answer: its status, what it asks us to wait, its bytes as they were before they were packed for the way,
+/// and the tag that names exactly these (an older engine gives none).
+pub struct Answer { pub status: u16, pub retry_after: Option<u64>, pub body: Vec<u8>, pub tag: str = "" }
+
+/// What a read that named the tag of what is held already brought: `got` is nothing when that still stands, and
+/// `tag` names what is held from here on. Without a tag the next read is a whole one.
+pub struct Tagged<T> { pub tag: str = "", pub got: Option<T> = .None }
 
 /// A `Retry-After` header given in seconds.
 pub fn retry_after_of(stream: http.HttpStream) -> Option<u64> {
     let v = stream.header("Retry-After")?
     try { .Some(std.num.parse_u64(v.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// How long a call waits: for the connection, for the answer to begin, and for its next bytes. There is no limit on
+/// the whole of it: over a thin line a long answer takes its time, and one that still arrives is not given up.
+pub fn patience(timeout_ms: u64) -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: 0, idle_ms: timeout_ms }
+}
+
+/// A request whose answer may come packed; `exchange` unpacks it.
+pub fn Client.asking(c: Client, method: http.Method, path: str, timeout_ms: u64) -> http.ClientRequest fails { Failure } {
+    let plain = c.request(method, path)?.with_timeout(patience(timeout_ms))
+    plain.with_header("Accept-Encoding", "gzip") catch { _ => fail Failure.config("a request cannot be made") }
+}
+
+/// `body` as it was before it was packed as `coding`, `max` bytes at most: a few packed bytes can stand for any number.
+pub fn unpacked(coding: str, move body: Vec<u8>, max: u64) -> Vec<u8> fails { Failure } {
+    let name = coding.trim().lower()
+    // An answer without a body may still name the coding it would have had.
+    if name.is_empty() || name == "identity" || body.is_empty() { return body }
+    if name != "gzip" { fail Failure.decode("it is packed in a way this app does not know ($name)") }
+    std.compress.gzip.decompress(body, max) catch {
+        std.compress.gzip.Error.OutputTooLarge => fail Failure.decode("it is too large")
+        std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch =>
+            fail Failure.decode("it arrived damaged")
+    }
 }
 
 priv fn exchange(req: http.ClientRequest) -> Answer needs { Wire } fails { Failure } {
@@ -110,9 +140,11 @@ priv fn exchange(req: http.ClientRequest) -> Answer needs { Wire } fails { Failu
     defer http.HttpStream.close(move stream)
     let status = stream.status()
     let retry_after = retry_after_of(stream)
-    let body = stream.read_all_bytes() catch { e => fail Failure.from_client(e) }
-    if body.len() > MAX_ANSWER { fail Failure.decode("it is too large") }
-    Answer { status, retry_after, body }
+    let tag = stream.header("ETag") ?? ""
+    let coding = stream.header("Content-Encoding") ?? ""
+    let raw = stream.read_all_bytes() catch { e => fail Failure.from_client(e) }
+    let body = unpacked(coding, move raw, req.max_response_bytes)?
+    Answer { status, retry_after, body, tag }
 }
 
 /// How long to wait before try `attempt + 1`, in milliseconds.
@@ -121,15 +153,21 @@ pub fn retry_delay_ms(asked: Option<u64>, attempt: u64) -> u64 {
     std.num.min<u64>(500u64 << std.num.min<u64>(attempt, 4), 10_000)
 }
 
-/// Sends `body` (JSON text, or nothing when empty) and answers the bytes of a 2xx.
+/// Sends `body` (JSON text, or nothing when empty) and answers the bytes of a 2xx. `timeout_ms`: see `patience`.
 pub fn Client.call(c: Client, method: http.Method, path: str, body: str, timeout_ms: u64 = 30_000) -> Vec<u8>
     needs { Wire } fails { Failure } {
-    let limits = http.ClientTimeout { connect_ms: 5_000, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
-    let plain = c.request(method, path)?.with_timeout(limits).with_max_response_bytes(MAX_ANSWER)
+    c.answered(method, path, body, "", timeout_ms)?.body
+}
+
+/// The same with all of its answer. With `have`, the tag of what is held already, a 304 is one too: nothing else is new.
+pub fn Client.answered(c: Client, method: http.Method, path: str, body: str, have: str, timeout_ms: u64 = 30_000) -> Answer
+    needs { Wire } fails { Failure } {
+    let plain = c.asking(method, path, timeout_ms)?.with_max_response_bytes(MAX_ANSWER)
+    if !have.is_empty() { plain = plain.with_header("If-None-Match", have) catch { _ => fail Failure.config("a request cannot be made") } }
     let ready = if body.len() > 0 { http.ClientRequest.with_json_body(move plain, body) } else { move plain }
     loop (attempt: u64 = 0) {
         let a = exchange(ready)?
-        if a.status >= 200u16 && a.status < 300u16 { return a.body }
+        if a.status >= 200u16 && a.status < 300u16 || a.status == 304u16 && !have.is_empty() { return a }
         if a.status == 429u16 && attempt < MAX_RATE_LIMIT_RETRIES {
             let wait = retry_delay_ms(a.retry_after, attempt)
             std.tasks.sleep(std.time.millis(wait.to_i64())) catch { _ => fail Failure.of_kind(.Cancelled) }

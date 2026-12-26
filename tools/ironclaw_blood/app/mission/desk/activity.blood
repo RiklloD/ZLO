@@ -123,6 +123,16 @@ fn coming_up(s: zlo.State, mut v: ui.View<zlo.Msg>, x: zlo.mission.ahead.Soon) {
     v.col("ahead", ui.Box { h: .Hug, pad: ui.Insets { top: zlo.mission.desk.parts.APART } }) { mut v => zlo.mission.ahead.draw(s, mut v, x) }
 }
 
+/// What is said over an empty list. Before the first map was read nobody knows what waits or runs, and over a
+/// thin line that takes a while.
+fn nothing(s: zlo.State) -> (str, str) {
+    if !s.mission.loaded {
+        if s.mission.live.trouble is .Some(why) { return ("Your agents are out of reach", why.clone()) }
+        return ("One moment", "Finding out what waits on you and what is running.")
+    }
+    ("Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." })
+}
+
 /// The type of the rows, whose size their heights go by.
 fn type_size(s: zlo.State) -> f32 { s.l.scale }
 
@@ -173,7 +183,7 @@ fn all(s: zlo.State, mut v: ui.View<zlo.Msg>, still: [zlo.mission.desk.going.Gro
     zlo.mission.desk.parts.scroll(mut v, "mc-now-scroll", 0.0) { mut v =>
         zlo.kit.named(mut v, PAGE)
         // What matters most is said first, in words.
-        if none && lately.is_empty() && later.is_empty() && ahead.some.is_empty() { zlo.mission.desk.parts.empty(s, mut v, "Nothing waits on you", if zlo.mission.setup.mute(s) { "Nothing is running either. Your agents need an AI account first." } else { "Nothing is running either. Ask Nova for something." }) }
+        if none && lately.is_empty() && later.is_empty() && ahead.some.is_empty() { let quiet = nothing(s); zlo.mission.desk.parts.empty(s, mut v, quiet.0, quiet.1) }
         else {
             let n = zlo.mission.phrase.capital(zlo.mission.phrase.count(waits))
             zlo.mission.desk.parts.lead(s, mut v, if waits == 0 { "Nothing waits on you" } else if waits == 1 { "One thing waits on you" } else { "$n things wait on you" }, if waits > 0 { .Some(zlo.mission.optics.orange(p)) } else { .None })
