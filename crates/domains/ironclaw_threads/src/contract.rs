@@ -343,8 +343,8 @@ pub struct ThreadMessageRecord {
 
 /// New transcript rows must carry durable timestamps. Legacy rows persisted
 /// before this field existed still deserialize with `None` and remain readable,
-/// but all current writers should fail loudly if they try to append a fresh
-/// row without both stamps.
+/// but the durable (filesystem) writers fail loudly if they try to append a
+/// fresh row without both stamps.
 pub(crate) fn validate_new_message_timestamps(
     message: &ThreadMessageRecord,
     context: &'static str,
@@ -758,13 +758,6 @@ pub struct UpdateToolResultRecordRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeleteToolResultRecordRequest {
-    pub scope: ThreadScope,
-    pub thread_id: ThreadId,
-    pub result_ref: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateAssistantDraftRequest {
     pub scope: ThreadScope,
     pub thread_id: ThreadId,
@@ -1056,12 +1049,6 @@ pub struct CreateSummaryArtifactRequest {
     pub content: MessageContent,
     pub model_context_policy: Option<SummaryModelContextPolicy>,
     pub context_mode: Option<SummaryContextMode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateThreadGoalRequest {
-    pub thread_id: ThreadId,
-    pub goal: ThreadGoal,
 }
 
 /// Whether `append_assistant_draft` / `append_finalized_assistant_message`

@@ -326,7 +326,7 @@ The skip policy is per-trigger, not global. Other triggers may continue to fire 
 The global due/active repository queries are intentionally host-owned poller
 plumbing, not capability APIs.
 
-- `list_due_triggers` and `list_active_triggers` are the raw repository
+- `list_due_triggers` and `list_active_triggers_after` are the raw repository
   queries used by the trusted poller path.
 - Trigger-owned poller code must keep worker-local call sites explicit about the
   trusted poller transition without adding a user-facing capability surface.

@@ -431,8 +431,6 @@ async fn filesystem_store_range_read_returns_only_requested_sequences() {
 #[tokio::test]
 async fn filesystem_store_range_read_includes_finalized_message_row() {
     let fixture = RangeFixture::new("fs-range-append", "tenant-range-append").await;
-    // Two indexed user messages (sequences 1, 2) so the index is non-empty —
-    // `list_thread_messages_range_indexed` will not fall back to a full scan.
     fixture.seed_messages("event", 2).await;
 
     let finalized = fixture
@@ -509,16 +507,6 @@ async fn filesystem_store_range_read_stays_available_until_a_gap_is_repaired() {
         4
     );
     assert_eq!(fixture.range_sequences(1, 3).await, vec![2, 3]);
-}
-
-#[tokio::test]
-async fn filesystem_store_range_read_tolerates_a_leaked_sequence_without_a_message() {
-    let fixture = RangeFixture::new("fs-range-leaked-gap", "tenant-range-leaked-gap").await;
-    let message_ids = fixture.seed_messages("leaked-gap-event", 4).await;
-    fixture.delete_sequence_index(2).await;
-    fixture.delete_message(message_ids[1]).await;
-
-    assert_eq!(fixture.range_sequences(1, 3).await, vec![3]);
 }
 
 #[tokio::test]

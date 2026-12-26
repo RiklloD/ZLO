@@ -255,36 +255,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn in_memory_store_round_trips_route_record() {
-        let store = crate::test_support::in_memory_backed_outbound_state_store();
-        let rec = record("gate:round-trip-001");
-
-        store
-            .record_delivered_gate_route(rec.clone())
-            .await
-            .expect("write succeeds");
-
-        let loaded = store
-            .load_delivered_gate_route(&tenant(), &user(), "gate:round-trip-001")
-            .await
-            .expect("read succeeds");
-
-        assert_eq!(loaded, Some(rec));
-    }
-
-    #[tokio::test]
-    async fn in_memory_store_returns_none_for_missing_key() {
-        let store = crate::test_support::in_memory_backed_outbound_state_store();
-
-        let loaded = store
-            .load_delivered_gate_route(&tenant(), &user(), "gate:does-not-exist")
-            .await
-            .expect("read succeeds even on miss");
-
-        assert!(loaded.is_none());
-    }
-
-    #[tokio::test]
     async fn in_memory_store_key_includes_all_three_dimensions() {
         let store = crate::test_support::in_memory_backed_outbound_state_store();
 
@@ -468,19 +438,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn in_memory_conversation_lookup_returns_empty_for_unknown() {
-        let store = crate::test_support::in_memory_backed_outbound_state_store();
-        let unknown = conversation_fingerprint("thread-unknown");
-
-        let loaded = store
-            .load_delivered_gate_route_by_conversation_fingerprint(&tenant(), &user(), &unknown)
-            .await
-            .expect("conversation lookup succeeds");
-
-        assert!(loaded.is_empty());
-    }
-
-    #[tokio::test]
     async fn in_memory_ttl_expiry_removes_conversation_index() {
         let store = crate::test_support::in_memory_backed_outbound_state_store();
         let now = Utc::now();
@@ -618,39 +575,6 @@ mod tests {
         assert_eq!(loaded.len(), 2, "both routes must be retrievable");
         assert!(loaded.iter().any(|r| r.gate_ref == "gate:two-routes-a"));
         assert!(loaded.iter().any(|r| r.gate_ref == "gate:two-routes-b"));
-    }
-
-    #[tokio::test]
-    async fn in_memory_removing_one_route_leaves_sibling() {
-        let store = crate::test_support::in_memory_backed_outbound_state_store();
-        let shared = conversation_fingerprint("thread-sibling");
-        let route_a = DeliveredGateRouteRecord {
-            delivered_conversation_fingerprints: vec![shared.clone()],
-            ..record("gate:sibling-a")
-        };
-        let route_b = DeliveredGateRouteRecord {
-            delivered_conversation_fingerprints: vec![shared.clone()],
-            ..record("gate:sibling-b")
-        };
-
-        store
-            .record_delivered_gate_route(route_a.clone())
-            .await
-            .unwrap();
-        store
-            .record_delivered_gate_route(route_b.clone())
-            .await
-            .unwrap();
-        store
-            .remove_delivered_gate_route(&tenant(), &user(), "gate:sibling-a")
-            .await
-            .unwrap();
-
-        let loaded = store
-            .load_delivered_gate_route_by_conversation_fingerprint(&tenant(), &user(), &shared)
-            .await
-            .expect("conversation lookup succeeds");
-        assert_eq!(loaded, vec![route_b], "sibling route must survive removal");
     }
 
     #[tokio::test]

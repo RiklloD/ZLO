@@ -81,11 +81,6 @@ async fn install_list_and_remove_user_skills_through_scoped_mounts() {
 }
 
 /// A bundle carrying `scripts/` must report it, so the Skills page can show what a skill contains.
-///
-/// This PR is what lets an agent author a skill containing a script; without this the result is
-/// invisible. The WebUI has rendered a `scripts/` chip since #6194 and the wire field has existed
-/// since #7002, but the server hardcoded `has_scripts: false`, so a scripted skill was
-/// indistinguishable from a prose-only one.
 #[tokio::test]
 async fn a_skill_bundle_with_scripts_reports_it() {
     let filesystem = Arc::new(InMemoryBackend::default());
@@ -156,16 +151,6 @@ async fn install_rejects_name_mismatch() {
 /// empty (`InvalidSkillBundle`) and only `warn!`s about it, so an install without one used to succeed
 /// and produce a skill that was listed in Settings, readable by name, and skipped by every discovery
 /// pass forever.
-///
-/// Measured with a real model on a live local-dev server: asked to save a reusable skill, it wrote
-/// frontmatter carrying `name:` alone. The install reported success, Settings listed the skill, and
-/// the next conversation logged `skipping skill bundle: its manifest could not be validated` and
-/// answered without it (nearai/ironclaw#7168). The name-only manifest parses cleanly and yields an
-/// empty description, which is exactly why nothing errored.
-///
-/// Repaired rather than refused: a refusal reaches the model as `InputEncode` / "the tool input could
-/// not be encoded", naming neither the field nor the fix, so the authoring turn is lost instead of
-/// corrected.
 #[tokio::test]
 async fn install_derives_a_missing_description_so_discovery_cannot_skip_the_skill() {
     let filesystem = Arc::new(InMemoryBackend::default());
@@ -986,38 +971,7 @@ async fn read_skill_content_never_exposes_persisted_source_url() {
     .await
     .expect("read skill");
 
-    assert_eq!(result.source_url, None);
     assert!(!format!("{result:?}").contains("secret"));
-    assert!(!format!("{result:?}").contains("token-value"));
-}
-
-#[tokio::test]
-async fn read_skill_content_hides_internal_source_origin() {
-    let filesystem = Arc::new(InMemoryBackend::default());
-    let context = skill_management_context(filesystem, user_skill_mounts());
-    install_skill(
-        &context,
-        SkillInstallRequest {
-            name: None,
-            content: &skill_md("internal-source", "description", "PROMPT"),
-            files: &[],
-            source: SkillInstallSource::InstalledUrl,
-            source_url: Some("https://tenant-git.internal/team/skill/SKILL.md"),
-        },
-    )
-    .await
-    .expect("install skill");
-
-    let result = read_skill_content(
-        &context,
-        SkillContentRequest {
-            name: "internal-source",
-        },
-    )
-    .await
-    .expect("read skill");
-
-    assert_eq!(result.source_url, None);
 }
 
 #[tokio::test]

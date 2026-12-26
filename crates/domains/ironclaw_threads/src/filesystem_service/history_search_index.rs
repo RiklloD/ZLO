@@ -181,7 +181,6 @@ where
                 Err(error) => Some(Err(error)),
             })
             .collect::<Result<_, _>>()?;
-        let reprojected = stale.len();
         if !stale.is_empty() {
             match self.migrate_transcript_page(scope, true, stale).await? {
                 TranscriptPageOutcome::Committed => {}
@@ -191,7 +190,6 @@ where
                     return Ok(MessageSearchIndexProgress {
                         complete: false,
                         scanned,
-                        reprojected: 0,
                     });
                 }
             }
@@ -208,7 +206,6 @@ where
             return Ok(MessageSearchIndexProgress {
                 complete: true,
                 scanned,
-                reprojected,
             });
         }
         if let Some(next) = next {
@@ -234,7 +231,6 @@ where
         Ok(MessageSearchIndexProgress {
             complete: false,
             scanned,
-            reprojected,
         })
     }
 

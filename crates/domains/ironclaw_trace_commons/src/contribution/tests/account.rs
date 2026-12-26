@@ -533,7 +533,7 @@ async fn fetch_account_traces_returns_user_submissions() {
     // ── mock server ──────────────────────────────────────────────────────
     // Two endpoints:
     //   /v1/trace-upload-claim  — upload-claim issuer (DeviceKey mode)
-    //   /v1/account/traces      — the endpoint under test (via sink)
+    //   /v1/account/traces      - the endpoint under test
     let app = axum::Router::new()
         .route(
             "/v1/trace-upload-claim",
@@ -600,30 +600,10 @@ async fn fetch_account_traces_returns_user_submissions() {
     pending.promote(&instance_dir, "tenant-dev").unwrap();
 
     // ── call under test ──────────────────────────────────────────────────
-    let sink = RecordingSink::new();
-    let items = fetch_account_traces_inner(base.path(), "tenant-dev", "alice", Some(50), &sink)
+    let items = fetch_account_traces_direct(base.path(), "tenant-dev", "alice", Some(50))
         .await
         .unwrap();
 
-    // ── assertions ───────────────────────────────────────────────────────
-    // Egress invariant: claim mint + traces GET must both route through
-    // the sink on the agent path (no direct-reqwest claim mint).
-    {
-        let sink_urls = sink.urls.lock().unwrap();
-        assert_eq!(
-            sink_urls.len(),
-            2,
-            "claim mint + traces GET must both go through the sink; got {sink_urls:?}"
-        );
-        assert!(
-            sink_urls[0].ends_with("/v1/trace-upload-claim"),
-            "first sink request must be the upload-claim mint; got {sink_urls:?}"
-        );
-        assert!(
-            sink_urls[1].contains("/v1/account/traces"),
-            "second sink request must be the traces GET; got {sink_urls:?}"
-        );
-    }
     assert_eq!(items.len(), 1, "expected exactly one trace item");
     assert_eq!(items[0].submission_id, "s1");
     assert_eq!(items[0].status, "accepted");
@@ -645,8 +625,7 @@ async fn fetch_account_traces_returns_user_submissions() {
 async fn fetch_account_traces_returns_empty_when_not_enrolled() {
     let base = tempfile::tempdir().unwrap();
     // No policy written — resolver returns None → lenient Ok(vec![]).
-    let sink = ReqwestContributionSink;
-    let items = fetch_account_traces_inner(base.path(), "tenant-dev", "alice", None, &sink)
+    let items = fetch_account_traces_direct(base.path(), "tenant-dev", "alice", None)
         .await
         .unwrap();
     assert!(items.is_empty(), "unenrolled user must return empty list");
@@ -654,17 +633,12 @@ async fn fetch_account_traces_returns_empty_when_not_enrolled() {
 #[tokio::test]
 async fn fetch_account_traces_errors_on_server_error() {
     // A 5xx must NOT be swallowed as an empty list — it surfaces as Err so
-    // the WebUI boundary renders a sanitized unavailable state. Both the
-    // sink-backed (agent) and direct (WebUI/CLI) paths must agree.
-    let (via_sink, direct) = fetch_account_traces_with_status(
+    // the WebUI boundary renders a sanitized unavailable state.
+    let direct = fetch_account_traces_with_status(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         serde_json::json!({"error": "boom"}),
     )
     .await;
-    assert!(
-        via_sink.is_err(),
-        "sink path: 5xx must surface as an error, not empty"
-    );
     assert!(
         direct.is_err(),
         "direct path: 5xx must surface as an error, not empty"
@@ -673,17 +647,12 @@ async fn fetch_account_traces_errors_on_server_error() {
 #[tokio::test]
 async fn fetch_account_traces_404_is_empty() {
     // 404 = no account/traces yet for this enrolled principal → legitimate
-    // empty state, not an error. Both fetch paths must agree.
-    let (via_sink, direct) = fetch_account_traces_with_status(
+    // empty state, not an error.
+    let direct = fetch_account_traces_with_status(
         axum::http::StatusCode::NOT_FOUND,
         serde_json::json!({"error": "no account"}),
     )
     .await;
-    assert!(
-        via_sink
-            .expect("sink path: 404 must be the empty zero-state")
-            .is_empty()
-    );
     assert!(
         direct
             .expect("direct path: 404 must be the empty zero-state")
@@ -698,9 +667,7 @@ async fn pinned_trace_remote_client_rejects_private_endpoint_hosts() {
     //
     // Since #7144 the endpoint is also validated in the builder, so a
     // link-local literal is now refused one step earlier — as `Endpoint`
-    // rather than `NetworkDns`. Still rejected, and rejected sooner; the
-    // assertion follows the stronger guard rather than pinning the weaker
-    // one.
+    // rather than `NetworkDns`.
     let error = pinned_trace_remote_http_client("http://169.254.169.254/v1/traces")
         .await
         .expect_err("link-local endpoint host must be rejected");

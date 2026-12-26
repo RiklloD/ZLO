@@ -508,10 +508,6 @@ impl TriggerRepository for CasMissRepository {
         self.inner.list_due_triggers(now, limit).await
     }
 
-    async fn list_active_triggers(&self, limit: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        self.inner.list_active_triggers(limit).await
-    }
-
     async fn list_active_triggers_after(
         &self,
         after: Option<ironclaw_triggers::ActiveTriggerScanCursor>,

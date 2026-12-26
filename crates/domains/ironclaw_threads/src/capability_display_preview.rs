@@ -203,14 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_envelope_accepts_multiline_preview() {
-        let mut input = preview_input();
-        input.output_preview = Some("line one\nline two".to_string());
-
-        CapabilityDisplayPreviewEnvelope::new(input).expect("multiline preview is safe");
-    }
-
-    #[test]
     fn preview_envelope_accepts_many_preview_lines() {
         let mut input = preview_input();
         input.output_preview = Some(

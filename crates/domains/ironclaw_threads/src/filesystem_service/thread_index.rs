@@ -360,6 +360,11 @@ where
         Ok(source)
     }
 
+    /// Stamp `thread.updated_at = now` at a turn boundary (inbound accept,
+    /// finalized assistant append) so `list_threads_for_scope` orders by
+    /// genuine recency without scanning transcripts. The index row is the
+    /// recency authority for listing; avoiding a full `thread.json` CAS here
+    /// keeps activity writes row-shaped.
     pub(super) async fn touch_thread_index_updated_at(
         &self,
         scope: &ThreadScope,

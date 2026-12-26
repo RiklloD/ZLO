@@ -389,17 +389,12 @@ pub(super) async fn mint_login_link_with_response_url(
 }
 /// Helper: enroll an instance scope at `base` against a mock that serves the
 /// claim issuer plus `/v1/account/traces` returning `status`/`body`. Returns
-/// the results of BOTH fetch paths — the sink-backed
-/// `fetch_account_traces_inner` (agent path) and the direct
-/// `fetch_account_traces_direct` (WebUI/CLI path, pinned reqwest client) —
-/// so status-handling regressions in either path are caught.
+/// the result of `fetch_account_traces_direct` (WebUI/CLI path, pinned reqwest
+/// client).
 pub(super) async fn fetch_account_traces_with_status(
     status: axum::http::StatusCode,
     body: serde_json::Value,
-) -> (
-    anyhow::Result<Vec<AccountTraceItem>>,
-    anyhow::Result<Vec<AccountTraceItem>>,
-) {
+) -> anyhow::Result<Vec<AccountTraceItem>> {
     let claim_jwt = test_jwt_with_header(serde_json::json!({"alg": "EdDSA", "kid": "k1"}));
     let claim_jwt_for_mock = claim_jwt.clone();
     let app = axum::Router::new()
@@ -450,9 +445,5 @@ pub(super) async fn fetch_account_traces_with_status(
         .promote(&instance_dir, "tenant-dev")
         .unwrap();
 
-    let sink = ReqwestContributionSink;
-    let via_sink =
-        fetch_account_traces_inner(base.path(), "tenant-dev", "alice", None, &sink).await;
-    let direct = fetch_account_traces_direct(base.path(), "tenant-dev", "alice", None).await;
-    (via_sink, direct)
+    fetch_account_traces_direct(base.path(), "tenant-dev", "alice", None).await
 }

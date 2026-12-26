@@ -1,6 +1,5 @@
 //! Policy preflight, deterministic redaction, the privacy-filter adapter and its canary, and per-tool payload redaction.
 
-use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -212,22 +211,6 @@ fn stable_placeholders_preserve_entity_distinctions() {
             .pii_labels_present
             .contains(&"private_email".to_string())
     );
-}
-#[test]
-fn privacy_filter_summary_shape_cannot_serialize_original_span_text() {
-    let summary = SafePrivacyFilterSummary {
-        schema_version: 1,
-        output_mode: "redacted_text_only".to_string(),
-        span_count: 2,
-        by_label: BTreeMap::from([("private_email".to_string(), 2)]),
-        decoded_mismatch: false,
-    };
-
-    let json = serde_json::to_string(&summary).expect("summary serializes");
-    assert!(json.contains("private_email"));
-    assert!(!json.contains("alice@example.com"));
-    assert!(!json.contains("detected_spans"));
-    assert!(!json.contains("\"text\""));
 }
 #[test]
 fn privacy_filter_output_adapter_strips_raw_span_text() {

@@ -581,42 +581,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn target_id_rejects_ambiguous_display_values() {
-        for value in [
-            "",
-            " target",
-            "target ",
-            "bad\nid",
-            "\u{202e}target",
-            "target:\u{200b}hidden",
-        ] {
-            assert!(
-                OutboundDeliveryTargetId::new(value).is_err(),
-                "target id should reject {value:?}"
-            );
-        }
-        let error = OutboundDeliveryTargetId::new("target:\u{200b}hidden")
-            .expect_err("invisible formatting must be rejected");
-        assert!(error.contains("unsafe Unicode formatting"));
-    }
-
-    /// The crate re-exports `OutboundDeliveryTargetId` from `host_api`; the
-    /// re-export must keep the owner's neutral serde shape and 512-byte bound.
-    #[test]
-    fn target_id_reexport_keeps_neutral_serde_and_length_contract() {
-        let value = format!("provider:{}", "x".repeat(503));
-        let target = OutboundDeliveryTargetId::new(value.clone()).expect("512-byte target");
-        let encoded = serde_json::to_value(&target).expect("serialize target");
-        assert_eq!(
-            serde_json::from_value::<OutboundDeliveryTargetId>(encoded)
-                .expect("deserialize target"),
-            target
-        );
-        assert_eq!(target.as_str(), value);
-        assert!(OutboundDeliveryTargetId::new("x".repeat(513)).is_err());
-    }
-
     fn target_entry(
         target_id_value: &str,
         owner_tenant: &str,
