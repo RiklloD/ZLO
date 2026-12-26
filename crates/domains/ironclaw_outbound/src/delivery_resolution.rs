@@ -386,19 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn communication_delivery_resolution_serializes_all_variants() {
-        assert_json_serializes(CommunicationDeliveryResolution::candidate(
-            CommunicationDeliveryCandidate {
-                target: reply_ref("reply:candidate"),
-                kind: OutboundPushKind::FinalReply,
-            },
-        ));
-        assert_json_serializes(CommunicationDeliveryResolution::NoDelivery {
-            reason: SystemEventReasonCode::Operator,
-        });
-    }
-
-    #[test]
     fn delivery_target_capabilities_round_trip() {
         let capabilities = DeliveryTargetCapabilities {
             final_replies: true,
@@ -413,18 +400,6 @@ mod tests {
         let decoded: DeliveryTargetCapabilities =
             from_str(&json).expect("deserialize capabilities");
         assert_eq!(decoded, capabilities);
-    }
-
-    #[test]
-    fn delivery_target_capabilities_default_is_all_false_and_empty_modalities() {
-        let capabilities = DeliveryTargetCapabilities::default();
-
-        assert!(!capabilities.final_replies);
-        assert!(!capabilities.progress);
-        assert!(!capabilities.gate_prompts);
-        assert!(!capabilities.auth_prompts);
-        assert!(!capabilities.notifications);
-        assert!(capabilities.modalities.is_empty());
     }
 
     #[test]
@@ -480,12 +455,5 @@ mod tests {
         let json = to_string(&value).expect("serialize value");
         let decoded: T = from_str(&json).expect("deserialize value");
         assert_eq!(decoded, value);
-    }
-
-    fn assert_json_serializes<T>(value: T)
-    where
-        T: Serialize + std::fmt::Debug,
-    {
-        to_string(&value).expect("serialize value");
     }
 }

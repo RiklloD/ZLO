@@ -9,18 +9,18 @@ use ironclaw_threads::{
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
     AppendToolResultReferenceRequest, AttachmentKind, AttachmentRef,
     CapabilityDisplayPreviewEnvelope, CapabilityDisplayPreviewEnvelopeInput,
-    CapabilityDisplayPreviewStatus, CreateSummaryArtifactRequest, DeleteToolResultRecordRequest,
-    EnsureThreadRequest, FinalizedAssistantMessageByRunRequest,
-    FinalizedToolResultReferenceRequest, InMemorySessionThreadService,
-    InboundMessageReplayMetadata, ListThreadsForScopeRequest, LoadContextMessagesRequest,
-    LoadContextWindowRequest, MessageContent, MessageKind, MessageStatus,
-    ProviderToolCallReferenceEnvelope, PutToolResultRecordRequest, ReadToolResultRecordRequest,
-    RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
-    SessionThreadService, SummaryContextMode, SummaryKind, SummaryModelContextPolicy,
-    TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadHistoryRequest, ThreadMessageId,
-    ThreadMessageRangeRequest, ThreadScope, ToolResultRecordRead, ToolResultRecordReadError,
-    ToolResultRecordSelection, ToolResultReferenceEnvelope, ToolResultSafeSummary,
-    UpdateAssistantDraftRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    CapabilityDisplayPreviewStatus, CreateSummaryArtifactRequest, EnsureThreadRequest,
+    FinalizedAssistantMessageByRunRequest, FinalizedToolResultReferenceRequest,
+    InMemorySessionThreadService, InboundMessageReplayMetadata, ListThreadsForScopeRequest,
+    LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageKind,
+    MessageStatus, ProviderToolCallReferenceEnvelope, PutToolResultRecordRequest,
+    ReadToolResultRecordRequest, RedactMessageRequest, ReplayAcceptedInboundMessageRequest,
+    SessionThreadError, SessionThreadService, SummaryContextMode, SummaryKind,
+    SummaryModelContextPolicy, TOOL_RESULT_RECORD_READ_MAX_BYTES, ThreadHistoryRequest,
+    ThreadMessageId, ThreadMessageRangeRequest, ThreadScope, ToolResultRecordRead,
+    ToolResultRecordReadError, ToolResultRecordSelection, ToolResultReferenceEnvelope,
+    ToolResultSafeSummary, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
+    UpdateToolResultReferenceRequest,
 };
 
 fn scope(label: &str) -> ThreadScope {
@@ -575,20 +575,12 @@ async fn tool_result_records_are_scope_bound_idempotent_and_bounded() {
     };
     assert_eq!(updated_chunk.content, updated);
 
-    service
-        .delete_tool_result_record(DeleteToolResultRecordRequest {
-            scope: owner_scope,
-            thread_id: thread.thread_id.clone(),
-            result_ref,
-        })
-        .await
-        .expect("delete succeeds");
     assert!(
         service
             .read_tool_result_record(ReadToolResultRecordRequest {
                 scope: scope("durable-tool-result"),
                 thread_id: thread.thread_id,
-                result_ref: "result:durable-tool-result".to_string(),
+                result_ref: "result:never-stored".to_string(),
                 offset: 0,
                 max_bytes: 8,
                 selection: ToolResultRecordSelection::Bytes,

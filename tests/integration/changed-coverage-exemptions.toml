@@ -269,7 +269,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/domains/ironclaw_outbound/src/ids.rs"
-lines = [103, 104]
+lines = [99, 100]
 owner = "@nearai/reborn"
 reason = "Struct field declarations; only the turn type names changed. Not executable, so the file contributes no instrumented lines."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -942,8 +942,7 @@ review_after = "2026-11-01"
 
 [[exemption]]
 path = "crates/domains/ironclaw_threads/src/filesystem_service.rs"
-lines = [1732, 1733, 1749, 1761]
-branch_lines = [1685]
+lines = [1711, 1712, 1728, 1740]
 owner = "@nearai/reborn"
 reason = "read_thread_message miss/error arms: the reconcile point-read only runs after a mark_message_queued failure, which integration cannot inject. Crate-tier service tests cover the read."
 issue = "https://github.com/nearai/ironclaw/issues/7006"
@@ -951,7 +950,7 @@ review_after = "2026-11-01"
 
 [[exemption]]
 path = "crates/domains/ironclaw_threads/src/in_memory.rs"
-lines = [350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363]
+lines = [349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362]
 owner = "@nearai/reborn"
 reason = "In-memory backend read_thread_message: integration composes the filesystem thread service; the in-memory backend is exercised by crate-tier tests."
 issue = "https://github.com/nearai/ironclaw/issues/7006"
@@ -960,10 +959,10 @@ review_after = "2026-11-01"
 [[exemption]]
 path = "crates/domains/ironclaw_threads/src/service.rs"
 lines = [
-  56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-  73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
-  425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436,
-  437, 438, 439, 440, 441, 442, 443, 444, 445, 446,
+  55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
+  67, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+  83, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424,
+  425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435,
 ]
 owner = "@nearai/reborn"
 reason = "Default trait-impl Backend-error stubs for mark_message_queued/read_thread_message (both production backends override them) and the Arc<S> forwarding lines; crate-tier tests cover both."
@@ -1159,8 +1158,8 @@ review_after = "2026-11-02"
 
 [[exemption]]
 path = "crates/domains/ironclaw_threads/src/filesystem_service/thread_index.rs"
-lines = [418, 419, 420, 421, 710]
-branch_lines = [417, 710]
+lines = [423, 424, 425, 426, 715]
+branch_lines = [422, 715]
 owner = "@nearai/reborn"
 reason = "Thread-index contracts cover title seeding, redaction clearing, migration backfill, and bounded cache eviction. The residual title arm is the idempotent no-op for a missing projection row; the eviction arm depends on HashSet iteration choosing the protected key first and is scheduler/hash-seed dependent while both externally visible outcomes preserve the bound."
 issue = "https://github.com/nearai/ironclaw/issues/6974"
@@ -1851,9 +1850,7 @@ review_after = "2026-10-31"
 
 [[exemption]]
 path = "crates/domains/ironclaw_trace_commons/src/contribution/envelope.rs"
-lines = [
-  458, 459, 460, 461, 462, 463, 464, 465, 466, 467, 468,
-]
+lines = [443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
 issue = "https://github.com/nearai/ironclaw/issues/6963"
@@ -1864,14 +1861,14 @@ path = "crates/domains/ironclaw_trace_commons/src/contribution/maintenance.rs"
 lines = [
   67, 89, 90, 91, 94, 97, 115, 120, 121, 122, 125, 140,
   141, 142, 143, 152, 153, 154, 155, 188, 189, 248, 303, 304,
-  317, 318, 319, 322, 324, 325, 326, 329, 434, 478, 494, 496,
-  528, 548, 551, 553, 642, 644, 645, 647, 648, 652, 661, 662,
-  672, 674, 675, 677, 678, 713, 714, 715, 718, 741, 742, 744,
-  779, 790, 810, 811, 812, 813, 815, 816, 817, 818, 819, 820,
-  821, 850, 851, 853, 856, 876, 877, 879, 882, 885, 886, 887,
-  888, 889, 890, 891, 894, 895, 896, 897, 898, 899, 900, 924,
-  925, 926, 929, 931, 932, 933, 935, 938, 939, 940, 941, 942,
-  945, 946, 947, 948, 951, 963, 965, 967, 971, 972, 974, 976,
+  317, 318, 319, 322, 324, 325, 326, 329, 434, 478, 489, 491,
+  523, 618, 620, 621, 623, 624, 628, 637, 638, 648, 650, 651,
+  653, 654, 689, 690, 691, 694, 717, 718, 720, 755, 766, 786,
+  787, 788, 789, 791, 792, 793, 794, 795, 796, 797, 826, 827,
+  829, 832, 852, 853, 855, 858, 861, 862, 863, 864, 865, 866,
+  867, 870, 871, 872, 873, 874, 875, 876, 900, 901, 902, 905,
+  907, 908, 909, 911, 914, 915, 916, 917, 918, 921, 922, 923,
+  924, 927, 939, 941, 943, 947, 948, 950, 952,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
@@ -1895,8 +1892,7 @@ review_after = "2026-10-31"
 path = "crates/domains/ironclaw_trace_commons/src/contribution/policy.rs"
 lines = [
   80, 81, 82, 83, 85, 106, 107, 108, 109, 111, 112, 113,
-  114, 115, 116, 211, 212, 213, 214, 215, 216, 217, 242, 243,
-  244, 245, 247, 248, 249, 285, 286, 287,
+  114, 115, 116, 231, 232, 268, 269, 270,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
@@ -1907,17 +1903,16 @@ review_after = "2026-10-31"
 path = "crates/domains/ironclaw_trace_commons/src/contribution/privacy.rs"
 lines = [
   60, 61, 73, 74, 129, 167, 168, 169, 179, 180, 181, 182,
-  184, 185, 196, 197, 198, 199, 200, 201, 202, 203, 211, 212,
-  213, 214, 217, 218, 219, 220, 284, 286, 316, 317, 318, 319,
-  321, 322, 323, 324, 369, 370, 371, 374, 381, 382, 384, 385,
-  386, 387, 388, 389, 390, 391, 392, 393, 399, 400, 401, 403,
-  405, 406, 439, 440, 441, 442, 443, 455, 456, 457, 458, 460,
-  461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472,
-  473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484,
-  487, 488, 489, 490, 491, 544, 583, 585, 586, 587, 588, 589,
-  590, 591, 592, 594, 595, 596, 597, 598, 599, 601, 630, 631,
-  632, 633, 634, 665, 666, 667, 668, 669, 670, 671, 834, 835,
-  836, 837, 865, 866, 867, 876, 921, 934, 936, 954, 955,
+  184, 185, 196, 197, 198, 199, 200, 201, 202, 203, 208, 272,
+  274, 304, 305, 306, 307, 309, 310, 311, 312, 357, 358, 359,
+  362, 369, 370, 372, 373, 374, 375, 376, 377, 378, 379, 380,
+  381, 387, 388, 389, 391, 393, 394, 427, 428, 429, 430, 431,
+  443, 444, 445, 446, 448, 449, 450, 451, 452, 453, 454, 455,
+  456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 467,
+  468, 469, 470, 471, 472, 475, 476, 477, 478, 479, 532, 571,
+  573, 574, 575, 576, 577, 578, 579, 580, 582, 583, 584, 585,
+  586, 587, 589, 618, 619, 620, 621, 622, 653, 654, 655, 656,
+  657, 658, 659, 822, 823, 824, 825, 853, 854, 855, 864,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
@@ -1928,12 +1923,12 @@ review_after = "2026-10-31"
 path = "crates/domains/ironclaw_trace_commons/src/contribution/queue.rs"
 lines = [
   149, 150, 276, 277, 278, 279, 280, 281, 411, 412, 413, 475,
-  506, 507, 508, 509, 510, 541, 549, 566, 567, 704, 705, 706,
-  714, 715, 716, 717, 720, 721, 722, 723, 725, 837, 852, 857,
-  858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 870, 871,
-  872, 873, 874, 875, 877, 878, 879, 880, 881, 882, 891, 892,
-  893, 894, 895, 896, 936, 1081, 1086, 1097, 1098, 1099, 1102, 1132,
-  1135, 1185, 1186, 1188,
+  506, 507, 508, 509, 510, 541, 549, 566, 567, 697, 698, 699,
+  707, 708, 709, 710, 713, 714, 715, 716, 718, 830, 845, 850,
+  851, 852, 853, 854, 855, 856, 857, 858, 859, 860, 863, 864,
+  865, 866, 867, 868, 870, 871, 872, 873, 874, 875, 884, 885,
+  886, 887, 888, 889, 929, 1074, 1079, 1090, 1091, 1092, 1095, 1125,
+  1128,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
@@ -1948,9 +1943,8 @@ lines = [
   184, 185, 217, 225, 226, 227, 234, 235, 236, 237, 248, 251,
   252, 268, 269, 271, 272, 273, 276, 277, 281, 282, 283, 284,
   289, 290, 301, 302, 303, 304, 361, 362, 363, 364, 365, 366,
-  367, 368, 369, 370, 371, 372, 373, 374, 375, 393, 394, 395,
-  396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 417, 423,
-  459, 460, 461, 462, 482,
+  367, 368, 369, 370, 371, 372, 373, 385, 391, 427, 428, 429,
+  430,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."
@@ -1993,16 +1987,14 @@ review_after = "2026-10-31"
 [[exemption]]
 path = "crates/domains/ironclaw_trace_commons/src/contribution/remote/profile.rs"
 lines = [
-  54, 90, 91, 92, 93, 94, 95, 96, 103, 104, 105, 106,
-  107, 109, 110, 111, 112, 113, 114, 115, 116, 131, 132, 133,
-  194, 195, 196, 197, 198, 199, 200, 201, 207, 208, 209, 210,
-  211, 212, 213, 215, 216, 217, 218, 219, 220, 221, 222, 223,
-  224, 241, 250, 251, 252, 253, 254, 255, 287, 288, 289, 290,
-  291, 292, 293, 295, 296, 297, 298, 299, 300, 301, 302, 303,
-  309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320,
-  321, 322, 336, 337, 347, 348, 350, 372, 376, 384, 385, 386,
-  463, 464, 493, 508, 509, 511, 514, 522, 523, 535, 536, 538,
-  540,
+  54, 93, 94, 95, 96, 97, 99, 100, 101, 102, 103, 104,
+  105, 106, 121, 122, 123, 174, 175, 176, 177, 178, 179, 180,
+  182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 208, 217,
+  218, 219, 220, 221, 222, 256, 257, 258, 259, 260, 261, 262,
+  264, 265, 266, 267, 268, 269, 270, 271, 272, 278, 279, 280,
+  281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 305,
+  306, 316, 317, 319, 341, 345, 353, 354, 355, 432, 433, 462,
+  477, 478, 480, 483, 491, 492, 504, 505, 507, 509,
 ]
 owner = "@nearai/reborn"
 reason = "Verbatim intra-crate split of contribution.rs into chartered modules (#7124 in #7139); re-attribution artifact — the same queue run passed the ironclaw_trace_commons per-crate covered-line floor, proving no coverage was lost."

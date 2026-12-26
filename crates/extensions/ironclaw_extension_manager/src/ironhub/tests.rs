@@ -1824,7 +1824,6 @@ async fn forced_skill_replacement_failure_restores_installed_skill_without_expos
         .expect("restored skill is readable");
     assert_eq!(restored.content.as_bytes(), old_skill);
     assert_eq!(restored.source, ManagedSkillSource::Installed);
-    assert_eq!(restored.source_url, None);
     let listed = skill_management
         .list_for_scope(scope)
         .await

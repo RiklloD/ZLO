@@ -274,7 +274,6 @@ fn load_bundled_skill(path: &Path) -> LoadedSkill {
         prompt_content: parsed.prompt_content,
         trust: SkillTrust::Trusted,
         source: SkillSource::Bundled(PathBuf::from(path)),
-        content_hash: String::new(),
         compiled_patterns,
         lowercased_keywords,
         lowercased_exclude_keywords,

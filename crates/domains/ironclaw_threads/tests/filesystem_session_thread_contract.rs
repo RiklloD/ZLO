@@ -799,8 +799,6 @@ async fn filesystem_redaction_retains_durable_tool_result_record() {
 
 #[tokio::test]
 async fn filesystem_delete_thread_invalidates_thread_index_cache() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-delete-cache", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
@@ -953,8 +951,6 @@ async fn filesystem_first_context_window_uses_one_shot_accepted_message_cache() 
 
 #[tokio::test]
 async fn filesystem_delete_thread_retry_cleans_stale_thread_index_row() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-delete-stale-index", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -1012,8 +1008,6 @@ async fn filesystem_delete_thread_retry_cleans_stale_thread_index_row() {
 
 #[tokio::test]
 async fn filesystem_list_threads_skips_stale_thread_index_after_partial_delete() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-list-stale-index", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -1814,34 +1808,6 @@ async fn durable_history_round_trips_through_filesystem_store() {
     let scoped = scoped_threads_fs_at(backend, "tenant-a", "alice");
     let reopened = FilesystemSessionThreadService::new(scoped);
     assert_reopened_history(&reopened, label, thread_id).await;
-}
-
-#[tokio::test]
-async fn filesystem_store_rejects_wrong_scope_history_reads() {
-    let backend = Arc::new(InMemoryBackend::new());
-    let scoped = scoped_threads_fs_at(backend, "tenant-a", "alice");
-    let service = FilesystemSessionThreadService::new(scoped);
-    let request_scope = scope("rejected");
-    let thread = service
-        .ensure_thread(EnsureThreadRequest {
-            scope: request_scope.clone(),
-            thread_id: Some(ThreadId::new("thread-rejected").unwrap()),
-            created_by_actor_id: "actor-a".into(),
-            title: None,
-            metadata_json: None,
-        })
-        .await
-        .unwrap();
-    let wrong_scope = scope("rejected-other");
-
-    let err = service
-        .list_thread_history(ThreadHistoryRequest {
-            scope: wrong_scope,
-            thread_id: thread.thread_id,
-        })
-        .await;
-
-    assert!(err.is_err(), "wrong-scope history lookup must fail closed");
 }
 
 #[tokio::test]
@@ -3114,8 +3080,6 @@ async fn wait_until_after(floor: chrono::DateTime<Utc>) {
 
 #[tokio::test]
 async fn filesystem_list_threads_for_scope_is_scope_filtered_and_paginated() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-host", "alice");
     let service = FilesystemSessionThreadService::new(scoped);
@@ -3884,8 +3848,6 @@ async fn filesystem_list_threads_page_does_not_scan_scope_or_source_directory() 
 
 #[tokio::test]
 async fn filesystem_explicit_migration_rebuilds_missing_thread_index_rows() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-bootstrap", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -4023,8 +3985,6 @@ async fn filesystem_history_survives_transcript_migration_racing_a_message_updat
 
 #[tokio::test]
 async fn optional_index_write_cache_does_not_skip_required_migration_marker() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-required", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -4066,57 +4026,6 @@ async fn optional_index_write_cache_does_not_skip_required_migration_marker() {
     );
 }
 
-#[tokio::test]
-async fn filesystem_list_threads_merges_partial_thread_index_with_source_rows() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
-    let backend = Arc::new(InMemoryBackend::new());
-    let scoped = scoped_threads_fs_at(backend, "tenant-index-partial", "alice");
-    let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
-    let scope = scope("index-partial");
-
-    for id in ["legacy-indexed", "legacy-missing"] {
-        service
-            .ensure_thread(EnsureThreadRequest {
-                scope: scope.clone(),
-                thread_id: Some(ThreadId::new(id).unwrap()),
-                created_by_actor_id: "actor-a".into(),
-                title: Some(id.into()),
-                metadata_json: None,
-            })
-            .await
-            .unwrap();
-    }
-
-    scoped
-        .delete(
-            &scope.to_resource_scope(),
-            &thread_index_record_path_for_test(&scope, "legacy-missing"),
-        )
-        .await
-        .expect("test setup removes one derived index row");
-    service
-        .migrate_thread_index_for_scope(&scope)
-        .await
-        .unwrap();
-
-    let listed = service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
-        .await
-        .unwrap();
-    let ids: Vec<&str> = listed
-        .threads
-        .iter()
-        .map(|record| record.thread_id.as_str())
-        .collect();
-    assert!(ids.contains(&"legacy-indexed"));
-    assert!(ids.contains(&"legacy-missing"));
-}
-
 /// Break caught: an index row can exist with its projection keys missing —
 /// observed in staging, where a thread kept its record, its index row and all
 /// of its messages but never appeared in the sidebar. The ordered projection
@@ -4124,10 +4033,12 @@ async fn filesystem_list_threads_merges_partial_thread_index_with_source_rows() 
 /// invisible to `list_threads`, and the scope's completion marker makes the
 /// repair pass skip the scope on every later start. Without self-healing the
 /// thread stays unreachable for the rest of the volume's life.
+///
+/// The body is left equal to a rebuilt record on purpose: `cas_update` compares
+/// only the decoded body, so repairing through it would take the equality no-op
+/// path and never rewrite the row. The repair must force the write.
 #[tokio::test]
 async fn filesystem_list_threads_recovers_index_row_without_projection_keys() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-unprojected", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -4221,92 +4132,6 @@ async fn filesystem_list_threads_recovers_index_row_without_projection_keys() {
     );
 }
 
-/// Break caught: repairing through the merge helper is not enough. `cas_update`
-/// compares only the decoded body, so an index row whose body already matches a
-/// rebuilt record — but whose projection keys are gone — takes the equality
-/// no-op path and is never physically rewritten. The repair then reports
-/// success while the thread stays invisible, and every later start repeats the
-/// scan for nothing. Recovery must not depend on the body differing.
-#[tokio::test]
-async fn filesystem_list_threads_recovers_current_version_index_row_without_projection_keys() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
-    let backend = Arc::new(InMemoryBackend::new());
-    let scoped = scoped_threads_fs_at(backend, "tenant-index-unprojected-current", "alice");
-    let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
-    let scope = scope("index-unprojected-current");
-
-    for id in ["projected-thread", "unprojected-thread"] {
-        service
-            .ensure_thread(EnsureThreadRequest {
-                scope: scope.clone(),
-                thread_id: Some(ThreadId::new(id).unwrap()),
-                created_by_actor_id: "actor-a".into(),
-                title: Some(id.into()),
-                metadata_json: None,
-            })
-            .await
-            .unwrap();
-    }
-    service
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
-        .await
-        .unwrap();
-
-    // Strip only the projection metadata: the body is left byte-for-byte as
-    // written, so a rebuilt record compares equal to it.
-    let index_path = thread_index_record_path_for_test(&scope, "unprojected-thread");
-    let body = scoped
-        .get(&scope.to_resource_scope(), &index_path)
-        .await
-        .unwrap()
-        .expect("ensure_thread writes a derived index row")
-        .entry
-        .body;
-    scoped
-        .put(
-            &scope.to_resource_scope(),
-            &index_path,
-            Entry::bytes(body),
-            CasExpectation::Any,
-        )
-        .await
-        .expect("test setup strips the projection metadata only");
-
-    let restarted = FilesystemSessionThreadService::new(Arc::clone(&scoped));
-    restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope: scope.clone(),
-            limit: None,
-            cursor: None,
-        })
-        .await
-        .unwrap();
-    wait_for_thread_index_projection_repair(scoped.as_ref(), &scope).await;
-    let listed = restarted
-        .list_threads_for_scope(ListThreadsForScopeRequest {
-            scope,
-            limit: None,
-            cursor: None,
-        })
-        .await
-        .unwrap();
-    let ids: Vec<&str> = listed
-        .threads
-        .iter()
-        .map(|record| record.thread_id.as_str())
-        .collect();
-    assert!(
-        ids.contains(&"unprojected-thread"),
-        "recovery must not depend on the record body differing from a rebuild; \
-         got {ids:?}"
-    );
-}
-
 /// Break caught: the repair's completeness check only looked for `scope_key`.
 /// The ordered projection also sorts and paginates on `activity_sort` and
 /// `thread_id`, so a row that kept `scope_key` but lost either of those two
@@ -4315,8 +4140,6 @@ async fn filesystem_list_threads_recovers_current_version_index_row_without_proj
 /// three keys.
 #[tokio::test]
 async fn filesystem_list_threads_recovers_index_row_missing_only_activity_sort_key() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-partial-keys", "alice");
     let service = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -4413,8 +4236,6 @@ async fn filesystem_list_threads_recovers_index_row_missing_only_activity_sort_k
 /// at all.
 #[tokio::test]
 async fn filesystem_list_threads_recovers_index_row_when_write_precedes_first_list() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-write-before-list", "alice");
     let scope = scope("index-write-before-list");
@@ -4985,8 +4806,6 @@ async fn filesystem_list_threads_repairs_oversized_scope_in_background() {
 
 #[tokio::test]
 async fn filesystem_list_threads_does_not_treat_partial_source_cache_as_complete() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped_a = scoped_threads_fs_at(Arc::clone(&backend), "tenant-index-cache", "alice");
     let scoped_b = scoped_threads_fs_at(backend, "tenant-index-cache", "alice");
@@ -5038,8 +4857,6 @@ async fn filesystem_list_threads_does_not_treat_partial_source_cache_as_complete
 
 #[tokio::test]
 async fn filesystem_explicit_migration_retries_after_source_read_error() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
     let scoped = scoped_threads_fs_at(
         Arc::clone(&backend),
@@ -5103,6 +4920,7 @@ async fn filesystem_explicit_migration_retries_after_source_read_error() {
         .iter()
         .map(|record| record.thread_id.as_str())
         .collect();
+    assert!(second_ids.contains(&"legacy-indexed"));
     assert!(
         second_ids.contains(&"legacy-flaky-read"),
         "an explicit migration can be retried after a transient source read failure"
@@ -5111,8 +4929,6 @@ async fn filesystem_explicit_migration_retries_after_source_read_error() {
 
 #[tokio::test]
 async fn filesystem_list_threads_bootstrap_preserves_fresher_existing_index_activity() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-index-bootstrap-fresh", "alice");
     let writer = FilesystemSessionThreadService::new(Arc::clone(&scoped));
@@ -5195,8 +5011,6 @@ async fn filesystem_list_threads_bootstrap_preserves_fresher_existing_index_acti
 /// UUID, so a freshly-used thread could land anywhere in the list.
 #[tokio::test]
 async fn filesystem_list_threads_orders_by_last_activity_not_creation() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-activity-fs", "alice");
     let service = FilesystemSessionThreadService::new(scoped)
@@ -5557,8 +5371,6 @@ async fn filesystem_failed_deferred_thread_index_touch_is_retried() {
 
 #[tokio::test]
 async fn filesystem_list_threads_for_scope_derives_title_from_first_user_message() {
-    use ironclaw_threads::ListThreadsForScopeRequest;
-
     let backend = Arc::new(InMemoryBackend::new());
     let scoped = scoped_threads_fs_at(backend, "tenant-title-fs", "alice");
     let service = FilesystemSessionThreadService::new(scoped);

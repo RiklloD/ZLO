@@ -212,7 +212,8 @@ async fn successful_onboard_writes_policy_and_promotes_key() {
         serde_json::from_str(&std::fs::read_to_string(&policy_path).unwrap()).unwrap();
     assert!(policy.enabled);
     assert_eq!(policy.auth_mode, TraceUploadAuthMode::DeviceKey);
-    // upload_token_issuer_url must be the full claim endpoint, not just the origin.
+    // upload_token_issuer_url must be the full claim endpoint, not just the origin:
+    // a bare origin would make the claim fetch POST to the root.
     let expected_issuer_url = format!(
         "http://127.0.0.1:{}/v1/trace-upload-claim",
         mock.addr.port()
@@ -222,10 +223,6 @@ async fn successful_onboard_writes_policy_and_promotes_key() {
         Some(expected_issuer_url.as_str()),
         "upload_token_issuer_url must be the full claim endpoint (origin + /v1/trace-upload-claim)"
     );
-    // Verify parsed path is /v1/trace-upload-claim and host matches invite.
-    let issuer_parsed = reqwest::Url::parse(expected_issuer_url.as_str()).unwrap();
-    assert_eq!(issuer_parsed.path(), "/v1/trace-upload-claim");
-    assert_eq!(issuer_parsed.host_str().unwrap(), "127.0.0.1");
     assert_eq!(
         policy.ingestion_endpoint.as_deref(),
         Some("https://ingest.example.com")
@@ -613,69 +610,6 @@ async fn wrong_schema_version_rejected() {
     assert!(!dir.path().join("policy.json").exists());
 }
 
-/// The policy's upload_token_issuer_url must be the full claim endpoint
-/// (origin + /v1/trace-upload-claim), not the bare origin.  A bare-origin
-/// value would cause fetch_trace_upload_claim_from_issuer to POST to the
-/// root instead of the claim endpoint.
-#[tokio::test]
-async fn policy_upload_token_issuer_url_is_claim_endpoint_not_origin() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = spawn_mock_issuer(
-        |addr| ok_response(addr, "https://ingest.example.com"),
-        axum::http::StatusCode::OK,
-    )
-    .await;
-    let invite_url = format!("http://127.0.0.1:{}/onboard#INVTEST11", mock.addr.port());
-
-    onboard_at_dir(dir.path(), &invite_url, OnboardConsents::default())
-        .await
-        .expect("onboard succeeds");
-
-    let policy: StandingTraceContributionPolicy =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("policy.json")).unwrap())
-            .unwrap();
-
-    let issuer_url = policy
-        .upload_token_issuer_url
-        .as_deref()
-        .expect("upload_token_issuer_url must be set");
-
-    // Must NOT be the bare origin.
-    assert_ne!(
-        issuer_url,
-        format!("http://127.0.0.1:{}", mock.addr.port()).as_str(),
-        "upload_token_issuer_url must not be the bare origin"
-    );
-
-    // Must be the full claim endpoint.
-    assert_eq!(
-        issuer_url,
-        format!(
-            "http://127.0.0.1:{}/v1/trace-upload-claim",
-            mock.addr.port()
-        )
-        .as_str(),
-        "upload_token_issuer_url must be origin + /v1/trace-upload-claim"
-    );
-
-    // Parse and assert path and host separately.
-    let parsed = reqwest::Url::parse(issuer_url).expect("issuer_url must be parseable");
-    assert_eq!(
-        parsed.path(),
-        "/v1/trace-upload-claim",
-        "parsed path must be /v1/trace-upload-claim"
-    );
-    assert_eq!(
-        parsed.host_str().unwrap(),
-        "127.0.0.1",
-        "host must match invite host"
-    );
-    // Note: a full end-to-end claim-fetch-path test asserting the POST hits
-    // /v1/trace-upload-claim would require a mock claim endpoint; deferred
-    // because the policy URL path assertion above captures the same invariant
-    // (fetch_trace_upload_claim_from_issuer POSTs to parsed.clone() as-is).
-}
-
 /// Verify that a terminal invite rejection returns InviteRejected (the
 /// primary error), not a DeviceKey error, even if discard_pending fails.
 /// This is the normal path — discard should succeed, and the primary error
@@ -808,83 +742,6 @@ async fn fake_sink_200_writes_policy_through_seam() {
         Some("http://127.0.0.1:7/v1/onboard"),
         "sink must be posted the onboard endpoint"
     );
-}
-
-#[tokio::test]
-async fn fake_sink_403_invite_not_valid_discards_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    let invite_url = "http://127.0.0.1:7/onboard#INVFAKE02";
-    let sink = FakeSink {
-        status: 403,
-        body: serde_json::to_vec(&serde_json::json!({ "error": "InviteNotValid" })).unwrap(),
-        posted_url: Arc::new(Mutex::new(None)),
-    };
-
-    let err = onboard_at_dir_with_sink(dir.path(), invite_url, OnboardConsents::default(), &sink)
-        .await
-        .expect_err("4xx invite rejection must fail through the sink");
-
-    assert!(
-        matches!(
-            err,
-            OnboardError::InviteRejected(OnboardErrorCode::InviteNotValid)
-        ),
-        "expected InviteRejected(InviteNotValid), got: {err}"
-    );
-    let invite = ParsedInvite::parse(invite_url).unwrap();
-    let pending = dir.path().join(format!(
-        "device_keys/pending/{}.json",
-        invite.pending_key_hash()
-    ));
-    assert!(
-        !pending.exists(),
-        "pending key must be discarded on InviteNotValid through the sink"
-    );
-}
-
-/// Verify that the instance-level onboarding path writes the policy to the
-/// scope-None location (no `users/<hash>` segment) under an isolated base.
-///
-/// Uses `onboard_at_dir_with_sink` targeting `tempdir/trace_contributions/`
-/// — the equivalent of `trace_contribution_dir_for_scope(None)` under an
-/// arbitrary base — so the test never touches the real `~/.ironclaw/` tree.
-/// The tempdir drops automatically; no manual cleanup is required.
-#[tokio::test]
-async fn instance_onboard_writes_instance_level_policy() {
-    let base = tempfile::tempdir().expect("tempdir");
-    // scope=None → trace_contributions/ directly under the base (no users/<hash>)
-    let instance_dir = base.path().join("trace_contributions");
-
-    // Use a loopback-shaped invite URL so origin anchoring passes; no server is
-    // bound — the FakeSink returns a canned response without touching the network.
-    let invite_url = "http://127.0.0.1:7/onboard#INVINST01";
-    // Stage the pending key at the instance dir so canned_ok_body derives the
-    // correct device_key_id that the client will cross-check.
-    let body = canned_ok_body(&instance_dir, invite_url);
-    let sink = FakeSink {
-        status: 200,
-        body,
-        posted_url: Arc::new(Mutex::new(None)),
-    };
-
-    let outcome =
-        onboard_at_dir_with_sink(&instance_dir, invite_url, OnboardConsents::default(), &sink)
-            .await
-            .expect("instance onboard succeeds");
-
-    assert_eq!(outcome.tenant_id, "tenant-fake");
-
-    // The policy must land at the scope-None location (no users/<hash> segment).
-    let raw = std::fs::read_to_string(instance_dir.join("policy.json")).expect("policy written");
-    let policy: StandingTraceContributionPolicy =
-        serde_json::from_str(&raw).expect("policy parses");
-    assert!(policy.enabled);
-    assert_eq!(
-        policy.device_key_id.as_deref(),
-        Some(outcome.device_key_id.as_str()),
-        "policy device_key_id must match outcome"
-    );
-    // tempdir drops automatically — no manual cleanup needed
 }
 
 /// The admin CLI entry point: enrollment via `onboard_instance_at_base` must

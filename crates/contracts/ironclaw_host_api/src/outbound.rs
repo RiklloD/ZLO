@@ -126,8 +126,13 @@ mod tests {
         );
 
         assert!(OutboundDeliveryTargetId::new("x".repeat(513)).is_err());
+        assert!(OutboundDeliveryTargetId::new("").is_err());
         assert!(OutboundDeliveryTargetId::new(" target").is_err());
+        assert!(OutboundDeliveryTargetId::new("target ").is_err());
         assert!(OutboundDeliveryTargetId::new("target\n").is_err());
-        assert!(OutboundDeliveryTargetId::new("target:\u{200b}hidden").is_err());
+        assert!(OutboundDeliveryTargetId::new("\u{202e}target").is_err());
+        let error = OutboundDeliveryTargetId::new("target:\u{200b}hidden")
+            .expect_err("invisible formatting must be rejected");
+        assert!(error.contains("unsafe Unicode formatting"));
     }
 }

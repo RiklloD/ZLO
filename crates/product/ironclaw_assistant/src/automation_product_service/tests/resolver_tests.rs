@@ -195,11 +195,6 @@ impl TriggerRepository for FailingThreadLookupRepository {
             reason: "stub".to_string(),
         })
     }
-    async fn list_active_triggers(&self, _: usize) -> Result<Vec<TriggerRecord>, TriggerError> {
-        Err(TriggerError::Backend {
-            reason: "stub".to_string(),
-        })
-    }
     async fn list_active_triggers_after(
         &self,
         _: Option<ActiveTriggerScanCursor>,

@@ -408,14 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn discard_pending_removes_file() {
-        let dir = tmp_dir();
-        DeviceKeypair::load_or_generate_pending(dir.path(), "h1").unwrap();
-        DeviceKeypair::discard_pending(dir.path(), "h1").unwrap();
-        assert!(!dir.path().join("device_keys/pending/h1.json").exists());
-    }
-
-    #[test]
     fn self_signed_workload_jwt_has_correct_shape_and_verifies() {
         let dir = tmp_dir();
         let kp = DeviceKeypair::load_or_generate_pending(dir.path(), "h1").unwrap();

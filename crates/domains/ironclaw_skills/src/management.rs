@@ -289,12 +289,13 @@ pub struct SkillContentRequest<'a> {
     pub name: &'a str,
 }
 
+/// Persisted origins are host-maintenance metadata: keep them out of this
+/// caller/model-visible read result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillContentResult {
     pub name: String,
     pub content: String,
     pub source: SkillSource,
-    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -754,9 +755,6 @@ pub async fn read_skill_content(
         name: request.name.to_string(),
         content,
         source,
-        // Persisted origins are host-maintenance metadata. Keep them out of
-        // the caller/model-visible read result.
-        source_url: None,
     })
 }
 

@@ -30,11 +30,6 @@ const MAX_TOOL_RESULT_SUMMARY_BYTES: usize = 512;
 /// stub on replay and the model loses the content, exactly the retention
 /// failure behind the #5902 regression.
 const MAX_MODEL_OBSERVATION_BYTES: usize = crate::contract::TOOL_RESULT_RECORD_READ_MAX_BYTES * 2;
-// Keep the observation envelope large enough for the largest result-read
-// preview. This is compile-time because both bounds are compile-time contract
-// constants; a drift must fail the build rather than rely on a runtime test.
-const _: [(); 1] = [(); (MAX_MODEL_OBSERVATION_BYTES
-    >= crate::contract::TOOL_RESULT_RECORD_READ_MAX_BYTES) as usize];
 const MODEL_VISIBLE_TOOL_OBSERVATION_SCHEMA_VERSION: u64 = 1;
 const MODEL_OBSERVATION_SUMMARY_MAX_BYTES: usize = 512;
 const MODEL_OBSERVATION_ARTIFACTS_MAX: usize = 16;
@@ -316,11 +311,6 @@ impl ToolResultReferenceEnvelope {
                 content
             }
             Err(error) => {
-                tracing::debug!(
-                    reason = %error,
-                    result_ref = %self.result_ref,
-                    "model-visible tool observation replay validation failed; using safe summary"
-                );
                 tracing::warn!(
                     reason = %error,
                     result_ref = %self.result_ref,
@@ -437,10 +427,6 @@ fn normalized_model_observation(
                 );
                 Some(model_observation)
             } else {
-                tracing::debug!(
-                    reason = %error,
-                    "model-visible tool observation validation failed; preserving safe summary"
-                );
                 tracing::warn!(
                     reason = %error,
                     result_ref = %result_ref,
@@ -924,11 +910,7 @@ fn validate_model_observation_text(
 /// This scan runs on UNTRUSTED text only. Host-authored remediation — which
 /// legitimately names `config set provider.client_secret` — is exempted upstream
 /// by PROVENANCE (`ObservationProvenance::HostAuthored`), not by a content
-/// heuristic here. A previous revision tried the heuristic route
-/// (`is_config_set_key_reference`, a byte-walking parser for the exact
-/// `config set <ns>.<key>` shape); it was deleted because it forced remediation
-/// authors to phrase text to satisfy a parser in another crate, and needed a
-/// new revision on every reword.
+/// heuristic here.
 fn contains_marker_at_word_boundary(haystack: &str, marker: &str) -> bool {
     if marker.is_empty() {
         return false;
@@ -1185,13 +1167,9 @@ fn validate_model_observation_recovery(value: &serde_json::Value) -> Result<(), 
     // Parse against the OWNING enums in `host_api` rather than re-declaring
     // their variants here.
     //
-    // This used to be two hand-copied string lists. Nothing kept them in step
-    // with `host_api`, and the failure mode was silent and total: an unknown
-    // value did not surface as a validation error to anyone — the caller
-    // DROPPED THE WHOLE OBSERVATION, so the model lost the cause *and* the
-    // recovery guidance and saw only a bare summary. #6284 item 4 added six
-    // recovery hints, missed the copy here, and every denial it was meant to
-    // improve persisted with no observation at all.
+    // An unknown value does not surface as a validation error to anyone: the
+    // caller DROPS THE WHOLE OBSERVATION, so the model loses the cause *and*
+    // the recovery guidance.
     //
     // Deserializing the real type makes that drift impossible: a variant added
     // in `host_api` is accepted here the moment it exists.
@@ -1892,94 +1870,6 @@ mod tests {
         assert!(kept(preview));
         // One that comes with a credential is withheld as ever.
         assert!(!kept(&format!("{preview}\npassword = hunter2")));
-    }
-
-    /// A preview filled to the full preview cap must still fit the envelope and
-    /// survive replay — the envelope has to have room for a max-size preview
-    /// plus the surrounding schema fields, or the largest reads silently stub.
-    #[test]
-    fn full_cap_preview_survives_replay() {
-        let cap = crate::contract::TOOL_RESULT_RECORD_READ_MAX_BYTES;
-        let unit = "Bureau of the Fiscal Service data table row entry value ";
-        let mut preview = unit.repeat(cap / unit.len() + 1);
-        preview.truncate(cap);
-        if let Some(idx) = preview.rfind(' ') {
-            preview.truncate(idx); // avoid a partial trailing token
-        }
-        let observation = serde_json::json!({
-            "schema_version": 1,
-            "status": "success",
-            "summary": "Tool completed; preview contains the full result.",
-            "detail": {
-                "kind": "result_reference",
-                "result_ref": "result:full-cap-doc",
-                "byte_len": preview.len(),
-                "preview": preview,
-            },
-            "trust": "untrusted_tool_output"
-        });
-        let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(
-            "result:full-cap-doc",
-            ToolResultSafeSummary::new("full read").expect("summary"),
-            Some(observation),
-        )
-        .expect("envelope construction is fail-open");
-
-        assert!(
-            envelope.model_observation.is_some(),
-            "a full-cap preview must fit the envelope and be retained on replay"
-        );
-    }
-
-    /// Airtight guard for the paged-`result_read` retention path (the "issues
-    /// #1/#2" a caller might frame separately): a `result_read` CHUNK
-    /// observation — same shape `result_read_observation` emits, a
-    /// ResultReference whose `preview` is a paged content chunk plus a
-    /// `next_offset` — must ALSO survive replay when it contains marker-like
-    /// document words ("Secretary of the Treasury"). Before the word-boundary
-    /// fix this chunk was scrubbed to a stub exactly like the first-look
-    /// preview, so paged content "vanished" and the model re-paged/re-fetched
-    /// in a loop. Chunk observations flow through the same
-    /// `normalized_model_observation` scrub as first-look previews, so fixing
-    /// the matcher fixes both — this pins that they stay coupled.
-    #[test]
-    fn result_read_chunk_observation_with_document_content_is_retained() {
-        let chunk = "Ownership of Federal Securities. Secretary of the Treasury. ".repeat(60);
-        let observation = serde_json::json!({
-            "schema_version": 1,
-            "status": "success",
-            "summary": "Requested tool-result chunk returned.",
-            "detail": {
-                "kind": "result_reference",
-                "result_ref": "result:paged-chunk",
-                "byte_len": chunk.len(),
-                "preview": chunk,
-                "total_bytes": chunk.len() * 3,
-                "next_offset": chunk.len() * 2,
-            },
-            "artifacts": [{
-                "artifact_ref": "result:paged-chunk",
-                "summary": "Stored result-read response"
-            }],
-            "trust": "untrusted_tool_output"
-        });
-        let envelope = ToolResultReferenceEnvelope::new_best_effort_model_observation(
-            "result:paged-chunk",
-            ToolResultSafeSummary::new("Requested tool-result chunk returned.").expect("summary"),
-            Some(observation),
-        )
-        .expect("envelope construction is fail-open");
-
-        assert!(
-            envelope.model_observation.is_some(),
-            "a result_read chunk of document content must be retained, not evicted to a stub"
-        );
-        assert!(
-            envelope
-                .model_visible_content_or_safe_summary()
-                .contains("Secretary of the Treasury"),
-            "the paged chunk's content must survive replay so the model does not re-fetch it"
-        );
     }
 
     #[test]

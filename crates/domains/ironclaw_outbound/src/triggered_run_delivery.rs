@@ -16,8 +16,6 @@
 //!   managed task lifecycle instead of reporting an unpersisted completion.
 //! - Personal scope only: non-personal triggers fail closed with `Denied`.
 
-use std::sync::Arc;
-
 use chrono::{DateTime, Utc};
 use ironclaw_host_api::ids::UserId;
 use ironclaw_host_api::turn::{TurnRunId, TurnScope};
@@ -133,20 +131,6 @@ pub trait TriggeredRunDelivery: Send + Sync {
     /// Notify configured channels that a fire permanently failed before run
     /// submission. There is deliberately no synthetic run id.
     async fn on_trigger_failed_before_submit(&self, _request: TriggeredFireFailureDeliveryRequest) {
-    }
-}
-
-#[async_trait::async_trait]
-impl<T> TriggeredRunDelivery for Arc<T>
-where
-    T: TriggeredRunDelivery + ?Sized,
-{
-    async fn on_trigger_submitted(&self, request: TriggeredRunDeliveryRequest) {
-        self.as_ref().on_trigger_submitted(request).await;
-    }
-
-    async fn on_trigger_failed_before_submit(&self, request: TriggeredFireFailureDeliveryRequest) {
-        self.as_ref().on_trigger_failed_before_submit(request).await;
     }
 }
 

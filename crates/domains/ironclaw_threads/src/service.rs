@@ -8,18 +8,17 @@ use crate::{
     AcceptedInboundMessageReplay, AcceptedSubagentResult, AppendAssistantDraftRequest,
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
     AppendToolResultReferenceRequest, BoundedThreadMessages, BoundedThreadMessagesRequest,
-    ContextMessages, ContextWindow, CreateSummaryArtifactRequest, DeleteToolResultRecordRequest,
-    EnsureThreadRequest, FinalizedAssistantMessageByRunRequest,
-    FinalizedToolResultReferenceRequest, InboundMessageReplayMetadata, LatestThreadMessageRequest,
-    ListThreadsForScopeRequest, ListThreadsForScopeResponse, LoadContextMessagesRequest,
-    LoadContextWindowRequest, MessageContent, PublishStructuredFinalizationMessageRequest,
-    PutStructuredFinalizationRequest, PutToolResultRecordRequest,
-    ReadStructuredFinalizationRequest, ReadToolResultRecordRequest, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    StructuredFinalizationRecord, SummaryArtifact, ThreadGoal, ThreadHistory, ThreadHistoryPage,
-    ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
-    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordRead,
-    UpdateAssistantDraftRequest, UpdateThreadGoalRequest, UpdateToolResultRecordRequest,
+    ContextMessages, ContextWindow, CreateSummaryArtifactRequest, EnsureThreadRequest,
+    FinalizedAssistantMessageByRunRequest, FinalizedToolResultReferenceRequest,
+    InboundMessageReplayMetadata, LatestThreadMessageRequest, ListThreadsForScopeRequest,
+    ListThreadsForScopeResponse, LoadContextMessagesRequest, LoadContextWindowRequest,
+    MessageContent, PublishStructuredFinalizationMessageRequest, PutStructuredFinalizationRequest,
+    PutToolResultRecordRequest, ReadStructuredFinalizationRequest, ReadToolResultRecordRequest,
+    RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
+    SessionThreadRecord, StructuredFinalizationRecord, SummaryArtifact, ThreadHistory,
+    ThreadHistoryPage, ThreadHistoryPageRequest, ThreadHistoryRequest, ThreadMessageId,
+    ThreadMessageRange, ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope,
+    ToolResultRecordRead, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
     UpdateToolResultReferenceRequest,
 };
 use crate::{
@@ -306,16 +305,6 @@ pub trait SessionThreadService: Send + Sync {
         ))
     }
 
-    async fn delete_tool_result_record(
-        &self,
-        _request: DeleteToolResultRecordRequest,
-    ) -> Result<(), SessionThreadError> {
-        Err(SessionThreadError::Backend(
-            "tool result records are not implemented by this SessionThreadService backend"
-                .to_string(),
-        ))
-    }
-
     async fn update_assistant_draft(
         &self,
         request: UpdateAssistantDraftRequest,
@@ -520,16 +509,6 @@ pub trait SessionThreadService: Send + Sync {
     async fn resolve_scope(&self, _thread_id: ThreadId) -> Result<ThreadScope, SessionThreadError> {
         Err(SessionThreadError::Backend(
             "resolve_scope is not implemented by this SessionThreadService backend".to_string(),
-        ))
-    }
-
-    async fn update_thread_goal(
-        &self,
-        _request: UpdateThreadGoalRequest,
-    ) -> Result<ThreadGoal, SessionThreadError> {
-        Err(SessionThreadError::Backend(
-            "update_thread_goal is not implemented by this SessionThreadService backend"
-                .to_string(),
         ))
     }
 
@@ -841,13 +820,6 @@ where
         self.as_ref().update_tool_result_record(request).await
     }
 
-    async fn delete_tool_result_record(
-        &self,
-        request: DeleteToolResultRecordRequest,
-    ) -> Result<(), SessionThreadError> {
-        self.as_ref().delete_tool_result_record(request).await
-    }
-
     async fn update_assistant_draft(
         &self,
         request: UpdateAssistantDraftRequest,
@@ -969,13 +941,6 @@ where
 
     async fn resolve_scope(&self, thread_id: ThreadId) -> Result<ThreadScope, SessionThreadError> {
         self.as_ref().resolve_scope(thread_id).await
-    }
-
-    async fn update_thread_goal(
-        &self,
-        request: UpdateThreadGoalRequest,
-    ) -> Result<ThreadGoal, SessionThreadError> {
-        self.as_ref().update_thread_goal(request).await
     }
 
     async fn read_thread_by_id(

@@ -363,19 +363,6 @@ fn upload_claim_cache_key_separates_subjects_sharing_a_scope_dir() {
     );
 }
 #[test]
-fn context_with_subject_sets_field() {
-    let ctx = TraceUploadClaimContext {
-        trace_id: None,
-        submission_id: None,
-        consent_scopes: Vec::new(),
-        allowed_uses: Vec::new(),
-        scope_dir: None,
-        subject: None,
-    }
-    .with_subject(Some("sha256:abc".to_string()));
-    assert_eq!(ctx.subject.as_deref(), Some("sha256:abc"));
-}
-#[test]
 fn upload_claim_request_omits_subject_when_none() {
     let policy = StandingTraceContributionPolicy {
         enabled: true,

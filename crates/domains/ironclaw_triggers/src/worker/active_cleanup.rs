@@ -31,7 +31,7 @@ impl TriggerPollerWorker {
         for record in active_records {
             debug_assert!(
                 record.active_fire_slot.is_some(),
-                "list_active_triggers returned a record without active_fire_slot"
+                "list_active_triggers_after returned a record without active_fire_slot"
             );
             let Some(fire_slot) = record.active_fire_slot else {
                 continue;

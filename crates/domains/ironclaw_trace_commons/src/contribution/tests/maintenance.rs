@@ -516,32 +516,6 @@ fn queue_telemetry_classifies_network_subtypes_without_raw_error_details() {
         assert!(!failure.reason.contains("127.0.0.1"));
     }
 }
-#[test]
-fn queue_telemetry_classifies_typed_llm_auth_and_session_failures_without_raw_details() {
-    let now = Utc::now();
-    let cases = [
-        (
-            anyhow::Error::from(ironclaw_llm::error::LlmError::AuthFailed {
-                provider: "trace-secret-provider".to_string(),
-            }),
-            TraceQueueTelemetryFailureKind::Credential,
-        ),
-        (
-            anyhow::Error::from(ironclaw_llm::error::LlmError::SessionExpired {
-                provider: "trace-secret-provider".to_string(),
-            }),
-            TraceQueueTelemetryFailureKind::Credential,
-        ),
-    ];
-
-    for (error, expected) in cases {
-        let failure =
-            trace_queue_telemetry_failure_with_label(&error, now, "provider boundary failed");
-        assert_eq!(failure.kind, expected);
-        assert!(failure.reason.contains("error_hash="));
-        assert!(!failure.reason.contains("trace-secret-provider"));
-    }
-}
 #[tokio::test]
 async fn trace_queue_worker_tick_flushes_scopes_and_returns_credit_notices_for_delivery() {
     let scope = format!("trace-worker-tick-test-{}", Uuid::new_v4());

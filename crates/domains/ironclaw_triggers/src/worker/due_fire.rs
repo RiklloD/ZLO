@@ -413,7 +413,6 @@ impl TriggerManualFireRunner for TriggerPollerWorker {
                 TriggerManualFireOutcome::Failed { reason }
             }
             TriggerPollerFireOutcome::ClearedTerminalActive { .. }
-            | TriggerPollerFireOutcome::ClearedBlockedActive { .. }
             | TriggerPollerFireOutcome::ActiveRunLookupFailed { .. }
             | TriggerPollerFireOutcome::SkippedAlreadyCleared { .. }
             | TriggerPollerFireOutcome::SkippedAlreadyActive { .. }

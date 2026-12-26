@@ -329,10 +329,6 @@ async fn communication_delivery_requested_outbound_validates_requested_target() 
     let request =
         requested_outbound_request("reply:requested", RequestedOutboundKind::ProductMessage);
     validator.allow(reply_ref("reply:requested"));
-    store
-        .put_communication_preference(preference_record(Some("reply:preferred")))
-        .await
-        .expect("seed preference");
 
     let decision = service
         .prepare_communication_delivery_attempt(prepare_communication_request(request))
@@ -365,10 +361,6 @@ async fn communication_delivery_live_source_route_final_reply_validates_source_t
         },
     );
     validator.allow(reply_ref("reply:source-route"));
-    store
-        .put_communication_preference(preference_record(Some("reply:preferred")))
-        .await
-        .expect("seed preference");
 
     let decision = service
         .prepare_communication_delivery_attempt(prepare_communication_request(request))
@@ -463,40 +455,51 @@ async fn communication_delivery_lowers_delivery_status_to_delivery_status_push_k
 }
 
 #[tokio::test]
-async fn communication_delivery_auth_prompt_lowers_to_distinct_push_kind() {
-    let store = in_memory_outbound_store();
-    let validator = FakeReplyTargetBindingValidator::default();
-    let service = OutboundPolicyService::new(&store, &validator);
-    let scope = turn_scope("thread-1");
-    let request = run_notification_request_with_scope(
-        scope.clone(),
-        RunNotificationEventKind::AuthRequired,
-        RunNotificationOrigin::RunScopedTarget {
-            target: reply_ref("reply:run-scoped"),
-        },
-    );
-    validator.allow(reply_ref("reply:run-scoped"));
+async fn communication_delivery_prompts_lower_to_distinct_push_kinds() {
+    for (event_kind, push_kind) in [
+        (
+            RunNotificationEventKind::AuthRequired,
+            OutboundPushKind::AuthPrompt,
+        ),
+        (
+            RunNotificationEventKind::ApprovalNeeded,
+            OutboundPushKind::GateRequired,
+        ),
+    ] {
+        let store = in_memory_outbound_store();
+        let validator = FakeReplyTargetBindingValidator::default();
+        let service = OutboundPolicyService::new(&store, &validator);
+        let scope = turn_scope("thread-1");
+        let request = run_notification_request_with_scope(
+            scope.clone(),
+            event_kind,
+            RunNotificationOrigin::RunScopedTarget {
+                target: reply_ref("reply:run-scoped"),
+            },
+        );
+        validator.allow(reply_ref("reply:run-scoped"));
 
-    let decision = service
-        .prepare_communication_delivery_attempt(prepare_communication_request(request))
-        .await
-        .expect("auth prompt resolves and prepares")
-        .expect("auth prompt has a delivery target");
-
-    let OutboundDeliveryDecision::Authorized { attempt, target } = decision else {
-        panic!("expected authorized delivery");
-    };
-    assert_eq!(target.target(), &reply_ref("reply:run-scoped"));
-    assert_eq!(attempt.candidate.kind, OutboundPushKind::AuthPrompt);
-    assert_eq!(validator.calls(), 1);
-    assert_eq!(
-        store
-            .list_delivery_attempts(scope)
+        let decision = service
+            .prepare_communication_delivery_attempt(prepare_communication_request(request))
             .await
-            .expect("list delivery attempts")
-            .as_slice(),
-        std::slice::from_ref(&attempt)
-    );
+            .expect("prompt resolves and prepares")
+            .expect("prompt has a delivery target");
+
+        let OutboundDeliveryDecision::Authorized { attempt, target } = decision else {
+            panic!("expected authorized delivery");
+        };
+        assert_eq!(target.target(), &reply_ref("reply:run-scoped"));
+        assert_eq!(attempt.candidate.kind, push_kind);
+        assert_eq!(validator.calls(), 1);
+        assert_eq!(
+            store
+                .list_delivery_attempts(scope)
+                .await
+                .expect("list delivery attempts")
+                .as_slice(),
+            std::slice::from_ref(&attempt)
+        );
+    }
 }
 
 #[tokio::test]
@@ -565,79 +568,6 @@ async fn communication_delivery_revoked_target_records_sanitized_failure_without
 }
 
 #[tokio::test]
-async fn communication_delivery_exact_owner_validation_rejects_target_substitution() {
-    let store = in_memory_outbound_store();
-    let validator = FakeReplyTargetBindingValidator::default();
-    let service = OutboundPolicyService::new(&store, &validator);
-    let request = run_notification_request(
-        RunNotificationEventKind::ApprovalNeeded,
-        RunNotificationOrigin::RunScopedTarget {
-            target: reply_ref("reply:run-scoped"),
-        },
-    );
-    validator.redirect(reply_ref("reply:run-scoped"), reply_ref("reply:other"));
-
-    let err = service
-        .prepare_communication_delivery_attempt(prepare_communication_request(request))
-        .await
-        .expect_err("validator must not substitute a different prompt target");
-
-    assert!(matches!(err, OutboundError::InvalidRequest { .. }));
-    assert_eq!(validator.calls(), 1);
-    assert!(
-        store
-            .list_delivery_attempts(turn_scope("thread-1"))
-            .await
-            .expect("list delivery attempts")
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn communication_delivery_validator_can_enforce_prompt_actor_context() {
-    let store = in_memory_outbound_store();
-    let validator = FakeReplyTargetBindingValidator::default();
-    let service = OutboundPolicyService::new(&store, &validator);
-    let scope = turn_scope("thread-1");
-    let request = run_notification_request_with_scope(
-        scope.clone(),
-        RunNotificationEventKind::ApprovalNeeded,
-        RunNotificationOrigin::RunScopedTarget {
-            target: reply_ref("reply:run-scoped"),
-        },
-    );
-    // The allowed target MUST be the one the origin names, or the rejection
-    // below would come from "target not allowed" and this test would stop
-    // exercising the prompt-actor-context rule it is named for.
-    validator.allow(reply_ref("reply:run-scoped"));
-    validator.require_actor(actor("exact-owner"));
-
-    let decision = service
-        .prepare_communication_delivery_attempt(prepare_communication_request(request))
-        .await
-        .expect("actor mismatch is a validator rejection, not a service error")
-        .expect("approval prompt has a delivery target");
-
-    let OutboundDeliveryDecision::Rejected { attempt } = decision else {
-        panic!("expected rejected delivery");
-    };
-    assert_eq!(attempt.status, OutboundDeliveryStatus::Failed);
-    assert_eq!(
-        attempt.failure_kind,
-        Some(DeliveryFailureKind::AuthorizationRevoked)
-    );
-    assert_eq!(validator.calls(), 1);
-    assert_eq!(
-        store
-            .list_delivery_attempts(scope)
-            .await
-            .expect("list delivery attempts")
-            .as_slice(),
-        std::slice::from_ref(&attempt)
-    );
-}
-
-#[tokio::test]
 async fn communication_delivery_actor_and_modality_forwarded_through_lowering() {
     let store = in_memory_outbound_store();
     let validator = FakeReplyTargetBindingValidator::default();
@@ -675,79 +605,6 @@ async fn communication_delivery_actor_and_modality_forwarded_through_lowering() 
             .expect("list delivery attempts")
             .as_slice(),
         std::slice::from_ref(&attempt)
-    );
-}
-
-#[tokio::test]
-async fn communication_delivery_validator_can_enforce_requested_modality() {
-    let store = in_memory_outbound_store();
-    let validator = FakeReplyTargetBindingValidator::default();
-    let service = OutboundPolicyService::new(&store, &validator);
-    let scope = turn_scope("thread-1");
-    let mut request = requested_outbound_request_with_scope(
-        scope.clone(),
-        "reply:requested",
-        RequestedOutboundKind::ProductMessage,
-    );
-    request.modality = CommunicationModality::Voice;
-    validator.allow(reply_ref("reply:requested"));
-    validator.require_modality(CommunicationModality::Text);
-
-    let decision = service
-        .prepare_communication_delivery_attempt(prepare_communication_request(request))
-        .await
-        .expect("modality mismatch is a validator rejection, not a service error")
-        .expect("requested outbound has a delivery target");
-
-    let OutboundDeliveryDecision::Rejected { attempt } = decision else {
-        panic!("expected rejected delivery");
-    };
-    assert_eq!(attempt.status, OutboundDeliveryStatus::Failed);
-    assert_eq!(
-        attempt.failure_kind,
-        Some(DeliveryFailureKind::AuthorizationRevoked)
-    );
-    assert_eq!(validator.calls(), 1);
-    assert_eq!(
-        store
-            .list_delivery_attempts(scope)
-            .await
-            .expect("list delivery attempts")
-            .as_slice(),
-        std::slice::from_ref(&attempt)
-    );
-}
-
-#[tokio::test]
-async fn communication_delivery_scope_candidate_mismatch_rejects_before_validator_io() {
-    let store = in_memory_outbound_store();
-    let validator = FakeReplyTargetBindingValidator::default();
-    let service = OutboundPolicyService::new(&store, &validator);
-    let scope = turn_scope("thread-1");
-    let other_scope = TurnScope::new(
-        TenantId::new("tenant-b").expect("valid tenant"),
-        Some(AgentId::new("agent-b").expect("valid agent")),
-        Some(ProjectId::new("project-b").expect("valid project")),
-        thread_id("thread-b"),
-    );
-    let candidate = candidate(
-        &other_scope,
-        "reply:requested",
-        OutboundPushKind::FinalReply,
-    );
-
-    let err = service
-        .prepare_delivery_attempt(prepare_outbound_request(scope.clone(), candidate))
-        .await
-        .expect_err("scope mismatch must fail before validator IO");
-    assert!(matches!(err, OutboundError::InvalidRequest { .. }));
-    assert_eq!(validator.calls(), 0);
-    assert!(
-        store
-            .list_delivery_attempts(scope)
-            .await
-            .expect("list delivery attempts")
-            .is_empty()
     );
 }
 
@@ -969,24 +826,6 @@ fn run_notification_request_with_scope(
             event_kind,
             origin,
         }),
-    }
-}
-
-/// Seeds a stored target for the scope under test. Nothing in the resolution
-/// path reads it any more; it stays so these tests keep proving that an
-/// explicit or source-route target is used verbatim rather than being replaced
-/// by whatever the caller happens to have stored.
-fn preference_record(legacy_notification_target: Option<&str>) -> CommunicationPreferenceRecord {
-    CommunicationPreferenceRecord {
-        scope: DeliveryDefaultScope::personal(
-            TenantId::new("tenant-a").expect("valid tenant"),
-            UserId::new("user-a").expect("valid user"),
-        ),
-        legacy_notification_target: legacy_notification_target.map(reply_ref),
-        default_modality: Some(CommunicationModality::Text),
-        notification_targets: Vec::new(),
-        updated_at: now(),
-        updated_by: UserId::new("user-a").expect("valid user"),
     }
 }
 

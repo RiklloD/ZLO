@@ -25,17 +25,17 @@ use crate::{
     AppendCapabilityDisplayPreviewRequest, AppendFinalizedAssistantMessageRequest,
     AppendToolResultReferenceRequest, BoundedThreadMessageSnapshot, BoundedThreadMessages,
     BoundedThreadMessagesRequest, CapabilityDisplayPreviewEnvelope, ContextMessages, ContextWindow,
-    CreateSummaryArtifactRequest, DeleteToolResultRecordRequest, EnsureThreadRequest,
-    InboundMessageReplayMetadata, LatestThreadMessageRequest, ListThreadsForScopeRequest,
-    ListThreadsForScopeResponse, LoadContextMessagesRequest, LoadContextWindowRequest,
-    MessageContent, MessageKind, MessageStatus, PublishStructuredFinalizationMessageRequest,
-    PutStructuredFinalizationRequest, PutToolResultRecordRequest,
-    ReadStructuredFinalizationRequest, ReadToolResultRecordRequest, RedactMessageRequest,
-    ReplayAcceptedInboundMessageRequest, SessionThreadError, SessionThreadRecord,
-    SessionThreadService, StructuredFinalizationRecord, SummaryArtifact, ThreadHistory,
-    ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange, ThreadMessageRangeRequest,
-    ThreadMessageRecord, ThreadScope, ToolResultRecordRead, ToolResultReferenceEnvelope,
-    UpdateAssistantDraftRequest, UpdateToolResultRecordRequest, UpdateToolResultReferenceRequest,
+    CreateSummaryArtifactRequest, EnsureThreadRequest, InboundMessageReplayMetadata,
+    LatestThreadMessageRequest, ListThreadsForScopeRequest, ListThreadsForScopeResponse,
+    LoadContextMessagesRequest, LoadContextWindowRequest, MessageContent, MessageKind,
+    MessageStatus, PublishStructuredFinalizationMessageRequest, PutStructuredFinalizationRequest,
+    PutToolResultRecordRequest, ReadStructuredFinalizationRequest, ReadToolResultRecordRequest,
+    RedactMessageRequest, ReplayAcceptedInboundMessageRequest, SessionThreadError,
+    SessionThreadRecord, SessionThreadService, StructuredFinalizationRecord, SummaryArtifact,
+    ThreadHistory, ThreadHistoryRequest, ThreadMessageId, ThreadMessageRange,
+    ThreadMessageRangeRequest, ThreadMessageRecord, ThreadScope, ToolResultRecordRead,
+    ToolResultReferenceEnvelope, UpdateAssistantDraftRequest, UpdateToolResultRecordRequest,
+    UpdateToolResultReferenceRequest,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -281,7 +281,6 @@ impl SessionThreadService for InMemorySessionThreadService {
             attachments,
             redaction_ref: None,
         };
-        crate::contract::validate_new_message_timestamps(&message, "inbound user")?;
         thread.messages.push(message);
 
         if let Some(key) = key {
@@ -384,7 +383,6 @@ impl SessionThreadService for InMemorySessionThreadService {
             attachments: Vec::new(),
             redaction_ref: None,
         };
-        crate::contract::validate_new_message_timestamps(&message, "subagent result")?;
         thread.messages.push(message);
         state.inbound_idempotency.insert(
             key,
@@ -626,12 +624,6 @@ impl SessionThreadService for InMemorySessionThreadService {
                 reason: "message is not a finalized assistant",
             });
         }
-        if message.thread_id != request.thread_id {
-            return Err(SessionThreadError::StructuredFinalizationPublishMismatch {
-                message_id: request.message_id,
-                reason: "message belongs to a different thread",
-            });
-        }
         if message.turn_run_id.as_deref() != Some(turn_run_id.as_str()) {
             return Err(SessionThreadError::StructuredFinalizationPublishMismatch {
                 message_id: request.message_id,
@@ -750,19 +742,9 @@ impl SessionThreadService for InMemorySessionThreadService {
             thread.messages[message_index].sequence = sequence;
         }
         let message = &mut thread.messages[message_index];
-        let before_created_at = message.created_at;
-        let before_updated_at = message.updated_at;
         message.status = MessageStatus::Submitted;
         message.turn_id = Some(turn_id);
         message.turn_run_id = Some(turn_run_id);
-        crate::contract::validate_message_timestamp_fields_not_cleared(
-            message.message_id,
-            before_created_at,
-            before_updated_at,
-            message.created_at,
-            message.updated_at,
-            "mark_message_submitted",
-        )?;
         let submitted = message.clone();
         if was_queued {
             thread.messages.sort_by_key(|message| message.sequence);
@@ -779,19 +761,9 @@ impl SessionThreadService for InMemorySessionThreadService {
         let mut state = self.state.lock().await;
         let message = get_message_mut(&mut state, scope, thread_id, message_id)?;
         ensure_user_accepted(message, "mark_message_rejected_busy")?;
-        let before_created_at = message.created_at;
-        let before_updated_at = message.updated_at;
         message.status = MessageStatus::RejectedBusy;
         message.turn_id = None;
         message.turn_run_id = None;
-        crate::contract::validate_message_timestamp_fields_not_cleared(
-            message.message_id,
-            before_created_at,
-            before_updated_at,
-            message.created_at,
-            message.updated_at,
-            "mark_message_rejected_busy",
-        )?;
         Ok(message.clone())
     }
 
@@ -911,7 +883,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         // Appending a message is thread activity; bump the last-activity
         // stamp so activity-ordered listings surface this thread first.
         thread.record.updated_at = Some(now);
-        crate::contract::validate_new_message_timestamps(&message, "assistant draft")?;
         thread.messages.push(message.clone());
         Ok(message)
     }
@@ -932,20 +903,10 @@ impl SessionThreadService for InMemorySessionThreadService {
         }) {
             if existing.status == MessageStatus::Draft {
                 let now = Utc::now();
-                let before_created_at = existing.created_at;
-                let before_updated_at = existing.updated_at;
                 existing.status = MessageStatus::Finalized;
                 existing.content = Some(content);
                 existing.attachments = attachments;
                 existing.updated_at = Some(now);
-                crate::contract::validate_message_timestamp_fields_not_cleared(
-                    existing.message_id,
-                    before_created_at,
-                    before_updated_at,
-                    existing.created_at,
-                    existing.updated_at,
-                    "append_finalized_assistant_message",
-                )?;
                 thread.record.updated_at = Some(now);
                 return Ok(existing.clone());
             }
@@ -997,7 +958,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         // Appending a message is thread activity; bump the last-activity
         // stamp so activity-ordered listings surface this thread first.
         thread.record.updated_at = Some(now);
-        crate::contract::validate_new_message_timestamps(&message, "finalized assistant")?;
         thread.messages.push(message.clone());
         Ok(message)
     }
@@ -1036,8 +996,6 @@ impl SessionThreadService for InMemorySessionThreadService {
                 })
         }) {
             let now = Utc::now();
-            let before_created_at = existing.created_at;
-            let before_updated_at = existing.updated_at;
             let mut changed = false;
             if let Some(provider_call) = provider_call.as_ref() {
                 match existing.tool_result_provider_call.as_ref() {
@@ -1091,14 +1049,6 @@ impl SessionThreadService for InMemorySessionThreadService {
             if changed {
                 existing.updated_at = Some(now);
             }
-            crate::contract::validate_message_timestamp_fields_not_cleared(
-                existing.message_id,
-                before_created_at,
-                before_updated_at,
-                existing.created_at,
-                existing.updated_at,
-                "append_tool_result_reference",
-            )?;
             let updated = existing.clone();
             if changed {
                 thread.record.updated_at = Some(now);
@@ -1131,7 +1081,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         // Appending a message is thread activity; bump the last-activity
         // stamp so activity-ordered listings surface this thread first.
         thread.record.updated_at = Some(now);
-        crate::contract::validate_new_message_timestamps(&message, "tool result reference")?;
         thread.messages.push(message.clone());
         Ok(message)
     }
@@ -1186,7 +1135,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         // Appending a message is thread activity; bump the last-activity
         // stamp so activity-ordered listings surface this thread first.
         thread.record.updated_at = Some(now);
-        crate::contract::validate_new_message_timestamps(&message, "capability display preview")?;
         thread.messages.push(message.clone());
         Ok(message)
     }
@@ -1233,8 +1181,6 @@ impl SessionThreadService for InMemorySessionThreadService {
                 .messages
                 .get_mut(message_index)
                 .ok_or_else(|| SessionThreadError::Backend("tool result index vanished".into()))?;
-            let before_created_at = message.created_at;
-            let before_updated_at = message.updated_at;
             let content = message.content.as_deref().ok_or_else(|| {
                 SessionThreadError::Serialization(
                     "tool result reference content is missing".to_string(),
@@ -1248,14 +1194,6 @@ impl SessionThreadService for InMemorySessionThreadService {
                     .map_err(|error| SessionThreadError::Serialization(error.to_string()))?,
             );
             message.updated_at = Some(now);
-            crate::contract::validate_message_timestamp_fields_not_cleared(
-                message.message_id,
-                before_created_at,
-                before_updated_at,
-                message.created_at,
-                message.updated_at,
-                "update_tool_result_reference",
-            )?;
             message.clone()
         };
         thread.record.updated_at = Some(now);
@@ -1323,17 +1261,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         Ok(())
     }
 
-    async fn delete_tool_result_record(
-        &self,
-        request: DeleteToolResultRecordRequest,
-    ) -> Result<(), SessionThreadError> {
-        validate_tool_result_record_ref(&request.result_ref)?;
-        let mut state = self.state.lock().await;
-        let thread = get_thread_mut(&mut state, &request.scope, &request.thread_id)?;
-        thread.tool_result_records.remove(&request.result_ref);
-        Ok(())
-    }
-
     async fn update_assistant_draft(
         &self,
         request: UpdateAssistantDraftRequest,
@@ -1390,20 +1317,10 @@ impl SessionThreadService for InMemorySessionThreadService {
             .ok_or(SessionThreadError::UnknownMessage { message_id })?;
         ensure_draft(message)?;
         let now = Utc::now();
-        let before_created_at = message.created_at;
-        let before_updated_at = message.updated_at;
         message.status = MessageStatus::Finalized;
         message.content = Some(content);
         message.attachments = attachments;
         message.updated_at = Some(now);
-        crate::contract::validate_message_timestamp_fields_not_cleared(
-            message.message_id,
-            before_created_at,
-            before_updated_at,
-            message.created_at,
-            message.updated_at,
-            "finalize_assistant_message",
-        )?;
         thread.record.updated_at = Some(now);
         Ok(message.clone())
     }
@@ -1423,22 +1340,12 @@ impl SessionThreadService for InMemorySessionThreadService {
                 .ok_or(SessionThreadError::UnknownMessage {
                     message_id: request.message_id,
                 })?;
-            let before_created_at = message.created_at;
-            let before_updated_at = message.updated_at;
             message.status = MessageStatus::Redacted;
             message.content = None;
             message.attachments = Vec::new();
             message.tool_result_provider_call = None;
             message.redaction_ref = Some(request.redaction_ref);
             message.updated_at = Some(now);
-            crate::contract::validate_message_timestamp_fields_not_cleared(
-                message.message_id,
-                before_created_at,
-                before_updated_at,
-                message.created_at,
-                message.updated_at,
-                "redact_message",
-            )?;
             message.clone()
         };
         thread.record.updated_at = Some(now);
@@ -1683,10 +1590,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         &self,
         request: ListThreadsForScopeRequest,
     ) -> Result<ListThreadsForScopeResponse, SessionThreadError> {
-        // In-memory enumeration for standalone. Production backends
-        // (filesystem / postgres) override with their own pagination
-        // strategy; this impl is fine because the store is bounded
-        // by tenant memory in the first place.
         let limit = request
             .limit
             .map(|n| (n as usize).clamp(1, LIST_THREADS_MAX_PAGE_SIZE))
@@ -1702,17 +1605,10 @@ impl SessionThreadService for InMemorySessionThreadService {
         //
         // Filter before cloning: matching on the borrowed scope avoids
         // cloning records owned by other tenants/projects only to throw
-        // them away. The store is bounded by tenant memory so a full
-        // scan is still acceptable here; a scope-indexed secondary
-        // map would help with very large stores but standalone never
-        // gets close to that scale.
+        // them away.
         //
         // Derive a sidebar-friendly title from the first user message
-        // when the record itself has none. Matches v1's libSQL list
-        // semantics: titles aren't stored, they're computed on read
-        // from the first user message in the transcript. The
-        // filesystem backend does the same thing via
-        // `list_thread_messages` + `derive_title_from_message`.
+        // when the record itself has none.
         let mut matching: Vec<SessionThreadRecord> = state
             .threads
             .values()
@@ -1953,22 +1849,6 @@ impl SessionThreadService for InMemorySessionThreadService {
         self.read_thread_by_id(thread_id)
             .await
             .map(|thread| thread.scope)
-    }
-
-    async fn update_thread_goal(
-        &self,
-        request: crate::UpdateThreadGoalRequest,
-    ) -> Result<crate::ThreadGoal, SessionThreadError> {
-        let mut state = self.state.lock().await;
-        let thread =
-            state
-                .threads
-                .get_mut(&request.thread_id)
-                .ok_or(SessionThreadError::UnknownThread {
-                    thread_id: request.thread_id,
-                })?;
-        thread.record.goal = Some(request.goal.clone());
-        Ok(request.goal)
     }
 }
 
