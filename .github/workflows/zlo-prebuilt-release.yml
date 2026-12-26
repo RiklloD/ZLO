@@ -31,7 +31,7 @@ concurrency:
 jobs:
   build-macos-arm64:
     name: Build macOS (arm64)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
