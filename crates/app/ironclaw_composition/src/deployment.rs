@@ -354,14 +354,18 @@ impl DeploymentConfig {
         }
     }
 
-    /// Hosted single-tenant product surface backed by the local runtime
-    /// substrate and an operator-supplied store.
+    /// Hosted single-tenant product surface backed by the production-shaped
+    /// runtime substrate and an operator-supplied store.
+    ///
+    /// This profile serves per-caller-scoped callers, so it declares the hosted
+    /// multi-tenant boundary and secure default. Process execution is disabled
+    /// rather than degrading to an unsandboxed host shell.
     pub fn hosted_single_tenant() -> Self {
         Self {
             profile: RebornCompositionProfile::HostedSingleTenant,
             policy_request: Some(RuntimePolicyRequest {
-                deployment: DeploymentMode::LocalSingleUser,
-                requested_profile: RuntimeProfile::LocalHost,
+                deployment: DeploymentMode::HostedMultiTenant,
+                requested_profile: RuntimeProfile::SecureDefault,
                 yolo_disclosure_acknowledged: false,
                 org_policy: OrgPolicyConstraints::default(),
             }),
@@ -715,9 +719,20 @@ pub fn standalone_runtime_policy() -> Result<EffectiveRuntimePolicy, ResolveErro
     local_host_runtime_policy_for_profile_label("local-dev")
 }
 
-/// Resolved policy for the hosted single-tenant local product surface.
+/// Resolved policy for the hosted single-tenant product surface.
+///
+/// The served profile is per-caller scoped, so this uses the same fail-closed
+/// hosted boundary as [`DeploymentConfig::hosted_single_tenant`]: no host
+/// process backend.
 pub fn hosted_single_tenant_runtime_policy() -> Result<EffectiveRuntimePolicy, ResolveError> {
-    local_host_runtime_policy_for_profile_label("hosted-single-tenant")
+    DeploymentConfig::hosted_single_tenant()
+        .resolve()
+        .and_then(|policy| {
+            policy.ok_or(ResolveError::IncompatibleDeployment {
+                deployment: DeploymentMode::HostedMultiTenant,
+                profile: RuntimeProfile::SecureDefault,
+            })
+        })
 }
 
 /// Resolved policy for a hosted single-tenant preview backed by the local
@@ -1042,6 +1057,42 @@ mod tests {
         let policy = resolved(DeploymentConfig::standalone_unrestricted(true));
         assert_eq!(policy.resolved_profile, RuntimeProfile::LocalYolo);
         assert_eq!(policy.approval_policy, ApprovalPolicy::Minimal);
+    }
+
+    #[test]
+    fn hosted_single_tenant_fails_closed_without_local_host_processes() {
+        let policy = resolved(DeploymentConfig::hosted_single_tenant());
+        assert_eq!(policy.deployment, DeploymentMode::HostedMultiTenant);
+        assert_eq!(policy.requested_profile, RuntimeProfile::SecureDefault);
+        assert_eq!(policy.resolved_profile, RuntimeProfile::SecureDefault);
+        assert_eq!(policy.process_backend, ProcessBackendKind::None);
+        assert_eq!(policy.approval_policy, ApprovalPolicy::AskAlways);
+
+        let served_policy =
+            hosted_single_tenant_runtime_policy().expect("hosted single-tenant policy resolves");
+        assert_eq!(
+            served_policy, policy,
+            "the CLI-facing policy must use the same fail-closed hosted boundary"
+        );
+
+        for profile in [
+            RebornCompositionProfile::HostedSingleTenant,
+            RebornCompositionProfile::HostedSingleTenantVolume,
+            RebornCompositionProfile::HostedSingleTenantVolumeSandboxed,
+            RebornCompositionProfile::HostedSingleTenantVolumeSandboxedRailway,
+        ] {
+            let policy = resolved(DeploymentConfig::for_profile(profile, false));
+            assert_ne!(
+                policy.deployment,
+                DeploymentMode::LocalSingleUser,
+                "hosted profile {profile} must not use local single-user deployment"
+            );
+            assert_ne!(
+                policy.process_backend,
+                ProcessBackendKind::LocalHost,
+                "hosted profile {profile} must not use an unsandboxed host shell"
+            );
+        }
     }
 
     #[test]
