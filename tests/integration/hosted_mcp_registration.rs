@@ -41,8 +41,7 @@ use ironclaw_extension_manager::lifecycle_test_support::{
     webui_gate_resource_scope_for_owner,
 };
 use ironclaw_extension_registry::{
-    ExtensionInstallation, ExtensionInstallationStorePort, ExtensionManifestRecord,
-    ExtensionManifestRef, ManifestHash,
+    ExtensionInstallation, ExtensionManifestRecord, ExtensionManifestRef, ManifestHash,
 };
 use ironclaw_host_api::{
     action::{NetworkPolicy, NetworkScheme, NetworkTargetPattern},
