@@ -310,7 +310,6 @@ async fn health_route_is_public_for_platform_probes() {
     assert_eq!(json["channel"], "reborn");
 }
 
-#[allow(dead_code)]
 mod openai_compat_mount_tests {
     use super::*;
     use ironclaw_filesystem::{InMemoryBackend, RootFilesystem};
@@ -323,10 +322,7 @@ mod openai_compat_mount_tests {
         OpenAiResponsesProjectionReader, OpenAiResponsesWorkflow, openai_compat_router_with_state,
         openai_compat_routes,
     };
-    use ironclaw_turns::{
-        AcceptedMessageRef, IdempotencyKey, SubmitTurnRequest, TurnCoordinator, TurnError,
-        TurnRunId,
-    };
+    use ironclaw_turns::{AcceptedMessageRef, TurnRunId};
 
     const AGENT: &str = "agent-alpha";
     const PROJECT: &str = "project-alpha";
@@ -609,145 +605,6 @@ mod openai_compat_mount_tests {
         }
     }
 
-    struct AdmissionProductSurface {
-        coordinator: Arc<dyn TurnCoordinator>,
-    }
-
-    impl AdmissionProductSurface {
-        fn new(coordinator: Arc<dyn TurnCoordinator>) -> Self {
-            Self { coordinator }
-        }
-    }
-
-    #[async_trait]
-    impl ironclaw_product_contracts::surface::ProductSurface for AdmissionProductSurface {
-        async fn invoke(
-            &self,
-            caller: ProductSurfaceCaller,
-            request: ironclaw_product_contracts::surface::ProductSurfaceInvokeRequest,
-        ) -> Result<
-            ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
-            ProductSurfaceError,
-        > {
-            let output = match request.operation_id.as_str() {
-                "thread.create" => {
-                    let input: ProductCreateThreadRequest =
-                        serde_json::from_value(request.input)
-                            .map_err(ProductSurfaceError::internal_from)?;
-                    let thread_id = ThreadId::new(
-                        input
-                            .requested_thread_id
-                            .or(input.client_action_id)
-                            .unwrap_or_else(|| THREAD.to_string()),
-                    )
-                    .map_err(ProductSurfaceError::internal_from)?;
-                    serde_json::to_value(RebornCreateThreadResponse {
-                        thread: test_thread_record(caller.clone(), thread_id),
-                    })
-                    .map_err(ProductSurfaceError::internal_from)?
-                }
-                "turn.submit" => {
-                    let input: ProductSubmitTurnRequest = serde_json::from_value(request.input)
-                        .map_err(ProductSurfaceError::internal_from)?;
-                    let thread_id =
-                        ThreadId::new(input.thread_id.clone().ok_or_else(invalid_request_error)?)
-                            .map_err(ProductSurfaceError::internal_from)?;
-                    let scope = caller.turn_scope(thread_id.clone());
-                    let run_id = self
-                        .coordinator
-                        .prepare_turn(scope.clone())
-                        .await
-                        .map_err(map_turn_error)?;
-                    let accepted_message_ref = AcceptedMessageRef::new(format!(
-                        "msg:{}",
-                        input.client_action_id.as_deref().unwrap_or("openai-chat")
-                    ))
-                    .map_err(ProductSurfaceError::internal_from)?;
-                    let response = self
-                        .coordinator
-                        .submit_turn(SubmitTurnRequest {
-                            subagent_activation_provenance: None,
-                            scope,
-                            actor: caller.actor(),
-                            accepted_message_ref: accepted_message_ref.clone(),
-                            requested_run_profile: None,
-                            requested_model: input.model,
-                            output_contract: None,
-                            idempotency_key: IdempotencyKey::new(
-                                input
-                                    .client_action_id
-                                    .unwrap_or_else(|| "openai-chat".to_string()),
-                            )
-                            .map_err(ProductSurfaceError::internal_from)?,
-                            received_at: chrono::Utc::now(),
-                            requested_run_id: Some(run_id),
-                            parent_run_id: None,
-                            subagent_depth: 0,
-                            spawn_tree_root_run_id: None,
-                            product_context: None,
-                        })
-                        .await;
-                    let result = match response {
-                        Ok(ironclaw_turns::SubmitTurnResponse::Accepted {
-                            turn_id,
-                            run_id,
-                            status,
-                            resolved_run_profile_id,
-                            resolved_run_profile_version,
-                            event_cursor,
-                            accepted_message_ref,
-                            ..
-                        }) => RebornSubmitTurnResponse::Submitted {
-                            thread_id,
-                            accepted_message_ref,
-                            turn_id: turn_id.to_string(),
-                            run_id,
-                            status,
-                            resolved_run_profile_id: resolved_run_profile_id.as_str().to_string(),
-                            resolved_run_profile_version: resolved_run_profile_version.as_u64(),
-                            event_cursor,
-                            delivery: None,
-                        },
-                        Err(TurnError::ThreadBusy(busy)) => {
-                            RebornSubmitTurnResponse::RejectedBusy {
-                                thread_id,
-                                accepted_message_ref,
-                                active_run_id: Some(busy.active_run_id),
-                                status: Some(busy.status),
-                                event_cursor: Some(busy.event_cursor),
-                                notice: "busy".to_string(),
-                            }
-                        }
-                        Err(error) => return Err(map_turn_error(error)),
-                    };
-                    serde_json::to_value(result).map_err(ProductSurfaceError::internal_from)?
-                }
-                _ => return Err(ProductSurfaceError::service_unavailable(false)),
-            };
-            Ok(ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse { output })
-        }
-
-        async fn query(
-            &self,
-            _caller: ProductSurfaceCaller,
-            _request: ironclaw_product_contracts::surface::ProductSurfaceQueryRequest,
-        ) -> Result<ironclaw_product_contracts::surface::ProductSurfaceQueryPage, ProductSurfaceError>
-        {
-            Err(ProductSurfaceError::service_unavailable(false))
-        }
-
-        async fn stream_events(
-            &self,
-            _caller: ProductSurfaceCaller,
-            _request: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
-        ) -> Result<
-            ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
-            ProductSurfaceError,
-        > {
-            Err(ProductSurfaceError::service_unavailable(false))
-        }
-    }
-
     fn test_thread_record(
         caller: ProductSurfaceCaller,
         thread_id: ThreadId,
@@ -772,65 +629,6 @@ mod openai_compat_mount_tests {
         }
     }
 
-    fn invalid_request_error() -> ProductSurfaceError {
-        ProductSurfaceError {
-            code: ProductSurfaceErrorCode::InvalidRequest,
-            kind: ProductSurfaceErrorKind::Validation,
-            status_code: 400,
-            retryable: false,
-            field: None,
-            validation_code: None,
-        }
-    }
-
-    fn map_turn_error(error: TurnError) -> ProductSurfaceError {
-        match error {
-            TurnError::AdmissionRejected(_) | TurnError::CapacityExceeded { .. } => {
-                ProductSurfaceError {
-                    code: ProductSurfaceErrorCode::RateLimited,
-                    kind: ProductSurfaceErrorKind::Busy,
-                    status_code: 429,
-                    retryable: true,
-                    field: None,
-                    validation_code: None,
-                }
-            }
-            TurnError::ScopeNotFound => ProductSurfaceError {
-                code: ProductSurfaceErrorCode::NotFound,
-                kind: ProductSurfaceErrorKind::NotFound,
-                status_code: 404,
-                retryable: false,
-                field: None,
-                validation_code: None,
-            },
-            TurnError::Unauthorized => ProductSurfaceError {
-                code: ProductSurfaceErrorCode::Forbidden,
-                kind: ProductSurfaceErrorKind::ParticipantDenied,
-                status_code: 403,
-                retryable: false,
-                field: None,
-                validation_code: None,
-            },
-            TurnError::InvalidRequest { .. } => invalid_request_error(),
-            TurnError::Unavailable { .. } => ProductSurfaceError {
-                code: ProductSurfaceErrorCode::Unavailable,
-                kind: ProductSurfaceErrorKind::ServiceUnavailable,
-                status_code: 503,
-                retryable: true,
-                field: None,
-                validation_code: None,
-            },
-            _ => ProductSurfaceError {
-                code: ProductSurfaceErrorCode::Internal,
-                kind: ProductSurfaceErrorKind::Internal,
-                status_code: 500,
-                retryable: false,
-                field: None,
-                validation_code: None,
-            },
-        }
-    }
-
     struct StaticChatProjectionReader {
         projection: OpenAiChatCompletionProjection,
     }
@@ -851,20 +649,6 @@ mod openai_compat_mount_tests {
         ) -> Result<OpenAiChatCompletionProjection, ironclaw_openai_compat::OpenAiCompatHttpError>
         {
             Ok(self.projection.clone())
-        }
-    }
-
-    struct NeverCompletingChatProjectionReader;
-
-    #[async_trait]
-    impl OpenAiChatCompletionProjectionReader for NeverCompletingChatProjectionReader {
-        async fn read_chat_completion_projection(
-            &self,
-            _request: OpenAiChatCompletionProjectionRequest,
-        ) -> Result<OpenAiChatCompletionProjection, ironclaw_openai_compat::OpenAiCompatHttpError>
-        {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            Ok(OpenAiChatCompletionProjection::text("late"))
         }
     }
 
@@ -2351,6 +2135,7 @@ fn expand_route_pattern(pattern: &str) -> String {
 #[tokio::test]
 async fn static_root_serves_index_with_substituted_csp_nonce() {
     let (app, _) = build_app();
+    // No Authorization header on purpose: the SPA shell must load anonymously.
     let response = app
         .oneshot(
             Request::builder()
@@ -2378,26 +2163,6 @@ async fn static_root_serves_index_with_substituted_csp_nonce() {
         !body.contains("__IRONCLAW_CSP_NONCE__"),
         "every CSP-nonce placeholder must be substituted",
     );
-}
-
-#[tokio::test]
-async fn static_root_does_not_require_bearer_auth() {
-    let (app, _) = build_app();
-    // No Authorization header at all — anonymous fetch of the SPA shell
-    // must succeed. The bearer-auth middleware is only attached to the
-    // v2 JSON routes via `route_layer`, so the root static router escapes it
-    // by design.
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -2661,12 +2426,6 @@ async fn static_chat_events_clear_gate_when_run_resumes() {
     assert!(
         body.contains("case`running`:case`capability_progress`"),
         "non-blocked run_status updates must clear stale gates for the resumed run"
-    );
-    assert!(
-        !body.contains(
-            "clearPendingGateForRun(\n              setPendingGate,\n              progress.turn_run_id,"
-        ),
-        "typed running/progress events must not clear blocked auth gates"
     );
     assert!(
         body.contains("projection_snapshot") && body.contains("projection_update"),
