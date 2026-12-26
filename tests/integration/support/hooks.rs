@@ -122,8 +122,8 @@ impl PrivilegedBeforeCapabilityHook for DenyBeforeCapabilityHook {
 /// spraying an unwind backtrace across the test log. #6945 names both routes.
 ///
 /// Poisoning is what makes cross-run dispatcher isolation *observable*: a
-/// dispatcher that survives into the next run has already skipped this slot, so
-/// the hook goes quiet and its fail-closed deny silently stops being applied.
+/// dispatcher that survives into the next run no longer runs this hook, so the
+/// recorded fires stop.
 struct PoisoningBeforeCapabilityHook {
     log: RecordingHookLog,
     poison_target: String,

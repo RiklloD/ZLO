@@ -84,6 +84,9 @@ pub const DEFAULT_MAX_BEFORE_CAPABILITY_HOOKS_PER_DISPATCH: usize = 64;
 const BEFORE_CAPABILITY_DISPATCH_FANOUT_EXCEEDED_REASON: &str =
     "before_capability dispatch fan-out budget exceeded";
 
+const BEFORE_CAPABILITY_POISONED_GATE_REASON: &str =
+    "hook is unavailable after an earlier failure in this run";
+
 /// Tier-tagged trait object holding a `before_capability` hook implementation.
 /// The variants make the trust tier explicit at the registration boundary so
 /// the dispatcher routes through the correct sink trait.
@@ -1086,6 +1089,10 @@ impl HookDispatcher {
     /// Dispatch `before_capability`. Hooks run in `(phase, priority, hook_id)`
     /// order. The first `Deny` short-circuits the gate phases; `Telemetry`
     /// phase observers always run.
+    ///
+    /// A gate whose slot was poisoned earlier in the run is not invoked again,
+    /// but it still denies every invocation its scope covers: a gate that can
+    /// no longer answer must not turn into an allow.
     pub async fn dispatch_before_capability(
         &self,
         ctx: &BeforeCapabilityHookContext,
@@ -1113,13 +1120,6 @@ impl HookDispatcher {
             if short_circuited && !matches!(key.phase, crate::ordering::HookPhase::Telemetry) {
                 continue;
             }
-            // O(1) poison check against the per-dispatch snapshot. Mid-
-            // dispatch poisoning (a hook poisoned by `poison_with_failure`
-            // below) inserts into this local set, so the next iteration
-            // observes it without re-locking the registry.
-            if poisoned.contains(&binding.hook_id) {
-                continue;
-            }
             // Scope filtering (audit finding C3). The binding's manifest-
             // declared scope is converted to `HookBindingScope` at install
             // time; here we just compare against the resolved capability
@@ -1131,6 +1131,26 @@ impl HookDispatcher {
                 .scope
                 .permits(binding.owning_extension.as_ref(), ctx.provider.as_ref())
             {
+                continue;
+            }
+            // O(1) poison check against the per-dispatch snapshot. Mid-
+            // dispatch poisoning (a hook poisoned by `poison_with_failure`
+            // below) inserts into this local set, so the next iteration
+            // observes it without re-locking the registry. The hook body is
+            // not run again and no new failure is recorded (the original
+            // `HookFailed` stands), but the gate stays closed.
+            if poisoned.contains(&binding.hook_id) {
+                tracing::debug!(
+                    hook_id = %binding.hook_id,
+                    "gate hook slot is poisoned; failing closed"
+                );
+                composed = compose_gate_decision(
+                    composed,
+                    BeforeCapabilityHookDecision::deny(SanitizedReason::from_static(
+                        BEFORE_CAPABILITY_POISONED_GATE_REASON,
+                    )),
+                );
+                short_circuited = true;
                 continue;
             }
             let Some(hook) = self.before_capability.get(&binding.hook_id) else {
@@ -1421,13 +1441,16 @@ impl HookDispatcher {
     /// `poison_with_failure` is called inside the loop, the loop also adds
     /// the hook id to a local copy of this set so subsequent iterations
     /// observe the mid-dispatch poison without a fresh lock.
+    ///
+    /// The returned bindings include the poisoned ones. Each dispatch loop
+    /// decides what they mean at its point: a gate denies, all others skip.
     fn ordered_bindings_with_poison_snapshot(
         &self,
         point: HookPointSpec,
     ) -> (Vec<(HookOrderKey, HookBinding)>, HashSet<HookId>) {
         let registry = self.registry.lock().expect("hooks registry mutex poisoned"); // safety: mutex poison means another thread panicked; failing closed here is correct
         let mut out: Vec<_> = registry
-            .active_at(point)
+            .bindings_at(point)
             .cloned()
             .map(|b| (HookOrderKey::new(b.phase, b.priority, b.hook_id), b))
             .collect();
@@ -3714,8 +3737,8 @@ mod tests {
             "slot must be poisoned after panic"
         );
 
-        // Second dispatch must NOT invoke the panicking hook again — the
-        // poison re-check inside the loop has to skip it. If the re-check is
+        // Second dispatch must NOT invoke the panicking hook again: the
+        // poison re-check inside the loop has to skip its body. If the re-check is
         // missing, the panic would happen a second time and a fresh failure
         // record would appear here.
         let second = dispatcher.dispatch_before_capability(&ctx()).await;
@@ -3724,10 +3747,134 @@ mod tests {
             "poisoned hook must not be re-invoked, got failures: {:?}",
             second.failures
         );
-        assert!(
-            second.decision.permits(),
-            "with no live hooks, composed decision is allow"
+        // The gate can no longer answer, so it stays closed for its scope.
+        assert_eq!(
+            deny_reason(&second.decision),
+            Some(BEFORE_CAPABILITY_POISONED_GATE_REASON),
+            "a poisoned gate must keep denying"
         );
+    }
+
+    fn deny_reason(decision: &BeforeCapabilityHookDecision) -> Option<&str> {
+        match decision.view() {
+            crate::kinds::gate::GateDecisionView::Deny { reason } => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
+    /// A poisoned gate denies only what its scope covers: capabilities of
+    /// another provider are unaffected.
+    #[tokio::test]
+    async fn poisoned_gate_keeps_denying_only_within_its_scope() {
+        let mut dispatcher = HookDispatcher::new(HookRegistry::new());
+        dispatcher
+            .install_installed_before_capability(
+                ext_hook_id("scoped-poisoner"),
+                HookPhase::Policy,
+                host_ext(),
+                HookBindingScope::OwnCapabilities,
+                Box::new(AlwaysPanicHook),
+            )
+            .expect("installs ok");
+        let ctx_for = |provider| {
+            BeforeCapabilityHookContext::new(
+                tenant(),
+                "cap.x".to_string(),
+                [0u8; 32],
+                crate::points::SanitizedArguments::unresolved(),
+                Some(provider),
+            )
+        };
+        let own = ctx_for(host_ext());
+        let other = ctx_for(ironclaw_host_api::ids::ExtensionId::new("other").expect("ext id ok"));
+
+        for _ in 0..3 {
+            let denied = dispatcher.dispatch_before_capability(&own).await;
+            assert!(!denied.decision.permits(), "own capability stays denied");
+            let allowed = dispatcher.dispatch_before_capability(&other).await;
+            assert!(
+                allowed.decision.permits(),
+                "a capability outside the gate's scope is unaffected"
+            );
+        }
+    }
+
+    /// A value cap whose sum leaves the decimal range denies through the
+    /// evaluator, not through the panic path: the hook records no failure, its
+    /// slot stays live, and later calls are still evaluated against the cap.
+    #[tokio::test]
+    async fn value_cap_sum_overflow_denies_and_later_calls_are_still_checked() {
+        use crate::evaluator::PredicateEvaluator;
+        use crate::installed_hook::PredicateBackedBeforeCapabilityHook;
+        use crate::predicate::{
+            CapabilityPredicate, DenyReasonCode, HookPredicateSpec, OnExceededAction,
+            ValueOrRateBound,
+        };
+        use rust_decimal::Decimal;
+
+        let id = ext_hook_id("value-cap");
+        let spec = HookPredicateSpec::RateOrValueCap {
+            when: CapabilityPredicate::Always,
+            bound: ValueOrRateBound::NumericSum {
+                max: Decimal::MAX.to_string(),
+                field: "amount".to_string(),
+                window: "1h".to_string(),
+            },
+            on_exceeded: OnExceededAction::DenyWithCode {
+                code: DenyReasonCode::ValueCap,
+                reason: "value cap".to_string(),
+            },
+        };
+        let mut dispatcher = HookDispatcher::new(HookRegistry::new());
+        dispatcher
+            .install_installed_before_capability(
+                id,
+                HookPhase::Policy,
+                host_ext(),
+                HookBindingScope::Global,
+                Box::new(PredicateBackedBeforeCapabilityHook::new(
+                    id,
+                    spec,
+                    Arc::new(PredicateEvaluator::new()),
+                )),
+            )
+            .expect("installs ok");
+
+        let value_cap = Some(DenyReasonCode::ValueCap.as_label());
+        // The last call adds nothing and is allowed, which only a hook that is
+        // still being evaluated can decide.
+        for (amount, expected) in [
+            (Decimal::MAX, None),
+            (Decimal::ONE, value_cap),
+            (Decimal::ONE, value_cap),
+            (Decimal::ZERO, None),
+        ] {
+            let ctx = BeforeCapabilityHookContext::new(
+                tenant(),
+                "cap.x".to_string(),
+                [0u8; 32],
+                crate::points::SanitizedArguments::from_json(
+                    serde_json::json!({ "amount": amount.to_string() }),
+                ),
+                None,
+            );
+            let outcome = dispatcher.dispatch_before_capability(&ctx).await;
+            assert_eq!(deny_reason(&outcome.decision), expected, "amount {amount}");
+            assert_eq!(outcome.decision.permits(), expected.is_none());
+            assert!(
+                outcome.failures.is_empty(),
+                "the cap hook must not fail: {:?}",
+                outcome.failures
+            );
+            assert!(
+                !dispatcher
+                    .registry
+                    .lock()
+                    .expect("registry")
+                    .is_poisoned(id),
+                "the cap hook must stay live"
+            );
+        }
     }
 
     // ─── Milestone telemetry ────────────────────────────────────────────

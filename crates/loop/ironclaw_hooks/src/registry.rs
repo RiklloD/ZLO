@@ -340,6 +340,12 @@ impl HookRegistry {
         }
     }
 
+    /// Every binding at a point, poisoned slots included. Gate dispatch needs
+    /// the poisoned ones: a gate that failed earlier in the run keeps denying.
+    pub(crate) fn bindings_at(&self, point: HookPointSpec) -> impl Iterator<Item = &HookBinding> {
+        self.by_point.get(&point).into_iter().flat_map(|v| v.iter())
+    }
+
     /// Active (non-poisoned) bindings at a point.
     pub fn active_at(&self, point: HookPointSpec) -> impl Iterator<Item = &HookBinding> {
         self.by_point

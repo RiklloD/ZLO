@@ -168,6 +168,10 @@ life. Two turns on one harness are two host builds, so:
 - shared dispatcher (legacy adapter): run 2 skips the poisoned hook, the gate
   goes quiet, and the capability reaches the wire. **1 fire, 1 egress.**
 
+*(Since then the dispatcher keeps a poisoned gate closed: with a shared
+dispatcher run 2 is denied too, 1 fire and 0 egress. The fire count is the
+assertion that tells the two apart.)*
+
 Both assertions flip, which is what makes the test red-able rather than
 decorative — verified by temporarily pointing `runtime.rs` at the legacy adapter
 and watching it fail on the fire count.

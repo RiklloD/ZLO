@@ -502,6 +502,43 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_window_above_the_ceiling() {
+        let entry = |window: &str| HookManifestEntry {
+            body: HookManifestBody::Predicate {
+                spec: HookPredicateSpec::RateOrValueCap {
+                    when: CapabilityPredicate::Always,
+                    bound: ValueOrRateBound::NumericSum {
+                        max: "10".to_string(),
+                        field: "amount".to_string(),
+                        window: window.to_string(),
+                    },
+                    on_exceeded: OnExceededAction::Deny {
+                        reason: "value cap".to_string(),
+                    },
+                },
+            },
+            ..HookManifestEntry::new(
+                HookLocalId::new("long-window").expect("valid HookLocalId in test"),
+                HookManifestKind::BeforeCapability,
+                predicate_body(),
+            )
+        };
+        entry("3650d")
+            .validate()
+            .expect("the longest allowed window is valid");
+        for window in ["3651d", "18446744073709551615s"] {
+            let err = entry(window)
+                .validate()
+                .expect_err("a window above the ceiling must reject");
+            assert!(
+                err.0.contains("exceeds the maximum"),
+                "unexpected msg: {}",
+                err.0
+            );
+        }
+    }
+
+    #[test]
     fn validate_rejects_zero_duration_window() {
         let entry = HookManifestEntry {
             id: HookLocalId::new("zero").expect("valid HookLocalId in test"),

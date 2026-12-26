@@ -372,7 +372,7 @@ impl PredicateStateBackend for LibSqlPredicateStateBackend {
     ) -> Result<u32, PredicateBackendError> {
         let scope = tenant_scope_hash(key.tenant_id.as_str());
         let key_hash = invocation_key_hash(key);
-        let cutoff = window_cutoff_millis(now, window);
+        let cutoff = window_cutoff_millis(now, window)?;
         let now_ms = to_epoch_millis(now);
         let overflow_key = format!("{}/{}", key.tenant_id.as_str(), key.capability);
 
@@ -417,7 +417,7 @@ impl PredicateStateBackend for LibSqlPredicateStateBackend {
     ) -> Result<Decimal, PredicateBackendError> {
         let scope = tenant_scope_hash(key.tenant_id.as_str());
         let key_hash = value_key_hash(key);
-        let cutoff = window_cutoff_millis(now, window);
+        let cutoff = window_cutoff_millis(now, window)?;
         let now_ms = to_epoch_millis(now);
         let value_str = value.to_string();
         let overflow_key = format!(
@@ -426,6 +426,7 @@ impl PredicateStateBackend for LibSqlPredicateStateBackend {
             key.capability,
             key.field
         );
+        let sum_key = overflow_key.clone();
 
         self.record(RecordSpec {
             table: VALUES_TABLE,
@@ -449,7 +450,7 @@ impl PredicateStateBackend for LibSqlPredicateStateBackend {
                     .map_err(map_err)
                 })
             }),
-            read_result: Box::new(|conn, key_hash, cutoff| {
+            read_result: Box::new(move |conn, key_hash, cutoff| {
                 Box::pin(async move {
                     // In-window sum computed from surviving rows — exact under
                     // eviction by construction (no external running sum to drift).
@@ -461,6 +462,7 @@ impl PredicateStateBackend for LibSqlPredicateStateBackend {
                             "SELECT value FROM {VALUES_TABLE} WHERE key_hash = ?1 AND occurred_at >= ?2"
                         ),
                         params![key_hash.to_vec(), cutoff],
+                        sum_key,
                     )
                     .await
                 })
@@ -714,11 +716,13 @@ async fn scalar_u32(
 
 /// Sum a column of rust_decimal-as-TEXT values in Rust. SQLite `total()` would
 /// accumulate in f64 and lose `rust_decimal` precision, so we read the rows
-/// and add with `Decimal`.
+/// and add with `Decimal`. A sum outside the decimal range is an error, which
+/// rolls the caller's transaction back, so the new sample is not recorded.
 async fn sum_decimal(
     conn: &Connection,
     sql: &str,
     params: impl libsql::params::IntoParams,
+    key: String,
 ) -> Result<Decimal, PredicateBackendError> {
     use std::str::FromStr;
     let mut rows = conn.query(sql, params).await.map_err(map_err)?;
@@ -727,7 +731,13 @@ async fn sum_decimal(
         let s: String = row.get(0).map_err(map_err)?;
         let d = Decimal::from_str(&s)
             .map_err(|e| PredicateBackendError::Unavailable(format!("decimal decode: {e}")))?;
-        sum += d;
+        let Some(next) = sum.checked_add(d) else {
+            return Err(PredicateBackendError::ValueSumOverflow {
+                key,
+                reason: "checked decimal addition overflowed".to_string(),
+            });
+        };
+        sum = next;
     }
     Ok(sum)
 }

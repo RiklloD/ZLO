@@ -206,14 +206,15 @@ async fn hook_deny_blocks_capability_without_wedging_run() {
 ///
 /// The observable is slot poisoning. The installed hook commits a gate-sink
 /// protocol violation, so run 1 fails closed (the capability is denied and
-/// never reaches the wire) **and** the hook's slot is poisoned. A poisoned slot
-/// is skipped for the rest of that dispatcher's life. So:
+/// never reaches the wire) **and** the hook's slot is poisoned. The body of a
+/// poisoned gate is not run again for the rest of that dispatcher's life; the
+/// dispatcher denies in its place. So:
 ///
 /// - per-run dispatcher (production): run 2 gets a clean slot, the hook fires a
-///   second time, and the fail-closed deny is re-applied — 2 fires, 0 egress.
-/// - shared dispatcher: run 2 skips the poisoned hook entirely,
-///   so the gate goes quiet and the capability reaches the wire — 1 fire, 1
-///   egress. Both assertions below flip, which is what makes this red-able.
+///   second time, and its fail-closed deny is re-applied (2 fires, 0 egress).
+/// - shared dispatcher: run 2 never reaches the hook and is denied because of
+///   a failure in another run (1 fire, 0 egress). The fire count flips, which
+///   is what makes this red-able.
 ///
 /// Deliberately NOT asserted: predicate counter state. It is keyed by
 /// `(hook_id, tenant_id, capability)` and shared across runs *by design* (the
@@ -265,9 +266,7 @@ async fn poisoned_hook_slot_does_not_leak_into_the_next_run() {
         "run 2 must get a fresh dispatcher with an un-poisoned slot, so the hook \
          fires again; a shared dispatcher would skip it and record only one fire"
     );
-    // …and the consequence that makes the leak a security problem rather than a
-    // telemetry one: a skipped gate hook is an un-applied deny, so the
-    // capability would reach real egress in run 2.
+    // The gate stays closed in run 2 as well.
     h.assert_egress_count(0)
         .await
         .expect("run 2 must re-apply the fail-closed deny from a clean slot");
