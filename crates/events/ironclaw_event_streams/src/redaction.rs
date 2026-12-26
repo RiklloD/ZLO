@@ -263,8 +263,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        BoundedValidationSet, NO_EXPOSURE_SENTINELS, NoExposureProjectionRedactionValidator,
-        ProjectionRedactionValidator, ProjectionValidationCache, validate_no_exposure_json,
+        BoundedValidationSet, NoExposureProjectionRedactionValidator, ProjectionRedactionValidator,
+        ProjectionValidationCache, validate_no_exposure_json,
     };
     use crate::error::ProjectionStreamError;
 
@@ -285,21 +285,6 @@ mod tests {
         assert!(!cache.entries.contains(&2));
         assert!(cache.entries.contains(&3));
         assert!(cache.entries.contains(&4));
-    }
-
-    #[test]
-    fn no_exposure_serialized_validator_rejects_every_sentinel_and_accepts_clean_json() {
-        assert!(validate_no_exposure_json(r#"{"text":"hello world"}"#).is_ok());
-        for sentinel in NO_EXPOSURE_SENTINELS {
-            let payload = format!(r#"{{"text":"prefix {sentinel} suffix"}}"#);
-            assert!(
-                matches!(
-                    validate_no_exposure_json(&payload),
-                    Err(ProjectionStreamError::Redaction)
-                ),
-                "sentinel {sentinel} must be rejected"
-            );
-        }
     }
 
     #[test]

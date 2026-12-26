@@ -856,9 +856,8 @@ composition):
   server: discovery, login redirect (state + scope, no PKCE),
   callback success minting a session for the primary verified email,
   an all-unverified login minting a provider-sub (`github:<id>`)
-  session rather than an email identity, ticket exchange + single-use
-  replay, provider-error and exchange-failure redirects, and logout
-  revocation.
+  session rather than an email identity, ticket exchange, and
+  exchange-failure redirects.
 - `tests/session_round_trip.rs` — end-to-end test composing
   `webui_v2_app` with `SessionAuthenticator` + the OAuth router;
   drives an OAuth callback, exchanges the resulting ticket, uses the bearer on

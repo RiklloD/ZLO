@@ -57,23 +57,6 @@ impl EventStreamManager {
         }
     }
 
-    pub fn from_services(
-        projection: Arc<dyn EventProjectionService>,
-        access_policy: Arc<dyn ProjectionAccessPolicy>,
-        admission_policy: Arc<dyn ProjectionStreamAdmissionPolicy>,
-        update_source: Arc<dyn ProjectionUpdateSource>,
-        redaction_validator: Arc<dyn ProjectionRedactionValidator>,
-    ) -> Self {
-        Self {
-            projection,
-            access_policy,
-            admission_policy,
-            update_source,
-            redaction_validator,
-            validation_cache: ProjectionValidationCache::default(),
-        }
-    }
-
     pub async fn fetch_snapshot(
         &self,
         request: ProjectionFetchRequest,

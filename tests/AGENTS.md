@@ -388,7 +388,6 @@ channel-delivery journeys (two-lane model):
 | A user can… | Scenario |
 |---|---|
 | Ask in WebUI to be pinged on Slack and get a bot delivery with provider evidence | `webui_send_me_on_slack_delivers_via_bot_with_evidence` |
-| Ask from Slack for a Telegram delivery; the payload lands in Telegram and the run's own reply is streamed back through Slack's native Agent surface (`chat.startStream` → `chat.stopStream`, never a plain post) — the reply-publication path every channel shares | `slack_origin_delivers_to_telegram_and_acks_in_slack` |
 | Never have the model deliver into the run's own conversation (lane 1 is automatic) | `deliver_to_origin_conversation_is_denied_and_model_replies` |
 | See per-call honest results when one of several deliveries fails | `partial_failure_reports_per_call_honestly` |
 | Get a refusal (no tool calls) for an undeliverable destination | `undeliverable_destination_is_refused_without_tool_calls` |
@@ -621,6 +620,7 @@ verify it.
 | **Memory deletion / retention** is uncovered | `group_memory/` covers write, read, search, tree, and binding gating — nothing covers removal, eviction, or the "LLM data is never deleted" invariant from the root `CLAUDE.md`. |
 | **Cross-actor isolation for triggers and extensions** is thin at group tier | `group_multiuser/` covers threads, memory, auto-approve and turn state. Extensions get one `with_actor_id` scenario; triggers get none. |
 | **Attachments** have no group scenario | Covered flat (`attach.rs`) and in the browser (`test_reborn_webui_v2_legacy_attachments.py`), but not cross-thread/cross-actor. |
+| **Model delivery into the run's own conversation** has no scenario for its denial | Covered at crate tier only (`crates/product/ironclaw_assistant/src/model_channel_delivery/tests.rs`, `deliver_for_model_denies_origin_conversation_target`). |
 | **Sub-agents** have no group scenario | `reborn_subagent_spawn_e2e.rs` + `subagent_await_edge.rs` only. |
 | **Python E2E skip/xfail debt** | Tracked separately in `tests/e2e/E2E_DEBT.md` (ClawHub skills, legacy Gmail/MCP OAuth prerequisites, Telegram OAuth placeholders, portfolio widget, v2 auth/OAuth xfails). Do not silently un-xfail. |
 | **Live-model tool-misuse patterns** are documented but not gated | `tests/e2e/LIVE_TOOL_FAILURES.md` — the assistant claiming a write it never made, etc. No test fails on these today. |

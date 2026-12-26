@@ -25,14 +25,13 @@ use crate::{
 };
 use ironclaw_host_api::path::VirtualPath;
 
-use self::domain::validate_new_credential_account;
 use self::paths::{
     account_path, account_root, flow_path, flow_root, fs_error, join_scoped, surface_sessions_root,
 };
+use crate::domain::validate_new_credential_account;
 
 mod accounts;
 mod cleanup;
-mod domain;
 mod flows;
 mod interactions;
 mod paths;

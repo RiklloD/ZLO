@@ -10,7 +10,7 @@ use futures::{StreamExt, stream};
 use ironclaw_approvals::ApprovalRequestStorePort;
 use ironclaw_event_log::{DurableEventLog, EventCursor, EventStreamKey, ReadScope};
 use ironclaw_event_projections::{
-    CapabilityActivityProjection, CapabilityActivityStatus, EventProjectionService,
+    CapabilityActivityProjection, CapabilityActivityStatus,
     ProjectionCursor as EventProjectionCursor, ProjectionReplay,
     ProjectionScope as EventProjectionScope, ProjectionSnapshot, ReplayEventProjectionService,
     RunProjectionStatus, RunStatusProjection,
@@ -256,15 +256,14 @@ pub fn build_reborn_projection_services(
     event_log: Arc<dyn DurableEventLog>,
     product_reply_target_binding_ref: ReplyTargetBindingRef,
 ) -> RebornProjectionServices {
-    let projection: Arc<dyn EventProjectionService> =
-        Arc::new(ReplayEventProjectionService::from_runtime_log(event_log));
+    let projection = Arc::new(ReplayEventProjectionService::from_runtime_log(event_log));
     let live_updates = Arc::new(InMemoryProjectionUpdateSource::new(128));
     // One counter per projection-services bundle keeps all live publishers in
     // the same SSE cursor space; per-publisher counters can collide after a
     // durable cursor has advanced.
     let live_sequence = Arc::new(AtomicU64::new(0));
     let live_epoch: Arc<str> = Arc::from(Uuid::new_v4().to_string());
-    let event_stream_manager = Arc::new(EventStreamManager::from_services(
+    let event_stream_manager = Arc::new(EventStreamManager::new(
         projection,
         Arc::new(AllowAllProjectionAccessPolicy),
         Arc::new(InMemoryProjectionStreamAdmissionPolicy::default()),
