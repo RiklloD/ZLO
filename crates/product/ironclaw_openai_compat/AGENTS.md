@@ -221,8 +221,14 @@ slice:
   lines while `function_call` `call_id` and `arguments` remain available.
 - `stream: true` uses the same ProductSurface submission and opaque ref
   reservation path, then drains a composition-supplied projection streamer into
-  OpenAI-compatible Responses SSE events. Stalled streams are bounded by the
-  workflow wait timeout and fail with a sanitized retryable service error.
+  OpenAI-compatible Responses SSE events.
+- Chat and Responses streams share one pacing rule (`StreamPacing` in
+  `src/streaming.rs`). The workflow wait timeout limits silence, not the length
+  of the answer. While the submitted run's last known status is `queued`,
+  `running` or `blocked_dependent_run`, the limit is 15 minutes. One drain
+  never takes longer than the wait timeout, and no stream polls past 6 hours.
+  A stream that hits a limit fails with a sanitized retryable service error;
+  the run itself goes on.
 
 ## DTO Policy
 

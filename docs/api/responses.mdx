@@ -558,6 +558,7 @@ if (call) {
 - **Rate limit**: 30 requests per 60 seconds per user (shared with `/api/chat/send`).
 - **Body size**: 14 MiB request limit at the gateway.
 - **Turn timeout (non-streaming)**: 30 seconds. Use `stream: true` for long-running work.
+- **Stream limits**: a stream ends with an `error` event after 30 seconds without progress, or after 15 minutes without progress while its turn is known to be queued or running. No stream lasts longer than 6 hours. The turn itself is not cancelled.
 - **Tool batching**: one external-tool call per round trip. The engine resumes the next call on the next turn.
 - **Approvals and auth gates**: not surfaced over the Responses API. Resolve them via the web UI before retrying.
 - **`tool_choice`**: accepted and ignored — there is no per-request tool-choice surface. `max_output_tokens` and other unlisted OpenAI fields are likewise accepted and ignored.
