@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signer, SigningKey};
 use hmac::{Hmac, KeyInit, Mac};
 use ironclaw_extension_contracts::state::InstallationState;
-use ironclaw_extension_registry::{ExtensionInstallationStorePort, InstallationOwner};
+use ironclaw_extension_registry::InstallationOwner;
 use ironclaw_filesystem::{
     Fault, FaultInjecting, FilesystemOperation, InMemoryBackend, RootFilesystem,
 };
