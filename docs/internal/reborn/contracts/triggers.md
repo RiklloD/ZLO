@@ -67,6 +67,13 @@ V1 schedule shape is cron-backed schedule intake only.
 - Schedules that can fire more often than once per minute must be rejected.
 - Second-level cron fields, sub-minute intervals, and any equivalent cadence below one minute are invalid in V1.
 - The create path must reject invalid schedules before persistence, not at poll time.
+- A cron schedule with no future slot (a seven-field expression whose year has
+  passed) is rejected only when a schedule is created or changed, including a
+  changed schedule taken by settings sync. A stored schedule runs out as time
+  passes, so reading a record never applies this check: the row stays listable,
+  `next_slot_after` returns no slot, and the trigger becomes `Completed` when
+  the run of its last slot is cleared. Resuming a paused trigger whose schedule
+  has run out is refused and leaves it `Paused`.
 
 #### 3.2.1 Timezone requirement
 

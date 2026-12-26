@@ -254,6 +254,14 @@ impl AutomationsDomainHandler {
                     .get_trigger(tenant.clone(), id)
                     .await
                     .map_err(store_error)?;
+                // A new or changed schedule must still have a slot ahead:
+                // without one the `unwrap_or(now)` below would fire it at once.
+                if existing
+                    .as_ref()
+                    .is_none_or(|record| record.schedule != definition.schedule)
+                {
+                    definition.schedule.validate_new().map_err(store_error)?;
+                }
                 let record = match existing {
                     Some(record) if record.creator_user_id != *user => {
                         return Err(store_error(

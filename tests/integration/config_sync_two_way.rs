@@ -722,6 +722,23 @@ async fn automations_cross_both_ways_paused_and_the_original_never_runs_twice() 
     assert!(other.routine(box_routine).await.is_none());
     assert!(settled(&mac, &other).await);
 
+    // A cron schedule whose year has passed is not taken as a change: the
+    // running original keeps its own schedule and next run.
+    let before = mac.routine(mac_routine).await.expect("original");
+    let mut used_up = other.routine(mac_routine).await.expect("copy");
+    used_up.schedule = ironclaw_triggers::TriggerSchedule::Cron {
+        expression: "0 0 8 1 1 * 2020".to_string(),
+        timezone: "UTC".to_string(),
+    };
+    other
+        .runtime
+        .trigger_repository()
+        .upsert_trigger(used_up)
+        .await
+        .expect("used-up schedule stays storable");
+    pass(&mac, &other).await;
+    assert_eq!(mac.routine(mac_routine).await, Some(before));
+
     mac.runtime.shutdown().await.expect("shutdown");
     other.runtime.shutdown().await.expect("shutdown");
 }
