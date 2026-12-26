@@ -4,11 +4,9 @@ This directory contains the unified entrypoints for the live regression lanes:
 
 - `run.sh` dispatches named lanes and writes artifacts
 - `scrub-artifacts.sh` scans artifacts before upload
-- `upgrade-canary.sh` checks previous-release DB compatibility
 
-The auth-focused Python runners remain the executors behind the auth lanes:
+The executor behind the auth lanes:
 
-- `scripts/auth_canary/run_canary.py` — mock-backed pytest matrix (fresh-machine)
 - `scripts/auth_live_canary/run_live_canary.py` — live-provider runner with two
   modes: `--mode seeded` (token persistence and refresh) and `--mode browser`
   (OAuth consent in Playwright)
@@ -31,20 +29,8 @@ Run commands from the repository root.
 
 ## Lane Families
 
-### Upstream live LLM lanes
+### Auth lanes
 
-- `deterministic-replay`
-- `public-smoke`
-- `persona-rotating`
-- `private-oauth`
-- `release-public-full`
-- `upgrade-canary`
-
-### Auth lanes added on this branch
-
-- `auth-smoke`
-- `auth-full`
-- `auth-channels`
 - `auth-live-seeded`
 - `auth-browser-consent`
 
@@ -58,18 +44,6 @@ approving review for the exact PR head commit from a collaborator with write
 access. Scheduled and manual default-branch runs do not require this PR gate.
 
 ## Local Commands
-
-Run the public live smoke lane:
-
-```bash
-LANE=public-smoke scripts/live-canary/run.sh
-```
-
-Run the auth smoke lane:
-
-```bash
-LANE=auth-smoke scripts/live-canary/run.sh
-```
 
 Run the seeded auth live lane:
 
@@ -133,16 +107,7 @@ LANE=auth-browser-consent PLAYWRIGHT_INSTALL=with-deps scripts/live-canary/run.s
 Reuse an existing build and Python environment:
 
 ```bash
-LANE=auth-smoke SKIP_BUILD=1 SKIP_PYTHON_BOOTSTRAP=1 scripts/live-canary/run.sh
-```
-
-Run an upgrade canary:
-
-```bash
-LANE=upgrade-canary \
-PREVIOUS_REF=v0.1.2 \
-CURRENT_REF=HEAD \
-scripts/live-canary/run.sh
+LANE=auth-live-seeded SKIP_BUILD=1 SKIP_PYTHON_BOOTSTRAP=1 scripts/live-canary/run.sh
 ```
 
 Artifacts are written under:
@@ -165,7 +130,7 @@ manifests remain subject to the fail-closed scanner.
 
 ## Secrets And Account Material
 
-Public live LLM lane secrets and variables are documented in
+Live lane secrets and variables are documented in
 [docs/internal/live-canary.md](../../docs/internal/live-canary.md).
 
 Seeded auth live-provider credentials:
@@ -175,5 +140,5 @@ Seeded auth live-provider credentials:
 ## GitHub Workflow
 
 GitHub Actions uses `.github/workflows/live-canary.yml` as the single scheduled
-and manual entrypoint. That workflow now contains both the upstream live LLM
-jobs and the auth-specific canary jobs.
+and manual entrypoint. That workflow contains the auth canary jobs and the
+Reborn WebUI v2 live QA jobs.

@@ -13,8 +13,7 @@ set -euo pipefail
 
 # Unified live-canary dispatcher.
 #
-# This branch carries the upstream live LLM lanes plus the auth-focused lanes
-# added here. Lanes write artifacts under artifacts/live-canary/.
+# Lanes write artifacts under artifacts/live-canary/.
 
 if [[ -n "${LANE:-}" ]]; then
   lane_value="${LANE}"
@@ -22,7 +21,7 @@ elif [[ $# -gt 0 && "$1" != --* ]]; then
   lane_value="$1"
   shift
 else
-  lane_value="public-smoke"
+  lane_value="reborn-webui-v2-live-qa"
 fi
 
 if [[ -n "${SCENARIO:-}" ]]; then
@@ -51,7 +50,6 @@ mkdir -p "${RUN_DIR}"
 LOG_FILE="${RUN_DIR}/test-output.log"
 SUMMARY_FILE="${RUN_DIR}/summary.md"
 ENV_FILE="${RUN_DIR}/env-summary.txt"
-TRACE_STATUS_FILE="${RUN_DIR}/trace-fixture-status.txt"
 RESULTS_FILE="${RUN_DIR}/results.json"
 
 : > "${LOG_FILE}"
@@ -65,24 +63,10 @@ log() {
 
 finish() {
   status=$?
-  record_trace_status || true
   write_summary || true
-  emit_results_json || true
   log "[live-canary] summary=${SUMMARY_FILE}"
   log "[live-canary] log=${LOG_FILE}"
   exit "${status}"
-}
-
-emit_results_json() {
-  # No-op for non-cargo lanes (auth-* uses JUnit XML, workflow-canary
-  # writes its own results.json from python). The helper bails silently
-  # when it can't find a `test result:` line or when the output file
-  # already exists.
-  python3 "$(dirname "$0")/emit_results_json.py" \
-    --log "${LOG_FILE}" \
-    --out "${RESULTS_FILE}" \
-    --lane "${LANE}" \
-    --provider "${PROVIDER}" 2>&1 | tee -a "${LOG_FILE}" >/dev/null
 }
 
 write_env_summary() {
@@ -123,44 +107,6 @@ run_with_timeout() {
   return "${PIPESTATUS[0]}"
 }
 
-run_cargo_test() {
-  local test_target="$1"
-  local filter="${2:-}"
-
-  if [[ -n "${filter}" ]]; then
-    run_with_timeout cargo test --test "${test_target}" "${filter}" -- --ignored --nocapture --test-threads=1
-  else
-    run_with_timeout cargo test --test "${test_target}" -- --ignored --nocapture --test-threads=1
-  fi
-}
-
-select_rotating_persona() {
-  if [[ -n "${SCENARIO}" && "${SCENARIO}" != "auto" ]]; then
-    echo "${SCENARIO}"
-    return
-  fi
-
-  case "$(date -u +%u)" in
-    1) echo "ceo_full_workflow" ;;
-    2) echo "content_creator_full_workflow" ;;
-    3) echo "trader_full_workflow" ;;
-    4) echo "developer_full_workflow" ;;
-    5) echo "developer_full_workflow" ;;
-    6) echo "ceo_full_workflow" ;;
-    *) echo "content_creator_full_workflow" ;;
-  esac
-}
-
-record_trace_status() {
-  git status --short tests/fixtures/llm_traces/live > "${TRACE_STATUS_FILE}" || true
-  if [[ -s "${TRACE_STATUS_FILE}" ]]; then
-    log "Live trace fixture changes detected:"
-    tee -a "${LOG_FILE}" < "${TRACE_STATUS_FILE}"
-  else
-    echo "No live trace fixture changes detected." > "${TRACE_STATUS_FILE}"
-  fi
-}
-
 write_summary() {
   local finished_at
   finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -180,7 +126,6 @@ write_summary() {
     echo "Artifacts:"
     echo "- \`${LOG_FILE}\`"
     echo "- \`${ENV_FILE}\`"
-    echo "- \`${TRACE_STATUS_FILE}\`"
     if [[ -f "${RESULTS_FILE}" ]]; then
       echo "- \`${RESULTS_FILE}\`"
     fi
@@ -246,83 +191,11 @@ main() {
   log "[live-canary] artifacts=${RUN_DIR}"
 
   case "${LANE}" in
-    deterministic-replay)
-      IRONCLAW_LIVE_TEST=0 run_cargo_test e2e_live "${SCENARIO}"
-      ;;
-    public-smoke)
-      export IRONCLAW_LIVE_TEST=1
-      run_cargo_test e2e_live "${SCENARIO:-}"
-      run_cargo_test e2e_live_mission "mission_daily_news_digest_with_followup"
-      ;;
-    persona-rotating)
-      export IRONCLAW_LIVE_TEST=1
-      selected="$(select_rotating_persona)"
-      SCENARIO="${selected}"
-      run_cargo_test e2e_live_personas "${selected}"
-      ;;
-    private-oauth)
-      export IRONCLAW_LIVE_TEST=1
-      # drive_auth_gate_roundtrip is currently skipped pending the
-      # non-HTTP pre-flight auth gate (stub fallthrough in
-      # `src/auth/extension.rs::check_action_auth`). Until that lands
-      # the agent gets control back after a WASM wrapper credential
-      # failure instead of pausing at a gate, so the test's
-      # "expected exactly 1 LLM call" assertion always fails. See the
-      # `#[ignore = "..."]` reason on the test itself for context.
-      # To re-enable: uncomment below once the gate fix lands.
-      # run_cargo_test e2e_live "drive_auth_gate_roundtrip"
-      run_cargo_test e2e_live "drive_transparent_oauth_refresh"
-      ;;
-    release-public-full)
-      export IRONCLAW_LIVE_TEST=1
-      run_cargo_test e2e_live_mission ""
-      run_cargo_test e2e_live_personas ""
-      ;;
-    upgrade-canary)
-      run_with_timeout scripts/live-canary/upgrade-canary.sh
-      ;;
-    auth-smoke)
-      run_python_lane scripts/auth_canary/run_canary.py --profile smoke --playwright-install "${PLAYWRIGHT_INSTALL}"
-      ;;
-    auth-full)
-      run_python_lane scripts/auth_canary/run_canary.py --profile full --playwright-install "${PLAYWRIGHT_INSTALL}"
-      ;;
-    auth-channels)
-      run_python_lane scripts/auth_canary/run_canary.py --profile channels --playwright-install "${PLAYWRIGHT_INSTALL}"
-      ;;
     auth-live-seeded)
       run_python_lane scripts/auth_live_canary/run_live_canary.py --mode seeded --playwright-install "${PLAYWRIGHT_INSTALL}"
       ;;
     auth-browser-consent)
       run_python_lane scripts/auth_live_canary/run_live_canary.py --mode browser --playwright-install "${PLAYWRIGHT_INSTALL}"
-      ;;
-    workflow-canary)
-      # Translate SCENARIO into one or more --scenario flags so targeted
-      # reruns (LANE=workflow-canary SCENARIO=telegram_round_trip) hit
-      # only that probe instead of the full 21-probe suite. Comma-list
-      # is supported so multiple probes can be chained:
-      # SCENARIO=bug_logger,telegram_round_trip.
-      workflow_canary_scenario_args=()
-      if [[ -n "${SCENARIO:-}" && "${SCENARIO}" != "auto" ]]; then
-        IFS=',' read -ra raw_scenarios <<< "${SCENARIO}"
-        for scenario_name in "${raw_scenarios[@]}"; do
-          trimmed="$(echo "$scenario_name" | xargs)"
-          if [[ -n "${trimmed}" ]]; then
-            workflow_canary_scenario_args+=(--scenario "${trimmed}")
-          fi
-        done
-      fi
-      # Empty-array expansion under `set -u` is fine on bash 4.4+ but
-      # historically explodes on macOS bash 3.2 — guard the splat the
-      # same way `run_python_lane` guards `case_args` / `passthrough_args`.
-      if [[ ${#workflow_canary_scenario_args[@]} -gt 0 ]]; then
-        run_python_lane scripts/workflow_canary/run_workflow_canary.py \
-          --playwright-install "${PLAYWRIGHT_INSTALL}" \
-          "${workflow_canary_scenario_args[@]}"
-      else
-        run_python_lane scripts/workflow_canary/run_workflow_canary.py \
-          --playwright-install "${PLAYWRIGHT_INSTALL}"
-      fi
       ;;
     reborn-webui-v2-live-qa)
       run_python_lane scripts/reborn_webui_v2_live_qa/run_live_qa.py \
@@ -330,7 +203,7 @@ main() {
       ;;
     *)
       echo "Unknown live canary lane: ${LANE}" >&2
-      echo "Known lanes: deterministic-replay, public-smoke, persona-rotating, private-oauth, release-public-full, upgrade-canary, auth-smoke, auth-full, auth-channels, auth-live-seeded, auth-browser-consent, workflow-canary, reborn-webui-v2-live-qa" >&2
+      echo "Known lanes: auth-live-seeded, auth-browser-consent, reborn-webui-v2-live-qa" >&2
       return 2
       ;;
   esac

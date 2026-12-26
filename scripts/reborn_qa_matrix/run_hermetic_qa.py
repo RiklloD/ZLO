@@ -205,7 +205,7 @@ CASES = dict(
                 [
                     "tests/e2e/scenarios/test_reborn_responses_api.py::test_reborn_models_v1_lists_configured_mock_model",
                     "tests/e2e/scenarios/test_reborn_responses_api.py::test_reborn_models_api_v1_alias_matches_v1_models",
-                    "tests/e2e/scenarios/test_reborn_responses_api.py::test_reborn_models_requires_auth",
+                    "tests/e2e/scenarios/test_reborn_responses_api.py::test_reborn_openai_compat_route_mounts_require_bearer_served",
                 ],
             ),
             "Rust route and host-catalog contracts remain normal CI coverage.",

@@ -592,8 +592,6 @@ async def start_reborn_webui_v2_server(
 async def close_reborn_server(proc) -> None:
     if proc is not None and proc.returncode is None:
         await stop_process(proc, sig=signal.SIGINT, timeout=10)
-        if proc.returncode is None:
-            await stop_process(proc, sig=signal.SIGTERM, timeout=5)
     elif proc is not None:
         await _finalize_process_logs(proc)
 
@@ -602,7 +600,7 @@ async def kill_reborn_server(proc) -> None:
     """Hard-kill (SIGKILL) the reborn process, skipping graceful shutdown entirely.
 
     Used by durability scenarios that need to prove on-disk state survives an
-    unclean process death, as opposed to `close_reborn_server`'s SIGINT/SIGTERM path.
+    unclean process death, as opposed to `close_reborn_server`'s SIGINT path.
     """
     if proc is not None and proc.returncode is None:
         await stop_process(proc, sig=signal.SIGKILL, timeout=5)
@@ -866,7 +864,7 @@ async def reborn_v2_vision_server(ironclaw_reborn_binary, mock_llm_server, tmp_p
 
 @pytest.fixture(scope="module")
 async def reborn_v2_browser():
-    """Chromium instance for Reborn v2 tests, independent of the legacy gateway."""
+    """Chromium instance for Reborn v2 tests."""
     from playwright.async_api import async_playwright
 
     headless = os.environ.get("HEADED", "").strip() not in ("1", "true")

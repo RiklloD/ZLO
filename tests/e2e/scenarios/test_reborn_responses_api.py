@@ -95,7 +95,7 @@ base_url = "{mock_llm_server}/v1"
 
 @pytest.fixture(scope="module")
 async def reborn_responses_server(
-    ironclaw_reborn_openai_compat_binary, mock_llm_server, tmp_path_factory
+    ironclaw_reborn_binary, mock_llm_server, tmp_path_factory
 ):
     """Start `ironclaw-reborn serve` with `/v1/responses` mounted."""
     home_dir = tmp_path_factory.mktemp("ironclaw-reborn-responses-home")
@@ -134,7 +134,7 @@ async def reborn_responses_server(
 
         with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
             proc = await asyncio.create_subprocess_exec(
-                ironclaw_reborn_openai_compat_binary,
+                ironclaw_reborn_binary,
                 "serve",
                 "--host",
                 "127.0.0.1",
@@ -494,15 +494,6 @@ async def test_reborn_models_api_v1_alias_matches_v1_models(reborn_responses_cli
     assert [model["id"] for model in api_v1.json()["data"]] == [
         model["id"] for model in v1.json()["data"]
     ]
-
-
-async def test_reborn_models_requires_auth(reborn_responses_server):
-    async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.get(f"{reborn_responses_server}/v1/models")
-        alias = await client.get(f"{reborn_responses_server}/api/v1/models")
-
-    assert response.status_code == 401
-    assert alias.status_code == 401
 
 
 async def test_reborn_responses_repeated_external_tools_round_trip(

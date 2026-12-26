@@ -44,13 +44,6 @@ class GatewayStack:
     gateway_proc: subprocess.Popen[str]
     mock_llm_proc: subprocess.Popen[str]
     tempdirs: list[tempfile.TemporaryDirectory[str]]
-    # http_url and channels_dir are populated when start_gateway_stack
-    # is invoked. http_url is the HTTP-channel webhook endpoint
-    # (separate from the gateway's REST API port). channels_dir is the
-    # WASM channels base directory — needed by Telegram-channel-install
-    # scenarios that patch the per-channel capabilities.json.
-    http_url: str = ""
-    channels_dir: str = ""
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -95,20 +88,6 @@ def install_playwright(python: Path, mode: str) -> None:
             flush=True,
         )
         run([str(python), "-m", "playwright", "install", "chromium"], cwd=E2E_DIR)
-
-
-def cargo_build() -> None:
-    run(
-        [
-            "cargo",
-            "build",
-            "-p",
-            "ironclaw_legacy",
-            "--bin",
-            "ironclaw-legacy",
-        ],
-        cwd=ROOT,
-    )
 
 
 def cargo_build_reborn() -> None:
@@ -173,10 +152,6 @@ def required_secret(name: str, *, message: str | None = None) -> str:
     if value:
         return value
     raise CanaryError(message or f"{name} is required")
-
-
-def generate_secrets_master_key() -> str:
-    return os.urandom(32).hex()
 
 
 def reserve_loopback_port() -> int:
@@ -305,113 +280,6 @@ def load_e2e_helpers(*names: str) -> tuple[Any, ...]:
     return tuple(getattr(helpers, name) for name in names)
 
 
-def build_gateway_env(
-    *,
-    owner_user_id: str,
-    gateway_port: int,
-    http_port: int,
-    gateway_token: str,
-    db_path: Path,
-    home_dir: Path,
-    tools_dir: Path,
-    channels_dir: Path,
-    mock_llm_url: str,
-    secrets_master_key: str,
-    extra_env: dict[str, str] | None = None,
-) -> dict[str, str]:
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(home_dir),
-        "IRONCLAW_BASE_DIR": str(home_dir / ".ironclaw"),
-        "RUST_LOG": os.environ.get("RUST_LOG", "ironclaw=info"),
-        "RUST_BACKTRACE": "1",
-        "IRONCLAW_OWNER_ID": owner_user_id,
-        "GATEWAY_ENABLED": "true",
-        "GATEWAY_HOST": "127.0.0.1",
-        "GATEWAY_PORT": str(gateway_port),
-        "GATEWAY_AUTH_TOKEN": gateway_token,
-        "GATEWAY_USER_ID": owner_user_id,
-        "HTTP_HOST": "127.0.0.1",
-        "HTTP_PORT": str(http_port),
-        "CLI_ENABLED": "false",
-        "LLM_BACKEND": "openai_compatible",
-        "LLM_BASE_URL": mock_llm_url,
-        "LLM_MODEL": "mock-model",
-        # Even though the mock LLM ignores the API key, the
-        # openai_compatible provider refuses to instantiate without one.
-        # Without this the provider falls back to NearAI's DB default.
-        "LLM_API_KEY": "mock-api-key",
-        "DATABASE_BACKEND": "libsql",
-        "LIBSQL_PATH": str(db_path),
-        "SECRETS_MASTER_KEY": secrets_master_key,
-        "SANDBOX_ENABLED": "false",
-        "SKILLS_ENABLED": "true",
-        "ROUTINES_ENABLED": "false",
-        "HEARTBEAT_ENABLED": "false",
-        "EMBEDDING_ENABLED": "false",
-        "WASM_ENABLED": "true",
-        "WASM_TOOLS_DIR": str(tools_dir),
-        "WASM_CHANNELS_DIR": str(channels_dir),
-        "ONBOARD_COMPLETED": "true",
-    }
-    # Propagate select agent-time env vars from the parent process.
-    # The live-canary workflow YAML sets ALLOW_LOCAL_TOOLS=true and
-    # AGENT_AUTO_APPROVE_TOOLS=true at the job level expecting them to
-    # reach the gateway, but Popen(env=env) replaces the env wholesale
-    # so without this propagation they were silently dropped. First
-    # probe to notice was tool_install_chat in PR #3682 — chat-driven
-    # tool dispatches parked on an approval gate instead of
-    # auto-approving and never reached `installed=true`.
-    #
-    # Default-off Reborn experiment flags are forwarded only so a canary lane
-    # can exercise the flag-ON path by setting them at the job level. Unset,
-    # they never reach the gateway, so the canary stays on production defaults.
-    for var in (
-        "ALLOW_LOCAL_TOOLS",
-        "AGENT_AUTO_APPROVE_TOOLS",
-        "REBORN_TOOL_DISCLOSURE",
-        "REBORN_COLLAPSE_REPEATED_FAILURES",
-    ):
-        value = os.environ.get(var)
-        if value:
-            env[var] = value
-    if extra_env:
-        env.update({key: value for key, value in extra_env.items() if value})
-    return env
-
-
-async def _pin_mock_llm_settings(
-    base_url: str, gateway_token: str, mock_llm_url: str
-) -> None:
-    """Pin LLM backend/base_url/model via the settings API.
-
-    Required because the gateway's DB settings take priority over the
-    LLM_BACKEND / LLM_BASE_URL / LLM_MODEL env vars; the freshly-seeded
-    DB defaults llm_backend to `nearai`, which sends the agent into an
-    interactive auth flow that hangs in CI. See tests/e2e/AGENTS.md.
-    """
-    import httpx  # local import: keep top-level import set unchanged
-
-    headers = {"Authorization": f"Bearer {gateway_token}"}
-    writes = [
-        ("llm_backend", "openai_compatible"),
-        ("openai_compatible_base_url", mock_llm_url),
-        ("selected_model", "mock-model"),
-    ]
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        for key, value in writes:
-            response = await client.put(
-                f"{base_url}/api/settings/{key}",
-                headers=headers,
-                json={"value": value},
-            )
-            if response.status_code not in (200, 201, 204):
-                raise CanaryError(
-                    f"Failed to pin LLM setting {key}: "
-                    f"{response.status_code} {response.text[:300]}"
-                )
-
-
 def _drain_to_file(stream: Any, path: Path) -> threading.Thread:
     """Drain a subprocess stdout/stderr stream to a file in a daemon thread.
 
@@ -434,129 +302,6 @@ def _drain_to_file(stream: Any, path: Path) -> threading.Thread:
     thread = threading.Thread(target=_drain, daemon=True)
     thread.start()
     return thread
-
-
-async def start_gateway_stack(
-    *,
-    venv_dir: Path,
-    owner_user_id: str,
-    secrets_master_key: str | None = None,
-    temp_prefix: str,
-    gateway_token_prefix: str,
-    extra_gateway_env: dict[str, str] | None = None,
-    oauth_proxy: bool = False,
-    log_dir: Path | None = None,
-) -> GatewayStack:
-    secrets_master_key = secrets_master_key or generate_secrets_master_key()
-    python = venv_python(venv_dir)
-    # Race-free port acquisition: `mock_llm.py --port 0` binds the
-    # kernel-assigned port itself and prints `MOCK_LLM_PORT=<N>` on
-    # startup, which `wait_for_port_line` reads below. Using
-    # `reserve_loopback_port()` here would open a TOCTOU window where
-    # another process could claim the port between reservation and
-    # subprocess bind.
-    mock_llm_proc = subprocess.Popen(
-        [str(python), str(E2E_DIR / "mock_llm.py"), "--port", "0"],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-
-    tempdirs = [
-        tempfile.TemporaryDirectory(prefix=f"{temp_prefix}-db-"),
-        tempfile.TemporaryDirectory(prefix=f"{temp_prefix}-home-"),
-        tempfile.TemporaryDirectory(prefix=f"{temp_prefix}-tools-"),
-        tempfile.TemporaryDirectory(prefix=f"{temp_prefix}-channels-"),
-    ]
-    db_tmp, home_tmp, tools_tmp, channels_tmp = tempdirs
-
-    try:
-        match = wait_for_port_line(
-            mock_llm_proc,
-            re.compile(r"MOCK_LLM_PORT=(\d+)"),
-            timeout=30.0,
-        )
-        mock_llm_url = f"http://127.0.0.1:{match.group(1)}"
-        await wait_for_ready(f"{mock_llm_url}/v1/models", timeout=30.0)
-
-        # Now that the port-discovery line has been consumed, drain the
-        # rest of mock_llm.py's stdout to a log file so the pipe never
-        # fills (64 KiB pipe buffers on Linux deadlock the child once
-        # full).
-        if log_dir is not None and mock_llm_proc.stdout is not None:
-            log_dir.mkdir(parents=True, exist_ok=True)
-            _drain_to_file(mock_llm_proc.stdout, log_dir / "mock_llm.log")
-
-        if oauth_proxy:
-            proxy_env = {
-                "IRONCLAW_OAUTH_EXCHANGE_URL": mock_llm_url,
-                "IRONCLAW_OAUTH_CALLBACK_URL": "https://oauth.test.example/oauth/callback",
-                "IRONCLAW_OAUTH_PROXY_ALLOW_LOOPBACK": "1",
-            }
-            extra_gateway_env = {**(extra_gateway_env or {}), **proxy_env}
-
-        gateway_port = reserve_loopback_port()
-        http_port = reserve_loopback_port()
-        gateway_token = f"{gateway_token_prefix}-{uuid.uuid4().hex[:12]}"
-        db_path = Path(db_tmp.name) / "canary.db"
-        home_dir = Path(home_tmp.name)
-        env = build_gateway_env(
-            owner_user_id=owner_user_id,
-            gateway_port=gateway_port,
-            http_port=http_port,
-            gateway_token=gateway_token,
-            db_path=db_path,
-            home_dir=home_dir,
-            tools_dir=Path(tools_tmp.name),
-            channels_dir=Path(channels_tmp.name),
-            mock_llm_url=mock_llm_url,
-            secrets_master_key=secrets_master_key,
-            extra_env=extra_gateway_env,
-        )
-        gateway_proc = subprocess.Popen(
-            [str(ROOT / "target" / "debug" / "ironclaw-legacy"), "--no-onboard"],
-            cwd=ROOT,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
-        # Same deadlock guard as mock_llm above — drain ironclaw's
-        # stdout/stderr so a chatty `RUST_LOG=info` doesn't fill the pipe
-        # buffer and freeze the request handler mid-response.
-        if log_dir is not None and gateway_proc.stdout is not None:
-            log_dir.mkdir(parents=True, exist_ok=True)
-            _drain_to_file(gateway_proc.stdout, log_dir / "gateway.log")
-        base_url = f"http://127.0.0.1:{gateway_port}"
-        await wait_for_ready(f"{base_url}/api/health", timeout=60.0)
-
-        # Pin the LLM provider via the settings API. Setting LLM_BACKEND /
-        # LLM_BASE_URL / LLM_MODEL via env is not enough — IronClaw's DB
-        # setting takes priority over env, and the freshly-seeded DB
-        # defaults llm_backend to `nearai`, so the env config is ignored
-        # and the agent attempts an interactive NearAI auth flow that
-        # never completes in CI. Mirrors the pattern documented in
-        # tests/e2e/AGENTS.md.
-        await _pin_mock_llm_settings(base_url, gateway_token, mock_llm_url)
-        return GatewayStack(
-            base_url=base_url,
-            gateway_token=gateway_token,
-            db_path=db_path,
-            mock_llm_url=mock_llm_url,
-            gateway_proc=gateway_proc,
-            mock_llm_proc=mock_llm_proc,
-            tempdirs=tempdirs,
-            http_url=f"http://127.0.0.1:{http_port}",
-            channels_dir=str(channels_tmp.name),
-        )
-    except Exception:
-        stop_process(mock_llm_proc)
-        for tempdir in tempdirs:
-            tempdir.cleanup()
-        raise
 
 
 async def start_reborn_gateway_stack(

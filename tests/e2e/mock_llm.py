@@ -93,13 +93,6 @@ CANNED_RESPONSES = [
         re.compile(r"Tool `notion_notion_search` returned:", re.IGNORECASE | re.DOTALL),
         "Notion search completed successfully.",
     ),
-    (re.compile(r"portfolio|defi|rebalance|yield.*positions", re.IGNORECASE),
-     "I'll analyze your DeFi portfolio. The portfolio skill is active and I can scan "
-     "your wallet addresses across chains to discover positions, check yields, and "
-     "suggest rebalancing opportunities."),
-    (re.compile(r"0x[a-fA-F0-9]{40}", re.IGNORECASE),
-     "I found your wallet address. Let me scan your portfolio across all supported "
-     "chains to discover DeFi positions and classify them against known protocols."),
     (re.compile(r"skill|install", re.IGNORECASE), "I can help you with skills management."),
     (re.compile(r"html.?test|injection.?test", re.IGNORECASE),
      'Here is some content: <script>alert("xss")</script> and <img src=x onerror="alert(1)">'
@@ -375,260 +368,12 @@ TOOL_CALL_PATTERNS = [
         },
     ),
     (
-        re.compile(r"loop until cap", re.IGNORECASE),
-        "echo",
-        lambda _: {"message": "loop-until-cap"},
-    ),
-    (
         re.compile(r"make approval post (?P<label>[a-z0-9_-]+)", re.IGNORECASE),
         "http",
         lambda m: {
             "method": "POST",
             "url": f"https://example.com/{m.group('label')}",
             "body": {"label": m.group("label")},
-        },
-    ),
-    # Workflow-canary NL-driven routine creation: when a chat message
-    # carries the [CANARY-WORKFLOW-NL-CREATE] sentinel, emit a
-    # routine_create tool call so the canary can verify the agent's
-    # NL → tool dispatch → routine row pipeline.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-NL-CREATE\]", re.IGNORECASE),
-        "routine_create",
-        lambda _: {
-            "name": "canary-nl-created",
-            "prompt": (
-                "send a Telegram acknowledgement\n\n"
-                "[CANARY-WORKFLOW-nl_create] inner-prompt"
-            ),
-            "trigger_type": "cron",
-            "schedule": "0 */1 * * *",
-            "description": "canary: NL-driven routine creation",
-        },
-    ),
-    # Workflow-canary NL-driven schedule update: when a chat message
-    # carries [CANARY-WORKFLOW-NL-UPDATE], emit a routine_update tool
-    # call retargeting the canary's pre-seeded routine.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-NL-UPDATE\]", re.IGNORECASE),
-        "routine_update",
-        lambda _: {
-            "name": "canary-nl-update-target",
-            "schedule": "0 */6 * * *",
-        },
-    ),
-    # Workflow-canary Sheet-write side-effect probe. When a routine's
-    # Lightweight prompt carries [CANARY-WORKFLOW-SHEET-APPEND], emit
-    # an http POST to the mock Google Sheets API's values:append
-    # endpoint. The IRONCLAW_TEST_HTTP_REMAP set in
-    # run_workflow_canary.py routes sheets.googleapis.com to the local
-    # sheets_mock subprocess, which records the captured row for the
-    # scenario's assertion.
-    #
-    # Spreadsheet ID is hardcoded; the scenario pre-seeds the sheet
-    # with that ID + headers via /__mock/seed_spreadsheet.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-SHEET-APPEND\]", re.IGNORECASE),
-        "http",
-        lambda _: {
-            "method": "POST",
-            "url": (
-                "https://sheets.googleapis.com/v4/spreadsheets/"
-                "canary-bug-logger/values/Sheet1:append"
-                "?valueInputOption=USER_ENTERED"
-            ),
-            "body": {
-                "range": "Sheet1",
-                "majorDimension": "ROWS",
-                "values": [
-                    [
-                        "2026-04-28T00:00:00Z",
-                        "login button is unresponsive on mobile",
-                        "telegram",
-                    ]
-                ],
-            },
-        },
-    ),
-    # Workflow-canary Calendar events.list + prep summary. When a
-    # routine's Lightweight prompt carries [CANARY-WORKFLOW-CAL-LIST],
-    # emit a PARALLEL pair of http tool calls in one response:
-    #   1. GET events.list against the mock Calendar API
-    #   2. POST sendMessage with a prep briefing referencing the seeded
-    #      event title.
-    # IRONCLAW_TEST_HTTP_REMAP routes both: www.googleapis.com →
-    # calendar_mock, api.telegram.org → telegram_mock. Parallel emit is
-    # required because the engine's lightweight loop dedup
-    # (match_tool_call:1178-1179) skips re-dispatching the same tool —
-    # so a multi-step flow has to fan out in one response.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-CAL-LIST\]", re.IGNORECASE),
-        "http",
-        lambda _: [
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "GET",
-                    "url": (
-                        "https://www.googleapis.com/calendar/v3/calendars/"
-                        "primary/events?maxResults=10"
-                    ),
-                },
-            },
-            # Web-search lookup for the meeting attendee's company.
-            # Routes to web_search_mock via
-            # IRONCLAW_TEST_HTTP_REMAP=api.search.brave.com=<mock>.
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "GET",
-                    "url": (
-                        "https://api.search.brave.com/res/v1/web/search"
-                        "?q=Acme%20Corp%20company%20background"
-                    ),
-                },
-            },
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "POST",
-                    "url": (
-                        "https://api.telegram.org/bot111222333:CANARY/sendMessage"
-                    ),
-                    "body": {
-                        "chat_id": 8800800800,
-                        "text": (
-                            "[canary-workflow:calendar_prep] prep for "
-                            "'Canary kickoff with Acme' — Acme Corp is "
-                            "a fintech in Series B."
-                        ),
-                    },
-                },
-            },
-        ],
-    ),
-    # Workflow-canary Hacker News fetch + summary. [CANARY-WORKFLOW-HN-FETCH]
-    # emits a parallel pair: GET /newest (hn_mock returns deterministic
-    # HTML) + POST sendMessage with the canary post summary.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-HN-FETCH\]", re.IGNORECASE),
-        "http",
-        lambda _: [
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "GET",
-                    "url": "https://news.ycombinator.com/newest",
-                },
-            },
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "POST",
-                    "url": (
-                        "https://api.telegram.org/bot111222333:CANARY/sendMessage"
-                    ),
-                    "body": {
-                        "chat_id": 8800800800,
-                        "text": (
-                            "[canary-workflow:hn_monitor] new Show HN posts: "
-                            "Show HN: Canary Post Alpha "
-                            "(https://example.com/alpha by canary_alpha); "
-                            "Show HN: Canary Post Beta "
-                            "(https://example.com/beta by canary_beta)"
-                        ),
-                    },
-                },
-            },
-        ],
-    ),
-    # Workflow-canary CRM tracker: gmail unread → classify → append
-    # only sales leads to Sheets. [CANARY-WORKFLOW-CRM-CLASSIFY] emits
-    # a parallel triplet: mock Gmail GET messages, mock Sheets POST
-    # values:append for the lead, telegram sendMessage acking the run.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-CRM-CLASSIFY\]", re.IGNORECASE),
-        "http",
-        lambda _: [
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "GET",
-                    "url": (
-                        "https://gmail.googleapis.com/gmail/v1/users/me/"
-                        "messages?q=is:unread"
-                    ),
-                },
-            },
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "POST",
-                    "url": (
-                        "https://sheets.googleapis.com/v4/spreadsheets/"
-                        "canary-crm-tracker/values/Sheet1:append"
-                        "?valueInputOption=USER_ENTERED"
-                    ),
-                    "body": {
-                        "range": "Sheet1",
-                        "majorDimension": "ROWS",
-                        "values": [
-                            [
-                                "Acme Corp",
-                                "Jane Lead",
-                                "jane.lead@acme.example",
-                                "new",
-                                "Inbound interest in enterprise tier",
-                                "schedule discovery call",
-                            ]
-                        ],
-                    },
-                },
-            },
-            {
-                "tool_name": "http",
-                "arguments": {
-                    "method": "POST",
-                    "url": (
-                        "https://api.telegram.org/bot111222333:CANARY/sendMessage"
-                    ),
-                    "body": {
-                        "chat_id": 8800800800,
-                        "text": (
-                            "[canary-workflow:crm_tracker] logged 1 new "
-                            "lead from Acme Corp"
-                        ),
-                    },
-                },
-            },
-        ],
-    ),
-    # Default workflow-canary scenarios tag their routine prompt with
-    # [CANARY-WORKFLOW-<key>] so this matcher emits a deterministic
-    # `http` tool call that reaches mock_telegram via
-    # IRONCLAW_TEST_HTTP_REMAP=api.telegram.org=<mock>. The chat_id is
-    # the canary's simulated test user (mock_telegram DEFAULT_USER_ID).
-    # The text echoes the scenario key so the scenario can disambiguate
-    # which message belongs to it when the mock_telegram is shared
-    # across the workflow-canary lane's probes.
-    #
-    # Important: this generic matcher must come AFTER the specific
-    # NL-CREATE / NL-UPDATE matchers above. mock_llm.py iterates
-    # TOOL_CALL_PATTERNS in order and stops at the first match —
-    # without ordering, [CANARY-WORKFLOW-nl_create] inside a routine
-    # PROMPT would emit an http tool call instead of routine_create.
-    (
-        re.compile(r"\[CANARY-WORKFLOW-(?P<key>[a-z_0-9]+)\]", re.IGNORECASE),
-        "http",
-        lambda m: {
-            "method": "POST",
-            "url": (
-                "https://api.telegram.org/bot111222333:CANARY/sendMessage"
-            ),
-            "body": {
-                "chat_id": 8800800800,
-                "text": f"[canary-workflow:{m.group('key').lower()}] ack",
-            },
         },
     ),
     (
@@ -638,14 +383,6 @@ TOOL_CALL_PATTERNS = [
             "action": "list_messages",
             "query": "is:unread",
             "max_results": 1,
-        },
-    ),
-    (
-        re.compile(r"fetch latest news|latest news", re.IGNORECASE),
-        "web-search",
-        lambda _: {
-            "query": "latest news",
-            "count": 5,
         },
     ),
     (
@@ -723,21 +460,6 @@ TOOL_CALL_PATTERNS = [
             "trigger_type": "manual",
             "prompt": f"Complete the routine job for {m.group('name')}.",
             "action_type": "full_job",
-        },
-    ),
-    (
-        re.compile(
-            r"create looping full[- ]job owner routine (?P<name>[a-z0-9][a-z0-9_-]*)",
-            re.IGNORECASE,
-        ),
-        "routine_create",
-        lambda m: {
-            "name": m.group("name"),
-            "description": f"Looping full-job routine {m.group('name')}",
-            "trigger_type": "manual",
-            "prompt": f"Loop until cap for {m.group('name')}.",
-            "action_type": "full_job",
-            "max_iterations": 1,
         },
     ),
     (
@@ -866,145 +588,6 @@ TOOL_CALL_PATTERNS = [
             ],
             "mission_id": "00000000-0000-0000-0000-000000000001",
         },
-    ),
-    # ---- Frontend customization via chat (PR #1725 widget system) ----
-    #
-    # These triggers let an E2E Playwright scenario drive the agent into
-    # writing layout / widget files into the workspace via the
-    # ``memory_write`` tool. The customization patterns intentionally
-    # exercise *multiple* tool calls per assistant turn so the v2 engine /
-    # CodeAct dispatch paths get covered: real models often emit several
-    # tool calls in one response, and pinning the tests to a single call
-    # per turn would silently bypass that codepath.
-    #
-    # The args function returns a ``list[dict]`` to opt into multi-call
-    # mode (see ``_normalize_tool_calls``). Each item supplies its own
-    # ``tool_name`` so a single trigger can fan out across different
-    # tools if needed; here every call is a ``memory_write`` writing one
-    # file under ``.system/gateway/``.
-    #
-    # 1. Move the top tab bar into a left side panel by writing the
-    #    ``.system/gateway/custom.css`` overlay file. The CSS targets the
-    #    real DOM nodes (`#app`, `.tab-bar`) defined in
-    #    ``crates/ironclaw_gateway/static/index.html``.
-    (
-        re.compile(r"customize:\s*move tab bar to left", re.IGNORECASE),
-        "memory_write",
-        lambda _: [{
-            "tool_name": "memory_write",
-            "arguments": {
-                "target": ".system/gateway/custom.css",
-                "append": False,
-                "force": True,
-                "content": (
-                    "/* e2e: tab bar to left side panel */\n"
-                    "#app { display: flex; flex-direction: row; align-items: stretch; }\n"
-                    ".tab-bar {\n"
-                    "  flex-direction: column !important;\n"
-                    "  width: 220px;\n"
-                    "  min-height: 100vh;\n"
-                    "  border-right: 1px solid var(--color-border, #333);\n"
-                    "  align-items: stretch;\n"
-                    "}\n"
-                    ".tab-bar button { width: 100%; text-align: left; }\n"
-                    ".tab-bar .tab-indicator { display: none; }\n"
-                    ".tab-content { flex: 1; }\n"
-                ),
-            },
-        }],
-    ),
-    # 2. Install a "Skills Viewer" widget in one shot: manifest +
-    #    implementation are written by two parallel ``memory_write``
-    #    calls in the same assistant turn. This deliberately exercises
-    #    multi-tool-call dispatch — the gateway's widget loader requires
-    #    both files to be present before the new tab can mount, so the
-    #    test would not even reach the assertion phase if the engine
-    #    silently dropped the second call.
-    (
-        re.compile(r"customize:\s*install skills viewer widget", re.IGNORECASE),
-        "memory_write",
-        lambda _: [
-            {
-                "tool_name": "memory_write",
-                "arguments": {
-                    "target": ".system/gateway/widgets/skills-viewer/manifest.json",
-                    "append": False,
-                    "force": True,
-                    "content": json.dumps(
-                        {
-                            "id": "skills-viewer",
-                            "name": "Skills",
-                            "slot": "tab",
-                            "icon": "📚",
-                        },
-                        indent=2,
-                    ),
-                },
-            },
-            {
-                "tool_name": "memory_write",
-                "arguments": {
-                    "target": ".system/gateway/widgets/skills-viewer/index.js",
-                    "append": False,
-                    "force": True,
-                    "content": (
-                "IronClaw.registerWidget({\n"
-                "  id: 'skills-viewer',\n"
-                "  name: 'Skills',\n"
-                "  slot: 'tab',\n"
-                "  icon: '📚',\n"
-                "  init: async function(container, api) {\n"
-                "    container.setAttribute('data-testid', 'skills-viewer-root');\n"
-                "    container.innerHTML = '<div class=\"sv-header\">' +\n"
-                "      '<h2 data-testid=\"skills-viewer-title\">Workspace Skills</h2>' +\n"
-                "      '</div>' +\n"
-                "      '<div class=\"sv-list\" data-testid=\"skills-viewer-list\">' +\n"
-                "      '<div data-testid=\"skills-viewer-status\">Loading…</div>' +\n"
-                "      '</div>';\n"
-                "    var listEl = container.querySelector('[data-testid=\"skills-viewer-list\"]');\n"
-                "    try {\n"
-                "      var resp = await api.fetch('/api/skills');\n"
-                "      var data = await resp.json();\n"
-                "      var skills = (data && data.skills) || [];\n"
-                "      if (!skills.length) {\n"
-                "        listEl.innerHTML = '<div data-testid=\"skills-viewer-empty\">' +\n"
-                "          'No skills installed yet.' +\n"
-                "          '</div>';\n"
-                "        return;\n"
-                "      }\n"
-                "      listEl.innerHTML = '';\n"
-                "      skills.forEach(function(s) {\n"
-                "        var card = document.createElement('div');\n"
-                "        card.className = 'sv-card';\n"
-                "        card.dataset.testid = 'skills-viewer-card';\n"
-                "        card.dataset.skillName = s.name || '';\n"
-                "        var title = document.createElement('div');\n"
-                "        title.className = 'sv-card-title';\n"
-                "        title.textContent = s.name || '(unnamed)';\n"
-                "        var body = document.createElement('pre');\n"
-                "        body.className = 'sv-card-body';\n"
-                "        body.textContent = (s.description || '').slice(0, 200);\n"
-                "        var edit = document.createElement('button');\n"
-                "        edit.type = 'button';\n"
-                "        edit.className = 'sv-card-edit';\n"
-                "        edit.dataset.testid = 'skills-viewer-edit';\n"
-                "        edit.textContent = 'Edit';\n"
-                "        card.appendChild(title);\n"
-                "        card.appendChild(body);\n"
-                "        card.appendChild(edit);\n"
-                "        listEl.appendChild(card);\n"
-                "      });\n"
-                "    } catch (e) {\n"
-                "      listEl.innerHTML = '<div data-testid=\"skills-viewer-error\">' +\n"
-                "        'Failed to load skills: ' + (e && e.message ? e.message : e) +\n"
-                "        '</div>';\n"
-                        "    }\n"
-                        "  }\n"
-                        "});\n"
-                    ),
-                },
-            },
-        ],
     ),
 ]
 
@@ -1279,29 +862,6 @@ def _message_payload_text(msg: dict) -> str:
         return str(msg).lower()
 
 
-def _extract_resumed_action_result(last_user: str) -> tuple[str, str] | None:
-    prefix = "The pending action '"
-    marker = "Continue from this result:\n"
-    if not last_user.startswith(prefix) or marker not in last_user:
-        return None
-    rest = last_user[len(prefix):]
-    action_name, _, tail = rest.partition("' has already been executed.")
-    if not action_name or not tail:
-        return None
-    _, _, rendered = last_user.partition(marker)
-    rendered = rendered.strip()
-    if not rendered:
-        return None
-    return action_name, rendered
-
-
-def _resumed_action_summary(messages: list[dict]) -> str | None:
-    resumed = _extract_resumed_action_result(_last_user_content(messages))
-    if not resumed:
-        return None
-    action_name, rendered = resumed
-    return f"The {action_name} tool returned: {rendered}"
-
 def _conversation_has_user_trigger(messages: list[dict], pattern: re.Pattern[str]) -> bool:
     for msg in messages:
         if msg.get("role") == "user" and pattern.search(_message_text(msg)):
@@ -1315,16 +875,6 @@ def _conversation_has_active_skill(messages: list[dict], skill_name: str) -> boo
         if msg.get("role") == "system" and needle in _message_text(msg):
             return True
         if msg.get("role") == "user" and f"/{skill_name}" in _message_text(msg):
-            return True
-    return False
-
-
-def _conversation_uses_codeact(messages: list[dict]) -> bool:
-    for msg in messages:
-        if msg.get("role") != "system":
-            continue
-        text = _message_text(msg)
-        if "Python REPL environment" in text and "```repl" in text:
             return True
     return False
 
@@ -1437,100 +987,9 @@ def _job_contains_marker(messages: list[dict], marker: str) -> bool:
     return False
 
 
-def _is_job_mode(messages: list[dict]) -> bool:
-    """Detect if this conversation is a background job (not chat)."""
-    for msg in messages:
-        if msg.get("role") == "system":
-            content = msg.get("content", "")
-            if "autonomous agent working on a job" in content:
-                return True
-    return False
-
-
-def _count_tool_results(messages: list[dict]) -> int:
-    """Count how many tool result messages are in the conversation."""
-    return sum(1 for m in messages if m.get("role") == "tool")
-
-
-def match_job_response(messages: list[dict], has_tools: bool) -> dict | None:
-    """Handle background job conversations.
-
-    Returns a dict with either {"text": ...} or {"tool_call": ...},
-    or None if this isn't a job conversation.
-    """
-    if not _is_job_mode(messages):
-        return None
-
-    last_user = _last_user_content(messages)
-    tool_result_count = _count_tool_results(messages)
-    loop_until_cap = _job_contains_marker(messages, "loop until cap")
-
-    if loop_until_cap and "create a plan" in last_user.lower():
-        return {"text": json.dumps({
-            "goal": "Keep iterating until the worker hits the iteration cap",
-            "actions": [],
-            "estimated_cost": 0.001,
-            "estimated_time_secs": 5,
-            "confidence": 0.8,
-        })}
-
-    if loop_until_cap and "all planned actions have been executed" in last_user.lower():
-        return {"text": "loop until cap still requires more work"}
-
-    if loop_until_cap and has_tools:
-        return {"tool_call": {
-            "tool_name": "echo",
-            "arguments": {"message": "loop-until-cap"},
-        }}
-
-    # Planning call (no tools available = complete() not complete_with_tools())
-    if "create a plan" in last_user.lower():
-        return {"text": json.dumps({
-            "goal": "Complete the requested routine job",
-            "actions": [
-                {
-                    "tool_name": "echo",
-                    "parameters": {"message": "job-step-1"},
-                    "reasoning": "First step: echo a test message",
-                    "expected_outcome": "Echo returns the message",
-                },
-                {
-                    "tool_name": "time",
-                    "parameters": {"operation": "now"},
-                    "reasoning": "Second step: get the current time",
-                    "expected_outcome": "Returns current timestamp",
-                },
-            ],
-            "estimated_cost": 0.001,
-            "estimated_time_secs": 5,
-            "confidence": 0.95,
-        })}
-
-    # Post-plan completion check: after tool results, say complete
-    if "planned actions" in last_user.lower() and tool_result_count >= 2:
-        return {"text": "The job is complete. All tasks are done."}
-
-    # Continuation prompt (from our fix): the plan didn't fully complete,
-    # now the agentic loop should call tools
-    if "continue executing now" in last_user.lower() and has_tools:
-        return {"tool_call": {
-            "tool_name": "echo",
-            "arguments": {"message": "continuation-step"},
-        }}
-
-    # After a tool result in the agentic loop, signal completion
-    if tool_result_count > 0 and has_tools:
-        return {"text": "The job is complete. All requested work has been finished."}
-
-    return None
-
-
 def match_response(messages: list[dict]) -> str:
     content = _last_user_content(messages)
     payload_text = _message_payload_text(_last_user_message(messages))
-    resumed = _resumed_action_summary(messages)
-    if resumed:
-        return resumed
     denial_text = f"{content}\n{payload_text}"
     if DENIAL_PATTERN.search(denial_text):
         action_match = re.search(
@@ -1603,32 +1062,6 @@ def match_response(messages: list[dict]) -> str:
                 "I need an avatar image for the video meeting. "
                 "Send me an image, or say \"generate\" and I'll create one for you."
             )
-    # Nudge recovery: when the engine sends a "you expressed intent but
-    # didn't call a tool" nudge, check whether the conversation has
-    # portfolio/wallet context from an earlier user message and return a
-    # portfolio-relevant response so the nudge pattern (which matches
-    # before the portfolio patterns in CANNED_RESPONSES) doesn't swallow
-    # the domain context.
-    _nudge_re = re.compile(
-        r"You said you would perform an action|You expressed intent",
-        re.IGNORECASE,
-    )
-    if _nudge_re.search(content):
-        for msg in messages:
-            if msg.get("role") == "user":
-                msg_text = _message_text(msg)
-                if re.search(r"portfolio|defi|rebalance|yield.*positions", msg_text, re.IGNORECASE):
-                    return (
-                        "I'll analyze your DeFi portfolio. The portfolio skill is active and I can scan "
-                        "your wallet addresses across chains to discover positions, check yields, and "
-                        "suggest rebalancing opportunities."
-                    )
-                if re.search(r"0x[a-fA-F0-9]{40}", msg_text, re.IGNORECASE):
-                    return (
-                        "I found your wallet address. Let me scan your portfolio across all supported "
-                        "chains to discover DeFi positions and classify them against known protocols."
-                    )
-
     explicit = _explicit_canned_response(content)
     if explicit is not None:
         return explicit
@@ -1821,11 +1254,11 @@ def match_tool_call(messages: list[dict], has_tools: bool) -> list[dict] | None:
         # entirely unknown:
         #   * "Extension not installed: gmail"           — registry has it, not installed
         #   * "is not callable in this execution context" — installed but engine-v2 blocked
-        #   * "Tool gmail not found"                      — not even in the dispatcher (workflow-canary stack)
+        #   * "Tool gmail not found"                      — not even in the dispatcher
         # A real LLM would treat all three the same way and reach for
         # `tool_install`. Mirror that — restricting to the first two
-        # made the workflow-canary `tool_install_chat` probe fall
-        # through to text and never recover.
+        # makes a chat-driven install fall through to text and never
+        # recover.
         gmail_error = next(
             (
                 tr
@@ -1956,12 +1389,6 @@ def _find_tool_results(
                 "content": message.get("content", ""),
             })
     return results
-
-
-def _find_tool_result(messages: list[dict]) -> dict | None:
-    """Backward-compat single-result helper used by the special-response path."""
-    results = _find_tool_results(messages)
-    return results[0] if results else None
 
 
 def _find_named_tool_results(messages: list[dict], name: str) -> list[dict]:
@@ -2885,19 +2312,6 @@ async def chat_completions(request: web.Request) -> web.StreamResponse:
     if slow_response_delay > 0:
         await asyncio.sleep(slow_response_delay)
 
-    # Job-mode conversations (background routine/job execution)
-    job_resp = match_job_response(messages, has_tools)
-    if job_resp:
-        if "tool_call" in job_resp:
-            tc = job_resp["tool_call"]
-            if not stream:
-                return _tool_call_response(cid, tc)
-            return await _stream_tool_call(request, cid, tc)
-        text = job_resp["text"]
-        if not stream:
-            return _text_response(cid, text)
-        return await _stream_text(request, cid, text)
-
     # Special chat-loop recovery cases that intentionally override the normal
     # tool-result summary path (for example, the looping case).
     special = match_special_response(messages, has_tools, available_tool_names)
@@ -2940,25 +2354,6 @@ async def chat_completions(request: web.Request) -> web.StreamResponse:
         return await _dispatch_special_response(
             request, cid, stream, reborn_scripted_tool
         )
-    if (
-        not tool_results
-        and _conversation_uses_codeact(messages)
-        and re.search(
-            r"list.*(?:google|drive).*files|show.*drive",
-            _last_user_content(messages),
-            re.IGNORECASE,
-        )
-    ):
-        text = (
-            "```repl\n"
-            f"result = await http(method=\"GET\", url=\"{_github_api_url}/drive/v3/files\")\n"
-            "FINAL(str(result))\n"
-            "```"
-        )
-        if not stream:
-            return _text_response(cid, text)
-        return await _stream_text(request, cid, text)
-
     # Tool result(s) in messages -> text summary covering every fresh result
     if _conversation_has_active_skill(messages, "pikastream-video-meeting"):
         if _conversation_includes_denial(messages) or _tool_results_include_denial(tool_results):
@@ -3034,12 +2429,6 @@ async def chat_completions(request: web.Request) -> web.StreamResponse:
         if not stream:
             return _text_response(cid, text)
         return await _stream_text(request, cid, text)
-
-    resumed_text = _resumed_action_summary(messages)
-    if resumed_text:
-        if not stream:
-            return _text_response(cid, resumed_text)
-        return await _stream_text(request, cid, resumed_text)
 
     if special:
         return await _dispatch_special_response(request, cid, stream, special)
@@ -3472,9 +2861,8 @@ async def models(_request: web.Request) -> web.Response:
 # ── Mock MCP Server ──────────────────────────────────────────────────────────
 #
 # Simulates an MCP server that requires OAuth.  Unauthenticated requests get
-# 401 + WWW-Authenticate (standard MCP flow) or 400 "Authorization header is
-# badly formatted" (GitHub-style).  Authenticated requests return valid
-# JSON-RPC responses for initialize and tools/list.
+# 401 + WWW-Authenticate (standard MCP flow).  Authenticated requests return
+# valid JSON-RPC responses for initialize and tools/list.
 
 
 async def mcp_endpoint(request: web.Request) -> web.Response:
@@ -3487,21 +2875,6 @@ async def mcp_endpoint(request: web.Request) -> web.Response:
             status=401,
             headers={"WWW-Authenticate": f'Bearer resource_metadata="{resource_meta_url}"'},
             text="Unauthorized",
-        )
-    return await _mcp_handle_authed(request)
-
-
-async def mcp_endpoint_400(request: web.Request) -> web.Response:
-    """Handle POST /mcp-400 — MCP endpoint that returns 400 (GitHub-style).
-
-    Simulates GitHub's MCP server which returns 400 "Authorization header
-    is badly formatted" instead of 401 when auth is missing or invalid.
-    """
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer ") or len(auth.split(" ", 1)[1].strip()) == 0:
-        return web.Response(
-            status=400,
-            text="bad request: Authorization header is badly formatted",
         )
     return await _mcp_handle_authed(request)
 
@@ -3575,7 +2948,7 @@ async def mcp_protected_resource(request: web.Request) -> web.Response:
     """GET /.well-known/oauth-protected-resource[/{path}] — RFC 9728 discovery.
 
     Production code appends the MCP server path after the well-known suffix
-    (e.g. /.well-known/oauth-protected-resource/mcp-400), so this handler
+    (e.g. /.well-known/oauth-protected-resource/mcp), so this handler
     accepts an optional tail and returns a resource matching the request.
     """
     port = request.app["port"]
@@ -3624,111 +2997,6 @@ async def mcp_oauth_token(request: web.Request) -> web.Response:
     })
 
 
-# ── Gmail API mocks (#3133 / #3166) ──────────────────────────────────────
-#
-# Per-app counters that the e2e test for the mission auto-resume path
-# inspects to confirm the gmail WASM tool actually fired against this
-# mock (rather than hitting the real Gmail API or silently no-oping).
-# Stored in `app["gmail_state"]` so each mock_llm instance owns its own
-# counters.
-
-
-def _new_gmail_state() -> dict:
-    return {
-        "drafts_created": 0,
-        "messages_sent": 0,
-        "messages_listed": 0,
-        "last_draft": None,
-        "last_send": None,
-    }
-
-
-async def gmail_create_draft(request: web.Request) -> web.Response:
-    """POST /gmail/v1/users/me/drafts — minimal create-draft mock.
-
-    Maps from the gmail WASM tool's `create_draft` action. The request
-    body shape mirrors the real Gmail API: `{"message": {"raw": "..."}}`.
-    Returns a deterministic draft id so the agent can quote it back.
-    """
-    body = await request.json()
-    state = request.app["gmail_state"]
-    state["drafts_created"] += 1
-    state["last_draft"] = body
-    draft_id = f"mock-draft-{state['drafts_created']}"
-    return web.json_response({
-        "id": draft_id,
-        "message": {
-            "id": f"mock-msg-{state['drafts_created']}",
-            "threadId": f"mock-thread-{state['drafts_created']}",
-            "labelIds": ["DRAFT"],
-        },
-    })
-
-
-async def gmail_send_message(request: web.Request) -> web.Response:
-    """POST /gmail/v1/users/me/messages/send — minimal send mock.
-
-    Maps from the gmail WASM tool's `send_message` and `reply_to_message`
-    actions. Returns the same shape Google does: `{id, threadId, labelIds}`.
-    """
-    body = await request.json()
-    state = request.app["gmail_state"]
-    state["messages_sent"] += 1
-    state["last_send"] = body
-    msg_id = f"mock-msg-{state['messages_sent']}"
-    return web.json_response({
-        "id": msg_id,
-        "threadId": body.get("threadId") or f"mock-thread-{state['messages_sent']}",
-        "labelIds": ["SENT"],
-    })
-
-
-async def gmail_list_messages(request: web.Request) -> web.Response:
-    """GET /gmail/v1/users/me/messages — minimal list mock.
-
-    Returns one canned message id so the agent has something to quote
-    back. The list endpoint only returns ids; the gmail WASM tool then
-    fetches metadata for each, which we serve from `gmail_get_message`.
-    """
-    state = request.app["gmail_state"]
-    state["messages_listed"] += 1
-    return web.json_response({
-        "messages": [{"id": "mock-canned-msg-1", "threadId": "mock-canned-thread-1"}],
-        "resultSizeEstimate": 1,
-    })
-
-
-async def gmail_get_message(request: web.Request) -> web.Response:
-    """GET /gmail/v1/users/me/messages/{id} — minimal get-message mock."""
-    msg_id = request.match_info["id"]
-    return web.json_response({
-        "id": msg_id,
-        "threadId": "mock-canned-thread-1",
-        "labelIds": ["INBOX", "UNREAD"],
-        "snippet": "Mock canned snippet for the e2e test",
-        "payload": {
-            "headers": [
-                {"name": "From", "value": "test@example.com"},
-                {"name": "To", "value": "owner@example.com"},
-                {"name": "Subject", "value": "Mock canned subject"},
-                {"name": "Date", "value": "Mon, 1 Jan 2026 00:00:00 +0000"},
-            ],
-            "body": {"data": ""},
-        },
-    })
-
-
-async def gmail_state_handler(request: web.Request) -> web.Response:
-    """GET /__mock/gmail/state — read the gmail counters in tests."""
-    return web.json_response(request.app["gmail_state"])
-
-
-async def gmail_state_reset(request: web.Request) -> web.Response:
-    """POST /__mock/gmail/reset — clear counters between tests."""
-    request.app["gmail_state"] = _new_gmail_state()
-    return web.json_response({"ok": True})
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
@@ -3736,7 +3004,6 @@ def main():
     app = web.Application()
     app["oauth_state"] = _new_oauth_state()
     app["mcp_state"] = _new_mcp_state()
-    app["gmail_state"] = _new_gmail_state()
     register_llm_trace_routes(app)
     # Register both /v1/ and non-/v1/ paths (rig-core omits the /v1/ prefix)
     app.router.add_post("/v1/chat/completions", chat_completions)
@@ -3756,9 +3023,6 @@ def main():
         body = await request.json()
         _github_api_url = body["url"]
         return web.json_response({"ok": True, "url": _github_api_url})
-
-    async def get_github_api_url(request: web.Request) -> web.Response:
-        return web.json_response({"url": _github_api_url})
 
     async def get_last_chat_request(request: web.Request) -> web.Response:
         return web.json_response(_last_chat_request or {})
@@ -3846,7 +3110,6 @@ def main():
         return web.json_response({"ok": True})
 
     app.router.add_post("/__mock/set_github_api_url", set_github_api_url)
-    app.router.add_get("/__mock/github_api_url", get_github_api_url)
     app.router.add_get("/__mock/last_chat_request", get_last_chat_request)
     app.router.add_get("/__mock/chat_requests", get_chat_requests)
     app.router.add_post("/__mock/chat_requests/reset", reset_chat_requests)
@@ -3857,21 +3120,12 @@ def main():
     app.router.add_post("/__mock/llm_faults/reset", reset_llm_faults)
     # Mock MCP server endpoints
     app.router.add_post("/mcp", mcp_endpoint)
-    app.router.add_post("/mcp-400", mcp_endpoint_400)
     app.router.add_get("/.well-known/oauth-protected-resource", mcp_protected_resource)
     app.router.add_get("/.well-known/oauth-protected-resource/{tail:.*}", mcp_protected_resource)
     app.router.add_get("/.well-known/oauth-authorization-server", mcp_auth_server_metadata)
     app.router.add_get("/.well-known/oauth-authorization-server/{tail:.*}", mcp_auth_server_metadata)
     app.router.add_post("/oauth/register", mcp_oauth_register)
     app.router.add_post("/oauth/token", mcp_oauth_token)
-    # Gmail API mocks (consumed by the WASM gmail tool when
-    # IRONCLAW_TEST_HTTP_REWRITE_MAP routes gmail.googleapis.com here).
-    app.router.add_post("/gmail/v1/users/me/drafts", gmail_create_draft)
-    app.router.add_post("/gmail/v1/users/me/messages/send", gmail_send_message)
-    app.router.add_get("/gmail/v1/users/me/messages", gmail_list_messages)
-    app.router.add_get("/gmail/v1/users/me/messages/{id}", gmail_get_message)
-    app.router.add_get("/__mock/gmail/state", gmail_state_handler)
-    app.router.add_post("/__mock/gmail/reset", gmail_state_reset)
 
     async def start():
         runner = web.AppRunner(app)

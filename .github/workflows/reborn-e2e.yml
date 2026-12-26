@@ -286,9 +286,6 @@ jobs:
           wait "${evidence_setup_pid}" || status=1
           exit "${status}"
 
-      - name: Mark OpenAI-compatible binary build
-        run: touch target/debug/.ironclaw-reborn-openai-compat.stamp
-
       - name: Validate product-surface evidence contracts
         run: >-
           scripts/ci/run-hermetic-deterministic-suite.sh
@@ -457,7 +454,6 @@ jobs:
             chmod +x target/e2e-sso/debug/ironclaw
             touch target/e2e-sso/debug/ironclaw
           fi
-          touch target/debug/.ironclaw-reborn-openai-compat.stamp
 
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
