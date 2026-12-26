@@ -435,6 +435,42 @@ async fn a_finished_calls_text_is_republished_as_narration_ahead_of_the_capabili
     );
 }
 
+/// The cursor of the next reasoning item, which says `words`.
+async fn next_live_thinking(
+    subscription: &mut ProjectionStreamSubscription,
+    words: &str,
+) -> ProductProjectionCursor {
+    for _ in 0..4 {
+        let event = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+            .await
+            .expect("live projection event")
+            .expect("live projection subscription remains open")
+            .expect("live projection event remains valid");
+        if let ProductOutboundPayload::ProjectionUpdate { state } = event.payload()
+            && let [ProductProjectionItem::Thinking { body, .. }] = state.items.as_slice()
+        {
+            assert_eq!(body, words);
+            return event.projection_cursor().clone();
+        }
+    }
+    panic!("no live reasoning item says {words:?}");
+}
+
+async fn next_live_text(subscription: &mut ProjectionStreamSubscription) -> String {
+    loop {
+        let envelope = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+            .await
+            .expect("live projection event")
+            .expect("live projection subscription remains open")
+            .expect("live projection event remains valid");
+        if let ProductOutboundPayload::ProjectionUpdate { state } = envelope.payload()
+            && let [ProductProjectionItem::Text { body, .. }] = state.items.as_slice()
+        {
+            return body.clone();
+        }
+    }
+}
+
 #[tokio::test]
 async fn provider_cadence_text_updates_are_not_visibly_batched() {
     let fixture = live_projection_fixture("webui-text-cadence");
@@ -462,6 +498,8 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
         kind,
     };
 
+    // Read as they come: a subscriber that is behind gets only the newest.
+    let mut text_bodies = Vec::new();
     for body in ["first", "second", "third"] {
         fixture
             .sink
@@ -470,7 +508,7 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
             }))
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        text_bodies.push(next_live_text(&mut subscription).await);
     }
     fixture
         .sink
@@ -481,7 +519,6 @@ async fn provider_cadence_text_updates_are_not_visibly_batched() {
         .await
         .unwrap();
 
-    let mut text_bodies = Vec::new();
     let mut narration_bodies = Vec::new();
     for _ in 0..8 {
         let envelope = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next())
@@ -763,6 +800,7 @@ async fn live_publishers_from_same_services_share_monotonic_sequence() {
         .publish_loop_milestone(reasoning("from publisher A"))
         .await
         .unwrap();
+    let cursor_a = next_live_thinking(&mut subscription, "from publisher A").await;
 
     // A second, independently created publisher emits another. In production
     // this is a fresh publisher minted later in the run's lifetime.
@@ -776,37 +814,10 @@ async fn live_publishers_from_same_services_share_monotonic_sequence() {
         .await
         .unwrap();
 
-    let mut thinking_cursors = Vec::new();
-    for _ in 0..4 {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next())
-            .await
-            .expect("live projection event")
-            .expect("live projection subscription remains open")
-            .expect("live projection event remains valid");
-        if matches!(
-            event.payload(),
-            ProductOutboundPayload::ProjectionUpdate { state }
-                if state.items.iter().any(|item| matches!(
-                    item,
-                    ProductProjectionItem::Thinking { body, .. }
-                        if body == "from publisher A" || body == "from publisher B"
-                ))
-        ) {
-            thinking_cursors.push(event.projection_cursor().clone());
-        }
-        if thinking_cursors.len() == 2 {
-            break;
-        }
-    }
+    let cursor_b = next_live_thinking(&mut subscription, "from publisher B").await;
 
-    assert_eq!(
-        thinking_cursors.len(),
-        2,
-        "both publishers' live reasoning items must reach the stream on their \
-         own cursor"
-    );
     assert_ne!(
-        thinking_cursors[0], thinking_cursors[1],
+        cursor_a, cursor_b,
         "independently created publishers must share one monotonic sequence, so \
          their live items land on distinct projection cursors"
     );

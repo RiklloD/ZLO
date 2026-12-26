@@ -22,6 +22,11 @@ Server-sent events for the inbox, each open thread, Mission Control and the run 
 app asks again with growing pauses and `Last-Event-ID`, then reads the subject anew. A line above 1 MiB cannot
 be read by Blood's reader; the app reads the timeline instead.
 
+An open thread asks with `text=added`: a growing text comes whole once per connection and then as
+`text_added` frames, "from byte N, these words". `thread_stream` puts the text together again, so nothing after it
+knows. Words that do not fit are not shown; the app connects anew with `text=whole`. An older gateway knows
+neither and sends whole texts.
+
 ## Differences from the Rune client
 
 - `traces/account-login-link` and `traces/holds/{id}/authorize` refuse any body. The Rune client sends `{}`
@@ -38,6 +43,7 @@ be read by Blood's reader; the app reads the timeline instead.
 | `cli_update` | `/api/webchat/v2/cli-updates` |
 | `computer_use` | `/api/webchat/v2/computer-use/plugin`<br>`/api/webchat/v2/computer-use/readiness`<br>`/api/webchat/v2/computer-use?viewer={viewer}`<br>`/api/webchat/v2/threads/{thread_id}/computer-use` |
 | `config_sync_engine` | `/api/webchat/v2/operator/config-sync` |
+| `connect` | `/api/reborn/product-auth/oauth/flow/{flow_id}/reconcile?invocation_id={invocation_id}`<br>`/api/webchat/v2/extensions/{id}/setup/oauth/start` |
 | `environment_access` | `/.well-known/ironclaw/environment`<br>`/api/auth/devices`<br>`/api/auth/environment/label`<br>`/api/auth/pair`<br>`/api/auth/pair/tailnet`<br>`/api/auth/pairing-codes` |
 | `history` | `/api/webchat/v2/history/search{mark}{query}`<br>`/api/webchat/v2/threads/{thread_id}/timeline?limit={limit}` |
 | `inbox` | `/api/webchat/v2/inbox`<br>`/api/webchat/v2/inbox/{thread_id}`<br>`/api/webchat/v2/llm/task-models`<br>`/api/webchat/v2/session-imports`<br>`/api/webchat/v2/session-imports/projects`<br>`/api/webchat/v2/threads/{thread_id}/goal`<br>`/api/webchat/v2/threads?limit={FALLBACK_THREADS}` |
@@ -61,7 +67,7 @@ be read by Blood's reader; the app reads the timeline instead.
 | `skill_listing` | `/api/webchat/v2/skill-listing`<br>`/api/webchat/v2/skill-listing/{name}/pin` |
 | `stream` | `/.well-known/ironclaw/environment` |
 | `thread_move` | `/api/webchat/v2{path}` |
-| `thread_stream` | `/api/webchat/v2/threads/{thread_id}/events` |
+| `thread_stream` | `/api/webchat/v2/threads/{thread_id}/events?text={text}` |
 | `threads` | `/api/webchat/v2/automations?run_limit=5&include_completed=true`<br>`/api/webchat/v2/channels/{channel}/messages`<br>`/api/webchat/v2/commands`<br>`/api/webchat/v2/session`<br>`/api/webchat/v2/threads`<br>`/api/webchat/v2/threads/{thread_id}`<br>`/api/webchat/v2/threads?limit={limit}` |
 | `update` | `/api/operator/update` |
 | `usage` | `/api/webchat/v2/providers`<br>`/api/webchat/v2/threads/{thread_id}/context`<br>`/api/webchat/v2/threads/{thread_id}/route`<br>`/api/webchat/v2/threads/{thread_id}/telemetry`<br>`/api/webchat/v2/threads?limit=20`<br>`/api/webchat/v2/usage`<br>`/api/webchat/v2/usage/history?days={days}` |

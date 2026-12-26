@@ -234,6 +234,7 @@ use ironclaw_product_contracts::surface::{
 use uuid::Uuid;
 
 use crate::webui_rate_limit::mark_rate_limit_refundable;
+use crate::webui_v2::added_text::{SentTexts, TEXT_ADDED_EVENT, TEXT_ADDED_WISH};
 use crate::webui_v2::error::WebUiV2HttpError;
 use crate::webui_v2::router::{WebUiV2Capabilities, WebUiV2State};
 use crate::webui_v2::schema::{WebChatV2Event, WebChatV2EventFrame};
@@ -1446,7 +1447,15 @@ pub async fn stream_events(
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
         .or(query.after_cursor);
-    let stream = build_sse_stream(services, caller, thread_id, initial_cursor, slot);
+    let sent_texts = (query.text.as_deref() == Some(TEXT_ADDED_WISH)).then(SentTexts::default);
+    let stream = build_sse_stream(
+        services,
+        caller,
+        thread_id,
+        initial_cursor,
+        sent_texts,
+        slot,
+    );
     // No Axum comment keep-alive: `build_sse_stream` already emits a typed
     // `keep_alive` frame every `SSE_KEEPALIVE_INTERVAL` while idle (on both
     // the subscription and the drain path), which keeps proxies open too. A
@@ -1510,6 +1519,10 @@ pub struct StreamEventsQuery {
     pub connection_id: Option<String>,
     #[serde(default)]
     pub connection_generation: Option<u64>,
+    /// `added`: the thread stream sends a growing text as the words it grew
+    /// by (see [`SentTexts`]). Anything else, and no value, is the whole text.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 fn stream_connection_id(connection_id: Option<&str>) -> Option<&str> {
@@ -1532,8 +1545,16 @@ struct SseErrorPayload {
     retryable: bool,
 }
 
-fn webchat_sse_event_from_envelope(envelope: ProductOutboundEnvelope) -> Option<Event> {
+fn webchat_sse_event_from_envelope(
+    envelope: ProductOutboundEnvelope,
+    sent_texts: Option<&mut SentTexts>,
+) -> Option<Event> {
     let frame = WebChatV2EventFrame::from_outbound(envelope);
+    if let Some(added) = sent_texts.and_then(|sent| sent.added(&frame.event)) {
+        // No cursor and no `id:`: they are far longer than the words, and a
+        // connection resumed from the last whole frame is sent the whole text.
+        return sse_event_of(TEXT_ADDED_EVENT, &added);
+    }
     // Keep-alive frames are liveness pings, not durable resume positions.
     // The product seam stamps an advancing cursor into every envelope
     // (including `KeepAlive`), and the browser's `EventSource` echoes the
@@ -1547,14 +1568,16 @@ fn webchat_sse_event_from_envelope(envelope: ProductOutboundEnvelope) -> Option<
     } else {
         cursor_token(frame.cursor())
     };
-    match serde_json::to_string(&frame) {
-        Ok(payload) => {
-            let mut event = Event::default().event(frame.event_name()).data(payload);
-            if let Some(id) = id {
-                event = event.id(id);
-            }
-            Some(event)
-        }
+    let event = sse_event_of(frame.event_name(), &frame)?;
+    Some(match id {
+        Some(id) => event.id(id),
+        None => event,
+    })
+}
+
+fn sse_event_of(name: &'static str, frame: &impl Serialize) -> Option<Event> {
+    match serde_json::to_string(frame) {
+        Ok(payload) => Some(Event::default().event(name).data(payload)),
         Err(error) => {
             // debug, not warn: this is an internal diagnostic, not
             // user-facing status, and info!/warn! corrupts the REPL/TUI
@@ -1562,7 +1585,7 @@ fn webchat_sse_event_from_envelope(envelope: ProductOutboundEnvelope) -> Option<
             tracing::debug!(
                 target: "ironclaw_webui_v2::sse",
                 error = %error,
-                "failed to serialize WebChatV2EventFrame for SSE",
+                "failed to serialize a thread event for SSE",
             );
             None
         }
@@ -1605,6 +1628,7 @@ fn build_sse_stream(
     caller: ProductSurfaceCaller,
     thread_id: String,
     initial_cursor: Option<String>,
+    mut sent_texts: Option<SentTexts>,
     slot: SseSlot,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     async_stream::stream! {
@@ -1673,7 +1697,7 @@ fn build_sse_stream(
                         after_cursor = Some(latest.projection_cursor.clone());
                     }
                     for envelope in events {
-                        if let Some(event) = webchat_sse_event_from_envelope(envelope) {
+                        if let Some(event) = webchat_sse_event_from_envelope(envelope, sent_texts.as_mut()) {
                             last_frame_at = tokio::time::Instant::now();
                             yield Ok(event);
                         }
@@ -1718,7 +1742,7 @@ fn build_sse_stream(
                                 }
                             };
                             for envelope in events {
-                                if let Some(event) = webchat_sse_event_from_envelope(envelope) {
+                                if let Some(event) = webchat_sse_event_from_envelope(envelope, sent_texts.as_mut()) {
                                     yield Ok(event);
                                 }
                             }
