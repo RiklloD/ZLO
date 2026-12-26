@@ -26,8 +26,8 @@ use super::wasm_execution::{ReservationGuard, execute_prepared_wasm};
 use super::{
     CapabilityId, DenyWasmHostHttp, DispatchError, DispatchFailureKind, ExtensionRuntime,
     FirstPartyCapabilityRegistry, FirstPartyCapabilityRequest, InvocationServicesResolutionRequest,
-    InvocationServicesResolver, McpError, McpExecutionRequest, McpExecutor, McpInvocation,
-    NetworkObligationPolicyStore, PlannerError, PreparedWitTool, ResourceGovernor,
+    InvocationServicesResolver, McpError, McpExecutionRequest, McpExecutor, McpExtensionBinding,
+    McpInvocation, NetworkObligationPolicyStore, PlannerError, PreparedWitTool, ResourceGovernor,
     ResourceReservationId, ResourceScope, RootFilesystem, RuntimeAdapterResult,
     RuntimeDispatchErrorKind, RuntimeKind, RuntimeLane, ScriptError, ScriptExecutionRequest,
     ScriptExecutor, ScriptInvocation, SharedRuntimeHttpEgress, WasmError,
@@ -647,9 +647,11 @@ where
             .execute_extension_json(
                 &budget,
                 McpExecutionRequest {
-                    extension: &request.package.id,
-                    capabilities: &request.package.capabilities,
-                    runtime: &request.package.manifest.runtime,
+                    binding: McpExtensionBinding::new(
+                        &request.package.id,
+                        &request.package.capabilities,
+                        &request.package.manifest.runtime,
+                    ),
                     capability_id: request.capability_id,
                     tool_name,
                     scope: request.scope,

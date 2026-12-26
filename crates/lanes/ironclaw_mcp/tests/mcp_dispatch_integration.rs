@@ -286,9 +286,11 @@ fn mcp_request_from_manifest(
     let package = Box::leak(Box::new(package_from_manifest(manifest)));
     let capability_id = Box::leak(Box::new(CapabilityId::new("github-mcp.search").unwrap()));
     McpExecutionRequest {
-        extension: &package.id,
-        capabilities: &package.capabilities,
-        runtime: &package.manifest.runtime,
+        binding: McpExtensionBinding::new(
+            &package.id,
+            &package.capabilities,
+            &package.manifest.runtime,
+        ),
         capability_id,
         tool_name: None,
         scope: sample_scope(),

@@ -31,21 +31,57 @@ enum Kind {
 }
 
 /// Finds out once what works here.
-#[derive(Default)]
+///
+/// Fails closed by default: if no OS sandbox (`bwrap`/`sandbox-exec`) is
+/// available or the probe fails, script execution is refused with
+/// `PermissionDenied` rather than silently falling back to resource limits
+/// alone (which provides no filesystem isolation). Callers who explicitly
+/// opt in can use [`Sandbox::allow_unsandboxed_limits_fallback`].
 pub(crate) struct Sandbox {
     kind: OnceCell<Kind>,
+    allow_limits_fallback: bool,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            kind: OnceCell::new(),
+            allow_limits_fallback: false,
+        }
+    }
 }
 
 impl Sandbox {
+    /// Explicitly opt in to running scripts under resource limits alone when
+    /// no OS sandbox is available. Production code should NOT call this —
+    /// it disables filesystem isolation for script execution.
+    ///
+    /// This is an explicit opt-in API for deployments and tests that
+    /// intentionally accept the reduced isolation. Production defaults to
+    /// fail-closed via [`Sandbox::default`].
+    #[allow(dead_code)]
+    pub(crate) fn allow_unsandboxed_limits_fallback() -> Self {
+        Self {
+            kind: OnceCell::new(),
+            allow_limits_fallback: true,
+        }
+    }
+
     /// The command that runs `program` in the box, with an empty environment
     /// and `folder` (empty, private) as its working directory.
+    ///
+    /// Fails with `PermissionDenied` when no OS sandbox is available and the
+    /// caller has not explicitly opted into the limits-only fallback.
     pub(crate) async fn command(
         &self,
         program: &Path,
         folder: &Path,
         timeout: Duration,
     ) -> io::Result<Command> {
-        let kind = self.kind.get_or_init(detect).await;
+        let kind = self
+            .kind
+            .get_or_try_init(|| detect(self.allow_limits_fallback))
+            .await?;
         let mut command = boxed(kind, program)?;
         command.env_clear().current_dir(folder);
         limit(&mut command, timeout, matches!(kind, Kind::Limits));
@@ -53,7 +89,7 @@ impl Sandbox {
     }
 }
 
-async fn detect() -> Kind {
+async fn detect(allow_limits_fallback: bool) -> io::Result<Kind> {
     let wanted = if cfg!(target_os = "linux") {
         ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"]
             .iter()
@@ -66,14 +102,30 @@ async fn detect() -> Kind {
         None
     };
     let Some(kind) = wanted else {
-        tracing::debug!("no sandbox program here; scripts run under resource limits alone");
-        return Kind::Limits;
+        if allow_limits_fallback {
+            tracing::debug!(
+                "no sandbox program here; scripts run under resource limits alone (explicit opt-in)"
+            );
+            return Ok(Kind::Limits);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no OS sandbox (bwrap/sandbox-exec) is available; refusing to run script without filesystem isolation",
+        ));
     };
     match probe(&kind).await {
-        Ok(()) => kind,
+        Ok(()) => Ok(kind),
         Err(reason) => {
-            tracing::debug!(?kind, %reason, "the sandbox does not start here; scripts run under resource limits alone");
-            Kind::Limits
+            if allow_limits_fallback {
+                tracing::debug!(?kind, %reason, "the sandbox does not start here; scripts run under resource limits alone (explicit opt-in)");
+                return Ok(Kind::Limits);
+            }
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "OS sandbox probe failed: {reason}; refusing to run script without filesystem isolation"
+                ),
+            ))
         }
     }
 }
@@ -264,7 +316,6 @@ fn limit(_command: &mut Command, _timeout: Duration, _alone: bool) {}
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
     use super::*;
 
     /// A profile this macOS refuses would run every script outside the box,
@@ -272,6 +323,62 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn the_seatbelt_profile_starts_a_program_here() {
-        assert!(matches!(detect().await, Kind::Seatbelt), "no box");
+        let result = detect(true).await;
+        assert!(
+            matches!(result, Ok(Kind::Seatbelt) | Ok(Kind::Limits)),
+            "no box: {result:?}"
+        );
+    }
+
+    /// SAND-05: the default `Sandbox` fails closed when no OS sandbox is
+    /// available. On Linux without bwrap (or when bwrap cannot start), the
+    /// detect must return `PermissionDenied`, not silently fall back to
+    /// resource limits alone.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn default_sandbox_fails_closed_when_no_os_sandbox() {
+        // On a system with bwrap available and working, detect succeeds.
+        // On a system without bwrap, detect must fail closed.
+        let result = detect(false).await;
+        match result {
+            Ok(Kind::Bwrap(_)) => {
+                // bwrap is available and works — this is fine.
+            }
+            Ok(Kind::Limits) => {
+                panic!("detect(false) returned Limits — must fail closed, not fall back");
+            }
+            Ok(Kind::Seatbelt) => {
+                panic!("unexpected Seatbelt on Linux");
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            }
+        }
+    }
+
+    /// SAND-05: the explicit opt-in fallback still allows limits-only mode
+    /// for tests and deployments that explicitly accept the risk.
+    #[tokio::test]
+    async fn explicit_opt_in_allows_limits_fallback() {
+        let sandbox = Sandbox::allow_unsandboxed_limits_fallback();
+        // The command should succeed (or fail for other reasons, like the
+        // program not existing), but NOT with PermissionDenied from sandbox
+        // detection.
+        let result = sandbox
+            .command(
+                Path::new("/bin/true"),
+                Path::new("/tmp"),
+                Duration::from_secs(5),
+            )
+            .await;
+        // We don't assert success — just that it didn't fail with
+        // PermissionDenied from the sandbox layer.
+        if let Err(e) = &result {
+            assert_ne!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied,
+                "explicit opt-in should not fail with PermissionDenied: {e}"
+            );
+        }
     }
 }

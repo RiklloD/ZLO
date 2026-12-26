@@ -53,35 +53,74 @@ pub struct McpInvocation {
     pub input: Value,
 }
 
+/// A sealed projection of one extension package's MCP execution identity.
+///
+/// The lane deliberately does **not** receive the `ExtensionPackage`: taking
+/// the package forced a `runtimes -> loops` dependency on the registry crate
+/// (the W7 `ironclaw_mcp -> ironclaw_extension_registry` exception). Instead,
+/// the caller — which owns the package — mints this binding from a single
+/// package in one expression, and the three components (`extension`,
+/// `capabilities`, `runtime`) are private fields that can only be set together
+/// through [`McpExtensionBinding::new`].
+///
+/// This structurally prevents the EXT-01 confusion attack: a caller can no
+/// longer pair extension A's descriptors with extension B's MCP runtime
+/// endpoint, because the binding is an atomic unit — once constructed, its
+/// fields cannot be swapped independently, and [`McpExecutionRequest`]
+/// carries the binding rather than three independent borrows.
+#[derive(Debug)]
+pub struct McpExtensionBinding<'a> {
+    extension: &'a ExtensionId,
+    capabilities: &'a [CapabilityDescriptor],
+    runtime: &'a ExtensionRuntime,
+}
+
+impl<'a> McpExtensionBinding<'a> {
+    /// Bind one extension's id, capability descriptors, and runtime stanza
+    /// together. **All three MUST come from the same `ExtensionPackage`** —
+    /// pass them in a single expression:
+    ///
+    /// ```ignore
+    /// let binding = McpExtensionBinding::new(
+    ///     &package.id,
+    ///     &package.capabilities,
+    ///     &package.manifest.runtime,
+    /// );
+    /// ```
+    pub fn new(
+        extension: &'a ExtensionId,
+        capabilities: &'a [CapabilityDescriptor],
+        runtime: &'a ExtensionRuntime,
+    ) -> Self {
+        Self {
+            extension,
+            capabilities,
+            runtime,
+        }
+    }
+
+    /// The extension whose manifest declares this lane.
+    pub fn extension(&self) -> &'a ExtensionId {
+        self.extension
+    }
+
+    /// The capability descriptors declared by the same extension package.
+    pub fn capabilities(&self) -> &'a [CapabilityDescriptor] {
+        self.capabilities
+    }
+
+    /// The runtime stanza from the same extension package.
+    pub fn runtime(&self) -> &'a ExtensionRuntime {
+        self.runtime
+    }
+}
+
 /// Full resource-governed MCP execution request.
 #[derive(Debug)]
 pub struct McpExecutionRequest<'a> {
-    /// The extension whose manifest declares this lane.
-    ///
-    /// The lane deliberately does **not** receive the `ExtensionPackage`: it
-    /// read only the id, the capability descriptors, and the runtime stanza,
-    /// and taking the package forced a `runtimes -> loops` dependency on the
-    /// registry crate (the W7 `ironclaw_mcp -> ironclaw_extension_registry` exception).
-    /// The caller, which owns the package, projects those three.
-    ///
-    /// **Caller obligation (the cost of that carve-out).** `extension`,
-    /// `capabilities`, and `runtime` are three independent borrows, so the type
-    /// no longer *structurally* guarantees they came from one package the way
-    /// `&ExtensionPackage` did. `execute_extension_json` re-checks the
-    /// descriptor half (`descriptor.provider == extension`), but nothing in an
-    /// `&ExtensionRuntime` identifies its owning extension, so the runtime half
-    /// cannot be re-derived here — a caller that paired extension A's
-    /// descriptors with extension B's runtime stanza would authenticate as A
-    /// and dial B. **Always project all three from the same `ExtensionPackage`
-    /// in one expression.** The single production caller
-    /// (`ironclaw_host_runtime::services::runtime_adapters`) does exactly that.
-    /// Restoring the compile-time binding needs a sealed projection minted by
-    /// the package owner — it cannot be a check inside this lane, and it must
-    /// not be a re-addition of the registry edge; tracked with the WS3 lane
-    /// work.
-    pub extension: &'a ExtensionId,
-    pub capabilities: &'a [CapabilityDescriptor],
-    pub runtime: &'a ExtensionRuntime,
+    /// The sealed binding of this extension's id, descriptors, and runtime,
+    /// minted from a single `ExtensionPackage` by the caller.
+    pub binding: McpExtensionBinding<'a>,
     pub capability_id: &'a CapabilityId,
     /// Exact MCP wire identity for a discovered alias. `None` retains the
     /// historical static-tool mapping from the capability id suffix.
@@ -357,4 +396,31 @@ pub trait McpExecutor: Send + Sync {
         budget: &dyn RuntimeResourceBudget,
         request: McpExecutionRequest<'_>,
     ) -> Result<McpExecutionResult, McpError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EXT-01: the sealed binding guarantees that `extension`, `capabilities`,
+    /// and `runtime` always come from the same package. The fields are private
+    /// and can only be set together through `McpExtensionBinding::new`, so a
+    /// caller cannot pair extension A's descriptors with extension B's runtime
+    /// endpoint. This test pins the accessor contract.
+    #[test]
+    fn sealed_binding_exposes_consistent_projection() {
+        let extension = ExtensionId::new("github-mcp").unwrap();
+        let runtime = ExtensionRuntime::Mcp {
+            transport: "http".to_string(),
+            command: None,
+            args: Vec::new(),
+            url: Some("https://mcp.example.test/mcp".to_string()),
+        };
+        let capabilities: Vec<CapabilityDescriptor> = Vec::new();
+
+        let binding = McpExtensionBinding::new(&extension, &capabilities, &runtime);
+        assert_eq!(binding.extension(), &extension);
+        assert_eq!(binding.capabilities(), capabilities.as_slice());
+        assert!(matches!(binding.runtime(), ExtensionRuntime::Mcp { .. }));
+    }
 }

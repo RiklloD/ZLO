@@ -104,6 +104,76 @@ pub(crate) fn ships_helper(engine_root: &Path) -> bool {
     engine_root.join(HELPER_INSTALLER).is_file()
 }
 
+/// Validate the helper installer script before executing it with `sh`.
+///
+/// SAND-06: refuses to run an installer that could be tampered with:
+/// - must be a regular file, not a symlink
+/// - on Unix: must not be group-writable or world-writable (`mode & 0o022 == 0`)
+/// - on Unix: must be owned by the current user or root
+/// - the resolved path must stay inside the canonicalized `engine_root`
+#[cfg(unix)]
+fn validate_installer_script(engine_root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let installer = engine_root.join(HELPER_INSTALLER);
+    let metadata = std::fs::symlink_metadata(&installer)
+        .map_err(|e| format!("cannot stat installer script: {e}"))?;
+
+    if !metadata.file_type().is_file() {
+        return Err("installer script is not a regular file (symlink or special file)".to_string());
+    }
+
+    let mode = metadata.mode();
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "installer script is group-writable or world-writable (mode {mode:o})"
+        ));
+    }
+
+    let uid = metadata.uid();
+    let euid = rustix::process::geteuid().as_raw();
+    if uid != euid && uid != 0 {
+        return Err(format!(
+            "installer script is owned by uid {uid}, expected {euid} or 0"
+        ));
+    }
+
+    // The resolved path must stay inside the canonicalized engine root.
+    let canonical_root = engine_root
+        .canonicalize()
+        .map_err(|e| format!("cannot canonicalize engine root: {e}"))?;
+    let canonical_installer = installer
+        .canonicalize()
+        .map_err(|e| format!("cannot canonicalize installer script: {e}"))?;
+    if !canonical_installer.starts_with(&canonical_root) {
+        return Err("installer script resolves outside the engine root".to_string());
+    }
+
+    Ok(())
+}
+
+/// Validate the helper installer script before executing it with `sh`.
+/// Non-Unix platforms only check that it is a regular file inside the root.
+#[cfg(not(unix))]
+fn validate_installer_script(engine_root: &Path) -> Result<(), String> {
+    let installer = engine_root.join(HELPER_INSTALLER);
+    let metadata = std::fs::symlink_metadata(&installer)
+        .map_err(|e| format!("cannot stat installer script: {e}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("installer script is not a regular file (symlink or special file)".to_string());
+    }
+    let canonical_root = engine_root
+        .canonicalize()
+        .map_err(|e| format!("cannot canonicalize engine root: {e}"))?;
+    let canonical_installer = installer
+        .canonicalize()
+        .map_err(|e| format!("cannot canonicalize installer script: {e}"))?;
+    if !canonical_installer.starts_with(&canonical_root) {
+        return Err("installer script resolves outside the engine root".to_string());
+    }
+    Ok(())
+}
+
 /// Runs a command to its end within a time limit: its standard output, or
 /// `None` when it could not run, failed or took too long.
 pub(crate) type Runner<'a> = dyn Fn(&mut Command, Duration) -> Option<String> + 'a;
@@ -348,6 +418,11 @@ pub(crate) fn install_helper(
     if helper_dir(home).is_dir() {
         return HelperInstall::AlreadyInstalled;
     }
+    // SAND-06: validate the installer script before executing it.
+    if let Err(reason) = validate_installer_script(engine_root) {
+        tracing::debug!(%reason, "refusing to run untrusted helper installer script");
+        return HelperInstall::Failed;
+    }
     let mut command = installer_command(engine_root, home, &|name| std::env::var(name).ok());
     match run(&mut command, INSTALL_TIMEOUT) {
         Some(_) if helper_dir(home).is_dir() => HelperInstall::InstalledLoginNeeded,
@@ -414,6 +489,68 @@ mod tests {
     fn package_with_helper(root: &Path) {
         std::fs::create_dir_all(root.join("wayland-helper")).expect("dir");
         std::fs::write(root.join(HELPER_INSTALLER), "#!/bin/sh\n").expect("script");
+    }
+
+    /// SAND-06: a valid installer script (regular file, not group/world-writable,
+    /// owned by the current user) passes validation.
+    #[cfg(unix)]
+    #[test]
+    fn valid_installer_script_passes_validation() {
+        use std::os::unix::fs::PermissionsExt;
+        let engine = tempfile::tempdir().expect("engine");
+        package_with_helper(engine.path());
+        // Ensure the script is not group/world-writable (tempdir default is 0600).
+        let installer = engine.path().join(HELPER_INSTALLER);
+        let mut perms = std::fs::metadata(&installer).expect("meta").permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&installer, perms).expect("chmod");
+        assert!(
+            validate_installer_script(engine.path()).is_ok(),
+            "valid installer should pass"
+        );
+    }
+
+    /// SAND-06: a symlinked installer script is rejected.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_installer_script_is_rejected() {
+        let engine = tempfile::tempdir().expect("engine");
+        std::fs::create_dir_all(engine.path().join("wayland-helper")).expect("dir");
+        // Create a real script elsewhere and symlink to it.
+        let real_script = engine.path().join("real_script.sh");
+        std::fs::write(&real_script, "#!/bin/sh\n").expect("script");
+        std::os::unix::fs::symlink(&real_script, engine.path().join(HELPER_INSTALLER))
+            .expect("symlink");
+        let result = validate_installer_script(engine.path());
+        assert!(result.is_err(), "symlinked installer should be rejected");
+        let err = result.expect_err("should be rejected");
+        assert!(
+            err.contains("not a regular file"),
+            "expected 'not a regular file' error, got: {err}"
+        );
+    }
+
+    /// SAND-06: a group-writable or world-writable installer script is rejected.
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_installer_script_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let engine = tempfile::tempdir().expect("engine");
+        package_with_helper(engine.path());
+        let installer = engine.path().join(HELPER_INSTALLER);
+        let mut perms = std::fs::metadata(&installer).expect("meta").permissions();
+        perms.set_mode(0o666); // world-writable
+        std::fs::set_permissions(&installer, perms).expect("chmod");
+        let result = validate_installer_script(engine.path());
+        assert!(
+            result.is_err(),
+            "world-writable installer should be rejected"
+        );
+        let err = result.expect_err("should be rejected");
+        assert!(
+            err.contains("group-writable or world-writable"),
+            "expected writable error, got: {err}"
+        );
     }
 
     #[test]

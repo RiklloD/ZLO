@@ -636,6 +636,65 @@ fn home_for<'a>(aliases: &'a [HostWorkdirAlias], cwd: &'a Path) -> &'a Path {
     }
 }
 
+/// Sanitize a forwarded `PATH` value for a child process.
+///
+/// Drops empty entries (`""` means `.` in PATH semantics), relative paths, and
+/// on Unix world-writable directories (which would let any local user plant
+/// executables that the child might run). If no safe entries remain, falls back
+/// to a minimal system PATH.
+#[cfg(unix)]
+fn sanitize_path(raw: &str) -> String {
+    const FALLBACK: &str = "/usr/local/bin:/usr/bin:/bin";
+    let mut safe: Vec<&str> = Vec::new();
+    for entry in raw.split(':') {
+        if entry.is_empty() {
+            continue; // empty entry means "." — drop it
+        }
+        let path = Path::new(entry);
+        if !path.is_absolute() {
+            continue; // relative paths are untrustworthy
+        }
+        // Drop world-writable directories: any local user could plant a
+        // malicious executable there.
+        if let Ok(metadata) = std::fs::metadata(path) {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o002 != 0 {
+                continue; // world-writable
+            }
+        }
+        safe.push(entry);
+    }
+    if safe.is_empty() {
+        FALLBACK.to_string()
+    } else {
+        safe.join(":")
+    }
+}
+
+/// Sanitize a forwarded `PATH` value for a child process (Windows).
+///
+/// Drops empty entries and relative paths. World-writable checks are Unix-only.
+#[cfg(windows)]
+fn sanitize_path(raw: &str) -> String {
+    let mut safe: Vec<&str> = Vec::new();
+    for entry in raw.split(';') {
+        if entry.is_empty() {
+            continue;
+        }
+        let path = Path::new(entry);
+        if !path.is_absolute() {
+            continue;
+        }
+        safe.push(entry);
+    }
+    if safe.is_empty() {
+        // Windows fallback: system directories.
+        "C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem".to_string()
+    } else {
+        safe.join(";")
+    }
+}
+
 /// `sh -c <cmd>` at `at` in its own process group, with the port's
 /// environment (scrubbed to `SAFE_ENV_VARS` unless inherited) plus
 /// `extra_env`, stdin closed and both output streams piped. Shared by the
@@ -664,7 +723,11 @@ fn local_command(
             command.env_clear();
             for var in SAFE_ENV_VARS {
                 if let Ok(val) = std::env::var(var) {
-                    command.env(var, val);
+                    if *var == "PATH" {
+                        command.env(var, sanitize_path(&val));
+                    } else {
+                        command.env(var, val);
+                    }
                 }
             }
             // Keep shell "~" expansion available without exposing the host user's home.
@@ -790,6 +853,40 @@ async fn terminate_child_tree(child: &mut tokio::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitize_path_strips_relative_empty_and_world_writable_entries() {
+        // Relative paths and empty entries (which mean ".") are dropped.
+        let sanitized = sanitize_path("/usr/bin:relative/dir::/bin");
+        assert!(
+            !sanitized.contains("relative/dir"),
+            "relative path kept: {sanitized}"
+        );
+        assert!(!sanitized.contains("::"), "empty entry kept: {sanitized}");
+        assert!(
+            sanitized.contains("/usr/bin"),
+            "valid absolute path dropped: {sanitized}"
+        );
+        assert!(
+            sanitized.contains("/bin"),
+            "valid absolute path dropped: {sanitized}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitize_path_falls_back_when_nothing_safe_remains() {
+        let sanitized = sanitize_path("relative::also/relative");
+        assert_eq!(sanitized, "/usr/local/bin:/usr/bin:/bin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitize_path_preserves_valid_absolute_system_dirs() {
+        let sanitized = sanitize_path("/usr/local/bin:/usr/bin:/bin");
+        assert_eq!(sanitized, "/usr/local/bin:/usr/bin:/bin");
+    }
 
     fn here(dir: &Path) -> Place<'_> {
         Place {

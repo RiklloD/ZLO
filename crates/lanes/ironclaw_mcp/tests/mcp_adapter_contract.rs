@@ -53,9 +53,11 @@ async fn mcp_runtime_reserves_calls_adapter_and_reconciles_success() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -115,9 +117,11 @@ async fn mcp_runtime_requires_host_mediated_egress_for_http_transports() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope: sample_scope(),
@@ -592,9 +596,11 @@ async fn mcp_runtime_reconciles_call_tool_rejection_as_a_real_attempt() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -1276,9 +1282,11 @@ async fn mcp_runtime_with_concrete_http_client_consumes_shared_egress_end_to_end
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope: sample_scope(),
@@ -1762,9 +1770,11 @@ async fn mcp_runtime_fails_closed_for_external_stdio_process_egress() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope: sample_scope(),
@@ -1810,9 +1820,11 @@ async fn mcp_runtime_denies_budget_before_adapter_call() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -1867,9 +1879,11 @@ async fn mcp_runtime_reuses_a_matching_prepared_reservation_and_rejects_a_mismat
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope: scope.clone(),
@@ -1895,9 +1909,11 @@ async fn mcp_runtime_reuses_a_matching_prepared_reservation_and_rejects_a_mismat
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -1941,9 +1957,11 @@ async fn mcp_runtime_surfaces_approval_pause_distinctly_from_a_hard_denial() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -1976,9 +1994,11 @@ async fn mcp_runtime_releases_reservation_when_adapter_fails() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -2007,9 +2027,11 @@ async fn mcp_runtime_preserves_adapter_error_when_release_cleanup_fails() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope: sample_scope(),
@@ -2044,9 +2066,11 @@ async fn mcp_runtime_rejects_non_mcp_or_undeclared_capability_before_reserving()
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &non_mcp.id,
-                capabilities: &non_mcp.capabilities,
-                runtime: &non_mcp.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &non_mcp.id,
+                    &non_mcp.capabilities,
+                    &non_mcp.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("script.echo").unwrap(),
                 tool_name: None,
                 scope: scope.clone(),
@@ -2069,9 +2093,11 @@ async fn mcp_runtime_rejects_non_mcp_or_undeclared_capability_before_reserving()
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &mcp.id,
-                capabilities: &mcp.capabilities,
-                runtime: &mcp.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &mcp.id,
+                    &mcp.capabilities,
+                    &mcp.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.missing").unwrap(),
                 tool_name: None,
                 scope,
@@ -2110,9 +2136,11 @@ async fn mcp_runtime_enforces_output_limit_and_releases_reservation() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -2154,9 +2182,11 @@ async fn mcp_runtime_can_enforce_client_reported_output_size_without_serializing
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -2201,9 +2231,11 @@ async fn mcp_runtime_rejects_output_when_adapter_under_reports_size() {
         .execute_extension_json(
             &GovernorRuntimeBudget::new(&governor),
             McpExecutionRequest {
-                extension: &package.id,
-                capabilities: &package.capabilities,
-                runtime: &package.manifest.runtime,
+                binding: McpExtensionBinding::new(
+                    &package.id,
+                    &package.capabilities,
+                    &package.manifest.runtime,
+                ),
                 capability_id: &CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
                 scope,
@@ -3703,9 +3735,11 @@ async fn mcp_runtime_classifies_tool_call_failures_by_answer_and_write_effect() 
             .execute_extension_json(
                 &GovernorRuntimeBudget::new(&governor),
                 McpExecutionRequest {
-                    extension: &package.id,
-                    capabilities: &package.capabilities,
-                    runtime: &package.manifest.runtime,
+                    binding: McpExtensionBinding::new(
+                        &package.id,
+                        &package.capabilities,
+                        &package.manifest.runtime,
+                    ),
                     capability_id: &CapabilityId::new(capability).unwrap(),
                     tool_name: None,
                     scope: sample_scope(),
