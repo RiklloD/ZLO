@@ -397,6 +397,24 @@ pub(crate) fn model_rows_pages(pages: &[Value]) -> (Vec<String>, Option<String>)
     (models, default)
 }
 
+/// Each listed model's own reasoning efforts, as Codex names them.
+pub(crate) fn model_efforts(pages: &[Value]) -> std::collections::BTreeMap<String, Vec<String>> {
+    pages
+        .iter()
+        .flat_map(|list| list["data"].as_array().into_iter().flatten())
+        .filter_map(|m| {
+            let id = m.get("model").or_else(|| m.get("id"))?.as_str()?;
+            let efforts: Vec<String> = m["supportedReasoningEfforts"]
+                .as_array()?
+                .iter()
+                .filter_map(|e| e["reasoningEffort"].as_str().or_else(|| e.as_str()))
+                .map(str::to_string)
+                .collect();
+            (!efforts.is_empty()).then(|| (id.to_string(), efforts))
+        })
+        .collect()
+}
+
 /// `model/list` rows: visible models, the default first.
 #[cfg(test)]
 pub(crate) fn model_rows(list: &Value) -> (Vec<String>, Option<String>) {
@@ -700,5 +718,15 @@ mod tests {
         ]}));
         assert_eq!(models, vec!["gpt-b", "gpt-a"]);
         assert_eq!(default.as_deref(), Some("gpt-b"));
+    }
+
+    #[test]
+    fn each_model_keeps_the_efforts_codex_lists_for_it() {
+        let efforts = model_efforts(&[json!({"data": [
+            {"model": "a", "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]},
+            {"model": "b"},
+        ]})]);
+        assert_eq!(efforts.len(), 1);
+        assert_eq!(efforts["a"], ["low", "ultra"]);
     }
 }

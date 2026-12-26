@@ -5,6 +5,7 @@ fn name_of(id: str) -> str { if zlo.brands.find(id) is .Some(l) { l.name.clone()
 test "ids and runtime families resolve" {
     for (id, name) in [
         ("openai_codex", "openai"), ("claude-cli-2", "claude"), ("muse-code", "muse"), ("antigravity", "antigravity"), ("t3code", "t3code"),
+        ("opencode-cli", "opencode"), ("cursor-cli", "cursor"), ("copilot-cli", "githubcopilot"), ("gemini-cli", "gemini"), ("grok-cli", "grok"), ("kimi-cli", "kimi"), ("qwen-cli", "qwen"),
         ("claude_code", "claude"), ("codex", "openai"), ("nearai", ""), ("api_gateway", ""), ("ironclaw", ""),
         ("gpt-6.2-sol", "openai"), ("openai/o3", "openai"), ("o4-mini", "openai"), ("gemini-3-pro", "gemini"), ("meta-llama/llama-4-maverick", "meta"),
         ("qwen3-coder", "qwen"), ("glm-4.6", "zai"), ("devstral-medium", "mistral"), ("solo-model", ""),

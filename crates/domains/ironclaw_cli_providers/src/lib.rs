@@ -3,11 +3,13 @@
 //! The Claude CLI (`claude-cli` on the default account, plus `claude-cli-2`
 //! on `~/.claude-account2` when a different account is signed in there), the Antigravity ACP agent
 //! (`antigravity`), Meta's Muse Code (`muse-code`) and OpenAI's Codex CLI
-//! (`codex`). Every tool call any
+//! (`codex`), and the agents that speak ACP (OpenCode, Cursor, Copilot and
+//! others, [`acp::agents`]). Every tool call any
 //! of them asks to make waits for an IronClaw approval in
 //! [`bridge::CliBridge`]; without a bridge, it is denied.
 #![deny(clippy::let_underscore_must_use)]
 
+pub mod acp;
 pub mod approval_reason;
 mod attachments;
 mod binaries;
@@ -366,6 +368,11 @@ impl CliRuntimeDiscovery {
         if !has("codex") {
             added += register_codex_runtime(engine, bridge(), skills);
         }
+        for agent in acp::agents::AGENTS {
+            if !has(agent.id) {
+                added += register_acp_runtime(engine, bridge(), skills, agent);
+            }
+        }
         DiscoveryReport {
             added,
             restart_needed,
@@ -585,6 +592,32 @@ pub fn register_muse_runtime(
         ),
         Err(error) => {
             tracing::debug!(%error, "muse runtime id rejected");
+            0
+        }
+    }
+}
+
+/// Register an ACP agent's runtime when its program is installed. Every
+/// permission it asks for is an IronClaw approval with `bridge`, a denial
+/// without. Returns how many were registered (0 or 1).
+pub fn register_acp_runtime(
+    engine: &Arc<Engine>,
+    bridge: Option<Arc<bridge::CliBridge>>,
+    skills: &skill_listing::CliSkillUsage,
+    agent: acp::agents::AcpAgent,
+) -> usize {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return 0;
+    };
+    let Some(binary) = rpc::find_on_path(&home, agent.binary) else {
+        return 0;
+    };
+    let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
+    let config = acp::AcpConfig::new(&home, agent, binary);
+    match acp::AcpRuntime::new(config, sink, bridge, skills) {
+        Ok(runtime) => usize::from(engine.register_runtime_if_absent(Arc::new(runtime))),
+        Err(error) => {
+            tracing::debug!(%error, agent = agent.id, "acp runtime id rejected");
             0
         }
     }

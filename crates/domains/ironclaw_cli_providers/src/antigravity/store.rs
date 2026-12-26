@@ -19,8 +19,8 @@ use super::{AntigravityConfig, DEFAULT_MODEL, fold, locked, ownership, signin};
 use crate::rpc::{self, RpcClient, RpcError};
 use crate::slot::GroupGuard;
 
-pub(super) const INIT_TIMEOUT: Duration = Duration::from_secs(90);
-pub(super) const SESSION_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const INIT_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const SESSION_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the account's model list is trusted before a catalog read asks
 /// the agent again, so models the vendor ships reach the picker without a turn.
 pub(super) const MODELS_TTL_MS: i64 = 60 * 60 * 1000;
@@ -28,7 +28,7 @@ pub(super) const MODELS_TTL_MS: i64 = 60 * 60 * 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The `initialize` request every launch sends: no file system, no terminal.
-pub(super) fn initialize_params() -> Value {
+pub(crate) fn initialize_params() -> Value {
     json!({
         "protocolVersion": 1,
         "clientInfo": {"name": "ironclaw", "title": "IronClaw", "version": env!("CARGO_PKG_VERSION")},
@@ -37,7 +37,7 @@ pub(super) fn initialize_params() -> Value {
 }
 
 /// The agent session a thread resumes; `None` on its first turn.
-pub(super) async fn read_session_id(path: &Path) -> Option<String> {
+pub(crate) async fn read_session_id(path: &Path) -> Option<String> {
     tokio::fs::read_to_string(path)
         .await
         .ok() // silent-ok: no file means the first turn of the thread
@@ -45,7 +45,7 @@ pub(super) async fn read_session_id(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) async fn save_session_id(path: &Path, id: &str) {
+pub(crate) async fn save_session_id(path: &Path, id: &str) {
     let written = async {
         if let Some(dir) = path.parent() {
             tokio::fs::create_dir_all(dir).await?;
@@ -374,7 +374,7 @@ pub(super) async fn remove_probe_session(profile: &Path, id: &str, probe_cwd: &P
 
 /// After the answer: let the agent exit on stdin EOF, then make sure the
 /// whole group is gone.
-pub(super) async fn close_host(child: &mut Child, pgid: i32) {
+pub(crate) async fn close_host(child: &mut Child, pgid: i32) {
     if tokio::time::timeout(Duration::from_secs(3), child.wait())
         .await
         .is_err()

@@ -174,6 +174,7 @@ type Claim = crate::slot::Claim<Holder>;
 struct Catalog {
     at: Option<Instant>,
     models: Vec<String>,
+    model_efforts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -524,9 +525,12 @@ impl CodexRuntime {
             return cached.clone();
         }
         match self.probe().await {
-            Ok(models) if !models.is_empty() => {
-                cached.at = Some(Instant::now());
-                cached.models = models;
+            Ok((models, model_efforts)) if !models.is_empty() => {
+                *cached = Catalog {
+                    at: Some(Instant::now()),
+                    models,
+                    model_efforts,
+                };
             }
             Ok(_) => tracing::debug!("codex: model list returned empty"),
             Err(error) => tracing::debug!(%error, "codex: model list unavailable"),
@@ -534,7 +538,9 @@ impl CodexRuntime {
         cached.clone()
     }
 
-    async fn probe(&self) -> Result<Vec<String>, String> {
+    async fn probe(
+        &self,
+    ) -> Result<(Vec<String>, std::collections::BTreeMap<String, Vec<String>>), String> {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| format!("work dir: {}", e.kind()))?;
@@ -570,7 +576,10 @@ impl CodexRuntime {
                     _ => break,
                 }
             }
-            Ok::<_, String>(fold::model_rows_pages(&pages).0)
+            Ok::<_, String>((
+                fold::model_rows_pages(&pages).0,
+                fold::model_efforts(&pages),
+            ))
         }
         .await;
         rpc::end_group(&mut child, pgid, rpc::KILL_GRACE).await;
@@ -1465,21 +1474,21 @@ impl TurnRuntime for CodexRuntime {
 
     async fn catalog(&self, _scope: &ThreadScope) -> Result<Vec<CatalogProvider>, RuntimeError> {
         let signed_in = self.config.login_file.is_file();
-        let models = if signed_in {
-            self.models().await.models
+        let listed = if signed_in {
+            self.models().await
         } else {
-            Vec::new()
+            Catalog::default()
         };
         Ok(vec![CatalogProvider {
             provider: self.config.runtime_id.clone(),
             name: self.config.display_name.clone(),
             authenticated: signed_in,
             current: false,
-            models,
+            models: listed.models,
             efforts: ["low", "medium", "high", "xhigh"]
                 .map(str::to_string)
                 .to_vec(),
-            model_efforts: Default::default(),
+            model_efforts: listed.model_efforts,
             brand: None,
             launch: None,
         }])

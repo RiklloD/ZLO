@@ -13,15 +13,15 @@ use crate::attachments::{self, InlineMedia, MediaKind};
 
 /// Which content blocks besides text the agent's prompts take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PromptMedia {
-    pub(super) image: bool,
-    pub(super) audio: bool,
-    pub(super) embedded_context: bool,
+pub(crate) struct PromptMedia {
+    pub(crate) image: bool,
+    pub(crate) audio: bool,
+    pub(crate) embedded_context: bool,
 }
 
 impl PromptMedia {
     /// From an `initialize` answer; an agent that lists nothing takes text only.
-    pub(super) fn of(initialize: &Value) -> Self {
+    pub(crate) fn of(initialize: &Value) -> Self {
         let caps = &initialize["agentCapabilities"]["promptCapabilities"];
         let flag = |key: &str| caps.get(key).and_then(Value::as_bool).unwrap_or(false);
         Self {
@@ -47,7 +47,7 @@ impl PromptMedia {
 
 /// The content blocks that follow the prompt's text block: one per
 /// attached file under `root` the agent takes inline.
-pub(super) async fn blocks(root: Option<&Path>, media: PromptMedia, text: &str) -> Vec<Value> {
+pub(crate) async fn blocks(root: Option<&Path>, media: PromptMedia, text: &str) -> Vec<Value> {
     let Some(root) = root.filter(|_| media.any()) else {
         return Vec::new();
     };

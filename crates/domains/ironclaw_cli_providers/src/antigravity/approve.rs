@@ -26,16 +26,16 @@ use crate::permissions::{self, PermissionDecision, PermissionRequest};
 const MAX_REVIEW_CHARS: usize = 500;
 
 /// Who asks, for one turn's permission requests.
-pub(super) struct PermissionScope {
+pub(crate) struct PermissionScope {
     // arch-exempt: optional_arc, a host without the gateway denies every permission, plan #25
-    pub(super) bridge: Option<Arc<CliBridge>>,
-    pub(super) thread: ThreadId,
-    pub(super) run: String,
-    pub(super) runtime: String,
-    pub(super) session: String,
+    pub(crate) bridge: Option<Arc<CliBridge>>,
+    pub(crate) thread: ThreadId,
+    pub(crate) run: String,
+    pub(crate) runtime: String,
+    pub(crate) session: String,
     /// The name of the turn's own MCP server (ZLO's route), when the turn
     /// was given one.
-    pub(super) own_server: Option<String>,
+    pub(crate) own_server: Option<String>,
 }
 
 impl PermissionScope {
@@ -60,7 +60,7 @@ impl PermissionScope {
 /// no effect, no persistent option) become a question form; everything
 /// else, including an `interaction_*` request that fails that check, is an
 /// approval ([`permission_answer`]).
-pub(super) async fn answer_permission(
+pub(crate) async fn answer_permission(
     scope: &PermissionScope,
     params: &Value,
     claim: CallClaim,
@@ -88,7 +88,7 @@ pub(super) async fn answer_permission(
 
 /// The ACP answer to one approval: the once-scoped allow or reject option,
 /// or `cancelled` when the request offers neither.
-pub(super) async fn permission_answer(
+pub(crate) async fn permission_answer(
     scope: &PermissionScope,
     params: &Value,
     claim: CallClaim,

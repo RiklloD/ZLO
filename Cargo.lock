@@ -4796,6 +4796,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "futures",
  "hex",
  "hmac",
  "ironclaw_host_api",

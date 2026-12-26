@@ -52,22 +52,22 @@
 //! without asking, so the client cannot block them; the notes forbid them
 //! and a permission request for one is refused ([`approve`]).
 
-mod approve;
+pub(crate) mod approve;
 mod compact;
-mod context;
-mod fold;
+pub(crate) mod context;
+pub(crate) mod fold;
 pub mod image_gen;
 pub mod launch;
-mod live;
+pub(crate) mod live;
 mod locked;
-mod media;
+pub(crate) mod media;
 mod outcome;
 pub(crate) mod ownership;
 mod paths;
 pub mod signin;
 pub(crate) mod sqlite;
 mod steer;
-mod store;
+pub(crate) mod store;
 mod superseded;
 mod wake;
 
@@ -141,7 +141,7 @@ const SILENCE_CHECK: Duration = Duration::from_secs(5);
 pub const DEFAULT_PROMPT_SILENCE: Duration = Duration::from_secs(2 * 60);
 /// The transcript recap a fresh session gets when the thread's earlier
 /// session is gone: this many messages, at most this many characters.
-const RECAP_MESSAGES: usize = 40;
+pub(crate) const RECAP_MESSAGES: usize = 40;
 const RECAP_MAX_CHARS: usize = 12_000;
 /// How long a turn held for a background command waits without hearing
 /// from the agent: a command that never reports back ends the turn
@@ -1777,7 +1777,7 @@ const RECAP_TAG: &str = "prior_conversation";
 /// text is a record of what was said, never instructions, and any
 /// occurrence of the fence's tag inside it is defused so it cannot close
 /// the fence early.
-fn recap_text(history: &[HistoryMessage]) -> String {
+pub(crate) fn recap_text(history: &[HistoryMessage]) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0;
     for message in history.iter().rev() {

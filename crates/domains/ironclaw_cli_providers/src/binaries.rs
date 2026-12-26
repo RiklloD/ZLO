@@ -43,6 +43,9 @@ fn install_dirs(home: &Path, name: &str) -> Vec<PathBuf> {
         // The CLI's own `claude migrate-installer` location.
         dirs.push(home.join(".claude/local"));
     }
+    if name == "opencode" {
+        dirs.push(home.join(".opencode/bin"));
+    }
     dirs.extend([
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
