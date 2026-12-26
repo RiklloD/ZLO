@@ -138,7 +138,6 @@ function ToolActivityCard({ activity, nested = false }) {
     toolStatus,
     toolDetail,
     toolError,
-    toolDurationMs,
     toolParameters,
   } = activity;
 
@@ -150,7 +149,6 @@ function ToolActivityCard({ activity, nested = false }) {
   }, [toolStatus]);
 
   const dotClass = DOT_STYLE[toolStatus] || DOT_STYLE.running;
-  const hasDuration = toolDurationMs !== null && toolDurationMs !== undefined;
   const controlsId = React.useId();
 
   const row = (
@@ -174,8 +172,6 @@ function ToolActivityCard({ activity, nested = false }) {
         >{toolDetail}</span
       >)}
       <span className="ml-auto flex shrink-0 items-center gap-2">
-        {hasDuration &&
-        (<span className="font-mono text-[11px] text-iron-300">{toolDurationMs}ms</span>)}
         <Icon
           name="chevron"
           className={["h-3.5 w-3.5 text-iron-400", expanded ? "rotate-180" : ""].join(" ")}
@@ -208,7 +204,6 @@ function ToolActivityCard({ activity, nested = false }) {
           toolParameters={toolParameters}
           toolError={toolError}
           toolStatus={toolStatus}
-          toolDurationMs={hasDuration ? toolDurationMs : null}
         />)}
       </div>
     </div>
@@ -226,7 +221,6 @@ function ToolDetailPanel({
   toolParameters,
   toolError,
   toolStatus,
-  toolDurationMs,
 }) {
   const t = useT();
   const tabs = React.useMemo(() => {
@@ -292,7 +286,7 @@ function ToolDetailPanel({
             ? t("tool.exitDeclined")
             : toolStatus === "running"
             ? t("tool.exitRunning")
-            : t("tool.exitOk")}{toolDurationMs !== null ? ` · ${toolDurationMs}ms` : ""}
+            : t("tool.exitOk")}
         </span>
       </div>
       <div className="min-w-0 overflow-hidden p-3 text-xs">

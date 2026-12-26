@@ -325,8 +325,6 @@ export function useLogs(
     setTargetFilter,
     autoScroll,
     setAutoScroll,
-    serverLevel: null,
-    changeServerLevel: async () => {},
     scope,
     needsThreadScope,
     status: needsThreadScope ? "needs_scope" : error ? "error" : isLoading ? "loading" : "ready",

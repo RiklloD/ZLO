@@ -11,7 +11,6 @@ import {
 } from "../../../lib/vm-component-harness";
 import "../../../test/vm-tsx-setup";
 import { channelConnectionFromGate, gateBlocksComposer, gateIsDeviceLink } from "./gates";
-import { messageBelongsToActiveRun } from "./message-types";
 import {
   inspectorDebugEnabled,
   latestInspectorRunId,
@@ -110,8 +109,6 @@ function renderChat({
     Link() {},
     MessageList() {},
     OnboardingPairingCard() {},
-    RecoveryNotice() {},
-    SuggestionChips() {},
     TypingIndicator() {},
   };
   const context: vm.Context = {
@@ -155,7 +152,6 @@ function renderChat({
     inspectorDebugEnabled,
     latestInspectorRunId,
     persistInspectorDebugPreference,
-    messageBelongsToActiveRun,
     setThreadState: (threadId, state) =>
       threadStateUpdates.push({ threadId, state }),
     toast: (message, options) => toastCalls.push({ message, options }),
@@ -485,42 +481,6 @@ test("Chat keeps typing indicator while the active run streams assistant text", 
           content: "H",
           isFinalReply: false,
           turnRunId: "run-1",
-        },
-      ],
-      isProcessing: true,
-      pendingGate: null,
-      suggestions: [],
-      sseStatus: "open",
-      historyLoading: false,
-      hasMore: false,
-      cooldownSeconds: 0,
-      recoveryNotice: null,
-      activeRun: { runId: "run-1", threadId: "thread-1", status: "running" },
-      send: async () => ({}),
-      cancelRun: async () => {},
-      retryMessage: () => {},
-      approve: () => {},
-      recoverHistory: () => {},
-      loadMore: () => {},
-      setSuggestions: () => {},
-      submitAuthToken: async () => {},
-    },
-  });
-
-  assert.ok(findComponent(tree, components.TypingIndicator));
-});
-
-test("Chat keeps typing indicator when streamed text belongs to another run", () => {
-  const { tree, components } = renderChat({
-    hookState: {
-      messages: [
-        { id: "message-1", role: "user", content: "hello" },
-        {
-          id: "text-text:run-0",
-          role: "assistant",
-          content: "old text",
-          isFinalReply: false,
-          turnRunId: "run-0",
         },
       ],
       isProcessing: true,

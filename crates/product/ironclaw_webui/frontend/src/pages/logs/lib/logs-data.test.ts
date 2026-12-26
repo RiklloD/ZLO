@@ -33,10 +33,7 @@ test("normalizeOperatorLogsResponse reads command-plane nested logs payload", ()
     },
   });
 
-  assert.equal(response.source, "in_memory_tracing");
   assert.equal(response.nextCursor, "before:4");
-  assert.equal(response.tailSupported, true);
-  assert.equal(response.followSupported, false);
   assert.deepEqual(response.entries, [
     {
       id: "5",

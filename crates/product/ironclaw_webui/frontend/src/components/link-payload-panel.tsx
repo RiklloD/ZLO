@@ -24,7 +24,6 @@ type LinkPayloadPanelProps = {
   labels?: LinkPayloadLabels;
   onRenew?: (() => void) | null;
   isRenewing?: boolean;
-  onExpire?: (() => void) | null;
 };
 
 // "m:ss" until expiry, clamped at 0:00.
@@ -65,7 +64,6 @@ export function formatLinkCountdown(remainingMs: number) {
  *                { qrAlt, copy, copied, open, expiresIn(time), expired, renew }
  *   onRenew      renewal handler; without one the expired view is copy only.
  *   isRenewing   spinner/disable state for the renewal button.
- *   onExpire     optional notification fired once per deadline crossing.
  */
 export function LinkPayloadPanel({
   payload = "",
@@ -76,16 +74,11 @@ export function LinkPayloadPanel({
   labels = {},
   onRenew = null,
   isRenewing = false,
-  onExpire = null,
 }: LinkPayloadPanelProps) {
   const [qrDataUrl, setQrDataUrl] = React.useState("");
   const [now, setNow] = React.useState(() => Date.now());
   const [copied, setCopied] = React.useState(false);
   const copiedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The deadline the `onExpire` notification has already fired for, so a
-  // re-render (or a countdown tick past the deadline) cannot fire it twice
-  // while a fresh payload still gets its own notification.
-  const notifiedDeadlineRef = React.useRef(0);
 
   // Render the payload as a QR data URL; a rotated payload re-renders it.
   React.useEffect(() => {
@@ -107,8 +100,7 @@ export function LinkPayloadPanel({
     };
   }, [payload, showQr]);
 
-  // A new deadline re-arms the clock: the countdown restarts and the expiry
-  // notification is allowed to fire again.
+  // A new deadline re-arms the clock: the countdown restarts.
   React.useEffect(() => {
     setNow(Date.now());
   }, [expiresAtMs]);
@@ -122,13 +114,6 @@ export function LinkPayloadPanel({
     const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [expiresAtMs, expired]);
-
-  React.useEffect(() => {
-    if (!expired || !onExpire) return;
-    if (notifiedDeadlineRef.current === expiresAtMs) return;
-    notifiedDeadlineRef.current = expiresAtMs;
-    onExpire();
-  }, [expired, expiresAtMs, onExpire]);
 
   React.useEffect(
     () => () => {

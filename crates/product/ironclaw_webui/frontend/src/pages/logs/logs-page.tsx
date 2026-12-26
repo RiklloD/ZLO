@@ -8,7 +8,6 @@ import { useLogs } from "./hooks/useLogs";
 import type { GatewayOutletContext } from "../../layout/gateway-layout";
 
 const LEVELS = ["all", "trace", "debug", "info", "warn", "error"];
-const SERVER_LEVELS = ["trace", "debug", "info", "warn", "error"];
 
 const LEVEL_COLORS = {
   trace: "text-[var(--v2-text-muted)]",
@@ -134,8 +133,6 @@ export function LogsPage() {
     setTargetFilter,
     autoScroll,
     setAutoScroll,
-    serverLevel,
-    changeServerLevel,
     scope,
     isLoading,
     error,
@@ -170,10 +167,6 @@ export function LogsPage() {
   const levelOptions = LEVELS.map((level) => ({
     value: level,
     label: t(level === "all" ? "logs.levelAll" : `logs.level.${level}`),
-  }));
-  const serverLevelOptions = SERVER_LEVELS.map((level) => ({
-    value: level,
-    label: t(`logs.level.${level}`),
   }));
 
   return (
@@ -263,26 +256,6 @@ export function LogsPage() {
           </div>
         )}
 
-        {/* Server log level */}
-        {serverLevel != null &&
-        (
-          <div className="flex w-full items-center gap-2 border-t border-[var(--v2-panel-border)] pt-2 text-xs text-[var(--v2-text-muted)]">
-            <span>{t("logs.serverLevel")}</span>
-            <SelectMenu
-              value={serverLevel}
-              onChange={changeServerLevel}
-              options={serverLevelOptions}
-              size="sm"
-              align="left"
-              ariaLabel={t("logs.serverLevel")}
-              data-testid="logs-server-level"
-            />
-            <span className="ml-auto tabular-nums">
-              {t("logs.entryCount", { count: totalCount })}
-              {paused ? (<span className="ml-1 text-yellow-400">{t("logs.pausedBadge")}</span>) : null}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Log output */}

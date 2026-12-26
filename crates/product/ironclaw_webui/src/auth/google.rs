@@ -1,8 +1,5 @@
 //! Google OAuth (OIDC) provider for the WebChat v2 login surface.
 //!
-//! Mirrors the v1 behavior in
-//! `src/channels/web/oauth/providers.rs::GoogleProvider`:
-//!
 //! - Authorization URL uses OIDC scopes `openid email profile`, PKCE
 //!   S256, and an optional `hd=` hosted-domain hint.
 //! - Code exchange POSTs to the Google token endpoint with the PKCE
@@ -533,14 +530,7 @@ mod tests {
         );
     }
 
-    // ── token endpoint failure shapes (reviewer finding #10) ──────────
-    //
-    // Coverage was previously limited to the success path plus the
-    // hd-claim rejection. The reviewer flagged three uncovered
-    // branches in `exchange_code`: non-2xx HTTP, malformed token
-    // JSON, and a 200 response that lacks `id_token`. Each must
-    // return `OAuthError::CodeExchange`, not a panic or a silent
-    // bad-profile.
+    // ── token endpoint failure shapes ──────────────────────────────
 
     /// Spawn a mock token endpoint that always answers with the
     /// supplied (status, body) pair. Used by the failure-shape

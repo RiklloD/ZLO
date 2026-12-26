@@ -953,17 +953,6 @@ pub(crate) struct OAuthStartResponse {
     pub(crate) callback_scope: OAuthCallbackScopeHint,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ProductOAuthStartResponse {
-    pub(crate) flow_id: AuthFlowId,
-    pub(crate) status: AuthFlowStatus,
-    pub(crate) provider: AuthProviderId,
-    pub(crate) authorization_url: OAuthAuthorizationUrl,
-    pub(crate) expires_at: Timestamp,
-    pub(crate) continuation: AuthContinuationRef,
-    pub(crate) callback_scope: OAuthCallbackScopeHint,
-}
-
 /// Sanitized durable flow-status projection returned by the origin-independent
 /// flow-status poll. Carries the lifecycle status enum, the flow's own id, and
 /// — for a device link — the additive frame of §8.12. Never tokens, PKCE

@@ -9,7 +9,6 @@
  * Exports
  *   Input       — <input> wrapper
  *   Textarea    — <textarea> wrapper (auto-grows via rows prop)
- *   Select      — <select> wrapper with custom arrow
  *   Label       — <label> with consistent typography
  *   FormField   — Label + Input/children + optional error/hint
  */
@@ -42,11 +41,6 @@ export type InputProps = Omit<ComponentPropsWithoutRef<"input">, "size"> & {
 
 export type TextareaProps = ComponentPropsWithoutRef<"textarea"> & {
   error?: boolean;
-};
-
-export type SelectProps = Omit<ComponentPropsWithoutRef<"select">, "size"> & {
-  error?: boolean;
-  size?: keyof typeof INPUT_SIZES;
 };
 
 export type LabelProps = ComponentPropsWithoutRef<"label"> & {
@@ -107,43 +101,6 @@ export function Textarea({
   );
 }
 
-/* ─── Select ──────────────────────────────────────────────────────── */
-
-export function Select({
-  children,
-  className = "",
-  size = "md",
-  error = false,
-  ...rest
-}: SelectProps) {
-  return (
-    <div className="relative w-full">
-      <select
-        className={cn(
-          INPUT_BASE,
-          INPUT_SIZES[size] ?? INPUT_SIZES.md,
-          "appearance-none pr-9 cursor-pointer",
-          error && "border-[var(--v2-danger-text)]",
-          className
-        )}
-        {...rest}
-      >
-        {children}
-      </select>
-      {/* Caret arrow */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--v2-text-faint)]"
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-          stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M2.5 4.5 6 8l3.5-3.5" />
-        </svg>
-      </span>
-    </div>
-  );
-}
-
 /* ─── Label ───────────────────────────────────────────────────────── */
 
 export function Label({
@@ -169,11 +126,6 @@ export function Label({
 /* ─── FormField ───────────────────────────────────────────────────── */
 /**
  * Composes Label + input element + optional hint/error message.
- *
- * Usage:
- *   <${FormField} label="First name" error=${errors.firstName?.message}>
- *     <${Input} ...${register("firstName")} />
- *   <//>
  */
 export function FormField({
   label,

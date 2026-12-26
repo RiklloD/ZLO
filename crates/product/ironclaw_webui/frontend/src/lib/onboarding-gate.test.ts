@@ -1,11 +1,3 @@
-// Unit tests for the first-run onboarding gate decision.
-//
-// Run with Node's built-in test runner (no extra deps):
-//   pnpm test -- lib/onboarding-gate.test.ts
-//
-// NOTE: `build.rs` deliberately excludes `*.test.ts` from the embedded
-// asset bundle, so this file is never served to the browser.
-
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { DynamicTestOptions } from "../test-support/dynamic-test-types";

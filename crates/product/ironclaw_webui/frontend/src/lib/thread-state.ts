@@ -13,17 +13,11 @@
  * transitions across all of a user's threads and become the canonical
  * writer (at which point the chat.tsx seam goes away).
  *
- * The shape was chosen for that future:
- *   - A Map keyed by thread id, not a Set. The values are a typed enum
- *     (idle is the default and stored as absence). Adding a new state
- *     (e.g. running, failed) is one entry in THREAD_STATE plus one row
- *     in STATE_PRESENTATION on the sidebar — the producer and consumer
- *     don't have to learn about each other.
- *   - No metadata fields. A state name is enough to drive the UI; gate
- *     kind / failure reason / progress numbers belong to the per-thread
- *     event stream, not this cross-thread summary.
- *   - Subscribers receive a snapshot Map; the internal map is never
- *     handed out so a misbehaving listener cannot mutate the store.
+ * No metadata fields: a state name is enough to drive the UI; gate
+ * kind / failure reason / progress numbers belong to the per-thread
+ * event stream, not this cross-thread summary. Subscribers receive a
+ * snapshot Map; the internal map is never handed out so a misbehaving
+ * listener cannot mutate the store.
  *
  * Persistence: NEEDS_ATTENTION and FAILED survive page refresh via
  * localStorage (key: ironclaw:v2-thread-attention). RUNNING is not persisted;
@@ -60,12 +54,8 @@ const PERSISTED_STATES = new Set<ThreadState>([
 ]);
 const STORAGE_KEY = "ironclaw:v2-thread-attention";
 
-// ── Module state (declared before the functions that mutate it) ────────
-
 const subscribers = new Set<ThreadStateSubscriber>();
 const states = new Map<string, ThreadState>();
-
-// ── Storage helpers ────────────────────────────────────────────────────
 
 function readPersisted(): Array<[string, ThreadState]> {
   try {
@@ -105,8 +95,6 @@ function writePersisted() {
 for (const [id, state] of readPersisted()) {
   states.set(id, state);
 }
-
-// ── Internal helpers ───────────────────────────────────────────────────
 
 function snapshot() {
   return new Map(states);

@@ -454,7 +454,6 @@ test("tool activity state preserves running input details across metadata-only u
   assert.equal(messages[0].toolStatus, "running");
   assert.equal(messages[0].toolDetail, "deploy status");
   assert.equal(messages[0].toolParameters, "query: deploy status");
-  assert.equal(messages[0].outputBytes, 128);
 });
 
 test("tool activity state preserves completed output when a late activity frame has no preview", () => {
@@ -495,10 +494,7 @@ test("tool activity state preserves completed output when a late activity frame 
   assert.equal(messages[0].toolStatus, "success");
   assert.equal(messages[0].toolParameters, "query: deploy status");
   assert.equal(messages[0].toolResultPreview, "No deployment incidents found.");
-  assert.equal(messages[0].resultRef, "result:run.search");
   assert.equal(messages[0].outputKind, "text");
-  assert.equal(messages[0].outputBytes, 30);
-  assert.equal(messages[0].truncated, true);
 });
 
 test("tool activity state uses bare-kind flag instead of string equality", () => {

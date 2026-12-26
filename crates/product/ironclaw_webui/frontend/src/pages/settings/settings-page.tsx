@@ -62,8 +62,6 @@ export function SettingsPage() {
     inference: (<InferenceTab
       isAdmin={isAdmin}
       settings={settings}
-      onSave={save}
-      savedKeys={savedKeys}
       isLoading={isLoading}
       searchQuery={searchQuery}
     />),
@@ -115,7 +113,6 @@ export function SettingsPage() {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               onSearchClear={() => setSearchQuery("")}
-              canGoBack={false}
             />
 
             <RouteLoadBoundary>{tabContent[tab]}</RouteLoadBoundary>

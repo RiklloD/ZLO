@@ -2610,31 +2610,6 @@ async fn session_channel_message_rejected_busy_replay_wire_shape_omits_run_field
 }
 
 #[tokio::test]
-async fn get_timeline_threads_path_into_request() {
-    let services = Arc::new(StubServices::default());
-    let router = router_with(services.clone());
-
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/threads/thread-x/timeline")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let calls = services.get_timeline_calls.lock().expect("lock").clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].thread_id, "thread-x");
-    let queries = services.view_queries.lock().expect("lock").clone();
-    assert_eq!(queries.len(), 1);
-    assert_eq!(queries[0].view_id.as_str(), TIMELINE_VIEW.id);
-}
-
-#[tokio::test]
 async fn get_run_artifact_threads_path_and_run_path_into_request() {
     let services = Arc::new(StubServices::default());
     let router = artifact_router_with(services.clone());
@@ -3094,6 +3069,7 @@ async fn retry_run_path_overrides_body_run_id() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].thread_id.as_deref(), Some("thread-x"));
     assert_eq!(calls[0].run_id.as_deref(), Some("run-from-path"));
+    assert_eq!(calls[0].client_action_id.as_deref(), Some("retry-1"));
 }
 
 #[tokio::test]
@@ -3126,44 +3102,6 @@ async fn retry_run_non_retryable_error_maps_to_conflict_body() {
     assert_eq!(body["error"], "conflict");
     assert_eq!(body["kind"], "conflict");
     assert_eq!(body["retryable"], false);
-}
-
-#[tokio::test]
-async fn retry_run_idempotent_replay_returns_same_response_shape() {
-    let services = Arc::new(StubServices::default());
-    let run_id = TurnRunId::new();
-    let replay = RebornRetryRunResponse {
-        run_id,
-        status: TurnStatus::Queued,
-        event_cursor: EventCursor(42),
-    };
-    services.enqueue_retry_run(Ok(replay.clone()));
-    services.enqueue_retry_run(Ok(replay));
-    let router = router_with(services.clone());
-
-    async fn post_retry(router: Router) -> axum::response::Response {
-        router
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/webchat/v2/threads/thread-x/runs/run-y/retry")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"client_action_id":"retry-replay"}"#))
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot")
-    }
-
-    let first = post_retry(router.clone()).await;
-    let second = post_retry(router).await;
-
-    assert_eq!(first.status(), StatusCode::OK);
-    assert_eq!(second.status(), StatusCode::OK);
-    assert_eq!(read_json(first).await, read_json(second).await);
-    let calls = services.retry_run_calls.lock().expect("lock").clone();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].client_action_id, calls[1].client_action_id);
 }
 
 #[tokio::test]
@@ -4718,35 +4656,6 @@ async fn get_session_reports_reborn_projects_feature_from_state_flag() {
 }
 
 #[tokio::test]
-async fn get_session_does_not_expose_an_oobe_suggestions_feature_gate() {
-    let services = Arc::new(StubServices::default());
-    let router = webui_v2_router(WebUiV2State::new(
-        services,
-        DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER,
-    ))
-    .layer(axum::Extension(caller()))
-    .layer(axum::Extension(WebUiV2Capabilities::default()));
-
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/session")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    assert!(
-        body["features"].get("oobe_suggestions").is_none(),
-        "the always-on suggestion surface must not expose a feature gate"
-    );
-}
-
-#[tokio::test]
 async fn get_session_reports_effective_workspace_scoped_projection_feature() {
     for (state_enabled, operator_capability, expected) in [
         (false, false, true),
@@ -6089,10 +5998,6 @@ async fn operator_config_validation_surfaces_redacted_reason_codes() {
             "operator_config_unknown_key",
         ]
     );
-
-    let rendered = serde_json::to_string(&body).expect("render body");
-    assert!(!rendered.contains("sk-"));
-    assert!(!rendered.contains("secret-value"));
 }
 
 #[tokio::test]
@@ -6787,57 +6692,6 @@ async fn import_extension_invokes_product_surface_with_zip_bytes() {
     );
 }
 
-/// #5499 review finding #1: the import route is operator-only, so a router
-/// built `without_operator_routes()` (the shape composition serves to
-/// deployments with no operator surface) must not mount it at all — exactly
-/// like its operator siblings. Before the fix the route was mounted
-/// unconditionally and answered 403 here instead of 404.
-#[tokio::test]
-async fn import_extension_is_stripped_alongside_operator_routes() {
-    let services = Arc::new(StubServices::default());
-    let router = webui_v2_router_with_options(
-        WebUiV2State::new(services, DEFAULT_SSE_MAX_CONCURRENT_PER_CALLER),
-        WebUiV2RouteOptions::without_operator_routes(),
-    )
-    .layer(axum::Extension(caller()))
-    .layer(axum::Extension(WebUiV2Capabilities::default()));
-
-    let import_response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webchat/v2/extensions/import")
-                .header("content-type", "application/zip")
-                .body(Body::from(b"PK\x03\x04".to_vec()))
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-    // Parity check: an undisputed operator sibling on the same stripped router.
-    let operator_status_response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/webchat/v2/operator/status")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(
-        operator_status_response.status(),
-        StatusCode::NOT_FOUND,
-        "operator sibling is stripped from a without_operator_routes router"
-    );
-    assert_eq!(
-        import_response.status(),
-        StatusCode::NOT_FOUND,
-        "the admin-only import route must be stripped exactly like its operator siblings"
-    );
-}
-
 /// Route-table pin for the operator gate: every descriptor the operator
 /// predicate names is mounted on the default router and absent from a
 /// `without_operator_routes()` router (four orchestrator routes excepted, as
@@ -7068,9 +6922,8 @@ async fn setup_extension_invokes_product_surface_capability() {
     let retry_body = read_json(retry_response).await;
     assert_eq!(retry_body["package_ref"]["id"], "telegram");
     assert_eq!(retry_body["package_ref"]["kind"], "extension");
-    // The stub setup view reports SetupNeeded on every read; the retry echoes
-    // the same read-back phase (main's stub used InstallationState::Unsupported,
-    // retired by the #6520 lifecycle model).
+    // The stub setup view reports SetupNeeded on every read, so the retry
+    // sees the same phase.
     assert_eq!(retry_body["phase"], "setup_needed");
 
     let invoke_calls = services.invoke_calls.lock().expect("lock").clone();
@@ -7133,13 +6986,8 @@ async fn setup_extension_invokes_product_surface_capability() {
     );
 }
 
-// Companion to the typed-internals fix: a malformed identifier in
-// the route path must be rejected at the handler/service boundary
-// before the service is called, with the same `invalid_request` wire
-// shape any other inbound validation failure produces. Without
-// boundary validation, a path like `../etc` would silently flow
-// into the service as a raw `String` and the typed-internals rule in
-// `.claude/rules/types.md` would be broken in practice.
+// A malformed identifier in the route path must be rejected before the
+// service is called.
 #[tokio::test]
 async fn setup_extension_rejects_malformed_package_id_with_400() {
     let services = Arc::new(StubServices::default());

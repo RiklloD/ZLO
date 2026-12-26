@@ -206,8 +206,3 @@ describe("classifyCommandResponse", () => {
     expect(classifyCommandResponse(null)).toBe(COMMAND_RESULT_KIND.EMPTY);
   });
 });
-
-// `isIsoTimestampValue` / `isIdentifierValue` are unit-tested beside
-// `CommandResult` in components/command-result.test.ts — they live in that
-// module now (see the comment in chat-commands.ts) since it's their only
-// caller.

@@ -145,11 +145,6 @@ async function fetchFsList(mount, relativePath) {
   return apiFetch(fsListUrl(mount, relativePath));
 }
 
-// `/fs/*` paths are mount-relative and caller-scoped server-side. The
-// frontend only needs to: (1) fail closed when a scoped projection is
-// required but the caller identity is unavailable, and (2) pass the
-// selected mount-relative path through. No tenant/user prefix is ever
-// prepended — the server is the authority for caller scope.
 async function resolveWorkspaceDirectory(
   relativePath,
   currentUser: WorkspaceCurrentUser,

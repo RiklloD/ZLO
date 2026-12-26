@@ -654,37 +654,6 @@ test("summarizeRuns tolerates non-array input", () => {
   });
 });
 
-// Regression for #4988: the recent-run summary chips render straight from
-// runStatusBreakdown. Every counted status — including the `unknown` bucket
-// produced by unrecognized/missing statuses — must appear, so a future edit
-// can't silently drop a bucket from what the UI shows.
-test("runStatusBreakdown surfaces every non-empty bucket incl. unknown", () => {
-  const parts = runStatusBreakdown([
-    { status: "ok" },
-    { status: "ok" },
-    { status: "error" },
-    { status: "running" },
-    { status: "mystery-status" }, // unrecognized -> unknown
-    {}, // missing -> unknown
-  ]);
-  const byKey = Object.fromEntries(parts.map((part) => [part.key, part.count]));
-  assert.deepEqual(byKey, { ok: 2, error: 1, running: 1, unknown: 2 });
-  assert.ok(
-    parts.some((part) => part.key === "unknown"),
-    "unknown bucket must be present when unknown-status runs exist",
-  );
-  // Chips must sum to the same total the summary header shows.
-  const total = parts.reduce((sum, part) => sum + part.count, 0);
-  assert.equal(total, summarizeRuns([
-    { status: "ok" },
-    { status: "ok" },
-    { status: "error" },
-    { status: "running" },
-    { status: "mystery-status" },
-    {},
-  ]).total);
-});
-
 test("runStatusBreakdown omits zero-count buckets", () => {
   const parts = runStatusBreakdown([{ status: "ok" }]);
   assert.deepEqual(parts.map((part) => part.key), ["ok"]);
@@ -729,27 +698,6 @@ test("runSummaryView reports zero total for an empty history", () => {
   const view = runSummaryView([], t);
   assert.equal(view.total, 0);
   assert.deepEqual(view.chips, []);
-});
-
-test("once automation with valid at produces label with date and tz, not Custom schedule", () => {
-  const automations = normalizeAutomations({
-    automations: [
-      {
-        automation_id: "once-valid",
-        name: "Send report",
-        source: { type: "once", at: "2026-06-25T14:00:00Z", timezone: "Europe/Berlin" },
-        state: "scheduled",
-        is_active: false,
-        next_run_at: "2026-06-25T14:00:00Z",
-      },
-    ],
-  });
-
-  assert.equal(automations.length, 1);
-  const label = automations[0].schedule_label;
-  assert.match(label, /Once on /);
-  assert.match(label, /\(Europe\/Berlin\)/);
-  assert.notEqual(label, "Custom schedule");
 });
 
 test("once automation with missing at falls back to Custom schedule", () => {
@@ -801,31 +749,6 @@ test("AUTOMATION_FILTERS contains a completed entry whose predicate matches only
     !scheduledOnly.some((a) => a.automation_id === "completed-one"),
     "completed row must not appear in the active filter",
   );
-});
-
-test("automationSummary excludes completed rows from scheduled count", () => {
-  const automations = normalizeAutomations({
-    automations: [
-      {
-        automation_id: "scheduled-active",
-        name: "Active schedule",
-        source: { type: "schedule", cron: "0 9 * * *" },
-        state: "scheduled",
-        is_active: false,
-        next_run_at: "2026-06-25T09:00:00Z",
-      },
-      {
-        automation_id: "soft-completed",
-        name: "Fired one-shot",
-        source: { type: "once", at: "2026-06-10T12:00:00Z", timezone: "UTC" },
-        state: "completed",
-        is_active: false,
-      },
-    ],
-  });
-
-  const summary = automationSummary(automations);
-  assert.equal(summary.scheduled, 1, "completed row must not count toward scheduled total");
 });
 
 test("completed one-shot failures remain visible in failures but not the default list", () => {

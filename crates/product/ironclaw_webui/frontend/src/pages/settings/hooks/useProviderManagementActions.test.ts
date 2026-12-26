@@ -55,7 +55,6 @@ function createHarness() {
     render() {
       hookCursor = 0;
       return exports.useProviderManagementActions({
-        settings: {},
         searchQuery: "",
         t: (key) => key,
       });

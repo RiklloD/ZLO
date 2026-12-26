@@ -84,8 +84,6 @@ impl SessionRecord {
 /// Errors raised by signed session operations.
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
-    #[error("session not found")]
-    NotFound,
     #[error("session backend failure: {0}")]
     Backend(String),
 }
@@ -172,26 +170,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_then_lookup_returns_session() {
-        let store = store();
-        let token = store
-            .create_session(tenant(), user(), ChronoDuration::hours(1), false)
-            .await
-            .expect("create");
-        let record = store
-            .lookup(token.expose_secret())
-            .await
-            .expect("lookup")
-            .expect("record");
-        assert_eq!(record.user_id.as_str(), "alice");
-    }
-
-    #[tokio::test]
     async fn unknown_token_is_rejected() {
         let auth = SessionAuthenticator::new(store());
         assert!(auth.authenticate("nonexistent-token").await.is_none());
     }
 
+    // Escalation-guard tripwire (USER-DECIDED LAW: SSO/multi-user sessions
+    // stay non-operator): a session minted with `operator = false` (the
+    // shape every OAuth/SSO callback and admin-provisioned-user mint uses)
+    // must NEVER resolve to operator capabilities, regardless of how the
+    // `SessionRecord` is otherwise constructed. This is the permanent
+    // regression pin for the escalation guard the crate docs describe.
     #[tokio::test]
     async fn live_session_resolves_to_caller_user_id() {
         let store = store();
@@ -205,7 +194,11 @@ mod tests {
             .await
             .expect("authenticated");
         assert_eq!(resolved.user_id.as_str(), "alice");
-        assert!(!resolved.capabilities.operator_webui_config);
+        assert!(
+            !resolved.capabilities.operator_webui_config,
+            "a session minted with operator = false must never authenticate \
+             with operator capabilities",
+        );
     }
 
     // operator = true (webui-token-authenticated) must resolve to
@@ -227,31 +220,6 @@ mod tests {
             resolved.capabilities.operator_webui_config,
             "a session minted with operator = true must authenticate with \
              operator capabilities",
-        );
-    }
-
-    // Escalation-guard tripwire (USER-DECIDED LAW: SSO/multi-user sessions
-    // stay non-operator): a session minted with `operator = false` — the
-    // shape every OAuth/SSO callback and admin-provisioned-user mint uses —
-    // must NEVER resolve to operator capabilities, regardless of how the
-    // `SessionRecord` is otherwise constructed. This is the permanent
-    // regression pin for the escalation guard the crate docs describe.
-    #[tokio::test]
-    async fn session_minted_as_non_operator_never_escalates() {
-        let store = store();
-        let token = store
-            .create_session(tenant(), user(), ChronoDuration::hours(1), false)
-            .await
-            .expect("create");
-        let auth = SessionAuthenticator::new(store);
-        let resolved = auth
-            .authenticate(token.expose_secret())
-            .await
-            .expect("authenticated");
-        assert!(
-            !resolved.capabilities.operator_webui_config,
-            "a session minted with operator = false must never authenticate \
-             with operator capabilities",
         );
     }
 

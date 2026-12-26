@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("de", {
-  // Language metadata
-  "language.name": "Deutsch",
-
   // Common
   "common.unknown": "Unbekannt",
   "common.cancel": "Abbrechen",
@@ -131,7 +128,6 @@ registerPack("de", {
   "chat.fileDownloadFailed": "Diese Datei konnte nicht heruntergeladen werden.",
   "chat.processWorking": "Arbeitet…",
   "chat.workedFor": "{duration} lang gearbeitet",
-  "chat.reloadHistory": "Verlauf neu laden",
   "chat.busyRejectedResend": "Diese Nachricht wurde nicht gesendet, weil IronClaw beschäftigt war. Sende sie erneut, um es noch einmal zu versuchen.",
   "chat.jumpToLatest": "Zum Neuesten springen",
   "chat.queued": "In Warteschlange",
@@ -152,8 +148,6 @@ registerPack("de", {
   "chat.noConversations": "Noch keine Unterhaltungen. Starte einen Thread über die Composer‑Vorschläge.",
 
   // Chat — connection
-  "connection.connected": "Verbunden",
-  "connection.reconnecting": "Verbindung wird wiederhergestellt…",
   "connection.disconnected": "Getrennt",
   "connection.connecting": "Verbinden…",
   "connection.paused": "Angehalten, während Tab ausgeblendet ist",
@@ -285,7 +279,6 @@ registerPack("de", {
   "traceCommons.note": "Lokale Ansicht zum Zeitpunkt der letzten Synchronisierung — das maßgebliche Guthaben-Hauptbuch liegt serverseitig. Das endgültige Guthaben kann sich nach Datenschutzprüfung, Replay/Eval, Duplikatprüfungen und nachgelagerter Nützlichkeitsbewertung ändern.",
 
   // Settings — toolbar
-  "settings.back": "Zurück",
   "settings.searchPlaceholder": "Sucheinstellungen...",
   "settings.clearSearch": "Suche löschen",
   "settings.noMatchingSettings": "Keine Einstellungen stimmen mit „{query}“ überein",
@@ -666,9 +659,6 @@ registerPack("de", {
   "automations.runs.unknown": "Unbekannt: {count}",
   "automations.runs.showingOf": "{shown} von {total} letzten Ausführungen werden angezeigt",
 
-  // Extensions page
-  "ext.registry": "Registrierung",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "Extensions suchen…",
   "ext.registry.emptyTitle": "Registry ist leer",
@@ -721,9 +711,6 @@ registerPack("de", {
   "projects.summary.projectsBadge": "Projekte",
   "projects.status.active": "Aktiv",
   "projects.status.archived": "Archiviert",
-  "projects.status.paused": "Pausiert",
-  "projects.status.completed": "Abgeschlossen",
-  "projects.status.failed": "Fehlgeschlagen",
   "projects.status.unknown": "Unbekannt",
   "projects.threadState.running": "Läuft",
   "projects.threadState.done": "Erledigt",
@@ -908,9 +895,7 @@ registerPack("de", {
   "logs.scope.tool": "Werkzeug",
   "logs.scope.source": "Quelle",
   "logs.clearScope": "Bereich löschen",
-  "logs.serverLevel": "Serverstufe:",
   "logs.entryCount": "{count} Eintraege",
-  "logs.pausedBadge": "● pausiert",
   "logs.empty": "Warte auf Protokolleintraege…",
   "logs.loadOlder": "Ältere Protokolle laden",
   "logs.retentionLimitReached":
@@ -1003,13 +988,7 @@ registerPack("de", {
   "extensions.accountVendorDenied": "Autorisierung wurde abgelehnt — zum erneuten Versuch neu verbinden.",
   "extensions.reconnectExpired": "Neu verbinden",
   "extensions.state.active": "aktiv",
-  "extensions.state.configured": "konfiguriert",
-  "extensions.state.disabled": "deaktiviert",
-  "extensions.state.unsupported": "nicht unterstützt",
-  "extensions.state.auth_required": "Authentifizierung erforderlich",
   "extensions.state.setup_needed": "Einrichtung erforderlich",
-  "extensions.state.failed": "fehlgeschlagen",
-  "extensions.state.installed": "installiert",
   "extensions.state.available": "verfügbar",
   "extensions.loadFailed": "Setup konnte nicht geladen werden:",
   "extensions.noConfigRequired": "Für diese Erweiterung ist keine Konfiguration erforderlich.",

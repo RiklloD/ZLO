@@ -9,8 +9,8 @@ function matchesProvider(provider, query) {
     .some((value) => String(value).toLowerCase().includes(q));
 }
 
-export function useProviderManagementActions({ settings, searchQuery, t }) {
-  const providerState = useLlmProviders({ settings });
+export function useProviderManagementActions({ searchQuery, t }) {
+  const providerState = useLlmProviders();
   const [dialogProvider, setDialogProvider] = React.useState(null);
   const [isDialogOpen, setIsDialogOpen] = React.useState(false);
   const [providerToDelete, setProviderToDelete] = React.useState(null);

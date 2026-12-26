@@ -353,7 +353,6 @@ test("messagesFromTimeline: timeline keeps durable sequence order", () => {
     messages.map((message) => message.id),
     ["msg-user-1", "tool-invocation-web-search", "msg-assistant-1"],
   );
-  assert.equal(messages[2].keepFollowingActivityAfter, undefined);
 });
 
 // Refresh-persistence contract (#3272): the timeline returns

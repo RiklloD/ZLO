@@ -275,14 +275,6 @@ fn check_redirect_chars(url: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn code_challenge_is_deterministic_per_verifier() {
-        let a = PendingFlowStore::code_challenge("abc");
-        let b = PendingFlowStore::code_challenge("abc");
-        assert_eq!(a, b);
-        assert!(!a.is_empty());
-    }
-
     fn google() -> OAuthProviderName {
         OAuthProviderName::new("google").unwrap()
     }
@@ -309,6 +301,11 @@ mod tests {
     // with `invalid_grant`.
     #[test]
     fn stored_challenge_matches_sha256_of_verifier() {
+        // RFC 7636 Appendix B vector.
+        assert_eq!(
+            PendingFlowStore::code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
         let store = PendingFlowStore::new();
         let (state, flow) = store.insert(google(), None);
         let recomputed = PendingFlowStore::code_challenge(flow.code_verifier.expose_secret());

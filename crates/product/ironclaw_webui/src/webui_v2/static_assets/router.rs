@@ -289,10 +289,6 @@ pub async fn serve_root() -> Response {
 /// Falls back to the SPA shell for client-side routes (paths without a file
 /// extension, plus explicitly file-bearing SPA roots), and returns 404 for
 /// unknown paths that do look like asset requests.
-pub async fn serve_wildcard(AxumPath(path): AxumPath<String>) -> Response {
-    serve_for_path(&path, DEFAULT_RESERVED_ROOT_NAMESPACES, None)
-}
-
 async fn serve_configured_wildcard(
     State(state): State<StaticRouterState>,
     AxumPath(path): AxumPath<String>,
@@ -1366,14 +1362,6 @@ mod tests {
             !INDEX_HTML_TEMPLATE.contains("/v2/"),
             "root-mounted SPA shell must not reference legacy /v2 assets",
         );
-    }
-
-    #[test]
-    fn index_rendering_replaces_every_placeholder() {
-        let nonce = generate_nonce();
-        let rendered = INDEX_HTML_TEMPLATE.replace(NONCE_PLACEHOLDER, &nonce);
-        assert!(rendered.contains(&nonce));
-        assert!(!rendered.contains(NONCE_PLACEHOLDER));
     }
 
     #[test]

@@ -1,9 +1,6 @@
 import { registerPack } from "../lib/i18n";
 
 registerPack("zh-CN", {
-  // Language metadata
-  "language.name": "简体中文",
-
   // Common
   "common.unknown": "未知",
   "common.cancel": "取消",
@@ -131,7 +128,6 @@ registerPack("zh-CN", {
   "chat.fileDownloadFailed": "无法下载该文件。",
   "chat.processWorking": "正在工作…",
   "chat.workedFor": "已工作 {duration}",
-  "chat.reloadHistory": "重新加载历史记录",
   "chat.busyRejectedResend": "IronClaw 正忙，此消息未发送。请重新发送后再试。",
   "chat.jumpToLatest": "跳转至最新",
   "chat.queued": "排队中",
@@ -152,8 +148,6 @@ registerPack("zh-CN", {
   "chat.noConversations": "暂无对话。从编辑器建议开始一个线程。",
 
   // Chat — connection
-  "connection.connected": "已连接",
-  "connection.reconnecting": "重连中...",
   "connection.disconnected": "已断开",
   "connection.connecting": "连接中...",
   "connection.paused": "在标签页隐藏时已暂停",
@@ -285,7 +279,6 @@ registerPack("zh-CN", {
   "traceCommons.note": "截至最近同步的本地视图 — 权威积分账本在服务器端。最终积分可能在隐私审核、重放/评估、去重检查和后续效用评分后发生变化。",
 
   // Settings — toolbar
-  "settings.back": "返回",
   "settings.searchPlaceholder": "搜索设置...",
   "settings.clearSearch": "清除搜索",
   "settings.noMatchingSettings": "没有与 \"{query}\" 匹配的设置",
@@ -667,9 +660,6 @@ registerPack("zh-CN", {
   "automations.runs.unknown": "未知：{count} 次",
   "automations.runs.showingOf": "正在显示最近 {total} 次运行中的 {shown} 次",
 
-  // Extensions page
-  "ext.registry": "注册表",
-
   // Extensions — registry
   "ext.registry.searchPlaceholder": "搜索扩展…",
   "ext.registry.emptyTitle": "注册表为空",
@@ -722,9 +712,6 @@ registerPack("zh-CN", {
   "projects.summary.projectsBadge": "项目",
   "projects.status.active": "活跃",
   "projects.status.archived": "已归档",
-  "projects.status.paused": "已暂停",
-  "projects.status.completed": "已完成",
-  "projects.status.failed": "失败",
   "projects.status.unknown": "未知",
   "projects.threadState.running": "运行中",
   "projects.threadState.done": "已完成",
@@ -909,9 +896,7 @@ registerPack("zh-CN", {
   "logs.scope.tool": "工具",
   "logs.scope.source": "来源",
   "logs.clearScope": "清除范围",
-  "logs.serverLevel": "服务器级别：",
   "logs.entryCount": "{count} 条目",
-  "logs.pausedBadge": "● 已暂停",
   "logs.empty": "等待日志条目…",
   "logs.loadOlder": "加载更早的日志",
   "logs.retentionLimitReached":
@@ -1004,13 +989,7 @@ registerPack("zh-CN", {
   "extensions.accountVendorDenied": "授权被拒绝——请重新连接以重试。",
   "extensions.reconnectExpired": "重新连接",
   "extensions.state.active": "激活运作中",
-  "extensions.state.configured": "已配置",
-  "extensions.state.disabled": "已禁用",
-  "extensions.state.unsupported": "不支持",
-  "extensions.state.auth_required": "需要授权",
   "extensions.state.setup_needed": "需要设置",
-  "extensions.state.failed": "出现失败",
-  "extensions.state.installed": "已安装",
   "extensions.state.available": "可获取",
   "extensions.loadFailed": "加载配置失败：",
   "extensions.noConfigRequired": "此扩展程序无需配置。",

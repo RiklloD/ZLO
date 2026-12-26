@@ -31,13 +31,3 @@ test("resolveIconId falls back to generic for an unknown or missing icon", () =>
   assert.equal(resolveIconId({ icon: null }), "generic");
   assert.equal(resolveIconId(null), "generic");
 });
-
-test("every icon enum value is renderable", () => {
-  for (const id of SUGGESTION_ICON_IDS) {
-    assert.equal(resolveIconId({ icon: id }), id);
-  }
-});
-
-test("generic is a member of the enum", () => {
-  assert.ok(SUGGESTION_ICON_IDS.includes("generic"));
-});

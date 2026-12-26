@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
-import { FormField, Input, Select, Textarea } from "./input";
+import { FormField, Input, Textarea } from "./input";
 
 const meta = {
   title: "Primitives/Input",
@@ -31,18 +31,6 @@ export const TextareaField: Story = {
   render: () => (
     <div className="max-w-sm">
       <Textarea placeholder="Add a note…" rows={4} />
-    </div>
-  ),
-};
-
-export const SelectField: Story = {
-  render: () => (
-    <div className="max-w-sm">
-      <Select aria-label="Model provider" defaultValue="anthropic">
-        <option value="anthropic">Anthropic</option>
-        <option value="openai">OpenAI</option>
-        <option value="ollama">Ollama</option>
-      </Select>
     </div>
   ),
 };

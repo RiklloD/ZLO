@@ -357,23 +357,18 @@ export function useExtensions() {
     },
   });
 
-  const isLoading = extensionsQuery.isLoading || registryQuery.isLoading;
   const isBusy = installMutation.isPending || registerCustomMcpMutation.isPending || removeMutation.isPending || importMutation.isPending;
 
   return {
-    extensions,
     channels,
     tools,
     channelRegistry,
     toolRegistry,
-    registry,
     catalogEntries,
     isExtensionsLoading: extensionsQuery.isLoading,
     isRegistryLoading: registryQuery.isLoading,
-    isLoading,
     extensionsError: extensionsQuery.error || null,
     registryError: registryQuery.error || null,
-    error: extensionsQuery.error || registryQuery.error || null,
     refetch,
     isRefetching: extensionsQuery.isRefetching || registryQuery.isRefetching,
     isBusy,

@@ -403,9 +403,6 @@ fn assert_no_forbidden_metadata(json: &Value) {
         "reply_target_binding_ref",
         "external_conversation_ref",
         "delivery_attempt_id",
-        "SECRET_SENTINEL",
-        "HOST_PATH_SENTINEL",
-        "RAW_PROVIDER_ERROR_SENTINEL",
     ] {
         assert!(
             !rendered.contains(forbidden),

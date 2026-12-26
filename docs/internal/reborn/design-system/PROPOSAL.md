@@ -16,7 +16,7 @@ Phases 1–2 are in flight (PR #7750 in review; the Phase-2 changeset preserved 
 - A deliberate **static-motion policy** in `app.css` (`* { animation: none !important }`) with **five standing exceptions**, not one: `.v2-marquee…-track` (`v2-marquee-scroll`, hover-only), `.v2-spin`, `.near-process.is-busy .near-process-icon` (`near-pulse`) and its `.near-comet` (`near-chase`), and `.oobe-card-reveal` (`v2-page-in`). Each follows the same discipline, and it is the discipline Phase 4 extends rather than replaces: the exception is declared `!important` so it outranks the universal rule, and it is **individually re-suppressed** in the `@media (prefers-reduced-motion: reduce)` block. No exception is ad-hoc.
 
 ### 2.2 Existing design surface (`CURRENT`)
-- `src/design-system/` — atomic **primitives** (Button, Badge, Input, Card, Switch, Spinner, Modal, ConfirmDialog, SelectMenu, Icon) + **composites** in `primitives.tsx` (StatCard, Panel, FlowList, EmptyPanel, SectionHeader, SubLabel).
+- `src/design-system/` — atomic **primitives** (Button, Badge, Input, Card, Switch, Spinner, Modal, ConfirmDialog, SelectMenu, Icon) + **composites** in `primitives.tsx` (StatCard, Panel, EmptyPanel).
 - `src/components/` + `src/layout/` — shared composites and the app shell.
 - Tokens are already token-driven via `--v2-*`; light + dark both defined.
 
